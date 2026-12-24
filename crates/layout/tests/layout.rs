@@ -337,6 +337,26 @@ fn natural_widths_know_the_height_that_pictures_fill() {
 }
 
 #[test]
+fn the_height_of_the_content_can_be_a_limit() {
+    let height = |css: &str| boxes(&format!("#t{{{css}}}"), "<div id=t><p>a<p>b</div>", "t")[0][3];
+    assert_eq!(height("height:10px;min-height:min-content"), 40.0);
+    assert_eq!(height("height:70px;min-height:fit-content"), 70.0);
+    assert_eq!(height("height:70px;max-height:max-content"), 40.0);
+    assert_eq!(height("height:10px;max-height:max-content"), 10.0);
+    assert_eq!(height("display:flex;flex-direction:column;height:10px;min-height:max-content"), 40.0);
+    assert_eq!(height("position:absolute;top:0;bottom:0;max-height:fit-content"), 40.0);
+    assert_eq!(height("position:absolute;top:0;bottom:90px;min-height:fit-content"), 40.0);
+    // Pictures are twice as wide as they are high.
+    let size = |css: &str| boxes(&format!("#t{{{css}}}"), "<img id=t>", "t")[0][2..].to_vec();
+    assert_eq!(size("width:100px;height:10px;min-height:min-content"), [100.0, 50.0]);
+    assert_eq!(size("width:100px;height:90px;max-height:min-content"), [100.0, 50.0]);
+    assert_eq!(size("width:10px;height:30px;min-width:min-content"), [60.0, 30.0]);
+    assert_eq!(size("width:100px;height:30px;max-width:max-content"), [60.0, 30.0]);
+    let css = "#t{float:left} p{width:10px;min-width:fit-content}";
+    assert_eq!(boxes(css, "<div id=t><p>aaaa</div>", "t")[0][2], 40.0);
+}
+
+#[test]
 fn vertical_alignment() {
     let css =
         |align: &str| format!("b{{display:inline-block;width:10px;height:40px;vertical-align:{align}}}");
