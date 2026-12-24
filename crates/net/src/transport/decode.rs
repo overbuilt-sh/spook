@@ -108,7 +108,11 @@ impl Decoder {
         let is_complete = match &mut self.coding {
             Coding::Brotli(decoder) => decoder.close().is_ok(),
             Coding::Zstandard(decoder) => decoder.is_complete(),
-            _ => self.has_output,
+            // Counters often answer with nothing at all, but compressed.
+            Coding::Gzip(decoder) => self.has_output || decoder.try_finish().is_ok(),
+            Coding::Zlib(decoder) => self.has_output || decoder.try_finish().is_ok(),
+            Coding::Raw(decoder) => self.has_output || decoder.try_finish().is_ok(),
+            Coding::Deflate(_) => false,
         };
         if is_complete || !self.has_input {
             Ok(())
@@ -323,6 +327,15 @@ mod tests {
         for (name, bytes) in [("gzip", gzip(&zeros)), ("zstd", zstandard(&zeros))] {
             assert!(matches!(decode(name, &bytes, 1000, 1 << 20), Err(Error::TooLarge)), "{name}");
         }
+    }
+
+    #[test]
+    fn nothing_can_be_compressed() {
+        assert_eq!(decode("gzip", &gzip(b""), 1, 100).unwrap(), b"");
+        assert!(decode("gzip", &gzip(b"")[..9], 1, 100).is_err());
+        assert_eq!(decode("deflate", &[0x78, 0x9c, 3, 0, 0, 0, 0, 1], 1, 100).unwrap(), b"");
+        assert_eq!(decode("br", &[0x3b], 1, 100).unwrap(), b"");
+        assert_eq!(decode("br", &[0x06], 1, 100).unwrap(), b"");
     }
 
     #[test]
