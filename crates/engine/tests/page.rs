@@ -1157,3 +1157,20 @@ fn padding_and_empty_tracks_count_for_scrolling() {
     page.load_html("<div id=a><p style='margin: 20px 0; height: 20px'></p></div>", None);
     assert_eq!(page.evaluate("a.scrollHeight - a.clientHeight").unwrap(), "0");
 }
+
+#[test]
+fn frames_hear_that_scrolling_ended() {
+    let mut page = Page::new(300.0, 300.0);
+    let inner = "<!DOCTYPE html><p style='height: 900px'></p>
+        <script>onscrollend = () => parent.postMessage(scrollY, '*')</script>";
+    let html = format!(
+        "<style>body {{ margin: 0 }} iframe {{ width: 100px; height: 100px; border: 0 }}</style>
+        <iframe srcdoc=\"{inner}\"></iframe><script>let ended = []; onmessage = e => ended.push(e.data)</script>"
+    );
+    page.load_html(&html, None);
+    page.wait();
+    assert!(wheel(&mut page, 50.0, 50.0, 40.0));
+    // Nothing else wakes the page.
+    page.run_until(std::time::Duration::from_secs(5), &mut |page| page.is_at_rest());
+    assert_eq!(page.evaluate("ended.join()").unwrap(), "40");
+}

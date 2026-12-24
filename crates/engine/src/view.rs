@@ -455,8 +455,9 @@ impl View {
             || self.children().iter().any(|child| child.is_loading())
     }
 
+    /// When this or a document inside of it asked to be woken.
     pub fn due(&self) -> Option<Instant> {
-        self.due.get()
+        self.children().iter().filter_map(|child| child.due()).chain(self.due.get()).min()
     }
 
     /// Asks to be woken at some time, unless that happens earlier anyway.
@@ -468,6 +469,7 @@ impl View {
     }
 
     pub fn woken(&self) {
+        self.children().iter().for_each(|child| child.woken());
         if self.due.get().is_some_and(|due| due <= Instant::now()) {
             self.due.set(None);
         }
