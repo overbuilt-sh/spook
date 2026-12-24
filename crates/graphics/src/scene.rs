@@ -1,8 +1,9 @@
 //! All that a window shows of a page at one moment.
 
-use crate::{DisplayItem, DisplayList, Shift, Surface};
+use crate::{DisplayItem, DisplayList, Look, Shift, Surface, Track};
 use spook_css::Color;
 use spook_media::{Picture, Screen};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -57,28 +58,43 @@ pub struct Scene {
     /// What does not scroll and is above everything else.
     pub over: DisplayList,
     pub moment: Moment,
+    /// How groups in it go on by themselves.
+    pub tracks: Vec<Track>,
     pub background: Color,
     /// The CSS pixel shown at the top left.
     pub scroll: [f32; 2],
 }
 
 impl Scene {
-    /// How many bytes of its own it keeps. Pages have to copy these before they
-    /// change them, for as long as the scene is there.
-    pub fn weight(&self) -> usize {
-        self.moment.surfaces.values().flatten().map(|pixels| pixels.data().len()).sum()
+    /// Whether it keeps so many pixels of its own that nobody should keep it for
+    /// long. Pages have to copy these before they change them, for as long as
+    /// the scene is there.
+    pub fn is_heavy(&self) -> bool {
+        const MOST: usize = 4 << 20;
+        self.moment.surfaces.values().flatten().map(|pixels| pixels.data().len()).sum::<usize>() > MOST
     }
 
     pub fn new(list: Arc<DisplayList>, background: Color, scroll: [f32; 2]) -> Self {
-        Self { moment: Moment::of(&list), list, over: DisplayList::default(), background, scroll }
+        let (moment, over) = (Moment::of(&list), DisplayList::default());
+        Self { moment, list, over, tracks: Vec::new(), background, scroll }
+    }
+
+    /// Goes to a later time. Returns when something looks different after that,
+    /// if ever.
+    pub fn play(&mut self, now: Instant) -> Option<Instant> {
+        for track in &self.tracks {
+            self.moment.looks.insert(track.id, track.at(now));
+        }
+        self.tracks.iter().filter_map(|track| track.next(now)).min()
     }
 }
 
-/// What lists only refer to: how far things have moved, and what is on
-/// surfaces.
+/// What lists only refer to: how far things have moved, how groups look, and
+/// what is on surfaces.
 #[derive(Clone, Default)]
 pub struct Moment {
     shifts: HashMap<usize, [f32; 2]>,
+    looks: HashMap<u64, Look>,
     surfaces: HashMap<usize, Option<Arc<Pixmap>>>,
     films: Vec<(Screen, Option<Arc<Picture>>)>,
 }
@@ -95,6 +111,9 @@ impl Moment {
             match item {
                 DisplayItem::PushShift(shift) | DisplayItem::PushUnshift(shift) => {
                     moment.shifts.insert(address(&**shift), shift.get());
+                }
+                DisplayItem::PushLive(_, live) => {
+                    moment.looks.entry(live.id).or_insert_with(|| live.get());
                 }
                 DisplayItem::Surface { surface, .. } => {
                     moment.surfaces.insert(address(&**surface), pixels(surface));
@@ -145,6 +164,17 @@ impl Moment {
         match self.films.iter().find(|(known, _)| known == screen) {
             Some((_, picture)) => picture.clone(),
             None => screen.picture(Instant::now()),
+        }
+    }
+
+    /// What an item did then.
+    pub(crate) fn item<'a>(&self, item: &'a DisplayItem) -> Cow<'a, DisplayItem> {
+        match item {
+            DisplayItem::PushLive(part, live) => match self.looks.get(&live.id) {
+                Some(look) => Cow::Owned(look.push(*part)),
+                None => item.now(),
+            },
+            _ => Cow::Borrowed(item),
         }
     }
 

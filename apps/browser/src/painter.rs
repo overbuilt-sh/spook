@@ -11,6 +11,8 @@ use spook_engine::{Ahead, Rasterizer, Scene};
 use spook_ipc::Memory;
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -19,9 +21,11 @@ const STACK: usize = 64 << 20;
 /// How long pages may take to scroll. That is a little more than a frame, so
 /// nothing is drawn twice for those that keep up.
 const PATIENCE: Duration = Duration::from_millis(20);
+/// The same while they did not even begin, as a script runs.
+const SHORT_PATIENCE: Duration = Duration::from_millis(4);
 const MAX_THREADS: usize = 6;
-/// Scenes that keep more than this are not kept in case the page gets slow.
-const HEAVY: usize = 4 << 20;
+/// How often things move that go on without their page.
+const STEP: Duration = Duration::from_micros(16_667);
 
 pub enum Job {
     /// Something new to show in a pane. The next one only comes after
@@ -35,6 +39,8 @@ pub enum Job {
     Wheel(PaneId, Turn),
     /// The page knows of the wheel until here, and still looks as it did.
     Turned(PaneId, u64),
+    /// The pane is about to show something else.
+    Rest(PaneId),
     /// A page is gone.
     Forget(TabId),
 }
@@ -67,6 +73,10 @@ struct Easel {
     /// What the wheel did that the page did not answer yet.
     turns: VecDeque<Turn>,
     guess: Option<Guess>,
+    /// When something in the shot looks different by itself.
+    next_look: Option<Instant>,
+    /// What was drawn last, while something moves by itself.
+    last: Option<Painted>,
 }
 
 /// Memory that the browser sees. Pictures are only copied there, as nobody can
@@ -139,6 +149,8 @@ struct Guess {
     until: u64,
     /// Whether it was drawn like that.
     is_shown: bool,
+    /// The first turn that moved something since then.
+    asked: Option<Instant>,
 }
 
 impl Easel {
@@ -169,7 +181,7 @@ impl Easel {
         let Some(last) = self.turns.back() else { return false };
         if self.guess.is_none() {
             let Some(ahead) = shot.ahead.clone() else { return false };
-            self.guess = Some(Guess { ahead, until: 0, is_shown: true });
+            self.guess = Some(Guess { ahead, until: 0, is_shown: true, asked: None });
         }
         let Some(guess) = &mut self.guess else { return false };
         for Turn { at, what, .. } in self.turns.iter().filter(|turn| turn.id > guess.until) {
@@ -177,7 +189,10 @@ impl Easel {
                 Wheel::Started => guess.ahead.wheel_started(*at),
                 Wheel::Turned(x, y, by) => {
                     let ([x, y], by) = ([x, y].map(|at| at / shot.zoom), by.map(|by| by / shot.zoom));
-                    guess.is_shown &= !guess.ahead.wheel_turned(x, y, by, *at);
+                    if guess.ahead.wheel_turned(x, y, by, *at) {
+                        guess.is_shown = false;
+                        guess.asked.get_or_insert(*at);
+                    }
                 }
             }
         }
@@ -186,8 +201,8 @@ impl Easel {
     }
 
     /// When the page has taken too long for something.
-    fn due(&self) -> Option<Instant> {
-        self.next_turn().into_iter().chain(self.next_picture()).min()
+    fn due(&self, is_busy: bool) -> Option<Instant> {
+        self.next_turn(is_busy).into_iter().chain(self.next_picture()).chain(self.next_look).min()
     }
 
     /// When a film shows something else.
@@ -195,12 +210,15 @@ impl Easel {
         self.shot.as_ref()?.scene.moment.next_picture(Instant::now())
     }
 
-    fn next_turn(&self) -> Option<Instant> {
+    /// When to follow the wheel without the page, which is busy if it did not
+    /// begin to look at what the user did.
+    fn next_turn(&self, is_busy: bool) -> Option<Instant> {
         let known = self.guess.as_ref().map_or(0, |guess| guess.until);
         self.shot.as_ref()?.ahead.as_ref()?;
         let next = self.turns.iter().find(|turn| turn.id > known)?;
         // Once it is late, there is no use in waiting for it again.
-        Some(if self.guess.is_some() { next.at } else { next.at + PATIENCE })
+        let patience = if is_busy { SHORT_PATIENCE } else { PATIENCE };
+        Some(if self.guess.is_some() { next.at } else { next.at + patience })
     }
 
     fn has_room(&self) -> bool {
@@ -213,6 +231,8 @@ struct Painter {
     easels: HashMap<PaneId, Easel>,
     pages: Sender<Order>,
     outbox: Sender<Told>,
+    /// Whether the user did something that the pages did not look at yet.
+    is_awaited: Arc<AtomicBool>,
 }
 
 /// How many threads draw at once. Pages and the system need some room as well.
@@ -225,9 +245,10 @@ pub fn start(
     rasterizer: Rasterizer,
     pages: Sender<Order>,
     outbox: Sender<Told>,
+    is_awaited: Arc<AtomicBool>,
 ) -> std::io::Result<Sender<Job>> {
     let (jobs, inbox) = channel();
-    let painter = Painter { rasterizer, easels: HashMap::new(), pages, outbox };
+    let painter = Painter { rasterizer, easels: HashMap::new(), pages, outbox, is_awaited };
     std::thread::Builder::new()
         .name("painter".into())
         .stack_size(STACK)
@@ -240,7 +261,9 @@ impl Painter {
         // Ends when both the window and the pages are gone.
         loop {
             // Without memory for it, a frame waits for the window.
-            let due = self.easels.values().filter(|easel| easel.has_room()).filter_map(Easel::due).min();
+            let is_busy = self.is_awaited.load(Ordering::Relaxed);
+            let ready = self.easels.values().filter(|easel| easel.has_room());
+            let due = ready.filter_map(|easel| easel.due(is_busy)).min();
             let first = match due {
                 None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 Some(due) => inbox.recv_timeout(due.saturating_duration_since(Instant::now())),
@@ -279,13 +302,19 @@ impl Painter {
             }
             Job::Wheel(pane, turn) => self.easels.entry(pane).or_default().turns.push_back(turn),
             Job::Turned(pane, until) => self.easels.entry(pane).or_default().turned(until),
+            Job::Rest(pane) => {
+                if let Some(easel) = self.easels.get_mut(&pane) {
+                    (easel.next_look, easel.last) = (None, None);
+                    easel.shot.iter_mut().for_each(|shot| shot.scene.tracks.clear());
+                }
+            }
             Job::Forget(tab) => {
                 let of_tab = |easel: &Easel| easel.shot.as_ref().is_some_and(|shot| shot.tab == tab);
                 for (pane, easel) in self.easels.iter_mut().filter(|(_, easel)| of_tab(easel)) {
                     if easel.is_new {
                         let _ = self.pages.send(Order::Taken(*pane));
                     }
-                    (easel.shot, easel.is_new, easel.guess) = (None, false, None);
+                    (easel.shot, easel.is_new, easel.guess, easel.next_look) = (None, false, None, None);
                     easel.turns.clear();
                     easel.painted = None;
                 }
@@ -298,29 +327,49 @@ impl Painter {
         if !easel.has_room() {
             return;
         }
-        if easel.next_turn().is_some_and(|due| due <= Instant::now()) {
+        let now = Instant::now();
+        let is_busy = self.is_awaited.load(Ordering::Relaxed);
+        if easel.next_turn(is_busy).is_some_and(|due| due <= now) {
             easel.guess();
         }
+        let is_due = easel.next_look.is_some_and(|next| next <= now);
         let is_moved = easel.guess.as_ref().is_some_and(|guess| !guess.is_shown);
-        let plays = easel.shot.as_mut().is_some_and(|shot| shot.scene.moment.play(Instant::now()));
-        let is_moved = is_moved || plays;
-        let Some(shot) = easel.shot.as_mut().filter(|_| easel.is_new || is_moved) else { return };
-        if std::mem::take(&mut easel.is_new) {
+        let has_other_picture = easel.shot.as_mut().is_some_and(|shot| shot.scene.moment.play(now));
+        let is_moved = is_moved || has_other_picture;
+        let Some(shot) = easel.shot.as_mut().filter(|_| easel.is_new || is_moved || is_due) else { return };
+        let is_new = std::mem::take(&mut easel.is_new);
+        if is_new {
             // These only fail once nobody is left to tell.
             let _ = self.pages.send(Order::Taken(pane));
         }
+        let mut asked = shot.asked.take();
         if let Some(guess) = &mut easel.guess {
+            asked = asked.or(guess.asked.take().map(Asked::ahead));
             guess.ahead.apply(&mut shot.scene);
             guess.is_shown = true;
         } else if let Some(ahead) = &mut shot.ahead {
             // An earlier guess may have been wrong.
             ahead.apply(&mut shot.scene);
         }
-        let (tab, area, asked) = (shot.tab, shot.area, shot.asked.take());
-        let (width, height) = area.pixels();
+        // However late it is, this goes to where things are by now. A page that
+        // is awake has the next frame ready by itself.
+        let next = shot.scene.play(now);
+        // Steps are even although each is drawn a little late, unless one was missed.
+        let last = easel.next_look.filter(|last| *last <= now && now < *last + STEP);
+        let soonest = if is_new { now + PATIENCE } else { last.unwrap_or(now) + STEP };
+        easel.next_look = next.map(|next| next.max(soonest));
+        let (width, height) = shot.area.pixels();
+        let is_seen = |old: &Painted| {
+            (old.scale, old.size) != (shot.scale, (width, height))
+                || !Rasterizer::is_same(&old.scene, &shot.scene, [width, height], shot.scale)
+        };
+        if is_due && !is_new && !is_moved && !easel.last.as_ref().is_none_or(is_seen) {
+            return;
+        }
+        let (tab, area) = (shot.tab, shot.area);
         let Some(canvas) = easel.canvas.as_mut().filter(|canvas| canvas.size == (width, height)) else {
             // The page was told of another size, and will come with that.
-            easel.shot = None;
+            (easel.shot, easel.next_look) = (None, None);
             return;
         };
         let rasterizer = &mut self.rasterizer;
@@ -336,14 +385,20 @@ impl Painter {
         let start = Instant::now();
         let is_broken = catch_unwind(AssertUnwindSafe(draw)).is_err();
         crate::trace::drew(start, self.rasterizer.drawn());
-        let is_heavy = shot.scene.weight() > HEAVY;
+        let is_heavy = shot.scene.is_heavy();
         if !is_broken && !is_heavy {
             let (scene, scale) = (shot.scene.clone(), shot.scale);
             easel.painted = Some(Painted { scene, scale, size: (width, height) });
         }
         let has_films = shot.scene.moment.has_films();
-        if is_broken || !has_films && (shot.ahead.is_none() || is_heavy) {
-            easel.shot = None;
+        let plays = easel.next_look.is_some();
+        easel.last = (plays && !is_broken).then(|| Painted {
+            scene: shot.scene.clone(),
+            scale: shot.scale,
+            size: (width, height),
+        });
+        if is_broken || !has_films && !plays && (shot.ahead.is_none() || is_heavy) {
+            (easel.shot, easel.next_look) = (None, None);
         }
         if is_broken {
             self.rasterizer = self.rasterizer.fresh();
@@ -396,7 +451,7 @@ mod tests {
         );
         let (red, lime, blue) = ([255, 0, 0], [0, 255, 0], [0, 0, 255]);
         let ((orders, _inbox), (outbox, told)) = (channel(), channel());
-        let jobs = start(page.rasterizer(), orders, outbox).unwrap();
+        let jobs = start(page.rasterizer(), orders, outbox, Arc::default()).unwrap();
         let memory = Memory::new(40 * 40 * 4).unwrap();
         let same = Memory::from_handle(memory.handle().try_clone_to_owned().unwrap(), memory.size()).unwrap();
         jobs.send(Job::Canvas(7, Canvas::new((40, 40), [(5, same)]))).unwrap();
@@ -439,7 +494,7 @@ mod tests {
             None,
         );
         let ((orders, _inbox), (outbox, told)) = (channel(), channel());
-        let jobs = start(page.rasterizer(), orders, outbox).unwrap();
+        let jobs = start(page.rasterizer(), orders, outbox, Arc::default()).unwrap();
         let memories: Vec<_> = (0..2).map(|_| Memory::new(40 * 40 * 4).unwrap()).collect();
         let same = |memory: &Memory| {
             Memory::from_handle(memory.handle().try_clone_to_owned().unwrap(), memory.size()).unwrap()
@@ -471,6 +526,38 @@ mod tests {
     }
 
     #[test]
+    fn boxes_move_without_their_page() {
+        let mut page = Page::new(40.0, 40.0);
+        page.load_html(
+            "<style>* { margin: 0 } p { height: 40px; background: red; animation: go 0.4s infinite step-end }
+            @keyframes go { 50% { opacity: 0 } }</style><p>",
+            None,
+        );
+        page.wait();
+        let mut shot = shot(&mut page, None);
+        let start = Instant::now();
+        while shot.scene.tracks.is_empty() && start.elapsed() < Duration::from_secs(20) {
+            page.poll();
+            shot.scene = page.played_scene(1.0);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let ((orders, _inbox), (outbox, told)) = (channel(), channel());
+        let jobs = super::start(page.rasterizer(), orders, outbox, Arc::default()).unwrap();
+        let memory = Memory::new(40 * 40 * 4).unwrap();
+        let same = Memory::from_handle(memory.handle().try_clone_to_owned().unwrap(), memory.size()).unwrap();
+        jobs.send(Job::Canvas(7, Canvas::new((40, 40), [(5, same)]))).unwrap();
+        jobs.send(Job::Show(7, shot)).unwrap();
+        let next = || next(&jobs, &memory, &told);
+        let first = next();
+        let others = [next(), next(), next()];
+        // Nothing is drawn while it looks the same.
+        assert!(others[0] != first && others[1] == first && others[2] == others[0]);
+        jobs.send(Job::Forget(1)).unwrap();
+        while told.try_recv().is_ok() {}
+        assert!(told.recv_timeout(Duration::from_millis(500)).is_err());
+    }
+
+    #[test]
     fn pages_have_time_to_answer() {
         let mut page = Page::new(40.0, 40.0);
         page.load_html("<p style='height: 900px'>", None);
@@ -478,8 +565,9 @@ mod tests {
         easel.show(*shot(&mut page, None));
         let at = Instant::now();
         easel.turns.push_back(Turn { id: 1, at, what: Wheel::Turned(9.0, 9.0, [0.0, 9.0]) });
-        assert_eq!(easel.due(), Some(at + PATIENCE));
+        assert_eq!(easel.due(false), Some(at + PATIENCE));
+        assert_eq!(easel.due(true), Some(at + SHORT_PATIENCE));
         easel.show(*shot(&mut page, Some(1)));
-        assert!(easel.due().is_none() && easel.guess.is_none());
+        assert!(easel.due(false).is_none() && easel.guess.is_none());
     }
 }

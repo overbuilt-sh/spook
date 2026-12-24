@@ -80,8 +80,11 @@ impl Longhand {
                 | Self::TextCombine
                 | Self::UnicodeBidi
                 | Self::Contain
+                | Self::ContainerType
+                | Self::ContainerName
                 | Self::WillChange
                 | Self::Custom
+                | Self::All
         )
     }
 }

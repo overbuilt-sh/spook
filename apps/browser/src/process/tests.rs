@@ -138,8 +138,8 @@ fn files_and_the_web_are_in_different_processes() {
     // A form goes to the web with all that it has, and as what it is: sent by a
     // page of somewhere else, not by the user.
     let click = |modifiers| {
-        pages.send(Order::Pressed(pane, 5.0, 35.0, 0, modifiers));
-        pages.send(Order::Released(pane, 5.0, 35.0, 0, modifiers));
+        pages.send(Order::Pressed(pane, 5.0, 35.0, 0, modifiers, Instant::now()));
+        pages.send(Order::Released(pane, 5.0, 35.0, 0, modifiers, Instant::now()));
     };
     click(Modifiers::default());
     titled(&pages, tab, "web");
@@ -199,8 +199,8 @@ fn spaces_never_share_a_process() {
         pages.send(Order::Show(pane, Some(tab)));
         pages.send(Order::Navigate(tab, url, 2));
         titled(&pages, tab, "opens");
-        pages.send(Order::Pressed(pane, 5.0, 35.0, 0, Modifiers::default()));
-        pages.send(Order::Released(pane, 5.0, 35.0, 0, Modifiers::default()));
+        pages.send(Order::Pressed(pane, 5.0, 35.0, 0, Modifiers::default(), Instant::now()));
+        pages.send(Order::Released(pane, 5.0, 35.0, 0, Modifiers::default(), Instant::now()));
         let opened =
             |news| if let News::Opened { opener, tab, .. } = news { Some((opener, tab)) } else { None };
         let (opener, new) = wait_for(&pages, opened);
@@ -318,8 +318,8 @@ fn films_are_heard() {
     pages.send(Order::Navigate(tab, Url::from_file_path(path.join("film.html")).unwrap(), 2));
     titled(&pages, tab, "film");
     assert!(mixer.is_silent());
-    pages.send(Order::Pressed(pane, 5.0, 35.0, 0, Modifiers::default()));
-    pages.send(Order::Released(pane, 5.0, 35.0, 0, Modifiers::default()));
+    pages.send(Order::Pressed(pane, 5.0, 35.0, 0, Modifiers::default(), Instant::now()));
+    pages.send(Order::Released(pane, 5.0, 35.0, 0, Modifiers::default(), Instant::now()));
     begins.recv_timeout(LIMIT).unwrap();
     let (start, mut at, mut heard) = (Instant::now(), Duration::ZERO, 0);
     // As a sound card does it, until nothing plays any more.

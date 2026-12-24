@@ -67,6 +67,11 @@ const PAUSE: Duration = Duration::from_secs(1);
 const LOOK: Duration = Duration::from_millis(100);
 /// How long scripts wait until what the user did shows.
 const ANSWER: Duration = Duration::from_millis(16);
+/// How long the user does nothing before pages are tidied up, and the time from
+/// one to the next. All pages share a thread, so while a hidden one is tidied up
+/// the others have to wait as well.
+const UNUSED: Duration = Duration::from_secs(10);
+const TIDY_PAUSE: Duration = Duration::from_secs(1);
 /// Pages with deep trees need more than threads usually get.
 pub const STACK: usize = 256 << 20;
 /// How long what serves pages may take to notice that they are gone.
@@ -130,10 +135,11 @@ pub enum Order {
     Listen(bool),
     /// Does something for the user with an element.
     Assist(TabId, Id, Act),
-    Moved(PaneId, f32, f32, Modifiers),
+    /// These say when that was, as pages may only hear of it later.
+    Moved(PaneId, f32, f32, Modifiers, #[serde(with = "wire::moment")] Instant),
     Left(PaneId),
-    Pressed(PaneId, f32, f32, u8, Modifiers),
-    Released(PaneId, f32, f32, u8, Modifiers),
+    Pressed(PaneId, f32, f32, u8, Modifiers, #[serde(with = "wire::moment")] Instant),
+    Released(PaneId, f32, f32, u8, Modifiers, #[serde(with = "wire::moment")] Instant),
     Wheel(PaneId, Turn, Modifiers),
     KeyPressed(PaneId, Key),
     KeyReleased(PaneId, Key),
@@ -1152,7 +1158,7 @@ pub fn host(
     first.set_mixer(speakers);
     first.set_awaited(is_awaited.clone());
     let rasterizer = first.rasterizer().on_threads(painter::threads()).for_frames();
-    let jobs = painter::start(rasterizer, own.clone(), outbox.clone())?;
+    let jobs = painter::start(rasterizer, own.clone(), outbox.clone(), is_awaited.clone())?;
     let _ = ready.send(jobs.clone());
     let host = Host {
         jobs,
@@ -1168,6 +1174,8 @@ pub fn host(
         zooms: BTreeMap::new(),
         agreed: Rc::new(RefCell::new(Agreed::new(can))),
         is_heard: false,
+        used: Instant::now(),
+        tidied: Instant::now(),
     };
     host.run(inbox);
     Ok(())
@@ -1194,6 +1202,9 @@ struct Host {
     agreed: Rc<RefCell<Agreed>>,
     /// Whether a screen reader wants to know what is in pages.
     is_heard: bool,
+    /// When the user did something last, and when a page was tidied up.
+    used: Instant,
+    tidied: Instant,
 }
 
 struct Tab {
@@ -1243,6 +1254,9 @@ struct Pane {
     is_busy: Arc<AtomicBool>,
     /// When to draw what is not drawn yet.
     due: Option<Instant>,
+    /// The display list that was given to the painter last, and how far it had
+    /// scrolled.
+    list: Option<(usize, [f32; 2])>,
 }
 
 impl Tab {
@@ -1281,6 +1295,7 @@ impl Default for Pane {
             link: None,
             mouse: None,
             look: None,
+            list: None,
             frames: Frames::new(is_busy.clone()),
             is_busy,
             due: None,
@@ -1323,6 +1338,7 @@ impl Host {
                 }
             }
             if has_input {
+                self.used = Instant::now();
                 self.answer = self.answer.or_else(|| Some(Instant::now() + ANSWER));
             }
             // What the user did shows before scripts go on.
@@ -1347,6 +1363,26 @@ impl Host {
             if let Some(round) = round {
                 round.end();
             }
+            self.tidy_up();
+        }
+    }
+
+    /// The page to tidy up next, and when. Hidden ones come first.
+    fn untidy(&self) -> Option<(TabId, Instant)> {
+        let since = (self.used + UNUSED).max(self.tidied + TIDY_PAUSE);
+        let untidy = self.tabs.iter().filter_map(|(id, tab)| Some((*id, tab.page.tidies_at()?.max(since))));
+        untidy.min_by_key(|(id, time)| (*time, self.is_shown(*id)))
+    }
+
+    /// Only one at a time, as the user may be back.
+    fn tidy_up(&mut self) {
+        if let Some((tab, _)) = self.untidy().filter(|(_, time)| *time <= Instant::now()) {
+            self.with(tab, |tab| {
+                tab.page.tidy_up();
+                // Scripts may want to hear what is gone.
+                tab.is_waiting = true;
+            });
+            self.tidied = Instant::now();
         }
     }
 
@@ -1384,7 +1420,11 @@ impl Host {
     /// The tab in a pane, and how much larger than usual it is.
     fn in_pane<T>(&mut self, pane: PaneId, run: impl FnOnce(&mut Page, f32) -> T) -> Option<T> {
         let tab = self.panes.get(&pane)?.tab?;
-        self.with(tab, |tab| run(&mut tab.page, tab.zoom))
+        self.with(tab, |tab| {
+            // Clicks go to what shows, and the painter may be further by now.
+            tab.page.catch_up();
+            run(&mut tab.page, tab.zoom)
+        })
     }
 
     fn follow(&mut self, order: Order) {
@@ -1424,6 +1464,8 @@ impl Host {
                 self.leave(pane);
                 let last = self.panes.get(&pane).and_then(|pane| pane.tab);
                 last.into_iter().chain(tab).for_each(|tab| self.unhear(tab));
+                // Nothing goes on in a page that nobody sees.
+                let _ = self.jobs.send(Job::Rest(pane));
                 let pane = self.panes.entry(pane).or_default();
                 (pane.tab, pane.is_stale, pane.cursor) = (tab, true, None);
                 self.fit(tab);
@@ -1482,25 +1524,34 @@ impl Host {
                         Act::Reveal => return tab.page.reveal_accessible(id),
                     };
                     (tab.files, tab.has_printed) = (0, false);
+                    tab.page.catch_up();
                     tab.page.assist(id, &act);
                 });
             }
-            Order::Moved(pane, x, y, modifiers) => {
+            Order::Moved(pane, x, y, modifiers, at) => {
                 if let Some(pane) = self.panes.get_mut(&pane) {
                     (pane.mouse, pane.look) = (Some((x, y, modifiers)), None);
                 }
-                self.in_pane(pane, |page, zoom| page.mouse_moved(x / zoom, y / zoom, modifiers));
+                self.in_pane(pane, |page, zoom| {
+                    let [x, y] = [x / zoom, y / zoom];
+                    page.pointed_at(at, [x, y], |page| page.mouse_moved(x, y, modifiers));
+                });
                 self.point(pane);
             }
             Order::Left(pane) => self.leave(pane),
-            Order::Pressed(pane, x, y, button, modifiers) => {
+            Order::Pressed(pane, x, y, button, modifiers, at) => {
                 self.noticed(pane);
-                self.in_pane(pane, |page, zoom| page.mouse_pressed(x / zoom, y / zoom, button, modifiers));
+                self.in_pane(pane, |page, zoom| {
+                    let [x, y] = [x / zoom, y / zoom];
+                    page.pointed_at(at, [x, y], |page| page.mouse_pressed(x, y, button, modifiers));
+                });
             }
-            Order::Released(pane, x, y, button, modifiers) => {
+            Order::Released(pane, x, y, button, modifiers, at) => {
                 let context = self.in_pane(pane, |page, zoom| {
                     let (x, y) = (x / zoom, y / zoom);
-                    page.mouse_released(x, y, button, modifiers).then(|| page.context_at(x, y))
+                    page.pointed_at(at, [x, y], |page| {
+                        page.mouse_released(x, y, button, modifiers).then(|| page.context_at(x, y))
+                    })
                 });
                 if let Some(context) = context.flatten() {
                     self.send(News::Menu(pane, (x, y), context.into()));
@@ -1515,8 +1566,10 @@ impl Host {
                 self.in_pane(pane, |page, zoom| match turn.what {
                     Wheel::Started => page.wheel_started_at(turn.at),
                     Wheel::Turned(x, y, by) => {
-                        let by = by.map(|by| by / zoom);
-                        page.wheel_turned_at(x / zoom, y / zoom, by, modifiers, turn.at);
+                        let (x, y, by) = (x / zoom, y / zoom, by.map(|by| by / zoom));
+                        page.pointed_at(turn.at, [x, y], |page| {
+                            page.wheel_turned_at(x, y, by, modifiers, turn.at);
+                        });
                     }
                 });
                 if let Some(pane) = self.panes.get_mut(&pane) {
@@ -1855,7 +1908,8 @@ impl Host {
         let hears =
             self.panes.values().filter_map(|pane| self.tabs.get(&pane.tab?).filter(|tab| tab.is_news)?.hears);
         let looks = self.panes.values().flat_map(|pane| [pane.due, pane.look]).flatten();
-        turns.chain(looks).chain(hears.filter(|_| self.is_heard)).min()
+        let tidies = self.untidy().map(|(_, time)| time);
+        turns.chain(looks).chain(hears.filter(|_| self.is_heard)).chain(tidies).min()
     }
 
     fn give_turns(&mut self) {
@@ -1980,14 +2034,18 @@ impl Host {
             let (area, turned, asked) = (pane.area, pane.turned.take(), self.asked.take());
             let scene = self.with(tab, |Tab { page, zoom, .. }| {
                 let scale = area.scale * *zoom;
-                let scene = page.scene(scale);
+                let scene = page.played_scene(scale);
                 Shot { tab, area, scale, zoom: *zoom, scene, ahead: page.ahead(), turned, asked }
             });
             let Some(pane) = self.panes.get_mut(&id) else { continue };
             pane.frames.drawn(start);
             pane.is_full = scene.is_some();
             if let Some(shot) = scene {
-                pane.look = pane.look.or_else(|| pane.mouse.map(|_| Instant::now() + LOOK));
+                // What only moves along its track would come here again and again.
+                let list = (Arc::as_ptr(&shot.scene.list).addr(), shot.scene.scroll);
+                let is_other = pane.list.replace(list) != Some(list) || shot.scene.tracks.is_empty();
+                let look = pane.mouse.filter(|_| is_other).map(|_| Instant::now() + LOOK);
+                pane.look = pane.look.or(look);
                 // This only fails along with the whole browser.
                 let _ = self.jobs.send(Job::Show(id, shot.into()));
             }
@@ -2249,7 +2307,7 @@ mod tests {
             }
             // The link can show before the script listens.
             if !is_over && color == [255, 0, 0] && title == "s" {
-                pages.send(Order::Moved(pane, 9.0, 9.0, Modifiers::default()));
+                pages.send(Order::Moved(pane, 9.0, 9.0, Modifiers::default(), Instant::now()));
                 is_over = true;
             }
         }
@@ -2265,7 +2323,7 @@ mod tests {
         pages.send(Order::Open { tab, space: FIRST, is_private: false, history: None });
         pages.send(Order::Area(pane, Area { width: 50.0, height: 50.0, scale: 1.0 }));
         pages.send(Order::Show(pane, Some(tab)));
-        pages.send(Order::Moved(pane, 9.0, 9.0, Modifiers::default()));
+        pages.send(Order::Moved(pane, 9.0, 9.0, Modifiers::default(), Instant::now()));
         // Nothing is red or lime unless the mouse is over it.
         let url = "data:text/html,<style>*{margin:0;display:block;height:90px}head{display:none}\
             a:hover{background:red}p:hover{background:lime}</style><a href=x:y></a><p></p>\
@@ -2378,8 +2436,8 @@ mod tests {
         pages.send(Order::Navigate(tab, field, 0));
         assert!(frame(&pages));
         rest(&pages);
-        pages.send(Order::Pressed(pane, 60.0, 40.0, 0, Modifiers::default()));
-        pages.send(Order::Released(pane, 60.0, 40.0, 0, Modifiers::default()));
+        pages.send(Order::Pressed(pane, 60.0, 40.0, 0, Modifiers::default(), Instant::now()));
+        pages.send(Order::Released(pane, 60.0, 40.0, 0, Modifiers::default(), Instant::now()));
         let mut letters = Vec::new();
         for _ in 0..100 {
             // The caret blinks as well.

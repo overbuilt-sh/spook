@@ -1,17 +1,20 @@
 //! Puts all that is heard at the same time together, for one sound card.
 
-use crate::clock::{Clock, RATE, Sound};
+use crate::clock::RATE;
 use crate::lock;
 use crate::resample::{Moment, Resampler};
 use std::collections::VecDeque;
-use std::ptr::addr_eq;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-/// Something to be heard.
+/// Something that makes sound.
 pub trait Source: Send + Sync {
-    /// Adds what comes next to `out`, which has [`RATE`] moments a second. The
-    /// first of them is heard at `heard`.
+    /// Adds what comes next to `out`, which has [`RATE`] moments a second, with
+    /// the left side first. The first of them is heard at `heard`, which is some
+    /// time from now and tells how long the sound card takes.
+    ///
+    /// The thread of the sound card calls this and must never wait: do not
+    /// allocate, make the sound elsewhere, and hold locks only for a moment.
     fn mix_into(&self, out: &mut [Moment], heard: Instant);
 
     /// Whether nothing comes any more.
@@ -20,9 +23,18 @@ pub trait Source: Send + Sync {
     }
 }
 
-impl Source for Clock {
-    fn mix_into(&self, out: &mut [Moment], heard: Instant) {
-        Clock::mix_into(self, out, heard);
+/// A sound for whoever has a sound card, such as that of a player.
+#[derive(Clone)]
+pub struct Sound(Arc<dyn Source>);
+
+impl Sound {
+    pub fn new(source: Arc<dyn Source>) -> Self {
+        Self(source)
+    }
+
+    /// See [`Source::mix_into`].
+    pub fn mix_into(&self, out: &mut [Moment], heard: Instant) {
+        self.0.mix_into(out, heard);
     }
 }
 
@@ -40,17 +52,12 @@ impl Mixer {
     }
 
     pub fn start(&self, sound: &Sound) {
-        let source: Arc<dyn Source> = sound.0.clone();
-        self.add(&source);
-    }
-
-    /// Plays something until it is gone or over.
-    pub fn add(&self, source: &Arc<dyn Source>) {
+        let sound = Arc::downgrade(&sound.0);
         let mut sounds = lock(&self.sounds);
-        if sounds.iter().any(|known| addr_eq(known.as_ptr(), Arc::as_ptr(source))) {
+        if sounds.iter().any(|known| std::ptr::addr_eq(known.as_ptr(), sound.as_ptr())) {
             return;
         }
-        sounds.push(Arc::downgrade(source));
+        sounds.push(sound);
         let is_first = sounds.len() == 1;
         drop(sounds);
         if is_first {
@@ -59,7 +66,7 @@ impl Mixer {
     }
 
     pub fn stop(&self, sound: &Sound) {
-        lock(&self.sounds).retain(|known| !addr_eq(known.as_ptr(), Arc::as_ptr(&sound.0)));
+        lock(&self.sounds).retain(|known| !std::ptr::addr_eq(known.as_ptr(), Arc::as_ptr(&sound.0)));
     }
 
     /// Whether nothing plays.
@@ -116,6 +123,7 @@ impl Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::Clock;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
@@ -128,7 +136,7 @@ mod tests {
             clock.use_sound(0);
             clock.add_sound(&[[volume; 2]; 9600]);
             clock.run(true, Instant::now());
-            Sound(Arc::new(clock))
+            Sound::new(Arc::new(clock))
         };
         let (low, high) = (sound(0.25), sound(0.5));
         assert!(mixer.is_silent());

@@ -2,8 +2,9 @@
 //! another one decodes pictures. Whoever has the player only gives orders.
 
 use crate::buffer::{Buffer, Range};
-use crate::clock::{Clock, RATE, Sound};
+use crate::clock::{Clock, RATE};
 use crate::codec::{Pictures, Sounds, pictures, sounds};
+use crate::mixer::Sound;
 use crate::resample::{Moment, Resampler, to_two};
 use crate::webm::{Event, Reader, Start};
 use crate::{Broken, Coded, Look, Nanos, Picture, SECOND, Track, Use, lock};
@@ -39,6 +40,9 @@ const PATIENCE: Nanos = SECOND / 2;
 const TIME: Duration = Duration::from_millis(250);
 /// How long a single step of a decoder may take.
 const LONGEST: Duration = Duration::from_secs(5);
+/// How many bytes the frames of a film may take. Files are far smaller, unless
+/// they were made to have as many frames as possible.
+const MOST: usize = 600 << 20;
 /// Threads with nothing to do look around after this.
 const IDLE: Duration = Duration::from_secs(60);
 
@@ -600,7 +604,7 @@ impl Player {
     }
 
     pub fn sound(&self) -> Sound {
-        Sound(self.shared.clock.clone())
+        Sound::new(self.shared.clock.clone())
     }
 }
 
@@ -806,11 +810,16 @@ impl Main {
         }
         let mut news = Vec::new();
         let mut needs_pictures = false;
+        let mut bytes = 0;
         let result = self.shared.change(|state| {
+            let mut result = Ok(());
             for event in events {
                 match event {
                     Event::Start(start) => {
-                        state.start(source, &start)?;
+                        result = state.start(source, &start);
+                        if result.is_err() {
+                            break;
+                        }
                         if !state.is_file {
                             news.push(News::Duration(start.duration));
                         }
@@ -834,8 +843,16 @@ impl Main {
                     Event::Cluster | Event::Index(_) => {}
                 }
             }
-            Ok(())
+            let lanes = [&mut state.pictures, &mut state.sound].into_iter().flatten();
+            for lane in lanes {
+                lane.buffer.settle();
+                bytes += lane.buffer.bytes();
+            }
+            result
         });
+        if bytes > MOST {
+            self.shared.fail(Failure::Decode(Broken("it takes too much memory")));
+        }
         news.into_iter().for_each(|news| (self.shared.tell)(news));
         if needs_pictures {
             let seeing = Seeing { shared: self.shared.clone(), decoder: None };
@@ -1001,7 +1018,12 @@ impl Main {
             };
             drop(state);
             let mut out = Vec::new();
+            // Files can claim any silence between two frames, so it comes in pieces.
+            let pause = next.as_ref().map_or(0, |frame| frame.time - hearing.track.delay);
             match next {
+                Some(_) if pause > hearing.until + SECOND => {
+                    hearing.be_silent(hearing.until + SECOND / 10, &mut out);
+                }
                 Some(frame) => hearing.decode(&frame, &mut out)?,
                 None if silence > hearing.until => {
                     hearing.be_silent(silence.min(hearing.until + SECOND / 10), &mut out);
@@ -1299,6 +1321,51 @@ mod tests {
             assert!((heard - SECOND).abs() < SECOND / 50, "the sound came at {heard}");
             // Threads can be late on busy computers, but it is never early.
             assert!((SECOND..SECOND + SECOND / 5).contains(&seen), "the picture came at {seen}");
+        }
+    }
+
+    #[test]
+    fn long_silence_takes_no_memory() {
+        use webm::id;
+        use webm::tests::{element, file, start};
+        let (mut frames, mut reader) = (Vec::new(), webm::Reader::default());
+        let mut keep = |event| {
+            if let webm::Event::Frame(frame) = event {
+                frames.push(frame);
+            }
+        };
+        reader.push(VP8, &mut keep).unwrap();
+        reader.finish(&mut keep);
+        let is_sound = |frame: &&Coded| matches!(frame.track.kind, Use::Sound { .. });
+        let sound: Vec<_> = frames.iter().filter(is_sound).collect();
+        let audio = [element(id::RATE, &48000f32.to_be_bytes()), element(id::CHANNELS, &[2])].concat();
+        let track = [
+            element(id::NUMBER, &[1]),
+            element(id::TYPE, &[2]),
+            element(id::CODEC, b"A_VORBIS"),
+            element(id::PRIVATE, &sound[0].track.private),
+            element(id::AUDIO, &audio),
+        ];
+        // The first one says that it plays for 40 years, and the other comes
+        // shortly before the end of that.
+        let years = |count: u64| count * 365 * 24 * 3600 * 1000;
+        let group = |frame: &Coded| {
+            let block = element(id::BLOCK, &[&[0x81, 0, 0, 0], &*frame.data].concat());
+            element(id::GROUP, &[block, element(id::BLOCK_LENGTH, &years(40).to_be_bytes())].concat())
+        };
+        let cluster = |time: u64, frame: &Coded| {
+            element(id::CLUSTER, &[element(id::TIME, &time.to_be_bytes()), group(frame)].concat())
+        };
+        let track = element(id::TRACK, &track.concat());
+        let bytes = file(&[start(&[track]), cluster(0, sound[0]), cluster(years(39), sound[1])]);
+        let (player, _news) = player(&bytes);
+        player.set_audible(true);
+        player.play();
+        let begin = Instant::now();
+        while player.position() < SECOND / 2 {
+            assert!(begin.elapsed() < Duration::from_secs(20), "it stands still");
+            player.sound().mix_into(&mut [[0.0; 2]; 480], Instant::now());
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 

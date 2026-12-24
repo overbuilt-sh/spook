@@ -5,6 +5,7 @@ use crate::bookmarks::{BookmarkId, Kind};
 use crate::commands::Command;
 use crate::edit::Edit;
 use crate::history::{self, Seen};
+use crate::pages::Whose;
 use crate::ui::menu::{Item, Menu};
 use crate::ui::{Html, Screen, downloads, library, start};
 use spook_engine::{SiteData, Url};
@@ -214,7 +215,12 @@ impl Browser {
             Command::Screen(screen) => self.show_screen(screen),
             Command::Forget(address) => self.space.history.borrow_mut().remove(&address),
             Command::ClearMenu => self.open_clear_menu(),
-            Command::ClearHistory(since) => self.space.history.borrow_mut().clear_since(since),
+            Command::ClearHistory(since) => {
+                self.space.history.borrow_mut().clear_since(since);
+                // They tell where the user was, too.
+                let whose = Whose::Space(self.space.id);
+                self.shared.downloads.borrow_mut().clear_since(whose, since);
+            }
             Command::MoreHistory => self.show_more_history(),
             Command::BookmarkPage => self.bookmark_page(),
             Command::EditBookmark(id) => self.edit_bookmark(id),

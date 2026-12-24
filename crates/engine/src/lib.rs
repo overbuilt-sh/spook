@@ -41,6 +41,7 @@ mod network;
 mod page;
 mod paint;
 mod parsed;
+mod playing;
 mod prefetch;
 mod profile;
 mod responsive;
@@ -55,6 +56,8 @@ mod source;
 mod svg_queries;
 mod svg_selecting;
 pub mod timing;
+mod turning;
+mod unseen;
 mod vector;
 mod view;
 mod web_fonts;
@@ -81,7 +84,7 @@ pub use spook_dom::NodeId;
 pub use spook_graphics::{Rasterizer, Scene};
 /// Where the sound of pages goes.
 pub mod media {
-    pub use spook_media::{Mixer, Moment, Output, RATE, Source};
+    pub use spook_media::{Mixer, Moment, Output, RATE, Sound, Source};
 }
 pub use spook_net::{Cookie, SameSite, Url, is_local, trace, trust_only, wire};
 pub use spook_text::font_paths;

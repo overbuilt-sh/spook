@@ -87,7 +87,8 @@ pub fn page(out: &mut Html, theme: Theme, all: &Downloads, whose: Whose) {
     out.end();
     seen.for_each(|item| row(out, item));
     if is_empty {
-        out.add("<div class=none>Files that you download show up here, until you quit Spook.</div>");
+        let until = if whose == Whose::Private { ", until you close all private windows" } else { "" };
+        out.add(&format!("<div class=none>Files that you download show up here{until}.</div>"));
     }
     out.end();
 }

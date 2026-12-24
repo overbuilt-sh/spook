@@ -17,3 +17,6 @@ replay = []
 png.workspace = true
 spook-engine.workspace = true
 spook-pdf.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tikv-jemallocator.workspace = true

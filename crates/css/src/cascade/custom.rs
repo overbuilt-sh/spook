@@ -97,7 +97,9 @@ impl Resolver<'_> {
                     Some(_) => inherited(),
                 }
             }
-            Value::Inherit | Value::Unset | Value::Revert => inherited(),
+            Value::Inherit | Value::Unset | Value::Revert | Value::RevertLayer | Value::RevertRule => {
+                inherited()
+            }
             _ => None,
         };
         self.done.insert(name.clone(), Done { tokens: tokens.clone(), cycle });
@@ -110,7 +112,10 @@ pub fn has_references(tokens: &[Token]) -> bool {
 }
 
 /// Replaces every `var()`. `None` if one has neither a value nor a fallback.
-fn substitute(tokens: &[Token], lookup: &mut dyn FnMut(&str) -> Option<Tokens>) -> Option<Vec<Token>> {
+pub(super) fn substitute(
+    tokens: &[Token],
+    lookup: &mut dyn FnMut(&str) -> Option<Tokens>,
+) -> Option<Vec<Token>> {
     let mut out = Vec::new();
     expand(Cursor::new(tokens), lookup, &mut out, 0).then_some(out)
 }

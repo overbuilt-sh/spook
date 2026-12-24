@@ -14,7 +14,7 @@ use crate::powers::Said;
 use crate::printing::{self, Purpose};
 use crate::process;
 use crate::settings::{self, Settings};
-use crate::spaces::{self, FIRST, Look, Space};
+use crate::spaces::{self, Color, FIRST, Look, Space};
 use crate::store::Store;
 use crate::tabs::{Saved, Tab, Tabs, name_of};
 use crate::trace::Asked;
@@ -68,6 +68,9 @@ const PATIENCE: Duration = Duration::from_millis(60);
 const NOTICE: Duration = Duration::from_secs(4);
 const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 const ZOOMS: [f32; 15] = [0.3, 0.5, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
+
+/// What decides how the empty window looks: its size, scale and colors.
+type Basis = ([u32; 2], u32, TitleBar, Theme, Option<Color>);
 
 /// What all windows have in common.
 pub struct Shared {
@@ -183,6 +186,7 @@ impl Shared {
             self.pages.open_space(space.id, directory.as_deref());
             self.pages.send(Order::Zooms(Whose::Space(space.id), space.sites.borrow().zooms.clone()));
             self.tell_permits(&space);
+            space.read_downloads(&store, &mut self.downloads.borrow_mut());
         }
         space
     }
@@ -425,9 +429,6 @@ pub struct Browser {
     pub seekers: Vec<Seeker>,
     pub effects: Vec<Effect>,
 }
-
-/// The size in pixels, the bits of the scale, and what else is behind it all.
-type Basis = ([u32; 2], u32, TitleBar, Theme);
 
 impl Browser {
     pub fn new(shared: Rc<Shared>, space: Rc<Space>, is_private: bool) -> Self {
@@ -1236,7 +1237,7 @@ impl Browser {
         // A page keeps the mouse for as long as a button is pressed.
         if is_over_page || self.pressed != 0 {
             let (x, y) = self.to_page(x, y);
-            self.send(Order::Moved(self.id, x, y, modifiers));
+            self.send(Order::Moved(self.id, x, y, modifiers, Instant::now()));
         } else if self.is_over_page {
             self.send(Order::Left(self.id));
         }
@@ -1335,7 +1336,7 @@ impl Browser {
             self.typing = None;
             self.pressed |= 1 << button;
             let (x, y) = self.to_page(x, y);
-            return self.send(Order::Pressed(self.id, x, y, button, modifiers));
+            return self.send(Order::Pressed(self.id, x, y, button, modifiers, Instant::now()));
         }
         if self.is_in_page(x, y) {
             let field = self.screen.id_at(x, y).and_then(|id| Field::from_id(&id));
@@ -1419,7 +1420,7 @@ impl Browser {
         if self.pressed & (1 << button) != 0 {
             self.pressed &= !(1 << button);
             let (x, y) = self.to_page(x, y);
-            return self.send(Order::Released(self.id, x, y, button, modifiers));
+            return self.send(Order::Released(self.id, x, y, button, modifiers, Instant::now()));
         }
         if button != 0 {
             return;
@@ -1603,12 +1604,13 @@ impl Browser {
         let shadow = |canvas: &mut dyn Canvas, theme: Theme, rows| {
             canvas.shadow(pane, RADIUS * scale, 7.0 * scale, theme.shadow(), rows);
         };
-        let basis = Some(([width, height], scale.to_bits(), self.title_bar, self.theme));
+        let tint = self.tint();
+        let basis = Some(([width, height], scale.to_bits(), self.title_bar, self.theme, tint));
         if self.basis.1 != basis {
             self.basis = (self.basis.0 + 1, basis);
         }
         if canvas.begin(self.basis.0) {
-            canvas.fill([0.0, 0.0, width as f32, height as f32], self.theme.chrome());
+            canvas.fill([0.0, 0.0, width as f32, height as f32], crate::ui::spaces::chrome(self.theme, tint));
             shadow(canvas, self.theme, 0..height as usize);
             canvas.frame(pane, RADIUS * scale, BORDER * scale, self.theme.border(), self.theme.pane());
             canvas.based();
@@ -1793,6 +1795,7 @@ impl Browser {
             down: self.down(),
             turn: loading.map_or(0, |since| (since.elapsed().as_millis() / 80 * 30 % 360) as u32),
             space: (!self.is_private).then_some(&space),
+            tint: self.tint(),
         };
         let html = strip::html(&look);
         self.strip.set(html, [0.0, 0.0, self.size.0, self.title_bar.height], self.scale);
@@ -1804,6 +1807,12 @@ impl Browser {
             Some(Held::Control(id)) => Some(id),
             _ => self.menu.as_ref().and_then(|(menu, _)| menu.button),
         }
+    }
+
+    /// The color that tells spaces apart, once there are some.
+    fn tint(&self) -> Option<Color> {
+        let is_one_of_many = !self.is_private && self.shared.spaces.borrow().len() > 1;
+        is_one_of_many.then(|| self.space.look.borrow().color)
     }
 
     fn draw_header(&mut self, canvas: &mut dyn Canvas) {
@@ -1828,10 +1837,11 @@ impl Browser {
         self.header.draw(canvas, Corners { top: (RADIUS - BORDER) * self.scale, bottom: 0.0 });
     }
 
-    /// Whether there are downloads, and how far they are if any goes on.
+    /// Whether there are downloads since the start, and how far they are if any
+    /// goes on.
     fn downloads_progress(&self) -> Option<Option<f32>> {
         let downloads = self.shared.downloads.borrow();
-        downloads.seen(self.whose()).next()?;
+        downloads.seen(self.whose()).find(|item| !item.is_old)?;
         let running: Vec<_> = downloads.seen(self.whose()).filter(|item| item.is_running()).collect();
         // Without a size, there is only something to see.
         let progress = running.iter().map(|item| item.progress().unwrap_or(0.5)).sum::<f32>();
@@ -1872,11 +1882,18 @@ impl Browser {
             Command::Pick(tab, option) => self.send(Order::Pick(tab, option)),
             Command::Download(url) => self.send(Order::Download(self.tabs.active().id, url)),
             Command::ToggleDownloads => self.shows_downloads = !self.shows_downloads,
-            Command::OpenDownload(id) => self.effects.extend(done(id).map(Effect::OpenFile)),
-            Command::ShowDownload(id) => self.effects.extend(done(id).map(Effect::ShowFile)),
+            Command::OpenDownload(id) | Command::ShowDownload(id) => {
+                let Some(path) = done(id) else { return };
+                if !path.try_exists().unwrap_or(true) {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    return self.say(format!("“{name}” is not there anymore"));
+                }
+                let is_open = matches!(command, Command::OpenDownload(_));
+                self.effects.push(if is_open { Effect::OpenFile(path) } else { Effect::ShowFile(path) });
+            }
             Command::StopDownload(id) => self.shared.downloads.borrow().stop(id),
             Command::ClearDownloads => {
-                self.shared.downloads.borrow_mut().clear(self.whose());
+                self.shared.downloads.borrow_mut().clear_since(self.whose(), 0);
                 self.shows_downloads = false;
             }
             command => self.run_choices(command),

@@ -92,6 +92,7 @@ input::placeholder, textarea::placeholder { color: light-dark(#757575, #a0a0a0) 
 button, input[type="submit" i], input[type="button" i], input[type="reset" i] {
   background-color: ButtonFace; color: ButtonText; text-align: center; box-sizing: border-box; cursor: default
 }
+button, input, select, textarea, meter, progress { appearance: auto }
 button { overflow: visible }
 input[type="range" i], input[type="color" i] { width: 130px }
 input[type="file" i] { border: none; padding: 0; cursor: default }

@@ -31,6 +31,8 @@ pub struct Marker<'h> {
     realms: Vec<bool>,
     /// Identifies this collection to code that can be reached many times.
     pub cycle: u32,
+    /// Whether what can be made again goes, too.
+    pub is_at_rest: bool,
 }
 
 impl<'h> Marker<'h> {
@@ -51,6 +53,7 @@ impl<'h> Marker<'h> {
             live: 0,
             realms: Vec::new(),
             cycle,
+            is_at_rest: false,
         }
     }
 

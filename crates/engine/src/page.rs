@@ -4,6 +4,7 @@ mod find;
 mod host;
 mod kept;
 mod print;
+mod rest;
 mod tabs;
 
 pub use accessible::ReadFrom;
@@ -22,6 +23,7 @@ use crate::ahead::Ahead;
 use crate::bars::{self, Bar};
 use crate::loader::{self, Content, Found, Loaded};
 use crate::network::{Network, Session, Signal};
+use crate::playing::Player;
 use crate::responsive::Screen;
 use crate::scroll::Gesture;
 use crate::services::Services;
@@ -167,6 +169,8 @@ struct Shown {
     remains: Rc<RefCell<Remains>>,
     /// Whether some of that is in its place again.
     is_filled: bool,
+    /// Whether it was tidied up since scripts made much.
+    is_tidy: bool,
 }
 
 struct Scripts {
@@ -467,7 +471,11 @@ impl Page {
     /// Starts loading `url` on behalf of the user. The current document stays
     /// until [`Self::poll`] picks up the new one.
     pub fn navigate(&mut self, url: Url) {
-        self.start(navigation_to(url), NavigationKind::New);
+        // The same address again takes the place of what is there, so that the way
+        // back does not lead to the same page: https://html.spec.whatwg.org/#navigate
+        let is_same = self.history.get(self.current).is_some_and(|entry| entry.url == url);
+        let kind = if is_same { NavigationKind::Replace } else { NavigationKind::New };
+        self.start(navigation_to(url), kind);
     }
 
     pub fn reload(&mut self) {
@@ -598,6 +606,7 @@ impl Page {
         if let Some(Dragged { view, .. }) = &self.dragged {
             view.hold();
         }
+        self.follow_tracks();
         self.shown.view.woken();
         self.shown.view.glide();
         self.session.clear_as_asked();
@@ -633,6 +642,11 @@ impl Page {
         self.settle();
         self.go_on_printing();
         self.needs_drawing()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn next_step(&self) -> Option<Instant> {
+        self.shown.view.next_step()
     }
 
     /// Whether anything changed since the page was last drawn.
@@ -1106,7 +1120,7 @@ impl Page {
     }
 
     pub fn content_height(&mut self) -> f32 {
-        self.shown.view.laid().tree.height
+        self.shown.view.settled().tree.height
     }
 
     // Input. Points are relative to the viewport.
@@ -1414,20 +1428,21 @@ impl Page {
     }
 
     /// What scrolls the last [`Self::scene`] while this page is busy. There is
-    /// none if scripts may want to keep the page from scrolling.
+    /// none if scripts may want to keep all of the page from scrolling.
     pub fn ahead(&self) -> Option<Ahead> {
-        let blocks = |scripts: &Scripts| scripts.world.may_block_wheel();
-        if self.previous.is_some() || self.shown.scripts.as_ref().is_some_and(blocks) {
+        if self.previous.is_some() {
             return None;
         }
         let view = &self.shown.view;
+        let blockers = self.shown.scripts.as_ref().map(|scripts| scripts.world.wheel_blockers());
+        let blocked = view.inside(&blockers.unwrap_or_default())?;
         let current = self.gesture.as_ref().filter(|gesture| !gesture.is_over(Instant::now()));
         let own = |(inside, node): &Target| Rc::ptr_eq(inside, view).then_some(*node);
         let gesture = match current {
             Some(gesture) => Some(gesture.map(own)?),
             None => None,
         };
-        Some(view.ahead(gesture))
+        Some(view.ahead(gesture, blocked))
     }
 
     /// Scrolls for a key: what is around the element with the focus, or around
@@ -1646,6 +1661,64 @@ impl Page {
         scene
     }
 
+    /// The same for somebody who plays its tracks. The page then sleeps while
+    /// nothing else happens. So [`Self::catch_up`] has to come before anything
+    /// else is done with it.
+    pub fn played_scene(&mut self, scale: f32) -> Scene {
+        let mut scene = self.scene(scale);
+        if self.previous.is_none() {
+            let view = &self.shown.view;
+            let has_listeners = |scripts: &Scripts| scripts.world.hears_styles.get();
+            let mut player = Player::new(self.shown.scripts.as_ref().is_some_and(has_listeners));
+            // Whoever draws this does not keep it if it is heavy.
+            player.can_play = !scene.is_heavy();
+            view.play(&mut player);
+            scene.tracks = player.tracks;
+            // Something may have come into view.
+            if let Some(next) = view.next_motion() {
+                view.wake_at(next);
+            }
+        }
+        scene
+    }
+
+    /// Brings animations to where they are by now, if they went on without the
+    /// page.
+    pub fn catch_up(&mut self) {
+        if self.follow_tracks() {
+            self.signal.wake();
+        }
+    }
+
+    /// Does something about a point where the user pointed at some time. By
+    /// now things may be elsewhere, but the user meant what showed there.
+    pub fn pointed_at<T>(&mut self, at: Instant, [x, y]: [f32; 2], run: impl FnOnce(&mut Self) -> T) -> T {
+        self.catch_up();
+        self.shown.view.see(Some((at, [x, y])));
+        let result = run(self);
+        self.shown.view.see(None);
+        result
+    }
+
+    /// Returns whether there was anything to do.
+    fn follow_tracks(&mut self) -> bool {
+        let Shown { id, scripts, view, last_frame, .. } = &mut self.shown;
+        if self.previous.is_some() || !view.is_behind() {
+            return false;
+        }
+        match scripts {
+            Some(Scripts { vm, world }) if !world.is_stopped() => {
+                measure(Stage::Script, || world.run_frame(vm));
+                view.start_motion(world.is_complete());
+                *last_frame = Some((Instant::now(), (*id, view.stamp())));
+                self.follow();
+                self.settle();
+            }
+            _ => view.advance_alone(),
+        }
+        true
+    }
+
     /// Draws scenes of this page and its siblings, on any thread.
     pub fn rasterizer(&self) -> Rasterizer {
         Rasterizer::new(self.fonts.glyphs())
@@ -1679,6 +1752,7 @@ impl Shown {
             last_frame: None,
             remains: Rc::default(),
             is_filled: false,
+            is_tidy: false,
         };
         shown.update();
         shown

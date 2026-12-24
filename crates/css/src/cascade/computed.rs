@@ -1,7 +1,10 @@
+use super::PARTS;
 use super::Viewport;
 use super::custom::{self, CustomProperties, Substitutions};
 use super::effects::Overlay;
+use super::rollback::{self, Cascaded, Whole};
 use crate::corners::fit_corners;
+use crate::selectors::PseudoElement;
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
 use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
@@ -9,6 +12,7 @@ use crate::values::calc::with_signs;
 use crate::values::clamp::{Continue, LineClamp};
 use crate::values::columns::{Breaks, ColumnStyle, TogetherLines};
 use crate::values::contain::{Containment, ContentVisibility};
+use crate::values::container::{ContainerNames, ContainerType};
 use crate::values::content::{Content, ContentItem, GeneratedStyle, Quotes};
 use crate::values::decoration::{AppliedDecoration, Lines, TextDecoration, Thickness};
 use crate::values::filter::{BlendMode, Filter};
@@ -33,6 +37,7 @@ use crate::values::{
     VerticalAlign, WhiteSpace, WhiteSpaceTrim, WritingMode, parse_property, placed_name,
 };
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -206,6 +211,8 @@ pub struct ComputedStyle {
     vertical_box: bool,
     contain: Containment,
     pub(super) content_visibility: ContentVisibility,
+    pub container_type: ContainerType,
+    pub container_name: ContainerNames,
     /// The width and height of the content if it does not count.
     pub contain_intrinsic: [Option<f32>; 2],
     pub will_change: WillChange,
@@ -363,7 +370,7 @@ impl Default for ComputedStyle {
             color_scheme: ColorScheme::default(),
             dark: false,
             cursor: MouseCursor::Auto,
-            appearance: true,
+            appearance: false,
             field_sizing_content: false,
             interpolate_size: false,
             decorations: None,
@@ -414,6 +421,8 @@ impl Default for ComputedStyle {
             vertical_box: false,
             contain: Containment::default(),
             content_visibility: ContentVisibility::default(),
+            container_type: ContainerType::default(),
+            container_name: None,
             contain_intrinsic: [None; 2],
             will_change: WillChange::default(),
             margin: Edges::all(Size::Fixed(LengthPercentage::ZERO)),
@@ -491,6 +500,8 @@ struct Context<'a> {
     root: Option<&'a ComputedStyle>,
     viewport: Viewport,
     is_vertical: bool,
+    /// The size of containers. Without this it is that of the window.
+    containers: Option<&'a dyn Fn() -> [f32; 2]>,
 }
 
 impl Context<'_> {
@@ -538,6 +549,10 @@ impl Context<'_> {
             Length::Vb(n) => n * if self.is_vertical { width } else { height } / 100.0,
             Length::Vmin(n) => n * width.min(height) / 100.0,
             Length::Vmax(n) => n * width.max(height) / 100.0,
+            Length::Container(n, unit) => {
+                let size = self.containers.map_or([width, height], |size| size().map(|n| n * self.zoom));
+                n * unit.of(size, self.is_vertical) / 100.0
+            }
             Length::Percent(n) => return LengthPercentage::Percent(n),
             Length::Calc(ref calc) => {
                 let calc = calc.map(&|leaf| match self.length(leaf, font_size) {
@@ -559,6 +574,69 @@ fn initial_columns(zoom: f32) -> ColumnStyle {
     let mut columns = ColumnStyle::default();
     columns.rule.width *= zoom;
     columns
+}
+
+impl Longhand {
+    /// Whether elements take this from the one around them.
+    pub(super) fn is_inherited(self) -> bool {
+        matches!(
+            self,
+            Self::Color
+                | Self::Direction
+                | Self::FontSize
+                | Self::FontWeight
+                | Self::FontStyle
+                | Self::FontFamily
+                | Self::FontStretch
+                | Self::FontFeatures(_)
+                | Self::FontVariations
+                | Self::FontPalette
+                | Self::FontLanguage
+                | Self::FontSynthesis(_)
+                | Self::LineHeight
+                | Self::TextAlign
+                | Self::WhiteSpaceCollapse
+                | Self::TextWrapMode
+                | Self::TextWrapStyle
+                | Self::LetterSpacing
+                | Self::WordSpacing
+                | Self::TextTransform
+                | Self::MathStyle
+                | Self::MathShift
+                | Self::MathDepth
+                | Self::TabSize
+                | Self::OverflowWrap
+                | Self::WordBreak
+                | Self::LineBreak
+                | Self::Hyphens
+                | Self::HyphenateCharacter
+                | Self::TextJustify
+                | Self::TextAlignLast
+                | Self::ListStyle
+                | Self::ListInside
+                | Self::BorderCollapse
+                | Self::BorderSpacing
+                | Self::CaptionSide
+                | Self::EmptyCells
+                | Self::ListImage
+                | Self::Quotes
+                | Self::Visibility
+                | Self::TextIndent
+                | Self::PointerEvents
+                | Self::UserSelect
+                | Self::ColorScheme
+                | Self::Cursor
+                | Self::TextShadow
+                | Self::UnderlineOffset
+                | Self::UnderlinePosition
+                | Self::SkipInk
+                | Self::WritingMode
+                | Self::TextOrientation
+                | Self::TextCombine
+                | Self::TextBoxEdge
+                | Self::Scroll(ScrollPart::BarColor)
+        ) || matches!(self, Self::Svg(property) if property.is_inherited())
+    }
 }
 
 impl ComputedStyle {
@@ -652,6 +730,54 @@ impl ComputedStyle {
         like == *other && parts(self).into_iter().zip(parts(other)).all(is_same)
     }
 
+    /// What of an element and its pseudo-elements has another transform, opacity
+    /// or filters, if nothing else is different. These can change without
+    /// another layout or display list.
+    pub fn turned_parts(&self, other: &Self) -> Option<Vec<Option<PseudoElement>>> {
+        let mut turned = Vec::new();
+        let part = |style: &Self, part| style.parts.as_deref().and_then(|parts| parts.get(part).cloned());
+        for name in PARTS {
+            match (part(self, name), part(other, name)) {
+                (None, None) => {}
+                (Some(old), Some(new)) if Rc::ptr_eq(&old, &new) || old == new => {}
+                (Some(old), Some(new)) if old.is_only_turned(&new) => turned.push(Some(name)),
+                _ => return None,
+            }
+        }
+        let look = |style: &Self| (style.opacity, style.transform.clone(), style.filters.clone());
+        if look(self) == look(other) {
+            let mut like = self.clone();
+            like.custom.clone_from(&other.custom);
+            like.parts.clone_from(&other.parts);
+            return (like == *other).then_some(turned);
+        }
+        turned.push(None);
+        self.is_only_turned(other).then_some(turned)
+    }
+
+    /// The same without pseudo-elements.
+    pub fn is_only_turned(&self, other: &Self) -> bool {
+        let is_simple = |style: &Self| {
+            let mut filters = style.filters.iter().flat_map(|filters| filters.iter());
+            // Those made of elements need more than a list.
+            !filters.any(|filter| matches!(filter, Filter::Reference(_)))
+        };
+        let group = |style: &Self| {
+            let roots = [style.is_stacking_context(), style.is_backdrop_root(), style.contains_fixed()];
+            (style.transform.is_some(), style.filters.is_some(), roots)
+        };
+        if self.is_root || group(self) != group(other) || !is_simple(self) || !is_simple(other) {
+            return false;
+        }
+        let mut like = self.clone();
+        like.opacity = other.opacity;
+        like.transform.clone_from(&other.transform);
+        like.filters.clone_from(&other.filters);
+        like.custom.clone_from(&other.custom);
+        like.parts.clone_from(&other.parts);
+        like == *other
+    }
+
     /// Whether children that only inherit what everything does look the same
     /// in both.
     pub(super) fn passes_on_same(&self, other: &Self) -> bool {
@@ -660,10 +786,9 @@ impl ComputedStyle {
             && Self::inheriting(self) == Self::inheriting(other)
     }
 
-    /// `declarations` must be in ascending order of precedence.
     /// `root` is `None` when computing the root element itself.
     pub(crate) fn compute(
-        declarations: &[&Declaration],
+        cascaded: Cascaded,
         parent: &Self,
         root: Option<&Self>,
         viewport: Viewport,
@@ -671,6 +796,18 @@ impl ComputedStyle {
         units: FontUnits,
         overlay: Option<&Overlay>,
     ) -> Self {
+        let Cascaded { mut declarations, keys, containers } = cascaded;
+        let whole = OnceCell::new();
+        // Where the declarations were, if some are gone.
+        let settled: Vec<(usize, &Declaration)>;
+        let settled_refs: Vec<&Declaration>;
+        let mut places: Option<&[(usize, &Declaration)]> = None;
+        if declarations.iter().any(|d| rollback::is_special(d)) {
+            let all: Vec<_> = declarations.iter().copied().enumerate().collect();
+            settled = rollback::settle(&all, keys, whole.get_or_init(Whole::get));
+            settled_refs = settled.iter().map(|(_, d)| *d).collect();
+            (declarations, places) = (&settled_refs, Some(&settled[..]));
+        }
         let mut style = Self::inheriting(parent);
         style.flex.justify_items = legacy(parent);
         style.custom = custom::compute(declarations, &parent.custom);
@@ -705,6 +842,7 @@ impl ComputedStyle {
                     root,
                     viewport,
                     is_vertical: parent.writing.is_vertical(),
+                    containers,
                 };
                 signed = context.signed(unparsed, Longhand::Zoom, parent.font_size);
                 value = &signed;
@@ -740,11 +878,18 @@ impl ComputedStyle {
         }
         let resolved: Vec<_>;
         let substituted: Vec<_>;
-        let mut declarations = declarations;
         if declarations.iter().any(|d| matches!(d.value, Value::Unparsed(_))) {
             resolved =
                 declarations.iter().map(|d| substitutions.resolve(d, &style.custom, style.dark)).collect();
-            substituted = resolved.iter().map(|d| &**d).collect();
+            // Only now some may turn out to go back.
+            substituted = if resolved.iter().any(|d| rollback::is_special(d)) {
+                let place = |at: usize| places.map_or(at, |places| places[at].0);
+                let all: Vec<_> = resolved.iter().enumerate().map(|(at, d)| (place(at), &**d)).collect();
+                let settled = rollback::settle(&all, keys, whole.get_or_init(Whole::get));
+                settled.into_iter().map(|(_, d)| d).collect()
+            } else {
+                resolved.iter().map(|d| &**d).collect()
+            };
             declarations = &substituted;
         }
         let mut context = Context {
@@ -757,6 +902,7 @@ impl ComputedStyle {
             root,
             viewport,
             is_vertical: false,
+            containers,
         };
         let mirrored: Vec<_>;
         let mirrored_refs: Vec<_>;
@@ -1008,17 +1154,20 @@ impl ComputedStyle {
             root: None,
             viewport,
             is_vertical: self.writing.is_vertical(),
+            containers: None,
         };
         Some(context.length(length, self.font_size))
     }
 
-    /// The pixels of a length in the rules for a page, whose style this is.
-    pub(super) fn length_in_page(
+    /// The pixels of a length in the rules for a page or a container, whose
+    /// style this is.
+    pub(super) fn own_length(
         &self,
         length: &Length,
         root_font_size: f32,
         viewport: Viewport,
         units: FontUnits,
+        containers: Option<&dyn Fn() -> [f32; 2]>,
     ) -> f32 {
         let context = Context {
             parent: self,
@@ -1030,6 +1179,7 @@ impl ComputedStyle {
             root: None,
             viewport,
             is_vertical: self.writing.is_vertical(),
+            containers,
         };
         context.length(length, self.font_size).resolve(0.0)
     }
@@ -1086,10 +1236,14 @@ impl ComputedStyle {
     }
 
     fn declared_containment(&self) -> Containment {
-        match self.content_visibility {
-            ContentVisibility::Visible => self.contain,
-            value => self.contain.and(value.containment()),
+        let mut contain = self.contain;
+        if self.content_visibility != ContentVisibility::Visible {
+            contain = contain.and(self.content_visibility.containment());
         }
+        if self.container_type != ContainerType::Normal {
+            contain = contain.and(self.container_type.containment());
+        }
+        contain
     }
 
     /// Whether `body` keeps its background and `overflow` instead of handing
@@ -1173,7 +1327,7 @@ impl ComputedStyle {
 
     fn apply(&mut self, declaration: &Declaration, context: &Context) {
         let property = declaration.property;
-        if property == Longhand::Custom {
+        if matches!(property, Longhand::Custom | Longhand::All) {
             return;
         }
         // What is left of these waits for the size of units.
@@ -1182,70 +1336,14 @@ impl ComputedStyle {
             let value = context.signed(unparsed, property, size);
             return self.apply(&Declaration { value, ..*declaration }, context);
         }
-        let inherited = matches!(
-            property,
-            Longhand::Color
-                | Longhand::Direction
-                | Longhand::FontSize
-                | Longhand::FontWeight
-                | Longhand::FontStyle
-                | Longhand::FontFamily
-                | Longhand::FontStretch
-                | Longhand::FontFeatures(_)
-                | Longhand::FontVariations
-                | Longhand::FontPalette
-                | Longhand::FontLanguage
-                | Longhand::FontSynthesis(_)
-                | Longhand::LineHeight
-                | Longhand::TextAlign
-                | Longhand::WhiteSpaceCollapse
-                | Longhand::TextWrapMode
-                | Longhand::TextWrapStyle
-                | Longhand::LetterSpacing
-                | Longhand::WordSpacing
-                | Longhand::TextTransform
-                | Longhand::MathStyle
-                | Longhand::MathShift
-                | Longhand::MathDepth
-                | Longhand::TabSize
-                | Longhand::OverflowWrap
-                | Longhand::WordBreak
-                | Longhand::LineBreak
-                | Longhand::Hyphens
-                | Longhand::HyphenateCharacter
-                | Longhand::TextJustify
-                | Longhand::TextAlignLast
-                | Longhand::ListStyle
-                | Longhand::ListInside
-                | Longhand::BorderCollapse
-                | Longhand::BorderSpacing
-                | Longhand::CaptionSide
-                | Longhand::EmptyCells
-                | Longhand::ListImage
-                | Longhand::Quotes
-                | Longhand::Visibility
-                | Longhand::TextIndent
-                | Longhand::PointerEvents
-                | Longhand::UserSelect
-                | Longhand::ColorScheme
-                | Longhand::Cursor
-                | Longhand::TextShadow
-                | Longhand::UnderlineOffset
-                | Longhand::UnderlinePosition
-                | Longhand::SkipInk
-                | Longhand::WritingMode
-                | Longhand::TextOrientation
-                | Longhand::TextCombine
-                | Longhand::TextBoxEdge
-                | Longhand::Scroll(ScrollPart::BarColor)
-        ) || matches!(property, Longhand::Svg(property) if property.is_inherited());
+        let inherited = property.is_inherited();
         match &declaration.value {
             Value::Inherit => {
                 self.copies_parent |= !inherited;
                 self.copy(property, context.parent);
             }
-            Value::Unset | Value::Revert if inherited => self.copy(property, context.parent),
-            Value::Initial | Value::Unset | Value::Revert => {
+            Value::Unset if inherited => self.copy(property, context.parent),
+            Value::Initial | Value::Unset => {
                 let mut initial = Self {
                     color: canvas(self.dark)[1],
                     border_color: Edges::all(self.color),
@@ -1629,6 +1727,8 @@ impl ComputedStyle {
                 self.clip_path = clip.as_ref().map(compute);
             }
             (Longhand::Contain, Value::Contain(contain)) => self.contain = *contain,
+            (Longhand::ContainerType, Value::ContainerType(value)) => self.container_type = *value,
+            (Longhand::ContainerName, Value::ContainerName(names)) => self.container_name.clone_from(names),
             (Longhand::ContentVisibility, Value::ContentVisibility(value)) => {
                 self.content_visibility = *value;
             }
@@ -1929,7 +2029,7 @@ impl ComputedStyle {
             Longhand::CounterSet => self.generated_mut().set = from.generated.set.clone(),
             Longhand::Margin(side) => *self.margin.side(side) = from.margin.get(side).clone(),
             Longhand::Inset(side) => *self.inset.side(side) = from.inset.get(side).clone(),
-            Longhand::Custom => {}
+            Longhand::Custom | Longhand::All => {}
             Longhand::Svg(property) => self.svg.set(property, from.svg.get(property).cloned()),
             Longhand::Scroll(ScrollPart::BarColor) => {
                 self.scrollbar_color.clone_from(&from.scrollbar_color);
@@ -2033,6 +2133,8 @@ impl ComputedStyle {
                 self.shape_mut().threshold = from.shape.as_ref().map_or(0.0, |shape| shape.threshold);
             }
             Longhand::Contain => self.contain = from.contain,
+            Longhand::ContainerType => self.container_type = from.container_type,
+            Longhand::ContainerName => self.container_name.clone_from(&from.container_name),
             Longhand::ContentVisibility => self.content_visibility = from.content_visibility,
             Longhand::ContainIntrinsicWidth => self.contain_intrinsic[0] = from.contain_intrinsic[0],
             Longhand::ContainIntrinsicHeight => self.contain_intrinsic[1] = from.contain_intrinsic[1],

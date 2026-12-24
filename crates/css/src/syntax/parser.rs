@@ -1,7 +1,7 @@
 //! <https://drafts.csswg.org/css-syntax/#parsing>
 
 use super::condition::Condition;
-use super::{Cursor, MediaQueryList, Token, tokenize};
+use super::{ContainerQueries, Cursor, MediaQueryList, Token, tokenize};
 use crate::cascade::{Keyframe, Viewport};
 use crate::selectors::scope::ScopeRule;
 use crate::selectors::{
@@ -25,10 +25,15 @@ pub struct StyleRule {
     pub declarations: Rc<[Declaration]>,
     /// Every enclosing `@media` condition; all must match.
     pub media: Vec<Rc<MediaQueryList>>,
+    /// The same for `@container`.
+    pub containers: Vec<Rc<ContainerQueries>>,
     /// Index into [`Stylesheet::layers`].
     pub layer: Option<usize>,
     /// The innermost `@scope` around it.
     pub scope: Option<Rc<ScopeRule>>,
+    /// Whether it is only for where transitions of something new start:
+    /// <https://drafts.csswg.org/css-transitions-2/#defining-before-change-style>
+    pub is_starting: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -47,6 +52,8 @@ pub struct Stylesheet {
 /// <https://drafts.csswg.org/css-animations/#keyframes>
 #[derive(Clone, Debug)]
 pub(crate) struct KeyframesRule {
+    /// Index into [`Stylesheet::layers`].
+    pub layer: Option<usize>,
     pub media: Vec<Rc<MediaQueryList>>,
     pub name: Rc<str>,
     pub frames: Rc<[Keyframe]>,
@@ -73,18 +80,24 @@ pub(crate) struct PageDeclarations {
 
 #[derive(Clone, Debug)]
 pub(crate) struct FontPaletteRule {
+    /// Index into [`Stylesheet::layers`].
+    pub layer: Option<usize>,
     pub media: Vec<Rc<MediaQueryList>>,
     pub palette: Rc<FontPalette>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct FontFaceRule {
+    /// Index into [`Stylesheet::layers`].
+    pub layer: Option<usize>,
     pub media: Vec<Rc<MediaQueryList>>,
     pub face: Rc<FontFace>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct CounterStyleRule {
+    /// Index into [`Stylesheet::layers`].
+    pub layer: Option<usize>,
     pub media: Vec<Rc<MediaQueryList>>,
     pub name: Rc<str>,
     pub style: Rc<CounterStyle>,
@@ -113,6 +126,7 @@ impl Stylesheet {
 #[derive(Clone, Default)]
 struct Surroundings {
     media: Vec<Rc<MediaQueryList>>,
+    containers: Vec<Rc<ContainerQueries>>,
     layer: Vec<String>,
     /// The selectors of the style rule that this is in:
     /// <https://drafts.csswg.org/css-nesting/>
@@ -120,6 +134,7 @@ struct Surroundings {
     /// Whether there is a `:has()` in any of them.
     has: bool,
     scope: Option<Rc<ScopeRule>>,
+    is_starting: bool,
     depth: usize,
 }
 
@@ -173,7 +188,8 @@ impl Stylesheet {
         let selectors = around.parent.clone().unwrap_or_else(|| SelectorList::root().into());
         let layer = (!around.layer.is_empty()).then(|| self.layer(&around.layer));
         let (declarations, media, scope) = (declarations.into(), around.media.clone(), around.scope.clone());
-        self.rules.push(StyleRule { selectors, declarations, media, layer, scope });
+        let (containers, is_starting) = (around.containers.clone(), around.is_starting);
+        self.rules.push(StyleRule { selectors, declarations, media, containers, layer, scope, is_starting });
     }
 
     fn layer(&mut self, path: &[String]) -> usize {
@@ -260,6 +276,7 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                 }
                 let mut inner = Surroundings { depth: around.depth + 1, ..around.clone() };
                 let is_nested = around.parent.is_some();
+                let layer = (!around.layer.is_empty()).then(|| sheet.layer(&around.layer));
                 match name.as_str() {
                     "counter-style"
                     | "font-palette-values"
@@ -274,12 +291,19 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                     "keyframes" | "-webkit-keyframes" => {
                         if let Some(name) = keyframes_name(prelude) {
                             let (media, frames) = (inner.media, keyframes(block).into());
-                            sheet.keyframes.push(KeyframesRule { media, name, frames });
+                            sheet.keyframes.push(KeyframesRule { layer, media, name, frames });
                         }
                         continue;
                     }
                     "media" => inner.media.push(Rc::new(MediaQueryList::parse(prelude))),
+                    "container" => match ContainerQueries::parse(prelude) {
+                        Some(queries) => inner.containers.push(queries.into()),
+                        None => continue,
+                    },
                     "supports" if is_supported(prelude) => {}
+                    "starting-style" if prelude.tokens().iter().all(|token| *token == Token::Whitespace) => {
+                        inner.is_starting = true;
+                    }
                     "scope" => {
                         let Some(scope) = scope_rule(prelude, around) else { continue };
                         // `&` is its root now.
@@ -288,27 +312,27 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                     "counter-style" => {
                         if let Some((name, style)) = counter_style(prelude, block, false) {
                             let (media, style) = (inner.media, style.into());
-                            sheet.counter_styles.push(CounterStyleRule { media, name, style });
+                            sheet.counter_styles.push(CounterStyleRule { layer, media, name, style });
                         }
                         continue;
                     }
                     "font-palette-values" => {
                         if let Some(palette) = font::font_palette(prelude, block) {
                             let (media, palette) = (inner.media, palette.into());
-                            sheet.font_palettes.push(FontPaletteRule { media, palette });
+                            sheet.font_palettes.push(FontPaletteRule { layer, media, palette });
                         }
                         continue;
                     }
                     "font-face" => {
                         if let Some(face) = font::font_face(block) {
-                            sheet.font_faces.push(FontFaceRule { media: inner.media, face: face.into() });
+                            let (media, face) = (inner.media, face.into());
+                            sheet.font_faces.push(FontFaceRule { layer, media, face });
                         }
                         continue;
                     }
                     "page" => {
                         if let Some(selectors) = page_selectors(prelude) {
                             let page = page_declarations(block).into();
-                            let layer = (!inner.layer.is_empty()).then(|| sheet.layer(&inner.layer));
                             sheet.pages.push(PageRule { layer, media: inner.media, selectors, page });
                         }
                         continue;

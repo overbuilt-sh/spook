@@ -11,6 +11,8 @@ use std::sync::Arc;
 pub const MAX_PIXELS: usize = 4096 * 2304;
 /// More speakers than this are not told apart.
 pub const MAX_CHANNELS: usize = 8;
+/// Moments in a second, as in other browsers. With few, a small file is hours long.
+const RATES: std::ops::RangeInclusive<u32> = 3000..=768_000;
 
 pub trait Pictures: Send {
     /// Decodes a frame, and gives the pictures that it shows.
@@ -385,11 +387,14 @@ impl Vorbis {
         const WRONG: Broken = Broken("the start of Vorbis is broken");
         let [start, _, setup] = vorbis_headers(private).ok_or(WRONG)?;
         let start = read_header_ident(start).map_err(|_| WRONG)?;
-        if usize::from(start.audio_channels) > MAX_CHANNELS || start.audio_sample_rate == 0 {
+        if usize::from(start.audio_channels) > MAX_CHANNELS {
             return Err(Broken("there are too many speakers"));
         }
         if !has_sane_books(setup).ok_or(WRONG)? {
             return Err(Broken("the code books of Vorbis are too large"));
+        }
+        if !RATES.contains(&start.audio_sample_rate) {
+            return Err(Broken("nobody hears sound of this rate"));
         }
         let sizes = (start.blocksize_0, start.blocksize_1);
         let setup = read_header_setup(setup, start.audio_channels, sizes).map_err(|_| WRONG)?;

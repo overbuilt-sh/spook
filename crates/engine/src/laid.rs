@@ -10,6 +10,7 @@ use spook_dom::{Document, NodeId};
 use spook_layout::{Fragment, LayoutTree};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -38,7 +39,7 @@ pub struct Laid {
     pub is_print: bool,
     /// No other layout has the same.
     pub number: u64,
-    places: OnceCell<Places>,
+    places: RefCell<Option<Rc<Places>>>,
     searches: Cell<u32>,
     asked: RefCell<Asked>,
     /// Only made once somebody selects text.
@@ -55,7 +56,7 @@ impl Laid {
             movers,
             is_print: viewport.paper.is_some(),
             number,
-            places: OnceCell::new(),
+            places: RefCell::default(),
             searches: Cell::new(0),
             asked: RefCell::default(),
             texts: OnceCell::new(),
@@ -69,6 +70,13 @@ impl Laid {
         self.asked.borrow_mut().before = before.clone();
     }
 
+    /// Has everything looked for again after something was turned.
+    pub fn forget_places(&self) {
+        self.places.take();
+        self.asked.borrow_mut().found = None;
+        self.searches.set(0);
+    }
+
     pub fn texts(&self) -> &Texts {
         let find = || self.tree.root.as_ref().map(|root| Texts::of(root, &self.movers));
         self.texts.get_or_init(|| find().unwrap_or_default())
@@ -78,7 +86,7 @@ impl Laid {
     pub fn places(&self, document: &Document, node: NodeId) -> Vec<Placed> {
         let Some(root) = &self.tree.root else { return Vec::new() };
         self.note(node);
-        if self.places.get().is_none()
+        if self.places.borrow().is_none()
             && let Some(places) = self.search(root, document, node)
         {
             if is_checking() {
@@ -87,7 +95,8 @@ impl Laid {
             }
             return places;
         }
-        let places = self.places.get_or_init(|| geometry::places(root, &self.movers));
+        let find = || geometry::places(root, &self.movers).into();
+        let places = self.places.borrow_mut().get_or_insert_with(find).clone();
         places.get(&node).cloned().unwrap_or_default()
     }
 
@@ -119,6 +128,13 @@ impl Laid {
 
     pub fn place(&self, document: &Document, node: NodeId) -> Option<Placed> {
         self.places(document, node).first().copied()
+    }
+
+    /// The first piece of the box of each of these elements that has one.
+    pub fn first_places(&self, document: &Document, nodes: &[NodeId]) -> Vec<(NodeId, Placed)> {
+        let Some(root) = &self.tree.root else { return Vec::new() };
+        let around = nodes.iter().flat_map(|node| document.flat_ancestors(*node)).collect();
+        geometry::first_places(root, &self.movers, &around, nodes)
     }
 
     pub fn find(&self, document: &Document, node: NodeId) -> Option<&Fragment> {

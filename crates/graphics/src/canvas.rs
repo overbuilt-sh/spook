@@ -476,7 +476,7 @@ impl<'a> Canvas<'a> {
                 }
                 count += 1;
             };
-            match item {
+            match &*self.moment.item(item) {
                 DisplayItem::Rect { rect, .. }
                 | DisplayItem::Border { rect, .. }
                 | DisplayItem::Image { rect, .. }
@@ -521,6 +521,7 @@ impl<'a> Canvas<'a> {
                 | DisplayItem::PushClipPath { .. }
                 | DisplayItem::PushMask(_)
                 | DisplayItem::PushBlend(_)
+                | DisplayItem::PushLive(..)
                 | DisplayItem::PushOpacity(_) => transforms.push((transform, limit)),
                 DisplayItem::PushFilters(filters) => {
                     reach += filter::reach(filters, transform.sx.hypot(transform.ky));
@@ -628,6 +629,9 @@ impl<'a> Canvas<'a> {
         let Some(mut pixmap) = Pixmap::new(mask.width(), mask.height()) else { return };
         let part = |channel: u8, alpha: u16| ((u16::from(channel) * alpha + 127) / 255) as u8;
         for (pixel, cover) in pixmap.pixels_mut().iter_mut().zip(mask.data()) {
+            if *cover == 0 {
+                continue;
+            }
             let alpha = (u16::from(color.a) * u16::from(*cover) + 127) / 255;
             let [r, g, b] = [color.r, color.g, color.b].map(|channel| part(channel, alpha));
             *pixel = PremultipliedColorU8::from_rgba(r, g, b, alpha as u8).unwrap_or(*pixel);
@@ -852,7 +856,12 @@ fn put_over(
         let from = &picture.data()[(row - y) as usize * own + first..][..length];
         let start = row as usize * stride + left as usize * 4;
         let to = &mut target.data_mut()[start..][..length];
-        let pixels = to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0);
+        let (to, from) = (to.as_chunks_mut::<4>().0, from.as_chunks::<4>().0);
+        if mask.is_none() && opacity >= 1.0 {
+            mix_all(to, from);
+            continue;
+        }
+        let pixels = to.iter_mut().zip(from);
         match mask {
             None => pixels.for_each(|(to, from)| mix(to, *from, opacity)),
             Some(mask) => {
@@ -867,6 +876,33 @@ fn put_over(
             }
         }
     }
+}
+
+/// Puts premultiplied pixels over others. Several go at once, as neighbors are
+/// often all solid or all clear, and processors are good at that.
+fn mix_all(to: &mut [[u8; 4]], from: &[[u8; 4]]) {
+    let (to, last_to) = to.as_chunks_mut::<8>();
+    let (from, last_from) = from.as_chunks::<8>();
+    for (to, from) in to.iter_mut().zip(from) {
+        let (most, least) =
+            from.iter().fold((0, 255), |(most, least), pixel| (most | pixel[3], least & pixel[3]));
+        if most == 0 {
+            continue;
+        }
+        if least == 255 {
+            *to = *from;
+            continue;
+        }
+        for (to, from) in to.iter_mut().zip(from) {
+            let rest = 255 - u16::from(from[3]);
+            for (to, from) in to.iter_mut().zip(from) {
+                // The same as dividing by 255 and rounding.
+                let left = u16::from(*to) * rest + 128;
+                *to = from.saturating_add(((left + (left >> 8)) >> 8) as u8);
+            }
+        }
+    }
+    last_to.iter_mut().zip(last_from).for_each(|(to, from)| mix(to, *from, 1.0));
 }
 
 /// Puts a premultiplied pixel over another one.
@@ -912,6 +948,21 @@ fn is_angular(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_pixels_mix_like_one() {
+        for alpha in 0..=255 {
+            let from: Vec<[u8; 4]> =
+                (0..21).map(|index| [alpha / 3, alpha, (index * 5).min(alpha), alpha]).collect();
+            for color in 0..=255 {
+                let mut many = vec![[color, 255 - color, 7, color]; 21];
+                let mut one = many.clone();
+                mix_all(&mut many, &from);
+                one.iter_mut().zip(&from).for_each(|(to, from)| mix(to, *from, 1.0));
+                assert_eq!(many, one, "{alpha} over {color}");
+            }
+        }
+    }
 
     #[test]
     fn layers_mix_like_the_rasterizer() {

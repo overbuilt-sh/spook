@@ -233,7 +233,7 @@ fn callback(world: &World, id: u32, is_over: bool, get: fn(&Request) -> Value) -
         all.remove(&id);
     }
     drop(all);
-    world.timers.borrow_mut().retain(|(_, known), _| *known != timer);
+    world.timers.borrow_mut().remove(timer);
     Some(callback)
 }
 

@@ -218,7 +218,7 @@ impl Editor<'_, '_> {
 
     /// Whether something can be put into a node.
     pub fn takes_changes(&self, node: NodeId) -> bool {
-        host_of(&self.tree(), node).is_some()
+        host_of(&self.tree(), node).is_some() && !self.is(node, &["select"])
     }
 
     pub fn host_of(&self, node: NodeId) -> Option<NodeId> {
@@ -351,9 +351,11 @@ impl Editor<'_, '_> {
     /// Whether a `<br>` ends the last line of its block, so that there would be
     /// one more if something was after it.
     pub fn is_collapsed_break(&self, node: NodeId) -> bool {
-        if !self.is(node, &["br"]) {
-            return false;
-        }
+        self.is(node, &["br"]) && self.ends_line(node)
+    }
+
+    /// Whether nothing is in the line after a node.
+    pub fn ends_line(&self, node: NodeId) -> bool {
         let Some(block) = self.block_of(node) else { return false };
         let mut next = self.tree().next_outside(node);
         while let Some(node) = next.filter(|node| self.is_ancestor(block, *node)) {
@@ -620,7 +622,11 @@ pub fn host_of(document: &Document, node: NodeId) -> Option<NodeId> {
     let mut inner: Option<NodeId> = None;
     for current in std::iter::once(node).chain(document.ancestors(node)) {
         if document.is_editing_host(current) {
-            return Some(current);
+            // What there is to choose from is no text.
+            let is_choice = document
+                .element(current)
+                .is_some_and(|e| ["select", "optgroup", "option"].iter().any(|name| e.is_html(name)));
+            return (!is_choice).then_some(current);
         }
         if let Some(element) = document.element(current) {
             let is_fixed =

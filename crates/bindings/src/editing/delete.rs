@@ -2,6 +2,7 @@
 //! <https://w3c.github.io/editing/docs/execCommand/#deleting-the-selection>
 
 use super::Editor;
+use crate::dom::mutation;
 use crate::dom::range::{self, Point};
 use crate::dom::text;
 use spook_dom::NodeId;
@@ -163,7 +164,7 @@ impl Editor<'_, '_> {
             return self.around(node).map(|[_, after]| after);
         }
         let child = self.child(node, offset)?;
-        (self.length(child) != 0 && self.is_inline(child)).then_some((child, 0))
+        self.is_open(child).then_some((child, 0))
     }
 
     fn previous_equivalent(&self, (node, offset): Point) -> Option<Point> {
@@ -174,13 +175,53 @@ impl Editor<'_, '_> {
             return self.around(node).map(|[before, _]| before);
         }
         let child = self.child_before(node, offset)?;
-        (self.length(child) != 0 && self.is_inline(child)).then(|| (child, self.length(child)))
+        self.is_open(child).then(|| (child, self.length(child)))
+    }
+
+    /// Whether what a node starts with looks like it is where the node is.
+    fn is_open(&self, node: NodeId) -> bool {
+        self.length(node) != 0 && self.is_inline(node) && !self.is_object(node)
     }
 
     fn collapse(&mut self, backward: bool) {
         let (start, end) = self.ends();
-        let at = if backward { end } else { start };
+        let is_open = |point: Point| self.takes_changes(point.0);
+        let at = if (backward || !is_open(start)) && is_open(end) { end } else { start };
         self.place(at, at);
+        self.keep_line_of_host();
+    }
+
+    /// Gives an editing host in a line that is empty now a line break, if it is
+    /// all that is in the line. Nobody could write in it otherwise.
+    fn keep_line_of_host(&mut self) {
+        let (at, _) = self.ends();
+        let Some(host) = self.host_of(at.0).filter(|host| self.is_inline(*host)) else { return };
+        if self.has_visible_children(host) || !self.takes(host, "br") || !self.ends_line(host) {
+            return;
+        }
+        let mut outer = host;
+        while self.starts_line(outer) {
+            match self.parent(outer).filter(|parent| self.is_element(*parent)) {
+                Some(parent) if self.is_inline(parent) => outer = parent,
+                _ => {
+                    let line_break = self.create("br");
+                    self.append(line_break, host);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Gives the last line of a block a line break of its own if it is empty
+    /// now, as the one before it only ends the line before.
+    fn keep_last_line(&mut self) {
+        let ((node, offset), _) = self.ends();
+        let is_after_break = self.child_before(node, offset).is_some_and(|before| self.is(before, &["br"]));
+        if is_after_break && offset == self.length(node) && self.is_block(node) && self.takes_changes(node) {
+            let line_break = self.create("br");
+            self.append(line_break, node);
+            self.place((node, offset), (node, offset));
+        }
     }
 
     /// The block that a place is in, if lines can be merged into it.
@@ -232,6 +273,7 @@ impl Editor<'_, '_> {
             self.replace_text(start.0, start.1, end.1, "");
             self.canonicalize(start, false);
             self.collapse(how.backward);
+            self.keep_last_line();
             return self.restore_overrides(&looks);
         }
         if self.is_text(start.0) && self.is_editable(start.0) {
@@ -275,6 +317,7 @@ impl Editor<'_, '_> {
             self.merge(first, last);
         } else {
             self.collapse(how.backward);
+            self.keep_last_line();
         }
         self.restore_overrides(&looks);
     }
@@ -287,10 +330,17 @@ impl Editor<'_, '_> {
             self.remove(*only);
         }
         let is_break = |editor: &Self, node: Option<NodeId>| node.filter(|node| editor.is(*node, &["br"]));
+        let looks: Vec<(NodeId, String)>;
+        let is_default = self.has_default_spaces(first) || self.has_default_spaces(last);
         let values = if self.is_ancestor(first, last) {
             let mut reference = last;
             while let Some(parent) = self.parent(reference).filter(|parent| *parent != first) {
                 reference = parent;
+            }
+            // An empty line before a block is not one to go on in.
+            if self.starts_line(reference) {
+                let inner = self.first_inside(last);
+                return self.place((inner, 0), (inner, 0));
             }
             let at = (first, self.index(reference));
             self.place(at, at);
@@ -298,14 +348,9 @@ impl Editor<'_, '_> {
             if !self.is_inline(child) {
                 return;
             }
-            let mut children = vec![child];
-            let mut end = child;
-            while !self.is(end, &["br"])
-                && let Some(next) = self.next(end).filter(|next| self.is_inline(*next))
-            {
-                children.push(next);
-                end = next;
-            }
+            let children = self.take_line(child, last);
+            let Some(child) = children.first().copied() else { return self.remove_empty_block(first, last) };
+            looks = self.record_spaces(&children);
             let values = self.record_values(&children);
             while let Some(parent) = self.parent(child).filter(|parent| *parent != first) {
                 self.split_parent(&children);
@@ -330,12 +375,8 @@ impl Editor<'_, '_> {
             {
                 self.remove(line_break);
             }
-            let mut moved = Vec::new();
-            let mut next = next;
-            while let Some(node) = next.filter(|node| self.is_inline(*node)) {
-                moved.push(node);
-                next = self.next(node).filter(|_| !self.is(node, &["br"]));
-            }
+            let moved = next.map(|next| self.take_line(next, last)).unwrap_or_default();
+            looks = self.record_spaces(&moved);
             let values = self.record_values(&moved);
             for node in moved {
                 self.carry(node, first, None);
@@ -349,9 +390,16 @@ impl Editor<'_, '_> {
             {
                 self.remove(line_break);
             }
-            let children = self.children(last);
+            let children = match self.first(last).filter(|child| self.is_inline(*child)) {
+                // Other browsers only move its first line, but items as a whole.
+                Some(child) if !self.is(last, &["li", "dt", "dd"]) => self.take_line(child, last),
+                _ => self.children(last),
+            };
+            looks = self.record_spaces(&children);
             let values = self.record_values(&children);
-            self.carry_children(last, first);
+            for child in children {
+                self.carry(child, first, None);
+            }
             let mut empty = last;
             while self.first(empty).is_none()
                 && self.is_editable(empty)
@@ -364,11 +412,171 @@ impl Editor<'_, '_> {
         };
         self.merge_lists(first);
         self.restore_values(&values);
+        if !is_default {
+            self.restore_spaces(&looks);
+        }
         if self.first(first).is_none() {
             let line_break = self.create("br");
             self.append(line_break, first);
         }
         self.trim_end(first);
+    }
+
+    /// Whether nothing is in the line before a node.
+    pub fn starts_line(&self, node: NodeId) -> bool {
+        let mut before = self.previous(node);
+        while let Some(current) = before {
+            before = if self.is_block(current) || self.is(current, &["br"]) {
+                return true;
+            } else if self.is_text(current) && self.keeps_lines(current) && self.length(current) != 0 {
+                return self.text(current).ends_with('\n');
+            } else if self.is_object(current) || self.is_text(current) && self.is_visible(current) {
+                return false;
+            } else {
+                // Elements end with what is last in them.
+                self.last(current).or_else(|| {
+                    let mut outer = current;
+                    while self.previous(outer).is_none()
+                        && let Some(parent) = self.parent(outer).filter(|p| Some(*p) != self.parent(node))
+                    {
+                        outer = parent;
+                    }
+                    self.previous(outer)
+                })
+            };
+        }
+        true
+    }
+
+    /// The nodes of the line that starts with a child of a block. What comes
+    /// after its end is left behind, and the line break is removed.
+    fn take_line(&mut self, first: NodeId, block: NodeId) -> Vec<NodeId> {
+        let from = self.index(first) as usize;
+        let mut to = from;
+        let mut next = Some(first);
+        while let Some(node) = next.filter(|node| self.is_inline(*node)) {
+            if let Some(end) = self.line_end_in(node) {
+                to = self.cut_line(end, block) as usize;
+                break;
+            }
+            to += 1;
+            next = self.next(node);
+        }
+        self.children(block).into_iter().take(to).skip(from).collect()
+    }
+
+    /// The first `<br>` in a node, or the first line break in its text that
+    /// shows as one.
+    fn line_end_in(&self, node: NodeId) -> Option<Point> {
+        let all: Vec<NodeId> = {
+            let tree = self.tree();
+            std::iter::once(node).chain(tree.descendants(node)).collect()
+        };
+        all.into_iter().filter(|node| self.is_editable(*node)).find_map(|node| {
+            if self.is(node, &["br"]) {
+                return Some((node, 0));
+            }
+            let before = {
+                let tree = self.tree();
+                let text = tree.text(node)?;
+                text::length(&text[..text.find('\n')?])
+            };
+            self.keeps_lines(node).then_some((node, before))
+        })
+    }
+
+    /// Removes a line break, and cuts the elements around it in two up to a
+    /// block. Returns which child of the block is the first after it.
+    fn cut_line(&mut self, (node, offset): Point, block: NodeId) -> u32 {
+        let Some([before, after]) = self.around(node) else { return 0 };
+        let at = if !self.is_text(node) {
+            self.remove(node);
+            before
+        } else if offset == 0 {
+            self.replace_text(node, 0, 1, "");
+            if self.length(node) == 0 {
+                self.remove(node);
+            }
+            before
+        } else {
+            if offset + 1 == self.length(node) {
+                self.replace_text(node, offset, offset + 1, "");
+            } else {
+                let rest = self.split_text(node, offset);
+                self.replace_text(rest, 0, 1, "");
+            }
+            after
+        };
+        self.split_up_to(at, block).1
+    }
+
+    /// Cuts the elements around a place in two up to an ancestor, and returns
+    /// where in that the place is then. Those that are empty go.
+    pub fn split_up_to(&mut self, mut at: Point, outer: NodeId) -> Point {
+        while at.0 != outer {
+            let (element, index) = at;
+            let Some([before, after]) = self.around(element) else { break };
+            at = if self.length(element) == 0 {
+                self.remove(element);
+                before
+            } else if index == 0 {
+                before
+            } else if index == self.length(element) {
+                after
+            } else {
+                let Some(copy) = mutation::clone(self.cx, element, element, false) else { break };
+                self.set_attribute(element, "id", None);
+                self.insert(copy, before.0, Some(element));
+                for child in self.children(element).into_iter().take(index as usize) {
+                    self.carry(child, copy, None);
+                }
+                after
+            };
+        }
+        at
+    }
+
+    /// Whether what happens to white space in a block is only so because it
+    /// is a `<pre>`. Other browsers do not keep that when lines move.
+    fn has_default_spaces(&self, block: NodeId) -> bool {
+        let spaces = self.style(block, "white-space");
+        let around = self.inclusive_ancestors(block).into_iter();
+        let source = around.take_while(|node| self.style(*node, "white-space") == spaces).last();
+        source.is_some_and(|source| {
+            self.is(source, &["pre", "listing", "xmp", "plaintext"])
+                && self.own_style(source, "white-space").is_none()
+        })
+    }
+
+    fn spaces_of(&self, node: NodeId) -> Option<String> {
+        let element = if self.is_element(node) { node } else { self.parent(node)? };
+        self.style(element, "white-space")
+    }
+
+    /// What happens to white space in some nodes, for `restore_spaces`.
+    fn record_spaces(&self, nodes: &[NodeId]) -> Vec<(NodeId, String)> {
+        nodes.iter().filter_map(|node| Some((*node, self.spaces_of(*node)?))).collect()
+    }
+
+    /// Makes white space in nodes that moved do what it did before.
+    fn restore_spaces(&mut self, spaces: &[(NodeId, String)]) {
+        let (start, end) = self.ends();
+        for (node, old) in spaces {
+            let has_text = self.is_text(*node) || self.first(*node).is_some();
+            if !has_text || self.is_object(*node) || self.spaces_of(*node).as_ref() == Some(old) {
+                continue;
+            }
+            let mut styled = *node;
+            if self.is_text(*node) {
+                let Some(parent) = self.parent(*node) else { continue };
+                styled = self.create("span");
+                self.insert(styled, parent, Some(*node));
+                self.carry(*node, styled, None);
+            }
+            self.set_style(styled, "white-space", Some(old));
+        }
+        // What is typed next belongs to the line before.
+        self.place(start, end);
     }
 
     fn remove_empty_block(&mut self, outer: NodeId, block: NodeId) {

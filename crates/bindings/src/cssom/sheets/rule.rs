@@ -6,7 +6,8 @@ use super::sheet::{SheetObject, delete, insert};
 use crate::webidl::Member::{ArrayLike, Attr, Const, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_css::{
-    RuleKind, import_text, keyframe_selector_text, media_text, page_selector_text, scope_text, selector_text,
+    RuleKind, container_text, import_text, keyframe_selector_text, media_text, page_selector_text,
+    scope_text, selector_text,
 };
 use spook_js::{JsResult, Tracer, Value};
 use std::cell::Cell;
@@ -31,8 +32,10 @@ pub fn interface_name(kind: RuleKind) -> &'static str {
         RuleKind::Import => "CSSImportRule",
         RuleKind::Media => "CSSMediaRule",
         RuleKind::Supports => "CSSSupportsRule",
+        RuleKind::Container => "CSSContainerRule",
         RuleKind::Layer => "CSSLayerBlockRule",
         RuleKind::Scope => "CSSScopeRule",
+        RuleKind::StartingStyle => "CSSStartingStyleRule",
         RuleKind::LayerStatement => "CSSLayerStatementRule",
         RuleKind::FontFace => "CSSFontFaceRule",
         RuleKind::CounterStyle => "CSSCounterStyleRule",
@@ -186,6 +189,8 @@ pub const SCOPE_RULE: Interface = interface("CSSScopeRule")
     .extends("CSSGroupingRule")
     .members(&[Get("start", |cx| scope_part(cx, 0)), Get("end", |cx| scope_part(cx, 1))]);
 
+pub const STARTING_STYLE_RULE: Interface = interface("CSSStartingStyleRule").extends("CSSGroupingRule");
+
 fn scope_part(cx: &mut Cx, index: usize) -> JsResult {
     let state = cx.state::<RuleObject>()?;
     let parts = scope_text(&state.rule.prelude.borrow());
@@ -210,6 +215,42 @@ pub const SUPPORTS_RULE: Interface =
         let matches = spook_css::supports(&state.rule.prelude.borrow());
         Ok(matches.into())
     })]);
+
+pub const CONTAINER_RULE: Interface = interface("CSSContainerRule").extends("CSSConditionRule").members(&[
+    // These are only about rules with a single query.
+    Get("containerName", |cx| container_part(cx, 0)),
+    Get("containerQuery", |cx| container_part(cx, 1)),
+    Get("conditions", |cx| {
+        cx.cached("conditions", |cx| {
+            let state = cx.state::<RuleObject>()?;
+            let queries = container_text(&state.rule.prelude.borrow());
+            let mut list = Vec::new();
+            for parts in queries {
+                let object = cx.vm.new_object();
+                for (key, part) in ["name", "query"].into_iter().zip(parts) {
+                    let text = cx.vm.new_string(&part.unwrap_or_default());
+                    let key = cx.vm.key(key);
+                    cx.vm.set(object, key, text)?;
+                }
+                cx.freeze(object)?;
+                list.push(object.into());
+            }
+            let array = cx.vm.new_array(list);
+            cx.freeze(array)?;
+            Ok(array.into())
+        })
+    }),
+]);
+
+fn container_part(cx: &mut Cx, index: usize) -> JsResult {
+    let state = cx.state::<RuleObject>()?;
+    let queries = container_text(&state.rule.prelude.borrow());
+    let part = match queries.as_slice() {
+        [query] => query[index].clone(),
+        _ => None,
+    };
+    cx.new_string(&part.unwrap_or_default())
+}
 
 pub const LAYER_BLOCK_RULE: Interface =
     interface("CSSLayerBlockRule").extends("CSSGroupingRule").members(&[Get("name", prelude)]);

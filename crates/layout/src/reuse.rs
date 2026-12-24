@@ -97,6 +97,14 @@ impl Pending {
         self.moves |= self.all;
     }
 
+    /// Adds elements that only look turned so far, but whose boxes do not know.
+    pub fn add_turned(&mut self, document: &Document, nodes: impl IntoIterator<Item = NodeId>) {
+        for id in nodes {
+            self.insert(document, id);
+            self.moves = true;
+        }
+    }
+
     /// Adds all that has text in one of the fonts for which `is_other` holds.
     pub fn add_fonts(
         &mut self,

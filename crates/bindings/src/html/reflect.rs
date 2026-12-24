@@ -173,8 +173,9 @@ pub fn get(cx: &mut Cx, attribute: &'static str, kind: Reflect) -> JsResult {
         Reflect::Elements => return element_array(cx, node, attribute),
         _ => {}
     }
-    let value = mutation::attr(cx, node, attribute);
-    let value = value.as_deref();
+    let world = cx.world.clone();
+    let document = world.document.borrow();
+    let value = document.element(node).and_then(|element| element.attr(attribute));
     let number = |n: f64| Ok(n.into());
     match kind {
         Reflect::Str => cx.new_string(value.unwrap_or("")),

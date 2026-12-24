@@ -1487,21 +1487,35 @@ fn pictures_scroll_ahead_just_like_their_page() {
 }
 
 #[test]
-fn pages_that_may_stop_the_wheel_are_not_scrolled_ahead() {
+fn what_may_stop_the_wheel_is_not_scrolled_ahead() {
     let mut page = Page::new(200.0, 200.0);
     let mut can_scroll = |html: &str| {
         page.load_html(html, None);
         page.wait();
-        page.ahead().is_some()
+        let turn = |mut ahead: spook_engine::Ahead, x| {
+            ahead.wheel_turned(x, 50.0, [0.0, 20.0], std::time::Instant::now())
+        };
+        [50.0, 150.0].map(|x| page.ahead().is_some_and(|ahead| turn(ahead, x)))
     };
+    // Something as high as the page on its left side.
+    let tall = "<body style='margin: 0; height: 900px'>
+        <div id=box style='width: 100px; height: 900px'><p style='height: 500px'></p></div>";
     let listens = |options: &str| {
-        format!("{TALL}<script>box.addEventListener('wheel', e => e.preventDefault(){options})</script>")
+        format!("{tall}<script>box.addEventListener('wheel', e => e.preventDefault(){options})</script>")
     };
-    assert!(can_scroll(&listens(", { passive: true }")));
-    assert!(!can_scroll(&listens("")));
+    assert_eq!(can_scroll(&listens(", { passive: true }")), [true, true]);
+    // Only what is in the box has to wait.
+    assert_eq!(can_scroll(&listens("")), [false, true]);
     // Listeners of the whole page are passive unless they say otherwise.
-    assert!(can_scroll(&format!("{TALL}<script>addEventListener('wheel', () => 1)</script>")));
-    assert!(!can_scroll(&format!("{TALL}<script>box.onwheel = () => false</script>")));
+    let script = |script: &str| format!("{tall}<script>{script}</script>");
+    assert_eq!(can_scroll(&script("addEventListener('wheel', () => 1)")), [true, true]);
+    assert_eq!(can_scroll(&script("addEventListener('wheel', () => 1, { passive: false })")), [false, false]);
+    assert_eq!(can_scroll(&script("box.onwheel = () => false")), [false, true]);
+    // Those that are gone stop nothing.
+    assert_eq!(can_scroll(&script("box.onwheel = () => false; box.onwheel = null")), [true, true]);
+    let removed = "const no = e => e.preventDefault();
+        box.addEventListener('wheel', no); box.removeEventListener('wheel', no)";
+    assert_eq!(can_scroll(&script(removed)), [true, true]);
 }
 
 #[test]
@@ -2270,4 +2284,60 @@ fn pages_have_keys_for_what_is_in_them() {
     assert!(press(&mut page, "h") && press(&mut page, "z"));
     let labels = page.evaluate("[q.accessKeyLabel, p.accessKeyLabel].join()").unwrap();
     assert_eq!(labels, if is_mac { "⌃⌥Q," } else { "Alt+Q," });
+}
+
+#[test]
+fn pages_are_tidied_up_until_nothing_is_left_to_free() {
+    let mut page = Page::new(100.0, 100.0);
+    page.load_html("<p>text<script>let kept = [1, 2, 3]</script>", None);
+    page.wait();
+    assert!(page.tidies_at().is_some());
+    page.tidy_up();
+    assert_eq!(page.tidies_at(), None);
+    assert_eq!(page.evaluate("kept.join()").as_deref(), Ok("1,2,3"));
+    page.evaluate("for (let i = 0; i < 100000; i++) [i, { i }]; 1").unwrap();
+    page.wait();
+    assert!(page.tidies_at().is_some(), "there is new garbage");
+}
+
+#[test]
+fn moving_pages_are_not_tidied_up() {
+    let mut page = Page::new(100.0, 100.0);
+    let html = "<style>@keyframes a { to { opacity: 0 } } p { animation: a 1s infinite }</style>
+        <p>text<script>1</script>";
+    page.load_html(html, None);
+    page.run_until(Duration::from_millis(300), &mut |_| false);
+    assert_eq!(page.tidies_at(), None);
+    page.set_hidden(true);
+    assert!(page.tidies_at().is_some(), "nobody sees it move");
+}
+
+#[test]
+fn the_same_address_again_is_not_another_place_to_go_back_to() {
+    let mut page = Page::new(100.0, 100.0);
+    for name in ["one", "two", "two", "two"] {
+        page.navigate(
+            Url::parse(&format!("data:text/html,<title>{name}</title><script>1</script>")).unwrap(),
+        );
+        page.wait();
+    }
+    assert_eq!(page.evaluate("history.length").as_deref(), Ok("2"));
+    page.go_back();
+    page.wait();
+    assert_eq!(page.title(), "one");
+    assert!(!page.can_go_back());
+    page.go_forward();
+    page.wait();
+    assert_eq!(page.title(), "two");
+    assert!(!page.can_go_forward());
+}
+
+#[test]
+fn only_controls_have_an_appearance_of_their_own() {
+    let mut page = Page::new(800.0, 600.0);
+    let html = "<!doctype html><style>.bare { all: unset }</style>
+        <p></p><button></button><button class=bare></button><input type=checkbox><progress></progress>";
+    page.load_html(html, None);
+    let script = "[...document.body.children].map((e) => getComputedStyle(e).appearance).join()";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("none,auto,none,auto,auto"));
 }

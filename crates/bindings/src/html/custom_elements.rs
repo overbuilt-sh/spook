@@ -4,9 +4,9 @@ use crate::dom::mutation;
 use crate::webidl::Member::{Async, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_dom::{Namespace, NodeId, is_custom_element_name};
-use spook_js::{JsResult, ObjectId, Tracer, Value};
+use spook_js::{FastMap, FastSet, JsResult, ObjectId, Tracer, Value};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 const CALLBACKS: [&str; 5] = [
@@ -73,11 +73,14 @@ impl Definitions {
 #[derive(Default)]
 pub struct Reactions {
     /// What defines them, which stays if they move to another window.
-    custom: RefCell<HashMap<NodeId, Rc<Definition>>>,
+    custom: RefCell<FastMap<NodeId, Rc<Definition>>>,
+    /// Whether a page has elements of its own. Without, nothing has to hear of
+    /// changes.
+    is_used: Cell<bool>,
     /// Elements whose constructor threw.
-    failed: RefCell<HashSet<NodeId>>,
+    failed: RefCell<FastSet<NodeId>>,
     /// What each element has to hear.
-    queues: RefCell<HashMap<NodeId, VecDeque<Reaction>>>,
+    queues: RefCell<FastMap<NodeId, VecDeque<Reaction>>>,
     /// Elements with something in their queue: for each native that a script
     /// called, those it is responsible for. The first is for the parser.
     /// <https://html.spec.whatwg.org/multipage/custom-elements.html#custom-element-reactions-stack>
@@ -178,6 +181,7 @@ fn define(cx: &mut Cx) -> JsResult {
     let result = read_definition(cx, &name, local.as_deref().unwrap_or(&name), constructor);
     own.is_defining.set(false);
     let definition = Rc::new(result?);
+    cx.world.reactions.is_used.set(true);
     own.all.borrow_mut().push(definition.clone());
     own.by_name.borrow_mut().insert(definition.name.clone(), definition.clone());
     let document = window.document.get();
@@ -301,13 +305,19 @@ pub fn leave(cx: &mut Cx) {
 }
 
 fn call(cx: &mut Cx, node: NodeId, callback: usize, arguments: Vec<Value>) {
-    let definition = cx.world.reactions.custom.borrow().get(&node).cloned();
-    if definition.is_some_and(|d| !d.callbacks[callback].is_undefined()) {
+    let is_heard = {
+        let custom = cx.world.reactions.custom.borrow();
+        custom.get(&node).is_some_and(|definition| !definition.callbacks[callback].is_undefined())
+    };
+    if is_heard {
         enqueue(cx, node, Reaction::Call(callback, arguments));
     }
 }
 
 pub fn connected(cx: &mut Cx, node: NodeId) {
+    if !cx.world.reactions.is_used.get() {
+        return;
+    }
     if is_defined(cx, node) { call(cx, node, 0, Vec::new()) } else { try_upgrade(cx, node) }
 }
 
@@ -330,8 +340,11 @@ pub fn attribute_changed(
     old: Option<&str>,
     new: Option<&str>,
 ) {
-    let definition = cx.world.reactions.custom.borrow().get(&node).cloned();
-    if definition.is_some_and(|d| d.observed.iter().any(|name| name == local)) {
+    let is_observed = {
+        let custom = cx.world.reactions.custom.borrow();
+        custom.get(&node).is_some_and(|definition| definition.observed.iter().any(|name| name == local))
+    };
+    if is_observed {
         let arguments =
             [Some(local), old, new, namespace].map(|t| cx.nullable(t).unwrap_or(Value::Null)).to_vec();
         call(cx, node, 3, arguments);
@@ -340,6 +353,9 @@ pub fn attribute_changed(
 
 /// A clone or a parsed node came into being.
 pub fn created(cx: &mut Cx, node: NodeId) {
+    if !cx.world.reactions.is_used.get() {
+        return;
+    }
     try_upgrade(cx, node);
 }
 

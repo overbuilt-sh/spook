@@ -1,9 +1,10 @@
 //! What is under the mouse. Painting records an area for everything a point
 //! can hit, so the last one that has the point is also the one on top.
 
+use crate::geometry::invert;
 use spook_css::{Radii, is_in_corners};
 use spook_dom::NodeId;
-use spook_graphics::Shift;
+use spook_graphics::{Live, Shift};
 use std::sync::Arc;
 
 type Rect = [f32; 4];
@@ -50,6 +51,8 @@ pub enum SpaceKind {
     Fixed,
     /// Has a transform. This is the way back, from the space around it.
     Transformed { around: Option<u32>, inverse: [f32; 6] },
+    /// The same with a transform that changes.
+    Live { around: Option<u32>, live: Arc<Live> },
     /// Ends at the edges of a region.
     Clipped { around: Option<u32>, region: Region },
 }
@@ -83,6 +86,10 @@ impl Region {
             }
         }
     }
+}
+
+fn turned([a, b, c, d, e, f]: [f32; 6], [x, y]: [f32; 2]) -> [f32; 2] {
+    [a * x + c * y + e, b * x + d * y + f]
 }
 
 fn contains([x, y, width, height]: Rect, point: [f32; 2]) -> bool {
@@ -123,11 +130,13 @@ impl HitMap {
     /// The topmost thing at a point in the window. `shifts` says how far a
     /// mover moves things. `resolve` gets the node of an area, the point as
     /// seen from its corner and the link around it, and says what is there.
+    /// `turn` is the transform of a group.
     pub fn find<T>(
         &self,
         window: [f32; 2],
         scroll: [f32; 2],
         shifts: impl Fn(u32, &Shift) -> [f32; 2],
+        turn: impl Fn(&Live) -> [f32; 6],
         resolve: impl Fn(NodeId, [f32; 2], Option<u32>) -> Option<T>,
     ) -> Option<T> {
         // How far each link and those around it move things.
@@ -155,14 +164,17 @@ impl HitMap {
         for space in &self.spaces {
             points.push(match &space.kind {
                 SpaceKind::Fixed => window,
-                SpaceKind::Transformed { around, inverse: [a, b, c, d, e, f] } => {
-                    // Spaces come after those they are in.
-                    let [x, y] = point(&points, *around, space.link);
-                    [a * x + c * y + e, b * x + d * y + f]
+                // Spaces come after those they are in.
+                SpaceKind::Transformed { around, inverse } => {
+                    turned(*inverse, point(&points, *around, space.link))
+                }
+                SpaceKind::Live { around, live } => {
+                    // Nothing contains a point that is not a number.
+                    let inverse = invert(turn(live)).unwrap_or([f32::NAN; 6]);
+                    turned(inverse, point(&points, *around, space.link))
                 }
                 SpaceKind::Clipped { around, region } => {
                     let point = point(&points, *around, space.link);
-                    // Nothing contains a point that is not a number.
                     if region.contains(point) { point } else { [f32::NAN; 2] }
                 }
             });

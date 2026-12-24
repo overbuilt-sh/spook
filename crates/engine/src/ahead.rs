@@ -6,6 +6,7 @@ use spook_css::Overflow;
 use spook_css::scroll::Overscroll;
 use spook_dom::NodeId;
 use spook_graphics::Scene;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -20,6 +21,9 @@ pub struct Ahead {
     pub(crate) scroll: [f32; 2],
     /// Other documents in this one, which scroll on their own.
     pub(crate) embedded: Vec<NodeId>,
+    /// Where scripts may keep the wheel from scrolling, so that only the page
+    /// knows whether it does.
+    pub(crate) blocked: Arc<HashSet<NodeId>>,
     pub(crate) gesture: Option<Gesture<Option<NodeId>>>,
 }
 
@@ -38,9 +42,10 @@ impl Ahead {
             [x, y],
             self.scroll,
             |mover, _| shifts[mover as usize],
+            |live| live.get().transform,
             |node, _, link| Some((node, link)),
         );
-        if hit.is_some_and(|(node, _)| self.embedded.contains(&node)) {
+        if hit.is_some_and(|(node, _)| self.embedded.contains(&node) || self.blocked.contains(&node)) {
             return false;
         }
         let around = hit.and_then(|(node, link)| match movers.of_node(node) {

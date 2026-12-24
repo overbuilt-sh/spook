@@ -440,7 +440,9 @@ impl App {
         // The one before it, or the one after the first.
         let Some(next) = spaces.get(if at == 0 { 1 } else { at - 1 }) else { return };
         self.windows.iter_mut().for_each(|window| window.browser.leave(id, next.id));
-        if let Err(error) = self.shared.delete_space(id)
+        let result = self.shared.delete_space(id);
+        self.windows.iter_mut().for_each(|window| window.browser.settings_changed());
+        if let Err(error) = result
             && let Some(front) = self.front()
         {
             self.windows[front].browser.say(format!("The space could not be deleted: {error}"));
@@ -576,6 +578,7 @@ impl App {
             let away = self.windows.iter().filter_map(|window| window.browser.away_in(space.id));
             let windows = shown.chain(away).collect();
             space.save(&store, windows, is_running.then_some(crashes));
+            space.write_downloads(&store, &mut self.shared.downloads.borrow_mut());
         }
         if let Some(front) =
             self.windows.iter().find(|window| window.is_focused && !window.browser.is_private)
@@ -611,6 +614,7 @@ impl App {
     fn take_downloads(&mut self) {
         let mut downloads = self.shared.downloads.borrow_mut();
         for item in downloads.ended() {
+            self.save_at.get_or_insert_with(|| Instant::now() + SAVE_INTERVAL);
             let text = match item.status() {
                 Status::Done(path) => {
                     format!("“{}” is downloaded", path.file_name().unwrap_or_default().to_string_lossy())

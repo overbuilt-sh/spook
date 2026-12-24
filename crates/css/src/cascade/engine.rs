@@ -7,7 +7,9 @@ use super::{ComputedStyle, FontUnits, StyleInput, StyleMap, Styles};
 
 use super::CounterStyles;
 use super::computed::Parts;
+use super::containers::{Containers, Lookup};
 use super::effects::{Effect, Effects, Keyframe, Overlay};
+use super::rollback::{self, Cascaded};
 use crate::hash::{FastMap, FastSet};
 use crate::selectors::dependencies::Dependencies;
 use crate::selectors::names::{Filter, Name, Names};
@@ -17,13 +19,13 @@ use crate::selectors::{
     matches_states,
 };
 use crate::syntax::{
-    CounterStyleRule, FontFaceRule, FontPaletteRule, KeyframesRule, MediaQueryList, PageRule, Stylesheet,
-    parse_declarations, parse_stylesheet,
+    ContainerQueries, CounterStyleRule, FontFaceRule, FontPaletteRule, KeyframesRule, MediaQueryList,
+    PageRule, Stylesheet, parse_declarations, parse_stylesheet,
 };
 use crate::values::font::{FontFace, FontPalette};
-use crate::values::{Color, Declaration, Language, Longhand, Value};
+use crate::values::{Color, Declaration, Language, Longhand};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -66,8 +68,18 @@ pub(super) struct Context<'a> {
     pub units: FontUnits<'a>,
     pub shared: &'a Shared,
     pub effects: &'a FastMap<NodeId, Effects>,
+    pub containers: &'a Containers,
     /// What counts instead of what animates an element.
     pub instead: Option<&'a [Declaration]>,
+    /// Asks how something looks later on.
+    pub samples: Option<&'a Samples<'a>>,
+}
+
+/// Styles of an element or pseudo-element with other effects.
+pub(super) struct Samples<'a> {
+    pub part: Option<PseudoElement>,
+    pub effects: &'a [Vec<Effect>],
+    pub styles: RefCell<Vec<ComputedStyle>>,
 }
 
 /// Styles by all that most of them depend on: the address of the style of the
@@ -128,6 +140,7 @@ struct IndexedRule {
     around: Filter,
     declarations: Rc<[Declaration]>,
     media: Vec<Rc<MediaQueryList>>,
+    containers: Vec<Rc<ContainerQueries>>,
     scope: Option<Rc<ScopeRule>>,
     /// The element that its style sheet is in, if that has scopes.
     owner: Option<NodeId>,
@@ -138,8 +151,15 @@ struct IndexedRule {
     layer: u32,
     /// Its place among those of its tree.
     order: usize,
+    is_starting: bool,
     /// Whether its style sheet is gone.
     is_dead: bool,
+}
+
+impl IndexedRule {
+    fn applies(&self, viewport: Viewport) -> bool {
+        !self.is_dead && self.media.iter().all(|media| media.matches(viewport))
+    }
 }
 
 /// Matches rules against a document.
@@ -233,7 +253,7 @@ impl Buckets {
 /// How strong a declaration is: its origin, its tree, whether it is from an
 /// attribute, its layer, its selector, how near the root of its scope is and its
 /// place.
-type Key = (u8, u32, bool, u32, Specificity, u32, usize);
+pub(super) type Key = (u8, u32, bool, u32, Specificity, u32, usize);
 
 const UNLAYERED: u32 = u32::MAX / 2;
 
@@ -460,15 +480,34 @@ impl StyleEngine {
 
     /// Whether the media queries of each rule match.
     pub(super) fn active(&self, viewport: Viewport) -> Vec<bool> {
-        self.rules.iter().map(|r| !r.is_dead && r.media.iter().all(|m| m.matches(viewport))).collect()
+        self.rules.iter().map(|rule| !rule.is_starting && rule.applies(viewport)).collect()
+    }
+
+    /// The same along with those for something new, if there are any.
+    pub(super) fn starting(&self, viewport: Viewport) -> Option<Vec<bool>> {
+        let has_any = self.rules.iter().any(|rule| rule.is_starting && rule.applies(viewport));
+        has_any.then(|| self.rules.iter().map(|rule| rule.applies(viewport)).collect())
     }
 
     /// The rules that match an element, and those for its pseudo-elements.
-    pub(super) fn find(&self, context: &Context, id: NodeId, element: &Element, facts: &Facts) -> Matches {
+    /// Those for pseudo-elements may still be in an `@container` that is not
+    /// about these.
+    pub(super) fn find(
+        &self,
+        (context, styles): (&Context, &StyleMap),
+        id: NodeId,
+        element: &Element,
+        facts: &Facts,
+    ) -> Matches {
         let Context { document, active, .. } = *context;
+        let lookup = Lookup { context, styles, node: id, own: None };
         let mut found = Matches::default();
         let mut add = |index: u32, depth: u32, proximity: u32| {
-            let is_part = self.rules[index as usize].selector.subject.pseudo_element.is_some();
+            let rule = &self.rules[index as usize];
+            let is_part = rule.selector.subject.pseudo_element.is_some();
+            if !is_part && !rule.containers.is_empty() && !lookup.matches(&rule.containers) {
+                return;
+            }
             let list = if is_part { &mut found.parts } else { &mut found.own };
             list.push((index, depth, proximity));
         };
@@ -610,7 +649,7 @@ impl StyleEngine {
     /// without effects if there are any.
     pub(super) fn compute(
         &self,
-        context: &Context,
+        (context, styles): (&Context, &StyleMap),
         id: NodeId,
         matches: &Rc<Matches>,
         parent: &Rc<ComputedStyle>,
@@ -638,6 +677,7 @@ impl StyleEngine {
         let is_shared = animated.is_empty()
             && language.is_none()
             && effects.is_none()
+            && context.samples.is_none()
             && hints.is_empty()
             && element.style_attribute().is_none()
             && root.is_some()
@@ -662,28 +702,76 @@ impl StyleEngine {
             drawn = parent.drawn_larger();
             around = &drawn;
         }
+        // Styles that depend on a container are only for what is in the same one.
+        let asks = Cell::new(false);
+        // What does not come from declarations.
+        let settle = |style: &mut ComputedStyle, part: Option<PseudoElement>| {
+            if let Some(part) = part {
+                style.is_part = true;
+                if part == PseudoElement::Backdrop {
+                    style.lift();
+                }
+                return;
+            }
+            super::mathml::settle(style, element);
+            if let Some(language) = language {
+                style.text.language = language;
+            }
+            if is_on_top {
+                style.lift();
+            }
+        };
         let compute = |matched: &mut Vec<(Key, &Declaration)>,
+                       own: Option<&ComputedStyle>,
                        parent: &ComputedStyle,
                        root: Option<&ComputedStyle>,
-                       effects: &[Effect]| {
+                       effects: &[Effect],
+                       part: Option<PseudoElement>| {
             let mut declarations = cascade(matched);
             if is_in_svg {
                 declarations.retain(|d| d.property != Longhand::Zoom);
             }
+            let sized: Vec<_>;
+            let keys = Cell::new(&matched[..]);
+            let units_of = || {
+                asks.set(true);
+                Lookup { context, styles, node: id, own }.units()
+            };
             let style = |declarations: &[&Declaration], overlay: Option<&Overlay>| {
-                ComputedStyle::compute(declarations, parent, root, viewport, substitutions, units, overlay)
+                let cascaded = Cascaded { declarations, keys: keys.get(), containers: Some(&units_of) };
+                ComputedStyle::compute(cascaded, parent, root, viewport, substitutions, units, overlay)
             };
             let mut base = style(&declarations, None);
             // The default textarea height and rows hint size a fixed field only.
             if base.field_sizing_content && element.is_html("textarea") {
-                declarations = matched
-                    .iter()
-                    .filter_map(|(key, d)| {
-                        let rows = d.property == Longhand::Height && (key.0 == 0 || *key == weakest);
-                        (!rows).then_some(*d)
-                    })
-                    .collect();
+                let is_hint = |(key, d): &(Key, &Declaration)| {
+                    d.property == Longhand::Height && (key.0 == 0 || *key == weakest)
+                };
+                sized = matched.iter().filter(|entry| !is_hint(entry)).copied().collect();
+                declarations = sized.iter().map(|(_, d)| *d).collect();
+                keys.set(&sized);
                 base = style(&declarations, None);
+            }
+            if let Some(samples) = context.samples.filter(|samples| samples.part == part) {
+                // Styles of keyframes stay the same all the time.
+                let known: RefCell<FastMap<*const Declaration, ComputedStyle>> = RefCell::default();
+                let frame = |more: &[Declaration]| {
+                    let mut known = known.borrow_mut();
+                    let make = || {
+                        let all: Vec<&Declaration> = declarations.iter().copied().chain(more).collect();
+                        style(&all, None)
+                    };
+                    known.entry(more.as_ptr()).or_insert_with(make).clone()
+                };
+                let sample = |effects: &Vec<Effect>| {
+                    let overlay = Overlay::new(effects, &base, &declarations, &frame);
+                    let mut style = base.clone();
+                    overlay.apply(&mut style, |_| true);
+                    overlay.announce(&mut style);
+                    settle(&mut style, part);
+                    style
+                };
+                samples.styles.borrow_mut().extend(samples.effects.iter().map(sample));
             }
             if effects.is_empty() {
                 return (base, None);
@@ -692,23 +780,24 @@ impl StyleEngine {
                 let all: Vec<&Declaration> = declarations.iter().copied().chain(more).collect();
                 style(&all, None)
             });
-            (style(&declarations, Some(&overlay)), Some(base))
+            let mut animated = style(&declarations, Some(&overlay));
+            overlay.announce(&mut animated);
+            (animated, Some(base))
         };
         let own_effects = effects.map_or(&[][..], |effects| &effects.own);
-        let (mut style, mut base) = compute(&mut matched, around, root, own_effects);
-        for style in std::iter::once(&mut style).chain(&mut base) {
-            super::mathml::settle(style, element);
-            if let Some(language) = language {
-                style.text.language = language;
-            }
-            if is_on_top {
-                style.lift();
-            }
-        }
+        let (mut style, mut base) = compute(&mut matched, None, around, root, own_effects, None);
+        std::iter::once(&mut style).chain(&mut base).for_each(|style| settle(style, None));
 
         let mut parts: [Vec<(Key, &Declaration)>; PARTS.len()] = Default::default();
         for rule in &matches.parts {
-            let subject = &self.rules[rule.0 as usize].selector.subject;
+            let IndexedRule { selector: Selector { subject, .. }, containers, .. } =
+                &self.rules[rule.0 as usize];
+            if !containers.is_empty() {
+                asks.set(true);
+                if !(Lookup { context, styles, node: id, own: Some(&style) }).matches(containers) {
+                    continue;
+                }
+            }
             if let Some(part) = PARTS.iter().position(|part| subject.pseudo_element == Some(*part)) {
                 self.declarations(*rule, &mut parts[part]);
             }
@@ -718,19 +807,16 @@ impl StyleEngine {
             let mut bases: [Option<Rc<ComputedStyle>>; PARTS.len()] = Default::default();
             let styles = PARTS.iter().zip(&mut parts).zip(&mut bases).map(|((part, matched), base)| {
                 // Without content there is no box, whatever else is set.
-                let boxless = matches!(part, PseudoElement::Before | PseudoElement::After)
+                let boxless = context.instead.is_none()
+                    && matches!(part, PseudoElement::Before | PseudoElement::After)
                     && !matched.iter().any(|(_, d)| d.property == Longhand::Content);
                 if matched.is_empty() || boxless {
                     return None;
                 }
                 let effects = effects.map_or(&[][..], |effects| effects.of(*part));
-                let (mut computed, mut own) = compute(matched, &style, root, effects);
-                for style in std::iter::once(&mut computed).chain(&mut own) {
-                    style.is_part = true;
-                    if *part == PseudoElement::Backdrop {
-                        style.lift();
-                    }
-                }
+                let (mut computed, mut own) =
+                    compute(matched, Some(&style), &style, root, effects, Some(*part));
+                std::iter::once(&mut computed).chain(&mut own).for_each(|style| settle(style, Some(*part)));
                 let computed = Rc::new(computed);
                 *base = Some(own.map_or_else(|| computed.clone(), Rc::new));
                 Some(computed)
@@ -742,7 +828,7 @@ impl StyleEngine {
             style.parts = <[_; PARTS.len()]>::try_from(styles).ok().and_then(Parts::of);
         }
         let style = Rc::new(style);
-        if is_shared {
+        if is_shared && !asks.get() {
             shared.styles.borrow_mut().insert(source, (parent.clone(), style.clone()));
         }
         (style, base.map(Rc::new))
@@ -753,28 +839,32 @@ impl StyleEngine {
     pub(super) fn selection(
         &self,
         matches: &Matches,
+        lookup: Lookup,
         style: &ComputedStyle,
         root: Option<&ComputedStyle>,
-        (viewport, substitutions, units): (Viewport, &Substitutions, FontUnits),
     ) -> [Option<Color>; 2] {
+        let Context { viewport, substitutions, units, .. } = *lookup.context;
         let mut matched = Vec::new();
         for rule in &matches.parts {
-            let subject = &self.rules[rule.0 as usize].selector.subject;
-            if subject.pseudo_element == Some(PseudoElement::Selection) {
+            let IndexedRule { selector, containers, .. } = &self.rules[rule.0 as usize];
+            if selector.subject.pseudo_element == Some(PseudoElement::Selection)
+                && (containers.is_empty() || lookup.matches(containers))
+            {
                 self.declarations(*rule, &mut matched);
             }
         }
         let declarations = cascade(&mut matched);
         let is_set = |property: Longhand| {
             let last = declarations.iter().rev().find(|d| d.property == property);
-            last.is_some_and(|d| d.value != Value::Revert)
+            last.is_some_and(|d| !rollback::is_special(d))
         };
         let (has_ink, has_background) = (is_set(Longhand::Color), is_set(Longhand::BackgroundColor));
         if !has_ink && !has_background {
             return [None; 2];
         }
         let root = Some(root.unwrap_or(style));
-        let own = ComputedStyle::compute(&declarations, style, root, viewport, substitutions, units, None);
+        let cascaded = Cascaded { declarations: &declarations, keys: &matched, containers: None };
+        let own = ComputedStyle::compute(cascaded, style, root, viewport, substitutions, units, None);
         [has_background.then_some(own.background_color), has_ink.then_some(own.color)]
     }
 
@@ -846,19 +936,10 @@ impl Parts {
 }
 
 /// Puts declarations in order, the strongest last.
-fn cascade<'a>(matched: &mut Vec<(Key, &'a Declaration)>) -> Vec<&'a Declaration> {
+fn cascade<'a>(matched: &mut [(Key, &'a Declaration)]) -> Vec<&'a Declaration> {
     // The sort is stable, so declarations keep their order within a rule.
     matched.sort_by_key(|(key, _)| *key);
-    let ordered = matched.iter().enumerate().map(|(index, ((origin, ..), declaration))| {
-        if declaration.value != Value::Revert || *origin == 0 {
-            return *declaration;
-        }
-        // Go back to what the user agent's style sheet says, if anything.
-        let mut earlier = matched[..index].iter().rev();
-        let reverted = earlier.find(|((origin, ..), d)| *origin == 0 && d.property == declaration.property);
-        reverted.map_or(*declaration, |(_, d)| *d)
-    });
-    ordered.collect()
+    matched.iter().map(|(_, declaration)| *declaration).collect()
 }
 
 /// Orders layers: by when they were first named, with inner ones before what

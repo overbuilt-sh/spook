@@ -10,8 +10,9 @@
 //! same files. Browsers from before that only see the first one.
 
 use crate::bookmarks::{self, Bookmarks};
+use crate::downloads::{self, Downloads};
 use crate::history::{self, History};
-use crate::pages::SpaceId;
+use crate::pages::{SpaceId, Whose};
 use crate::session::{self, SavedWindow, Session};
 use crate::settings::Sites;
 use crate::store::{Store, replace};
@@ -196,6 +197,20 @@ impl Space {
         if self.id == FIRST { name.to_owned() } else { format!("{DIRECTORY}/{}/{name}", self.id) }
     }
 
+    /// Reads which files were downloaded in it.
+    pub fn read_downloads(&self, store: &Store, all: &mut Downloads) {
+        let all = RefCell::new(all);
+        store.load(&self.file(downloads::FILE), |text| all.borrow_mut().restore(Whose::Space(self.id), text));
+    }
+
+    pub fn write_downloads(&self, store: &Store, all: &mut Downloads) {
+        if self.is_open()
+            && let Some(text) = all.changed(Whose::Space(self.id))
+        {
+            store.write(&self.file(downloads::FILE), text);
+        }
+    }
+
     /// Writes what changed, with the tabs that are open in windows.
     pub fn save(&self, store: &Store, windows: Vec<SavedWindow>, running: Option<u64>) {
         let mut saved = self.saved.borrow_mut();
@@ -354,7 +369,7 @@ fn remove(directory: &Path) {
 
 /// Removes what belongs to the first space, and leaves what is for all.
 fn clear_first(profile: &Path) {
-    let own = [history::FILE, bookmarks::FILE, session::FILE, FILE];
+    let own = [history::FILE, bookmarks::FILE, downloads::FILE, session::FILE, FILE];
     let mut is_done = true;
     for name in own.into_iter().chain(spook_engine::PROFILE_FILES) {
         let path = profile.join(name);

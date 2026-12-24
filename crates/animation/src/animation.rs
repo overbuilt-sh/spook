@@ -280,6 +280,22 @@ impl Animation {
         }
     }
 
+    /// How many times as large as its box this can make something that stays
+    /// around its place. `None` if it can take it anywhere.
+    pub fn largest(&self) -> Option<f32> {
+        match &self.content {
+            Content::None => Some(1.0),
+            Content::Transition { property, from, to } => {
+                let ends = [from, to].map(|style| style.largest(*property));
+                Some(ends[0]?.max(ends[1]?))
+            }
+            Content::Keyframes { frames, .. } => {
+                let mut all = frames.iter().flat_map(|frame| &*frame.declarations);
+                all.try_fold(1.0f32, |most, declaration| Some(most.max(declaration.largest()?)))
+            }
+        }
+    }
+
     /// What it sets, in order.
     pub fn declarations(&self) -> Vec<spook_css::Declaration> {
         match &self.content {
@@ -306,6 +322,34 @@ impl Animation {
     pub fn time_of(&self, own: f64) -> Option<f64> {
         let start = self.start?;
         Some(self.origin + if self.rate == 0.0 { start } else { start + own / self.rate })
+    }
+
+    /// Whether time changes anything about it.
+    pub(crate) fn goes(&self) -> bool {
+        self.has_timeline && self.start.is_some() && self.hold.is_none() && self.rate != 0.0
+    }
+
+    /// Whether another one has the same times.
+    pub(crate) fn goes_like(&self, other: &Self) -> bool {
+        let times = |one: &Self| (one.has_timeline, one.origin, one.start, one.hold, one.rate);
+        let is_pending = self.is_pending() || other.is_pending();
+        !is_pending && times(self) == times(other) && self.timing == other.timing
+    }
+
+    /// When one that is on its way ends, or starts over if that matters.
+    pub(crate) fn next_event(&self, now: f64, has_listeners: bool) -> f64 {
+        let [first, last] = self.timing.bounds();
+        let end = self.time_of(if self.rate < 0.0 { first } else { last });
+        let end = end.filter(|end| *end > now).unwrap_or(f64::INFINITY);
+        if !has_listeners || !matches!(self.source, Source::Style(_)) || self.timing.duration <= 0.0 {
+            return end;
+        }
+        let Some(current) = self.current_time(now) else { return end };
+        let rounds = (current - self.timing.delay) / self.timing.duration + self.timing.iteration_start;
+        let next = if self.rate < 0.0 { rounds.ceil() - 1.0 } else { rounds.floor() + 1.0 };
+        let own = self.timing.delay + (next - self.timing.iteration_start) * self.timing.duration;
+        // Rounding must not lead to a time that is over already.
+        end.min(self.time_of(own).unwrap_or(f64::INFINITY).max(now + 1.0))
     }
 
     fn time(&self, now: f64) -> Option<f64> {

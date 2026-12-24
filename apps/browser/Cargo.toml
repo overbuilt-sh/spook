@@ -37,6 +37,8 @@ png.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-core = "0.3"
 serde.workspace = true
+tikv-jemalloc-ctl.workspace = true
+tikv-jemallocator.workspace = true
 zbus = { version = "6.8", default-features = false, features = ["default-rt"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

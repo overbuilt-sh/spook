@@ -180,8 +180,9 @@ fn install(world: &World, platform: &Platform, kind: &str, callback: Value, sour
             *listener.source.borrow_mut() = source.map(Into::into);
         }
         None => {
-            world.note_listener(kind, None);
-            listeners.push(new_listener(kind, callback, source));
+            let listener = new_listener(kind, callback, source);
+            world.note_listener(&listener, platform.node);
+            listeners.push(listener);
         }
     }
 }

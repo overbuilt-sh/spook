@@ -228,6 +228,7 @@ impl View {
                             movers: &movers,
                             finds: None,
                             selected: None,
+                            turning: None,
                             paper: Some(paper),
                         };
                         let painting = paint::paint(document, source, viewport, find, &self.fonts, scene);

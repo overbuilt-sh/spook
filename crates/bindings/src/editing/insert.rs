@@ -58,12 +58,15 @@ impl Editor<'_, '_> {
     /// <https://w3c.github.io/editing/docs/execCommand/#the-inserttext-command>
     pub fn insert_text(&mut self, value: &str) {
         let (start, end) = self.ends();
-        if start == end {
-            if self.is_typed {
-                self.leave_link();
-            }
-        } else {
+        let kept = self.state.typed_in_link.take();
+        let mut stays = kept.is_some_and(|at| (at, at) == (start, end));
+        if start != end {
+            let link = self.link_around(start.0);
+            stays = link.is_some() && link == self.link_around(end.0);
             self.delete_selection(KEEPING);
+        }
+        if self.is_typed && !stays {
+            self.leave_link();
         }
         // What has neither lines nor spaces can go in at once.
         let mut rest = value;
@@ -78,14 +81,20 @@ impl Editor<'_, '_> {
             rest = after;
             if part == "\n" { self.insert_paragraph() } else { self.insert_part(part) }
         }
+        let (at, _) = self.ends();
+        self.state.typed_in_link.set((self.is_typed && stays).then_some(at));
+    }
+
+    fn link_around(&self, node: NodeId) -> Option<NodeId> {
+        self.inclusive_ancestors(node).into_iter().find(|outer| self.is(*outer, &["a"]))
     }
 
     /// Text that is typed at either end of a link is not part of it.
     fn leave_link(&mut self) {
         let ((node, offset), _) = self.ends();
-        let link = self.inclusive_ancestors(node).into_iter().find(|outer| self.is(*outer, &["a"]));
-        let Some(link) =
-            link.filter(|link| self.is_editable(*link) && self.attribute(*link, "href").is_some())
+        let Some(link) = self
+            .link_around(node)
+            .filter(|link| self.is_editable(*link) && self.attribute(*link, "href").is_some())
         else {
             return;
         };
@@ -98,14 +107,17 @@ impl Editor<'_, '_> {
         }
         let Some([before, after]) = self.around(link).filter(|_| starts != ends) else { return };
         // The line below it is only that of the link.
-        let mut inside = self.inclusive_ancestors(node).into_iter().take_while(|outer| *outer != link);
-        let is_underlined = inside.any(|outer| {
-            let style = self.attribute(outer, "style").unwrap_or_default();
-            self.is(outer, &["u"]) || style.contains("underline")
+        let inside = self.inclusive_ancestors(node).into_iter().take_while(|outer| *outer != link);
+        let inside: Vec<NodeId> = inside.filter(|outer| self.is_element(*outer)).collect();
+        let is_underlined = inside.iter().any(|outer| {
+            let style = self.attribute(*outer, "style").unwrap_or_default();
+            self.is(*outer, &["u"]) || style.contains("underline")
         });
         let is_own =
             |look: &Override| is_underlined || !matches!(look, Override::State(Look::Underline, true));
-        let looks: Vec<Override> = self.switches_at(node).into_iter().filter(is_own).collect();
+        // How the link itself looks stays with it.
+        let looks = if inside.is_empty() { Vec::new() } else { self.switches_at(node) };
+        let looks: Vec<Override> = looks.into_iter().filter(is_own).collect();
         let place = if starts { before } else { after };
         self.place(place, place);
         for look in looks {
@@ -131,6 +143,16 @@ impl Editor<'_, '_> {
         self.place((node, offset), (node, offset));
         self.canonicalize((node, offset), true);
         ((node, offset), _) = self.ends();
+        // An empty line has a line break that it does not need any more.
+        let next = match self.is_text(node) {
+            true => self.next(node).filter(|_| offset == self.length(node)),
+            false => self.child(node, offset),
+        };
+        let spare = next.filter(|next| {
+            (self.is_collapsed_break(*next) || self.is(*next, &["br"]) && self.ends_inline_host(*next))
+                && self.is_editable(*next)
+                && self.starts_line(*next)
+        });
         if self.is_text(node) {
             self.replace_text(node, offset, offset, part);
             self.place((node, offset), (node, offset + text::length(part)));
@@ -144,6 +166,9 @@ impl Editor<'_, '_> {
             self.insert_here(new);
             self.place((new, 0), (new, text::length(part)));
         }
+        if let Some(spare) = spare.filter(|spare| self.parent(*spare).is_some()) {
+            self.remove(spare);
+        }
         self.restore_overrides(&overrides);
         let (start, _) = self.ends();
         self.canonicalize(start, false);
@@ -156,6 +181,12 @@ impl Editor<'_, '_> {
     /// <https://w3c.github.io/editing/docs/execCommand/#the-insertlinebreak-command>
     pub fn insert_line_break(&mut self) {
         self.delete_selection(KEEPING);
+        let looks = self.record_overrides();
+        self.break_line();
+        self.restore_overrides(&looks);
+    }
+
+    fn break_line(&mut self) {
         if !self.can_insert() {
             return;
         }
@@ -175,7 +206,7 @@ impl Editor<'_, '_> {
         let line_break = self.create("br");
         self.insert_here(line_break);
         self.caret_after(line_break);
-        if self.is_collapsed_break(line_break) {
+        if self.is_collapsed_break(line_break) || self.ends_inline_host(line_break) {
             let (at, _) = self.ends();
             let another = self.create("br");
             self.insert_here(another);
@@ -183,7 +214,8 @@ impl Editor<'_, '_> {
         }
     }
 
-    fn keeps_lines(&self, node: NodeId) -> bool {
+    /// Whether line breaks in text show as such.
+    pub fn keeps_lines(&self, node: NodeId) -> bool {
         let element = if self.is_element(node) { Some(node) } else { self.parent(node) };
         let spaces = element.and_then(|element| self.style(element, "white-space"));
         spaces.is_some_and(|spaces| spaces.starts_with("pre") || spaces == "break-spaces")
@@ -191,7 +223,8 @@ impl Editor<'_, '_> {
 
     fn insert_newline(&mut self, (node, offset): Point) {
         let is_last = |editor: &Self, node: NodeId, offset: u32| {
-            offset == editor.length(node) && editor.precedes_line_break(node)
+            offset == editor.length(node)
+                && (editor.precedes_line_break(node) || editor.ends_inline_host(node))
         };
         // The last one of a block does not make another line.
         let is_last = is_last(self, node, offset);
@@ -217,6 +250,12 @@ impl Editor<'_, '_> {
     /// <https://w3c.github.io/editing/docs/execCommand/#the-insertparagraph-command>
     pub fn insert_paragraph(&mut self) {
         self.delete_selection(PLAIN);
+        let looks = self.record_overrides();
+        self.break_paragraph();
+        self.restore_overrides(&looks);
+    }
+
+    fn break_paragraph(&mut self) {
         if !self.can_insert() {
             return;
         }
@@ -237,7 +276,7 @@ impl Editor<'_, '_> {
         }
         self.place((node, offset), (node, offset));
         let mut container = node;
-        while !self.is_line_container(container)
+        while !self.has_own_lines(container)
             && let Some(parent) =
                 self.parent(container).filter(|p| self.is_editable(*p) && self.in_same_host(node, *p))
         {
@@ -246,7 +285,7 @@ impl Editor<'_, '_> {
         let is_own = |editor: &Self, container: NodeId| {
             editor.is_editable(container)
                 && editor.in_same_host(container, node)
-                && editor.is_line_container(container)
+                && editor.has_own_lines(container)
         };
         if is_own(self, container) && self.is(container, &["p", "div"]) {
             let around = self.inclusive_ancestors(container).into_iter();
@@ -293,6 +332,34 @@ impl Editor<'_, '_> {
         self.split_line(container, (node, offset));
     }
 
+    /// Whether an element is a paragraph that Enter makes two of. What its
+    /// style puts in the line of others is not, and what it makes a block is.
+    fn has_own_lines(&self, node: NodeId) -> bool {
+        if self.is_line_container(node) {
+            return !self.is_line_container_in_line(node);
+        }
+        self.is_element(node)
+            && !self.is_paragraph_breaker(node)
+            && self.takes(node, "br")
+            && self
+                .style(node, "display")
+                .is_some_and(|display| matches!(display.as_str(), "block" | "flow-root" | "list-item"))
+    }
+
+    fn is_line_container_in_line(&self, node: NodeId) -> bool {
+        self.is_line_container(node)
+            && self.style(node, "display").is_some_and(|display| display.starts_with("inline"))
+    }
+
+    /// Whether nothing comes after a node in an editing host that is part of a
+    /// line. What comes after the host does not make a new line in it show.
+    fn ends_inline_host(&self, node: NodeId) -> bool {
+        self.host_of(node).is_some_and(|host| {
+            self.is_inline(host)
+                && self.tree().next_outside(node).is_none_or(|next| !self.is_ancestor(host, next))
+        })
+    }
+
     /// Whether an element can have paragraphs.
     fn has_lines(&self, host: NodeId) -> bool {
         let display = self.style(host, "display").unwrap_or_default();
@@ -302,12 +369,16 @@ impl Editor<'_, '_> {
 
     /// Puts the line that the caret is in into a paragraph, also if it is empty.
     fn wrap_line(&mut self) -> Option<NodeId> {
-        let tag = self.separator();
+        let mut tag = self.separator();
         let caret = self.ends().0.0;
+        let fits = |editor: &Self, node: NodeId| {
+            editor.is_allowed_in_name(node, "p") || editor.is_line_container_in_line(node)
+        };
         let range = self.block_extended(self.ends());
-        let first = self.contained(range.0, range.1).into_iter().find(|node| {
-            self.is_editable(*node) && self.in_same_host(*node, caret) && self.is_allowed_in_name(*node, "p")
-        });
+        let first = self
+            .contained(range.0, range.1)
+            .into_iter()
+            .find(|node| self.is_editable(*node) && self.in_same_host(*node, caret) && fits(self, *node));
         let Some(first) = first else {
             if !self.takes(caret, tag) {
                 return None;
@@ -320,9 +391,13 @@ impl Editor<'_, '_> {
         };
         let mut nodes = vec![first];
         let mut last = first;
-        while let Some(next) = self.next(last).filter(|next| self.is_allowed_in_name(*next, "p")) {
+        while let Some(next) = self.next(last).filter(|next| fits(self, *next)) {
             nodes.push(next);
             last = next;
+        }
+        // A `<p>` cannot have other blocks in it.
+        if nodes.iter().any(|node| self.is_line_container_in_line(*node)) {
+            tag = "div";
         }
         let wrapped = self.wrap(&nodes, &|_, _| false, &mut |editor| Some(editor.create(tag)));
         // Nothing of it shows, but it is a line all the same.
@@ -365,6 +440,28 @@ impl Editor<'_, '_> {
             start = after;
         }
         let end = (container, self.length(container));
+        // Elements that would be empty on one side stay whole on the other.
+        let shows = |editor: &Self, start: Point, end: Point| {
+            editor.contained(start, end).into_iter().any(|node| editor.is_visible(node))
+        };
+        let (mut before, mut after) = (start, start);
+        while before.1 == 0
+            && is_inside(self, before.0)
+            && let Some([outside, _]) = self.around(before.0)
+        {
+            before = outside;
+        }
+        while after.1 == self.length(after.0)
+            && is_inside(self, after.0)
+            && let Some([_, outside]) = self.around(after.0)
+        {
+            after = outside;
+        }
+        if before != start && shows(self, (container, 0), before) {
+            start = before;
+        } else if after != start && shows(self, after, end) {
+            start = after;
+        }
         let is_end = match self.contained(start, end).as_slice() {
             [] => true,
             [only] => self.is(*only, &["br"]),
@@ -427,7 +524,7 @@ impl Editor<'_, '_> {
     }
 
     /// The innermost of the elements in a line that are the first in each other.
-    fn first_inside(&self, block: NodeId) -> NodeId {
+    pub fn first_inside(&self, block: NodeId) -> NodeId {
         let mut inner = block;
         while let Some(child) = self
             .first(inner)
@@ -494,6 +591,17 @@ impl Editor<'_, '_> {
             }
         }
         self.leave_text();
+        let (mut place, _) = self.ends();
+        if let Some(outer) = self.outermost_look(place.0).and_then(|look| self.parent(look)) {
+            if self.is_text(place.0) {
+                self.split_text(place.0, place.1);
+                if let Some([_, after]) = self.around(place.0) {
+                    place = after;
+                }
+            }
+            let place = self.split_up_to(place, outer);
+            self.place(place, place);
+        }
         for child in children.into_iter().rev() {
             // They are changes of this document only.
             mutation::remove(self.cx, child, true);
@@ -512,6 +620,32 @@ impl Editor<'_, '_> {
                 self.fix_ancestors(node);
             }
         }
+    }
+
+    /// The outermost element around a node, within its line and link, that is
+    /// only there for how text looks. Markup that is put in brings its own
+    /// look, so other browsers put it beside such elements.
+    fn outermost_look(&self, node: NodeId) -> Option<NodeId> {
+        let around = self.inclusive_ancestors(node).into_iter();
+        let in_line = around.skip_while(|outer| self.is_text(*outer)).take_while(|outer| {
+            self.is_element(*outer)
+                && self.is_editable(*outer)
+                && self.is_inline(*outer)
+                && !self.is(*outer, &["a"])
+        });
+        in_line.filter(|outer| self.is_only_look(*outer)).last()
+    }
+
+    fn is_only_look(&self, node: NodeId) -> bool {
+        let known: &[&str] = match self.name(node).as_deref() {
+            Some("span") => &["style"],
+            Some("font") => &["color", "face", "size", "style"],
+            Some("b" | "em" | "i" | "s" | "strike" | "strong" | "sub" | "sup" | "u") => &["style"],
+            _ => return false,
+        };
+        let tree = self.tree();
+        tree.element(node)
+            .is_some_and(|element| element.attributes.iter().all(|a| known.contains(&a.name.as_str())))
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#the-insertimage-command>

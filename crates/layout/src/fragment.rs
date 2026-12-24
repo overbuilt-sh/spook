@@ -310,6 +310,13 @@ impl Fragment {
         }
     }
 
+    /// The same box without anything in it.
+    pub fn shell(&self) -> Self {
+        let mut shell = Self { content: self.content.clone(), ..Self::plain(self.style.clone(), self.rect) };
+        (shell.node, shell.border, shell.ends) = (self.node, self.border, self.ends);
+        shell
+    }
+
     pub(crate) fn shift(&mut self, [x, y]: [f32; 2]) {
         self.rect = self.rect.translate(x, y);
     }

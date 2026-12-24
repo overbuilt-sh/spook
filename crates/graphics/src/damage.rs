@@ -55,8 +55,7 @@ pub fn bands(parts: &[[u32; 4]], backdrops: &[Bounds]) -> Vec<[u32; 4]> {
 
 /// Where a scene filters what is behind something.
 pub fn backdrops(scene: &Scene, scale: f32) -> Vec<Bounds> {
-    let is_backdrop = |item: &DisplayItem| matches!(item, DisplayItem::Backdrop { .. });
-    if !scene.list.items.iter().any(is_backdrop) {
+    if !scene.list.contents().has_backdrops {
         return Vec::new();
     }
     Placed::new(scene, scale).backdrops().collect()
@@ -93,7 +92,7 @@ impl<'a> Placed<'a> {
             };
             let around = places[group.parent as usize];
             let Place { transform, limit, reach, carried } = around;
-            places.push(match &scene.list.items[item as usize] {
+            places.push(match &*scene.moment.item(&scene.list.items[item as usize]) {
                 DisplayItem::PushFixed => Place { transform: base_transform(scale, [0.0; 2]), ..around },
                 item @ (DisplayItem::PushShift(shift) | DisplayItem::PushUnshift(shift)) => {
                     let undo = matches!(item, DisplayItem::PushUnshift(_));
@@ -143,7 +142,8 @@ impl<'a> Placed<'a> {
     }
 
     fn backdrops(&self) -> impl Iterator<Item = Bounds> {
-        self.contents.things.iter().filter_map(|thing| match self.item(thing) {
+        let things = if self.contents.has_backdrops { &self.contents.things[..] } else { &[] };
+        things.iter().filter_map(|thing| match self.item(thing) {
             DisplayItem::Backdrop { rect, .. } => Some(bounds_of(self.place(thing).transform, *rect)),
             _ => None,
         })
@@ -175,13 +175,22 @@ impl Comparison<'_> {
         }
         let [old, new] = groups.map(|group| group as usize);
         let (one, other) = (self.old.contents.groups[old], self.new.contents.groups[new]);
+        let (before, now) = (self.old.scene, self.new.scene);
         let items = [
-            one.item.map(|item| &self.old.scene.list.items[item as usize]),
-            other.item.map(|item| &self.new.scene.list.items[item as usize]),
+            one.item.map(|item| before.moment.item(&before.list.items[item as usize])),
+            other.item.map(|item| now.moment.item(&now.list.items[item as usize])),
         ];
+        let items = [items[0].as_deref(), items[1].as_deref()];
         let mut follows = items[1].is_none() || self.pair([one.parent, other.parent]).follows;
         let (old, new) = (self.old.places[old], self.new.places[new]);
         follows &= is_moved(old.transform, new.transform, self.by);
+        // Others look the same if they have the same key.
+        follows &= match items {
+            [Some(DisplayItem::PushOpacity(old)), Some(DisplayItem::PushOpacity(new))] => old == new,
+            [Some(DisplayItem::PushFilters(old)), Some(DisplayItem::PushFilters(new))] => old == new,
+            [Some(old), Some(new)] => std::mem::discriminant(old) == std::mem::discriminant(new),
+            _ => true,
+        };
         match items {
             // Only the bounds of these are compared, which is not enough if
             // they are turned.
@@ -235,6 +244,10 @@ impl Comparison<'_> {
     }
 }
 
+fn has_picture(placed: &Placed, thing: &Thing) -> bool {
+    matches!(placed.item(thing), DisplayItem::Surface { .. } | DisplayItem::Film { .. })
+}
+
 /// Whether what is inside goes together before it is drawn.
 fn is_picture(item: &DisplayItem) -> bool {
     matches!(
@@ -280,13 +293,33 @@ pub fn between(old: &Scene, new: &Scene, scale: f32, [width, height]: [u32; 2]) 
         partners: Default::default(),
     };
     let things = [&comparison.old.contents.things, &comparison.new.contents.things];
-    let matches = if Arc::ptr_eq(&old.list, &new.list) {
-        (0..things[0].len()).map(|index| (index, index)).collect()
-    } else {
-        matching(things[0], things[1])
-    };
+    let is_same_list = Arc::ptr_eq(&old.list, &new.list);
+    let matches = if is_same_list { Vec::new() } else { matching(things[0], things[1]) };
+    if is_same_list {
+        // Only groups can look different, and surfaces.
+        let count = comparison.new.contents.groups.len();
+        let are_same: Vec<bool> = (0..count as u32)
+            .map(|group| {
+                let pair = comparison.pair([group, group]);
+                pair.follows && pair.same_limit
+            })
+            .collect();
+        let contents = comparison.new.contents;
+        for thing in &contents.things {
+            if are_same[thing.group as usize]
+                && !(contents.has_pictures && has_picture(&comparison.new, thing))
+            {
+                continue;
+            }
+            if !comparison.is_same(thing, thing)? {
+                parts.push(moved(comparison.old.effect(thing)?, by));
+                parts.push(comparison.new.effect(thing)?);
+            }
+        }
+    }
+    let ends = (!is_same_list).then_some((things[0].len(), things[1].len()));
     let mut next = [0; 2];
-    for (one, other) in matches.into_iter().chain([(things[0].len(), things[1].len())]) {
+    for (one, other) in matches.into_iter().chain(ends) {
         for thing in &things[0][next[0]..one] {
             parts.push(moved(comparison.old.effect(thing)?, by));
         }
@@ -342,7 +375,7 @@ fn moved(bounds: Bounds, [x, y]: [f32; 2]) -> Bounds {
 }
 
 /// What is left of a part around a hole.
-fn without(part: Bounds, hole: Bounds) -> impl Iterator<Item = Bounds> {
+pub fn without(part: Bounds, hole: Bounds) -> impl Iterator<Item = Bounds> {
     let [left, top, right, bottom] = part;
     let hole = intersect(part, hole);
     let around = [

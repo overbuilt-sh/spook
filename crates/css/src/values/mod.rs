@@ -8,6 +8,7 @@ mod color;
 pub mod color_space;
 pub mod columns;
 pub mod contain;
+pub mod container;
 pub mod content;
 pub mod counter_style;
 pub mod decoration;
@@ -37,8 +38,10 @@ pub mod writing;
 pub use color::Color;
 pub use inline::VerticalAlign;
 pub use language::Language;
+pub(crate) use property::number;
 pub use property::{
-    Declaration, Longhand, Unparsed, Value, longhands, parse_property, placed, placed_name, wide_keyword,
+    Declaration, Longhand, Unparsed, Value, WIDE_KEYWORDS, longhands, parse_property, placed, placed_name,
+    wide_keyword,
 };
 pub use text::{TextStyle, WhiteSpace, WhiteSpaceTrim};
 pub use writing::WritingMode;
@@ -66,8 +69,80 @@ pub enum Length {
     Vi(f32),
     /// Across them.
     Vb(f32),
+    /// A part of the size of the closest container that has one.
+    Container(f32, ContainerUnit),
     Percent(f32),
     Calc(Rc<Calc>),
+}
+
+/// Which size of a container a unit is a hundredth of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContainerUnit {
+    Width,
+    Height,
+    /// Along the lines of the element.
+    Inline,
+    /// Across them.
+    Block,
+    Least,
+    Most,
+}
+
+impl ContainerUnit {
+    /// Reads the name of a unit such as `cqw`.
+    fn named(unit: &str) -> Option<Self> {
+        Some(match unit {
+            "cqw" => Self::Width,
+            "cqh" => Self::Height,
+            "cqi" => Self::Inline,
+            "cqb" => Self::Block,
+            "cqmin" => Self::Least,
+            "cqmax" => Self::Most,
+            _ => return None,
+        })
+    }
+
+    /// Picks what this is about from a width and a height.
+    pub fn of(self, [width, height]: [f32; 2], is_vertical: bool) -> f32 {
+        match self {
+            Self::Width => width,
+            Self::Height => height,
+            Self::Inline => {
+                if is_vertical {
+                    height
+                } else {
+                    width
+                }
+            }
+            Self::Block => {
+                if is_vertical {
+                    width
+                } else {
+                    height
+                }
+            }
+            Self::Least => width.min(height),
+            Self::Most => width.max(height),
+        }
+    }
+}
+
+impl Length {
+    /// Reads a length that is no part of something else.
+    pub(crate) fn without_percentages(cursor: &mut Cursor) -> Option<Self> {
+        let mut ahead = *cursor;
+        let length = property::length(&mut ahead)?;
+        let has_percentage = match &length {
+            Self::Percent(_) => true,
+            Self::Calc(calc) => calc.has_percentage(),
+            _ => false,
+        };
+        if has_percentage {
+            return None;
+        }
+        *cursor = ahead;
+        Some(length)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +192,7 @@ pub(crate) fn length_in(cursor: &mut Cursor, [width, height]: [f32; 2]) -> Optio
         Length::Vh(n) | Length::Vb(n) => n / 100.0 * height,
         Length::Vmin(n) => n / 100.0 * width.min(height),
         Length::Vmax(n) => n / 100.0 * width.max(height),
+        Length::Container(n, unit) => n / 100.0 * unit.of([width, height], false),
         Length::Percent(_) | Length::Calc(_) => 0.0,
     };
     Some(match property::length(cursor)? {

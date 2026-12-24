@@ -15,14 +15,16 @@ mod transforms;
 pub use motion::easing as easing_text;
 pub use parts::{find_sided, join_sides, part_names, remove_declaration, side_names};
 pub use rules::{
-    ImportText, PAGED, RuleKind, RuleText, SCOPED, import_text, inner_rule_text, keyframe_selector_text,
-    page_selector_text, rule_text, rule_texts, scope_text, selector_text, write_declarations, write_rule,
+    ImportText, PAGED, RuleKind, RuleText, SCOPED, container_text, import_text, inner_rule_text,
+    keyframe_selector_text, page_selector_text, rule_text, rule_texts, scope_text, selector_text,
+    write_declarations, write_rule,
 };
 
 use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
 use crate::values::background::{BackgroundStyle, Shadow};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap, Rule};
+use crate::values::container::ContainerType;
 use crate::values::decoration::{LineStyle, Thickness};
 use crate::values::font::FeatureGroup;
 use crate::values::grid::{Breadth, GridLine, Template, Track};
@@ -32,13 +34,15 @@ use crate::values::link;
 use crate::values::shape::ShapeBox;
 use crate::values::svg::{self, SvgProperty, SvgValue};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, TextWrapStyle, WhiteSpaceTrim, WordBreak};
+use crate::values::transform::{Transform, TransformStyle, is_only_a_look, largest};
 use crate::values::writing::{Combine, Orientation};
 use crate::values::{
     BorderStyle, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage,
-    LineHeight, Longhand, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, WritingMode, longhands,
-    parse_property, placed,
+    LineHeight, Longhand, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, WIDE_KEYWORDS,
+    WritingMode, longhands, parse_property, placed,
 };
 use std::fmt::Write;
+use std::rc::Rc;
 
 /// Whether a media query is true. An empty one is.
 pub fn media_matches(query: &str, viewport: Viewport) -> bool {
@@ -90,8 +94,9 @@ fn declarations_in(mut cursor: Cursor) -> Vec<DeclarationText> {
         }
         let name = if name.starts_with("--") { name.clone() } else { name.to_ascii_lowercase() };
         if let Some(value) = checked(&name, value) {
-            found.retain(|d| d.name != name);
-            found.push(DeclarationText { name, value, important });
+            let new = DeclarationText { name, value, important };
+            found.retain(|d| d.name != new.name && !new.is_whole_of(&d.name));
+            found.push(new);
         }
     }
     found
@@ -129,7 +134,7 @@ pub fn declarations_for(name: &str, value: &str) -> Vec<Declaration> {
 /// valid: <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-font>
 pub fn font_style(font: &str, units: FontUnits) -> Option<ComputedStyle> {
     value_text("font", font)?;
-    let is_keyword = ["inherit", "initial", "unset", "revert", "revert-layer"].contains(&font.trim());
+    let is_keyword = WIDE_KEYWORDS.contains(&font.trim());
     if is_keyword || crate::cascade::has_references(&tokenize(font)) {
         return None;
     }
@@ -139,7 +144,7 @@ pub fn font_style(font: &str, units: FontUnits) -> Option<ComputedStyle> {
     let viewport = Viewport::screen(0.0, 0.0);
     let all: Vec<_> = declarations.iter().collect();
     let none = Substitutions::default();
-    Some(ComputedStyle::compute(&all, &parent, Some(&parent), viewport, &none, units, None))
+    Some(ComputedStyle::compute(all[..].into(), &parent, Some(&parent), viewport, &none, units, None))
 }
 
 /// What declarations make of an element that is nowhere.
@@ -149,7 +154,15 @@ pub fn lone_style(declarations: &[Declaration]) -> ComputedStyle {
     let none = Substitutions::default();
     // Without a font this is what characters measure.
     let units = |font: &crate::cascade::FontRequest, _| font.size / 2.0;
-    ComputedStyle::compute(&all, &parent, Some(&parent), Viewport::screen(0.0, 0.0), &none, &units, None)
+    ComputedStyle::compute(
+        all[..].into(),
+        &parent,
+        Some(&parent),
+        Viewport::screen(0.0, 0.0),
+        &none,
+        &units,
+        None,
+    )
 }
 
 /// The canonical value of a white-space shorthand.
@@ -277,10 +290,11 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
     }
     // Names that authors make up keep their capitals.
-    let has_names = ["font", "content", "counter", "grid", "list-style", "animation", "transition"]
-        .iter()
-        .any(|part| name.contains(part))
-        || name == "page";
+    let has_names =
+        ["font", "content", "counter", "grid", "list-style", "animation", "transition", "container"]
+            .iter()
+            .any(|part| name.contains(part))
+            || name == "page";
     let lower = |token: &Token| match token {
         Token::Ident(word) if !has_names => Token::Ident(word.to_ascii_lowercase()),
         other => other.clone(),
@@ -316,6 +330,13 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             if let [Token::String(tag)] = &tokens[..] {
                 return Some(quoted(tag.trim_end_matches(' ')));
             }
+        }
+        "container" => {
+            let parts: Vec<&str> = text.split('/').map(str::trim).collect();
+            return Some(match parts[..] {
+                [name, kind] if !kind.eq_ignore_ascii_case("normal") => format!("{name} / {kind}"),
+                _ => parts[0].to_owned(),
+            });
         }
         "stroke-dasharray" => {
             let mut words = layers::pieces(&text);
@@ -498,6 +519,10 @@ pub(crate) fn write_tokens(tokens: &[Token]) -> String {
 
 /// At most six digits after the point, and no more than needed.
 fn number(n: f32) -> String {
+    // Most are whole, and writing all digits of the others takes long.
+    if n.fract() == 0.0 && n.abs() < 1e6 {
+        return (n as i32).to_string();
+    }
     let text = format!("{:.6}", f64::from(n));
     // What was written with few digits is shown with few digits.
     let short = n.to_string();
@@ -762,6 +787,20 @@ impl ComputedStyle {
         let mut names: Vec<String> = self.custom.all().keys().map(|name| name.to_string()).collect();
         names.sort();
         names
+    }
+
+    /// How many times as large as its box something can be on the way to or from
+    /// the value of a property here. `None` if it may be somewhere else.
+    pub fn largest(&self, property: Longhand) -> Option<f32> {
+        let of = |one: fn(&TransformStyle) -> &[Transform<LengthPercentage>]| {
+            self.transform.as_deref().map_or(Some(1.0), |style| largest(one(style)))
+        };
+        match property {
+            Longhand::Transform => of(|style| &style.list),
+            Longhand::Rotate => of(|style| style.rotate.as_slice()),
+            Longhand::Scale => of(|style| style.scale.as_slice()),
+            _ => is_only_a_look(property).then_some(1.0),
+        }
     }
 
     /// The value of `transform` in a box of this size.
@@ -1142,6 +1181,21 @@ impl ComputedStyle {
                         let axis = String::from_utf8_lossy(axis);
                         format!("{} {}", quoted(&axis), number(f32::from_bits(*value)))
                     }),
+                }
+            }
+            "container-type" => word(self.container_type.word()),
+            "container-name" => self.container_name.as_ref().map_or_else(
+                || word("none"),
+                |names| {
+                    let ident = |name: &Rc<str>| write_tokens(&[Token::Ident(name.to_string())]);
+                    names.iter().map(ident).collect::<Vec<_>>().join(" ")
+                },
+            ),
+            "container" => {
+                let name = self.value_text("container-name")?;
+                match self.container_type {
+                    ContainerType::Normal => name,
+                    kind => format!("{name} / {}", kind.word()),
                 }
             }
             "contain-intrinsic-width" | "contain-intrinsic-height" => {

@@ -15,7 +15,7 @@ use crate::powers::{Agreed, Power, Reply};
 use crate::sound::{self, Remote};
 use crate::trace::{self, Asked};
 use serde::{Deserialize, Serialize};
-use spook_engine::media::{Mixer, Moment, Source};
+use spook_engine::media::{Mixer, Moment, Sound};
 use spook_engine::{
     Borders, Dialog, Download, NoPlace, NoticeOrder, Noticed, Permission, Permit, Place, Region, Seeker,
     Services, SignIn, SiteData, Tell, TellPermit, Url, is_file, is_web, wire,
@@ -41,6 +41,10 @@ pub const ARGUMENTS: &[&str] = &["process::tests::be_pages", "--exact", "--ignor
 
 /// For developers only, such as those who look at a process with other tools.
 const NO_SANDBOX: &str = "--no-sandbox";
+
+/// Keeps the allocator from starting a thread before the sandbox is there, as
+/// threads from before would be outside of it.
+const NO_THREADS: (&str, &str) = ("_RJEM_MALLOC_CONF", "background_thread:false");
 
 /// Whether pages are kept away from files and the system.
 pub fn has_sandbox() -> bool {
@@ -194,6 +198,9 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         spook_sandbox::enter(&paths)?;
     }
+    // Memory is given back from now on, see [`NO_THREADS`].
+    #[cfg(target_os = "linux")]
+    tikv_jemalloc_ctl::background_thread::write(true).map_err(|error| error.to_string())?;
     let handle = io::stdin().as_fd().try_clone_to_owned()?;
     match host(Channel::from_handle(handle)?) {
         // The browser is gone, or wants this to end, and the pages take too long.
@@ -265,7 +272,11 @@ fn host(channel: Channel) -> Result<(), Error> {
             ToPages::Start { .. } => return Err(Error::Broken("it started already")),
             ToPages::Order(order) => {
                 match &order {
-                    Order::Wheel(pane, turn, _) => _ = jobs.send(Job::Wheel(*pane, *turn)),
+                    Order::Wheel(pane, turn, _) => {
+                        // Whoever draws has to know both at once.
+                        is_awaited.store(true, Ordering::Relaxed);
+                        let _ = jobs.send(Job::Wheel(*pane, *turn));
+                    }
                     Order::Show(pane, tab) => lock(&waiting).show(*pane, *tab),
                     Order::Close(tab) => _ = lock(&waiting).hidden.remove(tab),
                     _ => {}
@@ -525,6 +536,9 @@ impl Process {
             command
         };
         command.args(ARGUMENTS).stdin(Stdio::from(handle));
+        if cfg!(target_os = "linux") {
+            command.env(NO_THREADS.0, NO_THREADS.1);
+        }
         if cfg!(test) {
             command.stdout(Stdio::null());
         }
@@ -983,8 +997,7 @@ impl Ear {
             FromPages::Plays => {
                 self.sound.begin();
                 if let Some(speakers) = &self.speakers {
-                    let source: Arc<dyn Source> = self.sound.clone();
-                    speakers.add(&source);
+                    speakers.start(&Sound::new(self.sound.clone()));
                 }
                 return Ok(());
             }

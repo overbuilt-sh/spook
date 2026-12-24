@@ -14,19 +14,25 @@ use crate::images::Image;
 use crate::scroll::Tree;
 use crate::selecting::{Mark, SELECTION, Selected};
 use crate::shapes;
+use crate::turning::{Group, Groups, Turning, on_page};
 use spook_css::background::{BackgroundStyle, BoxArea, MaskMode, Shadow};
 use spook_css::filter::{BlendMode, Filter, colored};
 use spook_css::hash::FastMap;
 use spook_css::image;
 use spook_css::scheme::{ColorScheme, canvas};
 use spook_css::svg::SvgProperty;
-use spook_css::{BorderStyle, Color, ComputedStyle, PointerEvents, Position, Viewport, WritingMode};
+use spook_css::{
+    BorderStyle, Color, ComputedStyle, PARTS, PointerEvents, Position, PseudoElement, Viewport, WritingMode,
+};
 use spook_dom::{Document, NodeId};
-use spook_graphics::{Brush, DisplayItem, DisplayList, MaskLayer, Radii, Stroke, StrokeShape, TextRun};
+use spook_graphics::{
+    Brush, DisplayItem, DisplayList, Live, LookPart, MaskLayer, Radii, Stroke, StrokeShape, TextRun,
+};
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Painted, Picture, Rect, Segment, TextLine};
 use spook_svg::Scene;
 use spook_text::Fonts;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// Finds a picture, if it has loaded.
@@ -39,6 +45,8 @@ pub struct Painting {
     pub is_clear: bool,
     pub list: Arc<DisplayList>,
     pub hits: Arc<HitMap>,
+    /// What can look different without another list.
+    pub groups: Groups,
     drawings: Vec<Drawing>,
 }
 
@@ -97,6 +105,8 @@ pub struct Source<'a> {
     /// What a search has found.
     pub finds: Option<&'a Finds>,
     pub selected: Option<&'a Selected>,
+    /// What has changed a moment ago.
+    pub turning: Option<&'a Turning>,
     pub paper: Option<Paper<'a>>,
 }
 
@@ -123,7 +133,7 @@ pub fn canvas_source<'a>(document: &Document, root: &'a Fragment) -> Option<&'a 
 
 pub fn paint(
     document: &Document,
-    Source { tree, movers, finds, selected, paper }: Source,
+    Source { tree, movers, finds, selected, turning, paper }: Source,
     viewport: Viewport,
     pictures: Pictures,
     fonts: &Fonts,
@@ -136,6 +146,7 @@ pub fn paint(
             is_clear: true,
             list: list.into(),
             hits: Arc::default(),
+            groups: Groups::default(),
             drawings: Vec::new(),
         };
     };
@@ -157,6 +168,8 @@ pub fn paint(
         document,
         scene,
         movers,
+        turning,
+        groups: Groups::default(),
         pictures,
         viewport,
         finds,
@@ -188,7 +201,7 @@ pub fn paint(
     for top in tops {
         painter.stacking_context(top, &[]);
     }
-    let Painter { mut list, mut hits, page_color, drawings, filled, .. } = painter;
+    let Painter { mut list, mut hits, groups, page_color, drawings, filled, .. } = painter;
     list.finish();
     hits.finish();
     Painting {
@@ -198,6 +211,7 @@ pub fn paint(
         is_clear: (source.is_none() || filled) && (root.style.dark == viewport.dark || is_empty),
         list: list.into(),
         hits: hits.into(),
+        groups,
         drawings,
     }
 }
@@ -275,6 +289,8 @@ struct Painter<'a, 's> {
     /// For SVG elements.
     scene: &'a Scene<'s>,
     movers: &'a Tree,
+    turning: Option<&'a Turning>,
+    groups: Groups,
     pictures: Pictures<'a>,
     root: &'a Fragment,
     /// The element whose background covers the whole canvas instead.
@@ -477,24 +493,31 @@ impl<'a> Painter<'a, '_> {
             self.blends = true;
             self.list.items.push(DisplayItem::PushBlend(style.blend_mode));
         }
-        if style.opacity < 1.0 {
+        let rect = placed.fragment.rect.translate(placed.x, placed.y);
+        let transform = self.movers.transform(placed.fragment);
+        let live = self.live(placed.fragment, rect, transform);
+        // It may well be turned later without another list.
+        let transform = transform.filter(|_| style.is_transformed() || live.is_some());
+        if let Some(live) = &live {
+            self.list.items.push(DisplayItem::PushLive(LookPart::Opacity, live.clone()));
+        } else if style.opacity < 1.0 {
             self.list.items.push(DisplayItem::PushOpacity(style.opacity));
         }
-        if let Some(transform) = placed.fragment.transform().filter(|_| style.is_transformed()) {
-            // The transform is around the box, but the page is drawn around its
-            // own corner.
-            let rect = placed.fragment.rect.translate(placed.x, placed.y);
-            let [a, b, c, d, e, f] = transform;
-            let (x, y) = (rect.x, rect.y);
-            let transform = [a, b, c, d, e + x - a * x - c * y, f + y - b * x - d * y];
-            let Some(inverse) = invert(transform) else {
+        if let Some(transform) = transform {
+            let transform = on_page(transform, [rect.x, rect.y]);
+            let around = self.space;
+            if let Some(live) = &live {
+                self.enter(SpaceKind::Live { around, live: live.clone() }, placed.around.flow);
+                self.list.items.push(DisplayItem::PushLive(LookPart::Transform, live.clone()));
+            } else if let Some(inverse) = invert(transform) {
+                self.enter(SpaceKind::Transformed { around, inverse }, placed.around.flow);
+                self.list.items.push(DisplayItem::PushTransform(transform));
+            } else {
                 self.list.items.truncate(start);
                 self.drawings.retain(|drawing| drawing.items.end <= start);
                 self.space = space;
                 return;
-            };
-            self.enter(SpaceKind::Transformed { around: self.space, inverse }, placed.around.flow);
-            self.list.items.push(DisplayItem::PushTransform(transform));
+            }
             if matches!(style.position, Position::Absolute | Position::Fixed)
                 && let Some(area) = cut(placed.fragment, placed.x, placed.y)
             {
@@ -543,7 +566,10 @@ impl<'a> Painter<'a, '_> {
         let groups = self.list.items.len() - start;
         let filtered = style.filters.as_ref().map_or(0, |filters| {
             if usable(filters) {
-                self.list.items.push(DisplayItem::PushFilters(colored(filters, style.color)));
+                self.list.items.push(match &live {
+                    Some(live) => DisplayItem::PushLive(LookPart::Filters, live.clone()),
+                    None => DisplayItem::PushFilters(colored(filters, style.color)),
+                });
                 return 1;
             }
             let rect = sides(placed.fragment.rect.translate(placed.x, placed.y));
@@ -606,6 +632,24 @@ impl<'a> Painter<'a, '_> {
         }
         self.space = space;
         self.list.items.extend((0..groups).map(|_| DisplayItem::Pop));
+    }
+
+    /// The look of a box, if that changes often.
+    fn live(&mut self, fragment: &Fragment, rect: Rect, transform: Option<[f32; 6]>) -> Option<Arc<Live>> {
+        let (turning, node) = (self.turning?, fragment.node?);
+        let own = self.scene.styles.get(&node).filter(|_| !std::ptr::eq(fragment, self.root))?;
+        // Generated content belongs to the same element.
+        let is_it = |style: &Rc<ComputedStyle>| Rc::ptr_eq(style, &fragment.style);
+        let part = |part: &&PseudoElement| own.parts.as_deref()?.get(**part).filter(|style| is_it(style));
+        let part = if is_it(own) { None } else { Some(*PARTS.iter().find(|name| part(name).is_some())?) };
+        let target = (node, part);
+        if !turning.is_live(target) {
+            return None;
+        }
+        let group = Group::new(fragment, rect, transform);
+        let live = group.live.clone();
+        self.groups.entry(target).or_default().push(group);
+        Some(live)
     }
 
     fn paint_layers(&mut self, layers: &[Placed<'a>]) {

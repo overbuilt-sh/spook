@@ -31,6 +31,15 @@ enum Kind {
     Key,
     Go,
     Navigate,
+    /// The wheel, followed without the page.
+    Ahead,
+}
+
+impl Asked {
+    /// The wheel turned then, and the page did not answer in time.
+    pub fn ahead(since: Instant) -> Self {
+        Self { since, kind: Kind::Ahead }
+    }
 }
 
 impl Kind {
@@ -56,6 +65,7 @@ impl Kind {
             Self::Key => "key",
             Self::Go => "go",
             Self::Navigate => "navigate",
+            Self::Ahead => "ahead",
         }
     }
 }

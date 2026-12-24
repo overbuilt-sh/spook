@@ -44,6 +44,9 @@ const MAX_DEPTH: usize = 16;
 const MAX_COPIES: usize = 100_000;
 /// The longest side of a repeated drawing, in device pixels.
 const MAX_DRAWING: f32 = 2048.0;
+/// What a box hides of its shadow is left out if it is at least this wide and
+/// high, in device pixels.
+const LEAST_HIDDEN: f32 = 32.0;
 /// The most that shadows are blurred, in device pixels.
 const MAX_DEVIATION: f32 = 500.0;
 
@@ -160,6 +163,12 @@ impl Rasterizer {
         self.parts(scene, &parts, pixels, width, scale);
         self.changed = by.iter().all(|by| *by == Default::default()).then_some(parts);
         true
+    }
+
+    /// Whether two scenes surely look the same.
+    pub fn is_same(old: &Scene, new: &Scene, [width, height]: [u32; 2], scale: f32) -> bool {
+        damage::between(old, new, scale, [width, height])
+            .is_some_and(|damage| damage.by == [0; 2] && damage.parts.is_empty())
     }
 
     fn begin(&mut self) {
@@ -303,7 +312,8 @@ impl Rasterizer {
                 }
             }
             index += 1;
-            match item {
+            let now = self.moment.item(item);
+            match &*now {
                 DisplayItem::Rect { rect, radii, color } => draw_rect(canvas, *rect, *radii, *color),
                 DisplayItem::Border { rect, radii, widths, colors, styles } => {
                     draw_border(canvas, *rect, *radii, *widths, *colors, *styles);
@@ -351,7 +361,7 @@ impl Rasterizer {
                     }
                 }
                 DisplayItem::Gradient { gradient, rect, tiling } => {
-                    if !self.keeps(canvas, &items[index - 1..index]) {
+                    if !self.keeps(canvas, &items[index - 1..index], None) {
                         draw_gradient(canvas, gradient, *rect, tiling);
                     }
                 }
@@ -369,8 +379,10 @@ impl Rasterizer {
                     }
                 }
                 DisplayItem::Shadow { shape, edge, color, blur, inset } => {
-                    if !self.keeps(canvas, &items[index - 1..index]) {
-                        draw_shadow(canvas, *shape, *edge, *color, *blur, *inset);
+                    for part in shadow_parts(canvas, *shape, *edge, *blur, *inset) {
+                        if !self.keeps(canvas, &items[index - 1..index], Some(part)) {
+                            draw_shadow(canvas, part, *shape, *edge, (*color, *blur, *inset));
+                        }
                     }
                 }
                 DisplayItem::PushClip { rect, radii } => canvas.push_clip(*rect, *radii),
@@ -389,6 +401,7 @@ impl Rasterizer {
                     if self.keeps(
                         canvas,
                         &items[index - 1..(index + group(&items[index..]) + 1).min(items.len())],
+                        None,
                     ) =>
                 {
                     index += group(&items[index..]) + 1;
@@ -403,7 +416,7 @@ impl Rasterizer {
                 DisplayItem::PushFilters(filters) => {
                     let length = group(&items[index..]);
                     let end = (index + length + 1).min(items.len());
-                    if !self.keeps(canvas, &items[index - 1..end]) {
+                    if !self.keeps(canvas, &items[index - 1..end], None) {
                         self.filtered(canvas, &items[index..index + length], filters);
                     }
                     index += length + 1;
@@ -424,7 +437,7 @@ impl Rasterizer {
                 DisplayItem::PushFixed => canvas.push_fixed(),
                 DisplayItem::PushShift(shift) => canvas.push_shift(shift, false),
                 DisplayItem::PushUnshift(shift) => canvas.push_shift(shift, true),
-                DisplayItem::Embedded(..) => {}
+                DisplayItem::Embedded(..) | DisplayItem::PushLive(..) => {}
                 DisplayItem::Pop => canvas.pop(),
                 DisplayItem::Text { shaped, origin, size, color, blur } => {
                     self.text(canvas, shaped, *origin, *size, *color, *blur);
@@ -433,13 +446,14 @@ impl Rasterizer {
         }
     }
 
-    /// Draws items from a picture of theirs, which is made if they were there
-    /// before. Returns whether that is possible.
-    fn keeps(&mut self, canvas: &mut Canvas, items: &[DisplayItem]) -> bool {
+    /// Draws items, or a part of them, from a picture of theirs, which is made if
+    /// they were there before. Returns whether that is possible.
+    fn keeps(&mut self, canvas: &mut Canvas, items: &[DisplayItem], part: Option<Bounds>) -> bool {
         let Some(kept) = self.kept.as_ref().filter(|_| !self.is_keeping && canvas.depth < MAX_DEPTH) else {
             return false;
         };
-        let Some(Place { bounds: [left, top, right, bottom], picture }) = kept.find(canvas, items) else {
+        let Some(Place { bounds: [left, top, right, bottom], picture }) = kept.find(canvas, items, part)
+        else {
             return false;
         };
         let picture = picture.get_or_init(|| {
@@ -1111,21 +1125,58 @@ fn draw_gradient(canvas: &mut Canvas, gradient: &Gradient, rect: [f32; 4], tilin
     canvas.fill_path(&outline, &paint, FillRule::Winding, Transform::identity());
 }
 
-fn draw_shadow(
-    canvas: &mut Canvas,
-    (rect, radii): ([f32; 4], Radii),
+/// How far a shadow is blurred, in device pixels.
+fn shadow_deviation(canvas: &Canvas, blur: f32) -> f32 {
+    (blur / 2.0 * device_scale(canvas)).min(MAX_DEVIATION)
+}
+
+/// Where a shadow is, in whole device pixels and up to four parts. The box hides
+/// the middle, which is most of it if the box is large.
+fn shadow_parts(
+    canvas: &Canvas,
+    shape: ([f32; 4], Radii),
     edge: ([f32; 4], Radii),
-    color: Color,
     blur: f32,
     inset: bool,
+) -> Vec<Bounds> {
+    let edges = canvas.outline(edge.0, edge.1);
+    let shape = if inset { edges.clone() } else { canvas.outline(shape.0, shape.1) };
+    let Some(b) = shape.as_ref().map(Path::bounds) else { return Vec::new() };
+    let reach = if inset { 0.0 } else { 3.0 * shadow_deviation(canvas, blur) + 1.0 };
+    let area = [
+        (b.left() - reach).floor(),
+        (b.top() - reach).floor(),
+        (b.right() + reach).ceil(),
+        (b.bottom() + reach).ceil(),
+    ];
+    if let Some(b) = edges.as_ref().map(Path::bounds).filter(|_| !inset && canvas.is_upright()) {
+        // Between its corners, a box is as wide as it can be.
+        let [first, second, third, fourth] = device_radii(canvas, edge.1).map(|[_, y]| y);
+        let hidden = [
+            b.left().ceil(),
+            (b.top() + first.max(second)).ceil(),
+            b.right().floor(),
+            (b.bottom() - third.max(fourth)).floor(),
+        ];
+        if hidden[2] - hidden[0] >= LEAST_HIDDEN && hidden[3] - hidden[1] >= LEAST_HIDDEN {
+            return damage::without(area, hidden).collect();
+        }
+    }
+    vec![area]
+}
+
+/// Draws the part of a shadow that is in an area.
+fn draw_shadow(
+    canvas: &mut Canvas,
+    area: Bounds,
+    (rect, radii): ([f32; 4], Radii),
+    edge: ([f32; 4], Radii),
+    (color, blur, inset): (Color, f32, bool),
 ) {
     let identity = Transform::identity();
-    let deviation = (blur / 2.0 * device_scale(canvas)).min(MAX_DEVIATION);
+    let deviation = shadow_deviation(canvas, blur);
     let shape = canvas.outline(rect, radii);
     let edge = canvas.outline(edge.0, edge.1);
-    let Some(bounds) = (if inset { &edge } else { &shape }).as_ref().map(Path::bounds) else { return };
-    let reach = if inset { 0.0 } else { 3.0 * deviation + 1.0 };
-    let area = [bounds.left() - reach, bounds.top() - reach, bounds.right() + reach, bounds.bottom() + reach];
     let Some(region) = canvas.region(area) else { return };
     let [left, top, width, height] = region;
     let shape: Vec<_> = shape.map(|path| (path, identity)).into_iter().collect();
@@ -1268,6 +1319,38 @@ mod tests {
     }
 
     #[test]
+    fn shadows_need_no_middle() {
+        let color = Color { r: 0, g: 40, b: 90, a: 200 };
+        let whole = [0.0, 0.0, 400.0, 300.0];
+        // Beside the box, larger than it and with corners that differ.
+        let shapes = [([70.0, 60.0, 240.0, 150.0], 12.0), ([90.0, 95.0, 200.0, 120.0], 0.0)];
+        for (shape, radius) in shapes {
+            for blur in [0.0, 5.0, 40.0] {
+                let shape = (shape, [[radius; 2]; 4]);
+                let edge = ([80.0, 70.0, 200.0, 130.0], [[5.0, 9.0], [30.0, 40.0], [0.0; 2], [16.0; 2]]);
+                let draw = |in_parts: bool| {
+                    let mut picture = Pixmap::new(400, 300).unwrap();
+                    let mut canvas = Canvas::new(picture.as_mut(), 1.0, [0.0; 2], Arc::default());
+                    let parts = shadow_parts(&canvas, shape, edge, blur, false);
+                    assert!(parts.len() > 2);
+                    let parts = if in_parts { parts } else { vec![whole] };
+                    for part in parts {
+                        draw_shadow(&mut canvas, part, shape, edge, (color, blur, false));
+                    }
+                    picture
+                };
+                let (one, other) = (draw(true), draw(false));
+                let pairs = one.data().iter().zip(other.data());
+                let count = pairs.filter(|(a, b)| a.abs_diff(**b) > 1).count();
+                // Only round corners that the edge of a part cuts are covered a
+                // bit differently, by a few pixels.
+                assert!(count <= 40, "{count} are different with a blur of {blur}");
+                assert!(one.data().iter().any(|value| *value > 50));
+            }
+        }
+    }
+
+    #[test]
     fn what_is_kept_looks_the_same() {
         let color = |r, g, b| Color { r, g, b, a: 255 };
         let rect = [10.0, 60.0, 80.0, 60.0];
@@ -1312,7 +1395,7 @@ mod tests {
         };
         let mut keeping = Rasterizer::default().for_frames();
         // Part of it is outside at first, and it moves by whole pixels.
-        for scroll in [50.0, 50.0, 20.0, 64.5] {
+        for scroll in [50.0, 50.0, 50.0, 20.0, 64.5] {
             let expected = draw(&mut Rasterizer::default(), scroll);
             let found = draw(&mut keeping, scroll);
             let most = expected.iter().zip(&found).map(|(a, b)| a.abs_diff(*b)).max();
@@ -1320,6 +1403,7 @@ mod tests {
             assert!(expected.iter().any(|value| *value < 60));
         }
         let kept = keeping.kept.unwrap();
-        assert_eq!(kept.count(), 4);
+        // Four sides of the shadow, two gradients and what is blurred.
+        assert_eq!(kept.count(), 7);
     }
 }

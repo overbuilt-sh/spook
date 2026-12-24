@@ -14,6 +14,7 @@ mod filter;
 mod gradient;
 mod kept;
 mod line;
+mod live;
 mod painted;
 mod rasterizer;
 mod scene;
@@ -21,6 +22,7 @@ mod shadow;
 mod shapes;
 pub mod stroke;
 pub mod surface;
+mod track;
 mod trim;
 pub mod vector;
 
@@ -31,7 +33,9 @@ pub use display_list::{
     Tiling,
 };
 pub use gradient::{Gradient, GradientLine};
+pub use live::{Live, Look, LookPart};
 pub use rasterizer::Rasterizer;
 pub use scene::{Moment, Scene, Snapshot};
 pub use stroke::outline as stroke_outline;
 pub use surface::Surface;
+pub use track::Track;
