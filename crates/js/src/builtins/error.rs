@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use super::*;
-use crate::vm::{ErrorKind, Intrinsics, PreferredType};
+use crate::vm::{Error, ErrorKind, Intrinsics, PreferredType, with_title};
 
 /// Name, prototype and arguments of an error constructor.
 type Default = fn(&Intrinsics) -> ObjectId;
@@ -14,7 +14,8 @@ pub(super) fn set_up(vm: &mut Vm) {
     vm.methods(error, &[
         ("captureStackTrace", 2, |vm, call| {
             if let Value::Object(object) = call.arg(vm, 0) {
-                vm.add_stack(object);
+                let title = title(vm, object)?;
+                vm.add_stack(object, &title);
             }
             Ok(Value::Undefined)
         }),
@@ -31,7 +32,8 @@ pub(super) fn set_up(vm: &mut Vm) {
         };
         let Kind::Error(trace) = &vm.heap[error].kind else { return Ok(Value::Undefined) };
         let trace = Rc::clone(trace);
-        Ok(vm.new_string(&trace))
+        let title = title(vm, error)?;
+        Ok(vm.new_js_string(with_title(&title, &trace)))
     });
     vm.setter(prototype, "stack", |vm, call| {
         let (Value::Object(_), Value::String(_)) = (call.this(), call.arg(vm, 0)) else {
@@ -79,6 +81,15 @@ fn finish(vm: &mut Vm, name: &'static str, prototype: ObjectId) {
     vm.heap.put(prototype, vm.names.message, empty, Flags::HIDDEN);
 }
 
+/// The first line of `stack`: what `toString` says. Scripts skip it, or look for
+/// the message in it.
+fn title(vm: &mut Vm, error: ObjectId) -> JsResult<JsString> {
+    match described(vm, error) {
+        Err(Error::Exception(_)) => Ok(JsString::from("Error")),
+        title => title,
+    }
+}
+
 /// `first` arguments come before the message.
 fn construct(vm: &mut Vm, call: &Call, default: Default, first: usize) -> JsResult {
     let new_target = if call.is_construct() { call.new_target() } else { call.callee.into() };
@@ -112,18 +123,23 @@ fn to_string(vm: &mut Vm, call: &Call) -> JsResult {
     let Value::Object(error) = call.this() else {
         return vm.wrong_receiver("Error.prototype.toString", call.this());
     };
+    let text = described(vm, error)?;
+    Ok(vm.new_js_string(text))
+}
+
+fn described(vm: &mut Vm, error: ObjectId) -> JsResult<JsString> {
     let name = vm.get(error, vm.names.name)?;
     let name = if name.is_undefined() { JsString::from("Error") } else { vm.to_js_string(name)? };
     let message = vm.get(error, vm.names.message)?;
     let message = if message.is_undefined() { JsString::empty() } else { vm.to_js_string(message)? };
     if name.is_empty() || message.is_empty() {
-        return Ok(vm.new_js_string(if name.is_empty() { message } else { name }));
+        return Ok(if name.is_empty() { message } else { name });
     }
     let mut out = crate::string::StringBuilder::new();
     out.push(&name);
     out.push_str(": ");
     out.push(&message);
-    Ok(vm.new_js_string(out.finish()))
+    Ok(out.finish())
 }
 
 impl Vm {
