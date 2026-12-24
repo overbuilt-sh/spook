@@ -4020,6 +4020,7 @@ dependencies = [
  "icu_properties",
  "skrifa 0.50.0",
  "spook-css",
+ "unicode-normalization",
 ]
 
 [[package]]
