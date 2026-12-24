@@ -11,6 +11,7 @@ use crate::painter::{self, Job, Shot};
 use crate::platform;
 use crate::powers::{Power, Reply, Said};
 use crate::printing::{self, Purpose};
+use crate::trace::Round;
 use spook_engine::Assist;
 use spook_engine::accessibility::{Id, Update};
 use spook_engine::media::Mixer;
@@ -580,6 +581,7 @@ impl Host {
                 None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 Some(time) => inbox.recv_timeout(time.saturating_duration_since(Instant::now())),
             };
+            let mut round = Round::start();
             let mut orders = VecDeque::new();
             match first {
                 Ok(order) => orders.push_back(order),
@@ -592,6 +594,9 @@ impl Host {
                     return;
                 }
                 if !orders.front().is_some_and(|next| replaces(next, &order)) {
+                    if let Some(round) = &mut round {
+                        round.follows(&order);
+                    }
                     self.follow(order);
                 }
             }
@@ -607,6 +612,9 @@ impl Host {
             self.draw();
             if std::mem::take(&mut self.has_news) {
                 (self.wake)();
+            }
+            if let Some(round) = round {
+                round.end();
             }
         }
     }

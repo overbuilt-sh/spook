@@ -260,7 +260,9 @@ impl Painter {
             Some(old) => rasterizer.redraw(&old.scene, &shot.scene, &mut pixels, width, height, shot.scale),
             None => rasterizer.draw(&shot.scene, &mut pixels, width, height, shot.scale),
         };
+        let start = Instant::now();
         let is_broken = catch_unwind(AssertUnwindSafe(draw)).is_err();
+        crate::trace::drew(start, self.rasterizer.drawn());
         let is_heavy = shot.scene.weight() > HEAVY;
         if !is_broken && !is_heavy {
             // Buffers that never came back are not worth much.

@@ -24,6 +24,7 @@ mod settings;
 mod sound;
 mod store;
 mod tabs;
+mod trace;
 mod ui;
 
 use app::{App, Wake};
