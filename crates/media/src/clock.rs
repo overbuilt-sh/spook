@@ -14,6 +14,9 @@ pub const RATE: u32 = 48_000;
 /// What the clock may be wrong by without jumping.
 const DRIFT: Nanos = SECOND / 40;
 
+/// How long to wait for something that nobody tells.
+const SOON: Duration = Duration::from_millis(2);
+
 #[derive(Default)]
 pub struct Clock(Mutex<Inner>);
 
@@ -91,12 +94,20 @@ impl Clock {
         lock(&self.0).now(when)
     }
 
-    /// When it will be some time, if it goes on like that.
+    /// When it will be some time, if it goes on like that, or when to ask again.
+    /// Nobody is told when sound is heard, neither for the first time nor later.
     pub fn when(&self, time: Nanos, now: Instant) -> Option<Instant> {
         let inner = lock(&self.0);
-        inner.since.filter(|_| inner.is_running && time <= inner.limit)?;
-        let left = (time - inner.now(now)).max(0) as f64 / inner.rate;
-        now.checked_add(Duration::from_nanos(left as u64))
+        let is_led = inner.is_led_by_sound();
+        if !inner.is_running || time > inner.limit && !is_led && inner.since.is_some() {
+            return None;
+        }
+        if inner.since.is_none() {
+            return now.checked_add(SOON);
+        }
+        let left = Duration::from_nanos(((time - inner.now(now)).max(0) as f64 / inner.rate) as u64);
+        // The sound card only has the next few milliseconds, but gets more in time.
+        now.checked_add(if time > inner.limit { left.max(SOON) } else { left })
     }
 
     pub fn jump(&self, to: Nanos) {
@@ -253,6 +264,25 @@ mod tests {
         clock.mix_into(&mut out, start + ms(300));
         assert_eq!(clock.now(start + ms(310)), 60 * MS);
         assert_eq!(clock.waiting(), Duration::ZERO);
+    }
+
+    /// Whoever draws would sleep otherwise, as it has no other way to know.
+    #[test]
+    fn times_are_known_before_their_sound_is_heard() {
+        let (clock, start) = (Clock::default(), Instant::now());
+        clock.use_sound(0);
+        clock.add_sound(&[[0.5; 2]; 4800]);
+        assert_eq!(clock.when(40 * MS, start), None);
+        clock.run(true, start);
+        assert_eq!(clock.when(40 * MS, start), Some(start + SOON));
+        // 10 ms of it.
+        clock.mix_into(&mut [[0.0; 2]; 480], start);
+        assert_eq!(clock.when(5 * MS, start), Some(start + ms(5)));
+        assert_eq!(clock.when(40 * MS, start), Some(start + ms(40)));
+        // The card is late, so the time stands still.
+        assert_eq!(clock.when(11 * MS, start + ms(30)), Some(start + ms(30) + SOON));
+        clock.run(false, start + ms(30));
+        assert_eq!(clock.when(40 * MS, start), None);
     }
 
     #[test]
