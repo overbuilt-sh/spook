@@ -31,6 +31,8 @@ pub enum MathKind {
 
 pub struct MathValue {
     pub kind: MathKind,
+    pub numeric_type: Option<NumericType>,
+    pub depth: usize,
 }
 
 impl State for MathValue {
@@ -83,8 +85,49 @@ pub(crate) fn new_unit(cx: &mut Cx, value: f64, unit: &str) -> JsResult {
     cx.create("CSSUnitValue", UnitValue { value: Cell::new(value), unit: unit.to_owned() })
 }
 
+const MAX_NUMERIC_DEPTH: usize = 200;
+
+fn value_depth(cx: &Cx, value: Value) -> usize {
+    match numeric_of(cx, value) {
+        Some(Numeric::Unit(_)) => 0,
+        Some(Numeric::Math(math)) => math.depth,
+        None => 0,
+    }
+}
+
+fn value_type(cx: &Cx, value: Value) -> Option<NumericType> {
+    match numeric_of(cx, value)? {
+        Numeric::Unit(unit) => NumericType::from_unit(&unit.unit),
+        Numeric::Math(math) => math.numeric_type,
+    }
+}
+
+fn math_value(cx: &mut Cx, kind: MathKind) -> JsResult<MathValue> {
+    let depth = match &kind {
+        MathKind::Sum(items) | MathKind::Product(items) | MathKind::Min(items) | MathKind::Max(items) => {
+            items.iter().map(|value| value_depth(cx, *value)).max().unwrap_or(0) + 1
+        }
+        MathKind::Negate(value) | MathKind::Invert(value) => value_depth(cx, *value) + 1,
+        MathKind::Clamp { lower, value, upper } => {
+            [*lower, *value, *upper].iter().map(|value| value_depth(cx, *value)).max().unwrap_or(0) + 1
+        }
+    };
+    if depth > MAX_NUMERIC_DEPTH {
+        return cx.vm.throw_range("The numeric value is nested too deeply");
+    }
+    let numeric_type = match &kind {
+        MathKind::Sum(items) | MathKind::Min(items) | MathKind::Max(items) => numeric_types_add(cx, items),
+        MathKind::Product(items) => numeric_types_mul(cx, items),
+        MathKind::Clamp { lower, value, upper } => numeric_types_add(cx, &[*lower, *value, *upper]),
+        MathKind::Negate(value) => value_type(cx, *value),
+        MathKind::Invert(value) => value_type(cx, *value).map(NumericType::invert),
+    };
+    Ok(MathValue { kind, numeric_type, depth })
+}
+
 fn new_math(cx: &mut Cx, interface: &str, kind: MathKind) -> JsResult {
-    cx.create(interface, MathValue { kind })
+    let state = math_value(cx, kind)?;
+    cx.create(interface, state)
 }
 
 pub(crate) fn from_math_expr(cx: &mut Cx, expr: &MathExpr) -> JsResult {
@@ -123,40 +166,11 @@ pub(crate) fn from_math_expr(cx: &mut Cx, expr: &MathExpr) -> JsResult {
     }
 }
 
-pub(crate) fn numeric_type(cx: &Cx, numeric: &Numeric) -> Option<NumericType> {
-    Some(match numeric {
-        Numeric::Unit(unit) => NumericType::from_unit(&unit.unit)?,
-        Numeric::Math(math) => match &math.kind {
-            MathKind::Sum(items) | MathKind::Min(items) | MathKind::Max(items) => {
-                let mut iter = items.iter();
-                let first = numeric_of(cx, *iter.next()?)?;
-                let mut result = numeric_type(cx, &first)?;
-                for value in iter {
-                    let next = numeric_of(cx, *value)?;
-                    result = result.add_type(numeric_type(cx, &next)?)?;
-                }
-                result
-            }
-            MathKind::Product(items) => {
-                let mut iter = items.iter();
-                let first = numeric_of(cx, *iter.next()?)?;
-                let mut result = numeric_type(cx, &first)?;
-                for value in iter {
-                    let next = numeric_of(cx, *value)?;
-                    result = result.multiply(numeric_type(cx, &next)?)?;
-                }
-                result
-            }
-            MathKind::Clamp { lower, value, upper } => {
-                let lower = numeric_type(cx, &numeric_of(cx, *lower)?)?;
-                let value = numeric_type(cx, &numeric_of(cx, *value)?)?;
-                let upper = numeric_type(cx, &numeric_of(cx, *upper)?)?;
-                lower.add_type(value)?.add_type(upper)?
-            }
-            MathKind::Negate(value) => numeric_type(cx, &numeric_of(cx, *value)?)?,
-            MathKind::Invert(value) => numeric_type(cx, &numeric_of(cx, *value)?)?.invert(),
-        },
-    })
+pub(crate) fn numeric_type(_cx: &Cx, numeric: &Numeric) -> Option<NumericType> {
+    match numeric {
+        Numeric::Unit(unit) => NumericType::from_unit(&unit.unit),
+        Numeric::Math(math) => math.numeric_type,
+    }
 }
 
 /// Rectifies a CSSNumberish argument into a CSSNumericValue object.
@@ -173,20 +187,18 @@ pub(crate) fn numberish(cx: &mut Cx, value: Value) -> JsResult {
 
 fn numeric_types_add(cx: &Cx, values: &[Value]) -> Option<NumericType> {
     let mut iter = values.iter();
-    let first = numeric_type(cx, &numeric_of(cx, *iter.next()?)?)?;
-    let mut result = first;
+    let mut result = value_type(cx, *iter.next()?)?;
     for value in iter {
-        result = result.add_type(numeric_type(cx, &numeric_of(cx, *value)?)?)?;
+        result = result.add_type(value_type(cx, *value)?)?;
     }
     Some(result)
 }
 
 fn numeric_types_mul(cx: &Cx, values: &[Value]) -> Option<NumericType> {
     let mut iter = values.iter();
-    let first = numeric_type(cx, &numeric_of(cx, *iter.next()?)?)?;
-    let mut result = first;
+    let mut result = value_type(cx, *iter.next()?)?;
     for value in iter {
-        result = result.multiply(numeric_type(cx, &numeric_of(cx, *value)?)?)?;
+        result = result.multiply(value_type(cx, *value)?)?;
     }
     Some(result)
 }
@@ -862,7 +874,7 @@ fn clamp_part(cx: &mut Cx, part: u8) -> JsResult {
     }
 }
 
-fn variadic_construct(cx: &mut Cx, multiply: bool, kind: fn(Vec<Value>) -> MathKind) -> JsResult {
+fn variadic_construct(cx: &mut Cx, kind: fn(Vec<Value>) -> MathKind) -> JsResult {
     if cx.arg_count() == 0 {
         return cx.throw("SyntaxError", "At least one argument is required");
     }
@@ -871,39 +883,41 @@ fn variadic_construct(cx: &mut Cx, multiply: bool, kind: fn(Vec<Value>) -> MathK
         let arg = cx.arg(index);
         values.push(numberish(cx, arg)?);
     }
-    let valid = if multiply { numeric_types_mul(cx, &values) } else { numeric_types_add(cx, &values) };
-    if valid.is_none() {
+    let state = math_value(cx, kind(values))?;
+    if state.numeric_type.is_none() {
         return cx.type_error("The arguments have incompatible types");
     }
-    cx.construct(MathValue { kind: kind(values) })
+    cx.construct(state)
 }
 
 fn sum_construct(cx: &mut Cx) -> JsResult {
-    variadic_construct(cx, false, MathKind::Sum)
+    variadic_construct(cx, MathKind::Sum)
 }
 
 fn product_construct(cx: &mut Cx) -> JsResult {
-    variadic_construct(cx, true, MathKind::Product)
+    variadic_construct(cx, MathKind::Product)
 }
 
 fn min_construct(cx: &mut Cx) -> JsResult {
-    variadic_construct(cx, false, MathKind::Min)
+    variadic_construct(cx, MathKind::Min)
 }
 
 fn max_construct(cx: &mut Cx) -> JsResult {
-    variadic_construct(cx, false, MathKind::Max)
+    variadic_construct(cx, MathKind::Max)
 }
 
 fn negate_construct(cx: &mut Cx) -> JsResult {
     let arg = cx.arg(0);
     let value = numberish(cx, arg)?;
-    cx.construct(MathValue { kind: MathKind::Negate(value) })
+    let state = math_value(cx, MathKind::Negate(value))?;
+    cx.construct(state)
 }
 
 fn invert_construct(cx: &mut Cx) -> JsResult {
     let arg = cx.arg(0);
     let value = numberish(cx, arg)?;
-    cx.construct(MathValue { kind: MathKind::Invert(value) })
+    let state = math_value(cx, MathKind::Invert(value))?;
+    cx.construct(state)
 }
 
 fn clamp_construct(cx: &mut Cx) -> JsResult {
@@ -913,11 +927,11 @@ fn clamp_construct(cx: &mut Cx) -> JsResult {
     let lower = numberish(cx, lower_arg)?;
     let value = numberish(cx, value_arg)?;
     let upper = numberish(cx, upper_arg)?;
-    let items = [lower, value, upper];
-    if numeric_types_add(cx, &items).is_none() {
+    let state = math_value(cx, MathKind::Clamp { lower, value, upper })?;
+    if state.numeric_type.is_none() {
         return cx.type_error("The arguments have incompatible types");
     }
-    cx.construct(MathValue { kind: MathKind::Clamp { lower, value, upper } })
+    cx.construct(state)
 }
 
 pub const CSSMATH_SUM: Interface = interface("CSSMathSum")
