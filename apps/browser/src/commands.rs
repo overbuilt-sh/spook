@@ -23,6 +23,10 @@ pub enum Command {
     ReopenTab,
     DuplicateTab(TabId),
     PinTab(TabId, bool),
+    /// Gives a tab a window of its own.
+    PartTab(Option<TabId>),
+    /// Puts the tabs of all windows into this one.
+    MergeWindows,
     SelectTab(TabId),
     /// By its place, from 0.
     SelectPlace(usize),

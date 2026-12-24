@@ -130,6 +130,8 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
                 Line,
                 command("Next Tab", C::NextTab),
                 command("Previous Tab", C::PreviousTab),
+                command("Move Tab to New Window", C::PartTab(None)),
+                command("Merge All Windows", C::MergeWindows),
                 Line,
                 S("Bring All to Front", System::BringAllToFront),
             ],

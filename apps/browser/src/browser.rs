@@ -39,6 +39,7 @@ mod column;
 mod finding;
 mod library;
 mod menus;
+mod moving;
 mod stepping;
 mod switching;
 mod typing;
@@ -47,6 +48,7 @@ pub use asking::Exit;
 use asking::{Closing, Sheet};
 use finding::Find;
 use library::Library;
+pub use moving::Grip;
 use stepping::Stops;
 pub use switching::Naming;
 use switching::{Away, remember_closed};
@@ -60,8 +62,6 @@ const BORDER: f32 = 1.0;
 const BAR_HEIGHT: f32 = 32.0;
 /// Closed tabs that can be opened again.
 const MAX_CLOSED: usize = 50;
-/// How far the mouse has to go before a tab follows it.
-const DRAG: f32 = 5.0;
 /// How long the window waits for a page before it is drawn without.
 const PATIENCE: Duration = Duration::from_millis(60);
 /// How long something is said.
@@ -271,6 +271,12 @@ pub enum Effect {
     },
     Close,
     Quit,
+    /// The mouse pulls a tab out of the window.
+    PullTab(Grip),
+    /// Gives a tab a window of its own.
+    PartTab(TabId),
+    /// Puts the tabs of all windows into this one.
+    MergeWindows,
     Minimize,
     FullScreen,
     Copy(Clip),
@@ -314,10 +320,9 @@ enum Held {
     /// A control, which acts once the button is let go over it.
     Control(String),
     Action(Command),
-    /// A tab, where in it, and whether it moves already.
+    /// A tab, where the mouse was, and whether it moves already.
     Tab {
-        id: TabId,
-        grip: f32,
+        grip: Grip,
         from: f32,
         is_moving: bool,
     },
@@ -845,6 +850,8 @@ impl Browser {
                     self.select(id);
                 }
             }
+            Command::PartTab(id) => self.effects.push(Effect::PartTab(id.unwrap_or(active))),
+            Command::MergeWindows => self.effects.push(Effect::MergeWindows),
             Command::PinTab(id, is_pinned) => self.tabs.set_pinned(id, is_pinned),
             Command::SelectPlace(place) => {
                 if let Some(id) = self.tabs.iter().nth(place).map(|tab| tab.id) {
@@ -1232,15 +1239,8 @@ impl Browser {
             }
             return;
         }
-        let along = self.along();
         match &mut self.held {
-            Some(Held::Tab { from, is_moving, .. }) => {
-                *is_moving |= (along - *from).abs() > DRAG;
-                if *is_moving {
-                    self.drag_tab();
-                }
-                return;
-            }
+            Some(Held::Tab { .. }) => return self.move_held(),
             Some(Held::Edge(grip)) => {
                 let x = x - *grip;
                 return self.drag_edge(x);
@@ -1274,6 +1274,11 @@ impl Browser {
             panel.point(is_over.then_some((x, y)));
             self.is_stale |= panel.needs_drawing();
         }
+    }
+
+    /// Where the mouse was last.
+    pub fn mouse(&self) -> (f32, f32) {
+        self.mouse
     }
 
     pub fn mouse_left(&mut self) {
@@ -1385,11 +1390,7 @@ impl Browser {
                 if self.tabs.active().id != id {
                     self.select(id);
                 }
-                let places = self.places();
-                let place = self.tabs.position(id).map_or(0.0, |at| places.tabs[at].0);
-                let from = self.along();
-                let grip = from - places.left + self.scroll - place;
-                self.held = Some(Held::Tab { id, grip, from, is_moving: false });
+                self.grip(id);
             }
             (0, Some(id), _) if id == "address" => {
                 self.press_field(Field::Address, x, count, modifiers.shift);
@@ -1525,42 +1526,6 @@ impl Browser {
                 self.screen.scroll_by(by[1]);
                 self.is_stale = true;
             }
-        }
-    }
-
-    // Tabs in the strip.
-
-    fn places(&self) -> strip::Places {
-        match self.column() {
-            Some(column) => column.places(&self.tabs),
-            None => strip::Places::new(&self.tabs, self.size.0, self.title_bar),
-        }
-    }
-
-    /// Where the tab that is dragged is.
-    fn dragged(&self) -> Option<(TabId, f32)> {
-        let Some(Held::Tab { id, grip, is_moving: true, .. }) = &self.held else { return None };
-        let places = self.places();
-        let (_, width) = places.tabs[self.tabs.position(*id)?];
-        let x = self.along() - places.left + self.scroll - grip;
-        Some((*id, x.clamp(self.scroll, (self.scroll + places.room.min(places.width) - width).max(0.0))))
-    }
-
-    fn drag_tab(&mut self) {
-        self.is_stale = true;
-        let Some((id, x)) = self.dragged() else { return };
-        let places = self.places();
-        let Some(at) = self.tabs.position(id) else { return };
-        // It takes the place of a neighbor once it covers half of it.
-        let width = places.tabs[at].1;
-        let is_over = |to: usize| {
-            let (left, wide) = places.tabs[to];
-            if to < at { x < left + wide / 2.0 } else { x + width > left + wide / 2.0 }
-        };
-        let left = (0..at).find(|to| is_over(*to));
-        let right = (at + 1..places.tabs.len()).rev().find(|to| is_over(*to));
-        if let Some(to) = left.or(right) {
-            self.tabs.move_to(id, to);
         }
     }
 
