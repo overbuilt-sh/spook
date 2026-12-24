@@ -409,6 +409,12 @@ fn rows_in_columns_know_what_was_taken_out() {
 
 #[test]
 fn absurd_columns_do_no_harm() {
+    // Pages have larger stacks than tests do.
+    let thread = std::thread::Builder::new().stack_size(32 << 20).spawn(lay_out_absurd_columns);
+    thread.unwrap().join().unwrap();
+}
+
+fn lay_out_absurd_columns() {
     let deep = format!("{}{}", "<div class=a>x".repeat(100), "</div>".repeat(100));
     let wide = "<div class=a><p></p><p></p></div>".repeat(200);
     for css in [
