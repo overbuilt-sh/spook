@@ -102,7 +102,7 @@ pub struct Window {
 
 /// The size of the viewport, how far it is scrolled, its pixel ratio, and
 /// whether the user prefers dark pages and less movement.
-type ViewState = ([f64; 2], [f64; 2], f64, [bool; 2]);
+type ViewState = ([f64; 2], [f64; 2], f64, [bool; 3]);
 
 /// Keeps a window that is closed for as long as its functions are used.
 struct Kept(Rc<Window>);
@@ -165,6 +165,7 @@ impl Window {
         self.iterators.borrow().values().for_each(|o| tracer.object(*o));
         self.elsewhere.borrow().iter().for_each(|(.., v)| tracer.value(*v));
         let world = &self.platform.world;
+        world.watchers.trace_queries(self.realm, tracer);
         let waiting = [vec![self.document.get()], self.scripts.nodes(), self.loads.nodes()].concat();
         waiting.into_iter().for_each(|node| world.trace_tree(node, tracer));
     }

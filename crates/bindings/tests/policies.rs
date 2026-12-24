@@ -243,3 +243,24 @@ fn forms_and_timers_are_held_to_the_policy_that_counts() {
     assert!(found.contains("form-action") && found.contains("no style") && !found.contains("bad"), "{found}");
     assert!(found.lines().any(|line| line == "0"), "{found}");
 }
+
+#[test]
+fn frames_do_not_take_the_page_away() {
+    let went = |attributes: &str, address: &str| {
+        let mut page = Page::new("<body><script>onmessage = e => console.log(e.data)</script>", &[]);
+        let source = format!(
+            "<script>try {{ top.location = '{address}'; parent.postMessage('went', '*') }}
+             catch (e) {{ parent.postMessage(e.name, '*') }}</script>"
+        );
+        let resource = ("text/html".to_owned(), source);
+        page.host.resources.insert("https://ads.example/a.html".to_owned(), resource);
+        let frame = format!("<iframe {attributes} src=https://ads.example/a.html></iframe>");
+        let said = page.run(&format!("document.body.innerHTML = '{frame}'"));
+        (said, page.host.navigations.borrow().len())
+    };
+    let (blocked, went_away) = (("SecurityError".to_owned(), 0), ("went".to_owned(), 1));
+    assert_eq!(went("", "https://bad.example/"), blocked);
+    // Whoever signs in there comes back, and the page can allow the rest.
+    assert_eq!(went("", "https://www.example.org/back"), went_away);
+    assert_eq!(went("sandbox=\"allow-scripts allow-top-navigation\"", "https://bad.example/"), went_away);
+}

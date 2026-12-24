@@ -56,6 +56,8 @@ pub struct Timeline {
     /// Entries of loads that came when there was no room.
     second: RefCell<Vec<Value>>,
     is_full: Cell<bool>,
+    /// How many of the first paints there are entries for.
+    paints: Cell<usize>,
 }
 
 impl Default for Timeline {
@@ -72,6 +74,7 @@ impl Default for Timeline {
             loads: RefCell::default(),
             second: RefCell::default(),
             is_full: Cell::default(),
+            paints: Cell::default(),
         }
     }
 }
@@ -125,11 +128,34 @@ impl Timeline {
         }
     }
 
+    /// Whether something was painted for the first time.
+    pub fn has_new_paint(&self, window: &Window) -> bool {
+        let count = self.paints.get();
+        count < PAINTS.len() && window.view.painted()[count].is_some()
+    }
+
     /// Whether there are loads that someone could want to hear of.
     pub fn has_news(&self, window: &Window) -> bool {
         let is_used = || window.platform.cache.borrow().iter().any(|(name, _)| *name == "performance");
         (!self.loads.borrow().is_empty() || window.view.has_loads())
             && (!self.observers.borrow().is_empty() || is_used())
+    }
+}
+
+const PAINTS: [&str; 2] = ["first-paint", "first-contentful-paint"];
+
+/// Makes entries for what was painted for the first time.
+pub fn painted(cx: &mut Cx) {
+    let window = cx.window();
+    let timeline = &window.timeline;
+    let painted = window.view.painted();
+    for (name, at) in PAINTS.iter().zip(painted).skip(timeline.paints.get()) {
+        let Some(at) = at else { return };
+        timeline.paints.update(|count| count + 1);
+        let entry = Entry::of_paint(name, timeline.time_of(at));
+        if let Ok(object) = cx.create("PerformancePaintTiming", entry) {
+            add(cx, object);
+        }
     }
 }
 

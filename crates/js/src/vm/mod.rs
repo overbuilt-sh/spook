@@ -185,6 +185,8 @@ pub struct Vm {
     collect_at: usize,
     stress: u32,
     terminated: bool,
+    /// What ran when that happened.
+    stopped_at: Option<String>,
     pub(crate) waiters: Vec<AsyncWaiter>,
     pub(crate) waker: Option<crate::heap::Waker>,
     /// Objects being converted to strings by `join`, to stop at cycles.
@@ -226,6 +228,7 @@ impl Vm {
             collect_at: MIN_COLLECT,
             stress: 0,
             terminated: false,
+            stopped_at: None,
             waiters: Vec::new(),
             waker: None,
             joining: Vec::new(),
@@ -305,13 +308,23 @@ impl Vm {
     #[cold]
     pub(crate) fn check_interrupt(&mut self) -> JsResult<()> {
         self.ticks = TICKS;
+        let was_terminated = self.terminated;
         self.terminated |= self.hooks.should_interrupt()
             || self.heap.live + self.heap.allocated > self.limits.heap_bytes.saturating_mul(2);
         if self.terminated {
+            if !was_terminated {
+                self.stopped_at = Some(self.stack_trace());
+            }
             self.ticks = 1;
             return Err(Error::Terminated);
         }
         Ok(())
+    }
+
+    /// The functions that ran when a script had to stop, innermost first, one
+    /// per line. Only tells once.
+    pub fn take_stopped_at(&mut self) -> Option<String> {
+        self.stopped_at.take()
     }
 
     /// Whether the running script takes too long.

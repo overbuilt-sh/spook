@@ -2,7 +2,6 @@
 
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
-use crate::world::World;
 use spook_dom::NodeId;
 use spook_js::{JsResult, ObjectId, Tracer, Value};
 use std::cell::{Cell, RefCell};
@@ -114,16 +113,21 @@ pub struct Observers {
 }
 
 impl Observers {
-    /// An observer stays while something can still change what it looks at.
-    pub fn trace(&self, world: &World, tracer: &mut Tracer) {
-        let document = world.document.borrow();
-        for (node, registered) in self.registered.borrow().iter() {
-            // Nodes that scripts cannot reach any more do not change.
-            if document.is_connected(*node) || world.wrapper(*node).is_some() {
-                registered.iter().for_each(|r| tracer.object(r.observer));
-            }
-        }
+    pub fn trace(&self, tracer: &mut Tracer) {
         self.pending.borrow().iter().for_each(|o| tracer.object(*o));
+    }
+
+    /// Nodes hold their observers, as only what can be reached still changes.
+    pub fn trace_node(&self, node: NodeId, tracer: &mut Tracer) {
+        let registered = self.registered.borrow();
+        registered.get(&node).into_iter().flatten().for_each(|r| tracer.object(r.observer));
+    }
+
+    pub fn collected(&self, is_live: &dyn Fn(ObjectId) -> bool) {
+        self.registered.borrow_mut().retain(|_, list| {
+            list.retain(|r| is_live(r.observer));
+            !list.is_empty()
+        });
     }
 
     fn forget(&self, observer: ObjectId) {

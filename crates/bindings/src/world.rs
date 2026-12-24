@@ -648,6 +648,7 @@ impl World {
 
     fn trace_roots(&self, tracer: &mut Tracer) {
         self.visited.borrow_mut().clear();
+        self.watchers.start_tracing();
         for window in self.windows.borrow().iter().flatten().filter(|w| !w.is_closed.get()) {
             window.trace(tracer);
         }
@@ -684,10 +685,9 @@ impl World {
         self.ports.borrow().values().for_each(|port| port.trace(self, tracer));
         self.channels.borrow().values().for_each(|channel| tracer.object(channel.object));
         self.workers.borrow().iter().for_each(|worker| worker.trace(tracer));
-        self.observers.trace(self, tracer);
+        self.observers.trace(tracer);
         self.wasm.trace_roots(tracer);
         self.reactions.trace(tracer);
-        self.watchers.trace(self, tracer);
         for node in self.held.borrow().iter() {
             self.trace_tree(*node, tracer);
         }
@@ -708,6 +708,8 @@ impl World {
                 if let Some(object) = wrappers.get(&id) {
                     tracer.object(*object);
                 }
+                self.observers.trace_node(id, tracer);
+                self.watchers.trace_node(id, tracer);
                 bytes += 200;
                 roots.extend(document.attached(id));
             }
@@ -733,6 +735,7 @@ impl World {
         }
         self.ports.borrow_mut().retain(|_, port| port.is_live(is_live));
         self.watchers.collected(is_live);
+        self.observers.collected(is_live);
         self.ranges.borrow_mut().retain(|range| range.strong_count() > 0);
         self.iterators_over.borrow_mut().retain(|iterator| iterator.strong_count() > 0);
         let Ok(mut document) = self.document.try_borrow_mut() else { return };
@@ -792,7 +795,10 @@ impl World {
         if outermost {
             if self.is_late() {
                 self.stops.set(self.stops.get() + 1);
-                self.embedder.console("error", "A script was stopped because it took too long");
+                let place = vm.take_stopped_at().filter(|place| !place.is_empty());
+                let place = place.map(|place| format!("\n{place}")).unwrap_or_default();
+                self.embedder
+                    .console("error", &format!("A script was stopped because it took too long{place}"));
             }
             self.deadline.set(None);
         }
@@ -1035,6 +1041,9 @@ impl World {
             self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::html::autofocus::flush);
         }
         for window in self.open_windows() {
+            if window.timeline.has_new_paint(&window) {
+                self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::performance::painted);
+            }
             if window.has_view_changed() {
                 self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::cssom::media::view_changed);
             }
@@ -1104,6 +1113,15 @@ impl World {
         !self.is_stopped() && (!self.frames.borrow().is_empty() || self.smil.is_due(self.precise_now()))
     }
 
+    /// How long the animations of SVG can wait for a frame, unless they want
+    /// one now.
+    pub fn next_motion(&self) -> Option<Duration> {
+        let due = self.smil.due().filter(|_| !self.is_stopped())?;
+        let delay = (due - self.precise_now()) / 1000.0;
+        // More than this is as good as never.
+        (delay > 0.0).then(|| Duration::from_secs_f64(delay.min(1e6)))
+    }
+
     pub fn is_parsing(&self) -> bool {
         self.window_of(0).scripts.is_parsing()
     }
@@ -1135,7 +1153,10 @@ impl World {
             || !self.post.is_empty()
             || self.databases.is_busy()
             || self.jobs.is_busy()
-            || self.open_windows().iter().any(|window| window.scripts.has_work(self, window));
+            || self
+                .open_windows()
+                .iter()
+                .any(|window| window.scripts.has_work(self, window) || window.timeline.has_news(window));
         if is_busy {
             return Some(Rest::Never);
         }

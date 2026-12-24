@@ -23,7 +23,7 @@ const CSS: &str = "
     .d:has(:lang(fr)) { row-gap: 3px } .d:has(:dir(rtl)) { column-gap: 3px }
     .a:has(.b ~ .c) .d { z-index: 5 } div:has(p:first-child) { opacity: 0.5 } .b:not(:has(.a)) { opacity: 0.6 }
     :is(.a .b, .c > .d) { order: 1 } .a:not(.b .c) + p { order: 2 } :where(.c, #x) p { order: 3 }
-    [data-k] { flex-grow: 1 } [data-k=v] .a { flex-grow: 2 } [class*=c] { flex-grow: 3 } [style] { flex-grow: 4 }
+    [data-k] { flex-grow: 1 } [data-k=v] .a { flex-grow: 2 } [class*=c] { flex-grow: 3 } [class$=b] ~ p .d { flex-grow: 5 } [style] { flex-grow: 4 }
     input:disabled { width: 1px } input:checked + * { width: 2px } input:placeholder-shown { width: 3px }
     fieldset:disabled p { width: 4px } input:read-write { height: 1px } :enabled ~ .d { height: 2px }
     :hover { cursor: pointer } .a:hover .b { cursor: help } :focus-within > .c { cursor: move } :focus { top: 9px }

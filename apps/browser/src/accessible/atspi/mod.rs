@@ -175,9 +175,9 @@ impl Server {
     fn take(&mut self, tell: Tell) {
         let Some(bus) = &self.bus else { return };
         let events = match tell {
-            Tell::Window(window) => self.scene.set_window(window),
+            Tell::Window(window, updates) => self.scene.take(updates, Some(window)),
             Tell::WindowClosed(id) => self.scene.remove_window(id),
-            Tell::Updates(surface, updates) => self.scene.update(surface, updates),
+            Tell::Updates(surface, updates) => self.scene.take(vec![(surface, updates)], None),
             Tell::SurfaceClosed(surface) => return self.scene.remove_surface(surface),
         };
         for event in events {
@@ -254,6 +254,12 @@ impl Bus {
                 if let Some((_, name)) = roles::state(state) {
                     self.state(key, name, is_so);
                 }
+            }
+            Event::Caret(key, at) => {
+                self.emit(key, ["Object", "TextCaretMoved"], "", [at as i32, 0], Variant::from(0));
+            }
+            Event::Selected(key) => {
+                self.emit(key, ["Object", "TextSelectionChanged"], "", [0, 0], Variant::from(0));
             }
             Event::Marked(key) => {
                 if let Some(node) = scene.node(key) {

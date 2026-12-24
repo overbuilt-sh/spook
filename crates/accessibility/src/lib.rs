@@ -11,11 +11,13 @@
 mod descriptions;
 mod names;
 mod native;
+mod places;
 mod reader;
 mod role;
 mod states;
 mod tree;
 
+pub use places::{Line, Shown, Spot, Way, source_of};
 pub use reader::{Host, Reader, Source};
 pub use role::{Naming, Role};
 pub use states::{Mark, Range, State, States};

@@ -144,9 +144,11 @@ impl Host for Surroundings<'_> {
 
     fn draw_layer(&self, layer: &Layer, origin: Area, clip: Area, out: &mut Vec<DisplayItem>) -> bool {
         let [origin, clip] = [origin, clip].map(|[x, y, width, height]| Rect { x, y, width, height });
-        backgrounds::layer(layer, 1.0, origin, clip, self.pictures, out);
+        backgrounds::mask_layer(layer, &ComputedStyle::default(), [origin, clip], self.pictures, out);
         match layer.image {
-            spook_css::image::Image::Url(address) => (self.pictures)(Picture::Address(address)).is_some(),
+            spook_css::image::Image::Url(address) => {
+                (self.pictures)(Picture::Shared(address, true)).is_some()
+            }
             _ => true,
         }
     }
@@ -434,7 +436,9 @@ impl Vector {
                 let own = self.pictures.get(address).cloned();
                 own.or_else(|| outer?(Picture::Address(resolve(address)?.as_str())))
             }
-            Picture::Address(address) | Picture::Shared(address) if is_data(address) => {
+            Picture::Address(address) | Picture::Unturned(address) | Picture::Shared(address, _)
+                if is_data(address) =>
+            {
                 let known = self.data.borrow().get(address).cloned();
                 known.unwrap_or_else(|| {
                     let picture = Image::from_data(address, &self.fonts.fonts);
@@ -443,7 +447,8 @@ impl Vector {
                 })
             }
             Picture::Address(address) => outer?(Picture::Address(resolve(address)?.as_str())),
-            Picture::Shared(address) => outer?(Picture::Shared(resolve(address)?.as_str())),
+            Picture::Unturned(address) => outer?(Picture::Unturned(resolve(address)?.as_str())),
+            Picture::Shared(address, turns) => outer?(Picture::Shared(resolve(address)?.as_str(), turns)),
             Picture::Document(address) => outer?(Picture::Document(resolve(address)?.as_str())),
         };
         let kind = if outer.is_some() { Kind::Lent } else { Kind::Picture };

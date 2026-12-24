@@ -443,7 +443,9 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
             *scripts.blocking.borrow_mut() = Some(script);
         }
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
-    } else if parser_inserted && cx.view().has_pending_sheets() {
+    } else if parser_inserted
+        && (cx.view().has_pending_sheets() || scripts.current.get().is_none() && gives_way(&window, &script))
+    {
         *scripts.blocking.borrow_mut() = Some(script);
     } else {
         run(cx, &script);
@@ -842,12 +844,12 @@ pub fn progress(cx: &mut Cx) {
     scripts.is_progressing.set(false);
 }
 
-/// Runs scripts that do not wait for the parser.
 /// Whether a script that could run lets the page be seen before.
 fn gives_way(window: &Window, script: &Script) -> bool {
     !matches!(*script.source.borrow(), Source::Loading) && window.view.waits_to_show()
 }
 
+/// Runs scripts that do not wait for the parser.
 fn run_ready(cx: &mut Cx) {
     let window = cx.window();
     let scripts = &window.scripts;

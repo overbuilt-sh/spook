@@ -3,7 +3,8 @@
 
 use super::{activation, choices, focus, forms, input, user_activation};
 use crate::dom::events;
-use crate::editing::typing;
+use crate::dom::range::{self, Point};
+use crate::editing::{host_of, typing};
 use crate::webidl::Cx;
 use crate::world::World;
 use spook_dom::NodeId;
@@ -16,6 +17,9 @@ pub enum Assist {
     Focus,
     /// Puts this into a field, in place of what is there.
     Write(String),
+    /// Selects from one point to another. In a field, these are places in its
+    /// value.
+    Select([Point; 2]),
     /// Moves a slider and the like.
     SetValue(f64),
 }
@@ -24,7 +28,9 @@ pub enum Assist {
 pub fn assist(vm: &mut Vm, world: &Rc<World>, node: NodeId, what: &Assist) {
     let is_there = {
         let document = world.document.borrow();
-        document.element(node).is_some() && document.is_connected(node) && !document.is_disabled(node)
+        let is_text = matches!(what, Assist::Select(_)) && document.text(node).is_some();
+        let is_there = document.element(node).is_some() || is_text;
+        is_there && document.is_connected(node) && !document.is_disabled(node)
     };
     if !is_there {
         return;
@@ -36,6 +42,7 @@ pub fn assist(vm: &mut Vm, world: &Rc<World>, node: NodeId, what: &Assist) {
             Assist::Press => press(cx, node),
             Assist::Focus => take_focus(cx, node),
             Assist::Write(text) => write(cx, node, text),
+            Assist::Select(points) => select(cx, *points),
             Assist::SetValue(value) => set_value(cx, node, *value),
         }
     });
@@ -83,6 +90,34 @@ fn write(cx: &mut Cx, node: NodeId, text: &str) {
             typing::insert(cx, node, text);
         }
     }
+}
+
+fn select(cx: &mut Cx, [from, to]: [Point; 2]) {
+    let (is_field, host, root) = {
+        let document = cx.world.document.borrow();
+        let is_field = document.element(from.0).is_some_and(|element| element.is_text_control());
+        (is_field, host_of(&document, from.0), document.shadow_including_root(from.0))
+    };
+    if is_field {
+        take_focus(cx, from.0);
+        let mut document = cx.world.document.borrow_mut();
+        let length = crate::dom::text::length(&forms::value(&document, from.0));
+        if let Some(field) = document.element_mut(from.0).filter(|_| from.0 == to.0) {
+            field.extra_mut().selection = (from.1.min(length), to.1.min(length));
+        }
+        return;
+    }
+    match host {
+        Some(host) => take_focus(cx, host),
+        // A field would keep the caret to itself.
+        None => {
+            let focused = cx.world.document.borrow().interaction().focused;
+            if focused.is_some() {
+                focus::set(cx, None, true);
+            }
+        }
+    }
+    range::with_selection(cx, root, |cx| _ = range::select(cx, from, to));
 }
 
 fn set_value(cx: &mut Cx, node: NodeId, value: f64) {

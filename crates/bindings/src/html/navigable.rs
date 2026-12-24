@@ -640,10 +640,24 @@ fn may_reach(source: &Rc<Window>, target: &Rc<Navigable>) -> bool {
     target.is_top() || is_known(target.clone()) || target.around().any(is_known)
 }
 
+/// Whether a frame would take the page around it away from the user, who did
+/// nothing in the frame. Advertisements do that. Other browsers do not let them
+/// either, unless the page says so or stays on its site, as after signing in.
+fn takes_away(source: &Rc<Window>, target: &Rc<Navigable>, url: Option<&Url>) -> bool {
+    if source.navigable.is_top() || !Rc::ptr_eq(target, &source.navigable.top()) {
+        return false;
+    }
+    let Some(top) = target.window() else { return false };
+    source.sandbox.is_open()
+        && source.origin != top.origin
+        && !source.user.has_been_active()
+        && url.is_none_or(|url| !spook_net::is_same_site(url, &top.address))
+}
+
 /// Whether a window is in no sandbox that keeps it from navigating another:
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#allowed-to-navigate>
-pub fn may_navigate(source: &Rc<Window>, target: &Rc<Navigable>) -> bool {
-    if !may_reach(source, target) {
+pub fn may_navigate(source: &Rc<Window>, target: &Rc<Navigable>, url: Option<&Url>) -> bool {
+    if !may_reach(source, target) || takes_away(source, target, url) {
         return false;
     }
     let own = &source.navigable;
@@ -661,7 +675,7 @@ pub fn may_navigate(source: &Rc<Window>, target: &Rc<Navigable>) -> bool {
 /// The same for scripts that set a location, which hear about it:
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#location-object-navigate>
 pub fn navigate_or_throw(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, replace: bool) -> JsResult<()> {
-    if !may_navigate(&cx.window(), navigable) {
+    if !may_navigate(&cx.window(), navigable, Some(&url)) {
         return cx.throw("SecurityError", "The page may not navigate this window");
     }
     navigate(cx, navigable, url, replace);
@@ -687,7 +701,9 @@ pub fn navigate_with(
         request.referrer_policy = referrer_policy;
         return send(cx, navigable, request, replace);
     }
-    let Some(target) = navigable.window().filter(|_| may_navigate(&source, navigable)) else { return };
+    let Some(target) = navigable.window().filter(|_| may_navigate(&source, navigable, Some(&url))) else {
+        return;
+    };
     let info = cx.world.info(target.document.get());
     if url.scheme() == "javascript" {
         return run_address(cx, navigable, url, None);
@@ -717,7 +733,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
         return;
     }
     let Some(target) = navigable.window() else { return };
-    if navigable.is_closed.get() || !may_navigate(&source, navigable) {
+    if navigable.is_closed.get() || !may_navigate(&source, navigable, Some(&request.url)) {
         return;
     }
     let own = cx.world.info(source.document.get()).policies();

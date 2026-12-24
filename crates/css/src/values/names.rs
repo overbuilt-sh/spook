@@ -144,6 +144,7 @@ pub const LONGHANDS: &[&str] = &[
     "height",
     "hyphenate-character",
     "hyphens",
+    "image-orientation",
     "image-rendering",
     "isolation",
     "justify-content",

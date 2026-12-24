@@ -1,8 +1,8 @@
 //! Answers to what programs on the accessibility bus ask about our objects.
 
 use super::{CACHE, PROPERTIES, ROOT, Reference, roles};
-use crate::accessible::scene::{Content, Key, Scene, is_field};
-use crate::accessible::text::{Unit, part, slice};
+use crate::accessible::scene::{Key, Scene, is_field};
+use crate::accessible::text::{Unit, line, part, slice};
 use crate::accessible::{Act, Ask};
 use spook_engine::accessibility::{Details, Id, Node, Role, State};
 use std::collections::HashMap;
@@ -418,7 +418,7 @@ impl Objects<'_> {
             ("Application", "Id") => Variant::from(0),
             ("Action", "NActions") => number(usize::from(action_of(node?).is_some())),
             ("Text", "CharacterCount") => number(self.scene.content(key).text.chars().count()),
-            ("Text", "CaretOffset") => Variant::from(-1),
+            ("Text", "CaretOffset") => Variant::from(self.scene.caret_in(key).map_or(-1, |at| at as i32)),
             ("Value", "MinimumValue") => Variant::from(node?.range?.min.unwrap_or(f64::MIN)),
             ("Value", "MaximumValue") => Variant::from(node?.range?.max.unwrap_or(f64::MAX)),
             ("Value", "CurrentValue") => Variant::from(node?.range?.now.unwrap_or(0.0)),
@@ -603,6 +603,16 @@ impl Objects<'_> {
         let content = self.scene.content(call.key);
         let text = if node.states.has(State::Protected) { &node.value } else { &content.text };
         let length = text.chars().count();
+        let part = |text: &str, at: usize, unit: Unit| match unit {
+            Unit::Line => line(text, at, &self.scene.line_starts(call.key)),
+            unit => part(text, at, unit),
+        };
+        let select = |from: i32, to: i32| {
+            let spots = [from, to]
+                .map(|at| self.scene.spot(call.key, usize::try_from(at).unwrap_or(length).min(length)));
+            let [Some(from), Some(to)] = spots else { return false };
+            self.act(call.key, Act::Select([from, to]))
+        };
         // -1 is the end.
         let place = |at: i32| usize::try_from(at).map_or(length, |at| at.min(length));
         let cut = |range: Range<usize>| (slice(text, range.clone()), range.start as i32, range.end as i32);
@@ -651,33 +661,55 @@ impl Objects<'_> {
             "GetAttributeValue" => call.reply(&""),
             "GetCharacterExtents" => {
                 let (at, kind) = call.two::<u32>()?;
-                let [x, y, width, height] = self.extents(self.run_at(call.key, &content, place(at)), kind);
+                let [x, y, width, height] = self.extents_of(call.key, place(at)..place(at) + 1, kind);
                 call.reply(&(x, y, width, height))
             }
             "GetRangeExtents" => {
-                let (from, _, kind): (i32, i32, u32) = call.body.deserialize()?;
-                let [x, y, width, height] = self.extents(self.run_at(call.key, &content, place(from)), kind);
+                let (from, to, kind): (i32, i32, u32) = call.body.deserialize()?;
+                let [x, y, width, height] = self.extents_of(call.key, place(from.max(0))..place(to), kind);
                 call.reply(&(x, y, width, height))
             }
-            "GetOffsetAtPoint" => call.reply(&-1),
-            "GetNSelections" => call.reply(&0),
-            "GetSelection" => call.reply(&(0, 0)),
-            "SetCaretOffset" | "AddSelection" | "RemoveSelection" | "SetSelection" => call.reply(&false),
+            "GetOffsetAtPoint" => {
+                let (x, y, kind): (i32, i32, u32) = call.body.deserialize()?;
+                let [left, top] = self.corner(call.key, kind);
+                let found = self.scene.character_at(call.key, x as f32 - left, y as f32 - top);
+                call.reply(&found.map_or(-1, |at| at as i32))
+            }
+            "GetNSelections" => call.reply(&i32::from(self.scene.selected_in(call.key).is_some())),
+            "GetSelection" => {
+                let first = call.number()? == 0;
+                let (from, to) = self.scene.selected_in(call.key).filter(|_| first).unwrap_or_default();
+                call.reply(&(from as i32, to as i32))
+            }
+            "SetCaretOffset" => {
+                let at = call.number()?;
+                call.reply(&select(at, at))
+            }
+            "AddSelection" => {
+                let (from, to): (i32, i32) = call.body.deserialize()?;
+                call.reply(&(self.scene.selected_in(call.key).is_none() && select(from, to)))
+            }
+            "SetSelection" => {
+                let (index, from, to): (i32, i32, i32) = call.body.deserialize()?;
+                call.reply(&(index == 0 && select(from, to)))
+            }
+            "RemoveSelection" => {
+                let selected =
+                    self.scene.selected_in(call.key).filter(|_| call.number().is_ok_and(|at| at == 0));
+                call.reply(&selected.is_some_and(|(_, to)| select(to as i32, to as i32)))
+            }
             "ScrollSubstringTo" | "ScrollSubstringToPoint" => call.reply(&self.act(call.key, Act::Reveal)),
             _ => call.unknown(),
         }
     }
 
-    /// What a character of something belongs to.
-    fn run_at(&self, key: Key, content: &Content, at: usize) -> Key {
-        if let Some((_, child)) = content.children.iter().find(|(place, _)| *place == at) {
-            return *child;
-        }
-        let run = content.runs.iter().rev().find(|(start, _)| *start <= at);
-        match (key, run) {
-            (Key::Node(surface, _), Some((_, id))) => Key::Node(surface, *id),
-            _ => key,
-        }
+    /// Where a part of the text of something is.
+    fn extents_of(&self, key: Key, part: Range<usize>, kind: u32) -> [i32; 4] {
+        let Some([x, y, width, height]) = self.scene.area_of(key, part.start, part.end) else {
+            return self.extents(key, kind);
+        };
+        let [left, top] = self.corner(key, kind);
+        [x + left, y + top, width, height].map(|side| side.round() as i32)
     }
 
     fn edit(&self, call: &Call) -> Answer {

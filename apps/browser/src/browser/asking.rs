@@ -285,11 +285,6 @@ impl Browser {
 
     /// A key while there is a question, and no other field has the focus.
     pub(super) fn sheet_key(&mut self, key: &Key, text: Option<&str>, command: Option<Command>) {
-        let fields = match self.sheet() {
-            Some(Sheet::SignIn) => &[Field::UserName, Field::Password][..],
-            Some(Sheet::Script) if self.is_prompt() => &[Field::Answer][..],
-            _ => &[],
-        };
         match key.key.as_str() {
             // Whoever holds a key down did not read this yet.
             "Enter" | "Escape" if key.repeat => {}
@@ -298,19 +293,9 @@ impl Browser {
             }
             "Enter" => self.run(Command::Answer(true)),
             "Escape" => self.run(Command::Answer(false)),
-            "Tab" if !fields.is_empty() => {
-                let now =
-                    self.typing.as_ref().and_then(|t| fields.iter().position(|field| *field == t.field));
-                self.focus_field(fields[now.map_or(0, |at| (at + 1) % fields.len())]);
-            }
             _ if self.typing.is_some() => self.key_typed(key, text, command),
             _ => {}
         }
-    }
-
-    fn is_prompt(&self) -> bool {
-        let question = self.shared.pages.asks(self.tabs.active().id);
-        question.is_some_and(|question| matches!(question.dialog, Dialog::Prompt(..)))
     }
 
     /// Whether what is typed belongs to the question.

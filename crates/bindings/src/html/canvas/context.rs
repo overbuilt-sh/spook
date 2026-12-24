@@ -478,7 +478,7 @@ fn draw_image(cx: &mut Cx) -> JsResult {
         };
         stretched * a.hypot(b).max(c.hypot(d))
     };
-    let found = source_at(cx, cx.arg(0), &scale)?;
+    let found = source_at(cx, cx.arg(0), true, &scale)?;
     let Some(Source { picture, size, is_clean }) = found else { return Ok(Value::Undefined) };
     if numbers.iter().any(|n| !n.is_finite()) {
         return Ok(Value::Undefined);

@@ -279,11 +279,17 @@ impl Source {
 /// The picture that a value stands for, or `None` if there is nothing to draw
 /// yet. <https://html.spec.whatwg.org/multipage/canvas.html#check-the-usability-of-the-image-argument>
 pub fn source(cx: &mut Cx, value: Value) -> JsResult<Option<Source>> {
-    source_at(cx, value, &|_| 1.0)
+    source_at(cx, value, true, &|_| 1.0)
 }
 
-/// The same with how large a picture of a size is going to be drawn.
-pub fn source_at(cx: &mut Cx, value: Value, scale: &dyn Fn([f64; 2]) -> f64) -> JsResult<Option<Source>> {
+/// The same with how large a picture of a size is going to be drawn. How the
+/// element is styled can keep it from being turned the way the camera says.
+pub fn source_at(
+    cx: &mut Cx,
+    value: Value,
+    is_styled: bool,
+    scale: &dyn Fn([f64; 2]) -> f64,
+) -> JsResult<Option<Source>> {
     if let Some(bitmap) = cx.state_of::<Holder>(value) {
         return match bitmap.get() {
             Some(Bitmap { picture, is_clean }) => Ok(Some(Source::new(picture, is_clean))),
@@ -308,7 +314,7 @@ pub fn source_at(cx: &mut Cx, value: Value, scale: &dyn Fn([f64; 2]) -> f64) -> 
             if cx.view().picture(&source) == crate::embedder::Picture::Failed {
                 return cx.throw("InvalidStateError", "The picture is broken");
             }
-            let pixels = cx.view().pixels(&source, scale);
+            let pixels = cx.view().pixels(is_styled.then_some(node), &source, scale);
             let density = super::loads::density(cx, node);
             return Ok(pixels.map(|Pixels { picture, size, is_shared }| Source {
                 picture,

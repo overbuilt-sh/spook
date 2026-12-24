@@ -531,3 +531,19 @@ fn letters_have_lines_and_colors_of_their_own() {
     let over = page("-webkit-text-stroke:blue 4px;paint-order:stroke");
     assert!(over[0] > under[0] && over[1] > 50);
 }
+
+#[test]
+fn animations_begin_on_time_after_the_page_was_woken_for_something_else() {
+    let mut page = Page::new(100.0, 100.0);
+    let html = "<svg><rect width='10' height='10'><set attributeName='x' to='5' begin='0.6s'/></rect></svg>
+        <script>
+            document.querySelector('set').addEventListener('beginEvent', () => document.title = 'begun');
+            setTimeout(() => {}, 200);
+        </script>";
+    page.load_html(html, None);
+    let start = std::time::Instant::now();
+    while page.evaluate("document.title").unwrap() != "begun" {
+        page.wait();
+        assert!(start.elapsed().as_secs() < 20);
+    }
+}

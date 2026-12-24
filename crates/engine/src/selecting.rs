@@ -7,6 +7,7 @@ use crate::laid::{Laid, around};
 use crate::scroll::{Link, Tree};
 use crate::svg_selecting::text_around;
 use crate::view::View;
+use spook_accessibility::{Shown as ShownLine, Way};
 use spook_bindings::{Point, Rect, TextPlace, TextStep, TextUnit};
 use spook_css::{Color, ComputedStyle, Display, Float, LineHeight, UserSelect, Viewport, WritingMode};
 use spook_dom::{Document, NodeId};
@@ -14,7 +15,7 @@ use spook_layout::{Fragment, FragmentContent, Origin};
 use spook_svg::Highlights;
 use spook_text::{Fonts, TextShaper};
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
@@ -151,6 +152,11 @@ impl Run {
         }
     }
 
+    /// How far each letter goes, in the direction that the text runs.
+    fn ends(&self, fonts: &Fonts) -> Vec<f32> {
+        ends(fonts, &self.style, &self.text, self.rtl)
+    }
+
     /// Where a part of it starts and ends along the line.
     fn extent(&self, fonts: &Fonts, part: Range<usize>) -> [f32; 2] {
         let (from, to) = (self.until(fonts, part.start), self.until(fonts, part.end));
@@ -202,6 +208,27 @@ impl Run {
         let text = document.text(self.origin.node).unwrap_or("");
         text.get(self.origin.at as usize..).unwrap_or("")
     }
+}
+
+/// How far each letter of a text on a line goes from where it starts.
+pub fn ends(fonts: &Fonts, style: &ComputedStyle, text: &str, rtl: bool) -> Vec<f32> {
+    let (shaped, clusters) = &*fonts.clusters(&style.font(), text, Some(rtl));
+    // Several glyphs can stand for the same letters.
+    let mut parts: BTreeMap<usize, [f32; 2]> = BTreeMap::new();
+    for own in clusters {
+        let part = parts.entry(own.start).or_insert([own.left, own.right]);
+        *part = [part[0].min(own.left), part[1].max(own.right)];
+    }
+    let mut ends = Vec::new();
+    let mut next = parts.iter().peekable();
+    while let Some((start, [left, right])) = next.next() {
+        let end = next.peek().map_or(text.len(), |(start, _)| **start);
+        let count = text.get(*start..end).map_or(0, |part| part.chars().count());
+        let before = if rtl { shaped.width - right } else { *left };
+        // Letters that share a glyph have equal parts of it.
+        ends.extend((1..=count).map(|n| before + (right - left) * n as f32 / count as f32));
+    }
+    ends
 }
 
 /// Where the caret is on a line that has nothing but a line break, or is empty.
@@ -845,6 +872,36 @@ impl View {
         let along = run.extent(&self.fonts, at..at)[0];
         let ([x, y], rect) = (self.moved(laid, run.link).map(f64::from), run.rect([along, along]));
         Some((Rect { x: rect.x + x, y: rect.y + y, ..rect }, run.link))
+    }
+
+    /// The lines of a text for screen readers, in the document.
+    pub fn read_lines(&self, laid: &Laid, node: NodeId) -> Vec<ShownLine> {
+        let (texts, scroll) = (laid.texts(), self.scroll.get());
+        let runs = texts.of_node.get(&node).into_iter().flatten().map(|run| &texts.runs[*run]);
+        let line = |run: &Run| {
+            let [x, y] = self.moved(laid, run.link);
+            let rect = run.rect([0.0, run.sides()[0]]);
+            let way = match (run.style.writing.is_vertical(), run.rtl) {
+                (true, _) => Way::Down,
+                (false, true) => Way::Left,
+                (false, false) => Way::Right,
+            };
+            ShownLine {
+                text: run.text.to_string(),
+                area: [
+                    rect.x as f32 + x + scroll[0],
+                    rect.y as f32 + y + scroll[1],
+                    rect.width as f32,
+                    rect.height as f32,
+                ],
+                way,
+                ends: run.ends(&self.fonts),
+            }
+        };
+        let mut runs: Vec<&Run> = runs.filter(|run| !run.is_break).collect();
+        // Text that runs both ways is out of order.
+        runs.sort_by_key(|run| run.origin.at);
+        runs.into_iter().map(line).collect()
     }
 
     /// Where part of a text is in the window, with a box for each line. A place

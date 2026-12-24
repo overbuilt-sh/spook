@@ -1,10 +1,10 @@
 //! What stays from one layout of a document to the next. Elements in which
 //! nothing changed keep their boxes, and those know what was laid out for them.
 
-use crate::Pictures;
 use crate::boxes::BoxNode;
 use crate::generated::Reads;
 use crate::replaced::Natural;
+use crate::{Picture, Pictures};
 use spook_css::{Changes, ComputedStyle, Display, FontRequest, PARTS, StyleMap, WritingMode};
 use spook_dom::{Document, Namespace, NodeId, Selects};
 use std::cell::RefCell;
@@ -14,8 +14,9 @@ use std::rc::Rc;
 /// The boxes of elements that are gone are looked for once in so many times.
 const SWEEP: u32 = 64;
 
-/// An element that has a picture, and the address if that is from its style.
-type Asked = (NodeId, Option<Rc<str>>);
+/// An element that has a picture, and the address if that is from its style, with
+/// whether the picture turns the way that the camera says.
+type Asked = (NodeId, Option<(Rc<str>, bool)>);
 
 #[derive(Default)]
 pub struct Boxes {
@@ -141,7 +142,7 @@ impl Boxes {
     /// Whether some picture has another size than in the last layout.
     pub fn is_picture_resized(&self, styles: &StyleMap, pictures: Pictures) -> bool {
         self.pictures.borrow().iter().any(|((id, address), size)| {
-            styles.get(id).is_some() && size_of(pictures, *id, address.as_deref()) != *size
+            styles.get(id).is_some() && size_of(pictures, *id, address.as_ref()) != *size
         })
     }
 
@@ -173,7 +174,7 @@ impl Boxes {
             let mut other = Vec::new();
             self.pictures.get_mut().retain(|(id, address), size| {
                 let is_there = styles.get(id).is_some();
-                if is_there && size_of(pictures, *id, address.as_deref()) != *size {
+                if is_there && size_of(pictures, *id, address.as_ref()) != *size {
                     other.push(*id);
                 }
                 is_there
@@ -218,18 +219,18 @@ impl Boxes {
         pictures: Pictures,
         document: &Document,
         id: NodeId,
-        address: Option<&Rc<str>>,
+        address: Option<(Rc<str>, bool)>,
     ) -> Option<Natural> {
         let may_show = |name| matches!(name, "img" | "embed" | "object" | "video" | "input" | "canvas");
         if address.is_none() && !document.element(id).is_some_and(|element| may_show(element.name.as_str())) {
             return None;
         }
-        let size = size_of(pictures, id, address.map(|address| &**address));
-        self.pictures.borrow_mut().insert((id, address.cloned()), size);
+        let size = size_of(pictures, id, address.as_ref());
+        self.pictures.borrow_mut().insert((id, address), size);
         size
     }
 }
 
-fn size_of(pictures: Pictures, id: NodeId, address: Option<&str>) -> Option<Natural> {
-    pictures(address.map_or(crate::Picture::Element(id), crate::Picture::Address))
+fn size_of(pictures: Pictures, id: NodeId, address: Option<&(Rc<str>, bool)>) -> Option<Natural> {
+    pictures(address.map_or(Picture::Element(id), |(address, turns)| Picture::of_style(address, *turns)))
 }

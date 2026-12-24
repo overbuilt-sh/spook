@@ -7,6 +7,7 @@ use crate::draw::{Canvas, Corners};
 use crate::pages::next_id;
 use spook_engine::accessibility::{Id, Steady, Update};
 use spook_engine::{Modifiers, Page};
+use std::fmt::Write;
 
 pub struct Panel {
     page: Page,
@@ -25,6 +26,8 @@ pub struct Panel {
     steady: Steady,
     focus: Option<String>,
     is_read: bool,
+    /// The control that the keys are for, which is shown with a line around it.
+    pub stop: Option<String>,
 }
 
 impl Panel {
@@ -43,11 +46,29 @@ impl Panel {
             steady: Steady::default(),
             focus: None,
             is_read: false,
+            stop: None,
         }
     }
 
     /// Shows this HTML at a place in the window.
     pub fn set(&mut self, html: String, rect: [f32; 4], scale: f32) {
+        let html = self.marked(html);
+        self.set_marked(html, rect, scale);
+    }
+
+    fn marked(&self, mut html: String) -> String {
+        if let Some(stop) = &self.stop {
+            // Tabs have no room around them.
+            let room = if stop.starts_with("tab-") { -2 } else { 1 };
+            let _ = write!(
+                html,
+                "<style>#{stop}{{outline:2px solid var(--accent);outline-offset:{room}px}}</style>"
+            );
+        }
+        html
+    }
+
+    fn set_marked(&mut self, html: String, rect: [f32; 4], scale: f32) {
         let [x, y, width, height] = rect;
         let size = ((width * scale).round().max(1.0) as u32, (height * scale).round().max(1.0) as u32);
         if (size, scale) != (self.size, self.scale) {
@@ -79,19 +100,34 @@ impl Panel {
     /// The same, but only as high as it has to be. `rect` has the most.
     pub fn show_all(&mut self, html: Html, rect: [f32; 4], scale: f32) {
         self.actions = html.actions;
+        let text = self.marked(html.text);
         let [x, y, width, most] = rect;
-        if (&html.text, width, scale) == (&self.html, self.rect[2], self.scale) {
-            return self.set(html.text, [x, y, width, self.rect[3].min(most)], scale);
+        if (&text, width, scale) == (&self.html, self.rect[2], self.scale) {
+            return self.set_marked(text, [x, y, width, self.rect[3].min(most)], scale);
         }
-        self.set(html.text.clone(), [x, y, width, 1.0], scale);
+        self.set_marked(text.clone(), [x, y, width, 1.0], scale);
         let height = self.page.content_height().min(most);
-        self.set(html.text, [x, y, width, height], scale);
+        self.set_marked(text, [x, y, width, height], scale);
     }
 
     /// What the control at a point of the window does.
     pub fn command_at(&mut self, x: f32, y: f32) -> Option<Command> {
-        let place = self.id_at(x, y)?.strip_prefix("do-")?.parse::<usize>().ok()?;
-        self.actions.get(place).cloned()
+        let id = self.id_at(x, y)?;
+        self.command_of(&id)
+    }
+
+    /// What the control with this id does.
+    pub fn command_of(&self, id: &str) -> Option<Command> {
+        self.actions.get(id.strip_prefix("do-")?.parse::<usize>().ok()?).cloned()
+    }
+
+    /// These attributes of the elements that have the first of them.
+    pub fn elements<const N: usize>(&self, names: [&str; N]) -> Vec<[Option<String>; N]> {
+        self.page.attributes(names)
+    }
+
+    pub fn scroll(&self) -> f32 {
+        self.page.scroll()
     }
 
     /// Where an element is in the window.
@@ -165,7 +201,7 @@ impl Panel {
 
     /// The middle of something that [`Self::read`] told about, in the window.
     pub fn center_of(&self, id: Id) -> Option<(f32, f32)> {
-        let [x, y, width, height] = self.steady.tree().get(id)?.area?;
+        let [x, y, width, height] = self.steady.tree().area(id)?;
         Some((self.rect[0] + x + width / 2.0, self.rect[1] + y + height / 2.0))
     }
 

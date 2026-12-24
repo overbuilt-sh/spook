@@ -1,6 +1,6 @@
 //! What roles, names and states are worked out from.
 
-use crate::Role;
+use crate::{Role, Shown};
 use spook_css::{CounterStyles, Display, StyleMap};
 use spook_dom::{Document, Element, NodeId};
 use spook_layout::Spoken;
@@ -41,8 +41,25 @@ pub trait Host {
         None
     }
 
-    /// Where an element or a text is in the window: `x`, `y`, width and height.
+    /// Where an element is in the document, however far that is scrolled: `x`,
+    /// `y`, width and height. The document itself is as large as its window.
     fn area(&self, _node: NodeId) -> Option<[f32; 4]> {
+        None
+    }
+
+    /// The lines of a text or a field, in the order of the text.
+    fn lines(&self, _node: NodeId) -> Vec<Shown> {
+        Vec::new()
+    }
+
+    /// How far the document is scrolled.
+    fn scroll(&self) -> [f32; 2] {
+        [0.0; 2]
+    }
+
+    /// Where the selection starts and ends, in nodes and UTF-16 units or
+    /// children. That is the same if it only is a caret.
+    fn selection(&self) -> Option<[(NodeId, u32); 2]> {
         None
     }
 }
@@ -208,7 +225,10 @@ impl<'a> Reader<'a> {
                         found.owners.get(node).copied().or_else(|| document.flat_parent(*node))
                     };
                     let is_around = std::iter::successors(Some(owner), around).any(|around| around == node);
-                    if !is_around && !found.owners.contains_key(&node) && !self.has_no_box(node) {
+                    // Something stays hidden wherever it is said to be.
+                    let mut before = document.flat_ancestors(node).filter(|n| self.element(*n).is_some());
+                    let is_hidden = before.any(|around| self.has_no_box(around));
+                    if !is_around && !found.owners.contains_key(&node) && !is_hidden {
                         found.owners.insert(node, owner);
                         found.owned.entry(owner).or_default().push(node);
                     }

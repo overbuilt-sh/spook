@@ -7,6 +7,7 @@
 use crate::backgrounds::{self, Areas};
 use crate::controls::{self, Editing};
 use crate::find::{self, Finds};
+use crate::first_paint::{self, Seen};
 use crate::geometry::invert;
 use crate::hits::{HitMap, Link, LinkKind, Space, SpaceKind};
 use crate::images::Image;
@@ -54,6 +55,13 @@ fn blends(items: &[DisplayItem]) -> bool {
 }
 
 impl Painting {
+    /// What a user sees of this.
+    pub fn seen(&self) -> Seen {
+        let drawings: Vec<_> = self.drawings.iter().map(|drawing| drawing.items.clone()).collect();
+        let seen = first_paint::seen(&self.list.items, &drawings);
+        if self.is_clear { seen } else { seen.max(Seen::Something) }
+    }
+
     /// Draws some `<svg>` elements again, or all. Returns whether that could be
     /// done without the rest of the page.
     pub fn redraw(&mut self, scene: &Scene, nodes: Option<&[NodeId]>) -> bool {
@@ -756,7 +764,7 @@ impl<'a> Painter<'a, '_> {
                     (Rect { x: 0.0, y: 0.0, width, height }, Rect { x: 0.0, y: 0.0, width, height });
                 items.push(DisplayItem::PushFixed);
             }
-            backgrounds::layer(&layer, source.fragment.style.scale, origin, clip, self.pictures, items);
+            backgrounds::layer(&layer, &source.fragment.style, origin, clip, self.pictures, items);
             items.extend(
                 (0..usize::from(clipped)
                     + usize::from(layer.fixed)
@@ -797,14 +805,8 @@ impl<'a> Painter<'a, '_> {
                     let radii = areas.radii(layer.clip);
                     let clip = areas.rect(layer.clip);
                     items.push(DisplayItem::PushClip { rect: sides(clip), radii });
-                    backgrounds::layer(
-                        &layer,
-                        areas.fragment.style.scale,
-                        origin,
-                        clip,
-                        self.pictures,
-                        &mut items,
-                    );
+                    let style = &areas.fragment.style;
+                    backgrounds::mask_layer(&layer, style, [origin, clip], self.pictures, &mut items);
                     items.push(DisplayItem::Pop);
                 }
                 MaskLayer { items, luminance, composite: layer.composite }
@@ -879,7 +881,9 @@ impl<'a> Painter<'a, '_> {
         let area = [content.x, content.y, content.width, content.height];
         self.use_link(around.flow);
         let items = &mut self.list.items;
-        if let Some(image) = (self.pictures)(address.map_or(Picture::Element(node), Picture::Address)) {
+        if let Some(image) = (self.pictures)(address.map_or(Picture::Element(node), |address| {
+            Picture::of_style(address, fragment.style.turns_pictures())
+        })) {
             let object = {
                 let natural = image.natural_size().zoomed(fragment.style.scale);
                 backgrounds::object_area(&fragment.style, natural, content)

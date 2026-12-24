@@ -71,7 +71,7 @@ pub fn opacity(picture: &FlowPicture, pictures: Pictures, fonts: &Fonts) -> Opti
     let FlowPicture { image, size, place, fills } = picture;
     // Those that may not be known are not even drawn.
     let shared = |picture: Picture| match picture {
-        Picture::Address(address) => pictures(Picture::Shared(address)),
+        Picture::Address(address) => pictures(Picture::Shared(address, true)),
         picture => pictures(picture),
     };
     if let image::Image::Url(address) = image
@@ -93,7 +93,7 @@ pub fn opacity(picture: &FlowPicture, pictures: Pictures, fonts: &Fonts) -> Opti
     let [width, height] = size.map(|side| side.ceil().max(1.0));
     let mut list = DisplayList::default();
     let area = Rect { x: 0.0, y: 0.0, width, height };
-    layer(&style.layer(0)?, 1.0, *place, area, &shared, &mut list.items);
+    layer(&style.layer(0)?, &ComputedStyle::default(), *place, area, &shared, &mut list.items);
     let bitmap = Rasterizer::new(fonts.glyphs()).picture(&list, width as u32, height as u32)?;
     let (width, _, pixels) = bitmap.pixels();
     let alphas = pixels.as_chunks::<4>().0.iter().map(|pixel| pixel[3]).collect();
@@ -164,11 +164,28 @@ impl FlowPictures {
     }
 }
 
-/// Draws one layer. Its pictures are `zoom` times their natural size, get
-/// placed in `origin` and fill `clip`.
+/// Draws one layer of a mask. Its picture has to be allowed by the site that it
+/// is from: <https://drafts.fxtf.org/css-masking/#priv-sec>
+pub fn mask_layer(
+    layer: &Layer,
+    style: &ComputedStyle,
+    [origin, clip]: [Rect; 2],
+    pictures: Pictures,
+    items: &mut Vec<DisplayItem>,
+) {
+    let shared = |picture: Picture| match picture {
+        Picture::Address(address) => pictures(Picture::Shared(address, true)),
+        Picture::Unturned(address) => pictures(Picture::Shared(address, false)),
+        picture => pictures(picture),
+    };
+    self::layer(layer, style, origin, clip, &shared, items);
+}
+
+/// Draws one layer of an element with this style. Its pictures get placed in
+/// `origin` and fill `clip`.
 pub fn layer(
     layer: &Layer,
-    zoom: f32,
+    style: &ComputedStyle,
     origin: Rect,
     clip: Rect,
     pictures: Pictures,
@@ -176,13 +193,13 @@ pub fn layer(
 ) {
     let picture = match layer.image {
         image::Image::None => return,
-        image::Image::Url(address) => match pictures(Picture::Address(address)) {
+        image::Image::Url(address) => match pictures(Picture::of_style(address, style.turns_pictures())) {
             Some(picture) => Some(picture),
             None => return,
         },
         image::Image::Gradient(_) => None,
     };
-    let natural = picture.as_ref().map(Image::natural_size).unwrap_or_default().zoomed(zoom);
+    let natural = picture.as_ref().map(Image::natural_size).unwrap_or_default().zoomed(style.scale);
     let area = [origin.width, origin.height];
     let mut size = tile_size(layer.size, natural, area);
     // Fitting a whole number of copies on one axis can change the other.
@@ -239,10 +256,10 @@ pub fn layer(
                 && y + height <= tile[1] + size[1]
             {
                 items.push(DisplayItem::PushClip { rect, radii: Radii::default() });
-                picture.draw_zoomed(tile, zoom, items);
+                picture.draw_zoomed(tile, style.scale, items);
                 items.push(DisplayItem::Pop);
             } else {
-                picture.draw_zoomed([0.0, 0.0, size[0], size[1]], zoom, &mut drawing);
+                picture.draw_zoomed([0.0, 0.0, size[0], size[1]], style.scale, &mut drawing);
                 items.push(DisplayItem::Drawing { items: drawing.into(), rect, tiling });
             }
         }
