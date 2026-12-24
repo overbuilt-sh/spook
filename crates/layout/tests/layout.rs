@@ -1050,6 +1050,18 @@ fn stretched_blocks_treat_margins_collapsing_with_the_parent_as_zero() {
 }
 
 #[test]
+fn block_axis_keyword_sizes_are_the_automatic_height() {
+    let html = "<div id=t><div style=\"height:40px\"></div></div>";
+    let height = |css: &str| boxes(&format!("#t{{{css}}}"), html, "t")[0][3];
+    for keyword in ["min-content", "max-content", "fit-content"] {
+        assert_eq!(height(&format!("height:0;min-height:{keyword}")), 40.0, "{keyword}");
+        assert_eq!(height(&format!("height:200px;max-height:{keyword}")), 40.0, "{keyword}");
+        assert_eq!(height(&format!("min-height:{keyword}")), 40.0, "{keyword}");
+        assert_eq!(height(&format!("max-height:{keyword}")), 40.0, "{keyword}");
+    }
+}
+
+#[test]
 fn contained_boxes_are_sized_as_if_empty() {
     let html = "<div id=t><p style=width:90px;height:70px></p></div>";
     let size = |css: &str| {

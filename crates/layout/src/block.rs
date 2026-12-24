@@ -395,8 +395,14 @@ impl Layout<'_> {
             Some(natural) => Some(natural.height_for(style, width, proportion)),
             None => proportion.filter(|_| !space.ignore_height).map(|proportion| proportion.down(width)),
         };
-        let min_height = specified(&style.min_height).unwrap_or(0.0);
-        let max_height = specified(&style.max_height).unwrap_or(f32::INFINITY);
+        // For the block axis, min-content, max-content and fit-content all
+        // mean the automatic size of the box.
+        // <https://drafts.csswg.org/css-sizing-3/#sizing-values>
+        let automatic = |size: &Size| matches!(size, Size::MinContent | Size::MaxContent | Size::FitContent);
+        let (min_auto, max_auto) = (automatic(&style.min_height), automatic(&style.max_height));
+        let min_height = if min_auto { 0.0 } else { specified(&style.min_height).unwrap_or(0.0) };
+        let max_height =
+            if max_auto { f32::INFINITY } else { specified(&style.max_height).unwrap_or(f32::INFINITY) };
         let fixed_height = match space.exact_height {
             Some(exact) => Some((exact - vertical).max(0.0)),
             None => specified(&style.height)
@@ -491,6 +497,14 @@ impl Layout<'_> {
         {
             self.marker_line(marker, style, side, &mut contents);
         }
+        let auto_height = match natural_height {
+            Some(height) if grows => height.max(contents.height),
+            Some(height) => height,
+            None => contents.height,
+        };
+        let min_height = if min_auto { auto_height } else { min_height };
+        let max_height = if max_auto { auto_height } else { max_height };
+        let fixed_height = fixed_height.map(|height| height.min(max_height).max(min_height));
         let mut height = fixed_height.unwrap_or_else(|| contents.height.min(max_height).max(min_height));
         if grows && emptied.is_none() {
             height = height.max(contents.height.min(max_height));
