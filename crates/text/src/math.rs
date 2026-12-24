@@ -232,14 +232,14 @@ struct Sign<'a> {
 }
 
 impl Sign<'_> {
-    fn shaped(&self, width: f32, glyphs: Vec<Glyph>) -> Arc<ShapedText> {
+    fn shaped(&self, [width, above, below]: [f32; 3], glyphs: Vec<Glyph>) -> Arc<ShapedText> {
         let runs = vec![GlyphRun { face: self.id, scale: self.face.adjust(), upright: false, glyphs }];
-        Arc::new(ShapedText { width, runs, ..ShapedText::default() })
+        Arc::new(ShapedText { width, tall: above.max(below), runs, ..ShapedText::default() })
     }
 
     fn whole(&self, glyph: GlyphId) -> Stretched {
         let [width, above, below] = self.face.size(glyph).map(|size| size * self.scale);
-        let shaped = self.shaped(width, vec![Glyph { id: glyph.to_u32(), x: 0.0, y: 0.0 }]);
+        let shaped = self.shaped([width, above, below], vec![Glyph { id: glyph.to_u32(), x: 0.0, y: 0.0 }]);
         let lean = self.face.lean(glyph) * self.scale;
         Stretched { shaped, ink: Ink { above, below, lean } }
     }
@@ -265,13 +265,10 @@ impl Sign<'_> {
             Growth::Across => [length, most[1], most[2]],
             Growth::Down => [most[0], length, 0.0],
         };
+        let size @ [_, above, below] = [width, above, below].map(|side| side * self.scale);
         Stretched {
-            shaped: self.shaped(width * self.scale, glyphs),
-            ink: Ink {
-                above: above * self.scale,
-                below: below * self.scale,
-                lean: assembly.lean * self.scale,
-            },
+            shaped: self.shaped(size, glyphs),
+            ink: Ink { above, below, lean: assembly.lean * self.scale },
         }
     }
 }

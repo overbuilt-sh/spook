@@ -3,6 +3,7 @@
 //! Coordinates are in device pixels of the whole canvas. Only the last step
 //! of drawing knows that a layer may cover less than that.
 
+use crate::display_list::text_reach;
 use crate::shapes::rounded;
 use crate::trim;
 use crate::{DisplayItem, Moment, Radii, Shift, filter};
@@ -470,7 +471,7 @@ impl<'a> Canvas<'a> {
                 }
                 DisplayItem::Line { rect, .. } => add(*rect, 2.0 * rect[3] + 4.0),
                 DisplayItem::Text { shaped, origin: [x, y], size, blur, .. } => {
-                    add([*x, *y, shaped.width, 0.0], 2.0 * size + 1.5 * blur.unwrap_or(0.0));
+                    add([*x, *y, shaped.width, 0.0], text_reach(shaped, *size, blur.unwrap_or(0.0)));
                 }
                 // Working out where a path goes is not worth it.
                 DisplayItem::Path { .. } => {

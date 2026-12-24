@@ -418,7 +418,7 @@ pub fn drawn(item: &DisplayItem, transform: Transform) -> Option<Bounds> {
         DisplayItem::Shadow { shape, blur, .. } => (shape.0, 1.5 * blur),
         DisplayItem::Line { rect, .. } => (*rect, 4.0 * rect[3]),
         DisplayItem::Text { shaped, origin: [x, y], size, blur, .. } => {
-            ([*x, *y, shaped.width, 0.0], crate::display_list::text_reach(*size, blur.unwrap_or(0.0)))
+            ([*x, *y, shaped.width, 0.0], crate::display_list::text_reach(shaped, *size, blur.unwrap_or(0.0)))
         }
         DisplayItem::Path { path, transform: own, stroke, .. } => {
             let mut bounds = NOTHING;

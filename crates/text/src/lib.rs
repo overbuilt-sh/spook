@@ -69,6 +69,8 @@ pub struct ShapedText {
     /// How far fonts other than the first one ask lines to extend above and
     /// below the baseline.
     pub fallback: [f32; 2],
+    /// How far a sign that was stretched reaches from the baseline.
+    pub tall: f32,
     pub runs: Vec<GlyphRun>,
     /// The width without the spaces at the end, for layout to remember.
     pub kept: OnceLock<f32>,

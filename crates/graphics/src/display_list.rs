@@ -241,8 +241,8 @@ impl DisplayItem {
             | Self::Surface { rect, .. } => (*rect, 0.0),
             // Waves are higher than the line is thick.
             Self::Line { rect, .. } => (*rect, 4.0 * rect[3]),
-            Self::Text { origin, size, blur, .. } => {
-                ([0.0, origin[1], 0.0, 0.0], text_reach(*size, blur.unwrap_or(0.0)))
+            Self::Text { shaped, origin, size, blur, .. } => {
+                ([0.0, origin[1], 0.0, 0.0], text_reach(shaped, *size, blur.unwrap_or(0.0)))
             }
             _ => return None,
         };
@@ -269,9 +269,10 @@ impl DisplayItem {
     }
 }
 
-/// How far text reaches from its baseline. Glyphs do by a couple of ems at most.
-pub(crate) fn text_reach(size: f32, blur: f32) -> f32 {
-    2.0 * size + 1.5 * blur
+/// How far text reaches from its baseline. Glyphs do by a couple of ems at most,
+/// except for signs that were stretched.
+pub(crate) fn text_reach(shaped: &ShapedText, size: f32, blur: f32) -> f32 {
+    shaped.tall.max(2.0 * size) + 1.5 * blur
 }
 
 #[derive(Clone, Default)]
@@ -320,5 +321,18 @@ impl DisplayList {
     /// draw something.
     pub(crate) fn reaches(&self) -> &[Option<[f32; 2]>] {
         if self.reaches.len() == self.items.len().div_ceil(Self::STEP) { &self.reaches } else { &[] }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stretched_signs_reach_far() {
+        let mut shaped = ShapedText { width: 10.0, ..ShapedText::default() };
+        assert_eq!(text_reach(&shaped, 10.0, 2.0), 23.0);
+        shaped.tall = 300.0;
+        assert_eq!(text_reach(&shaped, 10.0, 2.0), 303.0);
     }
 }

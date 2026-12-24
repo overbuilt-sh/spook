@@ -646,7 +646,7 @@ impl Rasterizer {
         let upright = canvas.is_upright();
         if upright {
             let [_, baseline] = canvas.device(origin[0], origin[1]);
-            let reach = text_reach(size, blur) * canvas.transform.sy;
+            let reach = text_reach(shaped, size, blur) * canvas.transform.sy;
             let [_, top, _, bottom] = canvas.visible();
             if baseline + reach < top || baseline - reach > bottom {
                 return;
