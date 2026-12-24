@@ -10,6 +10,7 @@ use crate::painted;
 use crate::shadow::blurred;
 use crate::shapes::{Border, rounded};
 use crate::stroke;
+use crate::thick;
 use crate::{
     Bitmap, Brush, DisplayItem, DisplayList, Gradient, MaskLayer, Moment, Radii, Scene, Stroke, TextRun,
     Tiling,
@@ -70,8 +71,11 @@ pub struct Rasterizer {
     kept: Option<Arc<Kept>>,
     /// Whether one of those is being drawn. What is in there needs none.
     is_keeping: bool,
-    /// By face, glyph, and the size that they are for if it matters.
-    glyphs: HashMap<(FaceId, u32, Option<u32>), Option<Path>>,
+    /// By face, glyph, the size that they are for if it matters, and how much
+    /// thicker they are in ems.
+    glyphs: HashMap<(FaceId, u32, Option<u32>, u32), Option<Path>>,
+    /// Whether text looks as on macOS.
+    like_mac: bool,
     /// Those with colors of their own.
     colored: HashMap<(FaceId, u32), Option<Arc<Colored>>>,
     /// What those looked like that take the longest.
@@ -92,13 +96,23 @@ enum Colored {
 impl Rasterizer {
     /// Draws text of the fonts that `source` is from.
     pub fn new(source: Glyphs) -> Self {
-        Self { source, ..Self::default() }
+        Self { source, like_mac: cfg!(target_os = "macos"), ..Self::default() }
+    }
+
+    /// Whether to draw text as macOS does, where letters are thicker and stay
+    /// between pixels, or as Linux does. By default it is that of the system.
+    pub fn like_mac(mut self, like_mac: bool) -> Self {
+        self.like_mac = like_mac;
+        self.helpers =
+            std::mem::take(&mut self.helpers).into_iter().map(|own| own.like_mac(like_mac)).collect();
+        self
     }
 
     /// One that draws on this many threads. Curves at the edges of what each of
     /// them draws can look very slightly different.
     pub fn on_threads(self, count: usize) -> Self {
-        let helper = || Self { kept: self.kept.clone(), ..Self::new(self.source.clone()) };
+        let (kept, like_mac) = (&self.kept, self.like_mac);
+        let helper = || Self { kept: kept.clone(), like_mac, ..Self::new(self.source.clone()) };
         let helpers = (1..count).map(|_| helper()).collect();
         Self { helpers, ..self }
     }
@@ -113,7 +127,7 @@ impl Rasterizer {
 
     /// One for the same fonts that remembers nothing.
     pub fn fresh(&self) -> Self {
-        let new = Self::new(self.source.clone()).on_threads(self.helpers.len() + 1);
+        let new = Self::new(self.source.clone()).like_mac(self.like_mac).on_threads(self.helpers.len() + 1);
         if self.kept.is_some() { new.for_frames() } else { new }
     }
 
@@ -734,13 +748,16 @@ impl Rasterizer {
             for run in &shaped.runs {
                 let size = size * run.scale;
                 let em = em(t, size, run.upright);
+                let is_thick = self.like_mac && !shaped.is_thin;
+                let growth =
+                    if is_thick { thick::growth(Color::BLACK, size * device_scale(canvas)) } else { 0.0 };
                 for glyph in &run.glyphs {
                     let [x, y] = canvas.device(origin[0] + glyph.x, origin[1] + glyph.y);
                     let y = if canvas.is_upright() { y.round() } else { y };
-                    let outline = self
-                        .glyphs
-                        .entry((run.face, glyph.id, None))
-                        .or_insert_with(|| path(&self.source.outline(run.face, glyph.id)?));
+                    let outline =
+                        self.glyphs.entry((run.face, glyph.id, None, growth.to_bits())).or_insert_with(
+                            || path(&thick::grown(self.source.outline(run.face, glyph.id)?, growth)),
+                        );
                     let place = Transform { tx: x, ty: y, ..em };
                     if let Some(outline) = outline.clone().and_then(|outline| outline.transform(place)) {
                         builder.push_path(&outline);
@@ -842,7 +859,7 @@ impl Rasterizer {
             for glyph in &run.glyphs {
                 let outline = self
                     .glyphs
-                    .entry((run.face, glyph.id, None))
+                    .entry((run.face, glyph.id, None, 0))
                     .or_insert_with(|| path(&self.source.outline(run.face, glyph.id)?));
                 let Some(outline) = outline else { continue };
                 let [left, baseline] = [origin[0] + glyph.x, origin[1] + glyph.y];
@@ -888,7 +905,11 @@ impl Rasterizer {
             let em = em(t, size, run.upright);
             // Large glyphs have no use for it.
             let pixels = (size * t.sy).abs();
-            let pixels = (upright && t.sx == t.sy && (4.0..=MAX_FITTED).contains(&pixels)).then_some(pixels);
+            let is_fitted = upright && !self.like_mac;
+            let pixels =
+                (is_fitted && t.sx == t.sy && (4.0..=MAX_FITTED).contains(&pixels)).then_some(pixels);
+            let is_thick = self.like_mac && !shaped.is_thin && blur == 0.0;
+            let growth = if is_thick { thick::growth(color, size * device_scale(canvas)) } else { 0.0 };
             let has_colors = self.source.has_colors(run.face);
             for glyph in &run.glyphs {
                 if has_colors && let Some(colored) = self.colored(run.face, glyph.id) {
@@ -914,8 +935,10 @@ impl Rasterizer {
                 }
                 let outline = self
                     .glyphs
-                    .entry((run.face, glyph.id, pixels.map(f32::to_bits)))
-                    .or_insert_with(|| path(&self.source.outline_for(run.face, glyph.id, pixels)?));
+                    .entry((run.face, glyph.id, pixels.map(f32::to_bits), growth.to_bits()))
+                    .or_insert_with(|| {
+                        path(&thick::grown(self.source.outline_for(run.face, glyph.id, pixels)?, growth))
+                    });
                 let Some(outline) = outline else { continue };
                 let [x, y] = canvas.device(origin[0] + glyph.x, origin[1] + glyph.y);
                 // Whole-pixel baselines keep a line of text evenly sharp.

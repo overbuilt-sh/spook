@@ -5,6 +5,7 @@ use super::{Longhand, longhands};
 use crate::hash::FastMap;
 
 pub const LONGHANDS: &[&str] = &[
+    "-webkit-font-smoothing",
     "-webkit-text-fill-color",
     "-webkit-text-stroke-color",
     "-webkit-text-stroke-width",
@@ -120,6 +121,7 @@ pub const LONGHANDS: &[&str] = &[
     "font-feature-settings",
     "font-kerning",
     "font-language-override",
+    "font-optical-sizing",
     "font-palette",
     "font-size",
     "font-stretch",

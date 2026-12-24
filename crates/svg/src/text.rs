@@ -813,7 +813,7 @@ fn part(shaped: &ShapedText, origins: &[Cluster], text: Range<usize>, [left, rig
     });
     let runs = runs.collect();
     let letters = shaped.text.get(text).unwrap_or_default().into();
-    ShapedText { text: letters, width: right - left, runs, ..ShapedText::default() }
+    ShapedText { text: letters, is_thin: shaped.is_thin, width: right - left, runs, ..ShapedText::default() }
 }
 
 /// Moves text that starts together to the place it has around its start, which

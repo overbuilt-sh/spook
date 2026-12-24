@@ -138,6 +138,7 @@ fn text(TextRun { shaped, origin, size }: &TextRun, hasher: &mut impl Hasher) {
 fn glyphs(shaped: &ShapedText) -> u64 {
     let hasher = &mut DefaultHasher::new();
     numbers([&shaped.width], hasher);
+    shaped.is_thin.hash(hasher);
     for run in &shaped.runs {
         run.face.hash(hasher);
         hasher.write_usize(run.glyphs.len());

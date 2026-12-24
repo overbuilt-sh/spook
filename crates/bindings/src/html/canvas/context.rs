@@ -7,10 +7,10 @@ use crate::cssom::geometry;
 use crate::webidl::Member::{self, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_css::{Color, ComputedStyle, FontStyle, font_style};
-use spook_graphics::surface::{self, Blend, Clip, Ink, Line, Path, Pen, Shadow};
-use spook_graphics::{LineCap, LineJoin, Surface};
+use spook_graphics::surface::{self, Blend, Clip, Ink, Line, Path, Pen, Picture, Shadow};
+use spook_graphics::{DisplayItem, DisplayList, LineCap, LineJoin, Rasterizer, Surface, thick};
 use spook_js::{JsResult, Tracer, Value};
-use spook_text::{OutlineCommand, TextShaper};
+use spook_text::{ColorGlyph, FaceId, Fonts, GlyphRun, Glyphs, OutlineCommand, ShapedText, TextShaper};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::MutexGuard;
@@ -101,6 +101,8 @@ pub struct Context {
     pub settings: RefCell<Settings>,
     saved: RefCell<Vec<Settings>>,
     pub path: RefCell<Outline>,
+    /// For glyphs with colors of their own.
+    rasterizer: RefCell<Option<Rasterizer>>,
 }
 
 impl State for Context {
@@ -123,6 +125,7 @@ impl Context {
             settings: RefCell::default(),
             saved: RefCell::default(),
             path: RefCell::default(),
+            rasterizer: RefCell::default(),
         }
     }
 
@@ -397,8 +400,17 @@ fn drop(settings: &Settings, ascent: f64, descent: f64) -> f64 {
     }
 }
 
-/// The outlines of text at a place, transformed.
-fn text_outline(cx: &mut Cx) -> JsResult<Option<Outline>> {
+/// Text at a place, as shapes to fill or to go around.
+#[derive(Default)]
+struct PlacedText {
+    outline: Outline,
+    /// Glyphs with colors of their own, from the point where the text starts.
+    colored: Vec<GlyphRun>,
+    size: f32,
+    transform: Matrix,
+}
+
+fn placed_text(cx: &mut Cx, style: fn(&Settings) -> &Style) -> JsResult<Option<PlacedText>> {
     let text = prepare(&cx.string(0)?);
     let at = [cx.vm.to_number(cx.arg(1))?, cx.vm.to_number(cx.arg(2))?];
     let limit = if cx.has(3) { Some(cx.vm.to_number(cx.arg(3))?) } else { None };
@@ -414,13 +426,25 @@ fn text_outline(cx: &mut Cx) -> JsResult<Option<Outline>> {
     let x = at[0] - shift(&settings, width * squeeze);
     let y = at[1] + drop(&settings, metrics.ascent.into(), metrics.descent.into());
     let transform = multiply(settings.transform, [squeeze, 0.0, 0.0, 1.0, x, y]);
-    let (mut out, size) = (Outline::default(), f64::from(font.size));
+    let mut out = PlacedText { size: font.size, transform, ..PlacedText::default() };
+    let glyphs = fonts.glyphs();
+    let pixels = settings.transform[0].hypot(settings.transform[1]) as f32;
+    let is_thick = cfg!(target_os = "macos") && !shaped.is_thin;
     for run in &shaped.runs {
+        let size = font.size * run.scale;
+        let growth = if is_thick { thick::growth(style(&settings).color(), size * pixels) } else { 0.0 };
+        let has_colors = glyphs.has_colors(run.face);
+        let size = f64::from(size);
         for glyph in &run.glyphs {
+            if has_colors && glyphs.color_glyph(run.face, glyph.id).is_some() {
+                out.colored.push(GlyphRun { glyphs: vec![*glyph], ..run.clone() });
+                continue;
+            }
             let place = multiply(transform, [size, 0.0, 0.0, size, glyph.x.into(), glyph.y.into()]);
-            for command in fonts.outline(run.face, glyph.id).unwrap_or_default() {
+            let outline = fonts.outline(run.face, glyph.id).unwrap_or_default();
+            for command in thick::grown(outline, growth) {
                 let moved = |[x, y]: [f32; 2]| apply(place, [x.into(), y.into()]).map(|n| n as f32);
-                out.commands.push(match command {
+                out.outline.commands.push(match command {
                     OutlineCommand::Move(to) => OutlineCommand::Move(moved(to)),
                     OutlineCommand::Line(to) => OutlineCommand::Line(moved(to)),
                     OutlineCommand::Quad(by, to) => OutlineCommand::Quad(moved(by), moved(to)),
@@ -431,6 +455,81 @@ fn text_outline(cx: &mut Cx) -> JsResult<Option<Outline>> {
         }
     }
     Ok(Some(out))
+}
+
+/// Draws glyphs with colors of their own, of which only how transparent the
+/// style is changes any.
+fn draw_colored(cx: &Cx, context: &Context, text: PlacedText, color: Color) {
+    let (size, transform) = (text.size, text.transform);
+    let [mut left, mut top, mut right, mut bottom] = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for run in &text.colored {
+        // Far enough around the point where a glyph starts.
+        let em = f64::from(size * run.scale);
+        for [across, down] in [[-1.0, -2.0], [3.0, -2.0], [3.0, 1.0], [-1.0, 1.0]] {
+            let at = run.glyphs.first().map_or([0.0; 2], |glyph| [glyph.x.into(), glyph.y.into()]);
+            let [x, y] = apply(transform, [at[0] + across * em, at[1] + down * em]);
+            (left, top, right, bottom) = (left.min(x), top.min(y), right.max(x), bottom.max(y));
+        }
+    }
+    let (width, height) = {
+        let surface = context.surface();
+        (f64::from(surface.width()), f64::from(surface.height()))
+    };
+    let (left, top) = (left.floor().max(0.0), top.floor().max(0.0));
+    let (width, height) = (right.ceil().min(width) - left, bottom.ceil().min(height) - top);
+    if !(width >= 1.0 && height >= 1.0) {
+        return;
+    }
+    let mut list = DisplayList::default();
+    let [a, b, c, d, e, f] = transform;
+    list.items.push(DisplayItem::PushTransform([a, b, c, d, e - left, f - top].map(|n| n as f32)));
+    let shaped = ShapedText { runs: text.colored, ..ShapedText::default() };
+    list.items.push(DisplayItem::Text { shaped: shaped.into(), origin: [0.0; 2], size, color, blur: None });
+    list.items.push(DisplayItem::Pop);
+    list.finish();
+    let mut rasterizer = context.rasterizer.borrow_mut();
+    let rasterizer = rasterizer.get_or_insert_with(|| Rasterizer::new(cx.view().fonts().glyphs()));
+    let Some(picture) = rasterizer.picture(&list, width as u32, height as u32) else { return };
+    let (settings, ink) = (context.settings.borrow(), Ink::Color(color));
+    let pen = Pen { transform: IDENTITY.map(|n| n as f32), ..settings.pen(&ink) };
+    let [left, top, width, height] = [left, top, width, height].map(|n| n as f32);
+    let (from, to) = ([0.0, 0.0, width, height], [left, top, width, height]);
+    context.surface().draw(&Picture::of(&picture), from, to, &pen);
+    context.backing.changed(cx);
+}
+
+fn draw_text(cx: &mut Cx, style: fn(&Settings) -> &Style, draw: fn(&Context, &Cx, &Outline)) -> JsResult {
+    let Some(text) = placed_text(cx, style)? else { return Ok(Value::Undefined) };
+    let context = cx.state::<Context>()?;
+    draw(&context, cx, &text.outline);
+    if !text.colored.is_empty() {
+        let color = style(&context.settings.borrow()).color();
+        draw_colored(cx, &context, text, color);
+    }
+    Ok(Value::Undefined)
+}
+
+/// The points that the ink of a glyph is between, in ems.
+fn ink_points(fonts: &Fonts, glyphs: &Glyphs, face: FaceId, glyph: u32) -> Vec<[f32; 2]> {
+    let ends = |outline: &[OutlineCommand]| -> Vec<[f32; 2]> {
+        let end = |command: &OutlineCommand| match *command {
+            OutlineCommand::Move(to)
+            | OutlineCommand::Line(to)
+            | OutlineCommand::Quad(_, to)
+            | OutlineCommand::Cubic(_, _, to) => Some(to),
+            OutlineCommand::Close => None,
+        };
+        outline.iter().filter_map(end).collect()
+    };
+    let colored = if glyphs.has_colors(face) { glyphs.color_glyph(face, glyph) } else { None };
+    match colored {
+        Some(ColorGlyph::Picture(_, place) | ColorGlyph::Painted(_, place)) => {
+            let [left, top, width, height] = place;
+            vec![[left, top], [left + width, top + height]]
+        }
+        Some(ColorGlyph::Layers(layers)) => layers.iter().flat_map(|layer| ends(&layer.outline)).collect(),
+        None => ends(&fonts.outline(face, glyph).unwrap_or_default()),
+    }
 }
 
 /// The values of `TextMetrics`, in the order of its members.
@@ -447,16 +546,11 @@ fn measure_text(cx: &mut Cx) -> JsResult {
     let (ascent, descent) = (f64::from(metrics.ascent), f64::from(metrics.descent));
     // How far ink reaches to the left, right, up and down.
     let mut reach = [f64::NEG_INFINITY; 4];
+    let glyphs = fonts.glyphs();
     for run in &shaped.runs {
         for glyph in &run.glyphs {
-            for command in fonts.outline(run.face, glyph.id).unwrap_or_default() {
-                let (OutlineCommand::Move(to)
-                | OutlineCommand::Line(to)
-                | OutlineCommand::Quad(_, to)
-                | OutlineCommand::Cubic(_, _, to)) = command
-                else {
-                    continue;
-                };
+            for to in ink_points(&fonts, &glyphs, run.face, glyph.id) {
+                let size = size * f64::from(run.scale);
                 let x = f64::from(glyph.x) + f64::from(to[0]) * size;
                 let y = f64::from(glyph.y) + f64::from(to[1]) * size;
                 for (most, value) in reach.iter_mut().zip([-x, x, -y, y]) {
@@ -845,7 +939,14 @@ const MEMBERS: &[Member] = &[
         },
         |cx| {
             let (text, fonts) = (cx.string(0)?, cx.view().fonts());
-            let font = font_style(&text, &|font, unit| fonts.unit(font, unit));
+            let mut font = font_style(&text, &|font, unit| fonts.unit(font, unit));
+            if let Some(font) = font.as_mut().filter(|_| cfg!(target_os = "macos")) {
+                let node = cx.state::<Context>()?.canvas;
+                let node = cx.node_of(node);
+                let smoothing = node
+                    .and_then(|node| cx.view_of(node).computed_value(node, None, "-webkit-font-smoothing"));
+                font.set_thin(smoothing.is_some_and(|word| matches!(word.as_str(), "antialiased" | "none")));
+            }
             settings(cx, |s| {
                 if let Some(font) = font {
                     s.font = Rc::new(font);
@@ -881,16 +982,10 @@ const MEMBERS: &[Member] = &[
         |cx| set_word(cx, &["ltr", "rtl", "inherit"], |s, word| s.direction = word),
     ),
     Method("fillText", 3, |cx| {
-        if let Some(outline) = text_outline(cx)? {
-            cx.state::<Context>()?.fill(cx, &outline, false);
-        }
-        Ok(Value::Undefined)
+        draw_text(cx, |s| &s.fill, |context, cx, outline| context.fill(cx, outline, false))
     }),
     Method("strokeText", 3, |cx| {
-        if let Some(outline) = text_outline(cx)? {
-            cx.state::<Context>()?.stroke(cx, &outline);
-        }
-        Ok(Value::Undefined)
+        draw_text(cx, |s| &s.stroke, |context, cx, outline| context.stroke(cx, outline))
     }),
     Method("measureText", 1, measure_text),
     // Pictures.
