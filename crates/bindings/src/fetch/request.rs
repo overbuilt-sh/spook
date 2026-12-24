@@ -281,6 +281,9 @@ pub fn from_input(cx: &mut Cx, input: Value, init: Value) -> JsResult<RequestSta
 /// The object for a request that someone else makes, as a service worker sees it.
 pub fn seen(cx: &mut Cx, request: Request, signal: Value) -> JsResult {
     let mut headers = request.headers;
+    if let Some(id) = request.events.filter(|id| !id.is_empty()) {
+        headers.push(("last-event-id".to_owned(), id.bytes().map(char::from).collect()));
+    }
     if !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("accept")) {
         let accept = if request.mode == Mode::Navigate { ACCEPT_PAGES } else { "*/*" };
         headers.push(("Accept".to_owned(), accept.to_owned()));

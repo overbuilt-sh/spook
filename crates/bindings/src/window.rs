@@ -6,7 +6,6 @@ use crate::dom::{events, range};
 use crate::embedder::{Dialog, Embedder, Policies, Request, State};
 use crate::fetch;
 use crate::fetch::blob::Owner;
-use crate::html::canvas;
 use crate::html::feed::Input;
 use crate::html::loads::Loads;
 use crate::html::markup;
@@ -18,6 +17,7 @@ use crate::html::script::{self, AnyParser, ReadyState, Scripts};
 use crate::html::speculation::Rule;
 use crate::html::trusted_types::{self, Types};
 use crate::html::user_activation::User;
+use crate::html::{canvas, event_source};
 use crate::html::{
     console, cross_origin, custom_elements, encoding, handlers, history, location, messaging, storage, tabs,
     timers,
@@ -933,6 +933,7 @@ pub const WINDOW: Interface = interface("Window")
         Method("stop", 0, |cx| {
             let navigable = cx.window().navigable.clone();
             navigable::stop(cx, &navigable);
+            event_source::stop(cx);
             Ok(Value::Undefined)
         }),
         Method("focus", 0, |_| Ok(Value::Undefined)),

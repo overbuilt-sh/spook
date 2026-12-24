@@ -398,6 +398,71 @@ fn service_workers_do_not_hide_who_asks() {
     assert_eq!(sent(&other, "location.href = 'TARGET'"), "lax=1");
 }
 
+/// Serves `/` as a page, and streams that end after each message. They say what the
+/// browser heard last.
+fn serve_streams(page: &'static str) -> Url {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    std::thread::spawn(move || {
+        for (count, stream) in listener.incoming().flatten().enumerate() {
+            let mut reader = BufReader::new(stream);
+            let lines: Vec<String> =
+                reader.by_ref().lines().map_while(Result::ok).take_while(|line| !line.is_empty()).collect();
+            let header = |name: &str| {
+                let found = lines
+                    .iter()
+                    .find_map(|line| line.split_once(": ").filter(|(own, _)| own.eq_ignore_ascii_case(name)));
+                found.map_or("none", |(_, value)| value).to_owned()
+            };
+            let (last, accept) = (header("last-event-id"), header("accept"));
+            let (kind, body) = match lines.first().and_then(|line| line.split(' ').nth(1)) {
+                Some("/") => (HTML, page.to_owned()),
+                Some("/worker.js") => {
+                    (JS, "onfetch = event => event.respondWith(fetch(event.request))".to_owned())
+                }
+                Some("/stream") => (
+                    "text/event-stream",
+                    format!(
+                        "retry: 5\nid: {count}\ndata: {last}\n\nevent: kind\ndata: {accept}\n\ndata: cut off"
+                    ),
+                ),
+                _ => (TEXT, "data: no\n\n".to_owned()),
+            };
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nConnection: close\r\n\r\n");
+            let _ = write!(reader.get_mut(), "{head}{body}");
+        }
+    });
+    url
+}
+
+#[test]
+fn servers_send_messages() {
+    let mut page = load(serve_streams("<body>"));
+    const LISTEN: &str = "const log = [], source = new EventSource('/stream');
+        let last, heard = 0;
+        source.onopen = () => log.push('open ' + source.readyState);
+        source.onerror = () => log.push('error ' + source.readyState);
+        source.addEventListener('kind', event => log.push(event.data + ' ' + (event.lastEventId === last)));
+        await new Promise(done => source.onmessage = event => {
+            log.push(event.data === (last ?? 'none'));
+            last = event.lastEventId;
+            if (++heard === 2) { source.close(); done() }
+        });
+        log.push(source.readyState, source.url === new URL('/stream', location).href);
+        const wrong = new EventSource('/other');
+        await new Promise(done => wrong.onerror = done);
+        log.push(wrong.readyState);
+        return log.join()";
+    let expected = "open 1,true,text/event-stream true,error 0,open 1,true,2,true,2";
+    assert_eq!(run_async(&mut page, LISTEN), expected);
+    // Nothing gets lost with a service worker in between.
+    assert_eq!(run_async(&mut page, REGISTER), "false");
+    page.reload();
+    page.wait();
+    assert_eq!(page.evaluate("navigator.serviceWorker.controller !== null").unwrap(), "true");
+    assert_eq!(run_async(&mut page, LISTEN), expected);
+}
+
 #[test]
 fn caches_outlive_the_browser() {
     let url = serve(&[("/", HTML, "page"), ("/data", "text/plain", "kept")]);

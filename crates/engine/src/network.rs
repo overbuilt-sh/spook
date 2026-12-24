@@ -9,7 +9,8 @@ use spook_bindings::{
 use spook_graphics::Bitmap;
 use spook_net::policies::{Destination, Policies, ReferrerPolicy, Sandbox};
 use spook_net::{
-    CacheMode, Client, Control, Credentials, Error, Event, Load, Loading, Mode, Place, Request, Response, Url,
+    CacheMode, Client, Control, Credentials, Error, Event, EventStream, Load, Loading, Mode, Place, Request,
+    Response, StreamNews, Url,
 };
 use spook_storage::Stores;
 use std::cell::RefCell;
@@ -299,6 +300,11 @@ impl Network {
     /// Loads something, and tells what arrives when it does.
     pub fn stream(&self, request: Request, tell: impl FnMut(Event) + Send + 'static) -> Loading {
         self.client.start(self.complete(request), tell)
+    }
+
+    /// Opens a stream of messages.
+    pub fn listen(&self, request: Request, tell: impl FnMut(StreamNews) + Send + 'static) -> EventStream {
+        EventStream::open(&self.client, self.complete(request), tell)
     }
 
     /// The same for scripts, which may ask for something that started early.

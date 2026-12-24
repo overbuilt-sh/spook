@@ -139,6 +139,9 @@ pub struct Request {
     pub policies: Option<Arc<Policies>>,
     /// What the document allows that will show the answer inside.
     pub around: Option<Arc<Policies>>,
+    /// The last thing heard, if this is for a stream of messages, which can take
+    /// as long as it wants. Without anything heard this is empty.
+    pub events: Option<String>,
     /// Which answers are files to save. Their body is left in
     /// [`Response::rest`], as it can be of any size.
     pub is_file: Option<fn(&Response) -> bool>,
@@ -176,6 +179,7 @@ impl Request {
             is_form: false,
             policies: None,
             around: None,
+            events: None,
             is_file: None,
             client,
         }

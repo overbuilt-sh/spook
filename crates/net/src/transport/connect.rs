@@ -11,6 +11,7 @@ use rustls::client::{Resumption, verify_server_name};
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::server::ParsedCertificate;
 use rustls::{ClientConfig, RootCertStore};
+use socket2::{SockRef, TcpKeepalive};
 use std::future::poll_fn;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
@@ -26,6 +27,9 @@ use tokio_rustls::TlsConnector;
 /// <https://www.rfc-editor.org/rfc/rfc8305#section-5>
 const HEAD_START: Duration = Duration::from_millis(250);
 const PATIENCE: Duration = Duration::from_secs(30);
+/// How long a connection may be silent before the other side is asked whether it
+/// is still there.
+const PROBE: Duration = Duration::from_secs(45);
 
 /// How much may be on its way at once: for one answer, and for all of a
 /// connection. Less would slow down connections that are fast but long.
@@ -138,6 +142,9 @@ async fn open(
         let address = stream.peer_addr().map_err(network)?.ip();
         names.prefer(key, address);
         let _ = stream.set_nodelay(true);
+        // Otherwise nobody may ever notice that a server is gone that only sends.
+        let probes = TcpKeepalive::new().with_time(PROBE).with_interval(PROBE);
+        let _ = SockRef::from(&stream).set_tcp_keepalive(&probes);
         if !key.is_secure {
             return greet(stream).await;
         }

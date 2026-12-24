@@ -48,6 +48,10 @@ impl Drop for Loading {
 }
 
 impl Loading {
+    pub(crate) fn of(work: impl Future<Output = ()> + Send + 'static) -> Self {
+        Self(runtime().spawn(work))
+    }
+
     /// Lets it go on without anyone who could stop it.
     pub fn detach(self) {
         // Dropping the handle inside alone does not stop it.
@@ -225,7 +229,7 @@ impl Client {
     }
 
     /// <https://fetch.spec.whatwg.org/#main-fetch>
-    async fn open(&self, request: &Request) -> Result<(Response, Content), Error> {
+    pub(crate) async fn open(&self, request: &Request) -> Result<(Response, Content), Error> {
         let mut request = request.clone();
         prepare(&mut request)?;
         let (mut response, mut content) = self.answer(&request).await?;

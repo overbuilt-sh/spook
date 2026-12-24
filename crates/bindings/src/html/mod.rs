@@ -13,6 +13,7 @@ pub mod dataset;
 pub mod elements;
 pub mod encoding;
 pub mod error;
+pub mod event_source;
 mod factories;
 pub mod feed;
 pub mod files;

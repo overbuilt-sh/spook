@@ -13,6 +13,7 @@ mod control;
 mod cookies;
 mod cors;
 mod data;
+mod events;
 mod file;
 mod http;
 mod message;
@@ -31,6 +32,7 @@ pub use control::{Control, Controller, Reply, Writer};
 pub use cookies::{Access, Change, Cookie, Cookies, SameSite, default_path, registrable};
 pub use cors::is_simple;
 pub use data::fetch as read_data;
+pub use events::{EventStream, StreamMessage, StreamNews};
 pub use file::kind_of;
 pub use message::{
     CacheMode, Credentials, Load, Mode, Priority, Redirect, Request, Response, ResponseKind, Rest, Revisit,

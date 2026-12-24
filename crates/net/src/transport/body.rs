@@ -56,6 +56,8 @@ pub struct Body {
     decoders: Vec<Decoder>,
     /// How much more there may be.
     left: u64,
+    /// How long nothing may arrive.
+    patience: Duration,
     ends_with_connection: bool,
 }
 
@@ -66,6 +68,7 @@ impl Body {
             connection: Some(connection),
             decoders: Vec::new(),
             left: crate::MAX_BODY,
+            patience: PATIENCE,
             ends_with_connection,
         }
     }
@@ -73,6 +76,12 @@ impl Body {
     /// For files, which nobody keeps in memory. Has to come before `decode`.
     pub fn allow_any_size(&mut self) {
         self.left = u64::MAX;
+    }
+
+    /// For what goes on until somebody stops it.
+    pub fn allow_anything(&mut self) {
+        self.allow_any_size();
+        self.patience = Duration::MAX;
     }
 
     /// Undoes a `Content-Encoding`.
@@ -84,7 +93,7 @@ impl Body {
     pub async fn next(&mut self) -> Result<Option<Bytes>, Error> {
         loop {
             let Some(incoming) = &mut self.incoming else { return Ok(None) };
-            let next = tokio::time::timeout(PATIENCE, poll_fn(|cx| poll(incoming, cx))).await;
+            let next = tokio::time::timeout(self.patience, poll_fn(|cx| poll(incoming, cx))).await;
             let bytes = match next.map_err(|_| Error::Network("the server stopped answering".into()))? {
                 Next::Data(bytes) => bytes,
                 // Many servers do not say goodbye when they are done.

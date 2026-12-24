@@ -624,6 +624,7 @@ fn content_type(extension: &str) -> &'static str {
         "png" => "image/png",
         "svg" => "image/svg+xml",
         "css" => "text/css",
+        "event_stream" => "text/event-stream",
         "htm" | "html" => "text/html",
         "js" | "mjs" => "text/javascript",
         "txt" | "md" => "text/plain",

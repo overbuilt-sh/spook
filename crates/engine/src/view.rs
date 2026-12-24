@@ -40,7 +40,7 @@ use spook_layout::{
     layout_again,
 };
 use spook_net::policies::{Cause, Policies};
-use spook_net::{Control, Cookies, Event, Load, Loading, Place, Url};
+use spook_net::{Control, Cookies, Event, EventStream, Load, Loading, Place, StreamNews, Url};
 use spook_storage::Stores;
 use spook_svg::{Scene, outermost};
 use spook_text::{Fonts, OutlineCommand, TextShaper};
@@ -1457,6 +1457,10 @@ impl Loader for Background {
 
     fn stream(&self, request: Request, tell: Box<dyn FnMut(Event) + Send>) -> Option<Loading> {
         self.network.stream_known(request, tell)
+    }
+
+    fn listen(&self, request: Request, tell: Box<dyn FnMut(StreamNews) + Send>) -> Option<EventStream> {
+        Some(self.network.listen(request, tell))
     }
 
     fn wake(&self) {

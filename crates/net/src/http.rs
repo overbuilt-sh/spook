@@ -89,6 +89,9 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
                 if response.is_ok() && request.is_file.is_some_and(|is_file| is_file(&response)) {
                     pieces.allow_any_size();
                 }
+                if request.events.is_some() {
+                    pieces.allow_any_size();
+                }
                 let mut response = response;
                 (response.times.asked, response.times.answered) = (Some(asked_worker), Some(Instant::now()));
                 Ok((response, Content::Made(pieces)))
@@ -282,6 +285,12 @@ async fn send(
     if let Some(referrer) = &request.referrer {
         headers.insert(header::REFERER, value_of(referrer.as_str())?);
     }
+    // This is not from a script, so nobody has to agree to it.
+    if let Some(Ok(id)) =
+        request.events.as_ref().filter(|id| !id.is_empty()).map(|id| HeaderValue::from_bytes(id.as_bytes()))
+    {
+        headers.insert("last-event-id", id);
+    }
     if with_credentials && !headers.contains_key(header::AUTHORIZATION) {
         let known = || {
             let mut login = HeaderValue::try_from(client.cookies.login(url)?).ok()?;
@@ -406,6 +415,9 @@ async fn send(
     let is_file = response.is_ok() && request.is_file.is_some_and(|is_file| is_file(&response));
     if is_file {
         answer.body.allow_any_size();
+    }
+    if request.events.is_some() {
+        answer.body.allow_anything();
     }
     if !codings.is_empty() && request.method != "HEAD" {
         answer.body.decode(&codings.join(","));

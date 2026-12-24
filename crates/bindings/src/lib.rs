@@ -269,6 +269,7 @@ const MAIN: &[&Interface] = &[
     &html::messaging::MESSAGE_CHANNEL,
     &html::messaging::MESSAGE_PORT,
     &html::broadcast::BROADCAST_CHANNEL,
+    &html::event_source::EVENT_SOURCE,
     &html::websocket::WEB_SOCKET,
     &html::websocket::CLOSE_EVENT,
     &workers::WORKER,

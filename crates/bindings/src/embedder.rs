@@ -15,7 +15,7 @@ pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
 pub use spook_net::{
     CacheMode, Credentials, Mode, Priority, Redirect, Request, Response, ResponseKind, Revisit,
 };
-use spook_net::{Control, Cookies, Event, Load, Loading, Place};
+use spook_net::{Control, Cookies, Event, EventStream, Load, Loading, Place, StreamNews};
 use spook_storage::Stores;
 use spook_text::OutlineCommand;
 use std::rc::Rc;
@@ -212,6 +212,12 @@ pub trait Loader: Send + Sync {
                 Err(reason) => tell(Event::End(Err(spook_net::Error::Network(reason)))),
             }),
         );
+        None
+    }
+
+    /// Opens a stream of messages, and calls `tell` with what happens to it, on any
+    /// thread. Dropping what this returns closes it.
+    fn listen(&self, _: Request, _: Box<dyn FnMut(StreamNews) + Send>) -> Option<EventStream> {
         None
     }
 

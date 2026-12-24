@@ -74,6 +74,7 @@ pkcs1 = "0.8"
 pkcs8 = "0.11"
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 sha1 = "0.11"
+socket2 = { version = "0.6", features = ["all"] }
 zeroize = "1"
 sha2 = "0.11"
 percent-encoding = "2"
