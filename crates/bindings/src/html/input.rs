@@ -60,6 +60,10 @@ pub struct Input {
     pressed: RefCell<Vec<(u8, NodeId)>>,
     /// The last click: when, where, and the how many-th in a row.
     last_click: Cell<Option<(Instant, f64, f64, u32)>>,
+    /// Whether the user last chose what has the focus with the mouse. Scripts
+    /// that move it on then show it no more than the mouse does, even if nothing
+    /// has the focus in between.
+    pub focused_by_mouse: Cell<bool>,
     /// The value of the focused control when it got the focus.
     before: RefCell<Option<(NodeId, String)>>,
     /// The end of a selection in a control that stays where it is.
@@ -311,6 +315,7 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
     let new = around.into_iter().find(|n| focus::is_focusable(cx, *n));
     // A label gives the focus to its control only once it is clicked.
     let is_text = new.is_some_and(|n| is_text(cx, n));
+    cx.world.input.focused_by_mouse.set(new.is_some());
     focus::set(cx, new, is_text);
     if let Some(select) = new.filter(|n| super::html_name(cx, *n) == "select") {
         let Modifiers { control, meta, .. } = mouse.modifiers;
@@ -684,6 +689,10 @@ fn key_code(key: &Key) -> u32 {
 }
 
 fn send_key(cx: &mut Cx, kind: &str, key: &Key) -> bool {
+    let Modifiers { control, alt, meta, .. } = key.modifiers;
+    if kind == "keydown" && !(control || alt || meta) {
+        cx.world.input.focused_by_mouse.set(false);
+    }
     let now = cx.world.document.borrow().interaction();
     // Those for a frame go to what is in it.
     let focused =
