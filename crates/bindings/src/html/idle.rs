@@ -135,6 +135,9 @@ pub fn run(world: &Rc<World>, vm: &mut Vm, is_idle: bool) -> bool {
     });
     let next = next.and_then(|next| idle.callbacks.borrow_mut().remove(next));
     let Some(Callback { callback, realm, .. }) = next else { return false };
+    if world.window_of(realm).is_stopped() {
+        return true;
+    }
     let end = if has_expired { now } else { idle.end.get() };
     idle.is_running.set(true);
     world.task(vm, |cx| {
