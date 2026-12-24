@@ -72,7 +72,7 @@ pub enum BasicShape<L> {
     /// Written like the `d` attribute in SVG.
     Path { even_odd: bool, data: Rc<str> },
     /// The same with units. Each item is written as a letter and what follows.
-    Shape { even_odd: bool, commands: Vec<(char, Vec<Argument<L>>)> },
+    Shape { even_odd: bool, commands: Vec<Command<L>> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +83,9 @@ pub enum Radius<L> {
     FarthestCorner,
     Length(L),
 }
+
+/// The letter of a command in a path, and what follows it.
+pub type Command<L> = (char, Vec<Argument<L>>);
 
 /// Part of a command, by what its percentages are of.
 #[derive(Clone, Debug, PartialEq)]
@@ -227,7 +230,7 @@ fn ellipse(radii: &[Radius<LengthPercentage>; 2], circle: bool, at: [f32; 2], si
 }
 
 /// Writes the commands of a `shape()` like the `d` attribute in SVG.
-pub fn path_data(commands: &[(char, Vec<Argument<LengthPercentage>>)], [width, height]: [f32; 2]) -> String {
+pub fn path_data(commands: &[Command<LengthPercentage>], [width, height]: [f32; 2]) -> String {
     let diagonal = width.hypot(height) / std::f32::consts::SQRT_2;
     let mut out = String::new();
     let mut pen = Pen::default();

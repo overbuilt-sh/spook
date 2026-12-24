@@ -116,6 +116,9 @@ pub fn size(words: &[&str]) -> Option<String> {
 /// What a longhand of layers looks like, as a script wrote it.
 pub fn longhand(name: &str, text: &str) -> Option<String> {
     let name = name.strip_prefix("-webkit-").unwrap_or(name);
+    if ["inherit", "initial", "unset", "revert", "revert-layer"].contains(&text) {
+        return None;
+    }
     match name {
         "mask-position" | "background-position" | "object-position" => each(text, position),
         "mask-repeat" | "background-repeat" => each(text, repeat),
@@ -317,6 +320,7 @@ mod tests {
         let is =
             |from: &str, to: &str| assert_eq!(longhand("background-position", from).as_deref(), Some(to));
         is("top", "center top");
+        assert_eq!(longhand("mask-position", "initial"), None);
         is("10%, center left", "10% center, left center");
         is("bottom 10% right 20%", "right 20% bottom 10%");
         is("bottom right 19%", "right 19% bottom");

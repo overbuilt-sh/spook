@@ -3,9 +3,9 @@
 
 use super::background::{BackgroundSize, Shadow};
 use super::calc::Calc;
-use super::filter::Filter;
+use super::filter::{ColorMatrix, Effect, Filter};
 use super::path;
-use super::shape::{Argument, BasicShape, ClipPath, Radius};
+use super::shape::{Argument, BasicShape, ClipPath, Command, Radius};
 use super::{Color, Length, LengthPercentage, Size};
 use std::rc::Rc;
 
@@ -35,15 +35,18 @@ impl How {
         match self {
             Self::Between(0.0) => a,
             Self::Between(1.0) => b,
-            _ => {
-                let [from, to] = self.shares();
-                neutral + (a - neutral) * from + (b - neutral) * to
-            }
+            Self::Between(at) => a + (b - a) * at,
+            Self::Add | Self::Accumulate => a + b - neutral,
         }
     }
 
     pub fn number(self, a: f32, b: f32) -> f32 {
         self.numbers(a, b, 0.0)
+    }
+
+    /// Mixes what is either 0 or 1.
+    fn flag(self, a: f32, b: f32) -> f32 {
+        f32::from(u8::from(self.number(a, b) > 1e-4))
     }
 
     pub fn pair(self, [a, b]: [f32; 2], [c, d]: [f32; 2]) -> [f32; 2] {
@@ -62,14 +65,13 @@ impl How {
         if self == Self::Between(0.0) {
             return a;
         }
-        let shares = self.shares();
         let [first, second] = [a, b].map(|color| f32::from(color.a) / 255.0);
-        let alpha = (first * shares[0] + second * shares[1]).clamp(0.0, 1.0);
+        let alpha = self.number(first, second).clamp(0.0, 1.0);
         if alpha == 0.0 {
             return Color::TRANSPARENT;
         }
         let channel = |own: u8, other: u8| {
-            let sum = f32::from(own) * first * shares[0] + f32::from(other) * second * shares[1];
+            let sum = self.number(f32::from(own) * first, f32::from(other) * second);
             (sum / alpha).round().clamp(0.0, 255.0) as u8
         };
         Color {
@@ -90,6 +92,9 @@ impl How {
         let shares = self.shares();
         if let (Some(a), Some(b)) = (sum(a), sum(b)) {
             let [px, percent] = self.pair(a, b);
+            if px == 0.0 {
+                return L::Percent(percent);
+            }
             let part = |length| Calc::Length(length);
             return L::Calc(Calc::Sum(vec![part(Length::Percent(percent)), part(Length::Px(px))]).into());
         }
@@ -183,7 +188,13 @@ impl How {
         })
     }
 
-    pub fn filters(self, a: &[Filter<f32>], b: &[Filter<f32>]) -> Option<Vec<Filter<f32>>> {
+    /// `currents` are the colors of the text.
+    pub fn filters(
+        self,
+        a: &[Filter<f32>],
+        b: &[Filter<f32>],
+        currents: [Color; 2],
+    ) -> Option<Vec<Filter<f32>>> {
         let nothing = |filter: &Filter<f32>| match filter {
             Filter::Color(_, effect) => Filter::color(effect.name, Filter::<f32>::neutral(effect.name)),
             Filter::Blur(_) => Filter::Blur(0.0),
@@ -198,7 +209,12 @@ impl How {
         self.padded(a, b, nothing, |a, b| match (a, b) {
             (Filter::Color(_, first), Filter::Color(_, second)) if first.name == second.name => {
                 let neutral = Filter::<f32>::neutral(first.name);
-                Some(Filter::color(first.name, self.numbers(first.amount, second.amount, neutral)))
+                let amount = self.numbers(first.amount, second.amount, neutral);
+                Some(match self {
+                    Self::Between(_) => Filter::color(first.name, amount),
+                    // More may be added to it, so it can be beyond what makes sense.
+                    _ => Filter::Color(ColorMatrix::default(), Effect { name: first.name, amount }),
+                })
             }
             (Filter::Blur(a), Filter::Blur(b)) => Some(Filter::Blur(self.number(*a, *b).max(0.0))),
             (
@@ -207,7 +223,10 @@ impl How {
             ) => Some(Filter::Shadow {
                 offset: self.pair(*offset, *other),
                 deviation: self.number(*deviation, *wide).max(0.0),
-                color: Some(self.color(color.unwrap_or(Color::BLACK), tint.unwrap_or(Color::BLACK))),
+                color: match (color, tint) {
+                    (None, None) if currents[0] == currents[1] => None,
+                    (a, b) => Some(self.color(a.unwrap_or(currents[0]), b.unwrap_or(currents[1]))),
+                },
             }),
             _ => None,
         })
@@ -234,7 +253,7 @@ impl How {
         a: &ClipPath<LengthPercentage>,
         b: &ClipPath<LengthPercentage>,
     ) -> Option<ClipPath<LengthPercentage>> {
-        if a.area != b.area || a.url.is_some() || b.url.is_some() || self == Self::Add {
+        if a.area != b.area || a.url.is_some() || b.url.is_some() {
             return None;
         }
         let shape = self.shape(a.shape.as_ref()?, b.shape.as_ref()?)?;
@@ -260,7 +279,8 @@ impl How {
                     (Radius::Length(a), Radius::Length(b)) => {
                         Some(Radius::Length(positive(self.length(a, b))))
                     }
-                    (a, b) => (a == b).then(|| a.clone()),
+                    // How long the others are depends on the box.
+                    _ => None,
                 };
                 let middle = [const { LengthPercentage::Percent(50.0) }; 2];
                 let at = match (at, place) {
@@ -280,14 +300,24 @@ impl How {
             (S::Path { even_odd, data }, S::Path { even_odd: other, data: others }) if even_odd == other => {
                 S::Path { even_odd: *even_odd, data: self.path(data, others)? }
             }
+            (S::Path { even_odd, data }, S::Shape { .. }) => {
+                self.shape(&S::Shape { even_odd: *even_odd, commands: commands_of(data) }, b)?
+            }
+            (S::Shape { .. }, S::Path { even_odd, data }) => {
+                self.shape(a, &S::Shape { even_odd: *even_odd, commands: commands_of(data) })?
+            }
             (S::Shape { even_odd, commands }, S::Shape { even_odd: other, commands: others })
                 if even_odd == other && commands.len() == others.len() =>
             {
-                let argument = |a: &Argument<_>, b: &Argument<_>| {
+                let argument = |is_flag: bool, a: &Argument<_>, b: &Argument<_>| {
                     Some(match (a, b) {
                         (Argument::Across(a), Argument::Across(b)) => Argument::Across(self.length(a, b)),
                         (Argument::Down(a), Argument::Down(b)) => Argument::Down(self.length(a, b)),
                         (Argument::Radius(a), Argument::Radius(b)) => Argument::Radius(self.length(a, b)),
+                        (Argument::Number(a), Argument::Number(b)) if is_flag => {
+                            Argument::Number(self.flag(*a, *b))
+                        }
+                        (Argument::Number(a), Argument::Number(b)) => Argument::Number(self.number(*a, *b)),
                         (a, b) if a == b => a.clone(),
                         _ => return None,
                     })
@@ -296,7 +326,9 @@ impl How {
                     if a.0 != b.0 || a.1.len() != b.1.len() {
                         return None;
                     }
-                    let all: Option<Vec<_>> = a.1.iter().zip(&b.1).map(|(a, b)| argument(a, b)).collect();
+                    let is_flag = |at: usize| a.0.eq_ignore_ascii_case(&'A') && matches!(at, 3 | 4);
+                    let pairs = a.1.iter().zip(&b.1).enumerate();
+                    let all: Option<Vec<_>> = pairs.map(|(at, (a, b))| argument(is_flag(at), a, b)).collect();
                     Some((a.0, all?))
                 };
                 let commands: Option<Vec<_>> = commands.iter().zip(others).map(command).collect();
@@ -310,7 +342,7 @@ impl How {
     pub fn path(self, a: &str, b: &str) -> Option<Rc<str>> {
         let mut all = path::absolute(path::segments(a));
         let others = path::absolute(path::segments(b));
-        if all.len() != others.len() || self == Self::Add {
+        if all.len() != others.len() {
             return None;
         }
         for (own, other) in all.iter_mut().zip(&others) {
@@ -320,14 +352,47 @@ impl How {
             // Those of arcs that say which way to go can only be on or off.
             let is_arc = own.command.eq_ignore_ascii_case(&b'A');
             for (at, (own, other)) in own.values_mut().iter_mut().zip(other.values()).enumerate() {
-                *own = self.number(*own, *other);
-                if is_arc && matches!(at, 3 | 4) {
-                    *own = f32::from(u8::from(*own != 0.0));
-                }
+                *own = match is_arc && matches!(at, 3 | 4) {
+                    true => self.flag(*own, *other),
+                    false => tidy(self.number(*own, *other)),
+                };
             }
         }
         Some(path::text(&all).into())
     }
+}
+
+/// A number without what is only there because it was rounded before.
+fn tidy(number: f32) -> f32 {
+    if number.abs() < 1e-6 {
+        return 0.0;
+    }
+    let scale = 10f64.powf(6.0 - f64::from(number.abs()).log10().ceil());
+    ((f64::from(number) * scale).round() / scale) as f32
+}
+
+/// The commands of a path as those of a `shape()`.
+fn commands_of(data: &str) -> Vec<Command<LengthPercentage>> {
+    let one = |segment: path::Segment| {
+        let argument = |(at, number): (usize, &f32)| {
+            let length = LengthPercentage::Px(*number);
+            match (segment.command.to_ascii_uppercase(), at) {
+                (b'A', 0 | 1) => Argument::Radius(length),
+                (b'A', 2..5) => Argument::Number(*number),
+                (b'A', 5) => Argument::Across(length),
+                (b'V', _) | (b'A', 6) => Argument::Down(length),
+                (_, at) if at % 2 == 0 => Argument::Across(length),
+                _ => Argument::Down(length),
+            }
+        };
+        (char::from(segment.command), segment.values().iter().enumerate().map(argument).collect())
+    };
+    let mut commands: Vec<_> = path::segments(data).map(one).collect();
+    if let Some((letter, _)) = commands.first_mut() {
+        // The first one has nothing that it could be relative to.
+        letter.make_ascii_uppercase();
+    }
+    commands
 }
 
 /// The pixels and percents of a length that is just their sum.
@@ -382,6 +447,23 @@ mod tests {
         assert_eq!(How::Between(2.0).color(Color::BLACK, red), red);
         assert_eq!(half.path("M0 0h10", "M10 10H20").as_deref(), Some("M 5 5 H 15"));
         assert_eq!(half.path("M0 0h10", "M10 10V20"), None);
+        assert_eq!(
+            How::Between(1.0).path("M0 0a1 2 0 1 0 5 5", "M0 0a1 2 0 0 1 5 5").unwrap(),
+            "M 0 0 A 1 2 0 0 1 5 5".into()
+        );
+        // Shapes are added up, and those of paths fit those with units.
+        let path = |data: &str| BasicShape::Path { even_odd: false, data: data.into() };
+        let shape = BasicShape::Shape {
+            even_odd: false,
+            commands: vec![('M', vec![Argument::Across(px.clone()), Argument::Down(percent.clone())])],
+        };
+        let sum = How::Add.shape(&path("m 5 0"), &shape);
+        let expected =
+            vec![('M', vec![Argument::Across(LengthPercentage::Px(15.0)), Argument::Down(percent.clone())])];
+        assert_eq!(sum, Some(BasicShape::Shape { even_odd: false, commands: expected }));
+        let filter = |amount: f32| [Filter::color("grayscale", amount)];
+        let sum = How::Accumulate.filters(&filter(0.5), &filter(1.0), [red; 2]).unwrap();
+        assert_eq!(How::Between(0.5).filters(&filter(0.0), &sum, [red; 2]).unwrap(), filter(0.75));
         let sizes = [&[1.0, 2.0][..], &[3.0, 4.0, 5.0]];
         let mixed = half.repeated(sizes[0], sizes[1], |a, b| Some(half.number(*a, *b)));
         assert_eq!(mixed.unwrap(), [2.0, 3.0, 3.0, 2.5, 2.5, 3.5]);

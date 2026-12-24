@@ -129,8 +129,8 @@ impl Default for BackgroundStyle {
     fn default() -> Self {
         Self {
             images: Vec::new(),
-            x: vec![LengthPercentage::ZERO],
-            y: vec![LengthPercentage::ZERO],
+            x: vec![LengthPercentage::Percent(0.0)],
+            y: vec![LengthPercentage::Percent(0.0)],
             sizes: vec![BackgroundSize::Sizes([None, None])],
             repeats: vec![[Repeat::Repeat; 2]],
             fixed: vec![false],

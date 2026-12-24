@@ -6,6 +6,7 @@ use crate::values::background::{BackgroundStyle, LayerPart};
 use crate::values::columns::ColumnStyle;
 use crate::values::contain::ContentVisibility;
 use crate::values::decoration::Thickness;
+use crate::values::filter::Filter;
 use crate::values::font::{self, Setting};
 use crate::values::grid::{Breadth, Section, Template, Track};
 use crate::values::inline::Shift;
@@ -107,6 +108,7 @@ impl ComputedStyle {
             })
         };
         let color = |a: &_, b: &_| Some(how.color(*a, *b));
+        let currents = [a.color, b.color];
         match property {
             L::Color => put(&mut self.color, &a.color, &b.color, how, color),
             L::BackgroundColor => {
@@ -153,12 +155,14 @@ impl ComputedStyle {
                 self.mix_transform(property, a, b, how)
             }
             L::Filter => put(&mut self.filters, &a.filters, &b.filters, how, |a, b| {
-                let mixed = how.filters(a.as_deref().unwrap_or(&[]), b.as_deref().unwrap_or(&[]))?;
+                let mixed =
+                    how.filters(a.as_deref().unwrap_or(&[]), b.as_deref().unwrap_or(&[]), currents)?;
                 Some((!mixed.is_empty()).then(|| mixed.into()))
             }),
             L::BackdropFilter => {
                 put(&mut self.backdrop_filters, &a.backdrop_filters, &b.backdrop_filters, how, |a, b| {
-                    let mixed = how.filters(a.as_deref().unwrap_or(&[]), b.as_deref().unwrap_or(&[]))?;
+                    let mixed =
+                        how.filters(a.as_deref().unwrap_or(&[]), b.as_deref().unwrap_or(&[]), currents)?;
                     Some((!mixed.is_empty()).then(|| mixed.into()))
                 })
             }
@@ -417,6 +421,22 @@ impl ComputedStyle {
                 self.copy(property, how.either(a, b));
                 Mixed::Discrete
             }
+        }
+    }
+
+    /// Brings what was added up back to what makes sense.
+    pub(super) fn settle(&mut self, property: Longhand) {
+        let filters = match property {
+            Longhand::Filter => &mut self.filters,
+            Longhand::BackdropFilter => &mut self.backdrop_filters,
+            _ => return,
+        };
+        if let Some(own) = filters {
+            let one = |filter: &Filter<f32>| match filter {
+                Filter::Color(_, effect) => Filter::color(effect.name, effect.amount),
+                other => other.clone(),
+            };
+            *own = own.iter().map(one).collect();
         }
     }
 

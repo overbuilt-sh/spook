@@ -1,5 +1,6 @@
 //! The properties that are not shorthands, by name.
 
+use super::background::LayerPart;
 use super::{Longhand, longhands};
 use crate::hash::FastMap;
 
@@ -291,7 +292,9 @@ pub const LONGHANDS: &[&str] = &[
 thread_local! {
     static KNOWN: (Vec<Longhand>, FastMap<Longhand, &'static str>) = {
         let single = |name: &&'static str| Some((*longhands(name)?.first()?, *name));
-        let all: Vec<_> = LONGHANDS.iter().filter_map(single).collect();
+        // These two have the name of both together.
+        let mask = [LayerPart::X, LayerPart::Y].map(|part| (Longhand::Mask(part), "mask-position"));
+        let all: Vec<_> = LONGHANDS.iter().filter_map(single).chain(mask).collect();
         (all.iter().map(|(longhand, _)| *longhand).collect(), all.into_iter().collect())
     };
 }

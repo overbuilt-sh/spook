@@ -243,7 +243,8 @@ fn bezier([x1, y1, x2, y2]: [f64; 4], x: f64) -> f64 {
         let middle = (low + high) / 2.0;
         if at(middle, x1, x2) < x { low = middle } else { high = middle }
     }
-    at((low + high) / 2.0, y1, y2)
+    // Halving comes close to round numbers, but not to all of the ends.
+    (at((low + high) / 2.0, y1, y2) * 1e9).round() / 1e9
 }
 
 #[cfg(test)]
