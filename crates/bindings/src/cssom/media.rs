@@ -12,7 +12,7 @@ pub struct Query {
     media: String,
     /// Whether it matched when the page was last told.
     matched: Cell<bool>,
-    realm: u32,
+    pub(super) realm: u32,
 }
 
 impl State for Query {}

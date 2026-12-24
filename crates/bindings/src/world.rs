@@ -648,6 +648,7 @@ impl World {
 
     fn trace_roots(&self, tracer: &mut Tracer) {
         self.visited.borrow_mut().clear();
+        self.watchers.start_tracing();
         for window in self.windows.borrow().iter().flatten().filter(|w| !w.is_closed.get()) {
             window.trace(tracer);
         }
@@ -684,10 +685,9 @@ impl World {
         self.ports.borrow().values().for_each(|port| port.trace(self, tracer));
         self.channels.borrow().values().for_each(|channel| tracer.object(channel.object));
         self.workers.borrow().iter().for_each(|worker| worker.trace(tracer));
-        self.observers.trace(self, tracer);
+        self.observers.trace(tracer);
         self.wasm.trace_roots(tracer);
         self.reactions.trace(tracer);
-        self.watchers.trace(self, tracer);
         for node in self.held.borrow().iter() {
             self.trace_tree(*node, tracer);
         }
@@ -708,6 +708,8 @@ impl World {
                 if let Some(object) = wrappers.get(&id) {
                     tracer.object(*object);
                 }
+                self.observers.trace_node(id, tracer);
+                self.watchers.trace_node(id, tracer);
                 bytes += 200;
                 roots.extend(document.attached(id));
             }
@@ -733,6 +735,7 @@ impl World {
         }
         self.ports.borrow_mut().retain(|_, port| port.is_live(is_live));
         self.watchers.collected(is_live);
+        self.observers.collected(is_live);
         self.ranges.borrow_mut().retain(|range| range.strong_count() > 0);
         self.iterators_over.borrow_mut().retain(|iterator| iterator.strong_count() > 0);
         let Ok(mut document) = self.document.try_borrow_mut() else { return };
