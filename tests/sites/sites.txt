@@ -1,0 +1,29 @@
+# Name and address. "still" is for pages that are only looked at and scrolled,
+# not clicked: those for logging in, and web apps without an account.
+rtylr https://rtylr.com
+overbuilt https://overbuilt.sh
+youtube https://www.youtube.com
+github https://github.com
+github-repository https://github.com/rust-lang/rust
+wikipedia https://en.wikipedia.org/wiki/Web_browser
+google https://www.google.com
+gmail https://accounts.google.com/ServiceLogin?service=mail still
+amazon https://www.amazon.com
+stackoverflow https://stackoverflow.com/questions
+x https://x.com still
+instagram https://www.instagram.com still
+linkedin https://www.linkedin.com still
+reddit https://www.reddit.com
+whatsapp https://web.whatsapp.com still
+notion https://www.notion.com
+figma https://www.figma.com
+slack https://slack.com
+linear https://linear.app
+vercel https://vercel.com
+claude https://claude.ai/login still
+chatgpt https://chatgpt.com still
+aljazeera https://www.aljazeera.net
+bbc https://www.bbc.com
+cnn https://edition.cnn.com
+booking https://www.booking.com
+apple https://www.apple.com
