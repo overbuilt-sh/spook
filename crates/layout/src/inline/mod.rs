@@ -255,7 +255,7 @@ impl Layout<'_> {
         smallest: bool,
         atomic: &dyn Fn(&BoxNode) -> Atomic,
     ) -> Vec<Chunk> {
-        let (text, events, steps) = text::collect(items);
+        let (text, events, steps) = text::collect(items, block);
         if events.is_empty() {
             return Vec::new();
         }
@@ -774,10 +774,11 @@ impl Layout<'_> {
         let mut trailing = 0.0;
         let mut tall = line_height;
         let mut solid = false;
-        let limit = match block.text.balance && flow.is_clear(0.0) {
-            true => self.balanced(&chunks, width, block, flow.clamp.as_ref()),
-            false => f32::INFINITY,
-        };
+        let limit =
+            match block.text.wrap_style == spook_css::text::TextWrapStyle::Balance && flow.is_clear(0.0) {
+                true => self.balanced(&chunks, width, block, flow.clamp.as_ref()),
+                false => f32::INFINITY,
+            };
         let mut chunks = chunks.into_iter().peekable();
         // What is left of a word that was cut.
         let mut rest = None;

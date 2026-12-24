@@ -29,8 +29,8 @@ pub struct TextStyle {
     pub align_last: Option<TextAlign>,
     /// Whether `text-align: justify` may stretch lines.
     pub justifies: bool,
-    /// Whether lines should be about equally long.
-    pub balance: bool,
+    /// How lines are chosen: `auto`, `balance` and the rest.
+    pub wrap_style: TextWrapStyle,
     /// How far underlines are below the baseline. `None` is `auto`.
     pub underline_offset: Option<LengthPercentage>,
     pub underline_position: UnderlinePosition,
@@ -58,7 +58,7 @@ impl Default for TextStyle {
             hyphen: None,
             align_last: None,
             justifies: true,
-            balance: false,
+            wrap_style: TextWrapStyle::Auto,
             underline_offset: None,
             underline_position: UnderlinePosition::Auto,
             skips_ink: true,
@@ -113,8 +113,12 @@ pub enum WordBreak {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spaces {
     Collapse,
+    /// All white space is removed.
+    Discard,
     PreserveBreaks,
     Preserve,
+    /// Spaces are kept, and tabs and line feeds become spaces.
+    PreserveSpaces,
     /// Preserved spaces take up room at the end of lines, and can go on in the
     /// next one.
     BreakSpaces,
@@ -135,11 +139,79 @@ impl WhiteSpace {
     }
 
     pub fn preserves_newlines(self) -> bool {
-        self.spaces != Spaces::Collapse
+        matches!(self.spaces, Spaces::PreserveBreaks | Spaces::Preserve | Spaces::BreakSpaces)
     }
 
     /// Whether spaces at the end of a line may stick out of it.
     pub fn hangs(self) -> bool {
-        self.collapses_spaces() || (self.wraps && self.spaces != Spaces::BreakSpaces)
+        match self.spaces {
+            Spaces::Collapse | Spaces::PreserveBreaks => true,
+            Spaces::Preserve | Spaces::PreserveSpaces => self.wraps,
+            Spaces::BreakSpaces | Spaces::Discard => false,
+        }
+    }
+}
+
+/// How lines are wrapped when there is a choice.
+/// <https://drafts.csswg.org/css-text-4/#text-wrap-style-property>
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextWrapStyle {
+    #[default]
+    Auto,
+    Balance,
+    Stable,
+    Pretty,
+    AvoidShortLastLine,
+}
+
+impl TextWrapStyle {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Balance => "balance",
+            Self::Stable => "stable",
+            Self::Pretty => "pretty",
+            Self::AvoidShortLastLine => "avoid-short-last-line",
+        }
+    }
+}
+
+/// Where white space is trimmed: <https://drafts.csswg.org/css-text-4/#white-space-trim>
+///
+/// Bits are in the order the keywords are written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WhiteSpaceTrim(u8);
+
+impl WhiteSpaceTrim {
+    pub const NONE: Self = Self(0);
+    pub const BEFORE: Self = Self(1);
+    pub const AFTER: Self = Self(2);
+    pub const INNER: Self = Self(4);
+
+    pub fn is_none(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn contains(self, part: Self) -> bool {
+        self.0 & part.0 != 0
+    }
+
+    /// Adds a keyword, returning whether it was not there before.
+    pub fn insert(&mut self, part: Self) -> bool {
+        let had = self.contains(part);
+        self.0 |= part.0;
+        !had
+    }
+
+    pub fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// The keywords, in canonical order.
+    pub fn words(self) -> impl Iterator<Item = &'static str> {
+        [(Self::BEFORE, "discard-before"), (Self::AFTER, "discard-after"), (Self::INNER, "discard-inner")]
+            .into_iter()
+            .filter(move |(part, _)| self.contains(*part))
+            .map(|(_, name)| name)
     }
 }

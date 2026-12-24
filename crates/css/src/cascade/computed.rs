@@ -30,7 +30,7 @@ use crate::values::{
     AspectRatio, BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle,
     FontUnit, Language, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor, Overflow,
     PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, Unparsed, UserSelect, Value,
-    VerticalAlign, WhiteSpace, WritingMode, parse_property, placed_name,
+    VerticalAlign, WhiteSpace, WhiteSpaceTrim, WritingMode, parse_property, placed_name,
 };
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -108,6 +108,7 @@ pub struct ComputedStyle {
     pub writing: WritingMode,
     pub text_align: TextAlign,
     pub white_space: WhiteSpace,
+    pub white_space_trim: WhiteSpaceTrim,
     pub text: TextStyle,
     pub math: MathStyle,
     pub list_style: ListStyle,
@@ -345,6 +346,7 @@ impl Default for ComputedStyle {
             writing: WritingMode::HorizontalTb,
             text_align: TextAlign::Start,
             white_space: WhiteSpace::NORMAL,
+            white_space_trim: WhiteSpaceTrim::NONE,
             text: TextStyle::default(),
             math: MathStyle::default(),
             list_style: ListStyle::Named(disc),
@@ -1191,7 +1193,6 @@ impl ComputedStyle {
                 | Longhand::FontSynthesis(_)
                 | Longhand::LineHeight
                 | Longhand::TextAlign
-                | Longhand::WhiteSpace
                 | Longhand::WhiteSpaceCollapse
                 | Longhand::TextWrapMode
                 | Longhand::TextWrapStyle
@@ -1352,12 +1353,14 @@ impl ComputedStyle {
             (Longhand::TextCombine, Value::Combine(value)) => self.text.combines = *value,
             (Longhand::UnicodeBidi, Value::UnicodeBidi(bidi)) => self.unicode_bidi = *bidi,
             (Longhand::TextAlign, Value::TextAlign(align)) => self.text_align = *align,
-            (Longhand::WhiteSpace, Value::WhiteSpace(space)) => self.white_space = *space,
             (Longhand::WhiteSpaceCollapse, Value::WhiteSpace(space)) => {
                 self.white_space.spaces = space.spaces;
             }
+            (Longhand::WhiteSpaceTrim, Value::WhiteSpaceTrim(trim)) => self.white_space_trim = *trim,
             (Longhand::TextWrapMode, Value::Flag(wraps)) => self.white_space.wraps = *wraps,
-            (Longhand::TextWrapStyle, Value::Flag(balance)) => self.text.balance = *balance,
+            (Longhand::TextWrapStyle, Value::TextWrapStyle(wrap_style)) => {
+                self.text.wrap_style = *wrap_style;
+            }
             (Longhand::LetterSpacing, _) => self.text.letter_spacing = length(),
             (Longhand::WordSpacing, _) => self.text.word_spacing = length(),
             (Longhand::TextTransform, Value::TextTransform(transform)) => self.text.transform = *transform,
@@ -1882,10 +1885,10 @@ impl ComputedStyle {
             Longhand::BaselineShift => self.vertical_align.shift = from.vertical_align.shift.clone(),
             Longhand::TextBoxTrim => self.text_box_trim = from.text_box_trim,
             Longhand::TextBoxEdge => self.text.box_edges = from.text.box_edges,
-            Longhand::WhiteSpace => self.white_space = from.white_space,
             Longhand::WhiteSpaceCollapse => self.white_space.spaces = from.white_space.spaces,
+            Longhand::WhiteSpaceTrim => self.white_space_trim = from.white_space_trim,
             Longhand::TextWrapMode => self.white_space.wraps = from.white_space.wraps,
-            Longhand::TextWrapStyle => self.text.balance = from.text.balance,
+            Longhand::TextWrapStyle => self.text.wrap_style = from.text.wrap_style,
             Longhand::LetterSpacing => self.text.letter_spacing = from.text.letter_spacing.clone(),
             Longhand::WordSpacing => self.text.word_spacing = from.text.word_spacing.clone(),
             Longhand::TextTransform => self.text.transform = from.text.transform,

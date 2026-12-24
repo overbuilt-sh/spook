@@ -23,7 +23,7 @@ use super::scheme::{self, ColorScheme};
 use super::scroll::{self, ScrollPart, ScrollValue};
 use super::shape::{self, ClipPath};
 use super::svg::{self, SvgProperty, SvgValue};
-use super::text::{Case, OverflowWrap, Spaces, TextTransform, WordBreak};
+use super::text::{Case, OverflowWrap, Spaces, TextTransform, TextWrapStyle, WhiteSpaceTrim, WordBreak};
 use super::transform::{self, Transform};
 use super::writing::{Combine, Orientation, WritingMode};
 use super::{
@@ -72,8 +72,8 @@ pub enum Longhand {
     BaselineShift,
     TextBoxTrim,
     TextBoxEdge,
-    WhiteSpace,
     WhiteSpaceCollapse,
+    WhiteSpaceTrim,
     TextWrapMode,
     TextWrapStyle,
     LetterSpacing,
@@ -281,7 +281,9 @@ pub enum Value {
     TextBoxTrim([bool; 2]),
     TextBoxEdge(Option<[TextEdge; 2]>),
     WhiteSpace(WhiteSpace),
+    WhiteSpaceTrim(WhiteSpaceTrim),
     TextTransform(TextTransform),
+    TextWrapStyle(TextWrapStyle),
     OverflowWrap(OverflowWrap),
     WordBreak(WordBreak),
     ListStyle(ListStyle),
@@ -570,6 +572,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         }
         "text-box" => inline::text_box(cursor).map(|values| targets.into_iter().zip(values).collect()),
         "text-wrap" => text_wrap(cursor),
+        "white-space" => white_space_shorthand(cursor),
         "gap" | "grid-gap" => gap(cursor),
         "place-content" | "place-items" | "place-self" => placed(cursor, &targets)
             .map(|(_, both)| targets.into_iter().zip(both.map(Value::Align)).collect()),
@@ -821,8 +824,9 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "text-box" => vec![Longhand::TextBoxTrim, Longhand::TextBoxEdge],
         "text-box-trim" => vec![Longhand::TextBoxTrim],
         "text-box-edge" => vec![Longhand::TextBoxEdge],
-        "white-space" => vec![Longhand::WhiteSpace],
+        "white-space" => vec![Longhand::WhiteSpaceCollapse, Longhand::TextWrapMode, Longhand::WhiteSpaceTrim],
         "white-space-collapse" => vec![Longhand::WhiteSpaceCollapse],
+        "white-space-trim" => vec![Longhand::WhiteSpaceTrim],
         "text-wrap" => vec![Longhand::TextWrapMode, Longhand::TextWrapStyle],
         "text-wrap-mode" => vec![Longhand::TextWrapMode],
         "text-wrap-style" => vec![Longhand::TextWrapStyle],
@@ -1230,20 +1234,23 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             &mut cursor,
             &[
                 ("collapse", white_space(Spaces::Collapse, true)),
+                ("discard", white_space(Spaces::Discard, true)),
                 ("preserve-breaks", white_space(Spaces::PreserveBreaks, true)),
                 ("preserve", white_space(Spaces::Preserve, true)),
+                ("preserve-spaces", white_space(Spaces::PreserveSpaces, true)),
                 ("break-spaces", white_space(Spaces::BreakSpaces, true)),
             ],
         )?,
+        Longhand::WhiteSpaceTrim => white_space_trim(&mut cursor)?,
         Longhand::TextWrapMode => flag(&mut cursor, "wrap", "nowrap")?,
         Longhand::TextWrapStyle => keyword(
             &mut cursor,
             &[
-                ("balance", Value::Flag(true)),
-                ("auto", Value::Flag(false)),
-                ("stable", Value::Flag(false)),
-                ("pretty", Value::Flag(false)),
-                ("avoid-orphans", Value::Flag(false)),
+                ("auto", Value::TextWrapStyle(TextWrapStyle::Auto)),
+                ("balance", Value::TextWrapStyle(TextWrapStyle::Balance)),
+                ("stable", Value::TextWrapStyle(TextWrapStyle::Stable)),
+                ("pretty", Value::TextWrapStyle(TextWrapStyle::Pretty)),
+                ("avoid-short-last-line", Value::TextWrapStyle(TextWrapStyle::AvoidShortLastLine)),
             ],
         )?,
         Longhand::LetterSpacing | Longhand::WordSpacing => match length(&mut cursor) {
@@ -1394,17 +1401,6 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         | Longhand::BaselineShift
         | Longhand::TextBoxTrim
         | Longhand::TextBoxEdge => inline::parse(&mut cursor, property)?,
-        Longhand::WhiteSpace => keyword(
-            &mut cursor,
-            &[
-                ("normal", white_space(Spaces::Collapse, true)),
-                ("nowrap", white_space(Spaces::Collapse, false)),
-                ("pre", white_space(Spaces::Preserve, false)),
-                ("pre-wrap", white_space(Spaces::Preserve, true)),
-                ("break-spaces", white_space(Spaces::BreakSpaces, true)),
-                ("pre-line", white_space(Spaces::PreserveBreaks, true)),
-            ],
-        )?,
         Longhand::ListStyle => Value::ListStyle(list_style(&mut cursor)?),
         Longhand::ListInside => list_position(&mut cursor)?,
         Longhand::BorderCollapse => flag(&mut cursor, "collapse", "separate")?,
@@ -1859,18 +1855,124 @@ fn aspect_ratio(mut cursor: Cursor) -> Option<Value> {
 }
 
 fn text_wrap(cursor: Cursor) -> Parsed {
-    let (mut mode, mut style) = (Value::Flag(true), Value::Flag(false));
-    let mut words = 0;
-    for word in cursor.tokens().split(|token| *token == Token::Whitespace).filter(|word| !word.is_empty()) {
-        words += 1;
-        let read = |property| single(Cursor::new(word), property);
-        match read(Longhand::TextWrapMode) {
-            Some(value) => mode = value,
-            None => style = read(Longhand::TextWrapStyle)?,
+    let words = ident_words(cursor)?;
+    if words.is_empty() || words.len() > 2 {
+        return None;
+    }
+    let mut mode = None;
+    let mut style = None;
+    for word in &words {
+        let value = match word.as_str() {
+            "wrap" => Some((true, None)),
+            "nowrap" => Some((false, None)),
+            "auto" => Some((false, Some(TextWrapStyle::Auto))),
+            "balance" => Some((false, Some(TextWrapStyle::Balance))),
+            "stable" => Some((false, Some(TextWrapStyle::Stable))),
+            "pretty" => Some((false, Some(TextWrapStyle::Pretty))),
+            "avoid-short-last-line" => Some((false, Some(TextWrapStyle::AvoidShortLastLine))),
+            _ => None,
+        }?;
+        match value {
+            (is_wrap, None) if mode.is_none() => mode = Some(is_wrap),
+            (_, Some(wrap_style)) if style.is_none() => style = Some(wrap_style),
+            _ => return None,
         }
     }
-    let both = vec![(Longhand::TextWrapMode, mode), (Longhand::TextWrapStyle, style)];
-    (1..=2).contains(&words).then_some(both)
+    let mode = Value::Flag(mode.unwrap_or(true));
+    let style = Value::TextWrapStyle(style.unwrap_or_default());
+    Some(vec![(Longhand::TextWrapMode, mode), (Longhand::TextWrapStyle, style)])
+}
+
+/// The keywords of a value, all of which are plain names.
+fn ident_words(cursor: Cursor) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    for token in cursor.tokens() {
+        match token {
+            Token::Whitespace => {}
+            Token::Ident(word) => words.push(word.to_ascii_lowercase()),
+            _ => return None,
+        }
+    }
+    Some(words)
+}
+
+/// <https://drafts.csswg.org/css-text-4/#white-space-trim>
+fn white_space_trim(cursor: &mut Cursor) -> Option<Value> {
+    let mut words = Vec::new();
+    while let Some(token) = cursor.next() {
+        match token {
+            Token::Whitespace => {}
+            Token::Ident(word) => words.push(word.to_ascii_lowercase()),
+            _ => return None,
+        }
+    }
+    if words.is_empty() {
+        return None;
+    }
+    if words == ["none"] {
+        return Some(Value::WhiteSpaceTrim(WhiteSpaceTrim::NONE));
+    }
+    let mut trim = WhiteSpaceTrim::NONE;
+    for word in &words {
+        let part = match word.as_str() {
+            "discard-before" => WhiteSpaceTrim::BEFORE,
+            "discard-after" => WhiteSpaceTrim::AFTER,
+            "discard-inner" => WhiteSpaceTrim::INNER,
+            _ => return None,
+        };
+        if !trim.insert(part) {
+            return None;
+        }
+    }
+    Some(Value::WhiteSpaceTrim(trim))
+}
+
+/// <https://drafts.csswg.org/css-text-4/#propdef-white-space>
+fn white_space_shorthand(cursor: Cursor) -> Parsed {
+    let words = ident_words(cursor)?;
+    let legacy = |spaces, wraps| {
+        Some(vec![
+            (Longhand::WhiteSpaceCollapse, Value::WhiteSpace(WhiteSpace { spaces, wraps: true })),
+            (Longhand::TextWrapMode, Value::Flag(wraps)),
+            (Longhand::WhiteSpaceTrim, Value::WhiteSpaceTrim(WhiteSpaceTrim::NONE)),
+        ])
+    };
+    match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["normal"] => return legacy(Spaces::Collapse, true),
+        ["pre"] => return legacy(Spaces::Preserve, false),
+        ["pre-wrap"] => return legacy(Spaces::Preserve, true),
+        ["pre-line"] => return legacy(Spaces::PreserveBreaks, true),
+        [] => return None,
+        _ => {}
+    }
+    let (mut spaces, mut wraps) = (None, None);
+    let mut trim = WhiteSpaceTrim::NONE;
+    let set_space = |spaces: &mut Option<Spaces>, value| spaces.replace(value).is_none();
+    for word in &words {
+        let ok = match word.as_str() {
+            "collapse" => set_space(&mut spaces, Spaces::Collapse),
+            "discard" => set_space(&mut spaces, Spaces::Discard),
+            "preserve-breaks" => set_space(&mut spaces, Spaces::PreserveBreaks),
+            "preserve" => set_space(&mut spaces, Spaces::Preserve),
+            "preserve-spaces" => set_space(&mut spaces, Spaces::PreserveSpaces),
+            "break-spaces" => set_space(&mut spaces, Spaces::BreakSpaces),
+            "wrap" | "nowrap" => wraps.replace(word == "wrap").is_none(),
+            "discard-before" => trim.insert(WhiteSpaceTrim::BEFORE),
+            "discard-after" => trim.insert(WhiteSpaceTrim::AFTER),
+            "discard-inner" => trim.insert(WhiteSpaceTrim::INNER),
+            _ => false,
+        };
+        if !ok {
+            return None;
+        }
+    }
+    let spaces = spaces.unwrap_or(Spaces::Collapse);
+    let wraps = wraps.unwrap_or(true);
+    Some(vec![
+        (Longhand::WhiteSpaceCollapse, Value::WhiteSpace(WhiteSpace { spaces, wraps: true })),
+        (Longhand::TextWrapMode, Value::Flag(wraps)),
+        (Longhand::WhiteSpaceTrim, Value::WhiteSpaceTrim(trim)),
+    ])
 }
 
 fn gap(mut cursor: Cursor) -> Parsed {

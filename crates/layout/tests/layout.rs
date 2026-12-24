@@ -167,6 +167,34 @@ fn boxes_wrap_only_where_the_element_around_them_lets_them() {
 }
 
 #[test]
+fn white_space_trim_and_values() {
+    let width = |css: &str, body: &str| boxes(css, body, "t")[0][2];
+    let width_of =
+        |declarations: &str, body: &str| width(&format!("#t{{display:inline-block;{declarations}}}"), body);
+    assert_eq!(width_of("white-space:break-spaces nowrap", "<span id=t> </span>"), 10.0);
+    assert_eq!(width_of("white-space:preserve-breaks nowrap", "<span id=t>x  y</span>"), 30.0);
+    assert_eq!(width_of("white-space:discard", "<span id=t>a b c</span>"), 30.0);
+    assert_eq!(
+        width(
+            "#b{white-space:pre} #t{white-space-trim:discard-inner}",
+            "<div id=b>[<span id=t>  x  </span>]</div>"
+        ),
+        10.0
+    );
+    let place = |css: &str| boxes(css, "<div id=b>a <span id=t>b</span></div>", "t")[0][0];
+    assert_eq!(place("#b{white-space:normal} #t{white-space-trim:discard-before}"), 10.0);
+    assert_eq!(place("#b{white-space:normal} #t{white-space-trim:discard-after}"), 20.0);
+    assert_eq!(place("#b{white-space:normal}"), 20.0);
+}
+
+#[test]
+fn white_space_ignores_bidi_controls() {
+    let width = |body: &str| boxes("#t{display:inline-block;white-space:nowrap}", body, "t")[0][2];
+    assert_eq!(width("<span id=t>a &#x202E; b</span>"), 40.0);
+    assert_eq!(width("<span id=t>a   b</span>"), 30.0);
+}
+
+#[test]
 fn white_space_collapses_across_elements() {
     let words = texts("", "<p>  a <b> b </b> c  ");
     assert_eq!(words.iter().map(|w| w[0]).collect::<Vec<_>>(), [0.0, 20.0, 40.0]);
