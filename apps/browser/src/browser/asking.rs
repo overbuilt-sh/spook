@@ -3,11 +3,11 @@
 use super::{Browser, Effect, Field, Typing};
 use crate::commands::Command;
 use crate::edit::Edit;
-use crate::pages::{Answer, Order, Question, TabId, next_id};
+use crate::pages::{Answer, Answering, Order, Question, TabId, next_id};
 use crate::powers::{Power, Reply, Said, Want};
 use crate::tabs::name_of;
 use crate::ui::{Html, sheet};
-use spook_engine::{Dialog, Key, Url, is_local};
+use spook_engine::{Dialog, Key, Permit, Url, is_local};
 use std::time::{Duration, Instant};
 
 /// How long pages have to object to being closed. One that is stuck does not
@@ -207,8 +207,8 @@ impl Browser {
     fn grant(&mut self, id: TabId, replies: Vec<Reply>) {
         for reply in replies {
             match reply {
-                // Pages have to know it by then, as they may use it at once.
-                Reply::Permit(tell) => self.send(Order::Grant(tell)),
+                // Pages were told of it before, as they may use it at once.
+                Reply::Permit(tell) => tell(Permit::Granted),
                 Reply::Paste(tell) => {
                     if let Some(tab) = self.tabs.get_mut(id) {
                         tab.pastes.push(tell);
@@ -443,12 +443,7 @@ impl Browser {
 }
 
 impl Question {
-    pub fn new(
-        dialog: Dialog,
-        url: Option<Url>,
-        can_block: bool,
-        answer: std::sync::mpsc::Sender<Answer>,
-    ) -> Self {
+    pub fn new(dialog: Dialog, url: Option<Url>, can_block: bool, answer: Answering) -> Self {
         Self { id: next_id(), dialog, url, can_block, answer }
     }
 }

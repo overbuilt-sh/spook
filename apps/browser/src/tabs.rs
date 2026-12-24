@@ -104,7 +104,8 @@ impl Tab {
         let is_going = |url: &&Url| self.is_sent() || self.state.target.as_ref() == Some(*url);
         let sent = self.sent.as_ref().map(|(url, _)| url).filter(is_going);
         let known = || self.state.visits.get(self.state.current).map(|visit| &visit.url);
-        sent.or(self.state.url.as_ref()).or(self.state.target.as_ref()).or_else(known)
+        // In a process that it just came to, a tab has a history but no page yet.
+        sent.or(self.state.url.as_ref()).or_else(known).or(self.state.target.as_ref())
     }
 
     /// Whether what the tab shows is from its address, and not from before.

@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::time::SystemTime;
 
 /// What the system should show.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Notice {
     /// Its number on the page.
     pub id: u64,
@@ -27,7 +27,7 @@ pub struct Notice {
 }
 
 /// What became of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Noticed {
     Shown,
     Clicked,

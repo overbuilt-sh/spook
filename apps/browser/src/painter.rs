@@ -5,8 +5,9 @@
 //! the painter moves the last picture of it. That is a guess: what the page
 //! says later replaces it.
 
-use crate::pages::{Area, Frame, News, Order, PaneId, TabId, Turn, Waker, Wheel};
+use crate::pages::{Area, Order, PaneId, TabId, Told, Turn, Wheel};
 use spook_engine::{Ahead, Rasterizer, Scene};
+use spook_ipc::Memory;
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -14,8 +15,6 @@ use std::time::{Duration, Instant};
 
 /// Scenes can be nested deeply.
 const STACK: usize = 64 << 20;
-/// How many frames of a window can be under way.
-const FRAMES: usize = 2;
 /// How long pages may take to scroll. That is a little more than a frame, so
 /// nothing is drawn twice for those that keep up.
 const PATIENCE: Duration = Duration::from_millis(20);
@@ -27,8 +26,10 @@ pub enum Job {
     /// Something new to show in a pane. The next one only comes after
     /// [`Order::Taken`].
     Show(PaneId, Box<Shot>),
-    /// Memory of a frame that is not needed anymore.
-    Return(PaneId, Vec<u8>),
+    /// Where frames of a pane go to from now on.
+    Canvas(PaneId, Canvas),
+    /// A frame is not needed anymore, by the number of its memory.
+    Return(PaneId, u64),
     /// The page gets to know of this as well.
     Wheel(PaneId, Turn),
     /// The page knows of the wheel until here, and still looks as it did.
@@ -56,16 +57,33 @@ struct Easel {
     /// Whether the shot is still to be drawn.
     is_new: bool,
     shot: Option<Shot>,
-    buffers: Vec<Vec<u8>>,
-    /// What is still on each buffer, by where that is in memory.
-    pictures: HashMap<usize, Painted>,
-    given: usize,
+    canvas: Option<Canvas>,
+    /// The last picture, and what that has on it.
+    pixels: Vec<u8>,
+    painted: Option<Painted>,
     /// What the wheel did that the page did not answer yet.
     turns: VecDeque<Turn>,
     guess: Option<Guess>,
 }
 
-/// What a buffer has on it.
+/// Memory that the browser sees. Pictures are only copied there, as nobody can
+/// draw where others may write.
+pub struct Canvas {
+    /// In device pixels.
+    size: (u32, u32),
+    memories: Vec<(u64, Memory)>,
+    /// Those that the browser does not look at, by index.
+    free: Vec<usize>,
+}
+
+impl Canvas {
+    pub fn new(size: (u32, u32), memories: impl IntoIterator<Item = (u64, Memory)>) -> Self {
+        let memories: Vec<_> = memories.into_iter().collect();
+        let free = (0..memories.len()).rev().collect();
+        Self { size, memories, free }
+    }
+}
+
 struct Painted {
     scene: Scene,
     scale: f32,
@@ -135,7 +153,7 @@ impl Easel {
     }
 
     fn has_room(&self) -> bool {
-        !self.buffers.is_empty() || self.given < FRAMES
+        self.canvas.as_ref().is_some_and(|canvas| !canvas.free.is_empty())
     }
 }
 
@@ -143,8 +161,7 @@ struct Painter {
     rasterizer: Rasterizer,
     easels: HashMap<PaneId, Easel>,
     pages: Sender<Order>,
-    window: Sender<News>,
-    wake: Waker,
+    outbox: Sender<Told>,
 }
 
 /// How many threads draw at once. Pages and the system need some room as well.
@@ -152,15 +169,14 @@ pub fn threads() -> usize {
     std::thread::available_parallelism().map_or(1, |count| count.get().div_ceil(2).min(MAX_THREADS))
 }
 
-/// Frames go straight to the window.
+/// Frames go straight to the browser.
 pub fn start(
     rasterizer: Rasterizer,
     pages: Sender<Order>,
-    window: Sender<News>,
-    wake: Waker,
+    outbox: Sender<Told>,
 ) -> std::io::Result<Sender<Job>> {
     let (jobs, inbox) = channel();
-    let painter = Painter { rasterizer, easels: HashMap::new(), pages, window, wake };
+    let painter = Painter { rasterizer, easels: HashMap::new(), pages, outbox };
     std::thread::Builder::new()
         .name("painter".into())
         .stack_size(STACK)
@@ -194,7 +210,22 @@ impl Painter {
     fn follow(&mut self, job: Job) {
         match job {
             Job::Show(pane, shot) => self.easels.entry(pane).or_default().show(*shot),
-            Job::Return(pane, buffer) => self.easels.entry(pane).or_default().buffers.push(buffer),
+            Job::Canvas(pane, canvas) if canvas.memories.is_empty() => {
+                // Nothing of this process is there now.
+                if self.easels.remove(&pane).is_some_and(|easel| easel.is_new) {
+                    let _ = self.pages.send(Order::Taken(pane));
+                }
+            }
+            Job::Canvas(pane, canvas) => self.easels.entry(pane).or_default().canvas = Some(canvas),
+            Job::Return(pane, id) => {
+                // One of another size is gone already.
+                if let Some(canvas) = self.easels.get_mut(&pane).and_then(|easel| easel.canvas.as_mut())
+                    && let Some(index) = canvas.memories.iter().position(|(known, _)| *known == id)
+                    && !canvas.free.contains(&index)
+                {
+                    canvas.free.push(index);
+                }
+            }
             Job::Wheel(pane, turn) => self.easels.entry(pane).or_default().turns.push_back(turn),
             Job::Turned(pane, until) => self.easels.entry(pane).or_default().turned(until),
             Job::Forget(tab) => {
@@ -205,7 +236,7 @@ impl Painter {
                     }
                     (easel.shot, easel.is_new, easel.guess) = (None, false, None);
                     easel.turns.clear();
-                    easel.pictures.clear();
+                    easel.painted = None;
                 }
             }
         }
@@ -232,44 +263,44 @@ impl Painter {
             // An earlier guess may have been wrong.
             ahead.apply(&mut shot.scene);
         }
-        let mut pixels = easel.buffers.pop().unwrap_or_else(|| {
-            easel.given += 1;
-            Vec::new()
-        });
         let (tab, area) = (shot.tab, shot.area);
         let (width, height) = area.pixels();
-        let length = width as usize * height as usize * 4;
+        let Some(canvas) = easel.canvas.as_mut().filter(|canvas| canvas.size == (width, height)) else {
+            // The page was told of another size, and will come with that.
+            easel.shot = None;
+            return;
+        };
         let rasterizer = &mut self.rasterizer;
-        // The window only looks at its frames. So those that come back still have
-        // what was drawn, unless there is another size now.
-        let old = easel.pictures.remove(&pixels.as_ptr().addr());
+        let pixels = &mut easel.pixels;
+        // The last picture is still there, unless there is another size now.
+        let old = easel.painted.take();
         let old = old.filter(|old| (old.size, old.scale) == ((width, height), shot.scale));
-        pixels.resize(length, 0);
+        pixels.resize(width as usize * height as usize * 4, 0);
         let draw = || match &old {
-            Some(old) => rasterizer.redraw(&old.scene, &shot.scene, &mut pixels, width, height, shot.scale),
-            None => rasterizer.draw(&shot.scene, &mut pixels, width, height, shot.scale),
+            Some(old) => rasterizer.redraw(&old.scene, &shot.scene, pixels, width, height, shot.scale),
+            None => rasterizer.draw(&shot.scene, pixels, width, height, shot.scale),
         };
         let is_broken = catch_unwind(AssertUnwindSafe(draw)).is_err();
         let is_heavy = shot.scene.weight() > HEAVY;
         if !is_broken && !is_heavy {
-            // Buffers that never came back are not worth much.
-            if easel.pictures.len() >= FRAMES {
-                easel.pictures.clear();
-            }
-            let painted = Painted { scene: shot.scene.clone(), scale: shot.scale, size: (width, height) };
-            easel.pictures.insert(pixels.as_ptr().addr(), painted);
+            let (scene, scale) = (shot.scene.clone(), shot.scale);
+            easel.painted = Some(Painted { scene, scale, size: (width, height) });
         }
         if is_broken || shot.ahead.is_none() || is_heavy {
             easel.shot = None;
         }
         if is_broken {
-            easel.buffers.push(pixels);
             self.rasterizer = self.rasterizer.fresh();
             let _ = self.pages.send(Order::Broke(tab));
             return;
         }
-        let _ = self.window.send(News::Frame(pane, Frame { tab, area, pixels }));
-        (self.wake)();
+        let Some(index) = canvas.free.pop() else { return };
+        let (id, memory) = &canvas.memories[index];
+        // It has the size that was asked for.
+        if let Err(error) = memory.write(pixels) {
+            eprintln!("a frame was lost: {error}");
+        }
+        let _ = self.outbox.send(Told::Frame { pane, tab, area, id: *id });
     }
 }
 
@@ -277,7 +308,6 @@ impl Painter {
 mod tests {
     use super::*;
     use spook_engine::{Modifiers, Page};
-    use std::sync::Arc;
 
     const AREA: Area = Area { width: 40.0, height: 40.0, scale: 1.0 };
 
@@ -287,11 +317,12 @@ mod tests {
     }
 
     /// The color at the top left of the next frame.
-    fn next(jobs: &Sender<Job>, news: &Receiver<News>) -> [u8; 3] {
-        match news.recv_timeout(Duration::from_secs(20)) {
-            Ok(News::Frame(pane, Frame { pixels, .. })) => {
-                let color = [pixels[0], pixels[1], pixels[2]];
-                jobs.send(Job::Return(pane, pixels)).unwrap();
+    fn next(jobs: &Sender<Job>, memory: &Memory, told: &Receiver<Told>) -> [u8; 3] {
+        match told.recv_timeout(Duration::from_secs(20)) {
+            Ok(Told::Frame { pane, id: 5, .. }) => {
+                let mut color = [0; 3];
+                memory.read(0, &mut color).unwrap();
+                jobs.send(Job::Return(pane, 5)).unwrap();
                 color
             }
             _ => panic!("there is no frame"),
@@ -307,8 +338,12 @@ mod tests {
             None,
         );
         let (red, lime, blue) = ([255, 0, 0], [0, 255, 0], [0, 0, 255]);
-        let ((orders, _inbox), (window, news)) = (channel(), channel());
-        let jobs = start(page.rasterizer(), orders, window, Arc::new(|| {})).unwrap();
+        let ((orders, _inbox), (outbox, told)) = (channel(), channel());
+        let jobs = start(page.rasterizer(), orders, outbox).unwrap();
+        let memory = Memory::new(40 * 40 * 4).unwrap();
+        let same = Memory::from_handle(memory.handle().try_clone_to_owned().unwrap(), memory.size()).unwrap();
+        jobs.send(Job::Canvas(7, Canvas::new((40, 40), [(5, same)]))).unwrap();
+        let next = || next(&jobs, &memory, &told);
         let wheel = |id, by| {
             let what = Wheel::Turned(20.0, 20.0, [0.0, by]);
             let turn = Turn { id, at: Instant::now(), what };
@@ -316,23 +351,23 @@ mod tests {
             turn
         };
         jobs.send(Job::Show(7, shot(&mut page, None))).unwrap();
-        assert_eq!(next(&jobs, &news), red);
+        assert_eq!(next(), red);
         // The page says nothing at all.
         wheel(1, 50.0);
-        assert_eq!(next(&jobs, &news), lime);
+        assert_eq!(next(), lime);
         wheel(2, 50.0);
-        assert_eq!(next(&jobs, &news), blue);
+        assert_eq!(next(), blue);
         // It drew something in between, which must not take the user back.
         page.wheel_turned(20.0, 20.0, [0.0, 50.0], Modifiers::default());
         jobs.send(Job::Show(7, shot(&mut page, Some(1)))).unwrap();
-        assert_eq!(next(&jobs, &news), blue);
+        assert_eq!(next(), blue);
         // It did not scroll for the second one after all.
         jobs.send(Job::Turned(7, 2)).unwrap();
-        assert_eq!(next(&jobs, &news), lime);
+        assert_eq!(next(), lime);
         // Nothing goes on about pages that are gone.
         jobs.send(Job::Forget(1)).unwrap();
         wheel(3, 50.0);
-        assert!(news.recv_timeout(PATIENCE * 5).is_err());
+        assert!(told.recv_timeout(PATIENCE * 5).is_err());
     }
 
     #[test]

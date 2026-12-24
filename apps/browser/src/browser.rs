@@ -13,6 +13,7 @@ use crate::pages::{
 use crate::platform::title_bar::TitleBar;
 use crate::powers::Said;
 use crate::printing::{self, Purpose};
+use crate::process;
 use crate::settings::Settings;
 use crate::tabs::{Saved, Tab, Tabs, name_of};
 use crate::ui::menu::Menu;
@@ -234,7 +235,7 @@ pub struct Browser {
     frame: Option<Frame>,
     /// Memory of frames before it. The pages get it back once the window is
     /// drawn, so they stop drawing while nobody sees it.
-    spent: Vec<Vec<u8>>,
+    spent: Vec<u64>,
     /// What is behind it all, and what it was drawn for.
     base: Vec<u8>,
     based_on: Option<([u32; 2], u32, TitleBar, Theme)>,
@@ -594,7 +595,7 @@ impl Browser {
                 match file {
                     Ok(file) => {
                         let name = printing::file_name(self.tabs.get(id).map_or("", |tab| &tab.state.title));
-                        self.effects.push(Effect::Paper(purpose, file, name));
+                        self.effects.push(Effect::Paper(purpose, file.0, name));
                     }
                     Err(error) => self.say(format!("The page could not be printed: {error}")),
                 }
@@ -634,14 +635,14 @@ impl Browser {
 
     fn take_frame(&mut self, frame: Frame) {
         if let Some(old) = self.frame.replace(frame) {
-            self.spent.push(old.pixels);
+            self.spent.push(old.id);
         }
         self.is_stale = true;
     }
 
     fn return_spent(&mut self) {
-        for buffer in std::mem::take(&mut self.spent) {
-            self.shared.pages.give_back(self.id, buffer);
+        for id in std::mem::take(&mut self.spent) {
+            self.shared.pages.give_back(self.id, id);
         }
     }
 
@@ -1509,7 +1510,10 @@ impl Browser {
                 [(left + (width - wide) / 2.0).round(), top + 10.0, wide, height - 20.0],
             ));
         }
-        if let Some((text, _)) = &self.notice {
+        let notice = self.notice.as_ref().map(|(text, _)| text.as_str());
+        // This one stays, as nobody should get used to it.
+        let unsafe_pages = (!process::has_sandbox()).then_some("Pages run without a sandbox");
+        if let Some(text) = notice.or(unsafe_pages) {
             let wide = (self.shared.text_width(text) + 36.0).min(width - 24.0).ceil();
             let mut html = Html::default();
             html.add(&self.theme.head(NOTICE_STYLE)).add("<div class=cut>").say(text).end();
@@ -1717,7 +1721,7 @@ impl Browser {
         {
             // One from before the window was resized may be too large.
             let (size, part) = (frame.area.pixels(), self.area().pixels());
-            canvas.put(&frame.pixels, size, [rect[0] * scale, rect[1] * scale], part, corners);
+            canvas.put(&*frame.pixels, size, [rect[0] * scale, rect[1] * scale], part, corners);
         }
         if let Some(link) = self.link.as_ref().filter(|_| self.shows_page()) {
             let text = without_scheme(link);

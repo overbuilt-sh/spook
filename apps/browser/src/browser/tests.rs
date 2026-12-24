@@ -1,4 +1,5 @@
 use super::*;
+use crate::pages::services;
 use crate::powers::Power;
 use crate::search::Engine;
 use crate::settings::Appearance;
@@ -11,7 +12,7 @@ const LIMIT: Duration = Duration::from_secs(20);
 
 fn shared() -> Rc<Shared> {
     Shared::new(
-        Pages::start(Arc::new(|| {}), None).unwrap(),
+        Pages::start(Arc::new(|| {}), services(None)).unwrap(),
         Settings::default(),
         History::default(),
         Bookmarks::default(),
@@ -1171,7 +1172,7 @@ fn private_windows_leave_nothing_on_disk() {
         };
     </script>";
     let directory = std::path::PathBuf::from(page("profile/file", "")).parent().unwrap().to_owned();
-    let pages = Pages::start(Arc::new(|| {}), Some(directory.clone())).unwrap();
+    let pages = Pages::start(Arc::new(|| {}), services(Some(&directory))).unwrap();
     let shared = Shared::new(pages, Settings::default(), History::default(), Bookmarks::default());
     let url = server(|_| answer("200 OK", TEXT));
     let mut usual = browser_with(shared.clone());

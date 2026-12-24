@@ -1,0 +1,390 @@
+use super::*;
+use crate::pages::{Pages, State, services};
+use spook_engine::{Context, Modifiers, Notice, Visit};
+
+const LIMIT: Duration = Duration::from_secs(20);
+
+/// What the process of the pages runs, as tests are a program of their own.
+#[test]
+#[ignore = "this is no test"]
+fn be_pages() {
+    main().unwrap();
+}
+
+fn wait_for<T>(pages: &Pages, find: impl Fn(News) -> Option<T>) -> T {
+    let end = Instant::now() + LIMIT;
+    while Instant::now() < end {
+        if let Some(found) = pages.wait(Duration::from_millis(100)).and_then(&find) {
+            return found;
+        }
+    }
+    panic!("it did not come")
+}
+
+fn titled(pages: &Pages, tab: TabId, title: &str) {
+    wait_for(pages, |news| match news {
+        News::State(id, state) if id == tab && state.title == title => Some(()),
+        News::Broken(_) => panic!("it broke"),
+        _ => None,
+    });
+}
+
+fn open(pages: &Pages, title: &str) -> TabId {
+    let tab = pages::next_id();
+    pages.send(Order::Open { tab, is_private: false, history: None });
+    let url = Url::parse(&format!("data:text/html,<title>{title}</title>")).unwrap();
+    pages.send(Order::Navigate(tab, url, 1));
+    titled(pages, tab, title);
+    tab
+}
+
+#[test]
+fn tabs_come_back_after_their_process_broke() {
+    let pages = Pages::start(Arc::new(|| {}), services(None)).unwrap();
+    let tabs = [open(&pages, "one"), open(&pages, "two")];
+    let first = pages.process_of(tabs[0]).unwrap();
+    pages.kill();
+    let mut broken: Vec<TabId> = tabs
+        .iter()
+        .map(|_| wait_for(&pages, |news| if let News::Broken(tab) = news { Some(tab) } else { None }))
+        .collect();
+    broken.sort_unstable();
+    assert_eq!(broken, tabs);
+    // Nothing starts on its own, or for tabs that are gone.
+    pages.send(Order::Reload(tabs[0]));
+    assert!(pages.wait(Duration::from_millis(50)).is_none());
+    assert_eq!(pages.count(), 0);
+    let tab = open(&pages, "three");
+    assert_eq!(pages.process_of(tab), Some(first + 1));
+}
+
+/// Waits until the first pixel of a pane has a color.
+fn shows(pages: &Pages, pane: PaneId, color: [u8; 3]) {
+    wait_for(pages, |news| match news {
+        News::Frame(of, frame) if of == pane => {
+            let mut pixel = [0; 3];
+            frame.pixels.read(0, &mut pixel).unwrap();
+            pages.give_back(pane, frame.id);
+            (pixel == color).then_some(())
+        }
+        News::Broken(_) => panic!("it broke"),
+        _ => None,
+    });
+}
+
+/// Says what it was asked. `/file.zip` is a file to save.
+fn web() -> (String, mpsc::Receiver<String>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let web = format!("http://{}/", listener.local_addr().unwrap());
+    let (asked, requests) = channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let (mut stream, mut head) = (stream.unwrap(), Vec::new());
+            // What a form sends may come later than the rest.
+            loop {
+                let mut part = [0; 4096];
+                let length = io::Read::read(&mut stream, &mut part).unwrap_or(0);
+                head.extend(&part[..length]);
+                let is_whole = if head.starts_with(b"POST") { head.ends_with(b"a=b") } else { true };
+                if is_whole || length == 0 {
+                    break;
+                }
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            let (kind, body) = if head.contains("/file.zip") {
+                ("Content-Disposition: attachment\r\n", "zip")
+            } else {
+                ("Content-Type: text/html\r\n", "<title>web</title><body style='background: lime'>")
+            };
+            let length = body.len();
+            let text = format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n{kind}Content-Length: {length}\r\n\r\n{body}"
+            );
+            let _ = io::Write::write_all(&mut stream, text.as_bytes());
+            let _ = asked.send(head);
+        }
+    });
+    (web, requests)
+}
+
+#[test]
+fn files_and_the_web_are_in_different_processes() {
+    let (web, requests) = web();
+    let path = std::env::temp_dir().join(format!("spook-kinds-{}.html", std::process::id()));
+    let html = format!(
+        "<title>file</title><body style='background: red'>
+        <form method=post action='{web}form'><input type=hidden name=a value=b></form>
+        <script>onclick = e => e.shiftKey ? location = '{web}file.zip' : document.forms[0].submit()</script>"
+    );
+    std::fs::write(&path, html).unwrap();
+    let file = Url::from_file_path(&path).unwrap();
+
+    let pages = Pages::start(Arc::new(|| {}), services(None)).unwrap();
+    let beside = open(&pages, "beside");
+    let (tab, pane) = (open(&pages, "first"), pages::next_id());
+    pages.send(Order::Area(pane, Area { width: 40.0, height: 40.0, scale: 1.0 }));
+    pages.send(Order::Show(pane, Some(tab)));
+    let usual = pages.process_of(tab).unwrap();
+    pages.send(Order::Navigate(tab, file, 2));
+    shows(&pages, pane, [255, 0, 0]);
+    assert!(pages.process_of(tab).unwrap() > usual);
+    assert_eq!((pages.process_of(beside), pages.count()), (Some(usual), 2));
+
+    // A form goes to the web with all that it has, and as what it is: sent by a
+    // page of somewhere else, not by the user.
+    let click = |modifiers| {
+        pages.send(Order::Pressed(pane, 5.0, 35.0, 0, modifiers));
+        pages.send(Order::Released(pane, 5.0, 35.0, 0, modifiers));
+    };
+    click(Modifiers::default());
+    titled(&pages, tab, "web");
+    let head = requests.recv_timeout(LIMIT).unwrap();
+    assert!(head.starts_with("POST /form") && head.ends_with("a=b"), "{head}");
+    assert!(head.to_lowercase().contains("sec-fetch-site: cross-site"), "{head}");
+    shows(&pages, pane, [0, 255, 0]);
+    assert_eq!((pages.process_of(tab), pages.count()), (Some(usual), 1));
+
+    // The history leads back, and forward.
+    pages.send(Order::Go(tab, -1));
+    shows(&pages, pane, [255, 0, 0]);
+    assert_eq!(pages.count(), 2);
+    pages.send(Order::Go(tab, 1));
+    titled(&pages, tab, "web");
+    assert_eq!(pages.process_of(tab), Some(usual));
+
+    // A file to save leaves the page where it was.
+    pages.send(Order::Go(tab, -1));
+    shows(&pages, pane, [255, 0, 0]);
+    click(Modifiers { shift: true, ..Modifiers::default() });
+    wait_for(&pages, |news| matches!(news, News::Download(id, Ok(_)) if id == tab).then_some(()));
+    shows(&pages, pane, [255, 0, 0]);
+    assert_ne!(pages.process_of(tab), Some(usual));
+    pages.send(Order::Close(tab));
+    assert_eq!(pages.count(), 1);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn private_tabs_have_their_own_process() {
+    let pages = Pages::start(Arc::new(|| {}), services(None)).unwrap();
+    let usual = open(&pages, "usual");
+    let private = pages::next_id();
+    pages.send(Order::Open { tab: private, is_private: true, history: None });
+    assert_ne!(pages.process_of(private).unwrap(), pages.process_of(usual).unwrap());
+    pages.send(Order::Close(private));
+    assert_eq!(pages.count(), 1);
+}
+
+type Said = mpsc::Receiver<(ToPages, Vec<Handle>)>;
+
+/// The sandbox leaves fonts alone.
+#[test]
+fn pages_have_all_fonts() {
+    let html = "<body><script>
+        const context = document.createElement('canvas').getContext('2d');
+        document.title = ['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'math'].map(font => {
+            context.font = '40px ' + font;
+            return ['Wide', '\\u6f22', '\\u{1f600}', '\\u05d0'].map(text => context.measureText(text).width);
+        }).join();
+    </script>";
+    let mut page = spook_engine::Page::new(100.0, 100.0);
+    page.load_html(html, None);
+    page.run_until(LIMIT, &mut |page| !page.title().is_empty());
+
+    assert!(page.title().len() > 40, "{}", page.title());
+    let pages = Pages::start(Arc::new(|| {}), services(None)).unwrap();
+    let tab = open(&pages, "first");
+    let mut url = Url::parse("data:text/html,").unwrap();
+    url.set_path(&format!("text/html,{}", html.replace('%', "%25").replace('#', "%23")));
+    pages.send(Order::Navigate(tab, url, 2));
+    titled(&pages, tab, page.title());
+}
+
+/// The browser, with this test as the process.
+fn ear() -> (Ear, Said, mpsc::Receiver<Event>) {
+    let ((say, said), (events, inbox)) = (channel(), channel());
+    let child = Command::new("true").spawn().unwrap();
+    let file = Url::parse("file:///home/seen.html").unwrap();
+    let tabs = [(1, HashSet::new()), (2, [file].into())].into();
+    let known = Known { tabs, panes: [7].into(), ..Known::default() };
+    let ear = Ear {
+        number: 3,
+        group: Group { is_private: false, is_files: false },
+        services: services(None),
+        voice: Voice(Arc::new(Mutex::new(Some(say)))),
+        child: Arc::new(Mutex::new(child)),
+        known: Arc::new(Mutex::new(known)),
+        events,
+        wake: Arc::new(|| {}),
+        files: HashMap::new(),
+    };
+    (ear, said, inbox)
+}
+
+fn broken(messages: impl IntoIterator<Item = FromPages>) -> String {
+    // What is given to the pages stays open.
+    let (mut ear, _said, _inbox) = ear();
+    let result = messages.into_iter().try_for_each(|message| ear.hear(message));
+    result.unwrap_err().to_string().replace("the other process broke the rules: ", "")
+}
+
+#[test]
+fn pages_that_lie_are_found_out() {
+    let opened = |tab| FromPages::News(News::Opened { opener: 1, tab, is_in_front: true });
+    let own = (3 << NUMBERS) + 1;
+    assert_eq!(broken([opened(2)]), "a tab has the number of another one");
+    assert_eq!(broken([opened(4 << NUMBERS)]), "a tab has the number of another one");
+    assert_eq!(broken([opened(own), opened(own)]), "a tab has the number of another one");
+    assert_eq!(broken([FromPages::Hello(VERSION)]), "it started already");
+    let url = Url::parse("https://example.org/a").unwrap();
+    let file = |id| FromPages::Download { tab: 1, id, file: Ok((url.clone(), "a".into(), None)) };
+    assert_eq!(broken([file(1), file(1)]), "there are too many downloads");
+}
+
+#[test]
+fn frames_have_to_fit() {
+    let (mut ear, _said, inbox) = ear();
+    let area = |width| Area { width, height: 10.0, scale: 2.0 };
+    let (message, handles) = lock(&ear.known).canvas(7, area(20.0)).unwrap();
+    let ToPages::Canvas(7, (40, 20), ids) = message else { panic!() };
+    assert_eq!((ids.len(), handles.len()), (2, 2));
+    assert!(lock(&ear.known).canvas(7, area(20.0)).is_none());
+    let frame = |id, area| FromPages::Frame { pane: 7, tab: 1, area, id };
+    ear.hear(frame(ids[1], area(20.0))).unwrap();
+    assert!(matches!(inbox.recv().unwrap(), Event::News(3, News::Frame(7, frame)) if frame.id == ids[1]));
+    // Those of an earlier size are only late.
+    ear.hear(frame(ids[1] + 100, area(20.0))).unwrap();
+    assert!(inbox.try_recv().is_err());
+    assert!(ear.hear(frame(ids[0], area(1e9))).is_err());
+}
+
+#[test]
+fn pages_only_speak_for_their_tabs() {
+    let (mut ear, said, inbox) = ear();
+    let url = Url::parse("https://example.org/a").unwrap();
+    ear.hear(FromPages::News(News::Closes(9))).unwrap();
+    ear.hear(FromPages::News(News::Copied(7, "nobody wanted this".to_owned().into()))).unwrap();
+    ear.hear(FromPages::News(News::SiteData(7, Vec::new()))).unwrap();
+    let dialog = || Dialog::Alert("hello".into());
+    ear.hear(FromPages::Asks { tab: 9, id: 4, dialog: dialog(), url: None, can_block: false }).unwrap();
+    assert!(matches!(said.try_recv().unwrap().0, ToPages::Answer(4, Answer::No)));
+    ear.hear(FromPages::Wants { tab: 9, power: Power::Clipboard, url: url.clone(), id: 5 }).unwrap();
+    assert!(matches!(said.try_recv().unwrap().0, ToPages::Paste(5, None)));
+    ear.hear(FromPages::News(News::Opened { opener: 9, tab: (3 << NUMBERS) + 5, is_in_front: true }))
+        .unwrap();
+    assert!(matches!(said.try_recv().unwrap().0, ToPages::Order(Order::Close(_))));
+    assert!(inbox.try_recv().is_err());
+    // Those that are there are heard, and get one answer.
+    ear.hear(FromPages::Asks { tab: 1, id: 6, dialog: dialog(), url: None, can_block: false }).unwrap();
+    let Event::News(_, News::Asks(1, question)) = inbox.recv().unwrap() else { panic!() };
+    question.answer.send(Answer::Yes("yes".into()));
+    assert!(matches!(said.try_recv().unwrap().0, ToPages::Answer(6, Answer::Yes(_))));
+    assert!(said.try_recv().is_err());
+    // Names of files lead nowhere else.
+    let file = Ok((url, "../../.profile".to_owned(), Some(3)));
+    ear.hear(FromPages::Download { tab: 1, id: 8, file }).unwrap();
+    ear.hear(FromPages::File(8, b"abc".to_vec())).unwrap();
+    ear.hear(FromPages::EndFile(8, Ok(()))).unwrap();
+    let Event::News(_, News::Download(1, Ok(mut file))) = inbox.recv().unwrap() else { panic!() };
+    assert_eq!(file.name, "profile");
+    let mut text = String::new();
+    io::Read::read_to_string(&mut file.body, &mut text).unwrap();
+    assert_eq!(text, "abc");
+}
+
+#[test]
+fn the_web_does_not_get_to_files() {
+    let url = |text| Url::parse(text).unwrap();
+    let state = |tab, url: Url| {
+        let visits = vec![Visit { url, title: String::new(), scroll: 0.0 }];
+        FromPages::News(News::State(tab, State { visits, ..State::default() }.into()))
+    };
+    let lie = "a page of the web says that it shows a file";
+    assert_eq!(broken([state(1, url("file:///home/other.html"))]), lie);
+    assert_eq!(broken([state(1, url("view-source:file:///home/other.html"))]), lie);
+    assert_eq!(broken([state(1, url("file:///home/seen.html"))]), lie);
+    assert_eq!(broken([state(2, url("file:///home/other.html"))]), lie);
+    let (mut ear, _said, inbox) = ear();
+    // This was in the history before.
+    ear.hear(state(2, url("file:///home/seen.html"))).unwrap();
+    assert!(matches!(inbox.try_recv(), Ok(Event::News(3, News::State(2, _)))));
+    ear.hear(FromPages::News(News::Blocked(1, url("file:///home/other.html")))).unwrap();
+    assert!(inbox.try_recv().is_err());
+    let context = Context { link: Some(url("file:///home/other.html")), ..Context::default() };
+    ear.hear(FromPages::News(News::Menu(7, (0.0, 0.0), context.into()))).unwrap();
+    assert!(
+        matches!(inbox.try_recv(), Ok(Event::News(3, News::Menu(_, _, context))) if context.link.is_none())
+    );
+    // Nobody shows a page of this process there.
+    ear.hear(FromPages::News(News::Link(8, None))).unwrap();
+    assert!(inbox.try_recv().is_err());
+}
+
+/// The browser goes by what the user said, not by what a page says of it.
+#[test]
+fn only_the_user_gives_permissions() {
+    let url = |text| Url::parse(text).unwrap();
+    let (mut ear, said, inbox) = ear();
+    let can = vec![Permission::Location, Permission::Notifications];
+    lock(&ear.known).agreed = Agreed::new(can);
+    let site = url("https://example.org/a");
+    let seeks =
+        |url: &Url, id| FromPages::Seeks { tab: 1, url: url.clone(), id, is_exact: false, after: 0.0 };
+    let shows = |id| {
+        let notice = Notice { id, title: "é".repeat(MAX_NOTICE), ..Notice::default() };
+        FromPages::News(News::Notices(1, site.clone(), NoticeOrder::Show(notice)))
+    };
+    let no = Err(NoPlace::Denied);
+    ear.hear(seeks(&site, 1)).unwrap();
+    assert!(matches!(said.try_recv(), Ok((ToPages::Place(1, place), _)) if place == no));
+    ear.hear(shows(4)).unwrap();
+    let failed = said.try_recv();
+    assert!(matches!(failed, Ok((ToPages::Order(Order::Noticed(1, 4, Noticed::Failed)), _))));
+    // Files are nothing that a page of the web can ask in the name of.
+    let file = url("file:///home/other.html");
+    ear.hear(FromPages::Wants { tab: 1, power: Power::Location, url: file, id: 2 }).unwrap();
+    assert!(matches!(said.try_recv(), Ok((ToPages::Permit(2, Permit::Denied), _))));
+    assert!(inbox.try_recv().is_err());
+
+    let all = Power::ALL.map(|power| (power.name().to_owned(), true));
+    let agreed = [(site.origin().ascii_serialization(), all.into())].into();
+    lock(&ear.known).agreed.note(false, agreed);
+    ear.hear(seeks(&url("https://example.com/"), 3)).unwrap();
+    assert!(matches!(said.try_recv(), Ok((ToPages::Place(3, place), _)) if place == no));
+    ear.hear(shows(5)).unwrap();
+    let Ok(Event::News(_, News::Notices(_, _, NoticeOrder::Show(notice)))) = inbox.try_recv() else {
+        panic!()
+    };
+    assert_eq!(notice.title.len(), MAX_NOTICE);
+    let mut seeker = |id| {
+        ear.hear(seeks(&site, id)).unwrap();
+        let Ok(Event::News(_, News::Seeks(1, seeker))) = inbox.try_recv() else { panic!() };
+        seeker
+    };
+    let place = Place { latitude: 7.5, ..Place::default() };
+    seeker(6).tell(Ok(place));
+    assert!(matches!(said.try_recv(), Ok((ToPages::Place(6, Ok(found)), _)) if found == place));
+    // The system does not look for the user any longer than somebody waits.
+    let (one, other) = (seeker(7), seeker(8));
+    ear.hear(FromPages::StopsSeeking(7)).unwrap();
+    assert!(!one.is_wanted() && other.is_wanted());
+    lock(&ear.known).forget(1);
+    assert!(!other.is_wanted());
+}
+
+/// What a page without a site may do is not written down.
+#[test]
+fn pages_without_a_site_are_asked_about_each_time() {
+    let (mut ear, said, inbox) = ear();
+    lock(&ear.known).agreed = Agreed::new(vec![Permission::Location]);
+    let url = Url::parse("data:text/html,a").unwrap();
+    let seeks = |id| FromPages::Seeks { tab: 1, url: url.clone(), id, is_exact: true, after: 0.0 };
+    ear.hear(seeks(1)).unwrap();
+    assert!(matches!(said.try_recv(), Ok((ToPages::Place(1, Err(NoPlace::Denied)), _))));
+    ear.hear(FromPages::Wants { tab: 1, power: Power::Location, url: url.clone(), id: 2 }).unwrap();
+    let Ok(Event::News(_, News::Wants(1, _, _, Reply::Permit(tell)))) = inbox.try_recv() else { panic!() };
+    tell(Permit::Granted);
+    assert!(matches!(said.try_recv(), Ok((ToPages::Permit(2, Permit::Granted), _))));
+    ear.hear(seeks(3)).unwrap();
+    assert!(matches!(inbox.try_recv(), Ok(Event::News(_, News::Seeks(1, _)))));
+}

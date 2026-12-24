@@ -18,10 +18,14 @@ arboard = { version = "3", default-features = false }
 getrandom.workspace = true
 iana-time-zone = "0.1"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+serde.workspace = true
 serde_json.workspace = true
 softbuffer.workspace = true
 spook-engine.workspace = true
+spook-ipc.workspace = true
 spook-pdf.workspace = true
+spook-remote.workspace = true
+spook-sandbox.workspace = true
 sys-locale = "0.3"
 winit.workspace = true
 

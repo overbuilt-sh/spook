@@ -61,8 +61,8 @@ mod web_fonts;
 pub use ahead::Ahead;
 pub use downloads::Download;
 pub use page::{
-    Asker, Context, Failure, FailureKind, Finding, NoticeOrder, Page, Permits, Picture, SignIn, Visit, Waker,
-    Wish,
+    Asker, Borders, Context, Departure, Failure, FailureKind, Finding, NoticeOrder, Page, Permits, Picture,
+    SignIn, Visit, Waker, Wish, is_file, is_web,
 };
 pub use services::{Areas, Browser, Services};
 pub use site_data::SiteData;
@@ -76,6 +76,7 @@ pub use spook_css::MouseCursor;
 pub use spook_dom::NodeId;
 pub use spook_graphics::{Rasterizer, Scene};
 pub use spook_net::{Cookie, SameSite, Url, is_local, trust_only, wire};
+pub use spook_text::font_paths;
 pub use view::{Message, Sheet};
 
 /// Turns what someone typed into an address: a URL, a path to an existing

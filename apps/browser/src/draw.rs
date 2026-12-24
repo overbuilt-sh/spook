@@ -10,6 +10,25 @@ pub struct Canvas<'a> {
 /// `[x, y, width, height]` in device pixels.
 pub type Rect = [f32; 4];
 
+/// Rows of RGBA, wherever they are.
+pub trait Pixels {
+    /// Copies those from a byte on. Returns whether they are there.
+    fn read(&self, at: usize, to: &mut [u8]) -> bool;
+}
+
+impl Pixels for Vec<u8> {
+    fn read(&self, at: usize, to: &mut [u8]) -> bool {
+        let from = self.get(at..at + to.len());
+        from.map(|from| to.copy_from_slice(from)).is_some()
+    }
+}
+
+impl Pixels for spook_ipc::Memory {
+    fn read(&self, at: usize, to: &mut [u8]) -> bool {
+        self.read(at, to).is_ok()
+    }
+}
+
 /// How round the corners are: at the top and at the bottom.
 #[derive(Clone, Copy, Default)]
 pub struct Corners {
@@ -32,7 +51,7 @@ impl Canvas<'_> {
     /// corners.
     pub fn put(
         &mut self,
-        from: &[u8],
+        from: &impl Pixels,
         size: (u32, u32),
         [x, y]: [f32; 2],
         part: (u32, u32),
@@ -42,24 +61,24 @@ impl Canvas<'_> {
         let stride = size.0 as usize;
         let (width, height) = (size.0.min(part.0) as usize, size.1.min(part.1) as usize);
         let count = width.min(self.width.saturating_sub(left));
-        if count == 0 || from.len() < stride * height * 4 {
+        if count == 0 {
             return;
         }
-        for (row, from) in from.as_chunks::<4>().0.chunks_exact(stride).take(height).enumerate() {
-            if top + row >= self.height {
-                break;
-            }
+        let mut line = vec![[0; 4]; width];
+        for row in 0..height.min(self.height.saturating_sub(top)) {
             let to = &mut self.row(top + row)[left..left + count];
-            let from = &from[..width];
             let from_edge = (row as f32 + 0.5, (height - row) as f32 - 0.5);
             let is_round = from_edge.0 < corners.top || from_edge.1 < corners.bottom;
             if !is_round {
-                to.copy_from_slice(&from[..count]);
+                from.read(row * stride * 4, to.as_flattened_mut());
                 continue;
+            }
+            if !from.read(row * stride * 4, line.as_flattened_mut()) {
+                return;
             }
             let radius = if from_edge.0 < corners.top { corners.top } else { corners.bottom };
             let rise = radius - from_edge.0.min(from_edge.1);
-            for (column, (to, from)) in to.iter_mut().zip(from).enumerate() {
+            for (column, (to, from)) in to.iter_mut().zip(&line).enumerate() {
                 let side = (column as f32 + 0.5).min(width as f32 - column as f32 - 0.5);
                 let out = if side < radius { (radius - side).hypot(rise) - radius } else { -1.0 };
                 blend(to, *from, (0.5 - out).clamp(0.0, 1.0));
@@ -159,7 +178,7 @@ mod tests {
     fn pictures_are_cut_to_the_canvas_and_rounded() {
         let mut pixels = vec![0; 8 * 8 * 4];
         let mut canvas = Canvas { pixels: &mut pixels, width: 8, height: 8 };
-        canvas.put(&[255; 6 * 6 * 4], (6, 6), [4.0, 4.0], (6, 6), Corners::all(3.0));
+        canvas.put(&vec![255; 6 * 6 * 4], (6, 6), [4.0, 4.0], (6, 6), Corners::all(3.0));
         let at = |x: usize, y: usize| pixels[(y * 8 + x) * 4];
         assert_eq!((at(3, 3), at(7, 7)), (0, 255));
         assert!(at(4, 4) < 80);

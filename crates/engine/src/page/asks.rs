@@ -20,7 +20,7 @@ pub type Asker = Rc<dyn Fn(&Dialog, Option<&Url>) -> Option<String>>;
 pub type Permits = Rc<dyn Fn(Permission, &Url) -> Permit>;
 
 /// What a page wants to have shown by the system, or not any more.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NoticeOrder {
     Show(Notice),
     /// The one with this number.

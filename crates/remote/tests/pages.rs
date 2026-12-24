@@ -3,7 +3,7 @@
 
 use spook_engine::{Page, Services};
 use spook_ipc::Channel;
-use spook_net::Url;
+use spook_net::{Error, Request, Response, StreamNews, Url};
 use spook_remote::{Rules, connect, serve};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -56,10 +56,63 @@ fn server(answers: &[(&str, &str, &str)]) -> Url {
 
 /// Services through a channel, and what the browser says once that ends.
 fn remote(services: Services) -> (Services, Receiver<String>) {
+    remote_with(services, Rules::default())
+}
+
+fn remote_with(services: Services, rules: Rules) -> (Services, Receiver<String>) {
     let (own, other) = Channel::pair().unwrap();
     let (ended, end) = channel();
-    std::thread::spawn(move || ended.send(serve(own, services, Rules::default()).to_string()));
+    std::thread::spawn(move || ended.send(serve(own, services, rules).to_string()));
     (connect(Channel::from_handle(other).unwrap(), |_| ()).unwrap(), end)
+}
+
+/// What the browser gives to a process that asks without a page.
+fn ask(services: &Services, request: Request) -> Result<Vec<u8>, String> {
+    let (done, answer) = channel();
+    let done = move |result: Result<Response, Error>| _ = done.send(result.map(|response| response.body));
+    let loading = services.network.load(request, Box::new(done));
+    let answer = answer.recv_timeout(Duration::from_secs(20)).expect("no answer");
+    drop(loading);
+    answer.map_err(|error| error.to_string())
+}
+
+/// Whoever took over the process asks the browser directly, and says about itself
+/// what it likes.
+#[test]
+fn files_of_the_user_stay_out_of_reach() {
+    let path = std::env::temp_dir().join(format!("spook-secret-{}", std::process::id()));
+    std::fs::write(&path, "secret").unwrap();
+    let file = Url::from_file_path(&path).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let web = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let head =
+        format!("HTTP/1.1 302 Found\r\nConnection: close\r\nContent-Length: 0\r\nLocation: {file}\r\n\r\n");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(head.as_bytes());
+        }
+    });
+    let (pages, _end) = remote(Services::default());
+    let clients = [None, Some(web.clone()), Some(file.clone())];
+    let folder = file.join(".").unwrap();
+    let there = |answer: &Result<Vec<u8>, String>| answer.as_ref().is_ok_and(|body| !body.is_empty());
+    for client in &clients {
+        for url in [&file, &folder, &web] {
+            let answer = ask(&pages, Request::get(url.clone(), client.clone()));
+            assert!(!there(&answer), "{url} for {client:?}: {answer:?}");
+        }
+        let (tell, news) = channel();
+        let request = Request::get(file.clone(), client.clone());
+        let tell = Box::new(move |new| _ = tell.send(matches!(new, StreamNews::Failed)));
+        let _stream = pages.network.listen(request, Box::new(|_| ()), tell);
+        assert_eq!(news.recv_timeout(Duration::from_secs(20)), Ok(true));
+    }
+    // Only processes for files get them.
+    let (files, _end) = remote_with(Services::default(), Rules { files: true });
+    assert_eq!(ask(&files, Request::get(file, None)).unwrap(), b"secret");
+    std::fs::remove_file(path).unwrap();
 }
 
 fn wait_for(page: &mut Page, title: &str) {

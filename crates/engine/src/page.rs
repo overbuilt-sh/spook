@@ -1,9 +1,12 @@
 mod asks;
+mod borders;
 mod find;
 mod host;
 mod tabs;
 
 pub use asks::{Asker, NoticeOrder, Permits, SignIn, realm};
+use borders::Way;
+pub use borders::{Borders, Departure, is_file, is_web};
 pub use find::Finding;
 pub use host::{Context, Failure, FailureKind, Picture, Visit};
 pub use tabs::{Tabs, Wish};
@@ -92,6 +95,9 @@ pub struct Page {
     next_id: u64,
     current: usize,
     loading: Option<Navigation>,
+    borders: Borders,
+    /// Where the page wants to go beyond these.
+    departure: Option<Departure>,
     /// Where the link under the mouse leads, and since when it is there.
     pointed: Option<(Url, Instant)>,
 }
@@ -179,7 +185,7 @@ struct Navigation {
     result: Receiver<Found>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum NavigationKind {
     New,
     Replace,
@@ -281,6 +287,8 @@ impl Page {
             next_id: 1,
             current: 0,
             loading: None,
+            borders: Borders::default(),
+            departure: None,
             pointed: None,
         }
     }
@@ -319,6 +327,7 @@ impl Page {
         self.set_shows_scrollbars(other.shows_bars);
         self.set_less_motion(other.viewport.less_motion);
         self.keys_glide = other.keys_glide;
+        self.borders = other.borders;
         self.signal.set_host(other.signal.host());
         self.set_asker(other.tabs.asks.asker.borrow().clone());
         self.set_saves_files(other.tabs.asks.saves_files.get());
@@ -484,8 +493,15 @@ impl Page {
     }
 
     fn start(&mut self, mut request: Request, kind: NavigationKind) {
-        if !self.may_leave() {
+        let way = self.borders.at(&request, kind);
+        if way == Way::Closed || !self.may_leave() {
             return;
+        }
+        if way == Way::Out {
+            // Nobody waits for where it went before.
+            self.loading = None;
+            self.departure = Some(Departure { request: Box::new(request), kind });
+            return self.signal.wake();
         }
         request.files = self.files_of_navigations();
         // Replacing `loading` drops the old receiver, which cancels delivery.
