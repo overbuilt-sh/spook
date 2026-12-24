@@ -1667,6 +1667,16 @@ impl Page {
         }
     }
 
+    /// Does something about a point where the user pointed at some time. By
+    /// now things may be elsewhere, but the user meant what showed there.
+    pub fn pointed_at<T>(&mut self, at: Instant, [x, y]: [f32; 2], run: impl FnOnce(&mut Self) -> T) -> T {
+        self.catch_up();
+        self.shown.view.see(Some((at, [x, y])));
+        let result = run(self);
+        self.shown.view.see(None);
+        result
+    }
+
     /// Returns whether there was anything to do.
     fn follow_tracks(&mut self) -> bool {
         let Shown { id, scripts, view, last_frame, .. } = &mut self.shown;

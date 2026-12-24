@@ -264,7 +264,10 @@ impl Painter {
         // However late it is, this goes to where things are by now. A page that
         // is awake has the next frame ready by itself.
         let next = shot.scene.play(now);
-        easel.next_look = next.map(|next| next.max(now + if is_new { PATIENCE } else { STEP }));
+        // Steps are even although each is drawn a little late, unless one was missed.
+        let last = easel.next_look.filter(|last| *last <= now && now < *last + STEP);
+        let soonest = if is_new { now + PATIENCE } else { last.unwrap_or(now) + STEP };
+        easel.next_look = next.map(|next| next.max(soonest));
         let (width, height) = shot.area.pixels();
         let is_seen = |old: &Painted| {
             (old.scale, old.size) != (shot.scale, (width, height))

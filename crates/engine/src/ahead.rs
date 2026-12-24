@@ -38,6 +38,7 @@ impl Ahead {
             [x, y],
             self.scroll,
             |mover, _| shifts[mover as usize],
+            |live| live.get().transform,
             |node, _, link| Some((node, link)),
         );
         if hit.is_some_and(|(node, _)| self.embedded.contains(&node)) {

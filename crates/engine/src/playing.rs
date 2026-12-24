@@ -17,7 +17,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// From one look to the next, in milliseconds.
 const STEP: f64 = 1000.0 / 60.0;
@@ -62,6 +62,13 @@ impl Player {
 }
 
 impl Playing {
+    /// The transform of a look at some time.
+    pub fn transform(&self, live: u64, at: Instant) -> Option<[f32; 6]> {
+        let mut tracks =
+            self.0.values().filter_map(|play| play.known.as_ref()).flat_map(|known| &known.tracks);
+        tracks.find(|track| track.id == live).map(|track| track.at(at).transform)
+    }
+
     /// Until when an animation goes on without the page.
     pub fn until(&self, animation: &Animation) -> Option<f64> {
         let play = self.0.get(&animation.target?)?;

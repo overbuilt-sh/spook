@@ -370,3 +370,33 @@ fn boxes_that_move_alone() {
         checked += 1;
     }
 }
+
+#[test]
+fn late_clicks_go_to_what_showed() {
+    let mut page = Page::new(SIZE[0] as f32, SIZE[1] as f32);
+    let html = "<!doctype html><style>body { margin: 0 }
+        #t { width: 30px; height: 30px; background: red; animation: go 0.8s infinite step-end }
+        @keyframes go { 50% { transform: translate(100px) } }</style><script>heard = []
+        onmousedown = e => heard.push(e.target.id, document.elementFromPoint(e.clientX, e.clientY).id)
+        </script><body id=b><div id=t></div>";
+    page.load_html(html, None);
+    page.wait();
+    let start = std::time::Instant::now();
+    let mut scene = page.played_scene(1.0);
+    while scene.tracks.is_empty() {
+        assert!(start.elapsed().as_secs() < 20, "it does not move alone");
+        page.poll();
+        scene = page.played_scene(1.0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // Somewhere in the middle of a step, and half a round later.
+    let step = std::time::Duration::from_millis(400);
+    let then = scene.tracks[0].start + step * 4;
+    let x = scene.tracks[0].at(then).transform[4] + 15.0;
+    let is_steady = |by| scene.tracks[0].at(then + by).transform[4] + 15.0 == x;
+    let then = if is_steady(step / 4) { then + step / 8 } else { then + step / 2 };
+    let x = scene.tracks[0].at(then).transform[4] + 15.0;
+    std::thread::sleep((then + step).saturating_duration_since(std::time::Instant::now()));
+    page.pointed_at(then, [x, 15.0], |page| page.mouse_pressed(x, 15.0, 0, Default::default()));
+    assert_eq!(page.evaluate("heard + ''").unwrap(), "t,t");
+}
