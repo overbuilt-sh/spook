@@ -7,6 +7,7 @@ use crate::paint::{self, Pictures};
 use crate::scroll::Tree;
 use crate::sheets;
 use spook_css::background::Layer;
+use spook_css::link;
 use spook_css::{ComputedStyle, CounterStyles, StyleEngine, StyleInput, StyleMap, Styles, Viewport};
 use spook_dom::{Attribute, Document, Interaction, NodeId};
 use spook_graphics::{DisplayItem, DisplayList, Rasterizer, surface};
@@ -221,9 +222,15 @@ pub struct Vector {
     data: RefCell<HashMap<String, Option<Image>>>,
     /// What was drawn into canvases last.
     drawn: RefCell<Vec<surface::Picture>>,
+    /// The same with other values from the page, by what those are.
+    varied: RefCell<Vec<(Passed, Rc<Vector>)>>,
     /// By the size that media queries see.
     styled: RefCell<Vec<Styled>>,
 }
+
+/// Names and values from the page:
+/// <https://drafts.csswg.org/css-link-params/>
+type Passed = Vec<(Rc<str>, String)>;
 
 struct Styled {
     size: [f32; 2],
@@ -256,7 +263,56 @@ impl Vector {
             }
         }
         let engine = Rc::new(StyleEngine::new(sheets::inline(&document)));
-        let timeline = document.has_animations().then(|| (RefCell::new(Timeline::new(root)), Instant::now()));
+        Self::with(document, root, url, engine, fragment, (fonts, pictures), Instant::now())
+    }
+
+    /// The same document with values from the page, and whether that is new.
+    pub fn vary(&self, passed: &[(Rc<str>, String)]) -> (Rc<Self>, bool) {
+        const MAX_KEPT: usize = 16;
+        let mut varied = self.varied.borrow_mut();
+        if let Some((_, known)) = varied.iter().find(|(known, _)| known == passed) {
+            return (known.clone(), false);
+        }
+        let mut document = self.document.borrow().copy();
+        if let Some(element) = document.element_mut(self.root) {
+            for (name, value) in passed {
+                let name = match &**name {
+                    // Its own style comes first.
+                    "color" if element.attributes.iter().any(|a| a.name == "color") => continue,
+                    "color" => "color".to_owned(),
+                    name => format!("env({name}"),
+                };
+                element.attributes.retain(|attribute| attribute.name != name);
+                element.attributes.push(Attribute::new(name, value));
+            }
+        }
+        let start = self.timeline.as_ref().map_or_else(Instant::now, |(_, start)| *start);
+        let new = Rc::new(Self::with(
+            document,
+            self.root,
+            self.url.clone(),
+            self.engine.clone(),
+            self.fragment.clone(),
+            (self.fonts.clone(), self.pictures.clone()),
+            start,
+        ));
+        if varied.len() >= MAX_KEPT {
+            varied.remove(0);
+        }
+        varied.push((passed.to_vec(), new.clone()));
+        (new, true)
+    }
+
+    fn with(
+        document: Document,
+        root: NodeId,
+        url: Option<Url>,
+        engine: Rc<StyleEngine>,
+        fragment: Fragment,
+        (fonts, pictures): (Rc<Fonts>, HashMap<String, Image>),
+        start: Instant,
+    ) -> Self {
+        let timeline = document.has_animations().then(|| (RefCell::new(Timeline::new(root)), start));
         let styled = RefCell::default();
         let is_shown = Cell::new(false);
         let new = Self {
@@ -272,6 +328,7 @@ impl Vector {
             pictures,
             data: RefCell::default(),
             drawn: RefCell::default(),
+            varied: RefCell::default(),
             styled,
         };
         new.advance();
@@ -340,7 +397,7 @@ impl Vector {
     fn with_scene<T>(&self, styled: &Styled, outer: Option<Pictures>, run: impl FnOnce(&Scene) -> T) -> T {
         let document = &*self.document.borrow();
         let Styled { styles, instances, .. } = styled;
-        let resolve = |address: &str| self.url.as_ref()?.join(address.trim()).ok();
+        let resolve = |address: &str| self.url.as_ref()?.join(link::split(address).0.trim()).ok();
         let pictures = |picture: Picture| match picture {
             Picture::Element(node) => {
                 let address = source(document.element(node)?)?;

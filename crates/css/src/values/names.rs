@@ -149,6 +149,7 @@ pub const LONGHANDS: &[&str] = &[
     "lighting-color",
     "line-break",
     "line-height",
+    "link-parameters",
     "list-style-image",
     "list-style-position",
     "list-style-type",

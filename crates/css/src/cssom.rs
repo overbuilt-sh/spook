@@ -26,6 +26,7 @@ use crate::values::font::FeatureGroup;
 use crate::values::grid::{Breadth, GridLine, Template, Track};
 use crate::values::image::{Image, ObjectFit};
 use crate::values::inline::write as inline;
+use crate::values::link;
 use crate::values::shape::ShapeBox;
 use crate::values::svg::{self, SvgProperty, SvgValue};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, WordBreak};
@@ -441,6 +442,12 @@ fn quoted(text: &str) -> String {
     out
 }
 
+/// An address in a computed value.
+fn url_text(address: &str) -> String {
+    let (address, own) = link::written(address);
+    format!("url({}{own})", quoted(address))
+}
+
 fn display(display: Display) -> &'static str {
     match display {
         Display::None => "none",
@@ -526,7 +533,7 @@ fn family(family: &FontFamily) -> String {
 fn image(image: &Image<LengthPercentage>) -> String {
     match image {
         Image::None => "none".to_owned(),
-        Image::Url(address) => format!("url({})", quoted(address)),
+        Image::Url(address) => url_text(address),
         Image::Gradient(gradient) => gradients::text(gradient),
     }
 }
@@ -823,6 +830,7 @@ impl ComputedStyle {
             "text-justify" => on(text.justifies, "auto", "none"),
             "text-indent" => length(&self.text_indent),
             "text-shadow" => shadows(self.text_shadows.as_deref(), self.color, true),
+            "link-parameters" => link::text(self.link_parameters.as_deref()),
             "text-overflow" => on(self.wants_ellipsis, "ellipsis", "clip"),
             "list-style-type" => match &self.list_style {
                 ListStyle::None => word("none"),
@@ -831,9 +839,7 @@ impl ComputedStyle {
                 ListStyle::Symbols(_) => word("symbols()"),
             },
             "list-style-position" => on(self.list_inside, "inside", "outside"),
-            "list-style-image" => {
-                self.list_image.as_ref().map_or_else(|| word("none"), |a| format!("url({})", quoted(a)))
-            }
+            "list-style-image" => self.list_image.as_ref().map_or_else(|| word("none"), |a| url_text(a)),
             "border-collapse" => on(table.collapse, "collapse", "separate"),
             "border-spacing" => format!("{} {}", px(table.spacing[0]), px(table.spacing[1])),
             "caption-side" => on(table.caption_bottom, "bottom", "top"),

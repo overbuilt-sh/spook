@@ -1,6 +1,7 @@
 //! Custom properties: <https://drafts.csswg.org/css-variables/>
 
 pub use super::custom_map::{CustomProperties, Tokens};
+use super::presentation::with_units;
 use crate::hash::FastMap;
 use crate::syntax::{Cursor, Token};
 use crate::values::{Declaration, Unparsed, Value, parse_property, scheme, wide_keyword};
@@ -140,7 +141,11 @@ fn expand(
         let mut name = body.take_until(|t| *t == Token::Comma);
         name.trim();
         let value = match name.tokens() {
-            [Token::Ident(name)] if environment => safe_area(name),
+            // What a page passes to its pictures is kept with a name that no
+            // property has.
+            [Token::Ident(name)] if environment => {
+                safe_area(name).or_else(|| lookup(&format!("env({name}")).filter(|_| name.starts_with("--")))
+            }
             [Token::Ident(name)] if name.starts_with("--") => lookup(name),
             _ => None,
         };
@@ -227,6 +232,7 @@ impl Substitutions {
                     true => scheme::one_side(&tokens, dark),
                     false => tokens,
                 };
+                let tokens = if unparsed.is_plain { with_units(tokens) } else { tokens };
                 parse_property(&unparsed.property, Cursor::new(&tokens), false, &mut longhands);
             }
             (unparsed.clone(), custom.clone(), longhands.into())

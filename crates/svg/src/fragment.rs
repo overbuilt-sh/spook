@@ -8,7 +8,7 @@ use crate::smil::{Time, clock_value};
 use spook_css::svg::{numbers, transform_attribute};
 use spook_dom::{Document, NodeId};
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fragment {
     /// The element that it names.
     pub target: Option<NodeId>,

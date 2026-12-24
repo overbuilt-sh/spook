@@ -16,6 +16,7 @@ use super::font::{self, FeatureGroup, Palette, Setting, Synthesis};
 use super::grid::{self, Areas, GridLine, Template, Track};
 use super::image::{self, Image, ObjectFit};
 use super::inline::{self, Baseline, BaselineSource, Shift, TextEdge};
+use super::link::{self, LinkParameter};
 use super::math::{self, MathDepth};
 use super::motion::{self, MotionPart, MotionValues};
 use super::scheme::{self, ColorScheme};
@@ -112,6 +113,7 @@ pub enum Longhand {
     OverflowX,
     OverflowY,
     TextOverflow,
+    LinkParameters,
     Visibility,
     Width,
     Height,
@@ -323,6 +325,7 @@ pub enum Value {
     ObjectPosition(Rc<[Length; 2]>),
     /// `None` for `none`.
     ClipPath(Option<Rc<ClipPath<Length>>>),
+    LinkParameters(Option<Rc<[LinkParameter]>>),
     /// A picture that text flows around.
     FlowPicture(Image<Length>),
     Filters(Rc<[Filter<Length>]>),
@@ -359,6 +362,14 @@ pub enum Value {
 pub struct Unparsed {
     pub property: String,
     pub tokens: Rc<[Token]>,
+    /// Whether plain numbers are lengths, as in attributes of SVG.
+    pub is_plain: bool,
+}
+
+impl Unparsed {
+    fn new(property: &str, cursor: Cursor) -> Self {
+        Self { property: property.to_owned(), tokens: cursor.tokens().into(), is_plain: false }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -469,7 +480,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
     let Some(targets) = longhands(name) else { return };
     if has_references(cursor.tokens()) {
         if is_valid(cursor.tokens(), 0) {
-            let unparsed = Rc::new(Unparsed { property: name.to_owned(), tokens: cursor.tokens().into() });
+            let unparsed = Rc::new(Unparsed::new(name, cursor));
             targets.into_iter().for_each(|t| push(t, Value::Unparsed(unparsed.clone())));
         }
         return;
@@ -484,7 +495,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         let mut all = Vec::new();
         parse_property(name, Cursor::new(&scheme::one_side(cursor.tokens(), false)), important, &mut all);
         if !all.is_empty() {
-            let unparsed = Rc::new(Unparsed { property: name.to_owned(), tokens: cursor.tokens().into() });
+            let unparsed = Rc::new(Unparsed::new(name, cursor));
             targets.into_iter().for_each(|t| push(t, Value::Unparsed(unparsed.clone())));
         }
         return;
@@ -798,6 +809,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "overflow-x" | "overflow-inline" => vec![Longhand::OverflowX],
         "overflow-y" | "overflow-block" => vec![Longhand::OverflowY],
         "text-overflow" => vec![Longhand::TextOverflow],
+        "link-parameters" => vec![Longhand::LinkParameters],
         "visibility" => vec![Longhand::Visibility],
         "width" => vec![Longhand::Width],
         "height" => vec![Longhand::Height],
@@ -1119,6 +1131,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             Value::Radius(horizontal, vertical)
         }
         Longhand::OverflowX | Longhand::OverflowY => overflow(&mut cursor)?,
+        Longhand::LinkParameters => return link::link_parameters(cursor).map(Value::LinkParameters),
         Longhand::TextOverflow => {
             keyword(&mut cursor, &[("clip", Value::Flag(false)), ("ellipsis", Value::Flag(true))])?
         }

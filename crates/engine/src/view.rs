@@ -27,6 +27,7 @@ use spook_bindings::{
     SvgLetter, Tab, Tell, TextPlace, TextStep, TextUnit,
 };
 use spook_css::font::FontFace;
+use spook_css::link;
 use spook_css::scroll::Overscroll;
 use spook_css::{
     ComputedStyle, CounterStyles, Display, Edges, LengthPercentage, MouseCursor, PointerEvents, Size,
@@ -940,15 +941,29 @@ impl View {
                 Picture::Document(address) => (address, true, true),
                 Picture::Element(_) => return None,
             };
-            let url = loader::resolve(base.as_ref(), address)?;
+            let (plain, ..) = link::split(address);
+            let url = loader::resolve(base.as_ref(), plain)?;
             let mut source =
-                element.map_or_else(|| url.clone().into(), |e| PictureSource::of(e, url.clone()));
+                element.map_or_else(|| url.clone().into(), |(_, e)| PictureSource::of(e, url.clone()));
             if is_shared {
                 source.cors = Some(Default::default());
             }
             source.is_document = is_document;
             match images.get(&source) {
-                Status::Loaded(image, _) => Some(image),
+                Status::Loaded(image, _) if is_document || !matches!(image, Image::Vector(_)) => Some(image),
+                Status::Loaded(image, _) => {
+                    let Some((node, _)) = element else {
+                        return Some(images.vary(image, &link::passed(address)));
+                    };
+                    let styles = self.styles.borrow();
+                    let style = detached.unwrap_or(styles.map()).get(&node).map(|style| &**style);
+                    let own = style.and_then(|style| {
+                        Some(link::resolve(style.link_parameters.as_deref()?, Some(style)))
+                    });
+                    let fragment = address.split_once('#').map_or("", |(_, fragment)| fragment);
+                    let passed = [own.unwrap_or_default(), link::of_fragment(fragment, style)].concat();
+                    Some(images.vary(image, &passed))
+                }
                 _ => None,
             }
         });

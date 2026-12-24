@@ -4,6 +4,7 @@ use crate::fragment::percent_decode;
 use crate::matrix::{IDENTITY, Matrix, multiply, scaling, translation};
 use crate::measure::Area;
 use spook_css::background::Layer;
+use spook_css::link;
 use spook_css::svg::{SvgProperty, leading_number, numbers};
 use spook_css::{ComputedStyle, Display, StyleMap};
 use spook_dom::{Attribute, Document, Element, Namespace, NodeId};
@@ -137,6 +138,8 @@ impl<'a> Scene<'a> {
         name: Option<&str>,
         run: impl FnOnce(&Scene, NodeId, &Element) -> T,
     ) -> Option<T> {
+        // Elements have nothing to be passed.
+        let (address, ..) = link::split(address);
         let mut run = Some(run);
         let mut result = None;
         let mut found = |scene: &Scene, node: NodeId| {

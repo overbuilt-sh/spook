@@ -343,3 +343,23 @@ fn pictures_and_old_links_work() {
     assert!(page.render(&mut pixels, WIDTH as u32, HEIGHT as u32, 1.0));
     assert_eq!(Drawing(pixels).at(20, 20), [0, 255, 0]);
 }
+
+#[test]
+fn pages_pass_values_to_pictures() {
+    let mut page = Page::new(WIDTH as f32, HEIGHT as f32);
+    let picture = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'>\
+                   <rect x='env(--x, 0)' width='40' height='40' fill='env(--c, red)'/>\
+                   <rect y='30' width='40' height='10'/></svg>";
+    let html = r#"<!DOCTYPE html><style>body{margin:0}img,div{float:left;width:40px;height:40px}
+         svg{fill:currentcolor}#b{link-parameters:param(--c <color>: currentcolor), param(--c <color>: 1px);
+         color:lime}#c{background:url("PICTURE" param(--c: blue));link-parameters:param(--c: lime)}
+         #d{link-parameters:param(--x: 20)}</style><img src="PICTURE"><img id=b src="PICTURE"><div id=c></div>
+         <img id=d src="PICTURE">"#;
+    page.load_html(&html.replace("PICTURE", picture), None);
+    page.wait();
+    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    assert!(page.render(&mut pixels, WIDTH as u32, HEIGHT as u32, 1.0));
+    let drawing = Drawing(pixels);
+    let (red, lime, blue, white) = ([255, 0, 0], [0, 255, 0], [0, 0, 255], [255; 3]);
+    assert_eq!([10, 50, 90, 130, 150].map(|x| drawing.at(x, 10)), [red, lime, blue, white, red]);
+}

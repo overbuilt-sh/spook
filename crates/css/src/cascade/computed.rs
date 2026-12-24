@@ -7,13 +7,14 @@ use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
 use crate::values::clamp::{Continue, LineClamp};
 use crate::values::columns::{Breaks, ColumnStyle, TogetherLines};
 use crate::values::contain::{Containment, ContentVisibility};
-use crate::values::content::{GeneratedStyle, Quotes};
+use crate::values::content::{ContentItem, GeneratedStyle, Quotes};
 use crate::values::decoration::{AppliedDecoration, Lines, TextDecoration, Thickness};
 use crate::values::filter::{BlendMode, Filter};
 use crate::values::font::{self, FontOptions};
 use crate::values::grid::{GridLine, GridStyle};
-use crate::values::image::ObjectFit;
+use crate::values::image::{Image, ObjectFit};
 use crate::values::inline::Shift;
+use crate::values::link::{self, LinkParameter};
 use crate::values::math::{self, MathStyle};
 use crate::values::motion::MotionStyle;
 use crate::values::scheme::{ColorScheme, canvas};
@@ -209,6 +210,7 @@ pub struct ComputedStyle {
     pub ellipsis: bool,
     /// The same, whether or not anything is cut off.
     pub wants_ellipsis: bool,
+    pub link_parameters: Option<Rc<[LinkParameter]>>,
     pub width: Size,
     pub height: Size,
     pub min_width: Size,
@@ -400,6 +402,7 @@ impl Default for ComputedStyle {
             overflow_y: Overflow::Visible,
             ellipsis: false,
             wants_ellipsis: false,
+            link_parameters: None,
             width: Size::Auto,
             height: Size::Auto,
             min_width: Size::Auto,
@@ -769,7 +772,70 @@ impl ComputedStyle {
                 };
             }
         }
+        if style.shows_pictures() {
+            style.pass_parameters();
+        }
         style
+    }
+
+    /// Whether there may be addresses of pictures in it.
+    fn shows_pictures(&self) -> bool {
+        self.list_image.is_some()
+            || self.mask.is_some()
+            || self.shape.is_some()
+            || self.generated.content.is_some()
+            || !self.background.images.is_empty()
+    }
+
+    /// Notes what the element passes to its pictures in their addresses.
+    #[inline(never)]
+    fn pass_parameters(&mut self) {
+        let element = link::of_element(self);
+        let style = &*self;
+        let pass = |address: &Rc<str>| link::pass(address, &element, style);
+        let of_image = |image: &mut Image<LengthPercentage>| match image {
+            Image::Url(address) => pass(address).is_some_and(|new| {
+                *address = new;
+                true
+            }),
+            _ => false,
+        };
+        let of_layers = |layers: &Rc<BackgroundStyle>| {
+            let is_url = |image: &Image<LengthPercentage>| matches!(image, Image::Url(_));
+            layers.images.iter().any(is_url).then(|| {
+                let mut new = (**layers).clone();
+                let changed = new.images.iter_mut().filter_map(|image| of_image(image).then_some(())).count();
+                (changed > 0).then(|| Rc::new(new))
+            })?
+        };
+        let background = of_layers(&style.background);
+        let mask = style.mask.as_ref().and_then(of_layers);
+        let list_image = style.list_image.as_ref().and_then(pass);
+        let shape = style.shape.as_ref().and_then(|shape| {
+            let mut picture = shape.picture.clone().filter(|picture| matches!(picture, Image::Url(_)))?;
+            of_image(&mut picture).then(|| Rc::new(FlowShape { picture: Some(picture), ..(**shape).clone() }))
+        });
+        let content = style.generated.content.as_ref().and_then(|items| {
+            let is_image = |item: &ContentItem| matches!(item, ContentItem::Image(_));
+            let new = items.iter().filter(|_| items.iter().any(is_image)).map(|item| match item {
+                ContentItem::Image(address) => {
+                    ContentItem::Image(pass(address).unwrap_or_else(|| address.clone()))
+                }
+                item => item.clone(),
+            });
+            let new: Rc<[ContentItem]> = new.collect();
+            (!new.is_empty() && new != *items).then_some(new)
+        });
+        if let Some(background) = background {
+            self.background = background;
+        }
+        // These stay as they are otherwise.
+        self.mask = mask.or_else(|| self.mask.take());
+        self.list_image = list_image.or_else(|| self.list_image.take());
+        self.shape = shape.or_else(|| self.shape.take());
+        if content.is_some() {
+            Rc::make_mut(&mut self.generated).content = content;
+        }
     }
 
     /// The physical property that a logical one stands for here.
@@ -1270,6 +1336,7 @@ impl ComputedStyle {
             }
             (Longhand::OverflowX, Value::Overflow(overflow)) => self.overflow_x = *overflow,
             (Longhand::OverflowY, Value::Overflow(overflow)) => self.overflow_y = *overflow,
+            (Longhand::LinkParameters, Value::LinkParameters(all)) => self.link_parameters.clone_from(all),
             (Longhand::TextOverflow, Value::Flag(ellipsis)) => self.wants_ellipsis = *ellipsis,
             (Longhand::Visibility, value) => {
                 self.visible = *value == Value::Flag(true);
@@ -1700,6 +1767,7 @@ impl ComputedStyle {
             }
             Longhand::OverflowX => self.overflow_x = from.overflow_x,
             Longhand::OverflowY => self.overflow_y = from.overflow_y,
+            Longhand::LinkParameters => self.link_parameters.clone_from(&from.link_parameters),
             Longhand::TextOverflow => self.wants_ellipsis = from.wants_ellipsis,
             Longhand::Visibility => {
                 self.visible = from.visible;

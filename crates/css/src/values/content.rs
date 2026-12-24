@@ -3,7 +3,9 @@
 
 use super::ListStyle;
 use super::counter_style::custom_ident;
+use super::link;
 use super::property::list_style;
+use crate::cssom::write_tokens;
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
 
@@ -74,7 +76,13 @@ pub fn url(cursor: &mut Cursor) -> Option<Rc<str>> {
             let mut body = ahead.block(&Token::CloseParen);
             body.skip_whitespace();
             let Some(Token::String(address)) = body.next() else { return None };
-            address.as_str().into()
+            body.trim();
+            if body.is_empty() {
+                address.as_str().into()
+            } else {
+                link::parameters(&mut body.clone())?;
+                format!("{address}{}{}", link::OF_URL, write_tokens(body.tokens())).into()
+            }
         }
         _ => return None,
     };

@@ -92,6 +92,36 @@ impl Document {
         document
     }
 
+    /// Another one with the same nodes, which nothing has styles of yet.
+    #[must_use]
+    pub fn copy(&self) -> Self {
+        let slot = |slot: &Slot| {
+            let node = slot.node.as_ref().map(|node| Node {
+                data: node.data.clone(),
+                seen: Seen::default(),
+                parent: node.parent,
+                first_child: node.first_child,
+                last_child: node.last_child,
+                previous: node.previous,
+                next: node.next,
+                owner: node.owner,
+            });
+            Slot { generation: slot.generation, node }
+        };
+        Self {
+            slots: self.slots.iter().map(slot).collect(),
+            free: self.free.clone(),
+            animated: self.animated.clone(),
+            animations: self.animations.clone(),
+            top_layer: self.top_layer.clone(),
+            shadow_roots: self.shadow_roots.clone(),
+            manual_slots: self.manual_slots.clone(),
+            slots_cache: Mutex::default(),
+            journals: Journals::default(),
+            ..*self
+        }
+    }
+
     /// Changes whenever anything in here does.
     pub fn version(&self) -> u64 {
         self.version

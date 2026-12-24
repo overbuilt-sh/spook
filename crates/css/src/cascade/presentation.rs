@@ -4,8 +4,9 @@
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::svg::{SvgProperty, path_attribute, transform_attribute};
 use crate::values::transform::Transform;
-use crate::values::{Declaration, Longhand, Value, longhands, parse_property};
+use crate::values::{Declaration, Longhand, Unparsed, Value, longhands, parse_property};
 use spook_dom::Element;
+use std::rc::Rc;
 
 /// Properties that are not only about SVG but have an attribute there.
 const OTHERS: [&str; 36] = [
@@ -80,15 +81,24 @@ pub fn animated(element: &Element) -> Vec<Declaration> {
 
 /// Reads the value that an attribute has for the property with its name.
 pub fn property(name: &str, value: &str, out: &mut Vec<Declaration>) {
-    let mut tokens = tokenize(value);
-    if takes_plain_numbers(name) {
-        for token in &mut tokens {
-            if let Token::Number(n) = token {
-                *token = Token::Dimension(*n, "px".to_owned());
-            }
+    let is_plain = takes_plain_numbers(name);
+    let tokens = if is_plain { with_units(tokenize(value)) } else { tokenize(value) };
+    let start = out.len();
+    parse_property(name, Cursor::new(&tokens), false, out);
+    if is_plain && let Some(Value::Unparsed(first)) = out.get(start).map(|first| &first.value) {
+        let unparsed = Rc::new(Unparsed { is_plain, ..(**first).clone() });
+        out[start..].iter_mut().for_each(|d| d.value = Value::Unparsed(unparsed.clone()));
+    }
+}
+
+/// Makes plain numbers lengths.
+pub fn with_units(mut tokens: Vec<Token>) -> Vec<Token> {
+    for token in &mut tokens {
+        if let Token::Number(n) = token {
+            *token = Token::Dimension(*n, "px".to_owned());
         }
     }
-    parse_property(name, Cursor::new(&tokens), false, out);
+    tokens
 }
 
 pub fn attributes(element: &Element) -> Vec<Declaration> {
@@ -123,6 +133,11 @@ pub fn attributes(element: &Element) -> Vec<Declaration> {
             "d" if tag == "path" => push(Longhand::Svg(SvgProperty::D), Value::Svg(path_attribute(value))),
             "xml:space" if value == "preserve" => {
                 parse_property("white-space", Cursor::new(&tokenize("pre")), false, &mut parsed);
+            }
+            // What a page passes to its pictures.
+            _ if name.starts_with("env(--") => {
+                let tokens = Value::Tokens(tokenize(value).into());
+                push(Longhand::Custom, Value::Custom(name.into(), tokens.into()));
             }
             _ if applies(tag, name) => {
                 property(name, value, &mut parsed);

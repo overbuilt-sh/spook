@@ -33,6 +33,6 @@ pub use values::{
     Float, FontFamily, FontStyle, FontUnit, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor,
     Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, UserSelect, VerticalAlign,
     WhiteSpace, WritingMode, align, background, clamp, color_space, columns, content, decoration, easing,
-    filter, font, grid, image, inline, longhands, math, motion, names, page, path, scheme, scroll, shape,
-    svg, text, transform, writing,
+    filter, font, grid, image, inline, link, longhands, math, motion, names, page, path, scheme, scroll,
+    shape, svg, text, transform, writing,
 };

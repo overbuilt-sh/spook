@@ -164,13 +164,13 @@ pub struct Pictures<'a> {
 
 /// Looks up an address, maybe of an element, and starts to load it if it is
 /// new.
-type Lookup<'a> = Box<dyn Fn(&mut Images, Picture, Option<&Element>) -> Option<Image> + 'a>;
+type Lookup<'a> = Box<dyn Fn(&mut Images, Picture, Option<(NodeId, &Element)>) -> Option<Image> + 'a>;
 
 impl<'a> Pictures<'a> {
     pub fn new(
         document: &'a Document,
         images: &'a mut Images,
-        request: impl Fn(&mut Images, Picture, Option<&Element>) -> Option<Image> + 'a,
+        request: impl Fn(&mut Images, Picture, Option<(NodeId, &Element)>) -> Option<Image> + 'a,
     ) -> Self {
         Self {
             document,
@@ -186,7 +186,7 @@ impl<'a> Pictures<'a> {
         match picture {
             Picture::Element(node) => {
                 let element = self.document.element(node)?;
-                load(Picture::Address(source(element)?), Some(element))
+                load(Picture::Address(source(element)?), Some((node, element)))
             }
             Picture::Shared(_) | Picture::Document(_) => load(picture, None),
             Picture::Address(address) => {
@@ -333,6 +333,20 @@ impl Images {
             });
         }));
         Status::Loading
+    }
+
+    /// The same picture with values from the page.
+    pub fn vary(&mut self, image: Image, passed: &[(Rc<str>, String)]) -> Image {
+        let Image::Vector(vector) = &image else { return image };
+        if passed.is_empty() {
+            return image;
+        }
+        let (vector, is_new) = vector.vary(passed);
+        if is_new && vector.is_animated() {
+            self.animated.push(vector.clone());
+            self.due = None;
+        }
+        Image::Vector(vector)
     }
 
     /// Moves what is animated in the pictures of the last frame. Returns when

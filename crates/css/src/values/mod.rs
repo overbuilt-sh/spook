@@ -17,6 +17,7 @@ pub mod font;
 pub mod grid;
 pub mod image;
 pub mod inline;
+pub mod link;
 pub mod math;
 pub mod mix;
 pub mod motion;
