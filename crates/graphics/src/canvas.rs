@@ -43,6 +43,24 @@ pub fn contains(outer: Bounds, inner: Bounds) -> bool {
     outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3]
 }
 
+/// The whole pixels that a rectangle fills.
+pub fn aligned(t: Transform, [x, y, width, height]: [f32; 4]) -> Bounds {
+    // Halves always go the same way, so that nothing changes its size when it
+    // moves past the edge.
+    let round = |at: f32| (at + 0.5).floor();
+    let device = |x: f32, y: f32| [t.sx * x + t.kx * y + t.tx, t.ky * x + t.sy * y + t.ty].map(round);
+    let [left, top] = device(x, y);
+    let [mut right, mut bottom] = device(x + width, y + height);
+    // Thin lines never disappear.
+    if width > 0.0 {
+        right = right.max(left + 1.0);
+    }
+    if height > 0.0 {
+        bottom = bottom.max(top + 1.0);
+    }
+    [left, top, right, bottom]
+}
+
 /// From CSS pixels to device pixels, for a page that is scrolled. Pixels stay
 /// whole, or else edges and text would tremble.
 pub fn base_transform(scale: f32, [x, y]: [f32; 2]) -> Transform {
@@ -213,20 +231,8 @@ impl<'a> Canvas<'a> {
     }
 
     /// The same, however far away the rectangle is.
-    pub fn align(&self, [x, y, width, height]: [f32; 4]) -> Bounds {
-        // Halves always go the same way, so that nothing changes its size when
-        // it moves past the edge.
-        let round = |at: f32| (at + 0.5).floor();
-        let [left, top] = self.device(x, y).map(round);
-        let [mut right, mut bottom] = self.device(x + width, y + height).map(round);
-        // Thin lines never disappear.
-        if width > 0.0 {
-            right = right.max(left + 1.0);
-        }
-        if height > 0.0 {
-            bottom = bottom.max(top + 1.0);
-        }
-        [left, top, right, bottom]
+    pub fn align(&self, rect: [f32; 4]) -> Bounds {
+        aligned(self.transform, rect)
     }
 
     /// The outline of a rounded rectangle, in device pixels.
