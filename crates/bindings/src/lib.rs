@@ -10,6 +10,7 @@ mod cpu;
 mod crypto;
 mod cssom;
 mod dom;
+mod editing;
 mod embedder;
 mod fetch;
 mod files;
@@ -33,20 +34,21 @@ mod world;
 pub use cssom::sheets::ScriptSheet;
 pub use cssom::view::union;
 pub use dom::range::{LiveRange, Point, compare_composed as compare_points};
+pub use editing::host_of as editing_host;
 pub use embedder::FontState;
 pub use embedder::{
     Alignment, Behavior, BlobLoader, Connect, Credentials, Embedder, Loader, Mode, Navigation, Picture,
     PictureSource, Pixels, Policies, Rect, Redirect, Request, Response, ResponseKind, Scrolling, Side, State,
     SvgLetter, credentials,
 };
-pub use embedder::{Dialog, NewTab, TextPlace, TextStep, TextUnit};
+pub use embedder::{Clip, Dialog, NewTab, TextPlace, TextStep, TextUnit};
 pub use html::canvas::SharedSurface;
 pub use html::choices::{Choice, ChoiceRequest, pick as pick_choice};
 pub use html::clipboard::Tell;
 pub use html::feed::{Feed, Input};
 pub use html::files::{ChosenFile, FileRequest, give as give_files};
 pub use html::hints::preload_request;
-pub use html::markup::{Markup, encoding_so_far, escape, is_shown as is_shown_kind, read as read_markup};
+pub use html::markup::{Markup, encoding_so_far, escape, read as read_markup};
 pub use html::policy::{nonce_of, read_meta};
 pub use html::reporting::test as report_test;
 pub use html::script::ReadyState;
@@ -336,6 +338,9 @@ const MAIN: &[&Interface] = &[
     &cssom::geometry::MATRIX,
     &cssom::view::RECT_LIST,
     &html::files::FILE_LIST,
+    &html::data_transfer::DATA_TRANSFER,
+    &html::data_transfer::DATA_TRANSFER_ITEM_LIST,
+    &html::data_transfer::DATA_TRANSFER_ITEM,
     &cssom::observers::RESIZE_OBSERVER,
     &cssom::observers::RESIZE_ENTRY,
     &cssom::observers::RESIZE_SIZE,

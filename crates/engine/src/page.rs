@@ -20,7 +20,7 @@ use crate::view::{FirstLook, Frame, Message, Setup, View, background};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::user_activation;
 use spook_bindings::{
-    Behavior, Connect, Embedder, Home, Input, Navigation as Wanted, Origin, Region, Rest, SessionAreas,
+    Behavior, Clip, Connect, Embedder, Home, Input, Navigation as Wanted, Origin, Region, Rest, SessionAreas,
     State, World, open, printing, shown, speculation, traversed,
 };
 use spook_css::{MouseCursor, Viewport};
@@ -498,7 +498,7 @@ impl Page {
         if !self.may_leave() {
             return;
         }
-        request.is_file = self.files_of_navigations();
+        request.files = self.files_of_navigations();
         // Replacing `loading` drops the old receiver, which cancels delivery.
         let (sender, result) = channel();
         let url = request.url.clone();
@@ -1417,12 +1417,23 @@ impl Page {
         }
     }
 
-    /// Puts text where the caret is, as pasting does.
-    pub fn insert_text(&mut self, text: &str) {
+    /// Pastes something where the caret is, if the page lets it.
+    pub fn paste(&mut self, clip: &Clip) {
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
-            measure(Stage::Script, || input::insert_text(vm, world, text));
+            measure(Stage::Script, || input::paste(vm, world, clip));
             self.after_scripts();
         }
+    }
+
+    /// What the user copies here, and removes too if it is `cut`. The page may
+    /// make it something else.
+    pub fn copy(&mut self, cut: bool) -> Option<Clip> {
+        let Some(Scripts { vm, world }) = &mut self.shown.scripts else {
+            return self.shown.view.copied_text().map(Clip::from);
+        };
+        measure(Stage::Script, || input::copy(vm, world, cut));
+        self.after_scripts();
+        self.copied()
     }
 
     /// Shows text that an input method is still changing where the caret is, and

@@ -1,18 +1,20 @@
+use std::rc::Rc;
+
 use crate::string::JsString;
 
 /// An interned identifier or string of one parsed source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Name(pub u32);
 
-/// Every string of one source, stored once.
-#[derive(Debug)]
+/// Every string of one source, stored once. Clones share them.
+#[derive(Clone, Debug)]
 pub struct Names {
-    table: Table,
+    table: Rc<Table>,
     /// The source has stand-ins for lone surrogates.
     pub has_surrogates: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Table {
     strings: Vec<JsString>,
     hashes: Vec<u32>,
@@ -83,7 +85,7 @@ fn hash(bytes: &[u8]) -> u32 {
 impl Default for Names {
     fn default() -> Self {
         let table = Table { strings: Vec::new(), hashes: Vec::new(), slots: vec![0; 1024] };
-        let mut names = Self { table, has_surrogates: false };
+        let mut names = Self { table: Rc::new(table), has_surrogates: false };
         for text in KNOWN {
             names.intern_latin1(text.as_bytes());
         }
@@ -118,15 +120,16 @@ impl Names {
         self.table.find(hash, |s| *s == string).unwrap_or_else(|slot| self.insert(slot, hash, string))
     }
 
-    /// Lets go of what finds names. None can be added after this.
+    /// Gives back spare room.
     pub fn finish(&mut self) {
-        self.table.strings.shrink_to_fit();
-        self.table.hashes = Vec::new();
-        self.table.slots = Vec::new();
+        let table = Rc::make_mut(&mut self.table);
+        table.strings.shrink_to_fit();
+        table.hashes.shrink_to_fit();
     }
 
     fn insert(&mut self, slot: usize, hash: u32, string: JsString) -> Name {
-        self.table.insert(slot, hash, string)
+        // Only the names of a function that is parsed again are shared, and it adds none.
+        Rc::make_mut(&mut self.table).insert(slot, hash, string)
     }
 }
 

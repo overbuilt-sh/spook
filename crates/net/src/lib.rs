@@ -15,6 +15,7 @@ mod cors;
 mod data;
 mod events;
 mod file;
+pub mod files;
 mod http;
 mod message;
 mod metadata;
@@ -30,6 +31,7 @@ mod socket;
 mod strict;
 mod transport;
 mod types;
+pub mod wire;
 
 pub use client::{Client, Event, Loading};
 pub use control::{Control, Controller, Reply, Writer};
@@ -38,6 +40,7 @@ pub use cors::is_simple;
 pub use data::{base64 as from_base64, fetch as read_data};
 pub use events::{EventStream, StreamMessage, StreamNews};
 pub use file::kind_of;
+pub use files::Files;
 pub use message::{
     CacheMode, Credentials, Load, Mode, Priority, Redirect, Request, Response, ResponseKind, Rest, Revisit,
     Routed, Times, Way,
@@ -56,6 +59,8 @@ pub use transport::trust_only;
 pub use types::is_javascript;
 pub use url::{Origin, Url};
 
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::fmt;
 use std::io::Read;
 
@@ -64,17 +69,17 @@ pub const USER_AGENT: &str = concat!("Mozilla/5.0 (compatible; Spook/", env!("CA
 /// The largest response body accepted.
 const MAX_BODY: u64 = 32 * 1024 * 1024;
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub enum Error {
     UnsupportedScheme(String),
     /// A page from the network asked for a local file.
     LocalFileBlocked,
     /// Another origin does not allow a page to see this.
-    CrossOrigin(&'static str),
+    CrossOrigin(Cow<'static, str>),
     /// A policy forbids this.
-    Blocked(&'static str),
+    Blocked(Cow<'static, str>),
     TooLarge,
-    File(std::io::Error),
+    File(#[serde(with = "wire::io_error")] std::io::Error),
     Network(String),
 }
 

@@ -1,10 +1,11 @@
 //! <https://w3c.github.io/webappsec-referrer-policy/>
 
 use crate::is_trustworthy;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 /// What a request says about where it comes from.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ReferrerPolicy {
     /// That of the document, or else the default.
     #[default]

@@ -19,7 +19,7 @@ use spook_encoding::Encoding;
 use spook_js::{JsResult, ObjectId, Value, Vm};
 use spook_net::policies::isolation::{self, Opener};
 use spook_net::policies::{Cause, Inline, Sandbox};
-use spook_net::{Control, Load, Navigated};
+use spook_net::{Control, Load, Navigated, files};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -493,7 +493,7 @@ impl Source {
 /// `creator` gives its origin to those that have none of their own.
 fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<&Rc<Window>>) {
     let Source { mut origin, markup } = source;
-    let is_xml = markup::is_xml(&origin.content_type);
+    let is_xml = files::is_xml(&origin.content_type);
     let old = navigable.window();
     let is_first = old.is_none();
     let mut left = None;
@@ -752,7 +752,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
     let arrived = move |cx: &mut Cx, result: Result<Response, String>| {
         let mut navigable = answered;
         // Files that cannot be shown are not a part of the page.
-        let is_shown = |response: &Response| !response.is_ok() || markup::is_shown(&response.mime_type());
+        let is_shown = |response: &Response| !response.is_ok() || files::is_shown(&response.mime_type());
         if let Some((window, load)) = asks.filter(|_| result.as_ref().is_ok_and(is_shown) || result.is_err())
         {
             window.timeline.heard(load.end(&result));

@@ -17,17 +17,17 @@ pub const OUTSIDE: FunctionId = FunctionId(u32::MAX);
 
 /// Resolves `ast`. `outer` is the scope around a direct `eval`, if any.
 pub fn resolve(ast: &mut Ast, outer: Option<ScopeId>, stack: StackLimit) -> Result {
-    let scopes = std::mem::take(&mut ast.scopes);
-    let function_info = ast.functions.iter().map(|_| (false, None)).collect();
+    let scopes = ast.take_scopes();
+    let function_info = ast.functions().iter().map(|_| (false, None)).collect();
     let mut resolver =
         Resolver { ast, scopes, current: outer, function: FunctionId(0), function_info, stack };
     let result = resolver.function(FunctionId(0));
     resolver.number_captured();
     let Resolver { scopes, function_info, .. } = resolver;
-    ast.scopes = scopes;
-    for (function, (is_hoisted, eval_vars)) in ast.functions.iter_mut().zip(function_info) {
-        function.is_hoisted = is_hoisted;
-        function.eval_vars = eval_vars;
+    ast.put_scopes(scopes);
+    for (function, (is_hoisted, eval_vars)) in ast.functions().iter().zip(function_info) {
+        function.is_hoisted.set(is_hoisted);
+        function.eval_vars.set(eval_vars);
     }
     ast.finish();
     result

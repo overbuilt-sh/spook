@@ -93,7 +93,8 @@ pub const MOUSE_EVENT: Interface = event(
             Ok(Value::Undefined)
         }),
     ],
-);
+)
+.extends("UIEvent");
 
 /// The mouse's position from the target's padding edge.
 fn offset(cx: &mut Cx, axis: usize) -> JsResult {
@@ -193,7 +194,13 @@ pub const INPUT_EVENT: Interface = event(
         Field("dataTransfer", Object),
         Field("inputType", Str("")),
         Field("isComposing", Bool),
-        Method("getTargetRanges", 0, |cx| Ok(cx.vm.new_array(Vec::new()).into())),
+        Method("getTargetRanges", 0, |cx| {
+            let event = cx.state::<Event>()?;
+            // They are only known while the event is on its way.
+            let known = event.dispatching.get().then(|| event.field("targetRange"));
+            let ranges = known.filter(|range| range.as_object().is_some());
+            Ok(cx.vm.new_array(ranges.into_iter().collect()).into())
+        }),
     ],
 )
 .extends("UIEvent");

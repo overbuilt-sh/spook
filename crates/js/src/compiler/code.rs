@@ -3,6 +3,7 @@ use std::ops::{Deref, Range};
 use std::rc::Rc;
 
 use super::op::Op;
+use super::switch::Switch;
 use crate::heap::{Atom, Marker, ObjectId, ShapeId, Trace};
 use crate::regexp;
 use crate::string::{JsString, decode_source};
@@ -256,17 +257,82 @@ impl FunctionInfo {
 /// A program whose functions are compiled when they are first called, as most never are.
 #[derive(Debug)]
 pub struct Program {
-    pub ast: Ast,
+    pub(super) tree: Rc<Tree>,
     /// Atoms of the names used so far. Nothing keeps them alive, so they are
     /// only good until the next collection, whose number this has.
     pub(super) atoms: RefCell<(u32, Vec<Option<Atom>>)>,
-    /// The last collection that visited this.
-    marked: Cell<u32>,
 }
 
 impl Program {
     pub(super) fn new(ast: Ast) -> Self {
-        Self { ast, atoms: RefCell::default(), marked: Cell::new(0) }
+        Self { tree: Rc::new(Tree::new(ast)), atoms: RefCell::default() }
+    }
+
+    pub fn ast(&self) -> Rc<Ast> {
+        self.tree.ast()
+    }
+}
+
+/// The syntax tree of a program, or of a function of it that was parsed again.
+///
+/// Most functions of a page are called while it loads or never. So a tree that
+/// little was compiled from between two collections goes, and what is called
+/// after all is parsed again.
+#[derive(Debug)]
+pub(super) struct Tree {
+    ast: RefCell<Rc<Ast>>,
+    /// Only has one function, for a program that has let go of its nodes.
+    is_part: bool,
+    pub has_nodes: Cell<bool>,
+    /// How many functions were compiled from it since the last collection.
+    pub compiled: Cell<usize>,
+    /// The last collection that visited this.
+    marked: Cell<u32>,
+}
+
+/// A tree goes when less than one in so many of its functions was compiled.
+const FEW: usize = 16;
+
+impl Tree {
+    pub fn new(ast: Ast) -> Self {
+        Self {
+            is_part: ast.whole().is_some(),
+            ast: RefCell::new(Rc::new(ast)),
+            has_nodes: Cell::new(true),
+            // A new one stays for a collection.
+            compiled: Cell::new(usize::MAX),
+            marked: Cell::new(0),
+        }
+    }
+
+    pub fn ast(&self) -> Rc<Ast> {
+        Rc::clone(&self.ast.borrow())
+    }
+
+    fn trace(&self, m: &mut Marker<'_>) {
+        if !m.is_new(&self.marked) {
+            return;
+        }
+        let compiled = self.compiled.take();
+        if self.has_nodes.get() && compiled <= self.ast.borrow().functions().len() / FEW {
+            self.forget();
+        }
+        // What is left of the tree of a single function belongs to the program.
+        if self.has_nodes.get() || !self.is_part {
+            m.add_bytes(self.ast.borrow().size());
+        }
+    }
+
+    fn forget(&self) {
+        let mut ast = self.ast.borrow_mut();
+        if let Some(whole) = ast.whole().cloned() {
+            *ast = whole;
+        } else if let Some(ast) = Rc::get_mut(&mut ast) {
+            ast.forget_nodes();
+        } else {
+            return;
+        }
+        self.has_nodes.set(false);
     }
 }
 
@@ -282,6 +348,8 @@ pub struct LazyCode {
 #[derive(Clone, Debug)]
 pub(super) struct Origin {
     pub program: Rc<Program>,
+    /// The tree with the function, unless its nodes are gone.
+    pub tree: Rc<Tree>,
     pub id: FunctionId,
     pub has_fields: bool,
 }
@@ -324,7 +392,8 @@ impl Trace for LazyCode {
         if let Some(code) = self.get() {
             m.code(code);
         } else if let Some(origin) = &*self.origin.borrow() {
-            m.tree(&origin.program.marked, origin.program.ast.size());
+            origin.tree.trace(m);
+            origin.program.tree.trace(m);
         }
     }
 }
@@ -345,6 +414,7 @@ pub struct Code {
     pub regexps: Vec<(JsString, JsString, Rc<regexp::Program>)>,
     pub dynamic: Vec<Dynamic>,
     pub evals: Vec<EvalContext>,
+    pub switches: Vec<Switch>,
     /// Instruction index to source offset, ascending.
     pub positions: Vec<(u32, u32)>,
     pub local_count: u32,

@@ -109,6 +109,7 @@ impl Parser<'_> {
         self.check_depth()?;
         let outer = self.cover_error.take();
         let start = self.token.start;
+        let before = self.counts();
         if let T::Word(name) = self.token.kind {
             let escaped = self.token.escaped;
             if name == Name::YIELD && self.state.is_generator {
@@ -138,7 +139,7 @@ impl Parser<'_> {
                     }
                 } else if next.kind == T::LParen && !next.newline_before {
                     self.advance()?;
-                    let expr = self.async_call_or_arrow(start)?;
+                    let expr = self.async_call_or_arrow(start, before)?;
                     if let Some(expr) = expr {
                         self.cover_error = self.cover_error.or(outer);
                         return Ok(expr);
@@ -159,7 +160,7 @@ impl Parser<'_> {
                 }
                 let target = self.ast.add_pattern(Pattern::Binding(name), at);
                 let params = vec![PatternElement { target, default: None }];
-                let expr = self.arrow_rest(start, is_async, params, None)?;
+                let expr = self.arrow_rest(start, before, is_async, params, None)?;
                 self.cover_error = outer;
                 return Ok(expr);
             }
@@ -248,6 +249,7 @@ impl Parser<'_> {
     /// Returns whether it was an arrow function.
     fn parenthesized(&mut self, allow_arrow: bool) -> Result<(ExprId, bool)> {
         let start = self.token.start;
+        let before = self.counts();
         let suspension = self.last_suspension.take();
         let outer = self.cover_error.take();
         let no_in = std::mem::replace(&mut self.no_in, false);
@@ -278,7 +280,7 @@ impl Parser<'_> {
             for expr in list {
                 params.push(self.to_param(expr)?);
             }
-            let arrow = self.arrow_rest(start, false, params, rest)?;
+            let arrow = self.arrow_rest(start, before, false, params, rest)?;
             self.last_suspension = suspension;
             return Ok((arrow, true));
         }
@@ -310,7 +312,7 @@ impl Parser<'_> {
     }
 
     /// After `async` with `(` next. `None` leaves the call as the pending operand.
-    fn async_call_or_arrow(&mut self, start: u32) -> Result<Option<ExprId>> {
+    fn async_call_or_arrow(&mut self, start: u32, before: Counts) -> Result<Option<ExprId>> {
         let suspension = self.last_suspension.take();
         let await_name = self.await_name.take();
         let arguments = self.arguments_or_cover()?;
@@ -339,7 +341,7 @@ impl Parser<'_> {
             if let Some((_, at)) = names.iter().find(|(n, _)| *n == Name::AWAIT) {
                 return self.error(*at, "Unexpected reserved word 'await'");
             }
-            let arrow = self.arrow_rest(start, true, params, rest)?;
+            let arrow = self.arrow_rest(start, before, true, params, rest)?;
             self.last_suspension = suspension;
             return Ok(Some(arrow));
         }
@@ -625,8 +627,9 @@ impl Parser<'_> {
                 self.token = self.lexer.regex(at)?;
                 let T::Regex { pattern, flags } = self.token.kind else { return self.unexpected() };
                 let names = &self.lexer.names;
-                if let Err(message) =
-                    crate::regexp::validate(names.get(pattern), names.get(flags), self.options.stack)
+                if !self.is_again
+                    && let Err(message) =
+                        crate::regexp::validate(names.get(pattern), names.get(flags), self.options.stack)
                 {
                     return self.error(at, format!("Invalid regular expression: {message}"));
                 }

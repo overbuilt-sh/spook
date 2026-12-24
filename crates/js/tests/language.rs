@@ -266,3 +266,36 @@ fn tail_calls_of_strict_code_use_no_stack() {
         ),
     ]);
 }
+
+#[test]
+fn large_switches_find_the_first_equal_case() {
+    let source = r"
+        var log = [], see = v => (log.push(v), v), two = 2, big = 'x'.repeat(100);
+        const dense = v => { switch (v) {
+            case 1: return 'one'; case 2: return 'two'; case 0: return 'zero'; case -1: return 'minus';
+            case 1: return 'never'; case (5): return 'five'; case '1': return 'text';
+            default: return 'other' } };
+        const sparse = v => { switch (v) {
+            case 1e9: return 'a'; case 0.5: return 'b'; case 0: return 'c'; case -7e5: return 'd';
+            case 1e300: return 'e'; case 4294967296: return 'f' } return 'none' };
+        const text = v => { switch (v) {
+            case 'a': case '': return 1; case 'b' : return 2; case 'cd': return 3; case '\u{1F600}': return 4; case 'e': return 5 } };
+        // Falls through, also into and out of the default, and evaluates only what it has to.
+        const mixed = v => { let out = ''; switch (v) {
+            case 1: out += 1; case 2: out += 2; break; default: out += 'd'; case 3: out += 3; case 4: out += 4; break;
+            case see(5): out += 5; case 6: out += 6; case see(v): out += 'v' } return out };
+        const nested = v => { for (const k of [v, v + 1]) { switch (k) {
+            case 1: continue; case 2: { let k = 'in'; try { return k } finally { log.push(v) } }
+            case 3: break; case 4: return () => k; case 5: return 0 } log.push(k) } return 'end' };
+        const all = [
+            [1, 2, -0, -1, 5, '1', '2', 3, 1.5, NaN, null, undefined, 1n, {}, 2 ** 32 + 1, Infinity].map(dense),
+            [1e9, .5, -0, -7e5, 1e300, 4294967296, 1, NaN, '0'].map(sparse),
+            ['a', '', 'b', 'c' + 'd', '\u{1F600}', 'e', 'f', big, 1, null].map(text),
+            [1, 2, 3, 4, 5, 6, 7].map(mixed), [log.splice(0)],
+            [nested(1), nested(2), nested(3)(), nested(5), nested(6)], [log],
+        ];
+        all.map(list => list.join()).join(' ')";
+    let expected = "one,two,zero,minus,five,text,other,other,other,other,other,other,other,other,other,other \
+         a,b,c,d,e,f,none,none,none 1,1,2,3,4,5,,,, 12,2,34,4,56v,6v,v 5,5,5,7 in,in,4,0,end 1,2,3,6,7";
+    check(&[(source, expected)]);
+}

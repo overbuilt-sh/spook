@@ -102,7 +102,7 @@ fn settle(cx: &mut Cx, root: NodeId, owner: NodeId) {
 
 /// Parses markup as it would be inside of an element:
 /// <https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#fragment-parsing-algorithm-steps>
-fn parse_fragment(cx: &mut Cx, context: NodeId, markup: &str, shadow_roots: bool) -> JsResult<NodeId> {
+pub fn parse_fragment(cx: &mut Cx, context: NodeId, markup: &str, shadow_roots: bool) -> JsResult<NodeId> {
     let (element, owner, is_xml) = {
         let document = cx.world.document.borrow();
         let element = document.element(context).cloned().unwrap_or_else(|| Element::new("body", Vec::new()));

@@ -1,6 +1,7 @@
 //! <https://html.spec.whatwg.org/multipage/>
 
 pub mod activation;
+pub mod autofocus;
 pub mod broadcast;
 pub mod canvas;
 pub mod choices;
@@ -9,6 +10,7 @@ pub mod console;
 pub mod cookies;
 pub mod cross_origin;
 pub mod custom_elements;
+pub mod data_transfer;
 pub mod dataset;
 pub mod elements;
 pub mod encoding;
@@ -83,6 +85,7 @@ pub fn is_shown(cx: &Cx, node: NodeId) -> bool {
 pub fn connected(cx: &mut Cx, node: NodeId) {
     policy::connected(cx, node);
     sheet_instruction(cx, node);
+    autofocus::connected(cx, node);
     match name_with_scripts(cx, node).as_str() {
         "" | "input" if is_image(cx, node) => loads::image_changed(cx, node),
         "script" => script::prepare(cx, node),

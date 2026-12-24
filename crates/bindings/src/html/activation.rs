@@ -22,6 +22,37 @@ fn input_type(cx: &Cx, node: NodeId) -> &'static str {
 
 /// `element.click()`
 pub fn click(cx: &mut Cx, node: NodeId) {
+    synthetic_click(cx, node, None, false);
+}
+
+/// The user clicked an element without a pointer, such as with a key.
+pub fn press(cx: &mut Cx, node: NodeId) {
+    synthetic_click(cx, node, None, true);
+}
+
+/// What a click on a label tells its control as well.
+const PASSED_ON: [&str; 15] = [
+    "pointerId",
+    "pointerType",
+    "isPrimary",
+    "detail",
+    "button",
+    "buttons",
+    "clientX",
+    "clientY",
+    "screenX",
+    "screenY",
+    "shiftKey",
+    "ctrlKey",
+    "altKey",
+    "metaKey",
+    "pressure",
+];
+
+/// <https://html.spec.whatwg.org/multipage/webappapis.html#fire-a-synthetic-pointer-event>
+///
+/// `from` is the click on a label that this one follows from.
+fn synthetic_click(cx: &mut Cx, node: NodeId, from: Option<Value>, is_trusted: bool) {
     if cx.world.document.borrow().is_disabled(node) {
         return;
     }
@@ -32,11 +63,17 @@ pub fn click(cx: &mut Cx, node: NodeId) {
     cx.world.input.clicking.borrow_mut().push(node);
     if let Ok(target) = cx.wrap(node) {
         let kind = cx.vm.new_string("");
-        let view = cx.window().this.into();
-        let fields = [("pointerId", (-1.0).into()), ("pointerType", kind), ("view", view)];
+        let mut fields = vec![("view", cx.window().this.into())];
+        match from.and_then(|from| cx.state_of::<events::Event>(from)) {
+            Some(from) => {
+                let known = PASSED_ON.iter().map(|name| (*name, from.field(name)));
+                fields.extend(known.filter(|(_, value)| !value.is_nullish()));
+            }
+            None => fields.extend([("pointerId", (-1.0).into()), ("pointerType", kind)]),
+        }
         let event = events::create(cx, "PointerEvent", "click", [true; 3], &fields);
         if let Some(event) = cx.state_of::<events::Event>(event) {
-            event.trusted.set(false);
+            event.trusted.set(is_trusted);
         }
         events::dispatch(cx, target, event);
     }
@@ -153,7 +190,9 @@ pub fn run(cx: &mut Cx, node: NodeId, event: Value) {
                 if focus::is_focusable(cx, control) {
                     focus::set(cx, Some(control), false);
                 }
-                click(cx, control);
+                // It is as real as the click on the label.
+                let is_trusted = cx.state_of::<events::Event>(event).is_some_and(|event| event.trusted.get());
+                synthetic_click(cx, control, Some(event), is_trusted);
             }
         }
         "summary" => {

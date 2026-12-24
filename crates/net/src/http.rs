@@ -7,8 +7,8 @@ use crate::control;
 use crate::metadata::{self, Distance};
 use crate::transport::{Group, Message, runtime};
 use crate::{
-    Access, CacheMode, Control, Credentials, Error, Mode, Place, Priority, Redirect, Request, Response,
-    ResponseKind, Routed, Times, cors, data, is_same_site, policy,
+    Access, CacheMode, Control, Credentials, Error, Files, Mode, Place, Priority, Redirect, Request,
+    Response, ResponseKind, Routed, Times, cors, data, is_same_site, policy,
 };
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, header};
@@ -49,7 +49,7 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
             request.way.distance = request.way.distance.max(Distance::between(client, url));
         }
         if is_foreign && request.mode == Mode::SameOrigin {
-            return Err(Error::CrossOrigin("this may only be loaded from the page's own origin"));
+            return Err(Error::CrossOrigin("this may only be loaded from the page's own origin".into()));
         }
         let asked_worker = Instant::now();
         let mut asked = match &request.controller {
@@ -59,7 +59,7 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
         let with_cors = is_foreign && request.mode == Mode::Cors;
         let origin_text = origin.clone().unwrap_or_default();
         if is_foreign && request.mode == Mode::NoCors && request.redirect != Redirect::Follow {
-            return Err(Error::CrossOrigin("a page may not know that another origin redirects"));
+            return Err(Error::CrossOrigin("a page may not know that another origin redirects".into()));
         }
         let with_credentials = match request.credentials {
             Credentials::Omit => false,
@@ -126,7 +126,7 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
         let sent = match made {
             Some((response, mut pieces)) => {
                 policy::check_made(&request, &first_url, &response)?;
-                if response.is_ok() && request.is_file.is_some_and(|is_file| is_file(&response)) {
+                if request.files.include(&response) {
                     pieces.allow_any_size();
                 }
                 if request.events.is_some() {
@@ -268,7 +268,7 @@ fn redirect(
         && (is_foreign || !is_same)
         && !(target.username().is_empty() && target.password().is_none())
     {
-        return Err(Error::CrossOrigin("a redirect may not contain a password"));
+        return Err(Error::CrossOrigin("a redirect may not contain a password".into()));
     }
     if leaves && is_foreign && origin.is_some() {
         *origin = Some("null".to_owned());
@@ -510,7 +510,7 @@ async fn send(
         .filter(|(name, _)| name == "content-encoding")
         .map(|(_, value)| value.as_str())
         .collect();
-    let is_file = response.is_ok() && request.is_file.is_some_and(|is_file| is_file(&response));
+    let is_file = request.files.include(&response);
     if is_file {
         answer.body.allow_any_size();
     }
@@ -623,7 +623,7 @@ fn renew(
     client: &Client,
     key: &cache::Key,
 ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-    let request = Request { cache: CacheMode::NoCache, is_file: None, ..request.clone() };
+    let request = Request { cache: CacheMode::NoCache, files: Files::Never, ..request.clone() };
     let (origin, client, key) = (origin.to_owned(), client.clone(), key.clone());
     Box::pin(async move {
         if let Ok((_, mut content)) =

@@ -10,5 +10,9 @@ description = "What pages allow themselves and others: Content Security Policy, 
 workspace = true
 
 [dependencies]
+serde.workspace = true
 sha2.workspace = true
 url.workspace = true
+
+[dev-dependencies]
+postcard.workspace = true

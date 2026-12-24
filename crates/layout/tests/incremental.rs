@@ -8,14 +8,16 @@ mod fonts;
 use changes::{Random, change, element};
 use fonts::FixedFont;
 use spook_css::{StyleEngine, StyleInput, Styles, Viewport, parse_stylesheet};
-use spook_dom::{Document, NodeId};
+use spook_dom::{Document, NodeData, NodeId};
 use spook_layout::pages::layout_pages;
 use spook_layout::{Boxes, Fragment, Input, LayoutTree, Pending, Sources, layout, layout_again};
-use spook_text::TextShaper;
+use spook_text::{FontMetrics, FontRequest, ShapedText, TextShaper};
+use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// What elements can be, by class. Each run takes some of these.
-const RULES: [&str; 48] = [
+const RULES: [&str; 51] = [
     ".a { float: left }",
     ".b { float: right; width: 30% }",
     ".c { clear: both }",
@@ -35,6 +37,9 @@ const RULES: [&str; 48] = [
     "p { counter-increment: n } p::before { content: counter(n) ' ' }",
     ".a { counter-reset: n } .d::after { content: counters(n, '.') }",
     ".b { counter-set: n 7 } .c { counter-reset: n 3 }",
+    ".a { counter-reset: reversed(n) } .b { counter-increment: n -2 } .d::before { content: counter(n) }",
+    ".a { counter-reset: list-item 4 } .c { contain: style } .d { quotes: '<' '>' '[' ']' }",
+    ".c { counter-increment: m 2 } .b::before { content: counter(m); counter-reset: m 9 }",
     ".c::before { content: open-quote } .c::after { content: close-quote }",
     "span { display: list-item; list-style: decimal inside }",
     ".a { display: list-item; list-style: decimal }",
@@ -89,9 +94,11 @@ const CUTTING: [&str; 19] = [
     ".a { columns: 2 } .b { position: relative; top: 5px } .d { transform: scale(2); height: 55px }",
 ];
 
-/// What is different on paper.
-const PRINTING: [&str; 5] = [
+/// What is different on paper, and parts of tables that repeat.
+const PRINTING: [&str; 7] = [
     "",
+    "\n.a { columns: 2; height: 60px } .c { display: table } .c > :first-child { display: table-header-group; break-inside: avoid; height: 9px; position: relative } .c > * { height: 80px }",
+    "\nhtml { columns: 3; height: 90px } .d { display: table; border-spacing: 3px } .d > .b { display: table-footer-group; break-inside: avoid; height: 9px } .d > .a { display: table-header-group; break-inside: avoid; height: 5px }",
     "\n.a { page: x } .b { page: y; break-before: right } .c { break-before: page }",
     "\n@media print { .a { display: none } .b { columns: 2; font-size: 30px } p { color: red } }",
     "\n@media print { .c { display: contents } .d { position: fixed; bottom: 0 } html { columns: 2 } }",
@@ -242,4 +249,86 @@ fn incremental_layouts_in_columns_and_after_printing_are_the_same() {
 #[test]
 fn pieces_have_rows_of_their_own() {
     run(1436, true).unwrap();
+}
+
+/// Counts how many pieces of text it is asked about.
+#[derive(Default)]
+struct Counting(Cell<usize>);
+
+impl TextShaper for Counting {
+    fn metrics(&self, font: &FontRequest) -> FontMetrics {
+        FixedFont.metrics(font)
+    }
+    fn shape_in(&self, font: &FontRequest, text: &str, rtl: Option<bool>) -> Arc<ShapedText> {
+        self.0.set(self.0.get() + 1);
+        FixedFont.shape_in(font, text, rtl)
+    }
+}
+
+/// Counters, quotes and floats go on from one box to the next, which must not
+/// cost more than what they change.
+#[test]
+fn what_goes_on_after_a_box_is_not_laid_out_again() {
+    let css = "body { counter-reset: note } li { counter-increment: note }
+        li::before { content: counter(note) open-quote } li::after { content: close-quote }
+        img, b { float: right; width: 60px; height: 30px } ol { columns: 2 }";
+    let engine = Rc::new(StyleEngine::new([parse_stylesheet(css).into()]));
+    let mut document = Document::new();
+    let mut add = |parent, name, text: &str| {
+        let id = document.create_element(name, Vec::new());
+        document.append(parent, id);
+        let text = document.create_text(text);
+        document.append(id, text);
+        (id, text)
+    };
+    let root = NodeId::from_bits(0);
+    let (html, _) = add(root, "html", "");
+    let (body, _) = add(html, "body", "");
+    let mut texts = Vec::new();
+    for _ in 0..30 {
+        let (section, _) = add(body, "section", "");
+        add(section, "b", "float");
+        texts.push(add(section, "p", "some words of a paragraph").1);
+        add(section, "p", "more words");
+    }
+    for _ in 0..3 {
+        let (list, _) = add(body, "ol", "");
+        (0..50).for_each(|_| _ = add(list, "li", "an item"));
+    }
+    let shaper = Counting::default();
+    let viewport = Viewport::screen(400.0, 300.0);
+    let (mut styles, mut boxes) = (Styles::default(), Boxes::default());
+    let mut lay_out = |document: &Document| {
+        let units = |font: &FontRequest, unit| FixedFont.unit(font, unit);
+        let changes = styles.update(&StyleInput {
+            engine: &engine,
+            document,
+            root,
+            container: None,
+            viewport,
+            units: &units,
+            fonts: 0,
+        });
+        let mut pending = Pending::default();
+        pending.add(document, &changes, styles.map());
+        let input = Input {
+            document,
+            root,
+            styles: styles.map(),
+            counter_styles: &engine.counter_styles(viewport),
+            viewport,
+            sources: Sources { shaper: &shaper, pictures: &|_| None, foreign: &|_, _| None, draw: &|_| None },
+        };
+        shaper.0.set(0);
+        layout_again(&input, &mut boxes, &pending);
+        shaper.0.get()
+    };
+    let all = lay_out(&document);
+    assert!(all > 600, "only {all}");
+    // Everything after this one moves down.
+    if let Some(NodeData::Text(text)) = document.data_mut(texts[7]) {
+        *text = "many words ".repeat(20);
+    }
+    let some = lay_out(&document);
+    assert!(some < 120, "{some} instead of {all}");
 }

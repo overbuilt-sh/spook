@@ -3855,11 +3855,13 @@ dependencies = [
  "hyper",
  "hyper-util",
  "percent-encoding",
+ "postcard",
  "psl",
  "quinn",
  "rcgen",
  "rustls",
  "ruzstd",
+ "serde",
  "sha1",
  "sha2",
  "socket2",
@@ -3886,6 +3888,8 @@ dependencies = [
 name = "spook-policy"
 version = "0.1.0"
 dependencies = [
+ "postcard",
+ "serde",
  "sha2",
  "url",
 ]
@@ -4350,6 +4354,7 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+ "serde_derive",
 ]
 
 [[package]]

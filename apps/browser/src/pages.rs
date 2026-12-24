@@ -10,8 +10,8 @@ use crate::painter::{self, Job, Shot};
 use crate::printing::{self, Purpose};
 use spook_engine::media::Mixer;
 use spook_engine::{
-    ChoiceRequest, ChosenFile, Context, Dialog, Download, Failure, FileRequest, Finding, Key, Modifiers,
-    MouseCursor, NodeId, Page, Picture, Region, SignIn, SiteData, Tell, Url, Visit, Wish,
+    ChoiceRequest, ChosenFile, Clip, Context, Dialog, Download, Failure, FileRequest, Finding, Key,
+    Modifiers, MouseCursor, NodeId, Page, Picture, Region, SignIn, SiteData, Tell, Url, Visit, Wish,
 };
 use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -91,7 +91,7 @@ pub enum Order {
     Wheel(PaneId, Turn, Modifiers),
     KeyPressed(PaneId, Key),
     KeyReleased(PaneId, Key),
-    Insert(PaneId, String),
+    Paste(PaneId, Clip),
     /// Shows text of an input method, and which bytes of it are selected.
     Compose {
         pane: PaneId,
@@ -197,7 +197,7 @@ pub enum News {
     State(TabId, Box<State>),
     Frame(PaneId, Frame),
     Cursor(PaneId, MouseCursor),
-    Copied(PaneId, String),
+    Copied(PaneId, Clip),
     /// Where text is typed in the pane.
     Caret(PaneId, [f32; 4]),
     /// The page did not want a key.
@@ -223,7 +223,7 @@ pub enum News {
     /// A control of the page wants files.
     WantsFiles(TabId, FileRequest),
     /// A script puts text into the clipboard.
-    Copies(TabId, String),
+    Copies(TabId, Clip),
     /// A script of this page wants to read the clipboard.
     WantsClipboard(TabId, Url, Tell),
     /// A control of the page wants to show its options.
@@ -704,17 +704,10 @@ impl Host {
                 }
             }
             Order::KeyReleased(pane, key) => _ = self.in_pane(pane, |page, _| page.key_released(&key)),
-            Order::Insert(pane, text) => _ = self.in_pane(pane, |page, _| page.insert_text(&text)),
+            Order::Paste(pane, clip) => _ = self.in_pane(pane, |page, _| page.paste(&clip)),
             Order::Copy { pane, cut } => {
-                let text = self.in_pane(pane, |page, _| {
-                    let text = page.selected_text();
-                    if cut && text.is_some() {
-                        page.insert_text("");
-                    }
-                    text
-                });
-                if let Some(text) = text.flatten() {
-                    self.send(News::Copied(pane, text));
+                if let Some(clip) = self.in_pane(pane, |page, _| page.copy(cut)).flatten() {
+                    self.send(News::Copied(pane, clip));
                 }
             }
             Order::SelectAll(pane) => _ = self.in_pane(pane, |page, _| page.select_all()),
@@ -1328,7 +1321,8 @@ mod tests {
             // The caret blinks as well.
             rest(&pages);
             let start = Instant::now();
-            pages.send(Order::Insert(pane, "a".into()));
+            let key = Key { key: "a".into(), ..Key::default() };
+            pages.send(Order::KeyPressed(pane, key));
             assert!(frame(&pages));
             letters.push(start.elapsed());
         }

@@ -14,7 +14,7 @@ use crate::store::Store;
 use crate::ui::Theme;
 use crate::{bookmarks, files, history, keys, settings, tabs};
 use rfd::{AsyncFileDialog, FileHandle};
-use spook_engine::{ChosenFile, FileRequest, Modifiers, MouseCursor, parse_address};
+use spook_engine::{ChosenFile, Clip, FileRequest, Modifiers, MouseCursor, parse_address};
 use std::error::Error;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -260,8 +260,12 @@ impl App {
                     let is_full = window.fullscreen().is_some();
                     window.set_fullscreen((!is_full).then_some(Fullscreen::Borderless(None)));
                 }
-                Effect::Copy(text) => {
-                    if let Err(error) = arboard::Clipboard::new().and_then(|mut c| c.set_text(text)) {
+                Effect::Copy(Clip { text, html }) => {
+                    let copy = |mut clipboard: arboard::Clipboard| match html {
+                        Some(html) => clipboard.set_html(html, Some(text)),
+                        None => clipboard.set_text(text),
+                    };
+                    if let Err(error) = arboard::Clipboard::new().and_then(copy) {
                         eprintln!("could not copy: {error}");
                     }
                 }
@@ -272,8 +276,8 @@ impl App {
                     window.set_ime_allowed(false);
                     window.set_ime_allowed(true);
                 }
-                Effect::Paste => match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
-                    Ok(text) => browser.insert(&text),
+                Effect::Paste => match clipboard() {
+                    Ok(clip) => browser.paste(clip),
                     // There may be something else in it.
                     Err(arboard::Error::ContentNotAvailable) => {}
                     Err(error) => eprintln!("could not paste: {error}"),
@@ -863,5 +867,17 @@ fn icon(cursor: MouseCursor) -> CursorIcon {
         MouseCursor::NorthSouthResize => CursorIcon::NsResize,
         MouseCursor::ZoomIn => CursorIcon::ZoomIn,
         MouseCursor::ZoomOut => CursorIcon::ZoomOut,
+    }
+}
+
+/// What is in the clipboard of the system, if that is some text.
+fn clipboard() -> Result<Clip, arboard::Error> {
+    let mut clipboard = arboard::Clipboard::new()?;
+    let html = clipboard.get().html().ok();
+    match clipboard.get_text() {
+        Ok(text) => Ok(Clip { text, html }),
+        // Some programs only put markup there.
+        Err(arboard::Error::ContentNotAvailable) if html.is_some() => Ok(Clip { text: String::new(), html }),
+        Err(error) => Err(error),
     }
 }

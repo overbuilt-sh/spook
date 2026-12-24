@@ -28,6 +28,9 @@ const MAX_CACHED_WORDS: usize = 50_000;
 /// The same for those with clusters.
 const MAX_CLUSTERED: usize = 5_000;
 
+/// Ways to choose fonts that are remembered, before all of them are forgotten.
+const MAX_SELECTIONS: usize = 2000;
+
 /// How large the capitals are that stand in for small ones.
 const SMALL_CAPS: f32 = 0.7;
 
@@ -72,6 +75,9 @@ pub(crate) struct Cache {
     recent: [Option<(ListKey, usize)>; 4],
     next_recent: usize,
     selections: Vec<Selection>,
+    /// The same by what is in them, so that text which still gets the same faces
+    /// when others come or go keeps its words.
+    known: HashMap<(Look, Options, Vec<Known>), usize>,
     /// Shaped words by selection, size, spacing and direction.
     words: Vec<HashMap<Box<str>, Arc<ShapedText>>>,
     word_lists: HashMap<WordKey, usize>,
@@ -107,6 +113,29 @@ enum Candidate {
     /// One of the system that nothing needed yet.
     System(usize),
     Web(Rc<WebFace>, Option<FaceId>),
+}
+
+/// What tells one [`Candidate`] from another.
+#[derive(PartialEq, Eq, Hash)]
+enum Known {
+    Ready(FaceId),
+    System(usize),
+    Web(usize, Option<FaceId>),
+}
+
+impl Candidate {
+    fn known(&self) -> Known {
+        match self {
+            Self::Ready(face) => Known::Ready(*face),
+            Self::System(index) => Known::System(*index),
+            Self::Web(web, face) => Known::Web(web.id, *face),
+        }
+    }
+
+    /// Whether the font came after this was made.
+    fn is_outdated(&self) -> bool {
+        matches!(self, Self::Web(web, None) if web.is_usable())
+    }
 }
 
 /// The faces one kind of request resolves to.
@@ -169,8 +198,7 @@ impl Fonts {
             // What any name means could be different now.
             cache.lists.clear();
             cache.recent = Default::default();
-            cache.selections.clear();
-            cache.forget_words();
+            cache.forget_outdated();
         }
     }
 
@@ -241,6 +269,23 @@ impl Cache {
         list
     }
 
+    /// Frees the words that were shaped without a font that is here now.
+    fn forget_outdated(&mut self) {
+        if self.selections.len() > MAX_SELECTIONS {
+            self.selections.clear();
+            self.known.clear();
+            self.forget_words();
+            return;
+        }
+        let selections = &self.selections;
+        let is_outdated = |key: &WordKey| selections[key.0].faces.iter().any(Candidate::is_outdated);
+        for (_, list) in self.word_lists.extract_if(|key, _| is_outdated(key)) {
+            self.word_count -= std::mem::take(&mut self.words[list]).len();
+        }
+        self.recent_words = None;
+        self.clustered.retain(|(key, _), _| !is_outdated(key));
+    }
+
     fn forget_words(&mut self) {
         self.words.clear();
         self.word_lists.clear();
@@ -308,9 +353,14 @@ impl Cache {
         {
             faces.extend(self.system_face(database, index, look, options).map(Candidate::Ready));
         }
-        self.selections.push(Selection { look, options: options.clone(), faces, fallbacks: HashMap::new() });
-        self.lists.insert(key.clone(), self.selections.len() - 1);
-        self.selections.len() - 1
+        let known = (look, options.clone(), faces.iter().map(Candidate::known).collect());
+        let index = *self.known.entry(known).or_insert(self.selections.len());
+        if index == self.selections.len() {
+            let options = options.clone();
+            self.selections.push(Selection { look, options, faces, fallbacks: HashMap::new() });
+        }
+        self.lists.insert(key.clone(), index);
+        index
     }
 
     pub(crate) fn get(&self, face: FaceId) -> Option<&Face> {
@@ -502,7 +552,7 @@ fn face_key(source: Source, look: Look, options: &Options) -> FaceKey {
     }
 }
 
-fn look_of(request: &FontRequest) -> Look {
+pub(crate) fn look_of(request: &FontRequest) -> Look {
     Look { weight: request.weight, style: request.style, stretch: request.stretch }
 }
 

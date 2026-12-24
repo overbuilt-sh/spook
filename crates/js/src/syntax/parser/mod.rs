@@ -16,6 +16,7 @@ use super::lexer::{Lexer, T, Token};
 use super::names::Name;
 use super::scope::{BindingKind, Scope, ScopeId, ScopeKind};
 use std::cell::Cell;
+use std::rc::Rc;
 
 use crate::stack::StackLimit;
 
@@ -120,6 +121,8 @@ struct Parser<'s> {
     /// start of the class if it includes them.
     early_decorators: Option<(Option<u32>, Vec<ExprId>)>,
     synthetic_names: u32,
+    /// The source is known to be valid.
+    is_again: bool,
     options: ParseOptions,
 }
 
@@ -140,8 +143,8 @@ pub fn parse_function(source: &str, options: ParseOptions) -> Result<Ast> {
     let mut parser = Parser::new(source, options)?;
     parser.lexer.html_comments = true;
     let scope = parser.push_scope(ScopeKind::Global);
-    parser.ast.functions[0].scope = scope;
-    parser.ast.functions[0].body_scope = scope;
+    parser.ast[FunctionId(0)].scope = scope;
+    parser.ast[FunctionId(0)].body_scope = scope;
     let expr = parser.assignment()?;
     let Expr::Function(function) = parser.ast[expr] else { return parser.unexpected() };
     if parser.token.kind != T::End {
@@ -150,8 +153,58 @@ pub fn parse_function(source: &str, options: ParseOptions) -> Result<Ast> {
     // The name is not visible inside.
     parser.ast[function].binds_own_name = false;
     let stmt = parser.ast.add_stmt(Stmt::Expr(expr), 0);
-    parser.ast.functions[0].body = Body::Statements(vec![stmt]);
+    parser.ast[FunctionId(0)].body = Body::Statements(vec![stmt]);
     Ok(parser.finish())
+}
+
+/// Parses the function `id` again, or what is around it, after `whole` has let
+/// go of its nodes. The result refers to the scopes of `whole`.
+pub fn parse_again(source: &str, whole: &Rc<Ast>, id: FunctionId, stack: StackLimit) -> Result<Ast> {
+    let id = whole.again_from(id);
+    let function = &whole[id];
+    let program = whole[FunctionId(0)].kind;
+    let goal = match program {
+        FunctionKind::Module => Goal::Module,
+        FunctionKind::Eval => Goal::Eval,
+        _ => Goal::Script,
+    };
+    let is_module = goal == Goal::Module;
+    let mut lexer = Lexer::with_names(source, !is_module, whole.names.clone());
+    let mut options = ParseOptions::new(goal, stack);
+    let mut parser;
+    if let Some(again) = function.again {
+        // What is an error here or not has been checked before.
+        options.strict = function.strict;
+        (options.super_property, options.super_call, options.new_target) = (true, true, true);
+        lexer.seek(if function.is_arrow() { function.start } else { again.params_at });
+        parser = Parser::with(lexer, Ast::part_of(Rc::clone(whole), again.before), options)?;
+        parser.scopes.push(ScopeId(0));
+        parser.synthetic_names = again.before.synthetic_names;
+        parser.is_again = true;
+        parser.no_in = again.no_in;
+        if function.is_arrow() {
+            parser.assignment()?;
+        } else {
+            parser.function_rest(&function::Header {
+                name: function.name,
+                is_async: function.is_async,
+                is_generator: function.is_generator,
+                binds_own_name: function.binds_own_name,
+                ..function::Header::new(function.kind, function.start)
+            })?;
+        }
+    } else {
+        let mut ast = Ast::part_of(Rc::clone(whole), Counts::default());
+        ast.add_function(empty_function(FunctionKind::Script, 0));
+        parser = Parser::with(lexer, ast, options)?;
+        parser.is_again = true;
+        parser.program(program, whole[function.scope].kind, source.len() as u32)?;
+    }
+    let mut part = parser.finish();
+    part[id].name = function.name;
+    part[id].end = function.end;
+    part.finish_part();
+    Ok(part)
 }
 
 impl<'s> Parser<'s> {
@@ -162,10 +215,15 @@ impl<'s> Parser<'s> {
         let is_module = options.goal == Goal::Module;
         let mut lexer = Lexer::new(source, !is_module);
         lexer.names.has_surrogates = options.has_surrogates;
-        let token = lexer.next()?;
         let mut ast = Ast::default();
+        ast.add_function(empty_function(FunctionKind::Script, 0));
+        Self::with(lexer, ast, options)
+    }
+
+    fn with(mut lexer: Lexer<'s>, ast: Ast, options: ParseOptions) -> Result<Self> {
+        let is_module = options.goal == Goal::Module;
+        let token = lexer.next()?;
         let id = FunctionId(0);
-        ast.functions.push(empty_function(FunctionKind::Script, 0));
         let state = FunctionState {
             id,
             strict: options.strict,
@@ -203,6 +261,7 @@ impl<'s> Parser<'s> {
             anonymous_class_allowed: false,
             early_decorators: None,
             synthetic_names: 0,
+            is_again: false,
             options,
         })
     }
@@ -217,7 +276,7 @@ impl<'s> Parser<'s> {
         let scope = self.push_scope(scope_kind);
         let body =
             if self.is_module { self.module_items()? } else { self.function_statements(T::End, true)? };
-        let function = &mut self.ast.functions[0];
+        let function = &mut self.ast[FunctionId(0)];
         function.kind = kind;
         function.strict = self.state.strict;
         function.is_async = self.is_module;
@@ -323,11 +382,15 @@ impl<'s> Parser<'s> {
         self.ast.add_expr(expr, at)
     }
 
+    /// What there is before a function that starts here.
+    fn counts(&self) -> Counts {
+        Counts { synthetic_names: self.synthetic_names, ..self.ast.counts() }
+    }
+
     // Scopes.
 
     fn new_scope(&mut self, kind: ScopeKind) -> ScopeId {
-        self.ast.scopes.push(Scope::new(kind, self.state.id));
-        ScopeId(self.ast.scopes.len() as u32 - 1)
+        self.ast.add_scope(Scope::new(kind, self.state.id))
     }
 
     fn push_scope(&mut self, kind: ScopeKind) -> ScopeId {
@@ -511,7 +574,8 @@ fn empty_function(kind: FunctionKind, start: u32) -> Function {
         body_scope: ScopeId(0),
         start,
         end: start,
-        is_hoisted: false,
-        eval_vars: None,
+        is_hoisted: Cell::new(false),
+        eval_vars: Cell::new(None),
+        again: None,
     }
 }

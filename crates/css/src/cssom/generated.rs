@@ -1,0 +1,70 @@
+//! Generated content and counters, as computed styles write them out:
+//! <https://drafts.csswg.org/css-lists/#auto-numbering>
+
+use super::{quoted, url_text, write_ident};
+use crate::content::{ContentItem, CounterReset};
+use crate::values::ListStyle;
+use std::rc::Rc;
+
+fn ident(name: &str) -> String {
+    let mut text = String::new();
+    write_ident(name, &mut text);
+    text
+}
+
+/// Several parts, or `empty` if there are none.
+fn joined(parts: impl Iterator<Item = String>, empty: &str) -> String {
+    let text = parts.collect::<Vec<_>>().join(" ");
+    if text.is_empty() { empty.to_owned() } else { text }
+}
+
+pub fn list_style(style: &ListStyle) -> String {
+    match style {
+        ListStyle::None => "none".to_owned(),
+        ListStyle::Named(name) => name.to_string(),
+        ListStyle::Text(text) => quoted(text),
+        ListStyle::Symbols(_) => "symbols()".to_owned(),
+    }
+}
+
+pub fn content(items: Option<&[ContentItem]>) -> String {
+    let style = |style: &ListStyle| match style {
+        ListStyle::Named(name) if **name == *"decimal" => String::new(),
+        style => format!(", {}", list_style(style)),
+    };
+    let write = |item: &ContentItem| match item {
+        ContentItem::Text(text) => quoted(text),
+        ContentItem::Attribute(name) => format!("attr({})", ident(name)),
+        ContentItem::Image(address) => url_text(address),
+        ContentItem::Counter(name, own) => format!("counter({}{})", ident(name), style(own)),
+        ContentItem::Counters(name, between, own) => {
+            format!("counters({}, {}{})", ident(name), quoted(between), style(own))
+        }
+        ContentItem::Quote { open, visible } => {
+            let [hidden, side] = [["no-", ""][usize::from(*visible)], ["close", "open"][usize::from(*open)]];
+            format!("{hidden}{side}-quote")
+        }
+    };
+    joined(items.into_iter().flatten().map(write), "normal")
+}
+
+pub fn quotes(pairs: Option<&[[Rc<str>; 2]]>) -> String {
+    let Some(pairs) = pairs else { return "auto".to_owned() };
+    joined(pairs.iter().flatten().map(|mark| quoted(mark)), "none")
+}
+
+pub fn resets(list: Option<&[CounterReset]>) -> String {
+    let write = |CounterReset { name, value, reversed }: &CounterReset| {
+        let name = if *reversed { format!("reversed({})", ident(name)) } else { ident(name) };
+        match value {
+            None if *reversed => name,
+            value => format!("{name} {}", value.unwrap_or(0)),
+        }
+    };
+    joined(list.into_iter().flatten().map(write), "none")
+}
+
+pub fn changes(list: Option<&[(Rc<str>, i32)]>) -> String {
+    let write = |(name, value): &(Rc<str>, i32)| format!("{} {value}", ident(name));
+    joined(list.into_iter().flatten().map(write), "none")
+}

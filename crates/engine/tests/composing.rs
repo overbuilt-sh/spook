@@ -129,3 +129,31 @@ fn carets_are_found_in_frames() {
     let [x, y, ..] = page.caret_area().unwrap();
     assert!((45.0..80.0).contains(&x) && (50.0..80.0).contains(&y), "{x} {y}");
 }
+
+#[test]
+fn pages_say_what_has_the_focus_at_first() {
+    let active = "document.activeElement.id";
+    // Also without any script.
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<!doctype html><input id=a><input id=b autofocus><input id=c autofocus>", None);
+    page.wait();
+    page.compose("x", None, true);
+    assert_eq!(run(&mut page, &format!("{active} + b.value")), "bx");
+    let mut page = load("<input id=a disabled autofocus><input id=b autofocus>");
+    assert_eq!(run(&mut page, active), "b");
+    // Not if something has it.
+    let mut page = load("<input id=a><script>a.focus()</script><input id=b autofocus>");
+    assert_eq!(run(&mut page, active), "a");
+    // Nor if the address says where to look.
+    let mut page = Page::new(300.0, 200.0);
+    let url = "https://a.example/#p".parse().unwrap();
+    page.load_html("<!doctype html><p id=p>x<p><input id=b autofocus>", Some(url));
+    page.wait();
+    assert_eq!(run(&mut page, active), "");
+    // Those of other origins may not.
+    let frame = "<iframe sandbox=allow-scripts srcdoc='<input autofocus>'></iframe>";
+    let mut page = load(frame);
+    assert_eq!(run(&mut page, "document.activeElement.tagName"), "BODY");
+    let mut page = load(&frame.replace("sandbox=allow-scripts", ""));
+    assert_eq!(run(&mut page, "document.activeElement.tagName"), "IFRAME");
+}

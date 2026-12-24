@@ -2,8 +2,9 @@
 //! <https://w3c.github.io/server-timing/>
 
 use crate::mime::{is_token, split_unquoted, unquote};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Metric {
     pub name: String,
     /// As the server wrote it, or empty.

@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 pub const LIFETIME: Duration = Duration::from_secs(60);
 const MAX_NAMES: usize = 1000;
 
-const ELSEWHERE: Error = Error::Blocked("a page from the internet may not reach into this network");
+const ELSEWHERE: Error =
+    Error::Blocked(std::borrow::Cow::Borrowed("a page from the internet may not reach into this network"));
 
 /// By who asks, as others could notice that a name is known already.
 type Known = HashMap<(Option<String>, String), (Instant, Vec<IpAddr>)>;

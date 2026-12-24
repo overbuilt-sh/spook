@@ -324,11 +324,11 @@ fn scripts_copy_text_after_a_click() {
     page.mouse_pressed(200.0, 150.0, 0, Modifiers::default());
     page.mouse_released(200.0, 150.0, 0, Modifiers::default());
     page.evaluate("copy('now')").unwrap();
-    assert_eq!(page.copied().as_deref(), Some("now"));
+    assert_eq!(page.copied().map(|clip| clip.text).as_deref(), Some("now"));
     assert_eq!(page.evaluate("said").unwrap(), "NotAllowedError yes ");
     let copy = |page: &mut Page, before: &str| {
         page.evaluate(&format!("{before}; document.execCommand('copy')")).unwrap();
-        page.copied()
+        page.copied().map(|clip| clip.text)
     };
     assert_eq!(copy(&mut page, "getSelection().selectAllChildren(p)").as_deref(), Some("Some words"));
     assert_eq!(copy(&mut page, "t.focus(); t.setSelectionRange(2, 8)").as_deref(), Some("secret"));

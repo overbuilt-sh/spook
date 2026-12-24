@@ -1,6 +1,7 @@
 //! Which addresses belong together, and where a document is:
 //! <https://html.spec.whatwg.org/multipage/browsers.html#sites>
 
+use serde::{Deserialize, Serialize};
 use url::{Host, Origin, Url};
 
 /// The site of an origin, such as `https://example.org` for all hosts below
@@ -34,7 +35,7 @@ pub fn is_same_site(a: &Url, b: &Url) -> bool {
 
 /// Where a document is: alone, or inside of others. This decides which cookies
 /// and stored data it has.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Place {
     /// The site of the page at the top.
     pub top: Option<String>,

@@ -167,8 +167,11 @@ impl<'s> Lexer<'s> {
     }
 
     pub fn new(source: &'s str, html_comments: bool) -> Self {
-        let mut lexer =
-            Self { source, bytes: source.as_bytes(), pos: 0, names: Names::default(), html_comments };
+        Self::with_names(source, html_comments, Names::default())
+    }
+
+    pub fn with_names(source: &'s str, html_comments: bool, names: Names) -> Self {
+        let mut lexer = Self { source, bytes: source.as_bytes(), pos: 0, names, html_comments };
         if source.starts_with("#!") {
             lexer.skip_line();
         }

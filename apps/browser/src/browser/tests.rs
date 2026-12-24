@@ -146,7 +146,7 @@ fn typed_addresses_navigate() {
     type_text(&mut browser, "not an address");
     assert_eq!(browser.typing.as_ref().unwrap().suggestions.len(), 1);
     browser.run(Command::SelectAll);
-    browser.insert(&format!("{address}\n"));
+    browser.paste(format!("{address}\n").into());
     browser.key_pressed(&key("Enter"), None);
     until(&mut browser, |browser| browser.tabs.active().title() == "Typed");
     assert!(!browser.typing.is_some());
@@ -164,7 +164,7 @@ fn typed_addresses_navigate() {
 #[test]
 fn the_mouse_selects_text_of_the_address() {
     let mut browser = browser();
-    browser.insert("https://example.org/path");
+    browser.paste("https://example.org/path".to_owned().into());
     let (left, _) = header::text_area(browser.pane_width());
     let at = |browser: &Browser, text: &str| browser.header.rect[0] + left + browser.shared.text_width(text);
     draw(&mut browser);
@@ -175,7 +175,7 @@ fn the_mouse_selects_text_of_the_address() {
     browser.mouse_released(0, Modifiers::default());
     assert_eq!(browser.typing.as_ref().unwrap().edit.selected_text(), "example");
     browser.run(Command::Cut);
-    assert_eq!(browser.effects, [Effect::Copy("example".into())]);
+    assert_eq!(browser.effects, [Effect::Copy("example".to_owned().into())]);
     assert_eq!(typed(&browser), "https://.org/path");
 }
 
@@ -298,7 +298,7 @@ fn text_of_pages_is_selected_and_copied() {
         let is_copy = |effect: &Effect| matches!(effect, Effect::Copy(_));
         until(browser, |b| b.effects.iter().any(is_copy));
         browser.effects.iter().find_map(|effect| match effect {
-            Effect::Copy(text) => Some(text.clone()),
+            Effect::Copy(clip) => Some(clip.text.clone()),
             _ => None,
         })
     };
@@ -760,7 +760,7 @@ fn timing() {
         if b.typing.is_none() {
             b.edit_address();
         }
-        b.insert("a");
+        b.paste("a".to_owned().into());
     });
     time("resize", &|b, n| b.resize(900.0, 600.0 + (n % 2) as f32, 2.0, BAR));
 }
@@ -842,7 +842,7 @@ fn links_open_tabs_and_have_a_menu() {
     until(&mut browser, |browser| browser.menu.is_some());
     assert!(browser.link.as_ref().unwrap().path().ends_with("target.html"));
     self::click(&mut browser, "item-2");
-    assert!(matches!(&browser.effects[..], [Effect::Copy(link)] if link.ends_with("target.html")));
+    assert!(matches!(&browser.effects[..], [Effect::Copy(link)] if link.text.ends_with("target.html")));
 }
 
 #[test]

@@ -13,25 +13,27 @@ mod lower;
 mod op;
 mod pattern;
 mod statement;
+mod switch;
 mod variable;
 
 use std::rc::Rc;
 
-use code::Origin;
 pub use code::{
     Cache, Code, Dynamic, EvalContext, FunctionInfo, GlobalDeclarations, LazyCode, Place, Program, Site,
     Source, Template,
 };
+use code::{Origin, Tree};
 pub use op::*;
+pub use switch::Switch;
 
 use crate::hash::FastMap;
 use crate::heap::{Atom, Heap};
 use crate::stack::StackLimit;
 use crate::string::JsString;
-use crate::syntax::SyntaxError;
 use crate::syntax::ast::*;
 use crate::syntax::names::Name;
 use crate::syntax::scope::ScopeId;
+use crate::syntax::{SyntaxError, parse_again};
 use crate::value::{Packed, Value};
 use control::Control;
 
@@ -50,7 +52,8 @@ pub fn compile(
     stack: StackLimit,
 ) -> Result<(Rc<Program>, Rc<Code>)> {
     let program = Rc::new(Program::new(ast));
-    let code = Compiler::new(&program, source, heap, context, stack).program()?;
+    let ast = program.ast();
+    let code = Compiler::new(&program, &program.tree, &ast, source, heap, context, stack).program()?;
     Ok((program, code))
 }
 
@@ -60,9 +63,20 @@ pub fn compile_function(function: &LazyCode, heap: &mut Heap, stack: StackLimit)
         return Ok(Rc::clone(code));
     }
     let origin = function.origin.borrow().clone();
-    let Some(Origin { program, id, has_fields }) = origin else { unreachable!("compiled, or yet to be") };
+    let Some(Origin { program, tree, id, has_fields }) = origin else {
+        unreachable!("compiled, or yet to be")
+    };
     let source = Rc::clone(&function.source);
-    let mut compiler = Compiler::new(&program, source, heap, None, stack);
+    let tree = if tree.has_nodes.get() {
+        tree
+    } else if program.tree.has_nodes.get() {
+        Rc::clone(&program.tree)
+    } else {
+        Rc::new(Tree::new(parse_again(&source.text, &program.ast(), id, stack)?))
+    };
+    tree.compiled.set(tree.compiled.get().saturating_add(1));
+    let ast = tree.ast();
+    let mut compiler = Compiler::new(&program, &tree, &ast, source, heap, None, stack);
     let code = compiler.compiled(id, function.name, has_fields)?;
     drop(compiler);
     function.set(Rc::clone(&code));
@@ -71,6 +85,7 @@ pub fn compile_function(function: &LazyCode, heap: &mut Heap, stack: StackLimit)
 
 struct Compiler<'a> {
     program: &'a Rc<Program>,
+    tree: &'a Rc<Tree>,
     ast: &'a Ast,
     heap: &'a mut Heap,
     source: Rc<Source>,
@@ -100,6 +115,7 @@ struct Unit {
     regexps: Vec<(JsString, JsString, Rc<crate::regexp::Program>)>,
     dynamic: Vec<code::Dynamic>,
     evals: Vec<EvalContext>,
+    switches: Vec<Switch>,
     positions: Vec<(u32, u32)>,
     /// Source offset for the instructions being emitted.
     position: u32,
@@ -139,19 +155,20 @@ impl Drop for Compiler<'_> {
 impl<'a> Compiler<'a> {
     fn new(
         program: &'a Rc<Program>,
+        tree: &'a Rc<Tree>,
+        ast: &'a Ast,
         source: Rc<Source>,
         heap: &'a mut Heap,
         context: Option<&'a EvalContext>,
         stack: StackLimit,
     ) -> Self {
-        let ast = &program.ast;
         let (collections, mut atoms) = program.atoms.take();
         if collections != heap.collections || atoms.is_empty() {
             atoms.clear();
             atoms.resize(ast.names.len(), None);
         }
         let scope = ast[FunctionId(0)].scope;
-        Self { program, ast, heap, source, context, atoms, scope, unit: Unit::default(), stack }
+        Self { program, tree, ast, heap, source, context, atoms, scope, unit: Unit::default(), stack }
     }
 
     fn emit(&mut self, op: Op) -> usize {

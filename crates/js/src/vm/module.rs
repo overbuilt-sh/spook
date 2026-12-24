@@ -465,7 +465,7 @@ impl Vm {
             Ok(compiled) => compiled,
             Err(error) => return self.throw_syntax(&error, &source),
         };
-        let ast = &program.ast;
+        let ast = program.ast();
         let scope: ScopeId = ast[FunctionId(0)].scope;
         let slot = |name: Name| ast[scope].get(name).map_or(0, |b| b.slot);
         let mut atom = |name: Name| self.heap.intern(ast.names.get(name));

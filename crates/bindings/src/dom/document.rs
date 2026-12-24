@@ -4,6 +4,7 @@
 use super::collection::{self, Owner};
 use super::{element, events, mutation, names, parent_node, range, traversal};
 use crate::cssom::{fonts, sheets};
+use crate::editing;
 use crate::html::trusted_types::{self, Kind};
 use crate::html::{cookies, focus, handlers, parsing, script};
 use crate::webidl::Member::{Attr, Get, Handler, Method};
@@ -100,7 +101,8 @@ pub const DOM_IMPLEMENTATION: Interface = interface("DOMImplementation").members
 pub fn new_document(cx: &mut Cx, xml: bool, content_type: &str, from: Option<NodeId>) -> NodeId {
     let document = {
         let mut tree = cx.world.document.borrow_mut();
-        let document = tree.create(NodeData::Document(DocumentKind { mode: Mode::NoQuirks, xml }));
+        let document =
+            tree.create(NodeData::Document(DocumentKind { mode: Mode::NoQuirks, xml, design: false }));
         tree.set_owner(document, document);
         document
     };
@@ -468,7 +470,22 @@ pub const DOCUMENT: Interface = interface("Document")
             let node = cx.this_node()?;
             Ok(cx.world.window_for(node).map_or(Value::Null, |w| w.this.into()))
         }),
-        Attr("designMode", |cx| cx.new_string("off"), |_| Ok(Value::Undefined)),
+        Attr(
+            "designMode",
+            |cx| {
+                let node = cx.this_node()?;
+                let is_design = cx.world.document.borrow().is_design(node);
+                cx.new_string(if is_design { "on" } else { "off" })
+            },
+            |cx| {
+                let (node, word) = (cx.this_node()?, cx.string(0)?);
+                let is_on = word.eq_ignore_ascii_case("on");
+                if is_on || word.eq_ignore_ascii_case("off") {
+                    cx.world.document.borrow_mut().set_design(node, is_on);
+                }
+                Ok(Value::Undefined)
+            },
+        ),
         Get("hidden", |_| Ok(Value::FALSE)),
         Get("visibilityState", |cx| cx.new_string("visible")),
         Method("hasFocus", 0, |cx| {
@@ -494,19 +511,41 @@ pub const DOCUMENT: Interface = interface("Document")
         Method("writeln", 0, |cx| parsing::document_write(cx, true)),
         Method("execCommand", 1, |cx| {
             let (node, command) = (cx.this_node()?, cx.string(0)?);
-            if command.eq_ignore_ascii_case("insertHTML") && cx.has(2) {
-                trusted_types::argument(cx, Some(node), Kind::Html, 2, "Document execCommand")?;
-            }
-            if command.eq_ignore_ascii_case("copy") {
-                let selection = cx.cached("selection", |cx| range::new_selection(cx, node))?;
-                return Ok(crate::html::clipboard::copy_selection(cx, selection).into());
-            }
-            Ok(Value::FALSE)
+            let value = if !cx.has(2) {
+                String::new()
+            } else if command.eq_ignore_ascii_case("insertHTML") {
+                trusted_types::argument(cx, Some(node), Kind::Html, 2, "Document execCommand")?
+            } else {
+                cx.string(2)?
+            };
+            ensure_html(cx, node)?;
+            Ok(editing::execute(cx, node, &command, &value).into())
         }),
-        Method("queryCommandEnabled", 1, |_| Ok(Value::FALSE)),
+        Method("queryCommandEnabled", 1, |cx| {
+            let (node, command) = (cx.this_node()?, cx.string(0)?);
+            ensure_html(cx, node)?;
+            Ok(editing::enabled(cx, node, &command).into())
+        }),
+        Method("queryCommandIndeterm", 1, |cx| {
+            let (node, command) = (cx.this_node()?, cx.string(0)?);
+            ensure_html(cx, node)?;
+            Ok(editing::is_mixed(cx, node, &command).into())
+        }),
+        Method("queryCommandState", 1, |cx| {
+            let (node, command) = (cx.this_node()?, cx.string(0)?);
+            ensure_html(cx, node)?;
+            Ok(editing::state(cx, node, &command).into())
+        }),
         Method("queryCommandSupported", 1, |cx| {
-            let command = cx.string(0)?;
-            Ok(command.eq_ignore_ascii_case("copy").into())
+            let (node, command) = (cx.this_node()?, cx.string(0)?);
+            ensure_html(cx, node)?;
+            Ok(editing::supported(&command).into())
+        }),
+        Method("queryCommandValue", 1, |cx| {
+            let (node, command) = (cx.this_node()?, cx.string(0)?);
+            ensure_html(cx, node)?;
+            let value = editing::value(cx, node, &command);
+            cx.new_string(&value)
         }),
         Method("elementFromPoint", 2, crate::cssom::view::element_from_point),
         Method("elementsFromPoint", 2, crate::cssom::view::elements_from_point),
@@ -520,6 +559,14 @@ pub const DOCUMENT: Interface = interface("Document")
     ])
     .mixins(&[parent_node::PARENT_NODE, parent_node::BY_ID, handlers::GLOBAL_HANDLERS])
     .unscopable(&["append", "fullscreen", "prepend", "replaceChildren"]);
+
+/// Commands are for HTML documents only.
+fn ensure_html(cx: &mut Cx, document: NodeId) -> JsResult<()> {
+    if cx.world.document.borrow().kind(document).xml {
+        return cx.throw("InvalidStateError", "Only HTML documents have commands");
+    }
+    Ok(())
+}
 
 fn address(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;

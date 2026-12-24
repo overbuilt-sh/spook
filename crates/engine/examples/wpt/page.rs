@@ -2,7 +2,8 @@
 
 use crate::server::{self, Address};
 use spook_dom::{Document, Element};
-use spook_engine::{Cookie, Key, Modifiers, Page, Scene, Sheet, Url, trust_only};
+use spook_engine::{Clip, Cookie, Key, Modifiers, Page, Scene, Sheet, Url, trust_only};
+use std::cell::RefCell;
 use std::error::Error;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -70,7 +71,11 @@ fn drive(page: &mut Page) -> bool {
         "keyDown" | "keyUp" => {
             let (key, code) = (text(0).to_owned(), text(1).to_owned());
             let key = Key { key, code, modifiers, ..Key::default() };
-            if kind == "keyUp" { page.key_released(&key) } else { _ = page.key_pressed(&key) }
+            if kind == "keyUp" {
+                page.key_released(&key);
+            } else if page.key_pressed(&key) {
+                use_clipboard(page, &key);
+            }
         }
         "pointerMove" => page.mouse_moved(x, y, modifiers),
         "pointerDown" => page.mouse_pressed(x, y, number(2) as u8, modifiers),
@@ -79,6 +84,33 @@ fn drive(page: &mut Page) -> bool {
         other => unreachable!("the step {other}"),
     }
     true
+}
+
+thread_local!(static CLIPBOARD: RefCell<Clip> = RefCell::default());
+
+/// What the browser around a page does with the keys for the clipboard. There
+/// is one for each process, not that of the system.
+fn use_clipboard(page: &mut Page, key: &Key) {
+    let Modifiers { control, meta, .. } = key.modifiers;
+    if !if cfg!(target_os = "macos") { meta } else { control } {
+        return;
+    }
+    let letter = key.key.to_ascii_lowercase();
+    match letter.as_str() {
+        "c" | "x" => {
+            if let Some(clip) = page.copy(letter == "x") {
+                CLIPBOARD.set(clip);
+            }
+        }
+        "v" => {
+            // A script may have written something.
+            if let Some(clip) = page.copied() {
+                CLIPBOARD.set(clip);
+            }
+            page.paste(&CLIPBOARD.with_borrow(Clip::clone));
+        }
+        _ => {}
+    }
 }
 
 /// A cookie as <https://w3c.github.io/webdriver/#cookies> wants it, in a script.
@@ -107,11 +139,17 @@ fn harness(first: &Page, url: Url, document: &Document) -> Option<String> {
     let mut page = first.private_sibling();
     page.set_opens_windows(true);
     page.navigate(url);
-    let end = Instant::now() + if is_long { LONG } else { NORMAL };
+    let start = Instant::now();
+    let end = start + if is_long { LONG } else { NORMAL };
     let mut report = String::new();
     page.run_until(if is_long { LONG } else { NORMAL }, &mut |page| {
         if page.is_loading() {
             return false;
+        }
+        if start.elapsed() > Duration::from_secs(1) {
+            // Each question wakes the page, which would never rest, and scripts
+            // take memory until they are collected.
+            std::thread::sleep(Duration::from_millis(5));
         }
         while Instant::now() < end && drive(page) {}
         report = page.evaluate("self.__report || ''").unwrap_or_default();

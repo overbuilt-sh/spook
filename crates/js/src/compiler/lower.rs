@@ -13,6 +13,7 @@
 
 use super::code::Code;
 use super::op::*;
+use super::switch::Switch;
 use crate::hash::FastMap;
 use crate::syntax::ast::BinaryOp;
 use crate::value::{Packed, Value};
@@ -48,6 +49,7 @@ enum Effect {
 
 struct Lowering<'a> {
     old: &'a [Op],
+    switches: &'a [Switch],
     ops: Vec<Op>,
     positions: Vec<(u32, u32)>,
     constants: Vec<Packed>,
@@ -88,9 +90,13 @@ pub fn lower(code: &mut Code) -> Result<(), ()> {
         definition: None,
         has_failed: false,
         old: &old,
+        switches: &code.switches,
     };
     for target in old.iter().filter_map(|op| op.target()) {
         lowering.is_target[target as usize] = true;
+    }
+    for target in lowering.switches.iter().flat_map(|switch| &switch.targets) {
+        lowering.is_target[*target as usize] = true;
     }
 
     let mut new_index = vec![0; old.len() + 1];
@@ -143,6 +149,9 @@ pub fn lower(code: &mut Code) -> Result<(), ()> {
     code.positions = lowering.positions;
     code.ops = lowering.ops;
     code.ops.shrink_to_fit();
+    for target in code.switches.iter_mut().flat_map(|switch| &mut switch.targets) {
+        *target = new_index[*target as usize];
+    }
     Ok(())
 }
 
@@ -630,6 +639,15 @@ impl Lowering<'_> {
             Op::StrictEq => self.binary(BinaryOp::StrictEq),
             Op::Binary(op) => self.binary(op),
 
+            Op::Switch { value, table } => {
+                self.bring_all_home();
+                self.emit_on_registers(Op::Switch { value: Self::local(value.into()), table });
+                let switches = self.switches;
+                for target in &switches[table as usize].targets {
+                    self.record(*target as usize, height);
+                }
+                self.definition = None;
+            }
             Op::Jump(target) | Op::Loop(target) => {
                 self.jump(op, target, 0);
                 return (false, 0);

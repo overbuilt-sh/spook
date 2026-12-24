@@ -3,6 +3,7 @@
 use crate::base64;
 use crate::fields::{Item, dictionary};
 use crate::{Destination, Entry, Report, reported};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use url::Url;
 
@@ -79,7 +80,7 @@ pub fn fits(metadata: &str, data: &[u8]) -> bool {
 
 /// That everything of some kind needs a hash:
 /// <https://w3c.github.io/webappsec-subresource-integrity/#integrity-policy-section>
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct IntegrityPolicy {
     destinations: Vec<Destination>,
     endpoints: Vec<String>,
@@ -115,7 +116,7 @@ impl IntegrityPolicy {
             ("destination", Entry::Text(destination.name().to_owned())),
             ("reportOnly", Entry::Flag(self.reports_only)),
         ];
-        let report = Report { kind: "integrity-violation", endpoints: self.endpoints.clone(), entries };
+        let report = Report::new("integrity-violation", self.endpoints.clone(), entries);
         (self.reports_only, Some(report))
     }
 }

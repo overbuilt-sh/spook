@@ -20,6 +20,7 @@ mod referrer;
 mod report;
 mod sandbox;
 mod space;
+mod wire;
 
 pub use container::{Frame, Policies};
 pub use csp::{Cause, Inline, Load, Violation, reported};

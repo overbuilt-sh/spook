@@ -3,11 +3,11 @@
 use crate::network::{Network, Signal, Workers};
 use spook_bindings::FontState;
 use spook_css::font::{FontFace, FontPalette, FontSource};
-use spook_css::{StyleEngine, Viewport};
+use spook_css::{FontFamily, FontRequest, StyleEngine, Viewport};
 use spook_net::policies::Destination;
 use spook_net::{Credentials, Mode, Request, Url};
-use spook_text::{FontData, Fonts, WebFace};
-use std::collections::HashMap;
+use spook_text::{FontData, Fonts, WebFace, chooses};
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -34,8 +34,26 @@ pub struct WebFonts {
     finished: Receiver<(usize, Option<FontData>)>,
     /// Counts fonts that can be used.
     pub generation: u64,
-    /// Counts how often text got other ones to choose from.
-    pub selections: u64,
+    /// Whether scripts made other fonts since the last selection.
+    is_stale: bool,
+    news: News,
+}
+
+/// What is different about fonts.
+#[derive(Default)]
+pub struct News {
+    /// Fonts that text can use from now on.
+    faces: Vec<Rc<WebFace>>,
+    /// Those for which there are other fonts to choose from.
+    families: Vec<String>,
+    /// Whether anything can look different.
+    pub all: bool,
+}
+
+impl News {
+    pub fn is_empty(&self) -> bool {
+        !self.all && self.faces.is_empty() && self.families.is_empty()
+    }
 }
 
 impl WebFonts {
@@ -55,25 +73,57 @@ impl WebFonts {
             sender,
             finished,
             generation: 0,
-            selections: 0,
+            is_stale: false,
+            news: News::default(),
         }
     }
 
     /// Makes those of a style sheet the only web fonts that text can use.
-    /// Returns whether that changes anything.
-    pub fn select(&mut self, styles: &StyleEngine, viewport: Viewport) -> bool {
+    pub fn select(&mut self, styles: &StyleEngine, viewport: Viewport) {
+        self.is_stale = false;
         let rules: Vec<Rc<FontFace>> =
             styles.font_faces(viewport).chain(self.added.iter()).cloned().collect();
         let faces: Vec<Rc<WebFace>> = rules.iter().filter_map(|rule| self.face(rule)).collect();
         let palettes: Vec<Rc<FontPalette>> = styles.font_palettes(viewport).cloned().collect();
+        self.news.all |= palettes.len() != self.palettes.len()
+            || !palettes.iter().zip(&self.palettes).all(|(new, old)| Rc::ptr_eq(new, old));
         let is_same = faces.len() == self.current.len()
-            && palettes.len() == self.palettes.len()
-            && faces.iter().zip(&self.current).all(|(new, old)| Rc::ptr_eq(new, old))
-            && palettes.iter().zip(&self.palettes).all(|(new, old)| Rc::ptr_eq(new, old));
+            && faces.iter().zip(&self.current).all(|(new, old)| Rc::ptr_eq(new, old));
+        if !is_same {
+            // Which of them comes last matters too.
+            let names = faces.iter().chain(&self.current).map(|face| &face.rule.family);
+            let names: BTreeSet<&String> = names.collect();
+            let is_other = |name: &&String| {
+                let of = |faces: &[Rc<WebFace>]| {
+                    let own = faces.iter().filter(|face| face.rule.family == **name);
+                    own.map(Rc::as_ptr).collect::<Vec<_>>()
+                };
+                of(&faces) != of(&self.current)
+            };
+            self.news.families.extend(names.into_iter().filter(is_other).cloned());
+        }
         (self.current, self.palettes) = (faces, palettes);
-        self.selections += u64::from(!is_same);
         self.activate();
-        !is_same
+    }
+
+    /// Whether [`Self::select`] would find something else, though the style
+    /// sheets are the same.
+    pub fn is_stale(&self) -> bool {
+        self.is_stale
+    }
+
+    /// What changed since the last time.
+    pub fn take_news(&mut self) -> News {
+        std::mem::take(&mut self.news)
+    }
+
+    /// Whether that is different for some text.
+    pub fn affects(&self, news: &News, request: &FontRequest) -> bool {
+        let is_other = |family: &FontFamily| match family {
+            FontFamily::Named(name) => news.families.contains(&name.to_lowercase()),
+            _ => false,
+        };
+        news.all || request.families.iter().any(is_other) || chooses(request, &self.current, &news.faces)
     }
 
     fn face(&mut self, rule: &Rc<FontFace>) -> Option<Rc<WebFace>> {
@@ -104,6 +154,7 @@ impl WebFonts {
     pub fn add(&mut self, rules: Vec<Rc<FontFace>>) {
         rules.iter().for_each(|rule| self.give(rule));
         self.added = rules;
+        self.is_stale = true;
         self.generation += 1;
     }
 
@@ -124,6 +175,7 @@ impl WebFonts {
             Some(data) => {
                 let unpack = std::panic::AssertUnwindSafe(|| FontData::unpack(data));
                 face.finish(std::panic::catch_unwind(unpack).unwrap_or(None));
+                self.news.faces.push(face);
                 self.generation += 1;
             }
             None => {
@@ -172,7 +224,10 @@ impl WebFonts {
     pub fn poll(&mut self) {
         while let Ok((index, data)) = self.finished.try_recv() {
             self.pending -= 1;
-            self.generation += u64::from(data.is_some());
+            if data.is_some() {
+                self.generation += 1;
+                self.news.faces.push(self.faces[index].clone());
+            }
             self.faces[index].finish(data);
         }
     }

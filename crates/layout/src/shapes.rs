@@ -9,12 +9,14 @@ use spook_css::{Edges, WritingMode};
 use std::f32::consts::FRAC_PI_2;
 
 /// The outline of a shape, relative to the top left corner of the margin box.
+#[derive(PartialEq)]
 pub struct Outline {
     edges: Edging,
     /// How far text stays away.
     margin: f32,
 }
 
+#[derive(PartialEq)]
 enum Edging {
     /// As straight lines.
     Lines(Vec<[[f32; 2]; 2]>),

@@ -50,6 +50,11 @@ pub trait Host {
         None
     }
 
+    /// Whether an address without its fragment is that of the document itself.
+    fn is_own(&self, _address: &str) -> bool {
+        false
+    }
+
     /// Calls `run` with an element of another document, once that has loaded.
     /// Without a fragment in the address, it is the root element.
     fn external(&self, address: &str, run: &mut dyn FnMut(&Scene, NodeId));
@@ -130,10 +135,16 @@ impl<'a> Scene<'a> {
         }
     }
 
+    /// The part of an address that says what it refers to in this document.
+    fn fragment<'s>(&self, address: &'s str) -> Option<&'s str> {
+        let (before, id) = address.trim().split_once('#')?;
+        (before.is_empty() || self.host.is_own(before)).then_some(id)
+    }
+
     /// The element that an address refers to, if that is in the document of
     /// `from`, where it is used.
     pub fn target(&self, from: NodeId, address: &str) -> Option<NodeId> {
-        let id = address.trim().strip_prefix('#')?;
+        let id = self.fragment(address)?;
         self.by_id(from, id).or_else(|| self.by_id(from, &percent_decode(id)))
     }
 
@@ -170,7 +181,7 @@ impl<'a> Scene<'a> {
                 result = Some(run(scene, node, element));
             }
         };
-        match address.trim().starts_with('#') {
+        match self.fragment(address).is_some() {
             true => found(self, self.target(from, address)?),
             false => self.host.external(address, &mut found),
         }

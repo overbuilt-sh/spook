@@ -20,6 +20,12 @@ pub struct LiveRange {
     pub end: Cell<Point>,
 }
 
+impl LiveRange {
+    pub fn new(start: Point, end: Point) -> Self {
+        Self { start: Cell::new(start), end: Cell::new(end) }
+    }
+}
+
 /// What a `Range` object holds.
 pub struct RangeState {
     pub live: Rc<LiveRange>,
@@ -44,6 +50,12 @@ impl State for StaticRange {
         self.world.trace_tree(self.start.0, tracer);
         self.world.trace_tree(self.end.0, tracer);
     }
+}
+
+/// A `StaticRange`, for events.
+pub fn new_static(cx: &mut Cx, start: Point, end: Point) -> Value {
+    let world = cx.world.clone();
+    cx.create("StaticRange", StaticRange { start, end, world }).unwrap_or_default()
 }
 
 fn point(cx: &mut Cx, end: bool) -> JsResult<Point> {
@@ -473,7 +485,7 @@ pub fn to_text(document: &Document, range: &LiveRange) -> String {
 }
 
 /// Every node that is completely in the range.
-fn contained<'a>(document: &'a Document, range: &LiveRange) -> impl Iterator<Item = NodeId> + 'a {
+pub fn contained<'a>(document: &'a Document, range: &LiveRange) -> impl Iterator<Item = NodeId> + 'a {
     let (start, end) = (range.start.get(), range.end.get());
     let first = match document.children(start.0).nth(start.1 as usize) {
         Some(child) => Some(child),
@@ -806,16 +818,6 @@ pub fn new_selection(cx: &mut Cx, document: NodeId) -> JsResult {
     cx.create("Selection", state)
 }
 
-/// The text in a selection, if there is a range in it.
-pub fn selected_text(cx: &Cx, selection: Value) -> Option<String> {
-    let selection = cx.state_of::<Selection>(selection)?;
-    let range = cx.state_of::<RangeState>(selection.range.get())?;
-    let (start, end) = (range.live.start.get(), range.live.end.get());
-    let seen = cx.view_of(selection.document).selected_text(start, end);
-    // What does not show can only be selected by a script, which wants it then.
-    seen.filter(|text| !text.is_empty()).or_else(|| Some(to_text(&cx.world.document.borrow(), &range.live)))
-}
-
 fn selected(cx: &mut Cx) -> JsResult<Option<Rc<LiveRange>>> {
     let selection = cx.state::<Selection>()?;
     let range = cx.state_of::<RangeState>(selection.range.get()).map(|r| r.live.clone());
@@ -864,6 +866,13 @@ pub fn with_selection<T>(cx: &mut Cx, document: NodeId, run: impl FnOnce(&mut Cx
         cx.this = before;
         result
     })
+}
+
+/// The markup of what is between two places, for the clipboard.
+pub fn to_html(cx: &mut Cx, start: Point, end: Point) -> Option<String> {
+    let fragment = extract(cx, &LiveRange::new(start, end), Extract::Copy).ok()??;
+    let document = cx.world.document.borrow();
+    Some(spook_html::serialize_children(&document, fragment, &|_| false))
 }
 
 /// Where the selection of a document was started and where it ends.

@@ -1,0 +1,167 @@
+//! Taking back what was edited, and doing it again.
+
+use super::Editor;
+use crate::dom::range::{self, Point};
+use crate::dom::{mutation, text};
+use crate::webidl::Cx;
+use crate::world::World;
+use spook_dom::NodeId;
+use spook_js::Tracer;
+use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
+
+/// How many steps are kept.
+const MOST: usize = 500;
+/// What is typed faster than this belongs together.
+const PAUSE: Duration = Duration::from_secs(2);
+
+/// One change of the tree.
+pub enum Change {
+    Inserted { node: NodeId, parent: NodeId, before: Option<NodeId> },
+    Removed { node: NodeId, parent: NodeId, before: Option<NodeId> },
+    Text { node: NodeId, at: u32, old: String, new: String },
+    Attribute { element: NodeId, name: String, old: Option<String>, new: Option<String> },
+}
+
+/// What the user did at once.
+struct Step {
+    changes: Vec<Change>,
+    /// What was selected before and after.
+    selected: [(Point, Point); 2],
+    kind: &'static str,
+    host: NodeId,
+}
+
+/// The steps of a document.
+#[derive(Default)]
+pub struct History {
+    done: RefCell<Vec<Step>>,
+    undone: RefCell<Vec<Step>>,
+    last: Cell<Option<Instant>>,
+}
+
+impl History {
+    /// Removed nodes are still needed.
+    pub fn trace(&self, world: &World, tracer: &mut Tracer) {
+        for step in self.done.borrow().iter().chain(self.undone.borrow().iter()) {
+            for change in &step.changes {
+                if let Change::Inserted { node, .. } | Change::Removed { node, .. } = change {
+                    world.trace_tree(*node, tracer);
+                }
+            }
+            world.trace_tree(step.host, tracer);
+        }
+    }
+
+    pub fn is_empty(&self, forward: bool) -> bool {
+        if forward { self.undone.borrow().is_empty() } else { self.done.borrow().is_empty() }
+    }
+
+    /// Where the next step to take back or do again was.
+    pub fn next_host(&self, forward: bool) -> Option<NodeId> {
+        let steps = if forward { &self.undone } else { &self.done };
+        steps.borrow().last().map(|step| step.host)
+    }
+
+    /// Takes the last step back, or does it again.
+    pub fn replay(&self, cx: &mut Cx, document: NodeId, forward: bool) -> bool {
+        let (from, to) = if forward { (&self.undone, &self.done) } else { (&self.done, &self.undone) };
+        let Some(step) = from.borrow_mut().pop() else { return false };
+        self.last.set(None);
+        if forward {
+            step.changes.iter().for_each(|change| change.replay(cx, true));
+        } else {
+            step.changes.iter().rev().for_each(|change| change.replay(cx, false));
+        }
+        let (start, end) = step.selected[usize::from(forward)];
+        let is_there = {
+            let tree = cx.world.document.borrow();
+            let fits = |(node, offset)| tree.is_connected(node) && offset <= range::length(&tree, node);
+            fits(start) && fits(end)
+        };
+        if is_there {
+            range::with_selection(cx, document, |cx| _ = range::select(cx, start, end));
+        }
+        to.borrow_mut().push(step);
+        true
+    }
+
+    pub fn clear(&self) {
+        self.done.borrow_mut().clear();
+        self.undone.borrow_mut().clear();
+    }
+
+    /// Remembers a step, as part of the last one if both are the same typing.
+    fn add(&self, step: Step) {
+        self.undone.borrow_mut().clear();
+        let is_fast = self.last.replace(Some(Instant::now())).is_some_and(|last| last.elapsed() < PAUSE);
+        let mut done = self.done.borrow_mut();
+        if let Some(last) = done.last_mut()
+            && is_fast
+            && last.kind == step.kind
+            && last.host == step.host
+            && matches!(step.kind, "insertText" | "deleteContentBackward" | "deleteContentForward")
+            && last.selected[1] == step.selected[0]
+        {
+            last.changes.extend(step.changes);
+            last.selected[1] = step.selected[1];
+            return;
+        }
+        if done.len() >= MOST {
+            done.remove(0);
+        }
+        done.push(step);
+    }
+}
+
+impl Change {
+    /// Does it again, or takes it back, unless the page changed too much since.
+    fn replay(&self, cx: &mut Cx, forward: bool) {
+        let place = |cx: &mut Cx, node: NodeId, parent: NodeId, before: Option<NodeId>| {
+            let fits = {
+                let tree = cx.world.document.borrow();
+                let before_fits = before.is_none_or(|before| tree.parent(before) == Some(parent));
+                tree.parent(node).is_none() && before_fits && !tree.is_host_including_ancestor(node, parent)
+            };
+            if fits {
+                mutation::insert(cx, parent, node, before, true);
+            }
+        };
+        let take = |cx: &mut Cx, node: NodeId, parent: NodeId| {
+            if cx.world.document.borrow().parent(node) == Some(parent) {
+                mutation::remove(cx, node, true);
+            }
+        };
+        match (self, forward) {
+            (Self::Inserted { node, parent, before }, true)
+            | (Self::Removed { node, parent, before }, false) => place(cx, *node, *parent, *before),
+            (Self::Inserted { node, parent, .. }, false) | (Self::Removed { node, parent, .. }, true) => {
+                take(cx, *node, *parent);
+            }
+            (Self::Text { node, at, old, new }, _) => {
+                let (from, to) = if forward { (old, new) } else { (new, old) };
+                let now = mutation::character_data(cx, *node).unwrap_or_default();
+                if text::slice(&now, *at, text::length(from)) == *from {
+                    _ = mutation::replace_data(cx, *node, *at, text::length(from), to);
+                }
+            }
+            (Self::Attribute { element, name, old, new }, _) => match if forward { new } else { old } {
+                Some(value) => mutation::set_attr(cx, *element, name, value),
+                None => mutation::remove_attr(cx, *element, name),
+            },
+        }
+    }
+}
+
+impl Editor<'_, '_> {
+    /// Remembers what was changed since this editor was made.
+    pub fn finish(&mut self, kind: &'static str, host: NodeId) -> bool {
+        let changes = std::mem::take(&mut self.changes);
+        if changes.is_empty() {
+            return false;
+        }
+        let selected = [self.before, self.ends()];
+        self.state.history.add(Step { changes, selected, kind, host });
+        true
+    }
+}

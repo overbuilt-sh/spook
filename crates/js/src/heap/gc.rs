@@ -113,11 +113,9 @@ impl<'h> Marker<'h> {
         }
     }
 
-    /// Counts a syntax tree that functions are yet to be compiled from.
-    pub fn tree(&mut self, marked: &std::cell::Cell<u32>, size: usize) {
-        if marked.replace(self.cycle) != self.cycle {
-            self.live += size;
-        }
+    /// Whether this is the first visit to what `marked` belongs to.
+    pub fn is_new(&self, marked: &std::cell::Cell<u32>) -> bool {
+        marked.replace(self.cycle) != self.cycle
     }
 
     fn realm(&mut self, realm: u32) {

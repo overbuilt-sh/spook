@@ -7,10 +7,12 @@ pub use checks::{Inline, Load};
 pub use source::Sources;
 
 use crate::Sandbox;
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use url::{Origin, Url};
 
 /// One policy: directives, each with a list of values.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Policy {
     directives: Vec<(String, Vec<String>)>,
     /// Whether it only tells what it would block.
@@ -18,17 +20,18 @@ pub struct Policy {
     /// Whether a `<meta>` has it, and not the response.
     is_from_meta: bool,
     /// What `'self'` means.
+    #[serde(with = "crate::wire::origin")]
     own: Origin,
     /// As it was given.
     text: String,
 }
 
 /// Something that a policy does not allow.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Violation {
     /// An address, or a word such as "inline".
     pub blocked: String,
-    pub directive: &'static str,
+    pub directive: Cow<'static, str>,
     pub policy: String,
     pub reports_only: bool,
     /// The start of the script or style, if the policy asks for it.
@@ -41,7 +44,7 @@ pub struct Violation {
 }
 
 /// Where in a document something was that a policy does not allow.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cause {
     /// The node, as a number that only its document understands.
     pub element: Option<u64>,
@@ -128,7 +131,7 @@ impl Policy {
     fn violation(&self, directive: &'static str, blocked: String, sample: &str) -> Violation {
         Violation {
             blocked,
-            directive,
+            directive: directive.into(),
             policy: self.text.clone(),
             reports_only: self.reports_only,
             sample: self::sample(sample),

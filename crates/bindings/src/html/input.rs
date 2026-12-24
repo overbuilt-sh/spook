@@ -9,7 +9,8 @@ use super::{activation, choices, focus, forms, user_activation};
 use crate::dom::range::{self, Point};
 use crate::dom::text::length;
 use crate::dom::{events, mutation};
-use crate::embedder::{TextStep, TextUnit};
+use crate::editing::typing;
+use crate::embedder::{Clip, TextStep, TextUnit};
 use crate::fetch::blob::Blob;
 use crate::webidl::Cx;
 use crate::window::Window;
@@ -83,6 +84,8 @@ pub struct Input {
     pub beside: Cell<Option<bool>>,
     pub submitting: RefCell<Vec<NodeId>>,
     pub collecting: RefCell<Vec<NodeId>>,
+    /// What an input method changes outside of controls.
+    pub composing: RefCell<Option<typing::Composing>>,
 }
 
 /// The mouse selects text.
@@ -263,14 +266,15 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
             let now = cx.world.document.borrow().interaction();
             cx.world.document.borrow_mut().set_interaction(Interaction { active: Some(target), ..now });
         }
-        let button = [("button", u32::from(mouse.button).into())];
+        let which = (u32::from(mouse.button) + 1).into();
+        let button = [("button", u32::from(mouse.button).into()), ("which", which)];
         user_acts(cx, target);
         let goes_on = send(cx, target, "pointerdown", mouse, &button);
         overlays::light_dismiss(cx, target, true, |cx, node| is_outside(cx, node, mouse));
         // Canceling `pointerdown` also keeps the mouse events away.
         let goes_on = goes_on
             && !is_blocked(cx, target)
-            && send(cx, target, "mousedown", mouse, &[button[0], ("detail", count.into())]);
+            && send(cx, target, "mousedown", mouse, &[button[0], button[1], ("detail", count.into())]);
         input.selecting.set(None);
         if goes_on && mouse.button == 0 {
             press(cx, target, mouse, count, offset);
@@ -375,6 +379,12 @@ fn in_one_tree(document: &Document, a: Point, b: Point) -> [Point; 2] {
     [lift(a, is_backwards), lift(b, !is_backwards)]
 }
 
+/// Whether the page lets the user select everything around a node. It is only
+/// asked if nothing is selected yet.
+fn may_select_all(cx: &mut Cx, document: NodeId, node: NodeId) -> bool {
+    range::ends_of(cx, document).is_some_and(|(anchor, focus)| anchor != focus) || may_select(cx, node)
+}
+
 /// Whether the page lets the user select, starting at a node.
 fn may_select(cx: &mut Cx, node: NodeId) -> bool {
     events::fire_at(cx, node, "selectstart", true, true)
@@ -423,7 +433,9 @@ fn start_selecting(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32) {
         from: (mouse.x, mouse.y),
         is_started: false,
     };
-    if count == 1 {
+    // Only what was pressed can be a word of its text.
+    let is_in_text = cx.world.document.borrow().flat_ancestors(place.under.0).any(|node| node == target);
+    if count == 1 || !is_in_text {
         let known = range::ends_of(cx, document).filter(|_| mouse.modifiers.shift);
         if let Some((anchor, _)) = known {
             selecting.anchor = (anchor, anchor);
@@ -482,13 +494,18 @@ pub fn selection_dragged(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> Option
     })
 }
 
+/// The window that keys are for: that with the focus, or else where something
+/// was selected last.
+pub fn window_in_use(cx: &Cx) -> Rc<Window> {
+    let focused = cx.world.document.borrow().interaction().focused;
+    focus::window_with(&cx.world, focused.or(cx.world.input.selected_in.get()))
+}
+
 /// What keys do with the selection of a page. Returns whether they did anything.
 fn select_with_key(cx: &mut Cx, key: &Key) -> bool {
     let is_mac = cfg!(target_os = "macos");
     let Modifiers { shift, control, alt, meta } = key.modifiers;
-    let focused = cx.world.document.borrow().interaction().focused;
-    let in_use = focused.or(cx.world.input.selected_in.get()).and_then(|node| cx.world.window_for(node));
-    let window = in_use.unwrap_or_else(|| cx.window());
+    let window = window_in_use(cx);
     let document = window.document.get();
     let is_command = if is_mac { meta && !control } else { control && !meta };
     if is_command && !shift && !alt && key.key.eq_ignore_ascii_case("a") {
@@ -501,7 +518,7 @@ fn select_with_key(cx: &mut Cx, key: &Key) -> bool {
             body.or(top).map(|node| (node, tree.children(node).count() as u32))
         };
         let Some((root, count)) = root else { return false };
-        if may_select(cx, root) {
+        if may_select_all(cx, document, root) {
             select_text(cx, document, (root, 0), (root, count));
         }
         return true;
@@ -509,27 +526,7 @@ fn select_with_key(cx: &mut Cx, key: &Key) -> bool {
     if !shift {
         return false;
     }
-    let (by_word, to_end) = if is_mac { (alt, meta) } else { (control, false) };
-    let (step, forward) = match key.key.as_str() {
-        "ArrowLeft" | "ArrowRight" => {
-            let step = if to_end {
-                TextStep::LineEnd
-            } else if by_word {
-                TextStep::Word
-            } else {
-                TextStep::Letter
-            };
-            (step, key.key == "ArrowRight")
-        }
-        "ArrowUp" | "ArrowDown" => {
-            (if to_end { TextStep::Document } else { TextStep::Line }, key.key == "ArrowDown")
-        }
-        "Home" | "End" => {
-            let is_far = is_mac || control;
-            (if is_far { TextStep::Document } else { TextStep::LineEnd }, key.key == "End")
-        }
-        _ => return false,
-    };
+    let Some((step, forward)) = step_of(key) else { return false };
     let Some((anchor, focus)) = range::ends_of(cx, document) else { return false };
     // Known gap: left is the way back also where text runs the other way.
     let to = window.view.text_step(focus, step, forward).filter(|to| {
@@ -574,7 +571,8 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
         }
         let target = cx.world.embedder.target_at(mouse.x, mouse.y);
         let count = input.last_click.get().map_or(1, |(.., count)| count);
-        let button = [("button", u32::from(mouse.button).into()), ("detail", count.into())];
+        let which = (u32::from(mouse.button) + 1).into();
+        let button = [("button", u32::from(mouse.button).into()), ("detail", count.into()), ("which", which)];
         if let Some(target) = target {
             overlays::light_dismiss(cx, target, false, |cx, node| is_outside(cx, node, mouse));
             send(cx, target, "pointerup", mouse, &button[..1]);
@@ -686,8 +684,11 @@ fn key_code(key: &Key) -> u32 {
 }
 
 fn send_key(cx: &mut Cx, kind: &str, key: &Key) -> bool {
-    let focused = cx.world.document.borrow().interaction().focused;
-    let document = cx.window().document.get();
+    let now = cx.world.document.borrow().interaction();
+    // Those for a frame go to what is in it.
+    let focused =
+        now.focused.filter(|node| cx.world.navigable_in(*node).is_none_or(|own| own.window().is_none()));
+    let document = window_in_use(cx).document.get();
     let target = focused.or_else(|| focus::active_in(cx, document)).unwrap_or(document);
     let realm = cx.world.window_for(target).unwrap_or_else(|| cx.window()).realm;
     cx.in_realm(realm, |cx| send_key_to(cx, target, kind, key))
@@ -719,10 +720,7 @@ fn send_key_to(cx: &mut Cx, target: NodeId, kind: &str, key: &Key) -> bool {
 /// Returns whether the browser may still use the key, as nothing here did.
 pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
     world.task(vm, |cx| {
-        let window = {
-            let focused = cx.world.document.borrow().interaction().focused;
-            focused.and_then(|n| cx.world.window_for(n)).unwrap_or_else(|| cx.window())
-        };
+        let window = window_in_use(cx);
         if key.key != "Escape" {
             user_activation::notify(cx, &window);
         }
@@ -757,7 +755,7 @@ pub fn key_released(vm: &mut Vm, world: &Rc<World>, key: &Key) {
         let Some(held) = cx.world.input.held.take().filter(|_| key.key == " ") else { return };
         cx.world.document.borrow_mut().set_interaction(Interaction { active: None, ..now });
         if goes_on && now.focused == Some(held) {
-            activation::click(cx, held);
+            activation::press(cx, held);
         }
     });
 }
@@ -790,6 +788,11 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
     if let Some(node) = focused.filter(|node| is_text(cx, *node)) {
         return edit(cx, node, key);
     }
+    if let Some(host) = typing::host_in_use(cx)
+        && edit_host(cx, host, key)
+    {
+        return true;
+    }
     let is_list = focused.is_some_and(|node| super::html_name(cx, node) == "select");
     if !is_list && select_with_key(cx, key) {
         return true;
@@ -806,7 +809,7 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
             if is_field {
                 submit_implicitly(cx, node);
             } else if activation::has_behavior(cx, node) {
-                activation::click(cx, node);
+                activation::press(cx, node);
             } else {
                 return false;
             }
@@ -824,6 +827,89 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         "ArrowUp" | "ArrowLeft" => move_choice(cx, node, -1),
         _ => false,
     }
+}
+
+/// What a key does in an element whose contents can be edited.
+fn edit_host(cx: &mut Cx, host: NodeId, key: &Key) -> bool {
+    let is_mac = cfg!(target_os = "macos");
+    let Modifiers { shift, control, alt, meta } = key.modifiers;
+    let is_command = if is_mac { meta && !control } else { control && !meta };
+    let document = cx.world.document.borrow().owner(host);
+    let by_word = if is_mac { alt } else { control };
+    match key.key.as_str() {
+        "Backspace" | "Delete" => {
+            let step = if is_mac && meta {
+                TextStep::LineEnd
+            } else if by_word {
+                TextStep::Word
+            } else {
+                TextStep::Letter
+            };
+            typing::delete(cx, host, step, key.key == "Delete");
+        }
+        "Enter" if !is_command => typing::insert_line(cx, host, !shift),
+        "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End" if !shift => {
+            return move_caret(cx, document, host, key);
+        }
+        "z" | "Z" if is_command && !alt => return typing::replay(cx, document, shift, true),
+        "y" if is_command && !is_mac => return typing::replay(cx, document, true, true),
+        "a" | "A" if is_command && !shift && !alt => {
+            if may_select_all(cx, document, host) {
+                typing::select_all(cx, document);
+            }
+        }
+        "b" | "i" | "u" if is_command && !shift && !alt => {
+            let command = match key.key.as_str() {
+                "b" => "bold",
+                "i" => "italic",
+                _ => "underline",
+            };
+            return typing::format(cx, host, command);
+        }
+        character if character.chars().count() == 1 && !control && !meta => {
+            typing::insert(cx, host, character);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Moves the caret, or leaves it at one end of what was selected.
+fn move_caret(cx: &mut Cx, document: NodeId, host: NodeId, key: &Key) -> bool {
+    let Some((anchor, focus)) = range::ends_of(cx, document) else { return false };
+    let Some((step, forward)) = step_of(key) else { return false };
+    if anchor != focus && step == TextStep::Letter {
+        let is_reversed = range::compare(&cx.world.document.borrow(), anchor, focus).is_gt();
+        let to = if forward == is_reversed { anchor } else { focus };
+        select_text(cx, document, to, to);
+        return true;
+    }
+    let view = cx.view_of(host);
+    let to = view.text_step(focus, step, forward);
+    let to = to.filter(|to| cx.world.document.borrow().is_inclusive_descendant(to.0, host));
+    if let Some(to) = to {
+        select_text(cx, document, to, to);
+        view.reveal_text(to);
+    }
+    true
+}
+
+/// How far a key goes in a text, and whether that is forward.
+fn step_of(key: &Key) -> Option<(TextStep, bool)> {
+    let is_mac = cfg!(target_os = "macos");
+    let Modifiers { control, alt, meta, .. } = key.modifiers;
+    let (by_word, to_end) = if is_mac { (alt, meta) } else { (control, false) };
+    let step = match key.key.as_str() {
+        "ArrowLeft" | "ArrowRight" if to_end => TextStep::LineEnd,
+        "ArrowLeft" | "ArrowRight" if by_word => TextStep::Word,
+        "ArrowLeft" | "ArrowRight" => TextStep::Letter,
+        "ArrowUp" | "ArrowDown" if to_end => TextStep::Document,
+        "ArrowUp" | "ArrowDown" => TextStep::Line,
+        "Home" | "End" if is_mac || control => TextStep::Document,
+        "Home" | "End" => TextStep::LineEnd,
+        _ => return None,
+    };
+    Some((step, matches!(key.key.as_str(), "ArrowRight" | "ArrowDown" | "End")))
 }
 
 /// Arrow keys go through the options of a list or a group of radio buttons.
@@ -862,7 +948,7 @@ fn move_choice(cx: &mut Cx, node: NodeId, by: isize) -> bool {
     if let Some(at) = group.iter().position(|n| *n == node) {
         let next = (at as isize + by).rem_euclid(group.len() as isize) as usize;
         focus::set(cx, Some(group[next]), true);
-        activation::click(cx, group[next]);
+        activation::press(cx, group[next]);
     }
     true
 }
@@ -879,7 +965,7 @@ fn submit_implicitly(cx: &mut Cx, node: NodeId) {
         (form, button, controls.iter().filter(is_field).count())
     };
     match button {
-        Some(button) => activation::click(cx, button),
+        Some(button) => activation::press(cx, button),
         None if fields <= 1 => forms::try_submit(cx, form, None),
         None => {}
     }
@@ -904,7 +990,7 @@ fn is_mark(c: char) -> bool {
 }
 
 /// The next place a caret can be, or the end of the next word.
-fn step(text: &str, at: u32, forward: bool, word: bool) -> u32 {
+pub fn step(text: &str, at: u32, forward: bool, word: bool) -> u32 {
     let (before, after) = text.split_at(crate::dom::text::byte(text, at));
     let chars: Vec<char> = if forward { after.chars().collect() } else { before.chars().rev().collect() };
     let is_word = |c: &&char| c.is_alphanumeric() || **c == '_';
@@ -1018,19 +1104,51 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     }
 }
 
-/// Puts text where the caret is, as pasting does.
-pub fn insert_text(vm: &mut Vm, world: &Rc<World>, text: &str) {
-    world.task(vm, |cx| {
-        let Some(node) = cx.world.document.borrow().interaction().focused else { return };
-        let selection = {
-            let document = cx.world.document.borrow();
-            let element =
-                document.element(node).filter(|e| e.is_text_control() && e.attr("readonly").is_none());
-            element.map(|e| e.extra.as_ref().map_or((0, 0), |e| e.selection))
-        };
-        if let Some(selection) = selection {
-            change(cx, node, selection, text, "insertFromPaste");
+/// What is done to a control, as if the user typed it.
+pub enum Typed<'a> {
+    Text(&'a str),
+    Pasted(&'a str),
+    Cut,
+    Backward,
+    Forward,
+}
+
+/// Changes a text control where its caret is. Returns whether that is allowed.
+pub fn type_in(cx: &mut Cx, node: NodeId, typed: Typed) -> bool {
+    let selection = {
+        let document = cx.world.document.borrow();
+        let element = document.element(node).filter(|e| e.is_text_control() && e.attr("readonly").is_none());
+        element
+            .filter(|_| !document.is_disabled(node))
+            .map(|e| e.extra.as_ref().map_or((0, 0), |e| e.selection))
+    };
+    let Some(selection) = selection else { return false };
+    match typed {
+        Typed::Text(text) => change(cx, node, selection, text, "insertText"),
+        Typed::Pasted(text) => change(cx, node, selection, text, "insertFromPaste"),
+        Typed::Cut if selection.0 == selection.1 => {}
+        Typed::Cut => change(cx, node, selection, "", "deleteByCut"),
+        Typed::Backward | Typed::Forward => {
+            let is_forward = matches!(typed, Typed::Forward);
+            let key = Key { key: if is_forward { "Delete" } else { "Backspace" }.into(), ..Key::default() };
+            return edit(cx, node, &key);
         }
+    }
+    true
+}
+
+/// Pastes something where the caret is.
+pub fn paste(vm: &mut Vm, world: &Rc<World>, clip: &Clip) {
+    let mut items = vec![("text/plain".to_owned(), clip.text.clone())];
+    items.extend(clip.html.iter().map(|html| ("text/html".to_owned(), html.clone())));
+    world.task(vm, |cx| typing::paste(cx, &items));
+}
+
+/// Copies what is selected into the clipboard, and removes it if it is `cut`.
+pub fn copy(vm: &mut Vm, world: &Rc<World>, cut: bool) {
+    world.task(vm, |cx| {
+        let document = window_in_use(cx).document.get();
+        if cut { typing::cut(cx, document) } else { typing::copy(cx, document) }
     });
 }
 
@@ -1039,7 +1157,16 @@ pub fn insert_text(vm: &mut Vm, world: &Rc<World>, text: &str) {
 /// what is empty.
 pub fn compose(vm: &mut Vm, world: &Rc<World>, text: &str, selected: Option<(usize, usize)>, is_final: bool) {
     world.task(vm, |cx| {
-        let Some(node) = cx.world.document.borrow().interaction().focused else { return };
+        let focused = cx.world.document.borrow().interaction().focused;
+        if !focused.is_some_and(|node| is_text(cx, node)) {
+            if let Some(host) = typing::host_in_use(cx) {
+                let units = |at: usize| length(text.get(..at).unwrap_or(text));
+                let selected = selected.map(|(from, to)| (units(from), units(to)));
+                typing::compose(cx, host, text, selected, is_final);
+            }
+            return;
+        }
+        let Some(node) = focused else { return };
         let Some((mut range, is_composing)) = editable_part(cx, node) else { return };
         if !is_composing {
             if text.is_empty() {
@@ -1076,6 +1203,7 @@ pub fn finish_composing(vm: &mut Vm, world: &Rc<World>) {
         if let Some(node) = focused {
             end_composing(cx, node);
         }
+        typing::finish_composing(cx);
     });
 }
 
@@ -1092,7 +1220,7 @@ fn editable_part(cx: &Cx, node: NodeId) -> Option<((u32, u32), bool)> {
     Some((composing.or(extra.map(|extra| extra.selection)).unwrap_or_default(), composing.is_some()))
 }
 
-fn composition_event(cx: &mut Cx, node: NodeId, name: &str, text: &str) {
+pub fn composition_event(cx: &mut Cx, node: NodeId, name: &str, text: &str) {
     let Ok(target) = cx.wrap(node) else { return };
     let view = cx.window().this.into();
     let fields = [("data", cx.vm.new_string(text)), ("view", view)];

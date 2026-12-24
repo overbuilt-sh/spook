@@ -59,3 +59,63 @@ fn persistent_handles_keep_values() {
     assert_eq!(text(&mut vm, value), "kept");
     vm.release(handle);
 }
+
+#[test]
+fn functions_run_after_their_syntax_trees_are_gone() {
+    let mut vm = common::new_vm();
+    let source = r"
+        const outer = 1, tag = (parts, ...values) => parts.raw.join('|') + values;
+        var all = {
+            plain(a, b = a + outer, ...rest) { let sum = a + b; for (const r of rest) sum += r; return sum },
+            arrow: async => async * 2,
+            nested: x => y => z => x + y + z + outer,
+            named: function fact(n) { return n < 2 ? 1 : n * fact(n - 1) },
+            * generator() { yield* [1, 2]; return 3 },
+            get getter() { return this.arrow(4) },
+            ['comp' + 'uted']({ a: { b }, ...others }, [c, , d = 5]) { return [b, others.e, c, d].join() },
+            template: v => tag`a${v}\n${() => v}`.replace(/\s/g, ''),
+            sloppy: function (a) { arguments[0] = 9; return a + eval('var q = 1; a + q') + q },
+            strict: function () { 'use strict'; return this === undefined },
+            inits: () => { for (var f = () => ('x' in { x: 1 }) + 'in', i = 0; i < 1; i++); return f() },
+            regexp: s => /(?<n>[a-c/]+)/u.exec(s).groups.n,
+            async later(v) { return (await v) + outer },
+        };
+        class Base { constructor(v) { this.v = v } who() { return 'base' + this.v } }
+        class Sub extends Base {
+            #secret = 7; static made = 0; field = () => this.#secret;
+            constructor(...args) { const make = () => super(...args); make(); Sub.made++ }
+            who() { return (() => super.who())() + this.#hidden() + (#secret in this) }
+            #hidden() { return this.field() }
+            static { this.late = () => new this(3).who() }
+        }
+        var log = [];
+        0";
+    assert_eq!(common::run_in(&mut vm, source), "0");
+    // The first collection leaves what is new.
+    vm.collect_garbage();
+    vm.collect_garbage();
+    let calls = [
+        ("all.plain(1, undefined, 3, 4)", "10"),
+        ("all.arrow(4)", "8"),
+        ("all.nested(1)(2)(3)", "7"),
+        ("all.named(5) + all.named.name", "120fact"),
+        ("[...all.generator()].join()", "1,2"),
+        ("all.getter", "8"),
+        ("all.computed({ a: { b: 1 }, e: 2 }, [3, 4])", "1,2,3,5"),
+        ("all.template(1)", "a|\\n|1,()=>v"),
+        ("all.sloppy(1)", "20"),
+        ("(0, all.strict)()", "true"),
+        ("all.inits()", "truein"),
+        ("all.regexp('xab/cx')", "ab/c"),
+        ("Sub.late() + Sub.made", "base37true1"),
+        ("all.plain.toString().slice(0, 22)", "plain(a, b = a + outer"),
+        ("all.later(1).then(v => log.push(v)); 0", "0"),
+    ];
+    for (call, expected) in calls {
+        assert_eq!(common::run_in(&mut vm, call), expected, "{call}");
+        vm.collect_garbage();
+        vm.collect_garbage();
+    }
+    vm.run_jobs();
+    assert_eq!(common::run_in(&mut vm, "log.join()"), "2");
+}

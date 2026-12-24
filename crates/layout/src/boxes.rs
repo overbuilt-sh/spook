@@ -78,7 +78,9 @@ pub enum InlineItem {
         style: Rc<ComputedStyle>,
         origin: Option<Origin>,
     },
+    /// `node` is what makes it.
     LineBreak {
+        node: NodeId,
         style: Rc<ComputedStyle>,
     },
     /// `start` and `end` are unset where a block inside cuts the box in two.
@@ -596,6 +598,22 @@ impl Builder<'_> {
                 if let Some(style) = part(|parts| &parts.after) {
                     self.child(Source::Generated(id), &style, open, items);
                 }
+                // The user needs a line to write on.
+                let is_empty = |item: &Item| {
+                    matches!(item, Item::Inline(InlineItem::OutOfFlow(_) | InlineItem::Float(_)))
+                };
+                if matches!(
+                    style.display,
+                    Display::Block
+                        | Display::FlowRoot
+                        | Display::InlineBlock
+                        | Display::ListItem
+                        | Display::Cell
+                ) && document.is_editing_host(id)
+                    && items[first..].iter().all(is_empty)
+                {
+                    add(items, InlineItem::LineBreak { node: id, style: style.clone() });
+                }
             }
             Source::Generated(id) => self.generated(id, style, items),
         }
@@ -639,7 +657,7 @@ impl Builder<'_> {
         }
         if !style.is_item && element.is_some_and(|element| element.name == "br") {
             self.letter = None;
-            return add(items, InlineItem::LineBreak { style: style.clone() });
+            return add(items, InlineItem::LineBreak { node: id, style: style.clone() });
         }
         let leaves_flow = style.position.leaves_flow() || style.float != Float::None;
         let display = style.display;

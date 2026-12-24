@@ -41,8 +41,7 @@ impl Parser<'_> {
         function.is_async = header.is_async;
         function.is_generator = header.is_generator;
         function.binds_own_name = header.binds_own_name;
-        self.ast.functions.push(function);
-        let id = FunctionId(self.ast.functions.len() as u32 - 1);
+        let id = self.ast.add_function(function);
         let outer = &self.state;
         let arrow = header.kind == FunctionKind::Arrow;
         let class_init = header.kind == FunctionKind::ClassInit;
@@ -69,7 +68,7 @@ impl Parser<'_> {
             special_functions: Vec::new(),
         };
         let scope = self.new_scope(ScopeKind::Function);
-        self.ast.scopes[scope.0 as usize].function = id;
+        self.ast[scope].function = id;
         self.ast[id].scope = scope;
         self.ast[id].body_scope = scope;
         self.scopes.push(scope);
@@ -99,8 +98,10 @@ impl Parser<'_> {
     /// Parses from the parameter list to the end of the body.
     pub(super) fn function_rest(&mut self, header: &Header) -> Result<FunctionId> {
         self.check_depth()?;
+        let before = self.counts();
         let saved = self.enter_function(header);
         let params_at = self.token.start;
+        self.ast[self.state.id].again = Some(Again { params_at, before, no_in: false });
         self.expect(T::LParen)?;
         let mut params = Vec::new();
         let mut rest = None;
@@ -273,6 +274,7 @@ impl Parser<'_> {
     pub(super) fn arrow_rest(
         &mut self,
         start: u32,
+        before: Counts,
         is_async: bool,
         params: Vec<PatternElement>,
         rest: Option<PatternId>,
@@ -284,6 +286,7 @@ impl Parser<'_> {
         let no_in = self.no_in;
         let header = Header { is_async, ..Header::new(FunctionKind::Arrow, start) };
         let saved = self.enter_function(&header);
+        self.ast[self.state.id].again = Some(Again { params_at: start, before, no_in });
         self.expect(T::Arrow)?;
         self.no_in = no_in && !self.at(T::LBrace);
         self.function_body(&header, params, rest)?;

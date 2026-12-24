@@ -10,7 +10,6 @@ use crate::fetch::blob::Owner;
 use crate::fetch::streaming;
 use crate::html::feed::Input;
 use crate::html::loads::Loads;
-use crate::html::markup;
 use crate::html::navigable::{self, Navigable};
 use crate::html::overlays::close_watcher::Manager;
 use crate::html::refresh::{self, Refresh};
@@ -35,7 +34,7 @@ use spook_encoding::Encoding;
 use spook_js::{Flags, HostClass, HostData, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use spook_net::policies::isolation::Opener;
 use spook_net::policies::{Feature, Sandbox};
-use spook_net::{Mode, Navigated, Place};
+use spook_net::{Mode, Navigated, Place, files};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -86,6 +85,8 @@ pub struct Window {
     pub types: Types,
     pub animations: Objects,
     pub close_watchers: Manager,
+    pub autofocus: crate::html::autofocus::Autofocus,
+    pub editing: Rc<crate::editing::State>,
     pub user: User,
     pub services: Services,
     /// Prototypes of iterators by interface, and others that are made once.
@@ -153,6 +154,7 @@ impl Window {
         tracer.object(self.navigable.proxy);
         self.animations.trace(tracer);
         self.close_watchers.trace(tracer);
+        self.editing.trace(&self.platform.world, tracer);
         self.reports.trace(tracer);
         self.timeline.trace(tracer);
         self.types.trace(tracer);
@@ -285,7 +287,7 @@ pub struct Origin {
 /// complete already.
 pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, input: Input) {
     let document = world.document.borrow().root();
-    let is_xml = markup::is_xml(&origin.content_type);
+    let is_xml = files::is_xml(&origin.content_type);
     vm.task(|vm| {
         let name = world.embedder.own_tab().map(|tab| tab.name()).unwrap_or_default();
         let opener = world.embedder.known_tabs().0.map(|tab| tabs::navigable(vm, world, &tab));
@@ -583,6 +585,8 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         is_closed: Cell::new(false),
         animations: Objects::default(),
         close_watchers: Manager::default(),
+        autofocus: Default::default(),
+        editing: Rc::default(),
         types: Types::default(),
         user: User::default(),
         services: Services::default(),

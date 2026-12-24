@@ -1,6 +1,6 @@
 //! Cuts boxes in pieces that go where a plan has made room for them.
 
-use crate::breaks::{Clones, LineSpan, SLACK, is_solid};
+use crate::breaks::{Clones, LineSpan, Repeats, SLACK, is_section, is_solid};
 use crate::columns::{anonymous, reach, size};
 use crate::fragment::{Cut, FragmentContent};
 use crate::{Fragment, Rect};
@@ -12,6 +12,8 @@ use std::rc::Rc;
 pub struct Cutter {
     /// Where each piece starts.
     starts: Vec<f32>,
+    /// Whether these are columns or pages, where headers of tables repeat.
+    repeats: bool,
     /// What boxes around the current one keep of each piece.
     clones: Clones,
     /// How many more pieces there can be. After that, boxes stay whole.
@@ -22,12 +24,12 @@ pub struct Cutter {
 }
 
 impl Cutter {
-    pub fn new(starts: Vec<f32>, room: usize) -> Self {
-        Self { starts, clones: Clones::default(), room, pieces: 0, slices: false }
+    pub fn new(starts: Vec<f32>, repeats: bool, room: usize) -> Self {
+        Self { starts, repeats, clones: Clones::default(), room, pieces: 0, slices: false }
     }
 
     pub fn for_pages(starts: Vec<f32>, room: usize) -> Self {
-        Self { slices: true, ..Self::new(starts, room) }
+        Self { slices: true, ..Self::new(starts, true, room) }
     }
 
     /// Shows something on all pages from one to another.
@@ -60,6 +62,37 @@ impl Cutter {
                 Fragment { children: vec![piece].into(), ..Fragment::plain(page.into(), rect) },
             ));
         }
+    }
+
+    /// The header and the footer of a table that starts at `top`, for the pieces
+    /// that do not have them already.
+    fn repeat(&self, repeated: &Repeated, top: f32) -> Vec<(usize, Fragment)> {
+        let last = |y: f32| self.index(top + y - 3.0 * SLACK);
+        let [start, end] = repeated.body;
+        let first = self.index(top + start);
+        let mut out = Vec::new();
+        let mut room = self.room.saturating_sub(self.pieces);
+        let mut add = |at: usize, part: &Fragment, y: f32| {
+            let count = size(part);
+            if count <= room {
+                room -= count;
+                out.push((at, Fragment { rect: Rect { y, ..part.rect }, ..part.clone() }));
+            }
+        };
+        if let Some(header) = &repeated.header {
+            let own = last(header.rect.y + header.rect.height);
+            for at in first.max(own + 1)..=last(repeated.end) {
+                add(at, header, self.clones.at(self.starts[at])[0]);
+            }
+        }
+        if let Some(footer) = &repeated.footer {
+            for at in first..last(end) {
+                let next = self.starts[at + 1];
+                let bottom = next - self.starts[at] - self.clones.at(next)[1];
+                add(at, footer, bottom - footer.rect.height);
+            }
+        }
+        out
     }
 
     fn index(&self, y: f32) -> usize {
@@ -112,12 +145,22 @@ impl Cutter {
         if let Some(breaking) = fragment.breaking.as_ref().filter(|breaking| breaking.clones) {
             self.clones.push(breaking.edges, end);
         }
+        let next = self.starts.get(first + 1).filter(|_| self.repeats);
+        let room = next.map(|next| next - self.starts[first]);
+        let repeated = room.and_then(|room| Repeated::new(&fragment, self.slices, room));
         let mut found = Vec::new();
         for (index, child) in std::mem::take(&mut fragment.children).into_vec().into_iter().enumerate() {
             while lines.next_if(|line| line.children.end <= index).is_some() {}
             let line = lines.peek().filter(|line| line.children.contains(&index));
             let clips = clips && (holds_absolute || !child.style.position.leaves_flow());
+            let kept = repeated.as_ref().and_then(|repeated| repeated.room_around(index, &child));
+            if let Some((edges, until)) = kept {
+                self.clones.push(edges, start + until);
+            }
             self.cut(child, start, line.map(|line| [start + line.top, start + line.bottom]), &mut found);
+            if kept.is_some() {
+                self.clones.pop();
+            }
             for (at, piece) in found.drain(..) {
                 if clips && !(first..=last).contains(&at) {
                     continue;
@@ -139,6 +182,11 @@ impl Cutter {
         }
         if clones {
             self.clones.pop();
+        }
+        let copies = repeated.map(|repeated| self.repeat(&repeated, start));
+        for (at, piece) in copies.unwrap_or_default() {
+            self.pieces += size(&piece);
+            parts.entry(at).or_default().0.push(piece);
         }
         let mut kept = 0.0;
         let is_whole = first == last && parts.keys().all(|at| *at == first);
@@ -211,8 +259,83 @@ impl Cutter {
             }
             if let Some(breaking) = &mut piece.breaking {
                 (breaking.lines, breaking.groups) = (spans, groups);
+                if !is_whole {
+                    breaking.repeats = None;
+                }
             }
             out.push((index, piece));
         }
     }
+}
+
+/// The header and the footer of a table, and where the rest is. All are
+/// relative to the table.
+struct Repeated {
+    parts: Repeats,
+    header: Option<Fragment>,
+    footer: Option<Fragment>,
+    body: [f32; 2],
+    /// Where the last section ends.
+    end: f32,
+}
+
+impl Repeated {
+    fn new(table: &Fragment, on_pages: bool, room: f32) -> Option<Self> {
+        let parts = Repeats::new(table, on_pages, room)?;
+        let of = |index: Option<usize>| {
+            let mut part = table.children[index?].clone();
+            leave_out(&mut part, [false; 2]);
+            Some(part)
+        };
+        let (header, footer) = (of(parts.header), of(parts.footer));
+        let mut body = [f32::INFINITY, f32::NEG_INFINITY];
+        for (index, child) in table.children.iter().enumerate() {
+            if is_section(child) && ![parts.header, parts.footer].contains(&Some(index)) {
+                body = [body[0].min(child.rect.y), body[1].max(child.rect.y + child.rect.height)];
+            }
+        }
+        let end = footer.as_ref().map_or(body[1], |footer| footer.rect.y + footer.rect.height);
+        Some(Self { parts, header, footer, body, end: end.max(body[1]) })
+    }
+
+    /// How much room to keep in the pieces of a child, and until where.
+    fn room_around(&self, index: usize, child: &Fragment) -> Option<([f32; 2], f32)> {
+        let [above, below] = self.parts.edges;
+        match Some(index) {
+            _ if !is_section(child) => None,
+            index if index == self.parts.header => None,
+            index if index == self.parts.footer => Some(([above, 0.0], self.end)),
+            _ => Some(([above, below], self.body[1])),
+        }
+    }
+}
+
+/// Takes positioned boxes out of a header that it does not contain. `contained`
+/// is whether something contains absolute and fixed ones.
+fn leave_out(fragment: &mut Fragment, contained: [bool; 2]) {
+    let style = &fragment.style;
+    let [absolute, fixed] = contained;
+    let contained = [absolute || style.contains_absolute(), fixed || style.contains_fixed()];
+    if contained == [true; 2] || !has_positioned(fragment) {
+        return;
+    }
+    fragment.children.edit(|children| {
+        children.retain(|child| match position(child) {
+            Position::Absolute => contained[0],
+            Position::Fixed => contained[1],
+            _ => true,
+        });
+        children.iter_mut().for_each(|child| leave_out(child, contained));
+    });
+}
+
+fn position(fragment: &Fragment) -> Position {
+    match &fragment.content {
+        FragmentContent::OutOfFlow(placeholder) => placeholder.node.style.position,
+        _ => fragment.style.position,
+    }
+}
+
+fn has_positioned(fragment: &Fragment) -> bool {
+    fragment.children.iter().any(|child| position(child).leaves_flow() || has_positioned(child))
 }

@@ -9,17 +9,17 @@
 //! that scrolling needs none of the work before.
 
 use crate::snaps::{Area, Snaps};
+use spook_css::hash::FastMap;
 use spook_css::scroll::Overscroll;
 use spook_css::{ComputedStyle, Display, Edges, LengthPercentage, Overflow, Position, Viewport, WritingMode};
 use spook_dom::{Document, NodeId};
 use spook_graphics::Shift;
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Rect};
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How far each box is scrolled. Those that are not shown stay in here.
-pub type Offsets = HashMap<NodeId, [f32; 2]>;
+pub type Offsets = FastMap<NodeId, [f32; 2]>;
 
 /// `[left, top, right, bottom]`
 pub type Bounds = [f32; 4];
@@ -186,9 +186,9 @@ pub struct Sticky {
 #[derive(Default)]
 pub struct Tree {
     pub movers: Vec<Mover>,
-    scrollers: HashMap<usize, u32>,
-    stickies: HashMap<usize, u32>,
-    nodes: HashMap<NodeId, u32>,
+    scrollers: FastMap<usize, u32>,
+    stickies: FastMap<usize, u32>,
+    nodes: FastMap<NodeId, u32>,
     /// The size of the window and how far the page scrolls in it.
     window: [f32; 2],
     pub range: [[f32; 2]; 2],

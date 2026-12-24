@@ -1,6 +1,6 @@
 //! What browsers learn of pages and do with them.
 
-use spook_engine::{FailureKind, Modifiers, Page, Picture, Url, Visit, Wish};
+use spook_engine::{FailureKind, Key, Modifiers, Page, Picture, Url, Visit, Wish};
 use std::path::PathBuf;
 
 /// Files for a test, in a directory of their own.
@@ -218,5 +218,54 @@ fn pages_ask_to_be_printed_and_prepare_for_it() {
     assert_eq!(seen, "beforeprint,afterprint");
     // The page is as it was.
     assert_eq!(page.evaluate("innerWidth + ' ' + matchMedia('print').matches").unwrap(), "400 false");
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn the_user_ticks_a_box_in_a_frame_of_another_origin() {
+    // What is in the frame has an origin of its own, and its tree is closed.
+    let inner = "<body style=margin:0><div id=host></div><script>
+        const root = host.attachShadow({ mode: 'closed' });
+        root.innerHTML = '<label style=\\'position:absolute;left:20px;top:10px;width:200px;height:40px\\'>'
+            + '<input type=checkbox>Tick</label>';
+        const box = root.querySelector('input');
+        const tell = e => parent.postMessage([e.type, e.isTrusted, box.checked, e.target === box].join(), '*');
+        box.onclick = box.onchange = tell;
+        parent.postMessage('ready', '*')</script>";
+    let html = format!(
+        "<body style=margin:0><iframe sandbox=allow-scripts style='position:absolute;left:50px;top:60px;
+            width:300px;height:80px;border:0' srcdoc=\"{inner}\"></iframe>
+        <script>const seen = []; onmessage = e => {{ seen.push(e.data); document.title = seen.join(' ') }}</script>"
+    );
+    let directory = files("tick", &[("page.html", &html)]);
+    let mut page = Page::new(400.0, 300.0);
+    open(&mut page, url(&directory, "page.html"));
+    run(&mut [&mut page], |pages| pages[0].title() == "ready");
+    page.mouse_moved(120.0, 90.0, Modifiers::default());
+    page.click(120.0, 90.0);
+    run(&mut [&mut page], |pages| pages[0].title().contains("change"));
+    assert_eq!(page.title(), "ready click,true,true,true change,true,true,true");
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn clicks_are_real_if_the_user_made_them() {
+    let html = "<body style=margin:0><label id=label style='position:absolute;width:90px;height:20px'>Box
+        <input id=box type=checkbox></label><script>
+        const seen = [];
+        box.onclick = e => seen.push([e.isTrusted, e.pointerType, e.pointerId, e.detail].join(':'))</script>";
+    let directory = files("trust", &[("page.html", html)]);
+    let mut page = Page::new(100.0, 100.0);
+    open(&mut page, url(&directory, "page.html"));
+    page.click(5.0, 5.0);
+    let space = Key { key: " ".into(), code: "Space".into(), ..Key::default() };
+    page.evaluate("box.focus()").unwrap();
+    page.key_pressed(&space);
+    page.key_released(&space);
+    page.evaluate("label.click(); box.click()").unwrap();
+    let seen = page.evaluate("seen.join(' ')").unwrap();
+    let parent = page.evaluate("Object.getPrototypeOf(MouseEvent).name").unwrap();
+    assert_eq!(parent, "UIEvent");
+    assert_eq!(seen, "true:mouse:1:1 true::-1:0 false::-1:0 false::-1:0");
     std::fs::remove_dir_all(directory).unwrap();
 }

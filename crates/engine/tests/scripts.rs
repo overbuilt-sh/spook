@@ -1193,3 +1193,45 @@ fn styles_animate() {
     );
     assert_eq!(page.evaluate("document.querySelector('div').offsetWidth").as_deref(), Ok("5"));
 }
+
+/// Libraries for icons do this because of `<base>`.
+#[test]
+fn icons_are_found_by_the_address_of_the_page() {
+    let mut page = Page::new(100.0, 100.0);
+    let html = "<!doctype html><style>*{margin:0}</style><svg width=20 height=20 style='display:block'>\
+                <use href='https://a.example/x?y#i'/></svg><svg><symbol id=i viewBox='0 0 1 1'><path d='M0 0h1v1H0z'/>";
+    page.load_html(html, Some("https://a.example/x?y#z".parse().unwrap()));
+    page.wait();
+    let mut pixels = vec![0; 100 * 100 * 4];
+    page.render(&mut pixels, 100, 100, 1.0);
+    assert_eq!(pixels[(10 * 100 + 10) * 4..][..4], [0, 0, 0, 255]);
+}
+
+#[test]
+fn mouse_events_are_events_of_the_user_interface() {
+    let mut page = Page::new(100.0, 100.0);
+    page.load_html("<!doctype html><p id=p>a<script>p.onmousedown = p.onclick = e => p.title += [e.detail, e.which]</script>", None);
+    page.wait();
+    page.click(20.0, 20.0);
+    page.click(20.0, 20.0);
+    assert_eq!(
+        page.evaluate("p.title + (MouseEvent.prototype instanceof UIEvent)").as_deref(),
+        Ok("1,11,12,12,1true")
+    );
+}
+
+#[test]
+fn computed_styles_have_counters_and_content() {
+    let mut page = Page::new(100.0, 100.0);
+    page.load_html(
+        "<style>p{counter-reset:a reversed(b) c 3;counter-increment:a;counter-set:none;quotes:'<' '>'}\
+         p::before{content:'x' counter(a) counters(c,'.',upper-roman) no-open-quote}</style><p>",
+        None,
+    );
+    let script = "const p = document.querySelector('p'), s = getComputedStyle(p);\
+        [s.counterReset, s.counterIncrement, s.counterSet, s.quotes, s.content,\
+         getComputedStyle(p, '::before').content, getComputedStyle(document.body).quotes].join('|')";
+    let expected = "a 0 reversed(b) c 3|a 1|none|\"<\" \">\"|normal|\
+        \"x\" counter(a) counters(c, \".\", upper-roman) no-open-quote|auto";
+    assert_eq!(page.evaluate(script).as_deref(), Ok(expected));
+}

@@ -1013,6 +1013,9 @@ impl World {
         let frame = Instant::now();
         self.frame_time.set(frame);
         self.idle.last_frame.set(self.precise_now());
+        for window in self.open_windows().iter().filter(|window| window.autofocus.is_waiting()) {
+            self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::html::autofocus::flush);
+        }
         for window in self.open_windows() {
             if window.has_view_changed() {
                 self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::cssom::media::view_changed);

@@ -128,6 +128,14 @@ pub fn hints(
             }
             "text" if tag == "body" => color(&mut css, "color", value),
             "color" if tag == "font" => color(&mut css, "color", value),
+            "face" if tag == "font" => {
+                let families = value.replace(['{', '}', ';', '\\', '!'], "");
+                write!(css, "font-family:{families};")
+            }
+            "size" if tag == "font" => match font_size(value) {
+                Some(size) => write!(css, "font-size:{size};"),
+                None => Ok(()),
+            },
             "align" => {
                 let value = value.to_ascii_lowercase();
                 match (value.as_str(), tag) {
@@ -200,6 +208,24 @@ fn dimension(value: &str) -> Option<String> {
     let end = value.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(value.len());
     let number: f32 = value[..end].parse().ok()?;
     Some(format!("{number}{}", if value[end..].starts_with('%') { "%" } else { "px" }))
+}
+
+/// <https://html.spec.whatwg.org/multipage/rendering.html#rules-for-parsing-a-legacy-font-size>
+pub fn font_size(value: &str) -> Option<&'static str> {
+    const SIZES: [&str; 7] = ["x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"];
+    let value = value.trim_ascii_start();
+    let (sign, digits) = match value.as_bytes().first()? {
+        b'+' => (1, &value[1..]),
+        b'-' => (-1, &value[1..]),
+        _ => (0, value),
+    };
+    let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+    if end == 0 {
+        return None;
+    }
+    let number = digits[..end].parse::<i64>().unwrap_or(7).min(7);
+    let number = if sign == 0 { number } else { 3 + sign * number };
+    Some(SIZES[number.clamp(1, 7) as usize - 1])
 }
 
 fn color(css: &mut String, property: &str, value: &str) -> std::fmt::Result {

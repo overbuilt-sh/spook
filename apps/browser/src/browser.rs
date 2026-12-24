@@ -18,7 +18,7 @@ use crate::ui::menu::Menu;
 use crate::ui::{
     Html, Panel, Screen, Theme, downloads, escape, find, header, icon, icons, screens, strip, suggestions,
 };
-use spook_engine::{Download, FileRequest, Key, Modifiers, MouseCursor, Page, Url, source_of};
+use spook_engine::{Clip, Download, FileRequest, Key, Modifiers, MouseCursor, Page, Url, source_of};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -129,7 +129,7 @@ pub enum Effect {
     Quit,
     Minimize,
     FullScreen,
-    Copy(String),
+    Copy(Clip),
     Paste,
     /// Tells the system where text is typed, for the window of an input method.
     CaretAt([f32; 4]),
@@ -664,7 +664,7 @@ impl Browser {
                 }
             }
             Command::Open(url, is_in_front) => self.open(url, Some(active), is_in_front),
-            Command::CopyText(text) => self.effects.push(Effect::Copy(text)),
+            Command::CopyText(text) => self.effects.push(Effect::Copy(text.into())),
             Command::ShowBlocked => self.open_blocked_menu(),
             Command::Menu => self.open_menu(),
             Command::Quit => self.effects.push(Effect::Quit),
@@ -787,13 +787,13 @@ impl Browser {
         }
     }
 
-    /// Text from the clipboard, or from an input method.
-    pub fn insert(&mut self, text: &str) {
+    /// Something from the clipboard.
+    pub fn paste(&mut self, clip: Clip) {
         if let Some(Typing { edit, .. }) = &mut self.typing {
-            edit.insert(text.trim_matches(['\n', '\r', '\t']));
+            edit.insert(clip.text.trim_matches(['\n', '\r', '\t']));
             self.text_changed(false);
         } else if self.shows_page() {
-            self.send(Order::Insert(self.id, text.to_owned()));
+            self.send(Order::Paste(self.id, clip));
         }
     }
 
