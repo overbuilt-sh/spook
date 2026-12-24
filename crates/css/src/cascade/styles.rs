@@ -274,6 +274,8 @@ pub struct Styles {
     substitutions: Substitutions,
     /// Whether the media queries of each rule match.
     active: Vec<bool>,
+    /// The same with the rules for something new, if there are any.
+    starting: Option<Vec<bool>>,
     viewport: Option<Viewport>,
     fonts: u64,
     /// The margins that the frame around the document asks for.
@@ -354,7 +356,7 @@ impl Styles {
         self.substitutions.trim();
         (self.viewport, self.fonts, self.margins) = (Some(viewport), fonts, margins);
         if is_new || is_moved || has_news {
-            self.active = engine.active(viewport);
+            (self.active, self.starting) = (engine.active(viewport), engine.starting(viewport));
         }
         let mut result = Changes::default();
         match changes {
@@ -559,6 +561,36 @@ impl Styles {
     ) -> Option<Rc<ComputedStyle>> {
         let effects = Effects { own, parts: Vec::new() };
         self.computed_instead(document, node, None, &[(node, effects)].into_iter().collect(), units)
+    }
+
+    /// What an element that is new changes from, if there are rules for that:
+    /// <https://drafts.csswg.org/css-transitions-2/#starting-style>
+    pub fn starting(&self, input: &StyleInput, node: NodeId) -> Option<Rc<ComputedStyle>> {
+        let (active, entry) = (self.starting.as_deref()?, self.map.entry(node)?);
+        let StyleInput { engine, document, root, container, viewport, units, .. } = *input;
+        let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
+        let (shared, effects) = (Shared::default(), FastMap::default());
+        let context = Context {
+            document: &Tree::with(document, known),
+            container: container.and_then(|container| document.element(container)),
+            viewport,
+            active,
+            substitutions: &self.substitutions,
+            units,
+            shared: &shared,
+            effects: &effects,
+            containers: &self.containers,
+            instead: None,
+        };
+        let matches = engine.find((&context, &self.map), node, document.element(node)?, self.facts_of(node)?);
+        if matches == *entry.matches {
+            return None;
+        }
+        let initial = Rc::default();
+        let parent = document.flat_parent(node).filter(|parent| *parent != root);
+        let parent = parent.map_or(Some(&initial), |parent| self.map.get(&parent))?;
+        let top = self.top.filter(|top| *top != node).and_then(|top| self.map.get(&top));
+        Some(engine.compute((&context, &self.map), node, &matches.into(), parent, top.map(|top| &**top)).0)
     }
 
     fn computed_instead(

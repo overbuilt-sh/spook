@@ -27,6 +27,7 @@ pub enum RuleKind {
     /// `@layer a, b;`
     LayerStatement,
     Scope,
+    StartingStyle,
     FontFace,
     CounterStyle,
     FontPaletteValues,
@@ -213,6 +214,7 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
                 (RuleKind::Container, write_queries(prelude))
             }
             "layer" => (RuleKind::Layer, text),
+            "starting-style" if prelude.is_empty() => (RuleKind::StartingStyle, text),
             "scope" => (RuleKind::Scope, write_scope(prelude, around)?),
             "font-face"
             | "counter-style"
@@ -237,7 +239,11 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
         let mut found = rule(kind, prelude);
         match kind {
             RuleKind::Keyframes => found.rules = read_keyframes(block),
-            RuleKind::Media | RuleKind::Supports | RuleKind::Container | RuleKind::Layer => {
+            RuleKind::Media
+            | RuleKind::Supports
+            | RuleKind::Container
+            | RuleKind::Layer
+            | RuleKind::StartingStyle => {
                 let (declarations, rules) = read_block(block, &Around { depth, ..around.clone() });
                 if !declarations.is_empty() {
                     found.rules.push(nested(declarations));
@@ -742,6 +748,7 @@ pub fn write_rule(
         RuleKind::Container => "@container",
         RuleKind::Layer => "@layer",
         RuleKind::Scope => "@scope",
+        RuleKind::StartingStyle => "@starting-style",
         RuleKind::FontFace => "@font-face",
         RuleKind::CounterStyle => "@counter-style",
         RuleKind::FontPaletteValues => "@font-palette-values",
@@ -771,6 +778,7 @@ pub fn write_rule(
             | RuleKind::Container
             | RuleKind::Layer
             | RuleKind::Scope
+            | RuleKind::StartingStyle
             | RuleKind::Keyframes
     );
     if !is_group && rules.is_empty() {

@@ -142,8 +142,15 @@ struct IndexedRule {
     layer: u32,
     /// Its place among those of its tree.
     order: usize,
+    is_starting: bool,
     /// Whether its style sheet is gone.
     is_dead: bool,
+}
+
+impl IndexedRule {
+    fn applies(&self, viewport: Viewport) -> bool {
+        !self.is_dead && self.media.iter().all(|media| media.matches(viewport))
+    }
 }
 
 /// Matches rules against a document.
@@ -464,7 +471,13 @@ impl StyleEngine {
 
     /// Whether the media queries of each rule match.
     pub(super) fn active(&self, viewport: Viewport) -> Vec<bool> {
-        self.rules.iter().map(|r| !r.is_dead && r.media.iter().all(|m| m.matches(viewport))).collect()
+        self.rules.iter().map(|rule| !rule.is_starting && rule.applies(viewport)).collect()
+    }
+
+    /// The same along with those for something new, if there are any.
+    pub(super) fn starting(&self, viewport: Viewport) -> Option<Vec<bool>> {
+        let has_any = self.rules.iter().any(|rule| rule.is_starting && rule.applies(viewport));
+        has_any.then(|| self.rules.iter().map(|rule| rule.applies(viewport)).collect())
     }
 
     /// The rules that match an element, and those for its pseudo-elements.

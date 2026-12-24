@@ -82,7 +82,11 @@ impl Motion {
         };
         let mut restyle = |node, before: Option<&Rc<ComputedStyle>>, after: &Rc<ComputedStyle>| {
             let find = |name: &str| input.engine.keyframes(document, node, name, input.viewport);
-            animations.restyle(node, before, Some(after), is_hidden(node), &find);
+            let is_hidden = is_hidden(node);
+            // What was not there before can still change from something.
+            let is_new = before.is_none_or(|before| is_none(before)) && !is_none(after) && !is_hidden;
+            let start = if is_new { styles.starting(input, node) } else { None };
+            animations.restyle(node, start.as_ref().or(before), Some(after), is_hidden, &find);
         };
         for moving in moving {
             restyle(moving.node, moving.before.as_ref(), &moving.after);
@@ -101,5 +105,46 @@ impl Motion {
             changes.extend(styles.update(input));
         }
         changes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Page;
+
+    /// The opacity of `#t` right after a script ran.
+    fn opacity(page: &mut Page, script: &str) -> f32 {
+        page.evaluate(&format!("{script}; getComputedStyle(t).opacity")).unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn new_elements_have_a_start() {
+        let mut page = Page::new(100.0, 100.0);
+        let html = "<!doctype html><style>
+            #t { transition: opacity 100s; opacity: 0.9 }
+            @starting-style { #t { opacity: 0.1 } .late { opacity: 0.2 } }
+            .nested { @starting-style { opacity: 0.3 } }
+            #t.late2 { opacity: 0.8 }
+            </style><body><script></script>";
+        page.load_html(html, None);
+        page.wait();
+        let near = |a: f32, b: f32| (a - b).abs() < 0.05;
+        // It starts there when it comes and when it shows.
+        let made = opacity(&mut page, "t = document.createElement('p'); t.id = 't'; document.body.append(t)");
+        assert!(near(made, 0.1), "{made}");
+        let hidden = opacity(&mut page, "t.style.display = 'none'");
+        assert!(near(hidden, 0.9), "{hidden}");
+        let shown = opacity(&mut page, "t.style.display = ''");
+        assert!(near(shown, 0.1), "{shown}");
+        // So does what is in something that shows.
+        let around = opacity(
+            &mut page,
+            "document.body.style.display = 'none'; t.offsetWidth; document.body.style.display = ''",
+        );
+        assert!(near(around, 0.1), "{around}");
+        // It does not matter for what is there already.
+        opacity(&mut page, "t.style.transition = 'none'");
+        let there = opacity(&mut page, "t.style.transition = ''; t.className = 'late'");
+        assert!(near(there, 0.9), "{there}");
     }
 }
