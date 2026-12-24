@@ -369,16 +369,32 @@ impl View {
 
     /// The size of the window, or of the box that shows this.
     pub fn current_viewport(&self) -> Viewport {
+        #[cfg(test)]
+        tests::ASKED.set(tests::ASKED.get() + 1);
         let Some((around, container)) = &self.around else { return self.viewport.get() };
-        let area = around.upgrade().and_then(|around| around.content_area(*container));
+        let around = around.upgrade();
+        // This asks the same of what is around that. Doing it more than once for
+        // each document would double the work with each one inside of another,
+        // so everything else only reads what is up to date now.
+        let laid = around.as_ref().map(|around| around.laid());
+        let style = around.as_ref().and_then(|around| around.styles.borrow().map().get(container).cloned());
+        let area = match (&around, &laid, &style) {
+            (Some(around), Some(laid), Some(style)) => around.area_in(laid, *container, style),
+            _ => None,
+        };
         let [_, _, width, height] = area.unwrap_or_default();
         // Frames follow what is around them, not the user.
-        let style = around.upgrade().and_then(|around| around.style_of(*container));
         let dark = style.is_some_and(|style| style.dark);
-        let outer = around.upgrade().map(|around| around.current_viewport());
+        let outer = around.map(|around| around.styled_viewport());
         let paper = outer.and_then(|outer| outer.paper).map(|_| [width, height]);
         let less_motion = outer.is_some_and(|outer| outer.less_motion);
         Viewport { width, height, dark, paper, less_motion }
+    }
+
+    /// The viewport that the styles are for, which is the current one right
+    /// after they were brought up to date.
+    fn styled_viewport(&self) -> Viewport {
+        self.basis.get().map_or_else(|| self.current_viewport(), |basis| basis.viewport)
     }
 
     /// The element of another document that shows this one.
@@ -389,8 +405,12 @@ impl View {
     /// The content box of an element, relative to the viewport.
     fn content_area(&self, node: NodeId) -> Option<[f32; 4]> {
         let laid = self.laid();
+        let style = self.styles.borrow().map().get(&node).cloned()?;
+        self.area_in(&laid, node, &style)
+    }
+
+    fn area_in(&self, laid: &Laid, node: NodeId, style: &ComputedStyle) -> Option<[f32; 4]> {
         let place = laid.place(&self.document.borrow(), node)?;
-        let style = self.style_of(node)?;
         let padding = &style.padding;
         let resolve = |length: &LengthPercentage| length.resolve(place.around);
         let [left, top] =
@@ -844,6 +864,7 @@ impl View {
 
     fn lay_out(&self, is_shown: bool) -> Rc<Laid> {
         self.update_styles();
+        let viewport = self.styled_viewport();
         let images = self.images.borrow().generation;
         let mut pending = self.pending.borrow_mut();
         pending.pictures = self.seen_images.get() != images;
@@ -876,7 +897,7 @@ impl View {
                 root: self.root,
                 styles: styles.map(),
                 counter_styles: &self.counter_styles.borrow(),
-                viewport: self.current_viewport(),
+                viewport,
                 sources: Sources { shaper: &*self.fonts, pictures: &sizes, foreign: &foreign, draw: &draw },
             };
             if let Some(laid) = &*self.laid.borrow()
@@ -909,7 +930,7 @@ impl View {
                 return same;
             }
         };
-        let laid = Laid::new(document, tree, self.current_viewport());
+        let laid = Laid::new(document, tree, viewport);
         if !laid.is_print {
             self.stay(&laid);
             self.scroll.set(clamp(self.scroll.get(), laid.movers.range));
@@ -2691,5 +2712,53 @@ impl Embedder for View {
 
     fn history_length(&self) -> usize {
         self.history.get().0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Page;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How often a document was asked for its viewport.
+        pub static ASKED: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// How often that is to draw this many frames in each other, and to draw
+    /// them again when the outermost has another size.
+    fn asked(frames: usize) -> [u64; 2] {
+        let mut page = Page::new(800.0, 600.0);
+        page.load_html("<body><script>1</script>", None);
+        page.wait();
+        let nest = format!(
+            "let inner = document;
+            for (let i = 0; i < {frames}; i++) {{
+                const frame = inner.createElement('iframe');
+                inner.body.append(frame);
+                inner = frame.contentDocument;
+            }}
+            inner.body.append('x')"
+        );
+        page.evaluate(&nest).unwrap();
+        ["1", "document.querySelector('iframe').style.width = '200px'"].map(|script| {
+            page.evaluate(script).unwrap();
+            let before = ASKED.get();
+            page.scene(1.0);
+            ASKED.get() - before
+        })
+    }
+
+    #[test]
+    fn frames_in_frames_are_not_asked_again_and_again() {
+        // Each document may ask all around it, and that for each drawing, but
+        // the work must not double with every frame.
+        let mut before = asked(4);
+        for frames in [8, 16] {
+            let now = asked(frames);
+            println!("{now:?} times for {frames} frames, {before:?} for half of them");
+            assert!(now.iter().zip(before).all(|(now, before)| *now <= before * 8));
+            before = now;
+        }
     }
 }

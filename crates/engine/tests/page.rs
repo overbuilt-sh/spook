@@ -1939,3 +1939,42 @@ fn pictures_of_the_same_size_change_no_boxes() {
 }
 
 const SVG: &str = "200 OK\r\nContent-Type: image/svg+xml";
+
+/// Scripts can ask in between for what the next change makes different.
+#[test]
+fn frames_in_frames_know_their_size_at_once() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<style>body { margin: 0; height: 900px } iframe { border: 0; width: 50%; height: 50% }</style>
+        <iframe id=a style='position: absolute; top: 100px; height: 200px'></iframe><script>
+        const style = '<style>body { margin: 0 } iframe { border: 0; width: 50%; height: 50px }';
+        a.contentDocument.body.innerHTML = style + '</style><iframe></iframe>';
+        const b = a.contentDocument.querySelector('iframe');
+        b.contentDocument.body.innerHTML = style + ' p { width: 50vw } @media (min-width: 80px) { p { height: 7px } }</style><p></p>';
+        const p = b.contentDocument.querySelector('p');
+        const all = () => [a.contentWindow.innerWidth, b.contentWindow.innerWidth, p.offsetWidth,
+            p.offsetHeight, b.contentWindow.matchMedia('(min-width: 80px)').matches].join();
+        </script>",
+        None,
+    );
+    page.wait();
+    let mut ask = |script: &str| page.evaluate(script).unwrap();
+    assert_eq!(ask("all()"), "200,100,50,7,true");
+    // The outer frame, the inner one, a rule, and a frame that is gone for a moment.
+    let changes = "[() => a.style.width = '100px', () => b.style.width = '90px', () => b.style.width = '',
+        () => a.style.width = '', () => a.style.padding = '0 10px', () => a.style.padding = '',
+        () => a.style.display = 'none', () => a.style.display = ''].map(change => (change(), all())).join(' ')";
+    assert_eq!(
+        ask(changes),
+        "100,50,25,0,false 100,90,45,7,true 100,50,25,0,false 200,100,50,7,true \
+         200,100,50,7,true 200,100,50,7,true 0,0,0,0,false 200,100,50,7,true"
+    );
+    // Scrolling moves frames, but does not resize them.
+    assert_eq!(ask("scrollTo(0, 60); a.getBoundingClientRect().top + ',' + all()"), "40,200,100,50,7,true");
+    // The window, also as it is when zoomed.
+    page.resize(200.0, 150.0);
+    assert_eq!(page.evaluate("all()").unwrap(), "100,50,25,0,false");
+    page.set_scale(2.0);
+    page.resize(400.0, 300.0);
+    assert_eq!(page.evaluate("all()").unwrap(), "200,100,50,7,true");
+}
