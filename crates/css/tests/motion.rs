@@ -76,6 +76,7 @@ fn view_transition_names_and_classes() {
          p { view-transition-class: inherit }",
         "<div><p></p></div>",
     );
+    assert_eq!(page.text("html", "view-transition-name"), "root");
     assert_eq!(page.text("div", "view-transition-name"), "Hero");
     assert_eq!(page.text("p", "view-transition-name"), "none");
     assert_eq!(page.text("p", "view-transition-class"), "Card large");

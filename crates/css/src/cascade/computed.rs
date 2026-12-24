@@ -312,6 +312,10 @@ struct Shared {
 }
 
 thread_local! {
+    static ROOT_CONTENT: Rc<GeneratedStyle> = Rc::new(GeneratedStyle {
+        view_name: Some("root".into()),
+        ..GeneratedStyle::default()
+    });
     static SHARED: Shared = Shared {
         font_family: Rc::new([FontFamily::Serif]),
         custom: CustomProperties::default(),
@@ -1391,7 +1395,13 @@ impl ComputedStyle {
             (Longhand::Quotes, Value::Quotes(quotes)) => self.quotes = quotes.clone(),
             (Longhand::Content, Value::Content(content)) => self.generated_mut().content = content.clone(),
             (Longhand::ViewTransitionName, Value::ViewNames(names)) => {
-                self.generated_mut().view_name = names.first().cloned();
+                if names.first().is_some_and(|name| &**name == "root")
+                    && SHARED.with(|shared| Rc::ptr_eq(&self.generated, &shared.generated))
+                {
+                    self.generated = ROOT_CONTENT.with(Rc::clone);
+                } else {
+                    self.generated_mut().view_name = names.first().cloned();
+                }
             }
             (Longhand::ViewTransitionClass, Value::ViewNames(names)) => {
                 self.generated_mut().view_classes = (!names.is_empty()).then(|| names.clone());
