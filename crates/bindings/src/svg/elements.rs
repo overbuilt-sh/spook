@@ -7,7 +7,7 @@ use super::{path, queries, smil, values};
 use crate::cssom::sheets;
 use crate::html::elements::{COMMON, CROSS_ORIGIN, LINK_PARTS, REFERRER_POLICY, REL_LIST};
 use crate::html::handlers;
-use crate::webidl::Member::{self, Animated, Attr, Const, Get, Method, Reflect};
+use crate::webidl::Member::{self, Animated, Async, Attr, Const, Get, Method, Reflect};
 use crate::webidl::Reflect::{Bool, Str};
 use crate::webidl::{Interface, interface};
 use spook_js::Value;
@@ -360,6 +360,7 @@ pub const IMAGE: Interface = interface("SVGImageElement")
         ),
         CROSS_ORIGIN,
         REFERRER_POLICY,
+        Async("decode", 0, crate::html::loads::decode),
     ])
     .mixins(&[HREF]);
 pub const FOREIGN_OBJECT: Interface =

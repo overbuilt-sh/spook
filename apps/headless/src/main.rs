@@ -10,7 +10,20 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::time::{Duration, Instant};
 
+/// Pages with deep trees need more than the main thread has.
+const STACK: usize = 256 << 20;
+
 fn main() -> Result<(), Box<dyn Error>> {
+    let work = || run().map_err(|error| error.to_string());
+    let thread = std::thread::Builder::new().name("page".into()).stack_size(STACK).spawn(work)?;
+    match thread.join() {
+        Ok(result) => Ok(result?),
+        // The thread told about it already.
+        Err(_) => std::process::exit(101),
+    }
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
     #[cfg(feature = "replay")]
     if let Some(path) = std::env::var_os("SPOOK_TRUST_ONLY") {
         spook_engine::trust_only(&std::fs::read(path)?, Vec::new());

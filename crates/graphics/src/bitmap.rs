@@ -1,4 +1,5 @@
-use image::{ImageReader, Limits};
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use std::io::Cursor;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tiny_skia::{
@@ -30,7 +31,8 @@ struct Scaled {
 
 impl Bitmap {
     /// Decodes PNG, JPEG, GIF, WebP, BMP or ICO, going by the content. Of an
-    /// animation, only the first frame is kept.
+    /// animation, only the first frame is kept. Photos are turned the way that
+    /// the camera says.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
         let mut limits = Limits::default();
@@ -38,7 +40,11 @@ impl Bitmap {
         limits.max_image_height = Some(MAX_SIDE);
         limits.max_alloc = Some(MAX_BYTES);
         reader.limits(limits);
-        let picture = reader.decode().ok()?.into_rgba8();
+        let mut decoder = reader.into_decoder().ok()?;
+        let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+        let mut picture = DynamicImage::from_decoder(decoder).ok()?;
+        picture.apply_orientation(orientation);
+        let picture = picture.into_rgba8();
         let size = IntSize::from_wh(picture.width(), picture.height())?;
         let mut pixels = picture.into_raw();
         for pixel in pixels.as_chunks_mut::<4>().0 {
@@ -155,4 +161,24 @@ fn half(picture: &Pixmap) -> Option<Pixmap> {
         *pixel = PremultipliedColorU8::from_rgba(red, green, blue, alpha).unwrap_or(*pixel);
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+
+    #[test]
+    fn photos_are_turned_the_way_the_camera_says() {
+        let mut file = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut file, 100);
+        encoder.encode(&[200; 32 * 16], 32, 16, ExtendedColorType::L8).unwrap();
+        let sizes = |bytes: &[u8]| Bitmap::decode(bytes).map(|bitmap| (bitmap.width(), bitmap.height()));
+        assert_eq!(sizes(&file), Some((32.0, 16.0)));
+        // A list with one entry: the orientation, as one short number.
+        let list = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        let head = [&[0xff, 0xe1, 0, list.len() as u8 + 2], &list[..]].concat();
+        file.splice(2..2, head);
+        assert_eq!(sizes(&file), Some((16.0, 32.0)));
+    }
 }

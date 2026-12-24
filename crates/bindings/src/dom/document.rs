@@ -557,7 +557,12 @@ pub const DOCUMENT: Interface = interface("Document")
         Handler("onvisibilitychange"),
         Handler("onselectionchange"),
     ])
-    .mixins(&[parent_node::PARENT_NODE, parent_node::BY_ID, handlers::GLOBAL_HANDLERS])
+    .mixins(&[
+        parent_node::PARENT_NODE,
+        parent_node::BY_ID,
+        handlers::GLOBAL_HANDLERS,
+        crate::html::storage_access::MEMBERS,
+    ])
     .unscopable(&["append", "fullscreen", "prepend", "replaceChildren"]);
 
 /// Commands are for HTML documents only.

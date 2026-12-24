@@ -90,6 +90,16 @@ pub enum FontUnit {
 /// Reads a length in a media query, where only the initial font size and no
 /// element is known.
 pub fn media_length(cursor: &mut Cursor) -> Option<f32> {
+    let mut ahead = *cursor;
+    if let Some(length) = length_in(&mut ahead, [0.0; 2]) {
+        *cursor = ahead;
+        return Some(calc::finite(length));
+    }
+    calc::parse_number(cursor).filter(|number| *number == 0.0)
+}
+
+/// The same in a view of some size. It may not be finite.
+pub(crate) fn length_in(cursor: &mut Cursor, [width, height]: [f32; 2]) -> Option<f32> {
     let absolute = |length: &Length| match *length {
         Length::Px(n) => n,
         Length::Em(n) | Length::Rem(n) => n * 16.0,
@@ -101,10 +111,14 @@ pub fn media_length(cursor: &mut Cursor) -> Option<f32> {
                 FontUnit::Script | FontUnit::InnerScript => 1.0,
             }
         }
-        _ => 0.0,
+        Length::Vw(n) | Length::Vi(n) => n / 100.0 * width,
+        Length::Vh(n) | Length::Vb(n) => n / 100.0 * height,
+        Length::Vmin(n) => n / 100.0 * width.min(height),
+        Length::Vmax(n) => n / 100.0 * width.max(height),
+        Length::Percent(_) | Length::Calc(_) => 0.0,
     };
     Some(match property::length(cursor)? {
-        Length::Calc(calc) => calc.evaluate(&absolute),
+        Length::Calc(calc) => calc.compute(&absolute),
         Length::Percent(_) => return None,
         length => absolute(&length),
     })

@@ -1,6 +1,7 @@
 //! `navigator.permissions`: <https://w3c.github.io/permissions/>. Little here
 //! needs a permission yet, and what does not exist is denied.
 
+use super::storage_access;
 use crate::webidl::Member::{Async, Get, Handler};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::JsResult;
@@ -45,6 +46,7 @@ fn query(cx: &mut Cx) -> JsResult {
         "clipboard-write" => "granted",
         // What the user said before is up to the host.
         "clipboard-read" => "prompt",
+        "storage-access" if storage_access::may_ask(cx, &cx.window()) => "granted",
         name if NAMES.contains(&name) => "denied",
         _ => return cx.type_error("There is no permission with this name"),
     };

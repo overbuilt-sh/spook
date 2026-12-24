@@ -4,8 +4,11 @@
 use crate::link_header;
 use crate::loader::resolve;
 use crate::network::Network;
+use crate::responsive;
 use crate::sheets;
-use spook_bindings::{Connect, PictureSource, credentials, nonce_of, preload_request, read_meta};
+use spook_bindings::{
+    Connect, PictureSource, credentials, is_for_image, nonce_of, preload_request, read_meta,
+};
 use spook_dom::{Document, Element, NodeId};
 use spook_html::{Options, Parser, Step};
 use spook_net::policies::{Destination, Policies, ReferrerPolicy};
@@ -150,12 +153,21 @@ impl Lookahead {
                 self.script(element, "src", is_module);
             }
             "img" => {
-                let is_lazy = element.attr("loading").is_some_and(|l| l.eq_ignore_ascii_case("lazy"));
-                let source = element.attr("src").filter(|source| !source.trim().is_empty() && !is_lazy);
-                let Some(url) = source.and_then(|source| self.resolve(source)) else { return };
+                let is_lazy = responsive::is_lazy(element);
+                let has_choice = responsive::has_choice(document, node, element);
+                let choice = match self.network.screen {
+                    _ if is_lazy => None,
+                    Some(screen) => responsive::choose(document, node, screen, None),
+                    // Only the page knows then.
+                    None if has_choice => None,
+                    None => responsive::plain(element),
+                };
+                let Some(choice) = choice else { return };
+                let Some(url) = self.resolve(&choice.address) else { return };
                 self.images += 1;
                 if self.images <= MAX_IMAGES {
-                    self.start(PictureSource::of(element, url.clone()).request(self.network.request(url)));
+                    let source = PictureSource::chosen(element, url.clone(), &choice);
+                    self.start(source.request(self.network.request(url)));
                 }
             }
             _ => {}
@@ -165,7 +177,16 @@ impl Lookahead {
     fn link(&mut self, element: &Element) {
         let rel = element.attr("rel").unwrap_or("").to_ascii_lowercase();
         let has = |word: &str| rel.split_ascii_whitespace().any(|own| own == word);
-        let Some(url) = element.attr("href").and_then(|href| self.resolve(href)) else { return };
+        let set = element.attr("imagesrcset").filter(|_| has("preload") && is_for_image(element));
+        let choice = match (set, self.network.screen) {
+            (Some(set), Some(screen)) => {
+                let sizes = element.attr("imagesizes").unwrap_or("");
+                responsive::choose_set(set, sizes, element.attr("href"), screen).map(|choice| choice.address)
+            }
+            (Some(_), None) => return,
+            (None, _) => element.attr("href").map(str::to_owned),
+        };
+        let Some(url) = choice.and_then(|address| self.resolve(&address)) else { return };
         if sheets::is_external(element) {
             let cors = element.attr("crossorigin").map(credentials);
             self.start(self.request(element, url, Destination::Style, cors));
@@ -237,13 +258,14 @@ impl Lookahead {
 
 /// Whether an element could run a script without the user, plays something,
 /// shows another document, which may do so, goes elsewhere after a while, takes
-/// the focus, or has rules that only the page's thread follows.
+/// the focus, or has rules or pictures that only the page's thread follows.
 fn may_run(element: &Element) -> bool {
     let has_rules =
         || element.attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("speculationrules"));
     (element.name == "script" && (is_script(element) || has_rules()))
         || matches!(element.name.as_str(), "iframe" | "frame" | "audio" | "video")
         || element.attr("autofocus").is_some()
+        || responsive::is_lazy(element)
         || element.attr("http-equiv").is_some_and(|v| v.eq_ignore_ascii_case("refresh"))
         || element.attributes.iter().any(|a| a.name.starts_with("on") && !a.value.trim().is_empty())
 }

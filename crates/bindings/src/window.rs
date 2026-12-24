@@ -187,11 +187,20 @@ impl Window {
         }
     }
 
-    /// Whether the view was resized and scrolled since this was last asked.
-    pub fn take_view_change(&self) -> (bool, bool) {
+    /// Changes count from now on, if not before.
+    pub fn watch_view(&self) {
+        if self.seen.get().is_none() {
+            self.seen.set(Some(self.view_state()));
+        }
+    }
+
+    /// Whether the view was resized and scrolled since this was last asked, and
+    /// whether pictures may be chosen differently.
+    pub fn take_view_change(&self) -> (bool, bool, bool) {
         let now = self.view_state();
         let before = self.seen.replace(Some(now)).unwrap_or(now);
-        (before.0 != now.0, before.1 != now.1)
+        let is_other = (before.0, before.2, before.3) != (now.0, now.2, now.3);
+        (before.0 != now.0, before.1 != now.1, is_other)
     }
 }
 

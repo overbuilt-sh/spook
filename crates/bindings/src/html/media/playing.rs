@@ -3,10 +3,10 @@
 //! threads reads and decodes. This asks for files, and tells scripts.
 
 use super::Failure as Error;
+use crate::cssom::observers;
 use crate::dom::{events, mutation};
-use crate::embedder::Rect;
 use crate::embedder::{Destination, Mode, Request, credentials};
-use crate::html::policy;
+use crate::html::{loads, policy};
 use crate::post::Rest;
 use crate::streams::{new_promise, queue_microtask, reject, resolve};
 use crate::webidl::Cx;
@@ -79,6 +79,8 @@ pub struct Media {
     /// Whether it waits until it is near to what the user sees.
     is_lazy: Cell<bool>,
     is_near: Cell<bool>,
+    /// The layouts and scroll positions that it was looked at in.
+    seen: Cell<Option<[[u64; 2]; 2]>>,
     /// Counts what was loaded. News about what came before does not matter.
     run: Cell<u64>,
     player: RefCell<Option<Arc<Player>>>,
@@ -285,6 +287,7 @@ pub fn media(cx: &mut Cx, node: NodeId) -> JsResult<Rc<Media>> {
         wants_source: Cell::new(false),
         is_lazy: Cell::new(false),
         is_near: Cell::new(false),
+        seen: Cell::new(None),
         run: Cell::new(0),
         player: RefCell::default(),
         file: RefCell::default(),
@@ -533,20 +536,15 @@ fn wake(cx: &mut Cx, media: &Rc<Media>) {
 
 /// Wakes those that are near to what the user sees, once layout is up to date.
 pub fn look(cx: &mut Cx) {
-    /// How far away that is, so that they have started once they are seen.
-    const NEAR: f64 = 1000.0;
     let all: Vec<_> =
         cx.world.players.0.borrow().values().filter(|media| media.is_lazy.get()).cloned().collect();
     for media in all {
-        if !crate::html::is_shown(cx, media.node) {
-            continue;
-        }
-        let view = cx.view_of(media.node);
-        let [width, height] = view.viewport();
-        let is_near = |at: Rect| {
-            at.x < width + NEAR && at.x + at.width > -NEAR && at.y < height + NEAR && at.y + at.height > -NEAR
-        };
-        if view.boxes(media.node).into_iter().any(is_near) {
+        let around =
+            cx.world.window_for(media.node).and_then(|window| window.navigable.around().last()?.window());
+        // A frame may move together with what is around it.
+        let around = around.map_or([0; 2], |top| top.view.layout_number());
+        let seen = Some([cx.view_of(media.node).layout_number(), around]);
+        if media.seen.replace(seen) != seen && observers::is_near(cx, media.node, loads::NEAR) {
             let realm = media.realm;
             cx.in_realm(realm, |cx| wake(cx, &media));
         }
@@ -556,6 +554,7 @@ pub fn look(cx: &mut Cx) {
 fn select_now(cx: &mut Cx, media: &Rc<Media>) {
     if may_wait(cx, media) {
         media.is_lazy.set(true);
+        media.seen.set(None);
         media.delays_load.set(false);
         return;
     }

@@ -2,6 +2,7 @@
 //! <https://dom.spec.whatwg.org/#mutation-algorithms>
 
 use super::{observer, text};
+use crate::html::loads;
 use crate::webidl::Cx;
 use spook_dom::{Attribute, Namespace, NodeData, NodeId};
 use spook_js::JsResult;
@@ -139,6 +140,7 @@ pub fn insert(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<NodeId>,
     }
     crate::html::children_changed(cx, parent);
     let connected = cx.world.document.borrow().is_connected(parent);
+    loads::offers_moved(cx, parent, &nodes, None);
     if connected {
         let inserted: Vec<NodeId> = {
             let document = cx.world.document.borrow();
@@ -175,6 +177,9 @@ pub fn adopt(cx: &mut Cx, node: NodeId, target: NodeId) {
     for id in all {
         cx.world.document.borrow_mut().set_owner(id, new);
         crate::html::custom_elements::adopted(cx, id, old, new);
+        if crate::html::html_name(cx, id) == "img" {
+            loads::image_changed(cx, id);
+        }
     }
 }
 
@@ -207,6 +212,7 @@ pub fn remove(cx: &mut Cx, node: NodeId, records: bool) {
         observer::queue_tree_record(cx, parent, &[], &[node], previous, next);
     }
     crate::html::children_changed(cx, parent);
+    loads::offers_moved(cx, parent, &[node], next);
 }
 
 /// <https://dom.spec.whatwg.org/#concept-node-replace>

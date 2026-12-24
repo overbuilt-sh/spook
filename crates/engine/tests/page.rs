@@ -1288,6 +1288,27 @@ fn round_corners_let_the_mouse_through() {
 }
 
 #[test]
+fn corners_rounder_than_there_is_room_can_be_clicked() {
+    let mut page = Page::new(200.0, 200.0);
+    for radius in ["9999px", "1e30px", "50% / 20px", "20px"] {
+        let html = format!(
+            "<style>body {{ margin: 0 }} a {{ display: block; width: 120px; height: 40px;
+            border-radius: {radius} }}</style><a id=a onclick=\"document.title = 'yes'\"></a>"
+        );
+        page.load_html(&html, None);
+        // Pages with scripts are not there at once.
+        page.wait();
+        for x in [15.0, 60.0, 105.0] {
+            assert_eq!(page.element_id_at(x, 20.0).as_deref(), Some("a"), "{radius} at {x}");
+        }
+        assert_ne!(page.element_id_at(1.0, 1.0).as_deref(), Some("a"), "{radius}");
+        page.mouse_pressed(60.0, 20.0, 0, Modifiers::default());
+        page.mouse_released(60.0, 20.0, 0, Modifiers::default());
+        assert_eq!(page.evaluate("document.title").unwrap(), "yes", "{radius}");
+    }
+}
+
+#[test]
 fn padding_and_empty_tracks_count_for_scrolling() {
     let mut page = Page::new(200.0, 200.0);
     page.load_html(
@@ -1918,3 +1939,79 @@ fn pictures_of_the_same_size_change_no_boxes() {
 }
 
 const SVG: &str = "200 OK\r\nContent-Type: image/svg+xml";
+
+/// Scripts can ask in between for what the next change makes different.
+#[test]
+fn frames_in_frames_know_their_size_at_once() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<style>body { margin: 0; height: 900px } iframe { border: 0; width: 50%; height: 50% }</style>
+        <iframe id=a style='position: absolute; top: 100px; height: 200px'></iframe><script>
+        const style = '<style>body { margin: 0 } iframe { border: 0; width: 50%; height: 50px }';
+        a.contentDocument.body.innerHTML = style + '</style><iframe></iframe>';
+        const b = a.contentDocument.querySelector('iframe');
+        b.contentDocument.body.innerHTML = style + ' p { width: 50vw } @media (min-width: 80px) { p { height: 7px } }</style><p></p>';
+        const p = b.contentDocument.querySelector('p');
+        const all = () => [a.contentWindow.innerWidth, b.contentWindow.innerWidth, p.offsetWidth,
+            p.offsetHeight, b.contentWindow.matchMedia('(min-width: 80px)').matches].join();
+        </script>",
+        None,
+    );
+    page.wait();
+    let mut ask = |script: &str| page.evaluate(script).unwrap();
+    assert_eq!(ask("all()"), "200,100,50,7,true");
+    // The outer frame, the inner one, a rule, and a frame that is gone for a moment.
+    let changes = "[() => a.style.width = '100px', () => b.style.width = '90px', () => b.style.width = '',
+        () => a.style.width = '', () => a.style.padding = '0 10px', () => a.style.padding = '',
+        () => a.style.display = 'none', () => a.style.display = ''].map(change => (change(), all())).join(' ')";
+    assert_eq!(
+        ask(changes),
+        "100,50,25,0,false 100,90,45,7,true 100,50,25,0,false 200,100,50,7,true \
+         200,100,50,7,true 200,100,50,7,true 0,0,0,0,false 200,100,50,7,true"
+    );
+    // Scrolling moves frames, but does not resize them.
+    assert_eq!(ask("scrollTo(0, 60); a.getBoundingClientRect().top + ',' + all()"), "40,200,100,50,7,true");
+    // The window, also as it is when zoomed.
+    page.resize(200.0, 150.0);
+    assert_eq!(page.evaluate("all()").unwrap(), "100,50,25,0,false");
+    page.set_scale(2.0);
+    page.resize(400.0, 300.0);
+    assert_eq!(page.evaluate("all()").unwrap(), "200,100,50,7,true");
+}
+
+#[test]
+fn frames_find_their_own_elements_at_a_point() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<body style='margin:0'><b id=outer style='display:block;height:100px'></b>
+         <iframe srcdoc=\"<!doctype html><body style='margin:0'><p id=inner style='margin:0;height:50px'>text\"></iframe>",
+        None,
+    );
+    page.run_until(std::time::Duration::from_secs(5), &mut |page| {
+        page.evaluate("!!frames[0].document.getElementById('inner')").as_deref() == Ok("true")
+    });
+    let found = page.evaluate(
+        "const inside = frames[0].document;
+         [document, inside].map(d => d.elementFromPoint(5, 5).id)
+             + ' ' + inside.caretPositionFromPoint(1, 5).offsetNode.data",
+    );
+    assert_eq!(found.as_deref(), Ok("outer,inner text"));
+}
+
+#[test]
+fn frames_of_the_same_origin_have_the_encoding_of_the_page() {
+    let page_text = "<meta charset=utf-8><iframe src='/plain'></iframe><iframe src='/plain' sandbox=allow-scripts></iframe>
+        <script>onmessage = e => (window.seen ??= []).push(e.data)</script>";
+    let inside = "<script>parent.postMessage(document.characterSet, '*')</script>";
+    let url = serve(Box::leak(Box::new([
+        ("/", "200 OK\r\nContent-Type: text/html", page_text),
+        ("/plain", "200 OK\r\nContent-Type: text/html", inside),
+    ])));
+    let mut page = Page::new(200.0, 200.0);
+    page.navigate(url);
+    // The other one is a stranger.
+    page.run_until(std::time::Duration::from_secs(5), &mut |page| {
+        page.evaluate("window.seen?.toSorted().join()").as_deref() == Ok("UTF-8,windows-1252")
+    });
+    assert_eq!(page.evaluate("window.seen?.toSorted().join()").as_deref(), Ok("UTF-8,windows-1252"));
+}

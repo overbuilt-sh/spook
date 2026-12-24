@@ -147,3 +147,9 @@ slot { display: contents }
     /* Those that stay whole are on every page of their table. */
     thead, tfoot { break-inside: avoid }
 }
+
+/* How large these are decides which picture they show. */
+img:is([sizes="auto" i], [sizes^="auto," i]) {
+    contain: size !important;
+    contain-intrinsic-size: 300px 150px;
+}

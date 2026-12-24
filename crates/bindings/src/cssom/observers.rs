@@ -236,6 +236,18 @@ fn measure(cx: &Cx, node: NodeId) -> ([f64; 2], Rect) {
     (border, content)
 }
 
+/// The size of the content box of an element that has one, before transforms.
+pub fn content_size(cx: &Cx, node: NodeId) -> [f64; 2] {
+    let number = |name: &str| style(cx, node, name).trim_end_matches("px").parse::<f64>().unwrap_or(0.0);
+    let is_border_box = style(cx, node, "box-sizing") == "border-box";
+    [("width", ["left", "right"]), ("height", ["top", "bottom"])].map(|(name, sides)| {
+        let around =
+            |side: &str| number(&format!("padding-{side}")) + number(&format!("border-{side}-width"));
+        let extra: f64 = if is_border_box { sides.into_iter().map(around).sum() } else { 0.0 };
+        (number(name) - extra).max(0.0)
+    })
+}
+
 fn size_for(cx: &Cx, node: NodeId, part: Part) -> [f64; 2] {
     let (border, content) = measure(cx, node);
     match part {
@@ -484,6 +496,44 @@ fn padding_box(cx: &Cx, node: NodeId) -> Rect {
         width: outer.width - left - right,
         height: outer.height - top - bottom,
     }
+}
+
+/// Whether a box is less than `margin` away from where the user would see it.
+pub fn is_near(cx: &Cx, node: NodeId, margin: f64) -> bool {
+    let boxes = if crate::html::is_shown(cx, node) { cx.view_of(node).boxes(node) } else { Vec::new() };
+    if boxes.is_empty() {
+        return false;
+    }
+    let wider = |rect: Rect| Rect {
+        x: rect.x - margin,
+        y: rect.y - margin,
+        width: rect.width + 2.0 * margin,
+        height: rect.height + 2.0 * margin,
+    };
+    let around: Vec<NodeId> = {
+        let document = cx.world.document.borrow();
+        document.ancestors(node).filter(|n| document.element(*n).is_some()).collect()
+    };
+    let mut seen = Some(union(&boxes));
+    for around in around {
+        let Some(rect) = seen else { return false };
+        let overflow = style(cx, around, "overflow-x");
+        if crate::window::scrolls_page(cx, around) || matches!(overflow.as_str(), "visible" | "") {
+            continue;
+        }
+        let area = padding_box(cx, around);
+        // What is cut off for good cannot come closer.
+        let scrolls = matches!(overflow.as_str(), "auto" | "scroll" | "hidden");
+        seen = shared(rect, if scrolls { wider(area) } else { area });
+    }
+    let [width, height] = cx.view_of(node).viewport();
+    let view = Rect { x: 0.0, y: 0.0, width, height };
+    if seen.and_then(|rect| shared(rect, wider(view))).is_none() {
+        return false;
+    }
+    // The frame that it is in has to be there, too.
+    let container = cx.world.window_for(node).and_then(|window| window.navigable.container);
+    container.is_none_or(|container| is_near(cx, container, margin))
 }
 
 /// <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>

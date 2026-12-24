@@ -2,6 +2,7 @@
 //! element.
 
 use crate::network::{GivenPictures, Network, Signal, Workers};
+use crate::responsive;
 use crate::vector::Vector;
 use spook_bindings::{PictureSource, SharedSurface};
 use spook_dom::{Document, Element, NodeId};
@@ -34,6 +35,8 @@ pub enum Image {
     /// the size that the page gives it, so that nothing moves later:
     /// <https://html.spec.whatwg.org/multipage/rendering.html#images-3>
     Awaited,
+    /// One with more or fewer pixels than its size in CSS.
+    Dense(Rc<Image>, f32),
 }
 
 /// A picture as it comes from the thread that loads it.
@@ -136,10 +139,30 @@ impl Image {
             Self::Vector(vector) => vector.natural_size(),
             Self::Awaited => Natural::exact(0.0, 0.0),
             Self::Film(_, [width, height]) => Natural::exact(*width as f32, *height as f32),
+            Self::Dense(image, density) => {
+                let natural = image.natural_size();
+                let scaled = |length: Option<f32>| length.map(|length| length / density);
+                Natural { width: scaled(natural.width), height: scaled(natural.height), ..natural }
+            }
             Self::Surface(surface) => {
                 let surface = surface.lock().unwrap_or_else(PoisonError::into_inner);
                 Natural::exact(surface.width() as f32, surface.height() as f32)
             }
+        }
+    }
+
+    /// How large it is where nothing else is said, in 300 by 150 pixels:
+    /// <https://drafts.csswg.org/css-images/#default-sizing>
+    pub fn default_size(&self) -> [f32; 2] {
+        match self.natural_size() {
+            Natural { width: Some(width), height: Some(height), .. } => [width, height],
+            Natural { width: Some(width), ratio, .. } => [width, ratio.map_or(150.0, |ratio| width / ratio)],
+            Natural { height: Some(height), ratio, .. } => {
+                [ratio.map_or(300.0, |ratio| height * ratio), height]
+            }
+            Natural { ratio: Some(ratio), .. } if ratio > 2.0 => [300.0, 300.0 / ratio],
+            Natural { ratio: Some(ratio), .. } => [150.0 * ratio, 150.0],
+            _ => [300.0, 150.0],
         }
     }
 
@@ -160,6 +183,7 @@ impl Image {
                 items.push(DisplayItem::Film { screen: screen.clone(), rect: area });
             }
             Self::Vector(vector) => vector.draw(area, items),
+            Self::Dense(image, _) => image.draw(area, items),
             Self::Awaited => {}
         }
     }
@@ -199,7 +223,10 @@ impl<'a> Pictures<'a> {
         match picture {
             Picture::Element(node) => {
                 let element = self.document.element(node)?;
-                load(Picture::Address(source(element)?), Some((node, element)))
+                // Which one it is depends on the screen, too.
+                let has_choice = responsive::has_choice(self.document, node, element);
+                let address = if has_choice { "" } else { source(element)? };
+                load(Picture::Address(address), Some((node, element)))
             }
             Picture::Shared(_) | Picture::Document(_) => load(picture, None),
             Picture::Address(address) => {
@@ -214,7 +241,7 @@ impl<'a> Pictures<'a> {
     }
 }
 
-/// The address of the picture an element shows.
+/// The address of the picture an element shows, unless it has a choice.
 pub fn source(element: &Element) -> Option<&str> {
     let attribute = match element.name.as_str() {
         "img" | "embed" => "src",
@@ -299,6 +326,11 @@ impl Images {
     /// Looks up a picture, and starts loading it if it is new.
     pub fn get(&mut self, source: &PictureSource) -> Status {
         self.get_for(source, Cause::default())
+    }
+
+    /// How a picture is doing if something asked for it.
+    pub fn known(&self, source: &PictureSource) -> Option<Status> {
+        self.known.get(source).cloned()
     }
 
     /// The same for an element that asks now. What failed is tried again then,

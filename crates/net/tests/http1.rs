@@ -1,7 +1,7 @@
 //! Loading from a server that only knows HTTP/1.1.
 
-use spook_net::policies::Space;
-use spook_net::{Client, Credentials, Event, Files, Request, Response, Url};
+use spook_net::policies::{Destination, Space};
+use spook_net::{Client, Credentials, Event, Files, Redirect, Request, Response, Url};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -131,8 +131,12 @@ fn a_connection_may_end_right_after_an_answer() {
             let mut got = Vec::new();
             while !got.ends_with(end.as_bytes()) {
                 let mut byte = [0];
-                stream.read_exact(&mut byte).unwrap();
-                got.push(byte[0]);
+                match stream.read(&mut byte).unwrap() {
+                    // Another connection was faster, so nobody needs this one.
+                    0 if got.is_empty() => stream = listener.accept().unwrap().0,
+                    0 => panic!("the request ends too early"),
+                    _ => got.push(byte[0]),
+                }
             }
             send(&mut stream, &format!("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{body}"));
         }
@@ -283,6 +287,26 @@ fn redirects_leave_connections_usable() {
     }
     assert!(seen.connections.load(Ordering::SeqCst) <= 2);
     assert_eq!(seen.requests.lock().unwrap().len(), 6);
+}
+
+#[test]
+fn reports_get_to_other_origins_but_are_not_redirected() {
+    let (url, seen) = serve(|head, _, stream| {
+        let moved = "HTTP/1.1 302 Found\r\nLocation: /there\r\nContent-Length: 0\r\n\r\n";
+        send(stream, if head.contains(" /moved ") { moved } else { HELLO })
+    });
+    let client = Client::default();
+    let ask = |path: &str, destination| {
+        let page = Url::parse("http://other.example/").unwrap();
+        let request =
+            Request { destination, redirect: Redirect::Error, ..Request::get(url.join(path).unwrap(), page) };
+        let is_fine = client.fetch(&request).is_ok();
+        (is_fine, std::mem::take(&mut *seen.requests.lock().unwrap()).len())
+    };
+    assert_eq!(ask("/", Destination::Report), (true, 1));
+    assert_eq!(ask("/moved", Destination::Report), (false, 1));
+    // Pages would get to know that something else redirects.
+    assert_eq!(ask("/", Destination::Image), (false, 0));
 }
 
 #[test]

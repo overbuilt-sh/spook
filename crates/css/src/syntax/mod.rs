@@ -4,6 +4,7 @@ mod media;
 mod parser;
 mod tokenizer;
 
+pub(crate) use condition::eat_word;
 pub use import::{Import, imports};
 pub use media::MediaQueryList;
 pub(crate) use parser::{

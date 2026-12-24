@@ -108,7 +108,10 @@ impl Headers {
             Guard::Immutable => return cx.type_error("These headers cannot be changed"),
             Guard::None => true,
             Guard::Request => !is_forbidden(name, value),
-            Guard::RequestNoCors => !is_forbidden(name, value) && is_simple(name, value),
+            Guard::RequestNoCors => {
+                let is_range = name.eq_ignore_ascii_case("range");
+                !is_forbidden(name, value) && is_simple(name, value) && !is_range
+            }
             Guard::Response => !matches!(name.to_ascii_lowercase().as_str(), "set-cookie" | "set-cookie2"),
         })
     }

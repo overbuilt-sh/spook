@@ -2,6 +2,7 @@
 //! <https://html.spec.whatwg.org/multipage/document-sequences.html#navigables>
 
 use super::cross_origin::new_proxy;
+use super::loads::{self, Lazy};
 use super::markup::{self, Markup};
 use super::script::{AnyParser, ReadyState};
 use super::storage::SessionAreas;
@@ -45,6 +46,8 @@ pub struct Navigable {
     navigation: Cell<Option<u64>>,
     /// A submission that is about to start, and its form.
     planned: Cell<Option<(u64, NodeId)>>,
+    /// Whether it only loaded once the user came near.
+    is_late: Cell<bool>,
     pub is_closed: Cell<bool>,
     /// Whether a script asked for that, which happens once it is done.
     pub is_closing: Cell<bool>,
@@ -100,6 +103,7 @@ impl Navigable {
             window: RefCell::default(),
             navigation: Cell::new(None),
             planned: Cell::new(None),
+            is_late: Cell::new(false),
             is_closed: Cell::new(false),
             is_closing: Cell::new(false),
             is_initial: Cell::new(false),
@@ -143,14 +147,15 @@ impl Navigable {
     }
 
     /// The windows around this one, from the inside.
-    fn around(&self) -> impl Iterator<Item = Rc<Self>> {
+    pub fn around(&self) -> impl Iterator<Item = Rc<Self>> {
         std::iter::successors(self.parent.clone(), |n| n.parent.clone())
     }
 
     /// Whether the load event of what is around it has to wait.
     fn is_loading(&self, world: &World) -> bool {
-        self.navigation.get().is_some()
-            || self.window().is_some_and(|w| world.info(w.document.get()).ready.get() != ReadyState::Complete)
+        let is_complete = |w: Rc<Window>| world.info(w.document.get()).ready.get() == ReadyState::Complete;
+        let is_loaded = self.navigation.get().is_none() && self.window().is_none_or(is_complete);
+        !self.is_late.get() && !is_loaded
     }
 
     /// What the running script gets for this window.
@@ -303,12 +308,41 @@ fn separate(cx: &mut Cx, old: &Rc<Navigable>) -> Rc<Navigable> {
 /// <https://html.spec.whatwg.org/multipage/iframe-embed-object.html#process-the-iframe-attributes>
 fn load_attributes(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, is_new: bool) {
     let Some(parent) = cx.world.window_for(node) else { return };
+    let source = mutation::attr(cx, node, "src").filter(|src| !src.trim().is_empty());
+    let url = source.and_then(|src| cx.world.resolve(node, &src));
+    let load = FrameLoad { is_new, url, policy: referrer_policy(cx, node) };
+    if loads::put_off(cx, node, Lazy::Frame(load.clone())) {
+        return cancel(cx, navigable);
+    }
+    navigable.is_late.set(false);
+    load_now(cx, navigable, node, load, &parent);
+}
+
+/// What a frame is going to show, which does not change while it waits.
+#[derive(Clone)]
+pub struct FrameLoad {
+    /// Whether nothing was loaded there before.
+    is_new: bool,
+    url: Option<Url>,
+    policy: ReferrerPolicy,
+}
+
+/// The user may soon see a frame that did not load so far.
+pub fn come_near(cx: &mut Cx, node: NodeId, load: FrameLoad) {
+    if let (Some(navigable), Some(parent)) = (cx.world.navigable_in(node), cx.world.window_for(node)) {
+        navigable.is_late.set(true);
+        load_now(cx, &navigable, node, load, &parent);
+    }
+}
+
+fn load_now(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, load: FrameLoad, parent: &Rc<Window>) {
+    let FrameLoad { is_new, url, policy } = load;
     if let Some(text) = mutation::attr(cx, node, "srcdoc").filter(|_| super::html_name(cx, node) == "iframe")
     {
         let address = Url::parse("about:srcdoc").expect("this is a valid address");
         let markup = Markup { text, encoding: Encoding::Utf8, ..Markup::default() };
         cancel(cx, navigable);
-        let navigable = navigable.clone();
+        let (navigable, parent) = (navigable.clone(), parent.clone());
         let id = cx.world.next_id();
         navigable.navigation.set(Some(id));
         cx.queue(Vec::new(), move |cx, _| {
@@ -320,11 +354,8 @@ fn load_attributes(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, is_new:
         });
         return;
     }
-    let source = mutation::attr(cx, node, "src").filter(|src| !src.trim().is_empty());
-    let url = source.and_then(|src| cx.world.resolve(node, &src));
     let url = url.filter(|url| !is_inside_itself(cx, navigable, url));
     let is_blank = |url: &Url| url.as_str().starts_with("about:blank");
-    let policy = referrer_policy(cx, node);
     match url {
         Some(url) if url.scheme() == "javascript" => {
             cx.in_realm(parent.realm, |cx| run_address(cx, navigable, url, Some(node)));
@@ -404,6 +435,13 @@ fn cancel(cx: &mut Cx, navigable: &Navigable) {
     }
 }
 
+/// What a lazy frame would show is not wanted anymore, as it goes elsewhere.
+fn forget_lazy(cx: &Cx, navigable: &Navigable) {
+    if let Some(node) = navigable.container {
+        loads::forget_frame(cx, node);
+    }
+}
+
 /// A form navigates soon, unless something else does until then:
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#planned-navigation>
 pub fn plan(
@@ -414,6 +452,7 @@ pub fn plan(
 ) {
     let (plan, source) = (Some((cx.world.next_id(), form)), cx.window());
     navigable.planned.set(plan);
+    forget_lazy(cx, &navigable);
     // The document with the form may be gone until then.
     cx.world.queue_for(navigable.clone().window().as_ref(), Vec::new(), move |cx, _| {
         if navigable.planned.get() == plan {
@@ -452,6 +491,7 @@ fn leave(cx: &mut Cx, window: &Rc<Window>) -> (Instant, Instant) {
         events::dispatch_as(cx, window.this.into(), unload, true);
     });
     let after = Instant::now();
+    cx.in_realm(window.realm, |cx| loads::give_up(cx, window));
     let children: Vec<_> = {
         let tree = cx.world.document.borrow();
         let is_inside =
@@ -703,6 +743,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
         return;
     }
     cancel(cx, navigable);
+    forget_lazy(cx, navigable);
     if request.url.scheme() == "about" {
         let id = cx.world.next_id();
         navigable.navigation.set(Some(id));
@@ -796,7 +837,9 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
         if response.url.fragment().is_none() {
             response.url.set_fragment(fragment.as_deref());
         }
-        let mut new = Source::from(response.url.clone(), markup::read(&response), policies);
+        let around = encoding_around(cx, &navigable, &response.url, &policies);
+        let markup = markup::read_inside(&response, around);
+        let mut new = Source::from(response.url.clone(), markup, policies);
         new.origin.referrer = referrer;
         new.origin.client = reserved;
         new.origin.last_modified = response.header("last-modified").map(str::to_owned);
@@ -817,6 +860,19 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
     });
     known.set(Some(id));
     navigable.navigation.set(known.get());
+}
+
+/// The encoding of the document around, if it may be the one of what is inside:
+/// <https://html.spec.whatwg.org/multipage/parsing.html#determining-the-character-encoding>
+fn encoding_around(cx: &Cx, navigable: &Navigable, url: &Url, policies: &Policies) -> Option<Encoding> {
+    let around = navigable.parent.as_ref()?.window()?;
+    let words = navigable.container.and_then(|node| mutation::attr(cx, node, "sandbox"));
+    let sandbox = words.map_or(Sandbox::OPEN, |words| Sandbox::parse(words.split_ascii_whitespace()));
+    let is_own =
+        sandbox.and(policies.sandbox()).allows(Sandbox::SAME_ORIGIN) && around.origin == url.origin();
+    let encoding = cx.world.info(around.document.get()).encoding.get();
+    // Those with two bytes for every character were never taken over.
+    (is_own && encoding.for_output() == encoding).then_some(encoding)
 }
 
 /// Whether the document around a window takes in one with other policies.
@@ -910,6 +966,7 @@ fn run_address(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, element: Option
         let markup = Markup { text, encoding: Encoding::Utf8, ..Markup::default() };
         let policies = cx.world.info(target.document.get()).policies().inherit();
         cancel(cx, &navigable);
+        forget_lazy(cx, &navigable);
         show(cx, &navigable, Source::from(address, markup, policies), Some(&target));
     });
 }

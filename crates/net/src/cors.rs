@@ -24,8 +24,22 @@ pub fn is_simple(name: &str, value: &str) -> bool {
                         "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain"
                     )
             }
+            "range" => is_simple_range(value),
             _ => false,
         }
+}
+
+/// Whether one part is asked for that says where it starts:
+/// <https://fetch.spec.whatwg.org/#cors-safelisted-request-header>
+fn is_simple_range(value: &str) -> bool {
+    let Some((start, end)) = value.strip_prefix("bytes=").and_then(|range| range.split_once('-')) else {
+        return false;
+    };
+    let is_number = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+    // Numbers of any length.
+    let [first, last] = [start, end].map(|number| number.trim_start_matches('0'));
+    let is_ordered = end.is_empty() || (first.len(), first) <= (last.len(), last);
+    !start.is_empty() && is_number(start) && is_number(end) && is_ordered
 }
 
 fn list(response: &Response, name: &str) -> Vec<String> {
@@ -253,6 +267,17 @@ mod tests {
         assert!(!needs_preflight(&request("POST", &[("Content-Type", "text/plain")], Credentials::Omit)));
         let early = [("Sec-Purpose", "prefetch")];
         assert!(!needs_preflight(&request("GET", &early, Credentials::Omit)));
+        for (range, is_usual) in [
+            ("bytes=0-", true),
+            ("bytes=9-10", true),
+            ("bytes=10-9", false),
+            ("bytes=-5", false),
+            ("bytes=0-1,3-4", false),
+            ("bytes= 0-", false),
+        ] {
+            let part = request("GET", &[("Range", range)], Credentials::Omit);
+            assert_eq!(needs_preflight(&part), !is_usual, "{range}");
+        }
         let put = request("PUT", &[("X-B", "1"), ("X-A", "1")], Credentials::Omit);
         assert!(needs_preflight(&put));
         assert_eq!(preflight(&put).headers[2].1, "x-a,x-b");

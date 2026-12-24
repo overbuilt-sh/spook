@@ -12,6 +12,7 @@ use crate::ahead::Ahead;
 use crate::bars::{self, Bar};
 use crate::loader::{self, Content, Found, Loaded};
 use crate::network::{Network, Session, Signal};
+use crate::responsive::Screen;
 use crate::scroll::Gesture;
 use crate::services::Services;
 use crate::site_data::SiteData;
@@ -399,7 +400,8 @@ impl Page {
     /// those start with the next call of [`Self::poll`].
     pub fn load_html(&mut self, html: &str, base: Option<Url>) {
         self.loading = None;
-        let network = Network::new(&self.session);
+        let mut network = Network::new(&self.session);
+        network.screen = Some(self.screen());
         self.show(loader::parse(html.to_owned(), base, Encoding::Utf8, network), None);
         self.previous = None;
     }
@@ -510,6 +512,7 @@ impl Page {
             stores: self.session.stores.clone(),
         };
         network.announce(&self.session, &mut request, home);
+        network.screen = Some(self.screen());
         let ahead = self.shown.view.prefetched.borrow_mut().take(&request);
         // Service workers did not see what came ahead.
         let ahead = ahead.filter(|_| !self.session.workers.would_answer(&url));
@@ -633,7 +636,10 @@ impl Page {
             measure(Stage::Script, || world.run_frame(vm));
             view.start_motion(world.is_complete());
             *last_frame = Some((now, (*id, view.stamp())));
-            if world.wants_frame() {
+            // What scripts do in a frame may move or resize something again.
+            let has_changed = world.has_view_changed();
+            view.wants_frame.set(view.wants_frame.get() || has_changed);
+            if world.wants_frame() || has_changed {
                 view.wake_at(now + FRAME);
             }
         }
@@ -992,6 +998,10 @@ impl Page {
             printing(vm, world, is_over);
             self.after_scripts();
         }
+    }
+
+    fn screen(&self) -> Screen {
+        Screen { viewport: self.viewport, scale: self.scale }
     }
 
     fn set_viewport(&mut self, viewport: Viewport) {

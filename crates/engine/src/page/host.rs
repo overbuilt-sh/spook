@@ -4,7 +4,9 @@ use super::{Entry, NavigationKind, Page, Shown, navigation_to};
 use crate::images::Image;
 use crate::loader;
 use crate::network::Network;
+use crate::responsive;
 use crate::vector::Vector;
+use spook_bindings::Embedder;
 use spook_css::{ComputedStyle, FontFamily};
 use spook_dom::Document;
 use spook_graphics::{Bitmap, DisplayList};
@@ -150,16 +152,26 @@ impl Page {
 
     /// What is at a point, for a menu.
     pub fn context_at(&mut self, x: f32, y: f32) -> Context {
-        let source = self.around(x, y, |e| e.attr("src").filter(|_| e.is_html("img")).map(str::to_owned));
-        let base = self.shown.view.view_at(x, y).0.base();
         Context {
             link: self.link_at(x, y),
-            picture: source.and_then(|source| loader::resolve(base.as_ref(), &source)),
+            picture: self.picture_at(x, y),
             is_editable: self
                 .around(x, y, |e| (e.is_text_control() && e.attr("readonly").is_none()).then_some(()))
                 .is_some(),
             selection: self.selected_text(),
         }
+    }
+
+    fn picture_at(&self, x: f32, y: f32) -> Option<Url> {
+        let (view, x, y) = self.shown.view.view_at(x, y);
+        let node = view.hit(x, y)?;
+        let plain = {
+            let document = view.document.borrow();
+            let element = document.element(node).filter(|element| element.is_html("img"))?;
+            responsive::plain(element).filter(|_| !responsive::has_choice(&document, node, element))
+        };
+        let choice = plain.or_else(|| view.picture_choice(node))?;
+        loader::resolve(view.base().as_ref(), &choice.address)
     }
 
     /// Why there is an error instead of the page.

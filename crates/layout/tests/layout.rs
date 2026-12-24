@@ -452,6 +452,38 @@ fn fragments(css: &str, body: &str) -> usize {
 }
 
 #[test]
+fn rows_without_a_share_close() {
+    let height = |rows: &str, css: &str| {
+        let css = format!("#a{{display:grid;grid-template-rows:{rows}}} #t{{height:50px}} #b{{{css}}}");
+        boxes(&css, "<div id=a><div id=b><div id=t></div></div></div>", "a")[0][3]
+    };
+    assert_eq!(height("0fr", "overflow:hidden"), 0.0);
+    assert_eq!(height("0fr", "min-height:0"), 0.0);
+    assert_eq!(height("0fr", "min-height:20px"), 20.0);
+    assert_eq!(height("0fr", ""), 50.0);
+    assert_eq!(height("0.5fr", "overflow:hidden"), 25.0);
+    assert_eq!(height("1fr", "overflow:hidden"), 50.0);
+    assert_eq!(height("auto", "overflow:hidden"), 50.0);
+}
+
+#[test]
+fn pictures_that_follow_a_width_do_not_hold_it_open() {
+    // Images are 40 wide. The box of the item is 24 wide if there is room.
+    let width = |css: &str| {
+        let css = format!("#a{{display:flex;width:12px}} #t{{width:24px}} img{{display:block;{css}}}");
+        boxes(&css, "<div id=a><div id=t><img></div></div>", "t")[0][2]
+    };
+    assert_eq!(width("width:100%"), 12.0);
+    assert_eq!(width("max-width:100%"), 12.0);
+    assert_eq!(width("width:calc(100% + 15px)"), 15.0);
+    assert_eq!(width("width:20px"), 20.0);
+    assert_eq!(width(""), 24.0);
+    // The widest that it can be is still that of the picture.
+    let floats = boxes("#t{float:left} img{width:100%}", "<div id=t><img></div>", "t");
+    assert_eq!(floats[0][2], 40.0);
+}
+
+#[test]
 fn alignment() {
     let place = |css: &str, html: &str| {
         let css = format!("#a{{width:100px;height:100px}} #t{{width:20px;height:20px}} {css}");

@@ -71,6 +71,11 @@ fn prefetch_request(element: &Element, url: Url, client: Option<Url>) -> Request
     }
 }
 
+/// Whether a type of file is a picture that we can show.
+pub fn is_picture_type(kind: &str) -> bool {
+    is_usable(kind, Destination::Image)
+}
+
 /// Whether we can do something with a type of file.
 fn is_usable(kind: &str, destination: Destination) -> bool {
     let kind = kind.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
@@ -86,6 +91,24 @@ fn is_usable(kind: &str, destination: Destination) -> bool {
     }
 }
 
+/// Whether a `<link>` is about a picture, which then may have an
+/// `imagesrcset`.
+pub fn is_for_image(element: &Element) -> bool {
+    element.attr("as").is_some_and(|kind| kind.eq_ignore_ascii_case("image"))
+}
+
+/// The best address that a `<link>` for a picture offers.
+fn chosen_image(cx: &Cx, node: NodeId) -> Option<String> {
+    let (set, sizes, plain) = {
+        let document = cx.world.document.borrow();
+        let element = document.element(node).filter(|element| is_for_image(element))?;
+        let attr = |name| element.attr(name).map(str::to_owned);
+        (attr("imagesrcset")?, attr("imagesizes").unwrap_or_default(), attr("href"))
+    };
+    let choice = cx.view_of(node).choose_picture(&set, &sizes, plain.as_deref())?;
+    Some(choice.address)
+}
+
 /// Does what a new or changed `<link>` asks for ahead of time.
 pub fn follow(cx: &mut Cx, node: NodeId, rel: &str) {
     let has = |word: &str| rel.split_ascii_whitespace().any(|own| own == word);
@@ -94,7 +117,8 @@ pub fn follow(cx: &mut Cx, node: NodeId, rel: &str) {
     if !is_preload && !is_prefetch && !has("preconnect") && !has("dns-prefetch") {
         return;
     }
-    let address = mutation::attr(cx, node, "href").filter(|href| !href.trim().is_empty());
+    let chosen = if is_preload { chosen_image(cx, node) } else { None };
+    let address = chosen.or_else(|| mutation::attr(cx, node, "href")).filter(|href| !href.trim().is_empty());
     let Some(url) = address.and_then(|href| cx.world.resolve(node, &href)) else { return };
     let is_far = matches!(url.scheme(), "http" | "https");
     if !is_far && !(is_preload && url.scheme() == "data") {

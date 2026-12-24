@@ -46,6 +46,7 @@ pub mod reporting;
 pub mod script;
 pub mod speculation;
 pub mod storage;
+pub mod storage_access;
 pub mod storage_manager;
 pub mod structured_clone;
 pub mod tabs;
@@ -56,6 +57,7 @@ pub mod websocket;
 pub mod websocket_stream;
 
 use crate::dom::shadow;
+use crate::embedder::{ReferrerPolicy, credentials};
 use crate::webidl::Cx;
 use spook_dom::{NodeData, NodeId};
 
@@ -91,11 +93,15 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
         "script" => script::prepare(cx, node),
         "link" => loads::link_changed(cx, node),
         "style" => loads::style_changed(cx, node),
-        "img" => loads::image_changed(cx, node),
+        "img" => loads::image_connected(cx, node),
         "iframe" | "frame" => navigable::connected(cx, node),
         "dialog" => overlays::dialog::connected(cx, node),
         "details" => elements::details_connected(cx, node),
-        "audio" | "video" => media::connected(cx, node),
+        "audio" => media::connected(cx, node),
+        "video" => {
+            loads::poster_changed(cx, node);
+            media::connected(cx, node);
+        }
         _ => {}
     }
 }
@@ -169,19 +175,46 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
         ("link", "media") if old == new || loads::is_stylesheet(cx, node) => {
             cx.view_of(node).sheets_changed()
         }
+        ("link", "imagesrcset" | "imagesizes") if old != new && !loads::is_stylesheet(cx, node) => {
+            loads::link_changed(cx, node)
+        }
         ("link", "as" | "href" | "rel" | "media" | "disabled" | "type") => loads::link_changed(cx, node),
         ("style", "media") => cx.view_of(node).sheets_changed(),
         ("style", "type") => loads::style_changed(cx, node),
         ("", "href" | "crossorigin") if is_image(cx, node) => loads::image_changed(cx, node),
         ("input", "src" | "type") if is_image(cx, node) => loads::image_changed(cx, node),
-        ("img", "src" | "srcset" | "crossorigin" | "referrerpolicy") => loads::image_changed(cx, node),
+        ("img", "src" | "srcset") => loads::image_changed(cx, node),
+        ("img", "crossorigin") if old.map(credentials) != new.map(credentials) => {
+            loads::image_changed(cx, node)
+        }
+        ("img", "referrerpolicy") => {
+            let policy = |name: Option<&str>| name.and_then(ReferrerPolicy::from_name).unwrap_or_default();
+            if policy(old) != policy(new) {
+                loads::image_changed(cx, node);
+            }
+        }
+        ("img", "sizes") if loads::has_choice(cx, node) => loads::image_changed(cx, node),
+        ("source", "srcset" | "sizes" | "media" | "type") => {
+            let picture = cx.world.document.borrow().parent(node);
+            if let Some(picture) = picture {
+                loads::offers_changed(cx, picture, node);
+            }
+        }
+        ("audio" | "video", _) => {
+            match name {
+                "poster" if element == "video" => loads::poster_changed(cx, node),
+                "loading" if element == "video" => loads::hurry(cx, node),
+                _ => {}
+            }
+            media::attribute_changed(cx, node, name, new);
+        }
+        ("img" | "iframe", "loading") => loads::hurry(cx, node),
         ("iframe", "src" | "srcdoc") | ("frame", "src") => navigable::source_changed(cx, node, name),
         ("iframe" | "frame", "name") => {
             if let Some(navigable) = cx.world.navigable_in(node) {
                 new.unwrap_or("").clone_into(&mut navigable.name.borrow_mut());
             }
         }
-        ("audio" | "video", _) => media::attribute_changed(cx, node, name, new),
         ("canvas", "width" | "height") => canvas::resized(cx, node),
         ("details", "open") => elements::details_toggled(cx, node, old.is_some(), new.is_some()),
         ("details", "name") => elements::details_connected(cx, node),
