@@ -662,6 +662,28 @@ fn sheets_stay_the_same_for_other_media() {
     assert_eq!(after("s.textContent = 'p { color: rgb(2, 2, 2) }'"), "2, 2, 2 false");
 }
 
+/// Google makes sure of its rules like this before it uses them.
+#[test]
+fn documents_without_a_window_have_style_sheets() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html("<style>p { color: red }</style><p>x", None);
+    let run = "const other = document.implementation.createHTMLDocument('');
+        const style = other.createElement('style'); const log = [style.sheet];
+        other.head.append(style); const { sheet } = style; sheet.insertRule('a { color: blue }', 0);
+        log.push(sheet.cssRules.length, sheet.cssRules[0] instanceof CSSStyleRule, sheet.cssRules[0].cssText);
+        log.push(style.sheet === sheet, sheet.ownerNode === style, other.styleSheets.length, other.styleSheets[0] === sheet);
+        style.disabled = true; log.push(sheet.disabled);
+        style.textContent = 'b { top: 0 } i { top: 0 }'; log.push(style.sheet === sheet, style.sheet.cssRules.length);
+        style.type = 'text/plain'; log.push(style.sheet, other.styleSheets.length);
+        const parsed = new DOMParser().parseFromString('<style media=print>u { top: 0 }</style>', 'text/html');
+        log.push(parsed.styleSheets[0].media.mediaText, document.styleSheets.length,
+            getComputedStyle(document.querySelector('p')).color);
+        log.map(String).join('|')";
+    let expected =
+        "null|1|true|a { color: blue; }|true|true|1|true|true|false|2|null|0|print|1|rgb(255, 0, 0)";
+    assert_eq!(page.evaluate(run).as_deref(), Ok(expected));
+}
+
 /// Scripts of many sites walk through the plugins without a second thought.
 #[test]
 fn plugins_can_be_counted() {

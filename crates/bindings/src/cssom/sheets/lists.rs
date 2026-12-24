@@ -118,7 +118,7 @@ pub fn sheet_list(cx: &mut Cx) -> JsResult {
 
 fn sheet_nodes(cx: &mut Cx) -> JsResult<Vec<NodeId>> {
     let root = cx.state::<SheetList>()?.root;
-    Ok(cx.view_of(root).sheets(root))
+    Ok(super::sheet::nodes(cx, root))
 }
 
 fn sheet_at(cx: &mut Cx, index: usize) -> JsResult {
