@@ -280,6 +280,12 @@ const MAIN: &[&Interface] = &[
     &html::canvas::webgl::LOCATION,
     #[cfg(feature = "webgl")]
     &html::canvas::webgl::BUFFER,
+    #[cfg(feature = "webgl")]
+    &html::canvas::webgl::TEXTURE,
+    #[cfg(feature = "webgl")]
+    &html::canvas::webgl::FRAMEBUFFER,
+    #[cfg(feature = "webgl")]
+    &html::canvas::webgl::RENDERBUFFER,
     &html::canvas::IMAGE_BITMAP,
     &html::canvas::CANVAS_GRADIENT,
     &html::canvas::CANVAS_PATTERN,
