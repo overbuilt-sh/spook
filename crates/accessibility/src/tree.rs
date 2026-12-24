@@ -649,7 +649,7 @@ impl Reader<'_> {
             language: or("lang", "xml:lang"),
             address: element.link().or_else(|| element.attr("src")).unwrap_or("").to_owned(),
             placeholder: or("placeholder", "aria-placeholder"),
-            shortcuts: words("aria-keyshortcuts"),
+            shortcuts: self.words(node, "aria-keyshortcuts").unwrap_or_else(|| element.access_key_label()),
             live: self.words(node, "aria-live").unwrap_or_else(|| live.to_owned()),
             is_atomic: match self.words(node, "aria-atomic") {
                 Some(word) => word.eq_ignore_ascii_case("true"),

@@ -5,7 +5,7 @@
 //! does by default, such as scrolling.
 
 use super::overlays::{self, close_watcher};
-use super::{activation, choices, focus, forms, user_activation};
+use super::{access_keys, activation, choices, focus, forms, user_activation};
 use crate::dom::range::{self, Point};
 use crate::dom::text::length;
 use crate::dom::{events, mutation};
@@ -64,6 +64,9 @@ pub struct Input {
     /// that move it on then show it no more than the mouse does, even if nothing
     /// has the focus in between.
     pub focused_by_mouse: Cell<bool>,
+    /// Where the tab key goes on from while nothing has the focus:
+    /// <https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation-starting-point>
+    pub start: Cell<Option<NodeId>>,
     /// The value of the focused control when it got the focus.
     before: RefCell<Option<(NodeId, String)>>,
     /// The end of a selection in a control that stays where it is.
@@ -317,6 +320,7 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
     let is_text = new.is_some_and(|n| is_text(cx, n));
     cx.world.input.focused_by_mouse.set(new.is_some());
     focus::set(cx, new, is_text);
+    cx.world.input.start.set(new.or(Some(target)));
     if let Some(select) = new.filter(|n| super::html_name(cx, *n) == "select") {
         let Modifiers { control, meta, .. } = mouse.modifiers;
         return choices::press(cx, select, target, control || meta);
@@ -781,6 +785,9 @@ fn presses_with_space(cx: &Cx, node: NodeId) -> bool {
 
 /// What a key does by default. Returns whether it did anything.
 fn act(cx: &mut Cx, key: &Key) -> bool {
+    if access_keys::press(cx, key) {
+        return true;
+    }
     let is_shortcut = key.modifiers.control || key.modifiers.meta;
     if key.key == "Tab" && !is_shortcut && !key.modifiers.alt {
         let next = focus::next(cx, key.modifiers.shift);
