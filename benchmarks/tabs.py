@@ -90,10 +90,12 @@ def main():
                     write(out, name, at + 1, look(browser, settings))
                     # Shows how many there really are.
                     whole(screen, work / "pictures" / f"tabs-{at + 1}-{name.replace('/', '_')}.png")
-            # Closes all but the first.
+            # Closes all but the first. The picture shows whether that worked.
             for _ in range(steps[-1] - 1):
                 screen.press("w", "Control_L")
-                time.sleep(0.4)
+                # Browsers that are busy with one do not hear of the next.
+                time.sleep(0.5)
+                browser.settle(0.5, 5)
             write(out, name, "closed", look(browser, settings))
             whole(screen, work / "pictures" / f"tabs-closed-{name.replace('/', '_')}.png")
         finally:
