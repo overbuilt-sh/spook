@@ -20,8 +20,8 @@ pub use cascade::{
 pub use cssom::{
     DeclarationText, ImportText, RuleKind, RuleText, SCOPED, declaration_texts, find_sided, font_style,
     import_text, inner_rule_text, is_property, join_sides, keyframe_selector_text, media_matches, media_text,
-    part_names, rule_text, rule_texts, scope_text, selector_text, side_names, value_text, write_declarations,
-    write_rule,
+    part_names, remove_declaration, rule_text, rule_texts, scope_text, selector_text, side_names, value_text,
+    write_declarations, write_rule,
 };
 pub use selectors::{SelectorList, Specificity, Tree as SelectorTree, parse_selector_list};
 pub use syntax::{

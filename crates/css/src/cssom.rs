@@ -9,7 +9,7 @@ mod rules;
 mod shapes;
 mod sums;
 
-pub use parts::{find_sided, join_sides, part_names, side_names};
+pub use parts::{find_sided, join_sides, part_names, remove_declaration, side_names};
 pub use rules::{
     ImportText, RuleKind, RuleText, SCOPED, import_text, inner_rule_text, keyframe_selector_text, rule_text,
     rule_texts, scope_text, selector_text, write_declarations, write_rule,

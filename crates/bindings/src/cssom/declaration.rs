@@ -6,7 +6,8 @@ use crate::dom::mutation;
 use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use spook_css::{
-    DeclarationText, declaration_texts, find_sided, is_property, part_names, value_text, write_declarations,
+    DeclarationText, declaration_texts, find_sided, is_property, part_names, remove_declaration, value_text,
+    write_declarations,
 };
 use spook_dom::NodeId;
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
@@ -319,9 +320,7 @@ impl Declaration {
         let mut list = self.list(cx);
         let old = list.clone();
         if value.trim().is_empty() && !(name.starts_with("--") && !value.is_empty()) {
-            // Without its shorthands' other parts this is all there is to remove.
-            let sides = part_names(name).unwrap_or_default();
-            list.retain(|d| d.name != name && !sides.contains(&d.name));
+            remove_declaration(&mut list, name);
         } else {
             let Some(value) = value_text(name, value) else { return Ok(()) };
             let new = DeclarationText { name: name.to_owned(), value, important };

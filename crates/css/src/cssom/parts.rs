@@ -41,6 +41,37 @@ pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
     Some(names.iter().map(|name| (*name).to_owned()).collect())
 }
 
+/// All the longhands that a property stands for, which is itself if it is one.
+fn leaves(name: &str) -> Vec<String> {
+    if !is_line(name) {
+        return part_names(name).unwrap_or_else(|| vec![name.to_owned()]);
+    }
+    let owners: Vec<String> = match name {
+        "border" => SIDES.iter().map(|side| format!("border-{side}")).collect(),
+        "border-block" | "border-inline" => ["start", "end"].map(|end| format!("{name}-{end}")).into(),
+        _ => vec![name.to_owned()],
+    };
+    let parts = |owner: String| ["width", "style", "color"].map(|part| format!("{owner}-{part}"));
+    owners.into_iter().flat_map(parts).collect()
+}
+
+/// Removes a property, and all that it stands for. What is left of a shorthand
+/// that sets more takes its place.
+pub fn remove_declaration(list: &mut Vec<DeclarationText>, name: &str) {
+    let removed = leaves(name);
+    let rest = |d: DeclarationText| {
+        let own = leaves(&d.name);
+        if d.name == name || !own.iter().any(|part| removed.contains(part)) {
+            return if d.name == name { Vec::new() } else { vec![d] };
+        }
+        let left = own.iter().filter(|part| !removed.contains(part) && **part != d.name);
+        left.filter_map(|part| Some(DeclarationText { name: part.clone(), ..d.value_of(part)? }))
+            .filter(|part| !part.value.is_empty())
+            .collect()
+    };
+    *list = std::mem::take(list).into_iter().flat_map(rest).collect();
+}
+
 /// The shorthand for sides that sets a property, and which of its sides it is.
 pub fn side_of(name: &str) -> Option<(String, usize)> {
     let mut parts: Vec<&str> = name.split('-').collect();
@@ -273,5 +304,27 @@ mod tests {
         assert_eq!(find("margin-block: 1px", "margin-inline-start"), None);
         assert_eq!(find("margin-inline-start: 1px", "margin-inline"), None);
         assert_eq!(order_line("red double thin"), "thin double red");
+    }
+
+    #[test]
+    fn parts_of_shorthands_can_be_removed() {
+        let left = |css: &str, name: &str| {
+            let mut list = declaration_texts(css);
+            remove_declaration(&mut list, name);
+            crate::write_declarations(&list)
+        };
+        assert_eq!(
+            left("margin: 1px 2px", "margin-top"),
+            "margin-right: 2px; margin-bottom: 1px; margin-left: 2px;"
+        );
+        assert_eq!(left("margin-top: 1px; color: red", "margin"), "color: red;");
+        assert_eq!(
+            left("border-top: 1px solid red", "border-top-style"),
+            "border-top-width: 1px; border-top-color: red;"
+        );
+        assert_eq!(left("border: 1px solid", "border-width").matches("style").count(), 4);
+        assert_eq!(left("border-top-color: red; border-top-width: 1px", "border"), "");
+        assert_eq!(left("mask: none", "mask-clip").matches("mask-").count(), 7);
+        assert_eq!(left("color: red", "margin"), "color: red;");
     }
 }
