@@ -24,8 +24,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 use tokio::sync::watch;
 
-/// How much is kept in memory.
+/// How much is kept in memory, if it is not on disk as well.
 const LIMIT: usize = 64 << 20;
+/// How much if it is. This is for what several pages or frames ask for at about
+/// the same time, as reading a file takes a millisecond.
+const LIMIT_WITH_DISK: usize = 16 << 20;
 /// How long a request waits for the answer to another one like it.
 const PATIENCE: Duration = Duration::from_secs(20);
 /// The largest answer that is kept there.
@@ -204,6 +207,8 @@ struct Memory {
     /// Each with when it was last used, counted in uses of anything.
     entries: HashMap<Key, (Arc<Entry>, u64)>,
     size: usize,
+    /// Whether there is a disk that has them, too.
+    is_on_disk: bool,
     uses: u64,
     /// Those that may still be on disk, but are not valid any more.
     removed: HashSet<Key>,
@@ -243,7 +248,9 @@ pub struct Cache {
 impl Cache {
     /// One that also uses a directory, which others only read.
     pub fn open(directory: &Path, may_write: bool) -> io::Result<Self> {
-        Ok(Self { disk: Some(Arc::new(Disk::open(directory, may_write)?)), ..Self::default() })
+        let memory = Memory { is_on_disk: may_write, ..Memory::default() };
+        let disk = Disk::open(directory, may_write)?;
+        Ok(Self { memory: memory.into(), disk: Some(Arc::new(disk)), ..Self::default() })
     }
 
     fn lock(&self) -> MutexGuard<'_, Memory> {
@@ -368,12 +375,13 @@ impl Memory {
         self.size += entry.size();
         self.uses += 1;
         self.entries.insert(key.clone(), (entry.clone(), self.uses));
-        if self.size > LIMIT {
+        let limit = if self.is_on_disk { LIMIT_WITH_DISK } else { LIMIT };
+        if self.size > limit {
             let mut keys: Vec<_> = self.entries.iter().map(|(key, (_, used))| (*used, key.clone())).collect();
             keys.sort_unstable_by_key(|(used, _)| *used);
             // Some more than needed, so that this does not happen each time.
             for (_, key) in keys {
-                if self.size <= LIMIT / 10 * 9 {
+                if self.size <= limit / 10 * 9 {
                     break;
                 }
                 self.remove(&key);
@@ -385,5 +393,44 @@ impl Memory {
         if let Some((entry, _)) = self.entries.remove(key) {
             self.size -= entry.size();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::runtime;
+
+    #[test]
+    fn little_stays_in_memory_of_what_is_on_disk() {
+        let directory = std::env::temp_dir().join(format!("spook-cache-memory-{}", std::process::id()));
+        let cache = Cache::open(&directory, true).unwrap();
+        let url = |index: usize| Url::parse(&format!("https://a.test/{index}")).unwrap();
+        let key = |index| Key::new("https://a.test".into(), false, &url(index));
+        for index in 0..10 {
+            let now = SystemTime::now();
+            let entry = Entry {
+                url: url(index).into(),
+                status: 200,
+                status_text: String::new(),
+                headers: vec![("cache-control".to_owned(), "max-age=1000".to_owned())],
+                varied: Vec::new(),
+                body: vec![index as u8; 4 << 20].into(),
+                arrived: 4 << 20,
+                asked: now,
+                answered: now,
+                space: Space::Public,
+            };
+            cache.store(key(index), entry);
+        }
+        cache.finish();
+        assert!(cache.lock().size <= LIMIT_WITH_DISK);
+        for index in 0..10 {
+            let found = runtime().block_on(cache.find(&key(index), &HeaderMap::new())).unwrap();
+            assert_eq!((found.body.len(), found.body[0]), (4 << 20, index as u8));
+            assert!(cache.lock().size <= LIMIT_WITH_DISK);
+        }
+        drop(cache);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }
