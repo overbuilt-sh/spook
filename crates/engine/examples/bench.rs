@@ -6,7 +6,7 @@
 //!
 //! Files given as arguments are pages to time as well.
 
-use spook_engine::{Modifiers, Page};
+use spook_engine::{Modifiers, Page, timing};
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
@@ -94,6 +94,52 @@ fn changes(first: &Page) {
     }
 }
 
+/// What a script does in each frame to one element of a long page.
+const MOVES: [(&str, &str); 5] = [
+    ("nothing", ""),
+    ("transform", "e.style.transform = `translate(${i % 40}px, ${i % 7}px) rotate(${i % 30}deg)`"),
+    ("opacity", "e.style.opacity = 0.2 + i % 50 / 100"),
+    ("filter: blur()", "e.style.filter = `blur(${1 + i % 5}px)`"),
+    ("transform, read its box", "e.style.transform = `translateX(${i % 40}px)`; e.getBoundingClientRect().x"),
+];
+
+/// Times the stages of frames in which something moves, and drawing what
+/// changed since the last one.
+fn moves(first: &Page, pixels: &mut [u8]) {
+    println!(
+        "\n{:<28} {:>9} {:>9} {:>9} {:>9} {:>9}",
+        "frames, ms", "script", "style", "layout", "list", "draw"
+    );
+    let (width, height) = SIZE;
+    for (name, change) in MOVES {
+        let mut page = first.sibling();
+        page.load_html(&(article(1000) + "<script></script>"), None);
+        page.wait();
+        page.evaluate("globalThis.e = document.getElementById('s1'); globalThis.i = 0").expect("a script");
+        let mut rasterizer = page.rasterizer();
+        let mut old = page.scene(1.0);
+        rasterizer.draw(&old, pixels, width, height, 1.0);
+        let mut draw = Duration::ZERO;
+        for frame in 0..RUNS + 5 {
+            // The first ones find out what moves.
+            if frame == 5 {
+                timing::take();
+                draw = Duration::ZERO;
+            }
+            page.evaluate(&format!("i++; {change}; 0")).expect("the script runs");
+            let scene = page.scene(1.0);
+            let start = Instant::now();
+            rasterizer.redraw(&old, &scene, pixels, width, height, 1.0);
+            draw += start.elapsed();
+            old = scene;
+        }
+        let [script, style, layout, list, _] = timing::take().spent;
+        let times = [script, style, layout, list, draw].map(|all| all.as_secs_f64() * 1000.0 / RUNS as f64);
+        let times: String = times.iter().map(|time| format!(" {time:>9.3}")).collect();
+        println!("{name:<28}{times}");
+    }
+}
+
 /// Moves the mouse down a page and draws it whenever that changes something.
 fn hover(page: &mut Page, pixels: &mut [u8]) {
     let mut at = 0;
@@ -145,6 +191,7 @@ fn main() {
         });
         hover(&mut page, &mut pixels);
     }
+    moves(&first, &mut pixels);
     changes(&first);
     for path in std::env::args().skip(1) {
         let Ok(html) = std::fs::read_to_string(&path) else { continue };
