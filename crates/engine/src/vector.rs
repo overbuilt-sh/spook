@@ -228,6 +228,8 @@ impl Surroundings<'_> {
             selected: None,
             turning: None,
             paper: None,
+            loaded: Default::default(),
+            old: None,
         };
         let painting = paint::paint(self.document, source, viewport, self.pictures, self.fonts, scene);
         let items = painting.list.items.iter().filter_map(|item| match item {

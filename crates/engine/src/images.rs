@@ -142,6 +142,16 @@ impl Image {
         }
     }
 
+    /// Whether it may look different some time later.
+    pub fn changes(&self) -> bool {
+        match self {
+            Self::Bitmap(_) | Self::Awaited => false,
+            Self::Vector(vector) => vector.is_animated(),
+            Self::Surface(_) | Self::Film(..) => true,
+            Self::Dense(image, _) => image.changes(),
+        }
+    }
+
     pub fn natural_size(&self) -> Natural {
         match self {
             Self::Bitmap(bitmap) => Natural::exact(bitmap.width(), bitmap.height()),

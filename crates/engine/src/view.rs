@@ -1287,11 +1287,13 @@ impl View {
             return frame.clone();
         }
         // A new one can have the memory of this.
-        if let Some(old) = self.frame.take()
-            && Rc::ptr_eq(&old.laid, &laid)
-            && (old.moves, old.images, old.focused) == (moves, images, focused)
-            && old.search == *self.search.borrow()
-            && old.selected == shown
+        let mut last = self.frame.take();
+        if last.as_ref().is_some_and(|old| {
+            Rc::ptr_eq(&old.laid, &laid)
+                && (old.moves, old.images, old.focused) == (moves, images, focused)
+                && old.search == *self.search.borrow()
+                && old.selected == shown
+        }) && let Some(old) = last.take()
             && let Some(frame) = self.redrawn(old)
         {
             *self.frame.borrow_mut() = Some(frame.clone());
@@ -1304,6 +1306,7 @@ impl View {
         self.turning.borrow_mut().tidy();
         let turning = self.turning.borrow();
         self.images.borrow_mut().forget_shown();
+        let loaded = (self.images.borrow().generation, self.scale.get());
         let document = &*self.document.borrow();
         self.web_fonts.borrow().activate();
         let viewport = self.current_viewport();
@@ -1321,8 +1324,16 @@ impl View {
                 selected: selected.as_ref(),
                 turning: Some(&turning),
                 paper: None,
+                loaded,
+                old: last.as_deref().map(|old| &old.painting),
             };
-            measure(Stage::Paint, || paint::paint(document, source, viewport, find, &self.fonts, scene))
+            let paint = |source| paint::paint(document, source, viewport, find, &self.fonts, scene);
+            let painting = measure(Stage::Paint, || paint(source));
+            if is_checking() && source.old.is_some() {
+                let fresh = paint(paint::Source { old: None, ..source });
+                assert!(painting.is_like(&fresh), "what was kept of a painting is out of date");
+            }
+            painting
         });
         self.web_fonts.borrow_mut().start();
         let frame = Rc::new(Frame {

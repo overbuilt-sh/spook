@@ -15,7 +15,7 @@ use spook_layout::{Fragment, FragmentContent, Origin};
 use spook_svg::Highlights;
 use spook_text::{Fonts, TextShaper};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
@@ -59,6 +59,12 @@ pub struct Shown {
 }
 
 impl Selected {
+    /// All fragments that something in here is for.
+    pub fn shown(&self) -> HashSet<*const Fragment> {
+        let caret = self.caret.iter().map(|(address, _)| address);
+        self.marks.keys().chain(self.composing.keys()).chain(caret).copied().collect()
+    }
+
     pub fn mark(&self, fragment: &Fragment) -> Option<Mark> {
         self.marks.get(&std::ptr::from_ref(fragment)).copied()
     }

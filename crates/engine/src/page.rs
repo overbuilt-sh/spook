@@ -1802,6 +1802,11 @@ impl Page {
         measure(Stage::Draw, || rasterizer.draw(&scene, pixels, width, height, scale))
     }
 
+    #[cfg(test)]
+    pub(crate) fn frame(&self) -> Rc<Frame> {
+        self.shown.view.frame()
+    }
+
     /// Gives back the memory of where everything is on the page, while nobody
     /// sees it. Drawing the page or asking for places in it brings all of that
     /// back, which takes as long as laying it out for the first time. Without

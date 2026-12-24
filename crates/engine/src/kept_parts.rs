@@ -1,0 +1,268 @@
+//! What stays in a display list when another one is made.
+//!
+//! A layout shares the fragments that did not change with the one before. The
+//! painter notes which items and areas each of these made, and copies them the
+//! next time if they are still in the same place. That only works for what
+//! depends on nothing but the fragments: see [`Painter::note_odd`].
+//!
+//! [`Painter::note_odd`]: crate::paint::Painter
+
+use spook_css::Viewport;
+use spook_css::hash::FastMap;
+use spook_dom::NodeId;
+use spook_layout::Fragments;
+use std::ops::Range;
+
+/// What is painted of some boxes at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Pass {
+    Blocks,
+    Floats,
+    Inlines,
+}
+
+/// What one pass made of the children of a box.
+#[derive(Clone)]
+struct Part {
+    /// Having them keeps their address from being used again.
+    children: Fragments,
+    pass: Pass,
+    /// Where the box around them is.
+    at: [f32; 2],
+    items: Range<u32>,
+    areas: Range<u32>,
+    /// Whether a picture is missing in it, or may become another one.
+    waits: bool,
+    /// The first of the parts in this one. They are all right before it.
+    first: u32,
+}
+
+/// A part that is not complete yet.
+pub struct Open {
+    pub at: [f32; 2],
+    pub items: usize,
+    pub areas: usize,
+    first: usize,
+    pub odd: u32,
+    pub waiting: u32,
+}
+
+/// What else shows in all of a page. None of a list can stay with another one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Setting {
+    pub viewport: Viewport,
+    /// How many pixels of the screen are in one of the page.
+    pub scale: f32,
+    /// Whose background covers the page.
+    pub canvas: Option<NodeId>,
+    /// The text field that the user is in.
+    pub editing: Option<NodeId>,
+}
+
+#[derive(Default)]
+pub struct Parts {
+    pub setting: Option<Setting>,
+    /// How many pictures had loaded.
+    loaded: u64,
+    all: Vec<Part>,
+    /// How many items came from the list before.
+    pub copied: usize,
+}
+
+/// Where the parts of a painting are.
+pub type Places = FastMap<(usize, Pass), u32>;
+
+impl Parts {
+    /// Fewer items and areas than this are not worth noting.
+    const LEAST: usize = 8;
+
+    /// Nothing gets noted without a setting.
+    pub fn new(setting: Option<Setting>, loaded: u64) -> Self {
+        Self { setting, loaded, ..Self::default() }
+    }
+
+    pub fn places(&self) -> Places {
+        let place =
+            |(index, part): (usize, &Part)| Some(((part.children.address()?, part.pass), index as u32));
+        self.all.iter().enumerate().filter_map(place).collect()
+    }
+
+    pub fn open(&self, at: [f32; 2], [items, areas]: [usize; 2], [odd, waiting]: [u32; 2]) -> Open {
+        Open { at, items, areas, first: self.all.len(), odd, waiting }
+    }
+
+    pub fn close(
+        &mut self,
+        open: &Open,
+        (children, pass): (&Fragments, Pass),
+        items: Range<usize>,
+        areas: usize,
+        waiting: u32,
+    ) {
+        if items.len() + areas - open.areas < Self::LEAST {
+            return;
+        }
+        self.all.push(Part {
+            children: children.clone(),
+            pass,
+            at: open.at,
+            items: items.start as u32..items.end as u32,
+            areas: open.areas as u32..areas as u32,
+            waits: waiting != open.waiting,
+            first: open.first as u32,
+        });
+    }
+
+    /// The items and areas of a part, if it was in the same place.
+    pub fn find(&self, index: u32, at: [f32; 2], loaded: u64) -> Option<[Range<usize>; 2]> {
+        let is_there = |part: &&Part| part.at == at && (!part.waits || self.loaded == loaded);
+        let part = self.all.get(index as usize).filter(is_there)?;
+        Some([&part.items, &part.areas].map(|range| range.start as usize..range.end as usize))
+    }
+
+    /// Takes over a part and those in it, which now start somewhere else.
+    pub fn copy(&mut self, other: &Self, index: u32, [items, areas]: [usize; 2]) {
+        let index = index as usize;
+        let part = &other.all[index];
+        let moved = |range: &Range<u32>, from: u32, to: usize| {
+            range.start - from + to as u32..range.end - from + to as u32
+        };
+        self.copied += part.items.len();
+        let first = self.all.len() as u32;
+        self.all.extend(other.all[part.first as usize..=index].iter().map(|inner| Part {
+            items: moved(&inner.items, part.items.start, items),
+            areas: moved(&inner.areas, part.areas.start, areas),
+            first: inner.first - part.first + first,
+            ..inner.clone()
+        }));
+    }
+
+    /// Notes that some items were put in front of those from `start` on.
+    pub fn shift(&mut self, start: usize, by: usize) {
+        for part in self.all.iter_mut().rev().take_while(|part| part.items.end as usize >= start) {
+            if part.items.start as usize >= start {
+                part.items = part.items.start + by as u32..part.items.end + by as u32;
+            }
+        }
+    }
+
+    /// Once nothing is missing, as this stays for as long as the drawing.
+    pub fn finish(&mut self) {
+        self.all.shrink_to_fit();
+    }
+
+    pub fn clear(&mut self) {
+        self.all = Vec::new();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Page;
+
+    const PAGE: &str = r#"<!doctype html><style>
+            * { margin: 0 } body { font: 10px sans-serif; width: 200px } p { background: #eef }
+            .chip { display: inline-block; background: gold; width: 20px } .left { float: left; background: pink }
+            .scrolls { overflow: auto; height: 30px } .on { background: red } input { width: 60px; font: inherit }
+            .blend { mix-blend-mode: multiply; background: cyan; position: relative; width: 50px; height: 9px }
+        </style>
+        <div id=field>first</div><input id=input value=one>
+        <div id=rows></div>
+        <div class=scrolls id=box><p>a<p>b<p>c<p>d<p>e<p>f</div>
+        <div id=more></div><div id=late></div>
+        <script>
+            const canvas = Object.assign(document.createElement('canvas'), { width: 9, height: 9 });
+            const red = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect fill='red' width='8' height='8'/></svg>";
+            const green = red.replace("'red'", "'green'");
+            const row = n => `<p>row ${n} <b class=chip>${n}</b> <i>and</i> <u>more</u></p><span class=left>x</span>`;
+            rows.innerHTML = Array.from({ length: 12 }, (_, n) => row(n)).join('');
+            more.innerHTML = Array.from({ length: 4 }, (_, n) => row(n)).join('');
+        </script>"#;
+
+    fn draw(page: &mut Page) -> Vec<u8> {
+        let scene = page.scene(1.0);
+        let mut pixels = vec![0; 200 * 400 * 4];
+        page.rasterizer().draw(&scene, &mut pixels, 200, 400, 1.0);
+        pixels
+    }
+
+    #[test]
+    fn lists_made_in_parts_look_like_new_ones() {
+        let steps = [
+            "field.textContent = 'second'",
+            "rows.children[4].className = 'on'",
+            "rows.children[4].firstChild.data = 'a much longer text that needs more than one line '",
+            "rows.children[4].remove()",
+            "getSelection().setBaseAndExtent(rows.children[0], 0, rows.children[4], 1)",
+            "getSelection().setBaseAndExtent(more.children[0], 0, more.children[2], 1)",
+            "field.textContent = 'third'",
+            "getSelection().empty()",
+            "input.focus()",
+            "input.value = 'two'",
+            "input.blur()",
+            "box.scrollTop = 20",
+            "box.children[3].textContent = 'other'",
+            "more.style.position = 'relative'; more.style.left = '5px'",
+            "late.className = 'blend'",
+            "late.style.background = `url(\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><rect width='5' height='5'/></svg>\")`",
+            "rows.children[6].innerHTML += `<img id=img width=8 height=8 src=\"${red}\">`",
+            "img.src = green",
+            "img.srcset = `${red} 1x, ${green} 2x`",
+            "rows.children[6].append(canvas); canvas.getContext('2d').fillRect(0, 0, 5, 5)",
+            "canvas.getContext('2d').fillRect(0, 0, 9, 9)",
+            "field.textContent = 'fourth'",
+            "rows.children[2].style.outline = '2px solid blue'",
+            "field.textContent = 'fifth'",
+            "rows.children[2].style.outline = ''",
+            "more.style.overflow = 'hidden'; more.style.height = '20px'",
+            "document.body.style.background = 'lightyellow'",
+            "document.body.style.background = ''; document.documentElement.style.background = 'lightblue'",
+            "more.style.opacity = 0.5",
+            "field.textContent = 'sixth'",
+            "late.innerHTML = '<svg width=20 height=9><rect id=drawn width=9 height=9 /></svg>'",
+            "drawn.setAttribute('width', 15)",
+            "field.textContent = 'seventh'",
+            "late.innerHTML = `<svg width=20 height=9><pattern id=dots width=4 height=4 patternUnits=userSpaceOnUse><rect id=dot width=2 height=2 /></pattern><rect width=20 height=9 fill='url(#dots)' /></svg>`",
+            "field.textContent = 'eighth'",
+            "dot.setAttribute('fill', 'red')",
+            "dots.setAttribute('width', 6)",
+            "field.textContent = 'ninth'",
+        ];
+        let mut page = Page::new(200.0, 400.0);
+        page.load_html(PAGE, None);
+        page.wait();
+        draw(&mut page);
+        for step in steps {
+            page.evaluate(step).unwrap();
+            // Once before a picture is there, and once after that.
+            draw(&mut page);
+            page.wait();
+            let pixels = draw(&mut page);
+            let kept = page.frame();
+            page.drop_boxes();
+            assert!(kept.painting.is_like(&page.frame().painting), "after {step}");
+            assert!(pixels == draw(&mut page), "after {step}");
+            // The next step starts with parts of that again.
+            page.evaluate("field.append('.')").unwrap();
+            draw(&mut page);
+        }
+    }
+
+    #[test]
+    fn most_of_a_list_stays() {
+        let mut page = Page::new(200.0, 400.0);
+        page.load_html(PAGE, None);
+        page.wait();
+        draw(&mut page);
+        let texts = |page: &Page| {
+            let frame = page.frame();
+            let count = frame.painting.kept_items();
+            (count, frame.painting.list.items.len())
+        };
+        assert_eq!(texts(&page).0, 0);
+        page.evaluate("field.textContent = 'other'").unwrap();
+        draw(&mut page);
+        let (kept, all) = texts(&page);
+        assert!(kept * 3 > all * 2, "{kept} of {all}");
+    }
+}
