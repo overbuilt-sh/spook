@@ -4,6 +4,7 @@
 //! chunks that cannot be split, and lines are filled with whole chunks.
 
 mod decoration;
+mod emphasis;
 mod order;
 mod text;
 pub mod transform;
@@ -14,7 +15,7 @@ use crate::breaks::LineSpan;
 use crate::clamp::Clamp;
 use crate::floats::Flow;
 use crate::position::{placeholder, relative_offset};
-use crate::{Fragment, FragmentContent, Fragments, Origin, Rect};
+use crate::{Fragment, FragmentContent, Fragments, Origin, Rect, TextLines};
 use order::Order;
 use spook_css::inline::{Baseline, BaselineSource, Shift, TextEdge};
 use spook_css::svg::SvgProperty;
@@ -900,8 +901,13 @@ impl Layout<'_> {
             // Text stays at whole pixels, as in other browsers.
             half = half.floor();
         }
-        let above = metrics.ascent + half;
-        Extent { metrics, above, below: height - above }
+        let mut above = metrics.ascent + half;
+        let mut below = height - above;
+        if let Some([up, down]) = emphasis::extent(style, self.shaper) {
+            above = above.max(up);
+            below = below.max(down);
+        }
+        Extent { metrics, above, below }
     }
 
     /// How far a line in the font of a box is above its baseline.
@@ -1369,7 +1375,8 @@ impl Lines<'_> {
                         let rtl = level % 2 == 1;
                         decoration::skip_spans(&style, &text, &shaped, self.layout.shaper, rtl)
                     });
-                    let lines = style.decorations.as_ref().map(|list| {
+                    let marks = emphasis::marks(&style, &text, &shaped, self.layout.shaper);
+                    let lines = if style.decorations.is_some() || marks.is_some() {
                         let block = (&**self.block, own_baseline);
                         let text_metrics = (baseline, &metrics);
                         let placement = decoration::Placement {
@@ -1379,8 +1386,14 @@ impl Lines<'_> {
                             bounds: &bounds,
                             x,
                         };
-                        Rc::new(decoration::lines(list, &open, block, text_metrics, &placement))
-                    });
+                        let mut lines = style.decorations.as_ref().map_or_else(TextLines::default, |list| {
+                            decoration::lines(list, &open, block, text_metrics, &placement)
+                        });
+                        lines.emphasis = marks.map(Into::into);
+                        Some(Rc::new(lines))
+                    } else {
+                        None
+                    };
                     let siblings = open.last_mut().map_or(&mut fragments, |open| &mut open.children);
                     siblings.push(Fragment {
                         node,

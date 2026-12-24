@@ -33,7 +33,7 @@ mod turn;
 pub use bidi::{is_mixed, letter_levels, visual_order};
 pub use controls::{ControlText, control_text, shown_offset, value_offset};
 pub use fragment::{
-    Clip, Cut, Fragment, FragmentContent, Fragments, Origin, Painted, Rect, TextLine, TextLines,
+    Clip, Cut, EmphasisMark, Fragment, FragmentContent, Fragments, Origin, Painted, Rect, TextLine, TextLines,
 };
 pub use generated::{Part, Spoken, spoken};
 pub use inline::transform::push as push_transformed;

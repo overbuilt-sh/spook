@@ -614,6 +614,23 @@ fn decoration_inset_and_skipped_spaces() {
 }
 
 #[test]
+fn text_emphasis_properties() {
+    let value = |name: &str, value: &str| spook_css::value_text(name, value);
+    assert_eq!(value("text-emphasis-position", "right under").as_deref(), Some("under"));
+    assert_eq!(value("text-emphasis-position", "auto left"), None);
+    let style = style_of("#t{color:#0000ff;text-emphasis:open circle green}", "<p id=t>");
+    assert_eq!(style.value_text("text-emphasis").as_deref(), Some("open circle rgb(0, 128, 0)"));
+    assert_eq!(style.value_text("text-emphasis-style").as_deref(), Some("open circle"));
+    assert_eq!(style.value_text("text-emphasis-color").as_deref(), Some("rgb(0, 128, 0)"));
+    let style = style_of("#t{writing-mode:vertical-lr;text-emphasis:filled}", "<p id=t>");
+    assert_eq!(style.value_text("text-emphasis-style").as_deref(), Some("sesame"));
+    let style = style_of("#t{text-emphasis-style:none}", "<p id=t>");
+    assert_eq!(style.value_text("text-emphasis").as_deref(), Some("none rgb(0, 0, 0)"));
+    let style = style_of("#t{-webkit-text-emphasis:dot red}", "<p id=t>");
+    assert_eq!(style.value_text("text-emphasis-style").as_deref(), Some("dot"));
+}
+
+#[test]
 fn font_faces_read_their_descriptors() {
     use spook_css::font::FontSource;
     let sheet = parse_stylesheet(

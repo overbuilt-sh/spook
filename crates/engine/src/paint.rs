@@ -1119,6 +1119,7 @@ impl<'a> Painter<'a, '_> {
                     Some(lines) => (&*lines.below, &*lines.above),
                     None => Default::default(),
                 };
+                let emphasis = lines.as_deref().and_then(|lines| lines.emphasis.as_deref());
                 for shadow in style.text_shadows.iter().flat_map(|list| list.iter()).rev() {
                     let shadow = &seen_from(style.writing, *shadow);
                     self.text_lines(below, across, &run, Some(shadow));
@@ -1167,6 +1168,15 @@ impl<'a> Painter<'a, '_> {
                             .any(|p| p == spook_svg::Part::Stroke);
                         self.list.items.extend(if is_first { [stroke, text] } else { [text, stroke] });
                     }
+                }
+                for mark in emphasis.unwrap_or_default() {
+                    self.list.items.push(DisplayItem::Text {
+                        shaped: mark.shaped.clone(),
+                        origin: [rect.x + mark.x, baseline + mark.y],
+                        size: mark.size,
+                        color: mark.color,
+                        blur: None,
+                    });
                 }
                 let caret = self.selected.and_then(|selected| selected.caret(fragment));
                 // On whole pixels, to be sharp.

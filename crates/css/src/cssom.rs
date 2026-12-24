@@ -23,7 +23,7 @@ use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
 use crate::values::background::{BackgroundStyle, Shadow};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap, Rule};
-use crate::values::decoration::{self, LineStyle, Thickness};
+use crate::values::decoration::{self, EmphasisPosition, EmphasisStyle, LineStyle, Thickness};
 use crate::values::font::FeatureGroup;
 use crate::values::grid::{Breadth, GridLine, Template, Track};
 use crate::values::image::{Image, ObjectFit};
@@ -225,6 +225,11 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         "text-decoration-skip-spaces" => {
             if let Some(Declaration { value: Value::SkipSpaces(spaces), .. }) = declarations.first() {
                 return Some(decoration::skip_spaces_text(*spaces));
+            }
+        }
+        "text-emphasis-position" => {
+            if let Some(Declaration { value: Value::EmphasisPosition(position), .. }) = declarations.first() {
+                return Some(decoration::emphasis_position_text(*position));
             }
         }
         _ => {}
@@ -462,6 +467,18 @@ fn length(length: &LengthPercentage) -> String {
             }
             let sign = if fixed < 0.0 { '-' } else { '+' };
             format!("calc({}% {sign} {})", number(percent), px(fixed.abs()))
+        }
+    }
+}
+
+fn emphasis_style_text(style: &EmphasisStyle) -> String {
+    use decoration::EmphasisShape;
+    match style {
+        EmphasisStyle::None => "none".to_owned(),
+        EmphasisStyle::Text(text) => quoted(text),
+        EmphasisStyle::Shape { shape, open } => {
+            let shape = decoration::emphasis_shape_name(shape.unwrap_or(EmphasisShape::Circle));
+            if *open { format!("open {shape}") } else { shape.to_owned() }
         }
     }
 }
@@ -837,6 +854,22 @@ impl ComputedStyle {
                 }
             }
             "text-decoration-skip-spaces" => decoration::skip_spaces_text(text.skips_spaces),
+            "text-emphasis-style" => match text.emphasis.as_ref().map(|emphasis| &emphasis.style) {
+                Some(style) => emphasis_style_text(style),
+                None => word("none"),
+            },
+            "text-emphasis-color" => {
+                color_text(text.emphasis.as_ref().and_then(|emphasis| emphasis.color).unwrap_or(self.color))
+            }
+            "text-emphasis" => {
+                let emphasis = text.emphasis.as_ref();
+                let style = emphasis.map_or(EmphasisStyle::None, |emphasis| emphasis.style.clone());
+                let color = color_text(emphasis.and_then(|emphasis| emphasis.color).unwrap_or(self.color));
+                format!("{} {color}", emphasis_style_text(&style))
+            }
+            "text-emphasis-position" => decoration::emphasis_position_text(
+                text.emphasis.as_ref().map_or(EmphasisPosition::default(), |emphasis| emphasis.position),
+            ),
             "text-underline-position" => decoration::underline_position_text(text.underline_position),
             "text-decoration-style" => word(match self.decoration.as_ref().map(|own| own.style) {
                 None | Some(LineStyle::Solid) => "solid",

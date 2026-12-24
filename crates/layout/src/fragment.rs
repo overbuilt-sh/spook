@@ -34,6 +34,19 @@ pub struct TextLines {
     pub below: Vec<TextLine>,
     /// Those that go on top of the text.
     pub above: Vec<TextLine>,
+    /// Emphasis marks, which only cost anything when they are drawn.
+    pub emphasis: Option<Rc<[EmphasisMark]>>,
+}
+
+/// A mark beside one letter of emphasis text.
+#[derive(Clone, Debug)]
+pub struct EmphasisMark {
+    pub shaped: Arc<ShapedText>,
+    /// From the start of the text and its baseline.
+    pub x: f32,
+    pub y: f32,
+    pub size: f32,
+    pub color: Color,
 }
 
 #[derive(Clone, Copy, Debug)]

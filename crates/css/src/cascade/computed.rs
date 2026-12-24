@@ -10,7 +10,7 @@ use crate::values::clamp::{Continue, LineClamp};
 use crate::values::columns::{Breaks, ColumnStyle, TogetherLines};
 use crate::values::contain::{Containment, ContentVisibility};
 use crate::values::content::{Content, ContentItem, GeneratedStyle, Quotes};
-use crate::values::decoration::{AppliedDecoration, Lines, TextDecoration, Thickness};
+use crate::values::decoration::{AppliedDecoration, EmphasisStyle, Lines, TextDecoration, Thickness};
 use crate::values::filter::{BlendMode, Filter};
 use crate::values::font::{self, FontOptions};
 use crate::values::grid::{GridLine, GridStyle};
@@ -1228,6 +1228,9 @@ impl ComputedStyle {
                 | Longhand::UnderlinePosition
                 | Longhand::SkipInk
                 | Longhand::SkipSpaces
+                | Longhand::EmphasisStyle
+                | Longhand::EmphasisColor
+                | Longhand::EmphasisPosition
                 | Longhand::WritingMode
                 | Longhand::TextOrientation
                 | Longhand::TextCombine
@@ -1425,6 +1428,38 @@ impl ComputedStyle {
             }
             (Longhand::SkipInk, Value::Flag(skips)) => self.text.skips_ink = *skips,
             (Longhand::SkipSpaces, Value::SkipSpaces(spaces)) => self.text.skips_spaces = *spaces,
+            (Longhand::EmphasisStyle, Value::EmphasisStyle(style)) => {
+                let style = match style {
+                    EmphasisStyle::Shape { shape: None, open } => {
+                        // Filled and open alone mean the best shape of the mode.
+                        let shape = if self.writing.is_vertical() {
+                            crate::values::decoration::EmphasisShape::Sesame
+                        } else {
+                            crate::values::decoration::EmphasisShape::Circle
+                        };
+                        EmphasisStyle::Shape { shape: Some(shape), open: *open }
+                    }
+                    style => style.clone(),
+                };
+                self.text.emphasis_mut().style = style;
+                self.text.settle_emphasis();
+            }
+            (Longhand::EmphasisColor, Value::Color(color)) => {
+                self.text.emphasis_mut().color = Some(*color);
+                self.text.settle_emphasis();
+            }
+            (Longhand::EmphasisColor, Value::MixedColor(tokens)) => {
+                self.text.emphasis_mut().color = Some(mixed(tokens, self.color));
+                self.text.settle_emphasis();
+            }
+            (Longhand::EmphasisColor, _) => {
+                self.text.emphasis_mut().color = None;
+                self.text.settle_emphasis();
+            }
+            (Longhand::EmphasisPosition, Value::EmphasisPosition(position)) => {
+                self.text.emphasis_mut().position = *position;
+                self.text.settle_emphasis();
+            }
             (Longhand::Display, Value::Display(display)) => {
                 (self.display, self.legacy_box) = (*display, false);
             }
@@ -1876,6 +1911,21 @@ impl ComputedStyle {
             Longhand::UnderlinePosition => self.text.underline_position = from.text.underline_position,
             Longhand::SkipInk => self.text.skips_ink = from.text.skips_ink,
             Longhand::SkipSpaces => self.text.skips_spaces = from.text.skips_spaces,
+            Longhand::EmphasisStyle => {
+                let style = from.text.emphasis.as_ref().map(|e| e.style.clone()).unwrap_or_default();
+                self.text.emphasis_mut().style = style;
+                self.text.settle_emphasis();
+            }
+            Longhand::EmphasisColor => {
+                let color = from.text.emphasis.as_ref().and_then(|e| e.color);
+                self.text.emphasis_mut().color = color;
+                self.text.settle_emphasis();
+            }
+            Longhand::EmphasisPosition => {
+                let position = from.text.emphasis.as_ref().map(|e| e.position).unwrap_or_default();
+                self.text.emphasis_mut().position = position;
+                self.text.settle_emphasis();
+            }
             Longhand::BaselineSource => self.vertical_align.source = from.vertical_align.source,
             Longhand::AlignmentBaseline => self.vertical_align.line = from.vertical_align.line,
             Longhand::BaselineShift => self.vertical_align.shift = from.vertical_align.shift.clone(),

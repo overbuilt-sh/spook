@@ -68,6 +68,9 @@ pub enum Longhand {
     UnderlinePosition,
     SkipInk,
     SkipSpaces,
+    EmphasisStyle,
+    EmphasisColor,
+    EmphasisPosition,
     BaselineSource,
     AlignmentBaseline,
     BaselineShift,
@@ -274,6 +277,8 @@ pub enum Value {
     DecorationInset(Option<[Length; 2]>),
     UnderlinePosition(UnderlinePosition),
     SkipSpaces(decoration::SkipSpaces),
+    EmphasisStyle(decoration::EmphasisStyle),
+    EmphasisPosition(decoration::EmphasisPosition),
     FromFont,
     BaselineSource(BaselineSource),
     Baseline(Baseline),
@@ -561,6 +566,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "marker" => single(cursor, targets[0])
             .map(|value| targets.iter().map(|target| (*target, value.clone())).collect()),
         "text-decoration" => decoration::text_decoration(cursor),
+        "text-emphasis" | "-webkit-text-emphasis" => decoration::emphasis(cursor),
         "line-clamp" => clamp::line_clamp(cursor, false),
         "-webkit-line-clamp" => clamp::line_clamp(cursor, true),
         "flex-flow" => flex_flow(cursor),
@@ -811,6 +817,13 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "text-underline-position" => vec![Longhand::UnderlinePosition],
         "text-decoration-skip-ink" => vec![Longhand::SkipInk],
         "text-decoration-skip-spaces" => vec![Longhand::SkipSpaces],
+        "text-emphasis" => vec![Longhand::EmphasisStyle, Longhand::EmphasisColor],
+        "text-emphasis-style" => vec![Longhand::EmphasisStyle],
+        "text-emphasis-color" => vec![Longhand::EmphasisColor],
+        "text-emphasis-position" | "-webkit-text-emphasis-position" => vec![Longhand::EmphasisPosition],
+        "-webkit-text-emphasis" => vec![Longhand::EmphasisStyle, Longhand::EmphasisColor],
+        "-webkit-text-emphasis-style" => vec![Longhand::EmphasisStyle],
+        "-webkit-text-emphasis-color" => vec![Longhand::EmphasisColor],
         "vertical-align" => {
             vec![Longhand::BaselineSource, Longhand::AlignmentBaseline, Longhand::BaselineShift]
         }
@@ -1060,6 +1073,9 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             keyword(&mut cursor, &[("auto", true), ("all", true), ("none", false)]).map(Value::Flag)?
         }
         Longhand::SkipSpaces => decoration::skip_spaces(&mut cursor)?,
+        Longhand::EmphasisStyle => decoration::emphasis_style(&mut cursor)?,
+        Longhand::EmphasisColor => color(&mut cursor)?,
+        Longhand::EmphasisPosition => decoration::emphasis_position(&mut cursor)?,
         Longhand::Content => return content::content(cursor).map(Value::Content),
         Longhand::Quotes => return content::quotes(cursor).map(Value::Quotes),
         Longhand::CounterReset => return content::counter_resets(cursor).map(Value::CounterResets),

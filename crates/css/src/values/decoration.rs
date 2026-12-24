@@ -1,9 +1,10 @@
-//! Lines on text: <https://drafts.csswg.org/css-text-decor-4/>
+//! Lines on text and emphasis marks: <https://drafts.csswg.org/css-text-decor-4/>
 
 use super::property::{Longhand, Value, color, keyword, length};
 use super::{Color, LengthPercentage};
 use crate::FontRequest;
 use crate::syntax::{Cursor, Token};
+use std::rc::Rc;
 
 /// Where lines go.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -72,6 +73,58 @@ pub enum SkipSpaces {
 impl Default for SkipSpaces {
     fn default() -> Self {
         Self::Ends { start: true, end: true }
+    }
+}
+
+/// The shapes that emphasis marks can have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmphasisShape {
+    Dot,
+    Circle,
+    DoubleCircle,
+    Triangle,
+    Sesame,
+}
+
+/// What an emphasis mark looks like. A shape without one says which it is by
+/// the writing mode.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum EmphasisStyle {
+    #[default]
+    None,
+    Shape {
+        shape: Option<EmphasisShape>,
+        open: bool,
+    },
+    Text(Rc<str>),
+}
+
+/// Where emphasis marks go around horizontal and vertical text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmphasisPosition {
+    Auto,
+    Over { left: bool },
+    Under { left: bool },
+}
+
+impl Default for EmphasisPosition {
+    fn default() -> Self {
+        Self::Over { left: false }
+    }
+}
+
+/// All that an element says about emphasis marks, shared until something
+/// changes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Emphasis {
+    pub style: EmphasisStyle,
+    pub color: Option<Color>,
+    pub position: EmphasisPosition,
+}
+
+impl Default for Emphasis {
+    fn default() -> Self {
+        Self { style: EmphasisStyle::None, color: None, position: EmphasisPosition::default() }
     }
 }
 
@@ -223,6 +276,102 @@ pub fn inset(cursor: &mut Cursor) -> Option<Value> {
     Some(Value::DecorationInset(Some([first, second])))
 }
 
+pub fn emphasis_style(cursor: &mut Cursor) -> Option<Value> {
+    if keyword(cursor, &[("none", ())]).is_some() {
+        return Some(Value::EmphasisStyle(EmphasisStyle::None));
+    }
+    if let Some(Token::String(text)) = cursor.peek().cloned() {
+        cursor.next();
+        return Some(Value::EmphasisStyle(EmphasisStyle::Text(text.into())));
+    }
+    let (mut open, mut shape) = (None, None);
+    loop {
+        if let Some(value) = keyword(cursor, &[("filled", false), ("open", true)]) {
+            if open.replace(value).is_some() {
+                return None;
+            }
+        } else if let Some(value) = keyword(
+            cursor,
+            &[
+                ("dot", EmphasisShape::Dot),
+                ("circle", EmphasisShape::Circle),
+                ("double-circle", EmphasisShape::DoubleCircle),
+                ("triangle", EmphasisShape::Triangle),
+                ("sesame", EmphasisShape::Sesame),
+            ],
+        ) {
+            if shape.replace(value).is_some() {
+                return None;
+            }
+        } else {
+            break;
+        }
+        cursor.skip_whitespace();
+    }
+    if open.is_none() && shape.is_none() {
+        return None;
+    }
+    Some(Value::EmphasisStyle(EmphasisStyle::Shape { shape, open: open.unwrap_or(false) }))
+}
+
+pub fn emphasis_position(cursor: &mut Cursor) -> Option<Value> {
+    if keyword(cursor, &[("auto", EmphasisPosition::Auto)]).is_some() {
+        cursor.skip_whitespace();
+        return cursor.is_empty().then_some(Value::EmphasisPosition(EmphasisPosition::Auto));
+    }
+    let (mut over, mut left) = (None, None);
+    while !cursor.is_empty() {
+        if let Some(value) = keyword(cursor, &[("over", true), ("under", false)]) {
+            if over.replace(value).is_some() {
+                return None;
+            }
+        } else {
+            let value = keyword(cursor, &[("left", true), ("right", false)])?;
+            if left.replace(value).is_some() {
+                return None;
+            }
+        }
+        cursor.skip_whitespace();
+    }
+    Some(Value::EmphasisPosition(match over? {
+        true => EmphasisPosition::Over { left: left.unwrap_or(false) },
+        false => EmphasisPosition::Under { left: left.unwrap_or(false) },
+    }))
+}
+
+/// The `text-emphasis` shorthand.
+pub fn emphasis(mut cursor: Cursor) -> Option<Vec<(Longhand, Value)>> {
+    let (mut style, mut own_color) = (None, None);
+    while !cursor.is_empty() {
+        if style.is_none() {
+            let mut ahead = cursor;
+            if let Some(value) = emphasis_style(&mut ahead) {
+                cursor = ahead;
+                cursor.skip_whitespace();
+                style = Some(value);
+                continue;
+            }
+        }
+        if own_color.is_none() {
+            let mut ahead = cursor;
+            if let Some(value) = color(&mut ahead) {
+                cursor = ahead;
+                cursor.skip_whitespace();
+                own_color = Some(value);
+                continue;
+            }
+        }
+        return None;
+    }
+    if style.is_none() && own_color.is_none() {
+        return None;
+    }
+    Some(vec![
+        (Longhand::EmphasisStyle, style.unwrap_or(Value::Initial)),
+        (Longhand::EmphasisColor, own_color.unwrap_or(Value::Initial)),
+    ])
+}
+
 /// The `text-decoration` shorthand.
 pub fn text_decoration(mut cursor: Cursor) -> Option<Vec<(Longhand, Value)>> {
     let mut parts: [Option<Value>; 4] = Default::default();
@@ -249,6 +398,7 @@ pub fn text_decoration(mut cursor: Cursor) -> Option<Vec<(Longhand, Value)>> {
     Some(targets.into_iter().zip(parts.map(|part| part.unwrap_or(Value::Initial))).collect())
 }
 
+/// The words of an underline's position, as short as they can be.
 pub fn underline_position_text(position: UnderlinePosition) -> String {
     let line = match position.line {
         UnderlineLine::Auto => "auto",
@@ -279,6 +429,27 @@ pub fn skip_spaces_text(spaces: SkipSpaces) -> String {
     }
 }
 
+pub fn emphasis_position_text(position: EmphasisPosition) -> String {
+    match position {
+        EmphasisPosition::Auto => "auto".to_owned(),
+        EmphasisPosition::Over { left: false } => "over".to_owned(),
+        EmphasisPosition::Over { left: true } => "over left".to_owned(),
+        EmphasisPosition::Under { left: false } => "under".to_owned(),
+        EmphasisPosition::Under { left: true } => "under left".to_owned(),
+    }
+}
+
+pub fn emphasis_shape_name(shape: EmphasisShape) -> &'static str {
+    match shape {
+        EmphasisShape::Dot => "dot",
+        EmphasisShape::Circle => "circle",
+        EmphasisShape::DoubleCircle => "double-circle",
+        EmphasisShape::Triangle => "triangle",
+        EmphasisShape::Sesame => "sesame",
+    }
+}
+
+/// The lines of a decoration in the order they are written.
 pub fn line_words(lines: Lines) -> Vec<&'static str> {
     let mut words = Vec::new();
     for (on, name) in [

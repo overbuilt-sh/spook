@@ -1,6 +1,6 @@
 //! How text is written and wrapped: <https://drafts.csswg.org/css-text/>
 
-use super::decoration::{SkipSpaces, UnderlinePosition};
+use super::decoration::{Emphasis, SkipSpaces, UnderlinePosition};
 use super::inline::TextEdge;
 use super::writing::{Combine, Orientation};
 use super::{LengthPercentage, TextAlign};
@@ -19,8 +19,10 @@ pub struct TextStyle {
     pub word_break: WordBreak,
     /// `line-break: anywhere`.
     pub breaks_anywhere: bool,
-    /// Whether text decorations skip spaces, and where.
+    /// Whether text decorations and marks skip spaces, and where.
     pub skips_spaces: SkipSpaces,
+    /// How emphasis marks look and where they go.
+    pub emphasis: Option<Rc<Emphasis>>,
     /// Whether soft hyphens allow breaks.
     pub hyphens: bool,
     /// What shows where a word is broken, if not a hyphen.
@@ -54,6 +56,7 @@ impl Default for TextStyle {
             word_break: WordBreak::Normal,
             breaks_anywhere: false,
             skips_spaces: SkipSpaces::default(),
+            emphasis: None,
             hyphens: true,
             hyphen: None,
             align_last: None,
@@ -65,6 +68,24 @@ impl Default for TextStyle {
             orientation: Orientation::Mixed,
             combines: Combine::None,
             box_edges: None,
+        }
+    }
+}
+
+impl TextStyle {
+    /// The element's own emphasis marks, if it says anything about them.
+    pub fn emphasis_mut(&mut self) -> &mut Emphasis {
+        Rc::make_mut(self.emphasis.get_or_insert_with(|| Rc::new(Emphasis::default())))
+    }
+
+    /// Leaves emphasis out again when everything in it is what it starts as.
+    pub fn settle_emphasis(&mut self) {
+        if let Some(emphasis) = &self.emphasis
+            && emphasis.style == super::decoration::EmphasisStyle::None
+            && emphasis.color.is_none()
+            && emphasis.position == super::decoration::EmphasisPosition::default()
+        {
+            self.emphasis = None;
         }
     }
 }
