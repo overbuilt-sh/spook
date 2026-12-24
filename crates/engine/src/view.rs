@@ -131,6 +131,8 @@ pub struct View {
     surfaces: RefCell<HashMap<NodeId, Weak<Mutex<Surface>>>>,
     /// Counts changes to surfaces.
     drawings: Cell<u64>,
+    /// The last drawing of several documents, and what it was made of.
+    drawing: RefCell<Option<(Vec<Source>, Arc<DisplayList>)>>,
     pub styles: RefCell<Styles>,
     /// What the styles were computed from.
     basis: Cell<Option<Basis>>,
@@ -167,6 +169,9 @@ struct Basis {
     fonts: u64,
     viewport: Viewport,
 }
+
+/// The list of a document, and how far that is scrolled.
+type Source = (Arc<DisplayList>, [f32; 2]);
 
 pub struct Frame {
     looks: u64,
@@ -269,6 +274,7 @@ impl View {
             bars: RefCell::default(),
             surfaces: RefCell::default(),
             drawings: Cell::new(0),
+            drawing: RefCell::default(),
             styles: RefCell::default(),
             basis: Cell::new(None),
             counter_styles: RefCell::default(),
@@ -367,11 +373,35 @@ impl View {
     }
 
     /// Everything to draw, with the documents inside in their places.
-    pub fn drawing(&self) -> DisplayList {
+    pub fn drawing(&self) -> Arc<DisplayList> {
+        let mut sources = Vec::new();
+        self.sources(&mut sources);
+        let mut last = self.drawing.borrow_mut();
+        let is_same = |(a, from): &Source, (b, to): &Source| Arc::ptr_eq(a, b) && from == to;
+        if let Some((old, drawing)) = &*last
+            && old.len() == sources.len()
+            && old.iter().zip(&sources).all(|(old, new)| is_same(old, new))
+        {
+            return drawing.clone();
+        }
         let mut drawing = DisplayList::default();
         self.draw(None, &mut drawing.items, &mut Vec::new());
         drawing.finish();
+        let drawing = Arc::new(drawing);
+        *last = Some((sources, drawing.clone()));
         drawing
+    }
+
+    /// All that [`Self::drawing`] is made of.
+    fn sources(&self, sources: &mut Vec<Source>) {
+        // This one decides how large those inside are.
+        if self.around.is_none() {
+            sources.push((self.frame().painting.list.clone(), [0.0; 2]));
+        }
+        for child in self.children() {
+            sources.push((child.frame().painting.list.clone(), child.scroll.get()));
+            child.sources(sources);
+        }
     }
 
     /// `scroll` is that of a document inside of another, and `open` are the

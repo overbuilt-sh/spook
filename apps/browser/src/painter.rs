@@ -19,6 +19,7 @@ const FRAMES: usize = 2;
 /// How long pages may take to scroll. That is a little more than a frame, so
 /// nothing is drawn twice for those that keep up.
 const PATIENCE: Duration = Duration::from_millis(20);
+const MAX_THREADS: usize = 6;
 /// Scenes that keep more than this are not kept in case the page gets slow.
 const HEAVY: usize = 4 << 20;
 
@@ -144,6 +145,11 @@ struct Painter {
     pages: Sender<Order>,
     window: Sender<News>,
     wake: Waker,
+}
+
+/// How many threads draw at once. Pages and the system need some room as well.
+pub fn threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |count| count.get().div_ceil(2).min(MAX_THREADS))
 }
 
 /// Frames go straight to the window.

@@ -3,11 +3,13 @@
 //! Most of the last frame moves by whole pixels then. The rest is what came
 //! into view, and what does not move along with the page.
 
-use crate::canvas::{Bounds, base_transform, intersect, is_empty, shifted, union};
+use crate::canvas::{Bounds, base_transform, contains, intersect, is_empty, shifted, union};
 use crate::{DisplayItem, Moment, Scene, filter};
 use std::sync::Arc;
 use tiny_skia::Transform;
 
+/// How high a band is that one thread draws, in pixels.
+const BAND: u32 = 128;
 /// More parts than this are drawn as one.
 const MAX_PARTS: usize = 8;
 /// If more of the picture than this changes, all of it is drawn.
@@ -21,6 +23,42 @@ pub struct Damage {
     pub by: [i32; 2],
     /// What to draw afterwards, as `[left, top, width, height]`.
     pub parts: Vec<[u32; 4]>,
+}
+
+/// Cuts parts into bands that can be drawn at the same time. Those with
+/// something in them that filters what is behind it stay whole.
+pub fn bands(parts: &[[u32; 4]], backdrops: &[Bounds]) -> Vec<[u32; 4]> {
+    let mut bands = Vec::new();
+    for &[left, top, width, height] in parts {
+        let end = top + height;
+        let mut start = top;
+        while start < end {
+            let mut next = if end - start < BAND * 3 / 2 { end } else { start + BAND };
+            // A cut must not go through any of them.
+            while let Some(backdrop) = backdrops.iter().find(|[from_x, from_y, to_x, to_y]| {
+                let is_beside = *to_x <= left as f32 || *from_x >= (left + width) as f32;
+                !is_beside && *from_y < next as f32 && next < end && *to_y > next as f32
+            }) {
+                next = (backdrop[3].ceil() as u32).clamp(next + 1, end);
+            }
+            bands.push([left, start, width, next - start]);
+            start = next;
+        }
+    }
+    bands
+}
+
+/// Where a scene filters what is behind something.
+pub fn backdrops(scene: &Scene, scale: f32) -> Vec<Bounds> {
+    let (mut parts, mut backdrops) = (Vec::new(), Vec::new());
+    if !scene.list.items.iter().any(|item| matches!(item, DisplayItem::Backdrop { .. })) {
+        return backdrops;
+    }
+    let mut walk =
+        Walk { scenes: [scene; 2], scale, by: [0.0; 2], parts: &mut parts, backdrops: &mut backdrops };
+    // Nothing changed, so nothing keeps this from getting to the end.
+    let _ = walk.items(&scene.list.items, [base_transform(scale, scene.scroll); 2]);
+    backdrops
 }
 
 /// Where a group is, in the old picture and the new one.
@@ -84,26 +122,28 @@ fn moved(bounds: Bounds, [x, y]: [f32; 2]) -> Bounds {
     [bounds[0] + x, bounds[1] + y, bounds[2] + x, bounds[3] + y]
 }
 
-/// Makes whole pixels of all parts that show, and joins those that overlap.
+/// Makes whole pixels of all parts that show, and joins those that are cheaper
+/// to draw at once. Others may overlap, as each is drawn on its own.
 fn merged(parts: Vec<Bounds>, backdrops: &[Bounds], whole: Bounds) -> Vec<Bounds> {
     let round = |[left, top, right, bottom]: Bounds| {
         intersect([left.floor(), top.floor(), right.ceil(), bottom.ceil()], whole)
     };
     let mut waiting: Vec<Bounds> = parts.into_iter().map(round).filter(|part| !is_empty(*part)).collect();
-    let mut backdrops: Vec<Bounds> = backdrops.iter().copied().map(round).collect();
+    let backdrops: Vec<Bounds> = backdrops.iter().copied().map(round).collect();
     let mut done: Vec<Bounds> = Vec::new();
     while let Some(mut part) = waiting.pop() {
         if let Some(index) = done.iter().position(|other| {
             let both = union(part, *other);
-            !is_empty(intersect(part, *other)) || area(&both) <= area(&part) + area(other)
+            area(&both) <= area(&part) + area(other)
         }) {
             waiting.push(union(part, done.swap_remove(index)));
             continue;
         }
         // Filters for what is behind something need all of that.
-        let touched = backdrops.iter().position(|backdrop| !is_empty(intersect(part, *backdrop)));
-        if let Some(index) = touched {
-            part = union(part, backdrops.swap_remove(index));
+        let is_cut =
+            |backdrop: &&Bounds| !is_empty(intersect(part, **backdrop)) && !contains(part, **backdrop);
+        if let Some(backdrop) = backdrops.iter().find(is_cut) {
+            part = union(part, *backdrop);
             waiting.push(part);
             continue;
         }
@@ -344,14 +384,24 @@ mod tests {
     }
 
     #[test]
+    fn bands_do_not_cut_backdrops() {
+        let backdrop = [0.0, 100.0, 50.0, 300.5];
+        let cut = bands(&[[0, 0, 100, 600], [200, 0, 10, 150]], &[backdrop]);
+        assert_eq!(cut, [[0, 0, 100, 301], [0, 301, 100, 128], [0, 429, 100, 171], [200, 0, 10, 150]]);
+    }
+
+    #[test]
     fn parts_that_overlap_are_joined() {
         let whole = [0.0, 0.0, 100.0, 100.0];
-        let parts = vec![[0.0, 0.0, 10.0, 10.0], [5.0, 5.0, 20.5, 20.0], [50.0, 90.0, 60.0, 130.0], NOTHING];
+        let parts = vec![[0.0, 0.0, 20.0, 10.0], [0.0, 5.0, 20.5, 20.0], [50.0, 90.0, 60.0, 130.0], NOTHING];
         let mut joined = merged(parts.clone(), &[], whole);
         joined.sort_by(|a, b| a[0].total_cmp(&b[0]));
         assert_eq!(joined, [[0.0, 0.0, 21.0, 20.0], [50.0, 90.0, 60.0, 100.0]]);
         // What is behind a filter is drawn as a whole.
         let joined = merged(parts, &[[18.0, 18.0, 40.0, 30.0], [70.0, 0.0, 80.0, 10.0]], whole);
         assert!(joined.contains(&[0.0, 0.0, 40.0, 30.0]) && joined.len() == 2);
+        // A side bar and what came into view only touch.
+        let parts = vec![[0.0, 0.0, 20.0, 100.0], [0.0, 90.0, 100.0, 100.0]];
+        assert_eq!(merged(parts, &[], whole).len(), 2);
     }
 }

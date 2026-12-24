@@ -38,7 +38,7 @@ pub fn is_empty(b: Bounds) -> bool {
     !(b[0] < b[2] && b[1] < b[3])
 }
 
-fn contains(outer: Bounds, inner: Bounds) -> bool {
+pub fn contains(outer: Bounds, inner: Bounds) -> bool {
     outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3]
 }
 

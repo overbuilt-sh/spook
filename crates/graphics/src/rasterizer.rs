@@ -19,11 +19,15 @@ use spook_css::{BorderStyle, Color};
 use spook_text::{ColorGlyph, FaceId, Glyphs, Layer, OutlineCommand, ShapedText};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use tiny_skia::{
     FillRule, FilterQuality, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapMut, SpreadMode,
     Transform,
 };
 
+/// The stack of threads that help.
+const HELPER_STACK: usize = 64 << 20;
 /// The size up to which glyphs are fitted to pixels.
 const MAX_FITTED: f32 = 100.0;
 const MAX_CACHED_GLYPHS: usize = 20_000;
@@ -43,6 +47,8 @@ pub struct Rasterizer {
     frame: u64,
     /// How many pixels of the last frame were drawn, and not kept.
     drawn: u64,
+    /// Those for other threads.
+    helpers: Vec<Self>,
     source: Glyphs,
     /// Of the scene that is being drawn.
     moment: Arc<Moment>,
@@ -65,9 +71,16 @@ impl Rasterizer {
         Self { source, ..Self::default() }
     }
 
+    /// One that draws on this many threads. Curves at the edges of what each of
+    /// them draws can look very slightly different.
+    pub fn on_threads(self, count: usize) -> Self {
+        let helpers = (1..count).map(|_| Self::new(self.source.clone())).collect();
+        Self { helpers, ..self }
+    }
+
     /// One for the same fonts that remembers nothing.
     pub fn fresh(&self) -> Self {
-        Self::new(self.source.clone())
+        Self::new(self.source.clone()).on_threads(self.helpers.len() + 1)
     }
 
     /// How many pixels of the last frame were new.
@@ -78,6 +91,10 @@ impl Rasterizer {
     /// `pixels` is tightly packed RGBA, and `scale` is device pixels per CSS
     /// pixel. Returns false if the buffer has the wrong size.
     pub fn draw(&mut self, scene: &Scene, pixels: &mut [u8], width: u32, height: u32, scale: f32) -> bool {
+        if !self.helpers.is_empty() && pixels.len() == width as usize * height as usize * 4 {
+            self.parts(scene, &[[0, 0, width, height]], pixels, width, scale);
+            return width > 0 && height > 0;
+        }
         let Some(target) = PixmapMut::from_bytes(pixels, width, height) else { return false };
         (self.frame, self.drawn) = (self.frame + 1, u64::from(width) * u64::from(height));
         self.moment = scene.moment.clone().into();
@@ -102,21 +119,75 @@ impl Rasterizer {
         let Some(Damage { by, parts }) = damage else {
             return self.draw(scene, pixels, width, height, scale);
         };
-        (self.frame, self.drawn) = (self.frame + 1, 0);
-        self.moment = scene.moment.clone().into();
         damage::scroll(pixels, [width, height], by);
-        for [left, top, across, down] in parts {
-            let Some(mut part) = Pixmap::new(across, down) else { continue };
-            self.part(scene, part.as_mut(), scale, [left, top]);
-            self.drawn += u64::from(across) * u64::from(down);
+        self.parts(scene, &parts, pixels, width, scale);
+        true
+    }
+
+    /// Draws parts of a scene and puts them where they belong.
+    fn parts(&mut self, scene: &Scene, parts: &[[u32; 4]], pixels: &mut [u8], width: u32, scale: f32) {
+        self.frame += 1;
+        self.drawn = parts.iter().map(|[_, _, width, height]| u64::from(*width) * u64::from(*height)).sum();
+        let moment: Arc<Moment> = scene.moment.clone().into();
+        let mut put = |[left, top, across, _]: [u32; 4], part: &Pixmap| {
             let length = across as usize * 4;
             for (index, row) in part.data().chunks_exact(length).enumerate() {
                 let start = ((top as usize + index) * width as usize + left as usize) * 4;
                 pixels[start..start + length].copy_from_slice(row);
             }
+        };
+        let bands = match self.helpers.len() {
+            0 => parts.to_vec(),
+            _ => damage::bands(parts, &damage::backdrops(scene, scale)),
+        };
+        if self.helpers.is_empty() || bands.len() < 2 {
+            for band in bands {
+                if let Some(part) = self.band(scene, &moment, band, scale) {
+                    put(band, &part);
+                }
+            }
+            return;
         }
+        let (frame, next) = (self.frame, AtomicUsize::new(0));
+        let mut helpers = std::mem::take(&mut self.helpers);
+        let work = |rasterizer: &mut Self, done: Sender<([u32; 4], Pixmap)>| {
+            rasterizer.frame = frame;
+            while let Some(band) = bands.get(next.fetch_add(1, Ordering::Relaxed)) {
+                if let Some(part) = rasterizer.band(scene, &moment, *band, scale) {
+                    // Whoever waits for it is there until the end.
+                    let _ = done.send((*band, part));
+                }
+            }
+        };
+        std::thread::scope(|scope| {
+            let (done, drawn) = channel();
+            for helper in &mut helpers {
+                let (work, done) = (&work, done.clone());
+                // Groups can be nested deeply.
+                let thread = std::thread::Builder::new().stack_size(HELPER_STACK);
+                // The others do the work of one that does not start.
+                let _ = thread.spawn_scoped(scope, move || work(helper, done));
+            }
+            work(self, done);
+            for (band, part) in drawn {
+                put(band, &part);
+            }
+        });
+        self.helpers = helpers;
+    }
+
+    fn band(
+        &mut self,
+        scene: &Scene,
+        moment: &Arc<Moment>,
+        [left, top, width, height]: [u32; 4],
+        scale: f32,
+    ) -> Option<Pixmap> {
+        let mut part = Pixmap::new(width, height)?;
+        self.moment = moment.clone();
+        self.part(scene, part.as_mut(), scale, [left, top]);
         self.moment = Arc::default();
-        true
+        Some(part)
     }
 
     /// Draws as much of a scene as fits on `target`, whose corner is at these

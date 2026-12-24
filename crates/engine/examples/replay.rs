@@ -10,7 +10,8 @@
 //! `drag=x,y,x,y,count`, `click=x,y`, `key=name`, `type=text`, `size=w,h`,
 //! `run=script`, `idle=seconds` and `shot=name`.
 //!
-//! With `SPOOK_WHOLE=1`, nothing of earlier frames is used again.
+//! With `SPOOK_WHOLE=1`, nothing of earlier frames is used again. With
+//! `SPOOK_THREADS=6`, that many threads draw.
 
 use spook_engine::timing::{self, Stage, Timings, measure};
 use spook_engine::{Key, Modifiers, Page, Rasterizer, Scene, parse_address};
@@ -62,7 +63,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let mut page = Page::new(SIZE[0], SIZE[1]);
     page.set_scale(SCALE);
-    let rasterizer = page.rasterizer();
+    let threads = std::env::var("SPOOK_THREADS").ok().and_then(|count| count.parse().ok());
+    let rasterizer = page.rasterizer().on_threads(threads.unwrap_or(1));
     let mut replay = Replay {
         page,
         size: SIZE,

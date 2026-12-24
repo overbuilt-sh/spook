@@ -1303,10 +1303,11 @@ fn frames_that_reuse_the_last_one_are_the_same() {
     );
     page.wait();
     page.set_shows_scrollbars(true);
-    for scale in [1.0, 2.0] {
+    for (scale, threads) in [(1.0, 1), (2.0, 1), (2.0, 4)] {
         let (width, height) = (400 * scale as u32, 500 * scale as u32);
         let mut drawn = 0;
-        let mut rasterizer = page.rasterizer();
+        let mut rasterizer = page.rasterizer().on_threads(threads);
+        let mut alone = page.rasterizer();
         let mut old = page.scene(scale);
         let mut pixels = vec![0; (width * height * 4) as usize];
         rasterizer.draw(&old, &mut pixels, width, height, scale);
@@ -1331,12 +1332,12 @@ fn frames_that_reuse_the_last_one_are_the_same() {
             assert!(rasterizer.redraw(&old, &new, &mut pixels, width, height, scale));
             drawn += rasterizer.drawn();
             let mut whole = vec![0; pixels.len()];
-            rasterizer.draw(&new, &mut whole, width, height, scale);
-            // Curves that the edge of a picture cuts have slightly different
-            // edges.
+            alone.draw(&new, &mut whole, width, height, scale);
+            // Curves that the edge of a picture or band cuts have slightly
+            // different edges: up to 3 of the 16 steps of coverage.
             let pairs = || pixels.iter().zip(&whole).map(|(a, b)| a.abs_diff(*b));
             let (most, count) = (pairs().max(), pairs().filter(|by| *by > 0).count());
-            assert!(most < Some(48) && count < 400, "{index} at {scale}: {count} by up to {most:?}");
+            assert!(most <= Some(48) && count < 400, "{index} at {scale}: {count} by up to {most:?}");
             old = new;
         }
         // This page has much that does not move along.
@@ -1399,4 +1400,30 @@ fn svg_letters_have_places_of_their_own() {
     );
     page.wait();
     assert_eq!(page.evaluate("good.map(Number).join('')").unwrap(), "111111111");
+}
+
+#[test]
+fn pages_with_frames_reuse_what_is_drawn() {
+    let mut page = Page::new(200.0, 200.0);
+    let html = "<body style='margin: 0; height: 900px'><iframe srcdoc='<p id=p style=height:900px>'
+        style='width: 100px; height: 50px; border: 0'></iframe>";
+    page.load_html(html, None);
+    page.wait();
+    let (mut rasterizer, mut pixels) = (page.rasterizer(), vec![0; 200 * 200 * 4]);
+    let mut old = page.scene(1.0);
+    rasterizer.draw(&old, &mut pixels, 200, 200, 1.0);
+    let mut share = |page: &mut Page| {
+        let new = page.scene(1.0);
+        rasterizer.redraw(&old, &new, &mut pixels, 200, 200, 1.0);
+        old = new;
+        rasterizer.drawn() as f32 / 40_000.0
+    };
+    page.scroll_to(20.0);
+    assert_eq!(share(&mut page), 0.1);
+    // What is in the frame scrolls, or changes.
+    assert!(wheel(&mut page, 50.0, 10.0, 15.0));
+    assert_eq!(share(&mut page), 1.0);
+    page.evaluate("document.querySelector('iframe').contentDocument.body.style.background = 'red'").unwrap();
+    assert_eq!(share(&mut page), 1.0);
+    assert_eq!(pixels[..3], [255, 0, 0]);
 }

@@ -290,7 +290,12 @@ impl Pages {
             };
             first.set_region(system_region());
             // This only fails if the window gave up.
-            let drawn = painter::start(first.rasterizer(), own.clone(), outbox.clone(), wake.clone());
+            let drawn = painter::start(
+                first.rasterizer().on_threads(painter::threads()),
+                own.clone(),
+                outbox.clone(),
+                wake.clone(),
+            );
             let jobs = match drawn {
                 Ok(jobs) => jobs,
                 Err(error) => {
