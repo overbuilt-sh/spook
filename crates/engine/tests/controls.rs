@@ -297,3 +297,30 @@ fn custom_elements_take_part_in_forms() {
         "form f,disabled true,reset,form null"
     );
 }
+
+#[test]
+fn buttons_turn_gray_when_scripts_disable_them() {
+    let mut page = Page::new(300.0, 100.0);
+    page.load_html(
+        "<!doctype html><button id=b><svg width=20 height=20><path id=p d='M0 0h20v20H0z' fill=currentColor /></svg>\
+         <span id=s>Go</span></button><script>b.onclick = () => { b.disabled = true }</script>",
+        None,
+    );
+    page.wait();
+    const COLORS: &str =
+        "[b, s, p].map(e => getComputedStyle(e).color).join() + getComputedStyle(b).backgroundColor";
+    let before = page.evaluate(COLORS).unwrap();
+    assert!(before.starts_with("rgb(0, 0, 0),rgb(0, 0, 0),rgb(0, 0, 0)"), "{before}");
+    let drawn = |page: &mut Page| {
+        let mut pixels = vec![0; 300 * 100 * 4];
+        page.render(&mut pixels, 300, 100, 1.0);
+        // The picture in the button.
+        pixels[(22 * 300 + 22) * 4]
+    };
+    assert_eq!(drawn(&mut page), 0);
+    page.click(25.0, 20.0);
+    page.mouse_moved(290.0, 90.0, Modifiers::default());
+    assert!(drawn(&mut page) > 120);
+    let after = page.evaluate(COLORS).unwrap();
+    assert!(after.starts_with("rgba(0, 0, 0, 0.38),rgba(0, 0, 0, 0.38),rgba(0, 0, 0, 0.38)"), "{after}");
+}
