@@ -85,6 +85,7 @@ pub struct Window {
     pub types: Types,
     pub animations: Objects,
     pub close_watchers: Manager,
+    pub elements: crate::html::custom_elements::Definitions,
     pub autofocus: crate::html::autofocus::Autofocus,
     pub editing: Rc<crate::editing::State>,
     pub user: User,
@@ -152,6 +153,7 @@ impl Window {
         tracer.value(self.event.get());
         self.platform.trace(tracer);
         tracer.object(self.navigable.proxy);
+        self.elements.trace(tracer);
         self.animations.trace(tracer);
         self.close_watchers.trace(tracer);
         self.editing.trace(&self.platform.world, tracer);
@@ -594,6 +596,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         is_closed: Cell::new(false),
         animations: Objects::default(),
         close_watchers: Manager::default(),
+        elements: Default::default(),
         autofocus: Default::default(),
         editing: Rc::default(),
         types: Types::default(),
