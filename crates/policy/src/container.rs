@@ -4,7 +4,9 @@ use crate::csp::{Cause, Policy};
 use crate::integrity::IntegrityPolicy;
 use crate::isolation::{self, Embedder, Opener, Resource};
 use crate::permissions::{Container, Feature, Permissions};
-use crate::{Destination, Entry, Inline, Load, ReferrerPolicy, Report, Sandbox, Violation, is_trustworthy};
+use crate::{
+    Destination, Entry, Inline, Load, ReferrerPolicy, Report, Sandbox, Space, Violation, is_trustworthy,
+};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use url::{Origin, Url};
 
@@ -41,6 +43,8 @@ struct State {
     /// Whether its address says nothing about where it comes from, as with
     /// `about:blank`.
     is_nameless: bool,
+    /// Where the server is.
+    space: Space,
     /// Of the response, for reports.
     status: u16,
     /// Names of places to send reports to.
@@ -111,6 +115,7 @@ impl State {
             permissions_reported: permissions("permissions-policy-report-only"),
             is_encrypted: url.scheme() == "https",
             is_nameless: false,
+            space: Space::default(),
             upgraded: place(url).filter(|_| csp.iter().any(Policy::upgrades)).into_iter().collect(),
             integrity: [("integrity-policy", false), ("integrity-policy-report-only", true)]
                 .into_iter()
@@ -217,6 +222,15 @@ impl Policies {
 
     pub fn opener(&self) -> Opener {
         self.state().opener
+    }
+
+    /// From where in the network it comes, which is how far it can reach.
+    pub fn space(&self) -> Space {
+        self.state().space
+    }
+
+    pub fn set_space(&self, space: Space) {
+        self.state().space = space;
     }
 
     /// Lets the empty document of a new window have that of who opened it.

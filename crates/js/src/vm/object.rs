@@ -68,6 +68,10 @@ impl Vm {
         value
     }
 
+    fn is_fixed(&self, object: ObjectId) -> bool {
+        matches!(&self.heap[object].kind, Kind::Host(Host { class: Some(class), .. }) if class.is_fixed())
+    }
+
     /// The object that a host object stands for, if any.
     fn stand_in(&mut self, object: ObjectId) -> Option<ObjectId> {
         match &self.heap[object].kind {
@@ -784,6 +788,7 @@ impl Vm {
             return Ok(true);
         }
         let is_immutable = matches!(self.heap[object].kind, Kind::Namespace(_))
+            || self.is_fixed(object)
             || self.realms.iter().any(|r| r.intrinsics.object_prototype == object);
         if !self.heap[object].extensible || is_immutable {
             return Ok(false);
@@ -813,7 +818,7 @@ impl Vm {
 
     pub fn prevent_extensions(&mut self, object: ObjectId) -> JsResult<bool> {
         // What a window's proxy stands for may change.
-        if self.stand_in(object).is_some() {
+        if self.stand_in(object).is_some() || self.is_fixed(object) {
             return Ok(false);
         }
         match self.heap[object].kind {

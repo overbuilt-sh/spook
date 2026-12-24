@@ -1,7 +1,7 @@
 //! Requests and responses.
 
 use crate::Place;
-use spook_policy::{Cause, Destination, Policies, ReferrerPolicy};
+use spook_policy::{Cause, Destination, Policies, ReferrerPolicy, Space};
 use std::sync::Arc;
 use std::time::Instant;
 use url::Url;
@@ -213,6 +213,8 @@ pub struct Response {
     pub times: Times,
     /// Those that led here, with the address and headers of each.
     pub before: Vec<(Url, Vec<(String, String)>)>,
+    /// Where the server is.
+    pub space: Space,
 }
 
 impl Response {
@@ -231,12 +233,15 @@ impl Response {
             referrer: None,
             times: Times::default(),
             before: Vec::new(),
+            space: Space::default(),
         }
     }
 
     /// Those that the document or worker has which is made of this.
     pub fn policies(&self) -> Policies {
-        Policies::from_response(&self.url, self.status, &self.headers)
+        let policies = Policies::from_response(&self.url, self.status, &self.headers);
+        policies.set_space(self.space);
+        policies
     }
 
     pub fn header(&self, name: &str) -> Option<&str> {

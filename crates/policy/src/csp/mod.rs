@@ -155,5 +155,7 @@ pub fn reported(url: &Url) -> String {
     if !matches!(url.scheme(), "http" | "https" | "ws" | "wss") {
         return url.scheme().to_owned();
     }
-    crate::without_secrets(url)
+    let text = crate::without_secrets(url);
+    // Sockets start as a request like any other.
+    if let Some(rest) = text.strip_prefix("ws") { format!("http{rest}") } else { text }
 }

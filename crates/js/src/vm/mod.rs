@@ -155,6 +155,8 @@ pub struct Vm {
     /// Values the host holds on to.
     pub(crate) persistent: Vec<Option<Value>>,
     pub(crate) free_persistent: Vec<u32>,
+    /// Whether the last exception that left a function was from muted code.
+    pub(crate) was_muted: bool,
     /// Rejected promises that nobody handles, until reported.
     pub(crate) rejections: Vec<ObjectId>,
     pub(crate) hooks: Box<dyn Hooks>,
@@ -195,6 +197,7 @@ impl Vm {
             modules: module::Modules::default(),
             persistent: Vec::new(),
             free_persistent: Vec::new(),
+            was_muted: false,
             rejections: Vec::new(),
             hooks,
             host_data: None,

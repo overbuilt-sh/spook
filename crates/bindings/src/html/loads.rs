@@ -134,6 +134,9 @@ pub fn style_changed(cx: &mut Cx, node: NodeId) {
         let text = cx.world.document.borrow().text_content(node);
         if !super::policy::allows_inline(cx, node, Inline::Style, &text) {
             cx.view_of(node).sheets_changed();
+            if let Ok(target) = cx.wrap(node) {
+                cx.queue(vec![target], |cx, values| _ = events::fire(cx, values[0], "error", false, false));
+            }
             return;
         }
         cx.view_of(node).sheets_changed();

@@ -19,6 +19,7 @@ mod permissions;
 mod referrer;
 mod report;
 mod sandbox;
+mod space;
 
 pub use container::{Frame, Policies};
 pub use csp::{Cause, Inline, Load, Violation, reported};
@@ -27,6 +28,7 @@ pub use permissions::Feature;
 pub use referrer::ReferrerPolicy;
 pub use report::{Entry, Report};
 pub use sandbox::Sandbox;
+pub use space::Space;
 
 use url::{Host, Url};
 

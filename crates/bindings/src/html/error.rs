@@ -27,13 +27,28 @@ pub struct Report {
     description: String,
 }
 
-/// Tells the window about an error that no script caught.
+impl Report {
+    fn muted() -> Self {
+        let (message, file) = ("Script error.".to_owned(), String::new());
+        Self { message, file, line: 0.0, column: 0.0, description: String::new() }
+    }
+}
+
+/// Tells the window about an error that no script caught:
+/// <https://html.spec.whatwg.org/multipage/webappapis.html#report-an-exception>
 pub fn report(cx: &mut Cx, error: Value) {
+    let is_muted = cx.vm.take_muted();
     cx.hold(&[error]);
     let description = cx.vm.describe_exception(error);
     let message = format!("Uncaught {}", description.lines().next().unwrap_or(""));
     let (file, line, column) = place(&description);
-    let report = Report { message, file, line, column, description };
+    let mut report = Report { message, file, line, column, description };
+    let mut error = error;
+    if is_muted {
+        // The console still says more, as pages cannot read that.
+        report = Report { description: report.description, ..Report::muted() };
+        error = Value::Null;
+    }
     let window = cx.window();
     // An error while reporting one goes only to the console.
     let handled = !window.reporting.replace(true) && {

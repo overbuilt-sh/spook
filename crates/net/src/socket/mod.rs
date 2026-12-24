@@ -209,7 +209,7 @@ async fn open(
     headers.extend((!protocol.is_empty()).then_some(("Sec-WebSocket-Protocol", protocol.as_str())));
 
     let network = |error: std::io::Error| Error::Network(error.to_string());
-    let mut stream = stream::connect(url).await?;
+    let mut stream = stream::connect(url, crate::policy::reach(&request)).await?;
     stream.write_all(&handshake::request(url, &headers)).await.map_err(network)?;
     stream.flush().await.map_err(network)?;
     let mut answer = Vec::new();

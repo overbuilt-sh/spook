@@ -47,6 +47,7 @@ impl Vm {
     pub fn run_script_at(&mut self, text: &str, name: &str, place: Place) -> JsResult {
         self.enter(|vm| {
             let source = Rc::new(Source::new(name, text, None).at(place));
+            vm.was_muted = source.is_muted();
             let options = ParseOptions::new(Goal::Script, vm.native_stack);
             let code = parse(text, options).and_then(|ast| vm.build(ast, &source, None));
             let code = match code {

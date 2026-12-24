@@ -258,6 +258,10 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     let chosen = cx.in_realm(window.realm, |cx| navigable::choose(cx, &target, true, Some(&url)));
     let Some((target, _)) = chosen else { return };
     if !matches!(url.scheme(), "http" | "https" | "file") {
+        // The network does not get to see these.
+        if !cx.world.info(form).policies().allows_form(&url, &url, false) {
+            return;
+        }
         navigable::plan(cx, form, target, move |cx, target| navigable::navigate(cx, target, url, false));
         return;
     }

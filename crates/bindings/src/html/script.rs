@@ -399,7 +399,7 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
         failures: Cell::default(),
         has_failed: Cell::default(),
         options: options.clone(),
-        place: RefCell::new(Place { start, shown_as: None }),
+        place: RefCell::new(Place { start, ..Place::default() }),
         is_async: source.is_some() && (is_async || force_async || has_defer),
     });
     if let Some(source) = &source {
@@ -452,6 +452,7 @@ fn load(cx: &Cx, script: Rc<Script>, url: Url) {
     cx.request(request, Vec::new(), blocks, move |_, _, result| {
         *script.source.borrow_mut() = match result {
             Ok(response) if response.is_ok() => {
+                script.place.borrow_mut().is_muted = response.kind == spook_net::ResponseKind::Opaque;
                 Source::Ready(decode(&response, encoding), response.url.to_string())
             }
             _ => Source::Failed,

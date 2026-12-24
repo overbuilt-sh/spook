@@ -7,6 +7,7 @@ use crate::{
     Access, Cookies, Credentials, Error, Mode, Redirect, Request, Response, ResponseKind, Times, cors,
     is_same_site, policy, read_bounded,
 };
+use spook_policy::Space;
 use std::cell::Cell;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::OnceLock;
@@ -35,8 +36,14 @@ pub fn trusted() -> Option<Vec<u8>> {
     SERVER.get()?.certificates.first().map(|certificate| certificate.der().to_vec())
 }
 
-#[derive(Debug, Default)]
-struct Names(DefaultResolver);
+/// Finds the addresses of servers, but only those in one part of the network.
+/// As each part has connections of its own, a name that leads somewhere else
+/// later does not help to get there either.
+#[derive(Debug)]
+struct Names {
+    all: DefaultResolver,
+    space: Space,
+}
 
 impl Resolver for Names {
     fn resolve(
@@ -45,19 +52,29 @@ impl Resolver for Names {
         config: &Config,
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        if !uri.host().is_some_and(is_here) {
-            return self.0.resolve(uri, config, timeout);
-        }
-        let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("https") { 443 } else { 80 });
         let mut found = self.empty();
-        found.push(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
-        Ok(found)
+        if uri.host().is_some_and(is_here) {
+            let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("https") { 443 } else { 80 });
+            found.push(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+        } else {
+            let all = self.all.resolve(uri, config, timeout)?;
+            all.iter().for_each(|address| found.push(*address));
+        }
+        let mut here = self.empty();
+        found.iter().filter(|a| Space::of(a.ip()) == self.space).for_each(|address| here.push(*address));
+        if here.is_empty() {
+            IS_ELSEWHERE.set(true);
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(here)
     }
 }
 
 thread_local! {
     /// Whether the last request of this thread needed a new connection.
     static IS_NEW: Cell<bool> = const { Cell::new(false) };
+    /// Whether its server is in another part of the network.
+    static IS_ELSEWHERE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Remembers that a connection is new, and not one that was kept.
@@ -109,7 +126,11 @@ pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
         let with_cors = is_foreign && request.mode == Mode::Cors;
         let origin_text = origin.clone().unwrap_or_default();
         if with_cors && cors::needs_preflight(&request) {
-            let question = Request { credentials: Credentials::Omit, ..cors::preflight(&request) };
+            let question = Request {
+                credentials: Credentials::Omit,
+                policies: request.policies.clone(),
+                ..cors::preflight(&request)
+            };
             let answer = send(&question, &origin_text, None, true, distance, cookies, end)?;
             cors::allows(&request, &origin_text, &answer)?;
         }
@@ -233,8 +254,8 @@ fn send(
     cookies: &Cookies,
     end: Instant,
 ) -> Result<Response, Error> {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    let agent = AGENT.get_or_init(|| {
+    static AGENTS: [OnceLock<ureq::Agent>; 3] = [const { OnceLock::new() }; 3];
+    let make = |space: Space| {
         let tls = match SERVER.get() {
             Some(server) => {
                 TlsConfig::builder().root_certs(RootCerts::new_with_certs(&server.certificates)).build()
@@ -251,8 +272,13 @@ fn send(
             .max_idle_connections_per_host(MOST_AT_ONCE)
             .tls_config(tls)
             .build();
-        ureq::Agent::with_parts(config, Noticed::default(), Names::default())
-    });
+        ureq::Agent::with_parts(config, Noticed::default(), Names { all: DefaultResolver::default(), space })
+    };
+    let agents = Space::ALL.into_iter().zip(&AGENTS);
+    let agents = agents
+        .filter(|(space, _)| *space <= policy::reach(request))
+        .map(|(space, agent)| (space, agent.get_or_init(|| make(space))));
+    let agents: Vec<(Space, &ureq::Agent)> = agents.collect();
     let network = |e: ureq::Error| Error::Network(e.to_string());
     let url = &request.url;
     let is_get = matches!(request.method.as_str(), "GET" | "HEAD");
@@ -293,14 +319,18 @@ fn send(
     let end = end + waiting.elapsed();
     let asked = Instant::now();
     let answer = match (&request.body, is_get) {
-        (Some(body), false) => ask(agent, builder.body(body.as_slice()).map_err(invalid)?, is_get, end),
+        (Some(body), false) => ask(&agents, builder.body(body.as_slice()).map_err(invalid)?, is_get, end),
         // Without a body, these say that it is empty.
         (None, false) if matches!(request.method.as_str(), "POST" | "PUT") => {
-            ask(agent, builder.body(&[] as &[u8]).map_err(invalid)?, is_get, end)
+            ask(&agents, builder.body(&[] as &[u8]).map_err(invalid)?, is_get, end)
         }
-        _ => ask(agent, builder.body(()).map_err(invalid)?, is_get, end),
+        _ => ask(&agents, builder.body(()).map_err(invalid)?, is_get, end),
     };
-    let (parts, body) = answer.map_err(network)?.into_parts();
+    let (space, answer) = answer.map_err(|error| match IS_ELSEWHERE.get() {
+        true => Error::Blocked("a page from the internet may not reach into this network"),
+        false => network(error),
+    })?;
+    let (parts, body) = answer.into_parts();
     let times = Times { asked: Some(asked), answered: Some(Instant::now()), ..Times::default() };
     let headers: Vec<(String, String)> = parts
         .headers
@@ -329,18 +359,37 @@ fn send(
         referrer: None,
         times,
         before: Vec::new(),
+        space,
     })
 }
 
-/// Asks a server, more than once if it only closed the connection.
+/// Looks for a server in some parts of the network, and says where it was.
 fn ask<B: AsSendBody + Clone>(
-    agent: &ureq::Agent,
+    agents: &[(Space, &ureq::Agent)],
     message: http::Request<B>,
+    is_get: bool,
+    end: Instant,
+) -> Result<(Space, http::Response<ureq::Body>), ureq::Error> {
+    let mut last = Err(ureq::Error::HostNotFound);
+    for (space, agent) in agents {
+        last = ask_here(agent, &message, is_get, end).map(|answer| (*space, answer));
+        if !IS_ELSEWHERE.get() {
+            break;
+        }
+    }
+    last
+}
+
+/// Asks a server, more than once if it only closed the connection.
+fn ask_here<B: AsSendBody + Clone>(
+    agent: &ureq::Agent,
+    message: &http::Request<B>,
     is_get: bool,
     end: Instant,
 ) -> Result<http::Response<ureq::Body>, ureq::Error> {
     let run = || {
         IS_NEW.set(false);
+        IS_ELSEWHERE.set(false);
         let timeout = Some(end.saturating_duration_since(Instant::now()));
         agent.run(agent.configure_request(message.clone()).timeout_global(timeout).build())
     };

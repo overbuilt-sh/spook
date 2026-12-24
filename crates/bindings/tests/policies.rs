@@ -230,3 +230,16 @@ fn frames_get_the_features_that_are_handed_on() {
     assert_eq!(lines[1..], ["NetworkError,false", "sent,true"], "{found}");
     assert!(lines[0].ends_with("false undefined"), "{found}");
 }
+
+#[test]
+fn forms_and_timers_are_held_to_the_policy_that_counts() {
+    let markup = "<form id=f action=\"javascript:console.log('bad')\"></form>
+        <iframe srcdoc=\"<meta http-equiv=Content-Security-Policy content=\"script-src 'none'\">\"></iframe>
+        <style id=s onerror=1>p {}</style><script nonce=n>
+        s.addEventListener('error', () => console.log('no style'));
+        f.submit(); console.log(setTimeout.call(window, 'console.log(1)'));
+        document.styleSheets</script>";
+    let found = with_policy("form-action 'none'; script-src 'nonce-n'; style-src 'none'", markup);
+    assert!(found.contains("form-action") && found.contains("no style") && !found.contains("bad"), "{found}");
+    assert!(found.lines().any(|line| line == "0"), "{found}");
+}

@@ -547,3 +547,55 @@ fn tabs_do_not_know_pages_that_want_to_be_alone() {
         assert_eq!((tab.title(), &*page.evaluate("w.closed").unwrap()), (title, is_closed), "{address}");
     }
 }
+
+#[test]
+fn windows_of_other_origins_tell_nothing() {
+    let child = "<script>
+        const seen = [], names = /^(window|self|frames|parent|top|opener|closed|length|location)$/;
+        for (let o = window; o; o = Object.getPrototypeOf(o)) for (const key of Reflect.ownKeys(o)) {
+            const get = o !== Object.prototype && Object.getOwnPropertyDescriptor(o, key).get;
+            for (const target of [parent, parent.location]) try {
+                if (get) { get.call(target); seen.push(String(key)) }
+            } catch (e) { if (!(e instanceof Object)) seen.push('foreign ' + String(key)) }
+        }
+        const attempt = f => { try { return String(f()) } catch (e) { return e.name } };
+        parent.postMessage([seen.filter(name => !names.test(name)).join(),
+            attempt(() => Reflect.setPrototypeOf(parent, {})), attempt(() => Reflect.preventExtensions(parent)),
+            attempt(() => Reflect.setPrototypeOf(parent.location, {})),
+            attempt(() => 'secret' in parent), attempt(() => { parent.secret = 1 }),
+            attempt(() => EventTarget.prototype.addEventListener.call(parent, 'message', () => {})),
+            attempt(() => { parent.neighbor.location = '/evil' }),
+            attempt(() => open('about:blank', 'neighbor') === parent.neighbor)].join(' '), '*')</script>";
+    let source = "<script>var secret = 1, log = []; onmessage = e => log.push(e.data);
+        const far = document.createElement('iframe'); far.src = `http://far.localhost:${location.port}/far`;
+        document.documentElement.append(far)</script><iframe name=neighbor src=/near></iframe>";
+    let routes = [("/", HTML, source), ("/far", HTML, child), ("/near", HTML, "")];
+    let mut page = Page::new(200.0, 100.0);
+    page.set_opens_windows(true);
+    page.navigate(serve(Box::leak(Box::new(routes))));
+    page.wait();
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| {
+        page.evaluate("log.length == 1").is_ok_and(|found| found == "true")
+    });
+    let expected = " false false false SecurityError SecurityError SecurityError SecurityError false";
+    assert_eq!(page.evaluate("log[0]").unwrap(), expected);
+}
+
+#[test]
+fn scripts_of_others_keep_their_errors() {
+    let far = "setTimeout(() => { throw new Error('secret') }); Promise.reject('secret');
+        (async () => { throw new Error('secret') })(); null.secret";
+    let source = "<script>const log = [];
+        onerror = (...of) => { log.push(of.join('|').replaceAll(location.origin, '')); return true };
+        onunhandledrejection = e => { log.push('rejected ' + e.reason); e.preventDefault() };
+        const add = host => { const s = document.createElement('script');
+            s.src = `http://${host}:${location.port}/far`; document.head.append(s) };
+        add('far.localhost'); setTimeout(() => { throw 1 }); Promise.reject(2)</script>";
+    let mut page = load(serve(Box::leak(Box::new([("/", HTML, source), ("/far", TEXT, far)]))));
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| page.is_at_rest());
+    let found = page.evaluate("log.sort().join()").unwrap();
+    assert_eq!(found, "Script error.||0|0|,Script error.||0|0|,Uncaught 1||0|0|1,rejected 2");
+    page.evaluate("log.length = 0; add('127.0.0.1')").unwrap();
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| page.is_at_rest());
+    assert_eq!(page.evaluate("log.filter(line => line.includes('secret')).length").unwrap(), "4");
+}

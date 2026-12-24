@@ -1,6 +1,7 @@
 //! Connections of sockets, with or without encryption.
 
 use crate::Error;
+use spook_policy::Space;
 use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
@@ -49,15 +50,18 @@ fn encryption() -> Arc<ClientConfig> {
     CONFIG.get_or_init(make).clone()
 }
 
-pub async fn connect(url: &Url) -> Result<Stream, Error> {
+/// Connects to a server, if it is not deeper in the network than `reach`.
+pub async fn connect(url: &Url, reach: Space) -> Result<Stream, Error> {
     let network = |error: &dyn std::fmt::Display| Error::Network(error.to_string());
     let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
     let port = url.port_or_known_default().unwrap_or(80);
-    let stream = if crate::http::is_here(host) {
-        TcpStream::connect(("127.0.0.1", port)).await
-    } else {
-        TcpStream::connect((host, port)).await
-    };
+    let host_here = if crate::http::is_here(host) { "127.0.0.1" } else { host };
+    let all = tokio::net::lookup_host((host_here, port)).await.map_err(|error| network(&error))?;
+    let addresses: Vec<_> = all.filter(|address| Space::of(address.ip()) <= reach).collect();
+    if addresses.is_empty() {
+        return Err(Error::Blocked("a page from the internet may not reach into this network"));
+    }
+    let stream = TcpStream::connect(addresses.as_slice()).await;
     let stream = stream.map_err(|error| network(&error))?;
     let _ = stream.set_nodelay(true);
     if url.scheme() == "http" {

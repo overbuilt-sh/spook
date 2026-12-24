@@ -199,6 +199,7 @@ impl Blobs {
             kind: ResponseKind::Basic,
             referrer: None,
             times: spook_net::Times::default(),
+            space: spook_net::policies::Space::default(),
         })
     }
 }

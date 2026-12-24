@@ -361,7 +361,13 @@ fn describe_violation(cx: &Cx, window: &Window, violation: &Violation) -> Entrie
 fn entries(url: &Url, referrer: &str, status: u16, violation: &Violation) -> Entries {
     let text = |text: &str| Entry::Text(text.to_owned());
     let cause = &violation.cause;
-    let file = Url::parse(&cause.file).ok().map(|file| reported(&file));
+    let file = Url::parse(&cause.file).ok().map(|mut file| {
+        if !matches!(file.scheme(), "http" | "https" | "ws" | "wss") {
+            return file.scheme().to_owned();
+        }
+        file.set_query(None);
+        spook_net::policies::without_secrets(&file)
+    });
     let number = |number: u32| if file.is_some() { Entry::Number(number.into()) } else { Entry::Nothing };
     vec![
         ("documentURL", Entry::Text(reported(url))),

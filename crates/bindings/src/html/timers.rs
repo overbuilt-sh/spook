@@ -15,6 +15,13 @@ pub fn set_interval(cx: &mut Cx) -> JsResult {
 }
 
 fn set(cx: &mut Cx, repeat: bool) -> JsResult {
+    // This may be a function of another window than the one it is called on.
+    let target = cx.this.as_object().and_then(|object| cx.world.window_by(cx.vm, object));
+    let realm = target.map_or(cx.vm.current_realm(), |window| window.realm);
+    cx.in_realm(realm, |cx| set_here(cx, repeat))
+}
+
+fn set_here(cx: &mut Cx, repeat: bool) -> JsResult {
     let mut callback = cx.arg(0);
     if !cx.vm.is_function(callback) {
         // Source text to run.

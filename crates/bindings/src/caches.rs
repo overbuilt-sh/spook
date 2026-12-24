@@ -14,6 +14,7 @@ use spook_storage::{Answer, Asked, Cache, Kept, Origin, Query, Refusal, Store};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use url::Url;
 
 struct Opened {
     cache: Arc<Cache>,
@@ -127,7 +128,19 @@ fn list(cx: &mut Cx, with_bodies: bool, make: fn(&mut Cx, (Asked, Answer)) -> Js
 }
 
 fn response_or_nothing(cx: &mut Cx, answer: Option<Answer>) -> JsResult {
-    answer.map_or(Ok(Value::Undefined), |answer| response::object(cx, answer))
+    answer.map_or(Ok(Value::Undefined), |answer| to_object(cx, answer))
+}
+
+/// A stored response, if it still may be used, as other policies may count now
+/// than when it was stored.
+fn to_object(cx: &mut Cx, answer: Answer) -> JsResult {
+    if let Some(url) = Url::parse(&answer.url).ok().filter(|_| answer.is_hidden()) {
+        let policies = cx.world.info(cx.window().document.get()).policies();
+        if !spook_net::may_use(&policies, &cx.window().origin, &url, &answer.headers) {
+            return cx.type_error("The response does not allow this page to use it");
+        }
+    }
+    response::object(cx, answer)
 }
 
 /// A request that can be stored: <https://w3c.github.io/ServiceWorker/#cache-put>
@@ -324,7 +337,7 @@ pub const CACHE: Interface = interface("Cache").everywhere().secure().members(&[
         };
         ask(cx, &own.cache.origin, work, response_or_nothing)
     }),
-    Async("matchAll", 0, |cx| list(cx, true, |cx, (_, answer)| response::object(cx, answer))),
+    Async("matchAll", 0, |cx| list(cx, true, |cx, (_, answer)| to_object(cx, answer))),
     Async("add", 1, |cx| add_all(cx, vec![cx.arg(0)])),
     Async("addAll", 1, |cx| {
         let inputs = cx.vm.values_of(cx.arg(0))?;

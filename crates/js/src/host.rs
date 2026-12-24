@@ -161,6 +161,12 @@ pub trait HostClass {
         None
     }
 
+    /// Whether nobody can change its prototype, or keep it from getting more
+    /// properties.
+    fn is_fixed(&self) -> bool {
+        false
+    }
+
     /// The value and flags of a property the host provides, or `None` for all others.
     fn get(&self, _vm: &mut Vm, _object: ObjectId, _key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
         Ok(None)

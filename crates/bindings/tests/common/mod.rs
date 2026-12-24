@@ -184,6 +184,7 @@ impl Resources {
             kind: if hides { ResponseKind::Opaque } else { ResponseKind::Basic },
             referrer: request.referrer.clone(),
             times: Default::default(),
+            space: Default::default(),
         }
     }
 }

@@ -88,7 +88,8 @@ impl Vm {
         promise.result = value;
         let reactions = std::mem::take(&mut promise.reactions);
         let is_unhandled = state == PromiseState::Rejected && !promise.is_handled;
-        if is_unhandled {
+        let is_muted = self.frames.last().map_or(self.was_muted, |frame| frame.code.source.is_muted());
+        if is_unhandled && !is_muted {
             self.rejections.push(id);
         }
         for reaction in reactions {

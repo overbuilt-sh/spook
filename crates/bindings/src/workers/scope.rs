@@ -13,7 +13,7 @@ use crate::webidl::Member::{Attr, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, interface, world_of};
 use crate::window::{self, SHARED};
 use crate::world::World;
-use spook_js::{Error, JsResult, Value, Vm};
+use spook_js::{Error, JsResult, Place, Value, Vm};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -259,7 +259,8 @@ fn import_scripts(cx: &mut Cx) -> JsResult {
             return cx.throw("NetworkError", &failed);
         };
         let is_own = url.scheme() == "data" || url.origin() == cx.window().origin;
-        match cx.vm.run_script(&source, url.as_str()) {
+        let place = Place { is_muted: !is_own, ..Place::default() };
+        match cx.vm.run_script_at(&source, url.as_str(), place) {
             Ok(_) => {}
             // Scripts of others do not tell what went wrong.
             Err(Error::Exception(_)) if !is_own => {

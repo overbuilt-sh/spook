@@ -3,7 +3,7 @@
 
 use crate::{Error, Mode, Request, Response, ResponseKind, registrable};
 use spook_policy::isolation::{Embedder, Resource};
-use spook_policy::{Destination, Load, ReferrerPolicy, integrity, is_trustworthy};
+use spook_policy::{Destination, Load, Policies, ReferrerPolicy, Space, integrity, is_trustworthy};
 use std::sync::Arc;
 use url::{Host, Origin, Url};
 
@@ -78,6 +78,15 @@ pub fn prepare(request: &mut Request, first_url: &Url, was_redirected: bool) -> 
     Ok(())
 }
 
+/// How far into the network a request may reach. The user may go anywhere, and
+/// links too, but what is inside of a page or loaded by it stays where the page
+/// is from, or further out.
+/// <https://wicg.github.io/local-network-access/#integration-with-fetch>
+pub fn reach(request: &Request) -> Space {
+    let judge = if request.mode == Mode::Navigate { &request.around } else { &request.policies };
+    judge.as_ref().map_or(Space::Loopback, |policies| policies.space())
+}
+
 /// What a request tells about where it comes from. Later requests of the same
 /// series know no more than that.
 pub fn set_referrer(request: &mut Request) {
@@ -150,6 +159,28 @@ pub fn check_resource(
     } else {
         Err(Error::Blocked("the server does not allow this page to use this"))
     }
+}
+
+/// The same for an answer that was stored without the page being able to read
+/// it, as other policies may count now:
+/// <https://w3c.github.io/ServiceWorker/#cache-matchall>
+pub fn may_use(policies: &Policies, own: &Origin, url: &Url, headers: &[(String, String)]) -> bool {
+    let says: Vec<&str> = headers
+        .iter()
+        .filter(|(name, _)| name == "cross-origin-resource-policy")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    let says = (!says.is_empty()).then(|| says.join(", "));
+    policies.allows_resource(&Resource {
+        url,
+        says: says.as_deref(),
+        destination: Destination::Empty,
+        is_document: false,
+        // Nobody knows any more, so it may be.
+        has_credentials: true,
+        is_same_origin: *own == url.origin(),
+        is_same_site: are_neighbors(own, &url.origin()),
+    })
 }
 
 /// Whether two origins are of one site, and the second one does not think that
@@ -262,5 +293,33 @@ mod tests {
         };
         assert!(get("/", &[("Referrer-Policy", "no-referrer")], expects).is_some());
         assert!(get("/", &[], expects).is_none());
+    }
+
+    #[test]
+    fn pages_from_the_internet_do_not_reach_this_machine() {
+        let port = serve();
+        let policies = Arc::new(Policies::default());
+        let get = |space, change: fn(&mut Request)| {
+            policies.set_space(space);
+            let own = Url::parse("http://public.example/").unwrap();
+            let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+            let mut request = Request { policies: Some(policies.clone()), ..Request::get(url, own) };
+            request.mode = Mode::NoCors;
+            change(&mut request);
+            fetch(&request, &Cookies::default())
+        };
+        // Also once there are connections to use again.
+        for _ in 0..2 {
+            assert_eq!(get(Space::Loopback, |_| {}).unwrap().space, Space::Loopback);
+            assert!(matches!(get(Space::Public, |_| {}), Err(Error::Blocked(_))));
+            assert!(matches!(get(Space::Local, |_| {}), Err(Error::Blocked(_))));
+        }
+        // Links may lead there, but not frames.
+        assert!(get(Space::Public, |request| request.mode = Mode::Navigate).is_ok());
+        let frame = |request: &mut Request| {
+            (request.mode, request.around) = (Mode::Navigate, request.policies.clone());
+        };
+        assert!(get(Space::Public, frame).is_err());
+        assert!(get(Space::Loopback, frame).is_ok());
     }
 }

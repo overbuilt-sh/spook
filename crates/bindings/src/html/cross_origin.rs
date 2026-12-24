@@ -188,6 +188,10 @@ fn go(cx: &mut Cx, navigable: &Rc<Navigable>, address: Value, replace: bool) -> 
 const READABLE: Flags = Flags::CONFIGURABLE;
 
 impl HostClass for WindowProxy {
+    fn is_fixed(&self) -> bool {
+        true
+    }
+
     fn stands_for(&self, vm: &mut Vm, _: ObjectId) -> Option<ObjectId> {
         let window = self.navigable()?.window()?;
         let world = world_of(vm)?;
@@ -241,6 +245,10 @@ impl HostClass for WindowProxy {
 }
 
 impl HostClass for Elsewhere {
+    fn is_fixed(&self) -> bool {
+        true
+    }
+
     fn get(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
         let Some(world) = world_of(vm) else { return Ok(None) };
         let mut cx = Cx::new(vm, &world);

@@ -50,6 +50,7 @@ impl Vm {
                 self.heap.recent.push(value);
             }
             let (coroutine, returns_promise) = (frame.coroutine, frame.returns_promise);
+            self.was_muted = frame.code.source.is_muted();
             self.stack.truncate(frame.base - 2);
             self.realm = frame.caller_realm;
             self.frames.pop();
@@ -66,6 +67,7 @@ impl Vm {
     /// With `pending`, it starts by throwing that.
     pub(crate) fn run(&mut self, depth: usize, mut pending: Option<Error>) -> JsResult {
         let recent = self.heap.recent.len();
+        self.was_muted &= depth > 0;
         'frame: loop {
             if let Some(error) = pending.take() {
                 match self.unwind(error, depth)? {

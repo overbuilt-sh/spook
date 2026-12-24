@@ -1,0 +1,61 @@
+//! From where in the network something comes. Anyone can put a page on the
+//! internet, but not everyone can reach what is behind a router or on this
+//! machine, and what is there often trusts whoever can.
+
+use std::net::IpAddr;
+
+/// <https://wicg.github.io/local-network-access/#ip-address-space>
+///
+/// Those further down may use those above, but not the other way around.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Space {
+    /// The internet.
+    Public,
+    /// The network that this machine is in.
+    Local,
+    /// This machine, which files and what the browser itself shows are from.
+    #[default]
+    Loopback,
+}
+
+impl Space {
+    pub const ALL: [Self; 3] = [Self::Public, Self::Local, Self::Loopback];
+
+    pub fn of(address: IpAddr) -> Self {
+        match address.to_canonical() {
+            IpAddr::V4(v4) => match v4.octets() {
+                // All of the first block mean this machine if anything.
+                [0 | 127, ..] => Self::Loopback,
+                // The second one is what providers have behind their routers.
+                [10, ..] | [100, 64..=127, ..] | [172, 16..=31, ..] | [192, 168, ..] | [169, 254, ..] => {
+                    Self::Local
+                }
+                _ => Self::Public,
+            },
+            IpAddr::V6(v6) => match v6.segments()[0] {
+                _ if v6.is_loopback() || v6.is_unspecified() => Self::Loopback,
+                0xfc00..=0xfdff | 0xfe80..=0xfeff => Self::Local,
+                _ => Self::Public,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_are_somewhere() {
+        for (space, addresses) in [
+            (Space::Public, ["8.8.8.8", "172.32.0.1", "100.128.0.1", "2606:4700::1111", "::ffff:8.8.8.8"]),
+            (Space::Local, ["10.1.2.3", "192.168.1.1", "169.254.169.254", "fd00::1", "::ffff:172.16.0.1"]),
+            (Space::Loopback, ["127.0.0.1", "127.8.9.1", "0.0.0.0", "::1", "::ffff:127.0.0.1"]),
+        ] {
+            for address in addresses {
+                assert_eq!(Space::of(address.parse().unwrap()), space, "{address}");
+            }
+        }
+        assert!(Space::Public < Space::Local && Space::Local < Space::Loopback);
+    }
+}

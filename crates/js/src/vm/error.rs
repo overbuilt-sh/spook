@@ -93,6 +93,12 @@ impl Vm {
         self.heap.put(error, self.names.stack, value.into(), Flags::HIDDEN);
     }
 
+    /// Whether what was just thrown is from code that nobody else may learn
+    /// about. This is only said once.
+    pub fn take_muted(&mut self) -> bool {
+        std::mem::take(&mut self.was_muted)
+    }
+
     /// The file, line and column of the script that runs, if any.
     pub fn position(&self) -> Option<(String, u32, u32)> {
         let frame = self.frames.last()?;

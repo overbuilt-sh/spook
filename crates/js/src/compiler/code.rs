@@ -18,6 +18,9 @@ pub struct Place {
     /// What to call the file, if that is not where the code came from. Pages
     /// must not learn where other origins redirect to.
     pub shown_as: Option<String>,
+    /// Whether nobody else may learn what goes wrong in it, as another origin
+    /// has it.
+    pub is_muted: bool,
 }
 
 /// The text of a script or module.
@@ -59,6 +62,10 @@ impl Source {
         let mark = "//# sourceURL=";
         let own = self.text.rfind(mark).and_then(|at| self.text[at + mark.len()..].split_whitespace().next());
         own.or(self.place.shown_as.as_deref()).unwrap_or(&self.name)
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.place.is_muted
     }
 
     /// The text between two byte offsets as a script sees it.

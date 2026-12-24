@@ -541,9 +541,23 @@ pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>) {
     }
 }
 
+/// Whether a window has something to do with another: it is a page, one inside
+/// of its own, or in a document that it could change anyway. Otherwise any page
+/// could put something else into the frames of one that it opened, where
+/// nobody would notice.
+fn may_reach(source: &Rc<Window>, target: &Rc<Navigable>) -> bool {
+    let is_own = |other: &Rc<Navigable>| Rc::ptr_eq(other, &source.navigable);
+    let is_known =
+        |other: Rc<Navigable>| is_own(&other) || other.window().is_some_and(|w| w.origin == source.origin);
+    target.is_top() || is_own(target) || target.around().any(is_known)
+}
+
 /// Whether a window is in no sandbox that keeps it from navigating another:
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#allowed-to-navigate>
 pub fn may_navigate(source: &Rc<Window>, target: &Rc<Navigable>) -> bool {
+    if !may_reach(source, target) {
+        return false;
+    }
     let own = &source.navigable;
     let is_own = |other: &Rc<Navigable>| Rc::ptr_eq(other, own);
     if source.sandbox.is_open() || is_own(target) || target.around().any(|n| is_own(&n)) {
@@ -560,7 +574,7 @@ pub fn may_navigate(source: &Rc<Window>, target: &Rc<Navigable>) -> bool {
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#location-object-navigate>
 pub fn navigate_or_throw(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, replace: bool) -> JsResult<()> {
     if !may_navigate(&cx.window(), navigable) {
-        return cx.throw("SecurityError", "A sandbox keeps the page from navigating this window");
+        return cx.throw("SecurityError", "The page may not navigate this window");
     }
     navigate(cx, navigable, url, replace);
     Ok(())
@@ -874,7 +888,8 @@ pub fn choose(cx: &mut Cx, name: &str, has_opener: bool, url: Option<&Url>) -> O
 
 /// The nearest window with a name: inside, then around, then any other.
 fn find_named(cx: &mut Cx, own: &Rc<Navigable>, name: &str) -> Option<Rc<Navigable>> {
-    let has_name = |n: &Rc<Navigable>| *n.name.borrow() == name;
+    let window = cx.window();
+    let has_name = |n: &Rc<Navigable>| *n.name.borrow() == name && may_reach(&window, n);
     let mut around = Some(own.clone());
     while let Some(next) = around {
         let mut inside = vec![next.clone()];
