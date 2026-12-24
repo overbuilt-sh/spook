@@ -8,6 +8,7 @@
 
 mod align;
 mod anchors;
+mod baselines;
 mod bidi;
 mod block;
 mod boxes;

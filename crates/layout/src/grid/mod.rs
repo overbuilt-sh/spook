@@ -9,6 +9,7 @@ mod tracks;
 
 use crate::Rect;
 use crate::align::own_ends;
+use crate::baselines::{Export, Shared};
 use crate::block::{Contents, Intrinsic, Layout, Measured, Sizing, Space, content_size, inset};
 use crate::boxes::{BoxContent, BoxNode};
 use crate::breaks::{Groups, Row};
@@ -17,7 +18,7 @@ use crate::fragment::UsedGrid;
 use crate::position::{placeholder, relative_offset};
 use follows::Heights;
 use place::{Explicit, Place, Placement, place};
-use spook_css::align::{self, Alignment, Direction};
+use spook_css::align::{Alignment, Direction};
 use spook_css::grid::{Breadth, GridLine, GridStyle, MAX_TRACKS, Names, Template, Track};
 use spook_css::{Align, ComputedStyle, LengthPercentage, Position, Size};
 use std::collections::BTreeMap;
@@ -143,13 +144,6 @@ struct Item<'a> {
     is_subgrid: [bool; 2],
 }
 
-/// Which baseline items share, as an index.
-#[derive(Clone, Copy, PartialEq)]
-enum Shared {
-    First,
-    Last,
-}
-
 /// Everything about a grid that does not depend on its size.
 struct Grid<'a> {
     items: Vec<Item<'a>>,
@@ -218,11 +212,9 @@ impl<'a> Grid<'a> {
                         used(justify.item(direction, 0.0), wide || (has_ratio && node.replaced.is_some()))
                     }
                 },
-                baseline: match align.place {
+                baseline: match () {
                     _ if is_subgrid[ROWS] => None,
-                    align::Place::Baseline => Some(Shared::First),
-                    align::Place::LastBaseline => Some(Shared::Last),
-                    _ => None,
+                    _ => Shared::of(align),
                 },
                 is_subgrid,
                 safe: [align, justify].map(|how| how.safe == Some(true)),
@@ -560,8 +552,7 @@ impl Layout<'_> {
         let mut groups: BTreeMap<usize, Row> = BTreeMap::new();
         let first_row = grid.items.iter().map(|item| item.place[ROWS].start).min();
         let last_row = grid.items.iter().map(|item| item.place[ROWS].end).max();
-        let mut first: Option<(bool, f32)> = None;
-        let mut last: Option<(bool, f32)> = None;
+        let [mut first, mut last] = [Shared::First, Shared::Last].map(Export::new);
         for (index, item) in grid.items.iter().enumerate() {
             let ([left, right], [top, bottom]) = (columns.span(&item.place[1]), rows.span(&item.place[0]));
             let x = if style.rtl { width - right } else { left };
@@ -596,21 +587,14 @@ impl Layout<'_> {
                 groups.entry(start).or_insert_with(row).children.push(item.index);
             }
             if Some(item.place[0].start) == first_row {
-                // The first row decides, and in it those aligned by baseline.
-                let aligned = item.baseline == Some(Shared::First);
-                let at = laid.first_baseline.map(|b| b + laid.fragment.rect.y);
-                let at = at.unwrap_or(laid.fragment.rect.y + laid.fragment.rect.height);
-                if first.is_none_or(|(known, _)| aligned && !known) {
-                    first = Some((aligned, at));
-                }
+                let rect = &laid.fragment.rect;
+                let at = rect.y + laid.first_baseline.unwrap_or(rect.height);
+                first.add(item.baseline, item.place[COLUMNS].start, at);
             }
             if Some(item.place[ROWS].end) == last_row {
-                let aligned = item.baseline == Some(Shared::Last);
                 let rect = &laid.fragment.rect;
                 let at = rect.y + laid.last_baseline.unwrap_or(rect.height);
-                if last.is_none_or(|(known, _)| aligned && !known) {
-                    last = Some((aligned, at));
-                }
+                last.add(item.baseline, usize::MAX - item.place[COLUMNS].end, at);
             }
             let mut fragment = laid.fragment;
             let (margin, padding) = (&item.node.style.margin, &item.node.style.padding);
@@ -629,8 +613,8 @@ impl Layout<'_> {
             fragments.push((item.index, fragment));
         }
         self.retries.set(depth);
-        contents.first_baseline = first.map(|(_, baseline)| baseline);
-        contents.last_baseline = last.map(|(_, baseline)| baseline);
+        contents.first_baseline = first.baseline();
+        contents.last_baseline = last.baseline();
 
         let whole = Rect { x: 0.0, y: 0.0, width, height: used_height };
         for (index, node) in nodes.iter().enumerate().filter(|(_, node)| node.style.position.leaves_flow()) {

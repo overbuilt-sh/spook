@@ -6,6 +6,7 @@
 //! Known gap: `start` and `end` mean `flex-start` and `flex-end`.
 
 use crate::align::own_ends;
+use crate::baselines::{Export, Shared};
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Measured, Sizing, Space, content_size, inset};
 use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use crate::breaks::{Groups, Row};
@@ -66,15 +67,27 @@ struct Item<'a> {
     tight: Align,
     /// Whether the item takes the height or width of its line.
     stretch: bool,
-    baseline: Option<f32>,
+    /// Which baseline it shares with others in its line.
+    shared: Option<Shared>,
+    /// The first and last one, from the top.
+    baselines: [Option<f32>; 2],
+}
+
+impl Item<'_> {
+    /// How far a baseline is from the top of the margin box. Without one, the
+    /// bottom of the box stands in.
+    fn above(&self, which: Shared) -> f32 {
+        self.cross.margin[0] + self.baselines[which as usize].unwrap_or(self.cross.size)
+    }
 }
 
 #[derive(Default)]
 struct Line<'a> {
     items: Vec<Item<'a>>,
     cross: f32,
-    /// The furthest any baseline-aligned item reaches above its baseline.
-    ascent: f32,
+    /// How far those that share the first or last baseline reach above and
+    /// below it.
+    reach: [[f32; 2]; 2],
 }
 
 /// The container, as its items need to know it.
@@ -213,12 +226,14 @@ impl Layout<'_> {
             for item in &mut line.items {
                 self.measure_cross(item, &container);
             }
-            let aligned = |item: &&Item| row && item.align == Align::Baseline;
-            let ascent = |item: &Item| item.cross.margin[0] + item.baseline.unwrap_or(item.cross.size);
-            line.ascent = line.items.iter().filter(aligned).map(ascent).fold(0.0, f32::max);
-            let below = line.items.iter().filter(aligned).map(|i| i.cross.outer() - ascent(i));
-            let below = below.fold(0.0, f32::max);
-            line.cross = line.items.iter().map(|i| i.cross.outer()).fold(line.ascent + below, f32::max);
+            for item in &line.items {
+                line.cross = line.cross.max(item.cross.outer());
+                if let Some(which) = item.shared {
+                    let (reach, above) = (&mut line.reach[which as usize], item.above(which));
+                    *reach = [reach[0].max(above), reach[1].max(item.cross.outer() - above)];
+                    line.cross = line.cross.max(reach[0] + reach[1]);
+                }
+            }
         }
 
         // Lines share the container's cross size.
@@ -241,13 +256,17 @@ impl Layout<'_> {
         let mut contents = Contents::default();
         let mut fragments = Vec::with_capacity(nodes.len());
         let mut groups = Vec::new();
-        for line in &mut lines {
+        let [is_back, is_up] = [flex.reverse, directions(style)[1]];
+        let [mut first, mut last] = [Shared::First, Shared::Last].map(Export::new);
+        let ends = if is_up { [lines.len() - 1, 0] } else { [0, lines.len() - 1] };
+        for (index, line) in lines.iter_mut().enumerate() {
             let mut own = Row { top: line_start, ..Row::default() };
             place_main(line, inner_main, main_gap, style);
-            for item in &mut line.items {
-                align_cross(item, line.cross, line.ascent);
+            let count = line.items.len();
+            for (order, item) in line.items.iter_mut().enumerate() {
+                align_cross(item, line.cross, line.reach, is_up);
                 let mut start = line_start;
-                if directions(style)[1] {
+                if is_up {
                     // Mirror the margin box within the line, and the line within the container.
                     let before = item.cross.position - item.cross.margin[0];
                     item.cross.position = line.cross - before - item.cross.outer() + item.cross.margin[0];
@@ -265,8 +284,13 @@ impl Layout<'_> {
                 };
                 fragment.rect = Rect { x, y, ..fragment.rect };
                 fragment.relate(relative_offset(&item.node.style, width, height, style.rtl));
-                if contents.first_baseline.is_none() {
-                    contents.first_baseline = laid.first_baseline.map(|b| b + y);
+                let order = if is_back { count - 1 - order } else { order };
+                let at = |baseline: Option<f32>| y + baseline.unwrap_or(fragment.rect.height);
+                if index == ends[0] {
+                    first.add(item.shared, order, at(laid.first_baseline));
+                }
+                if index == ends[1] {
+                    last.add(item.shared, count - 1 - order, at(laid.last_baseline));
                 }
                 own.children.push(item.index);
                 fragments.push((item.index, fragment));
@@ -275,7 +299,7 @@ impl Layout<'_> {
             groups.push(own);
             line_start += line.cross + cross_gap + between;
         }
-        contents.last_baseline = contents.first_baseline;
+        (contents.first_baseline, contents.last_baseline) = (first.baseline(), last.baseline());
         contents.height = if row { inner_cross } else { inner_main };
         let area = Rect { x: 0.0, y: 0.0, width, height: contents.height };
         for (index, node) in nodes.iter().enumerate().filter(|(_, node)| node.style.position.leaves_flow()) {
@@ -333,6 +357,9 @@ impl Layout<'_> {
         let stretch = matches!(align, Align::Stretch | Align::Normal)
             && *cross_size == Size::Auto
             && cross.auto == [false; 2];
+
+        // Lines of text do not run along columns.
+        let shared = Shared::of(alignment).filter(|_| row && cross.auto == [false; 2]);
 
         if !row {
             // Heights depend on the width, so that comes first.
@@ -396,7 +423,7 @@ impl Layout<'_> {
         }
         main.size = main.clamp(base);
         let tight = alignment.item(across_lines, -1.0);
-        Item { index, node, main, cross, base, inset, align, tight, stretch, baseline: None }
+        Item { index, node, main, cross, base, inset, align, tight, stretch, shared, baselines: [None; 2] }
     }
 
     /// Finds the cross size an item would like, given its main size.
@@ -404,7 +431,7 @@ impl Layout<'_> {
         if container.row {
             let measured = self.measure(item.node, row_space(item, container));
             item.cross.size = measured.height;
-            item.baseline = measured.baseline;
+            item.baselines = [measured.baseline, measured.last_baseline];
             return;
         }
         let style = &item.node.style;
@@ -421,7 +448,10 @@ impl Layout<'_> {
 
     pub fn measure(&self, node: &BoxNode, space: Space) -> Measured {
         let passed = self.passed.take();
-        let is_same = |(of, tracks, _): &&(Space, _, _)| *of == space && *tracks == passed;
+        let retries = self.retries.get();
+        let is_same = |(of, tries, tracks, _): &&(Space, _, _, _)| {
+            *of == space && *tries == retries && *tracks == passed
+        };
         if let Some((.., measured)) = node.cache.measured.borrow().iter().find(is_same) {
             return *measured;
         }
@@ -433,7 +463,7 @@ impl Layout<'_> {
             baseline: laid.first_baseline,
             last_baseline: laid.last_baseline,
         };
-        node.cache.measured.borrow_mut().push((space, passed, measured));
+        node.cache.measured.borrow_mut().push((space, retries, passed, measured));
         measured
     }
 
@@ -578,22 +608,26 @@ fn place_main(line: &mut Line, inner: f32, gap: f32, style: &ComputedStyle) {
     }
 }
 
-fn align_cross(item: &mut Item, line: f32, ascent: f32) {
+/// `reach` is that of the line, and `is_up` whether lines start at the bottom.
+/// What this finds is mirrored then.
+fn align_cross(item: &mut Item, line: f32, reach: [[f32; 2]; 2], is_up: bool) {
     if item.stretch {
         item.cross.size = item.cross.clamp(line - item.cross.margins());
     }
     let spare = line - item.cross.outer();
     let offset = if item.cross.fill_margins(spare) {
         0.0
+    } else if let Some(which) = item.shared {
+        // Together they stand at the start or end of the line.
+        let [above, below] = reach[which as usize];
+        let is_top = (which == Shared::First) != is_up;
+        let top = if is_top { above } else { line - below } - item.above(which);
+        if is_up { spare - top } else { top }
     } else {
         match if spare < 0.0 { item.tight } else { item.align } {
-            Align::Normal | Align::Stretch | Align::Start => 0.0,
+            Align::Normal | Align::Stretch | Align::Start | Align::Baseline => 0.0,
             Align::Center => spare / 2.0,
             Align::End => spare,
-            Align::Baseline => match ascent {
-                0.0 => 0.0,
-                _ => ascent - item.cross.margin[0] - item.baseline.unwrap_or(item.cross.size),
-            },
         }
     };
     item.cross.position = offset + item.cross.margin[0];

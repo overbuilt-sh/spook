@@ -156,7 +156,7 @@ struct Margins {
 pub struct Cache {
     intrinsic: [Cell<Option<Known>>; 2],
     margins: Cell<Option<(Situation, Margins)>>,
-    pub measured: RefCell<Vec<(Space, Option<Rc<Passed>>, Measured)>>,
+    pub measured: RefCell<Vec<(Space, u32, Option<Rc<Passed>>, Measured)>>,
     laid: RefCell<Vec<Kept>>,
 }
 
@@ -552,7 +552,11 @@ impl Layout<'_> {
         for fragment in &mut contents.fragments {
             fragment.rect = fragment.rect.translate(inset.left, inset.top);
         }
-        let first_baseline = contents.first_baseline.map(|b| b + inset.top);
+        // Nothing is lined up with what is scrolled out of sight.
+        let least = if style.overflow_y.scrolls() { 0.0 } else { f32::NEG_INFINITY };
+        let most = if style.overflow_y.scrolls() { height + vertical } else { f32::INFINITY };
+        let [first_baseline, last_baseline] = [contents.first_baseline, contents.last_baseline]
+            .map(|baseline| baseline.map(|baseline| (baseline + inset.top).clamp(least, most)));
         if let Some(marker) = &node.marker {
             contents.fragments.push(self.marker(marker, first_baseline, side));
         }
@@ -617,7 +621,7 @@ impl Layout<'_> {
             bottom,
             natural: emptied.unwrap_or(contents.height) + vertical,
             first_baseline,
-            last_baseline: contents.last_baseline.map(|b| b + inset.top),
+            last_baseline,
             formula: contents.formula,
         }
     }
