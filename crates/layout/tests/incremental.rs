@@ -89,9 +89,11 @@ const CUTTING: [&str; 19] = [
     ".a { columns: 2 } .b { position: relative; top: 5px } .d { transform: scale(2); height: 55px }",
 ];
 
-/// What is different on paper.
-const PRINTING: [&str; 5] = [
+/// What is different on paper, and parts of tables that repeat.
+const PRINTING: [&str; 7] = [
     "",
+    "\n.a { columns: 2; height: 60px } .c { display: table } .c > :first-child { display: table-header-group; break-inside: avoid; height: 9px; position: relative } .c > * { height: 80px }",
+    "\nhtml { columns: 3; height: 90px } .d { display: table; border-spacing: 3px } .d > .b { display: table-footer-group; break-inside: avoid; height: 9px } .d > .a { display: table-header-group; break-inside: avoid; height: 5px }",
     "\n.a { page: x } .b { page: y; break-before: right } .c { break-before: page }",
     "\n@media print { .a { display: none } .b { columns: 2; font-size: 30px } p { color: red } }",
     "\n@media print { .c { display: contents } .d { position: fixed; bottom: 0 } html { columns: 2 } }",

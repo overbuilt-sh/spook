@@ -142,3 +142,8 @@ dialog:modal::backdrop { background: rgba(0, 0, 0, 0.1) }
 dialog:popover-open { display: block }
 :popover-open::backdrop { pointer-events: none !important }
 slot { display: contents }
+
+@media print {
+    /* Those that stay whole are on every page of their table. */
+    thead, tfoot { break-inside: avoid }
+}

@@ -1338,3 +1338,42 @@ fn there_are_not_too_many_pages() {
     let many = "<p style='break-before:right'>a</p>".repeat(3000);
     assert!(paged("", &many, "t").len() <= 1001);
 }
+
+#[test]
+fn headers_of_tables_repeat() {
+    let css = "#c{columns:4;column-gap:0;column-fill:auto;height:100px}
+        header{display:table-header-group;break-inside:avoid} footer{display:table-footer-group;break-inside:avoid}
+        #h{height:15px} #f{height:10px} #t{height:150px}";
+    let html = "<div id=c><div style='display:table;border-spacing:0 5px'><header><div id=h></div></header>
+        <div id=t></div><footer><div id=f></div></footer></div></div>";
+    let tops = |css: &str, id: &str| -> Vec<[f32; 2]> {
+        boxes(css, html, id).iter().map(|[x, y, ..]| [*x, *y]).collect()
+    };
+    // The first gap is only there once.
+    assert_eq!(tops(css, "h"), [[0.0, 5.0], [50.0, 0.0], [100.0, 0.0]]);
+    assert_eq!(tops(css, "f"), [[0.0, 90.0], [50.0, 90.0], [100.0, 50.0]]);
+    let heights: Vec<f32> = boxes(css, html, "t").iter().map(|[.., height]| *height).collect();
+    assert_eq!(heights, [60.0, 65.0, 25.0]);
+    // They have to stay whole, and take no more than a quarter.
+    assert_eq!(tops(&format!("{css} header{{break-inside:auto}}"), "h").len(), 1);
+    assert_eq!(tops(&format!("{css} #h{{height:26px}}"), "h").len(), 1);
+    let pages = paged(
+        "thead{break-inside:avoid} td{height:90px;padding:0}",
+        "<table style='border-spacing:0'>
+        <thead><tr><td id=t style='height:10px'><tbody><tr><td><tr><td><tr><td></table>",
+        "t",
+    );
+    assert_eq!(pages, vec![vec![[0.0, 0.0, 0.0, 10.0]]; 3]);
+}
+
+#[test]
+fn pictures_with_percentages_shrink() {
+    let css = "#t{display:table} img{width:100%}";
+    let html = |width: &str| format!("<div style='width:{width}'><div id=t><img id=i></div></div>");
+    assert_eq!(boxes(css, &html("20px"), "i")[0][2], 20.0);
+    // With enough room, they are as wide as they like.
+    assert_eq!(boxes(css, &html("90px"), "i")[0][2], 40.0);
+    // With vertical text, the width is what they see as their height.
+    let vertical = format!("{css} img{{writing-mode:vertical-rl}}");
+    assert_eq!(boxes(&vertical, &html("20px"), "i")[0][2], 40.0);
+}
