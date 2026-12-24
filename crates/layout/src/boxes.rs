@@ -932,7 +932,7 @@ fn place(node: Rc<BoxNode>, style: &ComputedStyle, (open, rtl): (&OpenBoxes, boo
         display if display.is_table_part() => Item::Part(node),
         _ => {
             items.extend(open.iter().map(|_| Item::Inline(InlineItem::Close { end: false })));
-            items.push(Item::Block(open.iter().rev().fold(node, |node, (_, style)| carry(node, style, rtl))));
+            items.push(Item::Block(open.iter().rev().fold(node, |node, inline| carry(node, inline, rtl))));
             items.extend(open.iter().map(|(node, style)| {
                 Item::Inline(InlineItem::Open { node: *node, style: style.clone(), start: false })
             }));
@@ -964,8 +964,8 @@ fn replacement_text(element: &Element) -> Option<ControlText> {
     (element.name == "img").then_some(ControlText { text, is_placeholder: false })
 }
 
-/// Gives a block the effects of an inline box that it splits.
-fn carry(block: Rc<BoxNode>, inline: &Rc<ComputedStyle>, rtl: bool) -> Rc<BoxNode> {
+/// Gives a block the effects of an inline box that it splits, as a piece of it.
+fn carry(block: Rc<BoxNode>, (id, inline): &(NodeId, Rc<ComputedStyle>), rtl: bool) -> Rc<BoxNode> {
     if inline.position == Position::Static && !inline.is_stacking_context() {
         return block;
     }
@@ -978,7 +978,7 @@ fn carry(block: Rc<BoxNode>, inline: &Rc<ComputedStyle>, rtl: bool) -> Rc<BoxNod
     style.opacity = inline.opacity;
     style.filters = inline.filters.clone();
     style.blend_mode = inline.blend_mode;
-    BoxNode::new(None, style.into(), BoxContent::Blocks(vec![block])).into()
+    BoxNode::new(Some(*id), style.into(), BoxContent::Blocks(vec![block])).into()
 }
 
 pub fn contents(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle>) -> BoxContent {

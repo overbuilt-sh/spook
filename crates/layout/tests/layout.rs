@@ -278,6 +278,32 @@ fn absolute_boxes_in_text_and_flex_containers() {
 }
 
 #[test]
+fn absolute_boxes_in_inline_boxes_that_are_split() {
+    let css = "s{position:relative} #t{position:absolute;inset:0}";
+    let place = |html: &str| boxes(css, html, "t")[0];
+    // From the start of the first line to the end of the last one.
+    assert_eq!(place("<p>aa <s>bbbb<br>cccccccc<br>ddddd<i id=t></i></s>"), [30.0, 0.0, 20.0, 60.0]);
+    assert_eq!(place("<p>aa <s><i id=t></i>bbbb<br>ddddd</s>"), [30.0, 0.0, 20.0, 40.0]);
+    // On the right, that is the other way around.
+    assert_eq!(
+        boxes(&format!("p{{direction:rtl}}{css}"), "<p>aa <s>bbbb<br>ddddd<i id=t></i></s>", "t")[0],
+        [150.0, 0.0, 50.0, 40.0]
+    );
+    // It can be in another one that is split too.
+    assert_eq!(place("<p>aa <b>b<s>b<br>ddddd<i id=t></i></s> e</b>"), [40.0, 0.0, 10.0, 40.0]);
+    // A block splits it as well, and what is in that still belongs to it.
+    assert_eq!(place("<div>aa <s>b<p>c</p>ddddd<i id=t></i></s></div>"), [30.0, 0.0, 20.0, 60.0]);
+    assert_eq!(place("<div>aa <s>b<p>c<i id=t></i></p>ddddd</s></div>"), [30.0, 0.0, 20.0, 60.0]);
+    assert_eq!(place("<div><s><p>c</p><i id=t></i></s></div>"), [0.0, 0.0, 0.0, 40.0]);
+    // Boxes in the split one have their own.
+    let css = "s{position:relative} #t{position:absolute;inset:0} s::before{content:'';display:block;height:7px;position:relative}";
+    assert_eq!(
+        boxes(css, "<div><s>b<p style=position:relative>c<i id=t></i></p>d</s></div>", "t")[0][1],
+        27.0
+    );
+}
+
+#[test]
 fn vertical_alignment() {
     let css =
         |align: &str| format!("b{{display:inline-block;width:10px;height:40px;vertical-align:{align}}}");
