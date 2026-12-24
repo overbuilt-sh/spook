@@ -707,17 +707,20 @@ impl Window {
     fn refresh(&mut self) {
         let tab = self.browser.tabs.active();
         let requested =
-            (tab.state.fullscreen && self.is_focused && self.browser.shows_page() && tab.is_there())
-                .then_some(tab.id);
+            (tab.state.fullscreen && self.is_focused && self.browser.allow_fullscreen()).then_some(tab.id);
+        if tab.state.fullscreen && requested.is_none() {
+            self.browser.exit_fullscreen(tab.id);
+        }
         if self.page_fullscreen.map(|(id, _)| id) != requested {
             if let Some((old, was_full)) = self.page_fullscreen.take() {
-                self.browser.send(Order::ExitFullscreen(old));
+                self.browser.exit_fullscreen(old);
                 if !was_full {
                     self.window.set_fullscreen(None);
                 }
             }
             if let Some(id) = requested {
                 let was_full = self.window.fullscreen().is_some();
+                let tab = self.browser.tabs.active();
                 let origin = tab.state.url.as_ref().map(|url| url.origin().ascii_serialization());
                 let origin = origin.filter(|s| s != "null").unwrap_or_else(|| "This page".into());
                 self.browser.say(format!("{origin} is fullscreen. Press Esc to exit."));

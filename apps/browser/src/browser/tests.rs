@@ -152,6 +152,14 @@ fn tabs_open_switch_and_close_from_the_strip() {
 }
 
 #[test]
+fn escape_restores_the_browser_without_a_reply_from_fullscreen() {
+    let mut browser = browser();
+    browser.tabs.active_mut().state.fullscreen = true;
+    browser.key_pressed(&key("Escape"), None);
+    assert!(!browser.tabs.active().state.fullscreen);
+}
+
+#[test]
 fn typed_addresses_navigate() {
     let address = page("typed.html", "<title>Typed</title>");
     let mut browser = browser();
