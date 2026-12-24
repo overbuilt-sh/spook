@@ -303,7 +303,7 @@ impl Painter {
         let (width, height) = shot.area.pixels();
         let is_seen = |old: &Painted| {
             (old.scale, old.size) != (shot.scale, (width, height))
-                || !Rasterizer::is_same(&old.scene, &shot.scene, [width, height], shot.scale)
+                || !self.rasterizer.is_same(&old.scene, &shot.scene, [width, height], shot.scale)
         };
         if is_due && !is_new && !is_moved && !easel.last.as_ref().is_none_or(is_seen) {
             return;

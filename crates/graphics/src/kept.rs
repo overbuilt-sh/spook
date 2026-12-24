@@ -95,13 +95,15 @@ impl Kept {
         }
         let t = canvas.transform;
         let mut hasher = DefaultHasher::new();
-        within(items, &mut hasher);
-        // Pictures move by whole pixels only.
-        [t.sx, t.kx, t.ky, t.sy, t.tx - t.tx.floor(), t.ty - t.ty.floor()]
-            .map(f32::to_bits)
-            .hash(&mut hasher);
+        // Pictures move by whole pixels only. Shadows are drawn at those anyway.
+        let snapped = part.and_then(|part| snapped(canvas, items, part));
+        let within_pixel =
+            if snapped.is_some() { [0.0; 2] } else { [t.tx - t.tx.floor(), t.ty - t.ty.floor()] };
+        within(snapped.as_ref().map_or(items, std::slice::from_ref), &mut hasher);
+        [t.sx, t.kx, t.ky, t.sy, within_pixel[0], within_pixel[1]].map(f32::to_bits).hash(&mut hasher);
         if let Some([left, top, right, bottom]) = part {
-            let (x, y) = (t.tx.floor(), t.ty.floor());
+            // What was snapped is relative to the part.
+            let (x, y) = if snapped.is_some() { (left, top) } else { (t.tx.floor(), t.ty.floor()) };
             [left - x, top - y, right - x, bottom - y].map(f32::to_bits).hash(&mut hasher);
         }
         let key = hasher.finish();
@@ -125,6 +127,22 @@ impl Kept {
         entry.size = (width * height) as usize * 4;
         Some(Place { bounds, picture: entry.picture.clone() })
     }
+}
+
+/// A shadow with the pixels that it is for, seen from the corner of a part.
+fn snapped(canvas: &Canvas, items: &[DisplayItem], [x, y, ..]: Bounds) -> Option<DisplayItem> {
+    let [DisplayItem::Shadow { shape, edge, color, blur, inset }] = items else { return None };
+    let from_part = |rect: [f32; 4]| {
+        let [left, top, right, bottom] = canvas.snap(rect);
+        [left - x, top - y, right - x, bottom - y]
+    };
+    canvas.is_upright().then(|| DisplayItem::Shadow {
+        shape: (from_part(shape.0), shape.1),
+        edge: (from_part(edge.0), edge.1),
+        color: *color,
+        blur: *blur,
+        inset: *inset,
+    })
 }
 
 /// Whether something only depends on itself, and not on what is around it or on

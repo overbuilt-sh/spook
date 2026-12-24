@@ -162,7 +162,8 @@ impl Rasterizer {
         scale: f32,
     ) -> bool {
         let is_whole = pixels.len() == width as usize * height as usize * 4;
-        let damage = is_whole.then(|| damage::between(old, scene, scale, [width, height])).flatten();
+        let damage =
+            is_whole.then(|| damage::between(old, scene, scale, [width, height], &self.source)).flatten();
         let Some(damage) = damage else {
             return self.draw(scene, pixels, width, height, scale);
         };
@@ -171,8 +172,8 @@ impl Rasterizer {
     }
 
     /// Whether two scenes surely look the same.
-    pub fn is_same(old: &Scene, new: &Scene, [width, height]: [u32; 2], scale: f32) -> bool {
-        damage::between(old, new, scale, [width, height])
+    pub fn is_same(&self, old: &Scene, new: &Scene, [width, height]: [u32; 2], scale: f32) -> bool {
+        damage::between(old, new, scale, [width, height], &self.source)
             .is_some_and(|damage| damage.by == [0; 2] && damage.parts.is_empty())
     }
 
@@ -187,6 +188,13 @@ impl Rasterizer {
     /// Moves what is there, draws parts of a scene and puts them where they belong.
     fn parts(&mut self, scene: &Scene, damage: &Damage, pixels: &mut [u8], width: u32, scale: f32) {
         let Damage { by, parts } = damage;
+        if parts.is_empty() {
+            // This does not count as a frame, or else pictures of what changes
+            // now and then would be forgotten before they are of use.
+            (self.drawn, self.was_stopped) = (0, false);
+            let height = pixels.len() / 4 / width.max(1) as usize;
+            return damage::scroll(pixels, [width, height as u32], *by);
+        }
         self.begin();
         self.drawn = parts.iter().map(|[_, _, width, height]| u64::from(*width) * u64::from(*height)).sum();
         let moment: Arc<Moment> = scene.moment.clone().into();
@@ -1248,6 +1256,62 @@ mod tests {
     use crate::GradientLine;
 
     /// Pages and windows are on different threads.
+    #[test]
+    fn what_floats_is_drawn_when_it_reaches_the_next_pixel() {
+        let (rect, radii) = ([20.0, 20.0, 60.0, 40.0], [[9.0; 2]; 4]);
+        let (red, black) = (Color { r: 255, g: 0, b: 0, a: 255 }, Color { r: 0, g: 0, b: 0, a: 99 });
+        let scene = |y: f32, scroll: f32| {
+            let mut list = DisplayList::default();
+            list.items = vec![
+                DisplayItem::PushTransform([1.0, 0.0, 0.0, 1.0, 0.0, y]),
+                DisplayItem::Shadow {
+                    shape: (rect, radii),
+                    edge: (rect, radii),
+                    color: black,
+                    blur: 20.0,
+                    inset: false,
+                },
+                DisplayItem::PushOpacity(0.9),
+                DisplayItem::PushClip { rect, radii },
+                DisplayItem::Rect { rect, radii: Radii::default(), color: red },
+                DisplayItem::Pop,
+                DisplayItem::Border {
+                    rect,
+                    radii,
+                    widths: [1.0; 4],
+                    colors: [black; 4],
+                    styles: [BorderStyle::Solid; 4],
+                },
+                DisplayItem::Pop,
+                DisplayItem::Pop,
+            ];
+            list.finish();
+            Scene::new(Arc::new(list), Color::WHITE, [0.0, scroll])
+        };
+        let (width, height) = (220, 240);
+        let mut rasterizer = Rasterizer::default().for_frames();
+        let mut old = scene(0.0, 0.0);
+        let mut pixels = vec![0; width as usize * height as usize * 4];
+        assert!(rasterizer.draw(&old, &mut pixels, width, height, 2.0));
+        let mut changes = 0;
+        for step in 1..=60 {
+            // It scrolls as well in the end.
+            let new = scene(step as f32 * 0.05, if step > 50 { (step - 50) as f32 } else { 0.0 });
+            rasterizer.redraw(&old, &new, &mut pixels, width, height, 2.0);
+            changes += u32::from(step <= 50 && rasterizer.drawn() > 0);
+            let mut expected = vec![0; pixels.len()];
+            Rasterizer::default().draw(&new, &mut expected, width, height, 2.0);
+            let most = pixels.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b)).max();
+            // Wide shadows are blurred on larger pixels, which begin elsewhere.
+            assert!(most <= Some(2), "{most:?} in step {step}");
+            old = new;
+        }
+        // 2.5 CSS pixels are five of the screen.
+        assert_eq!(changes, 5);
+        // All of them had the same shadow, in up to four parts.
+        assert!((1..=4).contains(&rasterizer.kept.as_ref().unwrap().count()));
+    }
+
     #[test]
     fn stopped_frames_change_nothing() {
         let list = |color| {
