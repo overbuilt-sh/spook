@@ -6,8 +6,8 @@ use super::sheet::{SheetObject, delete, insert};
 use crate::webidl::Member::{ArrayLike, Attr, Const, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_css::{
-    RuleKind, container_text, import_text, keyframe_selector_text, media_text, page_selector_text,
-    scope_text, selector_text,
+    DeclarationText, RuleKind, container_text, import_text, keyframe_selector_text, media_text,
+    page_selector_text, position_try, scope_text, selector_text,
 };
 use spook_js::{JsResult, Tracer, Value};
 use std::cell::Cell;
@@ -39,6 +39,7 @@ pub fn interface_name(kind: RuleKind) -> &'static str {
         RuleKind::FontFace => "CSSFontFaceRule",
         RuleKind::CounterStyle => "CSSCounterStyleRule",
         RuleKind::FontPaletteValues => "CSSFontPaletteValuesRule",
+        RuleKind::PositionTry => "CSSPositionTryRule",
         RuleKind::Keyframes => "CSSKeyframesRule",
         RuleKind::Keyframe => "CSSKeyframeRule",
         RuleKind::NestedDeclarations => "CSSNestedDeclarations",
@@ -66,6 +67,19 @@ fn type_number(kind: RuleKind) -> i32 {
 impl RuleObject {
     pub fn new(rule: Rc<Rule>, sheet: Value) -> Self {
         Self { rule, sheet, is_removed: Cell::new(false) }
+    }
+
+    pub fn is_position_try(&self) -> bool {
+        self.rule.kind == RuleKind::PositionTry
+    }
+
+    /// Replaces the declarations, except for what the rule cannot have.
+    pub fn set(&self, cx: &mut Cx, mut declarations: Vec<DeclarationText>) {
+        if self.is_position_try() {
+            declarations.retain(|d| !d.important && position_try::is_allowed_name(&d.name));
+        }
+        *self.rule.declarations.borrow_mut() = declarations;
+        self.changed(cx);
     }
 
     /// Lets the page show what has changed in the rule.
@@ -112,8 +126,7 @@ fn sheet_of(cx: &mut Cx, state: &RuleObject) -> JsResult<Rc<SheetObject>> {
 const STYLE: crate::webidl::Member = Attr("style", crate::cssom::declaration::rule_style, |cx| {
     let text = cx.string(0)?;
     let state = cx.state::<RuleObject>()?;
-    *state.rule.declarations.borrow_mut() = spook_css::declaration_texts(&text);
-    state.changed(cx);
+    state.set(cx, spook_css::declaration_texts(&text));
     Ok(Value::Undefined)
 });
 
@@ -325,6 +338,10 @@ pub const FONT_PALETTE_RULE: Interface = interface("CSSFontPaletteValuesRule").e
     Get("basePalette", |cx| descriptor(cx, "base-palette")),
     Get("overrideColors", |cx| descriptor(cx, "override-colors")),
 ]);
+
+/// <https://drafts.csswg.org/css-anchor-position/#interfaces>
+pub const POSITION_TRY_RULE: Interface =
+    interface("CSSPositionTryRule").extends("CSSRule").members(&[Get("name", prelude), STYLE]);
 
 pub const KEYFRAME_RULE: Interface = interface("CSSKeyframeRule").extends("CSSRule").members(&[
     Attr("keyText", prelude, |cx| {

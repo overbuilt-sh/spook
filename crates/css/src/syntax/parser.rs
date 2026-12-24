@@ -12,6 +12,7 @@ use crate::values::counter_style::{CounterStyle, counter_style};
 use crate::values::font::{self, FontFace, FontPalette};
 use crate::values::motion::{MotionPart, MotionValues};
 use crate::values::page::{MarginBox, PageSelector, PageSize, page_orientation, page_selectors, page_size};
+use crate::values::position_try;
 use crate::values::{Declaration, Longhand, Value, parse_property, wide_keyword};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -44,6 +45,17 @@ pub struct Stylesheet {
     pub(crate) font_palettes: Vec<FontPaletteRule>,
     pub(crate) pages: Vec<PageRule>,
     pub(crate) keyframes: Vec<KeyframesRule>,
+    pub(crate) position_tries: Vec<PositionTryRule>,
+}
+
+/// <https://drafts.csswg.org/css-anchor-position/#fallback-rule>
+#[derive(Clone, Debug)]
+pub(crate) struct PositionTryRule {
+    /// Index into [`Stylesheet::layers`].
+    pub layer: Option<usize>,
+    pub media: Vec<Rc<MediaQueryList>>,
+    pub name: Rc<str>,
+    pub declarations: Rc<[Declaration]>,
 }
 
 /// <https://drafts.csswg.org/css-animations/#keyframes>
@@ -278,6 +290,7 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                     | "font-palette-values"
                     | "font-face"
                     | "page"
+                    | "position-try"
                     | "keyframes"
                     | "-webkit-keyframes"
                         if is_nested =>
@@ -288,6 +301,15 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                         if let Some(name) = keyframes_name(prelude) {
                             let (media, frames) = (inner.media, keyframes(block).into());
                             sheet.keyframes.push(KeyframesRule { layer, media, name, frames });
+                        }
+                        continue;
+                    }
+                    "position-try" => {
+                        if let Some(name) = position_try::rule_name(prelude) {
+                            let mut declarations = parse_declaration_block(block);
+                            declarations.retain(|d| !d.important && position_try::is_allowed(d.property));
+                            let (media, declarations) = (inner.media, declarations.into());
+                            sheet.position_tries.push(PositionTryRule { layer, media, name, declarations });
                         }
                         continue;
                     }

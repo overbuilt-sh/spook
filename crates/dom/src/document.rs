@@ -59,6 +59,8 @@ pub struct Document {
     pub(crate) bases: Vec<NodeId>,
     interaction: Interaction,
     top_layer: Vec<NodeId>,
+    /// Popovers and what opened them.
+    anchors: Vec<(NodeId, NodeId)>,
     pub(crate) shadow_roots: Vec<NodeId>,
     /// What scripts put in slots.
     pub(crate) manual_slots: Vec<(NodeId, Vec<NodeId>)>,
@@ -90,6 +92,7 @@ impl Document {
             bases: Vec::new(),
             interaction: Interaction::default(),
             top_layer: Vec::new(),
+            anchors: Vec::new(),
             shadow_roots: Vec::new(),
             manual_slots: Vec::new(),
             slots_cache: Mutex::default(),
@@ -123,6 +126,7 @@ impl Document {
             animated: self.animated.clone(),
             animations: self.animations.clone(),
             top_layer: self.top_layer.clone(),
+            anchors: self.anchors.clone(),
             shadow_roots: self.shadow_roots.clone(),
             manual_slots: self.manual_slots.clone(),
             slots_cache: Mutex::default(),
@@ -212,6 +216,17 @@ impl Document {
         if let Some(element) = self.element_mut(id) {
             element.extra_mut().fullscreen = true;
         }
+    }
+
+    /// The element that another one is placed next to if its style does not name
+    /// one: <https://drafts.csswg.org/css-anchor-position/#implicit-anchor-element>
+    pub fn implicit_anchor(&self, id: NodeId) -> Option<NodeId> {
+        self.anchors.iter().find(|(own, _)| *own == id).map(|(_, anchor)| *anchor)
+    }
+
+    pub fn set_implicit_anchor(&mut self, id: NodeId, anchor: Option<NodeId>) {
+        self.anchors.retain(|(own, _)| *own != id);
+        self.anchors.extend(anchor.map(|anchor| (id, anchor)));
     }
 
     pub fn add_to_top_layer(&mut self, id: NodeId) {

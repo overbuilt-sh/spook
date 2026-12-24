@@ -37,7 +37,7 @@ pub struct Ends {
 pub fn part(how: Alignment, ends: Ends) -> Option<f32> {
     let is_last = match how.place {
         Place::Auto | Place::Normal | Place::Stretch => return None,
-        Place::Center | Place::SpaceAround | Place::SpaceEvenly => return Some(0.5),
+        Place::Center | Place::AnchorCenter | Place::SpaceAround | Place::SpaceEvenly => return Some(0.5),
         Place::Start | Place::FlexStart | Place::Baseline | Place::SpaceBetween => ends.around,
         Place::End | Place::FlexEnd | Place::LastBaseline => !ends.around,
         Place::SelfStart => ends.item,
