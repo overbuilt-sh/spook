@@ -1058,6 +1058,15 @@ impl Page {
         Some([rect.x, rect.y, rect.width, rect.height].map(|length| length as f32))
     }
 
+    /// These attributes of all elements that have the first of them, in the order
+    /// of the document.
+    pub fn attributes<const N: usize>(&self, names: [&str; N]) -> Vec<[Option<String>; N]> {
+        let document = self.shown.view.document.borrow();
+        let elements = document.descendants(document.root()).filter_map(|node| document.element(node));
+        let known = elements.filter(|element| names.first().is_some_and(|name| element.attr(name).is_some()));
+        known.map(|element| names.map(|name| element.attr(name).map(str::to_owned))).collect()
+    }
+
     /// The target of the link at a point.
     pub fn link_at(&mut self, x: f32, y: f32) -> Option<Url> {
         let href = self.around(x, y, |e| e.link().filter(|_| e.name == "a").map(str::to_owned))?;

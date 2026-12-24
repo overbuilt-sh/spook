@@ -19,6 +19,9 @@ states and values.
 - On Linux that is AT-SPI over D-Bus (`accessible/atspi/`), in one thread that answers messages as they come. Text is
   not an object there: what is around it has it, with U+FFFC where other objects are. The connection is only there
   while the desktop says that something listens.
+- Everything in the interface can be reached with Tab (`browser/stepping.rs`): it goes through the controls in the
+  order that they are read, and past the last one to the page. F6 goes from the page to the address and back. Dialogs
+  keep the keys until they close, and what had them before gets them back.
 - Pages are not told that a screen reader is used, and cannot tell its clicks from those of a keyboard.
 - Tests read the computed role and name from this same tree's rules.
 

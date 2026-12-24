@@ -103,7 +103,7 @@ fn names_come_from_several_places() {
     assert_eq!(name("<input id=t placeholder=Search>"), "Search");
     assert_eq!(name("<a href=x id=t><img alt=Home></a>"), "Home");
     assert_eq!(name("<fieldset id=t><legend>Size</legend></fieldset>"), "Size");
-    assert_eq!(name("<p id=t aria-label=a>b</p>"), "");
+    assert_eq!(name("<p id=t aria-label=a>b</p>"), "a");
 }
 
 #[test]

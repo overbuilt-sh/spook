@@ -1,5 +1,6 @@
 //! What screen readers get to know of a window, and do in it.
 
+use super::stepping::Stop;
 use super::{Browser, Overlay};
 use crate::accessible::{Act, Place, SurfaceId, Updates, Window};
 use crate::pages::Order;
@@ -9,7 +10,7 @@ use spook_engine::accessibility::Id;
 
 impl Browser {
     /// The panels that show now, in the order that they are read.
-    fn panels(&mut self) -> Vec<&mut Panel> {
+    pub(super) fn panels(&mut self) -> Vec<&mut Panel> {
         let (has_bar, shows_page) = (self.has_bar(), self.shows_page());
         let mut panels = vec![&mut self.strip, &mut self.header];
         if has_bar {
@@ -44,6 +45,9 @@ impl Browser {
                 .into_iter()
                 .find_map(|mut panel| has_field(&mut panel).then_some(panel.surface));
             return Some((surface?, Some(field.to_owned())));
+        }
+        if let Some(Stop { surface, id }) = self.stop().cloned() {
+            return Some((surface, Some(id)));
         }
         let is_sheet = |kind: &Overlay| matches!(kind, Overlay::Sheet(_));
         if let Some((_, panel)) = self.overlays.iter().find(|(kind, _)| is_sheet(kind)) {
@@ -98,8 +102,14 @@ impl Browser {
             return false;
         };
         let place = panel.center_of(id);
+        let control = place.and_then(|(x, y)| panel.id_at(x, y));
         match act {
-            Act::Press | Act::Focus => {
+            Act::Focus => {
+                if let Some(id) = control.filter(|id| !id.starts_with("item-")) {
+                    self.stop_at(Stop { surface, id });
+                }
+            }
+            Act::Press => {
                 let Some((x, y)) = place else { return true };
                 let (mouse, modifiers) = (self.mouse, Modifiers::default());
                 self.mouse_moved(x, y, modifiers);

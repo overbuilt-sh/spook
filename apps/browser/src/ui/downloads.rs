@@ -68,7 +68,7 @@ pub fn few(out: &mut Html, theme: Theme, all: &Downloads, whose: Whose) {
         .foot{height:34px;border-radius:9px;padding:0 10px;color:var(--soft)}\
         .foot:hover,.foot.down{background:var(--hover);color:var(--text)}\
         .rule{height:1px;margin:5px 10px;background:var(--line)}";
-    out.add(&theme.head(&format!("{ROWS}{STYLE}"))).add("<div class=few>");
+    out.add(&theme.head(&format!("{ROWS}{STYLE}"))).add("<div class=few role=dialog aria-label=Downloads>");
     all.seen(whose).rev().take(FEW).for_each(|item| row(out, item));
     out.add("<div class=rule></div>");
     out.start("row foot", "", Command::Screen(Screen::Downloads)).add("Show all downloads").end().end();
