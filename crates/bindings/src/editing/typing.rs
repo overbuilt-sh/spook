@@ -173,9 +173,7 @@ pub fn insert_line(cx: &mut Cx, host: NodeId, is_paragraph: bool) {
 }
 
 fn is_plain(cx: &Cx, host: NodeId) -> bool {
-    let tree = cx.world.document.borrow();
-    let value = tree.element(host).and_then(|element| element.attr("contenteditable"));
-    value.is_some_and(|value| value.eq_ignore_ascii_case("plaintext-only"))
+    super::nodes::takes_only_text(&cx.world.document.borrow(), host)
 }
 
 /// Deletes what is selected, or as much as `step` says.
@@ -354,31 +352,44 @@ pub fn paste(cx: &mut Cx, items: &[(String, String)]) {
     let markup = find("text/html").filter(|_| !is_plain(cx, host)).map(str::to_owned);
     let transfer = data_transfer::new(cx, false, items);
     cx.hold(&[transfer]);
-    let input = if is_plain(cx, host) {
-        Input { data: Some(text), ..Input::default() }
-    } else {
-        Input { transfer, ..Input::default() }
-    };
+    // Unlike that of clipboard events, this one can still be read later.
+    let input = Input { transfer, ..Input::default() };
     edit(cx, host, "insertFromPaste", input, |editor| match markup {
         Some(markup) => editor.paste_html(&markup),
         None => editor.paste_text(text),
     });
-    data_transfer::close(cx, transfer);
 }
 
 impl Editor<'_, '_> {
     /// Only the text of some nodes, line by line.
     pub fn insert_text_of(&mut self, fragment: NodeId) {
+        const HIDDEN: &[&str] =
+            &["script", "style", "title", "template", "noscript", "noframes", "noembed", "iframe"];
         let mut text = String::new();
         for node in self.tree().descendants(fragment) {
             let starts_line = self.is(node, &["br"]) || self.is_paragraph_breaker(node) && !text.is_empty();
             if starts_line && !text.ends_with('\n') || self.is(node, &["br"]) {
                 text.push('\n');
             }
-            let is_shown =
-                |node| self.parent(node).is_some_and(|p| !self.is(p, &["script", "style", "title"]));
-            if self.is_text(node) && is_shown(node) {
-                text.push_str(&self.text(node).replace('\n', " "));
+            if !self.is_text(node) {
+                continue;
+            }
+            // It is in no document yet, so nothing has a style.
+            let around = self.inclusive_ancestors(node);
+            let is_in = |names: &[&str]| around.iter().any(|outer| self.is(*outer, names));
+            if is_in(HIDDEN) {
+                continue;
+            }
+            if is_in(&["pre", "listing", "xmp", "textarea"]) {
+                text.push_str(&self.text(node));
+                continue;
+            }
+            for letter in self.text(node).chars() {
+                if !letter.is_ascii_whitespace() {
+                    text.push(letter);
+                } else if !text.ends_with([' ', '\n']) {
+                    text.push(' ');
+                }
             }
         }
         self.delete_selection(PLAIN);

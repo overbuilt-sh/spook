@@ -268,7 +268,11 @@ impl Editor<'_, '_> {
                 } else if self.is(node, &["sub"]) {
                     word("subscript")
                 } else {
-                    None
+                    match self.own_style(node, "vertical-align").as_deref() {
+                        Some("sub") => word("subscript"),
+                        Some("super") => word("superscript"),
+                        _ => None,
+                    }
                 };
             }
             Look::Strike | Look::Underline => {
@@ -336,6 +340,9 @@ impl Editor<'_, '_> {
         }
         if let Some(property) = look.property() {
             self.set_style(element, property, None);
+        }
+        if matches!(look, Look::Subscript | Look::Superscript) {
+            self.set_style(element, "vertical-align", None);
         }
         let attribute = match look {
             Look::Color => Some("color"),
@@ -413,8 +420,20 @@ impl Editor<'_, '_> {
     /// Takes a node out of the elements around it that do nothing but give it
     /// another value. They stay around what else is in them.
     fn split_simple(&mut self, node: NodeId, look: Look) {
+        let has_value = |outer: &NodeId| self.is_editable(*outer) && self.specified(*outer, look).is_some();
+        let is_shift = matches!(look, Look::Subscript | Look::Superscript);
+        // Nothing should be raised or lowered twice.
+        if is_shift
+            && self.inclusive_ancestors(node).iter().skip(1).filter(|outer| has_value(outer)).count() > 1
+        {
+            return;
+        }
         let mut child = node;
         while let Some(outer) = self.parent(child).filter(|outer| self.is_editable(*outer)) {
+            // One background can be on another one.
+            if look == Look::Highlight && self.children(outer).len() != 1 {
+                return;
+            }
             if self.is_simple(outer) && self.specified(outer, look).is_some() {
                 let above = self.parent(outer);
                 self.split_parent(&[child]);

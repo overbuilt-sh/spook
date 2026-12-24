@@ -617,6 +617,21 @@ fn is_editable(document: &Document, node: NodeId) -> bool {
     !document.is_editing_host(node) && host_of(document, node).is_some()
 }
 
+/// Whether only text can go where a node is. An element that is in what can be
+/// edited already does not decide that, whatever it says itself:
+/// <https://html.spec.whatwg.org/multipage/interaction.html#editing-host>
+pub fn takes_only_text(document: &Document, node: NodeId) -> bool {
+    let Some(mut host) = host_of(document, node) else { return false };
+    while let Some(outer) = document.parent(host).and_then(|parent| host_of(document, parent)) {
+        host = outer;
+    }
+    !document.parent(host).is_some_and(|parent| document.is_design(parent))
+        && document
+            .element(host)
+            .and_then(|element| element.attr("contenteditable"))
+            .is_some_and(|value| value.eq_ignore_ascii_case("plaintext-only"))
+}
+
 /// The element whose contents a node can be changed with, or the node itself.
 pub fn host_of(document: &Document, node: NodeId) -> Option<NodeId> {
     let mut inner: Option<NodeId> = None;
