@@ -1,0 +1,110 @@
+//! Plays films and sound. It gets bytes and orders, and gives pictures, sound
+//! and news.
+//!
+//! It knows no documents, scripts, sockets or sound cards, so that all of it can
+//! move to a process of its own. See `docs/decisions/0017-video-and-audio.md`.
+
+mod buffer;
+mod clock;
+mod codec;
+mod kinds;
+mod picture;
+mod player;
+mod resample;
+mod webm;
+
+pub use buffer::Buffer;
+pub use clock::{RATE, Sound};
+pub use kinds::{Answer, can_play};
+pub use picture::{Colors, Picture, Plane};
+pub use player::{Failure, Limits, News, Player, Ready, Screen, Tell};
+pub use webm::{Event, Reader, Start};
+
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// A time in a film, or how long something takes, in billionths of a second.
+pub type Nanos = i64;
+
+pub const SECOND: Nanos = 1_000_000_000;
+
+/// Why something cannot be read or decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Broken(pub &'static str);
+
+impl fmt::Display for Broken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Broken {}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Codec {
+    Vp8,
+    Vp9,
+    Av1,
+    Opus,
+    Vorbis,
+    /// Nothing that we decode.
+    #[default]
+    Unknown,
+}
+
+/// What a track is for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Use {
+    Pictures(Look),
+    Sound {
+        rate: u32,
+        channels: u32,
+    },
+    #[default]
+    Other,
+}
+
+/// How the pictures of a track are shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Look {
+    /// The part to show, in pixels.
+    pub size: [u32; 2],
+    /// Where that starts.
+    pub crop: [u32; 2],
+    /// How large that is shown.
+    pub shown: [u32; 2],
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Track {
+    pub number: u64,
+    pub codec: Codec,
+    pub kind: Use,
+    /// What the decoder needs to know first.
+    pub private: Arc<[u8]>,
+    /// How much sound at the start is only there for the decoder.
+    pub delay: Nanos,
+    /// How long a decoder has to run before what it says is right.
+    pub preroll: Nanos,
+    pub name: String,
+    pub language: String,
+}
+
+/// A frame of pictures or sound as it is in a file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Coded {
+    pub track: Arc<Track>,
+    pub time: Nanos,
+    /// Frames are decoded in the order of this.
+    pub order: Nanos,
+    pub duration: Nanos,
+    /// Whether decoding can start here.
+    pub is_key: bool,
+    /// How much at the end is not to be heard.
+    pub discard: Nanos,
+    pub data: Arc<[u8]>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
