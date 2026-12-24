@@ -8,8 +8,12 @@ mod subgrid;
 mod tracks;
 
 use crate::Rect;
+<<<<<<< HEAD
 use crate::align::own_ends;
 use crate::baselines::{Export, Shared};
+=======
+use crate::baselines::{Export, Shared, synthesized};
+>>>>>>> 15b0a4a7 (WIP)
 use crate::block::{Contents, Intrinsic, Layout, Measured, Sizing, Space, content_size, inset};
 use crate::boxes::{BoxContent, BoxNode};
 use crate::breaks::{Groups, Row};
@@ -310,9 +314,10 @@ impl Part<'_> {
     /// How far a baseline is from the top or bottom of the area.
     fn baseline(&self, which: Shared) -> f32 {
         let Measured { height, baseline, last_baseline, .. } = self.measured;
+        let instead = synthesized(&self.node.style, height);
         match which {
-            Shared::First => self.around[0] + baseline.unwrap_or(height),
-            Shared::Last => self.around[1] + last_baseline.map_or(0.0, |baseline| height - baseline),
+            Shared::First => self.around[0] + baseline.unwrap_or(instead),
+            Shared::Last => self.around[1] + height - last_baseline.unwrap_or(instead),
         }
     }
 
@@ -590,12 +595,12 @@ impl Layout<'_> {
             }
             if Some(item.place[0].start) == first_row {
                 let rect = &laid.fragment.rect;
-                let at = rect.y + laid.first_baseline.unwrap_or(rect.height);
+                let at = rect.y + laid.first_baseline.unwrap_or(synthesized(&item.node.style, rect.height));
                 first.add(item.baseline, item.place[COLUMNS].start, at);
             }
             if Some(item.place[ROWS].end) == last_row {
                 let rect = &laid.fragment.rect;
-                let at = rect.y + laid.last_baseline.unwrap_or(rect.height);
+                let at = rect.y + laid.last_baseline.unwrap_or(synthesized(&item.node.style, rect.height));
                 last.add(item.baseline, usize::MAX - item.place[COLUMNS].end, at);
             }
             let mut fragment = laid.fragment;
