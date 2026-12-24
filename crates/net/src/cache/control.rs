@@ -120,6 +120,11 @@ impl Entry {
         }
     }
 
+    /// Whether this was made less than some time ago.
+    pub fn is_younger(&self, limit: Duration, now: SystemTime) -> bool {
+        self.age(now) < limit
+    }
+
     /// Whether this can ever save anything.
     pub fn is_useful(&self) -> bool {
         self.has_validator() || self.freshness(self.answered) != Freshness::Stale

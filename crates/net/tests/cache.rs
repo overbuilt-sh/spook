@@ -163,6 +163,18 @@ fn what_is_on_its_way_is_not_asked_for_again() {
 }
 
 #[test]
+fn who_asks_can_be_content_with_an_old_answer() {
+    let (url, seen) = serve("Cache-Control: max-age=0\r\n");
+    let client = Client::default();
+    let ask = |seconds| {
+        let good_for = Duration::from_secs(seconds);
+        client.fetch(&Request { good_for, ..Request::get(url.clone(), page("a")) }).unwrap();
+        seen.lock().unwrap().len()
+    };
+    assert_eq!([ask(60), ask(60), ask(0), ask(60)], [1, 1, 2, 2]);
+}
+
+#[test]
 fn some_old_answers_do_until_there_is_a_new_one() {
     let (url, seen) = serve("Cache-Control: max-age=0, stale-while-revalidate=100\r\n");
     let client = Client::default();

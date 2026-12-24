@@ -17,9 +17,13 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Duration;
 
 /// The size that icons are drawn at, which is enough for twice their usual one.
 const ICON_SIZE: u32 = 64;
+/// How long an icon is used without asking whether there is another one, as many
+/// servers do not say, and each visit would ask again.
+const ICON_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// A small picture, such as the icon of a site. It can go to other threads.
 #[derive(Clone)]
@@ -354,7 +358,12 @@ fn root_of(document: &Document) -> Option<spook_dom::NodeId> {
 
 fn load_icon(url: Url, network: &Network) -> Option<Found> {
     let is_named_vector = url.path().ends_with(".svg");
-    let request = Request { mode: Mode::NoCors, destination: Destination::Image, ..network.request(url) };
+    let request = Request {
+        mode: Mode::NoCors,
+        destination: Destination::Image,
+        good_for: ICON_LIFE,
+        ..network.request(url)
+    };
     let response: Response = network.fetch(&request).ok()?;
     if response.status >= 400 {
         return None;
