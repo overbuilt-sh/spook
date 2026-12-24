@@ -689,13 +689,16 @@ pub fn breaks(text: &str, events: &[Event], smallest: bool) -> Vec<(usize, bool)
     }
     copy(done, text.len(), &mut stand_in, &mut places);
 
+    // Nearly always none, so that this costs nothing.
+    let strict: Vec<_> = ranges
+        .iter()
+        .filter(|(_, rules)| !matches!(rules.line_break, LineBreak::Auto | LineBreak::Anywhere))
+        .collect();
     let rules_at = |at: usize| {
-        ranges.iter().find(|(range, _)| range.start < at && at <= range.end).map(|(_, rules)| *rules)
+        let next = strict.partition_point(|(range, _)| range.end < at);
+        strict.get(next).filter(|(range, _)| range.start < at).map(|(_, rules)| *rules)
     };
-    for (range, rules) in &ranges {
-        if matches!(rules.line_break, LineBreak::Auto | LineBreak::Anywhere) {
-            continue;
-        }
+    for (range, rules) in &strict {
         for (offset, _) in text[range.clone()].char_indices() {
             let at = range.start + offset;
             if at > 0 && line_break_adds(text, at, rules) {
