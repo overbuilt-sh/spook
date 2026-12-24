@@ -81,6 +81,7 @@ pub fn enter(world: &Rc<World>, window: &Rc<Window>) {
         loader: window.view.loader(),
         region: window.view.region(),
         place: window.view.place(),
+        space: world.info(window.document.get()).policies().space(),
         limits: world.limits,
         stores: window.view.stores(),
         origin: window.origin.clone(),

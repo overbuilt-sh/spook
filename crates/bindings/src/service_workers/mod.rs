@@ -24,6 +24,7 @@ use crate::world::World;
 use lifecycle::{Effect, Failure, Lifecycle, News, Outcome, Snapshot, Spot, State, Task, WorkerInfo};
 use spook_js::{Limits, Vm};
 use spook_net::Place;
+use spook_net::policies::Space;
 use spook_storage::{Answer, Stores};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -62,6 +63,8 @@ pub struct Setting {
     pub loader: Arc<dyn Loader>,
     pub region: Region,
     pub place: Place,
+    /// How far into the network the pages may reach.
+    pub space: Space,
     pub limits: Limits,
     pub stores: Arc<Stores>,
     pub origin: url::Origin,
@@ -224,7 +227,12 @@ impl ServiceWorkers {
         let is_first = own.state == State::Parsed;
         let service = Service::new(self.clone(), worker, is_first);
         let post = Post::new(None);
-        let policies = own.script.resources.get(own.script.url.as_str()).map(policies_of).unwrap_or_default();
+        let policies = own
+            .script
+            .resources
+            .get(own.script.url.as_str())
+            .map(|answer| policies_of(answer, setting.space));
+        let policies = policies.unwrap_or_default();
         let main = own.script.resources.get(own.script.url.as_str());
         let source = main.and_then(|main| main.body.clone()).unwrap_or_default();
         let source = (!own.script.is_module).then(|| crate::fetch::body::text_of(&source));
@@ -484,7 +492,13 @@ impl ServiceWorkers {
     }
 }
 
-fn policies_of(answer: &Answer) -> Arc<Policies> {
-    let url = Url::parse(&answer.url);
-    url.map(|url| Policies::from_response(&url, answer.status, &answer.headers).into()).unwrap_or_default()
+/// What a script answers to. Only the pages that use it know how far away its
+/// server is, and it may not reach what they cannot.
+fn policies_of(answer: &Answer, space: Space) -> Arc<Policies> {
+    let policies = match Url::parse(&answer.url) {
+        Ok(url) => Policies::from_response(&url, answer.status, &answer.headers),
+        Err(_) => Policies::default(),
+    };
+    policies.set_space(space);
+    policies.into()
 }

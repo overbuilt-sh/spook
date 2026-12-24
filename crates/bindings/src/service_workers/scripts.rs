@@ -42,7 +42,7 @@ pub fn load(all: Arc<ServiceWorkers>, load: Effect, setting: Setting) {
 /// Workers answer to their own policies, and not to those of a page.
 pub fn sign(request: &mut Request, setting: &Setting) {
     request.place = Some(setting.place.clone());
-    request.policies.get_or_insert_default();
+    request.policies.get_or_insert_default().set_space(setting.space);
 }
 
 /// Whether this can be a script, and why not.
@@ -105,7 +105,7 @@ impl Check {
         let Ok(url) = Url::parse(&address) else { return self.compare(script, main, left) };
         let mut request = Request::get(url, script.clone());
         request.destination = Destination::Script;
-        request.policies = Some(policies_of(&main));
+        request.policies = Some(policies_of(&main, self.setting.space));
         sign(&mut request, &self.setting);
         let loader = self.setting.loader.clone();
         let done = move |result| match check(result) {
@@ -136,6 +136,16 @@ impl ViaCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spook_net::policies::Space;
+
+    #[test]
+    fn workers_reach_no_further_than_their_pages() {
+        let answer = Answer { url: "https://a.example/sw.js".to_owned(), ..Answer::default() };
+        for space in Space::ALL {
+            assert_eq!(policies_of(&answer, space).space(), space);
+            assert_eq!(policies_of(&Answer::default(), space).space(), space);
+        }
+    }
 
     #[test]
     fn scripts_control_their_directory() {
