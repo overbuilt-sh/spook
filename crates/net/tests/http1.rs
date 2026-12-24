@@ -144,6 +144,28 @@ fn a_connection_may_end_right_after_an_answer() {
 }
 
 #[test]
+fn servers_may_close_every_connection_after_an_answer() {
+    let (url, _) = serve(|_, _, stream| {
+        send(stream, HELLO);
+        // Long enough for the next request to be on its way.
+        std::thread::sleep(Duration::from_millis(5));
+        false
+    });
+    let client = Client::default();
+    let (sender, answers) = channel();
+    // More than there are connections, so that these are used again at once.
+    let loading: Vec<_> = (0..200)
+        .map(|_| {
+            let sender = sender.clone();
+            client.load(Request::get(url.clone(), None), move |answer| sender.send(answer).unwrap())
+        })
+        .collect();
+    for _ in &loading {
+        assert_eq!(answers.recv().unwrap().unwrap().body, b"hello");
+    }
+}
+
+#[test]
 fn a_new_connection_that_closes_fails_what_is_not_harmless() {
     let (url, seen) = serve(|_, _, _| false);
     let post = Request { method: "POST".into(), ..Request::get(url, None) };

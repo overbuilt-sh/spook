@@ -85,8 +85,10 @@ impl Transport {
         let key = Key::new(&message.url, group.clone())?;
         // Sending twice what was meant once could do harm.
         let is_repeatable = matches!(message.method, Method::GET | Method::HEAD | Method::OPTIONS);
+        // Servers that close one connection without a word do that with others.
+        let mut wants_new = false;
         for attempt in 1.. {
-            let mut connection = self.pool.acquire(&key, message.urgency).await?;
+            let mut connection = self.pool.acquire(&key, message.urgency, wants_new).await?;
             let is_reused = connection.is_reused;
             let request = message.build(connection.is_multiplexed())?;
             let sent = tokio::time::timeout(PATIENCE, connection.send(request)).await;
@@ -116,6 +118,7 @@ impl Transport {
             connection.discard();
             if can_repeat && is_reused {
                 self.pool.renew(&key);
+                wants_new = true;
             }
             if !can_repeat || attempt == ATTEMPTS {
                 return Err(failure.error);

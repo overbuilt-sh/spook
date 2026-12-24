@@ -125,6 +125,8 @@ impl Shareable {
 
 struct Waiter {
     urgency: u8,
+    /// Whether a connection that was used before will not do.
+    wants_new: bool,
     sender: oneshot::Sender<Result<Connection, Error>>,
 }
 
@@ -263,7 +265,12 @@ impl Pool {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub async fn acquire(self: &Arc<Self>, key: &Key, urgency: u8) -> Result<Connection, Error> {
+    pub async fn acquire(
+        self: &Arc<Self>,
+        key: &Key,
+        urgency: u8,
+        wants_new: bool,
+    ) -> Result<Connection, Error> {
         let waiting = {
             let mut state = self.lock();
             state.clean();
@@ -271,11 +278,11 @@ impl Pool {
             server.used = Some(Instant::now());
             // Never encrypted means never asked what else it can do.
             server.is_simple |= !key.is_secure;
-            if let Some(connection) = self.available(key, server) {
+            if let Some(connection) = self.available(key, server, wants_new) {
                 return Ok(connection);
             }
             let (sender, waiting) = oneshot::channel();
-            server.waiting.push(Waiter { urgency, sender });
+            server.waiting.push(Waiter { urgency, wants_new, sender });
             self.serve(key, &mut state);
             waiting
         };
@@ -321,7 +328,7 @@ impl Pool {
         }
     }
 
-    fn available(self: &Arc<Self>, key: &Key, server: &mut Server) -> Option<Connection> {
+    fn available(self: &Arc<Self>, key: &Key, server: &mut Server, wants_new: bool) -> Option<Connection> {
         server.shareable.take_if(|known| known.sender.is_closed());
         let connection = |sender, is_reused, is_shared| Connection {
             sender: Some(sender),
@@ -337,7 +344,7 @@ impl Pool {
         }
         // The one that was used last is the least likely to be closed soon.
         while let Some(idle) = server.idle.pop() {
-            if idle.is_usable() {
+            if idle.is_usable() && !(wants_new && idle.was_used) {
                 return Some(connection(Sender::One(idle.sender), idle.was_used, false));
             }
             server.count -= 1;
@@ -352,8 +359,9 @@ impl Pool {
             server.waiting.retain(|waiter| !waiter.sender.is_closed());
             // The most urgent goes first, and of those the one that came first.
             let first = server.waiting.iter().enumerate().min_by_key(|(_, waiter)| waiter.urgency);
-            let Some((first, _)) = first else { return };
-            if let Some(connection) = self.available(key, server) {
+            let Some((first, waiter)) = first else { return };
+            let wants_new = waiter.wants_new;
+            if let Some(connection) = self.available(key, server, wants_new) {
                 let waiter = server.waiting.remove(first);
                 if let Err(Ok(mut unused)) = waiter.sender.send(Ok(connection)) {
                     // Dropping it would come back here.
