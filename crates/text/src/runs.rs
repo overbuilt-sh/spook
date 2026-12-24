@@ -76,7 +76,7 @@ fn go_together(a: Script, b: Script) -> bool {
 /// of another letter.
 fn shows(has: &dyn Fn(char) -> bool, c: char, marks: &str) -> bool {
     let mut base = c;
-    for mark in marks.chars().filter(|mark| !is_selector(*mark)) {
+    for mark in marks.chars().filter(|mark| !is_unseen(*mark)) {
         match compose(base, mark).filter(|joined| has(*joined)) {
             Some(joined) => base = joined,
             None if has(mark) => {}
@@ -370,6 +370,14 @@ mod tests {
         options.features[FeatureGroup::Caps as usize].push((*b"smcp", 1));
         request.options = Some(options.into());
         assert_eq!(starts(&request, "Aßb", false), [0, 1, 1, 3]);
+    }
+
+    #[test]
+    fn unseen_marks_need_no_font() {
+        let has = |c: char| c == 'A' || c == '\u{301}';
+        assert!(super::shows(&has, 'A', "\u{34f}"));
+        assert!(super::shows(&has, 'A', "\u{34f}\u{301}\u{fe00}"));
+        assert!(!super::shows(&has, 'A', "\u{302}"));
     }
 
     #[test]
