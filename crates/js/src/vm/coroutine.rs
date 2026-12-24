@@ -37,7 +37,7 @@ impl Vm {
     /// Takes the running function off the stack into its coroutine.
     pub(crate) fn suspend(&mut self, at: Suspension) {
         let Some(frame) = self.frames.pop() else { return };
-        self.realm = frame.caller_realm;
+        self.realm = frame.caller_realm as u32;
         let values = self.stack.split_off(frame.base - 2);
         let Some(id) = frame.coroutine else { return };
         self.heap.allocated += values.len() * size_of::<Packed>() + 256;
@@ -58,14 +58,14 @@ impl Vm {
         let Some(coroutine) = self.coroutine(id) else { return Ok(Value::Undefined) };
         let Some(saved) = coroutine.frame.take() else { return Ok(Value::Undefined) };
         coroutine.state = CoroutineState::Running;
+        coroutine.returns_promise = false;
         let SavedFrame { mut frame, values, at } = *saved;
         let depth = self.frames.len();
         let height = self.stack.len();
         frame.base = height + 2;
-        frame.returns_promise = false;
-        frame.caller_realm = self.realm;
-        if let Kind::Closure(closure) =
-            &self.heap[values.first().and_then(|f| f.as_object()).unwrap_or(id)].kind
+        frame.caller_realm = self.realm as usize;
+        if let Some(closure) =
+            self.heap[values.first().and_then(|f| f.as_object()).unwrap_or(id)].kind.closure()
         {
             self.realm = closure.realm;
         }
@@ -80,7 +80,7 @@ impl Vm {
         }
         let result = self.run(depth, error);
         self.stack.truncate(height);
-        result
+        result.map(Packed::get)
     }
 
     /// Pushes what a `yield` evaluates to: the value sent in, and how.
@@ -103,6 +103,7 @@ impl Vm {
             state: CoroutineState::Start,
             frame: None,
             promise: None,
+            returns_promise: false,
             queue: VecDeque::new(),
         };
         self.create_from(function.into(), default, Kind::Generator(Box::new(coroutine)))
@@ -128,16 +129,11 @@ impl Vm {
     }
 
     /// Deals with the end of a coroutine's function. Returns what its caller or resumer gets.
-    pub(crate) fn finish_coroutine(
-        &mut self,
-        id: ObjectId,
-        result: JsResult,
-        returns_promise: bool,
-    ) -> JsResult {
+    pub(crate) fn finish_coroutine(&mut self, id: ObjectId, result: JsResult) -> JsResult {
         let Some(coroutine) = self.coroutine(id) else { return result };
         coroutine.state = CoroutineState::Done;
         coroutine.frame = None;
-        let (kind, promise) = (coroutine.kind, coroutine.promise);
+        let (kind, promise, returns_promise) = (coroutine.kind, coroutine.promise, coroutine.returns_promise);
         if let Err(Error::Terminated) = result {
             return result;
         }
@@ -173,15 +169,11 @@ impl Vm {
     /// caller gets in the meantime.
     pub(crate) fn await_promise(&mut self, promise: ObjectId) -> JsResult {
         let Some(frame) = self.frames.last() else { return Ok(Value::Undefined) };
-        let (id, returns_promise) = (frame.coroutine, frame.returns_promise);
-        let Some(id) = id else { return Ok(Value::Undefined) };
+        let Some(id) = frame.coroutine else { return Ok(Value::Undefined) };
         self.suspend(Suspension::Await);
         self.add_reaction(promise, Reaction::Await(id));
-        let result = self.coroutine(id).and_then(|c| c.promise);
-        Ok(match (returns_promise, result) {
-            (true, Some(promise)) => promise.into(),
-            _ => Value::Undefined,
-        })
+        let promise = self.coroutine(id).filter(|c| c.returns_promise).and_then(|c| c.promise);
+        Ok(promise.map_or(Value::Undefined, Value::from))
     }
 
     // Async generators.

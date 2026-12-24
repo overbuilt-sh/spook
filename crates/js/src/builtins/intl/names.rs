@@ -64,13 +64,13 @@ fn construct(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn this_names(vm: &mut Vm, call: &Call) -> JsResult<Rc<DisplayNames>> {
-    let found = slots(vm, call.this, |service| match service {
+    let found = slots(vm, call.this(), |service| match service {
         Service::DisplayNames(names) => Some(names),
         _ => None,
     });
     match found {
         Some(names) => Ok(names),
-        None => vm.wrong_receiver("Intl.DisplayNames.prototype method", call.this),
+        None => vm.wrong_receiver("Intl.DisplayNames.prototype method", call.this()),
     }
 }
 

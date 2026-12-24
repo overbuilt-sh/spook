@@ -123,14 +123,14 @@ impl Vm {
 }
 
 fn map_iterator_next(vm: &mut Vm, call: &Call, want_set: bool) -> JsResult {
-    let state = match call.this {
+    let state = match call.this() {
         Value::Object(id) => match vm.heap[id].kind {
             Kind::MapIterator(state) if state.is_set == want_set => Some((id, state)),
             _ => None,
         },
         _ => None,
     };
-    let Some((id, state)) = state else { return vm.wrong_receiver("next", call.this) };
+    let Some((id, state)) = state else { return vm.wrong_receiver("next", call.this()) };
     let Some((key, value)) = vm.step_map_iterator(id) else {
         return Ok(vm.iterator_object(Value::Undefined, true));
     };
@@ -143,20 +143,20 @@ fn map_iterator_next(vm: &mut Vm, call: &Call, want_set: bool) -> JsResult {
 }
 
 fn iterator(vm: &mut Vm, call: &Call, kind: IterationKind, is_set: bool) -> JsResult {
-    vm.collection(call.this, is_set, "values")?;
-    let map = vm.to_object(call.this)?;
+    vm.collection(call.this(), is_set, "values")?;
+    let map = vm.to_object(call.this())?;
     Ok(vm.new_map_iterator(map, kind, is_set).into())
 }
 
 fn for_each(vm: &mut Vm, call: &Call, is_set: bool) -> JsResult {
-    vm.collection(call.this, is_set, "forEach")?;
+    vm.collection(call.this(), is_set, "forEach")?;
     let (function, this) = (call.arg(vm, 0), call.arg(vm, 1));
     vm.require_callable(function)?;
-    let map = vm.to_object(call.this)?;
+    let map = vm.to_object(call.this())?;
     let iterator = vm.new_map_iterator(map, IterationKind::Entries, is_set);
     while let Some((key, value)) = vm.step_map_iterator(iterator) {
         vm.tick()?;
-        vm.call(function, this, &[value, key, call.this])?;
+        vm.call(function, this, &[value, key, call.this()])?;
     }
     Ok(Value::Undefined)
 }
@@ -199,7 +199,7 @@ fn set_up_map(vm: &mut Vm) {
         0,
         |vm, call| {
             vm.require_new(call, "Map")?;
-            let map = vm.create_from(call.new_target, |i| i.map_prototype, Kind::Map(Box::default()))?;
+            let map = vm.create_from(call.new_target(), |i| i.map_prototype, Kind::Map(Box::default()))?;
             fill(vm, map, call.arg(vm, 0), false)
         },
         prototype,
@@ -222,50 +222,52 @@ fn set_up_map(vm: &mut Vm) {
         prototype,
         &[
             ("clear", 0, |vm, call| {
-                vm.collection_clear(call.this, false)?;
+                vm.collection_clear(call.this(), false)?;
                 Ok(Value::Undefined)
             }),
-            ("delete", 1, |vm, call| Ok(vm.collection_delete(call.this, call.arg(vm, 0), false)?.into())),
+            ("delete", 1, |vm, call| Ok(vm.collection_delete(call.this(), call.arg(vm, 0), false)?.into())),
             ("forEach", 1, |vm, call| for_each(vm, call, false)),
             ("get", 1, |vm, call| {
                 let key = vm.map_key(call.arg(vm, 0));
-                Ok(vm.collection(call.this, false, "get")?.get(&key).unwrap_or_default())
+                Ok(vm.collection(call.this(), false, "get")?.get(&key).unwrap_or_default())
             }),
             ("getOrInsert", 2, |vm, call| {
                 let key = vm.map_key(call.arg(vm, 0));
-                if let Some(value) = vm.collection(call.this, false, "getOrInsert")?.get(&key) {
+                if let Some(value) = vm.collection(call.this(), false, "getOrInsert")?.get(&key) {
                     return Ok(value);
                 }
                 let value = call.arg(vm, 1);
-                vm.collection_set(call.this, call.arg(vm, 0), value, false)?;
+                vm.collection_set(call.this(), call.arg(vm, 0), value, false)?;
                 Ok(value)
             }),
             ("getOrInsertComputed", 2, |vm, call| {
                 let key = vm.map_key(call.arg(vm, 0));
-                vm.collection(call.this, false, "getOrInsertComputed")?;
+                vm.collection(call.this(), false, "getOrInsertComputed")?;
                 vm.require_callable(call.arg(vm, 1))?;
-                if let Some(value) = vm.collection(call.this, false, "getOrInsertComputed")?.get(&key) {
+                if let Some(value) = vm.collection(call.this(), false, "getOrInsertComputed")?.get(&key) {
                     return Ok(value);
                 }
                 let name = call.arg(vm, 0);
                 let name = if name == Value::Number(0.0) { Value::Number(0.0) } else { name };
                 let value = vm.call(call.arg(vm, 1), Value::Undefined, &[name])?;
-                vm.collection_set(call.this, name, value, false)?;
+                vm.collection_set(call.this(), name, value, false)?;
                 Ok(value)
             }),
             ("has", 1, |vm, call| {
                 let key = vm.map_key(call.arg(vm, 0));
-                Ok(vm.collection(call.this, false, "has")?.contains(&key).into())
+                Ok(vm.collection(call.this(), false, "has")?.contains(&key).into())
             }),
             ("keys", 0, |vm, call| iterator(vm, call, IterationKind::Keys, false)),
             ("values", 0, |vm, call| iterator(vm, call, IterationKind::Values, false)),
         ],
     );
     let set = vm.method(prototype, "set", 2, |vm, call| {
-        vm.collection_set(call.this, call.arg(vm, 0), call.arg(vm, 1), false)?;
-        Ok(call.this)
+        vm.collection_set(call.this(), call.arg(vm, 0), call.arg(vm, 1), false)?;
+        Ok(call.this())
     });
-    vm.getter(prototype, "size", |vm, call| Ok(Value::from(vm.collection(call.this, false, "size")?.len())));
+    vm.getter(prototype, "size", |vm, call| {
+        Ok(Value::from(vm.collection(call.this(), false, "size")?.len()))
+    });
     let entries =
         vm.method(prototype, "entries", 0, |vm, call| iterator(vm, call, IterationKind::Entries, false));
     vm.heap.put(prototype, vm.names.sym_iterator, entries.into(), Flags::HIDDEN);
@@ -289,7 +291,7 @@ fn set_up_set(vm: &mut Vm) {
         0,
         |vm, call| {
             vm.require_new(call, "Set")?;
-            let set = vm.create_from(call.new_target, |i| i.set_prototype, Kind::Set(Box::default()))?;
+            let set = vm.create_from(call.new_target(), |i| i.set_prototype, Kind::Set(Box::default()))?;
             fill(vm, set, call.arg(vm, 0), true)
         },
         prototype,
@@ -299,16 +301,16 @@ fn set_up_set(vm: &mut Vm) {
         prototype,
         &[
             ("clear", 0, |vm, call| {
-                vm.collection_clear(call.this, true)?;
+                vm.collection_clear(call.this(), true)?;
                 Ok(Value::Undefined)
             }),
-            ("delete", 1, |vm, call| Ok(vm.collection_delete(call.this, call.arg(vm, 0), true)?.into())),
+            ("delete", 1, |vm, call| Ok(vm.collection_delete(call.this(), call.arg(vm, 0), true)?.into())),
             ("difference", 1, difference),
             ("entries", 0, |vm, call| iterator(vm, call, IterationKind::Entries, true)),
             ("forEach", 1, |vm, call| for_each(vm, call, true)),
             ("has", 1, |vm, call| {
                 let key = vm.map_key(call.arg(vm, 0));
-                Ok(vm.collection(call.this, true, "has")?.contains(&key).into())
+                Ok(vm.collection(call.this(), true, "has")?.contains(&key).into())
             }),
             ("intersection", 1, intersection),
             ("isDisjointFrom", 1, is_disjoint_from),
@@ -320,10 +322,10 @@ fn set_up_set(vm: &mut Vm) {
     );
     let add = vm.method(prototype, "add", 1, |vm, call| {
         let value = call.arg(vm, 0);
-        vm.collection_set(call.this, value, value, true)?;
-        Ok(call.this)
+        vm.collection_set(call.this(), value, value, true)?;
+        Ok(call.this())
     });
-    vm.getter(prototype, "size", |vm, call| Ok(Value::from(vm.collection(call.this, true, "size")?.len())));
+    vm.getter(prototype, "size", |vm, call| Ok(Value::from(vm.collection(call.this(), true, "size")?.len())));
     let values =
         vm.method(prototype, "values", 0, |vm, call| iterator(vm, call, IterationKind::Values, true));
     let (keys, symbol) = (vm.names.keys, vm.names.sym_iterator);
@@ -371,8 +373,8 @@ impl SetRecord {
 /// Checks the receiver and the argument of a set operation. Returns the
 /// receiver's size too.
 fn operands(vm: &mut Vm, call: &Call, method: &str) -> JsResult<(ObjectId, usize, SetRecord)> {
-    let size = vm.collection(call.this, true, method)?.len();
-    let this = vm.to_object(call.this)?;
+    let size = vm.collection(call.this(), true, method)?.len();
+    let this = vm.to_object(call.this())?;
     let value = call.arg(vm, 0);
     let Value::Object(object) = value else { return vm.throw_type("The argument is not a set") };
     let other_size = vm.get(object, vm.names.size)?;
@@ -450,7 +452,7 @@ fn intersection(vm: &mut Vm, call: &Call) -> JsResult {
         while let Some(value) = vm.iterator_step(keys)? {
             vm.tick()?;
             let key = vm.map_key(value);
-            if vm.collection(call.this, true, "has")?.contains(&key) {
+            if vm.collection(call.this(), true, "has")?.contains(&key) {
                 vm.collection_set(result.into(), value, value, true)?;
             }
         }
@@ -486,7 +488,7 @@ fn symmetric_difference(vm: &mut Vm, call: &Call) -> JsResult {
     while let Some(value) = vm.iterator_step(keys)? {
         vm.tick()?;
         let key = vm.map_key(value);
-        if vm.collection(call.this, true, "has")?.contains(&key) {
+        if vm.collection(call.this(), true, "has")?.contains(&key) {
             vm.collection_delete(result.into(), value, true)?;
         } else {
             vm.collection_set(result.into(), value, value, true)?;
@@ -509,7 +511,7 @@ fn all_keys(vm: &mut Vm, call: &Call, other: &SetRecord, expected: bool) -> JsRe
     while let Some(value) = vm.iterator_step(keys)? {
         vm.tick()?;
         let key = vm.map_key(value);
-        if vm.collection(call.this, true, "has")?.contains(&key) != expected {
+        if vm.collection(call.this(), true, "has")?.contains(&key) != expected {
             vm.iterator_close(keys.iterator)?;
             return Ok(Value::FALSE);
         }

@@ -107,6 +107,12 @@ impl Parser<'_> {
     /// Like `assignment`, but leaves `cover_error` for the caller to resolve.
     pub(super) fn assignment_or_cover(&mut self) -> Result<ExprId> {
         self.check_depth()?;
+        if self.pending.is_none()
+            && let start = self.token.start
+            && let Some(id) = self.skip_function(true)?
+        {
+            return Ok(self.expr(Expr::Function(id), start));
+        }
         let outer = self.cover_error.take();
         let start = self.token.start;
         let before = self.counts();
@@ -626,7 +632,7 @@ impl Parser<'_> {
                 self.token = self.lexer.regex(at)?;
                 let T::Regex { pattern, flags } = self.token.kind else { return self.unexpected() };
                 let names = &self.lexer.names;
-                if !self.is_again
+                if self.again.is_none()
                     && let Err(message) =
                         crate::regexp::validate(names.get(pattern), names.get(flags), self.options.stack)
                 {

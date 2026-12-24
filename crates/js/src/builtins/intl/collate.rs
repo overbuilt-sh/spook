@@ -9,8 +9,8 @@ pub(super) fn set_up(vm: &mut Vm, intl: ObjectId) {
     let interface = Interface { name: "Collator", length: 0, construct, has_supported_locales: true };
     let prototype = interface.set_up(vm, intl);
     vm.getter(prototype, "compare", |vm, call| {
-        this_collator(vm, call.this)?;
-        bound_function(vm, call.this, 2, |vm, call| {
+        this_collator(vm, call.this())?;
+        bound_function(vm, call.this(), 2, |vm, call| {
             let collator = this_collator(vm, call.capture(vm, 0))?;
             let a = vm.to_js_string(call.arg(vm, 0))?;
             let b = vm.to_js_string(call.arg(vm, 1))?;
@@ -18,7 +18,7 @@ pub(super) fn set_up(vm: &mut Vm, intl: ObjectId) {
         })
     });
     vm.method(prototype, "resolvedOptions", 0, |vm, call| {
-        let collator = this_collator(vm, call.this)?;
+        let collator = this_collator(vm, call.this())?;
         let mut out = Properties::new(vm);
         out.text("locale", &collator.locale);
         out.text("usage", collator.usage.name());

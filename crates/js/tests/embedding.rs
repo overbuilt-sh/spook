@@ -54,7 +54,7 @@ fn constructors_and_accessors() {
     });
     let handles = [vm.persist(prototype.into()), vm.persist(constructor.into())];
     let get = vm.new_function_from("get upper", 0, |vm, call| {
-        let this = vm.to_object(call.this)?;
+        let this = vm.to_object(call.this())?;
         let key = vm.key("type");
         let name = vm.get(this, key)?;
         let name = vm.to_js_string(name)?.to_string().to_uppercase();

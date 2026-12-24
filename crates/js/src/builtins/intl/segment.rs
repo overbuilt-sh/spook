@@ -69,34 +69,34 @@ fn construct(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn this_segmenter(vm: &mut Vm, call: &Call) -> JsResult<Rc<Segmenter>> {
-    let found = slots(vm, call.this, |service| match service {
+    let found = slots(vm, call.this(), |service| match service {
         Service::Segmenter(segmenter) => Some(segmenter),
         _ => None,
     });
     match found {
         Some(segmenter) => Ok(segmenter),
-        None => vm.wrong_receiver("Intl.Segmenter.prototype method", call.this),
+        None => vm.wrong_receiver("Intl.Segmenter.prototype method", call.this()),
     }
 }
 
 fn this_segments(vm: &mut Vm, call: &Call) -> JsResult<Rc<Segments>> {
-    let found = slots(vm, call.this, |service| match service {
+    let found = slots(vm, call.this(), |service| match service {
         Service::Segments(segments) => Some(segments),
         _ => None,
     });
     match found {
         Some(segments) => Ok(segments),
-        None => vm.wrong_receiver("%IntlSegmentsPrototype% method", call.this),
+        None => vm.wrong_receiver("%IntlSegmentsPrototype% method", call.this()),
     }
 }
 
 fn next(vm: &mut Vm, call: &Call) -> JsResult {
-    let found = slots(vm, call.this, |service| match service {
+    let found = slots(vm, call.this(), |service| match service {
         Service::SegmentIterator(iterator) => Some(iterator),
         _ => None,
     });
     let Some(iterator) = found else {
-        return vm.wrong_receiver("%IntlSegmentIteratorPrototype%.next", call.this);
+        return vm.wrong_receiver("%IntlSegmentIteratorPrototype%.next", call.this());
     };
     let Some((start, segment)) = iterator.segments.containing(iterator.position.get()) else {
         return Ok(vm.iterator_object(Value::Undefined, true));

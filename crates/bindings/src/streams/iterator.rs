@@ -48,11 +48,11 @@ fn prototype(cx: &mut Cx) -> ObjectId {
     let base = cx.vm.async_iterator_prototype();
     let prototype = cx.vm.new_object_with_prototype(Some(base));
     define(cx.vm, prototype, "next", 0, |vm, call| {
-        method(vm, call.this, Value::Undefined, |cx, iterator, _| next(cx, iterator))
+        method(vm, call.this(), Value::Undefined, |cx, iterator, _| next(cx, iterator))
     });
     define(cx.vm, prototype, "return", 1, |vm, call| {
         let value = call.arg(vm, 0);
-        method(vm, call.this, value, finish)
+        method(vm, call.this(), value, finish)
     });
     let tag = cx.vm.new_string("ReadableStream AsyncIterator");
     let tag_key = cx.vm.symbol_to_string_tag();

@@ -215,7 +215,7 @@ fn construct(vm: &mut Vm, call: &Call, is_shared: bool) -> JsResult {
     }
     let default: fn(&crate::vm::Intrinsics) -> ObjectId =
         if is_shared { |i| i.shared_array_buffer_prototype } else { |i| i.array_buffer_prototype };
-    let prototype = vm.prototype_for(call.new_target, default)?;
+    let prototype = vm.prototype_for(call.new_target(), default)?;
     if max_length.is_some_and(|max| max > MAX_BYTES) {
         return vm.throw_range("Invalid array buffer max length");
     }
@@ -263,25 +263,25 @@ fn set_up_array_buffer(vm: &mut Vm) {
     );
     let getters: [(&'static str, Native); 5] = [
         ("byteLength", |vm, call| {
-            let id = this_buffer(vm, call.this, false)?;
+            let id = this_buffer(vm, call.this(), false)?;
             Ok(Value::from(byte_length(vm, id)))
         }),
         ("detached", |vm, call| {
-            let id = this_buffer(vm, call.this, false)?;
+            let id = this_buffer(vm, call.this(), false)?;
             Ok(vm.buffer_bytes(id).is_none().into())
         }),
         ("immutable", |vm, call| {
-            let id = this_buffer(vm, call.this, false)?;
+            let id = this_buffer(vm, call.this(), false)?;
             Ok(vm.buffer(id).is_some_and(|b| b.is_immutable).into())
         }),
         ("maxByteLength", |vm, call| {
-            let id = this_buffer(vm, call.this, false)?;
+            let id = this_buffer(vm, call.this(), false)?;
             let length = byte_length(vm, id);
             let max = vm.buffer(id).filter(|b| b.bytes.is_some()).and_then(|b| b.max_length);
             Ok(Value::from(max.unwrap_or(length)))
         }),
         ("resizable", |vm, call| {
-            let id = this_buffer(vm, call.this, false)?;
+            let id = this_buffer(vm, call.this(), false)?;
             Ok(vm.buffer(id).is_some_and(|b| b.max_length.is_some()).into())
         }),
     ];
@@ -292,7 +292,7 @@ fn set_up_array_buffer(vm: &mut Vm) {
         prototype,
         &[
             ("resize", 1, |vm, call| {
-                let id = this_buffer(vm, call.this, false)?;
+                let id = this_buffer(vm, call.this(), false)?;
                 let Some(max) = vm.buffer(id).and_then(|b| b.max_length) else {
                     return vm.throw_type("The ArrayBuffer is not resizable");
                 };
@@ -324,15 +324,15 @@ fn set_up_shared_array_buffer(vm: &mut Vm) {
     let constructor = vm.constructor("SharedArrayBuffer", 1, |vm, call| construct(vm, call, true), prototype);
     vm.species_getter(constructor);
     vm.getter(prototype, "byteLength", |vm, call| {
-        let id = this_buffer(vm, call.this, true)?;
+        let id = this_buffer(vm, call.this(), true)?;
         Ok(Value::from(byte_length(vm, id)))
     });
     vm.getter(prototype, "growable", |vm, call| {
-        let id = this_buffer(vm, call.this, true)?;
+        let id = this_buffer(vm, call.this(), true)?;
         Ok(vm.buffer(id).is_some_and(|b| b.max_length.is_some()).into())
     });
     vm.getter(prototype, "maxByteLength", |vm, call| {
-        let id = this_buffer(vm, call.this, true)?;
+        let id = this_buffer(vm, call.this(), true)?;
         let length = byte_length(vm, id);
         Ok(Value::from(vm.buffer(id).and_then(|b| b.max_length).unwrap_or(length)))
     });
@@ -340,7 +340,7 @@ fn set_up_shared_array_buffer(vm: &mut Vm) {
         prototype,
         &[
             ("grow", 1, |vm, call| {
-                let id = this_buffer(vm, call.this, true)?;
+                let id = this_buffer(vm, call.this(), true)?;
                 let Some(max) = vm.buffer(id).and_then(|b| b.max_length) else {
                     return vm.throw_type("The SharedArrayBuffer is not growable");
                 };
@@ -382,7 +382,7 @@ fn resize(vm: &mut Vm, id: ObjectId, length: usize) -> JsResult<()> {
 }
 
 fn slice(vm: &mut Vm, call: &Call, is_shared: bool) -> JsResult {
-    let id = this_buffer(vm, call.this, is_shared)?;
+    let id = this_buffer(vm, call.this(), is_shared)?;
     if vm.buffer_bytes(id).is_none() {
         return throw_detached(vm);
     }
@@ -420,7 +420,7 @@ fn slice(vm: &mut Vm, call: &Call, is_shared: bool) -> JsResult {
 }
 
 fn slice_to_immutable(vm: &mut Vm, call: &Call) -> JsResult {
-    let id = this_buffer(vm, call.this, false)?;
+    let id = this_buffer(vm, call.this(), false)?;
     if vm.buffer_bytes(id).is_none() {
         return throw_detached(vm);
     }
@@ -446,7 +446,7 @@ enum Transfer {
 }
 
 fn transfer(vm: &mut Vm, call: &Call, how: Transfer) -> JsResult {
-    let id = this_buffer(vm, call.this, false)?;
+    let id = this_buffer(vm, call.this(), false)?;
     let length = call.arg(vm, 0);
     let length = if length.is_undefined() { byte_length(vm, id) } else { vm.to_index(length)? };
     let Some(buffer) = vm.buffer(id) else { return throw_detached(vm) };
@@ -500,13 +500,13 @@ fn data_view_length(vm: &mut Vm, view: &View) -> JsResult<usize> {
 fn set_up_data_view(vm: &mut Vm) {
     let prototype = vm.new_prototype();
     let constructor = vm.constructor("DataView", 1, construct_data_view, prototype);
-    vm.getter(prototype, "buffer", |vm, call| Ok(data_view(vm, call.this)?.buffer.into()));
+    vm.getter(prototype, "buffer", |vm, call| Ok(data_view(vm, call.this())?.buffer.into()));
     vm.getter(prototype, "byteLength", |vm, call| {
-        let view = data_view(vm, call.this)?;
+        let view = data_view(vm, call.this())?;
         Ok(Value::from(vm.view_length(&view).unwrap_or(0)))
     });
     vm.getter(prototype, "byteOffset", |vm, call| {
-        let view = data_view(vm, call.this)?;
+        let view = data_view(vm, call.this())?;
         Ok(Value::from(if vm.view_length(&view).is_some() { view.offset } else { 0 }))
     });
     macro_rules! accessors {
@@ -557,7 +557,7 @@ fn construct_data_view(vm: &mut Vm, call: &Call) -> JsResult {
         }
         Some(length)
     };
-    let prototype = vm.prototype_for(call.new_target, |i| i.data_view_prototype)?;
+    let prototype = vm.prototype_for(call.new_target(), |i| i.data_view_prototype)?;
     let view = View { buffer, offset, length, element: ElementType::U8 };
     // Finding the prototype may have run a script.
     if vm.buffer_bytes(buffer).is_none() {
@@ -579,7 +579,7 @@ fn view_position(vm: &mut Vm, view: &View, index: usize, element: ElementType) -
 }
 
 fn get_view_value(vm: &mut Vm, call: &Call, element: ElementType) -> JsResult {
-    let view = data_view(vm, call.this)?;
+    let view = data_view(vm, call.this())?;
     let index = vm.to_index(call.arg(vm, 0))?;
     let little_endian = vm.to_boolean(call.arg(vm, 1));
     let at = view_position(vm, &view, index, element)?;
@@ -596,7 +596,7 @@ fn get_view_value(vm: &mut Vm, call: &Call, element: ElementType) -> JsResult {
 }
 
 fn set_view_value(vm: &mut Vm, call: &Call, element: ElementType) -> JsResult {
-    let view = data_view(vm, call.this)?;
+    let view = data_view(vm, call.this())?;
     if vm.buffer(view.buffer).is_some_and(|b| b.is_immutable) {
         return vm.throw_type("The ArrayBuffer is immutable");
     }

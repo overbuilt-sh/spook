@@ -186,9 +186,38 @@ impl Vm {
 
     pub(crate) fn new_for_in(&mut self, value: Value) -> JsResult {
         let object = if value.is_nullish() { None } else { Some(self.to_object(value)?) };
+        let is_alone = object.is_some_and(|object| !self.inherits_enumerable(object));
+        let shape = object.map(|object| self.heap[object].shape);
+        let shape = shape.filter(|shape| is_alone && self.heap.shapes[*shape].is_shared);
         let keys = object.map_or(Ok(Vec::new()), |o| self.own_keys(o))?;
-        let state = ForIn { object, keys, position: 0, visited: Default::default() };
+        let state = ForIn { object, keys, position: 0, is_alone, shape, visited: Default::default() };
         Ok(self.heap.new_object(None, Kind::ForIn(Box::new(state))).into())
+    }
+
+    /// Whether a loop over the properties of an object has to look for more
+    /// than its own ones.
+    fn inherits_enumerable(&self, object: ObjectId) -> bool {
+        let mut next = Some(object);
+        while let Some(id) = next {
+            let data = &self.heap[id];
+            let is_plain = match &data.kind {
+                Kind::Ordinary
+                | Kind::Array { .. }
+                | Kind::Closure { .. }
+                | Kind::Method { .. }
+                | Kind::Native(_) => true,
+                _ => id == object && !data.is_exotic(),
+            };
+            let has_some = || {
+                !data.elements.is_empty()
+                    || self.heap.shapes[data.shape].keys().any(|(_, _, flags)| flags.enumerable())
+            };
+            if !is_plain || (id != object && has_some()) {
+                return true;
+            }
+            next = self.heap.prototype(id);
+        }
+        false
     }
 
     pub(crate) fn step_for_in(&mut self, iterator: Value) -> JsResult<Option<Value>> {
@@ -198,6 +227,10 @@ impl Vm {
             let Kind::ForIn(state) = &mut self.heap[id].kind else { return Ok(None) };
             let Some(object) = state.object else { return Ok(None) };
             let Some(key) = state.keys.get(state.position).copied() else {
+                if state.is_alone {
+                    state.object = None;
+                    return Ok(None);
+                }
                 // On to the prototype, whose properties count unless hidden.
                 let visited = std::mem::take(&mut state.keys);
                 state.visited.extend(visited);
@@ -211,11 +244,19 @@ impl Vm {
                 continue;
             };
             state.position += 1;
-            let is_hidden = state.visited.contains(&key);
+            let shape = state.shape;
+            let is_hidden = !state.is_alone && state.visited.contains(&key);
             if is_hidden || self.heap.is_symbol(key) {
                 continue;
             }
-            if self.get_own_property(object, key)?.is_some_and(|p| p.flags.enumerable()) {
+            // Shared shapes never change, so nothing was removed from this object.
+            let is_enumerable = match key {
+                PropertyKey::Atom(atom) if shape == Some(self.heap[object].shape) => {
+                    self.heap.find_property(object, atom).is_some_and(|(_, flags)| flags.enumerable())
+                }
+                _ => self.get_own_property(object, key)?.is_some_and(|p| p.flags.enumerable()),
+            };
+            if is_enumerable {
                 return Ok(Some(self.heap.key_value(key)));
             }
         }

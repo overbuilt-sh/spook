@@ -350,7 +350,7 @@ pub fn world_of(vm: &mut Vm) -> Option<Rc<World>> {
 
 fn invoke(vm: &mut Vm, call: &Call, interface: u16, length: u32, op: Op) -> JsResult {
     let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
-    let this = if call.this.is_nullish() { vm.global_this().into() } else { call.this };
+    let this = if call.this().is_nullish() { vm.global_this().into() } else { call.this() };
     if !world.is_a(vm, this, interface) {
         return vm.throw_type("Illegal invocation");
     }
@@ -559,13 +559,13 @@ fn install_member(
         Member::Static(name, length, op) => {
             define(vm, constructor, name, length, move |vm, call| {
                 let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
-                enter(vm, world, call, call.this, id, length, op)
+                enter(vm, world, call, call.this(), id, length, op)
             });
         }
         Member::StaticGet(name, op) => {
             let get = move |vm: &mut Vm, call: &Call| {
                 let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
-                enter(vm, world, call, call.this, id, 0, op)
+                enter(vm, world, call, call.this(), id, 0, op)
             };
             accessor(vm, constructor, name, ACCESSOR, get, None);
         }
@@ -669,7 +669,7 @@ pub fn prepare(vm: &Vm) {
 
 fn method_context<'a>(vm: &'a mut Vm, call: &Call, interface: u16) -> JsResult<Cx<'a>> {
     let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
-    let this = if call.this.is_nullish() { vm.global_this().into() } else { call.this };
+    let this = if call.this().is_nullish() { vm.global_this().into() } else { call.this() };
     if !world.is_a(vm, this, interface) {
         return vm.throw_type("Illegal invocation");
     }
@@ -754,7 +754,7 @@ fn pair_iterator(vm: &mut Vm, object: Value, interface: u16, pairs: Pairs, part:
             let base = sample.and_then(|s| vm.prototype(s)).and_then(|p| vm.prototype(p));
             let prototype = vm.new_object_with_prototype(base);
             define(vm, prototype, "next", 0, |vm, call| {
-                let Some(iterator) = vm.host_object_data::<PairIterator>(call.this) else {
+                let Some(iterator) = vm.host_object_data::<PairIterator>(call.this()) else {
                     return vm.throw_type("Illegal invocation");
                 };
                 let Some(world) = world_of(vm) else { return Ok(Value::Undefined) };
@@ -1012,7 +1012,7 @@ impl<'a> Cx<'a> {
     }
 
     pub fn new_target(&self) -> Value {
-        self.call.map_or(Value::Undefined, |call| call.new_target)
+        self.call.map_or(Value::Undefined, |call| call.new_target())
     }
 
     pub fn new_prototype(&mut self, interface: u16) -> JsResult<ObjectId> {

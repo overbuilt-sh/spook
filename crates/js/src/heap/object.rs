@@ -160,16 +160,12 @@ impl Object {
     /// Whether property lookups must go through the object's own rules, so that
     /// they cannot be cached.
     pub fn is_exotic(&self) -> bool {
-        match &self.kind {
-            Kind::Proxy(_) | Kind::Namespace(_) | Kind::TypedArray(_) => true,
-            Kind::Host(host) => host.class.is_some(),
-            _ => false,
-        }
+        self.kind.is_exotic()
     }
 
     pub fn is_callable(&self) -> bool {
         match &self.kind {
-            Kind::Closure(_) | Kind::Native(_) | Kind::Bound(_) => true,
+            Kind::Closure { .. } | Kind::Method { .. } | Kind::Native(_) | Kind::Bound(_) => true,
             Kind::Proxy(proxy) => proxy.callable,
             Kind::Host(host) => host.class.as_ref().is_some_and(|class| class.is_callable()),
             _ => false,
@@ -186,7 +182,17 @@ pub enum Kind {
         length: u32,
         length_writable: bool,
     },
-    Closure(Box<Closure>),
+    /// Programs make these all the time, so they do without a box.
+    Closure {
+        realm: u32,
+        code: Rc<LazyCode>,
+        environment: Option<EnvironmentId>,
+    },
+    Method {
+        realm: u32,
+        code: Rc<LazyCode>,
+        rest: Box<(Option<EnvironmentId>, Method)>,
+    },
     Native(Box<Native>),
     Bound(Box<Bound>),
     /// With the functions that were running when it was made.
@@ -254,14 +260,57 @@ pub enum Kind {
     Host(Box<Host>),
 }
 
-#[derive(Debug)]
-pub struct Closure {
-    pub code: Rc<LazyCode>,
-    pub environment: Option<EnvironmentId>,
+impl Kind {
+    #[inline(always)]
+    pub fn closure(&self) -> Option<Closure<'_>> {
+        match self {
+            Self::Closure { realm, code, environment } => {
+                let method = Method { home: None, instance_init: None };
+                Some(Closure { code, environment: *environment, realm: *realm, method })
+            }
+            Self::Method { realm, code, rest } => {
+                Some(Closure { code, environment: rest.0, realm: *realm, method: rest.1 })
+            }
+            _ => None,
+        }
+    }
+
+    /// Changes what only some functions have.
+    pub fn set_method(&mut self, change: impl FnOnce(&mut Method)) {
+        if let Self::Closure { realm, code, environment } = self {
+            let rest = Box::new((*environment, Method::default()));
+            *self = Self::Method { realm: *realm, code: Rc::clone(code), rest };
+        }
+        if let Self::Method { rest, .. } = self {
+            change(&mut rest.1);
+        }
+    }
+
+    pub fn is_exotic(&self) -> bool {
+        match self {
+            Self::Proxy(_) | Self::Namespace(_) | Self::TypedArray(_) => true,
+            Self::Host(host) => host.class.is_some(),
+            _ => false,
+        }
+    }
+}
+
+/// What only some functions have: methods, and constructors of classes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Method {
+    /// The object whose prototype `super` refers to.
     pub home: Option<ObjectId>,
     /// Runs on each new instance, for class constructors with fields.
     pub instance_init: Option<ObjectId>,
+}
+
+/// A function written in JavaScript.
+#[derive(Clone, Copy)]
+pub struct Closure<'a> {
+    pub code: &'a Rc<LazyCode>,
+    pub environment: Option<EnvironmentId>,
     pub realm: u32,
+    pub method: Method,
 }
 
 pub struct Native {
@@ -270,6 +319,15 @@ pub struct Native {
     /// Values the function closes over.
     pub captures: Vec<Value>,
     pub realm: u32,
+    pub forwards: Forwards,
+}
+
+/// Which of the two functions this is that do nothing but call another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Forwards {
+    No,
+    Call,
+    Apply,
 }
 
 impl std::fmt::Debug for Native {
@@ -412,6 +470,8 @@ pub struct Coroutine {
     pub frame: Option<Box<SavedFrame>>,
     /// The promise of an async function.
     pub promise: Option<ObjectId>,
+    /// An async function that has not suspended yet: its caller gets the promise.
+    pub returns_promise: bool,
     /// Requests to an async generator, oldest first.
     pub queue: VecDeque<(Completion, Capability)>,
 }
@@ -571,6 +631,10 @@ pub struct ForIn {
     pub object: Option<ObjectId>,
     pub keys: Vec<super::PropertyKey>,
     pub position: usize,
+    /// What the object inherits from had nothing to add when the loop began.
+    pub is_alone: bool,
+    /// The shape of the object at the start, if that is shared.
+    pub shape: Option<ShapeId>,
     pub visited: crate::hash::FastSet<super::PropertyKey>,
 }
 

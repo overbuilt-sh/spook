@@ -57,13 +57,13 @@ fn insert(vm: &mut Vm, this: Value, key: Value, value: Value, is_set: bool) -> J
 
 fn has(vm: &mut Vm, call: &Call, is_set: bool) -> JsResult {
     let key = weak_key(vm, call.arg(vm, 0));
-    let data = weak_data(vm, call.this, is_set)?;
+    let data = weak_data(vm, call.this(), is_set)?;
     Ok(key.is_some_and(|k| data.contains_key(&k)).into())
 }
 
 fn delete(vm: &mut Vm, call: &Call, is_set: bool) -> JsResult {
     let key = weak_key(vm, call.arg(vm, 0));
-    let data = weak_data(vm, call.this, is_set)?;
+    let data = weak_data(vm, call.this(), is_set)?;
     Ok(key.is_some_and(|k| data.remove(&k).is_some()).into())
 }
 
@@ -75,14 +75,14 @@ fn set_up_weak_map(vm: &mut Vm) {
         |vm, call| {
             vm.require_new(call, "WeakMap")?;
             let map =
-                vm.create_from(call.new_target, |i| i.weak_map_prototype, Kind::WeakMap(Box::default()))?;
+                vm.create_from(call.new_target(), |i| i.weak_map_prototype, Kind::WeakMap(Box::default()))?;
             super::collection::fill(vm, map, call.arg(vm, 0), false)
         },
         prototype,
     );
     fn get(vm: &mut Vm, call: &Call) -> JsResult<Option<Value>> {
         let key = weak_key(vm, call.arg(vm, 0));
-        let data = weak_data(vm, call.this, false)?;
+        let data = weak_data(vm, call.this(), false)?;
         Ok(key.and_then(|k| data.get(&k).copied()))
     }
     fn require_key(vm: &mut Vm, call: &Call) -> JsResult<()> {
@@ -103,7 +103,7 @@ fn set_up_weak_map(vm: &mut Vm) {
                     return Ok(value);
                 }
                 let value = call.arg(vm, 1);
-                insert(vm, call.this, call.arg(vm, 0), value, false)?;
+                insert(vm, call.this(), call.arg(vm, 0), value, false)?;
                 Ok(value)
             }),
             ("getOrInsertComputed", 2, |vm, call| {
@@ -114,13 +114,13 @@ fn set_up_weak_map(vm: &mut Vm) {
                     return Ok(value);
                 }
                 let value = vm.call(call.arg(vm, 1), Value::Undefined, &[call.arg(vm, 0)])?;
-                insert(vm, call.this, call.arg(vm, 0), value, false)?;
+                insert(vm, call.this(), call.arg(vm, 0), value, false)?;
                 Ok(value)
             }),
             ("has", 1, |vm, call| has(vm, call, false)),
             ("set", 2, |vm, call| {
-                insert(vm, call.this, call.arg(vm, 0), call.arg(vm, 1), false)?;
-                Ok(call.this)
+                insert(vm, call.this(), call.arg(vm, 0), call.arg(vm, 1), false)?;
+                Ok(call.this())
             }),
         ],
     );
@@ -138,7 +138,7 @@ fn set_up_weak_set(vm: &mut Vm) {
         |vm, call| {
             vm.require_new(call, "WeakSet")?;
             let set =
-                vm.create_from(call.new_target, |i| i.weak_set_prototype, Kind::WeakSet(Box::default()))?;
+                vm.create_from(call.new_target(), |i| i.weak_set_prototype, Kind::WeakSet(Box::default()))?;
             super::collection::fill(vm, set, call.arg(vm, 0), true)
         },
         prototype,
@@ -147,8 +147,8 @@ fn set_up_weak_set(vm: &mut Vm) {
         prototype,
         &[
             ("add", 1, |vm, call| {
-                insert(vm, call.this, call.arg(vm, 0), Value::Undefined, true)?;
-                Ok(call.this)
+                insert(vm, call.this(), call.arg(vm, 0), Value::Undefined, true)?;
+                Ok(call.this())
             }),
             ("delete", 1, |vm, call| delete(vm, call, true)),
             ("has", 1, |vm, call| has(vm, call, true)),
@@ -171,21 +171,21 @@ fn set_up_weak_ref(vm: &mut Vm) {
                 return vm.throw_type("WeakRef: target must be an object or symbol");
             };
             let kind = Kind::WeakRef(Some(target));
-            Ok(vm.create_from(call.new_target, |i| i.weak_ref_prototype, kind)?.into())
+            Ok(vm.create_from(call.new_target(), |i| i.weak_ref_prototype, kind)?.into())
         },
         prototype,
     );
     vm.methods(
         prototype,
         &[("deref", 0, |vm, call| {
-            if let Value::Object(id) = call.this
+            if let Value::Object(id) = call.this()
                 && let Kind::WeakRef(target) = vm.heap[id].kind
             {
                 // Once seen, the target has to stay until the current job ends.
                 let value = target.map_or(Value::Undefined, Value::from);
                 return Ok(vm.keep(value));
             }
-            vm.wrong_receiver("WeakRef.prototype.deref", call.this)
+            vm.wrong_receiver("WeakRef.prototype.deref", call.this())
         })],
     );
     vm.tag(prototype, "WeakRef");
@@ -215,7 +215,7 @@ fn set_up_registry(vm: &mut Vm) {
             vm.require_callable(cleanup)?;
             let registry = FinalizationRegistry { cleanup, cells: Vec::new(), ready: Vec::new() };
             let kind = Kind::FinalizationRegistry(Box::new(registry));
-            Ok(vm.create_from(call.new_target, |i| i.finalization_registry_prototype, kind)?.into())
+            Ok(vm.create_from(call.new_target(), |i| i.finalization_registry_prototype, kind)?.into())
         },
         prototype,
     );
@@ -223,7 +223,7 @@ fn set_up_registry(vm: &mut Vm) {
         prototype,
         &[
             ("register", 2, |vm, call| {
-                registry(vm, call.this)?;
+                registry(vm, call.this())?;
                 let (value, held, token) = (call.arg(vm, 0), call.arg(vm, 1), call.arg(vm, 2));
                 let Some(target) = weak_key(vm, value) else {
                     return vm.throw_type("FinalizationRegistry.prototype.register: invalid target");
@@ -235,15 +235,15 @@ fn set_up_registry(vm: &mut Vm) {
                 if key.is_none() && !token.is_undefined() {
                     return vm.throw_type("Invalid unregister token");
                 }
-                registry(vm, call.this)?.cells.push(FinalizationCell { target, held, token: key });
+                registry(vm, call.this())?.cells.push(FinalizationCell { target, held, token: key });
                 Ok(Value::Undefined)
             }),
             ("unregister", 1, |vm, call| {
-                registry(vm, call.this)?;
+                registry(vm, call.this())?;
                 let Some(token) = weak_key(vm, call.arg(vm, 0)) else {
                     return vm.throw_type("Invalid unregister token");
                 };
-                let cells = &mut registry(vm, call.this)?.cells;
+                let cells = &mut registry(vm, call.this())?.cells;
                 let before = cells.len();
                 cells.retain(|c| c.token != Some(token));
                 let removed = cells.len() < before;

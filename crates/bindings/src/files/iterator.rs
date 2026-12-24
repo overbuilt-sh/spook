@@ -64,7 +64,7 @@ fn prototype(cx: &mut Cx) -> ObjectId {
     }
     let base = cx.vm.async_iterator_prototype();
     let prototype = cx.vm.new_object_with_prototype(Some(base));
-    define(cx.vm, prototype, "next", 0, |vm, call| next(vm, call.this));
+    define(cx.vm, prototype, "next", 0, |vm, call| next(vm, call.this()));
     let tag = cx.vm.new_string("FileSystemDirectoryHandle AsyncIterator");
     let tag_key = cx.vm.symbol_to_string_tag();
     cx.vm.define_value(prototype, tag_key, tag, Flags::CONFIGURABLE);
