@@ -29,6 +29,9 @@ pub struct StyleRule {
     pub layer: Option<usize>,
     /// The innermost `@scope` around it.
     pub scope: Option<Rc<ScopeRule>>,
+    /// Whether it is only for where transitions of something new start:
+    /// <https://drafts.csswg.org/css-transitions-2/#defining-before-change-style>
+    pub is_starting: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -120,6 +123,7 @@ struct Surroundings {
     /// Whether there is a `:has()` in any of them.
     has: bool,
     scope: Option<Rc<ScopeRule>>,
+    is_starting: bool,
     depth: usize,
 }
 
@@ -173,7 +177,8 @@ impl Stylesheet {
         let selectors = around.parent.clone().unwrap_or_else(|| SelectorList::root().into());
         let layer = (!around.layer.is_empty()).then(|| self.layer(&around.layer));
         let (declarations, media, scope) = (declarations.into(), around.media.clone(), around.scope.clone());
-        self.rules.push(StyleRule { selectors, declarations, media, layer, scope });
+        let is_starting = around.is_starting;
+        self.rules.push(StyleRule { selectors, declarations, media, layer, scope, is_starting });
     }
 
     fn layer(&mut self, path: &[String]) -> usize {
@@ -280,6 +285,9 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                     }
                     "media" => inner.media.push(Rc::new(MediaQueryList::parse(prelude))),
                     "supports" if is_supported(prelude) => {}
+                    "starting-style" if prelude.tokens().iter().all(|token| *token == Token::Whitespace) => {
+                        inner.is_starting = true;
+                    }
                     "scope" => {
                         let Some(scope) = scope_rule(prelude, around) else { continue };
                         // `&` is its root now.
