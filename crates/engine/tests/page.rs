@@ -2331,3 +2331,13 @@ fn the_same_address_again_is_not_another_place_to_go_back_to() {
     assert_eq!(page.title(), "two");
     assert!(!page.can_go_forward());
 }
+
+#[test]
+fn only_controls_have_an_appearance_of_their_own() {
+    let mut page = Page::new(800.0, 600.0);
+    let html = "<!doctype html><style>.bare { all: unset }</style>
+        <p></p><button></button><button class=bare></button><input type=checkbox><progress></progress>";
+    page.load_html(html, None);
+    let script = "[...document.body.children].map((e) => getComputedStyle(e).appearance).join()";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("none,auto,none,auto,auto"));
+}

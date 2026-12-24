@@ -370,7 +370,7 @@ impl Default for ComputedStyle {
             color_scheme: ColorScheme::default(),
             dark: false,
             cursor: MouseCursor::Auto,
-            appearance: true,
+            appearance: false,
             field_sizing_content: false,
             interpolate_size: false,
             decorations: None,
