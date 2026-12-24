@@ -375,7 +375,7 @@ fn moved(bounds: Bounds, [x, y]: [f32; 2]) -> Bounds {
 }
 
 /// What is left of a part around a hole.
-fn without(part: Bounds, hole: Bounds) -> impl Iterator<Item = Bounds> {
+pub fn without(part: Bounds, hole: Bounds) -> impl Iterator<Item = Bounds> {
     let [left, top, right, bottom] = part;
     let hole = intersect(part, hole);
     let around = [
