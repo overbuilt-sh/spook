@@ -1,6 +1,6 @@
 //! All that a window shows of a page at one moment.
 
-use crate::{DisplayItem, DisplayList, Live, Look, Shift, Surface};
+use crate::{DisplayItem, DisplayList, Look, Shift, Surface, Track};
 use spook_css::Color;
 use spook_media::{Picture, Screen};
 use std::borrow::Cow;
@@ -58,20 +58,34 @@ pub struct Scene {
     /// What does not scroll and is above everything else.
     pub over: DisplayList,
     pub moment: Moment,
+    /// How groups in it go on by themselves.
+    pub tracks: Vec<Track>,
     pub background: Color,
     /// The CSS pixel shown at the top left.
     pub scroll: [f32; 2],
 }
 
 impl Scene {
-    /// How many bytes of its own it keeps. Pages have to copy these before they
-    /// change them, for as long as the scene is there.
-    pub fn weight(&self) -> usize {
-        self.moment.surfaces.values().flatten().map(|pixels| pixels.data().len()).sum()
+    /// Whether it keeps so many pixels of its own that nobody should keep it for
+    /// long. Pages have to copy these before they change them, for as long as
+    /// the scene is there.
+    pub fn is_heavy(&self) -> bool {
+        const MOST: usize = 4 << 20;
+        self.moment.surfaces.values().flatten().map(|pixels| pixels.data().len()).sum::<usize>() > MOST
     }
 
     pub fn new(list: Arc<DisplayList>, background: Color, scroll: [f32; 2]) -> Self {
-        Self { moment: Moment::of(&list), list, over: DisplayList::default(), background, scroll }
+        let (moment, over) = (Moment::of(&list), DisplayList::default());
+        Self { moment, list, over, tracks: Vec::new(), background, scroll }
+    }
+
+    /// Goes to a later time. Returns when something looks different after that,
+    /// if ever.
+    pub fn play(&mut self, now: Instant) -> Option<Instant> {
+        for track in &self.tracks {
+            self.moment.looks.insert(track.id, track.at(now));
+        }
+        self.tracks.iter().filter_map(|track| track.next(now)).min()
     }
 }
 
@@ -151,11 +165,6 @@ impl Moment {
             Some((_, picture)) => picture.clone(),
             None => screen.picture(Instant::now()),
         }
-    }
-
-    /// Has a group look different.
-    pub fn set_look(&mut self, live: &Live, look: Look) {
-        self.looks.insert(live.id, look);
     }
 
     /// What an item did then.

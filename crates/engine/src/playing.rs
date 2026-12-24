@@ -1,0 +1,323 @@
+//! Animations that go on without the page.
+//!
+//! What only turns, fades or filters boxes is worked out ahead, as a [`Track`]
+//! for each box. Whoever draws the page plays those by itself. So the page can
+//! sleep until something else happens, and nothing stops while it is busy.
+//! Animations that repeat are known as a whole, and others for some time.
+
+use crate::motion::FRAME;
+use crate::turning::Group;
+use crate::view::View;
+use spook_animation::{Animation, Course, Span, Target};
+use spook_css::ComputedStyle;
+use spook_dom::{Document, NodeId};
+use spook_graphics::Track;
+use spook_text::TextShaper;
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// From one look to the next, in milliseconds.
+const STEP: f64 = 1000.0 / 60.0;
+/// How many looks are worked out for one frame. The others wait for the next,
+/// so that no frame takes long.
+const BUDGET: usize = 512;
+/// How long before a track ends the next one is made, in milliseconds.
+const EARLY: f64 = 100.0;
+
+/// What is played elsewhere.
+#[derive(Default)]
+pub struct Playing(HashMap<Target, Play>);
+
+struct Play {
+    course: Course,
+    /// The style without its effects.
+    base: Rc<ComputedStyle>,
+    /// The looks that it is about.
+    lives: Vec<u64>,
+    known: Option<Known>,
+}
+
+struct Known {
+    tracks: Vec<Track>,
+    /// When the page has to go on with it.
+    until: f64,
+}
+
+/// What a page tells about playing it elsewhere.
+pub struct Player {
+    /// Whether scripts hear of each iteration.
+    pub has_listeners: bool,
+    pub can_play: bool,
+    left: Cell<usize>,
+    pub tracks: Vec<Track>,
+}
+
+impl Player {
+    pub fn new(has_listeners: bool) -> Self {
+        Self { has_listeners, can_play: true, left: Cell::new(BUDGET), tracks: Vec::new() }
+    }
+}
+
+impl Playing {
+    /// Until when an animation goes on without the page.
+    pub fn until(&self, animation: &Animation) -> Option<f64> {
+        let play = self.0.get(&animation.target?)?;
+        play.known.as_ref().filter(|_| play.course.has(animation)).map(|known| known.until)
+    }
+}
+
+impl View {
+    /// Works out what can go on without the page after the last frame, and lets
+    /// it do that from now on.
+    pub fn play(&self, player: &mut Player) {
+        self.motion.is_played.set(Some(player.has_listeners));
+        self.children().iter().for_each(|child| child.play(player));
+        let mut playing = self.playing.borrow_mut();
+        let mut old = std::mem::take(&mut playing.0);
+        let animations = self.motion.animations.borrow();
+        // Something else is about to change.
+        if !player.can_play || animations.is_empty() || !self.pending.borrow().is_empty() {
+            return;
+        }
+        let Some(frame) = self.frame.borrow().clone() else { return };
+        let now = animations.now();
+        for target in animations.moving() {
+            let all = animations.of(target.0);
+            let mut all = all.iter().map(|one| one.borrow()).filter(|one| one.target == Some(target));
+            if all.all(|animation| self.is_unseen(&animation) == Some(true)) {
+                continue;
+            }
+            let Some(groups) = frame.painting.groups.get(&target) else { continue };
+            let styles = self.styles.borrow();
+            let find = |own: Option<&Rc<ComputedStyle>>| match target.1 {
+                Some(part) => own?.parts.as_deref()?.get(part).cloned(),
+                None => own.cloned(),
+            };
+            let Some(base) = find(styles.map().base(&target.0)) else { continue };
+            let Some(style) = find(styles.map().get(&target.0)) else { continue };
+            drop(styles);
+            let Some(course) = animations.course(target) else { continue };
+            self.turning.borrow_mut().keep(target);
+            let lives: Vec<u64> = groups.iter().map(|group| group.live.id).collect();
+            let is_same = |old: &Play| {
+                old.course.is_same(&course)
+                    && old.lives == lives
+                    && (Rc::ptr_eq(&old.base, &base) || old.base == base)
+            };
+            let known = match old.remove(&target).filter(is_same) {
+                Some(Play { known: Some(known), .. }) if now < known.until - EARLY / 2.0 => Some(known),
+                // This time nothing else changed about it.
+                Some(_) => self.look_ahead(&frame.laid.movers, target, &course, groups, &style, player),
+                None => None,
+            };
+            if let Some(known) = &known {
+                player.tracks.extend(known.tracks.iter().cloned());
+            }
+            playing.0.insert(target, Play { course, base, lives, known });
+        }
+    }
+
+    fn look_ahead(
+        &self,
+        movers: &crate::scroll::Tree,
+        target: Target,
+        course: &Course,
+        groups: &[Group],
+        now_styled: &ComputedStyle,
+        player: &Player,
+    ) -> Option<Known> {
+        let (start, now) = self.motion.last();
+        let Span { length, repeats } = course.span(now)?;
+        let steps = (length / STEP).ceil().max(1.0);
+        let step = length / steps;
+        let count = steps as usize + usize::from(!repeats);
+        // One always fits, however long it is.
+        if player.left.get() < count.min(BUDGET) {
+            return None;
+        }
+        player.left.set(player.left.get().saturating_sub(count));
+
+        let effects: Vec<_> = (0..count).map(|index| course.effects(now + index as f64 * step)).collect();
+        let document = self.document.borrow();
+        let units = |font: &_, unit| self.fonts.unit(font, unit);
+        let styles = self.styles.borrow().samples(&document, target, &effects, &units);
+        let styles: Vec<Rc<ComputedStyle>> = styles.into_iter().map(Rc::new).collect();
+        let first = styles.first()?;
+        if styles.len() != count
+            || !first.is_only_turned(now_styled)
+            || !styles.iter().all(|style| first.is_only_turned(style))
+        {
+            return None;
+        }
+        // What scrolls in there has to know where it is.
+        let turns = styles.iter().any(|style| style.transform != first.transform);
+        if turns && holds_movers(&document, movers, target.0) {
+            return None;
+        }
+        let track = |group: &Group| {
+            let looks: Arc<[_]> = group.looks(&styles).into();
+            let step = Duration::from_secs_f64(step.max(0.1) / 1000.0);
+            let track = Track { id: group.live.id, start, step, looks, repeats };
+            // Anything else would jump.
+            (track.looks[0] == group.live.get()).then_some(track)
+        };
+        let tracks = groups.iter().map(track).collect::<Option<Vec<Track>>>()?;
+        let is_end = repeats || course.span(now + length).is_none();
+        let until = if repeats { f64::INFINITY } else { now + length };
+        Some(Known { tracks, until: if is_end { until } else { (until - EARLY).max(now + 1.0) } })
+    }
+
+    /// Whether something here went on without the page since its last frame.
+    pub fn is_behind(&self) -> bool {
+        let plays = self.playing.borrow().0.values().any(|play| play.known.is_some());
+        plays && self.motion.last().0.elapsed() > FRAME
+            || self.children().iter().any(|child| child.is_behind())
+    }
+}
+
+/// Whether something in an element scrolls or sticks.
+pub fn holds_movers(document: &Document, movers: &crate::scroll::Tree, node: NodeId) -> bool {
+    let mut inside = movers.movers.iter().filter_map(|mover| mover.node);
+    inside.any(|inner| document.flat_ancestors(inner).any(|around| around == node))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Page;
+    use crate::timing::{Stage, take};
+    use spook_graphics::Scene;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    const RULES: &str = "<!doctype html><style>
+        * { margin: 0 } .far { height: 3000px }
+        #t, .dot::before { width: 10px; height: 10px; background: red }
+        .dot::before { content: ''; display: block }
+        @keyframes pulse { 0%, 100% { transform: scale(1); opacity: 1 } 50% { transform: scale(2); opacity: 0.4 } }
+        @keyframes fade { to { opacity: 0 } } @keyframes paint { to { background: blue } }
+        .pulse, .dot::before { animation: pulse 2s infinite }
+        </style>";
+
+    fn draw(page: &mut Page, scene: &Scene) -> Vec<u8> {
+        let mut pixels = vec![0; 60 * 60 * 4];
+        page.rasterizer().draw(scene, &mut pixels, 60, 60, 1.0);
+        pixels
+    }
+
+    /// Shows a page for some time, as a browser does. Returns its last scene
+    /// and how often each stage of the work came in the second half.
+    fn show(page: &mut Page, millis: u64) -> (Scene, [u32; 5]) {
+        let start = Instant::now();
+        let half = Duration::from_millis(millis / 2);
+        let is_woken = Arc::new(AtomicBool::new(true));
+        let waker = is_woken.clone();
+        page.set_waker(Arc::new(move || waker.store(true, Ordering::Release)));
+        let mut scene = page.played_scene(1.0);
+        let mut is_warm = false;
+        while start.elapsed() < 2 * half {
+            if !is_warm && start.elapsed() > half {
+                is_warm = true;
+                take();
+            }
+            if is_woken.swap(false, Ordering::AcqRel) {
+                page.poll();
+            }
+            if page.needs_drawing() {
+                scene = page.played_scene(1.0);
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        (scene, take().count)
+    }
+
+    fn open(html: &str) -> Page {
+        let mut page = Page::new(60.0, 60.0);
+        page.load_html(&format!("{RULES}{html}"), None);
+        page.wait();
+        page
+    }
+
+    #[test]
+    fn pages_sleep_while_boxes_move() {
+        for (html, is_seen) in [
+            ("<div id=t class=pulse></div><div class=far></div>", true),
+            ("<div class=dot></div><div class=far></div>", true),
+            ("<script></script><div class=dot></div><div class=far></div>", true),
+            ("<div class=far></div><div class=dot></div>", false),
+            ("<div class=far></div><div id=t class=pulse></div>", false),
+        ] {
+            let mut page = open(html);
+            let (scene, count) = show(&mut page, 2000);
+            let work = [Stage::Layout, Stage::Paint].map(|stage| count[stage as usize]);
+            assert_eq!(work, [0; 2], "{html}");
+            // Whatever else wakes the page has it look at the time.
+            assert!(count[Stage::Style as usize] < 4, "{html}: {count:?}");
+            assert_eq!(scene.tracks.len(), usize::from(is_seen), "{html}");
+        }
+    }
+
+    #[test]
+    fn tracks_show_what_the_page_would() {
+        let mut page = open("<script></script><div class=dot></div><div id=t class=pulse></div>");
+        let (mut scene, _) = show(&mut page, 600);
+        assert_eq!(scene.tracks.len(), 2);
+        std::thread::sleep(Duration::from_millis(300));
+        page.catch_up();
+        let now = Instant::now();
+        let own = page.played_scene(1.0);
+        assert!(scene.play(now).is_some());
+        // The two are at most a few milliseconds apart.
+        let (played, own) = (draw(&mut page, &scene), draw(&mut page, &own));
+        let most = played.iter().zip(&own).map(|(one, other)| one.abs_diff(*other)).max();
+        let before = draw(&mut open("<div></div>"), &open("<div></div>").scene(1.0));
+        assert!(played != before && most < Some(40), "{most:?}");
+    }
+
+    #[test]
+    fn scripts_see_the_time_of_what_shows() {
+        let mut page = open("<script></script><div id=t class=pulse></div>");
+        show(&mut page, 400);
+        let at = |page: &mut Page| -> f64 {
+            page.evaluate("t.getAnimations()[0].currentTime").unwrap().parse().unwrap()
+        };
+        let before = at(&mut page);
+        std::thread::sleep(Duration::from_millis(200));
+        page.catch_up();
+        assert!(at(&mut page) >= before + 190.0);
+    }
+
+    #[test]
+    fn pages_wake_for_the_end_and_for_listeners() {
+        let mut page = open(
+            "<script>heard = []</script><div id=t></div><script>
+            for (const kind of ['animationiteration', 'animationend'])
+                addEventListener(kind, () => heard.push(kind))
+            t.style.animation = 'fade 0.3s 3 forwards'</script>",
+        );
+        show(&mut page, 1200);
+        assert_eq!(
+            page.evaluate("heard + ' ' + getComputedStyle(t).opacity").unwrap(),
+            "animationiteration,animationiteration,animationend 0"
+        );
+    }
+
+    #[test]
+    fn other_changes_keep_the_page_awake() {
+        let mut page = open("<div id=t style='animation: fade 2s infinite, paint 2s infinite'></div>");
+        let (scene, count) = show(&mut page, 600);
+        assert!(scene.tracks.is_empty() && count[Stage::Paint as usize] > 3);
+    }
+
+    #[test]
+    fn what_scrolls_into_view_moves() {
+        let mut page = open("<div class=far></div><div id=t class=pulse></div>");
+        assert!(show(&mut page, 400).0.tracks.is_empty());
+        page.evaluate("scrollTo(0, 3000)").unwrap();
+        let (scene, count) = show(&mut page, 1000);
+        assert_eq!((scene.tracks.len(), count[Stage::Paint as usize]), (1, 0));
+    }
+}

@@ -1,29 +1,38 @@
 //! Animations and transitions of a document, and when they go on.
 
-use spook_animation::{Animation, Animations, Event};
+use spook_animation::{Animation, Animations, Event, Watch};
 use spook_css::{Changes, ComputedStyle, Display, StyleInput, Styles};
 use spook_dom::NodeId;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const FRAME: Duration = Duration::from_millis(16);
+pub const FRAME: Duration = Duration::from_millis(16);
 
 pub struct Motion {
     pub animations: RefCell<Animations>,
     /// When the last frame was, and its time in milliseconds.
     last: Cell<(Instant, f64)>,
+    /// Whether what is worked out ahead goes on without the page, and scripts
+    /// hear of iterations then.
+    pub is_played: Cell<Option<bool>>,
 }
 
 impl Default for Motion {
     fn default() -> Self {
-        Self { animations: RefCell::default(), last: Cell::new((Instant::now(), 0.0)) }
+        let last = Cell::new((Instant::now(), 0.0));
+        Self { animations: RefCell::default(), last, is_played: Cell::default() }
     }
 }
 
 impl Motion {
     pub fn version(&self) -> u64 {
         self.animations.borrow().version()
+    }
+
+    /// When the last frame was, and its time.
+    pub fn last(&self) -> (Instant, f64) {
+        self.last.get()
     }
 
     /// Goes on to the time of another frame.
@@ -40,8 +49,10 @@ impl Motion {
     }
 
     /// When the next frame has something to do here.
-    pub fn next_frame(&self, is_hidden: &dyn Fn(&Animation) -> bool) -> Option<Instant> {
-        let next = self.animations.borrow().next_change(is_hidden)?;
+    pub fn next_frame(&self, watch: &dyn Fn(&Animation) -> Watch) -> Option<Instant> {
+        // Whoever only asks now and then needs to hear of everything.
+        let has_listeners = self.is_played.get().unwrap_or(true);
+        let next = self.animations.borrow().next_change(has_listeners, watch)?;
         let (last, time) = self.last.get();
         // Nothing waits for years, and scripts may have led to no number at all.
         let wait = (next - time) / 1000.0;

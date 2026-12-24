@@ -2,11 +2,13 @@
 //! anything that shows them: <https://drafts.csswg.org/web-animations/>
 
 mod animation;
+mod course;
 mod events;
 mod style;
 mod timing;
 
 pub use animation::{Animation, Content, Fault, Handle, News, PlayState, Reversing, Set, Source, Target};
+pub use course::{Course, Span};
 pub use events::{Event, EventKind};
 pub use timing::{Moment, Phase, Timing};
 
@@ -15,6 +17,17 @@ use spook_dom::NodeId;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use style::Styled;
+
+/// How somebody watches an animation that is on its way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Watch {
+    /// All of its frames count.
+    Closely,
+    /// Nobody can see it.
+    Rarely,
+    /// It is known until this time, and needs nothing before that.
+    Until(f64),
+}
 
 /// How long what nobody sees stays as it is, in milliseconds.
 const HIDDEN: f64 = 200.0;
@@ -229,9 +242,9 @@ impl Animations {
     }
 
     /// When to go on, or `None` if nothing happens by itself. This is the
-    /// current time if something always moves. What `is_hidden` says nobody can
-    /// see only moves a few times a second.
-    pub fn next_change(&self, is_hidden: &dyn Fn(&Animation) -> bool) -> Option<f64> {
+    /// current time if something always moves. If scripts hear of iterations,
+    /// `has_listeners`.
+    pub fn next_change(&self, has_listeners: bool, watch: &dyn Fn(&Animation) -> Watch) -> Option<f64> {
         if !self.leaving.is_empty() || !self.noted.is_empty() {
             return Some(self.now);
         }
@@ -240,11 +253,15 @@ impl Animations {
             let animation = animation.borrow();
             let Some(mut change) = animation.next_change(self.now) else { continue };
             if change <= self.now {
-                if animation.is_pending() || !is_hidden(&animation) {
+                if animation.is_pending() {
                     return Some(self.now);
                 }
-                let end = animation.time_of(animation.end()).filter(|end| *end > self.now);
-                change = (self.now + HIDDEN).min(end.unwrap_or(f64::INFINITY));
+                let until = match watch(&animation) {
+                    Watch::Closely => return Some(self.now),
+                    Watch::Rarely => self.now + HIDDEN,
+                    Watch::Until(time) => time,
+                };
+                change = until.min(animation.next_event(self.now, has_listeners));
             }
             next = Some(next.map_or(change, |next| next.min(change)));
         }

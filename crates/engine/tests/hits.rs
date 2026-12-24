@@ -317,3 +317,56 @@ fn frames() {
     }
     assert!(failed.is_empty(), "\n{failed}");
 }
+
+#[test]
+fn boxes_that_move_alone() {
+    let mut page = Page::new(SIZE[0] as f32, SIZE[1] as f32);
+    // Each place lasts longer than the test waits, and the last one has no area.
+    let html = "<!doctype html><style>body { margin: 0 }
+        #t { width: 30px; height: 30px; background: red; transform-origin: 0 0; animation: go 1.6s infinite step-end }
+        @keyframes go { 0% { transform: none } 25% { transform: translate(100px, 50px) rotate(45deg) }
+            50% { transform: translate(60px, 0) scale(2, 1) } 75% { transform: scale(0) } }
+        </style><script></script><div id=t></div>";
+    page.load_html(html, None);
+    page.wait();
+    let start = std::time::Instant::now();
+    let mut scene = page.played_scene(1.0);
+    while scene.tracks.is_empty() {
+        assert!(start.elapsed().as_secs() < 20, "it does not move alone");
+        page.poll();
+        scene = page.played_scene(1.0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let mut rasterizer = page.rasterizer();
+    let (mut places, mut checked) = (std::collections::HashSet::new(), 0);
+    let start = std::time::Instant::now();
+    while places.len() < 4 || checked < 20 {
+        assert!(start.elapsed().as_secs() < 20, "only {places:?}");
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        // Nobody asked the page for anything in between.
+        let before = std::time::Instant::now();
+        scene.play(before);
+        page.catch_up();
+        let place = page.evaluate("getComputedStyle(t).transform").unwrap();
+        let mut after = scene.clone();
+        after.play(std::time::Instant::now());
+        if !spook_engine::Rasterizer::is_same(&scene, &after, SIZE, 1.0) {
+            continue;
+        }
+        let mut pixels = vec![0; (SIZE[0] * SIZE[1] * 4) as usize];
+        rasterizer.draw(&scene, &mut pixels, SIZE[0], SIZE[1], 1.0);
+        let color = |x: u32, y: u32| pixels[((y * SIZE[0] + x) * 4) as usize + 1];
+        for (x, y) in
+            (2..SIZE[1] - 2).step_by(9).flat_map(|y| (2..SIZE[0] - 2).step_by(9).map(move |x| (x, y)))
+        {
+            let own = color(x, y);
+            if (y - 2..=y + 2).any(|b| (x - 2..=x + 2).any(|a| color(a, b) != own)) {
+                continue;
+            }
+            let is_hit = page.element_id_at(x as f32 + 0.5, y as f32 + 0.5).as_deref() == Some("t");
+            assert_eq!(is_hit, own == 0, "at {x},{y} with {place}");
+        }
+        places.insert(place);
+        checked += 1;
+    }
+}

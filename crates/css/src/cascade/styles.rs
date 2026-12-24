@@ -4,7 +4,7 @@
 use super::containers::{self, Containers, Lookup};
 use super::custom::Substitutions;
 use super::effects::{Effect, Effects};
-use super::engine::{Context, Matches, PARTS, Shared};
+use super::engine::{Context, Matches, PARTS, Samples, Shared};
 use super::{ComputedStyle, FontUnits, StyleEngine, Viewport};
 use crate::hash::{FastMap, FastSet};
 use crate::selectors::PseudoElement;
@@ -15,6 +15,7 @@ use crate::selectors::{Facts, Having, Known, Sought, State, Tree, having_state};
 use crate::values::content::ContentItem;
 use crate::values::{Color, Declaration, Display};
 use spook_dom::{Change, Document, Element, Namespace, NodeData, NodeId, Selects};
+use std::cell::RefCell;
 use std::ops::Index;
 use std::rc::Rc;
 
@@ -518,6 +519,7 @@ impl Styles {
             effects: &self.effects,
             containers: &self.containers,
             instead: None,
+            samples: None,
         };
         let top = self.top.and_then(|top| self.map.get(&top));
         let mut open = vec![(node, parent.clone())];
@@ -548,7 +550,7 @@ impl Styles {
                 return None;
             }
         }
-        self.computed_instead(document, node, Some(&instead), &self.effects, units)
+        self.computed_instead(document, node, Some(&instead), &self.effects, None, units)
     }
 
     /// The style of an element if only these effects were on it.
@@ -560,7 +562,21 @@ impl Styles {
         units: FontUnits,
     ) -> Option<Rc<ComputedStyle>> {
         let effects = Effects { own, parts: Vec::new() };
-        self.computed_instead(document, node, None, &[(node, effects)].into_iter().collect(), units)
+        self.computed_instead(document, node, None, &[(node, effects)].into_iter().collect(), None, units)
+    }
+
+    /// How an element or pseudo-element looks with each of these effects, if
+    /// they are only about its transform, opacity and filters.
+    pub fn samples(
+        &self,
+        document: &Document,
+        (node, part): (NodeId, Option<PseudoElement>),
+        effects: &[Vec<Effect>],
+        units: FontUnits,
+    ) -> Vec<ComputedStyle> {
+        let samples = Samples { part, effects, styles: RefCell::default() };
+        self.computed_instead(document, node, None, &FastMap::default(), Some(&samples), units);
+        samples.styles.into_inner()
     }
 
     /// What an element that is new changes from, if there are rules for that:
@@ -581,6 +597,7 @@ impl Styles {
             effects: &effects,
             containers: &self.containers,
             instead: None,
+            samples: None,
         };
         let matches = engine.find((&context, &self.map), node, document.element(node)?, self.facts_of(node)?);
         if matches == *entry.matches {
@@ -599,6 +616,7 @@ impl Styles {
         node: NodeId,
         instead: Option<&[Declaration]>,
         effects: &FastMap<NodeId, Effects>,
+        samples: Option<&Samples>,
         units: FontUnits,
     ) -> Option<Rc<ComputedStyle>> {
         let (engine, viewport) = (self.engine.as_ref()?, self.viewport?);
@@ -617,6 +635,7 @@ impl Styles {
             effects,
             containers: &self.containers,
             instead,
+            samples,
         };
         let top = self.top.filter(|top| *top != node).and_then(|top| self.map.get(&top));
         Some(engine.compute((&context, &self.map), node, &entry.matches, parent, top.map(|top| &**top)).0)
@@ -639,6 +658,7 @@ impl Styles {
             effects: &self.effects,
             containers: &self.containers,
             instead: None,
+            samples: None,
         };
         let mut found = [None; 2];
         for node in document.flat_ancestors(node) {
@@ -666,7 +686,7 @@ impl Styles {
         more: &[Declaration],
         units: FontUnits,
     ) -> Option<Rc<ComputedStyle>> {
-        let style = self.computed_instead(document, node, Some(more), &self.effects, units)?;
+        let style = self.computed_instead(document, node, Some(more), &self.effects, None, units)?;
         match part {
             // Where text is in it, it is as large as in the element.
             Some(part) if more.is_empty() => style.parts.as_ref()?.get(part).cloned(),
@@ -1398,6 +1418,7 @@ impl Styles {
             effects: &self.effects,
             containers: &self.containers,
             instead: None,
+            samples: None,
         };
         let is_affected = |facts: &&Facts| {
             let id = facts.node;
@@ -1548,6 +1569,7 @@ impl Styles {
             effects: &self.effects,
             containers: &self.containers,
             instead: None,
+            samples: None,
         };
         let initial = Rc::new(ComputedStyle::default());
         self.top = document.children(root).find(|id| document.element(*id).is_some());

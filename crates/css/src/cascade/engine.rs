@@ -71,6 +71,15 @@ pub(super) struct Context<'a> {
     pub containers: &'a Containers,
     /// What counts instead of what animates an element.
     pub instead: Option<&'a [Declaration]>,
+    /// Asks how something looks later on.
+    pub samples: Option<&'a Samples<'a>>,
+}
+
+/// Styles of an element or pseudo-element with other effects.
+pub(super) struct Samples<'a> {
+    pub part: Option<PseudoElement>,
+    pub effects: &'a [Vec<Effect>],
+    pub styles: RefCell<Vec<ComputedStyle>>,
 }
 
 /// Styles by all that most of them depend on: the address of the style of the
@@ -668,6 +677,7 @@ impl StyleEngine {
         let is_shared = animated.is_empty()
             && language.is_none()
             && effects.is_none()
+            && context.samples.is_none()
             && hints.is_empty()
             && element.style_attribute().is_none()
             && root.is_some()
@@ -694,11 +704,29 @@ impl StyleEngine {
         }
         // Styles that depend on a container are only for what is in the same one.
         let asks = Cell::new(false);
+        // What does not come from declarations.
+        let settle = |style: &mut ComputedStyle, part: Option<PseudoElement>| {
+            if let Some(part) = part {
+                style.is_part = true;
+                if part == PseudoElement::Backdrop {
+                    style.lift();
+                }
+                return;
+            }
+            super::mathml::settle(style, element);
+            if let Some(language) = language {
+                style.text.language = language;
+            }
+            if is_on_top {
+                style.lift();
+            }
+        };
         let compute = |matched: &mut Vec<(Key, &Declaration)>,
                        own: Option<&ComputedStyle>,
                        parent: &ComputedStyle,
                        root: Option<&ComputedStyle>,
-                       effects: &[Effect]| {
+                       effects: &[Effect],
+                       part: Option<PseudoElement>| {
             let mut declarations = cascade(matched);
             if is_in_svg {
                 declarations.retain(|d| d.property != Longhand::Zoom);
@@ -724,6 +752,27 @@ impl StyleEngine {
                 keys.set(&sized);
                 base = style(&declarations, None);
             }
+            if let Some(samples) = context.samples.filter(|samples| samples.part == part) {
+                // Styles of keyframes stay the same all the time.
+                let known: RefCell<FastMap<*const Declaration, ComputedStyle>> = RefCell::default();
+                let frame = |more: &[Declaration]| {
+                    let mut known = known.borrow_mut();
+                    let make = || {
+                        let all: Vec<&Declaration> = declarations.iter().copied().chain(more).collect();
+                        style(&all, None)
+                    };
+                    known.entry(more.as_ptr()).or_insert_with(make).clone()
+                };
+                let sample = |effects: &Vec<Effect>| {
+                    let overlay = Overlay::new(effects, &base, &declarations, &frame);
+                    let mut style = base.clone();
+                    overlay.apply(&mut style, |_| true);
+                    overlay.announce(&mut style);
+                    settle(&mut style, part);
+                    style
+                };
+                samples.styles.borrow_mut().extend(samples.effects.iter().map(sample));
+            }
             if effects.is_empty() {
                 return (base, None);
             }
@@ -731,19 +780,13 @@ impl StyleEngine {
                 let all: Vec<&Declaration> = declarations.iter().copied().chain(more).collect();
                 style(&all, None)
             });
-            (style(&declarations, Some(&overlay)), Some(base))
+            let mut animated = style(&declarations, Some(&overlay));
+            overlay.announce(&mut animated);
+            (animated, Some(base))
         };
         let own_effects = effects.map_or(&[][..], |effects| &effects.own);
-        let (mut style, mut base) = compute(&mut matched, None, around, root, own_effects);
-        for style in std::iter::once(&mut style).chain(&mut base) {
-            super::mathml::settle(style, element);
-            if let Some(language) = language {
-                style.text.language = language;
-            }
-            if is_on_top {
-                style.lift();
-            }
-        }
+        let (mut style, mut base) = compute(&mut matched, None, around, root, own_effects, None);
+        std::iter::once(&mut style).chain(&mut base).for_each(|style| settle(style, None));
 
         let mut parts: [Vec<(Key, &Declaration)>; PARTS.len()] = Default::default();
         for rule in &matches.parts {
@@ -771,13 +814,9 @@ impl StyleEngine {
                     return None;
                 }
                 let effects = effects.map_or(&[][..], |effects| effects.of(*part));
-                let (mut computed, mut own) = compute(matched, Some(&style), &style, root, effects);
-                for style in std::iter::once(&mut computed).chain(&mut own) {
-                    style.is_part = true;
-                    if *part == PseudoElement::Backdrop {
-                        style.lift();
-                    }
-                }
+                let (mut computed, mut own) =
+                    compute(matched, Some(&style), &style, root, effects, Some(*part));
+                std::iter::once(&mut computed).chain(&mut own).for_each(|style| settle(style, Some(*part)));
                 let computed = Rc::new(computed);
                 *base = Some(own.map_or_else(|| computed.clone(), Rc::new));
                 Some(computed)

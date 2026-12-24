@@ -6,12 +6,15 @@
 use crate::geometry::{self, Located};
 use crate::laid::{Laid, around};
 use crate::view::View;
-use spook_animation::Animation;
+use spook_animation::{Animation, Watch};
 use spook_css::Position;
 use spook_layout::Fragment;
 use std::collections::HashMap;
 use std::time::Instant;
 
+/// How far shadows and the like reach. What scrolls comes into view with a new
+/// frame, which starts what moves in it.
+const MARGIN: f32 = 100.0;
 /// Pages can have thousands of animations, and looking for all takes time too.
 const MAX_SEARCHES: usize = 64;
 
@@ -28,11 +31,28 @@ pub struct Unseen {
 impl View {
     /// When the animations of this document go on.
     pub fn next_step(&self) -> Option<Instant> {
-        self.motion.next_frame(&|animation| self.is_unseen(animation).unwrap_or(false))
+        self.motion.next_frame(&|animation| self.watch(animation))
+    }
+
+    fn watch(&self, animation: &Animation) -> Watch {
+        let is_played = self.motion.is_played.get().is_some();
+        if is_played
+            && !self.turning.try_borrow().is_ok_and(|turning| turning.leads_others)
+            && self.pending.try_borrow().is_ok_and(|pending| pending.is_empty())
+            && let Some(until) = self.playing.try_borrow().ok().and_then(|playing| playing.until(animation))
+        {
+            return Watch::Until(until);
+        }
+        match self.is_unseen(animation) {
+            // Whoever looks at it has the page catch up first.
+            Some(true) if is_played => Watch::Until(f64::INFINITY),
+            Some(true) => Watch::Rarely,
+            _ => Watch::Closely,
+        }
     }
 
     /// `None` if that is not known.
-    fn is_unseen(&self, animation: &Animation) -> Option<bool> {
+    pub fn is_unseen(&self, animation: &Animation) -> Option<bool> {
         if !self.pending.try_borrow().ok()?.is_empty() {
             return None;
         }
@@ -72,7 +92,11 @@ impl View {
     fn is_beyond(&self, [left, top, right, bottom]: Bounds) -> bool {
         let window = self.current_viewport();
         let (width, height) = (window.width, window.height);
-        right < -width || bottom < -height || left > 2.0 * width || top > 2.0 * height
+        let [across, down] = match self.motion.is_played.get() {
+            Some(_) => [MARGIN; 2],
+            None => [width, height],
+        };
+        right < -across || bottom < -down || left > width + across || top > height + down
     }
 
     fn is_far(&self, laid: &Laid, animation: &Animation) -> Option<bool> {
@@ -86,11 +110,12 @@ impl View {
             self.is_beyond([left + x, top + y, right + x, bottom + y])
         };
 
-        // Nothing gets out of a box that hides what is outside of it.
-        let mut position = match part {
-            Some(part) => own.style.parts.as_deref()?.get(part)?.position,
-            None => own.style.position,
+        let style = match part {
+            Some(part) => own.style.parts.as_deref()?.get(part)?,
+            None => &own.style,
         };
+        // Nothing gets out of a box that hides what is outside of it.
+        let mut position = style.position;
         // The boxes of the page itself hide nothing.
         let inside = if part.is_some() { &path } else { outer };
         for place in inside.iter().skip(2).rev() {
@@ -112,19 +137,28 @@ impl View {
             }
         }
 
-        let largest = animation.largest().filter(|_| part.is_none())?;
+        // The box of a pseudo-element, and where it is in that of its element.
+        let (moved, at) = match part {
+            None => (*own, [0.0; 2]),
+            Some(_) => {
+                let child = own.children.iter().find(|child| std::rc::Rc::ptr_eq(&child.style, style))?;
+                (child, [child.rect.x, child.rect.y])
+            }
+        };
+        let largest = animation.largest()?;
         // It may go around a point that is far away.
-        let is_centered = own.style.transform.as_ref().is_none_or(|transform| {
+        let is_centered = style.transform.as_ref().is_none_or(|transform| {
             let is_only_list = animation.properties().iter().all(|property| {
                 !matches!(property, spook_css::Longhand::Rotate | spook_css::Longhand::Scale)
             });
             transform.origin.is_none() && (is_only_list || transform.list.is_empty())
         });
-        if !is_centered || !own.children.summary().is_simple {
+        if !is_centered || !moved.children.summary().is_simple {
             return None;
         }
         // Curves can go beyond their end.
-        Some(is_beyond(path.last()?, reach(own, 2.0 * largest)))
+        let [left, top, right, bottom] = reach(moved, 2.0 * largest);
+        Some(is_beyond(path.last()?, [left + at[0], top + at[1], right + at[0], bottom + at[1]]))
     }
 }
 
@@ -163,6 +197,7 @@ mod tests {
             .fade { animation: fade 1s infinite } @keyframes fade { to { opacity: 0 } }
             .move { animation: move 1s infinite } @keyframes move { to { transform: translateY(-900px) } }
             .shine::before { content: ''; display: block; animation: move 1s infinite }
+            .spin::before { content: ''; display: block; animation: turn 1s infinite }
             </style>";
         page.load_html(&format!("{rules}{html}"), None);
         page.wait();
@@ -186,6 +221,8 @@ mod tests {
             ("<div class=far></div><div class=clip><div id=t class=move></div></div>", false),
             ("<div class=far></div><div id=t class='clip shine'></div>", false),
             ("<div class=far></div><div id=t class=shine></div>", true),
+            ("<div class=far></div><div id=t class=spin></div>", false),
+            ("<div id=t class=spin></div>", true),
             // It is not in the box that hides things.
             (
                 "<div class=far></div><div class=clip><div id=t class=move style='position: absolute'></div></div>",

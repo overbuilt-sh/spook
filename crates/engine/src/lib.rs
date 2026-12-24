@@ -41,6 +41,7 @@ mod network;
 mod page;
 mod paint;
 mod parsed;
+mod playing;
 mod prefetch;
 mod profile;
 mod responsive;
