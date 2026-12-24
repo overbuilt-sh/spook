@@ -1,6 +1,6 @@
 //! Animations and transitions of a document, and when they go on.
 
-use spook_animation::{Animations, Event};
+use spook_animation::{Animation, Animations, Event};
 use spook_css::{Changes, ComputedStyle, Display, StyleInput, Styles};
 use spook_dom::NodeId;
 use std::cell::{Cell, RefCell};
@@ -40,8 +40,8 @@ impl Motion {
     }
 
     /// When the next frame has something to do here.
-    pub fn next_frame(&self) -> Option<Instant> {
-        let next = self.animations.borrow().next_change()?;
+    pub fn next_frame(&self, is_hidden: &dyn Fn(&Animation) -> bool) -> Option<Instant> {
+        let next = self.animations.borrow().next_change(is_hidden)?;
         let (last, time) = self.last.get();
         // Nothing waits for years, and scripts may have led to no number at all.
         let wait = (next - time) / 1000.0;

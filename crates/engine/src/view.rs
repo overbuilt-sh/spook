@@ -31,6 +31,7 @@ use crate::snaps::{Aim, Snaps};
 use crate::svg_queries;
 use crate::timing::{Stage, measure};
 use crate::turning::Turning;
+use crate::unseen::Unseen;
 use crate::vector::{Instances, Kind, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_animation::{Animations, Handle, Target};
@@ -119,7 +120,7 @@ pub struct View {
     /// The document node, as others share the tree.
     pub root: NodeId,
     /// The view around this one, and the element there that shows it.
-    around: Option<(rc::Weak<View>, NodeId)>,
+    pub around: Option<(rc::Weak<View>, NodeId)>,
     children: RefCell<Vec<(Option<NodeId>, rc::Weak<View>)>>,
     /// Whether scripts may open windows, which nobody sees.
     pub opens_windows: Cell<bool>,
@@ -143,7 +144,7 @@ pub struct View {
     /// How far the boxes in the page are scrolled.
     offsets: RefCell<Offsets>,
     /// Counts all scrolling, and changes of what is searched.
-    scrolls: Cell<u64>,
+    pub scrolls: Cell<u64>,
     search: RefCell<Option<Search>>,
     /// What the user or a script selected in this document.
     selection: RefCell<Option<Rc<LiveRange>>>,
@@ -200,10 +201,11 @@ pub struct View {
     /// Counts how often any element got another style.
     pub restyled: Cell<u64>,
     instances: Instances,
-    pending: RefCell<Pending>,
+    pub pending: RefCell<Pending>,
     boxes: RefCell<Boxes>,
-    turning: RefCell<Turning>,
-    laid: RefCell<Option<Rc<Laid>>>,
+    pub turning: RefCell<Turning>,
+    pub unseen: RefCell<Unseen>,
+    pub laid: RefCell<Option<Rc<Laid>>>,
     /// The generation of the pictures that the layout knows.
     seen_images: Cell<u64>,
     /// Counts how often pictures came that only changed how the boxes look.
@@ -382,6 +384,7 @@ impl View {
             pending: RefCell::default(),
             boxes: RefCell::default(),
             turning: RefCell::default(),
+            unseen: RefCell::default(),
             laid: RefCell::default(),
             seen_images: Cell::new(0),
             shown_images: Cell::new(0),
@@ -879,7 +882,7 @@ impl View {
         {
             panic!("a style is out of date: {difference}");
         }
-        if let Some(next) = self.motion.next_frame() {
+        if let Some(next) = self.next_step() {
             self.wake_at(next);
         }
         self.instances.clear();
@@ -1022,12 +1025,12 @@ impl View {
 
     /// When animations here or in a document inside of this one go on.
     pub fn next_motion(&self) -> Option<Instant> {
-        self.children().iter().filter_map(|child| child.next_motion()).chain(self.motion.next_frame()).min()
+        self.children().iter().filter_map(|child| child.next_motion()).chain(self.next_step()).min()
     }
 
     /// Moves what is animated in a page without scripts.
     pub fn play_alone(&self) {
-        if self.motion.next_frame().is_some_and(|next| next <= Instant::now()) {
+        if self.next_step().is_some_and(|next| next <= Instant::now()) {
             self.motion.advance_alone();
         }
         self.children().iter().for_each(|child| child.play_alone());
@@ -3063,7 +3066,7 @@ impl Embedder for View {
 
     fn animate(&self, now: f64) -> Vec<spook_animation::Event> {
         let events = self.motion.advance(now);
-        if let Some(next) = self.motion.next_frame() {
+        if let Some(next) = self.next_step() {
             self.wake_at(next);
         }
         events

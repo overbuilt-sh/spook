@@ -620,6 +620,11 @@ impl Page {
         self.needs_drawing()
     }
 
+    #[cfg(test)]
+    pub(crate) fn next_step(&self) -> Option<Instant> {
+        self.shown.view.next_step()
+    }
+
     /// Whether anything changed since the page was last drawn.
     pub fn needs_drawing(&self) -> bool {
         self.previous.is_none()

@@ -34,6 +34,7 @@ use crate::values::link;
 use crate::values::shape::ShapeBox;
 use crate::values::svg::{self, SvgProperty, SvgValue};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, TextWrapStyle, WhiteSpaceTrim, WordBreak};
+use crate::values::transform::{Transform, TransformStyle, is_only_a_look, largest};
 use crate::values::writing::{Combine, Orientation};
 use crate::values::{
     BorderStyle, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage,
@@ -782,6 +783,20 @@ impl ComputedStyle {
         let mut names: Vec<String> = self.custom.all().keys().map(|name| name.to_string()).collect();
         names.sort();
         names
+    }
+
+    /// How many times as large as its box something can be on the way to or from
+    /// the value of a property here. `None` if it may be somewhere else.
+    pub fn largest(&self, property: Longhand) -> Option<f32> {
+        let of = |one: fn(&TransformStyle) -> &[Transform<LengthPercentage>]| {
+            self.transform.as_deref().map_or(Some(1.0), |style| largest(one(style)))
+        };
+        match property {
+            Longhand::Transform => of(|style| &style.list),
+            Longhand::Rotate => of(|style| style.rotate.as_slice()),
+            Longhand::Scale => of(|style| style.scale.as_slice()),
+            _ => is_only_a_look(property).then_some(1.0),
+        }
     }
 
     /// The value of `transform` in a box of this size.

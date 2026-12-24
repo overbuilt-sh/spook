@@ -212,32 +212,50 @@ fn walk(
     }
 }
 
-type Located<'a> = (&'a Fragment, [f32; 6], Link);
+/// A box, the way from its corner to the page before anything scrolls, and
+/// what moves it.
+pub type Located<'a> = (&'a Fragment, [f32; 6], Link);
 
-/// The box of an element in those of `ancestors`, the way from its corner to
-/// the page before anything scrolls, and what moves it.
+/// The box of an element in those of `ancestors`.
 pub fn locate<'a>(
     root: &'a Fragment,
     movers: &Tree,
     ancestors: &HashSet<NodeId>,
     node: NodeId,
 ) -> Option<Located<'a>> {
+    path(root, movers, ancestors, node)?.pop()
+}
+
+/// The same after all the boxes that it is in, from the outside in.
+pub fn path<'a>(
+    root: &'a Fragment,
+    movers: &Tree,
+    ancestors: &HashSet<NodeId>,
+    node: NodeId,
+) -> Option<Vec<Located<'a>>> {
     fn search<'a>(
         fragment: &'a Fragment,
         movers: &Tree,
         ancestors: &HashSet<NodeId>,
         node: NodeId,
         mut around: Around,
-    ) -> Option<Located<'a>> {
+        path: &mut Vec<Located<'a>>,
+    ) -> bool {
         let link = around.enter(movers, fragment);
+        path.push((fragment, around.matrix, link));
         if fragment.node == Some(node) && is_own_box(fragment) {
-            return Some((fragment, around.matrix, link));
+            return true;
         }
         around.links = around.links.inside(movers, fragment, link);
         let mut children = fragment.children.iter().filter(|child| leads(child, ancestors));
-        children.find_map(|child| search(child, movers, ancestors, node, around))
+        if children.any(|child| search(child, movers, ancestors, node, around, path)) {
+            return true;
+        }
+        path.pop();
+        false
     }
-    search(root, movers, ancestors, node, Around::default())
+    let mut path = Vec::new();
+    search(root, movers, ancestors, node, Around::default(), &mut path).then_some(path)
 }
 
 /// One transform after another.
