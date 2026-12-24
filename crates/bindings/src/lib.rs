@@ -32,7 +32,7 @@ pub use cssom::view::union;
 pub use embedder::FontState;
 pub use embedder::{
     Alignment, BlobLoader, Connect, Credentials, Embedder, Loader, Mode, Navigation, Picture, PictureSource,
-    Policies, Rect, Redirect, Request, Response, ResponseKind, Side, State, SvgLetter, credentials,
+    Pixels, Policies, Rect, Redirect, Request, Response, ResponseKind, Side, State, SvgLetter, credentials,
 };
 pub use embedder::{Dialog, NewTab};
 pub use html::canvas::SharedSurface;

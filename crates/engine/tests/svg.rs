@@ -274,3 +274,30 @@ fn clips_follow_transforms_and_lines() {
     );
     assert_eq!([9, 10, 60, 61].map(|x| sharp.at(x, 10)), [white, blue, blue, white]);
 }
+
+#[test]
+fn boxes_show_in_pictures_and_canvases() {
+    let mut page = Page::new(WIDTH as f32, HEIGHT as f32);
+    page.load_html(
+        "<!DOCTYPE html><style>body{margin:0}img,canvas,svg{display:block;float:left}</style>
+         <img id=i><canvas id=c width=80 height=40></canvas>
+         <svg width=40 height=40><defs><foreignObject id=f width=20 height=20>
+         <div style='height:100%;background:blue'><svg><use href='#f'/></svg></div></foreignObject></defs>
+         <use href='#f' x=20 /></svg><script>
+         i.onload = () => c.getContext('2d').drawImage(i, 0, 0, 80, 40);
+         i.src = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg'
+         width='40' height='20'><foreignObject width='40' height='20'>
+         <div xmlns='http://www.w3.org/1999/xhtml' style='display:flex;height:20px'>
+         <b style='flex:1;background:red'/><b style='flex:1;background:lime'/></div></foreignObject></svg>`)
+         </script>",
+        None,
+    );
+    page.wait();
+    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    assert!(page.render(&mut pixels, WIDTH as u32, HEIGHT as u32, 1.0));
+    let drawing = Drawing(pixels);
+    let (red, lime, blue, white) = ([255, 0, 0], [0, 255, 0], [0, 0, 255], [255; 3]);
+    assert_eq!([10, 30].map(|x| drawing.at(x, 10)), [red, lime]);
+    assert_eq!([60, 100].map(|x| drawing.at(x, 30)), [red, lime]);
+    assert_eq!([130, 150].map(|x| drawing.at(x, 10)), [white, blue]);
+}

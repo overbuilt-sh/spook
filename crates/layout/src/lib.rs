@@ -35,9 +35,9 @@ pub use inline::transform::push as push_transformed;
 pub use replaced::{Natural, svg_size};
 pub use table::Segment;
 
-use spook_css::LengthPercentage;
 use spook_css::image::Image;
 use spook_css::{CounterStyles, Overflow, StyleMap, Viewport, WritingMode};
+use spook_css::{LengthPercentage, Size};
 use spook_dom::{Document, NodeId};
 use spook_text::TextShaper;
 use std::cell::Cell;
@@ -105,9 +105,11 @@ pub struct Sources<'a> {
     pub draw: Drawing<'a>,
 }
 
+/// Lays out all that is below `root`. If that is a `<foreignObject>`, its own
+/// box fills the viewport.
 pub fn layout(
     document: &Document,
-    root: NodeId,
+    node: NodeId,
     styles: &StyleMap,
     counter_styles: &CounterStyles,
     viewport: Viewport,
@@ -115,11 +117,18 @@ pub fn layout(
 ) -> LayoutTree {
     let Sources { shaper, pictures, foreign, draw } = sources;
     let Some((mut root, has_vertical, has_foreign, overflow)) =
-        boxes::build(document, root, styles, counter_styles, pictures)
+        boxes::build(document, node, styles, counter_styles, pictures)
     else {
         let overflow = [Overflow::Auto; 2];
         return LayoutTree { root: None, height: viewport.height, overflow, has_foreign: false };
     };
+    if boxes::is_foreign(document, node) {
+        let style = Rc::make_mut(&mut root.style);
+        style.width = Size::Fixed(LengthPercentage::Px(viewport.width));
+        style.height = Size::Fixed(LengthPercentage::Px(viewport.height));
+        // It holds boxes that are fixed.
+        style.transform = Some(Default::default());
+    }
     // An SVG document without a size fills the window.
     if let Some(natural) = &mut root.replaced
         && (natural.ratio.is_none() || natural.width.is_none() && natural.height.is_none())

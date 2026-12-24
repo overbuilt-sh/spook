@@ -92,7 +92,7 @@ pub fn pattern(cx: &mut Cx) -> JsResult {
         "no-repeat" => [false, false],
         _ => return cx.throw("SyntaxError", "That is not a way to repeat"),
     };
-    let Some(Source { picture, is_clean }) = source else { return Ok(Value::Null) };
+    let Some(Source { picture, is_clean, .. }) = source else { return Ok(Value::Null) };
     let transform = Cell::new(super::path::IDENTITY);
     cx.create("CanvasPattern", Pattern { picture, repeats, transform, is_clean })
 }

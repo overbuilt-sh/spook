@@ -1,7 +1,7 @@
 //! <https://html.spec.whatwg.org/multipage/canvas.html>
 //!
-//! Known gaps: anything but the 2D and bitmap contexts, filters, color spaces,
-//! and drawing SVG pictures.
+//! Known gaps: anything but the 2D and bitmap contexts, filters and color
+//! spaces.
 
 mod bitmap;
 mod context;
@@ -20,6 +20,7 @@ pub use path::PATH_2D;
 pub use pixels::IMAGE_DATA;
 
 use crate::dom::mutation;
+use crate::embedder::Pixels;
 use crate::fetch::blob::{self, Blob};
 use crate::html::encoding::to_base64;
 use crate::html::reflect::parse_integer;
@@ -264,15 +265,28 @@ pub fn bitmap_of(cx: &Cx, value: Value) -> Option<Bitmap> {
 /// Something to draw.
 pub struct Source {
     pub picture: Picture,
+    /// How large it is meant to be. Its pixels can be smaller than that.
+    pub size: [f64; 2],
     pub is_clean: bool,
+}
+
+impl Source {
+    pub fn new(picture: Picture, is_clean: bool) -> Self {
+        Self { size: picture.size().map(f64::from), picture, is_clean }
+    }
 }
 
 /// The picture that a value stands for, or `None` if there is nothing to draw
 /// yet. <https://html.spec.whatwg.org/multipage/canvas.html#check-the-usability-of-the-image-argument>
 pub fn source(cx: &mut Cx, value: Value) -> JsResult<Option<Source>> {
+    source_at(cx, value, &|_| 1.0)
+}
+
+/// The same with how large a picture of a size is going to be drawn.
+pub fn source_at(cx: &mut Cx, value: Value, scale: &dyn Fn([f64; 2]) -> f64) -> JsResult<Option<Source>> {
     if let Some(bitmap) = cx.state_of::<Holder>(value) {
         return match bitmap.get() {
-            Some(Bitmap { picture, is_clean }) => Ok(Some(Source { picture, is_clean })),
+            Some(Bitmap { picture, is_clean }) => Ok(Some(Source::new(picture, is_clean))),
             None => cx.throw("InvalidStateError", "The bitmap is closed"),
         };
     }
@@ -286,7 +300,7 @@ pub fn source(cx: &mut Cx, value: Value) -> JsResult<Option<Source>> {
                     return cx.throw("InvalidStateError", "The canvas is empty");
                 }
                 let picture = blank(cx, size).picture();
-                return Ok(picture.map(|picture| Source { picture, is_clean: true }));
+                return Ok(picture.map(|picture| Source::new(picture, true)));
             }
         }
         Some((node, name)) if name == "img" => {
@@ -294,8 +308,12 @@ pub fn source(cx: &mut Cx, value: Value) -> JsResult<Option<Source>> {
             if cx.view().picture(&source) == crate::embedder::Picture::Failed {
                 return cx.throw("InvalidStateError", "The picture is broken");
             }
-            let pixels = cx.view().pixels(&source);
-            return Ok(pixels.map(|(picture, is_clean)| Source { picture, is_clean }));
+            let pixels = cx.view().pixels(&source, scale);
+            return Ok(pixels.map(|Pixels { picture, size, is_shared }| Source {
+                picture,
+                size,
+                is_clean: is_shared,
+            }));
         }
         // Without support for videos there is never a frame.
         Some((_, name)) if name == "video" => return Ok(None),
@@ -305,5 +323,5 @@ pub fn source(cx: &mut Cx, value: Value) -> JsResult<Option<Source>> {
         return cx.throw("InvalidStateError", "The canvas is empty");
     };
     let picture = backing.surface().picture();
-    Ok(picture.map(|picture| Source { picture, is_clean: backing.is_clean() }))
+    Ok(picture.map(|picture| Source::new(picture, backing.is_clean())))
 }

@@ -2,7 +2,7 @@
 
 use super::ink::{self, Style};
 use super::path::{IDENTITY, Matrix, Outline, PATH, Path2D, Point, apply, multiply, numbers};
-use super::{Backing, Source, pixels, source};
+use super::{Backing, Source, pixels, source_at};
 use crate::cssom::geometry;
 use crate::webidl::Member::{self, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
@@ -469,11 +469,21 @@ fn draw_image(cx: &mut Cx) -> JsResult {
     for index in 1..count.min(9) {
         numbers.push(cx.vm.to_number(cx.arg(index))?);
     }
-    let Some(Source { picture, is_clean }) = source(cx, cx.arg(0))? else { return Ok(Value::Undefined) };
+    let [a, b, c, d, ..] = cx.state::<Context>()?.settings.borrow().transform;
+    let scale = |[width, height]: [f64; 2]| {
+        let stretched = match *numbers {
+            [_, _, w, h] => (w / width).abs().max((h / height).abs()),
+            [_, _, sw, sh, _, _, w, h] => (w / sw).abs().max((h / sh).abs()),
+            _ => 1.0,
+        };
+        stretched * a.hypot(b).max(c.hypot(d))
+    };
+    let found = source_at(cx, cx.arg(0), &scale)?;
+    let Some(Source { picture, size, is_clean }) = found else { return Ok(Value::Undefined) };
     if numbers.iter().any(|n| !n.is_finite()) {
         return Ok(Value::Undefined);
     }
-    let [width, height] = picture.size().map(f64::from);
+    let [width, height] = size;
     let (mut from, mut to) = match *numbers {
         [x, y] => ([0.0, 0.0, width, height], [x, y, width, height]),
         [x, y, w, h] => ([0.0, 0.0, width, height], [x, y, w, h]),
@@ -503,6 +513,10 @@ fn draw_image(cx: &mut Cx) -> JsResult {
         context.backing.set_clean(false);
     }
     let ink = Ink::Color(Color::BLACK);
+    // There can be more pixels, or fewer.
+    let pixels = picture.size();
+    let [across, down] = [0, 1].map(|axis| f64::from(pixels[axis]) / size[axis]);
+    let from = [from[0] * across, from[1] * down, from[2] * across, from[3] * down];
     let [from, to] = [from, to].map(|rect| rect.map(|n| n as f32));
     context.surface().draw(&picture, from, to, &context.settings.borrow().pen(&ink));
     context.backing.changed(cx);

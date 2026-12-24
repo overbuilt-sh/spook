@@ -362,10 +362,19 @@ impl<'a, 's> Painter<'a, 's> {
                 if area[2] <= 0.0 || area[3] <= 0.0 {
                     return;
                 }
-                // The boxes come here later. Those of `<use>` have none.
-                if std::ptr::eq(view.styles, self.scene.styles) {
+                if self.scene.host.adds_boxes(view.styles) {
                     self.out.push(DisplayItem::Embedded(node.to_bits(), area));
+                    return;
                 }
+                let [x, y, width, height] = area;
+                self.out.push(DisplayItem::PushTransform(multiply(view.matrix, translation(x, y))));
+                if style.clips_overflow() {
+                    let (rect, radii) = ([0.0, 0.0, width, height], Default::default());
+                    self.out.push(DisplayItem::PushClip { rect, radii });
+                }
+                let scene = Scene::new(self.scene.document, view.styles, self.scene.fonts, self.scene.host);
+                self.scene.host.draw_boxes(&scene, node, [width, height], &mut self.out);
+                self.out.extend((0..1 + usize::from(style.clips_overflow())).map(|_| DisplayItem::Pop));
             }
             "text" => self.text(node, view, paints),
             _ => self.shape(element, style, view, paints),
@@ -408,8 +417,13 @@ impl<'a, 's> Painter<'a, 's> {
     }
 
     fn image(&mut self, node: NodeId, element: &Element, style: &ComputedStyle, view: View) {
-        let Some(natural) = self.scene.host.picture_size(node) else { return };
+        let Some(mut natural) = self.scene.host.picture_size(node) else { return };
         let area = self.scene.picture_area(style, view.viewport, natural);
+        for (axis, fills) in self.scene.host.picture_fills(node).into_iter().enumerate() {
+            if fills {
+                natural[axis] = area[axis + 2];
+            }
+        }
         if area[2] <= 0.0 || area[3] <= 0.0 || natural[0] <= 0.0 || natural[1] <= 0.0 {
             return;
         }

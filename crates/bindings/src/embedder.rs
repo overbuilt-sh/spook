@@ -106,6 +106,15 @@ pub struct PictureSource {
     pub is_document: bool,
 }
 
+/// The pixels of a picture.
+pub struct Pixels {
+    pub picture: spook_graphics::surface::Picture,
+    /// How large it is meant to be, which can differ from how many there are.
+    pub size: [f64; 2],
+    /// Whether scripts may know them.
+    pub is_shared: bool,
+}
+
 /// How to prepare for requests to a server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Connect {
@@ -540,9 +549,9 @@ pub trait Embedder {
 
     fn fonts(&self) -> Rc<spook_text::Fonts>;
 
-    /// The pixels of a picture that has loaded, and whether scripts may know
-    /// them.
-    fn pixels(&self, _source: &PictureSource) -> Option<(spook_graphics::surface::Picture, bool)> {
+    /// The pixels of a picture that has loaded. `scale` says how large one of a
+    /// size is going to be drawn, for those that are sharp at any size.
+    fn pixels(&self, _source: &PictureSource, _scale: &dyn Fn([f64; 2]) -> f64) -> Option<Pixels> {
         None
     }
 

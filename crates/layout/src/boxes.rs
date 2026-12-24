@@ -141,8 +141,14 @@ pub fn build(
     counter_styles: &CounterStyles,
     pictures: Pictures,
 ) -> Option<(BoxNode, bool, bool, [Overflow; 2])> {
-    let root = document.children(root).find(|n| document.element(*n).is_some())?;
-    let style = styles.get(&root)?;
+    let own;
+    let (root, style) = if is_foreign(document, root) {
+        own = foreign_style(styles.get(&root)?);
+        (root, &own)
+    } else {
+        let root = document.children(root).find(|n| document.element(*n).is_some())?;
+        (root, styles.get(&root)?)
+    };
     let body = document
         .children(root)
         .find(|n| document.element(*n).is_some_and(|e| e.name == "body"))
@@ -214,6 +220,29 @@ impl BoxNode {
             cache: Cache::default(),
         }
     }
+}
+
+/// Whether an element is a `<foreignObject>`.
+pub fn is_foreign(document: &Document, node: NodeId) -> bool {
+    document.element(node).is_some_and(|e| e.namespace == Namespace::Svg && e.name == "foreignObject")
+}
+
+/// The style of the box for a `<foreignObject>`. Its place and its effects are
+/// up to the drawing around it.
+fn foreign_style(style: &Rc<ComputedStyle>) -> Rc<ComputedStyle> {
+    change(style, |style| {
+        style.display = Display::FlowRoot;
+        (style.position, style.float) = (Position::Static, Float::None);
+        style.margin = Edges::all(Size::Fixed(LengthPercentage::ZERO));
+        style.padding = Edges::all(LengthPercentage::ZERO);
+        (style.border_width, style.background) = Default::default();
+        style.background_color = Color::TRANSPARENT;
+        (style.width, style.height) = (Size::Auto, Size::Auto);
+        (style.min_width, style.min_height) = (Size::Auto, Size::Auto);
+        (style.max_width, style.max_height) = (Size::Auto, Size::Auto);
+        (style.opacity, style.blend_mode) = (1.0, Default::default());
+        (style.filters, style.mask, style.clip_path) = (None, None, None);
+    })
 }
 
 struct Builder<'a> {
@@ -359,20 +388,7 @@ impl Builder<'_> {
         while let Some(node) = next.filter(|_| next != end) {
             let is_foreign = is(node, "foreignObject");
             if is_foreign && let Some(style) = self.styles.get(&node).filter(|s| s.display != Display::None) {
-                // The place and the effects are up to the drawing around it.
-                let style = change(style, |style| {
-                    style.display = Display::FlowRoot;
-                    (style.position, style.float) = (Position::Static, Float::None);
-                    style.margin = Edges::all(Size::Fixed(LengthPercentage::ZERO));
-                    style.padding = Edges::all(LengthPercentage::ZERO);
-                    (style.border_width, style.background) = Default::default();
-                    style.background_color = Color::TRANSPARENT;
-                    (style.width, style.height) = (Size::Auto, Size::Auto);
-                    (style.min_width, style.min_height) = (Size::Auto, Size::Auto);
-                    (style.max_width, style.max_height) = (Size::Auto, Size::Auto);
-                    (style.opacity, style.blend_mode) = (1.0, Default::default());
-                    (style.filters, style.mask, style.clip_path) = (None, None, None);
-                });
+                let style = foreign_style(style);
                 found.push(Rc::new(self.container(Source::Element(node), &style)));
             }
             // What is in one has its own boxes.

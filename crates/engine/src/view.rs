@@ -17,12 +17,13 @@ use crate::scroll::{Gesture, Link, Offsets, Tree, clamp};
 use crate::sheets::{LoadedSheet, Sheets};
 use crate::svg_queries;
 use crate::timing::{Stage, measure};
-use crate::vector::{Instances, Surroundings};
+use crate::vector::{Instances, Kind, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
     Alignment, BlobLoader, ChoiceRequest, Connect, Dialog, Embedder, FileRequest, FontState, Loader,
-    Navigation, NewTab, Picture as PictureState, PictureSource, Post, Rect, Region, Request, Response,
-    ScriptSheet, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab, Tell,
+    Navigation, NewTab, Picture as PictureState, PictureSource, Pixels, Post, Rect, Region, Request,
+    Response, ScriptSheet, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab,
+    Tell,
 };
 use spook_css::font::FontFace;
 use spook_css::scroll::Overscroll;
@@ -887,6 +888,7 @@ impl View {
             instances: &self.instances,
             fonts: &self.fonts,
             pictures: &find,
+            kind: Kind::Page,
         };
         run(&Scene::new(document, detached.unwrap_or(styles.map()), &self.fonts, &host), &find)
     }
@@ -1980,13 +1982,18 @@ impl Embedder for View {
         self.fonts.clone()
     }
 
-    fn pixels(&self, source: &PictureSource) -> Option<(surface::Picture, bool)> {
-        match self.images.borrow_mut().get(source) {
-            Status::Loaded(Image::Bitmap(bitmap), is_shared) => {
-                Some((surface::Picture::of(&bitmap), is_shared))
+    fn pixels(&self, source: &PictureSource, scale: &dyn Fn([f64; 2]) -> f64) -> Option<Pixels> {
+        let Status::Loaded(image, is_shared) = self.images.borrow_mut().get(source) else { return None };
+        let (picture, size) = match &image {
+            Image::Bitmap(bitmap) => {
+                let picture = surface::Picture::of(bitmap);
+                let size = picture.size().map(f64::from);
+                (picture, size)
             }
-            _ => None,
-        }
+            Image::Vector(vector) => vector.pixels(scale)?,
+            Image::Surface(_) => return None,
+        };
+        Some(Pixels { picture, size, is_shared })
     }
 
     fn show_surface(&self, node: NodeId, surface: &SharedSurface) {

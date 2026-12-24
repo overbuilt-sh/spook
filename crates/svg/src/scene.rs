@@ -22,11 +22,23 @@ pub trait Host {
     /// The size of the picture that an `<image>` shows, once it has loaded.
     fn picture_size(&self, node: NodeId) -> Option<[f32; 2]>;
 
+    /// In which directions the picture has no size of its own and no shape that
+    /// would give it one, so that it fills its area.
+    fn picture_fills(&self, node: NodeId) -> [bool; 2];
+
     fn draw_picture(&self, node: NodeId, area: Area, out: &mut Vec<DisplayItem>);
 
     /// Draws one layer of a mask, which is placed in `origin` and fills `clip`.
     /// Returns whether its picture is there.
     fn draw_layer(&self, layer: &Layer, origin: Area, clip: Area, out: &mut Vec<DisplayItem>) -> bool;
+
+    /// Whether the boxes in a `<foreignObject>` with these styles come later, in
+    /// place of a [`DisplayItem::Embedded`].
+    fn adds_boxes(&self, styles: &StyleMap) -> bool;
+
+    /// Draws the boxes in a `<foreignObject>` of a scene, whose corner is where
+    /// coordinates start.
+    fn draw_boxes(&self, scene: &Scene, node: NodeId, size: [f32; 2], out: &mut Vec<DisplayItem>);
 
     /// Calls `run` with an element of another document, once that has loaded.
     /// Without a fragment in the address, it is the root element.

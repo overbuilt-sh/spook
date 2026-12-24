@@ -55,6 +55,7 @@ impl Loaded {
         let root = document.children(document.root()).find(|n| document.element(*n).is_some())?;
         Some((Self::Vector(document.into(), root, HashMap::new()), true))
     }
+
     fn read(response: &Response, is_named_vector: bool) -> Option<(Self, bool)> {
         let is_shared = response.kind != ResponseKind::Opaque;
         if response.status >= 400 {
@@ -115,6 +116,13 @@ impl Loaded {
 }
 
 impl Image {
+    /// Reads a picture from a `data:` address.
+    pub fn from_data(address: &str, fonts: &Rc<Fonts>) -> Option<Self> {
+        let url = Url::parse(address.trim()).ok().filter(|url| url.scheme() == "data")?;
+        let loaded = Loaded::decode(&spook_net::read_data(&url).ok()?, false, 1)?;
+        Some(loaded.finish(None, url.fragment().unwrap_or(""), fonts))
+    }
+
     pub fn natural_size(&self) -> Natural {
         match self {
             Self::Bitmap(bitmap) => Natural::exact(bitmap.width(), bitmap.height()),

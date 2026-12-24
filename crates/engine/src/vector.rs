@@ -3,13 +3,14 @@
 
 use crate::backgrounds;
 use crate::images::{Image, source};
-use crate::paint::Pictures;
+use crate::paint::{self, Pictures};
+use crate::scroll::Tree;
 use crate::sheets;
 use spook_css::background::Layer;
-use spook_css::{ComputedStyle, StyleEngine, StyleInput, StyleMap, Styles, Viewport};
+use spook_css::{ComputedStyle, CounterStyles, StyleEngine, StyleInput, StyleMap, Styles, Viewport};
 use spook_dom::{Attribute, Document, Interaction, NodeId};
-use spook_graphics::DisplayItem;
-use spook_layout::{Natural, Picture, Rect, svg_size};
+use spook_graphics::{DisplayItem, DisplayList, Rasterizer, surface};
+use spook_layout::{Natural, Picture, Rect, Sources, layout, svg_size};
 use spook_net::Url;
 use spook_svg::smil::{Around, Next, Timeline};
 use spook_svg::{Area, Fragment, Host, IDENTITY, Matrix, Scene, Side, fit, invert, multiply, view_box};
@@ -26,9 +27,15 @@ pub struct Instances {
     /// By the `<use>` element, what it refers to and the address of its style,
     /// which has to exist for as long.
     known: RefCell<HashMap<(NodeId, NodeId, *const ComputedStyle), Instance>>,
+    /// What the boxes in `<foreignObject>` elements look like, by the address of
+    /// their styles and by their size.
+    boxes: RefCell<HashMap<BoxesKey, Rc<[DisplayItem]>>>,
+    /// Those that are being drawn. With `<use>` they could be in themselves.
+    open: RefCell<Vec<NodeId>>,
 }
 
 type Instance = (Rc<ComputedStyle>, Rc<StyleMap>);
+type BoxesKey = (NodeId, *const StyleMap, [u32; 2]);
 
 /// More are thrown away.
 const MAX_INSTANCES: usize = 10_000;
@@ -37,6 +44,7 @@ impl Instances {
     /// To be called when any style may be another one.
     pub fn clear(&self) {
         self.known.borrow_mut().clear();
+        self.boxes.borrow_mut().clear();
     }
 
     fn get(
@@ -57,6 +65,7 @@ impl Instances {
         let mut known = self.known.borrow_mut();
         if known.len() >= MAX_INSTANCES {
             known.clear();
+            self.boxes.borrow_mut().clear();
         }
         known.insert(key, (parent.clone(), styles.clone()));
         styles
@@ -70,6 +79,18 @@ pub struct Surroundings<'a> {
     pub instances: &'a Instances,
     pub fonts: &'a Fonts,
     pub pictures: Pictures<'a>,
+    pub kind: Kind,
+}
+
+/// What kind of document SVG elements are in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The boxes in `<foreignObject>` elements are part of its layout.
+    Page,
+    /// Nothing in it changes by itself.
+    Picture,
+    /// One that others show parts of, with pictures that can still load.
+    Lent,
 }
 
 impl Host for Surroundings<'_> {
@@ -86,6 +107,13 @@ impl Host for Surroundings<'_> {
             (None, Some(height)) => [height * ratio, height],
             (None, None) => [300.0, 300.0 / ratio],
         })
+    }
+
+    fn picture_fills(&self, node: NodeId) -> [bool; 2] {
+        let natural = (self.pictures)(Picture::Element(node)).map(|image| image.natural_size());
+        natural
+            .filter(|natural| natural.ratio.is_none())
+            .map_or([false; 2], |Natural { width, height, .. }| [width.is_none(), height.is_none()])
     }
 
     fn draw_picture(&self, node: NodeId, area: Area, out: &mut Vec<DisplayItem>) {
@@ -106,6 +134,28 @@ impl Host for Surroundings<'_> {
         }
     }
 
+    fn adds_boxes(&self, styles: &StyleMap) -> bool {
+        self.kind == Kind::Page && std::ptr::eq(styles, self.styles.map())
+    }
+
+    fn draw_boxes(&self, scene: &Scene, node: NodeId, size: [f32; 2], out: &mut Vec<DisplayItem>) {
+        let key = (node, std::ptr::from_ref(scene.styles), size.map(f32::to_bits));
+        if let Some(known) = self.instances.boxes.borrow().get(&key) {
+            out.extend_from_slice(known);
+            return;
+        }
+        if self.instances.open.borrow().contains(&node) {
+            return;
+        }
+        self.instances.open.borrow_mut().push(node);
+        let items = self.boxes(scene, node, size);
+        self.instances.open.borrow_mut().pop();
+        out.extend_from_slice(&items);
+        if self.kind == Kind::Picture {
+            self.instances.boxes.borrow_mut().insert(key, items);
+        }
+    }
+
     fn external(&self, address: &str, run: &mut dyn FnMut(&Scene, NodeId)) {
         let (address, fragment) = match address.split_once('#') {
             Some((address, fragment)) => (address, Some(fragment)),
@@ -114,6 +164,31 @@ impl Host for Surroundings<'_> {
         if let Some(Image::Vector(vector)) = (self.pictures)(Picture::Document(address.trim())) {
             vector.lend(fragment, self.pictures, run);
         }
+    }
+}
+
+impl Surroundings<'_> {
+    /// Lays out what is in a `<foreignObject>` and draws it.
+    fn boxes(&self, scene: &Scene, node: NodeId, [width, height]: [f32; 2]) -> Rc<[DisplayItem]> {
+        let viewport = Viewport { width, height, dark: false, is_print: false };
+        let sources = Sources {
+            shaper: self.fonts,
+            pictures: &|picture| (self.pictures)(picture).as_ref().map(Image::natural_size),
+            foreign: &|node, size| scene.foreign(node, size),
+            draw: &|picture| backgrounds::opacity(picture, self.pictures, self.fonts),
+        };
+        let counters = CounterStyles::default();
+        let tree = layout(self.document, node, scene.styles, &counters, viewport, sources);
+        let movers = Tree::new(self.document, &tree, viewport);
+        let source = paint::Source { tree: &tree, movers: &movers, finds: None };
+        let painting = paint::paint(self.document, source, viewport, self.pictures, self.fonts, scene);
+        let items = painting.list.items.iter().filter_map(|item| match item {
+            // There are no documents in pictures, and no window either.
+            DisplayItem::Embedded(..) => None,
+            DisplayItem::PushFixed => Some(DisplayItem::PushTransform(IDENTITY)),
+            item => Some(item.clone()),
+        });
+        items.collect()
     }
 }
 
@@ -135,6 +210,10 @@ pub struct Vector {
     fragment: Fragment,
     /// The pictures in it, by address.
     pictures: HashMap<String, Image>,
+    /// Those that style sheets have in them.
+    data: RefCell<HashMap<String, Option<Image>>>,
+    /// What was drawn into canvases last.
+    drawn: RefCell<Vec<surface::Picture>>,
     /// By the size that media queries see.
     styled: RefCell<Vec<Styled>>,
 }
@@ -184,6 +263,8 @@ impl Vector {
             fonts,
             fragment,
             pictures,
+            data: RefCell::default(),
+            drawn: RefCell::default(),
             styled,
         };
         new.advance();
@@ -215,6 +296,7 @@ impl Vector {
                 self.update(&document, *size, styles);
                 instances.clear();
             }
+            self.drawn.borrow_mut().clear();
         }
         (is_new, timeline.next())
     }
@@ -258,11 +340,21 @@ impl Vector {
                 let own = self.pictures.get(address).cloned();
                 own.or_else(|| outer?(Picture::Address(resolve(address)?.as_str())))
             }
+            Picture::Address(address) | Picture::Shared(address) if is_data(address) => {
+                let known = self.data.borrow().get(address).cloned();
+                known.unwrap_or_else(|| {
+                    let picture = Image::from_data(address, &self.fonts);
+                    self.data.borrow_mut().insert(address.to_owned(), picture.clone());
+                    picture
+                })
+            }
             Picture::Address(address) => outer?(Picture::Address(resolve(address)?.as_str())),
             Picture::Shared(address) => outer?(Picture::Shared(resolve(address)?.as_str())),
             Picture::Document(address) => outer?(Picture::Document(resolve(address)?.as_str())),
         };
-        let host = Surroundings { document, styles, instances, fonts: &self.fonts, pictures: &pictures };
+        let kind = if outer.is_some() { Kind::Lent } else { Kind::Picture };
+        let host =
+            Surroundings { document, styles, instances, fonts: &self.fonts, pictures: &pictures, kind };
         run(&Scene::new(document, styles.map(), &self.fonts, &host))
     }
 
@@ -291,6 +383,47 @@ impl Vector {
         // Many are off by a rounding error of the program that wrote them.
         let even = |n: f32| if (n - n.round()).abs() < 1e-3 { n.round() } else { n };
         Natural { width: size.width.map(even), height: size.height.map(even), ..size }
+    }
+
+    /// Its pixels when it is drawn this much larger than it is, and its size.
+    pub fn pixels(&self, scale: &dyn Fn([f64; 2]) -> f64) -> Option<(surface::Picture, [f64; 2])> {
+        const MAX_SIDE: f64 = 8192.0;
+        const MAX_KEPT: usize = 8;
+        let natural = self.natural_size();
+        let ratio = natural.ratio.unwrap_or(2.0);
+        let size = match (natural.width, natural.height) {
+            (Some(width), Some(height)) => [width, height],
+            (Some(width), None) => [width, width / ratio],
+            (None, Some(height)) => [height * ratio, height],
+            (None, None) => [(150.0 * ratio).min(300.0), (300.0 / ratio).min(150.0)],
+        };
+        let size = size.map(|side| f64::from(side.round()));
+        if size.iter().any(|side| *side < 1.0) {
+            return None;
+        }
+        let most = MAX_SIDE / size[0].max(size[1]);
+        // Steps, so that growing slowly does not draw it anew every time.
+        let scale = scale(size).max(0.01);
+        let scale = if scale == 1.0 { 1.0 } else { (scale * 8.0).ceil() / 8.0 };
+        let scale = if scale.is_finite() { scale.min(most) } else { 1.0 };
+        let [width, height] = size.map(|side| (side * scale).round().max(1.0) as u32);
+        let mut drawn = self.drawn.borrow_mut();
+        if let Some(known) = drawn.iter().find(|picture| picture.size() == [width, height]) {
+            return Some((known.clone(), size));
+        }
+        let mut list = DisplayList::default();
+        self.draw([0.0, 0.0, size[0] as f32, size[1] as f32], &mut list.items);
+        let [across, down] = [f64::from(width) / size[0], f64::from(height) / size[1]].map(|n| n as f32);
+        list.items.insert(0, DisplayItem::PushTransform([across, 0.0, 0.0, down, 0.0, 0.0]));
+        list.items.push(DisplayItem::Pop);
+        list.finish();
+        let bitmap = Rasterizer::new(self.fonts.glyphs()).picture(&list, width, height)?;
+        let picture = surface::Picture::of(&bitmap);
+        if drawn.len() >= MAX_KEPT {
+            drawn.remove(0);
+        }
+        drawn.push(picture.clone());
+        Some((picture, size))
     }
 
     /// The size that one without a `viewBox` is laid out for before it is made
@@ -378,6 +511,10 @@ impl Vector {
         out.extend((0..pushed).map(|_| DisplayItem::Pop));
         out.push(DisplayItem::Pop);
     }
+}
+
+fn is_data(address: &str) -> bool {
+    address.trim_start().get(..5).is_some_and(|start| start.eq_ignore_ascii_case("data:"))
 }
 
 impl Around for Vector {

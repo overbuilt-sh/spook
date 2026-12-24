@@ -161,7 +161,7 @@ pub fn create(cx: &mut Cx) -> JsResult {
             // A broken picture must not take everything down with it.
             let decode = || spook_graphics::Bitmap::decode(&blob.bytes);
             let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode)).unwrap_or(None);
-            let source = decoded.map(|bitmap| Source { picture: Picture::of(&bitmap), is_clean: true });
+            let source = decoded.map(|bitmap| Source::new(Picture::of(&bitmap), true));
             settle(cx, values[0], &plan, source);
         });
         return Ok(promise.into());
@@ -170,7 +170,7 @@ pub fn create(cx: &mut Cx) -> JsResult {
         if bytes.is_empty() {
             return cx.throw("InvalidStateError", "The data were sent elsewhere");
         }
-        Picture::from_rgba(width, height, &bytes).map(|picture| Source { picture, is_clean: true })
+        Picture::from_rgba(width, height, &bytes).map(|picture| Source::new(picture, true))
     } else {
         source(cx, value)?
     };
@@ -183,7 +183,7 @@ pub fn create(cx: &mut Cx) -> JsResult {
 
 fn settle(cx: &mut Cx, promise: Value, plan: &Plan, source: Option<Source>) {
     let Value::Object(promise) = promise else { return };
-    let bitmap = source.and_then(|Source { picture, is_clean }| {
+    let bitmap = source.and_then(|Source { picture, is_clean, .. }| {
         plan.apply(picture).map(|picture| Bitmap { picture, is_clean })
     });
     let result = match bitmap.map(|bitmap| object(cx, bitmap)) {

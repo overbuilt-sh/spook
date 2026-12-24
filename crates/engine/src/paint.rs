@@ -110,9 +110,10 @@ pub fn paint(
     let is_body = |f: &&Fragment| f.node.and_then(|n| document.element(n)).is_some_and(|e| e.name == "body");
     let has_background = |f: &&Fragment| f.style.background_color.a > 0 || f.style.background.is_visible();
     let can_share = |body: &&Fragment| !body.style.is_contained() && !root.style.is_contained();
-    let source = Some(root)
-        .filter(has_background)
-        .or_else(|| root.children.iter().find(is_body).filter(has_background).filter(can_share));
+    let is_page = root.node.and_then(|n| document.element(n)).is_none_or(|e| e.name != "foreignObject");
+    let source = Some(root).filter(has_background).or_else(|| {
+        root.children.iter().find(is_body).filter(has_background).filter(can_share).filter(|_| is_page)
+    });
     let [canvas_color, _] = canvas(root.style.dark);
     let own = source.map_or(Color::TRANSPARENT, |source| source.style.background_color);
     let page_color = own.over(canvas_color);
