@@ -2,7 +2,7 @@
 
 use crate::pages::{State, TabId};
 use crate::ui::Screen;
-use spook_engine::{Url, Visit};
+use spook_engine::{Tell, Url, Visit};
 use std::time::Instant;
 
 pub struct Tab {
@@ -28,6 +28,10 @@ pub struct Tab {
     pub noted: Option<Url>,
     pub is_typed: bool,
     pub icon_name: Option<String>,
+    /// Who waits for what is in the clipboard, and since when the user sees
+    /// the question about that.
+    pub pastes: Vec<Tell>,
+    pub paste_asked: Option<Instant>,
     /// The user does not want to tell the server who they are.
     pub refuses_sign_in: bool,
 }
@@ -48,6 +52,8 @@ impl Tab {
             noted: None,
             is_typed: false,
             icon_name: None,
+            pastes: Vec::new(),
+            paste_asked: None,
             refuses_sign_in: false,
         }
     }

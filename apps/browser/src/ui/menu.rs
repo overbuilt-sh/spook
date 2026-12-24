@@ -119,13 +119,13 @@ impl Menu {
             .off .keys{color:var(--off)}\
             .label{flex:1}\
             .name{color:var(--dim);font-size:12px;font-weight:600}\
-            .line{height:1px;margin:4px 10px;background:var(--line)}";
+            .between{height:1px;margin:4px 10px;background:var(--line)}";
         let mut html = theme.head(STYLE) + "<div class=menu>";
         for (index, item) in self.items.iter().enumerate() {
             let (label, command, is_enabled) = match item {
                 Item::Entry { label, command, is_enabled } => (label, command, is_enabled),
                 Item::Line => {
-                    html += "<div class=line></div>";
+                    html += "<div class=between></div>";
                     continue;
                 }
                 Item::Heading(name) => {

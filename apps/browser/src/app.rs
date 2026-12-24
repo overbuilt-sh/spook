@@ -255,6 +255,11 @@ impl App {
                     Err(arboard::Error::ContentNotAvailable) => {}
                     Err(error) => eprintln!("could not paste: {error}"),
                 },
+                Effect::GiveClipboard(tab) => {
+                    let text = arboard::Clipboard::new().and_then(|mut c| c.get_text());
+                    // Anything else in it is no text.
+                    browser.give_clipboard(tab, Some(text.unwrap_or_default()));
+                }
                 Effect::Drag => {
                     if let Err(error) = window.drag_window() {
                         eprintln!("could not move the window: {error}");

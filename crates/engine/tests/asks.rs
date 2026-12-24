@@ -333,3 +333,30 @@ fn scripts_copy_text_after_a_click() {
     assert_eq!(copy(&mut page, "getSelection().selectAllChildren(p)").as_deref(), Some("Some words"));
     assert_eq!(copy(&mut page, "t.focus(); t.setSelectionRange(2, 8)").as_deref(), Some("secret"));
 }
+
+#[test]
+fn scripts_read_the_clipboard_if_the_host_lets_them() {
+    let mut page = Page::new(300.0, 200.0);
+    let html = "<script>said = ''; read = () => navigator.clipboard.readText()\
+                .then(text => said += text + ' ', error => said += error.name + ' ')</script>";
+    page.load_html(html, parse_address("http://localhost/"));
+    page.wait();
+    page.evaluate("read()").unwrap();
+    assert!(page.clipboard_requests().is_empty());
+    page.mouse_pressed(9.0, 9.0, 0, Modifiers::default());
+    page.evaluate("read(); read()").unwrap();
+    let mut requests = page.clipboard_requests();
+    assert_eq!(requests.len(), 2);
+    requests.pop().unwrap()(None);
+    // The answer can come from any thread.
+    let tell = requests.pop().unwrap();
+    std::thread::spawn(move || tell(Some("words".into()))).join().unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("said").unwrap(), "NotAllowedError NotAllowedError words ");
+    page.evaluate(
+        "said = ''; for (const name of ['clipboard-read', 'camera', 'odd']) navigator.permissions\
+        .query({name}).then(status => said += status.state + ' ', error => said += error.name)",
+    )
+    .unwrap();
+    assert_eq!(page.evaluate("said").unwrap(), "prompt denied TypeError");
+}

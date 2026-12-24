@@ -52,7 +52,7 @@ pub use downloads::Download;
 pub use page::{Asker, Context, Failure, FailureKind, Finding, Page, Picture, SignIn, Visit, Waker, Wish};
 pub use site_data::SiteData;
 pub use spook_bindings::input::{Key, Modifiers};
-pub use spook_bindings::{Choice, ChoiceRequest, ChosenFile, Dialog, FileRequest, NewTab, Region};
+pub use spook_bindings::{Choice, ChoiceRequest, ChosenFile, Dialog, FileRequest, NewTab, Region, Tell};
 pub use spook_css::MouseCursor;
 pub use spook_dom::NodeId;
 pub use spook_graphics::{Rasterizer, Scene};

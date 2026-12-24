@@ -91,6 +91,10 @@ pub enum Command {
     ForgetSite(Option<String>),
     /// Answers the question that is in front of the page.
     Answer(bool),
+    /// Never lets the site of the page read the clipboard.
+    NeverPaste,
+    /// Forgets what the user said about a site, by its origin.
+    ForgetPermissions(String),
     /// Has the page ask nothing anymore.
     BlockDialogs,
     /// Chooses an option of a page.

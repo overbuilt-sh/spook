@@ -31,7 +31,7 @@ mod library;
 mod menus;
 mod typing;
 
-pub use asking::Exit;
+pub use asking::{CLIPBOARD, Exit};
 use asking::{Closing, Sheet};
 use finding::Find;
 use library::Library;
@@ -130,6 +130,8 @@ pub enum Effect {
     FullScreen,
     Copy(String),
     Paste,
+    /// Tells the page in a tab what is in the clipboard.
+    GiveClipboard(TabId),
     /// The window follows the mouse, or fills the screen after a double click.
     Drag,
     Maximize,
@@ -231,6 +233,8 @@ pub struct Browser {
     /// password.
     answer: String,
     login: (String, String),
+    /// What sites may do in a private window, by origin.
+    permits: BTreeMap<String, bool>,
     closing: Option<Closing>,
     /// The question that was drawn last.
     asked: Option<u64>,
@@ -283,6 +287,7 @@ impl Browser {
             last_find: String::new(),
             answer: String::new(),
             login: Default::default(),
+            permits: BTreeMap::new(),
             closing: None,
             asked: None,
             notice: None,
@@ -452,6 +457,7 @@ impl Browser {
                     }
                     if state.url != tab.state.url {
                         tab.blocked.clear();
+                        tab.pastes.clear();
                     }
                     wants_name = state.sign_in.is_some() && state.sign_in != tab.state.sign_in;
                     tab.refuses_sign_in &= !wants_name;
@@ -513,6 +519,9 @@ impl Browser {
             }
             // Only what the user looks at can put something there.
             News::Copies(id, text) if self.tabs.active().id == id => self.effects.push(Effect::Copy(text)),
+            News::WantsClipboard(id, site, tell) if self.tabs.get(id).is_some() => {
+                self.take_clipboard_request(id, &site, tell);
+            }
             News::WantsChoice(id, request) if self.tabs.get(id).is_some() => self.open_choices(id, request),
             News::Download(id, download) if self.tabs.get(id).is_some() => self.save_file(id, download),
             News::Found(id, finding) if self.tabs.get(id).is_some() => {
@@ -1476,6 +1485,7 @@ impl Browser {
         };
         match command {
             Command::Answer(is_yes) => self.answer(is_yes),
+            Command::NeverPaste => self.never_paste(),
             Command::BlockDialogs => self.shared.pages.answer(Answer::Block),
             Command::Pick(tab, option) => self.send(Order::Pick(tab, option)),
             Command::Download(url) => self.send(Order::Download(self.tabs.active().id, url)),

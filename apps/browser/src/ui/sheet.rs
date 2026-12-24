@@ -33,7 +33,7 @@ const STYLE: &str = "\
     .end{gap:8px;margin-top:16px}\
     .space{flex:1}\
     .button{min-width:72px}\
-    .button.quiet{border-color:var(--pane);color:var(--soft);padding:0 8px;margin-left:-8px}\
+    .button.quiet{min-width:0;border-color:var(--pane);color:var(--soft);padding:0 8px;margin-left:-8px}\
     .button.quiet:hover{border-color:var(--field)}";
 
 pub fn html(out: &mut Html, theme: Theme, look: &Look) {

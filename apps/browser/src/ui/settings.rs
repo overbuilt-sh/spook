@@ -1,7 +1,7 @@
 //! The page for what the user can choose.
 
 use super::{Html, Theme, icon, icons, library::LIST};
-use crate::browser::Field;
+use crate::browser::{CLIPBOARD, Field};
 use crate::commands::Command;
 use crate::settings::{Appearance, Settings};
 use spook_engine::SiteData;
@@ -128,8 +128,28 @@ pub fn html(out: &mut Html, theme: Theme, look: &Look) {
     if !sites.is_empty() {
         write_sites(out, sites, query);
     }
+    write_permissions(out, settings);
     out.add("<div class=about>Spook ").add(env!("CARGO_PKG_VERSION"));
     out.add(" is an experiment. Please do not trust it with passwords that matter to you yet.</div></div>");
+}
+
+/// What the user said when sites asked for something.
+fn write_permissions(out: &mut Html, settings: &Settings) {
+    if settings.permissions.is_empty() {
+        return;
+    }
+    out.add("<h2>Permissions</h2><div class=list>");
+    for (site, given) in &settings.permissions {
+        let told = |(name, may): (&String, &bool)| {
+            let what = if name == CLIPBOARD { "read the clipboard" } else { name };
+            format!("{} {what}", if *may { "can" } else { "cannot" })
+        };
+        let told: Vec<String> = given.iter().map(told).collect();
+        out.add("<div class='row item'><div class='title cut'>").say(site);
+        out.add("</div><div class='site cut'>").say(&told.join(", ")).end();
+        out.icon(icons::CROSS, Command::ForgetPermissions(site.clone())).end();
+    }
+    out.end();
 }
 
 fn write_sites(out: &mut Html, sites: &[SiteData], query: &str) {

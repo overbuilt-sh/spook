@@ -4,7 +4,7 @@ use super::{NavigationKind, Page, navigation_to};
 use crate::downloads::{self, Download};
 use crate::network::{Network, Signal, lock};
 use spook_bindings::{
-    ChoiceRequest, ChosenFile, Dialog, FileRequest, give_files, may_object, objects, pick_choice,
+    ChoiceRequest, ChosenFile, Dialog, FileRequest, Tell, give_files, may_object, objects, pick_choice,
 };
 use spook_dom::NodeId;
 use spook_net::{Request, Response, Url};
@@ -22,6 +22,8 @@ pub struct Asks {
     pub saves_files: Cell<bool>,
     pub files: RefCell<Option<FileRequest>>,
     pub choices: RefCell<Option<ChoiceRequest>>,
+    /// Who wants to know what is in the clipboard.
+    pub pastes: RefCell<Vec<Tell>>,
     /// Text for the clipboard.
     pub copied: RefCell<Option<String>>,
     /// Also filled by other threads.
@@ -130,6 +132,13 @@ impl Page {
             give_files(&mut scripts.vm, &scripts.world, node, files);
             self.after_scripts();
         }
+    }
+
+    /// The scripts that want to read the clipboard since the last call. Their
+    /// site is that of the page. They wait until they are told what is in it,
+    /// or nothing if the user minds.
+    pub fn clipboard_requests(&mut self) -> Vec<Tell> {
+        self.tabs.asks.pastes.take()
     }
 
     /// What a script put into the clipboard since the last call.

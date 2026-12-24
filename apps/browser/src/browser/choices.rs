@@ -88,6 +88,10 @@ impl Browser {
                 self.send(Order::ForgetSite(self.is_private, site));
                 self.ask_for_sites();
             }
+            Command::ForgetPermissions(site) => {
+                self.permits.remove(&site);
+                self.choose(|settings| _ = settings.permissions.remove(&site));
+            }
             _ => {}
         }
     }

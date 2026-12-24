@@ -1,6 +1,7 @@
 //! What the engine around the document provides.
 
 use crate::html::choices::ChoiceRequest;
+use crate::html::clipboard::Tell;
 use crate::html::files::FileRequest;
 use crate::html::storage::{SessionAreas, StorageArea};
 use crate::html::tabs::Tab;
@@ -288,6 +289,11 @@ pub trait Embedder {
 
     /// Puts text into the clipboard of the system.
     fn copy(&self, _text: String) {}
+
+    /// Tells what is in the clipboard, or nothing if the user minds that.
+    fn read_clipboard(&self, tell: Tell) {
+        tell(None);
+    }
 
     /// Shows the options of a `<select>`.
     fn show_choices(&self, _: ChoiceRequest) {}

@@ -9,7 +9,7 @@ use crate::frames::{Frames, Next};
 use crate::painter::{self, Job, Shot};
 use spook_engine::{
     ChoiceRequest, ChosenFile, Context, Dialog, Download, Failure, FileRequest, Finding, Key, Modifiers,
-    MouseCursor, NodeId, Page, Picture, Region, SignIn, SiteData, Url, Visit, Wish,
+    MouseCursor, NodeId, Page, Picture, Region, SignIn, SiteData, Tell, Url, Visit, Wish,
 };
 use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -203,6 +203,8 @@ pub enum News {
     WantsFiles(TabId, FileRequest),
     /// A script puts text into the clipboard.
     Copies(TabId, String),
+    /// A script of this page wants to read the clipboard.
+    WantsClipboard(TabId, Url, Tell),
     /// A control of the page wants to show its options.
     WantsChoice(TabId, ChoiceRequest),
     /// A file to save, or why there is none.
@@ -793,10 +795,16 @@ impl Host {
                 if let Some(ChoiceRequest { area, .. }) = &mut choices {
                     *area = area.map(|length| length * tab.zoom);
                 }
-                (opened, blocked, tab.page.wishes(), request, choices, tab.page.copied(), files)
+                let site = tab.page.url().cloned();
+                let pastes = tab.page.clipboard_requests().into_iter().zip(std::iter::repeat(site));
+                let pastes: Vec<_> = pastes.filter_map(|(tell, site)| Some((site?, tell))).collect();
+                (opened, blocked, tab.page.wishes(), request, choices, (tab.page.copied(), pastes), files)
             });
-            let Some((opened, blocked, wishes, request, choices, copied, files)) = found else { continue };
+            let Some((opened, blocked, wishes, request, choices, (copied, pastes), files)) = found else {
+                continue;
+            };
             news.extend(copied.map(|text| News::Copies(opener, text)));
+            news.extend(pastes.into_iter().map(|(site, tell)| News::WantsClipboard(opener, site, tell)));
             news.extend(choices.map(|request| News::WantsChoice(opener, request)));
             news.extend(request.map(|request| News::WantsFiles(opener, request)));
             news.extend(files.into_iter().map(|file| News::Download(opener, file)));

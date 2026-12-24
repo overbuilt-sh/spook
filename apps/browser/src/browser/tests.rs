@@ -432,8 +432,12 @@ fn pictures() {
                 let (w, h) = ((width * scale) as u32, (height * scale) as u32);
                 let mut pixels = vec![0; w as usize * h as usize * 4];
                 browser.await_frame();
-                let end = Instant::now() + Duration::from_millis(80);
-                until(browser, |_| Instant::now() > end);
+                // Frames only follow once the window has used the last one.
+                for _ in 0..3 {
+                    browser.draw(&mut pixels, w, h);
+                    let end = Instant::now() + Duration::from_millis(40);
+                    until(browser, |_| Instant::now() > end);
+                }
                 browser.draw(&mut pixels, w, h);
                 let theme = if theme.is_dark() { "dark" } else { "light" };
                 let file = directory.join(format!("{name}-{width}x{height}@{scale}-{theme}.png"));
@@ -513,7 +517,10 @@ fn pictures() {
             .map(|(site, cookies, bytes)| SiteData { site: site.into(), cookies, bytes })
             .into(),
     );
-    save(&mut browser, "settings", &[(1100.0, 900.0, 2.0), (460.0, 420.0, 1.0)]);
+    let permissions = [("https://docs.example.com", true), ("https://news.example", false)];
+    let permissions = permissions.map(|(site, may)| (site.to_owned(), [(CLIPBOARD.to_owned(), may)].into()));
+    browser.shared.settings.borrow_mut().permissions = permissions.into();
+    save(&mut browser, "settings", &[(1100.0, 980.0, 2.0), (460.0, 420.0, 1.0)]);
     browser.run(Command::Screen(Screen::Bookmarks));
     browser.say("3 bookmarks were imported".into());
     save(&mut browser, "bookmarks", &usual);
@@ -561,6 +568,12 @@ fn pictures() {
     until(&mut browser, |browser| browser.menu.is_some());
     save(&mut browser, "select", &[(1100.0, 720.0, 2.0), (460.0, 320.0, 1.0)]);
     browser.menu = None;
+    browser.navigate(pasting_server());
+    until(&mut browser, |browser| browser.tabs.active().title() == "0");
+    click_page(&mut browser);
+    until(&mut browser, is_asked);
+    save(&mut browser, "clipboard", &[(1100.0, 720.0, 2.0), (460.0, 420.0, 1.0)]);
+    browser.run(Command::NeverPaste);
     browser.navigate(locked_server());
     until(&mut browser, is_asked);
     save(&mut browser, "sign-in", &usual);
@@ -1084,4 +1097,55 @@ fn options_of_pages_are_chosen_from_a_menu() {
     browser.key_pressed(&key("ArrowUp"), None);
     browser.key_pressed(&key("Enter"), None);
     until(&mut browser, |browser| browser.tabs.active().title() == "Option 78");
+}
+
+/// A page that wants to read the clipboard with every click.
+fn pasting_server() -> Url {
+    let script =
+        "navigator.clipboard.readText().then(text => document.title = text, () => document.title += 0)";
+    server(move |_| {
+        answer("200 OK", &format!("<title>0</title><button {BUTTON} onclick='{script}'>Paste</button>"))
+    })
+}
+
+#[test]
+fn sites_read_the_clipboard_only_if_the_user_agrees() {
+    let mut browser = browser();
+    browser.navigate(pasting_server());
+    let title = |title: &'static str| move |browser: &Browser| browser.tabs.active().title() == title;
+    until(&mut browser, title("0"));
+    let permissions = |browser: &Browser| browser.shared.settings.borrow().permissions.clone();
+    click_page(&mut browser);
+    until(&mut browser, is_asked);
+    // Nobody read this yet.
+    browser.key_pressed(&key("Enter"), None);
+    assert!(is_asked(&browser) && browser.effects.is_empty());
+    browser.key_pressed(&key("Escape"), None);
+    until(&mut browser, title("00"));
+    assert!(permissions(&browser).is_empty());
+
+    click_page(&mut browser);
+    until(&mut browser, is_asked);
+    std::thread::sleep(Duration::from_millis(600));
+    choose(&mut browser, &Command::Answer(true));
+    let id = browser.tabs.active().id;
+    assert!(browser.effects.contains(&Effect::GiveClipboard(id)));
+    browser.give_clipboard(id, Some("copied".into()));
+    until(&mut browser, title("copied"));
+
+    // It is only asked once, until the user takes it back.
+    browser.effects.clear();
+    click_page(&mut browser);
+    until(&mut browser, |browser| browser.effects.contains(&Effect::GiveClipboard(id)));
+    browser.give_clipboard(id, Some("again".into()));
+    until(&mut browser, title("again"));
+    let site = permissions(&browser).into_keys().next().unwrap();
+    browser.run(Command::ForgetPermissions(site));
+    click_page(&mut browser);
+    until(&mut browser, is_asked);
+    choose(&mut browser, &Command::NeverPaste);
+    until(&mut browser, title("again0"));
+    click_page(&mut browser);
+    until(&mut browser, title("again00"));
+    assert!(!is_asked(&browser));
 }

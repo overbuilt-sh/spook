@@ -21,7 +21,7 @@ use crate::web_fonts::WebFonts;
 use spook_bindings::{
     Alignment, BlobLoader, ChoiceRequest, Connect, Dialog, Embedder, FileRequest, FontState, Loader,
     Navigation, NewTab, Picture as PictureState, PictureSource, Post, Rect, Region, Request, Response,
-    ScriptSheet, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab,
+    ScriptSheet, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab, Tell,
 };
 use spook_css::font::FontFace;
 use spook_css::scroll::Overscroll;
@@ -1527,6 +1527,11 @@ impl Embedder for View {
 
     fn copy(&self, text: String) {
         self.tabs.asks.copied.replace(Some(text));
+        self.signal.wake();
+    }
+
+    fn read_clipboard(&self, tell: Tell) {
+        self.tabs.asks.pastes.borrow_mut().push(tell);
         self.signal.wake();
     }
 

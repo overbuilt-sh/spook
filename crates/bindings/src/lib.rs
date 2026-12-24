@@ -37,6 +37,7 @@ pub use embedder::{
 pub use embedder::{Dialog, NewTab};
 pub use html::canvas::SharedSurface;
 pub use html::choices::{Choice, ChoiceRequest, pick as pick_choice};
+pub use html::clipboard::Tell;
 pub use html::feed::{Feed, Input};
 pub use html::files::{ChosenFile, FileRequest, give as give_files};
 pub use html::hints::preload_request;
@@ -176,6 +177,8 @@ const MAIN: &[&Interface] = &[
     &html::overlays::close_watcher::CLOSE_WATCHER,
     &html::user_activation::USER_ACTIVATION,
     &html::clipboard::CLIPBOARD,
+    &html::permission_status::PERMISSIONS,
+    &html::permission_status::PERMISSION_STATUS,
     &html::permissions::PERMISSIONS_POLICY,
     &html::elements::DIRECTORY,
     &html::elements::DIV,

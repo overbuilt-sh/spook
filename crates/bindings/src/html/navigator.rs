@@ -45,6 +45,7 @@ pub const NAVIGATOR: Interface = interface("Navigator")
         Get("webdriver", |_| Ok(Value::FALSE)),
         Get("pdfViewerEnabled", |_| Ok(Value::FALSE)),
         super::clipboard::OF_NAVIGATOR,
+        Get("permissions", super::permission_status::permissions),
         Get("userActivation", super::user_activation::user_activation),
         Method("javaEnabled", 0, |_| Ok(Value::FALSE)),
         Method("sendBeacon", 1, crate::fetch::send_beacon),
