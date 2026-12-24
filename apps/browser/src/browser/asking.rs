@@ -177,11 +177,12 @@ impl Browser {
     /// A script wants to do something. The user is asked, unless that was
     /// answered before.
     pub(super) fn take_want(&mut self, id: TabId, power: Power, site: Url, reply: Reply) {
-        let sites = self.space.sites.borrow();
-        // Nothing of private windows is written down, but the rest counts there.
-        let own = self.is_private.then(|| power.of(&self.shared.private_permits.borrow(), &site)).flatten();
-        let known = own.or_else(|| power.of(&sites.permissions, &site));
-        drop(sites);
+        // Sites could tell by it who the user is elsewhere.
+        let known = if self.is_private {
+            power.of(&self.shared.private_permits.borrow(), &site)
+        } else {
+            power.of(&self.space.sites.borrow().permissions, &site)
+        };
         let is_seen = self.tabs.active().id == id;
         let Some(tab) = self.tabs.get_mut(id) else { return reply.refuse(power, false) };
         match known {

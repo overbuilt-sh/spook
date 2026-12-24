@@ -183,6 +183,27 @@ fn pages_do_not_reach_each_other_elsewhere() {
 }
 
 #[test]
+fn neither_blobs_nor_names_lead_elsewhere() {
+    let (url, _) = serve();
+    let base = Page::new(200.0, 100.0);
+    let other = base.private_sibling();
+    let (mut one, mut same, mut two) = (open(&base, &url), open(&base, &url), open(&other, &url));
+    let blob = run(&mut one, "window.name = 'known'; return URL.createObjectURL(new Blob(['marker']))");
+    let read = format!("return fetch('{blob}').then(answer => answer.text(), () => 'nothing')");
+    assert_eq!((&*run(&mut same, &read), &*run(&mut two, &read)), ("marker", "nothing"));
+    two.navigate(Url::parse(&blob).unwrap());
+    two.wait();
+    assert_ne!(two.evaluate("document.body?.textContent").unwrap(), "marker");
+    // A name that another tab has is that of a new one here.
+    let mut two = open(&other, &url);
+    two.set_opens_tabs(true);
+    two.evaluate("window.open('/reached', 'known')").unwrap();
+    assert_eq!(two.new_tabs().len(), 1);
+    one.wait();
+    assert_eq!(one.url(), Some(&url));
+}
+
+#[test]
 fn the_network_does_not_tell_them_apart_by_what_it_remembers() {
     let (url, seen) = serve();
     let base = Page::new(200.0, 100.0);

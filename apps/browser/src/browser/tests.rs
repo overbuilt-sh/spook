@@ -1583,7 +1583,7 @@ fn what_private_windows_allow_ends_with_them() {
         private.navigate(url.clone());
         until(&mut private, |b| b.tabs.active().title() == "0");
         click_page(&mut private);
-        until(&mut private, |b| b.tabs.active().wants.len() == 2);
+        until(&mut private, |b| b.tabs.active().wants.len() == 1);
         std::thread::sleep(Duration::from_millis(600));
         choose(&mut private, &Command::Answer(true));
         until(&mut private, |b| b.seekers.len() == 2);
@@ -1591,6 +1591,57 @@ fn what_private_windows_allow_ends_with_them() {
         private.close();
         browser.shared.forget_private();
     }
+}
+
+#[test]
+fn private_windows_do_not_tell_what_a_space_allows() {
+    let browser = browser();
+    let url = curious_server();
+    let all = Power::ALL.map(|power| (power.name().to_owned(), true));
+    let site = url.origin().ascii_serialization();
+    browser.space.sites.borrow_mut().permissions.insert(site, all.into());
+    browser.shared.tell_permits(&browser.space);
+    let mut private = browser_of(&browser.shared, true);
+    private.new_tab();
+    private.resize(900.0, 600.0, 1.0, BAR);
+    private.navigate(url);
+    until(&mut private, |b| b.tabs.active().title() == "0");
+    click_page(&mut private);
+    // The system would write down what notifications say.
+    until(&mut private, |b| b.tabs.active().title() == "0 denied error");
+    assert!(private.seekers.is_empty());
+    let wants: Vec<_> = private.tabs.active().wants.iter().map(|want| want.power).collect();
+    assert_eq!(wants, [Power::Location]);
+}
+
+#[test]
+fn private_windows_do_not_know_the_zoom_of_earlier_ones() {
+    let browser = browser();
+    let url = server(|_| {
+        answer("200 OK", "<script>(onresize = () => document.title = `${innerWidth}`)()</script>")
+    });
+    let width = |zooms: bool| {
+        let mut private = browser_of(&browser.shared, true);
+        private.new_tab();
+        private.resize(900.0, 600.0, 1.0, BAR);
+        private.navigate(url.clone());
+        until(&mut private, |b| !b.tabs.active().is_loading() && b.tabs.active().url().is_some());
+        // Pages get their size once it is known which site it is.
+        let end = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < end {
+            if let Some(news) = browser.shared.pages.wait(Duration::from_millis(20)) {
+                private.receive(news);
+            }
+        }
+        let width = private.tabs.active().title().to_owned();
+        if zooms {
+            private.run(Command::ZoomIn);
+        }
+        private.close();
+        browser.shared.forget_private();
+        width
+    };
+    assert_eq!(width(true), width(false));
 }
 
 /// Opens the menu of all spaces, as the window would have it done.

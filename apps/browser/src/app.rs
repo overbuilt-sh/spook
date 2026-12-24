@@ -151,7 +151,7 @@ impl App {
         if self.windows.is_empty() {
             self.open(event_loop, current, false, None)?;
         }
-        self.open_waiting();
+        self.open_waiting(self.windows.len() - 1);
         Ok(())
     }
 
@@ -227,15 +227,22 @@ impl App {
     /// Opens addresses from outside, and saves that they are open.
     fn take_addresses(&mut self, addresses: Vec<String>, event_loop: &ActiveEventLoop) {
         self.waiting.extend(addresses);
-        self.open_waiting();
-        if let Some(front) = self.front() {
-            self.act(front, event_loop);
+        let kinds = |window: &Window| (window.is_focused, window.browser.is_private);
+        let mut index = for_links(self.windows.iter().map(kinds));
+        if index.is_none() && !self.windows.is_empty() {
+            match self.open(event_loop, self.shared.current(), false, None) {
+                Ok(()) => index = Some(self.windows.len() - 1),
+                Err(error) => eprintln!("could not open a window: {error}"),
+            }
+        }
+        if let Some(index) = index {
+            self.open_waiting(index);
+            self.act(index, event_loop);
             self.save(true);
         }
     }
 
-    fn open_waiting(&mut self) {
-        let Some(front) = self.front() else { return };
+    fn open_waiting(&mut self, front: usize) {
         for address in std::mem::take(&mut self.waiting) {
             let Some(url) = parse_address(&address) else {
                 self.windows[front].browser.say(format!("“{address}” is not an address or a file"));
@@ -631,6 +638,15 @@ impl App {
     }
 }
 
+/// The window for links from other applications, of which each may have the focus
+/// and be private: the one in front, or the last one. Never a private one, as the
+/// link can tell its site who the user is.
+fn for_links(windows: impl Iterator<Item = (bool, bool)>) -> Option<usize> {
+    let usual: Vec<_> = windows.enumerate().filter(|(_, (_, is_private))| !is_private).collect();
+    let focused = usual.iter().find(|(_, (is_focused, _))| *is_focused);
+    focused.or(usual.last()).map(|(index, _)| *index)
+}
+
 /// Screens come and go, and a window nobody can see is lost.
 fn is_on_screen(event_loop: &ActiveEventLoop, (x, y): (f64, f64)) -> bool {
     event_loop.available_monitors().any(|monitor| {
@@ -954,7 +970,7 @@ impl ApplicationHandler<Wake> for App {
             }
             WindowEvent::DroppedFile(path) => {
                 self.waiting.push(path.to_string_lossy().into_owned());
-                return self.open_waiting();
+                return self.open_waiting(index);
             }
             _ => return,
         }
@@ -999,5 +1015,21 @@ fn clipboard() -> Result<Clip, arboard::Error> {
         // Some programs only put markup there.
         Err(arboard::Error::ContentNotAvailable) if html.is_some() => Ok(Clip { text: String::new(), html }),
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::for_links;
+
+    #[test]
+    fn links_from_elsewhere_stay_out_of_private_windows() {
+        let (usual, focused) = ((false, false), (true, false));
+        let (private, focused_private) = ((false, true), (true, true));
+        assert_eq!(for_links([usual, focused, usual].into_iter()), Some(1));
+        assert_eq!(for_links([usual, usual, focused_private].into_iter()), Some(1));
+        assert_eq!(for_links([usual, private].into_iter()), Some(0));
+        assert_eq!(for_links([focused_private].into_iter()), None);
+        assert_eq!(for_links([].into_iter()), None);
     }
 }

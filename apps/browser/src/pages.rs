@@ -97,7 +97,7 @@ pub enum Order {
     Space(SpaceId, Option<PathBuf>),
     /// Closes all pages of a space, see [`News::SpaceClosed`].
     CloseSpace(SpaceId),
-    /// Makes a page. Private ones only have what the user chose in a space.
+    /// Makes a page. Private ones have nothing of the space.
     Open {
         tab: TabId,
         space: SpaceId,
@@ -115,8 +115,7 @@ pub enum Order {
     Area(PaneId, Area),
     /// How large sites are shown, by [`site_key`].
     Zooms(Whose, BTreeMap<String, f32>),
-    /// What sites may do, by origin and name. What counts in a space also does in
-    /// private windows that were opened from it.
+    /// What sites may do, by origin and name.
     Permits(Whose, Said),
     /// The user agreed to something, which the last order said as well.
     Grant(TellPermit),
@@ -1053,7 +1052,7 @@ impl Host {
         if let Some((visits, current)) = history {
             page.restore(visits, current);
         }
-        page.set_permits(Some(self.permits(whose, space)));
+        page.set_permits(Some(self.permits(whose)));
         self.tabs.insert(id, Tab::new(page, whose));
         self.watch();
     }
@@ -1075,18 +1074,19 @@ impl Host {
     }
 
     /// Says what pages may do. What the system cannot do is not asked about.
-    fn permits(&self, whose: Whose, space: SpaceId) -> Permits {
+    fn permits(&self, whose: Whose) -> Permits {
         let said = self.said.clone();
         Rc::new(move |permission, url| {
             let power = Power::from(permission);
             // The answer is only kept for sites that can be told apart.
             let is_known = url.origin().is_tuple() || permission != Permission::Notifications;
-            if !platform::can(permission) || !is_known {
+            // The system would write down what notifications of private windows say.
+            let is_kept = whose == Whose::Private && permission == Permission::Notifications;
+            if !platform::can(permission) || !is_known || is_kept {
                 return Permit::Denied;
             }
             let said = said.borrow();
-            let of = |whose| power.of(said.get(&whose)?, url);
-            match of(whose).or_else(|| of(Whose::Space(space))) {
+            match said.get(&whose).and_then(|said| power.of(said, url)) {
                 Some(true) => Permit::Granted,
                 Some(false) => Permit::Denied,
                 None => Permit::Ask,
