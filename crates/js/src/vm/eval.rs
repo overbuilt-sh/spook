@@ -16,6 +16,9 @@ pub(crate) struct DynamicFunction {
     pub is_generator: bool,
 }
 
+/// About what the code and syntax tree of the smallest scripts take.
+const SCRIPT_BYTES: usize = 4096;
+
 impl Vm {
     /// Throws a `SyntaxError` that says where in the source it is.
     pub(crate) fn throw_syntax<T>(&mut self, error: &SyntaxError, source: &Source) -> JsResult<T> {
@@ -37,6 +40,8 @@ impl Vm {
         resolve(&mut ast, outer.map(|(id, _)| id), self.native_stack)?;
         let context = outer.map(|(_, context)| context);
         let (_, code) = compile(ast, Rc::clone(source), &mut self.heap, context, self.native_stack)?;
+        // Pages may run many small ones, all of which stay until they are collected.
+        self.heap.allocated += SCRIPT_BYTES + 2 * source.text.len();
         Ok(code)
     }
 
