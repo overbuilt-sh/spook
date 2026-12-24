@@ -83,6 +83,8 @@ pub enum FailureKind {
     File,
     /// Nothing here knows what to do with such an address.
     Unsupported,
+    /// The server says that something went wrong, and nothing more.
+    Empty,
     Other,
 }
 

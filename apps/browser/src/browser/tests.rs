@@ -1,7 +1,7 @@
 use super::*;
 use crate::search::Engine;
 use crate::settings::Appearance;
-use spook_engine::{SiteData, parse_address};
+use spook_engine::{FailureKind, SiteData, parse_address};
 use std::io::Read as _;
 use std::sync::Arc;
 
@@ -1176,4 +1176,19 @@ fn how_a_page_is_written_shows_in_a_tab() {
     browser.run(Command::ViewSource);
     assert_eq!(browser.tabs.len(), 2);
     assert!(!browser.shared.history.borrow().to_text().contains("view-source"));
+}
+
+#[test]
+fn errors_without_a_page_get_one() {
+    let mut browser = browser();
+    let kind = |b: &Browser| b.tabs.active().state.failure.as_ref().map(|failure| failure.kind);
+    browser.navigate(server(|_| answer("406 No", "")));
+    until(&mut browser, |b| kind(b) == Some(FailureKind::Empty));
+    assert!(!browser.shows_page());
+    // Those of the site are shown, and pages that are just empty.
+    browser.navigate(server(|_| answer("404 No", "<title>Lost</title>")));
+    until(&mut browser, |b| b.tabs.active().title() == "Lost" && kind(b).is_none());
+    browser.navigate(server(|_| answer("200 OK", "")));
+    until(&mut browser, |b| b.tabs.active().title() != "Lost" && !b.tabs.active().is_loading());
+    assert_eq!(kind(&browser), None);
 }

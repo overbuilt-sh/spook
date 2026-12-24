@@ -97,6 +97,9 @@ pub fn failure(theme: Theme, failure: &Failure, is_down: bool) -> String {
             "Spook cannot open this",
             format!("It does not know addresses with “{}:”.", escape(failure.url.scheme())),
         ),
+        FailureKind::Empty => {
+            ("The site shows nothing", format!("{host} answered with an error, but not with a page."))
+        }
         FailureKind::Other => ("The page could not be loaded", format!("Something went wrong with {host}.")),
     };
     notice(theme, [title, &text, "Try again", &escape(&failure.detail)], is_down)

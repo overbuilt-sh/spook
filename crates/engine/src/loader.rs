@@ -3,7 +3,7 @@
 use crate::downloads::Download;
 use crate::lookahead::Lookahead;
 use crate::network::Network;
-use crate::page::{Failure, realm};
+use crate::page::{Failure, FailureKind, realm};
 use crate::prefetch::Arriving;
 use crate::sheets::{self, LoadedSheet};
 use crate::source::{self, page_of};
@@ -130,7 +130,9 @@ pub fn load(
             let network = network.with(Arc::new(response.policies()));
             let refresh = response.header("refresh").map(str::to_owned);
             let url = Some(response.url.clone());
-            show(describe(parse_as(text, url, content_type, encoding, network, refresh), &response));
+            let failure = says_nothing(&response, response.body.is_empty());
+            let loaded = parse_as(text, url, content_type, encoding, network, refresh);
+            show(describe(Loaded { failure, ..loaded }, &response));
         }
         Err(error) => _ = show(failed(url, &error, network)),
     }
@@ -153,6 +155,16 @@ fn complete(mut response: Response, events: &Receiver<Event>) -> Result<Response
             Ok(Event::Start(_)) | Err(_) => return Err(Error::Network("loading failed".to_owned())),
         }
     }
+}
+
+/// What is wrong if a server only sends the number of an error. Those that want
+/// a password are asked for in another way.
+fn says_nothing(response: &Response, is_empty: bool) -> Option<Failure> {
+    (is_empty && response.status >= 400 && realm(response).is_none()).then(|| Failure {
+        kind: FailureKind::Empty,
+        url: response.url.clone(),
+        detail: format!("HTTP {}", response.status),
+    })
 }
 
 /// Adds what the response says about the document.
@@ -262,8 +274,9 @@ fn stream(
         None => {
             let encoding = decoder.map_or(Encoding::Utf8, |(encoding, _)| encoding);
             let url = Some(response.url.clone());
+            let failure = says_nothing(&response, markup.is_empty());
             let loaded = finish(ahead, markup, url, "text/html".to_owned(), encoding, network, refresh);
-            show(describe(loaded, &response));
+            show(describe(Loaded { failure, ..loaded }, &response));
         }
     }
 }
