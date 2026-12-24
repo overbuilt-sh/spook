@@ -11,9 +11,11 @@ use crate::columns::{Filled, Strips};
 use crate::fragment::FragmentContent;
 use crate::{Fragment, Rect};
 use spook_css::columns::Break;
+use spook_css::page::PageFacts;
 use spook_css::{Clear, ComputedStyle, Display, Float, Overflow, Position, Size};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
+use std::rc::Rc;
 
 /// More columns than this are not told apart.
 const MAX_COLUMNS: usize = 1000;
@@ -199,6 +201,14 @@ impl Cuts {
         [start, start + height]
     }
 
+    /// Which column something at `y` is in, if every row has just one.
+    fn index(&self, y: f32) -> usize {
+        let y = y + SLACK;
+        let row = self.rows.partition_point(|[top, _]| *top <= y).max(1) - 1;
+        let [top, height] = self.rows[row];
+        row + ((y - top) / height) as usize
+    }
+
     /// Where the row starts that is the last of these.
     pub fn last_row(&self) -> f32 {
         self.rows[self.rows.len() - 1][0]
@@ -266,6 +276,46 @@ impl Clones {
     }
 }
 
+/// What is known about pages that differ from others.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pages {
+    /// Whether the first page is on the left.
+    pub starts_left: bool,
+    /// The pages where another name starts.
+    pub names: BTreeMap<usize, Option<Rc<str>>>,
+    /// Pages that are only there so that the next one is on the right side.
+    pub blanks: BTreeSet<usize>,
+}
+
+impl Pages {
+    /// What selectors ask about a page.
+    pub fn facts(&self, index: usize) -> PageFacts<'_> {
+        let name = self.names.range(..=index).next_back().and_then(|(_, name)| name.as_deref());
+        PageFacts { index, name, is_blank: self.blanks.contains(&index), starts_left: self.starts_left }
+    }
+}
+
+/// Which breaks matter.
+#[derive(Clone, Copy)]
+struct Rules {
+    is_forced: fn(Break) -> bool,
+    is_avoided: fn(Break) -> bool,
+}
+
+impl Rules {
+    const COLUMNS: Self = Self { is_forced: Break::is_column, is_avoided: Break::is_avoided_in_columns };
+    const PAGES: Self = Self { is_forced: Break::is_page, is_avoided: Break::is_avoided_on_pages };
+
+    fn is_forced_between(self, first: &Fragment, second: &Fragment) -> bool {
+        after_any(first, self.is_forced) || before_any(second, self.is_forced)
+    }
+
+    fn is_avoided_between(self, first: &Fragment, second: &Fragment) -> bool {
+        (after_any(first, self.is_avoided) || before_any(second, self.is_avoided))
+            && !self.is_forced_between(first, second)
+    }
+}
+
 /// Makes plans for columns of given heights.
 pub struct Planner<'a> {
     pub layout: &'a Layout<'a>,
@@ -284,6 +334,9 @@ pub struct Planner<'a> {
     pub forced: usize,
     /// How many columns this is in.
     pub depth: u32,
+    /// Set if these are pages and not columns.
+    pub pages: Option<Pages>,
+    rules: Rules,
     /// How much room what follows the next box needs, if it should not go to
     /// another column than the end of that box.
     follower: f32,
@@ -431,17 +484,32 @@ fn after_any(mut fragment: &Fragment, is: fn(Break) -> bool) -> bool {
     }
 }
 
-fn is_forced_before(fragment: &Fragment) -> bool {
-    before_any(fragment, Break::is_forced)
-}
-
-fn is_forced_after(fragment: &Fragment) -> bool {
-    after_any(fragment, Break::is_forced)
-}
-
-fn is_avoided_between(first: &Fragment, second: &Fragment) -> bool {
-    let is_forced = || is_forced_after(first) || is_forced_before(second);
-    (after_any(first, Break::is_avoided) || before_any(second, Break::is_avoided)) && !is_forced()
+/// The name of the page that a box starts on, or ends on:
+/// <https://drafts.csswg.org/css-page-3/#using-named-pages>
+pub fn page_name(mut fragment: &Fragment, at_end: bool) -> &Option<Rc<str>> {
+    while let Some(breaking) = &fragment.breaking {
+        let mut children = in_flow(fragment);
+        let child = match &breaking.columns {
+            Some(strips) => {
+                if at_end {
+                    strips.last()
+                } else {
+                    strips.first()
+                }
+            }
+            None if !breaking.stacks => None,
+            None => {
+                if at_end {
+                    children.next_back()
+                } else {
+                    children.next()
+                }
+            }
+        };
+        let Some(child) = child else { break };
+        fragment = child;
+    }
+    &fragment.style.page
 }
 
 impl Plan {
@@ -466,10 +534,58 @@ impl<'a> Planner<'a> {
             bottom: 0.0,
             forced: 0,
             depth,
+            pages: None,
+            rules: Rules::COLUMNS,
             follower: 0.0,
             origin: 0.0,
             floats: Vec::new(),
         }
+    }
+
+    /// The same for pages, each of which is a row.
+    pub fn for_pages(layout: &'a Layout<'a>, cuts: Cuts, pages: Pages) -> Self {
+        Self { pages: Some(pages), rules: Rules::PAGES, ..Self::new(layout, cuts, 0) }
+    }
+
+    /// Whether something else than a break value puts these on different pages.
+    fn changes_name(&self, first: &Fragment, second: &Fragment) -> bool {
+        self.pages.is_some() && page_name(first, true) != page_name(second, false)
+    }
+
+    /// Goes to the next column, or the next page on the right side, because
+    /// that is what is asked for between these.
+    fn turn_over(&mut self, before: Before, first: &[&Fragment], second: &[&Fragment]) -> f32 {
+        let is_asked =
+            |first: &&Fragment| second.iter().any(|next| self.rules.is_forced_between(first, next));
+        // Without anything on this page yet, it can as well get another name.
+        let is_new = self.is_start(before.bottom) && !first.iter().any(is_asked);
+        let y = if is_new { before.bottom } else { self.after(before) };
+        self.forced += 1;
+        let Some(pages) = &mut self.pages else { return y };
+        let starts_left = pages.starts_left;
+        let side = |found: &dyn Fn(fn(Break) -> bool) -> bool| {
+            let is_left = found(|at| at == Break::Left) || starts_left && found(|at| at == Break::Recto);
+            let is_left = is_left || !starts_left && found(|at| at == Break::Verso);
+            let is_right = found(|at| at == Break::Right) || !starts_left && found(|at| at == Break::Recto);
+            let is_right = is_right || starts_left && found(|at| at == Break::Verso);
+            (is_left || is_right).then_some(is_left)
+        };
+        // The last one in the document counts.
+        let side = side(&|is| second.iter().any(|next| before_any(next, is)))
+            .or_else(|| side(&|is| first.iter().any(|last| after_any(last, is))));
+        let mut index = self.cuts.index(y);
+        let is_blank = side.is_some_and(|is_left| is_left != pages.facts(index).is_left());
+        if is_blank {
+            pages.blanks.insert(index);
+            index += 1;
+        }
+        if let ([first], [second]) = (first, second) {
+            let name = page_name(second, false);
+            if page_name(first, true) != name {
+                pages.names.insert(index, name.clone());
+            }
+        }
+        if is_blank { self.next(y) } else { y }
     }
 
     /// Where content has to end that starts at `y`.
@@ -527,7 +643,7 @@ impl<'a> Planner<'a> {
         if is_solid(fragment) {
             return height;
         }
-        if fragment.style.breaks.inside.is_avoided() {
+        if (self.rules.is_avoided)(fragment.style.breaks.inside) {
             // If it is too tall, it should at least start at the top.
             return if height <= self.most() + SLACK { height } else { self.most() };
         }
@@ -586,7 +702,7 @@ impl<'a> Planner<'a> {
         let mut need = own;
         let mut is_end = true;
         for next in order[1..].iter().map(|index| &children[*index]).filter(|child| goes_on(child)) {
-            if !is_avoided_between(last, next) {
+            if self.changes_name(last, next) || !self.rules.is_avoided_between(last, next) {
                 is_end = false;
                 break;
             }
@@ -611,7 +727,7 @@ impl<'a> Planner<'a> {
         };
         let rest = &order[1 + next..];
         let next = &children[rest[0]];
-        if !is_avoided_between(child, next) {
+        if self.changes_name(child, next) || !self.rules.is_avoided_between(child, next) {
             return 0.0;
         }
         let need = self.need(children, rest, follower).height.max(4.0 * SLACK);
@@ -654,6 +770,10 @@ impl<'a> Planner<'a> {
     fn over(&self, child: &Fragment, y: f32, inner: &Option<Plan>, plan: &mut Plan) -> f32 {
         if let Some(inner) = inner {
             inner.over.iter().for_each(|[end, by]| plan.go_past(*end, *by));
+            return 0.0;
+        }
+        if self.pages.is_some() {
+            // It goes on where the next page starts.
             return 0.0;
         }
         let end = self.cuts.column(y)[1];
@@ -833,6 +953,18 @@ impl<'a> Planner<'a> {
         let (mut shift, mut first, mut index) = (0.0, 0, 0);
         while index < count {
             let line = &lines[index];
+            if self.pages.is_some() && index > first {
+                let before = top + lines[index - 1].bottom + shift;
+                if before > self.end(top + lines[first].top + shift) + SLACK {
+                    // What follows a line that is taller than a page starts
+                    // right below it.
+                    first = index;
+                    let y = top + line.top + shift;
+                    if y + line.bottom - line.top > self.end(y) + SLACK && !self.is_start(y) {
+                        shift = self.fitting(y, line.bottom - line.top) - top - line.top;
+                    }
+                }
+            }
             let start = top + lines[first].top + shift;
             let end = self.end(start);
             self.tallest = self.tallest.max(line.bottom - line.top);
@@ -857,6 +989,7 @@ impl<'a> Planner<'a> {
         }
         let end = self.cuts.column(top + lines[first].top + shift)[1];
         let over = (top + lines[count - 1].bottom + shift - end).max(0.0);
+        let over = if self.pages.is_some() { 0.0 } else { over };
         if over > SLACK {
             plan.go_past(end, over);
         }
@@ -964,18 +1097,20 @@ impl<'a> Planner<'a> {
                 }
             }
             let start = y;
-            let is_forced = last.is_some_and(|last| is_forced_after(last) || is_forced_before(child));
-            if let Some(before) = before.filter(|_| is_forced && !is_float) {
+            let stacks = fragment.breaking.as_ref().is_none_or(|breaking| breaking.stacks);
+            let forcing = last.filter(|last| {
+                !is_float
+                    && (self.rules.is_forced_between(last, child) || stacks && self.changes_name(last, child))
+            });
+            if let (Some(before), Some(last)) = (before, forcing) {
                 let margin = child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0);
-                y = self.after(before) + margin.max(0.0);
-                self.forced += 1;
+                y = self.turn_over(before, &[last], &[child]) + margin.max(0.0);
                 self.tallest = self.tallest.max(margin.max(0.0) + self.lead(child));
             } else {
                 if before.is_none() && !is_float {
                     // It cannot be cut off from the start of the box.
                     self.tallest = self.tallest.max(y - top + self.lead(child));
                 }
-                let stacks = fragment.breaking.as_ref().is_none_or(|breaking| breaking.stacks);
                 if let Some(before) = before.filter(|_| !stacks) {
                     // Gaps end with the column, but margins of items do not.
                     let margin = child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0);
@@ -1032,11 +1167,13 @@ impl<'a> Planner<'a> {
                 let before = before.unwrap_or(Before { top: y, bottom: y });
                 // The start of the row before tells which column it is in.
                 let before = Before { top: before.top.min(before.bottom - SLACK), ..before };
-                let is_forced = row.children.iter().any(|index| is_forced_before(&children[*index]))
-                    || last.children.iter().any(|index| is_forced_after(&children[*index]));
+                let [first, second] =
+                    [last, row].map(|row| row.children.iter().map(|index| &children[*index]));
+                let is_forced = second.clone().any(|child| before_any(child, self.rules.is_forced))
+                    || first.clone().any(|child| after_any(child, self.rules.is_forced));
                 if is_forced {
-                    y = self.after(before);
-                    self.forced += 1;
+                    let [first, second] = [first, second].map(|row| row.collect::<Vec<_>>());
+                    y = self.turn_over(before, &first, &second);
                 } else {
                     if y > before.bottom + SLACK && y > self.after(before) - SLACK {
                         // Gaps end with the column, but margins do not.
@@ -1104,7 +1241,7 @@ impl<'a> Planner<'a> {
                 pair[0].children.iter().any(|index| after_any(&children[*index], is))
                     || pair[1].children.iter().any(|index| before_any(&children[*index], is))
             };
-            if !between(Break::is_avoided) || between(Break::is_forced) {
+            if !between(self.rules.is_avoided) || between(self.rules.is_forced) {
                 break;
             }
             let start = pair[1].start(children);
@@ -1136,10 +1273,10 @@ impl<'a> Planner<'a> {
             shift = ends.pass(child.rect.y).unwrap_or(shift);
             let before = ends.before.map(|new| Before { top: top + new, bottom: top + new });
             let mut y = top + child.rect.y + shift;
-            let is_forced = is_forced_before(child) || last.is_some_and(is_forced_after);
-            y = match before {
-                Some(before) if is_forced => self.after(before),
-                before => self.place(children, &[index], (y, before), 0.0),
+            let forcing = last.filter(|last| self.rules.is_forced_between(last, child));
+            y = match (before, forcing) {
+                (Some(before), Some(last)) => self.turn_over(before, &[last], &[child]),
+                (before, _) => self.place(children, &[index], (y, before), 0.0),
             };
             last = Some(child);
             let inner = self.inside(child, y);

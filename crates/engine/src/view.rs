@@ -1,6 +1,10 @@
 //! A document that is shown, with its style and layout. Scripts reach the
 //! engine through this.
 
+mod print;
+
+pub use print::Sheet;
+
 use crate::ahead::Ahead;
 use crate::backgrounds::{self, FlowPictures};
 use crate::bars::{Recent, intersect};
@@ -111,6 +115,9 @@ pub struct View {
     pub encoding: Encoding,
 
     pub viewport: Cell<Viewport>,
+    /// The size of the window while this is printed, so that scripts do not see
+    /// any other.
+    pub window: Cell<Option<[f32; 2]>>,
     pub scale: Cell<f32>,
     pub scroll: Cell<[f32; 2]>,
     /// How far the boxes in the page are scrolled.
@@ -262,6 +269,7 @@ impl View {
             url: RefCell::new(url),
             encoding,
             viewport: Cell::new(viewport),
+            window: Cell::default(),
             scale: Cell::new(scale),
             scroll: Cell::default(),
             offsets: RefCell::default(),
@@ -328,9 +336,11 @@ impl View {
         let area = around.upgrade().and_then(|around| around.content_area(*container));
         let [_, _, width, height] = area.unwrap_or_default();
         // Frames follow what is around them, not the user.
-        let around = around.upgrade().and_then(|around| around.style_of(*container));
-        let dark = around.is_some_and(|style| style.dark);
-        Viewport { dark, ..Viewport::screen(width, height) }
+        let style = around.upgrade().and_then(|around| around.style_of(*container));
+        let dark = style.is_some_and(|style| style.dark);
+        let is_print = around.upgrade().is_some_and(|around| around.current_viewport().paper.is_some());
+        let paper = is_print.then_some([width, height]);
+        Viewport { width, height, dark, paper }
     }
 
     /// The element of another document that shows this one.
@@ -419,8 +429,18 @@ impl View {
     /// `scroll` is that of a document inside of another, and `open` are the
     /// pushes around what follows.
     fn draw(&self, scroll: Option<[f32; 2]>, items: &mut Vec<DisplayItem>, open: &mut Vec<DisplayItem>) {
-        let frame = self.frame();
-        for item in &frame.painting.list.items {
+        self.draw_list(&self.frame().painting.list, scroll, items, open);
+    }
+
+    /// The same for something else than what the window shows.
+    fn draw_list(
+        &self,
+        list: &DisplayList,
+        scroll: Option<[f32; 2]>,
+        items: &mut Vec<DisplayItem>,
+        open: &mut Vec<DisplayItem>,
+    ) {
+        for item in &list.items {
             let item = match (item, scroll) {
                 (&DisplayItem::Embedded(node, area), _) => {
                     let node = NodeId::from_bits(node);
@@ -825,6 +845,7 @@ impl View {
                 movers: &laid.movers,
                 finds: finds.as_ref(),
                 selected: selected.as_ref(),
+                paper: None,
             };
             measure(Stage::Paint, || paint::paint(document, source, viewport, find, &self.fonts, scene))
         });
@@ -1871,6 +1892,9 @@ impl Embedder for View {
     }
 
     fn viewport(&self) -> [f64; 2] {
+        if let Some([width, height]) = self.window.get() {
+            return [width.into(), height.into()];
+        }
         let Viewport { width, height, .. } = self.current_viewport();
         [width.into(), height.into()]
     }

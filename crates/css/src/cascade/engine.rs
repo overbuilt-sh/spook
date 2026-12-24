@@ -35,9 +35,9 @@ pub struct Viewport {
     pub height: f32,
     /// Whether the user prefers dark pages.
     pub dark: bool,
-    /// Whether this is about printed pages. The size is that of the first
-    /// one, without its margins.
-    pub is_print: bool,
+    /// Set for printed pages: the size that media queries ask about. The other
+    /// one is that of the first page, without its margins.
+    pub paper: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -159,7 +159,8 @@ pub struct StyleEngine {
     counter_styles: Vec<CounterStyleRule>,
     font_faces: Vec<FontFaceRule>,
     font_palettes: Vec<FontPaletteRule>,
-    pub(super) pages: Vec<PageRule>,
+    /// Each with how strong its layer is.
+    pub(super) pages: Vec<(u32, PageRule)>,
     /// With the shadow root whose style sheet has them, if any.
     keyframes: Vec<(Option<NodeId>, KeyframesRule)>,
     /// How many rules no longer apply.
@@ -274,7 +275,7 @@ fn owner((sheet, owner): &Owned) -> Option<NodeId> {
 
 impl Viewport {
     pub const fn screen(width: f32, height: f32) -> Self {
-        Self { width, height, dark: false, is_print: false }
+        Self { width, height, dark: false, paper: None }
     }
 }
 

@@ -62,7 +62,7 @@ pub use spook_css::MouseCursor;
 pub use spook_dom::NodeId;
 pub use spook_graphics::{Rasterizer, Scene};
 pub use spook_net::{Cookie, SameSite, Url, is_local, trust_only};
-pub use view::Message;
+pub use view::{Message, Sheet};
 
 /// Turns what someone typed into an address: a URL, a path to an existing
 /// file, or a host name, which gets `https` (or `http` if it is local).

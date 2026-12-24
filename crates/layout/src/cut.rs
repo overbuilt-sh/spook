@@ -1,9 +1,10 @@
 //! Cuts boxes in pieces that go where a plan has made room for them.
 
 use crate::breaks::{Clones, LineSpan, SLACK, is_solid};
+use crate::columns::{anonymous, reach, size};
 use crate::fragment::{Cut, FragmentContent};
 use crate::{Fragment, Rect};
-use spook_css::Overflow;
+use spook_css::{Overflow, Position};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
@@ -16,11 +17,49 @@ pub struct Cutter {
     /// How many more pieces there can be. After that, boxes stay whole.
     room: usize,
     pub pieces: usize,
+    /// Whether what cannot be cut shows on every page that it reaches.
+    slices: bool,
 }
 
 impl Cutter {
     pub fn new(starts: Vec<f32>, room: usize) -> Self {
-        Self { starts, clones: Clones::default(), room, pieces: 0 }
+        Self { starts, clones: Clones::default(), room, pieces: 0, slices: false }
+    }
+
+    pub fn for_pages(starts: Vec<f32>, room: usize) -> Self {
+        Self { slices: true, ..Self::new(starts, room) }
+    }
+
+    /// Shows something on all pages from one to another.
+    fn slice(
+        &mut self,
+        fragment: &Fragment,
+        start: f32,
+        (first, last): (usize, usize),
+        out: &mut Vec<(usize, Fragment)>,
+    ) {
+        for index in first..=last {
+            let from = self.starts[index];
+            let height = self.starts.get(index + 1).map_or(1e6, |next| next - from);
+            let mut page = anonymous(&fragment.style);
+            if fragment.style.position != Position::Static {
+                page.position = Position::Relative;
+            }
+            let mut upright = page.clone();
+            page.overflow_y = Overflow::Clip;
+            if page.writing.is_vertical() {
+                upright.overflow_x = Overflow::Clip;
+                page.upright = Some(upright.into());
+            }
+            let rect = Rect { y: 0.0, height, ..fragment.rect };
+            let mut piece = fragment.clone();
+            (piece.rect.x, piece.rect.y) = (0.0, start - from);
+            self.pieces += size(fragment);
+            out.push((
+                index,
+                Fragment { children: vec![piece].into(), ..Fragment::plain(page.into(), rect) },
+            ));
+        }
     }
 
     fn index(&self, y: f32) -> usize {
@@ -28,20 +67,32 @@ impl Cutter {
     }
 
     /// The pieces of a box whose parent starts at `top`, each with its index
-    /// and relative to where that starts. `line` is where its line does.
+    /// and relative to where that starts. `line` is where its line starts and
+    /// ends.
     pub fn cut(
         &mut self,
         mut fragment: Fragment,
         top: f32,
-        line: Option<f32>,
+        line: Option<[f32; 2]>,
         out: &mut Vec<(usize, Fragment)>,
     ) {
         let start = top + fragment.rect.y;
         let end = start + fragment.rect.height;
-        let first = self.index(line.unwrap_or(start));
+        let first = self.index(line.map_or(start, |[top, _]| top));
         // Columns that were too deep to be filled can only stay together.
         let is_waiting = fragment.breaking.as_ref().is_some_and(|breaking| breaking.columns.is_some());
         if line.is_some() || is_waiting || is_solid(&fragment) || self.pieces >= self.room {
+            // Lines only do if they are too tall, but not for some deep letters.
+            let is_text = matches!(fragment.content, FragmentContent::Text { .. });
+            let end = match line {
+                Some([_, bottom]) if is_text || self.index(bottom - 3.0 * SLACK) == first => bottom,
+                _ if self.slices => reach(&fragment, top),
+                _ => end,
+            };
+            let last = self.index(end - 3.0 * SLACK);
+            if self.slices && last > first && self.pieces < self.room {
+                return self.slice(&fragment, start, (first, last), out);
+            }
             fragment.rect.y = start - self.starts[first];
             out.push((first, fragment));
             return;
@@ -66,7 +117,7 @@ impl Cutter {
             while lines.next_if(|line| line.children.end <= index).is_some() {}
             let line = lines.peek().filter(|line| line.children.contains(&index));
             let clips = clips && (holds_absolute || !child.style.position.leaves_flow());
-            self.cut(child, start, line.map(|line| start + line.top), &mut found);
+            self.cut(child, start, line.map(|line| [start + line.top, start + line.bottom]), &mut found);
             for (at, piece) in found.drain(..) {
                 if clips && !(first..=last).contains(&at) {
                     continue;

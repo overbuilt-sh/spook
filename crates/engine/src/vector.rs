@@ -171,7 +171,7 @@ impl Host for Surroundings<'_> {
 impl Surroundings<'_> {
     /// Lays out what is in a `<foreignObject>` and draws it.
     fn boxes(&self, scene: &Scene, node: NodeId, [width, height]: [f32; 2]) -> Rc<[DisplayItem]> {
-        let viewport = Viewport { width, height, dark: false, is_print: false };
+        let viewport = Viewport::screen(width, height);
         let sources = Sources {
             shaper: self.fonts,
             pictures: &|picture| (self.pictures)(picture).as_ref().map(Image::natural_size),
@@ -188,7 +188,7 @@ impl Surroundings<'_> {
             sources,
         });
         let movers = Tree::new(self.document, &tree, viewport);
-        let source = paint::Source { tree: &tree, movers: &movers, finds: None, selected: None };
+        let source = paint::Source { tree: &tree, movers: &movers, finds: None, selected: None, paper: None };
         let painting = paint::paint(self.document, source, viewport, self.pictures, self.fonts, scene);
         let items = painting.list.items.iter().filter_map(|item| match item {
             // There are no documents in pictures, and no window either.

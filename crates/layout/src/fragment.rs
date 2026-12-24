@@ -226,6 +226,22 @@ pub struct Cut {
 }
 
 impl Fragment {
+    /// A box with nothing in it.
+    pub(crate) fn plain(style: Rc<ComputedStyle>, rect: Rect) -> Self {
+        Self {
+            node: None,
+            style,
+            rect,
+            border: Edges::default(),
+            ends: [true; 2],
+            content: FragmentContent::Box,
+            children: Fragments::default(),
+            cut: None,
+            breaking: None,
+            scrolling: None,
+        }
+    }
+
     pub(crate) fn shift(&mut self, [x, y]: [f32; 2]) {
         self.rect = self.rect.translate(x, y);
     }

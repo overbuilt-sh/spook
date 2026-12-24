@@ -890,6 +890,34 @@ impl Page {
         self.set_viewport(Viewport { dark, ..self.viewport });
     }
 
+    /// Draws the page as it is on paper of this size, unless it asks for
+    /// another one. Waits for what is only needed for that.
+    ///
+    /// There are at most 1000 pages, and what does not fit on them is missing.
+    pub fn print(&mut self, paper: [f32; 2]) -> Vec<crate::Sheet> {
+        /// How often to look for pictures that only pages need.
+        const MAX_TRIES: usize = 3;
+        let screen = self.viewport;
+        let view = self.shown.view.clone();
+        view.window.set(Some([screen.width, screen.height]));
+        // The right styles are only known once this is not a screen. Browsers
+        // leave half an inch, and tell media queries about the rest.
+        let [width, height] = paper.map(|side| (side - 96.0).max(1.0));
+        self.set_viewport(Viewport { width, height, paper: Some([width, height]), ..screen });
+        self.set_viewport(view.print_viewport(paper));
+        let mut sheets = Vec::new();
+        for _ in 0..MAX_TRIES {
+            self.wait();
+            sheets = view.print(paper);
+            if !view.is_loading() {
+                break;
+            }
+        }
+        self.set_viewport(screen);
+        view.window.set(None);
+        sheets
+    }
+
     fn set_viewport(&mut self, viewport: Viewport) {
         if viewport != self.viewport {
             self.viewport = viewport;

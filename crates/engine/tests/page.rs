@@ -1641,3 +1641,51 @@ fn headers_that_blur_do_not_make_side_bars_expensive() {
         old = new;
     }
 }
+
+#[test]
+fn pages_are_printed() {
+    let html = "<style>@page{size:200px 100px;margin:10px;background:lime} @page b{size:100px}
+        @media print{p{background:blue}} body{margin:0} p{margin:0;height:80px}</style>
+        <p></p><p style='page:b'></p><script>let sizes = 0; onresize = () => sizes++</script>";
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(html, None);
+    page.wait();
+    let mut rasterizer = page.rasterizer();
+    let sheets = page.print([300.0, 300.0]);
+    assert_eq!(sheets.iter().map(|sheet| sheet.size).collect::<Vec<_>>(), [[200.0, 100.0], [100.0, 100.0]]);
+    let mut pixels = vec![0; 200 * 100 * 4];
+    let scene = spook_engine::Scene::new(sheets[0].list.clone(), spook_css::Color::WHITE, [0.0; 2]);
+    assert!(rasterizer.draw(&scene, &mut pixels, 200, 100, 1.0));
+    let at = |x: usize, y: usize| &pixels[(y * 200 + x) * 4..][..3];
+    assert_eq!((at(5, 50), at(15, 50)), (&[0, 255, 0][..], &[0, 0, 255][..]));
+    // The page on the screen is as it was, and scripts did not notice.
+    assert_eq!(pixel(&mut page, 15, 50), [255; 4]);
+    page.wait();
+    assert_eq!(page.evaluate("sizes + ' ' + innerWidth").unwrap(), "0 200");
+}
+
+#[test]
+fn printed_pages_change_like_others() {
+    let html = "<style>body{margin:0} #c{columns:2;height:90px} p{margin:0;height:30px} .on{display:flex}
+        @media print{p{height:70px} #c{columns:3} .gone{display:none}}</style>
+        <div id=c><p>a<p class=gone>b<p>c<p>d</div><p id=last>e</p>";
+    let change = "document.querySelector('#c').className = 'on'; document.querySelector('p').remove();
+        document.querySelector('.gone').append('more')";
+    let places = "JSON.stringify([...document.querySelectorAll('*')].map(e => [...e.getClientRects()]))";
+    let run = |prints: bool| {
+        let mut page = Page::new(200.0, 100.0);
+        page.load_html(html, None);
+        page.wait();
+        let print = |page: &mut Page| prints.then(|| page.print([300.0, 300.0]).len());
+        let mut seen = vec![page.evaluate(places).unwrap()];
+        print(&mut page);
+        seen.push(page.evaluate(places).unwrap());
+        page.evaluate(change).unwrap();
+        print(&mut page);
+        page.evaluate("document.querySelector('#last').textContent = 'other'").unwrap();
+        seen.push(page.evaluate(places).unwrap());
+        seen.push(format!("{:?}", pixel(&mut page, 5, 5)));
+        seen
+    };
+    assert_eq!(run(true), run(false));
+}

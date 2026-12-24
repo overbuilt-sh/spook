@@ -19,22 +19,22 @@ use crate::position::Surroundings;
 use crate::table::{Border, Segment};
 use crate::{Fragment, Rect};
 use spook_css::columns::{ColumnFill, ColumnStyle};
-use spook_css::{BorderStyle, Clear, ComputedStyle, Display, Edges, Overflow};
+use spook_css::{BorderStyle, Clear, ComputedStyle, Display, Overflow};
 use std::rc::Rc;
 
 /// More columns than this are not told apart.
-const MAX_COLUMNS: usize = 1000;
+pub const MAX_COLUMNS: usize = 1000;
 /// How many heights are tried to balance columns, on their own and in others.
 const MAX_TRIES: [u32; MAX_DEPTH as usize + 1] = [40, 10, 3, 1, 1];
 /// Columns this deep in others are not cut.
 const MAX_DEPTH: u32 = 4;
 /// How many fragments columns can add to a page, or copy to find their place.
 /// After that, content is no longer put in columns.
-const MAX_FRAGMENTS: usize = 1_000_000;
+pub const MAX_FRAGMENTS: usize = 1_000_000;
 /// Rows of columns in others can make each level many times as tall.
 const MAX_HEIGHT: f32 = 33_554_432.0;
 /// How often columns in others are filled, for one box and while measuring.
-const MAX_FILLS: u32 = 500;
+pub const MAX_FILLS: u32 = 500;
 const MAX_MEASURES: u32 = 8;
 
 /// Takes boxes that go across all columns out of the strip, each with where it
@@ -105,6 +105,12 @@ enum Strip {
 }
 
 impl Strip {
+    fn fragment(&self) -> &Fragment {
+        match self {
+            Strip::Flow(fragment) | Strip::Across { fragment, .. } => fragment,
+        }
+    }
+
     fn height(&self) -> f32 {
         match self {
             Strip::Flow(strip) => strip.rect.height,
@@ -120,7 +126,7 @@ impl Strip {
     }
 }
 
-fn size(fragment: &Fragment) -> usize {
+pub fn size(fragment: &Fragment) -> usize {
     let strips = fragment.breaking.as_ref().and_then(|breaking| breaking.columns.as_ref());
     let waiting: usize = strips.map_or(0, |strips| strips.parts.iter().map(Strip::size).sum());
     1 + waiting + fragment.children.iter().map(size).sum::<usize>()
@@ -149,9 +155,12 @@ impl Strips {
 
     /// What comes first.
     pub fn first(&self) -> Option<&Fragment> {
-        self.parts.first().map(|part| match part {
-            Strip::Flow(fragment) | Strip::Across { fragment, .. } => fragment,
-        })
+        self.parts.first().map(Strip::fragment)
+    }
+
+    /// What comes last.
+    pub fn last(&self) -> Option<&Fragment> {
+        self.parts.last().map(Strip::fragment)
     }
 }
 
@@ -296,23 +305,13 @@ impl Layout<'_> {
         };
         let all = Clear { left: true, right: true };
         let tall = strip.height.max(flow.end(all, f32::NEG_INFINITY).unwrap_or(0.0));
+        // The box itself clips and moves what is in all of its columns.
+        let area = Rect { x: 0.0, y: 0.0, width: columns.width, height: tall };
+        let breaking = Breaking { lines: strip.lines, stacks: true, grows: true, ..Breaking::default() };
         let mut strip = Fragment {
-            node: None,
-            // The box itself clips and moves what is in all of its columns.
-            style: anonymous(style),
-            rect: Rect { x: 0.0, y: 0.0, width: columns.width, height: tall },
-            border: Edges::default(),
-            ends: [true; 2],
-            content: FragmentContent::Box,
             children: strip.fragments.into(),
-            cut: None,
-            breaking: Some(Box::new(Breaking {
-                lines: strip.lines,
-                stacks: true,
-                grows: true,
-                ..Breaking::default()
-            })),
-            scrolling: None,
+            breaking: Some(Box::new(breaking)),
+            ..Fragment::plain(anonymous(style).into(), area)
         };
         let around = Surroundings::unknown(style.writing);
         strip.children.edit(|children| {
@@ -397,7 +396,7 @@ impl Layout<'_> {
 
     /// Moves relatively positioned boxes, now that nothing is cut any more, and
     /// fills columns that were too deep in others.
-    fn finish(&self, fragment: &mut Fragment) {
+    pub fn finish(&self, fragment: &mut Fragment) {
         if let Some(breaking) = &mut fragment.breaking {
             if let Some(strips) = breaking.columns.take() {
                 self.fills.set(MAX_MEASURES);
@@ -642,35 +641,35 @@ fn rules(strips: &Strips, own: &ColumnStyle, most: usize, y: f32, height: f32) -
         let rect = Rect { x: middle - rule.width / 2.0, y, width: rule.width, height };
         Segment { rect, horizontal: false, border }
     });
-    Some(Fragment {
-        node: None,
-        style: anonymous(style),
-        rect: Rect::default(),
-        border: Edges::default(),
-        ends: [true; 2],
-        content: FragmentContent::Lines(segments.collect()),
-        children: crate::Fragments::default(),
-        cut: None,
-        scrolling: None,
-        breaking: None,
-    })
+    let content = FragmentContent::Lines(segments.collect());
+    Some(Fragment { content, ..Fragment::plain(anonymous(style).into(), Rect::default()) })
 }
 
-fn anonymous(style: &ComputedStyle) -> Rc<ComputedStyle> {
+pub fn anonymous(style: &ComputedStyle) -> ComputedStyle {
     let mut own = ComputedStyle::inheriting(style);
     own.display = Display::Block;
     own.together = style.together;
-    own.into()
+    own
 }
 
 /// How far down anything reaches, which can be below its parent.
-fn lowest(fragment: &Fragment, top: f32) -> f32 {
+pub fn lowest(fragment: &Fragment, top: f32) -> f32 {
     let top = top + fragment.rect.y;
     let own = top + fragment.rect.height;
     if is_solid(fragment) || fragment.style.overflow_y != Overflow::Visible {
         return own;
     }
     fragment.children.iter().map(|child| lowest(child, top)).fold(own, f32::max)
+}
+
+/// The same, but also for what cannot be cut.
+pub fn reach(fragment: &Fragment, top: f32) -> f32 {
+    let top = top + fragment.rect.y;
+    let own = top + fragment.rect.height;
+    if fragment.style.overflow_y != Overflow::Visible {
+        return own;
+    }
+    fragment.children.iter().map(|child| reach(child, top)).fold(own, f32::max)
 }
 
 /// The smallest height for the last row of columns that fits the strip, but not

@@ -22,6 +22,7 @@ mod grid;
 mod inline;
 mod math;
 pub mod outlines;
+pub mod pages;
 mod position;
 mod replaced;
 mod reuse;
@@ -157,24 +158,8 @@ impl LayoutTree {
     }
 }
 
-/// Lays out a document, given what is known from the last time.
-pub fn layout_again(input: &Input, boxes: &mut Boxes, pending: &Pending) -> LayoutTree {
-    let Input { document, root: node, styles, counter_styles, viewport, sources } = *input;
-    let Sources { shaper, pictures, foreign, draw } = sources;
-    boxes.begin(document, styles, pending, pictures, [viewport.width, viewport.height]);
-    let built = boxes::build(document, node, styles, counter_styles, pictures, boxes);
-    let Some((mut root, has_vertical, has_foreign, overflow)) = built else {
-        let overflow = [Overflow::Auto; 2];
-        return LayoutTree { root: None, height: viewport.height, overflow, has_foreign: false };
-    };
-    if boxes::is_foreign(document, node) {
-        let style = Rc::make_mut(&mut root.style);
-        style.width = Size::Fixed(LengthPercentage::Px(viewport.width));
-        style.height = Size::Fixed(LengthPercentage::Px(viewport.height));
-        // It holds boxes that are fixed.
-        style.transform = Some(Default::default());
-    }
-    // An SVG document without a size fills the window.
+/// An SVG document without a size fills the window.
+fn fill_window(root: &mut boxes::BoxNode, viewport: Viewport) {
     if let Some(natural) = &mut root.replaced
         && (natural.ratio.is_none() || natural.width.is_none() && natural.height.is_none())
     {
@@ -182,9 +167,11 @@ pub fn layout_again(input: &Input, boxes: &mut Boxes, pending: &Pending) -> Layo
         natural.height.get_or_insert(viewport.height);
         natural.ratio = None;
     }
-    let writing = root.style.writing;
-    let window = [viewport.width, viewport.height];
-    let layout = block::Layout {
+}
+
+fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], sources: Sources<'a>) -> block::Layout<'a> {
+    let Sources { shaper, foreign, draw, .. } = sources;
+    block::Layout {
         shaper,
         foreign,
         draw,
@@ -199,7 +186,30 @@ pub fn layout_again(input: &Input, boxes: &mut Boxes, pending: &Pending) -> Layo
         stretch: Default::default(),
         measuring: Default::default(),
         trims: Default::default(),
+    }
+}
+
+/// Lays out a document, given what is known from the last time.
+pub fn layout_again(input: &Input, boxes: &mut Boxes, pending: &Pending) -> LayoutTree {
+    let Input { document, root: node, styles, counter_styles, viewport, sources } = *input;
+    let pictures = sources.pictures;
+    boxes.begin(document, styles, pending, pictures, [viewport.width, viewport.height]);
+    let built = boxes::build(document, node, styles, counter_styles, pictures, boxes);
+    let Some((mut root, has_vertical, has_foreign, overflow)) = built else {
+        let overflow = [Overflow::Auto; 2];
+        return LayoutTree { root: None, height: viewport.height, overflow, has_foreign: false };
     };
+    if boxes::is_foreign(document, node) {
+        let style = Rc::make_mut(&mut root.style);
+        style.width = Size::Fixed(LengthPercentage::Px(viewport.width));
+        style.height = Size::Fixed(LengthPercentage::Px(viewport.height));
+        // It holds boxes that are fixed.
+        style.transform = Some(Default::default());
+    }
+    fill_window(&mut root, viewport);
+    let writing = root.style.writing;
+    let window = [viewport.width, viewport.height];
+    let layout = start(&root, window, sources);
     let page = Rect { x: 0.0, y: 0.0, width: viewport.width, height: viewport.height };
     let page = page.turned(window, WritingMode::HorizontalTb, writing);
     let (mut root, bottom) = layout.root(&root, [page.width, page.height]);

@@ -85,6 +85,12 @@ impl Surroundings {
         Self { is_known: [false; 2], ..Self::new(Rect::default(), writing) }
     }
 
+    /// For content that is yet to be cut into pages, the first of which is
+    /// `page`. Fixed boxes stay placeholders, as they are on all pages.
+    pub fn first_page(page: Rect, writing: WritingMode) -> Self {
+        Self { is_known: [true, false], ..Self::new(page, writing) }
+    }
+
     /// Makes a box the containing block. `is_same` is whether its own writing
     /// mode is the one here.
     fn contain(&mut self, area: Rect, style: &ComputedStyle, is_same: bool) {

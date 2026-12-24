@@ -88,11 +88,33 @@ pub struct Source<'a> {
     /// What a search has found.
     pub finds: Option<&'a Finds>,
     pub selected: Option<&'a Selected>,
+    pub paper: Option<Paper<'a>>,
+}
+
+/// What is special about printed pages.
+#[derive(Clone, Copy)]
+pub struct Paper<'a> {
+    /// Whose background covers the canvas if nothing on this page says so.
+    pub canvas: Option<&'a Fragment>,
+    /// Where the canvas is.
+    pub area: Rect,
+}
+
+/// The canvas takes its background from <html>, or else from <body>:
+/// <https://drafts.csswg.org/css-backgrounds/#body-background>
+pub fn canvas_source<'a>(document: &Document, root: &'a Fragment) -> Option<&'a Fragment> {
+    let is_body = |f: &&Fragment| f.node.and_then(|n| document.element(n)).is_some_and(|e| e.name == "body");
+    let has_background = |f: &&Fragment| f.style.background_color.a > 0 || f.style.background.is_visible();
+    let can_share = |body: &&Fragment| !body.style.is_contained() && !root.style.is_contained();
+    let is_page = root.node.and_then(|n| document.element(n)).is_none_or(|e| e.name != "foreignObject");
+    Some(root).filter(has_background).or_else(|| {
+        root.children.iter().find(is_body).filter(has_background).filter(can_share).filter(|_| is_page)
+    })
 }
 
 pub fn paint(
     document: &Document,
-    Source { tree, movers, finds, selected }: Source,
+    Source { tree, movers, finds, selected, paper }: Source,
     viewport: Viewport,
     pictures: Pictures,
     fonts: &Fonts,
@@ -108,18 +130,12 @@ pub fn paint(
             drawings: Vec::new(),
         };
     };
-    // The canvas takes its background from <html>, or else from <body>.
-    // https://drafts.csswg.org/css-backgrounds/#body-background
     let is_body = |f: &&Fragment| f.node.and_then(|n| document.element(n)).is_some_and(|e| e.name == "body");
-    let has_background = |f: &&Fragment| f.style.background_color.a > 0 || f.style.background.is_visible();
-    let can_share = |body: &&Fragment| !body.style.is_contained() && !root.style.is_contained();
-    let is_page = root.node.and_then(|n| document.element(n)).is_none_or(|e| e.name != "foreignObject");
-    let source = Some(root).filter(has_background).or_else(|| {
-        root.children.iter().find(is_body).filter(has_background).filter(can_share).filter(|_| is_page)
-    });
+    let source = canvas_source(document, root).or(paper.and_then(|paper| paper.canvas));
     let [canvas_color, _] = canvas(root.style.dark);
     let own = source.map_or(Color::TRANSPARENT, |source| source.style.background_color);
-    let page_color = own.over(canvas_color);
+    // On paper, there can be something behind it.
+    let page_color = if paper.is_some() && source.is_some() { own } else { own.over(canvas_color) };
     let is_empty = root.style.color_scheme == ColorScheme::default()
         && root
             .children
@@ -137,6 +153,7 @@ pub fn paint(
         finds,
         selected,
         canvas: source,
+        canvas_area: paper.map_or(EVERYTHING, |paper| paper.area),
         list,
         hits: HitMap::default(),
         link_of: HashMap::new(),
@@ -284,6 +301,7 @@ struct Painter<'a, 's> {
     root: &'a Fragment,
     /// The element whose background covers the whole canvas instead.
     canvas: Option<&'a Fragment>,
+    canvas_area: Rect,
     viewport: Viewport,
     list: DisplayList,
     hits: HitMap,
@@ -687,16 +705,18 @@ impl<'a> Painter<'a, '_> {
         self.canvas?;
         let color = std::mem::replace(&mut self.page_color, Color::WHITE);
         self.filled = true;
-        Some(DisplayItem::Rect { rect: sides(EVERYTHING), radii: Radii::default(), color })
+        Some(DisplayItem::Rect { rect: sides(self.canvas_area), radii: Radii::default(), color })
     }
 
     /// The background of the whole page, which is placed in the root's box.
     fn canvas_background(&mut self) {
         let Some(source) = self.canvas else { return };
-        let areas = Areas { fragment: self.root, border_box: self.root.rect };
+        // On later pages, this goes on from the first one.
+        let root = Placed { fragment: self.root, x: 0.0, y: 0.0, around: Around::default() };
+        let areas = whole_box(&root, &[], false);
         // Text only clips the box that it is in.
         let source = Placed { fragment: source, x: 0.0, y: 0.0, around: Around::default() };
-        self.layers_of(source, &areas, Some(EVERYTHING));
+        self.layers_of(source, &areas, Some(self.canvas_area));
     }
 
     /// The color and pictures behind a box.
@@ -1035,7 +1055,11 @@ impl<'a> Painter<'a, '_> {
             }
             FragmentContent::Box | FragmentContent::Replaced { .. } => {
                 let radii = fragment.corner_radii();
-                let shown = self.canvas.is_none_or(|canvas| !std::ptr::eq(canvas, fragment));
+                let is_own = |canvas: &Fragment| {
+                    std::ptr::eq(canvas, fragment)
+                        || canvas.cut.as_ref().is_some_and(|cut| std::ptr::eq(&*cut.whole, fragment))
+                };
+                let shown = !self.canvas.is_some_and(is_own);
                 let shadows = style.shadows.as_deref().unwrap_or_default();
                 if !shadows.is_empty() {
                     self.use_link(around.flow);

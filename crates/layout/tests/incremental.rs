@@ -9,6 +9,7 @@ use changes::{Random, change, element};
 use fonts::FixedFont;
 use spook_css::{StyleEngine, StyleInput, Styles, Viewport, parse_stylesheet};
 use spook_dom::{Document, NodeId};
+use spook_layout::pages::layout_pages;
 use spook_layout::{Boxes, Fragment, Input, LayoutTree, Pending, Sources, layout, layout_again};
 use spook_text::TextShaper;
 use std::rc::Rc;
@@ -88,6 +89,15 @@ const CUTTING: [&str; 19] = [
     ".a { columns: 2 } .b { position: relative; top: 5px } .d { transform: scale(2); height: 55px }",
 ];
 
+/// What is different on paper.
+const PRINTING: [&str; 5] = [
+    "",
+    "\n.a { page: x } .b { page: y; break-before: right } .c { break-before: page }",
+    "\n@media print { .a { display: none } .b { columns: 2; font-size: 30px } p { color: red } }",
+    "\n@media print { .c { display: contents } .d { position: fixed; bottom: 0 } html { columns: 2 } }",
+    "\n@media print { .b { page: x; position: relative } .a { width: 50vw; height: 90vh } }",
+];
+
 /// Where the boxes of elements are on the page, whatever they look like and
 /// whatever is around them for that.
 fn rects(fragment: &Fragment, [x, y]: [f32; 2], out: &mut Vec<(NodeId, [f32; 4])>) {
@@ -103,11 +113,16 @@ fn all_rects(tree: &LayoutTree) -> Vec<(NodeId, [f32; 4])> {
     out
 }
 
-/// With content that is cut, or without.
+/// With content that is cut, and printed now and then, or without.
 fn run(seed: u64, cuts: bool) -> Result<(), (usize, String)> {
     let mut random = Random::new(seed);
+    // Of its own, so that the other changes are the same without printing.
+    let mut prints = Random::new(!seed);
     let rule = |index| if cuts && index < 5 { random.pick(&CUTTING) } else { random.pick(&RULES) };
-    let css: String = (0..10).map(rule).collect::<Vec<_>>().join("\n");
+    let mut css: String = (0..10).map(rule).collect::<Vec<_>>().join("\n");
+    if cuts {
+        css += prints.pick(&PRINTING);
+    }
     let engine = Rc::new(StyleEngine::new([parse_stylesheet(&css).into()]));
     let mut document = Document::new();
     let top = document.create_element("html", Vec::new());
@@ -144,6 +159,34 @@ fn run(seed: u64, cuts: bool) -> Result<(), (usize, String)> {
             units: &|font, unit| FixedFont.unit(font, unit),
             fonts: 0,
         };
+        if cuts && prints.below(4) == 0 {
+            // The same styles are used for paper, and then for the screen again.
+            log.push("printed".to_owned());
+            let viewport = Viewport { paper: Some([150.0, 80.0]), ..Viewport::screen(150.0, 80.0) };
+            let changes = styles.update(&StyleInput { viewport, ..input });
+            pending.add(&document, &changes, styles.map());
+            let print = |styles: &Styles| {
+                let input = Input {
+                    document: &document,
+                    root: document.root(),
+                    styles: styles.map(),
+                    counter_styles: &engine.counter_styles(viewport),
+                    viewport,
+                    sources,
+                };
+                layout_pages(&input, &|page| [150.0, if page.is_left() { 60.0 } else { 80.0 }])
+            };
+            let mut fresh = Styles::default();
+            fresh.update(&StyleInput { viewport, ..input });
+            let (pages, fresh) = (print(&styles), print(&fresh));
+            let mut both = pages.iter().zip(&fresh);
+            let wrong = both.find_map(|(page, fresh)| page.tree.difference(&fresh.tree));
+            if wrong.is_some() || pages.len() != fresh.len() {
+                let counts = [pages.len(), fresh.len()];
+                let all = format!("seed {seed}, pages {counts:?}, {log:#?}:\n{css}\n{wrong:?}");
+                return Err((log.len(), all));
+            }
+        }
         let changes = styles.update(&input);
         pending.add(&document, &changes, styles.map());
         if random.below(4) == 0 {
@@ -190,7 +233,7 @@ fn incremental_layouts_are_the_same() {
 }
 
 #[test]
-fn incremental_layouts_in_columns_are_the_same() {
+fn incremental_layouts_in_columns_and_after_printing_are_the_same() {
     changes::run_all(|seed| run(seed, true));
 }
 

@@ -105,13 +105,23 @@ pub(crate) const BREAKS: [(&str, Break); 12] = [
 
 impl Break {
     /// Whether this starts another column.
-    pub fn is_forced(self) -> bool {
+    pub fn is_column(self) -> bool {
         self == Self::Column
     }
 
+    /// Whether this starts another page.
+    pub fn is_page(self) -> bool {
+        matches!(self, Self::Page | Self::Left | Self::Right | Self::Recto | Self::Verso)
+    }
+
     /// Whether columns should not be cut here.
-    pub fn is_avoided(self) -> bool {
+    pub fn is_avoided_in_columns(self) -> bool {
         matches!(self, Self::Avoid | Self::AvoidColumn)
+    }
+
+    /// The same for pages.
+    pub fn is_avoided_on_pages(self) -> bool {
+        matches!(self, Self::Avoid | Self::AvoidPage)
     }
 }
 

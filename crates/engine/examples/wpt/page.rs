@@ -2,10 +2,12 @@
 
 use crate::server::{self, Address};
 use spook_dom::{Document, Element};
-use spook_engine::{Cookie, Key, Modifiers, Page, Url, trust_only};
+use spook_engine::{Cookie, Key, Modifiers, Page, Scene, Sheet, Url, trust_only};
 use std::error::Error;
 use std::time::{Duration, Instant, SystemTime};
 
+/// Paper is this large, as all browsers agree for these tests.
+const PAPER: [f32; 2] = [5.0 * 96.0, 3.0 * 96.0];
 const WIDTH: u32 = 800;
 const HEIGHT: u32 = 600;
 /// As long as the harness gives tests, or those that ask for more.
@@ -137,7 +139,11 @@ fn harness(first: &Page, url: Url, document: &Document) -> Option<String> {
 }
 
 fn drawing(first: &Page, url: &Url, source: &str, document: &Document) -> Option<&'static str> {
-    let Some(actual) = draw(first, url, source.contains("-wait"))? else { return Some("timeout") };
+    let is_print = url.path().contains("-print.");
+    let Some(mut actual) = draw(first, url, source.contains("-wait"), is_print)? else {
+        return Some("timeout");
+    };
+    keep(&mut actual, &pages(document));
     let references = references(document);
     if references.is_empty() {
         return Some("pass");
@@ -151,12 +157,13 @@ fn drawing(first: &Page, url: &Url, source: &str, document: &Document) -> Option
             target.set_query(url.query());
         }
         let waits = fetch(&target).is_some_and(|source| source.contains("-wait"));
-        let Some(expected) = draw(first, &target, waits)? else { return Some("timeout") };
+        let Some(expected) = draw(first, &target, waits, is_print)? else { return Some("timeout") };
         // Two empty pages say nothing about whether a feature works.
-        if same && is_blank(&actual) && is_blank(&expected) {
+        if same && actual.iter().chain(&expected).all(is_blank) {
             return Some("blank");
         }
-        let equal = is_equal(&actual, &expected, allowed);
+        let equal = actual.len() == expected.len()
+            && actual.iter().zip(&expected).all(|(a, b)| is_equal(a, b, allowed));
         if same {
             // One matching reference is enough.
             matched = Some(matched.unwrap_or(false) || equal);
@@ -176,7 +183,7 @@ fn fetch(url: &Url) -> Option<String> {
 
 /// Draws a page, or returns `Some(None)` if it says that it is not ready and
 /// stays that way.
-fn draw(first: &Page, url: &Url, waits: bool) -> Option<Option<Vec<u8>>> {
+fn draw(first: &Page, url: &Url, waits: bool, is_print: bool) -> Option<Option<Vec<Drawn>>> {
     /// <https://web-platform-tests.org/writing-tests/reftests.html#controlling-when-comparison-occurs>
     const IS_WAITING: &str =
         "/(^|\\s)(reftest|test)-wait(\\s|$)/.test(document.documentElement?.getAttribute('class'))";
@@ -195,17 +202,59 @@ fn draw(first: &Page, url: &Url, waits: bool) -> Option<Option<Vec<u8>>> {
             return Some(None);
         }
     }
+    if is_print {
+        let mut rasterizer = page.rasterizer();
+        let sheets = page.print(PAPER).into_iter().map(|Sheet { size, list }| {
+            let size = size.map(|side| (side.round() as u32).clamp(1, 8000));
+            let mut pixels = vec![0; (size[0] * size[1] * 4) as usize];
+            let scene = Scene::new(list, spook_css::Color::WHITE, [0.0; 2]);
+            rasterizer.draw(&scene, &mut pixels, size[0], size[1], 1.0).then_some(Drawn { size, pixels })
+        });
+        return sheets.collect::<Option<Vec<_>>>().map(Some);
+    }
     let mut pixels = vec![0; (WIDTH * HEIGHT * 4) as usize];
-    page.render(&mut pixels, WIDTH, HEIGHT, 1.0).then_some(Some(pixels))
+    let is_drawn = page.render(&mut pixels, WIDTH, HEIGHT, 1.0);
+    is_drawn.then(|| Some(vec![Drawn { size: [WIDTH, HEIGHT], pixels }]))
 }
 
-fn is_blank(pixels: &[u8]) -> bool {
-    pixels.iter().all(|byte| *byte == 255)
+/// The ranges of pages to compare with a reference, from 1, if a test does not
+/// want all:
+/// <https://web-platform-tests.org/writing-tests/print-reftests.html>
+fn pages(document: &Document) -> Vec<[usize; 2]> {
+    let meta = elements(document, "meta").find(|meta| meta.attr("name") == Some("reftest-pages"));
+    let ranges = meta.and_then(|meta| meta.attr("content")).unwrap_or_default();
+    let range = |range: &str| {
+        let number = |text: &str, other| if text.is_empty() { Some(other) } else { text.parse().ok() };
+        let (first, last) = range.trim().split_once('-').unwrap_or((range.trim(), range.trim()));
+        Some([number(first.trim(), 1)?, number(last.trim(), usize::MAX)?])
+    };
+    ranges.split(',').filter(|part| !part.trim().is_empty()).filter_map(range).collect()
 }
 
-fn is_equal(a: &[u8], b: &[u8], (max_difference, max_pixels): (u8, usize)) -> bool {
+fn keep(drawn: &mut Vec<Drawn>, pages: &[[usize; 2]]) {
+    let mut page = 0;
+    drawn.retain(|_| {
+        page += 1;
+        pages.is_empty() || pages.iter().any(|[first, last]| (*first..=*last).contains(&page))
+    });
+}
+
+/// A window or a printed page.
+struct Drawn {
+    size: [u32; 2],
+    pixels: Vec<u8>,
+}
+
+fn is_blank(drawn: &Drawn) -> bool {
+    drawn.pixels.iter().all(|byte| *byte == 255)
+}
+
+fn is_equal(a: &Drawn, b: &Drawn, (max_difference, max_pixels): (u8, usize)) -> bool {
+    if a.size != b.size {
+        return false;
+    }
     let mut different = 0;
-    for (a, b) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
+    for (a, b) in a.pixels.as_chunks::<4>().0.iter().zip(b.pixels.as_chunks::<4>().0) {
         let difference = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
         if difference > max_difference {
             return false;

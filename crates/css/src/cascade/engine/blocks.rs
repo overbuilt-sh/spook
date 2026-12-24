@@ -4,7 +4,7 @@
 use super::{IndexedRule, Matches, Origin, Owned, Scope, StyleEngine, UNLAYERED, owner, rank};
 use crate::hash::{FastMap, FastSet};
 use crate::selectors::PseudoElement;
-use crate::syntax::Stylesheet;
+use crate::syntax::{PageRule, Stylesheet};
 use spook_dom::NodeId;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -191,8 +191,14 @@ impl StyleEngine {
             self.counter_styles.extend(sheet.counter_styles.iter().cloned());
             self.font_faces.extend(sheet.font_faces.iter().cloned());
             self.font_palettes.extend(sheet.font_palettes.iter().cloned());
-            self.pages.extend(sheet.pages.iter().cloned());
             self.keyframes.extend(sheet.keyframes.iter().map(|rule| (None, rule.clone())));
+        }
+        // Shadow trees have no pages.
+        if self.blocks.iter().any(|block| !block.sheet.pages.is_empty()) {
+            for (block, ranks) in self.blocks.iter().zip(layer_ranks(&self.blocks)) {
+                let rank = |page: &PageRule| page.layer.map_or(UNLAYERED, |layer| ranks[layer]);
+                self.pages.extend(block.sheet.pages.iter().map(|page| (rank(page), page.clone())));
+            }
         }
         for (root, sheets) in shadows {
             let keyframes = sheets.iter().flat_map(|(sheet, _)| &sheet.keyframes);
@@ -243,21 +249,7 @@ impl StyleEngine {
     /// Puts the rules of a tree in order. Returns whether the first `known`
     /// ones have another order among them than before.
     pub(super) fn settle(&mut self, blocks: &[Block], known: usize) -> bool {
-        let has_layers = blocks.iter().any(|block| !block.sheet.layers.is_empty());
-        let mut names = Vec::new();
-        let mut own: Vec<Vec<usize>> = Vec::new();
-        for (index, block) in blocks.iter().enumerate().filter(|_| has_layers) {
-            let layers = block.sheet.layers.iter().map(|path| {
-                let is_anonymous = path.iter().any(|name| name.starts_with('('));
-                let layer = (path.clone(), if is_anonymous { index + 1 } else { 0 });
-                names.iter().position(|known| *known == layer).unwrap_or_else(|| {
-                    names.push(layer);
-                    names.len() - 1
-                })
-            });
-            own.push(layers.collect());
-        }
-        let ranks = rank(&names);
+        let ranks = layer_ranks(blocks);
         let mut moves = Vec::new();
         let mut order = 0;
         for (index, block) in blocks.iter().enumerate() {
@@ -265,7 +257,7 @@ impl StyleEngine {
                 rule.order = order;
                 order += 1;
                 if let Some(layer) = rule.named_layer {
-                    let layer = ranks[own[index][layer]];
+                    let layer = ranks[index][layer];
                     let before = std::mem::replace(&mut rule.layer, layer);
                     if number < known {
                         moves.push((before, layer));
@@ -287,6 +279,28 @@ impl StyleEngine {
     pub(in crate::cascade) fn has_dead(&self, matches: &Matches) -> bool {
         matches.own.iter().chain(&matches.parts).any(|(index, ..)| self.rules[*index as usize].is_dead)
     }
+}
+
+/// How strong each layer of each style sheet of a tree is.
+fn layer_ranks(blocks: &[Block]) -> Vec<Vec<u32>> {
+    if blocks.iter().all(|block| block.sheet.layers.is_empty()) {
+        return vec![Vec::new(); blocks.len()];
+    }
+    let mut names = Vec::new();
+    let mut own: Vec<Vec<usize>> = Vec::new();
+    for (index, block) in blocks.iter().enumerate() {
+        let layers = block.sheet.layers.iter().map(|path| {
+            let is_anonymous = path.iter().any(|name| name.starts_with('('));
+            let layer = (path.clone(), if is_anonymous { index + 1 } else { 0 });
+            names.iter().position(|known| *known == layer).unwrap_or_else(|| {
+                names.push(layer);
+                names.len() - 1
+            })
+        });
+        own.push(layers.collect());
+    }
+    let ranks = rank(&names);
+    own.into_iter().map(|layers| layers.into_iter().map(|layer| ranks[layer]).collect()).collect()
 }
 
 /// Shadow trees by their style sheets.

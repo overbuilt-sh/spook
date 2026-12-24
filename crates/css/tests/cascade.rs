@@ -708,7 +708,7 @@ fn pages_have_styles() {
         @page a:left{page-orientation:rotate-left}";
     let doc = spook_html::parse("<p id=t style='page:a'><b id=b>");
     let engine = StyleEngine::new([parse_stylesheet(css).into()]);
-    let viewport = Viewport { is_print: true, ..VIEWPORT };
+    let viewport = Viewport { paper: Some([800.0, 600.0]), ..VIEWPORT };
     let page = |index: usize, name: Option<&str>| {
         let page = page::PageFacts { index, name, ..Default::default() };
         engine.page_style(page, &ComputedStyle::default(), [300.0, 500.0], viewport, &|_, _| 8.0)
@@ -728,4 +728,24 @@ fn pages_have_styles() {
     let child = &styles[&find(&doc, "b")];
     assert_eq!(child.page.as_deref(), Some("a"));
     assert_eq!(child.value_text("page").as_deref(), Some("auto"));
+}
+
+#[test]
+fn rules_for_pages_have_layers() {
+    let sheet = |css: &str| Rc::new(parse_stylesheet(css));
+    let first = sheet("@layer a, b; @layer b { @page { margin-top: 2px } }");
+    let second = sheet("@layer a { @page { margin-top: 1px; margin-left: 1px } }");
+    let last = sheet("@page { margin-top: 3px }");
+    let mut engine = StyleEngine::new([first.clone(), second.clone()]);
+    let margins = |engine: &StyleEngine| {
+        let page = page::PageFacts::default();
+        let style = engine.page_style(page, &ComputedStyle::default(), [300.0; 2], VIEWPORT, &|_, _| 8.0);
+        [&style.style.margin.top, &style.style.margin.left].map(|margin| margin.resolve(0.0))
+    };
+    assert_eq!(margins(&engine), [Some(2.0), Some(1.0)]);
+    // They are the same when style sheets come and go.
+    engine.update([last, first, second.clone()].map(|sheet| (sheet, None)).into(), Vec::new());
+    assert_eq!(margins(&engine), [Some(3.0), Some(1.0)]);
+    engine.update(vec![(second, None)], Vec::new());
+    assert_eq!(margins(&engine), [Some(1.0), Some(1.0)]);
 }

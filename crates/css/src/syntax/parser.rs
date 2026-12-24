@@ -54,6 +54,8 @@ pub(crate) struct KeyframesRule {
 
 #[derive(Clone, Debug)]
 pub(crate) struct PageRule {
+    /// Index into [`Stylesheet::layers`].
+    pub layer: Option<usize>,
     pub media: Vec<Rc<MediaQueryList>>,
     pub selectors: Vec<PageSelector>,
     pub page: Rc<PageDeclarations>,
@@ -306,7 +308,8 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                     "page" => {
                         if let Some(selectors) = page_selectors(prelude) {
                             let page = page_declarations(block).into();
-                            sheet.pages.push(PageRule { media: inner.media, selectors, page });
+                            let layer = (!inner.layer.is_empty()).then(|| sheet.layer(&inner.layer));
+                            sheet.pages.push(PageRule { layer, media: inner.media, selectors, page });
                         }
                         continue;
                     }

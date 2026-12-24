@@ -3,8 +3,8 @@
 use super::custom::Substitutions;
 use super::{ComputedStyle, FontUnits, StyleEngine, Viewport};
 use crate::syntax::{PageDeclarations, PageRule, parse_declarations};
-use crate::values::Declaration;
 use crate::values::page::{MarginBox, PageFacts, PageSize};
+use crate::values::{Declaration, WritingMode};
 use std::rc::Rc;
 
 /// What a page looks like.
@@ -18,6 +18,14 @@ pub struct PageStyle {
     pub style: Rc<ComputedStyle>,
     /// The boxes in the margins that some rule is about.
     pub boxes: Vec<(MarginBox, Rc<ComputedStyle>)>,
+}
+
+impl ComputedStyle {
+    /// Whether the first page of a document is on the left, if this is the
+    /// style of its root: <https://drafts.csswg.org/css-page-3/#progression>
+    pub fn starts_left(&self) -> bool {
+        if self.writing.is_vertical() { self.writing == WritingMode::VerticalRl } else { self.rtl }
+    }
 }
 
 impl StyleEngine {
@@ -39,7 +47,8 @@ impl StyleEngine {
             let matching = rule.selectors.iter().filter(|selector| selector.matches(page));
             matching.map(|selector| selector.specificity()).max()
         };
-        let rules = self.pages.iter().filter(applies).filter_map(|rule| Some((strength(rule)?, rule)));
+        let rules = self.pages.iter().filter(|(_, rule)| applies(&rule));
+        let rules = rules.filter_map(|(layer, rule)| Some(((*layer, strength(rule)?), rule)));
         let mut rules: Vec<_> = rules.collect();
         rules.sort_by_key(|(strength, _)| *strength);
         let sorted = |declarations: Vec<&[Declaration]>| -> Vec<Declaration> {
@@ -79,7 +88,7 @@ impl StyleEngine {
         let size = pick(&|page| page.size.as_ref().map(|(_, important)| *important));
         let size = match size.and_then(|page| page.size.as_ref()).map(|(size, _)| size) {
             Some(PageSize::Lengths(width, height)) => [width.clone(), height.clone()]
-                .map(|side| style.length_in_page(&side, root.font_size, viewport, units).max(1.0)),
+                .map(|side| style.length_in_page(&side, root.font_size, viewport, units)),
             Some(&PageSize::Paper(size, is_wide)) => {
                 let [width, height] = size.unwrap_or(paper);
                 match is_wide {
@@ -90,6 +99,8 @@ impl StyleEngine {
             }
             None => paper,
         };
+        // Nothing fits on paper without a size.
+        let size = if size.iter().all(|side| *side > 0.0) { size } else { paper };
         let turns = pick(&|page| page.turns.map(|(_, important)| important));
         let turns = turns.and_then(|page| page.turns).map_or(0, |(turns, _)| turns);
         let mut boxes = Vec::new();

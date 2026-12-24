@@ -66,8 +66,8 @@ impl MediaQuery {
         };
         let is_right = match self.kind {
             Kind::All => true,
-            Kind::Screen => !viewport.is_print,
-            Kind::Print => viewport.is_print,
+            Kind::Screen => viewport.paper.is_none(),
+            Kind::Print => viewport.paper.is_some(),
             Kind::Other => false,
         };
         (is_right && condition) != self.negated
@@ -76,7 +76,8 @@ impl MediaQuery {
 
 impl Feature {
     fn matches(&self, viewport: Viewport) -> bool {
-        let Viewport { width, height, dark, .. } = viewport;
+        let Viewport { width, height, dark, paper } = viewport;
+        let [width, height] = paper.unwrap_or([width, height]);
         match self {
             Self::Fixed(value) => *value,
             Self::Dark(wanted) => dark == *wanted,

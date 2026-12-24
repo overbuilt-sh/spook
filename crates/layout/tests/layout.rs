@@ -1,8 +1,10 @@
 mod fonts;
 
 use fonts::FixedFont;
+use spook_css::page::PageFacts;
 use spook_css::{StyleEngine, Viewport, parse_stylesheet};
 use spook_dom::{Document, NodeId};
+use spook_layout::pages::{PrintedPage, layout_pages};
 use spook_layout::{Fragment, FragmentContent, Input, LayoutTree, Natural, Picture, Sources, layout};
 use spook_text::TextShaper;
 
@@ -13,10 +15,16 @@ fn run(css: &str, body: &str) -> (Document, LayoutTree) {
 }
 
 fn lay_out(doc: Document, css: &str) -> (Document, LayoutTree) {
+    let tree = with(&doc, css, &|input| layout(input));
+    (doc, tree)
+}
+
+/// Styles a document and hands it on with all that layout needs.
+fn with<T>(doc: &Document, css: &str, lay_out: &dyn Fn(&Input) -> T) -> T {
     let viewport = Viewport::screen(200.0, 100.0);
     let sheets = [parse_stylesheet(RESET).into(), parse_stylesheet(css).into()];
     let styles = StyleEngine::new(sheets)
-        .style(&doc, (doc.root(), None), viewport, &|font, unit| FixedFont.unit(font, unit));
+        .style(doc, (doc.root(), None), viewport, &|font, unit| FixedFont.unit(font, unit));
     // Every image is 40 by 20.
     let picture = |picture: Picture| match picture {
         Picture::Element(n) => doc.element(n).filter(|e| e.name == "img").map(|_| Natural::exact(40.0, 20.0)),
@@ -26,15 +34,35 @@ fn lay_out(doc: Document, css: &str) -> (Document, LayoutTree) {
     let foreign =
         |_, [width, height]: [f32; 2]| Some(([width / 2.0, height / 2.0], [1.0, 0.0, 0.0, 1.0, 10.0, 10.0]));
     let sources = Sources { shaper: &FixedFont, pictures: &picture, foreign: &foreign, draw: &|_| None };
-    let tree = layout(&Input {
-        document: &doc,
+    lay_out(&Input {
+        document: doc,
         root: doc.root(),
         styles: &styles,
         counter_styles: &Default::default(),
         viewport,
         sources,
-    });
-    (doc, tree)
+    })
+}
+
+/// Where the boxes with an ID are on each page. Pages are 200 by 100, but those
+/// with the name `low` are only half as high.
+fn paged(css: &str, body: &str, id: &str) -> Vec<Vec<[f32; 4]>> {
+    let doc = spook_html::parse(&format!("<!doctype html>{body}"));
+    let size = |page: PageFacts| [200.0, if page.name == Some("low") { 50.0 } else { 100.0 }];
+    let pages = with(&doc, css, &|input| layout_pages(input, &size));
+    let is = |n: NodeId| doc.element(n).is_some_and(|e| e.attr("id") == Some(id));
+    let on_page = |page: &PrintedPage| {
+        let mut out = Vec::new();
+        collect(
+            page.tree.root.as_ref().unwrap(),
+            0.0,
+            0.0,
+            &|f| f.node.is_some_and(is) && !matches!(f.content, FragmentContent::Text { .. }),
+            &mut out,
+        );
+        out
+    };
+    pages.iter().map(on_page).collect()
 }
 
 /// Absolute [x, y, width, height] of every fragment that `pick` accepts.
@@ -1209,4 +1237,74 @@ fn plain_content_is_simple() {
     assert_eq!(root.children.reach[3], 40.0);
     let (_, tree) = run("", "<p>one <i style='display: inline-block; transform: scale(2)'>two</i></p>");
     assert!(!tree.root.unwrap().children.is_simple);
+}
+
+#[test]
+fn content_goes_on_pages() {
+    let all = |y, height| vec![[0.0, y, 200.0, height]];
+    assert_eq!(
+        paged("#t{height:250px}", "<div id=t></div>", "t"),
+        [all(0.0, 100.0), all(0.0, 100.0), all(0.0, 50.0)]
+    );
+    // Breaks in columns say nothing about pages.
+    let html = |at: &str| format!("<p style='break-after:{at}'>a</p><p id=t>b</p>");
+    assert_eq!(paged("", &html("column"), "t"), [all(20.0, 20.0)]);
+    assert_eq!(paged("", &html("page"), "t"), [vec![], all(0.0, 20.0)]);
+    assert_eq!(paged("", &html("left"), "t"), [vec![], all(0.0, 20.0)]);
+    // The second page is on the left, so there is an empty one.
+    assert_eq!(paged("", &html("right"), "t"), [vec![], vec![], all(0.0, 20.0)]);
+    assert_eq!(paged(":root{direction:rtl}", &html("verso"), "t"), [vec![], all(0.0, 20.0)]);
+    // The margin at the end does not need a page.
+    assert_eq!(paged("body{margin-bottom:9px}#t{height:100px}", "<div id=t></div>", "t"), [all(0.0, 100.0)]);
+}
+
+#[test]
+fn pages_have_names() {
+    let css = "#t{page:low;height:70px} b{display:block;page:low}";
+    let all = |height| vec![[0.0, 0.0, 200.0, height]];
+    // Another name needs another page, and those can have other sizes.
+    let html = "<p>a</p><div id=t></div><p>c</p>";
+    assert_eq!(paged(css, html, "t"), [vec![], all(50.0), all(20.0), vec![]]);
+    // What is first in a box counts, and flex items do not.
+    let html = "<p>a</p><section id=t><p style='page:x'>a</p></section>";
+    assert_eq!(paged("", html, "t").len(), 2);
+    let html =
+        "<section><b>a</b></section><section style='display:flex;page:low'><p style='page:x'>a</p></section>";
+    assert_eq!(paged(css, html, "t").len(), 1);
+}
+
+#[test]
+fn what_cannot_be_cut_goes_across_pages() {
+    let css = "#a{height:150px;contain:size} img{width:50px;height:230px;vertical-align:top}";
+    let html = "<div id=a></div><p id=t>b</p>";
+    assert_eq!(paged(css, html, "t"), [vec![], vec![[0.0, 50.0, 200.0, 20.0]]]);
+    assert_eq!(paged(css, html, "a"), [vec![[0.0, 0.0, 200.0, 150.0]], vec![[0.0, -100.0, 200.0, 150.0]]]);
+    let pages = paged(css, "<p>a</p><p><img id=t><br>b</p>", "t");
+    let at = |y| vec![[0.0, y, 50.0, 230.0]];
+    assert_eq!(pages, [vec![], at(0.0), at(-100.0), at(-200.0)]);
+}
+
+#[test]
+fn fixed_boxes_are_on_all_pages() {
+    let css =
+        "#a{height:250px} #t{position:fixed;bottom:0;height:10px;width:10px} #u{position:absolute;bottom:0}";
+    let html = "<div id=a><div id=t></div></div><p id=u>b</p>";
+    assert_eq!(paged(css, html, "t"), vec![vec![[0.0, 90.0, 10.0, 10.0]]; 3]);
+    // The containing block of others is the first page.
+    assert_eq!(paged(css, html, "u"), [vec![[0.0, 80.0, 10.0, 20.0]], vec![], vec![]]);
+}
+
+#[test]
+fn pages_of_vertical_text() {
+    let css = ":root{writing-mode:vertical-rl} #t{width:250px}";
+    let all = |x, width| vec![[x, 0.0, width, 100.0]];
+    assert_eq!(paged(css, "<div id=t></div>", "t"), [all(0.0, 200.0), all(150.0, 50.0)]);
+}
+
+#[test]
+fn there_are_not_too_many_pages() {
+    assert!(paged("#t{height:1e9px}", "<div id=t></div>", "t").len() <= 1001);
+    assert!(paged("#t{height:1e9px;contain:size}", "<div id=t></div>", "t").len() <= 1001);
+    let many = "<p style='break-before:right'>a</p>".repeat(3000);
+    assert!(paged("", &many, "t").len() <= 1001);
 }
