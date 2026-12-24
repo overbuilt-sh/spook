@@ -114,6 +114,7 @@ impl Vm {
                 && self.last_thrown.replace(value) != Some(value)
             {
                 self.was_muted = frame.code.source.is_muted();
+                self.thrown_at = Some((Rc::clone(&frame.code), frame.pc.saturating_sub(1)));
             }
             self.stack.truncate(frame.base - 2);
             self.realm = frame.caller_realm;
@@ -132,7 +133,7 @@ impl Vm {
     pub(crate) fn run(&mut self, depth: usize, mut pending: Option<Error>) -> JsResult {
         let recent = self.heap.recent.len();
         if depth == 0 {
-            (self.was_muted, self.last_thrown) = (false, None);
+            (self.was_muted, self.last_thrown, self.thrown_at) = (false, None, None);
         }
         'frame: loop {
             if let Some(error) = pending.take() {

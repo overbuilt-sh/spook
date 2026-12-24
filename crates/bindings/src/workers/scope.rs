@@ -54,6 +54,9 @@ pub struct Inside {
 
 impl Inside {
     pub fn destination(&self) -> Destination {
+        if self.service.is_some() {
+            return Destination::ServiceWorker;
+        }
         super::destination(self.is_shared)
     }
 }

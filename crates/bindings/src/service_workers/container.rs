@@ -331,6 +331,15 @@ pub fn all(cx: &mut Cx) -> JsResult<(String, Arc<ServiceWorkers>)> {
     }
 }
 
+/// The window of the object that something was called on, which addresses are
+/// relative to.
+fn home(cx: &Cx) -> Rc<Window> {
+    let prototype = cx.this.as_object().and_then(|object| cx.vm.prototype(object));
+    let id = cx.world.interface_id("ServiceWorkerContainer");
+    let mut windows = cx.world.open_windows().into_iter();
+    windows.find(|window| Some(window.prototype(id)) == prototype).unwrap_or_else(|| cx.window())
+}
+
 /// A promise for what comes out of a job.
 fn schedule(cx: &mut Cx, scope: Url, task: Task) -> JsResult {
     let from = cx.world.info(cx.window().document.get()).client();
@@ -385,7 +394,7 @@ fn register(cx: &mut Cx) -> JsResult {
         Some(_) => return cx.type_error("There is no such way to use the cache"),
     };
     all(cx)?;
-    let window = cx.window();
+    let window = home(cx);
     let document = window.document.get();
     let Some(mut script) = cx.world.resolve_utf8(document, &address) else {
         return cx.type_error("The address of the script is not valid");
@@ -445,7 +454,7 @@ pub const CONTAINER: Interface =
         Async("register", 1, register),
         Async("getRegistration", 0, |cx| {
             let address = cx.string_or(0, "")?;
-            let window = cx.window();
+            let window = home(cx);
             let Some(url) = cx.world.resolve_utf8(window.document.get(), &address) else {
                 return cx.type_error("The address is not valid");
             };

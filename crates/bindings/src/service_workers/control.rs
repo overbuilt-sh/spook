@@ -1,7 +1,7 @@
 //! Which worker gets to see a request:
 //! <https://w3c.github.io/ServiceWorker/#handle-fetch>
 
-use super::lifecycle::{NavigationPreload, State, Task};
+use super::lifecycle::{NavigationPreload, State};
 use super::preload::Preload;
 use super::{Asked, Inside, ServiceWorkers, fetch};
 use crate::embedder::{Destination, Mode, Request};
@@ -12,6 +12,7 @@ use spook_net::policies::is_trustworthy;
 use spook_net::{Control, Controller, Place, Reply};
 use std::fmt;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use url::Url;
 
 /// Lets the worker that controls a client answer what that asks for.
@@ -34,7 +35,9 @@ impl Controller for Controlled {
             if is_worker { [String::new(), own, String::new()] } else { [own, String::new(), String::new()] };
         self.all.change(|inside| {
             // Modules are looked for once there is a worker, and may lead elsewhere.
-            let known = inside.life.clients.get(&self.client).filter(|_| is_worker);
+            // What the first one imports has the same destination, but not its mode.
+            let is_first = is_worker && request.mode == Mode::SameOrigin;
+            let known = inside.life.clients.get(&self.client).filter(|_| is_first);
             let is_elsewhere = |url: &Url| url.origin() == request.url.origin() && *url != request.url;
             let moved = known.filter(|known| is_elsewhere(&known.url)).map(|known| known.key.clone());
             let worker = match moved {
@@ -42,6 +45,7 @@ impl Controller for Controlled {
                 None => inside.life.controller(&self.client),
             };
             self.all.ask(inside, worker, Asked { request: request.clone(), clients, reply });
+            inside.life.refresh(worker);
         });
     }
 }
@@ -125,15 +129,41 @@ impl Controller for Reserved {
             let clients = [from.unwrap_or_default(), id, replaces];
             self.all.ask(inside, worker, Asked { request: request.clone(), clients, reply });
             // Whether there is a new version is looked at whenever a page opens.
-            let scope = inside.life.scope_of(worker);
-            if let Some(scope) = scope {
-                inside.life.schedule(&key, scope, Task::Update { bypasses_cache: false }, None, None);
+            if let Some(registration) = inside.life.registration_of(worker) {
+                self.all.update_later(inside, registration);
             }
         });
     }
 }
 
+/// How long after a page was asked for a new version of its worker is looked for.
+/// The page is more urgent, and wants to hear of it.
+const PATIENCE: Duration = Duration::from_secs(1);
+
 impl ServiceWorkers {
+    fn update_later(self: &Arc<Self>, inside: &mut Inside, which: u64) {
+        if inside.updating.contains_key(&which) {
+            return;
+        }
+        inside.updating.insert(which, Instant::now() + PATIENCE);
+        let all = Arc::downgrade(self);
+        let update = move || {
+            std::thread::sleep(PATIENCE);
+            let Some(all) = all.upgrade() else { return };
+            let key = all.change(|inside| {
+                inside.updating.remove(&which);
+                inside.life.update(which)
+            });
+            if let Some(key) = key {
+                all.checked(&key);
+            }
+        };
+        // Without a thread it has to wait for the next page.
+        if std::thread::Builder::new().name("update".to_owned()).spawn(update).is_err() {
+            inside.updating.remove(&which);
+        }
+    }
+
     /// Announces a client that `from` asked for. It has a new identifier unless it
     /// takes over `old`, that of an empty document.
     pub fn reserve(

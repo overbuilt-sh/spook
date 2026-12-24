@@ -641,6 +641,9 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
     }
     let url = request.url.clone();
     let kept = service_workers::kept_module(&cx.world, &url);
+    if cx.world.inside().is_some_and(|inside| inside.service.is_some()) {
+        request.cache = service_workers::cache_mode(&cx.world);
+    }
     let done = move |cx: &mut Cx, mut result: Result<Response, String>| {
         let place = result.as_ref().ok().map(|response| response.url.clone());
         if let Ok(response) = &result {

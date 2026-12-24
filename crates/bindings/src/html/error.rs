@@ -41,7 +41,12 @@ pub fn report(cx: &mut Cx, error: Value) {
     cx.hold(&[error]);
     let description = cx.vm.describe_exception(error);
     let message = format!("Uncaught {}", description.lines().next().unwrap_or(""));
-    let (file, line, column) = place(&description);
+    let thrown_at = cx.vm.take_thrown_at();
+    let (mut file, mut line, mut column) = place(&description);
+    // Values that are no errors do not know where they are from.
+    if let Some(place) = thrown_at.filter(|_| file.is_empty()) {
+        (file, line, column) = (place.0, place.1.into(), place.2.into());
+    }
     let mut report = Report { message, file, line, column, description };
     let mut error = error;
     if is_muted {

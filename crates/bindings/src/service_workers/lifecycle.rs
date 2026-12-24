@@ -6,7 +6,11 @@
 
 use spook_storage::Answer;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::time::{Duration, SystemTime};
 use url::Url;
+
+/// How long the cache of the network may hide a new version of a worker.
+const LONGEST_UNCHECKED: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// <https://w3c.github.io/ServiceWorker/#dom-serviceworkerstate>
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd)]
@@ -44,6 +48,9 @@ pub struct Script {
     pub is_module: bool,
     /// All scripts by address, as the network gave them.
     pub resources: BTreeMap<String, Answer>,
+    /// What the check found of what the version before imported: whether it is
+    /// still there. The worker drops those that it does not import itself.
+    pub checked: BTreeMap<String, bool>,
 }
 
 #[derive(Debug)]
@@ -54,6 +61,9 @@ pub struct Worker {
     /// What it had listeners for once its script had run the first time.
     pub events: BTreeSet<String>,
     skips_waiting: bool,
+    /// Whether what it imports while it is installed has to be asked for again,
+    /// even if the cache of the network has it.
+    pub asks_again: bool,
     /// How many events it has not finished.
     busy: usize,
 }
@@ -78,6 +88,8 @@ pub struct Registration {
     pub scope: Url,
     pub via_cache: ViaCache,
     pub preload: NavigationPreload,
+    /// When the server was last asked for its script.
+    checked: Option<SystemTime>,
     pub installing: Option<u64>,
     pub waiting: Option<u64>,
     pub active: Option<u64>,
@@ -86,6 +98,11 @@ pub struct Registration {
 impl Registration {
     fn newest(&self) -> Option<u64> {
         self.installing.or(self.waiting).or(self.active)
+    }
+
+    /// Whether caches may have kept a new version from it for too long.
+    fn is_stale(&self) -> bool {
+        self.checked.is_some_and(|checked| checked.elapsed().is_ok_and(|age| age > LONGEST_UNCHECKED))
     }
 
     fn spot(&self) -> Spot {
@@ -121,6 +138,8 @@ struct Job {
     tickets: Vec<u64>,
     /// Once this is false, the same job would have to be done again.
     is_open: bool,
+    /// See [`Worker::asks_again`].
+    asks_again: bool,
     /// The worker that it makes.
     worker: Option<u64>,
 }
@@ -290,11 +309,16 @@ impl Lifecycle {
             from,
             tickets: ticket.into_iter().collect(),
             is_open: true,
+            asks_again: false,
             worker: None,
         });
         if jobs.len() == 1 {
             self.run(&spot);
         }
+    }
+
+    pub fn has_jobs(&self) -> bool {
+        self.jobs.values().any(|jobs| !jobs.is_empty())
     }
 
     fn job(&mut self, spot: &Spot) -> Option<&mut Job> {
@@ -391,6 +415,7 @@ impl Lifecycle {
                     scope,
                     via_cache,
                     preload: NavigationPreload::default(),
+                    checked: None,
                     installing: None,
                     waiting: None,
                     active: None,
@@ -404,15 +429,46 @@ impl Lifecycle {
     }
 
     fn load(&mut self, spot: &Spot, script: Url, is_module: bool, via_cache: ViaCache, known: Option<u64>) {
-        let from = self.job(spot).and_then(|job| job.from.take());
+        let is_stale = self.at(spot).is_some_and(|id| self.registrations[&id].is_stale());
+        let via_cache = if is_stale { ViaCache::None } else { via_cache };
+        let mut from = None;
+        if let Some(job) = self.job(spot) {
+            from = job.from.take();
+            job.asks_again = via_cache == ViaCache::None;
+        }
         self.effects.push(Effect::Load { spot: spot.clone(), script, from, is_module, via_cache, known });
+    }
+
+    /// The server was asked for the script of a registration.
+    pub fn checked(&mut self, spot: &Spot) {
+        if let Some(own) = self.at(spot).and_then(|id| self.registrations.get_mut(&id)) {
+            own.checked = Some(SystemTime::now());
+        }
+    }
+
+    /// Looks for a new version of a worker. Returns the storage key.
+    pub fn update(&mut self, registration: u64) -> Option<String> {
+        let own = self.registrations.get(&registration)?;
+        let (key, scope) = (own.key.clone(), own.scope.clone());
+        if self.at(&own.spot()) == Some(registration) {
+            self.schedule(&key, scope, Task::Update { bypasses_cache: false }, None, None);
+        }
+        Some(key)
+    }
+
+    /// The same for one that a client uses, if it is time.
+    pub fn refresh(&mut self, worker: Option<u64>) {
+        let registration = self.registration_of(worker);
+        if let Some(id) = registration.filter(|id| self.registrations[id].is_stale()) {
+            self.update(id);
+        }
     }
 
     /// The scripts of a job arrived, or did not.
     pub fn loaded(&mut self, spot: &Spot, result: Result<Loaded, Failure>) {
         // Everything may have been cleared meanwhile.
         let (Some(id), Some(job)) = (self.at(spot), self.job(spot)) else { return };
-        let task = job.task.clone();
+        let (task, asks_again) = (job.task.clone(), job.asks_again);
         match result {
             Err(failure) => self.fail(spot, failure),
             Ok(Loaded::Unchanged) => {
@@ -424,7 +480,15 @@ impl Lifecycle {
             Ok(Loaded::Changed(script)) => {
                 let worker = self.id();
                 let (state, events) = (State::Parsed, BTreeSet::new());
-                let made = Worker { registration: id, script, state, events, skips_waiting: false, busy: 0 };
+                let made = Worker {
+                    registration: id,
+                    script,
+                    state,
+                    events,
+                    skips_waiting: false,
+                    asks_again,
+                    busy: 0,
+                };
                 self.workers.insert(worker, made);
                 if let Some(job) = self.job(spot) {
                     job.worker = Some(worker);
@@ -538,6 +602,11 @@ impl Lifecycle {
     fn set_state(&mut self, worker: u64, state: State) {
         let Some(own) = self.workers.get_mut(&worker) else { return };
         own.state = state;
+        if state == State::Installed {
+            for (address, _) in std::mem::take(&mut own.script.checked) {
+                own.script.resources.remove(&address);
+            }
+        }
         let registration = own.registration;
         self.tell_all(registration, News::State(worker, state));
     }
@@ -683,9 +752,9 @@ impl Lifecycle {
         self.try_activate(controller);
     }
 
-    pub fn scope_of(&self, worker: Option<u64>) -> Option<Url> {
+    pub fn registration_of(&self, worker: Option<u64>) -> Option<u64> {
         let registration = self.workers.get(&worker?)?.registration;
-        Some(self.registrations.get(&registration)?.scope.clone())
+        self.registrations.contains_key(&registration).then_some(registration)
     }
 
     /// The worker that answers for a client.
@@ -783,7 +852,12 @@ mod tests {
 
     /// Lets the scripts arrive and run the first time. Returns the worker.
     fn arrive(all: &mut Lifecycle, scope: &str, script: &str, events: &[&str]) -> u64 {
-        let script = Script { url: url(script), is_module: false, resources: BTreeMap::new() };
+        let script = Script {
+            url: url(script),
+            is_module: false,
+            resources: BTreeMap::new(),
+            checked: BTreeMap::new(),
+        };
         all.loaded(&spot(scope), Ok(Loaded::Changed(script)));
         let effects = all.take();
         let Some(Effect::Evaluate(worker)) = effects.last() else { panic!("{effects:?}") };
@@ -933,7 +1007,12 @@ mod tests {
         all.set_busy(worker, true);
         register(all, "other/", "sw.js", 7);
         register(all, "late/", "sw.js", 8);
-        let script = Script { url: url("sw.js"), is_module: false, resources: BTreeMap::new() };
+        let script = Script {
+            url: url("sw.js"),
+            is_module: false,
+            resources: BTreeMap::new(),
+            checked: BTreeMap::new(),
+        };
         all.loaded(&spot("late/"), Ok(Loaded::Changed(script)));
         all.take();
         all.clear("a");

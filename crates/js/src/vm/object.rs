@@ -68,6 +68,16 @@ impl Vm {
         value
     }
 
+    /// From now on scripts cannot change what an object and those behind it
+    /// inherit from.
+    pub fn settle_prototypes(&mut self, object: ObjectId) {
+        let mut next = Some(object);
+        while let Some(object) = next {
+            self.heap[object].is_settled = true;
+            next = self.heap.prototype(object);
+        }
+    }
+
     fn is_fixed(&self, object: ObjectId) -> bool {
         matches!(&self.heap[object].kind, Kind::Host(Host { class: Some(class), .. }) if class.is_fixed())
     }
@@ -788,6 +798,7 @@ impl Vm {
             return Ok(true);
         }
         let is_immutable = matches!(self.heap[object].kind, Kind::Namespace(_))
+            || self.heap[object].is_settled
             || self.is_fixed(object)
             || self.realms.iter().any(|r| r.intrinsics.object_prototype == object);
         if !self.heap[object].extensible || is_immutable {

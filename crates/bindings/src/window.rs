@@ -529,6 +529,8 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
         vm.set_prototype(prototype, Some(named));
     }
     vm.set_prototype(global, Some(prototype));
+    // <https://webidl.spec.whatwg.org/#platform-object-setprototypeof>
+    vm.settle_prototypes(global);
     let platform = Platform {
         world: world.clone(),
         interface: id,

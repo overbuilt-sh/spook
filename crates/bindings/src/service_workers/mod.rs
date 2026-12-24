@@ -18,7 +18,7 @@ pub use control::{Reserved, reserve, sign};
 pub use fetch::FETCH_EVENT;
 pub use global::{
     CLIENT, CLIENTS, EXTENDABLE_EVENT, EXTENDABLE_MESSAGE_EVENT, INSTALL_EVENT, Made, SCOPE, Service,
-    WINDOW_CLIENT, import, keep_module, kept_module, left, ready, rested,
+    WINDOW_CLIENT, cache_mode, import, keep_module, kept_module, left, ready, rested,
 };
 pub use preload::MANAGER as PRELOAD_MANAGER;
 
@@ -27,7 +27,7 @@ use crate::html::messaging::Message;
 use crate::post::{Commons, Post, Rest, Shared, lock};
 use crate::region::Region;
 use crate::world::World;
-use lifecycle::{Effect, Failure, Lifecycle, News, Outcome, Snapshot, Spot, State, Task, WorkerInfo};
+use lifecycle::{Effect, Failure, Lifecycle, News, Outcome, Snapshot, State, Task, WorkerInfo};
 use spook_js::{Limits, Vm};
 use spook_net::policies::{Space, is_trustworthy};
 use spook_net::{Place, Reply};
@@ -64,6 +64,8 @@ struct Inside {
     leaving: Vec<Awaited>,
     /// Requests for workers that are still being activated.
     held: Vec<(u64, Asked)>,
+    /// The registrations that are updated soon, and when.
+    updating: HashMap<u64, Instant>,
     last: u64,
 }
 
@@ -103,6 +105,14 @@ pub struct Setting {
     pub stores: Arc<Stores>,
     pub origin: url::Origin,
     pub commons: Arc<Commons>,
+}
+
+/// What is known about a script that a worker imports.
+enum Resource {
+    Known(Answer),
+    /// It was looked for just now, and is not there.
+    Missing,
+    Unknown,
 }
 
 /// How to talk to a client.
@@ -197,6 +207,12 @@ impl Inside {
         }
     }
 
+    /// Lets the pages of a storage key look whether anything is left to wait for.
+    fn wake(&self, key: &str) {
+        let of_key = self.life.clients.iter().filter(|(_, client)| client.key == key);
+        of_key.filter_map(|(id, _)| self.clients.get(id)).for_each(|reach| reach.post.call());
+    }
+
     /// Tells everyone of a storage key, and workers as well.
     fn tell_all(&self, key: &str, news: &News) {
         for (id, _) in self.life.clients.iter().filter(|(_, client)| client.key == key) {
@@ -252,11 +268,10 @@ impl ServiceWorkers {
                         }
                         Effect::Stop(worker) => self.end(inside, worker),
                         load @ Effect::Load { .. } => {
-                            let key = |spot: &Spot| inside.settings.get(&spot.0).cloned();
-                            if let Effect::Load { spot, .. } = &load
-                                && let Some(setting) = key(spot)
-                            {
-                                loads.push((load, setting));
+                            let Effect::Load { spot, .. } = &load else { continue };
+                            match inside.settings.get(&spot.0).cloned() {
+                                Some(setting) => loads.push((load, setting)),
+                                None => inside.life.loaded(spot, Err(Failure::Aborted)),
                             }
                         }
                     }
@@ -366,9 +381,14 @@ impl ServiceWorkers {
     /// Wakes the pages that may have waited for a worker to have nothing to do.
     fn rested(&self, worker: u64) {
         let inside = self.inside();
-        let Some(key) = inside.life.key_of(worker) else { return };
-        let of_key = inside.life.clients.iter().filter(|(_, client)| client.key == key);
-        of_key.filter_map(|(id, _)| inside.clients.get(id)).for_each(|reach| reach.post.call());
+        if let Some(key) = inside.life.key_of(worker) {
+            inside.wake(key);
+        }
+    }
+
+    /// Wakes the pages that may have waited for a check of the scripts.
+    fn checked(&self, key: &str) {
+        self.inside().wake(key);
     }
 
     /// The thread of a worker is gone.
@@ -569,8 +589,14 @@ impl ServiceWorkers {
     }
 
     /// A script that a worker imported when it was installed.
-    fn resource(&self, worker: u64, url: &Url) -> Option<Answer> {
-        self.inside().life.workers.get(&worker)?.script.resources.get(url.as_str()).cloned()
+    fn resource(&self, worker: u64, url: &Url) -> Resource {
+        let mut inside = self.inside();
+        let Some(own) = inside.life.workers.get_mut(&worker) else { return Resource::Missing };
+        if own.script.checked.get(url.as_str()) == Some(&false) {
+            return Resource::Missing;
+        }
+        own.script.checked.remove(url.as_str());
+        own.script.resources.get(url.as_str()).cloned().map_or(Resource::Unknown, Resource::Known)
     }
 
     fn keep_resource(&self, worker: u64, url: &Url, answer: Answer) {
@@ -582,8 +608,12 @@ impl ServiceWorkers {
     /// What all workers wait for.
     pub fn rest(&self) -> Rest {
         let inside = self.inside();
-        let rest = inside.running.values().map(|running| running.post.state()).min();
-        if inside.tickets.is_empty() { rest.unwrap_or(Rest::Forever) } else { Rest::Never }
+        if !inside.tickets.is_empty() || inside.life.has_jobs() {
+            return Rest::Never;
+        }
+        let updates = inside.updating.values().map(|due| Rest::Until(*due));
+        let running = inside.running.values().map(|running| running.post.state());
+        running.chain(updates).min().unwrap_or(Rest::Forever)
     }
 
     pub fn has_threads(&self) -> bool {

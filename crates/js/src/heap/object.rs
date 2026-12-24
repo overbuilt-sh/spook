@@ -131,6 +131,8 @@ pub struct Object {
     pub extensible: bool,
     /// Some shape has this object as its prototype.
     pub is_prototype: bool,
+    /// Scripts cannot give it another prototype.
+    pub is_settled: bool,
 }
 
 impl Default for Object {
@@ -147,6 +149,7 @@ impl Object {
             elements: Elements::default(),
             kind,
             extensible: true,
+            is_settled: false,
             is_prototype: false,
         }
     }

@@ -99,6 +99,14 @@ impl Vm {
         std::mem::take(&mut self.was_muted)
     }
 
+    /// The file, line and column that the last exception came from which left a
+    /// function. This is only said once.
+    pub fn take_thrown_at(&mut self) -> Option<(String, u32, u32)> {
+        let (code, at) = self.thrown_at.take()?;
+        let (line, column) = code.source.position(code.offset_at(at));
+        Some((code.source.label().to_owned(), line, column))
+    }
+
     /// The file, line and column of the script that runs, if any.
     pub fn position(&self) -> Option<(String, u32, u32)> {
         let frame = self.frames.last()?;

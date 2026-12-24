@@ -2,7 +2,7 @@
 
 use super::lifecycle::{Effect, Failure, Loaded, Script, Spot, ViaCache};
 use super::{ServiceWorkers, Setting, policies_of};
-use crate::embedder::{Credentials, Destination, Mode, Request, Response, ResponseKind};
+use crate::embedder::{CacheMode, Credentials, Destination, Mode, Request, Response, ResponseKind};
 use crate::fetch::response::answer;
 use spook_net::is_javascript;
 use spook_net::policies::Destination::ServiceWorker;
@@ -18,13 +18,22 @@ struct Check {
     setting: Setting,
     spot: Spot,
     is_module: bool,
+    via_cache: ViaCache,
     /// The worker that is there already.
     known: Option<Script>,
 }
 
+/// What the scripts that a worker imports are like now.
+#[derive(Default)]
+struct Seen {
+    /// Those that are missing have no answer.
+    scripts: Vec<(String, Option<Answer>)>,
+    is_new: bool,
+}
+
 /// <https://w3c.github.io/ServiceWorker/#update-algorithm>
 pub fn load(all: Arc<ServiceWorkers>, load: Effect, setting: Setting) {
-    let Effect::Load { spot, script, from, is_module, via_cache: _, known } = load else { return };
+    let Effect::Load { spot, script, from, is_module, via_cache, known } = load else { return };
     let known = known.and_then(|known| Some(all.inside().life.workers.get(&known)?.script.clone()));
     let mut request = Request::get(script.clone(), from.clone().unwrap_or_else(|| script.clone()));
     request.referrer = from;
@@ -33,9 +42,12 @@ pub fn load(all: Arc<ServiceWorkers>, load: Effect, setting: Setting) {
     request.credentials = if is_module { Credentials::Omit } else { Credentials::SameOrigin };
     request.destination = ServiceWorker;
     request.redirect = Redirect::Manual;
+    if via_cache != ViaCache::All {
+        request.cache = CacheMode::NoCache;
+    }
     request.headers.push(("Service-Worker".to_owned(), "script".to_owned()));
     let loader = setting.loader.clone();
-    let check = Check { all, setting, spot, is_module, known };
+    let check = Check { all, setting, spot, is_module, via_cache, known };
     sign(&mut request, &check.setting);
     loader.load(request, Box::new(move |result| check.main_arrived(script, result)));
 }
@@ -71,9 +83,13 @@ fn most(script: &Url, allowed: Option<&str>) -> Option<String> {
 impl Check {
     fn finish(self, result: Result<Loaded, Failure>) {
         self.all.change(|inside| inside.life.loaded(&self.spot, result));
+        self.all.checked(&self.spot.0);
     }
 
     fn main_arrived(self, script: Url, result: Result<Response, String>) {
+        if result.as_ref().is_ok_and(|response| !response.times.is_cached) {
+            self.all.inside().life.checked(&self.spot);
+        }
         let answer = match check(result) {
             Ok(answer) => answer,
             Err(failure) => return self.finish(Err(failure)),
@@ -96,17 +112,25 @@ impl Check {
                 let others = known.resources.iter().filter(|(address, _)| *address != script.as_str());
                 others.map(|(address, answer)| (address.clone(), answer.clone())).collect()
             }
-            None => return self.changed(script, answer),
+            None => return self.changed(script, answer, Seen::default()),
         };
-        self.compare(script, answer, imported);
+        self.compare(script, answer, imported, Seen::default());
     }
 
     /// Looks at one script after another that the main one imported.
-    fn compare(self, script: Url, main: Answer, mut left: Vec<(String, Answer)>) {
-        let Some((address, old)) = left.pop() else { return self.finish(Ok(Loaded::Unchanged)) };
-        let Ok(url) = Url::parse(&address) else { return self.compare(script, main, left) };
+    fn compare(self, script: Url, main: Answer, mut left: Vec<(String, Answer)>, mut seen: Seen) {
+        let Some((address, old)) = left.pop() else {
+            return match seen.is_new {
+                true => self.changed(script, main, seen),
+                false => self.finish(Ok(Loaded::Unchanged)),
+            };
+        };
+        let Ok(url) = Url::parse(&address) else { return self.compare(script, main, left, seen) };
         let mut request = Request::get(url, script.clone());
         request.destination = Destination::Script;
+        if self.via_cache == ViaCache::None {
+            request.cache = CacheMode::NoCache;
+        }
         if self.is_module {
             request.destination = ServiceWorker;
             request.mode = Mode::Cors;
@@ -115,17 +139,24 @@ impl Check {
         request.policies = Some(policies_of(&main, self.setting.space));
         sign(&mut request, &self.setting);
         let loader = self.setting.loader.clone();
-        let done = move |result| match check(result) {
-            Ok(new) if new.body != old.body => self.changed(script, main),
+        let done = move |result| {
             // One that is missing now is no reason to replace what works.
-            _ => self.compare(script, main, left),
+            let new = check(result).ok();
+            seen.is_new |= new.as_ref().is_some_and(|new| new.body != old.body);
+            seen.scripts.push((address, new));
+            self.compare(script, main, left, seen);
         };
         loader.load(request, Box::new(done));
     }
 
-    fn changed(self, script: Url, answer: Answer) {
-        let resources = BTreeMap::from([(script.to_string(), answer)]);
-        let script = Script { url: script, is_module: self.is_module, resources };
+    fn changed(self, script: Url, answer: Answer, seen: Seen) {
+        let mut resources = BTreeMap::from([(script.to_string(), answer)]);
+        let mut checked = BTreeMap::new();
+        for (address, answer) in seen.scripts {
+            checked.insert(address.clone(), answer.is_some());
+            resources.extend(answer.map(|answer| (address, answer)));
+        }
+        let script = Script { url: script, is_module: self.is_module, resources, checked };
         self.finish(Ok(Loaded::Changed(script)));
     }
 }

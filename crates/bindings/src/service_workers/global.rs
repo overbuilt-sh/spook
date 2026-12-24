@@ -2,9 +2,9 @@
 
 use super::fetch::Fetching;
 use super::lifecycle::Event as Stage;
-use super::{ClientInfo, ClientKind, ServiceWorkers, Source, container, scripts};
+use super::{ClientInfo, ClientKind, Resource, ServiceWorkers, Source, container, scripts};
 use crate::dom::events;
-use crate::embedder::{Destination, Request, Response};
+use crate::embedder::{CacheMode, Destination, Request, Response};
 use crate::fetch::body;
 use crate::fetch::response::{answer, from_answer};
 use crate::html::messaging::{self, Message};
@@ -287,6 +287,9 @@ fn construct_message_event(cx: &mut Cx) -> JsResult {
     }
     let mut ports = Vec::new();
     if let Some(given) = cx.member(options, "ports")? {
+        if !given.is_object() {
+            return cx.type_error("The ports are no list");
+        }
         ports = cx.vm.values_of(given)?;
         if !ports.iter().all(|port| cx.is(*port, "MessagePort")) {
             return cx.type_error("The ports are not all a MessagePort");
@@ -457,19 +460,27 @@ pub const CLIENTS: Interface = interface("Clients").within("ServiceWorkerGlobalS
 pub fn import(cx: &mut Cx, url: &Url, request: Request) -> Option<(Url, String)> {
     let world = cx.world.clone();
     let own = service(&world)?;
-    let known = own.all.resource(own.id, url);
-    let answer = match known {
-        Some(answer) => answer,
-        None if own.is_installing() => {
-            let request = Request { destination: Destination::Script, ..request };
+    let answer = match own.all.resource(own.id, url) {
+        Resource::Known(answer) => answer,
+        Resource::Unknown if own.is_installing() => {
+            let request = Request { destination: Destination::Script, cache: cache_mode(&world), ..request };
             let answer = scripts::check(cx.request_now(request, None)).ok()?;
             own.all.keep_resource(own.id, url, answer.clone());
             answer
         }
-        None => return None,
+        _ => return None,
     };
     let body = answer.body.unwrap_or_default();
     Some((Url::parse(&answer.url).unwrap_or_else(|_| url.clone()), crate::fetch::body::text_of(&body)))
+}
+
+/// Whether what a service worker imports may come from the cache of the network.
+pub fn cache_mode(world: &World) -> CacheMode {
+    let asks_again = |own: &Service| own.all.inside().life.workers.get(&own.id).is_some_and(|w| w.asks_again);
+    match service(world).is_some_and(asks_again) {
+        true => CacheMode::NoCache,
+        false => CacheMode::Default,
+    }
 }
 
 /// What there is for a module of a service worker, or `None` if the network has
@@ -477,9 +488,9 @@ pub fn import(cx: &mut Cx, url: &Url, request: Request) -> Option<(Url, String)>
 pub fn kept_module(world: &World, url: &Url) -> Option<Result<Response, String>> {
     let own = service(world)?;
     match own.all.resource(own.id, url) {
-        Some(answer) => Some(Ok(from_answer(answer, url))),
-        None if own.is_first => None,
-        None => Some(Err("it was not there when the worker was installed".to_owned())),
+        Resource::Known(answer) => Some(Ok(from_answer(answer, url))),
+        Resource::Unknown if own.is_first => None,
+        _ => Some(Err("it was not there when the worker was installed".to_owned())),
     }
 }
 

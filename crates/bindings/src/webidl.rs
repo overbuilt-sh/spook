@@ -114,6 +114,8 @@ pub enum Field {
     /// One of these words, the first if none is given.
     OneOf(&'static [&'static str]),
     Any,
+    /// Its getter only returns promises, also for what goes wrong.
+    Promise,
     /// An object, or null.
     Object,
     /// An object that has to be given.
@@ -583,6 +585,14 @@ fn install_member(
                 crate::html::handlers::set(&mut cx, &name[2..])
             };
             accessor(vm, target, name, ACCESSOR, get, Some(Rc::new(set)));
+        }
+        Member::Field(name, Field::Promise) => {
+            let get = move |vm: &mut Vm, call: &Call| {
+                let value =
+                    method_context(vm, call, id).and_then(|mut cx| crate::dom::events::field(&mut cx, name));
+                promise_for(vm, value)
+            };
+            accessor(vm, target, name, ACCESSOR, get, None);
         }
         Member::Field(name, _) => {
             let get = move |vm: &mut Vm, call: &Call| {

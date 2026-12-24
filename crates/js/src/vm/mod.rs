@@ -161,6 +161,8 @@ pub struct Vm {
     pub(crate) free_persistent: Vec<u32>,
     /// Whether the last exception that left a function was from muted code.
     pub(crate) was_muted: bool,
+    /// The code that threw it, and where in there.
+    pub(crate) thrown_at: Option<(Rc<Code>, usize)>,
     /// That exception, only to compare it, as nothing keeps it.
     pub(crate) last_thrown: Option<Value>,
     /// Rejected promises that nobody handles, until reported.
@@ -204,6 +206,7 @@ impl Vm {
             persistent: Vec::new(),
             free_persistent: Vec::new(),
             was_muted: false,
+            thrown_at: None,
             last_thrown: None,
             rejections: Vec::new(),
             hooks,

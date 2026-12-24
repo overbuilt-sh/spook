@@ -9,7 +9,7 @@ use crate::fetch::body::Body;
 use crate::fetch::request;
 use crate::fetch::response::{ResponseState, from_answer};
 use crate::streams::{react, resolved};
-use crate::webidl::Field::{Any, Required, Str};
+use crate::webidl::Field::{Promise, Required, Str};
 use crate::webidl::Member::{Field, Method};
 use crate::webidl::{Cx, Interface, interface};
 use crate::world::World;
@@ -227,10 +227,10 @@ pub const FETCH_EVENT: Interface = interface("FetchEvent")
     .constructor(2, construct)
     .members(&[
         Field("request", Required),
-        Field("preloadResponse", Any),
+        Field("preloadResponse", Promise),
         Field("clientId", Str("")),
         Field("resultingClientId", Str("")),
         Field("replacesClientId", Str("")),
-        Field("handled", Any),
+        Field("handled", Promise),
         Method("respondWith", 1, respond_with),
     ]);
