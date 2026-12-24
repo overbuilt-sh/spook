@@ -741,7 +741,12 @@ impl ComputedStyle {
             "text-align-last" => word(text.align_last.map_or("auto", text_align)),
             "text-decoration" | "text-decoration-line" => {
                 let own = self.decoration.as_ref().map(|own| own.lines).unwrap_or_default();
-                let lines = [(own.under, "underline"), (own.over, "overline"), (own.through, "line-through")];
+                let lines = [
+                    (own.under, "underline"),
+                    (own.over, "overline"),
+                    (own.through, "line-through"),
+                    (own.blink, "blink"),
+                ];
                 let set: Vec<&str> = lines.into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
                 if set.is_empty() { word("none") } else { set.join(" ") }
             }

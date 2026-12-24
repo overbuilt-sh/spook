@@ -382,7 +382,7 @@ fn basic_shape(cursor: &mut Cursor) -> Option<BasicShape<Length>> {
                 return None;
             }
             let far = |start: &Length, size| {
-                let sum = vec![Calc::Length(start.clone()), Calc::Length(size)];
+                let sum = vec![Calc::from(start.clone()), Calc::from(size)];
                 from_end(Length::Calc(Calc::Sum(sum).into()))
             };
             let edges = [y.clone(), far(&x, width), far(&y, height), x];
@@ -634,7 +634,8 @@ fn arc(cursor: &mut Cursor, end: [Argument<Length>; 2]) -> Option<(char, Vec<Arg
             large = Some(size);
         } else if angle.is_none() && keyword(cursor, &[("rotate", ())]).is_some() {
             cursor.skip_whitespace();
-            angle = Some(super::image::angle(cursor)?.to_degrees());
+            // Without what changing the unit adds.
+            angle = Some((super::image::angle(cursor)?.to_degrees() * 1e4).round() / 1e4);
         } else {
             break;
         }

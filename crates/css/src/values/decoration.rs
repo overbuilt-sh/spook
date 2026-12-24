@@ -11,6 +11,8 @@ pub struct Lines {
     pub under: bool,
     pub over: bool,
     pub through: bool,
+    /// Which is not drawn.
+    pub blink: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -73,14 +75,14 @@ pub fn lines(cursor: &mut Cursor) -> Option<Value> {
         return Some(Value::DecorationLines(Lines::default()));
     }
     let mut lines = Lines::default();
-    let (mut blink, mut any) = (false, false);
+    let mut any = false;
     let words = [("underline", 0), ("overline", 1), ("line-through", 2), ("blink", 3)];
     while let Some(word) = keyword(cursor, &words) {
         let line = match word {
             0 => &mut lines.under,
             1 => &mut lines.over,
             2 => &mut lines.through,
-            _ => &mut blink,
+            _ => &mut lines.blink,
         };
         if std::mem::replace(line, true) {
             return None;

@@ -281,6 +281,14 @@ fn written(words: &[&str]) -> String {
         }
     }
     flush(&mut point, &mut out);
+    // What is said of an arc has an order.
+    let order = |word: &String| match word.as_str() {
+        "cw" => 1,
+        "large" => 2,
+        word if word.starts_with("rotate ") => 3,
+        _ => 0,
+    };
+    out.sort_by_key(order);
     out.join(" ")
 }
 

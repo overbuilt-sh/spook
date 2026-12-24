@@ -40,7 +40,7 @@ impl Data {
             }
             Self::Transform(transform) => transform.text(),
             Self::Matrix(matrix) => Transform::from_matrix(*matrix).text(),
-            Self::Word(word) => word.to_string(),
+            Self::Word(word) | Self::Unknown(word) => word.to_string(),
         }
     }
 }
@@ -73,7 +73,7 @@ pub const NUMBER: Interface = interface("SVGNumber").members(&[Attr(
 
 /// Units and how many pixels they are, which for some depends on the element.
 /// The first ten have a number in the interface.
-const LENGTH_UNITS: [(&str, Option<f64>); 34] = [
+const LENGTH_UNITS: [(&str, Option<f64>); 35] = [
     ("", Some(1.0)),
     ("%", None),
     ("em", None),
@@ -108,7 +108,11 @@ const LENGTH_UNITS: [(&str, Option<f64>); 34] = [
     ("dvw", None),
     ("dvh", None),
     ("dvmin", None),
+    ("dvmax", None),
 ];
+
+/// Takes the place of a unit in what only styles can tell.
+const UNKNOWN: usize = usize::MAX;
 
 pub fn length(text: &str) -> Option<Data> {
     let (number, unit) = leading_number(text.trim_ascii())?;
@@ -130,7 +134,7 @@ fn context(cx: &Cx, object: Value) -> (Option<NodeId>, Side) {
 
 /// How many pixels a unit is for this length.
 fn unit_size(cx: &Cx, unit: usize) -> f64 {
-    let (name, size) = LENGTH_UNITS[unit];
+    let Some(&(name, size)) = LENGTH_UNITS.get(unit) else { return 1.0 };
     size.unwrap_or_else(|| {
         let (node, side) = context(cx, cx.this);
         let view = node.map_or_else(|| cx.window().view.clone(), |node| cx.view_of(node));
@@ -141,6 +145,7 @@ fn unit_size(cx: &Cx, unit: usize) -> f64 {
 fn this_length(cx: &mut Cx) -> JsResult<(f32, usize)> {
     match read(cx, cx.this)? {
         Data::Length(number, unit) => Ok((number, unit)),
+        Data::Unknown(_) => Ok((0.0, UNKNOWN)),
         _ => cx.type_error("Illegal invocation"),
     }
 }
@@ -199,7 +204,7 @@ pub const LENGTH: Interface = interface("SVGLength").members(&[
         |cx| {
             let pixels = float(cx, 0)?;
             check(cx)?;
-            let (_, unit) = this_length(cx)?;
+            let unit = Some(this_length(cx)?.1).filter(|unit| *unit != UNKNOWN).unwrap_or(0);
             let data = in_unit(cx, pixels.into(), unit);
             change(cx, data)
         },
@@ -210,15 +215,16 @@ pub const LENGTH: Interface = interface("SVGLength").members(&[
         |cx| {
             let number = float(cx, 0)?;
             check(cx)?;
-            let (_, unit) = this_length(cx)?;
+            let unit = Some(this_length(cx)?.1).filter(|unit| *unit != UNKNOWN).unwrap_or(0);
             change(cx, Data::Length(number, unit))
         },
     ),
     Attr(
         "valueAsString",
         |cx| {
-            let (number, unit) = this_length(cx)?;
-            cx.new_string(&Data::Length(number, unit).text())
+            this_length(cx)?;
+            let text = read(cx, cx.this)?.text();
+            cx.new_string(&text)
         },
         |cx| {
             let text = cx.string(0)?;

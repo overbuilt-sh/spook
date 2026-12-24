@@ -33,6 +33,15 @@ pub enum Rounding {
     Rem,
 }
 
+impl From<Length> for Calc {
+    fn from(length: Length) -> Self {
+        match length {
+            Length::Calc(calc) => (*calc).clone(),
+            length => Self::Length(length),
+        }
+    }
+}
+
 impl Calc {
     /// Replaces every leaf.
     pub fn map(&self, leaf: &impl Fn(&Length) -> Length) -> Self {

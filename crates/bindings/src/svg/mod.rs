@@ -56,6 +56,8 @@ pub enum Data {
     Number(f32),
     /// A number and which of the units it is in.
     Length(f32, usize),
+    /// A length with `var()` or the like, as it is written.
+    Unknown(Rc<str>),
     Angle(f32, usize),
     Point([f64; 2]),
     Rect(Rect),
@@ -146,7 +148,7 @@ fn make(cx: &mut Cx, data: Data, home: Home) -> JsResult {
     let interface = match &data {
         Data::Word(word) => return cx.new_string(word),
         Data::Number(_) => "SVGNumber",
-        Data::Length(..) => "SVGLength",
+        Data::Length(..) | Data::Unknown(_) => "SVGLength",
         Data::Angle(..) => "SVGAngle",
         Data::Ratio(..) => "SVGPreserveAspectRatio",
         Data::Transform(_) => "SVGTransform",

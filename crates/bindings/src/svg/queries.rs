@@ -52,9 +52,12 @@ pub fn create(cx: &mut Cx, data: Data) -> JsResult {
 
 pub fn bounds(cx: &mut Cx) -> JsResult {
     let options = cx.dict(0)?;
+    let fills = cx.member(options, "fill")?.is_none_or(|value| cx.vm.to_boolean(value));
     let strokes = cx.member_bool(options, "stroke")?;
+    let marks = cx.member_bool(options, "markers")?;
     let (node, view) = this(cx)?;
-    let bounds = view.svg_bounds(node, strokes);
+    let is_empty = !fills && !strokes && !marks;
+    let bounds = if is_empty { Rect::default() } else { view.svg_bounds(node, strokes) };
     create(cx, Data::Rect(bounds))
 }
 

@@ -303,7 +303,7 @@ pub fn source_at(cx: &mut Cx, value: Value, scale: &dyn Fn([f64; 2]) -> f64) -> 
                 return Ok(picture.map(|picture| Source::new(picture, true)));
             }
         }
-        Some((node, name)) if name == "img" => {
+        Some((node, name)) if name == "img" || super::is_image(cx, node) => {
             let Some(source) = super::loads::image_source(cx, node) else { return Ok(None) };
             if cx.view().picture(&source) == crate::embedder::Picture::Failed {
                 return cx.throw("InvalidStateError", "The picture is broken");

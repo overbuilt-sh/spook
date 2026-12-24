@@ -6,7 +6,7 @@ use crate::embedder::{Alignment, Rect};
 use crate::webidl::Member::{self, ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use crate::window::scrolls_page;
-use spook_dom::NodeId;
+use spook_dom::{Namespace, NodeId};
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use std::rc::Rc;
 
@@ -272,9 +272,10 @@ pub const ELEMENT_GEOMETRY: &[Member] = &[
 /// <https://drafts.csswg.org/cssom-view/#dom-htmlelement-offsetparent>
 fn offset_parent(cx: &Cx, node: NodeId) -> Option<NodeId> {
     let is = |n: NodeId, names: &[&str]| names.contains(&crate::html::html_name(cx, n).as_str());
-    if boxes(cx, node).is_empty() || is(node, &["html", "body"]) || style(cx, node, "position") == "fixed" {
+    if boxes(cx, node).is_empty() || is(node, &["html", "body"]) {
         return None;
     }
+    let is_fixed = style(cx, node, "position") == "fixed";
     let is_static = style(cx, node, "position") == "static";
     let ancestors: Vec<NodeId> = {
         let document = cx.world.document.borrow();
@@ -284,9 +285,18 @@ fn offset_parent(cx: &Cx, node: NodeId) -> Option<NodeId> {
         let document = cx.world.document.borrow();
         document.is_shadow_including_ancestor(document.root_of(n), node)
     };
+    // What is in one stays in it, even if it is fixed.
+    let is_foreign = |n: NodeId| {
+        let document = cx.world.document.borrow();
+        document.element(n).is_some_and(|e| e.namespace == Namespace::Svg && e.name == "foreignObject")
+    };
     ancestors.into_iter().filter(|n| is_visible_from_here(*n)).find(|n| {
+        if is_fixed {
+            return is_foreign(*n);
+        }
         style(cx, *n, "position") != "static"
             || is(*n, &["body"])
+            || is_foreign(*n)
             || (is_static && is(*n, &["td", "th", "table"]))
     })
 }

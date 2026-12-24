@@ -353,6 +353,11 @@ pub const IMAGE: Interface = interface("SVGImageElement")
         length("width", Width, "0", false),
         length("height", Height, "0", false),
         RATIO,
+        Reflect(
+            "fetchPriority",
+            "fetchpriority",
+            crate::webidl::Reflect::Enum(&["high", "low", "auto"], "auto", "auto"),
+        ),
         CROSS_ORIGIN,
         REFERRER_POLICY,
     ])

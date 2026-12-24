@@ -126,6 +126,11 @@ pub fn set_address(cx: &mut Cx, element: NodeId, address: &str) {
     }
 }
 
+fn is_substituted(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    text.contains("var(") || text.contains("env(")
+}
+
 impl Animated {
     fn text(&self, cx: &Cx, fixed: bool) -> Option<String> {
         let element = cx.node_of(self.element)?;
@@ -143,6 +148,10 @@ impl Animated {
         let text = self.text(cx, fixed);
         let text = text.as_deref();
         match self.kind {
+            // Its value comes from the style.
+            Kind::Length { .. } if text.is_some_and(is_substituted) => {
+                Data::Unknown(text.unwrap_or_default().trim().into())
+            }
             Kind::Length { initial, signed, .. } => text
                 .and_then(values::length)
                 .filter(|data| signed || matches!(data, Data::Length(number, _) if *number >= 0.0))
