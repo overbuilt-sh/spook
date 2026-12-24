@@ -6,8 +6,8 @@ use spook_css::text::{Case, TextTransform};
 
 /// Half-width katakana and its punctuation, from U+FF61 on.
 const KATAKANA: &str = "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン\u{3099}\u{309a}";
-const SMALL_KANA: &str = "ぁぃぅぇぉゕゖっゃゅょゎァィゥェォヵヶッャュョヮㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿ";
-const FULL_KANA: &str = "あいうえおかけつやゆよわアイウエオカケツヤユヨワクシストヌハヒフヘホムラリルレロ";
+const SMALL_KANA: &str = "ぁぃぅぇぉゕゖっゃゅょゎァィゥェォヵヶッャュョヮㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿ\u{1b132}\u{1b150}\u{1b151}\u{1b152}\u{1b155}\u{1b164}\u{1b165}\u{1b166}\u{1b167}";
+const FULL_KANA: &str = "あいうえおかけつやゆよわアイウエオカケツヤユヨワクシストヌハヒフヘホムラリルレロ\u{3053}\u{3090}\u{3091}\u{3092}\u{30b3}\u{30f0}\u{30f1}\u{30f2}\u{30f3}";
 
 /// Adds `c` to `text`. `in_word` is whether it follows a letter of its word.
 pub fn push(text: &mut String, c: char, transform: TextTransform, in_word: bool) {
@@ -99,6 +99,8 @@ mod tests {
         assert_eq!(map("A1ｶﾝ", wide), "Ａ１カン");
         let full = TextTransform { full_size_kana: true, ..Default::default() };
         assert_eq!(map("ぁゎㇿｧｮｯ", full), "あわロｱﾖﾂ");
+        assert_eq!(map("\u{1b132}\u{1b150}\u{1b151}\u{1b152}\u{1b155}", full), "こゐゑをコ");
+        assert_eq!(map("\u{1b164}\u{1b165}\u{1b166}\u{1b167}", full), "ヰヱヲン");
         assert_eq!(SMALL_KANA.chars().count(), FULL_KANA.chars().count());
         assert_eq!(KATAKANA.chars().count(), 0x3f);
     }
