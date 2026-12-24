@@ -14,3 +14,20 @@ fabric_opus.workspace = true
 fabric_vp8.workspace = true
 lewton.workspace = true
 rusty_vp9.workspace = true
+
+# The decoders that macOS has for H.264 and AAC.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = [
+  "std", "bitflags", "libc", "objc2-core-audio", "objc2-core-audio-types", "AudioConverter",
+] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "bitflags", "CoreAudioBaseTypes"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = [
+  "std", "bitflags", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime",
+] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = [
+  "std", "bitflags", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn",
+] }
+objc2-video-toolbox = { version = "0.3.2", default-features = false, features = [
+  "std", "bitflags", "objc2-core-media", "objc2-core-video", "VTDecompressionProperties", "VTDecompressionSession", "VTErrors",
+] }

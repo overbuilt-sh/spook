@@ -1,6 +1,6 @@
 # 17. Video and audio
 
-`<video>` and `<audio>` play WebM, and MP4 with VP9 and Opus, from files and piece by piece from scripts. This says with what, in which order we build
+`<video>` and `<audio>` play WebM, and MP4 with VP9 and Opus, and on macOS with H.264 and AAC, from files and piece by piece from scripts. This says with what, in which order we build
 the rest, and what stays out.
 
 ## What we play
@@ -80,13 +80,15 @@ AAC seem to have expired everywhere, but Via LA still sells licences. This is wh
 
 These decoders are written in C and C++, get data from strangers, and had faults that were used for attacks. So:
 
-- **Our reader checks everything first:** the sizes of boxes, samples and parameter sets, and that each unit lies within its
-  sample. Pictures have the same limit in size as all others. The system never sees a file, only single frames.
+- **Our reader checks everything first**, in `mpeg.rs`: the sizes of boxes and frames, that each unit lies within its frame,
+  and what the parameters say. Only 8 bits, the usual colors and the size limit of all others pass. Of a frame, the system
+  gets the slices and nothing else, and never a file.
+- **`unsafe` stays in one module**, `system.rs`, as both have only a C interface. It gives one frame to the system and waits
+  for it, copies the picture, and decides nothing. Each call says why it is right. The bindings are those of `objc2`
+  (Zlib, Apache-2.0 or MIT), which the window uses as well.
 - **Pages must not reach them.** They are behind the same traits as the other decoders. Once pages have processes of their
   own ([0015](0015-process-isolation.md)), the sandbox of those allows neither framework, and frames go to a process that
-  only decodes.
-- **`unsafe` stays in one small module**, as both have only a C interface. It says for each call why it is right, and has no
-  logic of its own.
+  only decodes. Until then, they run in the process of the browser, like all decoders.
 
 ## No protected films
 
@@ -130,7 +132,7 @@ allocated.
 
 1. `spook-media` with WebM, VP9, Opus, VP8 and Vorbis, and `<video>` and `<audio>` with files. Done.
 2. Media Source Extensions for WebM, with throwing away from the start. Done, except in workers. Then YouTube.
-3. MP4, which is done for VP9 and Opus. Then H.264 and AAC on macOS.
+3. MP4 with VP9 and Opus, and on macOS with H.264 and AAC. Done.
 4. Simple controls, painted with the element: `deck.rs` in the engine. Done.
 5. AV1 in MP4, then loading long files in parts, MP3, Ogg, FLAC and WAV.
 6. Sound and muting for tabs, media keys, full screen.

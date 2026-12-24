@@ -202,13 +202,20 @@ impl Buffer {
         (range.is_some_and(|[start, end]| (start..=end).contains(&frame.time))).then_some(frame)
     }
 
+    /// The earliest time that one of the next frames after another one has. They are
+    /// not decoded in the order of time, but none waits for more than 16 others.
+    pub fn earliest_after(&self, order: Nanos) -> Option<Nanos> {
+        let next = self.frames.range((Excluded(order), Unbounded)).take(16);
+        next.map(|(_, frame)| frame.time).min()
+    }
+
     /// The last frame between two others that decoding can start with.
     pub fn last_key(&self, after: Nanos, until: Nanos) -> Option<&Coded> {
         if after >= until {
             return None;
         }
         let between = self.frames.range((Excluded(after), std::ops::Bound::Included(until)));
-        between.rev().map(|(_, frame)| frame).find(|frame| frame.is_key)
+        between.rev().map(|(_, frame)| frame).find(|frame| frame.is_key && frame.time <= until)
     }
 
     /// When the last frame begins.
@@ -321,6 +328,19 @@ mod tests {
         assert_eq!(buffer.bytes(), 300 * EACH);
         buffer.shrink(100 * EACH, 0);
         assert_eq!(buffer.bytes(), 0);
+    }
+
+    /// Some films have their frames decoded long before they are shown.
+    #[test]
+    fn nobody_skips_to_what_is_still_to_come() {
+        let mut buffer = Buffer::default();
+        for (name, order, time) in [(b'a', 0, 80), (b'b', 40, 160), (b'c', 80, 120), (b'd', 120, 200)] {
+            let is_key = matches!(name, b'a' | b'd');
+            buffer.add(Coded { order: order * MS, ..frame(time, is_key, name) });
+        }
+        assert!(buffer.last_key(40 * MS, 160 * MS).is_none());
+        assert_eq!(buffer.last_key(40 * MS, 200 * MS).unwrap().time, 200 * MS);
+        assert_eq!(buffer.earliest_after(0), Some(120 * MS));
     }
 
     #[test]

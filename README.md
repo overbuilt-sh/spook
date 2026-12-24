@@ -98,7 +98,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
 - **Motion:** CSS animations and transitions, Web Animations from scripts, SVG animation
 - **Drawing:** transforms, filters, blend modes, masks, clipping, shadows, gradients, SVG shapes, 2D canvas, and images
   that fit the screen (`srcset`, `<picture>`) and load when they are near
-- **Video and audio:** WebM files with VP9 or VP8 and Opus or Vorbis, MP4 files with VP9 and Opus, with sound in time, and films that scripts load piece by
+- **Video and audio:** WebM files with VP9 or VP8 and Opus or Vorbis, MP4 files with VP9 and Opus, on macOS also with H.264 and AAC, with sound in time, and films that scripts load piece by
   piece (Media Source Extensions)
 - **Editing:** form fields, and rich text in `contenteditable` with its events, `execCommand`, undo, paste and input methods
 - **Scrolling:** boxes in boxes, sticky positioning, overlay scrollbars, by wheel, trackpad, keys and scripts
@@ -119,7 +119,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
 
 ## Not yet
 
-Smooth scrolling and scroll snapping, H.264, AAC and MP3, extensions, and a
+Smooth scrolling and scroll snapping, MP3, H.264 and AAC on Linux, extensions, and a
 process for each site. Protected films (DRM) are not planned. Much of this is being built right now.
 
 ## Working on Spook
