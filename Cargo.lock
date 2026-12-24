@@ -3827,6 +3827,7 @@ dependencies = [
  "png 0.18.1",
  "rcgen",
  "rustls",
+ "serde_json",
  "socket2",
  "spook-accessibility",
  "spook-animation",
