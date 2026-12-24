@@ -3,10 +3,51 @@
 use crate::pages::Order;
 use spook_engine::timing::{self, Timings};
 use spook_engine::trace;
+use std::collections::VecDeque;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Rounds without input that are shorter than this are left out.
 const SHORT: Duration = Duration::from_millis(4);
+
+/// What the user did that no page knows of yet, and when.
+static SENT: Mutex<VecDeque<Asked>> = Mutex::new(VecDeque::new());
+
+/// Something that the user did, and when.
+pub type Asked = (Instant, &'static str);
+
+fn kind(order: &Order) -> Option<&'static str> {
+    Some(match order {
+        Order::Pressed(..) => "press",
+        Order::Released(..) => "release",
+        Order::Moved(..) => "move",
+        Order::Wheel(..) => "wheel",
+        Order::KeyPressed(..) => "key",
+        Order::Go(..) => "go",
+        Order::Navigate(..) => "navigate",
+        _ => return None,
+    })
+}
+
+/// Notes when the user did something.
+pub fn sent(order: &Order) {
+    if let Some(kind) = kind(order).filter(|_| trace::is_on()) {
+        SENT.lock().unwrap().push_back((Instant::now(), kind));
+    }
+}
+
+/// When that was, once a page hears of it. They come in the same order.
+pub fn arrived(order: &Order) -> Option<Asked> {
+    kind(order).filter(|_| trace::is_on())?;
+    SENT.lock().unwrap().pop_front()
+}
+
+/// Notes how long it took until the window showed an answer.
+pub fn shown(asked: Option<Asked>) {
+    if let Some((since, kind)) = asked {
+        trace::note(format_args!("shown {:.1} {kind}", since.elapsed().as_secs_f64() * 1000.0));
+    }
+}
 
 /// One round of the thread of the pages.
 pub struct Round {
@@ -24,16 +65,7 @@ impl Round {
     }
 
     pub fn follows(&mut self, order: &Order) {
-        self.input.extend(match order {
-            Order::Pressed(..) => Some("press"),
-            Order::Released(..) => Some("release"),
-            Order::Moved(..) => Some("move"),
-            Order::Wheel(..) => Some("wheel"),
-            Order::KeyPressed(..) => Some("key"),
-            Order::Go(..) => Some("go"),
-            Order::Navigate(..) => Some("navigate"),
-            _ => None,
-        });
+        self.input.extend(kind(order));
     }
 
     pub fn end(self) {

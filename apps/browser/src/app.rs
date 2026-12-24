@@ -716,6 +716,7 @@ impl Window {
         }
         self.window.pre_present_notify();
         buffer.present()?;
+        crate::trace::shown(self.browser.answered());
         self.frames.drawn(start);
         Ok(())
     }

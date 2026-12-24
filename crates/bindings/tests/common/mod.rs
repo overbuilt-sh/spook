@@ -278,7 +278,8 @@ impl Page {
             let answer = self.host.resources.answer(&request);
             self.world.respond(&mut self.vm, id, Ok(answer));
         }
-        let next = self.world.run(&mut self.vm, Duration::from_millis(50));
+        let start = Instant::now();
+        let next = self.world.run(&mut self.vm, || start.elapsed() > Duration::from_millis(50));
         let had_frame = self.world.wants_frame();
         self.world.run_frame(&mut self.vm);
         (next, answered || had_frame)
