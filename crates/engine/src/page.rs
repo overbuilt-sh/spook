@@ -490,9 +490,9 @@ impl Page {
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
             if kept.is_some() {
                 world.post.set_asleep(false);
-                shown(vm, world, true);
+                measure(Stage::Script, || shown(vm, world, true));
             }
-            traversed(vm, world, url, state);
+            measure(Stage::Script, || traversed(vm, world, url, state));
         }
         self.shown.view.set_scroll(scroll);
         self.signal.wake();
