@@ -110,7 +110,8 @@ fn is_own_box(fragment: &Fragment) -> bool {
 pub fn places(root: &Fragment, movers: &Tree) -> Places {
     let mut places = Places::new();
     walk(root, movers, Around::of(root), &|_| true, &mut |node, place| {
-        places.entry(node).or_default().push(place)
+        // Hardly any element has more than one.
+        places.entry(node).or_insert_with(|| Vec::with_capacity(1)).push(place)
     });
     places
 }
