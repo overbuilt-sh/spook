@@ -3,7 +3,8 @@
 # root, on a temporary boat.dev machine (never on your own: it installs
 # browsers and changes the network):
 #
-#   boat run --no-env --type default --push . 'sh benchmarks/run.sh' > run.log
+#   tools/sync.sh bx_... spook
+#   boat exec bx_... --detach 'cd ~/spook && sh benchmarks/run.sh > ~/run.log 2>&1'
 #
 # Arguments go to measure.py. See README.md.
 set -eu
