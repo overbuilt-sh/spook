@@ -297,6 +297,8 @@ pub enum Effect {
     /// All windows have to look at them again.
     SettingsChanged,
     ImportBookmarks,
+    /// Asks for the file with the history of another browser.
+    ImportHistory,
     /// Has the user choose where to put a file.
     ExportBookmarks(String),
     /// Has the user choose files for a page.

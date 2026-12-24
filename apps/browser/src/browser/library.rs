@@ -201,6 +201,15 @@ impl Browser {
     }
 
     /// Takes in a file with bookmarks from another browser.
+    pub fn import_history(&mut self, bytes: &[u8]) {
+        let count = self.space.history.borrow_mut().import(bytes);
+        self.say(match count {
+            0 => "There is no history in this file".to_owned(),
+            1 => "One page was imported".to_owned(),
+            _ => format!("{count} pages were imported"),
+        });
+    }
+
     pub fn import_bookmarks(&mut self, html: &str) {
         let count = self.space.bookmarks.borrow_mut().import(html);
         self.say(match count {
@@ -221,6 +230,7 @@ impl Browser {
                 let whose = Whose::Space(self.space.id);
                 self.shared.downloads.borrow_mut().clear_since(whose, since);
             }
+            Command::ImportHistory => self.effects.push(Effect::ImportHistory),
             Command::MoreHistory => self.show_more_history(),
             Command::BookmarkPage => self.bookmark_page(),
             Command::EditBookmark(id) => self.edit_bookmark(id),

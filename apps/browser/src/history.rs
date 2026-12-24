@@ -1,5 +1,8 @@
 //! Pages that the user went to, and suggestions from them.
 
+mod import;
+mod sqlite;
+
 use crate::ui::escape;
 use serde_json::{Value, json};
 use spook_engine::Url;
@@ -134,9 +137,7 @@ impl History {
         seen.count = seen.count.saturating_add(1);
         seen.typed = seen.typed.saturating_add(is_typed.into());
         self.set_title(url, title);
-        if self.all.len() > MOST {
-            self.forget_oldest();
-        }
+        self.keep_latest();
     }
 
     pub fn set_title(&mut self, url: &Url, title: &str) {
@@ -147,11 +148,15 @@ impl History {
         }
     }
 
-    /// Makes some room, so that this does not happen at every visit.
-    fn forget_oldest(&mut self) {
+    /// Forgets the oldest if there are too many, and then some more, so that this
+    /// does not happen at every visit.
+    fn keep_latest(&mut self) {
+        if self.all.len() <= MOST {
+            return;
+        }
         let mut times: Vec<u64> = self.all.values().map(|seen| seen.last).collect();
         times.sort_unstable();
-        let mut left = times.len() / 20 + 1;
+        let mut left = times.len() - MOST + MOST / 20;
         let oldest = times[left - 1];
         // Many can be from the same time.
         self.all.retain(|_, seen| {

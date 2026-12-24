@@ -84,6 +84,7 @@ pub fn history(out: &mut Html, theme: Theme, look: &HistoryLook) {
     out.add(&theme.head(&format!("{}{LIST}", super::PAGE)));
     out.add("<div class=page><div class='row top'><h1>History</h1><div class=search>");
     out.field(Field::History, query, "Search in history").add("</div>");
+    out.button("Import…", "", Command::ImportHistory);
     out.button("Clear…", "", Command::ClearMenu).end();
     let (today, _) = day(*now, *offset);
     let mut last = None;
@@ -101,7 +102,11 @@ pub fn history(out: &mut Html, theme: Theme, look: &HistoryLook) {
         out.icon(icons::CROSS, "Remove", Command::Forget(seen.url.to_string())).end();
     }
     if found.is_empty() {
-        let text = if query.is_empty() { "Pages that you visit show up here." } else { "Nothing was found." };
+        let text = if query.is_empty() {
+            "Pages that you visit show up here. Those from another browser can be imported from its file."
+        } else {
+            "Nothing was found."
+        };
         out.add(&format!("<div class=none>{text}</div>"));
     }
     if *has_more {

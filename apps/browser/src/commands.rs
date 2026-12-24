@@ -69,6 +69,7 @@ pub enum Command {
     /// Forgets what was seen since then, in seconds since 1970.
     ClearHistory(u64),
     MoreHistory,
+    ImportHistory,
     BookmarkPage,
     EditBookmark(BookmarkId),
     BookmarkMenu(BookmarkId),
