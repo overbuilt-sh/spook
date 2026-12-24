@@ -1,5 +1,6 @@
 use crate::boxes::BoxNode;
 use crate::breaks::Breaking;
+use crate::fieldsets::Frame;
 use crate::table::Segment;
 use crate::turn::turn;
 use spook_css::decoration::LineStyle;
@@ -76,6 +77,9 @@ pub enum FragmentContent {
         /// Missing for text that is not in the document.
         origin: Option<Origin>,
     },
+    /// A box whose border and background are not all of it, because of what is in
+    /// the border.
+    Framed(Rc<Frame>),
     /// Part of a table that is only seen in these places, those of its cells.
     Track(Rc<[Rect]>),
     /// The collapsed borders of a table.
@@ -370,7 +374,7 @@ impl Fragment {
 
     /// Whether this is a whole box, which others can be positioned in.
     pub fn is_box(&self) -> bool {
-        matches!(self.content, FragmentContent::Box | FragmentContent::Track(_))
+        matches!(self.content, FragmentContent::Box | FragmentContent::Framed(_) | FragmentContent::Track(_))
     }
 
     pub fn is_replaced(&self) -> bool {
@@ -435,8 +439,10 @@ impl Fragment {
     /// <https://drafts.csswg.org/css-overflow/#overflow-properties>
     pub fn clip(&self) -> Option<Clip> {
         let style = &self.style;
-        let is_box = matches!(self.content, FragmentContent::Box | FragmentContent::Replaced { .. })
-            && style.display != Display::Inline;
+        let is_framed = matches!(self.content, FragmentContent::Framed(_));
+        let is_box = is_framed
+            || matches!(self.content, FragmentContent::Box | FragmentContent::Replaced { .. })
+                && style.display != Display::Inline;
         let all = style.containment(self.is_replaced()).paint;
         if !is_box || !(all || style.clips_overflow()) {
             return None;
@@ -452,6 +458,15 @@ impl Fragment {
         let insets = [[left, top], [right, top], [right, bottom], [left, bottom]];
         for (radius, inset) in radii.iter_mut().zip(insets) {
             *radius = [(radius[0] - inset[0]).max(0.0), (radius[1] - inset[1]).max(0.0)];
+        }
+        if is_framed {
+            // What is in the border still shows.
+            let whole = self.rect;
+            (rect, radii) = if self.style.writing.is_vertical() {
+                (Rect { x: whole.x, width: whole.width, ..rect }, Default::default())
+            } else {
+                (Rect { y: whole.y, height: whole.height - bottom, ..rect }, Default::default())
+            };
         }
         // `clip` can leave the other axis open.
         const FAR: f32 = 1e6;

@@ -14,6 +14,7 @@ mod clamp;
 mod columns;
 mod controls;
 mod cut;
+mod fieldsets;
 mod flex;
 mod floats;
 mod fragment;
@@ -33,6 +34,7 @@ mod turn;
 
 pub use bidi::{is_mixed, letter_levels, visual_order};
 pub use controls::{ControlText, control_text, shown_offset, value_offset};
+pub use fieldsets::Frame;
 pub use fragment::{
     Clip, Cut, Fragment, FragmentContent, Fragments, Origin, Painted, Rect, Summary, TextLine, TextLines,
 };

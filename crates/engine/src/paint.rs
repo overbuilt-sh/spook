@@ -31,7 +31,7 @@ use spook_graphics::{
 };
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Painted, Picture, Rect, Segment, TextLine};
 use spook_svg::Scene;
-use spook_text::Fonts;
+use spook_text::{Fonts, OutlineCommand};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -177,6 +177,7 @@ pub fn paint(
         selected,
         canvas: source,
         canvas_area: paper.map_or(EVERYTHING, |paper| paper.area),
+        gap: None,
         list,
         hits: HitMap::default(),
         link_of: FastMap::default(),
@@ -297,6 +298,8 @@ struct Painter<'a, 's> {
     /// The element whose background covers the whole canvas instead.
     canvas: Option<&'a Fragment>,
     canvas_area: Rect,
+    /// Where the next border has a gap.
+    gap: Option<Rect>,
     viewport: Viewport,
     list: DisplayList,
     hits: HitMap,
@@ -1062,7 +1065,7 @@ impl<'a> Painter<'a, '_> {
             self.hits.add(area, radii, node, around.flow, self.space);
         }
         match &fragment.content {
-            FragmentContent::Box if let Some(cut) = &fragment.cut => {
+            FragmentContent::Box | FragmentContent::Framed(_) if let Some(cut) = &fragment.cut => {
                 // All of the box is there, but only this piece of it shows.
                 const FAR: f32 = 1e5;
                 let whole = &*cut.whole;
@@ -1089,6 +1092,11 @@ impl<'a> Painter<'a, '_> {
                 });
                 self.list.items.push(DisplayItem::Pop);
             }
+            FragmentContent::Framed(frame) => {
+                self.gap = Some(frame.gap.translate(rect.x, rect.y));
+                self.decorate(Placed { fragment: &frame.fragment, x: rect.x, y: rect.y, around });
+                self.gap = None;
+            }
             FragmentContent::Box | FragmentContent::Replaced { .. } => {
                 let radii = fragment.corner_radii();
                 let is_own = |canvas: &Fragment| {
@@ -1114,6 +1122,8 @@ impl<'a> Painter<'a, '_> {
                 let widths = [widths.top, widths.right, widths.bottom, widths.left];
                 if widths.iter().any(|w| *w > 0.0) {
                     self.use_link(around.flow);
+                    let gap = self.gap.take();
+                    self.list.items.extend(gap.map(|gap| all_but(gap, area)));
                     self.list.items.push(DisplayItem::Border {
                         rect: area,
                         radii,
@@ -1121,6 +1131,7 @@ impl<'a> Painter<'a, '_> {
                         colors: [colors.top, colors.right, colors.bottom, colors.left],
                         styles: [styles.top, styles.right, styles.bottom, styles.left],
                     });
+                    self.list.items.extend(gap.map(|_| DisplayItem::Pop));
                 }
                 self.control(placed, rect);
                 if let Some(outline) = style.outline.as_deref().filter(|o| o.style != BorderStyle::None) {
@@ -1376,6 +1387,23 @@ fn gather_text(fragment: &Fragment, x: f32, y: f32, out: &mut Vec<TextRun>) {
             gather_text(child, x, y, out);
         }
     }
+}
+
+/// Shows only what is outside of a gap in an area.
+fn all_but(gap: Rect, area: [f32; 4]) -> DisplayItem {
+    let [x, y, width, height] = area;
+    // What is in both loops does not show, and neither does what is in none.
+    let [left, right] = [gap.x, gap.x + gap.width].map(|at| at.clamp(x, x + width));
+    let [top, bottom] = [gap.y, gap.y + gap.height].map(|at| at.clamp(y, y + height));
+    let loops = [
+        [[x, y], [x + width, y], [x + width, y + height], [x, y + height]],
+        [[left, top], [right, top], [right, bottom], [left, bottom]],
+    ];
+    let path = loops.into_iter().flat_map(|[first, rest @ ..]| {
+        let rest = rest.into_iter().map(OutlineCommand::Line);
+        std::iter::once(OutlineCommand::Move(first)).chain(rest).chain([OutlineCommand::Close])
+    });
+    DisplayItem::PushClipPath { path: path.collect(), even_odd: true }
 }
 
 fn sides(rect: Rect) -> [f32; 4] {

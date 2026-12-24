@@ -4,6 +4,7 @@ use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
 use crate::breaks::{Breaking, Groups, LineSpan, room_for_repeats};
 use crate::clamp::Clamp;
 use crate::columns::{Strips, columns_of};
+use crate::fieldsets::framed;
 use crate::floats::{Flow, Seen};
 use crate::fragment::Scrolling;
 use crate::inline::Extent;
@@ -336,8 +337,8 @@ impl Layout<'_> {
         }
         let style = &node.style;
         let Space { width: containing_width, height: containing_height, sizing, isolated, .. } = space;
-        let border = style.border_width;
-        let inset = inset(style, containing_width);
+        let mut border = style.border_width;
+        let mut inset = inset(style, containing_width);
         let mut margin = style.margin.map(|m| m.resolve(containing_width).unwrap_or(0.0));
 
         let horizontal = inset.left + inset.right;
@@ -373,9 +374,20 @@ impl Layout<'_> {
             }
         }
 
+        let legend = match &node.content {
+            BoxContent::Fieldset(parts) => self.legend(node, parts, &inset, width),
+            _ => None,
+        };
+        // For all that is inside, the legend is a part of the border.
+        let spill = legend.as_ref().map_or(0.0, |legend| legend.room - border.top);
+        border.top += spill;
+        inset.top += spill;
         let vertical = inset.top + inset.bottom;
         let specified = |size: &Size| match (size, containing_height) {
             (Size::Stretch, Some(height)) => Some(stretched(style, containing_width, height, &inset)),
+            _ if spill > 0.0 && !style.border_box => {
+                content_size(size, containing_height, vertical, style).map(|size| (size - spill).max(0.0))
+            }
             _ => content_size(size, containing_height, vertical, style),
         };
         let proportion = Proportion::new(style, node.replaced.as_ref(), &inset);
@@ -446,6 +458,7 @@ impl Layout<'_> {
             BoxContent::Flex(items) => self.flex(items, style, width, item_height, limits),
             BoxContent::Grid(items) => self.grid(items, style, width, item_height, limits),
             BoxContent::Foreign(nodes) => self.strangers(nodes, [width, fixed_height.unwrap_or(min_height)]),
+            BoxContent::Fieldset(parts) => self.beside_legend(parts, width, fixed_height, limits),
             BoxContent::Math(formula) => {
                 let around = (containing_width, containing_height);
                 self.formula(node, formula, (!is_formula).then_some(width), around)
@@ -514,7 +527,7 @@ impl Layout<'_> {
         }
         let breaking = self.cutting.get().then(|| Breaking {
             lines: std::mem::take(&mut contents.lines),
-            stacks: node.is_plain(),
+            stacks: node.is_plain() || legend.is_some(),
             groups: {
                 contents.groups.move_down(inset.top);
                 std::mem::take(&mut contents.groups)
@@ -550,22 +563,25 @@ impl Layout<'_> {
             }),
             ..Breaking::default()
         });
+        let size = [width + horizontal, height + vertical];
+        let scrolling = self.scrolling(style, size[0], &inset, &border, &contents);
+        let framed = legend.map(|legend| framed(*legend, style, size, &mut contents.fragments));
         LaidOut {
             fragment: Fragment {
                 node: node.node,
                 style: style.clone(),
-                rect: Rect { x: 0.0, y: 0.0, width: width + horizontal, height: height + vertical },
+                rect: Rect { x: 0.0, y: 0.0, width: size[0], height: size[1] },
                 border,
                 ends: [true; 2],
                 cut: None,
                 breaking: breaking.map(Box::new),
-                scrolling: self.scrolling(style, width + horizontal, &inset, &border, &contents),
+                scrolling,
                 content: match node.replaced {
                     Some(_) => FragmentContent::Replaced {
                         area: Rect { x: inset.left, y: inset.top, width, height },
                         address: node.picture.clone(),
                     },
-                    None => FragmentContent::Box,
+                    None => framed.unwrap_or(FragmentContent::Box),
                 },
                 children: contents.fragments.into(),
             },
@@ -1128,6 +1144,7 @@ impl Layout<'_> {
                 false => self.turned_length(inner, intrinsic),
             },
             (BoxContent::Parts(_) | BoxContent::Foreign(_), _) => 0.0,
+            (BoxContent::Fieldset(parts), _) => self.fieldset_width(parts, intrinsic),
             (BoxContent::Math(formula), _) => self.formula_width(node, formula, intrinsic),
             (BoxContent::Grid(items), _) => self.grid_width(items, &node.style, intrinsic),
             (BoxContent::Flex(items), _) => {
@@ -1298,7 +1315,10 @@ fn establishes_context(node: &BoxNode) -> bool {
         || !style.flex.align_content.is_normal()
         || style.breaks.spans
         || columns_of(node).is_some()
-        || matches!(node.content, BoxContent::Flex(_) | BoxContent::Grid(_) | BoxContent::Turned(..))
+        || matches!(
+            node.content,
+            BoxContent::Flex(_) | BoxContent::Grid(_) | BoxContent::Turned(..) | BoxContent::Fieldset(_)
+        )
 }
 
 /// Resolves a size property to a content-box size. `None` if it is `auto`, or a

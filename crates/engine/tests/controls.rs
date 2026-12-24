@@ -141,3 +141,29 @@ fn sliders_grow_with_zoom() {
     page.mouse_released(166.0, 16.0, 0, NONE);
     assert_eq!(page.evaluate("r.value").unwrap(), "75");
 }
+
+#[test]
+fn legends_are_in_the_border() {
+    let mut page = page(
+        "<style>fieldset{border:4px solid red;padding:0;margin:0;width:100px}legend{padding:0;width:20px;height:20px}\
+         p{height:10px}</style><fieldset id=f><p id=p></p><legend id=l></legend></fieldset>",
+    );
+    let place = "[l, p, f].map(e => [e.offsetLeft, e.offsetTop, e.offsetWidth, e.offsetHeight]).join(' ')";
+    assert_eq!(page.evaluate(place).unwrap(), "4,0,20,20 4,20,100,10 0,0,108,34");
+    let (red, white) = ([255, 0, 0, 255], [255; 4]);
+    // The border is as high as the middle of the legend, and not behind it.
+    for (x, y, color) in
+        [(2, 4, white), (2, 9, red), (12, 9, white), (26, 9, red), (60, 9, red), (60, 13, white)]
+    {
+        assert_eq!(pixel(&mut page, x, y), color, "{x} {y}");
+    }
+    let places =
+        "['justify-self:right', 'justify-self:center', 'margin:0 auto', 'margin-left:9px', 'float:right']
+        .map(style => (l.style = style, l.offsetLeft + ' ' + p.offsetTop)) + ''";
+    assert_eq!(page.evaluate(places).unwrap(), "84 20,44 20,44 20,13 20,84 4");
+    // The legend takes from a height that was given.
+    page.evaluate("l.style = ''; f.style.height = '50px'; p.style.height = '100%'").unwrap();
+    assert_eq!(page.evaluate(place).unwrap(), "4,0,20,20 4,20,100,34 0,0,108,58");
+    page.evaluate("l.remove()").unwrap();
+    assert_eq!(page.evaluate("p.offsetTop + ' ' + p.offsetHeight").unwrap(), "4 50");
+}

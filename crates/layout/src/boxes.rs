@@ -2,6 +2,7 @@
 
 use crate::block::Cache;
 use crate::controls::{ControlText, columns, control_text, file_button};
+use crate::fieldsets::{self, Fieldset};
 use crate::generated::{Counters, first_letter};
 use crate::math;
 use crate::math::Formula;
@@ -70,6 +71,8 @@ pub enum BoxContent {
     /// What is in a part of a table, until it moves to the table itself.
     Parts(Vec<Rc<BoxNode>>),
     Math(Box<Formula>),
+    /// What is in a `<fieldset>` that has a legend.
+    Fieldset(Box<Fieldset>),
     /// The `<foreignObject>` elements in an `<svg>`.
     Foreign(Vec<Rc<BoxNode>>),
 }
@@ -211,6 +214,8 @@ pub fn build(
         body: body.map(|(body, _)| body),
         collapses: false,
         rtl: false,
+        legend: None,
+        in_border: None,
     };
     if style.display == Display::None {
         return None;
@@ -246,6 +251,8 @@ pub fn build_margin(
         body: None,
         collapses: false,
         rtl: false,
+        legend: None,
+        in_border: None,
     };
     let mut node = builder.container(Source::Generated(root), style);
     // It is no part of the element.
@@ -332,6 +339,10 @@ struct Builder<'a> {
     collapses: bool,
     /// The direction of the block around.
     rtl: bool,
+    /// The legend that goes into a border instead of among its siblings.
+    legend: Option<NodeId>,
+    /// The box of that, once it was made.
+    in_border: Option<Rc<BoxNode>>,
 }
 
 /// Where the content of a box comes from.
@@ -480,6 +491,10 @@ impl Builder<'_> {
     /// Makes the box of an element that has the writing mode around it.
     fn straight(&mut self, source: Source, style: &Rc<ComputedStyle>) -> BoxNode {
         let id = source.node();
+        let is_fieldset = |e: &Element| e.is_html("fieldset") && !style.display.is_table();
+        if matches!(source, Source::Element(_)) && self.document.element(id).is_some_and(is_fieldset) {
+            return self.fieldset(id, style);
+        }
         let mut items = Vec::new();
         let mut flex = holds_items(style.display);
         let own_letter = style.parts.as_ref().and_then(|parts| parts.first_letter.clone());
@@ -515,6 +530,37 @@ impl Builder<'_> {
             self.strangers(id, &mut node);
         }
         node
+    }
+
+    #[inline(never)]
+    fn fieldset(&mut self, id: NodeId, style: &Rc<ComputedStyle>) -> BoxNode {
+        let source = Source::Element(id);
+        let mut items = Vec::new();
+        let letter = self.letter.take();
+        let legend = fieldsets::legend_of(self.document, self.styles, id);
+        let around = (self.rtl, std::mem::replace(&mut self.legend, legend), self.in_border.take());
+        self.rtl = style.rtl;
+        if !style.skips_content() {
+            self.inside(source, style, &mut Vec::new(), &mut items);
+        }
+        let legend = self.in_border.take();
+        (self.rtl, self.legend, self.in_border) = around;
+        self.letter = letter;
+        let flex = holds_items(style.display);
+        let Some(legend) = legend else {
+            // It keeps floats and margins inside.
+            let is_block = style.display == Display::Block;
+            let own = is_block.then(|| change(style, |style| style.display = Display::FlowRoot));
+            return self.filled(source, own.as_ref().unwrap_or(style), items, flex, (None, None), None);
+        };
+        let [whole, inner] = fieldsets::styles_of(style);
+        let mut content = self.filled(source, &inner, items, flex, (None, None), None);
+        content.node = None;
+        BoxNode::new(
+            Some(id),
+            whole,
+            BoxContent::Fieldset(Fieldset { legend, content: content.into() }.into()),
+        )
     }
 
     /// Makes the boxes in an `<svg>`, if there are any.
@@ -738,6 +784,11 @@ impl Builder<'_> {
         if !style.is_item && element.is_some_and(|element| element.name == "br") {
             self.letter = None;
             return add(items, InlineItem::LineBreak { node: id, style: style.clone() });
+        }
+        if self.legend == Some(id) && element.is_some() {
+            self.legend = None;
+            self.in_border = Some(self.boxed_anew(source, &fieldsets::legend_style(style)));
+            return;
         }
         let leaves_flow = style.position.leaves_flow() || style.float != Float::None;
         let display = style.display;

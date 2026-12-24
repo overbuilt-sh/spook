@@ -416,6 +416,11 @@ pub fn upright(fragment: &mut Fragment, writing: WritingMode, size: [f32; 2]) {
     }
     match &mut fragment.content {
         FragmentContent::Replaced { area, .. } => *area = area.turned(own, writing, page),
+        FragmentContent::Framed(frame) => {
+            let frame = Rc::make_mut(frame);
+            frame.gap = frame.gap.turned(own, writing, page);
+            upright(&mut frame.fragment, writing, own);
+        }
         FragmentContent::Track(cells) => {
             *cells = cells.iter().map(|cell| cell.turned(inner, inside, page)).collect();
         }

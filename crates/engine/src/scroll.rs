@@ -306,7 +306,8 @@ impl Tree {
             width: (rect.width - border.left - border.right).max(0.0),
             height: (rect.height - border.top - border.bottom).max(0.0),
         };
-        let is_block = matches!(fragment.content, FragmentContent::Box) && style.display != Display::Inline;
+        let is_block = matches!(fragment.content, FragmentContent::Box | FragmentContent::Framed(_))
+            && style.display != Display::Inline;
         let scroller = (is_block && is_scroller(document, fragment)).then(|| {
             let index = self.movers.len() as u32;
             self.scrollers.insert(address(fragment), index);

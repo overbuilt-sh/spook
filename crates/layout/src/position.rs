@@ -167,7 +167,7 @@ pub fn end(fragment: &Fragment, x: f32, y: f32, mut around: Reach) -> f32 {
     if let Some(clip) = fragment.clip() {
         around.flow = around.flow.min(y + clip.rect.y + clip.rect.height);
     }
-    if matches!(fragment.content, FragmentContent::Box | FragmentContent::Track(_)) {
+    if fragment.is_box() {
         if style.contains_absolute() {
             around.absolute = around.flow;
         }
