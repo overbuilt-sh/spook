@@ -340,7 +340,8 @@ impl Layout<'_> {
             if spanners.is_empty() {
                 parts.push((0, strip));
             } else {
-                self.cut_strip(starts, strip, &mut parts);
+                // Headers of tables do not repeat between these.
+                self.cut_strip(starts, false, strip, &mut parts);
             }
         }
         let mut parts = parts.into_iter().peekable();
@@ -388,8 +389,14 @@ impl Layout<'_> {
         self.added.set(self.added.get().saturating_add(count));
     }
 
-    fn cut_strip(&self, starts: Vec<f32>, strip: Fragment, pieces: &mut Vec<(usize, Fragment)>) {
-        let mut cutter = Cutter::new(starts, MAX_FRAGMENTS.saturating_sub(self.added.get()));
+    fn cut_strip(
+        &self,
+        starts: Vec<f32>,
+        repeats: bool,
+        strip: Fragment,
+        pieces: &mut Vec<(usize, Fragment)>,
+    ) {
+        let mut cutter = Cutter::new(starts, repeats, MAX_FRAGMENTS.saturating_sub(self.added.get()));
         cutter.cut(strip, 0.0, None, pieces);
         self.add(cutter.pieces);
     }
@@ -562,7 +569,7 @@ impl Layout<'_> {
         }
         let mut pieces = Vec::new();
         let starts = cuts.starts(reach(&planner).max(lowest(&strip, 0.0)));
-        self.cut_strip(starts, strip, &mut pieces);
+        self.cut_strip(starts, true, strip, &mut pieces);
 
         let place_of = |index: usize| {
             let row = (index / columns.count).min(row);

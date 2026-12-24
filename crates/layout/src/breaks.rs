@@ -41,6 +41,9 @@ pub struct Breaking {
     pub clones: bool,
     /// The border and padding above and below the content.
     pub edges: [f32; 2],
+    /// How much room the header and the footer of a table take, with the gaps to
+    /// what is next to them.
+    pub repeats: Option<[f32; 2]>,
     /// The margins above and below, if this goes across all columns.
     pub spans: Option<[f32; 2]>,
     /// How far to move the pieces from where they would be.
@@ -274,6 +277,57 @@ impl Clones {
         let around = self.0.iter().filter(|clone| clone.until > y + SLACK);
         around.fold([0.0; 2], |[above, below], clone| [above + clone.edges[0], below + clone.edges[1]])
     }
+}
+
+/// The parts of a table that are in every piece of it:
+/// <https://drafts.csswg.org/css-tables-3/#repeated-headers>
+#[derive(Clone, Copy)]
+pub struct Repeats {
+    /// Which children they are.
+    pub header: Option<usize>,
+    pub footer: Option<usize>,
+    /// How much room they need.
+    pub edges: [f32; 2],
+}
+
+impl Repeats {
+    /// `room` is how tall the column or the page is where the table starts.
+    pub fn new(fragment: &Fragment, on_pages: bool, room: f32) -> Option<Self> {
+        let edges = fragment.breaking.as_ref()?.repeats?;
+        let is_avoided = if on_pages { Break::is_avoided_on_pages } else { Break::is_avoided_in_columns };
+        let is = |child: &Fragment, display: Display| {
+            child.style.display == display
+                && is_avoided(child.style.breaks.inside)
+                && child.rect.height * 4.0 <= room + SLACK
+        };
+        let children = &fragment.children;
+        let header = children.iter().position(|child| is(child, Display::HeaderGroup));
+        let footer = children.iter().rposition(|child| is(child, Display::FooterGroup));
+        let has_body = children
+            .iter()
+            .enumerate()
+            .any(|(index, child)| is_section(child) && ![header, footer].contains(&Some(index)));
+        let kept = |part: Option<usize>, edge: f32| if part.is_some() { edge } else { 0.0 };
+        let edges = [kept(header, edges[0]), kept(footer, edges[1])];
+        (has_body && (header.is_some() || footer.is_some())).then_some(Self { header, footer, edges })
+    }
+}
+
+/// Whether this is a header, a footer or other rows of a table.
+pub fn is_section(fragment: &Fragment) -> bool {
+    !is_aside(fragment) && fragment.style.display.is_row_group()
+}
+
+/// How much room the header and the footer among the sections of a table take.
+pub fn room_for_repeats(sections: &[Fragment]) -> Option<[f32; 2]> {
+    let order: Vec<&Fragment> = sections.iter().filter(|child| is_section(child)).collect();
+    let [first, .., last] = order[..] else { return None };
+    let is_header = first.style.display == Display::HeaderGroup;
+    let is_footer = last.style.display == Display::FooterGroup;
+    let end = |section: &Fragment| section.rect.y + section.rect.height;
+    let above = if is_header { order[1].rect.y - first.rect.y } else { 0.0 };
+    let below = if is_footer { end(last) - end(order[order.len() - 2]) } else { 0.0 };
+    (is_header || is_footer).then_some([above, below])
 }
 
 /// What is known about pages that differ from others.
@@ -757,6 +811,11 @@ impl<'a> Planner<'a> {
         if y > before.bottom + SLACK && y > self.after(before) - SLACK {
             // Margins and gaps end with the column.
             y = self.after(before);
+        }
+        let start = self.cuts.column(y)[0];
+        if start > before.bottom - SLACK {
+            // It is the first in its column, below what is kept there.
+            y = y.max(start + self.clones.at(start)[0]);
         }
         let end = self.end(y);
         if y + height > end + SLACK && !self.is_start(y) {
@@ -1263,12 +1322,28 @@ impl<'a> Planner<'a> {
         let mut shift = 0.0;
         let mut last: Option<&Fragment> = None;
         let mut reach = (0.0, 0.0);
+        let [start, end] = self.cuts.column(top);
+        let repeats = Repeats::new(fragment, self.pages.is_some(), end - start);
+        let mut keeps = false;
         for index in order {
             let child = &children[index];
             if is_aside(child) {
                 let inner = self.inside(child, top + child.rect.y);
                 plan.moves[index] = (if is_placed(child) { 0.0 } else { shift }, inner);
                 continue;
+            }
+            if let Some(repeats) =
+                repeats.filter(|repeats| is_section(child) && repeats.header != Some(index))
+            {
+                let [above, below] = repeats.edges;
+                let is_footer = repeats.footer == Some(index);
+                if keeps && is_footer {
+                    self.clones.pop();
+                }
+                if !keeps || is_footer {
+                    self.clones.push([above, if is_footer { 0.0 } else { below }], f32::INFINITY);
+                    keeps = true;
+                }
             }
             shift = ends.pass(child.rect.y).unwrap_or(shift);
             let before = ends.before.map(|new| Before { top: top + new, bottom: top + new });
@@ -1285,6 +1360,9 @@ impl<'a> Planner<'a> {
             ends.add(child.rect.y + child.rect.height, y - top + child.rect.height + growth - over);
             self.reach(fragment, child, y - top, &inner, over, &mut reach);
             plan.moves[index] = (y - top - child.rect.y, inner);
+        }
+        if keeps {
+            self.clones.pop();
         }
         ends.align(children, &mut plan.moves);
         reach

@@ -1,7 +1,7 @@
 //! Block formatting: <https://drafts.csswg.org/css2/visuren.html#block-formatting>
 
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
-use crate::breaks::{Breaking, Groups, LineSpan};
+use crate::breaks::{Breaking, Groups, LineSpan, room_for_repeats};
 use crate::clamp::Clamp;
 use crate::columns::{Strips, columns_of};
 use crate::floats::Flow;
@@ -497,6 +497,10 @@ impl Layout<'_> {
                 || matches!(node.content, BoxContent::Turned(..) | BoxContent::Math(_))
                 || style.containment(false).height,
             edges: [inset.top, inset.bottom],
+            repeats: match &node.content {
+                BoxContent::Table(_) => room_for_repeats(&contents.fragments),
+                _ => None,
+            },
             clones: style.breaks.clones
                 && matches!(
                     node.content,
@@ -1123,6 +1127,11 @@ impl Layout<'_> {
         self.outer_width(node, |horizontal| match &style.width {
             Size::Fixed(length) if !length.has_percentage() => {
                 content_size(&style.width, None, horizontal, style).unwrap_or(0.0)
+            }
+            // Pictures get as narrow as they have to:
+            // <https://drafts.csswg.org/css-sizing-3/#compressible-replaced-elements>
+            Size::Fixed(length) if node.replaced.is_some() && intrinsic == Intrinsic::Min => {
+                length.resolve(0.0).max(0.0)
             }
             size => {
                 let own = match size {
