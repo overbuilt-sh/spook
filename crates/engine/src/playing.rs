@@ -267,6 +267,30 @@ mod tests {
         }
     }
 
+    /// The dot next to a button of Wikipedia, which moves for as long as a page
+    /// is open.
+    #[test]
+    fn a_pulsing_dot_costs_the_page_nothing() {
+        let rules = "<style>li { position: relative; margin: 30px; width: 9px }
+            li::before, li::after { content: ''; display: block; position: absolute; border-radius: 50%;
+                background-color: #36c }
+            li::before { width: 36px; height: 36px; top: -18px; left: -18px; opacity: 0;
+                animation: dot 3s ease-out; animation-iteration-count: infinite }
+            li::after { width: 12px; height: 12px; top: -6px; left: -6px }
+            @keyframes dot { 0% { transform: scale(0); opacity: 0 } 25% { transform: scale(0); opacity: 0.1 }
+                50% { transform: scale(0.1); opacity: 0.3 } 75% { transform: scale(0.5); opacity: 0.5 }
+                100% { transform: scale(1); opacity: 0 } }</style>";
+        for holder in ["", "<style>li { position: static !important }</style>"] {
+            let mut page =
+                open(&format!("{rules}{holder}<script></script><ul><li></ul><div class=far></div>"));
+            // Long enough for a whole round.
+            let (scene, count) = show(&mut page, 7000);
+            assert_eq!([Stage::Layout, Stage::Paint].map(|stage| count[stage as usize]), [0; 2]);
+            assert!(count[Stage::Style as usize] < 6, "{count:?}");
+            assert_eq!(scene.tracks.len(), 1);
+        }
+    }
+
     #[test]
     fn tracks_show_what_the_page_would() {
         let mut page = open("<script></script><div class=dot></div><div id=t class=pulse></div>");
@@ -282,6 +306,41 @@ mod tests {
         let most = played.iter().zip(&own).map(|(one, other)| one.abs_diff(*other)).max();
         let before = draw(&mut open("<div></div>"), &open("<div></div>").scene(1.0));
         assert!(played != before && most < Some(40), "{most:?}");
+    }
+
+    /// Only parts are drawn again for a step, and nothing may be left behind.
+    #[test]
+    fn parts_drawn_again_look_like_the_whole() {
+        let cases = [
+            "",
+            "#t { box-shadow: 6px 6px 8px black }",
+            "#t { filter: blur(2px) } .around { filter: drop-shadow(5px 5px 2px blue) }",
+            "#t { box-shadow: 0 0 6px black } .over { backdrop-filter: blur(4px) }",
+            ".around { overflow: hidden; width: 30px; height: 30px; border-radius: 9px; opacity: 0.5 }",
+        ];
+        for css in cases {
+            let mut page = open(&format!(
+                "<style>@keyframes go {{ 50% {{ transform: translate(25px, 12px) rotate(40deg) scale(1.5); opacity: 0.5 }} }}
+                body {{ background: linear-gradient(white, lime) }} .around {{ margin: 8px }}
+                .over {{ position: absolute; left: 25px; top: 5px; width: 20px; height: 40px; background: #00f3 }}
+                #t {{ animation: go 1s infinite }} {css}</style>
+                <div class=around><div id=t></div></div><div class=over></div>"
+            ));
+            let (mut scene, _) = show(&mut page, 400);
+            assert_eq!(scene.tracks.len(), 1, "{css}");
+            let start = scene.tracks[0].start;
+            scene.play(start);
+            let (mut rasterizer, mut pixels) = (page.rasterizer(), draw(&mut page, &scene));
+            for step in 1..24 {
+                let old = scene.clone();
+                scene.play(start + Duration::from_millis(step * 47));
+                assert!(rasterizer.redraw(&old, &scene, &mut pixels, 60, 60, 1.0));
+                let whole = draw(&mut page, &scene);
+                // Edges of clips are rounded a little differently in a smaller picture.
+                let most = pixels.iter().zip(&whole).map(|(one, other)| one.abs_diff(*other)).max();
+                assert!(most <= Some(5), "step {step} of {css}: {most:?}");
+            }
+        }
     }
 
     #[test]
