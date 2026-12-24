@@ -169,6 +169,8 @@ pub struct View {
     laid: RefCell<Option<Rc<Laid>>>,
     /// The generation of the pictures that the layout knows.
     seen_images: Cell<u64>,
+    /// Counts how often pictures came that only changed how the boxes look.
+    shown_images: Cell<u64>,
     frame: RefCell<Option<Rc<Frame>>>,
 
     /// Those of scripts that are on their way. Dropping them stops them.
@@ -211,6 +213,8 @@ pub struct Frame {
     animated: u64,
     /// How often pictures had moved.
     moves: u64,
+    /// See [`View::shown_images`].
+    images: u64,
     focused: Option<NodeId>,
     search: Option<Search>,
     finds: Option<Finds>,
@@ -303,6 +307,7 @@ impl View {
             boxes: RefCell::default(),
             laid: RefCell::default(),
             seen_images: Cell::new(0),
+            shown_images: Cell::new(0),
             frame: RefCell::default(),
             requests: RefCell::default(),
             sender,
@@ -816,6 +821,7 @@ impl View {
             let foreign = |node, size| scene.foreign(node, size);
             let sizes = |picture: Picture| find(picture).as_ref().map(Image::natural_size);
             let draw = |picture: &FlowPicture| {
+                self.flow_pictures.borrow_mut().is_used = true;
                 let known = self.flow_pictures.borrow().get(picture, images);
                 known.or_else(|| {
                     let drawn = backgrounds::opacity(picture, find, &self.fonts)?;
@@ -831,6 +837,19 @@ impl View {
                 viewport: self.current_viewport(),
                 sources: Sources { shaper: &*self.fonts, pictures: &sizes, foreign: &foreign, draw: &draw },
             };
+            if let Some(laid) = &*self.laid.borrow()
+                && pending.is_only_pictures()
+                && !laid.tree.has_foreign
+                && !self.flow_pictures.borrow().is_used
+                && !self.boxes.borrow().is_picture_resized(styles.map(), &sizes)
+            {
+                if is_checking()
+                    && let Some(difference) = laid.tree.difference(&layout(&input))
+                {
+                    panic!("a picture changed the layout: {difference}");
+                }
+                return Err(laid.clone());
+            }
             let tree =
                 measure(Stage::Layout, || layout_again(&input, &mut self.boxes.borrow_mut(), &pending));
             if is_checking()
@@ -838,9 +857,16 @@ impl View {
             {
                 panic!("the layout is out of date: {difference}");
             }
-            tree
+            Ok(tree)
         });
         self.web_fonts.borrow_mut().start();
+        let tree = match tree {
+            Ok(tree) => tree,
+            Err(same) => {
+                self.shown_images.set(self.shown_images.get() + 1);
+                return same;
+            }
+        };
         let laid = Laid::new(document, tree, self.current_viewport());
         if !laid.is_print {
             self.stay(&laid);
@@ -862,11 +888,11 @@ impl View {
             let document = self.document.borrow();
             (document.interaction().focused, document.animation_version())
         };
-        let moves = self.images.borrow().moves;
+        let (moves, images) = (self.images.borrow().moves, self.shown_images.get());
         let selection = self.selection();
         if let Some(frame) = &*self.frame.borrow()
             && Rc::ptr_eq(&frame.laid, &laid)
-            && (frame.animated, frame.moves) == (animated, moves)
+            && (frame.animated, frame.moves, frame.images) == (animated, moves, images)
             && frame.focused == focused
             && frame.search == *self.search.borrow()
             && frame.selection == selection
@@ -876,7 +902,7 @@ impl View {
         // A new one can have the memory of this.
         if let Some(old) = self.frame.take()
             && Rc::ptr_eq(&old.laid, &laid)
-            && (old.moves, old.focused) == (moves, focused)
+            && (old.moves, old.images, old.focused) == (moves, images, focused)
             && old.search == *self.search.borrow()
             && old.selection == selection
             && let Some(frame) = self.redrawn(old)
@@ -901,7 +927,8 @@ impl View {
             measure(Stage::Paint, || paint::paint(document, source, viewport, find, &self.fonts, scene))
         });
         self.web_fonts.borrow_mut().start();
-        let frame = Rc::new(Frame { laid, animated, moves, focused, search, finds, selection, painting });
+        let frame =
+            Rc::new(Frame { laid, animated, moves, images, focused, search, finds, selection, painting });
         *self.frame.borrow_mut() = Some(frame.clone());
         frame
     }
@@ -1035,6 +1062,9 @@ impl View {
                     let fragment = address.split_once('#').map_or("", |(_, fragment)| fragment);
                     let passed = [own.unwrap_or_default(), link::of_fragment(fragment, style)].concat();
                     Some(images.vary(image, &passed))
+                }
+                Status::Loading if element.is_some_and(|(_, element)| element.is_html("img")) => {
+                    Some(Image::Awaited)
                 }
                 _ => None,
             }
@@ -2484,7 +2514,7 @@ impl Embedder for View {
                 (picture, size)
             }
             Image::Vector(vector) => vector.pixels(scale)?,
-            Image::Surface(_) => return None,
+            Image::Surface(_) | Image::Awaited => return None,
         };
         Some(Pixels { picture, size, is_shared })
     }

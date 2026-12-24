@@ -134,6 +134,8 @@ pub struct FlowPictures {
     known: Vec<(Drawn, Rc<Opacity>)>,
     /// Which pictures had loaded.
     generation: u64,
+    /// Whether text ever flowed around one, even if it was not there yet.
+    pub is_used: bool,
 }
 
 impl FlowPictures {

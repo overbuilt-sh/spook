@@ -104,11 +104,23 @@ impl Pending {
 
     /// Whether nothing looks different.
     pub fn is_empty(&self) -> bool {
-        !self.all && !self.pictures && self.nodes.is_empty()
+        !self.pictures && self.is_only_pictures()
+    }
+
+    /// Whether at most pictures loaded.
+    pub fn is_only_pictures(&self) -> bool {
+        !self.all && !self.moves && self.nodes.is_empty()
     }
 }
 
 impl Boxes {
+    /// Whether some picture has another size than in the last layout.
+    pub fn is_picture_resized(&self, styles: &StyleMap, pictures: Pictures) -> bool {
+        self.pictures.borrow().iter().any(|((id, address), size)| {
+            styles.get(id).is_some() && size_of(pictures, *id, address.as_deref()) != *size
+        })
+    }
+
     /// Gets ready for another layout.
     pub(crate) fn begin(
         &mut self,

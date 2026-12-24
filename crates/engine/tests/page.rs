@@ -1807,3 +1807,88 @@ fn printed_pages_change_like_others() {
     };
     assert_eq!(run(true), run(false));
 }
+
+/// Text must not jump when a picture comes.
+#[test]
+fn pictures_have_their_room_before_they_come() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let (mut line, mut path) = (String::new(), String::new());
+            while reader.read_line(&mut line).unwrap() > 2 {
+                if path.is_empty() {
+                    path = line.split(' ').nth(1).unwrap().to_owned();
+                }
+                line.clear();
+            }
+            let (head, body) = match path.as_str() {
+                "/" => (
+                    HTML,
+                    "<style>* { margin: 0 } #b { height: auto } p { font: 10px/10px sans-serif }</style>
+                     <p>x<img id=a src=a.svg width=60 height=30>y<p><img id=b src=a.svg width=60 height=30
+                     alt='text that needs several lines in here'><p id=end>z<p><img id=c src=none alt=text>",
+                ),
+                "/a.svg" => (
+                    "200 OK\r\nContent-Type: image/svg+xml",
+                    "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='60'/>",
+                ),
+                _ => ("404 Not Found", ""),
+            };
+            if path != "/" {
+                let _ = held.recv();
+            }
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let mut page = Page::new(200.0, 200.0);
+    page.navigate(url);
+    let sizes = "typeof c == 'undefined' ? '' :
+        [a, b].map(i => i.offsetWidth + 'x' + i.offsetHeight).join() + ' ' + end.offsetTop";
+    let is_there = |page: &mut Page| page.evaluate(sizes).is_ok_and(|sizes| !sizes.is_empty());
+    page.run_until(std::time::Duration::from_secs(20), &mut |page| is_there(page));
+    let before = page.evaluate(sizes).unwrap();
+    assert!(before.starts_with("60x30,60x30 "), "{before}");
+    assert_eq!(page.evaluate("[a.complete, c.offsetWidth].join()"), Ok("false,0".into()));
+    drop(release);
+    page.wait();
+    assert_eq!(page.evaluate("[a.complete, a.naturalWidth].join()"), Ok("true,120".into()));
+    assert_eq!(page.evaluate(sizes), Ok(before));
+    // One that failed is its text.
+    assert_eq!(page.evaluate("c.offsetWidth > 5"), Ok("true".into()));
+}
+
+/// Pictures that only look different need no layout.
+#[test]
+fn pictures_of_the_same_size_change_no_boxes() {
+    use spook_engine::timing::{Stage, take};
+    let url = serve(&[
+        ("/", HTML, "<div id=a style='width: 50px; height: 50px'></div><img id=b>"),
+        (
+            "/a.svg",
+            SVG,
+            "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><path d='M0 0h9v9H0'/></svg>",
+        ),
+    ]);
+    let mut page = Page::new(200.0, 100.0);
+    page.navigate(url);
+    page.wait();
+    page.evaluate("a.style.background = 'url(a.svg)'").unwrap();
+    assert_eq!(pixel(&mut page, 20, 20), [255; 4]);
+    take();
+    page.wait();
+    assert_eq!(pixel(&mut page, 20, 20), [0, 0, 0, 255]);
+    let spent = take();
+    assert_eq!((spent.count[Stage::Layout as usize], spent.count[Stage::Paint as usize] > 0), (0, true));
+    page.evaluate("b.src = 'a.svg'").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("b.offsetWidth"), Ok("9".into()));
+}
+
+const SVG: &str = "200 OK\r\nContent-Type: image/svg+xml";

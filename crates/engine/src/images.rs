@@ -27,6 +27,10 @@ pub enum Image {
     Vector(Rc<Vector>),
     /// What a `<canvas>` shows.
     Surface(SharedSurface),
+    /// One of an element that is still loading. Its box is there already, with
+    /// the size that the page gives it, so that nothing moves later:
+    /// <https://html.spec.whatwg.org/multipage/rendering.html#images-3>
+    Awaited,
 }
 
 /// A picture as it comes from the thread that loads it.
@@ -127,6 +131,7 @@ impl Image {
         match self {
             Self::Bitmap(bitmap) => Natural::exact(bitmap.width(), bitmap.height()),
             Self::Vector(vector) => vector.natural_size(),
+            Self::Awaited => Natural::exact(0.0, 0.0),
             Self::Surface(surface) => {
                 let surface = surface.lock().unwrap_or_else(PoisonError::into_inner);
                 Natural::exact(surface.width() as f32, surface.height() as f32)
@@ -148,6 +153,7 @@ impl Image {
                 items.push(DisplayItem::Surface { surface: surface.clone(), rect: area });
             }
             Self::Vector(vector) => vector.draw(area, items),
+            Self::Awaited => {}
         }
     }
 }
@@ -245,7 +251,7 @@ pub struct Images {
     workers: Workers,
     sender: Sender<Answer>,
     finished: Receiver<Answer>,
-    /// Counts pictures that can be shown.
+    /// Counts pictures that loaded or failed.
     pub generation: u64,
     /// Counts how often some of them moved.
     pub moves: u64,
@@ -389,7 +395,7 @@ impl Images {
     pub fn poll(&mut self) {
         while let Ok((source, image)) = self.finished.try_recv() {
             self.pending -= 1;
-            self.generation += u64::from(image.is_some());
+            self.generation += 1;
             let status = image.map_or(Status::Failed, |(image, is_shared)| {
                 let image = image.finish(Some(&source.url), source.url.fragment().unwrap_or(""), &self.fonts);
                 if let Image::Vector(vector) = &image
