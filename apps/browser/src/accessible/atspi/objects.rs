@@ -15,9 +15,6 @@ const PREFIX: &str = "org.a11y.atspi.";
 /// Whoever wants more at once has to ask again.
 const MAX_MATCHES: usize = 10_000;
 
-/// A row of a table, and its cells with the columns that they start in.
-type Row = (Key, Vec<(usize, Key)>);
-
 /// Why something is not answered: the name of the error, and more about it.
 pub struct Refusal(pub &'static str, pub String);
 
@@ -429,9 +426,9 @@ impl Objects<'_> {
             ("Hyperlink", "EndIndex") => number(self.place_in_text(key)? + 1),
             ("Document", "CurrentPageNumber" | "PageCount") => Variant::from(-1),
             ("Selection", "NSelectedChildren") => number(self.chosen(key).len()),
-            ("Table", "NRows") => number(self.rows(key).len()),
+            ("Table", "NRows") => number(self.scene.rows(key).len()),
             ("Table", "NColumns") => {
-                number(self.rows(key).iter().map(|row| self.width(row)).max().unwrap_or(0))
+                number(self.scene.rows(key).iter().map(|row| self.scene.width(row)).max().unwrap_or(0))
             }
             ("Table", "Caption") => {
                 let is_caption = |key: &Key| self.is(*key, Role::Caption);
@@ -439,16 +436,19 @@ impl Objects<'_> {
             }
             ("Table", "Summary") => Variant::new(null()),
             ("Table", "NSelectedRows") => {
-                number(self.rows(key).iter().filter(|(row, _)| self.is_chosen(*row)).count())
+                number(self.scene.rows(key).iter().filter(|(row, _)| self.is_chosen(*row)).count())
             }
             ("Table", "NSelectedColumns") => number(0),
-            ("TableCell", "ColumnSpan") => Variant::from(self.spans(key)[0]),
-            ("TableCell", "RowSpan") => Variant::from(self.spans(key)[1]),
+            ("TableCell", "ColumnSpan") => Variant::from(self.scene.spans(key)[0]),
+            ("TableCell", "RowSpan") => Variant::from(self.scene.spans(key)[1]),
             ("TableCell", "Position") => {
-                let [column, row] = self.position(key).map_or([-1, -1], |(_, at)| at.map(|at| at as i32));
+                let [column, row] =
+                    self.scene.position(key).map_or([-1, -1], |(_, at)| at.map(|at| at as i32));
                 Variant::new((row, column))
             }
-            ("TableCell", "Table") => Variant::new(self.or_null(self.position(key).map(|(table, _)| table))),
+            ("TableCell", "Table") => {
+                Variant::new(self.or_null(self.scene.position(key).map(|(table, _)| table)))
+            }
             _ => return None,
         })
     }
@@ -866,127 +866,35 @@ impl Objects<'_> {
         self.scene.children(key).into_iter().filter(|child| self.is_chosen(*child)).collect()
     }
 
-    fn spans(&self, key: Key) -> [i32; 2] {
-        let spans = self.scene.node(key).and_then(details).and_then(|details| details.spans);
-        spans.unwrap_or([1, 1]).map(|span| span as i32)
-    }
-
-    /// The rows of a table, with their cells and in which column these start.
-    fn rows(&self, table: Key) -> Vec<Row> {
-        let mut rows = Vec::new();
-        let mut next = self.scene.children(table);
-        next.reverse();
-        while let Some(key) = next.pop() {
-            if self.is(key, Role::Row) {
-                rows.push(key);
-            } else if self.is(key, Role::RowGroup) {
-                next.extend(self.scene.children(key).into_iter().rev());
-            }
-        }
-        // How many more rows the cells above go on for, by column.
-        let mut above: Vec<usize> = Vec::new();
-        let lay_out = |row: Key| {
-            let mut cells = Vec::new();
-            let mut column = 0;
-            for cell in self.scene.children(row).into_iter().filter(|key| self.is_cell(*key)) {
-                while above.get(column).is_some_and(|rows| *rows > 0) {
-                    column += 1;
-                }
-                let [columns, rows] = self.spans(cell).map(|span| span as usize);
-                cells.push((column, cell));
-                above.resize(above.len().max(column + columns), 0);
-                above[column..column + columns].fill(rows);
-                column += columns;
-            }
-            above.iter_mut().for_each(|rows| *rows = rows.saturating_sub(1));
-            (row, cells)
-        };
-        rows.into_iter().map(lay_out).collect()
-    }
-
-    fn is_cell(&self, key: Key) -> bool {
-        self.scene.node(key).is_some_and(|node| {
-            matches!(node.role, Role::Cell | Role::GridCell | Role::ColumnHeader | Role::RowHeader)
-        })
-    }
-
-    /// How many columns a row has.
-    fn width(&self, (_, cells): &Row) -> usize {
-        cells.last().map_or(0, |(column, cell)| column + self.spans(*cell)[0] as usize)
-    }
-
-    /// The table that a cell is in, and its column and row.
-    fn position(&self, cell: Key) -> Option<(Key, [usize; 2])> {
-        let mut table = self.scene.parent(cell)?;
-        while !self
-            .scene
-            .node(table)
-            .is_some_and(|node| matches!(node.role, Role::Table | Role::Grid | Role::TreeGrid))
-        {
-            table = self.scene.parent(table)?;
-        }
-        let find = |(row, (_, cells)): (usize, &Row)| {
-            cells.iter().find(|(_, key)| *key == cell).map(|(column, _)| [*column, row])
-        };
-        let place = self.rows(table).iter().enumerate().find_map(find)?;
-        Some((table, place))
-    }
-
-    /// The cell that covers a place in a table.
-    fn cell_at(&self, rows: &[Row], row: i32, column: i32) -> Option<Key> {
-        let (row, column) = (usize::try_from(row).ok()?, usize::try_from(column).ok()?);
-        let above = rows.get(..=row)?.iter().enumerate().rev();
-        above.into_iter().find_map(|(at, (_, cells))| {
-            let covers = |(start, cell): &&(usize, Key)| {
-                let [columns, rows] = self.spans(*cell).map(|span| span as usize);
-                column >= *start && column < start + columns && row < at + rows
-            };
-            cells.iter().find(covers).map(|(_, cell)| *cell)
-        })
-    }
-
-    /// The headers over a cell, or those before it in its row.
-    fn headers(&self, table: Key, [column, row]: [usize; 2], role: Role) -> Vec<Key> {
-        let rows = self.rows(table);
-        let places: Vec<(usize, usize)> = match role {
-            Role::ColumnHeader => (0..row).map(|row| (row, column)).collect(),
-            _ => (0..column).map(|column| (row, column)).collect(),
-        };
-        let mut found = Vec::new();
-        for (row, column) in places {
-            let cell = self.cell_at(&rows, row as i32, column as i32);
-            found.extend(cell.filter(|cell| self.is(*cell, role) && !found.contains(cell)));
-        }
-        found
-    }
-
     fn grid(&self, call: &Call, node: &Node, interface: &str) -> Answer {
         let key = call.key;
         if interface.ends_with("Selection") {
             return self.selection(call);
         }
         if interface.ends_with("TableCell") {
-            let Some((table, place)) = self.position(key) else { return call.unknown() };
-            let [columns, rows] = self.spans(key);
+            let Some((table, place)) = self.scene.position(key) else { return call.unknown() };
+            let [columns, rows] = self.scene.spans(key);
             return match call.member {
                 "GetRowColumnSpan" => call.reply(&(true, place[1] as i32, place[0] as i32, rows, columns)),
                 "GetColumnHeaderCells" => {
-                    call.reply(&(self.all(self.headers(table, place, Role::ColumnHeader)),))
+                    call.reply(&(self.all(self.scene.headers(table, place, Role::ColumnHeader)),))
                 }
-                "GetRowHeaderCells" => call.reply(&(self.all(self.headers(table, place, Role::RowHeader)),)),
+                "GetRowHeaderCells" => {
+                    call.reply(&(self.all(self.scene.headers(table, place, Role::RowHeader)),))
+                }
                 _ => call.unknown(),
             };
         }
         if !matches!(node.role, Role::Table | Role::Grid | Role::TreeGrid) {
             return call.unknown();
         }
-        let rows = self.rows(key);
-        let width = rows.iter().map(|row| self.width(row)).max().unwrap_or(0).max(1) as i32;
+        let rows = self.scene.rows(key);
+        let width = rows.iter().map(|row| self.scene.width(row)).max().unwrap_or(0).max(1) as i32;
         let place = |index: i32| (index.max(0) / width, index.max(0) % width);
         match call.member {
             "GetAccessibleAt" => {
                 let (row, column) = call.two::<i32>()?;
-                call.reply(&(self.or_null(self.cell_at(&rows, row, column)),))
+                call.reply(&(self.or_null(self.scene.cell_at(&rows, row, column)),))
             }
             "GetIndexAt" => {
                 let (row, column) = call.two::<i32>()?;
@@ -997,7 +905,8 @@ impl Objects<'_> {
             "GetRowDescription" | "GetColumnDescription" => call.reply(&""),
             "GetRowExtentAt" | "GetColumnExtentAt" => {
                 let (row, column) = call.two::<i32>()?;
-                let spans = self.cell_at(&rows, row, column).map_or([0, 0], |cell| self.spans(cell));
+                let spans =
+                    self.scene.cell_at(&rows, row, column).map_or([0, 0], |cell| self.scene.spans(cell));
                 call.reply(&spans[usize::from(call.member == "GetRowExtentAt")])
             }
             "GetRowHeader" | "GetColumnHeader" => {
@@ -1006,7 +915,7 @@ impl Objects<'_> {
                     "GetRowHeader" => (Role::RowHeader, [width as usize, at]),
                     _ => (Role::ColumnHeader, [at, rows.len()]),
                 };
-                call.reply(&(self.or_null(self.headers(key, end, role).first().copied()),))
+                call.reply(&(self.or_null(self.scene.headers(key, end, role).first().copied()),))
             }
             "GetSelectedRows" => {
                 let chosen = rows.iter().enumerate().filter(|(_, (row, _))| self.is_chosen(*row));
@@ -1019,7 +928,7 @@ impl Objects<'_> {
             }
             "IsSelected" => {
                 let (row, column) = call.two::<i32>()?;
-                let cell = self.cell_at(&rows, row, column);
+                let cell = self.scene.cell_at(&rows, row, column);
                 call.reply(&cell.is_some_and(|cell| self.is_chosen(cell)))
             }
             "IsColumnSelected"
@@ -1029,8 +938,8 @@ impl Objects<'_> {
             | "RemoveColumnSelection" => call.reply(&false),
             "GetRowColumnExtentsAtIndex" => {
                 let (row, column) = place(call.number()?);
-                let cell = self.cell_at(&rows, row, column);
-                let [columns, rows] = cell.map_or([0, 0], |cell| self.spans(cell));
+                let cell = self.scene.cell_at(&rows, row, column);
+                let [columns, rows] = cell.map_or([0, 0], |cell| self.scene.spans(cell));
                 let is_chosen = cell.is_some_and(|cell| self.is_chosen(cell));
                 call.reply(&(cell.is_some(), row, column, rows, columns, is_chosen))
             }

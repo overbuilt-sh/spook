@@ -2,7 +2,7 @@
 //! <https://gitlab.gnome.org/GNOME/at-spi2-core/-/blob/main/atspi/atspi-constants.h>,
 //! and which one stands for a role is up to <https://w3c.github.io/core-aam/>.
 
-use crate::accessible::scene::is_field;
+use crate::accessible::scene::{is_field, is_landmark};
 use spook_engine::accessibility::{Mark, Node, Role, State};
 
 pub const APPLICATION: u32 = 75;
@@ -104,40 +104,6 @@ pub fn number(node: &Node, is_in_page: bool) -> u32 {
         role if is_landmark(role) => LANDMARK,
         _ => PANEL,
     }
-}
-
-/// Whether something is a part of a page that people go to directly.
-fn is_landmark(role: Role) -> bool {
-    matches!(
-        role,
-        Role::Banner
-            | Role::Complementary
-            | Role::ContentInfo
-            | Role::Form
-            | Role::Main
-            | Role::Navigation
-            | Role::Region
-            | Role::Search
-            | Role::DocAcknowledgments
-            | Role::DocAfterword
-            | Role::DocAppendix
-            | Role::DocBibliography
-            | Role::DocChapter
-            | Role::DocConclusion
-            | Role::DocCredits
-            | Role::DocEndnotes
-            | Role::DocEpilogue
-            | Role::DocErrata
-            | Role::DocForeword
-            | Role::DocGlossary
-            | Role::DocIndex
-            | Role::DocIntroduction
-            | Role::DocPagelist
-            | Role::DocPart
-            | Role::DocPreface
-            | Role::DocPrologue
-            | Role::DocToc
-    )
 }
 
 pub const ACTIVE: u32 = 1;
