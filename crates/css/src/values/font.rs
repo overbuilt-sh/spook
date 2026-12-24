@@ -51,6 +51,17 @@ pub enum Synthesis {
     SmallCaps,
 }
 
+/// `-webkit-font-smoothing`, which decides on macOS whether letters are drawn a
+/// little thicker than the font has them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Smoothing {
+    #[default]
+    Auto,
+    None,
+    Antialiased,
+    Subpixel,
+}
+
 /// Which of its sets of colors a font uses.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Palette {
@@ -72,6 +83,10 @@ pub struct FontOptions {
     pub variations: Vec<Setting<u32>>,
     /// Which kinds of [`Synthesis`] are off.
     pub plain: [bool; 3],
+    /// Whether the shapes stay the same at all sizes, even if the font has
+    /// others: <https://drafts.csswg.org/css-fonts/#font-optical-sizing-def>
+    pub same_at_sizes: bool,
+    pub smoothing: Smoothing,
     pub palette: Palette,
     /// The language that fonts are told, as OpenType calls it, instead of that
     /// of the text.

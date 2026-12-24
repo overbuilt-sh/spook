@@ -6,6 +6,7 @@
 mod baselines;
 mod color;
 mod database;
+mod emoji;
 mod export;
 mod fallback;
 mod files;
@@ -78,6 +79,9 @@ pub struct GlyphRun {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShapedText {
     pub text: Arc<str>,
+    /// Whether letters are only as thick as the font has them, also where
+    /// others are drawn thicker.
+    pub is_thin: bool,
     pub width: f32,
     /// How far fonts other than the first one ask lines to extend above and
     /// below the baseline.

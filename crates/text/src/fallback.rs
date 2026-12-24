@@ -121,22 +121,22 @@ fn own(script: Script, language: Language) -> &'static [&'static str] {
             &["noto nastaliq urdu", "geeza pro", "noto sans arabic", "noto naskh arabic"]
         }
         Script::Arabic => &["geeza pro", "noto sans arabic", "noto naskh arabic", "kacstone", "amiri"],
-        Script::Armenian => &["mshtakan"],
+        Script::Armenian => &["noto sans armenian", "mshtakan"],
         Script::Bengali => &["kohinoor bangla", "bangla sangam mn", "lohit bengali", "mukti narrow"],
         Script::CanadianAboriginal => &["euphemia ucas"],
         Script::Cherokee => &["galvji", "plantagenet cherokee"],
         Script::Devanagari => &["kohinoor devanagari", "devanagari sangam mn", "lohit devanagari", "gargi"],
-        Script::Ethiopian => &["kefa", "kefa iii", "abyssinica sil"],
-        Script::Georgian => &["helvetica neue"],
+        Script::Ethiopian => &["kefa iii", "kefa", "abyssinica sil"],
+        Script::Georgian => &["helvetica", "helvetica neue"],
         Script::Gujarati => &["kohinoor gujarati", "gujarati sangam mn", "lohit gujarati"],
         Script::Gurmukhi => &["mukta mahee", "gurmukhi mn", "lohit gurmukhi"],
-        Script::Hebrew => &["arial hebrew", "lucida grande"],
-        Script::Kannada => &["kannada sangam mn", "lohit kannada"],
+        Script::Hebrew => &["lucida grande", "arial hebrew"],
+        Script::Kannada => &["noto sans kannada", "kannada sangam mn", "lohit kannada"],
         Script::Khmer => &["khmer sangam mn", "khmer mn", "khmer os"],
         Script::Lao => &["lao sangam mn", "lao mn", "phetsarath ot"],
         Script::Malayalam => &["malayalam sangam mn", "lohit malayalam", "meera"],
-        Script::Myanmar => &["myanmar sangam mn", "myanmar mn", "padauk"],
-        Script::Oriya => &["oriya sangam mn", "lohit odia"],
+        Script::Myanmar => &["noto sans myanmar", "myanmar sangam mn", "myanmar mn", "padauk"],
+        Script::Oriya => &["noto sans oriya", "oriya sangam mn", "lohit odia"],
         Script::Sinhala => &["sinhala sangam mn", "lklug"],
         Script::Tamil => &["tamil sangam mn", "lohit tamil"],
         Script::Telugu => &["kohinoor telugu", "telugu sangam mn", "lohit telugu"],
@@ -146,10 +146,48 @@ fn own(script: Script, language: Language) -> &'static [&'static str] {
     }
 }
 
+/// The same for text with serifs, where others are used then.
+fn own_serif(script: Script) -> &'static [&'static str] {
+    match script {
+        Script::Devanagari => &["itf devanagari"],
+        Script::Hebrew => &["times new roman"],
+        Script::Kannada => &["kannada mn"],
+        Script::Khmer => &["khmer mn"],
+        Script::Lao => &["lao mn"],
+        Script::Malayalam => &["malayalam mn"],
+        Script::Oriya => &["oriya mn"],
+        Script::Sinhala => &["sinhala mn"],
+        Script::Tibetan => &["kokonor"],
+        _ => &[],
+    }
+}
+
+/// Where macOS looks for signs that belong to no script. These orders find what
+/// it does for nearly all of them.
+const SIGNS: &[&str] = &[
+    "lucida grande",
+    "apple braille",
+    "hiragino sans",
+    "zapf dingbats",
+    "hiragino sans gb",
+    "menlo",
+    "apple symbols",
+];
+const SERIF_SIGNS: &[&str] = &[
+    "times new roman",
+    "lucida grande",
+    "apple braille",
+    "songti sc",
+    "zapf dingbats",
+    "hiragino mincho pron",
+    "menlo",
+    "apple symbols",
+];
+
 /// Fonts with many letters and signs of all kinds.
 const BROAD: &[&str] = &[
-    "helvetica neue",
     "lucida grande",
+    "helvetica neue",
     "apple symbols",
     "stix two math",
     "menlo",
@@ -218,8 +256,15 @@ pub fn families(script: Script, language: Language, kind: Kind) -> Vec<String> {
         let [sans, serif] = noto;
         match kind {
             Kind::Sans => found.extend(own.chain([sans, serif])),
-            Kind::Serif => found.extend([serif].into_iter().chain(own).chain([sans])),
+            Kind::Serif => {
+                found.extend(own_serif(script).iter().map(|name| (*name).to_owned()));
+                found.extend([serif].into_iter().chain(own).chain([sans]));
+            }
         }
+    }
+    if is_shared {
+        let signs = if kind == Kind::Serif { SERIF_SIGNS } else { SIGNS };
+        found.extend(signs.iter().map(|name| (*name).to_owned()));
     }
     found.extend(BROAD.iter().map(|name| (*name).to_owned()));
     if is_shared && !is_east_asian {

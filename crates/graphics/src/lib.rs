@@ -21,6 +21,7 @@ mod shadow;
 mod shapes;
 pub mod stroke;
 pub mod surface;
+pub mod thick;
 mod trim;
 pub mod vector;
 

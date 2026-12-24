@@ -562,6 +562,14 @@ fn initial_columns(zoom: f32) -> ColumnStyle {
 }
 
 impl ComputedStyle {
+    /// Whether macOS is not to draw letters thicker than the font has them.
+    pub fn set_thin(&mut self, is_thin: bool) {
+        let smoothing = if is_thin { font::Smoothing::Antialiased } else { font::Smoothing::Auto };
+        if is_thin || self.font_options.is_some() {
+            font::change(&mut self.font_options, |own| own.smoothing = smoothing);
+        }
+    }
+
     /// A style with `parent`'s inherited properties and initial values for the
     /// rest. Also the style of anonymous boxes.
     pub fn inheriting(parent: &Self) -> Self {
@@ -1196,6 +1204,8 @@ impl ComputedStyle {
                 | Longhand::FontPalette
                 | Longhand::FontLanguage
                 | Longhand::FontSynthesis(_)
+                | Longhand::FontOpticalSizing
+                | Longhand::FontSmoothing
                 | Longhand::LineHeight
                 | Longhand::TextAlign
                 | Longhand::WhiteSpaceCollapse
@@ -1342,6 +1352,12 @@ impl ComputedStyle {
             }
             (Longhand::FontPalette, Value::FontPalette(palette)) => {
                 font::change(&mut self.font_options, |own| own.palette.clone_from(palette));
+            }
+            (Longhand::FontOpticalSizing, Value::Flag(on)) => {
+                font::change(&mut self.font_options, |own| own.same_at_sizes = !on);
+            }
+            (Longhand::FontSmoothing, Value::FontSmoothing(smoothing)) => {
+                font::change(&mut self.font_options, |own| own.smoothing = *smoothing);
             }
             (Longhand::FontSynthesis(kind), Value::Flag(on)) => {
                 font::change(&mut self.font_options, |own| own.plain[kind as usize] = !on);
@@ -1851,6 +1867,8 @@ impl ComputedStyle {
             | Longhand::FontVariations
             | Longhand::FontPalette
             | Longhand::FontLanguage
+            | Longhand::FontOpticalSizing
+            | Longhand::FontSmoothing
             | Longhand::FontSynthesis(_) => {
                 let from = from.font_options.as_deref().cloned().unwrap_or_default();
                 font::change(&mut self.font_options, |own| match property {
@@ -1860,6 +1878,8 @@ impl ComputedStyle {
                     Longhand::FontSynthesis(kind) => own.plain[kind as usize] = from.plain[kind as usize],
                     Longhand::FontLanguage => own.language = from.language,
                     Longhand::FontPalette => own.palette = from.palette,
+                    Longhand::FontOpticalSizing => own.same_at_sizes = from.same_at_sizes,
+                    Longhand::FontSmoothing => own.smoothing = from.smoothing,
                     _ => own.variations = from.variations,
                 });
             }
