@@ -26,6 +26,8 @@ pub struct Frames {
     is_asked: bool,
     /// When the last frame began, and how long it took.
     last: Option<(Instant, Duration)>,
+    /// Tells the time.
+    now: fn() -> Instant,
 }
 
 /// What to do at the end of a round.
@@ -39,7 +41,7 @@ pub enum Next {
 impl Frames {
     /// Pages set `is_woken` when they have something to do.
     pub fn new(is_woken: Arc<AtomicBool>) -> Self {
-        Self { is_woken, is_stale: false, is_asked: false, last: None }
+        Self { is_woken, is_stale: false, is_asked: false, last: None, now: Instant::now }
     }
 
     /// Notes that there is something to show, though not at once.
@@ -57,7 +59,7 @@ impl Frames {
             return Next::Wait(None);
         }
         let due = self.due(self.is_woken.load(Ordering::Acquire));
-        match due.filter(|due| *due > Instant::now()) {
+        match due.filter(|due| *due > (self.now)()) {
             Some(due) => Next::Wait(Some(due)),
             None => {
                 self.is_asked = true;
@@ -76,41 +78,46 @@ impl Frames {
     /// Notes that everything was drawn, from `start` until now.
     pub fn drawn(&mut self, start: Instant) {
         (self.is_stale, self.is_asked) = (false, false);
-        self.last = Some((start, start.elapsed()));
+        self.last = Some((start, (self.now)().saturating_duration_since(start)));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::thread::sleep;
+    use std::cell::Cell;
 
-    const WORK: Duration = Duration::from_millis(2);
+    thread_local! {
+        /// Only goes on when a test says so, however busy the machine is.
+        static CLOCK: Cell<Instant> = Cell::new(Instant::now());
+    }
+
+    fn pass(time: Duration) {
+        CLOCK.set(CLOCK.get() + time);
+    }
 
     #[test]
     fn busy_pages_do_not_put_frames_off() {
         let is_woken = Arc::new(AtomicBool::new(true));
-        let mut frames = Frames::new(is_woken.clone());
+        let mut frames = Frames { now: || CLOCK.get(), ..Frames::new(is_woken.clone()) };
         // Each turn asks for the next one, as pages do while they load.
         let work = |frames: &mut Frames| {
             frames.turn(|| {
-                sleep(WORK);
+                pass(Duration::from_millis(2));
                 is_woken.store(true, Ordering::Release);
                 true
             })
         };
         assert_eq!(work(&mut frames), Next::Draw);
         for _ in 0..10 {
-            let start = Instant::now();
+            let start = CLOCK.get();
+            pass(Duration::from_millis(4));
             frames.drawn(start);
             // The next one comes once it is due, and pages have turns until then.
-            loop {
-                match work(&mut frames) {
-                    Next::Draw => break,
-                    Next::Wait(due) => assert!(due.is_some_and(|due| due <= start + 2 * FRAME)),
-                }
+            for _ in 0..5 {
+                assert_eq!(work(&mut frames), Next::Wait(Some(start + FRAME)));
             }
-            assert!(start.elapsed() >= FRAME);
+            assert_eq!(work(&mut frames), Next::Draw);
         }
     }
 

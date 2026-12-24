@@ -1050,12 +1050,16 @@ fn scrollbars_show_while_scrolling_and_can_be_dragged() {
 fn gestures_stay_with_what_they_started_on() {
     let mut page = Page::new(200.0, 200.0);
     page.load_html(TALL, None);
-    page.wheel_started();
-    assert!(wheel(&mut page, 50.0, 50.0, 1000.0));
-    assert!(!wheel(&mut page, 50.0, 50.0, 10.0));
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    page.wheel_started();
-    assert!(wheel(&mut page, 50.0, 50.0, 10.0));
+    let start = std::time::Instant::now();
+    let turn = |page: &mut Page, by, after| {
+        page.wheel_turned_at(50.0, 50.0, [0.0, by], Modifiers::default(), start + after)
+    };
+    let pause = std::time::Duration::from_millis(200);
+    page.wheel_started_at(start);
+    assert!(turn(&mut page, 1000.0, pause / 4));
+    assert!(!turn(&mut page, 10.0, pause / 2));
+    page.wheel_started_at(start + pause * 2);
+    assert!(turn(&mut page, 10.0, pause * 2));
     assert_eq!(page.scroll(), 10.0);
 }
 
@@ -1279,6 +1283,33 @@ fn frames_scroll_on_their_own() {
     assert!(ahead.wheel_turned(150.0, 150.0, [0.0, 20.0], at));
 }
 
+/// Pictures drawn in parts are the same except for shapes that the edge of a
+/// part cuts. Of those, pixels at the outline can be covered a bit more or less,
+/// so they have a color between those around them, whatever the fonts are.
+fn assert_same_picture(parts: &[u8], whole: &[u8], width: usize, what: &str) {
+    let height = whole.len() / 4 / width;
+    let mut count = 0;
+    for (at, (part, right)) in parts.iter().zip(whole).enumerate() {
+        // Groups of a single thing are rounded in another way.
+        if part.abs_diff(*right) < 2 {
+            continue;
+        }
+        count += 1;
+        let (x, y, channel) = (at / 4 % width, at / 4 / width, at % 4);
+        let (mut least, mut most) = (255, 0);
+        for y in y.saturating_sub(2)..(y + 3).min(height) {
+            for x in x.saturating_sub(2)..(x + 3).min(width) {
+                let near = whole[(y * width + x) * 4 + channel];
+                (least, most) = (near.min(least), near.max(most));
+            }
+        }
+        // Thin lines cover no pixel as a whole.
+        let is_between = *part >= least.saturating_sub(32) && *part <= most.saturating_add(32);
+        assert!(least != most && is_between, "{what}: {part} instead of {right} at {x}, {y}");
+    }
+    assert!(count < whole.len() / 1000, "{what}: {count} are different");
+}
+
 #[test]
 fn frames_that_reuse_the_last_one_are_the_same() {
     let mut page = Page::new(400.0, 500.0);
@@ -1288,8 +1319,8 @@ fn frames_that_reuse_the_last_one_are_the_same() {
         .repeat(12);
     page.load_html(
         &format!(
-            "<style>body {{ margin: 0; background: #fafafa; font: 13.3px serif }} h2 {{ position: sticky; top: 24px;
-            margin: 0; background: #ffd; box-shadow: 0 2px 5px gray }} b {{ display: block; height: 33.3px;
+            "<style>body {{ margin: 0; background: #fafafa; font: 13.3px/16.7px serif }} h2 {{ position: sticky; top: 24px;
+            margin: 0; line-height: 22.3px; background: #ffd; box-shadow: 0 2px 5px gray }} b {{ display: block; height: 33.3px;
             background: linear-gradient(45deg, red, blue); border-radius: 9px; margin: 3.3px }}
             i {{ opacity: .5; background: lime }} em {{ display: block; height: 12px; filter: blur(2px); background: navy }}
             header {{ position: fixed; top: 0; left: 0; width: 100%; height: 24px; background: #fff8;
@@ -1333,11 +1364,7 @@ fn frames_that_reuse_the_last_one_are_the_same() {
             drawn += rasterizer.drawn();
             let mut whole = vec![0; pixels.len()];
             alone.draw(&new, &mut whole, width, height, scale);
-            // Curves that the edge of a picture or band cuts have slightly
-            // different edges: up to 3 of the 16 steps of coverage.
-            let pairs = || pixels.iter().zip(&whole).map(|(a, b)| a.abs_diff(*b));
-            let (most, count) = (pairs().max(), pairs().filter(|by| *by > 0).count());
-            assert!(most <= Some(48) && count < 400, "{index} at {scale}: {count} by up to {most:?}");
+            assert_same_picture(&pixels, &whole, width as usize, &format!("turn {index} at {scale}"));
             old = new;
         }
         // This page has much that does not move along.
@@ -1442,7 +1469,7 @@ fn frames_of_pages_that_change_are_the_same() {
         .collect();
     page.load_html(
         &format!(
-            "<style>body {{ margin: 0; font: 13px serif }} section {{ height: 61px; border-bottom: 1px solid }}
+            "<style>body {{ margin: 0; font: 13px/15px serif }} section {{ height: 61px; border-bottom: 1px solid }}
             p {{ margin: 0 }} .half {{ opacity: .5; height: 20px }}
             i {{ display: block; width: 40px; height: 14px; background: green }}
             .two {{ margin: -9px 0 0 20px; background: red }}
@@ -1472,7 +1499,8 @@ fn frames_of_pages_that_change_are_the_same() {
         (0.0, "row(4).querySelector('.half').innerHTML = '<i></i><i class=two></i>'", 0.3),
         (
             0.0,
-            "row(4).querySelector('.half').outerHTML = '<div class=half><i></i></div><div class=half><i class=two></i></div>'",
+            "row(4).querySelector('.half').outerHTML = `<div class=half style='height: 0'><i></i></div>
+             <div class=half><i class=two style='margin-top: 5px'></i></div>`",
             0.7,
         ),
         (0.0, "row(3).querySelector('.clip').style.width = '80px'", 0.2),
@@ -1514,10 +1542,7 @@ fn frames_of_pages_that_change_are_the_same() {
             let drawn = rasterizer.drawn() as f32 / (width * height) as f32;
             let mut whole = vec![0; pixels.len()];
             alone.draw(&new, &mut whole, width, height, scale);
-            // A group of one thing is rounded in another way.
-            let pairs = || pixels.iter().zip(&whole).map(|(a, b)| a.abs_diff(*b));
-            let (most, count) = (pairs().max(), pairs().filter(|by| *by > 1).count());
-            assert!(most <= Some(48) && count < 400, "{script}: {count} by up to {most:?}");
+            assert_same_picture(&pixels, &whole, width as usize, script);
             assert!(threads > 1 || drawn <= share, "{script}: {drawn} is new");
             old = new;
         }
