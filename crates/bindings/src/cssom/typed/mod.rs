@@ -6,7 +6,7 @@ mod numeric;
 mod transform;
 mod value;
 
-pub use color::{CSSCOLOR_VALUE, CSSHSL, CSSHWB, CSSLAB, CSSLCH, CSSOKLAB, CSSOKLCH, CSSRGB};
+pub use color::{CSSCOLOR, CSSCOLOR_VALUE, CSSHSL, CSSHWB, CSSLAB, CSSLCH, CSSOKLAB, CSSOKLCH, CSSRGB};
 pub use map::{
     STYLE_PROPERTY_MAP, STYLE_PROPERTY_MAP_READ_ONLY, computed_style_map, inline_style_map, rule_style_map,
 };

@@ -330,6 +330,7 @@ const MAIN: &[&Interface] = &[
     &cssom::typed::CSSLCH,
     &cssom::typed::CSSOKLAB,
     &cssom::typed::CSSOKLCH,
+    &cssom::typed::CSSCOLOR,
     &cssom::typed::CSSTRANSFORM_COMPONENT,
     &cssom::typed::CSSTRANSLATE,
     &cssom::typed::CSSROTATE,
