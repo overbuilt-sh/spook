@@ -21,7 +21,9 @@ use spook_css::hash::FastMap;
 use spook_css::image;
 use spook_css::scheme::{ColorScheme, canvas};
 use spook_css::svg::SvgProperty;
-use spook_css::{BorderStyle, Color, ComputedStyle, PointerEvents, Position, Viewport, WritingMode};
+use spook_css::{
+    BorderStyle, Color, ComputedStyle, PARTS, PointerEvents, Position, PseudoElement, Viewport, WritingMode,
+};
 use spook_dom::{Document, NodeId};
 use spook_graphics::{
     Brush, DisplayItem, DisplayList, Live, LookPart, MaskLayer, Radii, Stroke, StrokeShape, TextRun,
@@ -492,8 +494,10 @@ impl<'a> Painter<'a, '_> {
             self.list.items.push(DisplayItem::PushBlend(style.blend_mode));
         }
         let rect = placed.fragment.rect.translate(placed.x, placed.y);
-        let transform = self.movers.transform(placed.fragment).filter(|_| style.is_transformed());
+        let transform = self.movers.transform(placed.fragment);
         let live = self.live(placed.fragment, rect, transform);
+        // It may well be turned later without another list.
+        let transform = transform.filter(|_| style.is_transformed() || live.is_some());
         if let Some(live) = &live {
             self.list.items.push(DisplayItem::PushLive(LookPart::Opacity, live.clone()));
         } else if style.opacity < 1.0 {
@@ -632,15 +636,19 @@ impl<'a> Painter<'a, '_> {
 
     /// The look of a box, if that changes often.
     fn live(&mut self, fragment: &Fragment, rect: Rect, transform: Option<[f32; 6]>) -> Option<Arc<Live>> {
-        let node = fragment.node.filter(|node| self.turning.is_some_and(|turning| turning.is_live(*node)))?;
+        let (turning, node) = (self.turning?, fragment.node?);
+        let own = self.scene.styles.get(&node).filter(|_| !std::ptr::eq(fragment, self.root))?;
         // Generated content belongs to the same element.
-        let own = self.scene.styles.get(&node).filter(|own| Rc::ptr_eq(own, &fragment.style));
-        if own.is_none() || std::ptr::eq(fragment, self.root) {
+        let is_it = |style: &Rc<ComputedStyle>| Rc::ptr_eq(style, &fragment.style);
+        let part = |part: &&PseudoElement| own.parts.as_deref()?.get(**part).filter(|style| is_it(style));
+        let part = if is_it(own) { None } else { Some(*PARTS.iter().find(|name| part(name).is_some())?) };
+        let target = (node, part);
+        if !turning.is_live(target) {
             return None;
         }
         let group = Group::new(fragment, rect, transform);
         let live = group.live.clone();
-        self.groups.entry(node).or_default().push(group);
+        self.groups.entry(target).or_default().push(group);
         Some(live)
     }
 

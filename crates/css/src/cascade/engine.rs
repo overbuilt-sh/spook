@@ -68,6 +68,15 @@ pub(super) struct Context<'a> {
     pub effects: &'a FastMap<NodeId, Effects>,
     /// What counts instead of what animates an element.
     pub instead: Option<&'a [Declaration]>,
+    /// Asks how something looks later on.
+    pub samples: Option<&'a Samples<'a>>,
+}
+
+/// Styles of an element or pseudo-element with other effects.
+pub(super) struct Samples<'a> {
+    pub part: Option<PseudoElement>,
+    pub effects: &'a [Vec<Effect>],
+    pub styles: RefCell<Vec<ComputedStyle>>,
 }
 
 /// Styles by all that most of them depend on: the address of the style of the
@@ -651,6 +660,7 @@ impl StyleEngine {
         let is_shared = animated.is_empty()
             && language.is_none()
             && effects.is_none()
+            && context.samples.is_none()
             && hints.is_empty()
             && element.style_attribute().is_none()
             && root.is_some()
@@ -678,7 +688,8 @@ impl StyleEngine {
         let compute = |matched: &mut Vec<(Key, &Declaration)>,
                        parent: &ComputedStyle,
                        root: Option<&ComputedStyle>,
-                       effects: &[Effect]| {
+                       effects: &[Effect],
+                       part: Option<PseudoElement>| {
             let mut declarations = cascade(matched);
             if is_in_svg {
                 declarations.retain(|d| d.property != Longhand::Zoom);
@@ -698,6 +709,26 @@ impl StyleEngine {
                     .collect();
                 base = style(&declarations, None);
             }
+            if let Some(samples) = context.samples.filter(|samples| samples.part == part) {
+                // Styles of keyframes stay the same all the time.
+                let known: RefCell<FastMap<*const Declaration, ComputedStyle>> = RefCell::default();
+                let frame = |more: &[Declaration]| {
+                    let mut known = known.borrow_mut();
+                    let make = || {
+                        let all: Vec<&Declaration> = declarations.iter().copied().chain(more).collect();
+                        style(&all, None)
+                    };
+                    known.entry(more.as_ptr()).or_insert_with(make).clone()
+                };
+                let sample = |effects: &Vec<Effect>| {
+                    let overlay = Overlay::new(effects, &base, &declarations, &frame);
+                    let mut style = base.clone();
+                    overlay.apply(&mut style, |_| true);
+                    overlay.announce(&mut style);
+                    style
+                };
+                samples.styles.borrow_mut().extend(samples.effects.iter().map(sample));
+            }
             if effects.is_empty() {
                 return (base, None);
             }
@@ -705,10 +736,12 @@ impl StyleEngine {
                 let all: Vec<&Declaration> = declarations.iter().copied().chain(more).collect();
                 style(&all, None)
             });
-            (style(&declarations, Some(&overlay)), Some(base))
+            let mut animated = style(&declarations, Some(&overlay));
+            overlay.announce(&mut animated);
+            (animated, Some(base))
         };
         let own_effects = effects.map_or(&[][..], |effects| &effects.own);
-        let (mut style, mut base) = compute(&mut matched, around, root, own_effects);
+        let (mut style, mut base) = compute(&mut matched, around, root, own_effects, None);
         for style in std::iter::once(&mut style).chain(&mut base) {
             super::mathml::settle(style, element);
             if let Some(language) = language {
@@ -737,7 +770,7 @@ impl StyleEngine {
                     return None;
                 }
                 let effects = effects.map_or(&[][..], |effects| effects.of(*part));
-                let (mut computed, mut own) = compute(matched, &style, root, effects);
+                let (mut computed, mut own) = compute(matched, &style, root, effects, Some(*part));
                 for style in std::iter::once(&mut computed).chain(&mut own) {
                     style.is_part = true;
                     if *part == PseudoElement::Backdrop {

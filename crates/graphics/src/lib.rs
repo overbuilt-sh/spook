@@ -23,6 +23,7 @@ mod shapes;
 pub mod stroke;
 pub mod surface;
 pub mod thick;
+mod track;
 mod trim;
 pub mod vector;
 
@@ -38,3 +39,4 @@ pub use rasterizer::Rasterizer;
 pub use scene::{Moment, Scene, Snapshot};
 pub use stroke::outline as stroke_outline;
 pub use surface::Surface;
+pub use track::Track;

@@ -6,6 +6,7 @@
 //! for how far things scroll. Whoever needs that asks for [`View::settled`].
 
 use crate::scroll::Tree;
+use spook_animation::Target;
 use spook_css::ComputedStyle;
 use spook_css::filter::colored;
 use spook_dom::NodeId;
@@ -30,7 +31,8 @@ pub struct Group {
     corner: [f32; 2],
 }
 
-pub type Groups = HashMap<NodeId, Vec<Group>>;
+/// By elements and pseudo-elements.
+pub type Groups = HashMap<Target, Vec<Group>>;
 
 impl Group {
     pub fn new(fragment: &Fragment, rect: Rect, transform: Option<[f32; 6]>) -> Self {
@@ -47,6 +49,16 @@ impl Group {
         new.style = style.clone();
         let directions = |transform: Option<[f32; 6]>| transform.map(|[a, b, c, d, ..]| [a, b, c, d]);
         directions(old) != directions(new.transform())
+    }
+
+    /// How this looks with some other styles.
+    pub fn looks(&self, styles: &[Rc<ComputedStyle>]) -> Vec<Look> {
+        let mut shell = self.shell.clone();
+        let look = |style: &Rc<ComputedStyle>| {
+            shell.style = style.clone();
+            look(style, self.corner, shell.transform())
+        };
+        styles.iter().map(look).collect()
     }
 
     /// Makes this look as another style says.
@@ -77,20 +89,28 @@ pub fn on_page([a, b, c, d, e, f]: [f32; 6], [x, y]: [f32; 2]) -> [f32; 6] {
 pub struct Turning {
     /// The boxes that get a live look when they are drawn, and when they last
     /// changed.
-    recent: HashMap<NodeId, Instant>,
+    recent: HashMap<Target, Instant>,
     /// Those whose fragments have an older style.
     pub stale: HashSet<NodeId>,
     last: Option<Instant>,
+    /// Whether boxes changed that have no animation of their own, as they get
+    /// their look from others or from scripts.
+    pub leads_others: bool,
     /// Counts the changes.
     pub count: u64,
 }
 
 impl Turning {
     /// Notes a change of a box that may come again.
-    pub fn note(&mut self, node: NodeId) {
+    pub fn note(&mut self, target: Target) {
         let now = Instant::now();
-        self.recent.insert(node, now);
+        self.recent.insert(target, now);
         self.last = Some(now);
+    }
+
+    /// Notes that a box goes on without the page.
+    pub fn keep(&mut self, target: Target) {
+        self.recent.insert(target, Instant::now());
     }
 
     /// Forgets boxes that came to rest.
@@ -98,8 +118,8 @@ impl Turning {
         self.recent.retain(|_, last| last.elapsed() < MEMORY);
     }
 
-    pub fn is_live(&self, node: NodeId) -> bool {
-        self.recent.contains_key(&node)
+    pub fn is_live(&self, target: Target) -> bool {
+        self.recent.contains_key(&target)
     }
 
     /// Whether nothing changed for some frames.

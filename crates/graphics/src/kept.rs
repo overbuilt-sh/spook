@@ -119,6 +119,7 @@ fn is_steady(item: &DisplayItem) -> bool {
         | DisplayItem::PushFixed
         | DisplayItem::PushShift(_)
         | DisplayItem::PushUnshift(_)
+        | DisplayItem::PushLive(..)
         | DisplayItem::PushEffects(_) => false,
         DisplayItem::Drawing { items, .. } => items.iter().all(is_steady),
         DisplayItem::PushMask(layers) => layers.iter().all(|layer| layer.items.iter().all(is_steady)),
