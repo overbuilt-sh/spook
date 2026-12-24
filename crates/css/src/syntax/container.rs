@@ -23,6 +23,11 @@ pub trait Container {
     fn is_set(&self, property: &str, value: Option<&[Token]>) -> bool;
 }
 
+/// Something with custom properties.
+pub(crate) trait OwnStyle {
+    fn is_set(&self, property: &str, value: Option<&[Token]>) -> bool;
+}
+
 /// Says whether a container will do.
 pub type Test<'a, C> = &'a dyn Fn(&C) -> bool;
 
@@ -37,7 +42,7 @@ struct ContainerQuery {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Quantity {
+pub(crate) enum Quantity {
     Width,
     Height,
     Inline,
@@ -46,14 +51,14 @@ enum Quantity {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Limit {
+pub(crate) enum Limit {
     Length(Length),
     Number(f32),
 }
 
 /// How a quantity compares to something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Comparison {
+pub(crate) struct Comparison {
     order: Option<Ordering>,
     or_equal: bool,
 }
@@ -79,7 +84,7 @@ impl Comparison {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Feature {
+pub(crate) enum Feature {
     /// Whether the quantity is there at all.
     Some(Quantity),
     Range(Quantity, Vec<(Comparison, Limit)>),
@@ -131,6 +136,15 @@ impl ContainerQuery {
 }
 
 impl Feature {
+    /// The answer for an element itself, which cannot be asked for its size.
+    pub(crate) fn decide(&self, own: &dyn OwnStyle) -> Option<bool> {
+        match self {
+            Self::Style { property, value } => Some(own.is_set(property, value.as_deref())),
+            Self::Styles(condition) => condition.decide(&|feature| feature.decide(own)),
+            _ => None,
+        }
+    }
+
     fn is_unknown(&self) -> bool {
         matches!(self, Self::Styles(condition) if condition.has_unknown(&Self::is_unknown))
     }
@@ -218,11 +232,17 @@ fn feature(function: Option<&str>, mut cursor: Cursor) -> Option<Feature> {
     cursor.trim();
     match function {
         None => size_feature(cursor),
-        Some(name) if name.eq_ignore_ascii_case("style") => style_feature(None, cursor).or_else(|| {
-            Condition::parse(cursor, &style_feature).map(|condition| Feature::Styles(condition.into()))
-        }),
+        Some(name) if name.eq_ignore_ascii_case("style") => style_query(cursor),
         Some(_) => None,
     }
+}
+
+/// What is in a `style()`.
+pub(crate) fn style_query(mut cursor: Cursor) -> Option<Feature> {
+    cursor.trim();
+    style_feature(None, cursor).or_else(|| {
+        Condition::parse(cursor, &style_feature).map(|condition| Feature::Styles(condition.into()))
+    })
 }
 
 fn style_feature(function: Option<&str>, mut cursor: Cursor) -> Option<Feature> {

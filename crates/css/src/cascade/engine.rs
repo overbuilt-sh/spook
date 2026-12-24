@@ -9,6 +9,7 @@ use super::CounterStyles;
 use super::computed::Parts;
 use super::containers::{Containers, Lookup};
 use super::effects::{Effect, Effects, Keyframe, Overlay};
+use super::functions::Facts as OwnFacts;
 use super::rollback::{self, Cascaded};
 use crate::hash::{FastMap, FastSet};
 use crate::selectors::dependencies::Dependencies;
@@ -721,6 +722,20 @@ impl StyleEngine {
                 style.lift();
             }
         };
+        let (asks_attributes, counts_siblings) = (Cell::new(false), Cell::new(false));
+        let attribute = |name: &str| {
+            asks_attributes.set(true);
+            element.attr(name).map(str::to_owned)
+        };
+        let place = || {
+            counts_siblings.set(true);
+            let before =
+                std::iter::successors(document.previous_element(id), |id| document.previous_element(*id));
+            let after = std::iter::successors(document.next_element(id), |id| document.next_element(*id));
+            let index = before.count() + 1;
+            [index, index + after.count()]
+        };
+        let facts = OwnFacts { attribute: Some(&attribute), place: Some(&place), viewport: None };
         let compute = |matched: &mut Vec<(Key, &Declaration)>,
                        own: Option<&ComputedStyle>,
                        parent: &ComputedStyle,
@@ -738,7 +753,8 @@ impl StyleEngine {
                 Lookup { context, styles, node: id, own }.units()
             };
             let style = |declarations: &[&Declaration], overlay: Option<&Overlay>| {
-                let cascaded = Cascaded { declarations, keys: keys.get(), containers: Some(&units_of) };
+                let cascaded =
+                    Cascaded { declarations, keys: keys.get(), containers: Some(&units_of), facts };
                 ComputedStyle::compute(cascaded, parent, root, viewport, substitutions, units, overlay)
             };
             let mut base = style(&declarations, None);
@@ -827,8 +843,12 @@ impl StyleEngine {
             }
             style.parts = <[_; PARTS.len()]>::try_from(styles).ok().and_then(Parts::of);
         }
+        for style in std::iter::once(&mut style).chain(&mut base) {
+            style.asks_attributes = asks_attributes.get();
+            style.counts_siblings = counts_siblings.get();
+        }
         let style = Rc::new(style);
-        if is_shared && !asks.get() {
+        if is_shared && !asks.get() && !asks_attributes.get() && !counts_siblings.get() {
             shared.styles.borrow_mut().insert(source, (parent.clone(), style.clone()));
         }
         (style, base.map(Rc::new))
@@ -863,7 +883,12 @@ impl StyleEngine {
             return [None; 2];
         }
         let root = Some(root.unwrap_or(style));
-        let cascaded = Cascaded { declarations: &declarations, keys: &matched, containers: None };
+        let cascaded = Cascaded {
+            declarations: &declarations,
+            keys: &matched,
+            containers: None,
+            facts: OwnFacts::default(),
+        };
         let own = ComputedStyle::compute(cascaded, style, root, viewport, substitutions, units, None);
         [has_background.then_some(own.background_color), has_ink.then_some(own.color)]
     }

@@ -15,14 +15,14 @@ const SHORT: Duration = Duration::from_millis(4);
 static SENT: Mutex<VecDeque<Asked>> = Mutex::new(VecDeque::new());
 
 /// Something that the user did, and when.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Asked {
     #[serde(with = "wire::moment")]
     since: Instant,
     kind: Kind,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 enum Kind {
     Press,
     Release,

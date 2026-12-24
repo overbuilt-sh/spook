@@ -27,6 +27,7 @@ pub mod names;
 pub mod page;
 pub mod path;
 mod property;
+pub mod registered;
 pub mod scheme;
 pub mod scroll;
 pub mod shape;

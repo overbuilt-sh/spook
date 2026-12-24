@@ -59,6 +59,8 @@ pub struct Shot {
     pub turned: Option<u64>,
     /// The first thing that the user did that this answers.
     pub asked: Option<Asked>,
+    /// Whether it shows what the user did, so that others must not hold it up.
+    pub is_answer: bool,
 }
 
 #[derive(Default)]
@@ -154,7 +156,12 @@ struct Guess {
 }
 
 impl Easel {
-    fn show(&mut self, shot: Shot) {
+    fn show(&mut self, mut shot: Shot) {
+        if let Some(old) = self.shot.take_if(|_| self.is_new) {
+            // What that one was for is in this one as well.
+            shot.asked = old.asked.or(shot.asked);
+            shot.is_answer |= old.is_answer;
+        }
         if let Some(turned) = shot.turned {
             self.turns.retain(|turn| turn.id > turned);
         }
@@ -233,6 +240,8 @@ struct Painter {
     outbox: Sender<Told>,
     /// Whether the user did something that the pages did not look at yet.
     is_awaited: Arc<AtomicBool>,
+    /// Whether there is an answer to what the user did.
+    is_urgent: Arc<AtomicBool>,
 }
 
 /// How many threads draw at once. Pages and the system need some room as well.
@@ -246,9 +255,10 @@ pub fn start(
     pages: Sender<Order>,
     outbox: Sender<Told>,
     is_awaited: Arc<AtomicBool>,
+    is_urgent: Arc<AtomicBool>,
 ) -> std::io::Result<Sender<Job>> {
     let (jobs, inbox) = channel();
-    let painter = Painter { rasterizer, easels: HashMap::new(), pages, outbox, is_awaited };
+    let painter = Painter { rasterizer, easels: HashMap::new(), pages, outbox, is_awaited, is_urgent };
     std::thread::Builder::new()
         .name("painter".into())
         .stack_size(STACK)
@@ -262,8 +272,10 @@ impl Painter {
         loop {
             // Without memory for it, a frame waits for the window.
             let is_busy = self.is_awaited.load(Ordering::Relaxed);
-            let ready = self.easels.values().filter(|easel| easel.has_room());
-            let due = ready.filter_map(|easel| easel.due(is_busy)).min();
+            let ready = || self.easels.values().filter(|easel| easel.has_room());
+            let due = ready().filter_map(|easel| easel.due(is_busy)).min();
+            // One that was stopped has to be drawn after all if nothing replaces it.
+            let due = if ready().any(|easel| easel.is_new) { Some(Instant::now()) } else { due };
             let first = match due {
                 None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 Some(due) => inbox.recv_timeout(due.saturating_duration_since(Instant::now())),
@@ -372,6 +384,13 @@ impl Painter {
             (easel.shot, easel.next_look) = (None, None);
             return;
         };
+        // Answers are always finished, so that something shows however fast they
+        // come. What moves later on in the same shot is none.
+        let is_urgent = (!std::mem::take(&mut shot.is_answer)).then(|| self.is_urgent.clone());
+        if is_urgent.is_none() {
+            self.is_urgent.store(false, Ordering::Relaxed);
+        }
+        self.rasterizer.stop_if(is_urgent);
         let rasterizer = &mut self.rasterizer;
         let pixels = &mut easel.pixels;
         // The last picture is still there, unless there is another size now.
@@ -384,6 +403,17 @@ impl Painter {
         };
         let start = Instant::now();
         let is_broken = catch_unwind(AssertUnwindSafe(draw)).is_err();
+        if !is_broken && self.rasterizer.was_stopped() {
+            crate::trace::drew(start, 0);
+            self.is_urgent.store(false, Ordering::Relaxed);
+            // The pixels are still those of the last picture.
+            easel.painted = old;
+            easel.is_new = true;
+            if let Some(shot) = &mut easel.shot {
+                shot.asked = asked;
+            }
+            return;
+        }
         crate::trace::drew(start, self.rasterizer.drawn());
         let is_heavy = shot.scene.is_heavy();
         if !is_broken && !is_heavy {
@@ -424,8 +454,18 @@ mod tests {
 
     fn shot(page: &mut Page, turned: Option<u64>) -> Box<Shot> {
         let scene = page.scene(1.0);
-        Shot { tab: 1, area: AREA, scale: 1.0, zoom: 1.0, scene, ahead: page.ahead(), turned, asked: None }
-            .into()
+        Shot {
+            tab: 1,
+            area: AREA,
+            scale: 1.0,
+            zoom: 1.0,
+            scene,
+            ahead: page.ahead(),
+            turned,
+            asked: None,
+            is_answer: false,
+        }
+        .into()
     }
 
     /// The color at the top left of the next frame.
@@ -451,7 +491,7 @@ mod tests {
         );
         let (red, lime, blue) = ([255, 0, 0], [0, 255, 0], [0, 0, 255]);
         let ((orders, _inbox), (outbox, told)) = (channel(), channel());
-        let jobs = start(page.rasterizer(), orders, outbox, Arc::default()).unwrap();
+        let jobs = start(page.rasterizer(), orders, outbox, Arc::default(), Arc::default()).unwrap();
         let memory = Memory::new(40 * 40 * 4).unwrap();
         let same = Memory::from_handle(memory.handle().try_clone_to_owned().unwrap(), memory.size()).unwrap();
         jobs.send(Job::Canvas(7, Canvas::new((40, 40), [(5, same)]))).unwrap();
@@ -542,7 +582,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let ((orders, _inbox), (outbox, told)) = (channel(), channel());
-        let jobs = super::start(page.rasterizer(), orders, outbox, Arc::default()).unwrap();
+        let jobs = super::start(page.rasterizer(), orders, outbox, Arc::default(), Arc::default()).unwrap();
         let memory = Memory::new(40 * 40 * 4).unwrap();
         let same = Memory::from_handle(memory.handle().try_clone_to_owned().unwrap(), memory.size()).unwrap();
         jobs.send(Job::Canvas(7, Canvas::new((40, 40), [(5, same)]))).unwrap();
@@ -555,6 +595,35 @@ mod tests {
         jobs.send(Job::Forget(1)).unwrap();
         while told.try_recv().is_ok() {}
         assert!(told.recv_timeout(Duration::from_millis(500)).is_err());
+    }
+
+    #[test]
+    fn stopped_frames_show_if_nothing_replaces_them() {
+        let mut page = Page::new(40.0, 400.0);
+        page.load_html("<style>* { margin: 0 } p { height: 900px; background: red }</style><p>", None);
+        let ((orders, _inbox), (outbox, told)) = (channel(), channel());
+        let is_urgent = Arc::new(AtomicBool::new(true));
+        let rasterizer = page.rasterizer().on_threads(2);
+        let jobs = start(rasterizer, orders, outbox, Arc::default(), is_urgent.clone()).unwrap();
+        let memory = Memory::new(40 * 400 * 4).unwrap();
+        let same = Memory::from_handle(memory.handle().try_clone_to_owned().unwrap(), memory.size()).unwrap();
+        jobs.send(Job::Canvas(7, Canvas::new((40, 400), [(5, same)]))).unwrap();
+        let mut shot = shot(&mut page, None);
+        shot.area.height = 400.0;
+        jobs.send(Job::Show(7, shot)).unwrap();
+        assert_eq!(next(&jobs, &memory, &told), [255, 0, 0]);
+        assert!(!is_urgent.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn frames_that_replace_others_answer_the_same() {
+        let mut page = Page::new(40.0, 40.0);
+        page.load_html("<p>", None);
+        let mut easel = Easel::default();
+        let asked = Some(Asked::ahead(Instant::now()));
+        easel.show(Shot { asked, is_answer: true, ..*shot(&mut page, None) });
+        easel.show(*shot(&mut page, None));
+        assert!(easel.shot.is_some_and(|shot| shot.asked == asked && shot.is_answer));
     }
 
     #[test]

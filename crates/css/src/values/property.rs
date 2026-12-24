@@ -32,7 +32,7 @@ use super::{
     FontUnit, Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign, UnicodeBidi,
     UserSelect, WhiteSpace,
 };
-use crate::cascade::{has_references, is_valid};
+use crate::cascade::{is_valid, waits, with_counts};
 use crate::syntax::{Cursor, Token};
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -538,8 +538,15 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
     let is_same = |name: &&str| SAME_WITH_PREFIX.iter().any(|own| name.starts_with(own));
     let name = name.strip_prefix("-webkit-").filter(is_same).unwrap_or(name);
     let Some(targets) = longhands(name) else { return };
-    if has_references(cursor.tokens()) {
-        if is_valid(cursor.tokens(), 0) {
+    if waits(name, cursor.tokens()) {
+        // What only counts siblings can be checked with any numbers.
+        let counted = with_counts(cursor.tokens(), [1; 2]);
+        let is_right = || {
+            let mut all = Vec::new();
+            parse_property(name, Cursor::new(&counted), important, &mut all);
+            !all.is_empty()
+        };
+        if is_valid(cursor.tokens(), 0) && (waits(name, &counted) || is_right()) {
             let unparsed = Rc::new(Unparsed::new(name, cursor));
             targets.into_iter().for_each(|t| push(t, Value::Unparsed(unparsed.clone())));
         }

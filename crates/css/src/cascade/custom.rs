@@ -1,23 +1,18 @@
 //! Custom properties: <https://drafts.csswg.org/css-variables/>
 
 pub use super::custom_map::{CustomProperties, Tokens};
+use super::functions::{Facts, MAX_DEPTH, Properties, has_references, is_own, note, substitute};
 use super::presentation::with_units;
 use crate::hash::FastMap;
-use crate::syntax::{Cursor, Token};
+use crate::syntax::Cursor;
 use crate::values::{Declaration, Unparsed, Value, parse_property, scheme, wide_keyword};
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-
-/// The most tokens a value may grow to. A few properties that each use the
-/// one before twice would otherwise fill up memory.
-const MAX_TOKENS: usize = 16_384;
-/// The longest chain of properties that refer to each other.
-const MAX_DEPTH: usize = 200;
 
 /// Works out the custom properties of an element. `declarations` must be in
 /// ascending order of precedence.
-pub fn compute(declarations: &[&Declaration], parent: &CustomProperties) -> CustomProperties {
+pub fn compute(declarations: &[&Declaration], parent: &CustomProperties, facts: Facts) -> CustomProperties {
     let mut specified: FastMap<Rc<str>, &Value> = FastMap::default();
     for declaration in declarations {
         if let Value::Custom(name, value) = &declaration.value {
@@ -27,13 +22,25 @@ pub fn compute(declarations: &[&Declaration], parent: &CustomProperties) -> Cust
     if specified.is_empty() {
         return parent.clone();
     }
-    let mut resolver = Resolver { specified: &specified, parent, done: FastMap::default(), path: Vec::new() };
-    parent.with(specified.keys().map(|name| (name.clone(), resolver.property(name))).collect())
+    // Properties keep what counts siblings for where they are used.
+    let facts = Facts { place: None, ..facts };
+    let mut resolver =
+        Resolver { specified: &specified, parent, facts, done: FastMap::default(), path: Vec::new() };
+    let mut all: FastMap<_, _> =
+        specified.keys().map(|name| (name.clone(), resolver.property(name))).collect();
+    for (name, done) in &resolver.done {
+        let note = note(name);
+        if done.has_attributes || parent.get(&note).is_some() {
+            all.insert(note.into(), done.has_attributes.then(|| Rc::new([]) as Tokens));
+        }
+    }
+    parent.with(all)
 }
 
 struct Resolver<'a> {
     specified: &'a FastMap<Rc<str>, &'a Value>,
     parent: &'a CustomProperties,
+    facts: Facts<'a>,
     done: FastMap<Rc<str>, Done>,
     /// The properties being worked out, each because of the one before. Those
     /// that are part of a cycle have the first one here that they lead to.
@@ -45,6 +52,8 @@ struct Done {
     tokens: Option<Tokens>,
     /// What it led to while that was being worked out.
     cycle: Option<Rc<str>>,
+    /// Whether any of it is from an attribute.
+    has_attributes: bool,
 }
 
 impl Resolver<'_> {
@@ -82,15 +91,18 @@ impl Resolver<'_> {
         }
         let inherited = || self.parent.get(name).cloned();
         let mut cycle = None;
+        let mut has_attributes = false;
         let tokens = match *value {
             Value::Tokens(tokens) if !has_references(tokens) => Some(tokens.clone()),
             Value::Tokens(tokens) if self.path.len() < MAX_DEPTH => {
                 self.path.push((name.clone(), None));
-                let result = substitute(tokens, &mut |name| self.property(name));
+                let result = substitute(tokens, self);
                 let first = self.path.last().and_then(|(_, first)| *first);
                 cycle = first.map(|first| self.path[first].0.clone());
                 self.path.pop();
-                let tokens = result.filter(|_| cycle.is_none());
+                let result = result.filter(|_| cycle.is_none());
+                has_attributes = result.as_ref().is_some_and(|(_, has)| *has);
+                let tokens = result.map(|(tokens, _)| tokens);
                 match tokens.as_ref().and_then(|t| wide_keyword(Cursor::new(t))) {
                     None => tokens.map(Into::into),
                     Some(Value::Initial) => None,
@@ -102,102 +114,49 @@ impl Resolver<'_> {
             }
             _ => None,
         };
-        self.done.insert(name.clone(), Done { tokens: tokens.clone(), cycle });
+        self.done.insert(name.clone(), Done { tokens: tokens.clone(), cycle, has_attributes });
         tokens
     }
 }
 
-pub fn has_references(tokens: &[Token]) -> bool {
-    tokens.iter().any(|t| matches!(t, Token::Function(name) if name == "var" || name == "env"))
-}
-
-/// Replaces every `var()`. `None` if one has neither a value nor a fallback.
-pub(super) fn substitute(
-    tokens: &[Token],
-    lookup: &mut dyn FnMut(&str) -> Option<Tokens>,
-) -> Option<Vec<Token>> {
-    let mut out = Vec::new();
-    expand(Cursor::new(tokens), lookup, &mut out, 0).then_some(out)
-}
-
-fn expand(
-    mut cursor: Cursor,
-    lookup: &mut dyn FnMut(&str) -> Option<Tokens>,
-    out: &mut Vec<Token>,
-    depth: usize,
-) -> bool {
-    if depth > MAX_DEPTH {
-        return false;
+impl Properties for Resolver<'_> {
+    fn get(&mut self, name: &str) -> Option<Tokens> {
+        if let Some(name) = name.strip_prefix("attr(")
+            && let Some(done) = self.done.get(name)
+        {
+            return done.has_attributes.then(|| Rc::new([]) as Tokens);
+        }
+        self.property(name)
     }
-    let mut valid = true;
-    while let Some(token) = cursor.next() {
-        if out.len() > MAX_TOKENS {
-            return false;
-        }
-        let environment = match token {
-            Token::Function(name) if name == "var" => false,
-            Token::Function(name) if name == "env" => true,
-            _ => {
-                out.push(token.clone());
-                continue;
-            }
-        };
-        let mut body = cursor.block(&Token::CloseParen);
-        let mut name = body.take_until(|t| *t == Token::Comma);
-        name.trim();
-        let value = match name.tokens() {
-            // What a page passes to its pictures is kept with a name that no
-            // property has.
-            [Token::Ident(name)] if environment => {
-                safe_area(name).or_else(|| lookup(&format!("env({name}")).filter(|_| name.starts_with("--")))
-            }
-            [Token::Ident(name)] if name.starts_with("--") => lookup(name),
-            _ => None,
-        };
-        // The fallback counts for cycles even when it is not needed.
-        let fallback = body.next().is_some();
-        let start = out.len();
-        let usable = !fallback || expand(body, lookup, out, depth + 1);
-        if let Some(value) = value {
-            out.truncate(start);
-            out.extend(value.iter().cloned());
-        } else {
-            valid &= fallback && usable;
-        }
+
+    fn inherited(&self, name: &str) -> Option<Tokens> {
+        self.parent.get(name).cloned()
     }
-    valid && out.len() <= MAX_TOKENS
+
+    fn facts(&self) -> Facts<'_> {
+        self.facts
+    }
 }
 
-/// Nothing covers the edges of the window: <https://drafts.csswg.org/css-env/>
-fn safe_area(name: &str) -> Option<Tokens> {
-    name.starts_with("safe-area-inset-").then(|| Rc::new([Token::Dimension(0.0, "px".into())]) as Tokens)
+/// An element whose custom properties are known.
+pub struct Known<'a> {
+    pub custom: &'a CustomProperties,
+    pub parent: Option<&'a CustomProperties>,
+    pub facts: Facts<'a>,
 }
 
-/// Whether every `var()` in a value is well formed.
-pub fn is_valid(tokens: &[Token], depth: usize) -> bool {
-    let mut cursor = Cursor::new(tokens);
-    while let Some(token) = cursor.next() {
-        let Token::Function(function) = token else { continue };
-        if function != "var" {
-            continue;
-        }
-        let mut body = cursor.block(&Token::CloseParen);
-        // The name may turn out not to be one, which leaves the fallback.
-        let mut name = body.take_until(|t| *t == Token::Comma);
-        name.trim();
-        if name.is_empty() || depth > MAX_DEPTH {
-            return false;
-        }
-        body.next();
-        let bad =
-            |t: &Token| matches!(t, Token::Semicolon | Token::Delim('!') | Token::BadString | Token::BadUrl);
-        let mut rest = body;
-        rest.take_until(bad);
-        if !rest.is_empty() || !is_valid(body.tokens(), depth + 1) {
-            return false;
-        }
+impl Properties for Known<'_> {
+    fn get(&mut self, name: &str) -> Option<Tokens> {
+        self.custom.get(name).cloned()
     }
-    true
+
+    fn inherited(&self, name: &str) -> Option<Tokens> {
+        self.parent?.get(name).cloned()
+    }
+
+    fn facts(&self) -> Facts<'_> {
+        self.facts
+    }
 }
 
 type Parsed = (Rc<Unparsed>, CustomProperties, Rc<[Declaration]>);
@@ -223,29 +182,43 @@ impl Substitutions {
     pub fn resolve<'a>(
         &self,
         declaration: &'a Declaration,
-        custom: &CustomProperties,
+        known: &Known,
         dark: bool,
     ) -> Cow<'a, Declaration> {
         let Value::Unparsed(unparsed) = &declaration.value else { return Cow::Borrowed(declaration) };
+        let custom = known.custom;
         // Keeping both alive in the map keeps their addresses from being reused.
         let key = (Rc::as_ptr(unparsed), custom.address(), dark);
-        let mut parsed = self.parsed.borrow_mut();
-        let (.., longhands) = parsed.entry(key).or_insert_with(|| {
-            let mut longhands = Vec::new();
-            if let Some(tokens) = substitute(&unparsed.tokens, &mut |name| custom.get(name).cloned()) {
-                let tokens = match scheme::has_two_sides(&unparsed.property, &tokens) {
-                    true => scheme::one_side(&tokens, dark),
-                    false => tokens,
-                };
-                let tokens = if unparsed.is_plain { with_units(tokens) } else { tokens };
-                parse_property(&unparsed.property, Cursor::new(&tokens), false, &mut longhands);
-            }
-            (unparsed.clone(), custom.clone(), longhands.into())
-        });
-        let value = longhands.iter().rev().find(|d| d.property == declaration.property);
-        // Invalid at computed-value time is the same as `unset`.
-        let logical = declaration.logical || value.is_some_and(|d| d.logical);
-        let value = value.map_or(Value::Unset, |d| d.value.clone());
-        Cow::Owned(Declaration { value, logical, ..*declaration })
+        let find = |longhands: &[Declaration]| {
+            let value = longhands.iter().rev().find(|d| d.property == declaration.property);
+            // Invalid at computed-value time is the same as `unset`.
+            let logical = declaration.logical || value.is_some_and(|d| d.logical);
+            let value = value.map_or(Value::Unset, |d| d.value.clone());
+            Cow::Owned(Declaration { value, logical, ..*declaration })
+        };
+        if let Some((.., longhands)) = self.parsed.borrow().get(&key) {
+            return find(longhands);
+        }
+        let is_shared = Cell::new(!is_own(&unparsed.tokens));
+        let place = || {
+            is_shared.set(false);
+            known.facts.place.map_or([1; 2], |place| place())
+        };
+        let mut longhands = Vec::new();
+        let facts = Facts { place: Some(&place), ..known.facts };
+        let result = substitute(&unparsed.tokens, &mut Known { facts, ..*known });
+        if let Some((tokens, _)) = result {
+            let tokens = match scheme::has_two_sides(&unparsed.property, &tokens) {
+                true => scheme::one_side(&tokens, dark),
+                false => tokens,
+            };
+            let tokens = if unparsed.is_plain { with_units(tokens) } else { tokens };
+            parse_property(&unparsed.property, Cursor::new(&tokens), false, &mut longhands);
+        }
+        let found = find(&longhands);
+        if is_shared.get() {
+            self.parsed.borrow_mut().insert(key, (unparsed.clone(), custom.clone(), longhands.into()));
+        }
+        found
     }
 }
