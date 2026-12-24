@@ -12,6 +12,7 @@ mod display_list;
 pub mod effects;
 mod filter;
 mod gradient;
+mod kept;
 mod line;
 mod rasterizer;
 mod scene;

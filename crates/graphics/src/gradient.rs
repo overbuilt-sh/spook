@@ -3,7 +3,7 @@
 //! Colors are mixed with their alpha already multiplied in, as CSS wants it.
 
 use spook_css::Color;
-use tiny_skia::{ColorU8, Pixmap, PremultipliedColorU8, Transform};
+use tiny_skia::{Pixmap, Transform};
 
 /// What a position in a gradient depends on. Points are in CSS pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,6 +26,8 @@ pub struct Gradient {
 
 struct Mixer {
     stops: Vec<(f32, [f32; 4])>,
+    /// The stop after the last position, as the next one is often close.
+    next: usize,
     /// The first position and the distance to the last, if colors repeat.
     period: Option<(f32, f32)>,
 }
@@ -58,14 +60,19 @@ impl Mixer {
                 stops = vec![(0.0, sum)];
             }
         }
-        Some(Self { stops, period })
+        Some(Self { stops, next: 0, period })
     }
 
-    fn color(&self, mut at: f32) -> PremultipliedColorU8 {
+    fn color(&mut self, mut at: f32) -> [u8; 4] {
         if let Some((first, length)) = self.period {
             at = first + (at - first).rem_euclid(length);
         }
-        let next = self.stops.partition_point(|(position, _)| *position <= at);
+        let is_after = |index: usize| self.stops.get(index).is_none_or(|(position, _)| *position > at);
+        let is_before = |index: usize| self.stops.get(index).is_none_or(|(position, _)| *position <= at);
+        if !is_after(self.next) || !is_before(self.next.wrapping_sub(1)) {
+            self.next = self.stops.partition_point(|(position, _)| *position <= at);
+        }
+        let next = self.next;
         let color = match (next.checked_sub(1).map(|index| self.stops[index]), self.stops.get(next)) {
             (Some((from, a)), Some((to, b))) => {
                 let part = (at - from) / (to - from);
@@ -75,8 +82,7 @@ impl Mixer {
             (None, None) => [0.0; 4],
         };
         let [r, g, b, a] = color.map(|channel| (channel + 0.5) as u8);
-        let transparent = ColorU8::from_rgba(0, 0, 0, 0).premultiply();
-        PremultipliedColorU8::from_rgba(r.min(a), g.min(a), b.min(a), a).unwrap_or(transparent)
+        [r.min(a), g.min(a), b.min(a), a]
     }
 }
 
@@ -87,7 +93,12 @@ impl GradientLine {
                 let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
                 ((x - from[0]) * dx + (y - from[1]) * dy) / (dx * dx + dy * dy)
             }
-            Self::Radial { center, radii } => ((x - center[0]) / radii[0]).hypot((y - center[1]) / radii[1]),
+            Self::Radial { center, radii } => {
+                let (across, down) = ((x - center[0]) / radii[0], (y - center[1]) / radii[1]);
+                let square = across * across + down * down;
+                // Very large and small numbers have no square.
+                if square > 1e-30 && square < 1e30 { square.sqrt() } else { across.hypot(down) }
+            }
             Self::Conic { center, from } => {
                 let angle = (x - center[0]).atan2(center[1] - y);
                 ((angle - from) / std::f32::consts::TAU).rem_euclid(1.0)
@@ -109,7 +120,7 @@ impl Gradient {
         tile: [f32; 4],
         period: [Option<f32>; 2],
     ) {
-        let Some(mixer) = Mixer::new(self) else { return };
+        let Some(mut mixer) = Mixer::new(self) else { return };
         let width = target.width() as usize;
         let fold = |mut at: f32, axis: usize| {
             at -= tile[axis];
@@ -120,7 +131,7 @@ impl Gradient {
             (at < tile[axis + 2] || period[axis].is_none()).then_some(at)
         };
         let mut last = (f32::NAN, mixer.color(0.0));
-        for (index, pixel) in target.pixels_mut().iter_mut().enumerate() {
+        for (index, pixel) in target.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let x = origin[0] + (index % width) as f32 + 0.5;
             let y = origin[1] + (index / width) as f32 + 0.5;
             let t = &inverse;

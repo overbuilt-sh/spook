@@ -398,7 +398,7 @@ impl Pages {
             first.set_awaited(awaited.clone());
             // This only fails if the window gave up.
             let drawn = painter::start(
-                first.rasterizer().on_threads(painter::threads()),
+                first.rasterizer().on_threads(painter::threads()).for_frames(),
                 own.clone(),
                 outbox.clone(),
                 wake.clone(),

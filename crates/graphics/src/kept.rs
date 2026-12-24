@@ -1,0 +1,127 @@
+//! Pictures of what takes long to draw and often looks the same in the next
+//! frame, such as shadows, gradients and what is blurred.
+//!
+//! They are only made for what was there in an earlier frame as well, and then
+//! as a whole, so that they stay right when the page scrolls.
+
+use crate::DisplayItem;
+use crate::canvas::{Bounds, Canvas};
+use crate::contents::within;
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+use tiny_skia::Pixmap;
+
+/// How many bytes all of them can have.
+const BUDGET: usize = 96 << 20;
+/// The most pixels of a single one.
+const MAX_AREA: f32 = 8e6;
+/// How long they stay without being drawn.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// Shared by all threads that draw the same scenes.
+#[derive(Default)]
+pub struct Kept(Mutex<State>);
+
+#[derive(Default)]
+struct State {
+    frame: u64,
+    all: HashMap<u64, Entry>,
+}
+
+struct Entry {
+    /// The frame that it was there in first.
+    first: u64,
+    used: Instant,
+    /// How many bytes the picture has, once somebody makes it.
+    size: usize,
+    picture: Arc<OnceLock<Option<Pixmap>>>,
+    /// Some things are only told apart by where they are in memory, so that must
+    /// not be used for others.
+    _items: Vec<DisplayItem>,
+}
+
+/// Where a picture goes, and what it is.
+pub struct Place {
+    pub bounds: Bounds,
+    pub picture: Arc<OnceLock<Option<Pixmap>>>,
+}
+
+impl Kept {
+    /// Notes that a new frame begins, and makes room.
+    pub fn begin(&self) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.frame += 1;
+        state.all.retain(|_, entry| entry.used.elapsed() < PATIENCE);
+        let mut size: usize = state.all.values().map(|entry| entry.size).sum();
+        while size > BUDGET {
+            let oldest = state.all.iter().filter(|(_, entry)| entry.size > 0);
+            let Some((key, _)) = oldest.min_by_key(|(_, entry)| entry.used) else { return };
+            let key = *key;
+            size -= state.all.remove(&key).map_or(0, |entry| entry.size);
+        }
+    }
+
+    /// How many pictures there are.
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        self.0.lock().unwrap().all.values().filter(|entry| entry.picture.get().is_some()).count()
+    }
+
+    /// The picture of some items, if they were there before. Whoever gets it
+    /// first has to draw it.
+    pub fn find(&self, canvas: &Canvas, items: &[DisplayItem]) -> Option<Place> {
+        if !items.iter().all(is_steady) {
+            return None;
+        }
+        let bounds = canvas.extent(items)?;
+        let [width, height] = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
+        if width * height > MAX_AREA {
+            return None;
+        }
+        let t = canvas.transform;
+        let mut hasher = DefaultHasher::new();
+        within(items, &mut hasher);
+        // Pictures move by whole pixels only.
+        [t.sx, t.kx, t.ky, t.sy, t.tx - t.tx.floor(), t.ty - t.ty.floor()]
+            .map(f32::to_bits)
+            .hash(&mut hasher);
+        let key = hasher.finish();
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let frame = state.frame;
+        let entry = state.all.entry(key).or_insert_with(|| Entry {
+            first: frame,
+            used: Instant::now(),
+            size: 0,
+            picture: Arc::default(),
+            _items: items.to_vec(),
+        });
+        entry.used = Instant::now();
+        if entry.first == frame {
+            return None;
+        }
+        entry.size = (width * height) as usize * 4;
+        Some(Place { bounds, picture: entry.picture.clone() })
+    }
+}
+
+/// Whether something only depends on itself, and not on what is around it or on
+/// the time. It must also be known where it draws.
+fn is_steady(item: &DisplayItem) -> bool {
+    match item {
+        DisplayItem::Surface { .. }
+        | DisplayItem::Film { .. }
+        | DisplayItem::Backdrop { .. }
+        | DisplayItem::Embedded(..)
+        | DisplayItem::Path { .. }
+        | DisplayItem::PushFixed
+        | DisplayItem::PushShift(_)
+        | DisplayItem::PushUnshift(_)
+        | DisplayItem::PushEffects(_) => false,
+        DisplayItem::Drawing { items, .. } => items.iter().all(is_steady),
+        DisplayItem::PushMask(layers) => layers.iter().all(|layer| layer.items.iter().all(is_steady)),
+        _ => true,
+    }
+}
