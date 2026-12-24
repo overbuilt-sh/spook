@@ -111,6 +111,7 @@ pub enum Order {
     Stop(TabId),
     ExitFullscreen(TabId),
     PointerLock(TabId, bool),
+    Gamepad(TabId, usize, Option<spook_engine::Gamepad>),
     RelativeMotion(TabId, (f64, f64), Modifiers),
     /// This many entries forward, or back if negative.
     Go(TabId, isize),
@@ -338,6 +339,7 @@ pub struct State {
     pub may_object: bool,
     pub fullscreen: bool,
     pub pointer_lock: bool,
+    pub gamepads: bool,
 }
 
 impl State {
@@ -760,6 +762,7 @@ impl Host {
             Order::Stop(tab) => _ = self.with(tab, |tab| tab.page.stop()),
             Order::ExitFullscreen(tab) => _ = self.with(tab, |tab| tab.page.exit_fullscreen()),
             Order::PointerLock(tab, grant) => _ = self.with(tab, |tab| tab.page.set_pointer_lock(grant)),
+            Order::Gamepad(tab, index, sample) => _ = self.with(tab, |tab| tab.page.gamepad(index, sample)),
             Order::RelativeMotion(tab, delta, modifiers) => _ = self.with(tab, |tab| tab.page.relative_motion(delta, modifiers)),
             Order::Go(tab, by) => {
                 self.with(tab, |tab| {
@@ -1486,6 +1489,7 @@ fn state(page: &mut Page, followed: u64, told: Option<&State>) -> Option<State> 
     let may_object = page.may_object();
     let fullscreen = page.fullscreen_element().is_some();
     let pointer_lock = page.wants_pointer_lock();
+    let gamepads = page.wants_gamepads();
     let page = &*page;
     let target = page.loading().map(|(url, _)| url);
     // The history only changes along with one of these.
@@ -1501,6 +1505,7 @@ fn state(page: &mut Page, followed: u64, told: Option<&State>) -> Option<State> 
         && told.may_object == may_object
         && told.fullscreen == fullscreen
         && told.pointer_lock == pointer_lock
+        && told.gamepads == gamepads
         && (told.can_go(-1), told.can_go(1)) == (page.can_go_back(), page.can_go_forward())
     {
         return None;
@@ -1520,6 +1525,7 @@ fn state(page: &mut Page, followed: u64, told: Option<&State>) -> Option<State> 
         may_object,
         fullscreen,
         pointer_lock,
+        gamepads,
     })
 }
 
