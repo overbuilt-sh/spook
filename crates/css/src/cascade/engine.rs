@@ -1,5 +1,6 @@
 mod blocks;
 mod view_transition;
+pub use view_transition::ViewGroup;
 
 use self::blocks::{Block, Forms, News, Shadow};
 use super::custom::Substitutions;

@@ -71,22 +71,28 @@ impl Page {
 
 #[test]
 fn view_transition_group_styles() {
+    let mut target = spook_css::ViewGroup::new(0, "root", &["hero".into()]);
     let page = Page::new(
         "::view-transition-group(root) { animation-duration: 1s }
          ::view-transition-old(.hero) { opacity: .4 }
          ::view-transition-new(*) { animation-name: none }",
         "<p></p>",
     );
-    let group = page
-        .styles
-        .view_group(&page.document, "root", &["hero".into()], &|font, _| font.size / 2.0, false)
-        .unwrap();
+    let group = page.styles.view_group(&page.document, &target, &|font, _| font.size / 2.0, false).unwrap();
     assert_eq!(group[3].1.opacity, 0.4);
     assert_eq!(group[3].1.value_text("animation-duration").unwrap(), "1s");
     assert_eq!(group[4].1.value_text("animation-name").unwrap(), "none");
     let page = Page::new("", "<p></p>");
-    let group = page.styles.view_group(&page.document, "root", &[], &|_, _| 8.0, false).unwrap();
+    target.place(Some([5.0; 4]), Some([10.0; 4]));
+    let group = page.styles.view_group(&page.document, &target, &|_, _| 8.0, false).unwrap();
     assert_eq!(group[4].1.value_text("animation-duration").unwrap(), "0.25s");
+    assert_eq!(group[1].1.width.resolve(100.0), Some(10.0));
+    let frames = target.keyframes("-ua-view-transition-group").unwrap();
+    assert_eq!(frames.len(), 2);
+    target.place(None, Some([10.0; 4]));
+    let group = page.styles.view_group(&page.document, &target, &|_, _| 8.0, false).unwrap();
+    assert_eq!(group.len(), 4);
+    assert_eq!(group[3].0, PseudoElement::ViewNew(0));
 }
 
 #[test]

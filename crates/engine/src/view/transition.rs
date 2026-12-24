@@ -2,7 +2,7 @@
 
 use super::*;
 use spook_animation::PlayState;
-use spook_css::PseudoElement;
+use spook_css::{PseudoElement, ViewGroup};
 use spook_graphics::{Rasterizer, Snapshot};
 
 pub(super) struct Transition {
@@ -77,7 +77,8 @@ impl View {
         let Some(style) = styles.map().get(&root) else { return false };
         let Some(name) = style.generated.view_name.as_deref() else { return true };
         let classes = style.generated.view_classes.as_deref().unwrap_or_default();
-        let Some(group) = styles.view_group(&document, name, classes, &units, false) else {
+        let target = ViewGroup::new(0, name, classes);
+        let Some(group) = styles.view_group(&document, &target, &units, false) else {
             return false;
         };
         let engine = self.sheets.borrow_mut().engine(self.root);
@@ -120,17 +121,18 @@ impl View {
         let name = generated.view_name.as_deref()?;
         let classes = generated.view_classes.as_deref().unwrap_or_default();
         let units = |font: &_, unit| self.fonts.unit(font, unit);
-        let group = styles.view_group(&self.document.borrow(), name, classes, &units, true)?;
+        let target = ViewGroup::new(0, name, classes);
+        let group = styles.view_group(&self.document.borrow(), &target, &units, true)?;
         group.into_iter().find(|(p, _)| *p == part).map(|(_, style)| style)
     }
 
     pub(super) fn transition_style(&self, node: NodeId, pseudo: &str) -> Option<Rc<ComputedStyle>> {
         let part = match pseudo {
             "view-transition" => PseudoElement::ViewTransition,
-            "view-transition-group(root)" => PseudoElement::ViewGroup,
-            "view-transition-image-pair(root)" => PseudoElement::ViewPair,
-            "view-transition-old(root)" => PseudoElement::ViewOld,
-            "view-transition-new(root)" => PseudoElement::ViewNew,
+            "view-transition-group(root)" => PseudoElement::ViewGroup(0),
+            "view-transition-image-pair(root)" => PseudoElement::ViewPair(0),
+            "view-transition-old(root)" => PseudoElement::ViewOld(0),
+            "view-transition-new(root)" => PseudoElement::ViewNew(0),
             _ => return None,
         };
         let transition = self.transition.take()?;
@@ -146,7 +148,7 @@ impl View {
         let opacity = if transition.parts.is_empty() {
             1.0
         } else {
-            self.transition_part(&transition, PseudoElement::ViewOld).map_or(0.0, |style| style.opacity)
+            self.transition_part(&transition, PseudoElement::ViewOld(0)).map_or(0.0, |style| style.opacity)
         };
         transition.old.draw(over, opacity);
         over.finish();

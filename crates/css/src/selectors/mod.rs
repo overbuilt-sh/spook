@@ -150,10 +150,10 @@ pub enum PseudoElement {
     /// This is not among the parts of a style, but made for what is selected.
     Selection,
     ViewTransition,
-    ViewGroup,
-    ViewPair,
-    ViewOld,
-    ViewNew,
+    ViewGroup(u16),
+    ViewPair(u16),
+    ViewOld(u16),
+    ViewNew(u16),
     /// Valid, but not supported yet: `::cue` and so on.
     Other,
 }

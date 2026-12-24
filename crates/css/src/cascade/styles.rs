@@ -703,8 +703,7 @@ impl Styles {
     pub fn view_group(
         &self,
         document: &Document,
-        name: &str,
-        classes: &[Rc<str>],
+        target: &super::ViewGroup,
         units: FontUnits,
         animated: bool,
     ) -> Option<Vec<(PseudoElement, Rc<ComputedStyle>)>> {
@@ -716,12 +715,15 @@ impl Styles {
         let mut parent = style.clone();
         for (part, kind) in [
             (ViewTransition, "view-transition"),
-            (ViewGroup, "view-transition-group"),
-            (ViewPair, "view-transition-image-pair"),
-            (ViewOld, "view-transition-old"),
-            (ViewNew, "view-transition-new"),
+            (ViewGroup(target.index), "view-transition-group"),
+            (ViewPair(target.index), "view-transition-image-pair"),
+            (ViewOld(target.index), "view-transition-old"),
+            (ViewNew(target.index), "view-transition-new"),
         ] {
-            let rules = engine.view_rules(document, root, (&self.active, viewport), kind, name, classes);
+            if matches!(part, ViewOld(_)) && !target.old || matches!(part, ViewNew(_)) && !target.new {
+                continue;
+            }
+            let rules = engine.view_rules(document, root, (&self.active, viewport), kind, target);
             let declarations: Vec<_> = rules.iter().collect();
             let compute = |list: &[&Declaration], overlay: Option<&Overlay>| {
                 ComputedStyle::compute(
@@ -746,7 +748,7 @@ impl Styles {
                 }
             }
             let own = Rc::new(own);
-            if !matches!(part, ViewOld | ViewNew) {
+            if !matches!(part, ViewOld(_) | ViewNew(_)) {
                 parent = own.clone();
             }
             group.push((part, own));

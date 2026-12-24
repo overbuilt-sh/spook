@@ -21,7 +21,7 @@ pub use computed::{ComputedStyle, Edges, FontRequest, FontUnits, Outline, Parts,
 pub use counters::CounterStyles;
 pub(crate) use custom::Substitutions;
 pub use effects::{Effect, Effects, Keyframe};
-pub use engine::{Needs, Owned, PARTS, StyleEngine, Viewport};
+pub use engine::{Needs, Owned, PARTS, StyleEngine, ViewGroup, Viewport};
 pub use functions::{has_references, is_valid};
 pub(crate) use functions::{waits, with_counts};
 pub use mix::Mixed;
