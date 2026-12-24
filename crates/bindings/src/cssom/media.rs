@@ -60,6 +60,9 @@ pub fn view_changed(cx: &mut Cx) {
     scrolled |= moved.contains(&None);
     if resized {
         events::fire(cx, window.this.into(), "resize", false, false);
+        if let Some(visual) = super::visual_viewport::known(&window) {
+            events::fire(cx, visual, "resize", false, false);
+        }
     }
     if other_screen {
         loads::screen_changed(cx);

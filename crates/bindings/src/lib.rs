@@ -280,6 +280,7 @@ const MAIN: &[&Interface] = &[
     &html::history::HISTORY,
     &html::navigator::NAVIGATOR,
     &html::navigator::SCREEN,
+    &cssom::visual_viewport::VISUAL_VIEWPORT,
     &caches::CACHE,
     &caches::CACHE_STORAGE,
     &crypto::CRYPTO,
