@@ -345,6 +345,7 @@ const MAIN: &[&Interface] = &[
     &cssom::declaration::STYLE_DECLARATION,
     &animations::TIMELINE,
     &animations::transition::VIEW_TRANSITION,
+    &animations::transition::TYPE_SET,
     &animations::DOCUMENT_TIMELINE,
     &animations::effect::EFFECT,
     &animations::effect::KEYFRAME_EFFECT,

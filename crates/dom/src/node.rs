@@ -160,7 +160,9 @@ pub struct Extra {
     pub checked: Option<bool>,
     pub indeterminate: bool,
     /// The names of the files that were chosen.
-    pub files: Vec<String>,
+    pub files: Box<[String]>,
+    /// The valid types on the root of an active view transition.
+    pub view_types: Option<Arc<Vec<String>>>,
     /// The value of `nonce`, once it differs from the attribute.
     pub nonce: Option<String>,
     /// How much larger a script made what is in an `<svg>`, and how far it

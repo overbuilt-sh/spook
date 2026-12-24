@@ -12,7 +12,7 @@ pub use matching::{
 };
 pub use parser::{
     parse_nested_selectors, parse_scoped_selectors, parse_selector_list, parse_selectors, supports_selector,
-    uses_has,
+    uses_has, valid_view_type,
 };
 use spook_dom::{Element, Namespace, NodeId};
 use std::rc::Rc;
@@ -69,6 +69,8 @@ pub enum PseudoClass {
         of: Option<SelectorList>,
     },
     OnlyChild,
+    /// None for the plain pseudo-class, an empty list for the wildcard.
+    ViewTypes(Option<Vec<String>>),
     OnlyOfType,
     /// `h1` and so on, of these levels or all.
     Heading(Vec<u32>),

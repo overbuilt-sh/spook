@@ -28,7 +28,9 @@ pub use cssom::{
     page_selector_text, part_names, remove_declaration, rule_text, rule_texts, scope_text, selector_text,
     share, side_names, value_text, write_declarations, write_rule,
 };
-pub use selectors::{PseudoElement, SelectorList, Specificity, Tree as SelectorTree, parse_selector_list};
+pub use selectors::{
+    PseudoElement, SelectorList, Specificity, Tree as SelectorTree, parse_selector_list, valid_view_type,
+};
 pub use source_set::{SourceChoice, choose_source};
 pub use syntax::{
     Import, Stylesheet, imports, parse_font_face, parse_stylesheet, parse_stylesheet_at, supports,
