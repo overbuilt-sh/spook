@@ -121,6 +121,7 @@ fn tiling(Tiling { tile, gap }: &Tiling, hasher: &mut DefaultHasher) {
 
 fn text(TextRun { shaped, origin, size }: &TextRun, hasher: &mut DefaultHasher) {
     numbers(origin.iter().chain([size, &shaped.width]), hasher);
+    shaped.is_thin.hash(hasher);
     for run in &shaped.runs {
         run.face.hash(hasher);
         hasher.write_usize(run.glyphs.len());
