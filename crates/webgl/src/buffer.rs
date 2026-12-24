@@ -57,7 +57,7 @@ impl Context {
         Ok(())
     }
 
-    fn bound(&mut self, target: Target) -> Result<&mut Storage, Error> {
+    pub(super) fn bound(&mut self, target: Target) -> Result<&mut Storage, Error> {
         let id = self.buffers.bound[target as usize].ok_or(Error::InvalidOperation)?;
         self.buffers.objects.get_mut(&id).map(|entry| &mut entry.1).ok_or(Error::InvalidOperation)
     }
