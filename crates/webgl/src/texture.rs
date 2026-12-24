@@ -202,6 +202,12 @@ pub struct Texture {
 }
 const BLACK: [f32; 4] = [0., 0., 0., 1.];
 impl Texture {
+    pub fn is_cube(&self) -> bool {
+        self.cube
+    }
+    pub fn format(&self, face: usize, level: usize) -> Option<Format> {
+        self.images.get(&(face, level)).map(|m| m.format)
+    }
     pub fn new(budget: &Budget, cube: bool) -> Self {
         Self {
             owner: Rc::new(()),
