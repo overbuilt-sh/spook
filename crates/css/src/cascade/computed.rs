@@ -214,6 +214,9 @@ pub struct ComputedStyle {
     pub border_color: Edges<Color>,
     /// Horizontal and vertical, clockwise from the top left corner.
     pub border_radius: [[LengthPercentage; 2]; 4],
+    /// The corner superellipse parameters when not all `round`, clockwise
+    /// from the top left corner: <https://drafts.csswg.org/css-borders-4/#corner-shaping>
+    pub corner_shape: Option<Rc<[f32; 4]>>,
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
     /// Whether lines that do not fit end in an ellipsis.
@@ -412,6 +415,7 @@ impl Default for ComputedStyle {
             border_style: Edges::all(BorderStyle::None),
             border_color: Edges::all(Color::BLACK),
             border_radius: [const { [LengthPercentage::ZERO; 2] }; 4],
+            corner_shape: None,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
             ellipsis: false,
@@ -1037,6 +1041,22 @@ impl ComputedStyle {
         }
     }
 
+    /// The superellipse parameter of each corner, clockwise from the top left.
+    pub fn corner_shapes(&self) -> [f32; 4] {
+        self.corner_shape.as_deref().copied().unwrap_or([1.0; 4])
+    }
+
+    /// The superellipse parameter of one corner, `1` for round.
+    pub fn corner_shape(&self, corner: usize) -> f32 {
+        self.corner_shape.as_deref().map_or(1.0, |shapes| shapes[corner])
+    }
+
+    fn set_corner_shape(&mut self, corner: usize, k: f32) {
+        let mut shapes = self.corner_shapes();
+        shapes[corner] = k;
+        self.corner_shape = (shapes != [1.0; 4]).then(|| shapes.into());
+    }
+
     /// The radii of a border box of this size, as `[horizontal, vertical]`
     /// pairs clockwise from the top left corner. They get smaller together if
     /// there is no room: <https://drafts.csswg.org/css-backgrounds/#corner-overlap>
@@ -1460,6 +1480,9 @@ impl ComputedStyle {
             (Longhand::BorderRadius(corner), Value::Radius(horizontal, vertical)) => {
                 self.border_radius[usize::from(corner)] =
                     [horizontal, vertical].map(|radius| context.length(radius, font_size));
+            }
+            (Longhand::CornerShape(corner), Value::CornerShape(k)) => {
+                self.set_corner_shape(usize::from(corner), *k);
             }
             (Longhand::OverflowX, Value::Overflow(overflow)) => self.overflow_x = *overflow,
             (Longhand::OverflowY, Value::Overflow(overflow)) => self.overflow_y = *overflow,
@@ -1909,6 +1932,10 @@ impl ComputedStyle {
             }
             Longhand::BorderRadius(corner) => {
                 self.border_radius[usize::from(corner)] = from.border_radius[usize::from(corner)].clone();
+            }
+            Longhand::CornerShape(corner) => {
+                let k = from.corner_shapes()[usize::from(corner)];
+                self.set_corner_shape(usize::from(corner), k);
             }
             Longhand::OverflowX => self.overflow_x = from.overflow_x,
             Longhand::OverflowY => self.overflow_y = from.overflow_y,

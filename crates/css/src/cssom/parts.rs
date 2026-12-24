@@ -22,6 +22,33 @@ pub fn side_names(shorthand: &str) -> Option<Vec<String>> {
             with(&ends, &format!("{shorthand}-"), "")
         }
         ("scroll", "margin" | "padding") => with(&SIDES, &format!("{shorthand}-"), ""),
+        ("corner", "shape") => ["top-left", "top-right", "bottom-right", "bottom-left"]
+            .map(|corner| format!("corner-{corner}-shape"))
+            .to_vec(),
+        ("corner", "top-shape") => {
+            ["corner-top-left-shape", "corner-top-right-shape"].map(str::to_owned).to_vec()
+        }
+        ("corner", "right-shape") => {
+            ["corner-top-right-shape", "corner-bottom-right-shape"].map(str::to_owned).to_vec()
+        }
+        ("corner", "bottom-shape") => {
+            ["corner-bottom-left-shape", "corner-bottom-right-shape"].map(str::to_owned).to_vec()
+        }
+        ("corner", "left-shape") => {
+            ["corner-top-left-shape", "corner-bottom-left-shape"].map(str::to_owned).to_vec()
+        }
+        ("corner", "block-start-shape") => {
+            ["corner-start-start-shape", "corner-start-end-shape"].map(str::to_owned).to_vec()
+        }
+        ("corner", "block-end-shape") => {
+            ["corner-end-start-shape", "corner-end-end-shape"].map(str::to_owned).to_vec()
+        }
+        ("corner", "inline-start-shape") => {
+            ["corner-start-start-shape", "corner-end-start-shape"].map(str::to_owned).to_vec()
+        }
+        ("corner", "inline-end-shape") => {
+            ["corner-start-end-shape", "corner-end-end-shape"].map(str::to_owned).to_vec()
+        }
         ("border", _) => {
             let (axis, part) = rest.split_once('-')?;
             if !matches!(axis, "block" | "inline") || !matches!(part, "width" | "style" | "color") {
@@ -77,6 +104,27 @@ pub fn remove_declaration(list: &mut Vec<DeclarationText>, name: &str) {
             .collect()
     };
     *list = std::mem::take(list).into_iter().flat_map(rest).collect();
+}
+
+/// The shorthands that set a corner's shape, and which of their values.
+fn corner_parts(name: &str) -> Option<&'static [(&'static str, usize)]> {
+    Some(match name {
+        "corner-top-left-shape" => &[("corner-shape", 0), ("corner-top-shape", 0), ("corner-left-shape", 0)],
+        "corner-top-right-shape" => {
+            &[("corner-shape", 1), ("corner-top-shape", 1), ("corner-right-shape", 0)]
+        }
+        "corner-bottom-right-shape" => {
+            &[("corner-shape", 2), ("corner-bottom-shape", 1), ("corner-right-shape", 1)]
+        }
+        "corner-bottom-left-shape" => {
+            &[("corner-shape", 3), ("corner-bottom-shape", 0), ("corner-left-shape", 1)]
+        }
+        "corner-start-start-shape" => &[("corner-block-start-shape", 0), ("corner-inline-start-shape", 0)],
+        "corner-start-end-shape" => &[("corner-block-start-shape", 1), ("corner-inline-end-shape", 0)],
+        "corner-end-start-shape" => &[("corner-block-end-shape", 0), ("corner-inline-start-shape", 1)],
+        "corner-end-end-shape" => &[("corner-block-end-shape", 1), ("corner-inline-end-shape", 1)],
+        _ => return None,
+    })
 }
 
 /// The shorthand for sides that sets a property, and which of its sides it is.
@@ -236,6 +284,26 @@ impl DeclarationText {
                 (trim, edge) => (*trim.unwrap_or(&"trim-both"), edge),
             };
             return Some(self.with(if at == 0 { trim } else { &edge }));
+        }
+        if let Some(candidates) = corner_parts(name)
+            && let Some((shorthand, part)) = candidates.iter().find(|(shorthand, _)| *shorthand == self.name)
+        {
+            if !self.is_plain() {
+                return Some(self.undivided());
+            }
+            let words = words(&self.value);
+            let at = if *shorthand == "corner-shape" {
+                match words.len() {
+                    1 => 0,
+                    2 => [0, 1, 0, 1][*part],
+                    3 => [0, 1, 2, 1][*part],
+                    4 => [0, 1, 2, 3][*part],
+                    _ => return None,
+                }
+            } else {
+                *part.min(&(words.len().saturating_sub(1)))
+            };
+            return Some(self.with(words.get(at)?));
         }
         let (shorthand, side) = side_of(name)?;
         if shorthand != self.name {

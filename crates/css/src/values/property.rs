@@ -110,6 +110,7 @@ pub enum Longhand {
     BorderColor(u8),
     /// Corners count from the top left, clockwise.
     BorderRadius(u8),
+    CornerShape(u8),
     OverflowX,
     OverflowY,
     TextOverflow,
@@ -243,6 +244,8 @@ pub enum Value {
     BorderStyle(BorderStyle),
     /// Horizontal and vertical.
     Radius(Length, Length),
+    /// The parameter of a quarter superellipse, `1` for round.
+    CornerShape(f32),
     Overflow(Overflow),
     Position(Position),
     Float(Float),
@@ -409,6 +412,7 @@ impl Declaration {
             Longhand::Scroll(ScrollPart::Margin(at)) => Longhand::Scroll(ScrollPart::Margin(side(at))),
             Longhand::Scroll(ScrollPart::Padding(at)) => Longhand::Scroll(ScrollPart::Padding(side(at))),
             Longhand::BorderRadius(at) => Longhand::BorderRadius(corner(at)),
+            Longhand::CornerShape(at) => Longhand::CornerShape(corner(at)),
             property if writing.is_vertical() => across(property),
             property => property,
         };
@@ -459,7 +463,9 @@ pub fn placed_name(name: &str, writing: WritingMode, rtl: bool) -> Cow<'_, str> 
     let sizes = [swap("width", "height"), swap("height", "width"), swap("x", "y"), swap("y", "x")];
     let corners = ["top-left", "top-right", "bottom-right", "bottom-left"];
     let corners = corners.map(|corner| format!("border-{corner}-radius"));
-    let found = sides.chain(sizes).chain(corners).find(|name| is_named(name));
+    let shapes = ["top-left", "top-right", "bottom-right", "bottom-left"];
+    let shapes = shapes.map(|corner| format!("corner-{corner}-shape"));
+    let found = sides.chain(sizes).chain(corners).chain(shapes).find(|name| is_named(name));
     found.map_or(straight, Cow::Owned)
 }
 
@@ -536,6 +542,11 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
     let parsed = match name {
         "inset" => sides(cursor, Longhand::Inset, length_or_auto),
         "border-radius" => border_radius(cursor),
+        "corner-shape"
+        | "corner-top-shape"
+        | "corner-right-shape"
+        | "corner-bottom-shape"
+        | "corner-left-shape" => corner_shapes(cursor, &targets),
         "overflow" => start_and_end(cursor, &targets, overflow),
         "contain-intrinsic-size" => start_and_end(cursor, &targets, contain::intrinsic_size),
         "glyph-orientation-vertical" => glyph_orientation(cursor),
@@ -693,7 +704,7 @@ fn is_logical(name: &str, value: &[Token]) -> bool {
         return value.iter().any(|token| matches!(token, Token::Ident(word) if has(word, "inline-")));
     }
     ["-inline", "-block", "inline-size", "block-size"].iter().any(|part| has(name, part))
-        || (has(name, "-radius") && (has(name, "-start-") || has(name, "-end-")))
+        || ((has(name, "-radius") || has(name, "-shape")) && (has(name, "-start-") || has(name, "-end-")))
 }
 
 /// Maps flow-relative names to physical ones, for text that runs from left to
@@ -704,6 +715,10 @@ fn physical(name: &str) -> Cow<'_, str> {
         "border-start-end-radius" => "border-top-right-radius",
         "border-end-start-radius" => "border-bottom-left-radius",
         "border-end-end-radius" => "border-bottom-right-radius",
+        "corner-start-start-shape" => "corner-top-left-shape",
+        "corner-start-end-shape" => "corner-top-right-shape",
+        "corner-end-start-shape" => "corner-bottom-left-shape",
+        "corner-end-end-shape" => "corner-bottom-right-shape",
         _ if name.contains("inline") || name.contains("block") => {
             let name = name
                 .replace("inline-start", "left")
@@ -859,6 +874,15 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "border-top-right-radius" => vec![Longhand::BorderRadius(1)],
         "border-bottom-right-radius" => vec![Longhand::BorderRadius(2)],
         "border-bottom-left-radius" => vec![Longhand::BorderRadius(3)],
+        "corner-shape" => all(Longhand::CornerShape),
+        "corner-top-left-shape" => vec![Longhand::CornerShape(0)],
+        "corner-top-right-shape" => vec![Longhand::CornerShape(1)],
+        "corner-bottom-right-shape" => vec![Longhand::CornerShape(2)],
+        "corner-bottom-left-shape" => vec![Longhand::CornerShape(3)],
+        "corner-top-shape" => vec![Longhand::CornerShape(0), Longhand::CornerShape(1)],
+        "corner-right-shape" => vec![Longhand::CornerShape(1), Longhand::CornerShape(2)],
+        "corner-bottom-shape" => vec![Longhand::CornerShape(3), Longhand::CornerShape(2)],
+        "corner-left-shape" => vec![Longhand::CornerShape(0), Longhand::CornerShape(3)],
         "overflow" => vec![Longhand::OverflowX, Longhand::OverflowY],
         "overflow-x" | "overflow-inline" => vec![Longhand::OverflowX],
         "overflow-y" | "overflow-block" => vec![Longhand::OverflowY],
@@ -1189,6 +1213,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             let vertical = if cursor.is_empty() { horizontal.clone() } else { radius(&mut cursor)? };
             Value::Radius(horizontal, vertical)
         }
+        Longhand::CornerShape(_) => Value::CornerShape(shape::corner_shape(&mut cursor)?),
         Longhand::OverflowX | Longhand::OverflowY => overflow(&mut cursor)?,
         Longhand::LinkParameters => return link::link_parameters(cursor).map(Value::LinkParameters),
         Longhand::TextOverflow => {
@@ -1659,6 +1684,23 @@ pub(super) fn corner_radii(mut cursor: Cursor) -> Option<[[Length; 2]; 4]> {
     let vertical = if cursor.next().is_some() { corners(cursor)? } else { horizontal.clone() };
     let pairs: Vec<_> = horizontal.into_iter().zip(vertical).map(|(h, v)| [h, v]).collect();
     pairs.try_into().ok()
+}
+
+/// One value for every target, or two, or up to four corners in order.
+fn corner_shapes(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
+    let mut values = Vec::new();
+    while !cursor.is_empty() {
+        values.push(shape::corner_shape(&mut cursor)?);
+        cursor.skip_whitespace();
+    }
+    let chosen: Vec<f32> = match (targets.len(), values.len()) {
+        (1, 1) => values,
+        (count, 1) => vec![values[0]; count],
+        (2, 2) => values,
+        (4, 2..=4) => four_sides(&values)?,
+        _ => return None,
+    };
+    Some(targets.iter().copied().zip(chosen.into_iter().map(Value::CornerShape)).collect())
 }
 
 fn border_radius(cursor: Cursor) -> Parsed {

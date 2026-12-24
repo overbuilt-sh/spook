@@ -4,7 +4,7 @@
 use super::calc::Calc;
 use super::image::{Image, from_end, offset, position};
 use super::path::{Pen, Segment};
-use super::property::{corner_radii, keyword, length, non_negative_length};
+use super::property::{corner_radii, keyword, length, non_negative_length, number};
 use super::{Length, LengthPercentage, path};
 use crate::syntax::{Cursor, Token};
 use std::fmt::Write;
@@ -324,6 +324,59 @@ pub fn round_corners(points: &[[f32; 2]], radius: f32) -> Vec<[[f32; 2]; 4]> {
 }
 
 /// Reads `clip-path`. `None` inside is for `none`.
+/// A corner shape, as the parameter of its superellipse:
+/// <https://drafts.csswg.org/css-borders-4/#typedef-corner-shape-value>
+pub fn corner_shape(cursor: &mut Cursor) -> Option<f32> {
+    if let Some(Token::Ident(word)) = cursor.peek() {
+        let k = match word.to_ascii_lowercase().as_str() {
+            "round" => 1.0,
+            "scoop" => -1.0,
+            "bevel" => 0.0,
+            "notch" => f32::NEG_INFINITY,
+            "square" => f32::INFINITY,
+            "squircle" => 2.0,
+            _ => return None,
+        };
+        cursor.next();
+        return Some(k);
+    }
+    let Some(Token::Function(name)) = cursor.peek() else { return None };
+    if !name.eq_ignore_ascii_case("superellipse") {
+        return None;
+    }
+    let mut next = *cursor;
+    next.next();
+    let mut inside = next.block(&Token::CloseParen);
+    inside.trim();
+    let k = match inside.peek() {
+        Some(Token::Ident(word)) if word.eq_ignore_ascii_case("infinity") => {
+            inside.next();
+            f32::INFINITY
+        }
+        Some(Token::Ident(word)) if word.eq_ignore_ascii_case("-infinity") => {
+            inside.next();
+            f32::NEG_INFINITY
+        }
+        _ => number(&mut inside)?,
+    };
+    inside.skip_whitespace();
+    if !inside.is_empty() || k.is_nan() {
+        return None;
+    }
+    *cursor = next;
+    Some(k)
+}
+
+/// What scripts read back for a corner shape: its superellipse.
+pub fn corner_shape_text(k: f32) -> String {
+    if k.is_infinite() {
+        let sign = if k > 0.0 { "" } else { "-" };
+        format!("superellipse({sign}infinity)")
+    } else {
+        format!("superellipse({})", crate::cssom::number(k))
+    }
+}
+
 pub fn clip_path(mut cursor: Cursor) -> Option<Option<ClipPath<Length>>> {
     if keyword(&mut cursor, &[("none", ())]).is_some() {
         return cursor.is_empty().then_some(None);

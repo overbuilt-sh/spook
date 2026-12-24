@@ -29,7 +29,7 @@ use crate::values::grid::{Breadth, GridLine, Template, Track};
 use crate::values::image::{Image, ObjectFit};
 use crate::values::inline::write as inline;
 use crate::values::link;
-use crate::values::shape::ShapeBox;
+use crate::values::shape::{self, ShapeBox};
 use crate::values::svg::{self, SvgProperty, SvgValue};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, WordBreak};
 use crate::values::writing::{Combine, Orientation};
@@ -215,6 +215,26 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     {
         return Some(text);
     }
+    if let Some(count) = corner_shape_shorthand(own) {
+        let words = parts::words(&text);
+        let values: Vec<String> = match (words.len(), count) {
+            (1, _) => vec![words[0].to_owned(); count],
+            (2, 2) => words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>(),
+            (len @ 2..=4, 4) => {
+                let pick: &[usize] = match len {
+                    2 => &[0, 1, 0, 1],
+                    3 => &[0, 1, 2, 1],
+                    _ => &[0, 1, 2, 3],
+                };
+                pick.iter().map(|at| words[*at].to_owned()).collect()
+            }
+            _ => return Some(text),
+        };
+        return Some(match count {
+            2 => two(values[0].clone(), values[1].clone()),
+            _ => four([values[0].clone(), values[1].clone(), values[2].clone(), values[3].clone()]),
+        });
+    }
     match own {
         "shape-outside"
             if matches!(declarations.first(), Some(Declaration { value: Value::FlowPicture(_), .. })) =>
@@ -271,6 +291,22 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
     }
     Some(text)
+}
+
+/// How many corner shapes a shorthand sets, if it is one.
+fn corner_shape_shorthand(name: &str) -> Option<usize> {
+    match name {
+        "corner-shape" => Some(4),
+        "corner-top-shape"
+        | "corner-right-shape"
+        | "corner-bottom-shape"
+        | "corner-left-shape"
+        | "corner-block-start-shape"
+        | "corner-block-end-shape"
+        | "corner-inline-start-shape"
+        | "corner-inline-end-shape" => Some(2),
+        _ => None,
+    }
 }
 
 /// `first baseline` is the same as `baseline`, and one value does for both
@@ -407,7 +443,7 @@ pub(crate) fn write_tokens(tokens: &[Token]) -> String {
 }
 
 /// At most six digits after the point, and no more than needed.
-fn number(n: f32) -> String {
+pub(crate) fn number(n: f32) -> String {
     let text = format!("{:.6}", f64::from(n));
     // What was written with few digits is shown with few digits.
     let short = n.to_string();
@@ -1138,6 +1174,24 @@ impl ComputedStyle {
             }
             return CORNERS.iter().position(|c| *c == corner.trim_end_matches('-')).map(one);
         }
+        if name == "corner-shape" {
+            let one = |corner: usize| shape::corner_shape_text(self.corner_shape(corner));
+            return Some(four([0, 1, 2, 3].map(one)));
+        }
+        if let Some(side) = name.strip_prefix("corner-").and_then(|n| n.strip_suffix("-shape")) {
+            let one = |corner: usize| shape::corner_shape_text(self.corner_shape(corner));
+            return match side {
+                "top-left" => CORNERS.iter().position(|c| *c == "top-left").map(one),
+                "top-right" => CORNERS.iter().position(|c| *c == "top-right").map(one),
+                "bottom-right" => CORNERS.iter().position(|c| *c == "bottom-right").map(one),
+                "bottom-left" => CORNERS.iter().position(|c| *c == "bottom-left").map(one),
+                "top" => Some(two(one(0), one(1))),
+                "right" => Some(two(one(1), one(2))),
+                "bottom" => Some(two(one(3), one(2))),
+                "left" => Some(two(one(0), one(3))),
+                _ => None,
+            };
+        }
         sides("margin", "", &|side| size(self.margin.get(side), "auto"))
             .or_else(|| sides("padding", "", &|side| length(self.padding.get(side))))
             .or_else(|| sides("border", "width", &|side| px(*self.border_width.get(side))))
@@ -1216,6 +1270,30 @@ mod tests {
         assert_eq!(
             text("linear-gradient(30deg in xyz, red, blue)").as_deref(),
             Some("linear-gradient(30deg in xyz-d65, red, blue)")
+        );
+    }
+
+    #[test]
+    fn corner_shapes_are_shapes_of_superellipses() {
+        assert_eq!(value_text("corner-top-left-shape", "bevel").as_deref(), Some("bevel"));
+        assert_eq!(
+            value_text("corner-shape", "bevel superellipse(2) squircle round").as_deref(),
+            Some("bevel superellipse(2) squircle round")
+        );
+        assert_eq!(value_text("corner-shape", "round round round round").as_deref(), Some("round"));
+        assert_eq!(value_text("corner-top-shape", "scoop scoop").as_deref(), Some("scoop"));
+        assert_eq!(value_text("corner-top-left-shape", "square 10px"), None);
+        let style = lone_style(&declarations_for("corner-shape", "bevel square scoop notch"));
+        let computed = |name| style.value_text(name);
+        assert_eq!(
+            computed("corner-shape").as_deref(),
+            Some("superellipse(0) superellipse(infinity) superellipse(-1) superellipse(-infinity)")
+        );
+        assert_eq!(computed("corner-top-left-shape").as_deref(), Some("superellipse(0)"));
+        assert_eq!(computed("corner-bottom-right-shape").as_deref(), Some("superellipse(-1)"));
+        assert_eq!(
+            computed("corner-bottom-shape").as_deref(),
+            Some("superellipse(-infinity) superellipse(-1)")
         );
     }
 
