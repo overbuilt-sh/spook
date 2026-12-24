@@ -836,9 +836,10 @@ impl Vm {
         if let Some((get, _)) = self.known_accessor(start, site, |vm| &vm.loads) {
             return if get.is_undefined() { Ok(Value::Undefined) } else { self.call(get, value, &[]) };
         }
-        let mut next = Some(start);
+        let (mut next, mut may_know) = (Some(start), false);
         while let Some(object) = next {
             let data = &self.heap[object];
+            may_know |= data.answers_for_missing();
             let has_length = !matches!(data.kind, Kind::Ordinary | Kind::Host(_));
             if !data.has_usual_names() || (key == self.names.length && has_length) {
                 return self.get_with(start, key.into(), value);
@@ -868,6 +869,9 @@ impl Vm {
                 return Ok(found);
             }
             next = self.heap.prototype(object);
+        }
+        if may_know {
+            return self.get_with(start, key.into(), value);
         }
         let cache = Cache {
             shape: self.heap[start].shape,
