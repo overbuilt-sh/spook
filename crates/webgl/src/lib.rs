@@ -6,6 +6,8 @@ mod buffer;
 pub use arrays::{Component, Index, Layout, Primitive};
 mod pixels;
 mod shader;
+mod state;
+pub use state::{Action, Blend, Compare, Equation, Face, Factor, Rect, State, Stencil};
 mod triangles;
 pub use buffer::{Buffer, Target};
 pub use shader::{Program, Shader, Stage};
@@ -75,6 +77,8 @@ impl Drop for Storage {
 }
 
 pub struct Context {
+    pub state: State,
+    aux: state::Auxiliary,
     attributes: Attributes,
     width: usize,
     height: usize,
@@ -94,11 +98,14 @@ impl Context {
             return Err(Error::InvalidValue);
         }
         attributes.antialias = false;
-        attributes.depth = false;
-        attributes.stencil = false;
         let width = width.max(1);
         let height = height.max(1);
         let mut context = Self {
+            state: State::new(width, height),
+            aux: state::Auxiliary {
+                depth: attributes.depth.then(|| budget.allocate(width * height * 2)).transpose()?,
+                stencil: attributes.stencil.then(|| budget.allocate(width * height)).transpose()?,
+            },
             attributes,
             width,
             height,
@@ -106,6 +113,9 @@ impl Context {
             buffers: Default::default(),
             arrays: [Default::default(); MAX_ATTRIBUTES],
         };
+        if let Some(d) = &mut context.aux.depth {
+            d.bytes.fill(255);
+        }
         if !attributes.alpha {
             context.clear([0; 4]);
         }
