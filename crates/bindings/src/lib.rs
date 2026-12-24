@@ -63,7 +63,7 @@ pub use html::reflect::linked as linked_elements;
 pub use html::rendering::blocks as blocks_rendering;
 pub use html::reporting::test as report_test;
 pub use html::script::ReadyState;
-pub use html::session::{Coming, next_serial};
+pub use html::session::{Coming, MAX_STEPS, next_serial};
 pub use html::storage::{SessionAreas, StorageArea};
 pub use html::tabs::{Errand, Tab};
 pub use html::{access_keys, input, pointer_lock, speculation, user_activation};

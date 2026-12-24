@@ -134,3 +134,30 @@ fn documents_know_the_entries_of_others() {
         "[navigation.entries().length, navigation.currentEntry.key == key, navigation.canGoForward].join()";
     assert_eq!(page.evaluate(known).as_deref(), Ok("2,true,true"));
 }
+
+#[test]
+fn a_history_has_at_most_fifty_steps() {
+    let mut page = load("/top");
+    let script = "gone = 0; first = navigation.currentEntry; first.ondispose = () => gone++;
+        frame = document.createElement('iframe'); frame.src = '/a'; document.body.append(frame); 0";
+    page.evaluate(script).unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/a");
+    page.wait();
+    page.evaluate("for (let i = 1; i < 50; i++) history.pushState(i, '', '#' + i); 0").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("[history.length, gone, first.index].join()").as_deref(), Ok("50,0,0"));
+    // Those of frames count too, and what is over at the oldest step goes.
+    page.evaluate("frame.contentWindow.location.hash = 'b'; history.pushState(50, '', '#50'); 0").unwrap();
+    page.wait();
+    let known = "[history.length, gone, first.index, navigation.entries().length,
+        frame.contentWindow.navigation.entries().length].join()";
+    assert_eq!(page.evaluate(known).as_deref(), Ok("50,1,-1,49,2"));
+    page.evaluate("history.go(-50)").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("history.state").as_deref(), Ok("50"));
+    page.evaluate("history.go(-49)").unwrap();
+    expect(&mut page, "[history.state, frame.contentWindow.location.hash].join()", "2,");
+    assert!(!page.can_go_back() && page.can_go_forward());
+    page.evaluate("history.go(48)").unwrap();
+    expect(&mut page, "[history.state, frame.contentWindow.location.hash].join()", "49,#b");
+}

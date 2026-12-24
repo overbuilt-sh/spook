@@ -13,6 +13,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// How many steps a history has at most. The standard has no limit, but all
+/// browsers have this one. What is older goes.
+pub const MAX_STEPS: usize = 50;
+
 /// The entries of one window.
 #[derive(Default)]
 pub struct Entries {
@@ -36,6 +40,15 @@ pub struct Coming {
 impl Entries {
     pub fn current(&self) -> Option<Entry> {
         self.all.borrow().get(self.at.get()).cloned()
+    }
+
+    /// Forgets what is over before a step.
+    fn forget_before(&self, step: u64) {
+        let mut all = self.all.borrow_mut();
+        let over = all.iter().filter(|entry| entry.step <= step).count().saturating_sub(1);
+        let over = over.min(self.at.get());
+        all.drain(..over);
+        self.at.set(self.at.get() - over);
     }
 
     /// The place of the entry with an ID.
@@ -138,7 +151,14 @@ pub fn commit(cx: &mut Cx, navigable: &Rc<Navigable>, kind: &Kind, mut entry: En
                 let at = steps.1;
                 steps.0.truncate(at + 1);
                 steps.0.push(entry.step);
-                steps.1 = at + 1;
+                let over = steps.0.len().saturating_sub(MAX_STEPS);
+                steps.0.drain(..over);
+                steps.1 = at + 1 - over;
+            }
+            // Each step is one more than the last.
+            let oldest = (entry.step + 1).saturating_sub(MAX_STEPS as u64);
+            for other in &inside {
+                other.entries.forget_before(oldest);
             }
             for other in inside.iter().filter(|other| !Rc::ptr_eq(other, navigable)) {
                 if let Some(window) = other.window() {
