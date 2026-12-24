@@ -348,15 +348,27 @@ pub fn world_of(vm: &mut Vm) -> Option<Rc<World>> {
     vm.host_data::<Rc<World>>().cloned()
 }
 
-fn invoke(vm: &mut Vm, call: &Call, interface: u16, length: u32, op: Op) -> JsResult {
-    let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
+/// The object that a member was called on, if it has that member.
+fn receiver(vm: &mut Vm, world: &Rc<World>, call: &Call, interface: u16) -> JsResult {
+    if let Some(platform) = vm.host_object::<Platform>(call.this())
+        && world.inherits(platform.interface, interface)
+    {
+        // Windows are others, and only those can be out of reach.
+        return Ok(call.this());
+    }
     let this = if call.this().is_nullish() { vm.global_this().into() } else { call.this() };
     if !world.is_a(vm, this, interface) {
         return vm.throw_type("Illegal invocation");
     }
     if !world.may_use(vm, this) {
-        return Cx::new(vm, &world).throw("SecurityError", "The window has another origin");
+        return Cx::new(vm, world).throw("SecurityError", "The window has another origin");
     }
+    Ok(this)
+}
+
+fn invoke(vm: &mut Vm, call: &Call, interface: u16, length: u32, op: Op) -> JsResult {
+    let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
+    let this = receiver(vm, &world, call, interface)?;
     enter(vm, world, call, this, interface, length, op)
 }
 
@@ -669,13 +681,7 @@ pub fn prepare(vm: &Vm) {
 
 fn method_context<'a>(vm: &'a mut Vm, call: &Call, interface: u16) -> JsResult<Cx<'a>> {
     let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
-    let this = if call.this().is_nullish() { vm.global_this().into() } else { call.this() };
-    if !world.is_a(vm, this, interface) {
-        return vm.throw_type("Illegal invocation");
-    }
-    if !world.may_use(vm, this) {
-        return Cx::new(vm, &world).throw("SecurityError", "The window has another origin");
-    }
+    let this = receiver(vm, &world, call, interface)?;
     Ok(Cx { vm, world, this, call: Some(*call), interface })
 }
 
@@ -810,7 +816,7 @@ impl<'a> Cx<'a> {
     }
 
     pub fn text(&mut self, value: Value) -> JsResult<String> {
-        Ok(self.vm.to_js_string(value)?.to_string())
+        Ok(String::from(&self.vm.to_js_string(value)?))
     }
 
     pub fn string(&mut self, index: usize) -> JsResult<String> {
@@ -884,7 +890,8 @@ impl<'a> Cx<'a> {
     }
 
     pub fn node_of(&self, value: Value) -> Option<NodeId> {
-        self.world.platform(self.vm, value)?.node
+        // Windows are the only others with a platform object, and no nodes.
+        self.vm.host_object::<Platform>(value)?.node
     }
 
     /// The object of a dictionary argument, if there is one.
@@ -937,7 +944,10 @@ impl<'a> Cx<'a> {
     }
 
     pub fn state_of<T: State>(&self, value: Value) -> Option<Rc<T>> {
-        let state: Rc<dyn Any> = self.world.platform(self.vm, value)?.state.clone();
+        let state: Rc<dyn Any> = match self.vm.host_object::<Platform>(value) {
+            Some(platform) => platform.state.clone(),
+            None => self.world.platform(self.vm, value)?.state.clone(),
+        };
         state.downcast().ok()
     }
 

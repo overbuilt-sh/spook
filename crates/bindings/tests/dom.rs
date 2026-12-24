@@ -113,6 +113,74 @@ fn trees_change() {
     );
 }
 
+/// Ids, tags and classes are looked up in other ways than the rest, which has
+/// to find the same.
+#[test]
+fn selectors_find_the_same_in_every_way() {
+    let mut page = page(
+        "<!DOCTYPE html><div id=out><p id=a class='x'>1</p><div id=in class='x y'><p id=a class='xy y'>2</p>\
+         <p id=b class=' y\tx '>3</p><svg><linearGradient class=x /></svg></div></div><p id=a name=b>4</p>",
+    );
+    page.run(
+        "globalThis.all = (root, selector) => [...root.querySelectorAll(selector)].map(e => e.textContent || e.localName).join();
+        globalThis.both = (root, selector) => {
+            const list = all(root, selector), first = root.querySelector(selector);
+            // The walk through everything, as this form is not looked up.
+            const slow = all(root, `:is(${selector}):not(none)`);
+            if (list !== slow) return `${list} is not ${slow}`;
+            return first === (root.querySelectorAll(selector)[0] ?? null) ? list : 'another first';
+        };
+        globalThis.out = document.getElementById('out'); globalThis.inner = document.getElementById('in');
+        globalThis.loose = document.createElement('div'); loose.id = 'a';
+        loose.innerHTML = '<i id=a><b>5</b></i><b class=x>6</b>';
+        globalThis.shadow = document.createElement('div').attachShadow({ mode: 'open' });
+        shadow.innerHTML = '<p id=a>7</p><div id=out><p id=b>8</p></div>';
+        document.body.append(shadow.host);",
+    );
+    for (script, expected) in [
+        ("both(document, '#a')", "1,2,4"),
+        ("both(inner, '#a')", "2"),
+        ("both(inner, 'p#a.y')", "2"),
+        ("both(document, 'div > #a')", "1,2"),
+        ("both(document, '#in #a')", "2"),
+        ("both(inner, '#out #a')", "2"),
+        ("both(document, '#b, #a')", "1,2,3,4"),
+        ("both(document, '#b, #none, p#b')", "3"),
+        ("both(document, '#a, .y')", "1,23,2,3,4"),
+        ("both(document, '#none')", ""),
+        ("both(document, '#none p')", ""),
+        // One of two with the id, and what is next to one.
+        ("both(document, '#a + div p')", "2,3"),
+        ("both(document, '#in p')", "2,3"),
+        ("both(inner, '#in p')", "2,3"),
+        ("both(inner, '#out > div > p')", "2,3"),
+        ("both(document, '#in ~ p')", ""),
+        ("both(document, '.x')", "1,23,3,linearGradient"),
+        ("both(document, '.x.y')", "23,3"),
+        ("both(document, 'P.y')", "2,3"),
+        ("both(document, 'linearGradient.x')", "linearGradient"),
+        ("both(inner, '*')", "2,3,svg,linearGradient"),
+        // Loose trees, whose root is not below itself.
+        ("both(loose, '#a')", "5"),
+        ("both(loose, '#a b')", "5,6"),
+        ("both(loose, '#a > .x')", "6"),
+        // Shadow trees have their own ids, and are not looked into.
+        ("both(shadow, '#a')", "7"),
+        ("both(shadow, '#out #b')", "8"),
+        ("both(shadow, '#in')", ""),
+        // Names are those of now.
+        ("(out.id = 'new', both(document, '#out')) + both(document, '#new > p')", "1"),
+        ("(inner.remove(), both(document, '#a')) + both(inner, '#a')", "1,42"),
+        (
+            "out.matches('div') + ',' + out.matches('.x') + ',' + inner.lastChild.closest('.y').id",
+            "true,false,in",
+        ),
+        ("(() => { try { out.matches('::') } catch (e) { return e.name } })()", "SyntaxError"),
+    ] {
+        assert_eq!(page.eval(script), expected, "{script}");
+    }
+}
+
 #[test]
 fn events_go_down_and_up() {
     let mut page = page("<div id=a><button id=b>x</button></div>");

@@ -1,6 +1,6 @@
 //! <https://dom.spec.whatwg.org/#interface-element>
 
-use super::{attr, collection, mutation, names, parent_node, shadow};
+use super::{attr, collection, mutation, names, parent_node, queries, shadow};
 use crate::html::trusted_types;
 use crate::webidl::Member::{Attr, Get, Handler, Method, Reflect};
 use crate::webidl::Reflect::Str;
@@ -21,8 +21,9 @@ pub const ELEMENT: Interface = interface("Element")
             cx.nullable(prefix.as_deref())
         }),
         Get("localName", |cx| {
-            let name = with(cx, |e| e.name.clone())?;
-            cx.new_string(&name)
+            let (node, world) = (cx.this_node()?, cx.world.clone());
+            let document = world.document.borrow();
+            cx.new_string(document.element(node).map_or("", |element| element.name.as_str()))
         }),
         Get("tagName", |cx| {
             let node = cx.this_node()?;
@@ -50,8 +51,9 @@ pub const ELEMENT: Interface = interface("Element")
         }),
         Method("getAttribute", 1, |cx| {
             let (node, name) = (cx.this_node()?, cx.string(0)?);
-            let found = attr::find(cx, node, &name);
-            cx.nullable(found.as_ref().map(|a| a.value.as_str()))
+            let world = cx.world.clone();
+            let document = world.document.borrow();
+            cx.nullable(attr::find_in(&document, node, &name).map(|a| a.value.as_str()))
         }),
         Method("getAttributeNS", 2, |cx| {
             let (node, namespace, local) = (cx.this_node()?, namespace(cx)?, cx.string(1)?);
@@ -66,7 +68,7 @@ pub const ELEMENT: Interface = interface("Element")
             }
             let name = qualified(cx, node, name);
             let value = trusted_types::attribute(cx, node, None, &name, value)?;
-            set(cx, node, &name, &value);
+            set(cx, node, name, value);
             Ok(Value::Undefined)
         }),
         Method("setAttributeNS", 3, |cx| {
@@ -104,7 +106,8 @@ pub const ELEMENT: Interface = interface("Element")
             let force = cx.has(1).then(|| cx.bool(1));
             match (attr::find(cx, node, &name), force) {
                 (None, None | Some(true)) => {
-                    set(cx, node, &name, "");
+                    let name = qualified(cx, node, name);
+                    set(cx, node, name, String::new());
                     Ok(Value::TRUE)
                 }
                 (None, Some(false)) => Ok(Value::FALSE),
@@ -117,7 +120,7 @@ pub const ELEMENT: Interface = interface("Element")
         }),
         Method("hasAttribute", 1, |cx| {
             let (node, name) = (cx.this_node()?, cx.string(0)?);
-            Ok(attr::find(cx, node, &name).is_some().into())
+            Ok(attr::find_in(&cx.world.document.borrow(), node, &name).is_some().into())
         }),
         Method("hasAttributeNS", 2, |cx| {
             let (node, namespace, local) = (cx.this_node()?, namespace(cx)?, cx.string(1)?);
@@ -162,11 +165,17 @@ pub const ELEMENT: Interface = interface("Element")
         }),
         Method("closest", 1, |cx| {
             let node = cx.this_node()?;
-            let list = parent_node::selectors(cx)?;
+            let list = queries::selectors(cx)?;
             let found = {
                 let document = cx.world.document.borrow();
-                let tree = SelectorTree::scoped(&document, node);
-                std::iter::once(node).chain(document.ancestors(node)).find(|n| list.matches(&tree, *n))
+                let mut all = std::iter::once(node).chain(document.ancestors(node));
+                match list.plain() {
+                    Some(plain) => all.find(|n| document.element(*n).is_some_and(|e| plain.matches(e))),
+                    None => {
+                        let tree = SelectorTree::scoped(&document, node);
+                        all.find(|n| list.matches(&tree, *n))
+                    }
+                }
             };
             cx.wrap_opt(found)
         }),
@@ -220,31 +229,34 @@ fn namespace(cx: &mut Cx) -> JsResult<Option<String>> {
     Ok(cx.nullable_string(0)?.filter(|n| !n.is_empty()))
 }
 
-/// Sets an attribute by its qualified name.
 /// The name that an attribute gets, as HTML does not know upper case.
 fn qualified(cx: &Cx, node: NodeId, name: String) -> String {
     let is_html = {
         let document = cx.world.document.borrow();
         document.element(node).is_some_and(|e| e.namespace == Namespace::Html) && !document.kind(node).xml
     };
-    if is_html { name.to_ascii_lowercase() } else { name }
+    if is_html && name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        name.to_ascii_lowercase()
+    } else {
+        name
+    }
 }
 
-fn set(cx: &mut Cx, node: NodeId, name: &str, value: &str) {
-    match attr::find(cx, node, name) {
-        Some(found) => mutation::set_attribute(cx, node, Attribute { value: value.to_owned(), ..found }),
-        None => {
-            let name = qualified(cx, node, name.to_owned());
-            mutation::set_attribute(cx, node, Attribute::new(name, value));
-        }
-    }
+/// Sets an attribute by its qualified name, as that comes from `qualified`.
+fn set(cx: &mut Cx, node: NodeId, name: String, value: String) {
+    let namespace = {
+        let document = cx.world.document.borrow();
+        let known = document.element(node).and_then(|e| e.attributes.iter().find(|a| a.name == name));
+        known.and_then(|known| known.namespace.clone())
+    };
+    mutation::set_attribute(cx, node, Attribute { name, value, namespace });
 }
 
 fn matches(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
-    let list = parent_node::selectors(cx)?;
+    let list = queries::selectors(cx)?;
     let document = cx.world.document.borrow();
-    Ok(list.matches(&SelectorTree::scoped(&document, node), node).into())
+    Ok(queries::matches(&document, node, &list, node).into())
 }
 
 pub fn by_tag_name(cx: &mut Cx) -> JsResult {

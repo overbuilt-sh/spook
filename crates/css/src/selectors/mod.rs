@@ -14,7 +14,7 @@ pub use parser::{
     parse_nested_selectors, parse_scoped_selectors, parse_selector_list, parse_selectors, supports_selector,
     uses_has,
 };
-use spook_dom::NodeId;
+use spook_dom::{Element, Namespace, NodeId};
 use std::rc::Rc;
 
 /// (ids; classes, attributes and pseudo-classes; types)
@@ -195,6 +195,21 @@ pub struct Selector {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SelectorList(pub Vec<Selector>);
 
+/// A selector such as `li.done`, which scripts look for all the time.
+pub struct Plain<'a> {
+    tag: Option<&'a str>,
+    /// What elements in HTML are compared with.
+    lower: Option<String>,
+    classes: &'a [String],
+}
+
+impl Plain<'_> {
+    pub fn matches(&self, element: &Element) -> bool {
+        let tag = if element.namespace == Namespace::Html { self.lower.as_deref() } else { self.tag };
+        tag.is_none_or(|tag| tag == element.name) && self.classes.iter().all(|class| element.has_class(class))
+    }
+}
+
 impl SelectorList {
     /// Whether an element matches any of these. Pseudo-elements never do.
     pub fn matches(&self, tree: &Tree, id: NodeId) -> bool {
@@ -210,6 +225,35 @@ impl SelectorList {
     pub fn root() -> Self {
         let subject = Compound::root();
         Self(vec![Selector { subject, ancestry: Vec::new(), specificity: Specificity::default() }])
+    }
+
+    /// The ids of which an element needs one to match this, unless it could
+    /// match without any.
+    pub fn wanted_ids(&self) -> Option<Vec<&str>> {
+        self.0.iter().map(|selector| selector.subject.ids.first().map(String::as_str)).collect()
+    }
+
+    /// The id of an element that all matches are below, if this says so.
+    pub fn outer_id(&self) -> Option<&str> {
+        let [selector] = self.0.as_slice() else { return None };
+        let mut around = selector
+            .ancestry
+            .iter()
+            .take_while(|(combinator, _)| matches!(combinator, Combinator::Descendant | Combinator::Child));
+        around.find_map(|(_, compound)| compound.ids.first()).map(String::as_str)
+    }
+
+    /// The same as a tag and classes, if this asks for nothing else.
+    pub fn plain(&self) -> Option<Plain<'_>> {
+        let [Selector { subject, ancestry, .. }] = self.0.as_slice() else { return None };
+        let is_plain = ancestry.is_empty()
+            && subject.ids.is_empty()
+            && subject.attributes.is_empty()
+            && subject.pseudo_classes.is_empty()
+            && subject.reach.is_none()
+            && subject.pseudo_element.is_none();
+        let tag = subject.tag.as_deref();
+        is_plain.then(|| Plain { tag, lower: tag.map(str::to_ascii_lowercase), classes: &subject.classes })
     }
 
     /// Whether this is only about elements of its own tree.

@@ -512,12 +512,16 @@ impl Document {
 
     /// A node and all below it, shadow trees included and each right after its host.
     pub fn shadow_including_descendants(&self, id: NodeId) -> Vec<NodeId> {
+        if !self.has_shadow_roots() {
+            return std::iter::once(id).chain(self.descendants(id)).collect();
+        }
         let mut found = Vec::new();
         let mut work = vec![id];
         while let Some(id) = work.pop() {
             found.push(id);
-            let mut children: Vec<NodeId> = self.children(id).collect();
-            work.extend(children.drain(..).rev());
+            let mark = work.len();
+            work.extend(self.children(id));
+            work[mark..].reverse();
             work.extend(self.shadow_root(id));
         }
         found

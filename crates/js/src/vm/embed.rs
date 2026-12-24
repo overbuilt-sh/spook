@@ -442,6 +442,12 @@ impl Vm {
         data.downcast().ok()
     }
 
+    /// The same without taking part in owning it, for a look at it.
+    pub fn host_object<T: HostData>(&self, value: Value) -> Option<&T> {
+        let data: &dyn Any = self.host(value)?.data.as_deref()?;
+        data.downcast_ref()
+    }
+
     fn host(&self, value: Value) -> Option<&Host> {
         match &self.heap[value.as_object()?].kind {
             Kind::Host(host) => Some(host),

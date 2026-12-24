@@ -102,12 +102,96 @@ pub fn is_shown(cx: &Cx, node: NodeId) -> bool {
     is_connected && cx.world.window_for(node).is_some()
 }
 
+/// Whether an element is of a kind for which nothing below does anything. Pages
+/// have thousands of these and change them all the time. Leaving one out here
+/// only costs time.
+fn is_plain(element: &Element) -> bool {
+    let name = element.name.as_str();
+    match element.namespace {
+        Namespace::Html => matches!(
+            name,
+            "a" | "article"
+                | "b"
+                | "button"
+                | "code"
+                | "div"
+                | "em"
+                | "footer"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "header"
+                | "i"
+                | "label"
+                | "li"
+                | "main"
+                | "nav"
+                | "ol"
+                | "option"
+                | "p"
+                | "pre"
+                | "section"
+                | "small"
+                | "span"
+                | "strong"
+                | "table"
+                | "tbody"
+                | "td"
+                | "th"
+                | "thead"
+                | "tr"
+                | "ul"
+        ),
+        Namespace::Svg => matches!(name, "circle" | "g" | "line" | "path" | "rect" | "text" | "tspan"),
+        _ => false,
+    }
+}
+
+fn is_plain_node(cx: &Cx, node: NodeId) -> bool {
+    match cx.world.document.borrow().data(node) {
+        Some(NodeData::Element(element)) => is_plain(element),
+        Some(NodeData::Text(_)) => true,
+        _ => false,
+    }
+}
+
+/// Whether anything may have to happen when a node comes into a document or
+/// leaves it.
+fn takes_part(cx: &Cx, node: NodeId) -> bool {
+    match cx.world.document.borrow().data(node) {
+        Some(NodeData::Element(element)) => {
+            !is_plain(element)
+                || element.extra.is_some()
+                || element.attributes.iter().any(|a| matches!(a.name.as_str(), "autofocus" | "nonce"))
+        }
+        Some(NodeData::Text(_)) => false,
+        _ => true,
+    }
+}
+
+/// Nodes were inserted into a document.
+pub fn all_connected(cx: &mut Cx, nodes: Vec<NodeId>) {
+    // So the parser does not take them for its own.
+    let window = nodes.first().and_then(|node| cx.world.window_for(*node));
+    if let Some(window) = window.filter(|window| window.scripts.is_parsing()) {
+        window.scripts.examined.borrow_mut().extend(&nodes);
+    }
+    for node in nodes {
+        if takes_part(cx, node) {
+            connected(cx, node);
+        }
+    }
+    rendering::look(cx);
+}
+
 /// A node was inserted into a document.
-pub fn connected(cx: &mut Cx, node: NodeId) {
+fn connected(cx: &mut Cx, node: NodeId) {
     policy::connected(cx, node);
     sheet_instruction(cx, node);
     autofocus::connected(cx, node);
-    rendering::look(cx);
     match shared_name(cx, node).as_str() {
         "" | "input" if is_image(cx, node) => loads::image_changed(cx, node),
         "" if cx.world.document.borrow().element(node).is_some_and(loads::uses_document) => {
@@ -144,8 +228,12 @@ fn sheet_instruction(cx: &Cx, node: NodeId) {
 }
 
 pub fn disconnected(cx: &mut Cx, node: NodeId) {
+    // Any element can have these.
     pointer_lock::removed(cx, node);
     overlays::fullscreen::removed(cx, node);
+    if !takes_part(cx, node) {
+        return;
+    }
     sheet_instruction(cx, node);
     match shared_name(cx, node).as_str() {
         "link" | "style" => cx.view_of(node).sheets_changed(),
@@ -159,7 +247,8 @@ pub fn disconnected(cx: &mut Cx, node: NodeId) {
 
 /// The children of a node changed, or the text of one.
 pub fn children_changed(cx: &mut Cx, node: NodeId) {
-    match shared_name(cx, node).as_str() {
+    let name = if is_plain_node(cx, node) { String::new() } else { shared_name(cx, node) };
+    match name.as_str() {
         "script" => {
             let is_parsing = {
                 let mut document = cx.world.document.borrow_mut();
@@ -187,6 +276,26 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
         return;
     }
     policy::attribute_changed(cx, node, name, new);
+    if !is_plain_node(cx, node) {
+        special_changed(cx, node, name, old, new);
+    }
+    reflect::attribute_changed(cx, node, name);
+    rendering::attribute_changed(cx, node, name);
+    if name == "popover" && !html_name(cx, node).is_empty() {
+        overlays::popover::attribute_changed(cx, node, old, new);
+    }
+    if name == "slot" {
+        let host = cx.world.document.borrow().parent(node);
+        if let Some(host) = host {
+            for slot in [old, new] {
+                shadow::content_changed(cx, host, Some(slot.unwrap_or("")));
+            }
+        }
+    }
+}
+
+/// An attribute of an element that is not plain changed.
+fn special_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new: Option<&str>) {
     let element = shared_name(cx, node);
     match (element.as_str(), name) {
         ("script", "src" | "href") => {
@@ -246,18 +355,5 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
         ("details", "name") => elements::details_connected(cx, node),
         ("dialog", "open") => overlays::dialog::open_changed(cx, node, old.is_some(), new.is_some()),
         _ => {}
-    }
-    reflect::attribute_changed(cx, node, name);
-    rendering::attribute_changed(cx, node, name);
-    if name == "popover" && !element.is_empty() {
-        overlays::popover::attribute_changed(cx, node, old, new);
-    }
-    if name == "slot" {
-        let host = cx.world.document.borrow().parent(node);
-        if let Some(host) = host {
-            for slot in [old, new] {
-                shadow::content_changed(cx, host, Some(slot.unwrap_or("")));
-            }
-        }
     }
 }

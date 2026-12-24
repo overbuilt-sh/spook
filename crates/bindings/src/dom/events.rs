@@ -126,9 +126,9 @@ impl State for Event {
 }
 
 impl Event {
-    fn new(kind: &str, time: f64) -> Self {
+    fn new(kind: String, time: f64) -> Self {
         Self {
-            kind: RefCell::new(kind.to_owned()),
+            kind: RefCell::new(kind),
             target: Cell::new(Value::Null),
             current_target: Cell::new(Value::Null),
             phase: Cell::new(0),
@@ -199,8 +199,19 @@ pub fn field(cx: &mut Cx, name: &'static str) -> JsResult {
     }
 }
 
+pub type Fields = Rc<[(&'static str, Field)]>;
+
 /// The fields of an interface and those it inherits, the oldest first.
-fn fields_of(cx: &Cx, interface: u16) -> Vec<(&'static str, Field)> {
+fn fields_of(cx: &Cx, interface: u16) -> Fields {
+    if let Some(known) = cx.world.event_fields.borrow().get(&interface) {
+        return known.clone();
+    }
+    let fields: Fields = find_fields(cx, interface).into();
+    cx.world.event_fields.borrow_mut().insert(interface, fields.clone());
+    fields
+}
+
+fn find_fields(cx: &Cx, interface: u16) -> Vec<(&'static str, Field)> {
     let mut chain = Vec::new();
     let mut next = Some(cx.world.interface(interface));
     while let Some(interface) = next {
@@ -216,6 +227,7 @@ fn fields_of(cx: &Cx, interface: u16) -> Vec<(&'static str, Field)> {
             }
         }
         own.sort_by_key(|(name, _)| *name);
+        fields.retain(|(name, _)| own.iter().all(|(other, _)| other != name));
         fields.extend(own);
     }
     fields
@@ -240,17 +252,19 @@ pub fn create(
     [bubbles, cancelable, composed]: [bool; 3],
     values: &[(&'static str, Value)],
 ) -> Value {
-    let event = Event::new(kind, cx.window().now());
+    let mut event = Event::new(kind.to_owned(), cx.window().now());
     event.bubbles.set(bubbles);
     event.cancelable.set(cancelable);
     event.composed.set(composed);
     event.trusted.set(true);
-    for (name, field) in fields_of(cx, cx.world.interface_id(interface)) {
-        let given = values.iter().find(|(known, _)| *known == name).map(|(_, v)| *v);
-        let value = given.unwrap_or_else(|| default_field(cx, field));
-        event.set_field(name, value);
-    }
-    let object = cx.create(interface, event).unwrap_or_default();
+    let id = cx.world.interface_id(interface);
+    let fields = fields_of(cx, id);
+    let value = |(name, field): &(&'static str, Field)| {
+        let given = values.iter().find(|(known, _)| known == name).map(|(_, v)| *v);
+        (*name, given.unwrap_or_else(|| default_field(cx, *field)))
+    };
+    event.fields = RefCell::new(fields.iter().map(value).collect());
+    let object = cx.world.clone().create(cx.vm, id, None, Rc::new(event), None).into();
     add_is_trusted(cx, object);
     object
 }
@@ -280,12 +294,13 @@ fn add_is_trusted(cx: &mut Cx, object: Value) {
 pub fn construct(cx: &mut Cx) -> JsResult {
     let kind = cx.string(0)?;
     let options = cx.dict(1)?;
-    let event = Event::new(&kind, cx.window().now());
+    let mut event = Event::new(kind, cx.window().now());
     event.bubbles.set(cx.member_bool(options, "bubbles")?);
     event.cancelable.set(cx.member_bool(options, "cancelable")?);
     event.composed.set(cx.member_bool(options, "composed")?);
-    let id = cx.constructed_interface();
-    for (name, field) in fields_of(cx, id) {
+    let fields = fields_of(cx, cx.constructed_interface());
+    let mut values = Vec::with_capacity(fields.len());
+    for (name, field) in fields.iter().copied() {
         let value = match (cx.member(options, name)?, field) {
             (None, Field::Required) => return cx.type_error(&format!("The option {name} is missing")),
             (None, field) => default_field(cx, field),
@@ -310,8 +325,9 @@ pub fn construct(cx: &mut Cx) -> JsResult {
                 _ => return cx.type_error(&format!("The option {name} is not an object")),
             },
         };
-        event.set_field(name, value);
+        values.push((name, value));
     }
+    event.fields = RefCell::new(values);
     let object = cx.construct(event)?;
     add_is_trusted(cx, object);
     Ok(object)
@@ -437,21 +453,21 @@ pub fn retarget(cx: &Cx, node: NodeId, seen_from: Option<NodeId>) -> NodeId {
 
 /// <https://dom.spec.whatwg.org/#get-the-parent>
 fn event_parent(cx: &mut Cx, node: NodeId, event: &Event, target_root: NodeId) -> Option<Value> {
-    let slot = super::shadow::assigned_slot(cx, node, false);
-    let (parent, data) = {
+    let next = {
         let document = cx.world.document.borrow();
-        (document.parent(node), document.data(node).cloned())
+        match document.data(node)? {
+            NodeData::ShadowRoot { host, .. } => {
+                (event.composed.get() || target_root != node).then_some(*host)
+            }
+            NodeData::Document(_) => {
+                let is_load = *event.kind.borrow() == "load";
+                drop(document);
+                return cx.world.window_for(node).filter(|_| !is_load).map(|w| w.this.into());
+            }
+            _ => super::shadow::assigned_slot(cx, node, false).or_else(|| document.parent(node)),
+        }
     };
-    match data? {
-        NodeData::ShadowRoot { host, .. } => {
-            (event.composed.get() || target_root != node).then(|| cx.wrap(host).ok()).flatten()
-        }
-        NodeData::Document(_) => {
-            let is_load = *event.kind.borrow() == "load";
-            cx.world.window_for(node).filter(|_| !is_load).map(|w| w.this.into())
-        }
-        _ => cx.wrap(slot.or(parent)?).ok(),
-    }
+    cx.wrap(next?).ok()
 }
 
 /// Sends an event through the tree. Returns whether nothing canceled it.

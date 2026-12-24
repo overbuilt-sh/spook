@@ -216,12 +216,22 @@ pub fn decode_source(text: &JsString) -> JsString {
 }
 
 /// Lone surrogates become U+FFFD.
+impl From<&JsString> for String {
+    fn from(text: &JsString) -> Self {
+        match text {
+            // Nearly all are ASCII, which only has to be copied.
+            JsString::Latin1(bytes) => match str::from_utf8(bytes) {
+                Ok(ascii) if ascii.is_ascii() => ascii.to_owned(),
+                _ => bytes.iter().map(|byte| char::from(*byte)).collect(),
+            },
+            JsString::Utf16(units) => Self::from_utf16_lossy(units),
+        }
+    }
+}
+
 impl fmt::Display for JsString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for c in self.code_points() {
-            fmt::Write::write_char(f, char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER))?;
-        }
-        Ok(())
+        f.write_str(&String::from(self))
     }
 }
 
