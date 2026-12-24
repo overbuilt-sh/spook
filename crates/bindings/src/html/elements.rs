@@ -1874,8 +1874,10 @@ pub const MATHML_ANCHOR: Interface = interface("MathMLAnchorElement")
         Reflect("hreflang", "hreflang", Str),
         Reflect("type", "type", Str),
         REFERRER_POLICY,
+        // Unlike others, it does not turn into its address as text.
+        Attr("href", |cx| super::reflect::get(cx, "href", Url), |cx| super::reflect::set(cx, "href", Url)),
     ])
-    .mixins(&[LINK_ADDRESS, LINK_PARTS]);
+    .mixins(&[LINK_PARTS]);
 
 pub const MATHML_ELEMENT: Interface =
     interface("MathMLElement").extends("Element").mixins(&[COMMON, handlers::GLOBAL_HANDLERS]);

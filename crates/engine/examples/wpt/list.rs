@@ -1,7 +1,7 @@
 //! Finds the tests in a checkout:
 //! <https://web-platform-tests.org/writing-tests/file-names.html>
 
-use crate::page::references;
+use crate::page::{parse, references};
 use std::path::Path;
 
 /// Finds all tests as addresses without the leading slash. Files with several
@@ -52,7 +52,7 @@ fn tests_in(root: &Path, path: &str) -> Vec<String> {
         return Vec::new();
     }
     let Ok(text) = read() else { return Vec::new() };
-    let document = std::cell::LazyCell::new(|| spook_html::parse(&text));
+    let document = std::cell::LazyCell::new(|| parse(path, &text));
     let is_crash = path.contains("/crashtests/") || path.contains("-crash.");
     let is_drawn = || text.contains("rel=") && !references(&document).is_empty();
     if text.contains("testharness.js") || (!is_crash && is_drawn()) {

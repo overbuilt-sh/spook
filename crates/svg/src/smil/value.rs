@@ -49,6 +49,7 @@ pub fn kind(tag: &str, name: &str) -> Kind {
         "stroke-dasharray" => Kind::Lengths(Side::Both),
         "points" => Kind::Points,
         "d" => Kind::Path,
+        "path" if tag == "textPath" => Kind::Path,
         "viewBox" => Kind::Area,
         "orient" => Kind::Angle,
         "opacity" | "fill-opacity" | "stroke-opacity" | "stop-opacity" | "flood-opacity"

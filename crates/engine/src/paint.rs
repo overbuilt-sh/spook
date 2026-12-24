@@ -894,7 +894,7 @@ impl<'a> Painter<'a, '_> {
             if !inside {
                 items.push(DisplayItem::PushClip { rect: area, radii });
             }
-            image.draw(sides(object), items);
+            image.draw_zoomed(sides(object), fragment.style.scale, items);
             items.extend((!inside).then_some(DisplayItem::Pop));
         } else if self.document.element(node).is_some_and(|e| e.is_html("iframe") || e.is_html("frame")) {
             let radii = Areas { fragment, border_box: fragment.rect.translate(placed.x, placed.y) }
@@ -910,6 +910,7 @@ impl<'a> Painter<'a, '_> {
             spook_svg::draw(self.scene, node, area, [spook_svg::IDENTITY; 2], items);
             // Blending reaches out of this unless it is a group by itself.
             self.blends |= blends(&items[start..]);
+            self.backdrops |= items[start..].iter().any(|item| matches!(item, DisplayItem::Backdrop { .. }));
             if fragment.children.is_empty() {
                 self.drawings.push(Drawing { node, area, items: start..items.len() });
             } else {

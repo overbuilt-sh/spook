@@ -247,6 +247,31 @@ fn elements_of_other_svg_documents_can_be_used() {
 }
 
 #[test]
+fn addresses_say_what_shows_of_a_document() {
+    let url = serve(&[(
+        "/a.svg",
+        "200 OK\r\nContent-Type: image/svg+xml",
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 100'><rect width='200' height='100' fill='red'/>
+         <rect x='100' width='100' height='50' fill='lime'/><view id='v' viewBox='100 0 100 50'/></svg>",
+    )]);
+    let mut page = Page::new(200.0, 100.0);
+    let left = |page: &mut Page| {
+        page.wait();
+        let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+        assert!(page.render(&mut pixels, WIDTH as u32, HEIGHT as u32, 1.0));
+        Drawing(pixels).at(10, 90)
+    };
+    page.navigate(url.join("a.svg").unwrap());
+    assert_eq!(left(&mut page), RED);
+    for fragment in ["v", "xywh=100,0,100,50", "svgView(viewBox(100,0,100,50))"] {
+        page.evaluate("location.hash = ''").unwrap();
+        assert_eq!(left(&mut page), RED, "without {fragment}");
+        page.evaluate(&format!("location.hash = '{fragment}'")).unwrap();
+        assert_eq!(left(&mut page), LIME, "{fragment}");
+    }
+}
+
+#[test]
 fn clips_follow_transforms_and_lines() {
     let show = |html: &str| {
         let mut page = Page::new(WIDTH as f32, HEIGHT as f32);

@@ -42,7 +42,7 @@ fn test(first: &Page, origin: &Address, path: &str) -> Option<String> {
     };
     let url = origin.join(path).ok()?;
     let source = fetch(&url)?;
-    let document = spook_html::parse(&source);
+    let document = parse(path.split('?').next().unwrap_or(path), &source);
     if source.contains("testharness.js") {
         return harness(first, url, &document);
     }
@@ -380,6 +380,13 @@ fn is_equal(a: &Drawn, b: &Drawn, (max_difference, max_pixels): (u8, usize)) -> 
 
 pub fn elements<'a>(document: &'a Document, name: &'a str) -> impl Iterator<Item = &'a Element> {
     document.descendants(document.root()).filter_map(|n| document.element(n)).filter(move |e| e.name == name)
+}
+
+/// Reads a file of a test. In XML, links to references can have a prefix.
+pub fn parse(path: &str, text: &str) -> Document {
+    let is_xml = [".svg", ".xht", ".xhtml"].iter().any(|end| path.ends_with(end));
+    let document = is_xml.then(|| spook_html::parse_xml(text));
+    document.filter(|document| !references(document).is_empty()).unwrap_or_else(|| spook_html::parse(text))
 }
 
 /// Each reference, and whether it should look the same or different.

@@ -6,6 +6,7 @@ use crate::images::{Image, source};
 use crate::paint::{self, Pictures};
 use crate::scroll::Tree;
 use crate::sheets;
+use crate::web_fonts::OwnFonts;
 use spook_css::background::Layer;
 use spook_css::link;
 use spook_css::{ComputedStyle, CounterStyles, StyleEngine, StyleInput, StyleMap, Styles, Viewport};
@@ -86,6 +87,8 @@ pub struct Surroundings<'a> {
     pub highlights: Option<Rc<Highlights>>,
     /// That of the document, without a fragment.
     pub address: Option<&'a str>,
+    /// What it says after that.
+    pub fragment: Option<&'a str>,
 }
 
 /// What kind of document SVG elements are in.
@@ -174,6 +177,14 @@ impl Host for Surroundings<'_> {
         self.address == Some(address)
     }
 
+    fn asked_view(&self, svg: NodeId) -> Option<Fragment> {
+        let fragment = self.fragment.filter(|fragment| !fragment.is_empty())?;
+        // That of a frame is in a tree of its own.
+        let root = self.document.owner(svg);
+        let is_whole = self.document.parent(svg) == Some(root);
+        is_whole.then(|| Fragment::parse(fragment, self.document, root))
+    }
+
     fn external(&self, address: &str, run: &mut dyn FnMut(&Scene, NodeId)) {
         let (address, fragment) = match address.split_once('#') {
             Some((address, fragment)) => (address, Some(fragment)),
@@ -230,7 +241,7 @@ pub struct Vector {
     /// Whether it is in the last frame.
     pub is_shown: Cell<bool>,
     engine: Rc<StyleEngine>,
-    fonts: Rc<Fonts>,
+    fonts: Rc<OwnFonts>,
     /// What its address says about how to show it.
     fragment: Fragment,
     /// The pictures in it, by address.
@@ -264,7 +275,7 @@ impl Vector {
         fonts: Rc<Fonts>,
         pictures: HashMap<String, Image>,
     ) -> Self {
-        let fragment = Fragment::parse(fragment, &document);
+        let fragment = Fragment::parse(fragment, &document, document.root());
         document.set_interaction(Interaction { target: fragment.target, ..document.interaction() });
         if let Some(element) = document.element_mut(root) {
             let mut set =
@@ -280,7 +291,8 @@ impl Vector {
             }
         }
         let engine = Rc::new(StyleEngine::new(sheets::inline(&document)));
-        Self::with(document, root, url, engine, fragment, (fonts, pictures), Instant::now())
+        let fonts = OwnFonts::new(fonts, &engine, Viewport::screen(300.0, 150.0));
+        Self::with(document, root, url, engine, fragment, (fonts.into(), pictures), Instant::now())
     }
 
     /// The same document with values from the page, and whether that is new.
@@ -326,7 +338,7 @@ impl Vector {
         url: Option<Url>,
         engine: Rc<StyleEngine>,
         fragment: Fragment,
-        (fonts, pictures): (Rc<Fonts>, HashMap<String, Image>),
+        (fonts, pictures): (Rc<OwnFonts>, HashMap<String, Image>),
         start: Instant,
     ) -> Self {
         let timeline = document.has_animations().then(|| (RefCell::new(Timeline::new(root)), start));
@@ -398,15 +410,16 @@ impl Vector {
     }
 
     fn update(&self, document: &Document, [width, height]: [f32; 2], styles: &mut Styles) {
-        styles.update(&StyleInput {
+        let input = StyleInput {
             engine: &self.engine,
             document,
             root: document.root(),
             container: None,
             viewport: Viewport::screen(width, height),
-            units: &|font, unit| self.fonts.unit(font, unit),
+            units: &|font, unit| self.fonts.fonts.unit(font, unit),
             fonts: 0,
-        });
+        };
+        self.fonts.lend(|| styles.update(&input));
     }
 
     /// Calls `run` with what is needed to draw it with some of the styles.
@@ -424,7 +437,7 @@ impl Vector {
             Picture::Address(address) | Picture::Shared(address) if is_data(address) => {
                 let known = self.data.borrow().get(address).cloned();
                 known.unwrap_or_else(|| {
-                    let picture = Image::from_data(address, &self.fonts);
+                    let picture = Image::from_data(address, &self.fonts.fonts);
                     self.data.borrow_mut().insert(address.to_owned(), picture.clone());
                     picture
                 })
@@ -438,13 +451,14 @@ impl Vector {
             document,
             styles,
             instances,
-            fonts: &self.fonts,
+            fonts: &self.fonts.fonts,
             pictures: &pictures,
             kind,
             highlights: None,
             address: None,
+            fragment: None,
         };
-        run(&Scene::new(document, styles.map(), &self.fonts, &host))
+        self.fonts.lend(|| run(&Scene::new(document, styles.map(), &self.fonts.fonts, &host)))
     }
 
     /// Calls `run` with an element for another document, or with the root.
@@ -519,7 +533,7 @@ impl Vector {
         list.items.insert(0, DisplayItem::PushTransform([across, 0.0, 0.0, down, 0.0, 0.0]));
         list.items.push(DisplayItem::Pop);
         list.finish();
-        let bitmap = Rasterizer::new(self.fonts.glyphs()).picture(&list, width, height)?;
+        let bitmap = Rasterizer::new(self.fonts.fonts.glyphs()).picture(&list, width, height)?;
         let picture = surface::Picture::of(&bitmap);
         if drawn.len() >= MAX_KEPT {
             drawn.remove(0);
@@ -554,23 +568,11 @@ impl Vector {
         let all = view_box(element);
         let usual = all.map_or(Some(IDENTITY), |all| invert(fit(own_ratio, all, whole)))?;
         let ratio = ratio.unwrap_or(own_ratio);
-        let Some(([mut x, mut y, mut width, mut height], percent)) = self.fragment.region else {
+        if self.fragment.region.is_none() {
             return Some(multiply(usual, fit(ratio, all?, whole)));
-        };
+        }
         let natural = self.natural_size();
-        let own = natural.width.zip(natural.height).map(|(w, h)| [w, h]);
-        let own = own.or(all.map(|all| [all[2], all[3]])).unwrap_or([300.0, 150.0]);
-        let all = all.unwrap_or([0.0, 0.0, own[0], own[1]]);
-        if percent {
-            [x, width] = [x, width].map(|n| n * own[0] / 100.0);
-            [y, height] = [y, height].map(|n| n * own[1] / 100.0);
-        }
-        if x >= own[0] || y >= own[1] {
-            return None;
-        }
-        (width, height) = (width.min(own[0] - x), height.min(own[1] - y));
-        let units = [all[2] / own[0], all[3] / own[1]];
-        let part = [all[0] + x * units[0], all[1] + y * units[1], width * units[0], height * units[1]];
+        let part = self.fragment.part(all, natural.width.zip(natural.height).map(|(w, h)| [w, h]))?;
         Some(multiply(usual, fit(ratio, part, whole)))
     }
 
@@ -641,7 +643,7 @@ impl Around for Vector {
 
     fn computed(&self, node: NodeId, property: &str, value: Option<&str>) -> Option<String> {
         let all = self.styled.borrow();
-        let units = |font: &_, unit| self.fonts.unit(font, unit);
+        let units = |font: &_, unit| self.fonts.fonts.unit(font, unit);
         let value = value.map(|value| (property, value));
         let document = self.document.borrow();
         all.last()?.styles.unanimated(&document, node, value, &units)?.value_text(property)

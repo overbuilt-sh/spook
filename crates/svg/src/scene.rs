@@ -1,8 +1,8 @@
 //! What drawing and measuring need to know about a document.
 
-use crate::fragment::percent_decode;
-use crate::matrix::{IDENTITY, Matrix, multiply, scaling, translation};
-use crate::measure::Area;
+use crate::fragment::{Fragment, percent_decode};
+use crate::matrix::{IDENTITY, Matrix, invert, multiply, scaling, translation};
+use crate::measure::{Area, transform_area};
 use spook_css::background::Layer;
 use spook_css::link;
 use spook_css::svg::{SvgProperty, leading_number, numbers};
@@ -56,6 +56,11 @@ pub trait Host {
     /// Whether an address without its fragment is that of the document itself.
     fn is_own(&self, _address: &str) -> bool {
         false
+    }
+
+    /// What the address of the document says about how to show this `<svg>`.
+    fn asked_view(&self, _svg: NodeId) -> Option<Fragment> {
+        None
     }
 
     /// Calls `run` with an element of another document, once that has loaded.
@@ -247,13 +252,14 @@ impl<'a> Scene<'a> {
         around: [f32; 2],
         size: [Option<f32>; 2],
     ) -> Option<Viewport> {
-        let side = |axis: usize, name: &str, own: Option<f32>| {
-            // On elements in others, the attributes are no properties.
+        let side = |axis: usize, name: &str| {
+            // On elements in others these are no properties, and styles do not
+            // change them: https://github.com/w3c/svgwg/pull/1059
             let given = || self.parse_length(element.shown_attr(name)?, style, around[axis]);
-            size[axis].or(own).or_else(|| given().filter(|n| *n >= 0.0)).unwrap_or(around[axis])
+            size[axis].or_else(|| given().filter(|n| *n >= 0.0)).unwrap_or(around[axis])
         };
-        let width = side(0, "width", style.width.resolve(around[0]));
-        let height = side(1, "height", style.height.resolve(around[1]));
+        let width = side(0, "width");
+        let height = side(1, "height");
         let at = |property, basis| style.svg.length(property, basis).unwrap_or(0.0);
         let corner = [at(SvgProperty::X, around[0]), at(SvgProperty::Y, around[1])];
         self.fitted(element, [corner[0], corner[1], width, height])
@@ -268,32 +274,51 @@ impl<'a> Scene<'a> {
     pub fn outer_viewport(&self, svg: NodeId, element: &Element, area: Area) -> Option<Viewport> {
         let zoom = self.zoom(svg);
         if zoom == 1.0 {
-            return self.fitted(element, area);
+            return self.shown(svg, element, area);
         }
         let [x, y, width, height] = area;
-        let mut viewport = self.fitted(element, [0.0, 0.0, width / zoom, height / zoom])?;
+        let mut viewport = self.shown(svg, element, [0.0, 0.0, width / zoom, height / zoom])?;
         viewport.matrix = multiply(zoomed_at([x, y], zoom), viewport.matrix);
         Some(viewport)
     }
 
-    /// Fits the `viewBox` of an element into an area. `None` if nothing shows.
-    pub fn fitted(&self, element: &Element, [x, y, width, height]: Area) -> Option<Viewport> {
-        if width <= 0.0 || height <= 0.0 {
-            return None;
+    /// Fits an outermost `<svg>` into an area, as the address asks for it.
+    fn shown(&self, svg: NodeId, element: &Element, area: Area) -> Option<Viewport> {
+        let Some(asked) = self.host.asked_view(svg) else { return self.fitted(element, area) };
+        let given = asked.view_box.as_deref().and_then(numbers).and_then(|n| Area::try_from(n).ok());
+        let all = given.or_else(|| view_box(element));
+        let is_fixed = |name: &str| element.attr(name).is_some_and(|size| !size.trim_end().ends_with('%'));
+        let natural = (is_fixed("width") && is_fixed("height")).then_some([area[2], area[3]]);
+        let ratio = asked.ratio.as_deref().or_else(|| element.shown_attr("preserveAspectRatio"));
+        let mut viewport = fitted(asked.part(all, natural).or(all), ratio.unwrap_or(""), area)?;
+        if let Some((transform, back)) = asked.transform.and_then(|own| Some((own, invert(own)?))) {
+            viewport.matrix = multiply(viewport.matrix, transform);
+            viewport.area = transform_area(back, viewport.area);
         }
-        let Some([left, top, across, down]) = view_box(element) else {
-            let size = [width, height];
-            return Some(Viewport { matrix: translation(x, y), size, area: [0.0, 0.0, width, height] });
-        };
-        if across == 0.0 || down == 0.0 {
-            return None;
-        }
-        let ratio = element.shown_attr("preserveAspectRatio").unwrap_or("");
-        let fit = fit(ratio, [left, top, across, down], [x, y, width, height]);
-        let [sx, _, _, sy, dx, dy] = fit;
-        let area = [(x - dx) / sx, (y - dy) / sy, width / sx, height / sy];
-        Some(Viewport { matrix: fit, size: [across, down], area })
+        Some(viewport)
     }
+
+    /// Fits the `viewBox` of an element into an area. `None` if nothing shows.
+    pub fn fitted(&self, element: &Element, area: Area) -> Option<Viewport> {
+        fitted(view_box(element), element.shown_attr("preserveAspectRatio").unwrap_or(""), area)
+    }
+}
+
+fn fitted(view_box: Option<Area>, ratio: &str, [x, y, width, height]: Area) -> Option<Viewport> {
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let Some([left, top, across, down]) = view_box else {
+        let size = [width, height];
+        return Some(Viewport { matrix: translation(x, y), size, area: [0.0, 0.0, width, height] });
+    };
+    if across == 0.0 || down == 0.0 {
+        return None;
+    }
+    let fit = fit(ratio, [left, top, across, down], [x, y, width, height]);
+    let [sx, _, _, sy, dx, dy] = fit;
+    let area = [(x - dx) / sx, (y - dy) / sy, width / sx, height / sy];
+    Some(Viewport { matrix: fit, size: [across, down], area })
 }
 
 /// `None` if it is missing or wrong.

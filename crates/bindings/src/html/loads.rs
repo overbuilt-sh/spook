@@ -24,6 +24,8 @@ enum What {
     Next(PictureSource),
     Sheet,
     Module(Url),
+    /// An address that is never used here.
+    Refused,
     Preload(Box<Request>),
 }
 
@@ -93,7 +95,7 @@ impl Loads {
         self.waiting.borrow().iter().any(|(_, what)| match what {
             What::Planned(_, is_needed) | What::Picture(_, is_needed) => *is_needed,
             What::Sheet => true,
-            What::Preload(_) | What::Module(_) | What::Next(_) => false,
+            What::Preload(_) | What::Module(_) | What::Next(_) | What::Refused => false,
         })
     }
 
@@ -128,10 +130,38 @@ pub fn is_image(element: &Element) -> bool {
     }
 }
 
-/// The picture that an `<img>` or an `<image>` in SVG shows.
+/// Whether an element shows part of another document, and tells once that is
+/// there: <https://svgwg.org/svg2-draft/struct.html#UseElement>
+pub fn uses_document(element: &Element) -> bool {
+    let is_use = element.namespace == Namespace::Svg && element.name == "use";
+    is_use && spook_svg::href(element).is_some_and(|address| is_elsewhere(address) || is_refused(address))
+}
+
+/// Whether a `<use>` element cannot show what is at an address.
+fn is_refused(address: &str) -> bool {
+    address.trim_start().starts_with("data:")
+}
+
+/// Whether an address in SVG is not that of an element of the page. What is in
+/// the address itself is not used.
+fn is_elsewhere(address: &str) -> bool {
+    let address = address.trim_start();
+    !address.is_empty() && !address.starts_with('#') && !is_refused(address)
+}
+
+/// The picture that an `<img>` or an `<image>` in SVG shows, or the document
+/// that a `<use>` shows part of.
 pub fn image_source(cx: &Cx, node: NodeId) -> Option<PictureSource> {
     if super::html_name(cx, node).is_empty() {
         let address = crate::svg::animated::address(cx, node)?;
+        if super::is_use(cx, node) {
+            let address = address.split('#').next().filter(|address| is_elsewhere(address))?;
+            let url = cx.world.resolve(node, address.trim())?;
+            let own = cx.world.info(cx.world.window_for(node)?.document.get()).url.borrow().clone();
+            let is_own = own.as_str().split('#').next() == Some(url.as_str());
+            let cors = Some(Default::default());
+            return (!is_own).then(|| PictureSource { cors, is_document: true, ..url.into() });
+        }
         // That is an element of the page.
         let address = Some(address).filter(|a| !a.trim().is_empty() && !a.trim().starts_with('#'))?;
         let url = cx.world.resolve(node, &address)?;
@@ -247,6 +277,13 @@ pub fn image_changed(cx: &mut Cx, node: NodeId) {
     {
         let cause = super::policy::cause(cx, None);
         return ask(cx, node, source, cause, !is_lazy(cx, node));
+    }
+    if super::is_use(cx, node)
+        && crate::svg::animated::address(cx, node).is_some_and(|address| is_refused(&address))
+    {
+        window.loads.wait(node, What::Refused);
+        cx.world.embedder.wake_after(std::time::Duration::ZERO);
+        return;
     }
     // Whether that is a valid address shows later.
     if image_source(cx, node).is_some() || mutation::attr(cx, node, "src").is_some() {
@@ -513,6 +550,7 @@ pub fn progress(cx: &mut Cx) {
                 Picture::Loaded(..) => Some(true),
             },
             What::Planned(..) => None,
+            What::Refused => Some(false),
             What::Module(url) => super::script::module_state(cx, url),
             What::Preload(request) => cx.view_of(node).preload_state(request),
             What::Sheet => cx.view_of(node).sheet_state(node),

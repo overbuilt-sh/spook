@@ -239,10 +239,10 @@ pub fn layer(
                 && y + height <= tile[1] + size[1]
             {
                 items.push(DisplayItem::PushClip { rect, radii: Radii::default() });
-                picture.draw(tile, items);
+                picture.draw_zoomed(tile, zoom, items);
                 items.push(DisplayItem::Pop);
             } else {
-                picture.draw([0.0, 0.0, size[0], size[1]], &mut drawing);
+                picture.draw_zoomed([0.0, 0.0, size[0], size[1]], zoom, &mut drawing);
                 items.push(DisplayItem::Drawing { items: drawing.into(), rect, tiling });
             }
         }

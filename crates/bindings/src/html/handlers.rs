@@ -199,9 +199,20 @@ fn target(cx: &Cx, kind: &str) -> Option<Rc<Platform>> {
     Some(platform)
 }
 
+/// The type of the events that a handler gets.
+fn event_of(kind: &str) -> &str {
+    match kind {
+        "webkitanimationend" => "webkitAnimationEnd",
+        "webkitanimationiteration" => "webkitAnimationIteration",
+        "webkitanimationstart" => "webkitAnimationStart",
+        "webkittransitionend" => "webkitTransitionEnd",
+        _ => smil::event_of(kind),
+    }
+}
+
 pub fn get(cx: &mut Cx, kind: &str) -> JsResult {
     let Some(platform) = target(cx, kind) else { return Ok(Value::Null) };
-    let kind = smil::event_of(kind);
+    let kind = event_of(kind);
     let listener = platform.listeners.borrow().iter().find(|l| l.handler && *l.kind == *kind).cloned();
     let Some(listener) = listener else { return Ok(Value::Null) };
     Ok(callback(cx, &listener, cx.this))
@@ -211,7 +222,7 @@ pub fn set(cx: &mut Cx, kind: &str) -> JsResult {
     let value = cx.arg(0);
     let callback = if value.is_object() { value } else { Value::Null };
     if let Some(platform) = target(cx, kind) {
-        install(&cx.world, &platform, smil::event_of(kind), callback, None);
+        install(&cx.world, &platform, event_of(kind), callback, None);
     }
     Ok(Value::Undefined)
 }
@@ -241,7 +252,7 @@ fn set_source(cx: &Cx, kind: &str, source: Option<&str>) {
     if let Some(platform) = target(cx, kind) {
         let is_window = platform.node.is_none();
         if is_window || is_known(kind, GLOBAL_HANDLERS) || is_known(kind, smil::HANDLERS) {
-            install(&cx.world, &platform, smil::event_of(kind), Value::Null, source);
+            install(&cx.world, &platform, event_of(kind), Value::Null, source);
         }
     }
 }
@@ -318,7 +329,7 @@ fn compile(cx: &mut Cx, listener: &Listener, element: Value, node: Option<NodeId
     let names = ["a", "b", "c"];
     let scopes: String = (0..around.len()).map(|i| format!("with ({}$) ", names[i])).collect();
     let arguments: Vec<String> = (0..around.len()).map(|i| format!("{}$", names[i])).collect();
-    let kind = &listener.kind;
+    let kind = listener.kind.to_ascii_lowercase();
     let text = format!(
         "(function ({}) {{ {scopes}return function on{kind}({parameters}) {{\n{source}\n}} }})",
         arguments.join(", ")

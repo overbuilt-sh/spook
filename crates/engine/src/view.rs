@@ -355,8 +355,19 @@ impl View {
         }
         // What is in `srcdoc` is still relative to what is around it.
         if url.scheme() != "about" {
-            *self.url.borrow_mut() = Some(url);
+            let before = self.url.replace(Some(url.clone()));
+            // It can say which part of a drawing shows.
+            if before.is_some_and(|before| before.fragment() != url.fragment()) && self.is_drawing() {
+                self.frame.take();
+            }
         }
+    }
+
+    /// Whether the document is one of SVG.
+    fn is_drawing(&self) -> bool {
+        let document = self.document.borrow();
+        let is_svg = |node| document.element(node).is_some_and(|e| e.namespace == Namespace::Svg);
+        document.children(document.root()).any(is_svg)
     }
 
     /// Whose cache and connections the document uses.
@@ -1226,6 +1237,7 @@ impl View {
             kind: Kind::Page,
             highlights: self.highlights.borrow().clone(),
             address: url.as_ref().and_then(|url| url.as_str().split('#').next()),
+            fragment: url.as_ref().and_then(|url| url.fragment()),
         };
         run(&Scene::new(document, detached.unwrap_or(styles.map()), &self.fonts, &host), &find)
     }
