@@ -175,7 +175,7 @@ impl Link {
 
     fn hear(self: &Arc<Self>, tell: Tell, body: Vec<u8>) {
         match tell {
-            Tell::Hello { .. } | Tell::Part(_) | Tell::Answer(..) => {}
+            Tell::Hello { .. } | Tell::Part(_) | Tell::Answer(..) | Tell::CookiesChanged => {}
             Tell::Start { id, mut response, is_file } => {
                 let Some(load) = self.load_side(id) else {
                     if is_file {
@@ -242,11 +242,6 @@ impl Link {
                 if let Some(stream) = stream {
                     (lock(&stream).0)(*load);
                 }
-            }
-            Tell::CookiesChanged => {
-                let mut watchers = std::mem::take(&mut *lock(&self.watchers));
-                watchers.retain(|watcher| watcher());
-                lock(&self.watchers).extend(watchers);
             }
         }
     }
@@ -358,6 +353,15 @@ fn read(link: &Weak<Link>, receiver: &mut Receiver, events: &Events) -> spook_ip
                 if let Some(waiting) = waiting {
                     // Whoever asked waits, so this arrives.
                     let _ = waiting.send((answer, body, handles));
+                }
+            }
+            // Before the answers after it, so that who changed a cookie finds that
+            // there is news. Watchers have no questions, as with cookies here.
+            Tell::CookiesChanged => {
+                if let Some(link) = link.upgrade() {
+                    let mut watchers = std::mem::take(&mut *lock(&link.watchers));
+                    watchers.retain(|watcher| watcher());
+                    lock(&link.watchers).extend(watchers);
                 }
             }
             // The other thread ends after this one.

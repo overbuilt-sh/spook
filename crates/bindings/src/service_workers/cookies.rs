@@ -31,6 +31,9 @@ pub struct Watch {
     is_on: AtomicBool,
     /// Whether changes were not looked at yet.
     has_news: AtomicBool,
+    /// Whether someone looks at them. That takes a while if the cookies are in
+    /// another process.
+    is_looking: AtomicBool,
     /// How many of them were. Whoever looks at them holds this, so that workers
     /// hear of them in their order.
     seen: Mutex<u64>,
@@ -38,7 +41,8 @@ pub struct Watch {
 
 impl Watch {
     pub fn has_news(&self) -> bool {
-        self.has_news.load(Ordering::Acquire)
+        // In this order, as one begins before the other ends.
+        self.has_news.load(Ordering::Acquire) || self.is_looking.load(Ordering::Acquire)
     }
 }
 
@@ -68,6 +72,7 @@ impl ServiceWorkers {
 
     /// <https://cookiestore.spec.whatwg.org/#process-cookie-changes>
     fn cookies_changed(self: &Arc<Self>, cookies: &dyn ScriptCookies, seen: &mut u64) {
+        self.cookies.is_looking.store(true, Ordering::Release);
         self.cookies.has_news.store(false, Ordering::Release);
         let wanted = self.inside().wanted_cookies();
         let whose: Vec<_> = wanted.iter().map(|wanted| wanted.whose.clone()).collect();
@@ -85,6 +90,7 @@ impl ServiceWorkers {
                     });
                 }
             }
+            self.cookies.is_looking.store(false, Ordering::Release);
             // Pages may have waited to know whether anything comes of this.
             inside.clients.values().for_each(|reach| reach.post.call());
         });

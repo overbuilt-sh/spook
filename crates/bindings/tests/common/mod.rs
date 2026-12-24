@@ -6,19 +6,46 @@ use spook_bindings::{
 };
 use spook_dom::{Document, NodeId};
 use spook_js::{Limits, Vm};
-use spook_net::{Client, Place, ScriptCookies, Socket, TellSocket};
+use spook_net::{Changed, Client, Cookies, Place, ScriptCookie, ScriptCookies, Socket, TellSocket};
 use spook_storage::Stores;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use url::Url;
 
 /// What there is on the network, by address, with its type, and what scripts
 /// asked for. Only sockets lead to real servers, with these cookies.
 #[derive(Clone, Default)]
-pub struct Resources(Arc<Mutex<HashMap<String, (String, String)>>>, pub Arc<Mutex<Vec<Request>>>, pub Client);
+pub struct Resources(
+    Arc<Mutex<HashMap<String, (String, String)>>>,
+    pub Arc<Mutex<Vec<Request>>>,
+    pub Client,
+    Arc<OnceLock<Arc<Far>>>,
+);
+
+/// Cookies in another process, where it takes a while to ask what changed.
+struct Far(Arc<Cookies>);
+
+impl ScriptCookies for Far {
+    fn text(&self, url: &Url, place: &Place) -> String {
+        self.0.text(url, place)
+    }
+    fn list(&self, url: &Url, place: &Place) -> Vec<ScriptCookie> {
+        ScriptCookies::list(&*self.0, url, place)
+    }
+    fn set(&self, url: &Url, place: &Place, text: &str) -> bool {
+        ScriptCookies::set(&*self.0, url, place, text)
+    }
+    fn changes(&self, whose: &[(Url, Place)], seen: &mut u64) -> Vec<Changed> {
+        std::thread::sleep(Duration::from_millis(5));
+        ScriptCookies::changes(&*self.0, whose, seen)
+    }
+    fn watch(&self, watcher: Box<dyn Fn() -> bool + Send>) {
+        ScriptCookies::watch(&*self.0, watcher);
+    }
+}
 
 impl Loader for Resources {
     fn load(&self, request: Request, done: Box<dyn FnOnce(Result<Response, String>) + Send>) {
@@ -26,7 +53,7 @@ impl Loader for Resources {
         done(Ok(self.answer(&request)));
     }
     fn cookies(&self) -> Arc<dyn ScriptCookies> {
-        self.2.cookies.clone()
+        self.3.get_or_init(|| Arc::new(Far(self.2.cookies.clone()))).clone()
     }
     fn open_socket(
         &self,
@@ -162,7 +189,7 @@ impl Embedder for Host {
         Place::top(&Url::parse("https://example.org/dir/page.html").unwrap())
     }
     fn cookies(&self) -> Arc<dyn ScriptCookies> {
-        self.resources.2.cookies.clone()
+        self.resources.cookies()
     }
     fn stores(&self) -> Arc<Stores> {
         self.stores.clone()
