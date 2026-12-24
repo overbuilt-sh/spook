@@ -180,6 +180,48 @@ pub fn with_signs(tokens: &[Token], result: &dyn Fn(&Length) -> f32) -> Option<V
     replace_signs(tokens, result, 0)
 }
 
+const MATH: [&str; 22] = [
+    "calc",
+    "-webkit-calc",
+    "min",
+    "max",
+    "clamp",
+    "hypot",
+    "abs",
+    "sign",
+    "round",
+    "mod",
+    "rem",
+    "sqrt",
+    "pow",
+    "exp",
+    "log",
+    "sin",
+    "cos",
+    "tan",
+    "asin",
+    "acos",
+];
+
+/// Whether there is a `sign()` of a percentage where only lengths can be parts
+/// of something: in functions other than those for math, or anywhere if `all`.
+pub fn has_loose_sign(tokens: &[Token], all: bool) -> bool {
+    let mut cursor = Cursor::new(tokens);
+    while let Some(token) = cursor.next() {
+        let Token::Function(name) = token else { continue };
+        let name = name.to_ascii_lowercase();
+        let body = cursor.block(&Token::CloseParen).tokens();
+        let is_loose = match &*name {
+            "sign" => all && body.iter().any(|token| matches!(token, Token::Percentage(_))),
+            _ => false,
+        };
+        if is_loose || has_loose_sign(body, all || !MATH.contains(&&*name)) {
+            return true;
+        }
+    }
+    false
+}
+
 fn replace_signs(tokens: &[Token], result: &dyn Fn(&Length) -> f32, depth: usize) -> Option<Vec<Token>> {
     if depth > MAX_DEPTH {
         return None;

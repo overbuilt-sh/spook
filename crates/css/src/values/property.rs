@@ -603,6 +603,11 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         && cursor.tokens().iter().any(|t| matches!(t, Token::Function(name) if name == "sign"))
     {
         let mut all = Vec::new();
+        parse_property(name, Cursor::new(&[Token::Percentage(1.0)]), important, &mut all);
+        let takes_parts = !std::mem::take(&mut all).is_empty();
+        if calc::has_loose_sign(cursor.tokens(), !takes_parts) {
+            return;
+        }
         if let Some(tokens) = calc::with_signs(cursor.tokens(), &|_| 1.0)
             && tokens != cursor.tokens()
         {

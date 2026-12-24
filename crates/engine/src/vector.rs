@@ -454,7 +454,20 @@ impl Vector {
             return;
         }
         self.is_shown.set(true);
-        let index = self.style([300.0, 150.0]);
+        let size = [300.0, 150.0];
+        let mut index = self.style(size);
+        let target = fragment.and_then(|id| {
+            let styled = &self.styled.borrow()[index];
+            // Few have rules for it, and all others can keep their styles.
+            let target = |scene: &Scene| scene.target(self.root, &format!("#{id}"));
+            styled.styles.uses_target().then(|| self.with_scene(styled, None, target))
+        });
+        let known = self.document.borrow().interaction();
+        if let Some(target) = target.filter(|target| known.target != *target) {
+            self.document.borrow_mut().set_interaction(Interaction { target, ..known });
+            self.styled.borrow_mut().clear();
+            index = self.style(size);
+        }
         self.with_scene(&self.styled.borrow()[index], Some(outer), |scene| {
             let node = match fragment {
                 Some(id) => scene.target(self.root, &format!("#{id}")),

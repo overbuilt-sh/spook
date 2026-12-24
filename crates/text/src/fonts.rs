@@ -461,8 +461,10 @@ impl Cache {
             let Some(face) = self.get(*id) else { continue };
             let metrics = placed_metrics(face, request);
             let [above, below] = &mut shaped.fallback;
-            *above = above.max(metrics.ascent + metrics.line_gap / 2.0);
-            *below = below.max(metrics.descent + metrics.line_gap / 2.0);
+            let half = metrics.line_gap / 2.0;
+            let half = if metrics.ascent.fract() == 0.0 { half.floor() } else { half };
+            *above = above.max(metrics.ascent + half);
+            *below = below.max(metrics.descent + metrics.line_gap - half);
         }
         for step in 0..runs.len() {
             // Glyphs go from left to right, wherever the text starts.
@@ -532,8 +534,12 @@ fn placed_metrics(face: &Face, request: &FontRequest) -> FontMetrics {
     let exact = exact_metrics(face, request);
     let mut metrics = metrics(face, request.size);
     // As other browsers do, so that lines start at whole pixels. Tiny text
-    // would change too much.
-    if metrics.ascent >= 3.0 && metrics.ascent + metrics.descent >= 2.0 {
+    // would change too much, and what the page asks for it gets.
+    let is_given = |rule: &FontFace| rule.ascent.or(rule.descent).or(rule.line_gap).is_some();
+    if !face.rule.as_deref().is_some_and(is_given)
+        && metrics.ascent >= 3.0
+        && metrics.ascent + metrics.descent >= 2.0
+    {
         for length in [&mut metrics.ascent, &mut metrics.descent, &mut metrics.line_gap] {
             *length = length.round();
         }

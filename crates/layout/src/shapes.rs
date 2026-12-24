@@ -4,7 +4,7 @@ use crate::fragment::{Fragment, FragmentContent};
 use crate::outlines::{flatten, of_shape};
 use crate::turn::{turn, turn_size};
 use crate::{Drawing, FlowPicture, Rect};
-use spook_css::shape::{BasicShape, ShapeBox};
+use spook_css::shape::ShapeBox;
 use spook_css::{Edges, WritingMode};
 use std::f32::consts::FRAC_PI_2;
 
@@ -14,8 +14,8 @@ pub struct Outline {
     edges: Edging,
     /// How far text stays away.
     margin: f32,
-    /// Whether this is only known to about a pixel, as with pictures and the
-    /// lines that stand in for curves. Its reach is in whole pixels then.
+    /// Whether this is only known to about a pixel, as with pictures. Its reach
+    /// is in whole pixels then.
     is_rough: bool,
 }
 
@@ -138,8 +138,7 @@ impl Outline {
                     let mut lines = flatten(&of_shape(shape, size)?.0);
                     lines.iter_mut().flatten().for_each(shift);
                     lines.retain(|[from, to]| from != to);
-                    let is_rough = away > 0.0 || !matches!(shape, BasicShape::Polygon { .. });
-                    return Some(Self { edges: Edging::Lines(lines), margin: away, is_rough });
+                    return Some(Self { edges: Edging::Lines(lines), margin: away, is_rough: away > 0.0 });
                 }
             },
         };

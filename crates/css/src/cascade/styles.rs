@@ -687,6 +687,11 @@ impl Styles {
 
     // What changes mean.
 
+    /// Whether rules have `:target`.
+    pub fn uses_target(&self) -> bool {
+        self.uses(Feature::State(State::Target))
+    }
+
     fn uses(&self, feature: Feature) -> bool {
         self.engine.as_ref().is_some_and(|engine| engine.dependencies.contains(feature))
     }
