@@ -764,7 +764,7 @@ fn exported<'a>(host: Option<&'a Element>, names: &[&str]) -> Vec<&'a str> {
     mappings.filter_map(name).collect()
 }
 
-pub(super) const PARTS: [PseudoElement; 6] = [
+pub const PARTS: [PseudoElement; 6] = [
     PseudoElement::Before,
     PseudoElement::After,
     PseudoElement::Marker,

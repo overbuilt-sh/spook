@@ -142,6 +142,10 @@ pub struct World {
     pub is_styling: Cell<bool>,
     /// Whether any listener so far can keep the wheel from scrolling.
     blocks_wheel: Cell<bool>,
+    /// Whether anything listens for events of animations from styles.
+    pub hears_styles: Cell<bool>,
+    /// The time of the last frame, which all in it agree on.
+    frame_time: Cell<Instant>,
     pub ranges: RefCell<Vec<Weak<LiveRange>>>,
     pub slot_signals: Signals,
     pub iterators_over: RefCell<Vec<Weak<crate::dom::traversal::NodeIterator>>>,
@@ -271,6 +275,8 @@ impl World {
             patience: Cell::default(),
             stops: Cell::new(0),
             blocks_wheel: Cell::new(false),
+            hears_styles: Cell::new(false),
+            frame_time: Cell::new(Instant::now()),
             observers: Observers::default(),
             is_styling: Cell::new(false),
             ranges: RefCell::default(),
@@ -718,6 +724,11 @@ impl World {
 
     // Running scripts.
 
+    /// When the last frame was.
+    pub fn frame_time(&self) -> Instant {
+        self.frame_time.get()
+    }
+
     /// Whether the page had to be stopped too often.
     pub fn is_stopped(&self) -> bool {
         self.stops.get() >= MAX_STOPS
@@ -973,9 +984,28 @@ impl World {
         if self.is_stopped() {
             return;
         }
+        let frame = Instant::now();
+        self.frame_time.set(frame);
         for window in self.open_windows() {
             if window.has_view_changed() {
                 self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::cssom::media::view_changed);
+            }
+        }
+        for window in self.open_windows() {
+            let now = window.timeline.time_of(frame);
+            let is_moving = |animations: &RefCell<spook_animation::Animations>| {
+                let is_empty = animations.borrow().is_empty();
+                if is_empty {
+                    // Only the time goes on.
+                    window.view.animate(now);
+                }
+                !is_empty
+            };
+            let has_any = window.view.animations().is_some_and(is_moving);
+            if has_any || crate::animations::wants_frame(&window) {
+                self.run_for(vm, Some(&Rc::downgrade(&window)), &[], |cx| {
+                    crate::animations::run_frame(cx, now);
+                });
             }
         }
         if self.document.borrow().has_animations() {
@@ -996,6 +1026,9 @@ impl World {
     pub fn note_listener(&self, kind: &str, passive: Option<bool>) {
         if matches!(kind, "wheel" | "mousewheel") && passive != Some(true) {
             self.blocks_wheel.set(true);
+        }
+        if crate::animations::is_about_styles(kind) {
+            self.hears_styles.set(true);
         }
     }
 

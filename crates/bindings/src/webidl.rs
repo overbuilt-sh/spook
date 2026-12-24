@@ -115,6 +115,8 @@ pub enum Field {
     Bool,
     Long(i32),
     Double(f64),
+    /// A number or null.
+    Time,
     Str(&'static str),
     /// One of these words, the first if none is given.
     OneOf(&'static [&'static str]),

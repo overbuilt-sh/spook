@@ -133,7 +133,7 @@ pub enum State {
 }
 
 /// Parts of an element that have a style of their own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PseudoElement {
     Before,
     After,

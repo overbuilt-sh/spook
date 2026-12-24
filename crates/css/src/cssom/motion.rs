@@ -1,6 +1,6 @@
 //! Animations and transitions as text.
 
-use super::{list, number, quoted, write_ident};
+use super::{declarations_for, list, number, quoted, write_ident};
 use crate::values::easing::{Easing, Jump};
 use crate::values::motion::{
     BEHAVIORS, COMPOSITES, DIRECTIONS, FILLS, MotionPart, MotionStyle, MotionValues, STATES, TIMELINES,
@@ -85,7 +85,7 @@ pub fn text(part: MotionPart, values: &MotionValues) -> String {
 
 /// The value of `animation` or `transition`, which says nothing that would be so
 /// anyway. Empty if the lists do not go together.
-pub fn shorthand(style: &MotionStyle, parts: &[MotionPart]) -> String {
+pub fn shorthand_text(style: &MotionStyle, parts: &[MotionPart]) -> String {
     let usual = MotionStyle::default();
     let is_transition = parts.contains(&MotionPart::TransitionProperty);
     let count = if is_transition { style.targets.len() } else { style.names.len() };
@@ -123,6 +123,62 @@ pub fn shorthand(style: &MotionStyle, parts: &[MotionPart]) -> String {
     list(items, |words| if words.is_empty() { nothing.to_owned() } else { words.join(" ") })
 }
 
+/// The properties that `animation` or `transition` sets.
+pub fn part_names(shorthand: &str) -> Option<&'static [&'static str]> {
+    match shorthand {
+        "animation" => Some(&[
+            "animation-duration",
+            "animation-timing-function",
+            "animation-delay",
+            "animation-iteration-count",
+            "animation-direction",
+            "animation-fill-mode",
+            "animation-play-state",
+            "animation-name",
+            "animation-composition",
+            "animation-timeline",
+        ]),
+        "transition" => Some(&[
+            "transition-property",
+            "transition-duration",
+            "transition-timing-function",
+            "transition-delay",
+            "transition-behavior",
+        ]),
+        _ => None,
+    }
+}
+
+fn read(name: &str, value: &str) -> MotionStyle {
+    let mut style = MotionStyle::default();
+    for declaration in declarations_for(name, value) {
+        if let (Longhand::Motion(part), Value::Motion(values)) = (declaration.property, &declaration.value) {
+            style.set(part, values);
+        }
+    }
+    style
+}
+
+/// What the value of a shorthand means for one of the properties that it sets.
+pub fn part(shorthand: &str, value: &str, name: &str) -> Option<String> {
+    let part = MotionPart::from_name(name)?;
+    Some(text(part, &read(shorthand, value).get(part)))
+}
+
+/// The value of a shorthand that sets properties to these values, if there is
+/// one.
+pub fn join(shorthand: &str, values: &[String]) -> Option<String> {
+    let names = part_names(shorthand)?;
+    let mut style = MotionStyle::default();
+    let mut parts = Vec::new();
+    for (name, value) in names.iter().zip(values) {
+        let part = MotionPart::from_name(name)?;
+        style.set(part, &read(name, value).get(part));
+        parts.push(part);
+    }
+    Some(shorthand_text(&style, &parts)).filter(|text| !text.is_empty())
+}
+
 /// A value as it was written, given what it sets. Longhands keep their units.
 pub fn specified(name: &str, written: String, declarations: &[Declaration]) -> String {
     let mut style = MotionStyle::default();
@@ -136,7 +192,7 @@ pub fn specified(name: &str, written: String, declarations: &[Declaration]) -> S
         parts.push(part);
     }
     match (name, &parts[..]) {
-        ("animation" | "transition", _) => shorthand(&style, &parts),
+        ("animation" | "transition", _) => shorthand_text(&style, &parts),
         (
             _,
             [
@@ -154,8 +210,8 @@ pub fn specified(name: &str, written: String, declarations: &[Declaration]) -> S
 /// The computed value of a property that is named without `-webkit-`.
 pub fn computed(style: &MotionStyle, name: &str) -> Option<String> {
     match name {
-        "animation" => return Some(shorthand(style, &MotionPart::ANIMATION)),
-        "transition" => return Some(shorthand(style, &MotionPart::TRANSITION)),
+        "animation" => return Some(shorthand_text(style, &MotionPart::ANIMATION)),
+        "transition" => return Some(shorthand_text(style, &MotionPart::TRANSITION)),
         _ => {}
     }
     let part = MotionPart::from_name(name)?;

@@ -222,7 +222,7 @@ const COMPUTED: &[&str] = &[
 ];
 
 /// The property that an attribute such as `backgroundColor` is for.
-fn property_for(key: &str) -> Option<String> {
+pub fn property_for(key: &str) -> Option<String> {
     let name = match key {
         "cssFloat" => "float".to_owned(),
         _ if key.starts_with("--") => return None,
@@ -349,6 +349,21 @@ impl Declaration {
             cx.world.is_styling.set(outer);
         }
     }
+}
+
+/// Sets some properties in the `style` attribute of an element at once.
+pub fn set_inline(cx: &mut Cx, element: Value, values: &[(String, String)]) -> JsResult<()> {
+    let style = Declaration { element, computed: None };
+    let (mut list, old) = (style.list(cx), style.list(cx));
+    for (name, value) in values {
+        let new = DeclarationText { name: name.clone(), value: value.clone(), important: false };
+        remove_declaration(&mut list, name);
+        list.push(new);
+    }
+    if list != old {
+        style.write(cx, &list);
+    }
+    Ok(())
 }
 
 fn name_argument(cx: &mut Cx) -> JsResult<String> {

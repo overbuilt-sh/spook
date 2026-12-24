@@ -9,7 +9,9 @@ use crate::html::tabs::Tab;
 use crate::post::Post;
 use crate::service_workers::ServiceWorkers;
 pub use crate::svg::Side;
+use spook_animation::{Animations, Handle, Target};
 use spook_css::font::FontFace;
+use spook_css::{ComputedStyle, Declaration};
 use spook_dom::{Element, Namespace, NodeId};
 use spook_net::policies::Cause;
 pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
@@ -19,6 +21,7 @@ pub use spook_net::{
 use spook_net::{Client, Control, Cookies, Event, EventStream, Load, Loading, Place, StreamNews};
 use spook_storage::Stores;
 use spook_text::OutlineCommand;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -508,6 +511,32 @@ pub trait Embedder {
 
     /// Applies style sheets to a tree after those of its elements.
     fn adopt_sheets(&self, _root: NodeId, _sheets: Vec<std::rc::Rc<crate::ScriptSheet>>) {}
+
+    // Animations.
+
+    /// Brings styles up to date, along with the animations that they ask for.
+    fn settle_styles(&self) {}
+
+    /// The animations of the document, if it can have any.
+    fn animations(&self) -> Option<&RefCell<Animations>> {
+        None
+    }
+
+    /// The style of an element or of a part of it with more declarations, but
+    /// without what animates it.
+    fn style_with(&self, _target: Target, _more: &[Declaration]) -> Option<Rc<ComputedStyle>> {
+        None
+    }
+
+    /// The style of an element with an animation and those that it is on top of.
+    fn style_up_to(&self, _node: NodeId, _animation: &Handle) -> Option<Rc<ComputedStyle>> {
+        None
+    }
+
+    /// Moves them to the time of another frame, and tells what happened.
+    fn animate(&self, _now: f64) -> Vec<spook_animation::Event> {
+        Vec::new()
+    }
 
     // Layout. Asking brings it up to date.
 

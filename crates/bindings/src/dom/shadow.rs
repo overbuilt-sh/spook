@@ -35,6 +35,7 @@ pub const SHADOW_ROOT: Interface = interface("ShadowRoot")
         Method("elementFromPoint", 2, crate::cssom::view::element_from_point),
         Method("elementsFromPoint", 2, crate::cssom::view::elements_from_point),
         Get("styleSheets", sheets::sheet_list),
+        Method("getAnimations", 0, crate::animations::all_in_tree),
         Attr("adoptedStyleSheets", sheets::adopted, sheets::set_adopted),
         Handler("onslotchange"),
     ])

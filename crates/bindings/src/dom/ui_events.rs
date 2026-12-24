@@ -3,7 +3,7 @@
 //! and the events of HTML.
 
 use super::events::{Event, event};
-use crate::webidl::Field::{Any, Bool, Double, Long, Object, OneOf, Required, Str};
+use crate::webidl::Field::{Any, Bool, Double, Long, Object, OneOf, Required, Str, Time};
 use crate::webidl::Member::{self, Const, Field, Get, Method};
 use crate::webidl::{Cx, Interface};
 use spook_js::{JsResult, Value};
@@ -373,6 +373,9 @@ pub const TRANSITION_EVENT: Interface = event(
         Field("animation", Object),
     ],
 );
+
+pub const PLAYBACK_EVENT: Interface =
+    event("AnimationPlaybackEvent", &[Field("currentTime", Time), Field("timelineTime", Time)]);
 
 pub const MEDIA_QUERY_EVENT: Interface =
     event("MediaQueryListEvent", &[Field("media", Str("")), Field("matches", Bool)]);

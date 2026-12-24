@@ -564,7 +564,19 @@ impl Page {
         }
         let stamp = self.shown.stamp();
         let Shown { id, scripts, view, last_frame, .. } = &mut self.shown;
-        let Some(Scripts { vm, world }) = scripts else { return };
+        let Some(Scripts { vm, world }) = scripts else {
+            view.play_alone();
+            if let Some(next) = view.next_motion() {
+                view.wake_at(next);
+            }
+            return;
+        };
+        if world.is_stopped() {
+            view.play_alone();
+        }
+        if let Some(next) = view.next_motion() {
+            view.wake_at(next);
+        }
         while let Some((id, result)) = view.answer() {
             view.clear_as_asked();
             measure(Stage::Script, || world.respond(vm, id, result));
@@ -580,7 +592,12 @@ impl Page {
         }
         view.is_parsing.set(world.is_parsing());
         let is_new = last_frame.as_ref().is_none_or(|(_, last)| *last != stamp);
-        if view.wants_frame.get() || world.wants_frame() || view.has_news() || is_new {
+        if view.wants_frame.get()
+            || world.wants_frame()
+            || view.has_news()
+            || is_new
+            || view.next_motion().is_some_and(|next| next <= Instant::now())
+        {
             let now = Instant::now();
             let next = last_frame.as_ref().map_or(now, |(time, _)| *time + FRAME);
             if next > now {
@@ -589,6 +606,7 @@ impl Page {
             }
             view.wants_frame.set(false);
             measure(Stage::Script, || world.run_frame(vm));
+            view.start_motion(world.is_complete());
             *last_frame = Some((now, (*id, view.stamp())));
             if world.wants_frame() {
                 view.wake_at(now + FRAME);

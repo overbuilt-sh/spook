@@ -446,6 +446,8 @@ pub const DOCUMENT: Interface = interface("Document")
             })
         }),
         Get("fonts", fonts::of_document),
+        Get("timeline", crate::animations::timeline),
+        Method("getAnimations", 0, crate::animations::all_in_tree),
         Get("styleSheets", sheets::sheet_list),
         Attr("adoptedStyleSheets", sheets::adopted, sheets::set_adopted),
         Get("images", |cx| elements(cx, "images", |e| e.is_html("img"))),

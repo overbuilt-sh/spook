@@ -24,6 +24,7 @@ spook-storage = { path = "crates/storage" }
 spook-net = { path = "crates/net" }
 spook-js = { path = "crates/js" }
 spook-wasm = { path = "crates/wasm" }
+spook-animation = { path = "crates/animation" }
 spook-bindings = { path = "crates/bindings" }
 spook-engine = { path = "crates/engine" }
 

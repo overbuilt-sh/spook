@@ -4,6 +4,7 @@
 //! that [`webidl`] installs. How objects and nodes keep each other alive is
 //! described in docs/decisions/0005-script-objects.md.
 
+mod animations;
 mod caches;
 mod crypto;
 mod cssom;
@@ -284,6 +285,14 @@ const MAIN: &[&Interface] = &[
     &workers::WORKER_LOCATION,
     &workers::WORKER_NAVIGATOR,
     &cssom::declaration::STYLE_DECLARATION,
+    &animations::TIMELINE,
+    &animations::DOCUMENT_TIMELINE,
+    &animations::effect::EFFECT,
+    &animations::effect::KEYFRAME_EFFECT,
+    &animations::player::ANIMATION,
+    &animations::player::CSS_ANIMATION,
+    &animations::player::CSS_TRANSITION,
+    &dom::ui_events::PLAYBACK_EVENT,
     &cssom::fonts::FONT_FACE,
     &cssom::fonts::FONT_FACE_SET,
     &dom::ui_events::FONTS_EVENT,

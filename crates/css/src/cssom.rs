@@ -11,6 +11,7 @@ mod shapes;
 mod sums;
 mod transforms;
 
+pub use motion::easing as easing_text;
 pub use parts::{find_sided, join_sides, part_names, remove_declaration, side_names};
 pub use rules::{
     ImportText, PAGED, RuleKind, RuleText, SCOPED, import_text, inner_rule_text, keyframe_selector_text,
@@ -104,6 +105,25 @@ pub fn value_text(name: &str, value: &str) -> Option<String> {
     if all.is_empty() { checked(name, Cursor::new(&tokens)) } else { None }
 }
 
+/// Reads a number or a percentage, as a part of one, that says nothing about
+/// any element.
+pub fn share(text: &str) -> Option<f64> {
+    let tokens = tokenize(text);
+    let mut cursor = Cursor::new(&tokens);
+    cursor.trim();
+    let share = crate::values::calc::share(&mut cursor)?;
+    cursor.is_empty().then_some(f64::from(share))
+}
+
+/// What a value sets, or nothing if it is not valid.
+pub fn declarations_for(name: &str, value: &str) -> Vec<Declaration> {
+    let mut declarations = Vec::new();
+    if value_text(name, value).is_some() {
+        parse_property(name, Cursor::new(&tokenize(value)), false, &mut declarations);
+    }
+    declarations
+}
+
 /// The style of text that a `font` value asks for, or `None` if it is not
 /// valid: <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-font>
 pub fn font_style(font: &str, units: FontUnits) -> Option<ComputedStyle> {
@@ -119,6 +139,16 @@ pub fn font_style(font: &str, units: FontUnits) -> Option<ComputedStyle> {
     let all: Vec<_> = declarations.iter().collect();
     let none = Substitutions::default();
     Some(ComputedStyle::compute(&all, &parent, Some(&parent), viewport, &none, units, None))
+}
+
+/// What declarations make of an element that is nowhere.
+pub fn lone_style(declarations: &[Declaration]) -> ComputedStyle {
+    let parent = ComputedStyle::default();
+    let all: Vec<_> = declarations.iter().collect();
+    let none = Substitutions::default();
+    // Without a font this is what characters measure.
+    let units = |font: &crate::cascade::FontRequest, _| font.size / 2.0;
+    ComputedStyle::compute(&all, &parent, Some(&parent), Viewport::screen(0.0, 0.0), &none, &units, None)
 }
 
 fn checked(name: &str, mut value: Cursor) -> Option<String> {

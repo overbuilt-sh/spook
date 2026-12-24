@@ -1,0 +1,519 @@
+//! `Animation`: <https://drafts.csswg.org/web-animations/#the-animation-interface>
+
+use super::effect::{self, Effect};
+use super::{Line, Told, home, own_timeline, with};
+use crate::embedder::Embedder;
+use crate::streams::queue_microtask;
+use crate::webidl::Member::{AsyncGet, Attr, Get, Handler, Method};
+use crate::webidl::{Cx, Interface, State, interface};
+use spook_animation::{Animation, Content, Fault, Handle, News, PlayState, Source, Timing};
+use spook_js::{JsResult, ObjectId, Tracer, Value};
+use std::cell::{Cell, RefCell};
+
+pub struct Player {
+    pub handle: Handle,
+    /// Its effect, or null. `None` if nobody has asked for that of a style yet.
+    pub effect: Cell<Option<Value>>,
+    /// Its timeline, or null. `None` for that of the document.
+    timeline: Cell<Option<Value>>,
+    id: RefCell<String>,
+    /// Promises are only made if someone asks for them.
+    ready: Cell<Option<ObjectId>>,
+    finished: Cell<Option<ObjectId>>,
+    /// Whether scripts know that it is finished.
+    is_told: Cell<bool>,
+}
+
+impl State for Player {
+    fn trace(&self, tracer: &mut Tracer) {
+        [&self.effect, &self.timeline].into_iter().filter_map(Cell::get).for_each(|v| tracer.value(v));
+        [&self.ready, &self.finished].into_iter().filter_map(Cell::get).for_each(|o| tracer.object(o));
+    }
+}
+
+impl Player {
+    pub fn new(handle: Handle) -> Self {
+        let is_told = handle.borrow().is_finished();
+        Self {
+            handle,
+            effect: Cell::new(None),
+            timeline: Cell::new(None),
+            id: RefCell::default(),
+            ready: Cell::new(None),
+            finished: Cell::new(None),
+            is_told: Cell::new(is_told),
+        }
+    }
+
+    /// Whether a style still has a say in it.
+    fn is_styled(&self) -> bool {
+        self.handle.borrow().is_owned
+    }
+}
+
+/// Lets the style that an animation is from say what it has to.
+pub fn settle_styles(cx: &mut Cx, object: Value, player: &Player) {
+    if player.is_styled() {
+        let target = player.handle.borrow().target;
+        home(cx, target).view.settle_styles();
+        let news = player.handle.borrow_mut().take_news();
+        tell(cx, object, news);
+    }
+}
+
+/// Changes an animation, and tells those who wait for that.
+pub fn change(
+    cx: &mut Cx,
+    object: Value,
+    player: &Player,
+    run: impl FnOnce(&mut Animation, f64) -> Result<(), Fault>,
+) -> JsResult<()> {
+    let before = home(cx, player.handle.borrow().target);
+    let (result, now) = with(cx, &before, |all| (all.change(&player.handle, run), all.now()))?;
+    let news = player.handle.borrow_mut().take_news();
+    let window = home(cx, player.handle.borrow().target);
+    if player.handle.borrow().is_alive(now) {
+        window.animations.keep(&player.handle, object);
+    }
+    window.view.wake_for_frame();
+    tell(cx, object, news);
+    let message = match result {
+        Ok(()) => return Ok(()),
+        Err(Fault::Unresolved) => return cx.type_error("The time cannot be taken away"),
+        Err(Fault::Endless) => "The animation has no end",
+        Err(Fault::Inactive) => "The timeline has no time",
+        Err(Fault::Standing) => "The animation does not move",
+    };
+    cx.throw("InvalidStateError", message)
+}
+
+/// Settles the promises of an animation, and plans its events.
+pub fn tell(cx: &mut Cx, object: Value, news: Vec<News>) {
+    let Some(player) = cx.state_of::<Player>(object) else { return };
+    cx.hold(&[object]);
+    for news in news {
+        match news {
+            News::Ready => {
+                if let Some(ready) = player.ready.get() {
+                    cx.vm.settle_promise(ready, Ok(object));
+                }
+            }
+            News::Waits => player.ready.set(None),
+            News::Restarted => {
+                if player.is_told.replace(false) {
+                    player.finished.set(None);
+                }
+            }
+            News::Finished { at_once: true } => finish(cx, object, &player),
+            News::Finished { at_once: false } => queue_microtask(cx, vec![object], |cx, values| {
+                if let Some(player) = cx.state_of::<Player>(values[0])
+                    && now(cx, &player)
+                        .is_ok_and(|now| player.handle.borrow().play_state(now) == PlayState::Finished)
+                {
+                    finish(cx, values[0], &player);
+                }
+            }),
+            News::Canceled { was_pending, .. } => {
+                if was_pending && let Some(ready) = player.ready.take() {
+                    abort(cx, ready);
+                }
+                player.ready.set(None);
+                if let Some(finished) = player.finished.take()
+                    && !player.is_told.get()
+                {
+                    abort(cx, finished);
+                }
+                player.is_told.set(false);
+                let at = now(cx, &player).ok();
+                plan(cx, object, &player, "cancel", at, None);
+            }
+            News::Removed => {
+                let at = now(cx, &player).ok();
+                let current = at.and_then(|now| player.handle.borrow().current_time(now));
+                plan(cx, object, &player, "remove", at, current);
+            }
+        }
+    }
+}
+
+fn abort(cx: &mut Cx, promise: ObjectId) {
+    let error = cx.new_exception("AbortError", "The animation was canceled");
+    cx.vm.set_handled(promise);
+    cx.vm.settle_promise(promise, Err(error));
+}
+
+fn finish(cx: &mut Cx, object: Value, player: &Player) {
+    if player.is_told.replace(true) {
+        return;
+    }
+    if let Some(finished) = player.finished.get() {
+        cx.vm.settle_promise(finished, Ok(object));
+    }
+    let Ok(now) = now(cx, player) else { return };
+    let (current, end) = {
+        let animation = player.handle.borrow();
+        let current = animation.current_time(now);
+        (current, current.and_then(|current| animation.time_of(current)))
+    };
+    plan(cx, object, player, "finish", end.or(Some(now)), current);
+}
+
+/// Sends an event with the next frame.
+fn plan(
+    cx: &mut Cx,
+    animation: Value,
+    player: &Player,
+    kind: &'static str,
+    at: Option<f64>,
+    current: Option<f64>,
+) {
+    let (target, order) = (player.handle.borrow().target, player.handle.borrow().order());
+    let window = home(cx, target);
+    window.animations.waiting.borrow_mut().push(Told { animation, kind, at, current, order });
+    window.view.wake_for_frame();
+}
+
+fn now(cx: &mut Cx, player: &Player) -> JsResult<f64> {
+    let window = home(cx, player.handle.borrow().target);
+    with(cx, &window, |animations| animations.now())
+}
+
+/// What is so about an animation at this moment.
+fn read<T>(cx: &mut Cx, run: impl FnOnce(&Animation, f64) -> T) -> JsResult<T> {
+    let player = cx.state::<Player>()?;
+    settle_styles(cx, cx.this, &player);
+    let now = now(cx, &player)?;
+    Ok(run(&player.handle.borrow(), now))
+}
+
+/// Does something to this animation that its style has no say in from then on.
+fn act(
+    cx: &mut Cx,
+    is_about_playing: bool,
+    run: impl FnOnce(&mut Animation, f64) -> Result<(), Fault>,
+) -> JsResult {
+    let player = cx.state::<Player>()?;
+    settle_styles(cx, cx.this, &player);
+    change(cx, cx.this, &player, |animation, now| {
+        let was_paused = animation.play_state(now) == PlayState::Paused;
+        let result = run(animation, now);
+        let is_paused = animation.play_state(now) == PlayState::Paused;
+        if result.is_ok() && (is_about_playing || was_paused != is_paused) {
+            animation.set_by_script.playing = true;
+        }
+        result
+    })?;
+    Ok(Value::Undefined)
+}
+
+fn time(value: Option<f64>) -> Value {
+    value.map_or(Value::Null, Value::from)
+}
+
+fn nullable_time(cx: &mut Cx) -> JsResult<Option<f64>> {
+    let value = cx.arg(0);
+    if value.is_nullish() { Ok(None) } else { cx.finite(value).map(Some) }
+}
+
+fn effect_of(cx: &mut Cx, player: &Player) -> JsResult {
+    if let Some(effect) = player.effect.get() {
+        return Ok(effect);
+    }
+    let effect = effect::of_style(cx, cx.this, &player.handle)?;
+    player.effect.set(Some(effect));
+    Ok(effect)
+}
+
+/// A new animation with an effect, that does not play yet.
+fn make(cx: &mut Cx, object: Value, effect: Value, timeline: Option<Value>) -> JsResult<()> {
+    let Some(player) = cx.state_of::<Player>(object) else { return Ok(()) };
+    player.effect.set(Some(Value::Null));
+    if let Some(timeline) = timeline {
+        set_timeline(cx, object, &player, timeline)?;
+    }
+    if let Some(state) = cx.state_of::<Effect>(effect) {
+        effect::attach(cx, effect, &state, object)?;
+    }
+    Ok(())
+}
+
+fn blank(cx: &mut Cx) -> JsResult<Player> {
+    let window = cx.window();
+    let handle = with(cx, &window, |all| all.create(None, Timing::default(), Content::None))?;
+    Ok(Player::new(handle))
+}
+
+fn set_timeline(cx: &mut Cx, object: Value, player: &Player, timeline: Value) -> JsResult<()> {
+    let origin = match cx.state_of::<Line>(timeline) {
+        Some(line) => Some(line.origin),
+        None if timeline.is_nullish() => None,
+        None => return cx.type_error("That is not a timeline"),
+    };
+    player.timeline.set(Some(if origin.is_some() { timeline } else { Value::Null }));
+    change(cx, object, player, |animation, now| {
+        animation.set_by_script.timeline = true;
+        animation.set_timeline(origin, now);
+        Ok(())
+    })
+}
+
+/// Writes what an animation does into the `style` of its element:
+/// <https://drafts.csswg.org/web-animations/#dom-animation-commitstyles>
+fn commit(cx: &mut Cx) -> JsResult {
+    let player = cx.state::<Player>()?;
+    let target = player.handle.borrow().target;
+    let mut has_style = false;
+    if let Some((node, None)) = target {
+        let element = cx.wrap(node)?;
+        has_style = ["HTMLElement", "SVGElement", "MathMLElement"].iter().any(|kind| cx.is(element, kind));
+    }
+    let node = match target {
+        Some((node, None)) if has_style => node,
+        _ => return cx.throw("NoModificationAllowedError", "The target has no style attribute"),
+    };
+    let view = cx.view_of(node);
+    let is_shown = |view: &dyn Embedder, node| {
+        view.computed_value(node, None, "display").is_some_and(|display| display != "none")
+    };
+    let mut around = Some(node);
+    while let Some(node) = around {
+        if !is_shown(&*view, node) {
+            return cx.throw("InvalidStateError", "The target is not shown");
+        }
+        let document = cx.world.document.borrow();
+        around = document.flat_parent(node).filter(|parent| document.element(*parent).is_some());
+    }
+    let Some(style) = view.style_up_to(node, &player.handle) else { return Ok(Value::Undefined) };
+    let declarations = player.handle.borrow().declarations();
+    let mut values: Vec<(String, String)> = Vec::new();
+    for name in declarations.iter().filter_map(|declaration| declaration.written_name(&style)) {
+        if let Some(value) =
+            style.value_text(&name).filter(|_| !values.iter().any(|(known, _)| *known == name))
+        {
+            values.push((name, value));
+        }
+    }
+    let element = cx.wrap(node)?;
+    crate::cssom::declaration::set_inline(cx, element, &values)?;
+    Ok(Value::Undefined)
+}
+
+/// `element.animate(keyframes, options)`
+pub fn animate(cx: &mut Cx) -> JsResult {
+    let (this, options) = (cx.this, cx.arg(1));
+    let node = cx.this_node()?;
+    let effect = effect::new(cx, this, cx.arg(0), options)?;
+    let (mut id, mut timeline) = (None, None);
+    if options.as_object().is_some() {
+        let options = cx.to_dict(options)?;
+        id = cx.member_string(options, "id")?;
+        timeline = cx.member(options, "timeline")?;
+    }
+    let player = blank(cx)?;
+    *player.id.borrow_mut() = id.unwrap_or_default();
+    // Both belong to where the element is.
+    let realm = cx.world.window_for(node).map_or(cx.window().realm, |window| window.realm);
+    let effect = cx.in_realm(realm, |cx| cx.create("KeyframeEffect", effect))?;
+    cx.hold(&[effect]);
+    let object = cx.in_realm(realm, |cx| cx.create("Animation", player))?;
+    cx.hold(&[effect, object]);
+    make(cx, object, effect, timeline)?;
+    if let Some(player) = cx.state_of::<Player>(object) {
+        change(cx, object, &player, |animation, now| animation.play(true, now))?;
+    }
+    Ok(object)
+}
+
+pub const ANIMATION: Interface = interface("Animation")
+    .extends("EventTarget")
+    .constructor(0, |cx| {
+        let effect = cx.arg(0);
+        if !effect.is_nullish() && !cx.is(effect, "AnimationEffect") {
+            return cx.type_error("That is not an effect");
+        }
+        let timeline = Some(cx.arg(1)).filter(|timeline| !timeline.is_undefined());
+        let player = blank(cx)?;
+        let object = cx.construct(player)?;
+        cx.hold(&[object]);
+        make(cx, object, effect, timeline)?;
+        Ok(object)
+    })
+    .members(&[
+        Attr(
+            "id",
+            |cx| {
+                let id = cx.state::<Player>()?.id.borrow().clone();
+                cx.new_string(&id)
+            },
+            |cx| {
+                let id = cx.string(0)?;
+                *cx.state::<Player>()?.id.borrow_mut() = id;
+                Ok(Value::Undefined)
+            },
+        ),
+        Attr(
+            "effect",
+            |cx| {
+                let player = cx.state::<Player>()?;
+                effect_of(cx, &player)
+            },
+            |cx| {
+                let (player, effect) = (cx.state::<Player>()?, cx.arg(0));
+                let new = cx.state_of::<Effect>(effect);
+                if new.is_none() && !effect.is_nullish() {
+                    return cx.type_error("That is not an effect");
+                }
+                let old = effect_of(cx, &player)?;
+                if old == effect {
+                    return Ok(Value::Undefined);
+                }
+                if let Some(old) = cx.state_of::<Effect>(old) {
+                    effect::detach(cx, &old)?;
+                }
+                if let Some(new) = new {
+                    effect::attach(cx, effect, &new, cx.this)?;
+                }
+                Ok(Value::Undefined)
+            },
+        ),
+        Attr(
+            "timeline",
+            |cx| {
+                let player = cx.state::<Player>()?;
+                match player.timeline.get() {
+                    Some(timeline) => Ok(timeline),
+                    None if player.handle.borrow().has_timeline() => own_timeline(cx),
+                    None => Ok(Value::Null),
+                }
+            },
+            |cx| {
+                let player = cx.state::<Player>()?;
+                set_timeline(cx, cx.this, &player, cx.arg(0))?;
+                Ok(Value::Undefined)
+            },
+        ),
+        Attr(
+            "startTime",
+            |cx| read(cx, |animation, _| time(animation.start_time())),
+            |cx| {
+                let to = nullable_time(cx)?;
+                act(cx, false, |animation, now| {
+                    animation.set_start_time(to, now);
+                    Ok(())
+                })
+            },
+        ),
+        Attr(
+            "currentTime",
+            |cx| read(cx, |animation, now| time(animation.current_time(now))),
+            |cx| {
+                let to = nullable_time(cx)?;
+                act(cx, false, |animation, now| animation.set_current_time(to, now))
+            },
+        ),
+        Attr(
+            "playbackRate",
+            |cx| read(cx, |animation, _| animation.rate().into()),
+            |cx| {
+                let rate = cx.finite(cx.arg(0))?;
+                act(cx, false, |animation, now| {
+                    animation.set_rate(rate, now);
+                    Ok(())
+                })
+            },
+        ),
+        Get("playState", |cx| {
+            let state = read(cx, Animation::play_state)?;
+            cx.new_string(match state {
+                PlayState::Idle => "idle",
+                PlayState::Running => "running",
+                PlayState::Paused => "paused",
+                PlayState::Finished => "finished",
+            })
+        }),
+        Get("replaceState", |cx| {
+            let state = read(cx, |animation, _| match () {
+                () if animation.is_removed() => "removed",
+                () if animation.persists => "persisted",
+                () => "active",
+            })?;
+            cx.new_string(state)
+        }),
+        Get("pending", |cx| read(cx, |animation, _| animation.is_pending().into())),
+        Get("overallProgress", |cx| {
+            read(cx, |animation, now| {
+                let (end, current) = (animation.end(), animation.current_time(now));
+                let has_effect = !matches!(animation.content, Content::None);
+                time(current.filter(|_| has_effect).map(|current| match end {
+                    0.0 if current < 0.0 => 0.0,
+                    0.0 => 1.0,
+                    _ => (current / end).clamp(0.0, 1.0),
+                }))
+            })
+        }),
+        AsyncGet("ready", |cx| {
+            let player = cx.state::<Player>()?;
+            settle_styles(cx, cx.this, &player);
+            if let Some(ready) = player.ready.get() {
+                return Ok(ready.into());
+            }
+            let ready = cx.vm.new_host_promise();
+            player.ready.set(Some(ready));
+            if !player.handle.borrow().is_pending() {
+                cx.vm.settle_promise(ready, Ok(cx.this));
+            }
+            Ok(ready.into())
+        }),
+        AsyncGet("finished", |cx| {
+            let player = cx.state::<Player>()?;
+            settle_styles(cx, cx.this, &player);
+            if let Some(finished) = player.finished.get() {
+                return Ok(finished.into());
+            }
+            let finished = cx.vm.new_host_promise();
+            player.finished.set(Some(finished));
+            if player.is_told.get() {
+                cx.vm.settle_promise(finished, Ok(cx.this));
+            }
+            Ok(finished.into())
+        }),
+        Handler("onfinish"),
+        Handler("oncancel"),
+        Handler("onremove"),
+        Method("cancel", 0, |cx| {
+            act(cx, false, |animation, now| {
+                animation.cancel(now);
+                Ok(())
+            })
+        }),
+        Method("finish", 0, |cx| act(cx, false, Animation::finish)),
+        Method("play", 0, |cx| act(cx, true, |animation, now| animation.play(true, now))),
+        Method("pause", 0, |cx| act(cx, true, Animation::pause)),
+        Method("reverse", 0, |cx| act(cx, false, Animation::reverse)),
+        Method("updatePlaybackRate", 1, |cx| {
+            let rate = cx.finite(cx.arg(0))?;
+            act(cx, false, |animation, now| {
+                animation.update_rate(rate, now);
+                Ok(())
+            })
+        }),
+        Method("commitStyles", 0, commit),
+        Method("persist", 0, |cx| {
+            act(cx, false, |animation, _| {
+                animation.persist();
+                Ok(())
+            })
+        }),
+    ]);
+
+pub const CSS_ANIMATION: Interface =
+    interface("CSSAnimation").extends("Animation").members(&[Get("animationName", |cx| {
+        let source = cx.state::<Player>()?.handle.borrow().source.clone();
+        cx.new_string(if let Source::Style(name) = &source { name } else { "" })
+    })]);
+
+pub const CSS_TRANSITION: Interface =
+    interface("CSSTransition").extends("Animation").members(&[Get("transitionProperty", |cx| {
+        let name = cx.state::<Player>()?.handle.borrow().transitioned();
+        cx.new_string(&name.unwrap_or_default())
+    })]);

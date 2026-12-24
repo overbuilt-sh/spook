@@ -226,6 +226,7 @@ impl Worker {
             // Shows why a worker crashed.
             .stderr(Stdio::inherit())
             .spawn()
+            .map_err(|error| eprintln!("no worker: {error}"))
             .ok()?;
         let input = process.stdin.take()?;
         let lines = BufReader::new(process.stdout.take()?).lines();

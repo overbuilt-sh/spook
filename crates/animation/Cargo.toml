@@ -1,0 +1,17 @@
+[package]
+name = "spook-animation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Animations and transitions, and the time they take"
+
+[lints]
+workspace = true
+
+[dependencies]
+spook-css.workspace = true
+spook-dom.workspace = true
+
+[dev-dependencies]
+spook-html.workspace = true

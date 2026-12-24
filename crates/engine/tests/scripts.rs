@@ -1126,3 +1126,47 @@ fn styled_contents_of_closed_details_stay_hidden() {
     page.evaluate("document.querySelector('details').open = true").unwrap();
     assert_eq!(page.evaluate(height).as_deref(), Ok("50"));
 }
+
+#[test]
+fn elements_animate() {
+    let url = serve(&[("/", HTML, "<div style='opacity: 0.5'>a</div>")]);
+    let mut page = load(url);
+    let script = "log = []; const div = document.querySelector('div');
+        const a = div.animate([{ opacity: 0, easing: 'ease-in' }, { opacity: 1 }], { duration: 100, id: 'x' });
+        log.push(a.playState, a.pending, a.id, a.currentTime, a.effect.target === div);
+        log.push(div.getAnimations()[0] === a, document.getAnimations().length, getComputedStyle(div).opacity);
+        a.ready.then(b => log.push('ready', a === b, a.startTime === document.timeline.currentTime));
+        a.finished.then(() => log.push('finished', a.playState, getComputedStyle(div).opacity));
+        a.onfinish = e => { log.push(e.type, e.currentTime, div.getAnimations().length); done = true; };
+        done = false";
+    page.evaluate(script).unwrap();
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| {
+        page.evaluate("done").as_deref() == Ok("true")
+    });
+    assert_eq!(
+        page.evaluate("log.join(' ')").as_deref(),
+        Ok("running true x 0 true true 1 0 ready true true finished finished 0.5 finish 100 0")
+    );
+}
+
+#[test]
+fn styles_animate() {
+    const PAGE: &str = "<style>@keyframes grow { from { width: 10px } to { width: 20px } }
+        div { width: 5px; animation: grow 50ms } p { width: 10px; transition: width 50ms }</style><div></div><p>";
+    let url = serve(&[("/", HTML, PAGE)]);
+    let mut page = load(url);
+    let script = "log = []; const p = document.querySelector('p'); p.offsetWidth;
+        for (const kind of ['run', 'start', 'end']) p.addEventListener('transition' + kind,
+            e => log.push(e.type, e.propertyName, e.elapsedTime));
+        p.style.width = '30px';
+        const [t] = p.getAnimations(); log.push(t.constructor.name, t.transitionProperty, p.offsetWidth)";
+    page.evaluate(script).unwrap();
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| {
+        page.evaluate("log.includes('transitionend')").as_deref() == Ok("true")
+    });
+    assert_eq!(
+        page.evaluate("log.join(' ')").as_deref(),
+        Ok("CSSTransition width 10 transitionrun width 0 transitionstart width 0 transitionend width 0.05")
+    );
+    assert_eq!(page.evaluate("document.querySelector('div').offsetWidth").as_deref(), Ok("5"));
+}

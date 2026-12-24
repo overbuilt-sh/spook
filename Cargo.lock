@@ -3044,12 +3044,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "spook-animation"
+version = "0.1.0"
+dependencies = [
+ "spook-css",
+ "spook-dom",
+ "spook-html",
+]
+
+[[package]]
 name = "spook-bindings"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.4.4",
  "indexmap",
  "sha1",
+ "spook-animation",
  "spook-crypto",
  "spook-css",
  "spook-databases",
@@ -3141,6 +3151,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "socket2",
+ "spook-animation",
  "spook-bindings",
  "spook-css",
  "spook-databases",

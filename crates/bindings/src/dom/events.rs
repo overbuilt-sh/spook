@@ -228,7 +228,7 @@ fn default_field(cx: &mut Cx, field: Field) -> Value {
         Field::Double(n) => n.into(),
         Field::Str(text) => cx.vm.new_string(text),
         Field::OneOf(words) => cx.vm.new_string(words[0]),
-        Field::Any | Field::Promise | Field::Object | Field::Required => Value::Null,
+        Field::Time | Field::Any | Field::Promise | Field::Object | Field::Required => Value::Null,
     }
 }
 
@@ -303,6 +303,8 @@ pub fn construct(cx: &mut Cx) -> JsResult {
                 value
             }
             (Some(value), Field::Any | Field::Promise) => value,
+            (Some(value), Field::Time) if value.is_nullish() => Value::Null,
+            (Some(value), Field::Time) => cx.finite(value)?.into(),
             (Some(value), Field::Object | Field::Required) => match value {
                 Value::Object(_) | Value::Null => value,
                 _ => return cx.type_error(&format!("The option {name} is not an object")),

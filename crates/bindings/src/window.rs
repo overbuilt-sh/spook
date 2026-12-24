@@ -1,5 +1,6 @@
 //! <https://html.spec.whatwg.org/multipage/nav-history-apis.html#the-window-object>
 
+use crate::animations::Objects;
 use crate::cssom::{css, declaration, media, view};
 use crate::dom::document::body;
 use crate::dom::{events, range};
@@ -83,6 +84,7 @@ pub struct Window {
     pub reports: Reports,
     pub timeline: Timeline,
     pub types: Types,
+    pub animations: Objects,
     pub close_watchers: Manager,
     pub user: User,
     pub services: Services,
@@ -147,6 +149,7 @@ impl Window {
         tracer.value(self.event.get());
         self.platform.trace(tracer);
         tracer.object(self.navigable.proxy);
+        self.animations.trace(tracer);
         self.close_watchers.trace(tracer);
         self.reports.trace(tracer);
         self.timeline.trace(tracer);
@@ -576,6 +579,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         address: parts.address,
         ancestors: parts.ancestors,
         is_closed: Cell::new(false),
+        animations: Objects::default(),
         close_watchers: Manager::default(),
         types: Types::default(),
         user: User::default(),

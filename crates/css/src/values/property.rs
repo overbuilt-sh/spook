@@ -383,6 +383,16 @@ pub struct Declaration {
 }
 
 impl Declaration {
+    /// The name of what this sets in an element with some style.
+    pub fn written_name(&self, style: &crate::ComputedStyle) -> Option<String> {
+        if let Value::Custom(name, _) = &self.value {
+            return Some(name.to_string());
+        }
+        let property =
+            if self.logical { self.placed(style.writing, style.rtl).property } else { self.property };
+        property.name().filter(|_| !property.is_fixed()).map(str::to_owned)
+    }
+
     /// What a logical one means for text that is written this way.
     pub fn placed(&self, writing: WritingMode, rtl: bool) -> Self {
         let side = |side: u8| writing.side(if rtl && side % 2 == 1 { 4 - side } else { side });

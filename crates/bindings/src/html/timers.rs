@@ -5,7 +5,6 @@ use crate::webidl::Cx;
 use crate::world::{Timer, World};
 use spook_js::{JsResult, Value, Vm};
 use std::rc::Rc;
-use std::time::Instant;
 
 pub fn set_timeout(cx: &mut Cx) -> JsResult {
     set(cx, false)
@@ -150,7 +149,7 @@ pub fn run_frames(cx: &mut Cx) {
     frames.reverse();
     cx.hold(&frames.iter().map(|(_, v)| *v).collect::<Vec<_>>());
     *cx.world.running_frames.borrow_mut() = frames;
-    let now = Instant::now();
+    let now = cx.world.frame_time();
     loop {
         let next = cx.world.running_frames.borrow_mut().pop();
         let Some((_, callback)) = next else { return };

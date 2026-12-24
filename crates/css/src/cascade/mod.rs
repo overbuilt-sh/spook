@@ -18,7 +18,7 @@ pub use counters::CounterStyles;
 pub(crate) use custom::Substitutions;
 pub use custom::{has_references, is_valid};
 pub use effects::{Effect, Effects, Keyframe};
-pub use engine::{Owned, StyleEngine, Viewport};
+pub use engine::{Owned, PARTS, StyleEngine, Viewport};
 pub use mix::Mixed;
 pub use pages::PageStyle;
 pub use presentation::is_attribute;

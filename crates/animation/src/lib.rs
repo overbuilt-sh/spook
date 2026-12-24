@@ -1,0 +1,265 @@
+//! Animations of a document, from its styles and from scripts, without
+//! anything that shows them: <https://drafts.csswg.org/web-animations/>
+
+mod animation;
+mod events;
+mod style;
+mod timing;
+
+pub use animation::{Animation, Content, Fault, Handle, News, PlayState, Reversing, Set, Source, Target};
+pub use events::{Event, EventKind};
+pub use timing::{Moment, Phase, Timing};
+
+use spook_css::{Effect, Effects, Longhand};
+use spook_dom::NodeId;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use style::Styled;
+
+/// All animations of a document that do something, or will.
+#[derive(Default)]
+pub struct Animations {
+    /// By their targets.
+    active: HashMap<NodeId, Vec<Handle>>,
+    /// Those that have no target.
+    loose: Vec<Handle>,
+    /// What styles ask for.
+    styled: HashMap<Target, Styled>,
+    last_id: u64,
+    now: f64,
+    /// Nodes with other effects than were asked for last.
+    dirty: HashSet<NodeId>,
+    /// Counts changes to effects.
+    version: u64,
+    /// Those that scripts may have to hear about.
+    noted: Vec<Handle>,
+    /// Those that ended since events were made.
+    leaving: Vec<Handle>,
+    /// Elements where some may hide others by now.
+    crowded: HashSet<NodeId>,
+}
+
+impl Animations {
+    /// The time in milliseconds, as of the last frame.
+    pub fn now(&self) -> f64 {
+        self.now
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.active.is_empty() && self.loose.is_empty() && self.leaving.is_empty() && self.noted.is_empty()
+    }
+
+    fn next_id(&mut self) -> u64 {
+        self.last_id += 1;
+        self.last_id
+    }
+
+    /// One that a script makes, which does not play yet.
+    pub fn create(&mut self, target: Option<Target>, timing: Timing, content: Content) -> Handle {
+        let id = self.next_id();
+        Animation::new(id, target, timing, content, Source::Script).into_handle()
+    }
+
+    /// Those with a target in no particular order.
+    pub fn all(&self) -> impl Iterator<Item = &Handle> {
+        self.active.values().flatten().chain(&self.loose)
+    }
+
+    /// Those of an element and its pseudo-elements, the weakest first.
+    pub fn of(&self, node: NodeId) -> Vec<Handle> {
+        let mut all = self.active.get(&node).cloned().unwrap_or_default();
+        all.sort_by_key(|animation| animation.borrow().order());
+        all
+    }
+
+    fn touch(&mut self, target: Option<Target>) {
+        if let Some((node, _)) = target {
+            self.dirty.insert(node);
+            self.version += 1;
+        }
+    }
+
+    /// Does something to an animation, which may be another one after that in
+    /// every respect.
+    pub fn change<T>(&mut self, handle: &Handle, run: impl FnOnce(&mut Animation, f64) -> T) -> T {
+        let before = handle.borrow().target;
+        let result = run(&mut handle.borrow_mut(), self.now);
+        let after = handle.borrow().target;
+        self.touch(before);
+        if before != after {
+            self.touch(after);
+            self.leave(handle, before);
+        }
+        self.note(handle);
+        if handle.borrow().is_alive(self.now) {
+            self.enter(handle, after);
+            if let Some((node, _)) = after
+                && self.active.get(&node).is_some_and(|all| all.len() > 1)
+            {
+                self.crowded.insert(node);
+            }
+        } else {
+            self.leave(handle, after);
+            if handle.borrow().owes_events(self.now) {
+                self.leaving.push(handle.clone());
+            }
+        }
+        result
+    }
+
+    fn note(&mut self, handle: &Handle) {
+        if !handle.borrow().news.is_empty() && !self.noted.iter().any(|known| Rc::ptr_eq(known, handle)) {
+            self.noted.push(handle.clone());
+        }
+    }
+
+    fn enter(&mut self, handle: &Handle, target: Option<Target>) {
+        let list = match target {
+            Some((node, _)) => self.active.entry(node).or_default(),
+            None => &mut self.loose,
+        };
+        if !list.iter().any(|known| Rc::ptr_eq(known, handle)) {
+            list.push(handle.clone());
+        }
+    }
+
+    fn leave(&mut self, handle: &Handle, target: Option<Target>) {
+        let Some((node, _)) = target else {
+            return self.loose.retain(|known| !Rc::ptr_eq(known, handle));
+        };
+        if let Some(list) = self.active.get_mut(&node) {
+            list.retain(|known| !Rc::ptr_eq(known, handle));
+            if list.is_empty() {
+                self.active.remove(&node);
+            }
+        }
+    }
+
+    /// What promises have to be told, in the order that it happened.
+    pub fn take_news(&mut self) -> Vec<(Handle, Vec<News>)> {
+        let noted = std::mem::take(&mut self.noted);
+        noted.into_iter().map(|handle| (handle.clone(), handle.borrow_mut().take_news())).collect()
+    }
+
+    /// What happened since the last frame to those that ended.
+    pub fn take_last_events(&mut self) -> Vec<Event> {
+        let mut events = Vec::new();
+        for handle in std::mem::take(&mut self.leaving) {
+            events::collect(&handle, self.now, &mut events);
+        }
+        events
+    }
+
+    /// The effects on an element up to those of one animation, which counts
+    /// even if others hide it for good.
+    pub fn effects_up_to(&self, handle: &Handle, node: NodeId) -> Vec<Effect> {
+        let last = handle.borrow().order();
+        let mut all = self.of(node);
+        all.retain(|other| {
+            let other = other.borrow();
+            other.order() < last && other.target == Some((node, None))
+        });
+        let own = handle.borrow().effect_to_commit(self.now);
+        all.iter().filter_map(|other| other.borrow().effect(self.now)).chain(own).collect()
+    }
+
+    /// Goes to another time. Returns the events that come from that.
+    pub fn advance(&mut self, now: f64) -> Vec<Event> {
+        self.now = now;
+        let mut events = self.take_last_events();
+        let all: Vec<Handle> = self.all().cloned().collect();
+        let mut done = std::mem::take(&mut self.crowded);
+        for handle in all {
+            let (target, was_done) = {
+                let mut animation = handle.borrow_mut();
+                let was_done = animation.is_finished();
+                animation.advance(now);
+                (animation.target, was_done)
+            };
+            if handle.borrow_mut().has_moved(now) {
+                self.touch(target);
+            }
+            events::collect(&handle, now, &mut events);
+            self.note(&handle);
+            if !handle.borrow().is_alive(now) {
+                self.leave(&handle, target);
+            } else if !was_done && handle.borrow().is_finished() {
+                done.extend(target.map(|(node, _)| node));
+            }
+        }
+        for node in done {
+            self.remove_replaced(node);
+        }
+        events
+    }
+
+    /// Lets go of what others hide for good:
+    /// <https://drafts.csswg.org/web-animations/#removing-replaced-animations>
+    fn remove_replaced(&mut self, node: NodeId) {
+        let mut covered: HashSet<(Option<spook_css::PseudoElement>, Longhand)> = HashSet::new();
+        for handle in self.of(node).into_iter().rev() {
+            let (part, properties, is_replaceable, target) = {
+                let animation = handle.borrow();
+                let part = animation.target.and_then(|(_, part)| part);
+                let is_replaceable = animation.is_replaceable(self.now);
+                (part, animation.properties(), is_replaceable, animation.target)
+            };
+            if !is_replaceable {
+                continue;
+            }
+            // Custom ones share a name here, so they count as different.
+            let is_hidden =
+                |property: &Longhand| *property != Longhand::Custom && covered.contains(&(part, *property));
+            if !properties.is_empty() && properties.iter().all(is_hidden) && !handle.borrow().persists {
+                handle.borrow_mut().remove();
+                self.touch(target);
+                self.note(&handle);
+                self.leave(&handle, target);
+            } else {
+                covered.extend(properties.into_iter().map(|property| (part, property)));
+            }
+        }
+    }
+
+    /// When to go on, or `None` if nothing happens by itself. This is the
+    /// current time if something always moves.
+    pub fn next_change(&self) -> Option<f64> {
+        if !self.leaving.is_empty() || !self.noted.is_empty() {
+            return Some(self.now);
+        }
+        let all = self.all().filter_map(|animation| animation.borrow().next_change(self.now));
+        all.min_by(f64::total_cmp)
+    }
+
+    /// Whether effects are different since they were taken.
+    pub fn is_dirty(&self) -> bool {
+        !self.dirty.is_empty()
+    }
+
+    /// The effects that are different.
+    pub fn take_effects(&mut self) -> Vec<(NodeId, Effects)> {
+        let dirty = std::mem::take(&mut self.dirty);
+        dirty.into_iter().map(|node| (node, self.effects(node))).collect()
+    }
+
+    fn effects(&self, node: NodeId) -> Effects {
+        let mut effects = Effects::default();
+        for animation in self.of(node) {
+            let animation = animation.borrow();
+            let Some(effect) = animation.effect(self.now) else { continue };
+            let Some(part) = animation.target.and_then(|(_, part)| part) else {
+                effects.own.push(effect);
+                continue;
+            };
+            match effects.parts.iter_mut().find(|(other, _)| *other == part) {
+                Some((_, list)) => list.push(effect),
+                None => effects.parts.push((part, vec![effect])),
+            }
+        }
+        effects
+    }
+}

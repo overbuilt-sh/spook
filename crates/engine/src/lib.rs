@@ -35,6 +35,7 @@ mod laid;
 mod link_header;
 mod loader;
 mod lookahead;
+mod motion;
 mod network;
 mod page;
 mod paint;

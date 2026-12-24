@@ -2,16 +2,17 @@
 //! depend on it are worked out again.
 
 use super::custom::Substitutions;
-use super::effects::Effects;
+use super::effects::{Effect, Effects};
 use super::engine::{Context, Matches, PARTS, Shared};
 use super::{ComputedStyle, FontUnits, StyleEngine, Viewport};
 use crate::hash::{FastMap, FastSet};
+use crate::selectors::PseudoElement;
 use crate::selectors::dependencies::Feature;
 use crate::selectors::marks::{Marks, Subject, mark};
 use crate::selectors::names::{Filter, Name};
 use crate::selectors::{Facts, Known, State, Tree, having_state};
 use crate::values::content::ContentItem;
-use crate::values::{Color, Display};
+use crate::values::{Color, Declaration, Display};
 use spook_dom::{Change, Document, Element, Namespace, NodeData, NodeId, Selects};
 use std::ops::Index;
 use std::rc::Rc;
@@ -96,11 +97,23 @@ pub struct Changes {
     pub styles: Vec<(NodeId, Option<Rc<ComputedStyle>>)>,
     /// Elements that may start or end animations or transitions.
     pub moving: Vec<Moving>,
+    /// Elements that left the document, even if they are back.
+    pub gone: Vec<NodeId>,
     /// Nodes with other text in them, without something that showed, or in
     /// another place.
     pub children: Vec<NodeId>,
     /// Elements that may show something else because of an attribute or state.
     pub elements: Vec<NodeId>,
+}
+
+impl Changes {
+    /// Adds what another update changed after this one.
+    pub fn extend(&mut self, later: Self) {
+        self.all |= later.all;
+        self.styles.extend(later.styles);
+        self.children.extend(later.children);
+        self.elements.extend(later.elements);
+    }
 }
 
 /// An element whose style is another one, apart from effects.
@@ -130,7 +143,7 @@ impl ComputedStyle {
     }
 
     /// Whether it or a pseudo-element has animations or transitions.
-    fn moves(&self) -> bool {
+    pub fn moves(&self) -> bool {
         let parts = self.parts.as_deref();
         let mut parts = PARTS.iter().filter_map(|part| parts?.get(*part));
         self.motion.is_some() || parts.any(|part| part.motion.is_some())
@@ -481,6 +494,29 @@ impl Styles {
                 return None;
             }
         }
+        self.computed_instead(document, node, Some(&instead), &self.effects, units)
+    }
+
+    /// The style of an element if only these effects were on it.
+    pub fn with_effects(
+        &self,
+        document: &Document,
+        node: NodeId,
+        own: Vec<Effect>,
+        units: FontUnits,
+    ) -> Option<Rc<ComputedStyle>> {
+        let effects = Effects { own, parts: Vec::new() };
+        self.computed_instead(document, node, None, &[(node, effects)].into_iter().collect(), units)
+    }
+
+    fn computed_instead(
+        &self,
+        document: &Document,
+        node: NodeId,
+        instead: Option<&[Declaration]>,
+        effects: &FastMap<NodeId, Effects>,
+        units: FontUnits,
+    ) -> Option<Rc<ComputedStyle>> {
         let (engine, viewport) = (self.engine.as_ref()?, self.viewport?);
         let entry = self.map.entry(node)?;
         let initial = Rc::default();
@@ -494,8 +530,8 @@ impl Styles {
             substitutions: &self.substitutions,
             units,
             shared: &self.shared,
-            effects: &self.effects,
-            instead: Some(&instead),
+            effects,
+            instead,
         };
         let top = self.top.filter(|top| *top != node).and_then(|top| self.map.get(&top));
         Some(engine.compute(&context, node, &entry.matches, parent, top.map(|top| &**top)).0)
@@ -521,6 +557,23 @@ impl Styles {
         }
         let own = self.map.get(&node)?.color;
         Some([found[0].unwrap_or(Color::TRANSPARENT), found[1].unwrap_or(own)])
+    }
+
+    /// The style of an element, or of a part of it, with some more
+    /// declarations but without what animates it.
+    pub fn with_declarations(
+        &self,
+        document: &Document,
+        (node, part): (NodeId, Option<PseudoElement>),
+        more: &[Declaration],
+        units: FontUnits,
+    ) -> Option<Rc<ComputedStyle>> {
+        let style = self.computed_instead(document, node, Some(more), &self.effects, units)?;
+        match part {
+            // Where text is in it, it is as large as in the element.
+            Some(part) if more.is_empty() => style.parts.as_ref()?.get(part).cloned(),
+            _ => Some(style),
+        }
     }
 
     /// Sets what animates an element. The next update takes that in.
@@ -610,7 +663,6 @@ impl Styles {
         }
         self.marks.clear(id);
         self.map.remove(id);
-        self.effects.remove(&id);
     }
 
     /// Lets go of what is no longer in the document. Returns the names there.
@@ -657,6 +709,8 @@ impl Styles {
         for change in &changes {
             if let Change::Gone(id) = change {
                 self.forget(*id, &mut gone);
+                self.effects.remove(id);
+                result.gone.push(*id);
             }
         }
         for change in &changes {

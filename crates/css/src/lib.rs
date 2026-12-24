@@ -15,14 +15,15 @@ mod values;
 
 pub use cascade::{
     Changes, ComputedStyle, CounterStyles, Edges, Effect, Effects, FontRequest, FontUnits, Keyframe, Mixed,
-    Moving, Outline, Owned, PageStyle, Parts, StyleEngine, StyleInput, StyleMap, Styles, TableStyle,
+    Moving, Outline, Owned, PARTS, PageStyle, Parts, StyleEngine, StyleInput, StyleMap, Styles, TableStyle,
     Viewport,
 };
 pub use cssom::{
-    DeclarationText, ImportText, PAGED, RuleKind, RuleText, SCOPED, declaration_texts, find_sided,
-    font_style, import_text, inner_rule_text, is_property, join_sides, keyframe_selector_text, media_matches,
-    media_text, page_selector_text, part_names, remove_declaration, rule_text, rule_texts, scope_text,
-    selector_text, side_names, value_text, write_declarations, write_rule,
+    DeclarationText, ImportText, PAGED, RuleKind, RuleText, SCOPED, declaration_texts, declarations_for,
+    easing_text, find_sided, font_style, import_text, inner_rule_text, is_property, join_sides,
+    keyframe_selector_text, lone_style, media_matches, media_text, page_selector_text, part_names,
+    remove_declaration, rule_text, rule_texts, scope_text, selector_text, share, side_names, value_text,
+    write_declarations, write_rule,
 };
 pub use selectors::{PseudoElement, SelectorList, Specificity, Tree as SelectorTree, parse_selector_list};
 pub use syntax::{
@@ -33,6 +34,6 @@ pub use values::{
     Float, FontFamily, FontStyle, FontUnit, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor,
     Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, UserSelect, VerticalAlign,
     WhiteSpace, WritingMode, align, background, clamp, color_space, columns, content, decoration, easing,
-    filter, font, grid, image, inline, link, longhands, math, motion, names, page, path, scheme, scroll,
+    filter, font, grid, image, inline, link, longhands, math, mix, motion, names, page, path, scheme, scroll,
     shape, svg, text, transform, writing,
 };

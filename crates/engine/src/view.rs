@@ -16,6 +16,7 @@ use crate::glide::{Glide, STEP};
 use crate::images::{Image, Images, Pictures, Status};
 use crate::laid::Laid;
 use crate::loader;
+use crate::motion::Motion;
 use crate::network::{Network, Session, Signal};
 use crate::page::Tabs;
 use crate::paint::{self, Painting};
@@ -27,6 +28,7 @@ use crate::svg_queries;
 use crate::timing::{Stage, measure};
 use crate::vector::{Instances, Kind, Surroundings};
 use crate::web_fonts::WebFonts;
+use spook_animation::{Animations, Handle, Target};
 use spook_bindings::{
     Alignment, Behavior, BlobLoader, ChoiceRequest, Connect, Dialog, Embedder, FileRequest, FontState,
     LiveRange, Loader, Navigation, NewTab, Picture as PictureState, PictureSource, Pixels, Point, Post, Rect,
@@ -160,6 +162,7 @@ pub struct View {
     /// What the styles were computed from.
     basis: Cell<Option<Basis>>,
     counter_styles: RefCell<CounterStyles>,
+    pub motion: Motion,
     instances: Instances,
     pending: RefCell<Pending>,
     boxes: RefCell<Boxes>,
@@ -192,6 +195,8 @@ struct Basis {
     /// Lengths can depend on the size of letters.
     fonts: u64,
     viewport: Viewport,
+    /// The version of animations and transitions.
+    motion: u64,
 }
 
 /// The list of a document, and how far that is scrolled.
@@ -292,6 +297,7 @@ impl View {
             styles: RefCell::default(),
             basis: Cell::new(None),
             counter_styles: RefCell::default(),
+            motion: Motion::default(),
             instances: Instances::default(),
             pending: RefCell::default(),
             boxes: RefCell::default(),
@@ -625,7 +631,7 @@ impl View {
             let (_, sheets, loaded, drawings, .., inner) = child.stamp();
             (sheets, loaded, drawings, inner).hash(&mut inside);
         }
-        let drawings = [self.drawings.get(), self.scrolls.get()];
+        let drawings = [self.drawings.get() + self.motion.version(), self.scrolls.get()];
         let interaction = document.interaction();
         let version = document.version() + document.animation_version();
         (version, sheets, loaded, drawings, interaction, viewport, inside.finish())
@@ -645,6 +651,7 @@ impl View {
             sheets: sheets.generation,
             fonts: web_fonts.generation,
             viewport,
+            motion: self.motion.version(),
         };
         let before = self.basis.replace(Some(basis));
         if before == Some(basis) {
@@ -674,11 +681,15 @@ impl View {
             units: &|font, unit| self.fonts.unit(font, unit),
             fonts: basis.fonts + web_fonts.selections,
         };
-        let changes = measure(Stage::Style, || styles.update(&input));
+        let changes = measure(Stage::Style, || self.motion.update(&mut styles, &input));
+        self.basis.set(Some(Basis { motion: self.motion.version(), ..basis }));
         if is_checking()
             && let Err(difference) = styles.check(&input)
         {
             panic!("a style is out of date: {difference}");
+        }
+        if let Some(next) = self.motion.next_frame() {
+            self.wake_at(next);
         }
         web_fonts.start();
         self.instances.clear();
@@ -744,6 +755,28 @@ impl View {
         frame.animated = document.animation_version();
         let is_done = self.with_scene(document, |scene, _| frame.painting.redraw(scene, own.as_deref()));
         is_done.then(|| Rc::new(frame))
+    }
+
+    /// Starts and ends animations, as styles are only worked out when something
+    /// needs them. Before a page `is_complete` some style sheets may be missing.
+    pub fn start_motion(&self, is_complete: bool) {
+        if is_complete || !self.motion.animations.borrow().is_empty() {
+            self.update_styles();
+        }
+        self.children().iter().for_each(|child| child.start_motion(is_complete));
+    }
+
+    /// When animations here or in a document inside of this one go on.
+    pub fn next_motion(&self) -> Option<Instant> {
+        self.children().iter().filter_map(|child| child.next_motion()).chain(self.motion.next_frame()).min()
+    }
+
+    /// Moves what is animated in a page without scripts.
+    pub fn play_alone(&self) {
+        if self.motion.next_frame().is_some_and(|next| next <= Instant::now()) {
+            self.motion.advance_alone();
+        }
+        self.children().iter().for_each(|child| child.play_alone());
     }
 
     /// Moves what is animated in pictures.
@@ -2368,6 +2401,35 @@ impl Embedder for View {
         let used = self.used_value(node, style, property).or_else(|| self.svg_size(node, style, property));
         let value = used.or_else(|| style.value_text(property))?;
         Some(if value.contains("url(") { self.with_whole_addresses(&value) } else { value })
+    }
+
+    fn settle_styles(&self) {
+        self.update_styles();
+    }
+
+    fn animations(&self) -> Option<&RefCell<Animations>> {
+        Some(&self.motion.animations)
+    }
+
+    fn style_with(&self, target: Target, more: &[spook_css::Declaration]) -> Option<Rc<ComputedStyle>> {
+        self.update_styles();
+        let units = |font: &_, unit| self.fonts.unit(font, unit);
+        self.styles.borrow().with_declarations(&self.document.borrow(), target, more, &units)
+    }
+
+    fn style_up_to(&self, node: NodeId, animation: &Handle) -> Option<Rc<ComputedStyle>> {
+        self.update_styles();
+        let units = |font: &_, unit| self.fonts.unit(font, unit);
+        let effects = self.motion.animations.borrow().effects_up_to(animation, node);
+        self.styles.borrow().with_effects(&self.document.borrow(), node, effects, &units)
+    }
+
+    fn animate(&self, now: f64) -> Vec<spook_animation::Event> {
+        let events = self.motion.advance(now);
+        if let Some(next) = self.motion.next_frame() {
+            self.wake_at(next);
+        }
+        events
     }
 
     fn unanimated_value(&self, node: NodeId, property: &str, value: Option<&str>) -> Option<String> {

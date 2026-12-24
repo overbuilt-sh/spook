@@ -1,7 +1,7 @@
 //! Shorthands for sides and the properties they stand for, as text:
 //! <https://drafts.csswg.org/cssom/#serialize-a-css-value>
 
-use super::{DeclarationText, SIDES, four, layers, two, value_text};
+use super::{DeclarationText, SIDES, four, layers, motion, two, value_text};
 use crate::values::inline::write as inline;
 
 /// The properties that a shorthand for sides sets, in the order of its values:
@@ -40,7 +40,10 @@ pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
         "vertical-align" => &["baseline-source", "alignment-baseline", "baseline-shift"],
         "marker" => &["marker-start", "marker-mid", "marker-end"],
         "mask" => &layers::MASK_PARTS,
-        _ => return side_names(shorthand),
+        _ => match motion::part_names(shorthand) {
+            Some(names) => names,
+            None => return side_names(shorthand),
+        },
     };
     Some(names.iter().map(|name| (*name).to_owned()).collect())
 }
@@ -205,6 +208,12 @@ impl DeclarationText {
         {
             return Some(self.clone());
         }
+        if matches!(self.name.as_str(), "animation" | "transition") && name.starts_with(&self.name) {
+            if !self.is_plain() {
+                return Some(self.undivided());
+            }
+            return Some(self.with(&motion::part(&self.name, &self.value, name)?));
+        }
         if matches!(self.name.as_str(), "text-box" | "vertical-align" | "marker" | "mask") {
             let at = part_names(&self.name)?.iter().position(|part| part == name)?;
             if !self.is_plain() {
@@ -278,6 +287,10 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
             }
             values[0].clone()
         }
+        "animation" | "transition" => match motion::join(name, &values.collect::<Vec<_>>()) {
+            Some(value) => value,
+            None => return nothing,
+        },
         "mask" => match layers::mask(&values.collect::<Vec<_>>()) {
             Some(mask) => mask,
             None => return nothing,
