@@ -150,6 +150,8 @@ impl Cache {
         Self { shape: ShapeId::DANGLING, holder: None, next: ShapeId::DANGLING, slot: 0, epoch: 0 };
     /// A `slot` meaning that the property does not exist.
     pub const MISSING: u32 = u32::MAX;
+    /// Added to a `slot` with a getter and setter, which have to be called.
+    pub const ACCESSOR: u32 = 1 << 31;
 }
 
 /// A place in the code that uses a named property or global.

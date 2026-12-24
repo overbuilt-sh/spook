@@ -134,6 +134,88 @@ fn classes() {
     ]);
 }
 
+/// Places in the code remember where they found a getter or setter.
+#[test]
+fn getters_and_setters_change_after_use() {
+    // Each runs one place in the code before and after a change.
+    let read = |change: &str| {
+        format!(
+            "class A {{ get x() {{ return 'got ' + this.n }} }} class B extends A {{}}\
+            const o = new B; o.n = 1; const read = () => o.x;\
+            const before = [read(), read()]; {change}; before + ';' + [read(), read()]"
+        )
+    };
+    let write = |change: &str| {
+        format!(
+            "const log = []; class A {{ set x(v) {{ log.push(v) }} }} class B extends A {{}}\
+            const o = new B; const write = v => {{ 'use strict'; try {{ o.x = v }} catch (e) {{ log.push(e.name) }} }};\
+            write(1); write(2); {change}; write(3); write(4); log + ';' + Object.keys(o) + ';' + (o.x ?? '')"
+        )
+    };
+    let same = |before: &str| ["got 1", "got 1"].join(",") + ";" + before;
+    let cases = [
+        (read("o.n = 2"), same("got 2,got 2")),
+        (read("Object.defineProperty(A.prototype, 'x', { get: () => 'other' })"), same("other,other")),
+        (read("Object.defineProperty(A.prototype, 'x', { value: 5 })"), same("5,5")),
+        (read("Object.defineProperty(A.prototype, 'x', { get: undefined })"), same(",")),
+        (read("Object.defineProperty(B.prototype, 'x', { value: 'near' })"), same("near,near")),
+        (read("Object.defineProperty(o, 'x', { get() { return 'own' } })"), same("own,own")),
+        (read("delete A.prototype.x"), same(",")),
+        (read("Object.setPrototypeOf(B.prototype, { x: 6 })"), same("6,6")),
+        (read("Object.setPrototypeOf(o, null)"), same(",")),
+        (write("0"), "1,2,3,4;;".to_owned()),
+        (
+            write("Object.defineProperty(A.prototype, 'x', { set(v) { log.push(-v) } })"),
+            "1,2,-3,-4;;".to_owned(),
+        ),
+        (
+            write("Object.defineProperty(A.prototype, 'x', { set: undefined, get: () => 7 })"),
+            "1,2,TypeError,TypeError;;7".to_owned(),
+        ),
+        (
+            write("Object.defineProperty(A.prototype, 'x', { value: 5, writable: true })"),
+            "1,2;x;4".to_owned(),
+        ),
+        (
+            write("Object.defineProperty(A.prototype, 'x', { value: 5, writable: false })"),
+            "1,2,TypeError,TypeError;;5".to_owned(),
+        ),
+        (
+            write("Object.defineProperty(B.prototype, 'x', { value: 5, writable: true })"),
+            "1,2;x;4".to_owned(),
+        ),
+        (write("delete A.prototype.x"), "1,2;x;4".to_owned()),
+    ];
+    for (source, expected) in &cases {
+        check(&[(source, expected)]);
+    }
+    check(&[
+        // Primitives have getters on their prototypes, which see them as they are.
+        (
+            "Object.defineProperty(String.prototype, 'me', { get() { 'use strict'; return typeof this } });\
+          const f = v => v.me; [f('a'), f('b'), f({ me: 1 }), f('c')]",
+            "string,string,1,string",
+        ),
+        // One place that sees many kinds of objects.
+        (
+            "const all = [{ a: 1 }, { b: 0, a: 2 }, { get a() { return 3 } }, { __proto__: { get a() { return 4 } } }, {}, 'text', [5]];\
+          const f = v => v.a; const once = () => all.map(f) + ''; [once(), once() === once()]",
+            "1,2,3,4,,,,true",
+        ),
+        (
+            "const l = v => v.length; const all = ['four', [1, 2], { length: 9 }, () => 0, new String('ab'), new Uint8Array(3), {}];\
+          all.map(l) + ';' + all.map(l)",
+            "4,2,9,0,2,3,;4,2,9,0,2,3,",
+        ),
+        // Reading a function's own special getters still depends on the function.
+        (
+            "const f = g => { try { return g.caller } catch (e) { return e.name } };\
+          [f(function () { 'use strict' }), f(() => 0), f(class {})]",
+            "TypeError,TypeError,TypeError",
+        ),
+    ]);
+}
+
 #[test]
 fn generators() {
     check(&[
