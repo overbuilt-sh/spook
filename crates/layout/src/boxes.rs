@@ -578,6 +578,14 @@ impl Builder<'_> {
                 (self.pictures)(Picture::of_style(address, style.turns_pictures()));
             }
         }
+        for image in style.mask.iter().flat_map(|mask| &mask.images) {
+            // Others can be elements of the page or of documents.
+            if let Image::Url(address) = image
+                && !address.contains('#')
+            {
+                (self.pictures)(Picture::Shared(address, style.turns_pictures()));
+            }
+        }
         let first = items.len();
         let around = self.counters.descend(style.containment(false).style);
         match source {

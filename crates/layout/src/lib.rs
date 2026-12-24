@@ -58,9 +58,10 @@ pub enum Picture<'a> {
     Address(&'a str),
     /// The same, but not turned the way that the camera says.
     Unturned(&'a str),
-    /// The same if it changes where things are, which tells the page what is in
-    /// it: <https://drafts.csswg.org/css-shapes/#valdef-shape-outside-image>
-    Shared(&'a str),
+    /// The same if what is in it tells the page something, so that its site has
+    /// to allow that. Also says whether it turns:
+    /// <https://drafts.csswg.org/css-shapes/#valdef-shape-outside-image>
+    Shared(&'a str, bool),
     /// A document with elements that others refer to.
     Document(&'a str),
 }

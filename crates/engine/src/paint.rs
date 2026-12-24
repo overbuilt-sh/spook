@@ -797,14 +797,8 @@ impl<'a> Painter<'a, '_> {
                     let radii = areas.radii(layer.clip);
                     let clip = areas.rect(layer.clip);
                     items.push(DisplayItem::PushClip { rect: sides(clip), radii });
-                    backgrounds::layer(
-                        &layer,
-                        &areas.fragment.style,
-                        origin,
-                        clip,
-                        self.pictures,
-                        &mut items,
-                    );
+                    let style = &areas.fragment.style;
+                    backgrounds::mask_layer(&layer, style, [origin, clip], self.pictures, &mut items);
                     items.push(DisplayItem::Pop);
                 }
                 MaskLayer { items, luminance, composite: layer.composite }

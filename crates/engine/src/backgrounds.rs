@@ -71,7 +71,7 @@ pub fn opacity(picture: &FlowPicture, pictures: Pictures, fonts: &Fonts) -> Opti
     let FlowPicture { image, size, place, fills } = picture;
     // Those that may not be known are not even drawn.
     let shared = |picture: Picture| match picture {
-        Picture::Address(address) => pictures(Picture::Shared(address)),
+        Picture::Address(address) => pictures(Picture::Shared(address, true)),
         picture => pictures(picture),
     };
     if let image::Image::Url(address) = image
@@ -162,6 +162,23 @@ impl FlowPictures {
         self.generation = generation;
         self.known.push(((picture.image.clone(), Self::measures(picture), picture.fills), drawn));
     }
+}
+
+/// Draws one layer of a mask. Its picture has to be allowed by the site that it
+/// is from: <https://drafts.fxtf.org/css-masking/#priv-sec>
+pub fn mask_layer(
+    layer: &Layer,
+    style: &ComputedStyle,
+    [origin, clip]: [Rect; 2],
+    pictures: Pictures,
+    items: &mut Vec<DisplayItem>,
+) {
+    let shared = |picture: Picture| match picture {
+        Picture::Address(address) => pictures(Picture::Shared(address, true)),
+        Picture::Unturned(address) => pictures(Picture::Shared(address, false)),
+        picture => pictures(picture),
+    };
+    self::layer(layer, style, origin, clip, &shared, items);
 }
 
 /// Draws one layer of an element with this style. Its pictures get placed in

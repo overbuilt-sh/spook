@@ -249,7 +249,7 @@ impl<'a> Pictures<'a> {
                 let address = if has_choice { "" } else { source(element)? };
                 load(Picture::Address(address), Some((node, element)))
             }
-            Picture::Unturned(_) | Picture::Shared(_) | Picture::Document(_) => load(picture, None),
+            Picture::Unturned(_) | Picture::Shared(..) | Picture::Document(_) => load(picture, None),
             Picture::Address(address) => {
                 if let Some(image) = self.addresses.borrow().get(address) {
                     return image.clone();

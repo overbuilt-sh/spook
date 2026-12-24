@@ -1185,7 +1185,7 @@ impl View {
         let pictures = Pictures::new(document, &mut images, |images, picture, element| {
             let (address, is_shared, is_document) = match picture {
                 Picture::Address(address) | Picture::Unturned(address) => (address, false, false),
-                Picture::Shared(address) => (address, true, false),
+                Picture::Shared(address, _) => (address, true, false),
                 Picture::Document(address) => (address, true, true),
                 Picture::Element(_) => return None,
             };
@@ -1213,7 +1213,7 @@ impl View {
             let image = match status.unwrap_or(Status::Loading) {
                 // How it is turned is not for sites to know that may not see it.
                 Status::Loaded(image @ Image::Bitmap(_), true)
-                    if matches!(picture, Picture::Unturned(_))
+                    if matches!(picture, Picture::Unturned(_) | Picture::Shared(_, false))
                         || element.is_some_and(|(node, _)| {
                             let styles = self.styles.borrow();
                             let style = detached.unwrap_or(styles.map()).get(&node);
