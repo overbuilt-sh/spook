@@ -172,6 +172,12 @@ impl Fragments {
         self.0.as_ref().map_or(&NOTHING, |inside| &inside.summary)
     }
 
+    /// Where they are in memory, if there are any. As long as somebody shares
+    /// them, no others are there.
+    pub fn address(&self) -> Option<usize> {
+        self.0.as_ref().map(|inside| Rc::as_ptr(inside).addr())
+    }
+
     /// Changes them. All of them get copied if they are shared.
     pub(crate) fn edit<T>(&mut self, edit: impl FnOnce(&mut Vec<Fragment>) -> T) -> T {
         let Some(inside) = &mut self.0 else {
