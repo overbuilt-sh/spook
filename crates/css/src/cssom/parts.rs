@@ -50,6 +50,9 @@ pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
 
 /// All the longhands that a property stands for, which is itself if it is one.
 fn leaves(name: &str) -> Vec<String> {
+    if name == "flex" {
+        return ["flex-grow", "flex-shrink", "flex-basis"].map(str::to_owned).into();
+    }
     if !is_line(name) {
         return part_names(name).unwrap_or_else(|| vec![name.to_owned()]);
     }
@@ -237,6 +240,14 @@ impl DeclarationText {
             };
             return Some(self.with(if at == 0 { trim } else { &edge }));
         }
+        if self.name == "flex"
+            && matches!(name, "flex-grow" | "flex-shrink" | "flex-basis")
+            && self.is_plain()
+        {
+            let declarations = crate::cssom::declarations_for("flex", &self.value);
+            let style = crate::cssom::lone_style(&declarations);
+            return style.value_text(name).map(|value| self.with(&value));
+        }
         let (shorthand, side) = side_of(name)?;
         if shorthand != self.name {
             return None;
@@ -312,6 +323,9 @@ mod tests {
             assert_eq!(find(css, name).as_deref(), Some(value), "{name} of {css}");
         };
         is("margin-block: 1px 2px", "margin-block-end", "2px");
+        is("flex: 1 0 stretch", "flex-grow", "1");
+        is("flex: 1 0 stretch", "flex-shrink", "0");
+        is("flex: 1 0 stretch", "flex-basis", "stretch");
         is("margin-inline-start: 1px; margin-inline-end: 1px", "margin-inline", "1px");
         is("inset: 1px 2px 3px", "left", "2px");
         is("scroll-margin: 1px 2px 3px", "scroll-margin-left", "2px");

@@ -1766,9 +1766,9 @@ fn flex_flow(mut cursor: Cursor) -> Parsed {
 }
 
 fn flex_basis(cursor: &mut Cursor) -> Option<Value> {
-    non_negative(cursor).or_else(|| {
-        keyword(cursor, &[("content", Value::MaxContent)]).or_else(|| size_keyword(cursor, "auto"))
-    })
+    non_negative(cursor)
+        .or_else(|| keyword(cursor, &[("content", Value::MaxContent)]))
+        .or_else(|| size_keyword(cursor, "auto"))
 }
 
 /// <https://drafts.csswg.org/css-flexbox/#flex-property>

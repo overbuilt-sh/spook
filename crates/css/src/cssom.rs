@@ -1196,6 +1196,8 @@ mod tests {
         assert_eq!(value_text("width", "red"), None);
         assert_eq!(value_text("font-family", "Own Font, serif").as_deref(), Some("Own Font, serif"));
         assert!(is_property("margin-top") && !is_property("margin-middle"));
+        assert_eq!(value_text("flex-basis", "stretch").as_deref(), Some("stretch"));
+        assert_eq!(value_text("flex", "1 0 stretch").as_deref(), Some("1 0 stretch"));
     }
 
     #[test]
