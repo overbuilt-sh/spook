@@ -135,6 +135,8 @@ struct Chunk {
     tabs: bool,
     /// Whether it may be cut if it does not fit on a line of its own.
     cuts: bool,
+    /// Whether keep-all may give way for this chunk.
+    relax: bool,
     /// The width of the hyphen that shows if the line ends here.
     hyphen: Option<f32>,
     /// The level of the paragraph that this is in.
@@ -416,6 +418,7 @@ impl Layout<'_> {
         chunk.preserved = !text.is_empty() && !style.white_space.collapses_spaces();
         let cuts = text::cuts_words(style);
         chunk.cuts |= cuts;
+        chunk.relax |= text::relaxes_keep_all(style, text);
         let mut add = |content: &str, at: usize| {
             let shaped = if content == "\t" {
                 chunk.tabs = true;
@@ -826,10 +829,11 @@ impl Layout<'_> {
                 lines.contents.height = top;
                 lines.edges = (left, right);
             }
-            if !solid && chunk.cuts {
+            let relax = chunk.relax;
+            if !solid && (chunk.cuts || relax) {
                 let room = lines.edges.1 - lines.edges.0 - used;
                 if chunk.width - chunk.trailing > room + 0.01 {
-                    rest = self.cut(&mut chunk, room, width, false);
+                    rest = self.cut(&mut chunk, room, width, relax);
                 }
             }
             used += chunk.width;

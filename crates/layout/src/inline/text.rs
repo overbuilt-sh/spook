@@ -446,6 +446,22 @@ pub fn cuts_words(style: &ComputedStyle) -> bool {
     style.white_space.wraps && (*overflow_wrap != OverflowWrap::Normal || *word_break == WordBreak::BreakWord)
 }
 
+/// Whether `word-break: keep-all` gives way when a line would overflow with no
+/// acceptable break, for text that would break with `word-break: normal`:
+/// <https://drafts.csswg.org/css-text/#overflow-wrap-property>
+pub fn relaxes_keep_all(style: &ComputedStyle, text: &str) -> bool {
+    let TextStyle { overflow_wrap, word_break, .. } = &style.text;
+    style.white_space.wraps
+        && *overflow_wrap == OverflowWrap::Normal
+        && *word_break == WordBreak::KeepAll
+        && text.chars().any(|c| {
+            matches!(
+                break_property(c as u32),
+                BreakClass::Ideographic | BreakClass::ConditionalJapaneseStarter | BreakClass::Inseparable
+            )
+        })
+}
+
 /// What the line breaking rules of Unicode do not know about a text.
 #[derive(Clone, Copy)]
 struct Rules {

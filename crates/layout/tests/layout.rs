@@ -173,6 +173,14 @@ fn white_space_ignores_bidi_controls() {
 }
 
 #[test]
+fn keep_all_gives_way_when_a_line_cannot_break() {
+    let lines = words("p{width:0;word-break:keep-all;overflow-wrap:normal}", "<p>文文文");
+    assert_eq!(lines.iter().map(|w| w[1]).collect::<Vec<_>>(), [0.0, 20.0, 40.0]);
+    // Where there is room for words, keep-all still keeps words whole.
+    assert!(words("p{width:200px;word-break:keep-all}", "<p>文文文 文文").iter().all(|w| w[1] == 0.0));
+}
+
+#[test]
 fn line_break_modes() {
     let html = "<p>文文ぁ";
     assert_eq!(words("p{width:25px}", html).last(), Some(&[0.0, 20.0, 20.0]));
