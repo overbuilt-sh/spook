@@ -38,7 +38,7 @@ case "click", "move", "wheel":
             rest(60)
         }
     } else if args[1] == "wheel" {
-        for _ in 0..<10 {
+        for _ in 0..<(args.count > 4 ? Int(args[4])! : 10) {
             CGEvent(
                 scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1, wheel1: -40, wheel2: 0, wheel3: 0)!
                 .post(tap: .cghidEventTap)

@@ -70,6 +70,7 @@ PAGES = {
                    "a.onclick=()=>v.play().then(()=>fetch('/plays'),e=>fetch('/fails?'+e));"
                    "v.onended=()=>fetch('/ended?t='+v.currentTime+'&m='+v.muted);v.onerror=()=>fetch('/fails?v')"),
     "/heavy": page("Heavy", HEAVY),
+    "/form": page("Form", "<input autofocus style='font:30px serif;width:90%'>" + HEAVY),
 }
 
 
@@ -207,12 +208,12 @@ def processes():
 class App:
     count = 0
 
-    def __init__(self, path, profile, *arguments, trace=False):
+    def __init__(self, path, profile, *arguments, trace=None):
         App.count += 1
         self.path, self.log = path, OUT / f"app-{App.count}.log"
         self.log.touch()
         command = ["open", "-n", "-a", path, "--stderr", self.log, "--stdout", self.log,
-                   "--env", f"SPOOK_PROFILE={profile}"]
+                   "--env", f"SPOOK_PROFILE={profile}", *(["--env", f"SPOOK_TRACE={trace}"] if trace else [])]
         self.start = time.monotonic()
         said = run(*command, "--args", *arguments)
         self.pid = until(self.find)
@@ -590,22 +591,92 @@ def compares():
             NUMBERS.append(f"Start until the first page is drawn, {name}: median {statistics.median(all_of):.0f} ms, "
                            f"{min(all_of):.0f} to {max(all_of):.0f}, {len(all_of)} starts")
     check("both start each time", all(len(all_of) == 8 for all_of in times.values()))
-    for round_ in range(2):
-        for name, path in apps.items():
-            tabs = [SITE + f"/heavy?{n}" for n in range(6)]
-            app = App(path, WORK / f"memory-{name}-{round_}", *tabs)
-            time.sleep(15)
-            own = [app.pid, *app.pages()]
-            before = [usage(pid) for pid in own]
-            time.sleep(10)
-            after = [usage(pid) for pid in own]
-            memory = [f"{size / 1e6:.0f}" for size, _ in after]
-            busy = sum(b[1] - a[1] for a, b in zip(before, after)) / 10 * 100
-            NUMBERS.append(f"Six tabs with 2000 cards, {name}: {sum(size for size, _ in after) / 1e6:.0f} MB "
-                           f"({' + '.join(memory)}), at rest {busy:.1f} % of a core")
-            if round_ == 0:
-                picture(f"six-tabs-{name}")
+    memory = {}
+    for round_ in range(3):
+        for count in (1, 10):
+            for name, path in list(apps.items())[:: 1 if round_ % 2 else -1]:
+                since = mark()
+                app = App(path, WORK / f"memory-{name}-{count}-{round_}", *[f"{SITE}/heavy?{n}" for n in range(count)])
+                wait_for("/drawn", since, 40)
+                time.sleep(15)
+                own = [app.pid, *app.pages()]
+                before = [usage(pid) for pid in own]
+                time.sleep(10)
+                after = [usage(pid) for pid in own]
+                busy = sum(b[1] - a[1] for a, b in zip(before, after)) / 10 * 100
+                memory.setdefault((count, name), []).append(([size / 1e6 for size, _ in after], busy))
+                if round_ == 0:
+                    picture(f"{count}-tabs-{name}")
+                app.end()
+    for (count, name), all_of in sorted(memory.items()):
+        parts, busy = sorted(all_of, key=lambda one: sum(one[0]))[len(all_of) // 2]
+        totals = ", ".join(f"{sum(one):.0f}" for one, _ in all_of)
+        NUMBERS.append(f"Memory with {count} tab(s) of 2000 cards, {name}: median {sum(parts):.0f} MB "
+                       f"({' + '.join(f'{part:.0f}' for part in parts)}; all: {totals}), at rest {busy:.1f} % of a core")
+
+
+def traced(path):
+    """The lines of a SPOOK_TRACE log: when, what, and the rest."""
+    rows = [line.split() for line in path.read_text().splitlines()] if path.exists() else []
+    return [(float(row[0]), row[1], row[2:]) for row in rows if len(row) > 2]
+
+
+def spread(values, unit="ms"):
+    values = sorted(values)
+    if not values:
+        return "nothing measured"
+    at = lambda part: values[min(len(values) - 1, int(len(values) * part))]
+    return f"median {at(0.5):.1f}, 95% {at(0.95):.1f}, most {values[-1]:.1f} {unit}, {len(values)} times"
+
+
+@step
+def feels():
+    """How long input takes to the window. In the sandbox, pages cannot write the log, so it is off here;
+    messages and frames go the same way."""
+    found = {}
+    for round_ in range(4):
+        for name, path in list({"main": MAIN, "this": APP}.items())[:: 1 if round_ % 2 else -1]:
+            log = OUT / f"trace-{name}-{round_}.txt"
+            since = mark()
+            app = App(path, WORK / f"feel-{name}-{round_}", "--no-sandbox", SITE + "/page?feel", trace=log)
+            wait_for("/drawn", since, 40)
+            time.sleep(1)
+            for what in ("scroll", "heavy"):
+                app.go(f"/{what}?")
+                time.sleep(2)
+                start = time.time()
+                run(ACT, "wheel", *app.center(), 240)
+                time.sleep(0.5)
+                rows = [row for row in traced(log) if start <= row[0]]
+                shown = [float(rest[0]) for _, kind, rest in rows if kind == "shown" and rest[1] == "wheel"]
+                draws = [at for at, kind, _ in rows if kind == "draw"]
+                drew = [float(rest[0]) for _, kind, rest in rows if kind == "draw"]
+                one = found.setdefault((what, name), dict(shown=[], drew=[], gaps=[], rates=[]))
+                one["shown"] += shown
+                one["drew"] += drew
+                one["gaps"] += [(b - a) * 1000 for a, b in zip(draws, draws[1:])]
+                if len(draws) > 1:
+                    one["rates"].append((len(draws) - 1) / (draws[-1] - draws[0]))
+            for what in ("type", "form"):
+                app.go(f"/{what}?")
+                time.sleep(1)
+                start = time.time()
+                for letter in "the quick brown dog has a cat and a bird".replace(" ", ""):
+                    run(ACT, "key", CODES[letter])
+                time.sleep(0.5)
+                keys = [float(rest[0]) for at, kind, rest in traced(log)
+                        if at >= start and kind == "shown" and rest[1] == "key"]
+                found.setdefault((what, name), dict(shown=[]))["shown"] += keys
             app.end()
+    titles = dict(scroll="Wheel, a light page", heavy="Wheel, 2000 cards", type="Letters, a small page",
+                  form="Letters, 2000 cards")
+    for (what, name), one in sorted(found.items()):
+        NUMBERS.append(f"{titles[what]}, {name}: input to window {spread(one['shown'])}")
+        if one.get("drew"):
+            NUMBERS.append(f"{titles[what]}, {name}: {statistics.median(one['rates']):.0f} frames a second, "
+                           f"between frames {spread(one['gaps'])}; to draw one {spread(one['drew'])}")
+    check("input was measured in both", all(one["shown"] for one in found.values()),
+          {key: len(one["shown"]) for key, one in found.items()})
 
 
 def main():
