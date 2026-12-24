@@ -189,6 +189,7 @@ pub const ELEMENT: Interface = interface("Element")
             insert_adjacent(cx, node, &place, text)?;
             Ok(Value::Undefined)
         }),
+        crate::webidl::Member::Async("requestFullscreen", 0, crate::html::overlays::fullscreen::request),
         Handler("onfullscreenchange"),
         Handler("onfullscreenerror"),
     ])

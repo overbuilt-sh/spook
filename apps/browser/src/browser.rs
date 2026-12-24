@@ -571,6 +571,20 @@ impl Browser {
         tab.screen.is_none() && tab.is_loaded && !tab.is_broken && tab.state.failure.is_none()
     }
 
+    pub fn allow_fullscreen(&self) -> bool {
+        self.shows_page() && self.sheet().is_none() && self.tabs.active().is_there()
+    }
+
+    /// Restore the interface even if the page has stopped answering.
+    pub fn exit_fullscreen(&mut self, id: TabId) {
+        if let Some(tab) = self.any_tab_mut(id)
+            && std::mem::take(&mut tab.state.fullscreen)
+        {
+            self.is_stale = true;
+            self.send(Order::ExitFullscreen(id));
+        }
+    }
+
     fn close_tab(&mut self, id: TabId) {
         self.close_all(Exit::Tabs(vec![id]));
     }
@@ -617,12 +631,16 @@ impl Browser {
     /// it is not.
     pub fn receive(&mut self, news: News) -> Option<News> {
         match self.receive_away(news)? {
-            News::State(id, state) => {
+            News::State(id, mut state) => {
                 if self.tabs.get(id).is_none() {
                     return Some(News::State(id, state));
                 }
                 let is_active = self.tabs.active().id == id;
                 let shown = self.shows_page();
+                if state.fullscreen && (!is_active || !shown) {
+                    state.fullscreen = false;
+                    self.send(Order::ExitFullscreen(id));
+                }
                 let mut wants_name = false;
                 if let Some(tab) = self.tabs.get_mut(id) {
                     wants_name = self.shared.take_state(tab, *state);
@@ -680,6 +698,7 @@ impl Browser {
             News::WantsFiles(id, request) if self.tabs.get(id).is_some() => {
                 // Nobody would know what a file is for in a tab that is not seen.
                 if self.tabs.active().id == id {
+                    self.exit_fullscreen(id);
                     self.effects.push(Effect::ChooseFiles(id, request));
                 }
             }
@@ -1039,6 +1058,9 @@ impl Browser {
 
     /// `text` is what the key types, if anything.
     pub fn key_pressed(&mut self, key: &Key, text: Option<&str>) {
+        if key.key == "Escape" && self.tabs.active().state.fullscreen {
+            return self.exit_fullscreen(self.tabs.active().id);
+        }
         if let Some((menu, _)) = &mut self.menu {
             self.is_stale = true;
             match key.key.as_str() {

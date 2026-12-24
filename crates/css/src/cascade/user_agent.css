@@ -136,7 +136,7 @@ dialog:modal {
 }
 dialog:modal::backdrop, :popover-open::backdrop { display: block; position: fixed; inset: 0 }
 dialog:modal::backdrop { background: rgba(0, 0, 0, 0.1) }
-:fullscreen::backdrop { display: block; position: fixed; inset: 0; background: black }
+:fullscreen:not(:root)::backdrop { display: block; position: fixed; inset: 0; background: black }
 :fullscreen:not(:root) {
     position: fixed !important;
     inset: 0 !important;

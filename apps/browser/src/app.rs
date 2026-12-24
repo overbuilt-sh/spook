@@ -96,6 +96,8 @@ struct Window {
     /// Where it was before it filled the screen.
     place: Place,
     is_focused: bool,
+    /// The requesting tab and whether the window was already fullscreen.
+    page_fullscreen: Option<(TabId, bool)>,
     /// The input method has no text any more, unless its final text comes next.
     gives_up: bool,
     /// What screen readers know of it.
@@ -207,6 +209,7 @@ impl App {
             next_frame: None,
             place: Place::default(),
             is_focused: true,
+            page_fullscreen: None,
             gives_up: false,
             told: None,
         };
@@ -702,6 +705,31 @@ impl Window {
 
     /// Has the system show what is not part of the picture.
     fn refresh(&mut self) {
+        let tab = self.browser.tabs.active();
+        let requested =
+            (tab.state.fullscreen && self.is_focused && self.browser.allow_fullscreen()).then_some(tab.id);
+        if tab.state.fullscreen && requested.is_none() {
+            self.browser.exit_fullscreen(tab.id);
+        }
+        if self.page_fullscreen.map(|(id, _)| id) != requested {
+            if let Some((old, was_full)) = self.page_fullscreen.take() {
+                self.browser.exit_fullscreen(old);
+                if !was_full {
+                    self.window.set_fullscreen(None);
+                }
+            }
+            if let Some(id) = requested {
+                let was_full = self.window.fullscreen().is_some();
+                let tab = self.browser.tabs.active();
+                let origin = tab.state.url.as_ref().map(|url| url.origin().ascii_serialization());
+                let origin = origin.filter(|s| s != "null").unwrap_or_else(|| "This page".into());
+                self.browser.say(format!("{origin} is fullscreen. Press Esc to exit."));
+                self.page_fullscreen = Some((id, was_full));
+                if !was_full {
+                    self.window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                }
+            }
+        }
         let title = tabs::Tab::title(self.browser.tabs.active());
         if title != self.title {
             title.clone_into(&mut self.title);

@@ -27,6 +27,7 @@ pub const SHADOW_ROOT: Interface = interface("ShadowRoot")
             let host = host_of(&cx.world.document.borrow(), node);
             cx.wrap_opt(host)
         }),
+        Get("fullscreenElement", crate::html::overlays::fullscreen::element),
         Get("activeElement", |cx| {
             let root = cx.this_node()?;
             let focused = crate::html::focus::active_in(cx, root);
