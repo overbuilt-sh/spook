@@ -70,6 +70,13 @@ impl Laid {
         self.places(document, node).first().copied()
     }
 
+    /// The first piece of the box of each of these elements that has one.
+    pub fn first_places(&self, document: &Document, nodes: &[NodeId]) -> Vec<(NodeId, Placed)> {
+        let Some(root) = &self.tree.root else { return Vec::new() };
+        let around = nodes.iter().flat_map(|node| document.flat_ancestors(*node)).collect();
+        geometry::first_places(root, &self.movers, &around, nodes)
+    }
+
     pub fn find(&self, document: &Document, node: NodeId) -> Option<&Fragment> {
         self.locate(document, node).map(|(fragment, ..)| fragment)
     }

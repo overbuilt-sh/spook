@@ -329,6 +329,7 @@ const MAIN: &[&Interface] = &[
     &cssom::sheets::CONDITION_RULE,
     &cssom::sheets::MEDIA_RULE,
     &cssom::sheets::SUPPORTS_RULE,
+    &cssom::sheets::CONTAINER_RULE,
     &cssom::sheets::LAYER_BLOCK_RULE,
     &cssom::sheets::LAYER_STATEMENT_RULE,
     &cssom::sheets::IMPORT_RULE,
