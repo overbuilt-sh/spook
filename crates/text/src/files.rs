@@ -3,11 +3,12 @@
 
 use crate::database::SharedData;
 use crate::woff::{Table, assemble};
+use memmap2::Mmap;
 use skrifa::raw::{FontRef, TableProvider};
 use skrifa::{Font, MetadataProvider, Tag};
 use std::cmp::Reverse;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -80,6 +81,26 @@ impl FontFile {
         }
         (!tables.is_empty()).then(|| assemble(self.flavor, tables))
     }
+}
+
+/// A whole file that the system reads where it is used, and forgets when it
+/// needs the room. `None` if this is not safe, or if there are pictures, which
+/// [`load`] keeps apart.
+#[allow(unsafe_code)]
+pub fn map(path: &Path, index: u32) -> Option<SharedData> {
+    if FontFile::open(path, index)?.tables.iter().any(|(tag, ..)| tag == b"sbix") {
+        return None;
+    }
+    let as_writer = OpenOptions::new().write(true).open(path);
+    if as_writer.err()?.kind() != io::ErrorKind::PermissionDenied {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    // SAFETY: The bytes must not change while they are mapped. This user cannot
+    // write to the file, only who installs fonts for all users can, and they
+    // put a new file in its place. The mapping itself is only for reading.
+    let data = unsafe { Mmap::map(&file) }.ok()?;
+    Some(Arc::new(data))
 }
 
 /// A font without its pictures, and those.
@@ -232,6 +253,24 @@ mod tests {
         }
         if cfg!(target_os = "macos") {
             assert!(pictures_seen > 50);
+        }
+    }
+
+    #[test]
+    fn files_that_can_change_are_not_mapped() {
+        let path = std::env::temp_dir().join(format!("spook-font-own-{}", std::process::id()));
+        let data = assemble([0, 1, 0, 0], vec![Table { tag: *b"head", data: vec![7; 5] }]);
+        assert_eq!((data.len(), data.capacity()), (36, 36));
+        std::fs::write(&path, data).unwrap();
+        assert!(map(&path, 0).is_none() && load(&path, 0).is_some());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn fonts_of_a_file_share_it() {
+        for (path, index) in FontDatabase::global().some_files() {
+            let Some(data) = map(&path, index) else { continue };
+            assert!((*data).as_ref() == std::fs::read(&path).unwrap());
         }
     }
 

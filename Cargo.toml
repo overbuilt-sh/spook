@@ -62,6 +62,7 @@ indexmap = "2"
 krilla = { version = "0.7", default-features = false, features = ["raster-images"] }
 jiff-tzdb = "1"
 lewton = { version = "0.10.2", default-features = false }
+memmap2 = "0.9"
 num-bigint = "0.4"
 num-traits = "0.2"
 ruzstd = { version = "0.9", default-features = false, features = ["hash", "std"] }

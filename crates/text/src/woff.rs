@@ -436,7 +436,10 @@ fn metrics(data: &[u8], count: usize, lefts: &[i16]) -> Option<Vec<u8>> {
 pub fn assemble(flavor: Tag, mut tables: Vec<Table>) -> Vec<u8> {
     tables.sort_by_key(|table| table.tag);
     let count = tables.len() as u16;
-    let mut out = flavor.to_vec();
+    let size = |table: &Table| table.data.len().next_multiple_of(4);
+    // Fonts can have many megabytes, and stay. Growing would double that.
+    let mut out = Vec::with_capacity(12 + 16 * tables.len() + tables.iter().map(size).sum::<usize>());
+    out.extend_from_slice(&flavor);
     out.extend_from_slice(&count.to_be_bytes());
     let power = count.ilog2() as u16;
     for number in [16 << power, power, (count - (1 << power)).wrapping_mul(16)] {
@@ -448,9 +451,9 @@ pub fn assemble(flavor: Tag, mut tables: Vec<Table>) -> Vec<u8> {
         for number in [0, offset, table.data.len()] {
             out.extend_from_slice(&(number as u32).to_be_bytes());
         }
-        offset += table.data.len().next_multiple_of(4);
+        offset += size(table);
     }
-    for table in &tables {
+    for table in tables {
         out.extend_from_slice(&table.data);
         out.resize(out.len().next_multiple_of(4), 0);
     }

@@ -8,6 +8,7 @@ use skrifa::raw::{FontRef, TableProvider};
 use skrifa::{Font, Tag};
 use spook_css::{FontFamily, FontStyle};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 pub type SharedData = Arc<dyn AsRef<[u8]> + Send + Sync>;
@@ -65,11 +66,18 @@ impl FontData {
     }
 }
 
+#[derive(Default)]
+struct Loaded {
+    fonts: HashMap<usize, FontData>,
+    /// Files that stay where they are, with all their fonts.
+    files: HashMap<PathBuf, SharedData>,
+}
+
 pub struct FontDatabase {
     faces: Vec<fontdb::FaceInfo>,
     /// Lowercase family name to indices into `faces`.
     families: HashMap<String, Vec<usize>>,
-    loaded: Mutex<HashMap<usize, FontData>>,
+    loaded: Mutex<Loaded>,
     characters: Mutex<HashMap<usize, Option<Characters>>>,
 }
 
@@ -176,12 +184,18 @@ impl FontDatabase {
             fontdb::Source::File(path) => path,
         };
         let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(font) = loaded.get(&face) {
+        if let Some(font) = loaded.fonts.get(&face) {
             return Some(font.clone());
         }
-        let (data, pictures) = files::load(path, info.index)?;
-        let font = FontData { data: Arc::new(data), index: 0, pictures };
-        loaded.insert(face, font.clone());
+        let known = loaded.files.get(path).cloned();
+        let font = if let Some(data) = known.or_else(|| files::map(path, info.index)) {
+            loaded.files.insert(path.clone(), data.clone());
+            FontData { data, index: info.index, pictures: None }
+        } else {
+            let (data, pictures) = files::load(path, info.index)?;
+            FontData { data: Arc::new(data), index: 0, pictures }
+        };
+        loaded.fonts.insert(face, font.clone());
         Some(font)
     }
 

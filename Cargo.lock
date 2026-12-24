@@ -4272,6 +4272,7 @@ dependencies = [
  "fontdb",
  "harfrust",
  "icu_properties",
+ "memmap2",
  "skrifa 0.50.0",
  "spook-css",
  "unicode-normalization",
