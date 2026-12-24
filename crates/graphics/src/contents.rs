@@ -33,6 +33,8 @@ pub struct Contents {
     /// Those around others come first.
     pub groups: Vec<Group>,
     pub things: Vec<Thing>,
+    pub has_pictures: bool,
+    pub has_backdrops: bool,
 }
 
 impl Contents {
@@ -61,7 +63,13 @@ impl Contents {
                 groups.push(Group { item: Some(index), parent: group });
             }
         }
-        Self { groups, things }
+        let has = |is_it: fn(&DisplayItem) -> bool| items.iter().any(is_it);
+        Self {
+            groups,
+            things,
+            has_pictures: has(|item| matches!(item, DisplayItem::Surface { .. } | DisplayItem::Film { .. })),
+            has_backdrops: has(|item| matches!(item, DisplayItem::Backdrop { .. })),
+        }
     }
 }
 

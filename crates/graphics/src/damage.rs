@@ -55,8 +55,7 @@ pub fn bands(parts: &[[u32; 4]], backdrops: &[Bounds]) -> Vec<[u32; 4]> {
 
 /// Where a scene filters what is behind something.
 pub fn backdrops(scene: &Scene, scale: f32) -> Vec<Bounds> {
-    let is_backdrop = |item: &DisplayItem| matches!(item, DisplayItem::Backdrop { .. });
-    if !scene.list.items.iter().any(is_backdrop) {
+    if !scene.list.contents().has_backdrops {
         return Vec::new();
     }
     Placed::new(scene, scale).backdrops().collect()
@@ -143,7 +142,8 @@ impl<'a> Placed<'a> {
     }
 
     fn backdrops(&self) -> impl Iterator<Item = Bounds> {
-        self.contents.things.iter().filter_map(|thing| match self.item(thing) {
+        let things = if self.contents.has_backdrops { &self.contents.things[..] } else { &[] };
+        things.iter().filter_map(|thing| match self.item(thing) {
             DisplayItem::Backdrop { rect, .. } => Some(bounds_of(self.place(thing).transform, *rect)),
             _ => None,
         })
@@ -244,6 +244,10 @@ impl Comparison<'_> {
     }
 }
 
+fn has_picture(placed: &Placed, thing: &Thing) -> bool {
+    matches!(placed.item(thing), DisplayItem::Surface { .. } | DisplayItem::Film { .. })
+}
+
 /// Whether what is inside goes together before it is drawn.
 fn is_picture(item: &DisplayItem) -> bool {
     matches!(
@@ -289,13 +293,33 @@ pub fn between(old: &Scene, new: &Scene, scale: f32, [width, height]: [u32; 2]) 
         partners: Default::default(),
     };
     let things = [&comparison.old.contents.things, &comparison.new.contents.things];
-    let matches = if Arc::ptr_eq(&old.list, &new.list) {
-        (0..things[0].len()).map(|index| (index, index)).collect()
-    } else {
-        matching(things[0], things[1])
-    };
+    let is_same_list = Arc::ptr_eq(&old.list, &new.list);
+    let matches = if is_same_list { Vec::new() } else { matching(things[0], things[1]) };
+    if is_same_list {
+        // Only groups can look different, and surfaces.
+        let count = comparison.new.contents.groups.len();
+        let are_same: Vec<bool> = (0..count as u32)
+            .map(|group| {
+                let pair = comparison.pair([group, group]);
+                pair.follows && pair.same_limit
+            })
+            .collect();
+        let contents = comparison.new.contents;
+        for thing in &contents.things {
+            if are_same[thing.group as usize]
+                && !(contents.has_pictures && has_picture(&comparison.new, thing))
+            {
+                continue;
+            }
+            if !comparison.is_same(thing, thing)? {
+                parts.push(moved(comparison.old.effect(thing)?, by));
+                parts.push(comparison.new.effect(thing)?);
+            }
+        }
+    }
+    let ends = (!is_same_list).then_some((things[0].len(), things[1].len()));
     let mut next = [0; 2];
-    for (one, other) in matches.into_iter().chain([(things[0].len(), things[1].len())]) {
+    for (one, other) in matches.into_iter().chain(ends) {
         for thing in &things[0][next[0]..one] {
             parts.push(moved(comparison.old.effect(thing)?, by));
         }
