@@ -5,7 +5,10 @@ use super::{DeclarationText, checked, declarations_in, media_text, write_string,
 use crate::selectors::{
     SelectorList, parse_nested_selectors, parse_scoped_selectors, parse_selectors, uses_has,
 };
-use crate::syntax::{Cursor, Token, scope_parts, scope_selectors, tokenize, tokenize_with_starts};
+use crate::syntax::{
+    ContainerQueries, Cursor, Token, scope_parts, scope_selectors, tokenize, tokenize_with_starts,
+};
+use crate::values::container::is_container_name;
 use crate::values::page::{MarginBox, PageSelector, page_orientation, page_selectors, page_size};
 use std::fmt::Write;
 use std::rc::Rc;
@@ -19,6 +22,7 @@ pub enum RuleKind {
     Import,
     Media,
     Supports,
+    Container,
     Layer,
     /// `@layer a, b;`
     LayerStatement,
@@ -204,6 +208,10 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
         let (kind, prelude) = match name.as_str() {
             "media" => (RuleKind::Media, media_text(&text)),
             "supports" => (RuleKind::Supports, text),
+            "container" => {
+                ContainerQueries::parse(prelude)?;
+                (RuleKind::Container, write_queries(prelude))
+            }
             "layer" => (RuleKind::Layer, text),
             "scope" => (RuleKind::Scope, write_scope(prelude, around)?),
             "font-face"
@@ -229,7 +237,7 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
         let mut found = rule(kind, prelude);
         match kind {
             RuleKind::Keyframes => found.rules = read_keyframes(block),
-            RuleKind::Media | RuleKind::Supports | RuleKind::Layer => {
+            RuleKind::Media | RuleKind::Supports | RuleKind::Container | RuleKind::Layer => {
                 let (declarations, rules) = read_block(block, &Around { depth, ..around.clone() });
                 if !declarations.is_empty() {
                     found.rules.push(nested(declarations));
@@ -265,6 +273,107 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
         &Around { parent: Some(selectors.into()), has, is_scoped: false, is_paged: false, depth },
     );
     Some(found)
+}
+
+/// The queries of an `@container`.
+fn write_queries(prelude: Cursor) -> String {
+    let query = |query: Cursor| {
+        container_query(query).map(|part| part.unwrap_or_default()).join(" ").trim().to_owned()
+    };
+    prelude.split_commas().into_iter().map(query).collect::<Vec<_>>().join(", ")
+}
+
+/// The name and the condition of a query.
+fn container_query(mut query: Cursor) -> [Option<String>; 2] {
+    query.trim();
+    let mut ahead = query;
+    let name = match ahead.next() {
+        Some(Token::Ident(name)) if is_container_name(name) => {
+            query = ahead;
+            query.skip_whitespace();
+            Some(write_tokens(&[Token::Ident(name.clone())]))
+        }
+        _ => None,
+    };
+    [name, (!query.is_empty()).then(|| condition_text(query))]
+}
+
+/// A condition without spaces where they do not matter.
+fn condition_text(mut condition: Cursor) -> String {
+    let mut out = String::new();
+    while let Some(token) = condition.next() {
+        match token {
+            Token::OpenParen => {
+                let mut inner = condition.block(&Token::CloseParen);
+                inner.trim();
+                let is_nested = matches!(inner.peek(), Some(Token::OpenParen | Token::Function(_)))
+                    || matches!(inner.peek(), Some(Token::Ident(word)) if word.eq_ignore_ascii_case("not"));
+                let text = match is_nested && !inner.tokens().iter().any(|t| matches!(t, Token::Delim(_))) {
+                    true => condition_text(inner),
+                    false => feature_text(inner),
+                };
+                out.push('(');
+                out.push_str(&text);
+                out.push(')');
+            }
+            Token::Function(name) if name.eq_ignore_ascii_case("style") => {
+                let mut inner = condition.block(&Token::CloseParen);
+                inner.trim();
+                // This has a feature right in it, or conditions about them.
+                let is_feature = match inner.peek() {
+                    Some(Token::Ident(word)) => !word.eq_ignore_ascii_case("not"),
+                    first => first != Some(&Token::OpenParen),
+                };
+                let text = if is_feature { feature_text(inner) } else { condition_text(inner) };
+                _ = write!(out, "style({text})");
+            }
+            Token::Whitespace => out.push(' '),
+            token => out.push_str(&write_tokens(std::slice::from_ref(token))),
+        }
+    }
+    out.trim().to_owned()
+}
+
+/// What is in the parentheses around a feature.
+fn feature_text(mut feature: Cursor) -> String {
+    let is_custom = matches!(feature.peek(), Some(Token::Ident(name)) if name.starts_with("--"));
+    let mut out = String::new();
+    let mut is_value = false;
+    while let Some(token) = feature.next() {
+        match token {
+            Token::Colon if !is_value => {
+                is_value = true;
+                feature.skip_whitespace();
+                out.truncate(out.trim_end().len());
+                out.push_str(": ");
+            }
+            Token::Delim(sign @ ('<' | '>' | '=')) => {
+                let more = if feature.eat(&Token::Delim('=')) { "=" } else { "" };
+                feature.skip_whitespace();
+                out.truncate(out.trim_end().len());
+                _ = write!(out, " {sign}{more} ");
+            }
+            Token::Function(_) => {
+                let rest = feature;
+                feature.block(&Token::CloseParen);
+                let length = rest.tokens().len() - feature.tokens().len();
+                out.push_str(&write_tokens(std::slice::from_ref(token)));
+                out.push_str(&write_tokens(&rest.tokens()[..length]));
+            }
+            Token::Ident(word) if !is_custom => out.push_str(&word.to_ascii_lowercase()),
+            Token::Whitespace => out.push(' '),
+            token => out.push_str(&write_tokens(std::slice::from_ref(token))),
+        }
+    }
+    // An empty value has a space before it.
+    if out.ends_with(": ") { out } else { out.trim_end().to_owned() }
+}
+
+/// The names and conditions of an `@container`, from what
+/// [`RuleText::prelude`] has.
+pub fn container_text(prelude: &str) -> Vec<[Option<String>; 2]> {
+    let tokens = tokenize(prelude);
+    Cursor::new(&tokens).split_commas().into_iter().map(container_query).collect()
 }
 
 fn write_scope(prelude: Cursor, around: &Around) -> Option<String> {
@@ -626,6 +735,7 @@ pub fn write_rule(
         RuleKind::Style | RuleKind::Keyframe => "",
         RuleKind::Media => "@media",
         RuleKind::Supports => "@supports",
+        RuleKind::Container => "@container",
         RuleKind::Layer => "@layer",
         RuleKind::Scope => "@scope",
         RuleKind::FontFace => "@font-face",
@@ -652,7 +762,12 @@ pub fn write_rule(
     }
     let is_group = matches!(
         kind,
-        RuleKind::Media | RuleKind::Supports | RuleKind::Layer | RuleKind::Scope | RuleKind::Keyframes
+        RuleKind::Media
+            | RuleKind::Supports
+            | RuleKind::Container
+            | RuleKind::Layer
+            | RuleKind::Scope
+            | RuleKind::Keyframes
     );
     if !is_group && rules.is_empty() {
         out.push_str(" { ");

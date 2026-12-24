@@ -7,6 +7,7 @@ use super::{ComputedStyle, FontUnits, StyleInput, StyleMap, Styles};
 
 use super::CounterStyles;
 use super::computed::Parts;
+use super::containers::{Containers, Lookup};
 use super::effects::{Effect, Effects, Keyframe, Overlay};
 use super::rollback::{self, Cascaded};
 use crate::hash::{FastMap, FastSet};
@@ -18,13 +19,13 @@ use crate::selectors::{
     matches_states,
 };
 use crate::syntax::{
-    CounterStyleRule, FontFaceRule, FontPaletteRule, KeyframesRule, MediaQueryList, PageRule, Stylesheet,
-    parse_declarations, parse_stylesheet,
+    ContainerQueries, CounterStyleRule, FontFaceRule, FontPaletteRule, KeyframesRule, MediaQueryList,
+    PageRule, Stylesheet, parse_declarations, parse_stylesheet,
 };
 use crate::values::font::{FontFace, FontPalette};
 use crate::values::{Color, Declaration, Longhand};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -60,6 +61,7 @@ pub(super) struct Context<'a> {
     pub units: FontUnits<'a>,
     pub shared: &'a Shared,
     pub effects: &'a FastMap<NodeId, Effects>,
+    pub containers: &'a Containers,
     /// What counts instead of what animates an element.
     pub instead: Option<&'a [Declaration]>,
 }
@@ -122,6 +124,7 @@ struct IndexedRule {
     around: Filter,
     declarations: Rc<[Declaration]>,
     media: Vec<Rc<MediaQueryList>>,
+    containers: Vec<Rc<ContainerQueries>>,
     scope: Option<Rc<ScopeRule>>,
     /// The element that its style sheet is in, if that has scopes.
     owner: Option<NodeId>,
@@ -451,11 +454,24 @@ impl StyleEngine {
     }
 
     /// The rules that match an element, and those for its pseudo-elements.
-    pub(super) fn find(&self, context: &Context, id: NodeId, element: &Element, facts: &Facts) -> Matches {
+    /// Those for pseudo-elements may still be in an `@container` that is not
+    /// about these.
+    pub(super) fn find(
+        &self,
+        (context, styles): (&Context, &StyleMap),
+        id: NodeId,
+        element: &Element,
+        facts: &Facts,
+    ) -> Matches {
         let Context { document, active, .. } = *context;
+        let lookup = Lookup { context, styles, node: id, own: None };
         let mut found = Matches::default();
         let mut add = |index: u32, depth: u32, proximity: u32| {
-            let is_part = self.rules[index as usize].selector.subject.pseudo_element.is_some();
+            let rule = &self.rules[index as usize];
+            let is_part = rule.selector.subject.pseudo_element.is_some();
+            if !is_part && !rule.containers.is_empty() && !lookup.matches(&rule.containers) {
+                return;
+            }
             let list = if is_part { &mut found.parts } else { &mut found.own };
             list.push((index, depth, proximity));
         };
@@ -597,7 +613,7 @@ impl StyleEngine {
     /// without effects if there are any.
     pub(super) fn compute(
         &self,
-        context: &Context,
+        (context, styles): (&Context, &StyleMap),
         id: NodeId,
         matches: &Rc<Matches>,
         parent: &Rc<ComputedStyle>,
@@ -646,7 +662,10 @@ impl StyleEngine {
             drawn = parent.drawn_larger();
             around = &drawn;
         }
+        // Styles that depend on a container are only for what is in the same one.
+        let asks = Cell::new(false);
         let compute = |matched: &mut Vec<(Key, &Declaration)>,
+                       own: Option<&ComputedStyle>,
                        parent: &ComputedStyle,
                        root: Option<&ComputedStyle>,
                        effects: &[Effect]| {
@@ -654,8 +673,12 @@ impl StyleEngine {
             if is_in_svg {
                 declarations.retain(|d| d.property != Longhand::Zoom);
             }
+            let units_of = || {
+                asks.set(true);
+                Lookup { context, styles, node: id, own }.units()
+            };
             let style = |declarations: &[&Declaration], overlay: Option<&Overlay>| {
-                let cascaded = Cascaded { declarations, keys: matched };
+                let cascaded = Cascaded { declarations, keys: matched, containers: Some(&units_of) };
                 ComputedStyle::compute(cascaded, parent, root, viewport, substitutions, units, overlay)
             };
             let base = style(&declarations, None);
@@ -669,7 +692,7 @@ impl StyleEngine {
             (style(&declarations, Some(&overlay)), Some(base))
         };
         let own_effects = effects.map_or(&[][..], |effects| &effects.own);
-        let (mut style, mut base) = compute(&mut matched, around, root, own_effects);
+        let (mut style, mut base) = compute(&mut matched, None, around, root, own_effects);
         for style in std::iter::once(&mut style).chain(&mut base) {
             super::mathml::settle(style, element);
             if is_on_top {
@@ -679,7 +702,14 @@ impl StyleEngine {
 
         let mut parts: [Vec<(Key, &Declaration)>; PARTS.len()] = Default::default();
         for rule in &matches.parts {
-            let subject = &self.rules[rule.0 as usize].selector.subject;
+            let IndexedRule { selector: Selector { subject, .. }, containers, .. } =
+                &self.rules[rule.0 as usize];
+            if !containers.is_empty() {
+                asks.set(true);
+                if !(Lookup { context, styles, node: id, own: Some(&style) }).matches(containers) {
+                    continue;
+                }
+            }
             if let Some(part) = PARTS.iter().position(|part| subject.pseudo_element == Some(*part)) {
                 self.declarations(*rule, &mut parts[part]);
             }
@@ -689,13 +719,14 @@ impl StyleEngine {
             let mut bases: [Option<Rc<ComputedStyle>>; PARTS.len()] = Default::default();
             let styles = PARTS.iter().zip(&mut parts).zip(&mut bases).map(|((part, matched), base)| {
                 // Without content there is no box, whatever else is set.
-                let boxless = matches!(part, PseudoElement::Before | PseudoElement::After)
+                let boxless = context.instead.is_none()
+                    && matches!(part, PseudoElement::Before | PseudoElement::After)
                     && !matched.iter().any(|(_, d)| d.property == Longhand::Content);
                 if matched.is_empty() || boxless {
                     return None;
                 }
                 let effects = effects.map_or(&[][..], |effects| effects.of(*part));
-                let (mut computed, mut own) = compute(matched, &style, root, effects);
+                let (mut computed, mut own) = compute(matched, Some(&style), &style, root, effects);
                 for style in std::iter::once(&mut computed).chain(&mut own) {
                     if *part == PseudoElement::Backdrop {
                         style.lift();
@@ -713,7 +744,7 @@ impl StyleEngine {
             style.parts = <[_; PARTS.len()]>::try_from(styles).ok().and_then(Parts::of);
         }
         let style = Rc::new(style);
-        if is_shared {
+        if is_shared && !asks.get() {
             shared.styles.borrow_mut().insert(source, (parent.clone(), style.clone()));
         }
         (style, base.map(Rc::new))
@@ -724,14 +755,17 @@ impl StyleEngine {
     pub(super) fn selection(
         &self,
         matches: &Matches,
+        lookup: Lookup,
         style: &ComputedStyle,
         root: Option<&ComputedStyle>,
-        (viewport, substitutions, units): (Viewport, &Substitutions, FontUnits),
     ) -> [Option<Color>; 2] {
+        let Context { viewport, substitutions, units, .. } = *lookup.context;
         let mut matched = Vec::new();
         for rule in &matches.parts {
-            let subject = &self.rules[rule.0 as usize].selector.subject;
-            if subject.pseudo_element == Some(PseudoElement::Selection) {
+            let IndexedRule { selector, containers, .. } = &self.rules[rule.0 as usize];
+            if selector.subject.pseudo_element == Some(PseudoElement::Selection)
+                && (containers.is_empty() || lookup.matches(containers))
+            {
                 self.declarations(*rule, &mut matched);
             }
         }
@@ -745,7 +779,7 @@ impl StyleEngine {
             return [None; 2];
         }
         let root = Some(root.unwrap_or(style));
-        let cascaded = Cascaded { declarations: &declarations, keys: &matched };
+        let cascaded = Cascaded { declarations: &declarations, keys: &matched, containers: None };
         let own = ComputedStyle::compute(cascaded, style, root, viewport, substitutions, units, None);
         [has_background.then_some(own.background_color), has_ink.then_some(own.color)]
     }

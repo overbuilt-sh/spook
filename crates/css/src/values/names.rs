@@ -87,6 +87,8 @@ pub const LONGHANDS: &[&str] = &[
     "contain",
     "contain-intrinsic-height",
     "contain-intrinsic-width",
+    "container-name",
+    "container-type",
     "content",
     "content-visibility",
     "continue",
