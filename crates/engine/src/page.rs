@@ -577,9 +577,16 @@ impl Page {
         if let Some(next) = view.next_motion() {
             view.wake_at(next);
         }
+        let end = Instant::now() + TURN;
         while let Some((id, result)) = view.answer() {
             view.clear_as_asked();
             measure(Stage::Script, || world.respond(vm, id, result));
+            if Instant::now() > end {
+                // The others can wait until this was drawn.
+                view.wake_at(Instant::now());
+                self.signal.wake();
+                break;
+            }
         }
         match measure(Stage::Script, || world.run(vm, TURN)) {
             Some(Duration::ZERO) => {
