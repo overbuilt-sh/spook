@@ -1029,6 +1029,22 @@ fn deep_trees_are_shown_in_part() {
     assert_eq!(title, "done");
 }
 
+/// Frameworks call themselves through `map` and others for each level of a page.
+#[test]
+fn scripts_have_more_space_on_threads_for_pages() {
+    let count = || {
+        let mut page = Page::new(400.0, 300.0);
+        page.load_html("<p>x", None);
+        let run =
+            "let most = 0; const deeper = n => { most = Math.max(most, n); [0].map(() => deeper(n + 1)) };
+            try { deeper(1) } catch (e) { if (!(e instanceof RangeError)) throw e } String(most)";
+        page.evaluate(run).unwrap().parse::<usize>().unwrap()
+    };
+    let usual = std::thread::spawn(count).join().unwrap();
+    let more = spook_engine::spawn_for_pages("page", count).unwrap().join().unwrap();
+    assert!(usual > 10 && more > usual * 6, "{usual} {more}");
+}
+
 #[test]
 fn sandboxes_stay_closed_when_the_address_changes() {
     const SANDBOXED: &str = "text/html\r\nContent-Security-Policy: sandbox allow-scripts";
