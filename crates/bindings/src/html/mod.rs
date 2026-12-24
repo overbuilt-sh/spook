@@ -27,6 +27,7 @@ pub mod focus;
 pub mod form_data;
 pub mod forms;
 pub mod gamepad;
+pub mod gauges;
 pub mod geolocation;
 pub mod handlers;
 pub mod hints;

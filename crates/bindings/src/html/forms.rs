@@ -559,7 +559,7 @@ fn has_number(kind: &str) -> bool {
     matches!(kind, "number" | "range" | "date" | "month" | "week" | "time" | "datetime-local")
 }
 
-fn range_limits(element: &Element) -> (f64, f64) {
+pub fn range_limits(element: &Element) -> (f64, f64) {
     let read = |name: &str| element.attr(name).and_then(number);
     (read("min").unwrap_or(0.0), read("max").unwrap_or(100.0))
 }
@@ -666,26 +666,42 @@ fn set_number(cx: &mut Cx, node: NodeId, kind: &str, number: f64) -> JsResult {
     Ok(Value::Undefined)
 }
 
-/// `stepUp` and `stepDown`:
-/// <https://html.spec.whatwg.org/multipage/input.html#dom-input-stepup>
+/// `stepUp` and `stepDown`
 pub fn step(cx: &mut Cx, direction: f64) -> JsResult {
     let node = cx.this_node()?;
     let count = if cx.has(0) { f64::from(cx.long(0)?) } else { 1.0 };
+    if step_by(cx, node, count * direction).is_none() {
+        return cx.throw("InvalidStateError", "This input has no steps");
+    }
+    Ok(Value::Undefined)
+}
+
+/// Gives a control with a number another one, as the user chose it. Returns
+/// whether its value is another one now.
+pub fn enter_number(cx: &mut Cx, node: NodeId, number: f64) -> bool {
+    let (kind, before) = {
+        let document = cx.world.document.borrow();
+        (document.element(node).map_or("text", Element::input_type), value(&document, node))
+    };
+    set_number(cx, node, kind, number).is_ok() && value(&cx.world.document.borrow(), node) != before
+}
+
+/// Goes some steps up, or down if that is negative. Returns whether the value is
+/// another one now, or `None` if the control has no steps:
+/// <https://html.spec.whatwg.org/multipage/input.html#dom-input-stepup>
+pub fn step_by(cx: &mut Cx, node: NodeId, change: f64) -> Option<bool> {
     let (kind, step, base, limits, current) = {
         let document = cx.world.document.borrow();
-        let Some(element) = document.element(node) else { return Ok(Value::Undefined) };
+        let element = document.element(node)?;
         let read = |name: &str| element.attr(name).and_then(|v| as_number(element, v));
         let current = as_number(element, &value(&document, node)).unwrap_or(0.0);
         (element.input_type(), step_of(element), step_base(element), (read("min"), read("max")), current)
     };
-    let Some(step) = step.filter(|_| has_number(kind)) else {
-        return cx.throw("InvalidStateError", "This input has no steps");
-    };
+    let step = step.filter(|_| has_number(kind))?;
     let (min, max) = limits;
     if min.zip(max).is_some_and(|(min, max)| min > max) {
-        return Ok(Value::Undefined);
+        return Some(false);
     }
-    let change = count * direction;
     let steps = (current - base) / step;
     let is_between = (steps - steps.round()).abs() > 1e-9;
     let mut new = if is_between {
@@ -700,9 +716,9 @@ pub fn step(cx: &mut Cx, direction: f64) -> JsResult {
         new = base + ((max - base) / step).floor() * step;
     }
     if (change < 0.0 && new > current) || (change > 0.0 && new < current) {
-        return Ok(Value::Undefined);
+        return Some(false);
     }
-    set_number(cx, node, kind, new)
+    Some(enter_number(cx, node, new))
 }
 
 // Selected text in controls.

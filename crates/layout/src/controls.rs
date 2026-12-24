@@ -59,6 +59,10 @@ pub fn control_text(document: &Document, node: NodeId) -> Option<ControlText> {
         }
         return plain(text);
     }
+    // What is in these is for browsers that do not know them.
+    if element.is_html("progress") || element.is_html("meter") {
+        return plain(String::new());
+    }
     if !element.is_html("input") {
         return None;
     }
@@ -70,13 +74,19 @@ pub fn control_text(document: &Document, node: NodeId) -> Option<ControlText> {
         "file" => {
             let files = element.extra.as_ref().map_or(&[] as &[String], |extra| &extra.files);
             match files {
-                [] => "Choose File  No file chosen".into(),
-                [name] => format!("Choose File  {name}"),
-                files => format!("Choose File  {} files", files.len()),
+                [] => "No file chosen".into(),
+                [name] => name.clone(),
+                files => format!("{} files", files.len()),
             }
         }
         _ => String::new(),
     })
+}
+
+/// What the button of a control for files says.
+pub fn file_button(document: &Document, node: NodeId) -> Option<&'static str> {
+    let element = document.element(node).filter(|e| e.is_html("input") && e.input_type() == "file")?;
+    Some(if element.attr("multiple").is_some() { "Choose Files" } else { "Choose File" })
 }
 
 /// Where a place in a control's value is in the text it shows, in bytes.

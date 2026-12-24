@@ -175,7 +175,12 @@ fn activate(cx: &mut Cx, node: NodeId, event: Value, is_user: bool) {
                 match kind {
                     "reset" => reset(cx, node),
                     "button" => {}
-                    _ => submit(cx, node),
+                    _ => {
+                        let at = if kind == "image" { place_in(cx, node, event) } else { [0; 2] };
+                        cx.world.input.clicked_at.set(at);
+                        submit(cx, node);
+                        cx.world.input.clicked_at.set([0; 2]);
+                    }
                 }
                 popover::activate(cx, node, clicked);
             }
@@ -214,6 +219,19 @@ fn activate(cx: &mut Cx, node: NodeId, event: Value, is_user: bool) {
         }
         _ => {}
     }
+}
+
+/// Where in an element the user clicked, from its corner:
+/// <https://html.spec.whatwg.org/multipage/input.html#concept-input-type-image-coordinate>
+fn place_in(cx: &mut Cx, node: NodeId, event: Value) -> [i32; 2] {
+    let Some(event) = cx.state_of::<events::Event>(event).filter(|event| event.trusted.get()) else {
+        return [0; 2];
+    };
+    let place = ["clientX", "clientY"].map(|name| event.field(name).as_number());
+    let ([Some(x), Some(y)], Some(area)) = (place, cx.view_of(node).boxes(node).first().copied()) else {
+        return [0; 2];
+    };
+    [x - area.x, y - area.y].map(|at| at.max(0.0) as i32)
 }
 
 /// An `input` event for a change that was not typed.

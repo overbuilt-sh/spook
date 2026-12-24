@@ -649,13 +649,31 @@ impl Document {
         marked.last().copied().or_else(|| first().filter(|_| !is_cleared)).into_iter().collect()
     }
 
+    /// The same as asking whether it is among `selected_options`, but without
+    /// going through all of them for each of many options.
     pub fn is_selected(&self, option: NodeId) -> bool {
-        match self.select_of(option) {
-            Some(select) => self.selected_options(select).contains(&option),
-            None => self.element(option).is_some_and(|e| {
+        let is_marked = |n: NodeId| {
+            self.element(n).is_some_and(|e| {
                 e.extra.as_ref().and_then(|x| x.checked).unwrap_or_else(|| e.attr("selected").is_some())
-            }),
+            })
+        };
+        let marked = is_marked(option);
+        let Some(select) = self.select_of(option) else { return marked };
+        if self.element(select).is_some_and(|e| e.attr("multiple").is_some()) {
+            return marked;
         }
+        if !marked {
+            // Without any that is marked, it can only be the first.
+            let is_enabled = |n: &NodeId| {
+                self.element(*n).is_some_and(|e| e.is_html("option"))
+                    && !self.is_disabled(*n)
+                    && self.select_of(*n) == Some(select)
+            };
+            if self.descendants(select).find(is_enabled) != Some(option) {
+                return false;
+            }
+        }
+        self.selected_options(select).contains(&option)
     }
 
     /// The text a form control holds:

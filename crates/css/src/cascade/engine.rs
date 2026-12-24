@@ -931,20 +931,21 @@ fn exported<'a>(host: Option<&'a Element>, names: &[&str]) -> Vec<&'a str> {
     mappings.filter_map(name).collect()
 }
 
-pub const PARTS: [PseudoElement; 6] = [
+pub const PARTS: [PseudoElement; 7] = [
     PseudoElement::Before,
     PseudoElement::After,
     PseudoElement::Marker,
     PseudoElement::FirstLetter,
     PseudoElement::Placeholder,
     PseudoElement::Backdrop,
+    PseudoElement::FileButton,
 ];
 
 impl Parts {
     /// In the order of [`PARTS`].
     fn of(styles: [Option<Rc<ComputedStyle>>; PARTS.len()]) -> Option<Rc<Self>> {
-        let [before, after, marker, first_letter, placeholder, backdrop] = styles;
-        let parts = Self { before, after, marker, first_letter, placeholder, backdrop };
+        let [before, after, marker, first_letter, placeholder, backdrop, file_button] = styles;
+        let parts = Self { before, after, marker, first_letter, placeholder, backdrop, file_button };
         (parts != Self::default()).then(|| parts.into())
     }
 
@@ -957,6 +958,7 @@ impl Parts {
             PseudoElement::FirstLetter => self.first_letter.as_ref(),
             PseudoElement::Placeholder => self.placeholder.as_ref(),
             PseudoElement::Backdrop => self.backdrop.as_ref(),
+            PseudoElement::FileButton => self.file_button.as_ref(),
             _ => None,
         }
     }

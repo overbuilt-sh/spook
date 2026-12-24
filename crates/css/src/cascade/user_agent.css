@@ -88,20 +88,53 @@ button, input, select, textarea {
 input { white-space: pre; cursor: text }
 textarea { white-space: pre-wrap; font-family: monospace; height: 2lh; cursor: text }
 select { box-sizing: border-box; padding-right: 20px; white-space: pre }
+select:is([multiple], [size]:not([size="" i], [size="0"], [size="1"])) { padding: 0; overflow: auto }
+select:is([multiple], [size]) option { padding: 0 6px; box-sizing: border-box; min-inline-size: max-content }
+select:is([multiple], [size]) optgroup::before { content: attr(label); display: block; padding: 0 6px; font-weight: bold }
+select:is([multiple], [size]) optgroup option { padding-inline-start: 18px }
+select:is([multiple], [size]) option:checked { background-color: light-dark(#cecece, #545454) }
+select:is([multiple], [size]):focus option:checked { background-color: SelectedItem; color: SelectedItemText }
 input::placeholder, textarea::placeholder { color: light-dark(#757575, #a0a0a0) }
 button, input[type="submit" i], input[type="button" i], input[type="reset" i] {
   background-color: ButtonFace; color: ButtonText; text-align: center; box-sizing: border-box; cursor: default
 }
 button, input, select, textarea, meter, progress { appearance: auto }
 button { overflow: visible }
-input[type="range" i], input[type="color" i] { width: 130px }
-input[type="file" i] { border: none; padding: 0; cursor: default }
+input[type="range" i] {
+  box-sizing: border-box; inline-size: 129px; block-size: 16px; min-height: 0; margin: 2px; padding: 0;
+  border: none; background-color: transparent; cursor: default
+}
+input[type="color" i] {
+  box-sizing: border-box; inline-size: 50px; block-size: 27px; padding: 4px; background-color: ButtonFace;
+  cursor: default
+}
+progress, meter {
+  display: inline-block; box-sizing: border-box; inline-size: 10em; block-size: 1em; vertical-align: -0.2em
+}
+meter { inline-size: 5em }
+input[type="file" i] {
+  border: none; border-radius: 0; padding: 0; background-color: transparent; color: inherit; cursor: default
+}
+input[type="file" i]::file-selector-button {
+  display: inline-block; box-sizing: border-box; margin-inline-end: 6px; padding: 2px 6px;
+  border: 1px solid ButtonBorder; border-radius: 4px; background-color: ButtonFace; color: ButtonText;
+  text-align: center
+}
 input[type="image" i] { border: none; padding: 0 }
 input[type="checkbox" i], input[type="radio" i] {
   width: 13px; height: 13px; min-height: 0; padding: 0; margin: 3px 3px 3px 4px; border: none;
   border-radius: 0; box-sizing: border-box; background-color: transparent; cursor: default
 }
 input[type="radio" i] { margin: 3px 3px 0 5px }
+button:disabled, input:disabled, select:disabled, textarea:disabled, option:disabled,
+input[type="file" i]:disabled::file-selector-button { color: GrayText }
+button:disabled, input:disabled, select:disabled, textarea:disabled,
+input[type="file" i]:disabled::file-selector-button { border-color: light-dark(#d0d0d0, #505050) }
+fieldset {
+  margin-inline: 2px; border: 2px groove ThreeDFace; padding-block: 0.35em 0.625em; padding-inline: 0.75em;
+  min-inline-size: min-content
+}
+legend { padding-inline: 2px }
 :focus-visible { outline: 2px solid #4c9ffe }
 
 table[rules="none" i], table[rules="groups" i], table[rules="rows" i], table[rules="cols" i],

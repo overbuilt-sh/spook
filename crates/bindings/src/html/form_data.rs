@@ -168,8 +168,9 @@ fn read(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) -> Entries {
         let name = element.attr("name").unwrap_or("").to_owned();
         if kind == "image" {
             let prefix = if name.is_empty() { String::new() } else { format!("{name}.") };
-            entries.push((format!("{prefix}x"), Entry::Text("0".to_owned())));
-            entries.push((format!("{prefix}y"), Entry::Text("0".to_owned())));
+            let [x, y] = cx.world.input.clicked_at.get();
+            entries.push((format!("{prefix}x"), Entry::Text(x.to_string())));
+            entries.push((format!("{prefix}y"), Entry::Text(y.to_string())));
             continue;
         }
         if name.is_empty() {
@@ -215,8 +216,9 @@ fn read(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) -> Entries {
                 let value = forms::value(&document, node);
                 let direction =
                     element.attr("dirname").filter(|d| !d.is_empty() && element.is_text_control());
+                let runs = if document.is_rtl(node) { "rtl" } else { "ltr" };
                 entries.push((name, Entry::Text(value)));
-                entries.extend(direction.map(|d| (d.to_owned(), Entry::Text("ltr".to_owned()))));
+                entries.extend(direction.map(|d| (d.to_owned(), Entry::Text(runs.to_owned()))));
             }
         }
     }

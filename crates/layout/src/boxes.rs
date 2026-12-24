@@ -1,7 +1,7 @@
 //! Box generation: <https://drafts.csswg.org/css-display/#box-generation>
 
 use crate::block::Cache;
-use crate::controls::{ControlText, columns, control_text};
+use crate::controls::{ControlText, columns, control_text, file_button};
 use crate::generated::{Counters, first_letter};
 use crate::math;
 use crate::math::Formula;
@@ -371,6 +371,20 @@ impl Builder<'_> {
         Some(Item::Inline(InlineItem::Text { text, node: Some(id), style, origin: None }))
     }
 
+    /// The button in a control for files.
+    #[inline(never)]
+    fn file_button(&self, id: NodeId, style: &ComputedStyle) -> Option<Item> {
+        let text = file_button(self.document, id)?.to_owned();
+        let style = style.parts.as_ref()?.file_button.as_ref()?;
+        if style.display == Display::None {
+            return None;
+        }
+        let text =
+            Item::Inline(InlineItem::Text { text, node: Some(id), style: style.clone(), origin: None });
+        let node = self.filled(Source::Generated(id), style, vec![text], false, (None, None), None);
+        Some(Item::Inline(InlineItem::Atomic(node.into())))
+    }
+
     /// Makes the box of an element, or finds the one from before.
     #[inline(never)]
     fn boxed(&mut self, source: Source, style: &Rc<ComputedStyle>) -> Rc<BoxNode> {
@@ -481,6 +495,7 @@ impl Builder<'_> {
         if replaced.is_some() {
             flex = false;
         } else if let (Source::Element(_), Some(text)) = (source, self.stand_in(id, style)) {
+            items.extend(self.file_button(id, style));
             items.push(text);
             flex = false;
         } else if !style.skips_content() {

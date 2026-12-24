@@ -6,11 +6,10 @@ use crate::laid::around;
 use crate::scroll::Tree;
 use crate::selecting::ends;
 use spook_accessibility::{Shown, Way};
-use spook_css::{Color, ComputedStyle, LineHeight, TextAlign};
+use spook_css::{ComputedStyle, LineHeight, TextAlign};
 use spook_dom::{Document, NodeId};
-use spook_graphics::{DisplayItem, LineCap, LineJoin, Stroke, StrokeShape};
-use spook_layout::{Fragment, FragmentContent, Rect, control_text, shown_offset, value_offset};
-use spook_text::{FontUnit, Fonts, OutlineCommand, TextShaper};
+use spook_layout::{Fragment, FragmentContent, control_text, shown_offset, value_offset};
+use spook_text::{FontUnit, Fonts, TextShaper};
 
 /// `[x, y, width, height]` from the corner of the control's border box.
 type Area = [f32; 4];
@@ -248,85 +247,4 @@ pub fn offset_at(document: &Document, fragment: &Fragment, fonts: &Fonts, [x, y]
     let nearest = places.min_by(|a, b| distance(*a).total_cmp(&distance(*b)))?;
     let at = value_offset(document, node, &value, run.start + nearest);
     Some(value.get(..at)?.encode_utf16().count() as u32)
-}
-
-const ACCENT: Color = Color::rgb(0, 117, 255);
-const GRAY: Color = Color::rgb(118, 118, 118);
-
-/// Draws the parts of a control that no style sheet describes.
-pub fn draw(
-    document: &Document,
-    node: NodeId,
-    rect: Rect,
-    style: &ComputedStyle,
-    items: &mut Vec<DisplayItem>,
-) {
-    let Some(element) = document.element(node) else { return };
-    let area = [rect.x, rect.y, rect.width, rect.height];
-    let line = |points: [[f32; 2]; 3], color: Color, width: f32, transform: [f32; 6]| {
-        let [first, rest @ ..] = points;
-        let path = std::iter::once(OutlineCommand::Move(first)).chain(rest.map(OutlineCommand::Line));
-        DisplayItem::Path {
-            path: path.collect(),
-            transform,
-            fill: None,
-            even_odd: false,
-            stroke: Some(Stroke {
-                brush: color.into(),
-                shape: StrokeShape {
-                    cap: LineCap::Round,
-                    join: LineJoin::Round,
-                    ..StrokeShape::plain(width)
-                },
-            }),
-        }
-    };
-    let zoom = style.scale;
-    if element.is_html("select") {
-        if control_text(document, node).is_some() {
-            let (x, y) = (rect.x + rect.width - 14.0 * zoom, rect.y + rect.height / 2.0 - 2.0 * zoom);
-            items.push(line(
-                [[0.0, 0.0], [4.0, 4.0], [8.0, 0.0]],
-                style.color,
-                1.5,
-                [zoom, 0.0, 0.0, zoom, x, y],
-            ));
-        }
-        return;
-    }
-    let kind = if element.is_html("input") { element.input_type() } else { return };
-    if !matches!(kind, "checkbox" | "radio") {
-        return;
-    }
-    let is_on = element.is_checked();
-    let is_mixed = kind == "checkbox" && element.extra.as_ref().is_some_and(|extra| extra.indeterminate);
-    let mut color = if is_on || is_mixed { ACCENT } else { GRAY };
-    if document.is_disabled(node) {
-        color.a = 100;
-    }
-    let side = rect.width.min(rect.height);
-    let radius = if kind == "radio" { side / 2.0 } else { side * 0.2 };
-    let radii = [[radius; 2]; 4];
-    let field = if style.dark { Color::rgb(43, 43, 43) } else { Color::WHITE };
-    let is_filled = kind == "checkbox" && (is_on || is_mixed);
-    items.push(DisplayItem::Rect { rect: area, radii, color: if is_filled { color } else { field } });
-    if !is_filled {
-        items.push(DisplayItem::Border {
-            rect: area,
-            radii,
-            widths: [zoom; 4],
-            colors: [color; 4],
-            styles: [spook_css::BorderStyle::Solid; 4],
-        });
-    }
-    let place = [side / 13.0, 0.0, 0.0, side / 13.0, rect.x, rect.y];
-    if is_mixed {
-        items.push(line([[3.5, 6.5], [6.5, 6.5], [9.5, 6.5]], Color::WHITE, 2.0, place));
-    } else if is_filled {
-        items.push(line([[3.0, 6.8], [5.5, 9.2], [10.0, 4.0]], Color::WHITE, 2.0, place));
-    } else if is_on {
-        let inset = side * 0.23;
-        let dot = [rect.x + inset, rect.y + inset, rect.width - 2.0 * inset, rect.height - 2.0 * inset];
-        items.push(DisplayItem::Rect { rect: dot, radii: [[side / 2.0 - inset; 2]; 4], color });
-    }
 }

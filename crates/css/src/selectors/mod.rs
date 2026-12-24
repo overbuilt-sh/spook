@@ -145,6 +145,8 @@ pub enum PseudoElement {
     Marker,
     FirstLetter,
     Placeholder,
+    /// The button of a control for files.
+    FileButton,
     /// What is between something on top of the page and the page.
     Backdrop,
     /// This is not among the parts of a style, but made for what is selected.
