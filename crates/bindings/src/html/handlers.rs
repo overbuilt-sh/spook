@@ -118,6 +118,8 @@ pub const WINDOW_HANDLERS: &[Member] = &[
     Handler("onbeforeunload"),
     Handler("onhashchange"),
     Handler("onlanguagechange"),
+    Handler("ongamepadconnected"),
+    Handler("ongamepaddisconnected"),
     Handler("onmessage"),
     Handler("onmessageerror"),
     Handler("onoffline"),

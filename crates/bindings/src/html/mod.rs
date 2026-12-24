@@ -43,6 +43,7 @@ pub mod parsing;
 pub mod permission_status;
 pub mod permissions;
 pub mod pointer_lock;
+pub mod gamepad;
 pub mod policy;
 pub mod reflect;
 pub mod refresh;

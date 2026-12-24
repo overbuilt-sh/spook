@@ -20,6 +20,7 @@ pub struct User {
     /// The time of the activation that was used to stay in the way of the user.
     used: Cell<Option<Instant>>,
     is_used_up: Cell<bool>,
+    pub wants_gamepads: Cell<bool>,
 }
 
 impl User {
