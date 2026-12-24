@@ -40,6 +40,8 @@ pub const LINE: f32 = 40.0;
 const FAR: f32 = 1e9;
 /// How often tabs that nobody sees get their turn.
 const PAUSE: Duration = Duration::from_secs(1);
+/// How long after a change of the page to look what is under the mouse now.
+const LOOK: Duration = Duration::from_millis(100);
 /// Pages with deep trees need more than threads usually get.
 const STACK: usize = 256 << 20;
 /// How many files a page can save until the user does something with it again.
@@ -471,6 +473,8 @@ struct Pane {
     link: Option<Url>,
     /// Where the mouse is, if it is over the page.
     mouse: Option<(f32, f32, Modifiers)>,
+    /// When to look what is under it, as the page changed while it rests.
+    look: Option<Instant>,
     /// Keeps pages that are always busy from being drawn all the time.
     frames: Frames,
     is_busy: Arc<AtomicBool>,
@@ -510,6 +514,7 @@ impl Default for Pane {
             cursor: None,
             link: None,
             mouse: None,
+            look: None,
             frames: Frames::new(is_busy.clone()),
             is_busy,
             due: None,
@@ -540,6 +545,7 @@ impl Host {
                 }
             }
             self.give_turns();
+            self.look_at_rest();
             self.zoom();
             self.look_again();
             // The state tells which page the rest is about.
@@ -656,7 +662,7 @@ impl Host {
             }
             Order::Moved(pane, x, y, modifiers) => {
                 if let Some(pane) = self.panes.get_mut(&pane) {
-                    pane.mouse = Some((x, y, modifiers));
+                    (pane.mouse, pane.look) = (Some((x, y, modifiers)), None);
                 }
                 self.in_pane(pane, |page, zoom| page.mouse_moved(x / zoom, y / zoom, modifiers));
                 self.point(pane);
@@ -677,6 +683,10 @@ impl Host {
                 self.point(pane);
             }
             Order::Wheel(pane, turn, modifiers) => {
+                // What passes by does not matter.
+                if let Some(pane) = self.panes.get_mut(&pane) {
+                    pane.look = Some(Instant::now() + LOOK);
+                }
                 self.in_pane(pane, |page, zoom| match turn.what {
                     Wheel::Started => page.wheel_started_at(turn.at),
                     Wheel::Turned(x, y, by) => {
@@ -945,6 +955,21 @@ impl Host {
         }
     }
 
+    /// Something else may be under a mouse that did not move.
+    fn look_at_rest(&mut self) {
+        let now = Instant::now();
+        let is_due = |(id, pane): (&PaneId, &Pane)| pane.look.is_some_and(|due| due <= now).then_some(*id);
+        let due: Vec<PaneId> = self.panes.iter().filter_map(is_due).collect();
+        for id in due {
+            let Some(pane) = self.panes.get_mut(&id) else { continue };
+            pane.look = None;
+            let Some((x, y, modifiers)) = pane.mouse else { continue };
+            // The page only hears of it if it is over something else.
+            self.in_pane(id, |page, zoom| page.mouse_moved(x / zoom, y / zoom, modifiers));
+            self.point(id);
+        }
+    }
+
     /// Tells what the mouse pointer should look like, if that changed.
     fn point(&mut self, id: PaneId) {
         let Some((x, y, _)) = self.panes.get(&id).and_then(|pane| pane.mouse) else { return };
@@ -975,7 +1000,7 @@ impl Host {
     /// When the next page wants to go on, or to be drawn.
     fn next_turn(&self) -> Option<Instant> {
         let turns = self.tabs.values().filter(|tab| tab.is_waiting).map(|tab| tab.turn + PAUSE);
-        turns.chain(self.panes.values().filter_map(|pane| pane.due)).min()
+        turns.chain(self.panes.values().flat_map(|pane| [pane.due, pane.look]).flatten()).min()
     }
 
     fn give_turns(&mut self) {
@@ -1049,6 +1074,7 @@ impl Host {
             pane.frames.drawn(start);
             pane.is_full = scene.is_some();
             if let Some(shot) = scene {
+                pane.look = pane.look.or_else(|| pane.mouse.map(|_| Instant::now() + LOOK));
                 // This only fails along with the whole browser.
                 let _ = self.jobs.send(Job::Show(id, shot.into()));
             }
@@ -1213,6 +1239,42 @@ mod tests {
         pages.wheel(pane, Wheel::Turned(9.0, 9.0, [0.0, 90.0]), Modifiers::default());
         assert!(shows([0, 255, 0]));
         assert!(start.elapsed() < Duration::from_secs(2), "it took {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_mouse_at_rest_knows_what_is_under_it() {
+        let pages = Pages::start(Arc::new(|| {}), None).unwrap();
+        let (tab, pane) = (next_id(), next_id());
+        pages.send(Order::Open { tab, is_private: false, history: None });
+        pages.send(Order::Area(pane, Area { width: 50.0, height: 50.0, scale: 1.0 }));
+        pages.send(Order::Show(pane, Some(tab)));
+        // The link goes away once the mouse was over it for a while. What is there
+        // then only turns green if it knows of the mouse, which never moves.
+        let url = "data:text/html,<style>*{margin:0;display:block;height:90px}a{background:red}\
+            p:hover{background:lime}head{display:none}</style><a href=x:y></a><p></p><script>let a=document.links[0];\
+            a.onmouseover=()=>setTimeout(()=>a.remove(),300);onmousemove=()=>document.title+='m'</script>";
+        pages.send(Order::Navigate(tab, Url::parse(url).unwrap(), next_id()));
+        let end = Instant::now() + Duration::from_secs(30);
+        let (mut cursors, mut links, mut title, mut color) = (Vec::new(), Vec::new(), String::new(), [0; 3]);
+        while Instant::now() < end && (color != [0, 255, 0] || links.last() != Some(&false)) {
+            match pages.wait(Duration::from_secs(1)) {
+                Some(News::Frame(pane, Frame { pixels, .. })) => {
+                    let is_first = color != [255, 0, 0] && pixels[..3] == [255, 0, 0];
+                    color = [pixels[0], pixels[1], pixels[2]];
+                    pages.give_back(pane, pixels);
+                    if is_first {
+                        pages.send(Order::Moved(pane, 9.0, 9.0, Modifiers::default()));
+                    }
+                }
+                Some(News::Cursor(_, cursor)) => cursors.push(cursor),
+                Some(News::Link(_, link)) => links.push(link.is_some()),
+                Some(News::State(_, state)) => title.clone_from(&state.title),
+                _ => {}
+            }
+        }
+        assert_eq!((color, links), ([0, 255, 0], vec![true, false]));
+        assert!(cursors.len() >= 2 && cursors.first() != cursors.last(), "{cursors:?}");
+        assert_eq!(title, "m");
     }
 
     /// `cargo test --release -p spook-browser measure -- --ignored --nocapture`
