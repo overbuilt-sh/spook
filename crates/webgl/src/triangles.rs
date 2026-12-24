@@ -16,7 +16,7 @@ impl Context {
         first: usize,
         count: usize,
     ) -> Result<(), Error> {
-        self.draw(program, mode, first, count, None)
+        self.with_target(|gl| gl.draw(program, mode, first, count, None))
     }
     pub fn draw_elements(
         &mut self,
@@ -26,7 +26,7 @@ impl Context {
         offset: usize,
         count: usize,
     ) -> Result<(), Error> {
-        self.draw(program, mode, offset, count, Some(index))
+        self.with_target(|gl| gl.draw(program, mode, offset, count, Some(index)))
     }
     fn draw(
         &mut self,
