@@ -1780,7 +1780,7 @@ impl Browser {
         let running: Vec<_> = downloads.seen(self.whose()).filter(|item| item.is_running()).collect();
         // Without a size, there is only something to see.
         let progress = running.iter().map(|item| item.progress().unwrap_or(0.5)).sum::<f32>();
-        Some((!running.is_empty()).then(|| progress / running.len() as f32))
+        Some((!running.is_empty()).then_some(progress / running.len() as f32))
     }
 
     fn save_file(&mut self, id: TabId, download: Result<Download, String>) {

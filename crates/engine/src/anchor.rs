@@ -57,7 +57,7 @@ pub fn moved(
     let holds_absolute = node.is_none() || style.contains_absolute();
     find(scroller, corner, seen, holds_absolute, &mut path)?;
     let (anchor, _) = path.last()?;
-    let own = node.and_then(&style_of);
+    let own = node.and_then(style_of);
     let is_same = |(node, old): &(NodeId, Rc<ComputedStyle>)| {
         style_of(*node).is_some_and(|new| Rc::ptr_eq(old, &new) || stays(old, &new))
     };

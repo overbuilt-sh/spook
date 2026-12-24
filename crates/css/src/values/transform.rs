@@ -169,7 +169,7 @@ impl Transform<LengthPercentage> {
                     distance.as_ref().map_or(0.0, |distance| 1.0 / distance.resolve(0.0).max(1.0))
                 };
                 let near = how.number(near(a), near(b));
-                Self::Perspective((near > 0.0).then(|| LengthPercentage::Px(1.0 / near)))
+                Self::Perspective((near > 0.0).then_some(LengthPercentage::Px(1.0 / near)))
             }
             (Self::Matrix(a), Self::Matrix(b)) => {
                 if !(decomposed::can_mix(a) && decomposed::can_mix(b)) {
