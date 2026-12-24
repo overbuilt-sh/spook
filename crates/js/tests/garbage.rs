@@ -79,6 +79,8 @@ fn functions_run_after_their_syntax_trees_are_gone() {
             inits: () => { for (var f = () => ('x' in { x: 1 }) + 'in', i = 0; i < 1; i++); return f() },
             regexp: s => /(?<n>[a-c/]+)/u.exec(s).groups.n,
             async later(v) { return (await v) + outer },
+            pick: (f = a => a * 2, g = function () { return 5 }) => () => f(g()),
+            * keys() { return class { [yield 1] = () => 4; static { this.first = 6 } static { this.second = 7 } } },
         };
         class Base { constructor(v) { this.v = v } who() { return 'base' + this.v } }
         class Sub extends Base {
@@ -88,6 +90,11 @@ fn functions_run_after_their_syntax_trees_are_gone() {
             #hidden() { return this.field() }
             static { this.late = () => new this(3).who() }
         }
+        class Plain extends Base {}
+        const more = () => old => old + 1;
+        class Decorated { @more f = 1; @more g = (() => 2)(); h = 3 }
+        const change = (value, context) => { context.addInitializer(function () { this.changed = true }) };
+        @change class Changed { a = 1; b = () => this.a }
         var log = [];
         0";
     assert_eq!(common::run_in(&mut vm, source), "0");
@@ -108,6 +115,16 @@ fn functions_run_after_their_syntax_trees_are_gone() {
         ("all.inits()", "truein"),
         ("all.regexp('xab/cx')", "ab/c"),
         ("Sub.late() + Sub.made", "base37true1"),
+        ("all.pick()()", "10"),
+        (
+            "var keys = all.keys(); keys.next(); var Late = keys.next('k').value; Late.first + Late.second",
+            "13",
+        ),
+        ("new Late().k()", "4"),
+        ("new Plain(8).who()", "base8"),
+        ("var d = new Decorated(); [d.f, d.g, d.h].join()", "2,3,3"),
+        ("new Changed().b() + '' + Changed.changed", "1true"),
+        ("Plain.toString() + Changed.toString().slice(0, 13)", "class Plain extends Base {}@change class"),
         ("all.plain.toString().slice(0, 22)", "plain(a, b = a + outer"),
         ("all.later(1).then(v => log.push(v)); 0", "0"),
     ];

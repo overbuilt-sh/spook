@@ -85,6 +85,10 @@ impl Parser<'_> {
         let id = self.state.id;
         self.ast[id].strict = self.state.strict;
         self.ast[id].end = self.previous_end;
+        let (after, end) = (self.counts(), self.previous_end);
+        if let Some(again) = &mut self.ast[id].again {
+            (again.after, again.end) = (after, end);
+        }
         let scope = self.ast[id].scope;
         while self.scopes.pop().is_some_and(|s| s != scope) {}
         self.state = saved.state;
@@ -95,13 +99,21 @@ impl Parser<'_> {
         id
     }
 
+    pub(super) fn can_parse_again(&mut self, id: FunctionId, from: AgainFrom, before: Counts) {
+        // Leaving the function fills in the rest.
+        self.ast[id].again = Some(Again { from, before, after: before, end: 0 });
+    }
+
     /// Parses from the parameter list to the end of the body.
     pub(super) fn function_rest(&mut self, header: &Header) -> Result<FunctionId> {
         self.check_depth()?;
+        if let Some(id) = self.skip_function(false)? {
+            return Ok(id);
+        }
         let before = self.counts();
         let saved = self.enter_function(header);
         let params_at = self.token.start;
-        self.ast[self.state.id].again = Some(Again { params_at, before, no_in: false });
+        self.can_parse_again(self.state.id, AgainFrom::Params(params_at), before);
         self.expect(T::LParen)?;
         let mut params = Vec::new();
         let mut rest = None;
@@ -139,6 +151,9 @@ impl Parser<'_> {
         rest: Option<PatternId>,
     ) -> Result<()> {
         let id = self.state.id;
+        let first_optional = params.iter().position(|p| p.default.is_some());
+        self.ast[id].param_count = params.len() as u32;
+        self.ast[id].length = first_optional.unwrap_or(params.len()) as u32;
         self.ast[id].params = params;
         self.ast[id].rest = rest;
         let mut names = Vec::new();
@@ -286,7 +301,7 @@ impl Parser<'_> {
         let no_in = self.no_in;
         let header = Header { is_async, ..Header::new(FunctionKind::Arrow, start) };
         let saved = self.enter_function(&header);
-        self.ast[self.state.id].again = Some(Again { params_at: start, before, no_in });
+        self.can_parse_again(self.state.id, AgainFrom::Arrow { no_in }, before);
         self.expect(T::Arrow)?;
         self.no_in = no_in && !self.at(T::LBrace);
         self.function_body(&header, params, rest)?;

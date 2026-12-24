@@ -255,84 +255,58 @@ impl FunctionInfo {
 }
 
 /// A program whose functions are compiled when they are first called, as most never are.
+///
+/// Most functions of a page are called while it loads or never. So the nodes of
+/// a syntax tree that little was compiled from between two collections go, and
+/// what is called after all is parsed again.
 #[derive(Debug)]
 pub struct Program {
-    pub(super) tree: Rc<Tree>,
+    ast: RefCell<Rc<Ast>>,
+    pub(super) has_nodes: Cell<bool>,
+    /// How many functions were compiled from it since the last collection.
+    pub(super) compiled: Cell<usize>,
+    /// The last collection that visited this.
+    marked: Cell<u32>,
     /// Atoms of the names used so far. Nothing keeps them alive, so they are
     /// only good until the next collection, whose number this has.
     pub(super) atoms: RefCell<(u32, Vec<Option<Atom>>)>,
 }
 
-impl Program {
-    pub(super) fn new(ast: Ast) -> Self {
-        Self { tree: Rc::new(Tree::new(ast)), atoms: RefCell::default() }
-    }
-
-    pub fn ast(&self) -> Rc<Ast> {
-        self.tree.ast()
-    }
-}
-
-/// The syntax tree of a program, or of a function of it that was parsed again.
-///
-/// Most functions of a page are called while it loads or never. So a tree that
-/// little was compiled from between two collections goes, and what is called
-/// after all is parsed again.
-#[derive(Debug)]
-pub(super) struct Tree {
-    ast: RefCell<Rc<Ast>>,
-    /// Only has one function, for a program that has let go of its nodes.
-    is_part: bool,
-    pub has_nodes: Cell<bool>,
-    /// How many functions were compiled from it since the last collection.
-    pub compiled: Cell<usize>,
-    /// The last collection that visited this.
-    marked: Cell<u32>,
-}
-
-/// A tree goes when less than one in so many of its functions was compiled.
+/// Nodes go when less than one in so many functions was compiled.
 const FEW: usize = 16;
 
-impl Tree {
-    pub fn new(ast: Ast) -> Self {
+impl Program {
+    pub(super) fn new(ast: Ast) -> Self {
         Self {
-            is_part: ast.whole().is_some(),
             ast: RefCell::new(Rc::new(ast)),
             has_nodes: Cell::new(true),
-            // A new one stays for a collection.
+            // New ones stay for a collection.
             compiled: Cell::new(usize::MAX),
             marked: Cell::new(0),
+            atoms: RefCell::default(),
         }
     }
 
     pub fn ast(&self) -> Rc<Ast> {
         Rc::clone(&self.ast.borrow())
     }
+}
 
+impl Trace for Program {
     fn trace(&self, m: &mut Marker<'_>) {
         if !m.is_new(&self.marked) {
             return;
         }
         let compiled = self.compiled.take();
-        if self.has_nodes.get() && compiled <= self.ast.borrow().functions().len() / FEW {
-            self.forget();
-        }
-        // What is left of the tree of a single function belongs to the program.
-        if self.has_nodes.get() || !self.is_part {
-            m.add_bytes(self.ast.borrow().size());
-        }
-    }
-
-    fn forget(&self) {
         let mut ast = self.ast.borrow_mut();
-        if let Some(whole) = ast.whole().cloned() {
-            *ast = whole;
-        } else if let Some(ast) = Rc::get_mut(&mut ast) {
+        if self.has_nodes.get()
+            && compiled <= ast.functions().len() / FEW
+            && let Some(ast) = Rc::get_mut(&mut ast)
+        {
             ast.forget_nodes();
-        } else {
-            return;
+            self.has_nodes.set(false);
         }
-        self.has_nodes.set(false);
+        m.add_bytes(ast.size());
     }
 }
 
@@ -348,8 +322,6 @@ pub struct LazyCode {
 #[derive(Clone, Debug)]
 pub(super) struct Origin {
     pub program: Rc<Program>,
-    /// The tree with the function, unless its nodes are gone.
-    pub tree: Rc<Tree>,
     pub id: FunctionId,
     pub has_fields: bool,
 }
@@ -392,8 +364,7 @@ impl Trace for LazyCode {
         if let Some(code) = self.get() {
             m.code(code);
         } else if let Some(origin) = &*self.origin.borrow() {
-            origin.tree.trace(m);
-            origin.program.tree.trace(m);
+            origin.program.trace(m);
         }
     }
 }

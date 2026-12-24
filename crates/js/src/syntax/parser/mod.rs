@@ -85,9 +85,11 @@ struct FunctionState {
     special_functions: Vec<(ScopeId, Name)>,
 }
 
+#[derive(Default)]
 struct ClassState {
     declared: Vec<(Name, Option<MethodKind>, bool)>,
     used: Vec<(Name, u32)>,
+    static_blocks: Vec<FunctionId>,
 }
 
 struct Parser<'s> {
@@ -121,8 +123,8 @@ struct Parser<'s> {
     /// start of the class if it includes them.
     early_decorators: Option<(Option<u32>, Vec<ExprId>)>,
     synthetic_names: u32,
-    /// The source is known to be valid.
-    is_again: bool,
+    /// The function that is parsed again, in a source that is known to be valid.
+    again: Option<FunctionId>,
     options: ParseOptions,
 }
 
@@ -157,34 +159,34 @@ pub fn parse_function(source: &str, options: ParseOptions) -> Result<Ast> {
     Ok(parser.finish())
 }
 
-/// Parses the function `id` again, or what is around it, after `whole` has let
-/// go of its nodes. The result refers to the scopes of `whole`.
+/// Parses the function `id` again, after `whole` has let go of its nodes. The
+/// functions in it are left out, and the result refers to the scopes of `whole`.
+///
+/// V8 also skips inner functions that it has seen before:
+/// <https://v8.dev/blog/preparser>
 pub fn parse_again(source: &str, whole: &Rc<Ast>, id: FunctionId, stack: StackLimit) -> Result<Ast> {
-    let id = whole.again_from(id);
     let function = &whole[id];
-    let program = whole[FunctionId(0)].kind;
-    let goal = match program {
+    let Some(again) = function.again else { unreachable!("these have no nodes") };
+    let goal = match whole[FunctionId(0)].kind {
         FunctionKind::Module => Goal::Module,
         FunctionKind::Eval => Goal::Eval,
         _ => Goal::Script,
     };
-    let is_module = goal == Goal::Module;
-    let mut lexer = Lexer::with_names(source, !is_module, whole.names.clone());
+    let mut lexer = Lexer::with_names(source, goal != Goal::Module, whole.names.clone());
     let mut options = ParseOptions::new(goal, stack);
-    let mut parser;
-    if let Some(again) = function.again {
-        // What is an error here or not has been checked before.
-        options.strict = function.strict;
-        (options.super_property, options.super_call, options.new_target) = (true, true, true);
-        lexer.seek(if function.is_arrow() { function.start } else { again.params_at });
-        parser = Parser::with(lexer, Ast::part_of(Rc::clone(whole), again.before), options)?;
-        parser.scopes.push(ScopeId(0));
-        parser.synthetic_names = again.before.synthetic_names;
-        parser.is_again = true;
-        parser.no_in = again.no_in;
-        if function.is_arrow() {
-            parser.assignment()?;
-        } else {
+    // What is an error here or not has been checked before.
+    options.strict = function.strict;
+    (options.super_property, options.super_call, options.new_target) = (true, true, true);
+    lexer.seek(match again.from {
+        AgainFrom::Params(at) | AgainFrom::Class { at, .. } => at,
+        AgainFrom::Arrow { .. } => function.start,
+    });
+    let mut parser = Parser::with(lexer, Ast::part_of(Rc::clone(whole), again.before), options)?;
+    parser.scopes.push(ScopeId(0));
+    parser.synthetic_names = again.before.synthetic_names;
+    parser.again = Some(id);
+    match again.from {
+        AgainFrom::Params(_) => {
             parser.function_rest(&function::Header {
                 name: function.name,
                 is_async: function.is_async,
@@ -193,16 +195,20 @@ pub fn parse_again(source: &str, whole: &Rc<Ast>, id: FunctionId, stack: StackLi
                 ..function::Header::new(function.kind, function.start)
             })?;
         }
-    } else {
-        let mut ast = Ast::part_of(Rc::clone(whole), Counts::default());
-        ast.add_function(empty_function(FunctionKind::Script, 0));
-        parser = Parser::with(lexer, ast, options)?;
-        parser.is_again = true;
-        parser.program(program, whole[function.scope].kind, source.len() as u32)?;
+        AgainFrom::Arrow { no_in } => {
+            parser.no_in = no_in;
+            parser.assignment()?;
+        }
+        AgainFrom::Class { is_async, is_generator, has_decorators, .. } => {
+            (parser.state.is_async, parser.state.is_generator) = (is_async, is_generator);
+            if has_decorators {
+                // Only whether there were any matters here.
+                parser.early_decorators = Some((None, vec![ExprId(0)]));
+            }
+            parser.class(false)?;
+        }
     }
     let mut part = parser.finish();
-    part[id].name = function.name;
-    part[id].end = function.end;
     part.finish_part();
     Ok(part)
 }
@@ -261,7 +267,7 @@ impl<'s> Parser<'s> {
             anonymous_class_allowed: false,
             early_decorators: None,
             synthetic_names: 0,
-            is_again: false,
+            again: None,
             options,
         })
     }
@@ -385,6 +391,28 @@ impl<'s> Parser<'s> {
     /// What there is before a function that starts here.
     fn counts(&self) -> Counts {
         Counts { synthetic_names: self.synthetic_names, ..self.ast.counts() }
+    }
+
+    /// Goes past the next function, if that is one inside of what is parsed again.
+    fn skip_function(&mut self, is_arrow: bool) -> Result<Option<FunctionId>> {
+        let (Some(again), Some(whole)) = (self.again, self.ast.whole()) else { return Ok(None) };
+        let id = FunctionId(self.ast.counts().functions);
+        if id == again || id.0 as usize >= whole.functions().len() {
+            return Ok(None);
+        }
+        let function = &whole[id];
+        // Nothing else that starts here would have made the next function.
+        if function.is_arrow() != is_arrow || (is_arrow && function.start != self.token.start) {
+            return Ok(None);
+        }
+        let Some(Again { after, end, .. }) = function.again else { return Ok(None) };
+        let function = function.clone();
+        let id = self.ast.add_unread(function, after);
+        self.synthetic_names = after.synthetic_names;
+        self.lexer.seek(end);
+        self.token = self.lexer.next()?;
+        self.previous_end = end;
+        Ok(Some(id))
     }
 
     // Scopes.
@@ -569,6 +597,8 @@ fn empty_function(kind: FunctionKind, start: u32) -> Function {
         binds_own_name: false,
         params: Vec::new(),
         rest: None,
+        param_count: 0,
+        length: 0,
         body: Body::Statements(Vec::new()),
         scope: ScopeId(0),
         body_scope: ScopeId(0),

@@ -145,10 +145,7 @@ impl Compiler<'_> {
             // The code around an `eval` is only known now.
             LazyCode::from(self.compiled(id, name, has_fields)?)
         } else {
-            LazyCode::new(
-                self.info(id, name),
-                Origin { program: Rc::clone(self.program), tree: Rc::clone(self.tree), id, has_fields },
-            )
+            LazyCode::new(self.info(id, name), Origin { program: Rc::clone(self.program), id, has_fields })
         };
         self.unit.functions.push(Rc::new(function));
         Ok(self.unit.functions.len() as u32 - 1)
@@ -166,7 +163,6 @@ impl Compiler<'_> {
 
     fn info(&self, id: FunctionId, name: Atom) -> FunctionInfo {
         let function = &self.ast[id];
-        let first_optional = function.params.iter().position(|p| p.default.is_some());
         FunctionInfo {
             source: Rc::clone(&self.source),
             start: function.start,
@@ -176,8 +172,8 @@ impl Compiler<'_> {
             is_async: function.is_async,
             is_generator: function.is_generator,
             strict: function.strict,
-            length: first_optional.unwrap_or(function.params.len()) as u32,
-            param_count: function.params.len() as u32,
+            length: function.length,
+            param_count: function.param_count,
         }
     }
 

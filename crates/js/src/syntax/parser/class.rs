@@ -8,6 +8,13 @@ impl Parser<'_> {
         let anonymous_allowed = std::mem::take(&mut self.anonymous_class_allowed);
         let (early_start, mut decorators) = self.early_decorators.take().unwrap_or_default();
         let mut start = early_start.unwrap_or(self.token.start);
+        let before = self.counts();
+        let from = AgainFrom::Class {
+            at: self.token.start,
+            is_async: self.state.is_async,
+            is_generator: self.state.is_generator,
+            has_decorators: !decorators.is_empty(),
+        };
         if self.at(T::At) {
             if !decorators.is_empty() {
                 return self.error(start, "Decorators cannot be both before and after 'export'");
@@ -34,7 +41,7 @@ impl Parser<'_> {
             return self.error(at, message);
         }
 
-        self.classes.push(ClassState { declared: Vec::new(), used: Vec::new() });
+        self.classes.push(ClassState::default());
         self.expect(T::LBrace)?;
         let mut body = ClassBody::default();
         if !decorators.is_empty() {
@@ -48,6 +55,7 @@ impl Parser<'_> {
         self.advance()?;
         let end = self.previous_end;
 
+        let blocks = self.classes.last_mut().map(|class| std::mem::take(&mut class.static_blocks));
         let private_names = self.finish_private_names(scope)?;
         let constructor = match body.constructor {
             Some(id) => id,
@@ -74,6 +82,9 @@ impl Parser<'_> {
         }
         let instance_init = self.class_init(instance_fields);
         let static_init = self.class_init(body.static_fields);
+        for id in blocks.into_iter().flatten().chain(instance_init).chain(static_init) {
+            self.can_parse_again(id, from, before);
+        }
         self.scopes.pop();
         self.state.strict = outer_strict;
         self.ast.classes.push(Class {
@@ -108,7 +119,7 @@ impl Parser<'_> {
 
     /// Declares the class's private names and checks the uses in its body.
     fn finish_private_names(&mut self, scope: ScopeId) -> Result<Vec<Name>> {
-        let class = self.classes.pop().unwrap_or(ClassState { declared: Vec::new(), used: Vec::new() });
+        let class = self.classes.pop().unwrap_or_default();
         let mut names: Vec<Name> = Vec::new();
         for (name, ..) in &class.declared {
             if !names.contains(name) {
@@ -130,7 +141,7 @@ impl Parser<'_> {
             class.used.push((name, at));
             return Ok(());
         }
-        if self.is_again || self.options.private_names.contains(self.lexer.names.get(name)) {
+        if self.again.is_some() || self.options.private_names.contains(self.lexer.names.get(name)) {
             return Ok(());
         }
         let name = self.lexer.names.get(name);
@@ -335,6 +346,9 @@ impl Parser<'_> {
         let statements = self.function_statements(T::RBrace, true)?;
         self.expect(T::RBrace)?;
         self.ast[block].body = Body::Statements(statements);
+        if let Some(class) = self.classes.last_mut() {
+            class.static_blocks.push(block);
+        }
         self.leave_function(saved);
         let taken = body.static_fields.take();
         let (id, mut list, ()) = self.in_class_init(taken, start, |_| Ok(()))?;

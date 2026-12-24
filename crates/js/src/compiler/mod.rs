@@ -18,11 +18,11 @@ mod variable;
 
 use std::rc::Rc;
 
+use code::Origin;
 pub use code::{
     Cache, Code, Dynamic, EvalContext, FunctionInfo, GlobalDeclarations, LazyCode, Place, Program, Site,
     Source, Template,
 };
-use code::{Origin, Tree};
 pub use op::*;
 pub use switch::Switch;
 
@@ -53,7 +53,7 @@ pub fn compile(
 ) -> Result<(Rc<Program>, Rc<Code>)> {
     let program = Rc::new(Program::new(ast));
     let ast = program.ast();
-    let code = Compiler::new(&program, &program.tree, &ast, source, heap, context, stack).program()?;
+    let code = Compiler::new(&program, &ast, source, heap, context, stack).program()?;
     Ok((program, code))
 }
 
@@ -63,20 +63,15 @@ pub fn compile_function(function: &LazyCode, heap: &mut Heap, stack: StackLimit)
         return Ok(Rc::clone(code));
     }
     let origin = function.origin.borrow().clone();
-    let Some(Origin { program, tree, id, has_fields }) = origin else {
-        unreachable!("compiled, or yet to be")
-    };
+    let Some(Origin { program, id, has_fields }) = origin else { unreachable!("compiled, or yet to be") };
     let source = Rc::clone(&function.source);
-    let tree = if tree.has_nodes.get() {
-        tree
-    } else if program.tree.has_nodes.get() {
-        Rc::clone(&program.tree)
-    } else {
-        Rc::new(Tree::new(parse_again(&source.text, &program.ast(), id, stack)?))
-    };
-    tree.compiled.set(tree.compiled.get().saturating_add(1));
-    let ast = tree.ast();
-    let mut compiler = Compiler::new(&program, &tree, &ast, source, heap, None, stack);
+    let mut ast = program.ast();
+    if program.has_nodes.get() {
+        program.compiled.set(program.compiled.get().saturating_add(1));
+    } else if !matches!(ast[id].body, Body::DefaultConstructor) {
+        ast = Rc::new(parse_again(&source.text, &ast, id, stack)?);
+    }
+    let mut compiler = Compiler::new(&program, &ast, source, heap, None, stack);
     let code = compiler.compiled(id, function.name, has_fields)?;
     drop(compiler);
     function.set(Rc::clone(&code));
@@ -85,7 +80,6 @@ pub fn compile_function(function: &LazyCode, heap: &mut Heap, stack: StackLimit)
 
 struct Compiler<'a> {
     program: &'a Rc<Program>,
-    tree: &'a Rc<Tree>,
     ast: &'a Ast,
     heap: &'a mut Heap,
     source: Rc<Source>,
@@ -155,7 +149,6 @@ impl Drop for Compiler<'_> {
 impl<'a> Compiler<'a> {
     fn new(
         program: &'a Rc<Program>,
-        tree: &'a Rc<Tree>,
         ast: &'a Ast,
         source: Rc<Source>,
         heap: &'a mut Heap,
@@ -168,7 +161,7 @@ impl<'a> Compiler<'a> {
             atoms.resize(ast.names.len(), None);
         }
         let scope = ast[FunctionId(0)].scope;
-        Self { program, tree, ast, heap, source, context, atoms, scope, unit: Unit::default(), stack }
+        Self { program, ast, heap, source, context, atoms, scope, unit: Unit::default(), stack }
     }
 
     fn emit(&mut self, op: Op) -> usize {

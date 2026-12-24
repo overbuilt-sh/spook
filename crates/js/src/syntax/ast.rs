@@ -22,25 +22,83 @@ pub struct Ast {
     exprs: Vec<(Expr, u32)>,
     stmts: Vec<(Stmt, u32)>,
     patterns: Vec<(Pattern, u32)>,
-    functions: Vec<Function>,
+    functions: Numbered<Function>,
     pub classes: Vec<Class>,
-    scopes: Vec<Scope>,
+    scopes: Numbered<Scope>,
     pub module: ModuleInfo,
     /// For a function that was parsed again: the tree of the whole source,
     /// which has the scopes, and the functions around this one.
     whole: Option<Rc<Ast>>,
-    first_function: u32,
-    first_scope: u32,
+}
+
+/// Things with ids that count up, which may start later and leave some out.
+#[derive(Debug)]
+struct Numbered<T> {
+    items: Vec<T>,
+    /// The ids of the items, unless they are all there.
+    ids: Option<Vec<u32>>,
+    next: u32,
+}
+
+impl<T> Default for Numbered<T> {
+    fn default() -> Self {
+        Self { items: Vec::new(), ids: None, next: 0 }
+    }
+}
+
+impl<T> Numbered<T> {
+    fn starting_at(next: u32) -> Self {
+        Self { items: Vec::new(), ids: Some(Vec::new()), next }
+    }
+
+    fn push(&mut self, item: T) -> u32 {
+        self.items.push(item);
+        if let Some(ids) = &mut self.ids {
+            ids.push(self.next);
+        }
+        self.next += 1;
+        self.next - 1
+    }
+
+    #[inline]
+    fn index(&self, id: u32) -> Option<usize> {
+        match &self.ids {
+            None => Some(id as usize),
+            Some(ids) => ids.binary_search(&id).ok(),
+        }
+    }
+
+    #[inline]
+    fn get(&self, id: u32) -> Option<&T> {
+        self.items.get(self.index(id)?)
+    }
+
+    fn get_mut(&mut self, id: u32) -> Option<&mut T> {
+        let index = self.index(id)?;
+        self.items.get_mut(index)
+    }
 }
 
 /// How to parse a function again after its tree is gone.
 #[derive(Clone, Copy, Debug)]
 pub struct Again {
-    /// Where its parameter list starts. Arrow functions are read from their start.
-    pub params_at: u32,
+    pub from: AgainFrom,
+    /// What the parser had made before this, and once it was done.
     pub before: Counts,
-    /// An `in` would not belong to its body.
-    pub no_in: bool,
+    pub after: Counts,
+    /// Where the function ends. For constructors, `Function::end` is the end
+    /// of the class.
+    pub end: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum AgainFrom {
+    /// The parameter list, which starts here.
+    Params(u32),
+    /// The start of an arrow function. An `in` might not belong to its body.
+    Arrow { no_in: bool },
+    /// The class whose fields this initializes, or whose static block it is.
+    Class { at: u32, is_async: bool, is_generator: bool, has_decorators: bool },
 }
 
 /// How many things of a kind the parser had made at some place.
@@ -55,19 +113,15 @@ impl Ast {
     /// An empty tree for a piece of `whole`.
     pub fn part_of(whole: Rc<Ast>, before: Counts) -> Self {
         Self {
-            first_function: before.functions,
-            first_scope: before.scopes,
+            functions: Numbered::starting_at(before.functions),
+            scopes: Numbered::starting_at(before.scopes),
             whole: Some(whole),
             ..Self::default()
         }
     }
 
     pub fn counts(&self) -> Counts {
-        Counts {
-            functions: self.first_function + self.functions.len() as u32,
-            scopes: self.first_scope + self.scopes.len() as u32,
-            synthetic_names: 0,
-        }
+        Counts { functions: self.functions.next, scopes: self.scopes.next, synthetic_names: 0 }
     }
 
     pub fn whole(&self) -> Option<&Rc<Ast>> {
@@ -75,42 +129,32 @@ impl Ast {
     }
 
     pub fn add_function(&mut self, function: Function) -> FunctionId {
-        self.functions.push(function);
-        FunctionId(self.first_function + self.functions.len() as u32 - 1)
+        FunctionId(self.functions.push(function))
+    }
+
+    /// Adds a function without what is in it.
+    pub fn add_unread(&mut self, function: Function, after: Counts) -> FunctionId {
+        let id = self.add_function(function);
+        self.functions.next = after.functions;
+        self.scopes.next = after.scopes;
+        id
     }
 
     pub fn add_scope(&mut self, scope: Scope) -> ScopeId {
-        self.scopes.push(scope);
-        ScopeId(self.first_scope + self.scopes.len() as u32 - 1)
+        ScopeId(self.scopes.push(scope))
     }
 
     pub fn functions(&self) -> &[Function] {
-        &self.functions
+        &self.functions.items
     }
 
     /// For the resolver, which changes them while it looks at the rest.
     pub fn take_scopes(&mut self) -> Vec<Scope> {
-        std::mem::take(&mut self.scopes)
+        std::mem::take(&mut self.scopes.items)
     }
 
     pub fn put_scopes(&mut self, scopes: Vec<Scope>) {
-        self.scopes = scopes;
-    }
-
-    /// The innermost function that can be parsed by itself and has `id` in it,
-    /// or the whole program.
-    pub fn again_from(&self, mut id: FunctionId) -> FunctionId {
-        while self[id].again.is_none() {
-            let mut next = self[self[id].scope].parent;
-            while let Some(scope) = next
-                && self[scope].function == id
-            {
-                next = self[scope].parent;
-            }
-            let Some(scope) = next else { return FunctionId(0) };
-            id = self[scope].function;
-        }
-        id
+        self.scopes.items = scopes;
     }
 
     /// Lets go of everything that parsing again can bring back.
@@ -119,37 +163,34 @@ impl Ast {
         self.stmts = Vec::new();
         self.patterns = Vec::new();
         self.classes = Vec::new();
-        for function in &mut self.functions {
+        for function in &mut self.functions.items {
             function.params = Vec::new();
             function.rest = None;
-            function.body = Body::Statements(Vec::new());
+            if !matches!(function.body, Body::DefaultConstructor) {
+                function.body = Body::Statements(Vec::new());
+            }
         }
     }
 
     /// Takes what is known of names from the whole tree.
     pub fn finish_part(&mut self) {
         let Some(whole) = &self.whole else { return };
-        debug_assert!(
-            self.scopes
-                .iter()
-                .enumerate()
-                .all(|(index, scope)| { whole.scopes[self.first_scope as usize + index].kind == scope.kind })
-        );
-        for (index, function) in self.functions.iter_mut().enumerate() {
-            let known = &whole.functions[self.first_function as usize + index];
-            debug_assert!(known.start == function.start && known.scope == function.scope);
+        for (index, function) in self.functions.items.iter_mut().enumerate() {
+            let id = self.functions.ids.as_ref().map_or(index as u32, |ids| ids[index]);
+            let known = &whole[FunctionId(id)];
+            debug_assert!(known.kind == function.kind && known.scope == function.scope);
+            (function.name, function.start, function.end) = (known.name, known.start, known.end);
             function.is_hoisted.set(known.is_hoisted.get());
             function.eval_vars.set(known.eval_vars.get());
         }
-        self.scopes = Vec::new();
-        self.shrink();
+        self.scopes = Numbered::starting_at(0);
     }
 
     fn shrink(&mut self) {
         self.exprs.shrink_to_fit();
         self.stmts.shrink_to_fit();
         self.patterns.shrink_to_fit();
-        self.functions.shrink_to_fit();
+        self.functions.items.shrink_to_fit();
     }
 
     pub fn add_expr(&mut self, expr: Expr, at: u32) -> ExprId {
@@ -171,8 +212,8 @@ impl Ast {
     pub fn finish(&mut self) {
         self.names.finish();
         self.shrink();
-        self.scopes.shrink_to_fit();
-        self.scopes.iter_mut().for_each(|scope| scope.hoisted = Vec::new());
+        self.scopes.items.shrink_to_fit();
+        self.scopes.items.iter_mut().for_each(|scope| scope.hoisted = Vec::new());
     }
 
     /// About how many bytes this takes.
@@ -180,9 +221,9 @@ impl Ast {
         size_of_val(&*self.exprs)
             + size_of_val(&*self.stmts)
             + size_of_val(&*self.patterns)
-            + size_of_val(&*self.functions)
-            + size_of_val(&*self.scopes)
-            + if self.whole.is_none() { self.names.len() * 48 } else { 0 }
+            + size_of_val(&*self.functions.items)
+            + size_of_val(&*self.scopes.items)
+            + self.names.len() * 48
     }
 
     /// Source offsets of nodes.
@@ -234,27 +275,27 @@ index! {
 }
 
 macro_rules! index_part {
-    ($($id:ident, $out:ty, $field:ident, $first:ident;)*) => { $(
+    ($($id:ident, $out:ty, $field:ident;)*) => { $(
         impl Index<$id> for Ast {
             type Output = $out;
             fn index(&self, id: $id) -> &$out {
-                match (self.$field.get(id.0.wrapping_sub(self.$first) as usize), &self.whole) {
+                match (self.$field.get(id.0), &self.whole) {
                     (Some(own), _) => own,
-                    (None, Some(whole)) => &whole.$field[id.0 as usize],
+                    (None, Some(whole)) => &whole[id],
                     (None, None) => unreachable!("ids come from the tree"),
                 }
             }
         }
         impl IndexMut<$id> for Ast {
             fn index_mut(&mut self, id: $id) -> &mut $out {
-                &mut self.$field[(id.0 - self.$first) as usize]
+                self.$field.get_mut(id.0).expect("only what was just parsed changes")
             }
         }
     )* };
 }
 index_part! {
-    FunctionId, Function, functions, first_function;
-    ScopeId, Scope, scopes, first_scope;
+    FunctionId, Function, functions;
+    ScopeId, Scope, scopes;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -660,6 +701,9 @@ pub struct Function {
     pub binds_own_name: bool,
     pub params: Vec<PatternElement>,
     pub rest: Option<PatternId>,
+    /// How many parameters there are, and how many before one that is optional.
+    pub param_count: u32,
+    pub length: u32,
     pub body: Body,
     pub scope: ScopeId,
     /// Differs from `scope` when parameters have expressions.
@@ -670,7 +714,7 @@ pub struct Function {
     pub is_hoisted: Cell<bool>,
     /// Where a sloppy direct `eval` in the function puts its variables.
     pub eval_vars: Cell<Option<ScopeId>>,
-    /// Unless only what is around it can be parsed again.
+    /// All but programs and default constructors have this.
     pub again: Option<Again>,
 }
 
