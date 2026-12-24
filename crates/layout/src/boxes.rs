@@ -994,9 +994,6 @@ fn replacement_text(element: &Element) -> Option<ControlText> {
 
 /// Gives a block the effects of an inline box that it splits, as a piece of it.
 fn carry(block: Rc<BoxNode>, (id, inline): &(NodeId, Rc<ComputedStyle>), rtl: bool) -> Rc<BoxNode> {
-    if inline.position == Position::Static && !inline.is_stacking_context() {
-        return block;
-    }
     let mut style = ComputedStyle::inheriting(inline);
     style.display = Display::Block;
     style.rtl = rtl;
