@@ -1,0 +1,97 @@
+use super::{Context, Error, Program, Target};
+
+type Point = [f64; 2];
+
+fn edge(a: Point, b: Point, p: Point) -> f64 {
+    (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+}
+
+impl Context {
+    /// Tightly packed floats in the array buffer, full drawing buffer viewport.
+    pub fn draw_triangles(&mut self, program: &Program, first: usize, count: usize) -> Result<(), Error> {
+        let stride = program.components * 4;
+        let end =
+            first.checked_add(count).and_then(|n| n.checked_mul(stride)).ok_or(Error::InvalidOperation)?;
+        if count > 300_000 || end > self.bound(Target::Array)?.bytes.len() {
+            return Err(Error::InvalidOperation);
+        }
+        let mut remaining = 32_000_000usize;
+        let mut color = program.color;
+        if !self.attributes.alpha {
+            color[3] = 255;
+        }
+        let (width, height) = self.size();
+        for i in 0..count / 3 {
+            let mut points = [[0.; 2]; 3];
+            let bytes = &self.bound(Target::Array)?.bytes;
+            for (j, point) in points.iter_mut().enumerate() {
+                let start = (first + i * 3 + j) * stride;
+                let mut clip = program.tail;
+                for (lane, word) in clip.iter_mut().zip(bytes[start..start + stride].as_chunks::<4>().0) {
+                    *lane = f32::from_ne_bytes(*word);
+                }
+                let [x, y, z, w] = clip.map(f64::from);
+                if !clip.iter().all(|n| n.is_finite()) || w <= 0. || z.abs() > w {
+                    return Err(Error::InvalidOperation);
+                }
+                *point = [(x / w + 1.) * 0.5 * width as f64, (y / w + 1.) * 0.5 * height as f64];
+            }
+            let [a, mut b, mut c] = points;
+            let area = edge(a, b, c);
+            if area == 0. {
+                continue;
+            }
+            if area < 0. {
+                std::mem::swap(&mut b, &mut c);
+            }
+            let bounds = |axis: usize, limit: usize| {
+                let lo = a[axis].min(b[axis]).min(c[axis]).floor() as usize;
+                let hi = a[axis].max(b[axis]).max(c[axis]).ceil() as usize;
+                lo.min(limit)..hi.min(limit)
+            };
+            let xs = bounds(0, width);
+            let ys = bounds(1, height);
+            remaining = remaining.checked_sub(xs.len() * ys.len()).ok_or(Error::OutOfMemory)?;
+            let edges = [(a, b), (b, c), (c, a)];
+            for y in ys {
+                for x in xs.clone() {
+                    let p = [x as f64 + 0.5, y as f64 + 0.5];
+                    if edges.iter().all(|&(u, v)| {
+                        let e = edge(u, v, p);
+                        e > 0. || (e == 0. && (u[1] > v[1] || (u[1] == v[1] && u[0] < v[0])))
+                    }) {
+                        let pos = (y * width + x) * 4;
+                        self.color.bytes[pos..pos + 4].copy_from_slice(&color);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn triangle_readback() {
+    let vertex = "attribute vec2 xy; void main(){gl_Position=vec4(xy,0.,1.);}";
+    let fragment = "precision mediump float; void main(){gl_FragColor=vec4(1.,0.5,0.,1.);}";
+    assert!(Program::link(&vertex.replace("gl_Position", "while(true){} gl_Position"), fragment).is_err());
+    let program = Program::link(vertex, fragment).unwrap();
+    let mut gl = Context::new(&Default::default(), 8, 8, Default::default()).unwrap();
+    let b = gl.create_buffer().unwrap();
+    gl.bind_buffer(Target::Array, Some(b)).unwrap();
+    let bytes: Vec<_> = [-1f32, -1., 1., -1., 0., 1.].into_iter().flat_map(f32::to_ne_bytes).collect();
+    gl.buffer_data(Target::Array, bytes.len(), Some(&bytes)).unwrap();
+    assert!(gl.draw_triangles(&program, usize::MAX, 3).is_err());
+    gl.draw_triangles(&program, 0, 3).unwrap();
+    let mut pixels = [0; 256];
+    gl.read_pixels(0, 0, 8, 8, &mut pixels).unwrap();
+    for row in pixels.as_chunks::<32>().0.iter().rev() {
+        println!(
+            "{}",
+            row.as_chunks::<4>().0.iter().map(|p| if p[3] > 0 { '#' } else { '.' }).collect::<String>()
+        );
+    }
+    assert_eq!(&pixels[108..112], &[255, 128, 0, 255]);
+    assert_eq!(&pixels[224..228], &[0; 4]);
+    assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).count(), 32);
+}
