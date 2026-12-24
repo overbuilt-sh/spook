@@ -14,6 +14,45 @@ fn check(body: &str, cases: &[(&str, &str)]) {
     }
 }
 
+/// Old pages send their forms with `document.name.submit()`.
+#[test]
+fn documents_know_elements_by_name() {
+    check(
+        "<form name=one id=f><input name=field value=v></form><img name=twice><form name=twice></form>
+         <img id=picture name=p><img id=plain><a name=link></a><form name=title></form><form name=''></form>",
+        &[
+            ("document.one === document.forms[0]", "true"),
+            ("document.one.field.value + document['one'].id", "vf"),
+            ("'one' in document && document.hasOwnProperty('one')", "true"),
+            ("document.twice.length + String(document.twice)", "2[object HTMLCollection]"),
+            ("document.picture === document.p && document.p.id", "picture"),
+            ("[document.f, document.plain, document.link, document['']].join()", ",,,"),
+            // What documents have themselves stays.
+            ("document.title + typeof document.body", "tobject"),
+            ("Object.keys(document).filter(name => ['one', 'twice', 'p', 'picture', 'title'].includes(name)).join()", "one,twice,picture,p"),
+            // The same place in a script asks before and after there is one.
+            (
+                "(() => { const ask = () => typeof document.late; const log = [ask(), ask()];
+                    const form = document.createElement('form'); form.name = 'late';
+                    document.body.append(form); log.push(ask(), document.late === form);
+                    form.remove(); log.push(ask()); return log.join() })()",
+                "undefined,undefined,object,true,undefined",
+            ),
+            (
+                "(() => { const ask = () => document.own; const log = [ask()]; document.own = 5; log.push(ask());
+                    document.body.insertAdjacentHTML('beforeend', '<form name=own></form>');
+                    log.push(ask(), document.own); return log.join() })()",
+                ",5,5,5",
+            ),
+            (
+                "(() => { const other = new DOMParser().parseFromString('<form name=x></form>', 'text/html');
+                    return [other.x === other.forms[0], document.x].join() })()",
+                "true,",
+            ),
+        ],
+    );
+}
+
 #[test]
 fn every_name_in_the_tables_exists() {
     let mut page = page("");

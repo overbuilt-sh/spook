@@ -176,6 +176,7 @@ fn elements(cx: &mut Cx, name: &'static str, filter: fn(&Element) -> bool) -> Js
 pub const DOCUMENT: Interface = interface("Document")
     .aliases(&["HTMLDocument"])
     .extends("Node")
+    .class(|| std::rc::Rc::new(super::document_names::Named))
     .constructor(0, |cx| {
         let from = cx.window().document.get();
         let document = new_document(cx, true, "application/xml", Some(from));

@@ -6,6 +6,7 @@ pub mod attr;
 pub mod character_data;
 pub mod collection;
 pub mod document;
+mod document_names;
 pub mod element;
 pub mod events;
 pub mod exception;
