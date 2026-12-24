@@ -1,5 +1,6 @@
 //! The custom properties of an element, on top of those of its parent.
 
+use super::registered::{Definition, Registry};
 use crate::hash::FastMap;
 use crate::syntax::Token;
 use std::rc::Rc;
@@ -16,9 +17,28 @@ struct Layer {
     /// `None` for what is not set here but further out.
     own: FastMap<Rc<str>, Option<Tokens>>,
     outer: CustomProperties,
+    /// What is known about some of them, which is the same in all layers.
+    registry: Option<Rc<Registry>>,
 }
 
 impl CustomProperties {
+    /// The properties around the outermost element.
+    pub fn initial(registry: Rc<Registry>) -> Self {
+        if registry.is_empty() {
+            return Self::default();
+        }
+        let own = registry.initials().clone();
+        Self(Some(Layer { own, outer: Self::default(), registry: Some(registry) }.into()))
+    }
+
+    pub fn registry(&self) -> Option<&Rc<Registry>> {
+        self.0.as_ref()?.registry.as_ref()
+    }
+
+    pub fn definition(&self, name: &str) -> Option<&Rc<Definition>> {
+        self.registry()?.get(name)
+    }
+
     pub fn get(&self, name: &str) -> Option<&Tokens> {
         let mut next = self.0.as_deref();
         while let Some(layer) = next {
@@ -38,6 +58,7 @@ impl CustomProperties {
         }
         // Every layer is at least twice as large as the one on top of it, so
         // that there are never many.
+        let registry = self.registry().cloned();
         let mut outer = self.clone();
         while let Some(layer) = outer.0.clone().filter(|layer| layer.own.len() < own.len() * 2) {
             for (name, tokens) in &layer.own {
@@ -45,7 +66,7 @@ impl CustomProperties {
             }
             outer = layer.outer.clone();
         }
-        Self(Some(Layer { own, outer }.into()))
+        Self(Some(Layer { own, outer, registry }.into()))
     }
 
     /// Everything that is set.
@@ -98,7 +119,8 @@ impl Layer {
             (None, None) => true,
             _ => false,
         };
-        self.own.len() == other.own.len()
+        self.registry.as_ref().map(Rc::as_ptr) == other.registry.as_ref().map(Rc::as_ptr)
+            && self.own.len() == other.own.len()
             && self.own.iter().all(|(name, own)| other.own.get(name).is_some_and(|b| is_same(own, b)))
     }
 }

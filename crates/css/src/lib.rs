@@ -17,8 +17,8 @@ mod values;
 
 pub use cascade::{
     Changes, ComputedStyle, CounterStyles, Edges, Effect, Effects, FontRequest, FontUnits, Keyframe, Mixed,
-    Moving, Outline, Owned, PARTS, PageStyle, Parts, StyleEngine, StyleInput, StyleMap, Styles, TableStyle,
-    Viewport,
+    Moving, Outline, Owned, PARTS, PageStyle, Parts, Registration, StyleEngine, StyleInput, StyleMap, Styles,
+    TableStyle, Viewport,
 };
 pub use corners::{Radii, fit_corners, is_in_corners};
 pub use cssom::{
@@ -26,7 +26,7 @@ pub use cssom::{
     declarations_for, easing_text, find_sided, font_style, import_text, inner_rule_text, is_property,
     join_sides, keyframe_selector_text, lone_style, media_matches, media_text, page_selector_text,
     part_names, remove_declaration, rule_text, rule_texts, scope_text, selector_text, share, side_names,
-    value_text, write_declarations, write_rule,
+    string_text, value_text, write_declarations, write_rule,
 };
 pub use selectors::{PseudoElement, SelectorList, Specificity, Tree as SelectorTree, parse_selector_list};
 pub use source_set::{SourceChoice, choose_source};
@@ -34,10 +34,10 @@ pub use syntax::{
     Import, Stylesheet, imports, parse_font_face, parse_stylesheet, parse_stylesheet_at, supports,
 };
 pub use values::{
-    Align, AspectRatio, BorderStyle, Clear, Color, Declaration, Display, Distribute, FlexStyle, FlexWrap,
-    Float, FontFamily, FontStyle, FontUnit, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor,
-    Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, UserSelect, VerticalAlign,
-    WhiteSpace, WritingMode, align, background, clamp, color_space, columns, content, decoration, easing,
-    filter, font, grid, image, inline, link, longhands, math, mix, motion, names, page, path, scheme, scroll,
-    shape, svg, text, transform, writing,
+    Align, AspectRatio, BorderStyle, Clear, Color, CustomName, Declaration, Display, Distribute, FlexStyle,
+    FlexWrap, Float, FontFamily, FontStyle, FontUnit, LengthPercentage, LineHeight, ListStyle, Longhand,
+    MouseCursor, Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, UserSelect,
+    VerticalAlign, WhiteSpace, WritingMode, align, background, clamp, color_space, columns, content,
+    decoration, easing, filter, font, grid, image, inline, link, longhands, math, mix, motion, names, page,
+    path, scheme, scroll, shape, svg, text, transform, writing,
 };

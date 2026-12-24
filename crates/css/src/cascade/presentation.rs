@@ -5,7 +5,7 @@ use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::calc::is_calculated;
 use crate::values::svg::{SvgProperty, path_attribute, transform_attribute};
 use crate::values::transform::Transform;
-use crate::values::{Declaration, Longhand, Unparsed, Value, longhands, parse_property};
+use crate::values::{CustomName, Declaration, Longhand, Unparsed, Value, longhands, parse_property};
 use spook_dom::Element;
 use std::rc::Rc;
 
@@ -168,7 +168,7 @@ pub fn attributes(element: &Element, quirks: bool) -> Vec<Declaration> {
             // What a page passes to its pictures.
             _ if name.starts_with("env(--") => {
                 let tokens = Value::Tokens(tokenize(value).into());
-                push(Longhand::Custom, Value::Custom(name.into(), tokens.into()));
+                push(Longhand::Custom(CustomName::new(name)), Value::Custom(name.into(), tokens.into()));
             }
             _ if applies(tag, name) => {
                 property(name, value, quirks, &mut parsed);

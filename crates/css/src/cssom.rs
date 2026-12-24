@@ -9,8 +9,8 @@ mod motion;
 mod parts;
 mod rules;
 mod shapes;
-mod sums;
-mod transforms;
+pub(crate) mod sums;
+pub(crate) mod transforms;
 
 pub use motion::easing as easing_text;
 pub use parts::{find_sided, join_sides, part_names, remove_declaration, side_names};
@@ -19,7 +19,7 @@ pub use rules::{
     page_selector_text, rule_text, rule_texts, scope_text, selector_text, write_declarations, write_rule,
 };
 
-use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
+use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport, resolved};
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
 use crate::values::background::{BackgroundStyle, Shadow};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap, Rule};
@@ -34,9 +34,9 @@ use crate::values::svg::{self, SvgProperty, SvgValue};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, WordBreak};
 use crate::values::writing::{Combine, Orientation};
 use crate::values::{
-    BorderStyle, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage,
-    LineHeight, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, WritingMode, longhands,
-    parse_property, placed,
+    BorderStyle, Color, CustomName, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle,
+    LengthPercentage, LineHeight, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, WritingMode,
+    longhands, parse_property, placed,
 };
 use std::fmt::Write;
 
@@ -362,7 +362,7 @@ pub(crate) fn write_tokens(tokens: &[Token]) -> String {
     for token in tokens {
         match token {
             Token::Ident(name) => write_ident(name, &mut out),
-            Token::Function(name) => _ = write!(out, "{name}("),
+            Token::Function(name) => _ = write!(out, "{}(", function_name(name)),
             Token::AtKeyword(name) => _ = write!(out, "@{name}"),
             Token::Hash(name) => _ = write!(out, "#{name}"),
             Token::String(text) => write_string(text, &mut out),
@@ -399,6 +399,32 @@ pub(crate) fn write_tokens(tokens: &[Token]) -> String {
         }
     }
     out.trim().to_owned()
+}
+
+/// Tokens have the names of all functions in small letters.
+fn function_name(name: &str) -> &str {
+    match name {
+        "translatex" => "translateX",
+        "translatey" => "translateY",
+        "translatez" => "translateZ",
+        "scalex" => "scaleX",
+        "scaley" => "scaleY",
+        "scalez" => "scaleZ",
+        "rotatex" => "rotateX",
+        "rotatey" => "rotateY",
+        "rotatez" => "rotateZ",
+        "skewx" => "skewX",
+        "skewy" => "skewY",
+        name => name,
+    }
+}
+
+/// The text in what is written as one string.
+pub fn string_text(value: &str) -> Option<String> {
+    match tokenize(value).pop() {
+        Some(Token::String(text)) => Some(text),
+        _ => None,
+    }
 }
 
 /// At most six digits after the point, and no more than needed.
@@ -468,7 +494,7 @@ fn list<T>(items: impl IntoIterator<Item = T>, write: impl Fn(T) -> String) -> S
     if items.is_empty() { "none".to_owned() } else { items.join(", ") }
 }
 
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     let mut out = String::new();
     write_string(text, &mut out);
     out
@@ -659,6 +685,18 @@ impl ComputedStyle {
         names
     }
 
+    /// The custom properties that are not the same in another style.
+    pub fn other_customs(&self, other: &Self) -> Vec<CustomName> {
+        if self.custom.is_same(&other.custom) {
+            return Vec::new();
+        }
+        let (own, others) = (self.custom.all(), other.custom.all());
+        let gone = others.keys().filter(|name| !own.contains_key(*name));
+        let changed =
+            own.iter().filter(|(name, value)| others.get(*name) != Some(*value)).map(|(name, _)| name);
+        gone.chain(changed).map(|name| CustomName::new(name)).collect()
+    }
+
     /// The value of `transform` in a box of this size.
     pub fn transform_text(&self, size: [f32; 2]) -> String {
         match &self.transform {
@@ -671,7 +709,11 @@ impl ComputedStyle {
     /// layout has to tell. `None` for properties that do not exist.
     pub fn value_text(&self, name: &str) -> Option<String> {
         if name.starts_with("--") {
-            return self.custom.get(name).map(|tokens| write_tokens(tokens));
+            let tokens = self.custom.get(name)?;
+            return Some(match self.custom.definition(name) {
+                Some(definition) => write_tokens(&resolved(&definition.syntax, tokens, self.color)),
+                None => write_tokens(tokens),
+            });
         }
         if let Some(value) = self.sided(name) {
             return Some(value);

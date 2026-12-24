@@ -34,7 +34,10 @@ use super::{
 use crate::cascade::{has_references, is_valid};
 use crate::syntax::{Cursor, Token};
 use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::sync::{Mutex, PoisonError};
 
 /// Box sides are indexed top, right, bottom, left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -212,8 +215,42 @@ pub enum Longhand {
     UnicodeBidi,
     Svg(SvgProperty),
     Scroll(ScrollPart),
-    /// Any custom property. The value holds its name.
-    Custom,
+    Custom(CustomName),
+}
+
+/// The name of a custom property. All that are the same are at one address.
+#[derive(Clone, Copy, Debug)]
+pub struct CustomName(&'static str);
+
+impl CustomName {
+    /// Known gap: names are kept for as long as the process is there.
+    pub fn new(name: &str) -> Self {
+        static KNOWN: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+        let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+        Self(known.get(name).copied().unwrap_or_else(|| {
+            let name: &'static str = Box::leak(name.into());
+            known.insert(name);
+            name
+        }))
+    }
+
+    pub fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+impl PartialEq for CustomName {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.0, other.0)
+    }
+}
+
+impl Eq for CustomName {}
+
+impl Hash for CustomName {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.as_ptr().hash(state);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -496,9 +533,9 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
     if name.starts_with("--") {
         // Just the dashes are reserved.
         if name.len() > 2
-            && let Some(value) = wide_keyword(cursor).or_else(|| custom(cursor))
+            && let Some(value) = wide_keyword(cursor).or_else(|| custom_value(cursor))
         {
-            push(Longhand::Custom, Value::Custom(name.into(), value.into()));
+            push(Longhand::Custom(CustomName::new(name)), Value::Custom(name.into(), value.into()));
         }
         return;
     }
@@ -642,7 +679,7 @@ pub fn wide_keyword(mut cursor: Cursor) -> Option<Value> {
 }
 
 /// The value of a custom property can be nearly anything.
-fn custom(cursor: Cursor) -> Option<Value> {
+pub(crate) fn custom_value(cursor: Cursor) -> Option<Value> {
     let tokens = cursor.tokens();
     let mut closers = Vec::new();
     for token in tokens {
@@ -1152,7 +1189,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::FontStyle => font_style(&mut cursor)?,
         Longhand::LineHeight => line_height(&mut cursor)?,
         Longhand::Margin(_) | Longhand::Inset(_) => length_or_auto(&mut cursor)?,
-        Longhand::Custom => return None,
+        Longhand::Custom(_) => return None,
         Longhand::Svg(property) => return svg::value(cursor, property).map(Value::Svg),
         Longhand::Position => position(&mut cursor)?,
         Longhand::ZIndex => {
@@ -1566,7 +1603,7 @@ fn start_and_end(
     cursor.is_empty().then(|| targets.iter().copied().zip([start, end]).collect())
 }
 
-pub(super) fn length(cursor: &mut Cursor) -> Option<Length> {
+pub(crate) fn length(cursor: &mut Cursor) -> Option<Length> {
     simple_length(cursor).or_else(|| calc::parse_length(cursor))
 }
 
@@ -1697,7 +1734,7 @@ pub(super) fn color(cursor: &mut Cursor) -> Option<Value> {
     Some(Value::MixedColor(before[..before.len() - cursor.tokens().len()].into()))
 }
 
-pub(super) fn number(cursor: &mut Cursor) -> Option<f32> {
+pub(crate) fn number(cursor: &mut Cursor) -> Option<f32> {
     if let Some(Token::Number(n)) = cursor.peek() {
         cursor.next();
         return Some(*n);

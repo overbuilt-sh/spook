@@ -70,7 +70,7 @@ impl Calc {
     }
 
     /// Whether something is true for every leaf.
-    fn all(&self, is_so: &impl Fn(&Length) -> bool) -> bool {
+    pub fn all(&self, is_so: &impl Fn(&Length) -> bool) -> bool {
         let all = |list: &[Self]| list.iter().all(|calc| calc.all(is_so));
         match self {
             Self::Length(length) => is_so(length),

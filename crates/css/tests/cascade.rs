@@ -797,3 +797,34 @@ fn zoom() {
     is(b, "border-top-width", "3px");
     is(c, "transform", "matrix(1, 0, 0, 1, 5, 0)");
 }
+
+#[test]
+fn registered_properties() {
+    let value = |css: &str, name: &str| {
+        let rules = "@property --own { syntax: '<length>'; inherits: false; initial-value: 1px }
+            @property --shared { syntax: '<color>'; inherits: true; initial-value: red }
+            @property --any { syntax: '*'; inherits: false }";
+        style_of(&format!("{rules} #p {{ font-size: 10px }} {css}"), "<div id=p><p id=t>").value_text(name)
+    };
+    let is = |css: &str, name: &str, expected: Option<&str>| {
+        assert_eq!(value(css, name).as_deref(), expected, "{name} with {css}");
+    };
+    is("", "--own", Some("1px"));
+    is("#p { --own: 5px }", "--own", Some("1px"));
+    is("#p { --own: 5px } #t { --own: inherit }", "--own", Some("5px"));
+    is("#t { --own: 2em }", "--own", Some("20px"));
+    is("#t { --own: 2em; --more: var(--own) }", "--more", Some("20px"));
+    is("#t { --own: 2em; width: var(--own) }", "width", Some("20px"));
+    // The font cannot depend on what depends on it.
+    is("#t { --own: 2em; font-size: var(--own) }", "font-size", Some("10px"));
+    is("#t { --own: red }", "--own", Some("1px"));
+    is("#t { width: var(--own) }", "width", Some("1px"));
+    is("#p { --shared: #00f }", "--shared", Some("rgb(0, 0, 255)"));
+    is("#p { --shared: #00f } #t { --shared: 5px }", "--shared", Some("rgb(0, 0, 255)"));
+    is("#p { --shared: #00f } #t { --shared: initial }", "--shared", Some("rgb(255, 0, 0)"));
+    is("#t { color: green; --shared: currentcolor }", "--shared", Some("rgb(0, 128, 0)"));
+    is("#p { --any: a }", "--any", None);
+    is("@property --own { syntax: '<number>'; initial-value: 3 }", "--own", Some("3"));
+    is("@property --own { syntax: '<number>'; initial-value: x }", "--own", Some("1px"));
+    is("@media print { @property --own { syntax: '*'; initial-value: x } }", "--own", Some("1px"));
+}

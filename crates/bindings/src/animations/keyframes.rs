@@ -254,6 +254,7 @@ pub fn frames(given: &[Given]) -> Rc<[Keyframe]> {
 /// The name of the attribute for a property.
 fn attribute(name: &str) -> String {
     match name {
+        name if name.starts_with("--") => return name.to_owned(),
         "float" => return "cssFloat".to_owned(),
         "offset" => return "cssOffset".to_owned(),
         _ => {}

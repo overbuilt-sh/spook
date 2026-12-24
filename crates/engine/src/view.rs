@@ -2790,6 +2790,10 @@ impl Embedder for View {
         self.styles.borrow().unanimated(&document, node, value, &units)?.without_zoom().value_text(property)
     }
 
+    fn register_property(&self, property: spook_css::Registration) -> bool {
+        self.sheets.borrow_mut().register(property)
+    }
+
     fn custom_properties(&self, node: NodeId) -> Vec<String> {
         self.style_of(node).map(|style| style.custom_names()).unwrap_or_default()
     }

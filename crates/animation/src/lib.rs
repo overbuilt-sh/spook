@@ -211,9 +211,7 @@ impl Animations {
             if !is_replaceable {
                 continue;
             }
-            // Custom ones share a name here, so they count as different.
-            let is_hidden =
-                |property: &Longhand| *property != Longhand::Custom && covered.contains(&(part, *property));
+            let is_hidden = |property: &Longhand| covered.contains(&(part, *property));
             if !properties.is_empty() && properties.iter().all(is_hidden) && !handle.borrow().persists {
                 handle.borrow_mut().remove();
                 self.touch(target);

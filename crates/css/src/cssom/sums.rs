@@ -30,6 +30,12 @@ pub fn simplify(tokens: &[Token]) -> Vec<Token> {
     out
 }
 
+/// A single amount of something, with its unit.
+pub fn single(item: Cursor) -> Option<(String, f32)> {
+    let mut terms = sum(item, 0)?;
+    terms.pop().filter(|_| terms.is_empty())
+}
+
 fn write(mut terms: Terms, out: &mut Vec<Token>) {
     terms.sort_by(|(a, _), (b, _)| (a != "%", a).cmp(&(b != "%", b)));
     for (index, (unit, value)) in terms.into_iter().enumerate() {
@@ -135,6 +141,9 @@ fn common(n: f32, unit: &str) -> (String, f32) {
         "grad" => ("deg", 0.9),
         "rad" => ("deg", 1.0f32.to_degrees()),
         "ms" => ("s", 0.001),
+        "x" => ("dppx", 1.0),
+        "dpi" => ("dppx", 1.0 / 96.0),
+        "dpcm" => ("dppx", 2.54 / 96.0),
         unit => (unit, 1.0),
     };
     (unit.to_owned(), n * factor)

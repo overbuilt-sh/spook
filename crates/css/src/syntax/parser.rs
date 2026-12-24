@@ -2,7 +2,7 @@
 
 use super::condition::Condition;
 use super::{Cursor, MediaQueryList, Token, tokenize};
-use crate::cascade::{Keyframe, Viewport};
+use crate::cascade::{Definition, Keyframe, Viewport, property_rule};
 use crate::selectors::scope::ScopeRule;
 use crate::selectors::{
     SelectorList, parse_nested_selectors, parse_scoped_selectors, parse_selectors, supports_selector,
@@ -42,6 +42,15 @@ pub struct Stylesheet {
     pub(crate) font_palettes: Vec<FontPaletteRule>,
     pub(crate) pages: Vec<PageRule>,
     pub(crate) keyframes: Vec<KeyframesRule>,
+    pub(crate) properties: Vec<PropertyRule>,
+}
+
+/// <https://drafts.css-houdini.org/css-properties-values-api/#at-property-rule>
+#[derive(Clone, Debug)]
+pub(crate) struct PropertyRule {
+    pub media: Vec<Rc<MediaQueryList>>,
+    pub name: Rc<str>,
+    pub definition: Rc<Definition>,
 }
 
 /// <https://drafts.csswg.org/css-animations/#keyframes>
@@ -265,6 +274,7 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                     | "font-palette-values"
                     | "font-face"
                     | "page"
+                    | "property"
                     | "keyframes"
                     | "-webkit-keyframes"
                         if is_nested =>
@@ -302,6 +312,13 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                     "font-face" => {
                         if let Some(face) = font::font_face(block) {
                             sheet.font_faces.push(FontFaceRule { media: inner.media, face: face.into() });
+                        }
+                        continue;
+                    }
+                    "property" => {
+                        if let Some((name, definition, _)) = property_rule(prelude, block) {
+                            let (media, definition) = (inner.media, definition.into());
+                            sheet.properties.push(PropertyRule { media, name: name.into(), definition });
                         }
                         continue;
                     }

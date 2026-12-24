@@ -308,10 +308,13 @@ thread_local! {
 impl Longhand {
     /// The name of the property, if it has one.
     pub fn name(self) -> Option<&'static str> {
-        KNOWN.with(|(_, names)| names.get(&self).copied())
+        match self {
+            Self::Custom(name) => Some(name.as_str()),
+            _ => KNOWN.with(|(_, names)| names.get(&self).copied()),
+        }
     }
 
-    /// Calls `run` with all that have a name.
+    /// Calls `run` with all that have a name, but not custom ones.
     pub fn with_all<T>(run: impl FnOnce(&[Self]) -> T) -> T {
         KNOWN.with(|(all, _)| run(all))
     }

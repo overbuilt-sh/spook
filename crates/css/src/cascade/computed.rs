@@ -1,7 +1,8 @@
 use super::Viewport;
-use super::custom::{self, CustomProperties, Substitutions};
+use super::custom::{self, CustomProperties, Fixed, Substitutions};
 use super::effects::Overlay;
 use crate::corners::fit_corners;
+use super::typed::{Stage, absolute};
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
 use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
@@ -544,6 +545,21 @@ impl Context<'_> {
     }
 }
 
+/// Whether units can depend on a property.
+fn decides_units(property: Longhand) -> bool {
+    matches!(
+        property,
+        Longhand::FontSize
+            | Longhand::FontFamily
+            | Longhand::FontWeight
+            | Longhand::FontStyle
+            | Longhand::FontStretch
+            | Longhand::WritingMode
+            | Longhand::Zoom
+            | Longhand::ColorScheme
+    )
+}
+
 fn initial_columns(zoom: f32) -> ColumnStyle {
     let mut columns = ColumnStyle::default();
     columns.rule.width *= zoom;
@@ -659,15 +675,63 @@ impl ComputedStyle {
         units: FontUnits,
         overlay: Option<&Overlay>,
     ) -> Self {
+        let customs = |stage: &Stage| {
+            let find =
+                |fixed: &Fixed| custom::compute(declarations, &parent.custom, substitutions, stage, fixed);
+            let (custom, is_early) = find(&Fixed::default());
+            match overlay.map(|overlay| overlay.custom(&custom)).filter(|fixed| !fixed.is_empty()) {
+                Some(fixed) => find(&fixed),
+                None => (custom, is_early),
+            }
+        };
+        let length = |length: &Length| absolute(length, viewport);
+        let (early, is_early) = customs(&Stage { length: &length, dark: None, current: None });
+        let compute = |custom: &CustomProperties| {
+            let customs = [&early, custom];
+            Self::compute_with(declarations, parent, root, viewport, substitutions, units, overlay, customs)
+        };
+        let style = compute(&early);
+        if !is_early {
+            return style;
+        }
+        // Some wait for the font, which cannot depend on them.
+        let root_style = root.unwrap_or(&style);
+        let context = Context {
+            parent,
+            font: style.font(),
+            line_height: style.line_height,
+            units,
+            root_font_size: root_style.font_size / root_style.scale * style.scale,
+            zoom: style.scale,
+            root,
+            viewport,
+            is_vertical: style.writing.is_vertical(),
+        };
+        // Whatever uses them makes them larger.
+        let length =
+            |length: &Length| Some(context.length(length, style.font_size).zoomed(1.0 / style.scale));
+        compute(&customs(&Stage { length: &length, dark: Some(style.dark), current: None }).0)
+    }
+
+    /// The same with custom properties as they are before and after the font
+    /// is known.
+    #[allow(clippy::too_many_arguments)]
+    fn compute_with(
+        declarations: &[&Declaration],
+        parent: &Self,
+        root: Option<&Self>,
+        viewport: Viewport,
+        substitutions: &Substitutions,
+        units: FontUnits,
+        overlay: Option<&Overlay>,
+        [early, custom]: [&CustomProperties; 2],
+    ) -> Self {
         let mut style = Self::inheriting(parent);
         style.flex.justify_items = legacy(parent);
-        style.custom = custom::compute(declarations, &parent.custom);
-        if let Some(overlay) = overlay {
-            overlay.set_custom(&mut style);
-        }
+        style.custom = custom.clone();
         // Colors depend on this.
         if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::ColorScheme) {
-            match &substitutions.resolve(winner, &style.custom, false).value {
+            match &substitutions.resolve(winner, early, false).value {
                 Value::ColorScheme(scheme) => style.color_scheme = scheme.clone(),
                 Value::Initial => style.color_scheme = ColorScheme::default(),
                 _ => {}
@@ -678,7 +742,7 @@ impl ComputedStyle {
         let root_font_size = root.map_or(16.0, |root| root.font_size / root.scale);
         let mut copies_zoom = false;
         if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::Zoom) {
-            let resolved = substitutions.resolve(winner, &style.custom, false);
+            let resolved = substitutions.resolve(winner, early, false);
             let signed;
             let mut value = &resolved.value;
             if let Value::Unparsed(unparsed) = value {
@@ -730,8 +794,10 @@ impl ComputedStyle {
         let substituted: Vec<_>;
         let mut declarations = declarations;
         if declarations.iter().any(|d| matches!(d.value, Value::Unparsed(_))) {
-            resolved =
-                declarations.iter().map(|d| substitutions.resolve(d, &style.custom, style.dark)).collect();
+            let custom_for = |property| if decides_units(property) { early } else { custom };
+            let resolve =
+                declarations.iter().map(|d| substitutions.resolve(d, custom_for(d.property), style.dark));
+            resolved = resolve.collect();
             substituted = resolved.iter().map(|d| &**d).collect();
             declarations = &substituted;
         }
@@ -836,7 +902,8 @@ impl ComputedStyle {
         }
         if let Some(overlay) = overlay {
             overlay.apply(&mut style, |property| {
-                !is_early(property) && !matches!(property, Longhand::LineHeight | Longhand::Zoom)
+                let is_done = matches!(property, Longhand::LineHeight | Longhand::Zoom | Longhand::Custom(_));
+                !is_early(property) && !is_done
             });
         }
         for side in 0..4 {
@@ -1160,7 +1227,7 @@ impl ComputedStyle {
 
     fn apply(&mut self, declaration: &Declaration, context: &Context) {
         let property = declaration.property;
-        if property == Longhand::Custom {
+        if matches!(property, Longhand::Custom(_)) {
             return;
         }
         // What is left of these waits for the size of units.
@@ -1891,7 +1958,10 @@ impl ComputedStyle {
             Longhand::CounterSet => self.generated_mut().set = from.generated.set.clone(),
             Longhand::Margin(side) => *self.margin.side(side) = from.margin.get(side).clone(),
             Longhand::Inset(side) => *self.inset.side(side) = from.inset.get(side).clone(),
-            Longhand::Custom => {}
+            Longhand::Custom(name) => {
+                let value = (name.as_str().into(), from.custom.get(name.as_str()).cloned());
+                self.custom = self.custom.with([value].into_iter().collect());
+            }
             Longhand::Svg(property) => self.svg.set(property, from.svg.get(property).cloned()),
             Longhand::Scroll(ScrollPart::BarColor) => {
                 self.scrollbar_color.clone_from(&from.scrollbar_color);
