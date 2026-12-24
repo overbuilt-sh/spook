@@ -162,6 +162,27 @@ fn a_node_keeps_the_tree_around_it() {
 }
 
 #[test]
+fn the_content_of_a_template_outlives_it() {
+    let mut page = page("");
+    page.run(
+        "{ const make = markup => { const t = document.createElement('template'); t.innerHTML = markup; return t.content };
+            globalThis.whole = make('<p>a<template><i>b</i></template></p>'); globalThis.inner = make('<svg><g/></svg>').firstChild }",
+    );
+    for _ in 0..4 {
+        page.vm.collect_garbage();
+    }
+    let source = "[whole.cloneNode(true).firstChild.firstChild.data, inner.cloneNode(true).outerHTML,
+        whole.querySelector('template').content.textContent].join(' ')";
+    assert_eq!(page.eval(source), "a <svg><g></g></svg> b");
+    page.run("whole = inner = null");
+    for _ in 0..4 {
+        page.vm.collect_garbage();
+    }
+    let left = page.world.document.borrow().loose_roots().count();
+    assert!(left <= 1, "{left} trees are left");
+}
+
+#[test]
 fn custom_elements_and_shadow_trees_work() {
     let mut page = page("<x-a n=1>light</x-a>");
     let log = page.run(

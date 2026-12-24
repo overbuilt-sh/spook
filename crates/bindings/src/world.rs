@@ -749,7 +749,8 @@ impl World {
             document.loose_roots().filter(|root| *root != main && !visited.contains(root)).collect();
         let mut doomed = self.doomed.borrow_mut();
         for root in unused.iter().filter(|root| doomed.contains(root)) {
-            document.remove(*root);
+            // Scripts may have the content of a template, but not the template.
+            document.remove_except(*root, |root| visited.contains(&root));
             self.documents.borrow_mut().remove(root);
         }
         *doomed = unused;

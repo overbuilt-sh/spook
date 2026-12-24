@@ -810,6 +810,11 @@ impl Document {
     /// Destroys `id` and its subtree. Every handle into it becomes stale.
     /// The document node cannot be removed.
     pub fn remove(&mut self, id: NodeId) {
+        self.remove_except(id, |_| false);
+    }
+
+    /// The same, but the content of templates stays if it is still needed.
+    pub fn remove_except(&mut self, id: NodeId, is_needed: impl Fn(NodeId) -> bool) {
         if id == self.root || !self.contains(id) {
             return;
         }
@@ -821,7 +826,7 @@ impl Document {
             doomed.extend(self.children(id));
             // Parsers put a shadow tree into its template before the host has it.
             let is_own = |root: &NodeId| self.host(*root).is_none_or(|host| host == id);
-            doomed.extend(self.attached(id).filter(is_own));
+            doomed.extend(self.attached(id).filter(|root| is_own(root) && !is_needed(*root)));
         }
         doomed.iter().for_each(|id| self.note_gone(*id));
         for id in doomed {
