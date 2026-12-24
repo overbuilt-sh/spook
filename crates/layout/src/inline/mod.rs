@@ -1347,7 +1347,7 @@ impl Lines<'_> {
                         content: FragmentContent::Text {
                             text: text.into(),
                             shaped,
-                            metrics,
+                            ascent: metrics.ascent,
                             lines,
                             rtl: level % 2 == 1,
                             origin,

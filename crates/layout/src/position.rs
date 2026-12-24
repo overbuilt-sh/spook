@@ -175,12 +175,12 @@ pub fn end(fragment: &Fragment, x: f32, y: f32, mut around: Reach) -> f32 {
             around.fixed_to_window = false;
         }
     }
-    if !fragment.children.is_simple {
+    if !fragment.children.summary().is_simple {
         for child in &fragment.children {
             end = end.max(self::end(child, rect.x, rect.y, around));
         }
     } else if !around.pinned {
-        end = end.max((rect.y + fragment.children.reach[3]).min(around.flow));
+        end = end.max((rect.y + fragment.children.summary().reach[3]).min(around.flow));
     }
     if let Some([_, b, _, d, _, f]) = fragment.transform()
         && end > 0.0
@@ -205,7 +205,7 @@ impl Layout<'_> {
                 (around.absolute, around.absolute_ends)
             };
             let mut place = fragment.rect.translate(x, y);
-            if let Some([across, down]) = area {
+            if let Some([across, down]) = area.as_deref() {
                 let edges = |origin: f32, [start, end]: [Option<f32>; 2], from: f32, length: f32| {
                     let start = start.map_or(from, |at| origin + at);
                     let end = end.map_or(from + length, |at| origin + at);
@@ -233,7 +233,7 @@ impl Layout<'_> {
             around = around.turned(rect, fragment.style.writing);
             corner = [0.0; 2];
         }
-        if fragment.children.is_open {
+        if fragment.children.summary().is_open {
             let split = split_boxes(&fragment.children);
             fragment.children.edit(|children| self.settle_all(children, &split, corner, around));
         }
@@ -252,7 +252,7 @@ impl Layout<'_> {
             if let Some((_, area)) = split.iter().find(|(node, _)| child.node == Some(*node)) {
                 around.contain(area.translate(x, y), &child.style, true);
                 let [x, y] = [x + child.rect.x, y + child.rect.y];
-                if child.children.is_open {
+                if child.children.summary().is_open {
                     child.children.edit(|inner| {
                         inner.iter_mut().for_each(|inner| self.settle(inner, x, y, around));
                     });

@@ -20,8 +20,9 @@ type Asked = (NodeId, Option<(Rc<str>, bool)>);
 
 #[derive(Default)]
 pub struct Boxes {
-    /// By the index of an element.
-    made: Vec<Option<Made>>,
+    /// By the index of an element. Most nodes are text, or in a line, and have
+    /// none.
+    made: Vec<Option<Box<Made>>>,
     /// Which pictures were asked for, by which element, and how large they were.
     pictures: RefCell<HashMap<Asked, Option<Natural>>>,
     /// Elements that need another box, with all around them. Only used while
@@ -201,7 +202,7 @@ impl Boxes {
     }
 
     pub fn find(&self, id: NodeId) -> Option<&Made> {
-        let made = self.made.get(id.index())?.as_ref()?;
+        let made = self.made.get(id.index())?.as_deref()?;
         (made.id == id).then_some(made)
     }
 
@@ -210,7 +211,7 @@ impl Boxes {
         if self.made.len() <= index {
             self.made.resize_with(index + 1, || None);
         }
-        self.made[index] = Some(made);
+        self.made[index] = Some(Box::new(made));
     }
 
     /// The size of the picture of an element, or of one that its style names.

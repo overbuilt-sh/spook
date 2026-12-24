@@ -402,6 +402,10 @@ fn table_space(height: f32, width: Option<f32>) -> Space {
 /// the box around it, as `writing` sees it.
 pub fn upright(fragment: &mut Fragment, writing: WritingMode, size: [f32; 2]) {
     let page = WritingMode::HorizontalTb;
+    if writing == page && !fragment.is_turned() && !fragment.children.summary().has_turned {
+        // Changing it would copy what the boxes keep for the next layout.
+        return;
+    }
     let own = [fragment.rect.width, fragment.rect.height];
     let inside = fragment.style.writing;
     let inner = turn_size(own, writing, inside);
@@ -428,7 +432,7 @@ pub fn upright(fragment: &mut Fragment, writing: WritingMode, size: [f32; 2]) {
         }
         _ => {}
     }
-    if let Some(Cut { whole, at: [x, y] }) = &mut fragment.cut {
+    if let Some(Cut { whole, at: [x, y] }) = fragment.cut.as_deref_mut() {
         let all = [whole.rect.width, whole.rect.height];
         let piece = Rect { x: *x, y: *y, width: own[0], height: own[1] }.turned(all, writing, page);
         [*x, *y] = [piece.x, piece.y];

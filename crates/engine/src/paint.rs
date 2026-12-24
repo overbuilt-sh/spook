@@ -188,8 +188,9 @@ pub fn paint(
     for top in tops {
         painter.stacking_context(top, &[]);
     }
-    let Painter { mut list, hits, page_color, drawings, filled, .. } = painter;
+    let Painter { mut list, mut hits, page_color, drawings, filled, .. } = painter;
     list.finish();
+    hits.finish();
     Painting {
         background: page_color,
         // A page of another kind would not fit to what is around it, unless there
@@ -449,7 +450,7 @@ impl<'a> Painter<'a, '_> {
                 out.push(child);
             }
             let inside = &child.fragment.children;
-            if inside.has_layers && !(layer && child.fragment.is_stacking_context()) {
+            if inside.summary().has_layers && !(layer && child.fragment.is_stacking_context()) {
                 self.layers(child, out);
             }
         }
@@ -644,7 +645,7 @@ impl<'a> Painter<'a, '_> {
 
     /// The backgrounds and borders of blocks.
     fn blocks(&mut self, parent: Placed<'a>) {
-        if !parent.fragment.children.has_blocks {
+        if !parent.fragment.children.summary().has_blocks {
             return;
         }
         for child in self.children(parent) {
@@ -656,7 +657,7 @@ impl<'a> Painter<'a, '_> {
     }
 
     fn floats(&mut self, parent: Placed<'a>) {
-        if !parent.fragment.children.has_floats {
+        if !parent.fragment.children.summary().has_floats {
             return;
         }
         for child in self.children(parent) {
@@ -1102,7 +1103,7 @@ impl<'a> Painter<'a, '_> {
                     self.picture(placed, area.translate(rect.x, rect.y), address.as_deref());
                 }
             }
-            FragmentContent::Text { shaped, metrics, lines, .. } => {
+            FragmentContent::Text { shaped, ascent, lines, .. } => {
                 self.use_link(around.flow);
                 let turn = text_turn(style.writing, rect);
                 let rect = if turn.is_some() {
@@ -1111,7 +1112,7 @@ impl<'a> Painter<'a, '_> {
                     rect
                 };
                 self.list.items.extend(turn.map(DisplayItem::PushTransform));
-                let baseline = rect.y + metrics.ascent;
+                let baseline = rect.y + ascent;
                 let run =
                     TextRun { shaped: shaped.clone(), origin: [rect.x, baseline], size: style.font_size };
                 let across = [rect.x, rect.width];
@@ -1320,10 +1321,10 @@ fn seen_from(writing: WritingMode, shadow: Shadow) -> Shadow {
 /// All text in a box, other than that of positioned boxes in it.
 fn gather_text(fragment: &Fragment, x: f32, y: f32, out: &mut Vec<TextRun>) {
     let Rect { x, y, .. } = fragment.rect.translate(x, y);
-    if let FragmentContent::Text { shaped, metrics, .. } = &fragment.content
+    if let FragmentContent::Text { shaped, ascent, .. } = &fragment.content
         && fragment.style.visible
     {
-        let origin = [x, y + metrics.ascent];
+        let origin = [x, y + ascent];
         out.push(TextRun { shaped: shaped.clone(), origin, size: fragment.style.font_size });
     }
     for child in &fragment.children {

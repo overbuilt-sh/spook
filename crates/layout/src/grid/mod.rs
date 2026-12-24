@@ -384,7 +384,7 @@ impl Layout<'_> {
                     let mirror = |edge: Option<f32>| edge.map(|x| width - x);
                     (left, right) = (mirror(right), mirror(left));
                 }
-                out.area = Some([[left, right], at(rows)]);
+                out.area = Some(Box::new([[left, right], at(rows)]));
             }
             fragments.push((index, fragment));
         }

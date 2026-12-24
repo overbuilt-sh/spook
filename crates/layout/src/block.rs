@@ -317,6 +317,8 @@ impl Layout<'_> {
             kept.remove(0);
         }
         let (room, retries) = (self.room.get(), self.retries.get());
+        // Most boxes never have a second one.
+        kept.reserve_exact(1);
         kept.push(Kept { space: *space, room, retries, trims, asked, floats, laid: laid.clone() });
     }
 
