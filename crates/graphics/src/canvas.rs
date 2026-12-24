@@ -634,19 +634,17 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn fill_path(&mut self, path: &Path, paint: &Paint, rule: FillRule, transform: Transform) {
+        let b = path.bounds();
+        let rect = [b.left(), b.top(), b.width(), b.height()];
+        // Edges may touch the pixels around them.
+        let [left, top, right, bottom] = self.device_bounds(transform, rect);
+        let bounds = [left - 1.0, top - 1.0, right + 1.0, bottom + 1.0];
+        if !self.shows(bounds) {
+            return;
+        }
         if self.is_large(path, transform, 0.0) {
             return self.fill_large(path.clone().transform(transform), paint, rule, transform);
         }
-        // Without clips, tiny-skia skips what is outside by itself.
-        let bounds = if self.clips.is_empty() {
-            self.whole()
-        } else {
-            let b = path.bounds();
-            let rect = [b.left(), b.top(), b.width(), b.height()];
-            // Edges may touch the pixels around them.
-            let [left, top, right, bottom] = self.device_bounds(transform, rect);
-            [left - 1.0, top - 1.0, right + 1.0, bottom + 1.0]
-        };
         self.draw(bounds, |target, [x, y], mask| {
             target.fill_path(path, paint, rule, transform.post_translate(-x, -y), mask);
         });

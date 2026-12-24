@@ -406,7 +406,7 @@ fn bounds_of(t: Transform, [x, y, width, height]: [f32; 4]) -> Bounds {
 }
 
 /// Everything that a single item can draw to. `None` if that is not known.
-fn drawn(item: &DisplayItem, transform: Transform) -> Option<Bounds> {
+pub fn drawn(item: &DisplayItem, transform: Transform) -> Option<Bounds> {
     let (rect, margin) = match item {
         DisplayItem::Rect { rect, .. }
         | DisplayItem::Border { rect, .. }

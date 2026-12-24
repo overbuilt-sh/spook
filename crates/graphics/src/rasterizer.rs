@@ -235,6 +235,10 @@ impl Rasterizer {
                     draw_border(canvas, *rect, *radii, *widths, *colors, *styles);
                 }
                 DisplayItem::Path { path, transform, fill, even_odd, stroke } => {
+                    // Making the path takes longer than finding out where it is.
+                    if damage::drawn(item, canvas.transform).is_some_and(|bounds| !canvas.shows(bounds)) {
+                        continue;
+                    }
                     let Some(path) = self::path(path) else { continue };
                     let transform = canvas.transform.pre_concat(matrix(*transform));
                     if let Some(brush) = fill {
