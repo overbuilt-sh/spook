@@ -191,6 +191,25 @@ fn a_node_keeps_the_tree_around_it() {
 }
 
 #[test]
+fn lists_have_the_properties_they_are_given() {
+    let mut page = page("<p id=a class='x y'></p><p id=b></p>");
+    // The same places run often, so they remember what they found.
+    let source = "const nodes = document.querySelectorAll('p'), tokens = a.classList, named = document.body.children, seen = [];
+        const look = list => [list.length, list.own, list.a?.id, list[1]?.id ?? list[1], typeof list.item].join();
+        for (let i = 0; i < 6; i++) {
+            if (i === 2) { nodes.own = 1; NodeList.prototype.own = 2; DOMTokenList.prototype.own = 3 }
+            if (i === 4) { delete nodes.own; tokens.add('z'); Object.defineProperty(tokens, 'length', { value: 9 }) }
+            seen.push([nodes, tokens, named].map(look).join(' '));
+        }
+        console.log([...new Set(seen)].join('|'), Object.keys(nodes).join(), 'a' in nodes, 'a' in named)";
+    assert_eq!(
+        page.run(source),
+        "2,,,b,function 2,,,y,function 2,,a,b,function|2,1,,b,function 2,3,,y,function 2,,a,b,function|\
+         2,2,,b,function 9,3,,y,function 2,,a,b,function 0,1 false true"
+    );
+}
+
+#[test]
 fn the_content_of_a_template_outlives_it() {
     let mut page = page("");
     page.run(

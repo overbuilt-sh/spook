@@ -55,6 +55,10 @@ fn rects_of(vm: &mut Vm, object: ObjectId) -> Option<Rc<Rects>> {
 }
 
 impl HostClass for Indexed {
+    fn only_indexes(&self) -> bool {
+        true
+    }
+
     fn get(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
         let PropertyKey::Index(index) = key else { return Ok(None) };
         let rect = rects_of(vm, object).and_then(|rects| rects.0.get(index as usize).copied());

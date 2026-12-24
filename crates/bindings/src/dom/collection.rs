@@ -8,12 +8,9 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-pub const NODE_LIST: Interface = interface("NodeList").class(|| Rc::new(Indexed)).members(&[
-    Get("length", length),
-    Method("item", 1, item),
-    ArrayLike,
-    IterableList,
-]);
+pub const NODE_LIST: Interface = interface("NodeList")
+    .class(|| Rc::new(Indexed { has_names: false }))
+    .members(&[Get("length", length), Method("item", 1, item), ArrayLike, IterableList]);
 
 pub const RADIO_NODE_LIST: Interface =
     interface("RadioNodeList").extends("NodeList").members(&[crate::webidl::Member::Attr(
@@ -41,16 +38,17 @@ pub const RADIO_NODE_LIST: Interface =
         },
     )]);
 
-pub const HTML_COLLECTION: Interface = interface("HTMLCollection").class(|| Rc::new(Indexed)).members(&[
-    Get("length", length),
-    Method("item", 1, item),
-    Method("namedItem", 1, |cx| {
-        let name = cx.string(0)?;
-        let found = named(cx, &name)?;
-        cx.wrap_opt(found)
-    }),
-    ArrayLike,
-]);
+pub const HTML_COLLECTION: Interface =
+    interface("HTMLCollection").class(|| Rc::new(Indexed { has_names: true })).members(&[
+        Get("length", length),
+        Method("item", 1, item),
+        Method("namedItem", 1, |cx| {
+            let name = cx.string(0)?;
+            let found = named(cx, &name)?;
+            cx.wrap_opt(found)
+        }),
+        ArrayLike,
+    ]);
 
 /// <https://html.spec.whatwg.org/multipage/common-dom-interfaces.html#the-htmlallcollection-interface>
 pub const ALL: Interface = interface("HTMLAllCollection").class(|| Rc::new(All)).members(&[
@@ -342,7 +340,7 @@ struct All;
 impl HostClass for All {
     fn get(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
         if let PropertyKey::Index(_) = key {
-            return Indexed.get(vm, object, key);
+            return Indexed { has_names: false }.get(vm, object, key);
         }
         let Some(mut cx) = context(vm, object) else { return Ok(None) };
         if cx.vm.is_symbol(key) || is_inherited(cx.vm, object, key) {
@@ -402,7 +400,10 @@ pub fn is_inherited(vm: &mut Vm, object: ObjectId, key: PropertyKey) -> bool {
         || vm.prototype(object).is_some_and(|p| vm.has_property(p, key).unwrap_or(false))
 }
 
-pub struct Indexed;
+pub struct Indexed {
+    /// Whether nodes can be had by their names too.
+    has_names: bool,
+}
 
 pub fn context(vm: &mut Vm, object: ObjectId) -> Option<Cx<'_>> {
     let world = world_of(vm)?;
@@ -411,13 +412,11 @@ pub fn context(vm: &mut Vm, object: ObjectId) -> Option<Cx<'_>> {
     Some(cx)
 }
 
-impl Indexed {
-    fn names(cx: &mut Cx) -> JsResult<bool> {
-        Ok(cx.is(cx.this, "HTMLCollection"))
-    }
-}
-
 impl HostClass for Indexed {
+    fn only_indexes(&self) -> bool {
+        !self.has_names
+    }
+
     fn get(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
         let Some(mut cx) = context(vm, object) else { return Ok(None) };
         if let PropertyKey::Index(index) = key {
@@ -429,7 +428,7 @@ impl HostClass for Indexed {
             };
             return node.map(|n| Ok((cx.wrap(n)?, flags))).transpose();
         }
-        if cx.vm.is_symbol(key) || !Self::names(&mut cx)? || is_inherited(cx.vm, object, key) {
+        if cx.vm.is_symbol(key) || !self.has_names || is_inherited(cx.vm, object, key) {
             return Ok(None);
         }
         let name = cx.vm.key_name(key).to_string();
@@ -461,7 +460,7 @@ impl HostClass for Indexed {
         let Some(mut cx) = context(vm, object) else { return Ok(Vec::new()) };
         let nodes = nodes(&mut cx)?;
         let mut keys: Vec<PropertyKey> = (0..nodes.len() as u32).map(PropertyKey::Index).collect();
-        if Self::names(&mut cx)? {
+        if self.has_names {
             let names: Vec<String> = {
                 let document = cx.world.document.borrow();
                 let elements = nodes.iter().filter_map(|n| document.element(*n));

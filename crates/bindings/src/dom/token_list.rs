@@ -158,6 +158,10 @@ fn update(cx: &mut Cx, tokens: &[String]) -> JsResult {
 struct Indexed;
 
 impl HostClass for Indexed {
+    fn only_indexes(&self) -> bool {
+        true
+    }
+
     fn get(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
         let PropertyKey::Index(index) = key else { return Ok(None) };
         let Some(world) = world_of(vm) else { return Ok(None) };
