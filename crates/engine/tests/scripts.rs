@@ -662,6 +662,19 @@ fn sheets_stay_the_same_for_other_media() {
     assert_eq!(after("s.textContent = 'p { color: rgb(2, 2, 2) }'"), "2, 2, 2 false");
 }
 
+/// Scripts of many sites walk through the plugins without a second thought.
+#[test]
+fn plugins_can_be_counted() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html("<p>x", None);
+    let run = "const names = []; for (const plugin of navigator.plugins) names.push(plugin.name);
+        [navigator.plugins.length, navigator.mimeTypes.length, names.length, navigator.plugins[0],
+         navigator.plugins.item(0), navigator.mimeTypes.namedItem('application/pdf'), navigator.plugins.refresh(),
+         navigator.plugins === navigator.plugins, String(navigator.plugins), String(navigator.mimeTypes)].join()";
+    let expected = "0,0,0,,,,,true,[object PluginArray],[object MimeTypeArray]";
+    assert_eq!(page.evaluate(run).as_deref(), Ok(expected));
+}
+
 #[test]
 fn scripts_change_style_sheets() {
     let mut page = Page::new(200.0, 100.0);
