@@ -86,6 +86,16 @@ fn text_goes_where_one_clicks() {
 }
 
 #[test]
+fn inner_text_has_the_case_that_shows() {
+    let mut page = load(
+        "<p id=a style='text-transform: uppercase'>one <b>two</b></p>
+         <p id=b style='text-transform: capitalize'>it's o<i>ne</i> \"two\"</p>",
+    );
+    assert_eq!(run(&mut page, "a.innerText + '|' + b.innerText"), "ONE TWO|It's One \"Two\"");
+    assert_eq!(run(&mut page, "a.textContent"), "one two");
+}
+
+#[test]
 fn an_empty_host_has_a_line_to_write_on() {
     let mut page = load("<div id=e contenteditable></div><p>after");
     assert_eq!(run(&mut page, "e.offsetHeight"), "30");
