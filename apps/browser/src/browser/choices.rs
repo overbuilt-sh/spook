@@ -46,6 +46,14 @@ impl Browser {
         self.update_theme();
     }
 
+    /// Whether the user asked the system for less movement.
+    pub fn set_reduces_motion(&mut self, reduces: bool) {
+        if self.reduces_motion != reduces {
+            (self.reduces_motion, self.is_stale) = (reduces, true);
+            self.send(Order::LessMotion(reduces));
+        }
+    }
+
     pub(super) fn update_theme(&mut self) {
         let theme = match self.shared.settings.borrow().appearance {
             Appearance::System => self.system_theme,

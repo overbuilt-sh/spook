@@ -207,6 +207,7 @@ pub const LONGHANDS: &[&str] = &[
     "rx",
     "ry",
     "scale",
+    "scroll-behavior",
     "scroll-margin-bottom",
     "scroll-margin-left",
     "scroll-margin-right",

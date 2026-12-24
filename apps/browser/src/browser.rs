@@ -247,7 +247,7 @@ pub struct Browser {
     /// Something that is said for a moment, and until when.
     notice: Option<(String, Instant)>,
     /// Whether the user asked for less movement.
-    pub reduces_motion: bool,
+    reduces_motion: bool,
     is_stale: bool,
     pub effects: Vec<Effect>,
 }

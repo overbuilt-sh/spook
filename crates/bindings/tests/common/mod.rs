@@ -122,8 +122,8 @@ impl Embedder for Host {
     fn scroll(&self) -> [f64; 2] {
         self.scroll.get()
     }
-    fn scroll_to(&self, x: f64, y: f64) -> bool {
-        self.scroll.replace([x, y]) != [x, y]
+    fn scroll_to(&self, to: [f64; 2], _: spook_bindings::Behavior) {
+        self.scroll.set(to);
     }
     fn element_at(&self, _: f64, _: f64) -> Option<NodeId> {
         self.under_mouse.get()

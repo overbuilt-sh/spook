@@ -38,6 +38,8 @@ pub struct Viewport {
     /// Set for printed pages: the size that media queries ask about. The other
     /// one is that of the first page, without its margins.
     pub paper: Option<[f32; 2]>,
+    /// Whether the user asked for less movement.
+    pub less_motion: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -275,7 +277,7 @@ fn owner((sheet, owner): &Owned) -> Option<NodeId> {
 
 impl Viewport {
     pub const fn screen(width: f32, height: f32) -> Self {
-        Self { width, height, dark: false, paper: None }
+        Self { width, height, dark: false, paper: None, less_motion: false }
     }
 }
 

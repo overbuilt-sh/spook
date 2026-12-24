@@ -1116,6 +1116,65 @@ fn only_what_can_be_reached_counts_for_scrolling() {
     assert_eq!(page.evaluate(measured).unwrap(), "100,100|100,100|120,170");
 }
 
+/// Lets a page scroll until it rests, and returns all places it was at.
+fn places(page: &mut Page) -> Vec<f32> {
+    let mut places = vec![page.scroll()];
+    while places.len() < 1000 && page.evaluate("rests").unwrap() != "1" {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        page.poll();
+        places.push(page.scroll());
+    }
+    places.dedup();
+    places
+}
+
+#[test]
+fn smooth_scrolling_takes_a_moment() {
+    let html = "<style>html { scroll-behavior: smooth } body { margin: 0; height: 5000px }
+        #a { position: absolute; top: 700px }</style><div id=a></div>
+        <script>let rests = 0; addEventListener('scrollend', () => rests++)</script>";
+    let load = || {
+        let mut page = Page::new(200.0, 200.0);
+        page.load_html(html, None);
+        page.wait();
+        page
+    };
+    for script in ["scrollTo(0, 700)", "a.scrollIntoView()", "scrollBy({ top: 700, behavior: 'smooth' })"] {
+        let mut page = load();
+        // It is not there at once, and never goes too far or back.
+        assert_eq!(page.evaluate(&format!("{script}; scrollY")).unwrap(), "0", "{script}");
+        let places = places(&mut page);
+        assert_eq!((places[0], places[places.len() - 1]), (0.0, 700.0), "{script}");
+        assert!(places.is_sorted(), "{places:?}");
+    }
+    let mut page = load();
+    assert_eq!(page.evaluate("scrollTo({ top: 700, behavior: 'instant' }); scrollY").unwrap(), "700");
+    // Scrolling at once ends what takes a moment.
+    page.evaluate("scrollTo(0, 0); scrollTo({ top: 300, behavior: 'instant' })").unwrap();
+    assert_eq!(places(&mut page), [300.0]);
+    assert!(page.evaluate("scrollTo({ behavior: 'fast' })").is_err());
+    let mut page = load();
+    page.set_less_motion(true);
+    let script = "scrollTo(0, 700); [scrollY, matchMedia('(prefers-reduced-motion)').matches].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "700,true");
+}
+
+#[test]
+fn keys_scroll_smoothly() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<body style='margin: 0; height: 5000px'><script>let rests = 0;
+        addEventListener('scrollend', () => rests++)</script>",
+        None,
+    );
+    page.wait();
+    page.set_keys_glide(true);
+    // Each one counts, wherever the page is by then.
+    assert!(page.scroll_by_key([0.0, 40.0], false) && page.scroll_by_key([0.0, 40.0], false));
+    assert_eq!(page.scroll(), 0.0);
+    assert_eq!(places(&mut page).last(), Some(&80.0));
+}
+
 #[test]
 fn sticky_boxes_scroll_to_where_they_belong() {
     let mut page = Page::new(200.0, 200.0);

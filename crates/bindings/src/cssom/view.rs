@@ -2,7 +2,7 @@
 
 use super::geometry::new_rect;
 use crate::dom::events;
-use crate::embedder::{Alignment, Rect};
+use crate::embedder::{Alignment, Behavior, Rect};
 use crate::webidl::Member::{self, ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use crate::window::scrolls_page;
@@ -141,10 +141,20 @@ fn position_of(cx: &Cx, target: Option<NodeId>) -> [f64; 2] {
     target.map_or_else(|| cx.view().scroll(), |node| cx.view_of(node).scroll_offset(node))
 }
 
-fn move_to(cx: &Cx, target: Option<NodeId>, to: [f64; 2]) {
+/// <https://drafts.csswg.org/cssom-view/#dictdef-scrolloptions>
+fn behavior(cx: &mut Cx, options: Option<ObjectId>) -> JsResult<Behavior> {
+    Ok(match cx.member_string(options, "behavior")?.as_deref() {
+        None | Some("auto") => Behavior::Auto,
+        Some("instant") => Behavior::Instant,
+        Some("smooth") => Behavior::Smooth,
+        Some(_) => return cx.type_error("There is no such way to scroll"),
+    })
+}
+
+fn move_to(cx: &Cx, target: Option<NodeId>, to: [f64; 2], behavior: Behavior) {
     match target {
-        Some(node) => cx.view_of(node).scroll_element(node, to),
-        None => cx.view().scroll_to(to[0], to[1]),
+        Some(node) => cx.view_of(node).scroll_element(node, to, behavior),
+        None => cx.view().scroll_to(to, behavior),
     };
 }
 
@@ -159,15 +169,17 @@ fn set_scroll_position(cx: &mut Cx, axis: usize) -> JsResult {
     let target = scrolled_by(cx, node);
     let mut to = position_of(cx, target);
     to[axis] = if value.is_finite() { value } else { 0.0 };
-    move_to(cx, target, to);
+    move_to(cx, target, to, Behavior::Auto);
     Ok(Value::Undefined)
 }
 
 /// `scrollTo(x, y)` or `scrollTo({ left, top })`, or by that much.
 fn scroll(cx: &mut Cx, target: Option<NodeId>, relative: bool) -> JsResult {
     let mut given = [None, None];
+    let mut behavior = Behavior::Auto;
     if cx.arg_count() < 2 {
         let options = cx.dict(0)?;
+        behavior = self::behavior(cx, options)?;
         for (name, target) in ["left", "top"].into_iter().zip(&mut given) {
             *target = cx.member(options, name)?;
         }
@@ -186,7 +198,7 @@ fn scroll(cx: &mut Cx, target: Option<NodeId>, relative: bool) -> JsResult {
         Some(number) => number,
         None => now[axis],
     });
-    move_to(cx, target, to);
+    move_to(cx, target, to, behavior);
     Ok(Value::Undefined)
 }
 
@@ -204,8 +216,10 @@ fn scroll_element(cx: &mut Cx, relative: bool) -> JsResult {
 fn scroll_into_view(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
     let mut place = [Alignment::Nearest, Alignment::Start];
+    let mut behavior = Behavior::Auto;
     match cx.arg(0) {
         Value::Object(options) => {
+            behavior = self::behavior(cx, Some(options))?;
             for (name, place) in ["inline", "block"].into_iter().zip(&mut place) {
                 *place = match cx.member_string(Some(options), name)?.as_deref() {
                     None => *place,
@@ -222,7 +236,7 @@ fn scroll_into_view(cx: &mut Cx) -> JsResult {
         _ => place[1] = Alignment::End,
     }
     if crate::html::is_shown(cx, node) {
-        cx.view_of(node).scroll_into_view(node, place);
+        cx.view_of(node).scroll_into_view(node, place, behavior);
     }
     Ok(Value::Undefined)
 }

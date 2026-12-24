@@ -81,6 +81,7 @@ pub enum Order {
     Zooms(bool, BTreeMap<String, f32>),
     /// Whether the user prefers dark pages.
     PrefersDark(bool),
+    LessMotion(bool),
     Moved(PaneId, f32, f32, Modifiers),
     Left(PaneId),
     Pressed(PaneId, f32, f32, u8, Modifiers),
@@ -141,6 +142,7 @@ impl Order {
             Self::Area(..)
                 | Self::Zooms(..)
                 | Self::PrefersDark(_)
+                | Self::LessMotion(_)
                 | Self::Moved(..)
                 | Self::Left(_)
                 | Self::Released(..)
@@ -633,6 +635,16 @@ impl Host {
                     self.with(tab, |tab| tab.page.set_prefers_dark(dark));
                 }
             }
+            Order::LessMotion(less) => {
+                self.first.set_less_motion(less);
+                if let Some(private) = &mut self.private {
+                    private.set_less_motion(less);
+                }
+                let tabs: Vec<TabId> = self.tabs.keys().copied().collect();
+                for tab in tabs {
+                    self.with(tab, |tab| tab.page.set_less_motion(less));
+                }
+            }
             Order::Moved(pane, x, y, modifiers) => {
                 if let Some(pane) = self.panes.get_mut(&pane) {
                     pane.mouse = Some((x, y, modifiers));
@@ -804,6 +816,7 @@ impl Host {
         self.links().prepare(&mut page, id);
         page.set_opens_tabs(true);
         page.set_shows_scrollbars(true);
+        page.set_keys_glide(true);
         if let Some((visits, current)) = history {
             page.restore(visits, current);
         }

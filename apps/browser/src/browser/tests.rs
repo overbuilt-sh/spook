@@ -1289,6 +1289,17 @@ fn pages_do_not_ask_in_the_name_of_others() {
 }
 
 #[test]
+fn pages_hear_whether_the_user_wants_less_movement() {
+    let mut browser = browser();
+    let script = "<script>const query = matchMedia('(prefers-reduced-motion: reduce)');
+        const say = () => document.title = query.matches ? 'Less' : 'All';
+        query.onchange = say; say()</script>";
+    go(&mut browser, &page("motion.html", script), "All");
+    browser.set_reduces_motion(true);
+    until(&mut browser, |b| b.tabs.active().title() == "Less");
+}
+
+#[test]
 fn pages_hear_whether_the_user_likes_them_dark() {
     let mut browser = browser();
     browser.set_system_theme(Theme::Dark);

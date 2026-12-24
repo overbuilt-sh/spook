@@ -164,7 +164,7 @@ impl App {
         let mut browser = Browser::new(self.shared.clone(), is_private);
         window.set_theme(chosen_theme(&self.shared));
         browser.set_system_theme(theme(window.theme()));
-        browser.reduces_motion = platform::reduces_motion();
+        browser.set_reduces_motion(platform::reduces_motion());
         match saved {
             Some(SavedWindow { tabs, active, .. }) => {
                 let ids: Vec<_> = tabs.into_iter().map(|tab| browser.restore(tab, None)).collect();
@@ -737,7 +737,10 @@ impl ApplicationHandler<Wake> for App {
             WindowEvent::Moved(_) => window.note_place(),
             WindowEvent::Focused(is_focused) => {
                 window.is_focused = is_focused;
-                if !is_focused {
+                if is_focused {
+                    // Nothing tells when this changes, but that happens elsewhere.
+                    browser.set_reduces_motion(platform::reduces_motion());
+                } else {
                     browser.lost_focus();
                 }
             }

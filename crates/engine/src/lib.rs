@@ -27,6 +27,7 @@ mod controls;
 mod downloads;
 mod find;
 mod geometry;
+mod glide;
 mod hits;
 mod images;
 mod laid;

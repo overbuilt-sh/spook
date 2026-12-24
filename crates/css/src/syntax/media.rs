@@ -19,6 +19,7 @@ enum Feature {
     Range(Quantity, Vec<(&'static [Ordering], f32)>),
     Landscape(bool),
     Dark(bool),
+    LessMotion(bool),
 }
 
 /// A media type.
@@ -76,11 +77,12 @@ impl MediaQuery {
 
 impl Feature {
     fn matches(&self, viewport: Viewport) -> bool {
-        let Viewport { width, height, dark, paper } = viewport;
+        let Viewport { width, height, dark, paper, less_motion } = viewport;
         let [width, height] = paper.unwrap_or([width, height]);
         match self {
             Self::Fixed(value) => *value,
             Self::Dark(wanted) => dark == *wanted,
+            Self::LessMotion(wanted) => less_motion == *wanted,
             Self::Landscape(landscape) => (width > height) == *landscape,
             Self::Range(quantity, limits) => {
                 let actual = match quantity {
@@ -156,6 +158,9 @@ fn parse_feature(function: Option<&str>, mut cursor: Cursor) -> Option<Feature> 
 
 /// `(color)`: whether the feature is anything but zero or `none`.
 fn bare(name: &str) -> Option<Feature> {
+    if name == "prefers-reduced-motion" {
+        return Some(Feature::LessMotion(true));
+    }
     let present = match name {
         "width"
         | "height"
@@ -175,7 +180,6 @@ fn bare(name: &str) -> Option<Feature> {
         "monochrome"
         | "grid"
         | "color-index"
-        | "prefers-reduced-motion"
         | "prefers-contrast"
         | "forced-colors"
         | "inverted-colors"
@@ -209,9 +213,11 @@ fn plain(name: &str, mut value: Cursor) -> Option<Feature> {
             return Some(Feature::Dark(word == "dark"));
         }
         "prefers-color-scheme" => false,
-        "prefers-reduced-motion" | "prefers-contrast" | "prefers-reduced-transparency" => {
-            word == "no-preference"
+        "prefers-reduced-motion" if matches!(word, "reduce" | "no-preference") => {
+            return Some(Feature::LessMotion(word == "reduce"));
         }
+        "prefers-reduced-motion" => false,
+        "prefers-contrast" | "prefers-reduced-transparency" => word == "no-preference",
         "hover" | "any-hover" => word == "hover",
         "pointer" | "any-pointer" => word == "fine",
         "scripting" => word == "enabled",

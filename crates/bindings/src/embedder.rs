@@ -285,8 +285,6 @@ pub struct SvgLetter {
     pub origin: (NodeId, u32),
 }
 
-/// The engine around a document. Implementations must not call back into
-/// scripts from any of these.
 /// Where something should be within what scrolls it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Alignment {
@@ -297,6 +295,18 @@ pub enum Alignment {
     Nearest,
 }
 
+/// Whether scrolling takes a moment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Behavior {
+    /// What the style of the box says.
+    #[default]
+    Auto,
+    Instant,
+    Smooth,
+}
+
+/// The engine around a document. Implementations must not call back into
+/// scripts from any of these.
 pub trait Embedder {
     fn console(&self, level: &str, message: &str);
 
@@ -399,12 +409,12 @@ pub trait Embedder {
 
     /// Reveals an element by scrolling.
     fn reveal(&self, node: NodeId) {
-        self.scroll_into_view(node, [Alignment::Nearest; 2]);
+        self.scroll_into_view(node, [Alignment::Nearest; 2], Behavior::Instant);
     }
 
     /// The same, but says where it should be in all that scrolls it, across
     /// and down.
-    fn scroll_into_view(&self, _node: NodeId, _place: [Alignment; 2]) {}
+    fn scroll_into_view(&self, _node: NodeId, _place: [Alignment; 2], _behavior: Behavior) {}
 
     /// Asks to be run again after some time, or as soon as possible.
     fn wake_after(&self, delay: Duration);
@@ -591,18 +601,15 @@ pub trait Embedder {
 
     fn scroll(&self) -> [f64; 2];
 
-    fn scroll_to(&self, x: f64, y: f64) -> bool;
+    fn scroll_to(&self, to: [f64; 2], behavior: Behavior);
 
     /// How far the content of an element is scrolled.
     fn scroll_offset(&self, _node: NodeId) -> [f64; 2] {
         [0.0; 2]
     }
 
-    /// Scrolls the content of an element as far as that goes. Returns whether
-    /// it moved.
-    fn scroll_element(&self, _node: NodeId, _to: [f64; 2]) -> bool {
-        false
-    }
+    /// Scrolls the content of an element as far as that goes.
+    fn scroll_element(&self, _node: NodeId, _to: [f64; 2], _behavior: Behavior) {}
 
     /// The first box of an element on the page as if nothing was scrolled. Only
     /// sticky boxes are where scrolling puts them.
@@ -644,9 +651,9 @@ pub trait Embedder {
 
     fn matches_media(&self, query: &str) -> bool;
 
-    /// Whether media queries prefer dark pages.
-    fn prefers_dark(&self) -> bool {
-        false
+    /// Whether the user prefers dark pages, and less movement.
+    fn preferences(&self) -> [bool; 2] {
+        [false; 2]
     }
 
     fn picture(&self, source: &PictureSource) -> Picture;

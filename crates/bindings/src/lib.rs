@@ -33,8 +33,9 @@ pub use cssom::view::union;
 pub use dom::range::{LiveRange, Point, compare_composed as compare_points};
 pub use embedder::FontState;
 pub use embedder::{
-    Alignment, BlobLoader, Connect, Credentials, Embedder, Loader, Mode, Navigation, Picture, PictureSource,
-    Pixels, Policies, Rect, Redirect, Request, Response, ResponseKind, Side, State, SvgLetter, credentials,
+    Alignment, Behavior, BlobLoader, Connect, Credentials, Embedder, Loader, Mode, Navigation, Picture,
+    PictureSource, Pixels, Policies, Rect, Redirect, Request, Response, ResponseKind, Side, State, SvgLetter,
+    credentials,
 };
 pub use embedder::{Dialog, NewTab, TextPlace, TextStep, TextUnit};
 pub use html::canvas::SharedSurface;

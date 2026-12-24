@@ -11,6 +11,7 @@ use crate::bars::{Recent, intersect};
 use crate::controls;
 use crate::find::{self, Finds, Search};
 use crate::geometry;
+use crate::glide::{Glide, STEP};
 use crate::images::{Image, Images, Pictures, Status};
 use crate::laid::Laid;
 use crate::loader;
@@ -25,10 +26,7 @@ use crate::timing::{Stage, measure};
 use crate::vector::{Instances, Kind, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
-    Alignment, BlobLoader, ChoiceRequest, Connect, Dialog, Embedder, FileRequest, FontState, LiveRange,
-    Loader, Navigation, NewTab, Picture as PictureState, PictureSource, Pixels, Point, Post, Rect, Region,
-    Request, Response, ScriptSheet, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea,
-    SvgLetter, Tab, Tell, TextPlace, TextStep, TextUnit,
+    Alignment, Behavior, BlobLoader, ChoiceRequest, Connect, Dialog, Embedder, FileRequest, FontState, LiveRange, Loader, Navigation, NewTab, Picture as PictureState, PictureSource, Pixels, Point, Post, Rect, Region, Request, Response, ScriptSheet, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab, Tell, TextPlace, TextStep, TextUnit,
 };
 use spook_css::font::FontFace;
 use spook_css::link;
@@ -135,6 +133,8 @@ pub struct View {
     bars: RefCell<Vec<Recent>>,
     /// When the user will have stopped scrolling, unless there is more.
     rests_at: Cell<Option<Instant>>,
+    /// What scrolls by itself for a moment.
+    glides: RefCell<Vec<Glide>>,
     sheets: RefCell<Sheets>,
     /// Whether style sheets may have come or gone, and with which version of
     /// the document that was last looked at.
@@ -278,6 +278,7 @@ impl View {
             selection: RefCell::default(),
             scrolled: RefCell::default(),
             rests_at: Cell::default(),
+            glides: RefCell::default(),
             shows_bars: Cell::default(),
             bars: RefCell::default(),
             surfaces: RefCell::default(),
@@ -932,11 +933,11 @@ impl View {
             y >= space && y + high <= f64::from(height) - space && x >= 0.0 && x + wide <= f64::from(width)
         };
         let down = if is_seen { Alignment::Nearest } else { Alignment::Center };
-        self.bring(place.link, &rect, Edges::all(0.0), [Alignment::Nearest, down]);
+        self.bring(place.link, &rect, Edges::all(0.0), [Alignment::Nearest, down], Behavior::Instant);
         if let Some((around, container)) = &self.around
             && let Some(around) = around.upgrade()
         {
-            around.bring_into_view(*container, [Alignment::Nearest; 2]);
+            around.bring_into_view(*container, [Alignment::Nearest; 2], Behavior::Instant);
         }
     }
 
@@ -1082,20 +1083,87 @@ impl View {
         self.scroll_target(None, to, false)
     }
 
-    fn scroll_box(&self, node: NodeId, to: [f32; 2]) -> bool {
-        self.scroll_target(Some(node), to, false)
-    }
-
     /// Scrolls something as far as it goes, and returns whether it moved.
     pub fn scroll_target(&self, node: Option<NodeId>, to: [f32; 2], by_user: bool) -> bool {
-        let laid = self.laid();
-        let range = match node {
-            Some(node) => match laid.movers.of_node(node) {
-                Some((_, scroller)) => scroller.range,
-                None => return false,
-            },
-            None => laid.movers.range,
+        // This is where it stays.
+        self.glides.borrow_mut().retain(|glide| glide.node != node);
+        self.put_at(node, to, by_user)
+    }
+
+    /// Scrolls something, if it should take a moment then not at once. Returns
+    /// whether it has to go anywhere.
+    fn scroll_with(&self, node: Option<NodeId>, to: [f32; 2], behavior: Behavior) -> bool {
+        let is_smooth = match behavior {
+            Behavior::Auto => {
+                let laid = self.laid();
+                let style = match node {
+                    Some(node) => self.style_of(node),
+                    None => laid.tree.root.as_ref().map(|root| root.style.clone()),
+                };
+                style.is_some_and(|style| style.scroll.is_smooth)
+            }
+            Behavior::Instant => false,
+            Behavior::Smooth => true,
         };
+        if is_smooth { self.glide_to(node, to) } else { self.scroll_target(node, to, false) }
+    }
+
+    /// Scrolls something bit by bit.
+    fn glide_to(&self, node: Option<NodeId>, to: [f32; 2]) -> bool {
+        if self.current_viewport().less_motion {
+            return self.scroll_target(node, to, false);
+        }
+        let Some(range) = self.range_of(node) else { return false };
+        let (from, to, now) = (self.offset(node), clamp(to, range), Instant::now());
+        let mut glides = self.glides.borrow_mut();
+        match glides.iter_mut().find(|glide| glide.node == node) {
+            Some(glide) if glide.to == to => return true,
+            Some(glide) => glide.turn(to, now),
+            None if from == to => return false,
+            None => glides.push(Glide::new(node, from, to, now)),
+        }
+        self.wake_at(now);
+        self.signal.wake();
+        true
+    }
+
+    /// Where something will be once it rests.
+    fn destination(&self, node: Option<NodeId>) -> [f32; 2] {
+        let glides = self.glides.borrow();
+        glides.iter().find(|glide| glide.node == node).map_or_else(|| self.offset(node), |glide| glide.to)
+    }
+
+    /// Moves everything that scrolls by itself, here and further inside.
+    pub fn glide(&self) {
+        self.children().iter().for_each(|child| child.glide());
+        if self.glides.borrow().is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let places: Vec<_> =
+            self.glides.borrow().iter().map(|glide| (glide.node, glide.place(now))).collect();
+        for (node, (place, is_there)) in places {
+            self.put_at(node, place, false);
+            // Boxes can go away, or stop to scroll.
+            if is_there || self.range_of(node).is_none() {
+                self.glides.borrow_mut().retain(|glide| glide.node != node);
+            }
+        }
+        // At the end, scripts still have to hear about it.
+        self.wake_at(now + STEP);
+    }
+
+    fn range_of(&self, node: Option<NodeId>) -> Option<[[f32; 2]; 2]> {
+        let laid = self.laid();
+        match node {
+            Some(node) => laid.movers.of_node(node).map(|(_, scroller)| scroller.range),
+            None => Some(laid.movers.range),
+        }
+    }
+
+    fn put_at(&self, node: Option<NodeId>, to: [f32; 2], by_user: bool) -> bool {
+        let laid = self.laid();
+        let Some(range) = self.range_of(node) else { return false };
         let to = clamp(to, range);
         let from = self.offset(node);
         if from == to {
@@ -1193,7 +1261,7 @@ impl View {
     }
 
     fn is_at_rest(&self) -> bool {
-        self.rests_at.get().is_none_or(|time| time <= Instant::now())
+        self.glides.borrow().is_empty() && self.rests_at.get().is_none_or(|time| time <= Instant::now())
     }
 
     /// What scrolls a picture of this document without the document.
@@ -1250,6 +1318,13 @@ impl View {
         }
     }
 
+    /// The same for a key, which takes a moment.
+    pub fn glide_axis(&self, node: Option<NodeId>, axis: usize, by: f32) -> bool {
+        let mut to = self.destination(node);
+        to[axis] += by;
+        self.glide_to(node, to)
+    }
+
     /// Scrolls one axis for the user.
     pub fn scroll_axis(&self, node: Option<NodeId>, axis: usize, by: f32) -> bool {
         let mut to = self.offset(node);
@@ -1286,7 +1361,7 @@ impl View {
 
     /// Scrolls everything around a node until it is seen:
     /// <https://drafts.csswg.org/cssom-view/#scroll-a-target-into-view>
-    fn bring_into_view(&self, node: NodeId, place: [Alignment; 2]) {
+    fn bring_into_view(&self, node: NodeId, place: [Alignment; 2], behavior: Behavior) {
         let laid = self.laid();
         let link = {
             // What is in an `<svg>` moves with that.
@@ -1304,13 +1379,22 @@ impl View {
             let [x, y] = laid.movers.stuck_by(node, link).map(f64::from);
             Rect { x: rect.x - x, y: rect.y - y, ..rect }
         };
-        self.bring(link, &rect, margin, place);
+        self.bring(link, &rect, margin, place, behavior);
     }
 
     /// Scrolls everything around something that `link` moves.
-    fn bring(&self, link: Link, rect: &dyn Fn() -> Rect, margin: Edges<f64>, place: [Alignment; 2]) {
+    fn bring(
+        &self,
+        link: Link,
+        rect: &dyn Fn() -> Rect,
+        margin: Edges<f64>,
+        place: [Alignment; 2],
+        behavior: Behavior,
+    ) {
         let laid = self.laid();
         let mut next = link.mover;
+        // How much further it moves once what is further inside rests.
+        let mut ahead = [0.0; 2];
         loop {
             let scroller = laid.movers.scroller_around(next);
             let target = scroller.and_then(|index| laid.movers.movers[index as usize].node);
@@ -1333,6 +1417,7 @@ impl View {
                 }
             };
             let rect = rect();
+            let rect = Rect { x: rect.x - ahead[0], y: rect.y - ahead[1], ..rect };
             let padding = style.map(|style| {
                 let of = |length: &Option<LengthPercentage>, size: f64| {
                     f64::from(length.as_ref().map_or(0.0, |length| length.resolve(size as f32)))
@@ -1363,14 +1448,16 @@ impl View {
                 along(1, rect.y, rect.height, port.y, port.height, [margin.top, margin.bottom]),
             ];
             let [x, y] = self.offset(target);
-            self.scroll_target(target, [x + by[0], y + by[1]], false);
+            self.scroll_with(target, [x + by[0], y + by[1]], behavior);
+            let (now, then) = (self.offset(target), self.destination(target));
+            (0..2).for_each(|axis| ahead[axis] += f64::from(then[axis] - now[axis]));
             let Some(index) = scroller else { return };
             next = laid.movers.movers[index as usize].around.mover;
         }
     }
 
     /// Scrolls to the element that an address names. Returns whether there is one.
-    pub fn show_fragment(&self, name: &str) -> bool {
+    pub fn show_fragment(&self, name: &str, behavior: Behavior) -> bool {
         let find = |name: &str| {
             let document = self.document.borrow();
             document.descendants(self.root).find(|n| {
@@ -1380,11 +1467,11 @@ impl View {
             })
         };
         if let Some(target) = find(name).or_else(|| find(&percent_decode(name))) {
-            self.scroll_into_view(target, [Alignment::Nearest, Alignment::Start]);
+            self.scroll_into_view(target, [Alignment::Nearest, Alignment::Start], behavior);
             return true;
         }
         if name.is_empty() || name.eq_ignore_ascii_case("top") {
-            self.set_scroll([0.0; 2]);
+            self.scroll_with(None, [0.0; 2], behavior);
             return true;
         }
         false
@@ -1724,7 +1811,7 @@ impl Embedder for View {
         if let Navigation::SameDocument { url, replace, .. } = &navigation {
             self.set_url(url.clone());
             if self.around.is_some() {
-                self.show_fragment(url.fragment().unwrap_or(""));
+                self.show_fragment(url.fragment().unwrap_or(""), Behavior::Auto);
                 return;
             }
             if !replace {
@@ -1778,8 +1865,8 @@ impl Embedder for View {
         saves_files
     }
 
-    fn scroll_into_view(&self, node: NodeId, place: [Alignment; 2]) {
-        self.bring_into_view(node, place);
+    fn scroll_into_view(&self, node: NodeId, place: [Alignment; 2], behavior: Behavior) {
+        self.bring_into_view(node, place, behavior);
     }
 
     fn wake_after(&self, delay: Duration) {
@@ -2049,8 +2136,8 @@ impl Embedder for View {
         self.scroll.get().map(f64::from)
     }
 
-    fn scroll_to(&self, x: f64, y: f64) -> bool {
-        self.set_scroll([x as f32, y as f32])
+    fn scroll_to(&self, to: [f64; 2], behavior: Behavior) {
+        self.scroll_with(None, to.map(|along| along as f32), behavior);
     }
 
     fn scroll_offset(&self, node: NodeId) -> [f64; 2] {
@@ -2061,8 +2148,8 @@ impl Embedder for View {
         }
     }
 
-    fn scroll_element(&self, node: NodeId, to: [f64; 2]) -> bool {
-        self.scroll_box(node, to.map(|along| along as f32))
+    fn scroll_element(&self, node: NodeId, to: [f64; 2], behavior: Behavior) {
+        self.scroll_with(Some(node), to.map(|along| along as f32), behavior);
     }
 
     fn unscrolled_box(&self, node: NodeId) -> Option<Rect> {
@@ -2146,8 +2233,9 @@ impl Embedder for View {
         media_matches(query, self.current_viewport())
     }
 
-    fn prefers_dark(&self) -> bool {
-        self.current_viewport().dark
+    fn preferences(&self) -> [bool; 2] {
+        let Viewport { dark, less_motion, .. } = self.current_viewport();
+        [dark, less_motion]
     }
 
     fn picture(&self, source: &PictureSource) -> PictureState {

@@ -20,8 +20,8 @@ use crate::view::{FirstLook, Frame, Message, Setup, View, background};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::user_activation;
 use spook_bindings::{
-    Connect, Embedder, Home, Input, Navigation as Wanted, Origin, Region, Rest, SessionAreas, State, World,
-    open, shown, speculation, traversed,
+    Behavior, Connect, Embedder, Home, Input, Navigation as Wanted, Origin, Region, Rest, SessionAreas,
+    State, World, open, shown, speculation, traversed,
 };
 use spook_css::{MouseCursor, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
@@ -74,6 +74,7 @@ pub struct Page {
     /// How the scrollbars looked then.
     drawn_bars: Looks,
     shows_bars: bool,
+    keys_glide: bool,
     /// The scrollbar that the mouse holds, and where.
     dragged: Option<Dragged>,
     gesture: Option<Gesture<Target>>,
@@ -266,6 +267,7 @@ impl Page {
             drawn: None,
             drawn_bars: Looks::new(),
             shows_bars: false,
+            keys_glide: false,
             dragged: None,
             gesture: None,
             pressed_at: None,
@@ -307,6 +309,8 @@ impl Page {
         self.set_scale(other.scale);
         self.set_prefers_dark(other.viewport.dark);
         self.set_shows_scrollbars(other.shows_bars);
+        self.set_less_motion(other.viewport.less_motion);
+        self.keys_glide = other.keys_glide;
         self.signal.set_host(other.signal.host());
         self.set_asker(other.tabs.asks.asker.borrow().clone());
         self.set_saves_files(other.tabs.asks.saves_files.get());
@@ -348,6 +352,16 @@ impl Page {
     pub fn set_opens_windows(&mut self, opens_windows: bool) {
         self.opens_windows = opens_windows;
         self.shown.view.opens_windows.set(opens_windows);
+    }
+
+    /// Has keys scroll bit by bit, and not at once.
+    pub fn set_keys_glide(&mut self, glide: bool) {
+        self.keys_glide = glide;
+    }
+
+    /// Whether the user asked for less movement.
+    pub fn set_less_motion(&mut self, less_motion: bool) {
+        self.set_viewport(Viewport { less_motion, ..self.viewport });
     }
 
     /// Shows scrollbars while something scrolls. Without this there are none.
@@ -497,6 +511,7 @@ impl Page {
     pub fn poll(&mut self) -> bool {
         self.signal.clear();
         self.shown.view.woken();
+        self.shown.view.glide();
         self.session.clear_as_asked();
         if let Some(navigation) = &self.loading {
             match navigation.result.try_recv() {
@@ -628,7 +643,12 @@ impl Page {
             }
         }
         let is_there = match &self.shown.goal {
-            Some(Goal::Fragment(name)) => self.shown.view.show_fragment(name),
+            // Nobody has seen where a new page starts.
+            Some(Goal::Fragment(name)) => {
+                let is_seen = is_complete && self.drawn.is_some();
+                let behavior = if is_seen { Behavior::Auto } else { Behavior::Instant };
+                self.shown.view.show_fragment(name, behavior)
+            }
             Some(Goal::Position(position)) => {
                 self.shown.view.set_scroll(*position);
                 let now = self.shown.view.page_scroll();
@@ -1291,7 +1311,10 @@ impl Page {
         for (axis, by) in by.into_iter().enumerate().filter(|(_, by)| *by != 0.0) {
             let Some((view, target)) = view.find_scroller(node, axis, by) else { continue };
             let page = if in_pages { view.page_length(target, axis) } else { 1.0 };
-            moved |= view.scroll_axis(target, axis, by * page);
+            moved |= match self.keys_glide {
+                true => view.glide_axis(target, axis, by * page),
+                false => view.scroll_axis(target, axis, by * page),
+            };
         }
         moved
     }
