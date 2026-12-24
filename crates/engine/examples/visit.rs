@@ -16,12 +16,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Pages with deep trees need more than the main thread has.
-const STACK: usize = 256 << 20;
-
 fn main() -> Result<(), Box<dyn Error>> {
     let work = || run().map_err(|error| error.to_string());
-    let thread = std::thread::Builder::new().name("page".into()).stack_size(STACK).spawn(work)?;
+    let thread = spook_engine::spawn_for_pages("page", work)?;
     match thread.join() {
         Ok(result) => Ok(result?),
         // The thread told about it already.
