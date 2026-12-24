@@ -65,6 +65,7 @@ pub use html::reporting::test as report_test;
 pub use html::script::ReadyState;
 pub use html::storage::{SessionAreas, StorageArea};
 pub use html::tabs::{Errand, Tab};
+pub use html::validity::{JUDGES, Problem};
 pub use html::{input, speculation, user_activation};
 pub use post::{Post, Rest};
 pub use region::Region;
@@ -275,10 +276,11 @@ const MAIN: &[&Interface] = &[
     &html::canvas::IMAGE_DATA,
     &html::canvas::PATH_2D,
     &html::dataset::DOM_STRING_MAP,
-    &html::forms::VALIDITY,
+    &html::validity::VALIDITY,
     &html::form_data::FORM_DATA,
     &html::custom_elements::REGISTRY,
-    &html::custom_elements::INTERNALS,
+    &html::internals::INTERNALS,
+    &html::internals::STATES,
     &html::location::LOCATION,
     &html::history::HISTORY,
     &html::navigator::NAVIGATOR,

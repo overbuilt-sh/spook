@@ -182,7 +182,7 @@ pub fn run(cx: &mut Cx, node: NodeId, event: Value) {
                 let is_connected = cx.world.document.borrow().is_connected(node);
                 if is_connected {
                     fire_input(cx, node);
-                    events::fire_at(cx, node, "change", true, false);
+                    forms::changed(cx, node);
                 }
             }
             _ => {}

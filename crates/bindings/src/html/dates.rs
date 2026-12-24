@@ -2,7 +2,6 @@
 
 use super::activation::fire_input;
 use super::{forms, pickers};
-use crate::dom::events;
 use crate::webidl::Cx;
 use spook_dom::moments::{Draft, Formats, Piece, Unit, date_of};
 use spook_dom::{Element, NodeId};
@@ -152,7 +151,7 @@ fn set(cx: &mut Cx, node: NodeId, dated: &Dated, number: Option<u32>) {
     }
     if value.unwrap_or_default() != before {
         fire_input(cx, node);
-        events::fire_at(cx, node, "change", true, false);
+        forms::changed(cx, node);
     }
 }
 

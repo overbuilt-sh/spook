@@ -5,7 +5,7 @@ use crate::downloads::Download;
 use crate::network::{Network, Signal, lock};
 use spook_bindings::{
     ChoiceRequest, ChosenFile, Clip, Dialog, FileRequest, Notice, Noticed, Permission, Permit, PickerRequest,
-    Seeker, Tell, TellPermit, give_files, give_value, may_object, noticed, objects, permits_changed,
+    Problem, Seeker, Tell, TellPermit, give_files, give_value, may_object, noticed, objects, permits_changed,
     pick_choice,
 };
 use spook_dom::NodeId;
@@ -36,6 +36,8 @@ pub struct Asks {
     pub files: RefCell<Option<FileRequest>>,
     pub choices: RefCell<Option<ChoiceRequest>>,
     pub pickers: RefCell<Option<PickerRequest>>,
+    /// What is wrong with a control.
+    pub problem: RefCell<Option<Problem>>,
     /// Who wants to know what is in the clipboard.
     pub pastes: RefCell<Vec<Tell>>,
     /// What the host knows of permissions, by which all pages of the tab go.
@@ -236,6 +238,12 @@ impl Page {
         let request = self.tabs.asks.pickers.take()?;
         self.wants_value = Some((self.shown.id, request.node));
         Some(request)
+    }
+
+    /// What to tell the user next to a control, once. It can go away as soon as
+    /// the user does something.
+    pub fn problem(&mut self) -> Option<Problem> {
+        self.tabs.asks.problem.take()
     }
 
     /// Gives a value to the control that asked last. More can follow until one is

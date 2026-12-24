@@ -141,7 +141,9 @@ pub fn insert(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<NodeId>,
     crate::html::children_changed(cx, parent);
     let connected = cx.world.document.borrow().is_connected(parent);
     loads::offers_moved(cx, parent, &nodes, None);
-    if connected {
+    if !connected {
+        crate::html::custom_elements::find_forms(cx);
+    } else {
         let inserted: Vec<NodeId> = {
             let document = cx.world.document.borrow();
             nodes.iter().flat_map(|n| document.shadow_including_descendants(*n)).collect()
@@ -155,6 +157,7 @@ pub fn insert(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<NodeId>,
         for id in &inserted {
             crate::html::custom_elements::connected(cx, *id);
         }
+        crate::html::custom_elements::find_forms(cx);
         for id in inserted {
             crate::html::connected(cx, id);
         }
@@ -207,6 +210,7 @@ pub fn remove(cx: &mut Cx, node: NodeId, records: bool) {
         crate::html::custom_elements::disconnected(cx, *id);
         crate::html::disconnected(cx, *id);
     }
+    crate::html::custom_elements::find_forms(cx);
     observer::add_transient(cx, node, parent);
     if records {
         observer::queue_tree_record(cx, parent, &[], &[node], previous, next);
@@ -418,6 +422,9 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId, deep: bool) -> Option<No
         extra.form = None;
         extra.animated = None;
         extra.parser_inserted = false;
+        extra.in_forms = false;
+        extra.complaint = None;
+        extra.states.clear();
     }
     if let NodeData::Attribute { owner, attribute } = &mut data
         && let Some(owner) = owner.take()

@@ -3,7 +3,6 @@
 
 use super::activation::fire_input;
 use super::{forms, input};
-use crate::dom::events;
 use crate::webidl::Cx;
 use crate::world::World;
 use spook_dom::{Document, NodeId};
@@ -175,6 +174,6 @@ pub fn choose(cx: &mut Cx, select: NodeId, option: NodeId, adds: bool) {
     }
     if cx.world.document.borrow().selected_options(select) != old {
         fire_input(cx, select);
-        events::fire_at(cx, select, "change", true, false);
+        forms::changed(cx, select);
     }
 }

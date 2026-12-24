@@ -4,7 +4,6 @@
 use super::activation::fire_input;
 use super::input::{self, Mouse};
 use super::{forms, reflect};
-use crate::dom::events;
 use crate::webidl::Cx;
 use spook_dom::{Document, Element, NodeId};
 
@@ -167,7 +166,7 @@ pub fn release(cx: &mut Cx) {
         document.is_connected(node) && forms::value(&document, node) != before
     };
     if is_changed {
-        events::fire_at(cx, node, "change", true, false);
+        forms::changed(cx, node);
     }
 }
 
@@ -203,7 +202,7 @@ pub fn key(cx: &mut Cx, node: NodeId, key: &str) -> bool {
     };
     if is_changed {
         fire_input(cx, node);
-        events::fire_at(cx, node, "change", true, false);
+        forms::changed(cx, node);
     }
     true
 }
