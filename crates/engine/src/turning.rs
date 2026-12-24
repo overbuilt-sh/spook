@@ -58,11 +58,23 @@ impl Group {
     /// Whether another style points what is inside in other directions, or makes
     /// it larger. That also changes which way things in it scroll.
     pub fn is_bent(&self, style: &Rc<ComputedStyle>, movers: &Tree) -> bool {
+        let [old, new] = self.transforms(style, movers);
+        let directions = |transform: Option<[f32; 6]>| transform.map(|[a, b, c, d, ..]| [a, b, c, d]);
+        directions(old) != directions(new)
+    }
+
+    /// Whether another style puts what is inside somewhere else.
+    pub fn is_moved(&self, style: &Rc<ComputedStyle>, movers: &Tree) -> bool {
+        let [old, new] = self.transforms(style, movers);
+        old != new
+    }
+
+    /// The transform that this has, and the one of another style.
+    fn transforms(&self, style: &Rc<ComputedStyle>, movers: &Tree) -> [Option<[f32; 6]>; 2] {
         let old = movers.turned(self.address).or_else(|| self.shell.transform());
         let mut new = self.shell.clone();
         new.style = style.clone();
-        let directions = |transform: Option<[f32; 6]>| transform.map(|[a, b, c, d, ..]| [a, b, c, d]);
-        directions(old) != directions(new.transform())
+        [old, new.transform()]
     }
 
     /// Whether another style has the same transform.

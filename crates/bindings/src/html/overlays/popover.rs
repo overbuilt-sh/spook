@@ -140,7 +140,11 @@ fn show_now(cx: &mut Cx, node: NodeId, document: NodeId, source: Option<NodeId>)
         overlay(cx, node, |overlay| (overlay.opened, overlay.watcher) = (opened, watcher));
     }
     let focused = focused_with(cx, node);
-    cx.world.document.borrow_mut().add_to_top_layer(node);
+    {
+        let mut document = cx.world.document.borrow_mut();
+        document.add_to_top_layer(node);
+        document.set_implicit_anchor(node, source);
+    }
     if let (Some(Mode::Hint), Some(parent)) = (opened, parent)
         && overlay(cx, parent, |parent| parent.opened) == Some(Mode::Auto)
     {
@@ -221,7 +225,11 @@ fn hide_now(
             return Ok(());
         }
     }
-    cx.world.document.borrow_mut().remove_from_top_layer(node);
+    {
+        let mut document = cx.world.document.borrow_mut();
+        document.remove_from_top_layer(node);
+        document.set_implicit_anchor(node, None);
+    }
     let (previous, watcher) = overlay(cx, node, |overlay| {
         (overlay.opened, overlay.source) = (None, None);
         (overlay.previous.take(), overlay.watcher.take())

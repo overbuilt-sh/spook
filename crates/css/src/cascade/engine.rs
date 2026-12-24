@@ -24,11 +24,13 @@ use crate::selectors::{
 };
 use crate::syntax::{
     ContainerQueries, CounterStyleRule, FontFaceRule, FontPaletteRule, KeyframesRule, MediaQueryList,
-    PageRule, PropertyRule, Stylesheet, parse_declarations, parse_stylesheet,
+    PageRule, PositionTryRule, PropertyRule, Stylesheet, parse_declarations, parse_stylesheet,
 };
+use crate::values::anchor::{AnchorPart, Depths};
 use crate::values::font::{FontFace, FontPalette};
+use crate::values::position_try::Try;
 use crate::values::registered::Registration;
-use crate::values::{Color, Declaration, Language, Longhand};
+use crate::values::{Color, Declaration, Language, Longhand, Value};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -203,6 +205,7 @@ pub struct StyleEngine {
     pub(super) pages: Vec<(u32, PageRule)>,
     /// With the shadow root whose style sheet has them, if any.
     keyframes: Vec<(Option<NodeId>, KeyframesRule)>,
+    position_tries: Vec<(Option<NodeId>, PositionTryRule)>,
     /// How many rules no longer apply.
     dead: usize,
     /// Tells it from other engines.
@@ -360,6 +363,7 @@ impl StyleEngine {
             outermost: RefCell::default(),
             pages: Vec::new(),
             keyframes: Vec::new(),
+            position_tries: Vec::new(),
             dead: 0,
             id: COUNT.fetch_add(1, Ordering::Relaxed),
             version: 0,
@@ -503,6 +507,38 @@ impl StyleEngine {
                 root = document.root_of(host?);
             }
         })
+    }
+
+    /// The declarations of the `@position-try` that an element names, and how
+    /// deep in shadow trees that is.
+    fn position_try(
+        &self,
+        context: &Context,
+        node: NodeId,
+        name: &str,
+        from: u32,
+    ) -> Option<(&[Declaration], u32)> {
+        if self.position_tries.is_empty() {
+            return None;
+        }
+        let document = context.document;
+        let mut root = match document.has_shadow_roots() {
+            true => tree_at(document, node, from),
+            false => document.root_of(node),
+        };
+        loop {
+            let host = document.host(root);
+            let tree = host.map(|_| root);
+            let applies =
+                |rule: &PositionTryRule| rule.media.iter().all(|media| media.matches(context.viewport));
+            let mut rules = self.position_tries.iter().rev();
+            if let Some((_, rule)) =
+                rules.find(|(own, rule)| *own == tree && *rule.name == *name && applies(rule))
+            {
+                return Some((&rule.declarations, depth(document, root)));
+            }
+            root = document.root_of(host?);
+        }
     }
 
     /// The web fonts for a window of this size, in the order of their rules.
@@ -828,6 +864,47 @@ impl StyleEngine {
                 keys.set(&sized);
                 base = style(&declarations, None);
             }
+            if document.has_shadow_roots() {
+                note_depths(&mut base, matched);
+            }
+            let options = |base: &ComputedStyle, overlay: Option<&Overlay>| {
+                let anchor = base.anchor.as_ref().filter(|_| base.position.leaves_flow())?;
+                let tries = anchor.tries.as_ref()?;
+                if !tries.iter().any(|entry| matches!(entry, Try::Turned(Some(_), _))) {
+                    return None;
+                }
+                let option = |entry: &Try| {
+                    let Try::Turned(Some(name), _) = entry else { return None };
+                    let (more, tree) = self.position_try(context, id, name, anchor.depths.tries)?;
+                    // What is important wins, and so do animations.
+                    let gives_way = |d: &&Declaration| {
+                        !declarations.iter().any(|own| own.important && own.property == d.property)
+                    };
+                    let all: Vec<&Declaration> =
+                        declarations.iter().copied().chain(more.iter().filter(gives_way)).collect();
+                    let mut option = style(&all, overlay);
+                    if document.has_shadow_roots() {
+                        note_depths(&mut option, matched);
+                        let is_anchor = |d: &Declaration| d.property == Longhand::Anchor(AnchorPart::Default);
+                        if let Some(own) = &mut option.anchor {
+                            let own = Rc::make_mut(own);
+                            if more.iter().any(is_anchor) {
+                                own.depths.anchor = tree;
+                            }
+                            if more.iter().any(has_functions) {
+                                own.depths.functions = tree;
+                            }
+                        }
+                    }
+                    Some(Rc::new(option))
+                };
+                Some(tries.iter().map(option).collect::<Rc<[_]>>())
+            };
+            let add = |style: &mut ComputedStyle, options: Option<Rc<[_]>>| {
+                if options.is_some() {
+                    Rc::make_mut(style.anchor.get_or_insert_default()).options = options;
+                }
+            };
             if let Some(samples) = context.samples.filter(|samples| samples.part == part) {
                 // Styles of keyframes stay the same all the time.
                 let known: RefCell<FastMap<*const Declaration, ComputedStyle>> = RefCell::default();
@@ -850,6 +927,8 @@ impl StyleEngine {
                 samples.styles.borrow_mut().extend(samples.effects.iter().map(sample));
             }
             if effects.is_empty() {
+                let options = options(&base, None);
+                add(&mut base, options);
                 return (base, None);
             }
             let overlay = Overlay::new(effects, &base, &declarations, &|more| {
@@ -858,6 +937,12 @@ impl StyleEngine {
             });
             let mut animated = style(&declarations, Some(&overlay));
             overlay.announce(&mut animated);
+            if document.has_shadow_roots() {
+                note_depths(&mut animated, matched);
+            }
+            let options = options(&base, Some(&overlay));
+            add(&mut animated, options.clone());
+            add(&mut base, options);
             (animated, Some(base))
         };
         let own_effects = effects.map_or(&[][..], |effects| &effects.own);
@@ -964,6 +1049,10 @@ impl StyleEngine {
     }
 }
 
+fn has_functions(declaration: &Declaration) -> bool {
+    matches!(&declaration.value, Value::Length(length) if length.has_anchor())
+}
+
 /// Whether an SVG element is in a picture, rather than one itself.
 fn is_part(document: &Document, id: NodeId, element: &Element) -> bool {
     let is_svg = |id| document.element(id).is_some_and(|e| e.namespace == Namespace::Svg);
@@ -973,6 +1062,46 @@ fn is_part(document: &Document, id: NodeId, element: &Element) -> bool {
 }
 
 /// How many shadow trees a tree is in, counting itself.
+/// Notes from which trees the names of anchors in a style are.
+fn note_depths(style: &mut ComputedStyle, matched: &[(Key, &Declaration)]) {
+    let Some(anchor) = &mut style.anchor else { return };
+    let depth = |is_it: &dyn Fn(&Declaration) -> bool| {
+        let winner = matched.iter().rev().find(|(_, declaration)| is_it(declaration));
+        // The order of trees is the other way around without importance.
+        winner.map_or(0, |((origin, tree, ..), _)| if *origin == 1 { u32::MAX - tree } else { *tree })
+    };
+    let of = |part| depth(&|declaration| declaration.property == Longhand::Anchor(part));
+    let depths = Depths {
+        names: of(AnchorPart::Name),
+        scope: of(AnchorPart::Scope),
+        anchor: of(AnchorPart::Default),
+        functions: depth(&has_functions),
+        tries: of(AnchorPart::Tries),
+    };
+    if depths != anchor.depths {
+        Rc::make_mut(anchor).depths = depths;
+    }
+}
+
+/// The shadow root, or the document, that is this deep in others and has rules
+/// for an element.
+pub fn tree_at(document: &Document, node: NodeId, wanted: u32) -> NodeId {
+    let own = document.shadow_root(node).filter(|root| depth(document, *root) == wanted);
+    // Rules for what is in a slot come from the tree of that.
+    let slots = std::iter::successors(document.slot_of(node), |slot| document.slot_of(*slot));
+    let mut trees = slots.map(|slot| document.root_of(slot));
+    if let Some(found) = own.or_else(|| trees.find(|root| depth(document, *root) == wanted)) {
+        return found;
+    }
+    let mut root = document.root_of(node);
+    while depth(document, root) > wanted
+        && let Some(host) = document.host(root)
+    {
+        root = document.root_of(host);
+    }
+    root
+}
+
 fn depth(document: &Document, root: NodeId) -> u32 {
     let around = std::iter::successors(document.host(root), |host| document.host(document.root_of(*host)));
     around.count() as u32

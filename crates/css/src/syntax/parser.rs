@@ -12,6 +12,7 @@ use crate::values::counter_style::{CounterStyle, counter_style};
 use crate::values::font::{self, FontFace, FontPalette};
 use crate::values::motion::{MotionPart, MotionValues};
 use crate::values::page::{MarginBox, PageSelector, PageSize, page_orientation, page_selectors, page_size};
+use crate::values::position_try;
 use crate::values::registered::{self, Registration};
 use crate::values::{Declaration, Longhand, Value, parse_property, wide_keyword};
 use std::collections::HashMap;
@@ -48,6 +49,7 @@ pub struct Stylesheet {
     pub(crate) font_palettes: Vec<FontPaletteRule>,
     pub(crate) pages: Vec<PageRule>,
     pub(crate) keyframes: Vec<KeyframesRule>,
+    pub(crate) position_tries: Vec<PositionTryRule>,
     pub(crate) properties: Vec<PropertyRule>,
 }
 
@@ -66,6 +68,16 @@ impl PropertyRule {
             && self.media.len() == other.media.len()
             && self.media.iter().zip(&other.media).all(|(a, b)| Rc::ptr_eq(a, b))
     }
+}
+
+/// <https://drafts.csswg.org/css-anchor-position/#fallback-rule>
+#[derive(Clone, Debug)]
+pub(crate) struct PositionTryRule {
+    /// Index into [`Stylesheet::layers`].
+    pub layer: Option<usize>,
+    pub media: Vec<Rc<MediaQueryList>>,
+    pub name: Rc<str>,
+    pub declarations: Rc<[Declaration]>,
 }
 
 /// <https://drafts.csswg.org/css-animations/#keyframes>
@@ -321,6 +333,7 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                     | "font-palette-values"
                     | "font-face"
                     | "page"
+                    | "position-try"
                     | "keyframes"
                     | "-webkit-keyframes"
                     | "property"
@@ -332,6 +345,15 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                         if let Some(name) = keyframes_name(prelude) {
                             let (media, frames) = (inner.media, keyframes(block).into());
                             sheet.keyframes.push(KeyframesRule { layer, media, name, frames });
+                        }
+                        continue;
+                    }
+                    "position-try" => {
+                        if let Some(name) = position_try::rule_name(prelude) {
+                            let mut declarations = parse_declaration_block(block);
+                            declarations.retain(|d| !d.important && position_try::is_allowed(d.property));
+                            let (media, declarations) = (inner.media, declarations.into());
+                            sheet.position_tries.push(PositionTryRule { layer, media, name, declarations });
                         }
                         continue;
                     }
@@ -609,6 +631,13 @@ pub(crate) fn is_supported(prelude: Cursor) -> bool {
         Some("font-tech") => Some(font::is_known_tech(body)),
         Some("font-format") => Some(font::is_known_format(body)),
         Some("at-rule") => Some(false),
+        // <https://drafts.csswg.org/css-conditional-5/#support-definition-named-features>
+        Some("named-feature") => {
+            body.trim();
+            Some(
+                matches!(body.tokens(), [Token::Ident(name)] if name == "anchor-position-follows-transforms"),
+            )
+        }
         Some(_) => None,
     };
     Condition::parse(prelude, &test).and_then(|c| c.evaluate(&|supported| *supported)) == Some(true)
