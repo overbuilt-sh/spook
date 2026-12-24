@@ -1190,7 +1190,9 @@ impl Shown {
     fn rest(&self) -> Rest {
         let timer = self.view.due().map_or(Rest::Forever, Rest::Until);
         let Some(Scripts { world, .. }) = &self.scripts else { return timer };
-        let frame = if world.wants_frame() { Rest::Until(Instant::now()) } else { Rest::Forever };
+        // Scripts still have to hear about these.
+        let has_news = self.view.wants_frame.get() || self.view.has_news();
+        let frame = if world.wants_frame() || has_news { Rest::Until(Instant::now()) } else { Rest::Forever };
         world.rest().min(timer).min(frame)
     }
 

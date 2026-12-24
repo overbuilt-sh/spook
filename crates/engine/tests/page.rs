@@ -1345,3 +1345,15 @@ fn frames_that_reuse_the_last_one_are_the_same() {
         page.scroll_to(0.0);
     }
 }
+
+#[test]
+fn pages_do_not_rest_before_scripts_hear_of_scrolling() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(&format!("{TALL}<script>let heard = 0; box.onscroll = () => heard++</script>"), None);
+    page.wait();
+    assert!(page.is_at_rest());
+    page.evaluate("box.scrollTop = 9").unwrap();
+    assert!(!page.is_at_rest());
+    page.run_until(std::time::Duration::from_secs(5), &mut |page| page.is_at_rest());
+    assert_eq!(page.evaluate("heard").unwrap(), "1");
+}
