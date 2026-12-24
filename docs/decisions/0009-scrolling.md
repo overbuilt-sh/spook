@@ -59,8 +59,15 @@ Each part is drawn into a small picture of its own, so clips and layers are only
 is new, or if something moves in a way that cannot be told, the whole frame is drawn. A new display list also means a
 whole frame, so pages that change while they scroll gain nothing yet.
 
-A curve that the edge of the window cut looks very slightly different from the same curve drawn whole. Nobody sees that,
-but frames are not equal to the last bit.
+A list that is put together from several documents is kept for as long as none of them changes, so pages with frames
+inside gain as well.
+
+In windows, what has to be drawn is cut into bands, which several threads draw. A cut never goes through something that
+filters what is behind it. Up to half of the processors do this, and at most six, as scripts and the system need some
+too. Headless pictures are drawn by one thread.
+
+A curve that the edge of a band or of the window cut looks very slightly different from the same curve drawn whole.
+Nobody sees that, but frames in windows are not equal to the last bit.
 
 ## Known gaps
 
