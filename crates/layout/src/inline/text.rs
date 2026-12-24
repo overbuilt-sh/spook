@@ -3,14 +3,15 @@
 
 use super::{Event, OBJECT_REPLACEMENT, transform};
 use crate::boxes::InlineItem;
-use icu_properties::CodePointMapData;
-use icu_properties::props::EastAsianWidth;
+use icu_properties::props::{DefaultIgnorableCodePoint, EastAsianWidth};
+use icu_properties::{CodePointMapData, CodePointSetData};
 use spook_css::text::{
     Language, LineBreak, OverflowWrap, Spaces, TextStyle, TextTransform, WhiteSpaceTrim, WordBreak,
 };
 use spook_css::{Clear, ComputedStyle, WhiteSpace};
 use std::ops::Range;
 use unicode_linebreak::{BreakClass, BreakOpportunity, break_property, linebreaks};
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 use unicode_segmentation::UnicodeSegmentation;
 
 const SOFT_HYPHEN: char = '\u{ad}';
@@ -267,6 +268,7 @@ pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, V
                     None => (original.as_str(), 0),
                 };
                 let space = style.white_space;
+                let language = style.language;
                 let transform = style.text.transform;
                 // Where the last line break of the source became a space.
                 let mut line_break = None;
@@ -315,9 +317,10 @@ pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, V
                         }
                         '\u{7f}' => text.push('\u{2421}'),
                         c if is_bidi_control(c) => text.push(c),
+                        c if line_break.is_some() && is_default_ignorable(c) => text.push(c),
                         _ => {
                             if let Some(at) = line_break
-                                && drops_break(&text[..=at], c)
+                                && drops_break(&text[..=at], c, language)
                             {
                                 if at + 1 == text.len() {
                                     text.pop();
@@ -369,10 +372,37 @@ pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, V
     (text, events, steps)
 }
 
+fn is_default_ignorable(c: char) -> bool {
+    CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
+}
+
+fn is_hangul(c: char) -> bool {
+    matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{ac00}'..='\u{d7a3}')
+}
+
+/// Whether a line break between punctuation or a symbol and a wide letter is
+/// removed in Chinese or Japanese text:
+/// <https://drafts.csswg.org/css-text-3/#line-break-transform>
+fn removes_cjk_punctuation_break(prev: char, next: char, language: Language) -> bool {
+    if !language.is_cjk() {
+        return false;
+    }
+    let eaw = |c: char| CodePointMapData::<EastAsianWidth>::new().get(c);
+    let punctuation = |c: char| {
+        matches!(c.general_category_group(), GeneralCategoryGroup::Punctuation | GeneralCategoryGroup::Symbol)
+    };
+    let ambiguous = |c: char| punctuation(c) && eaw(c) == EastAsianWidth::Ambiguous;
+    let wide = |c: char| {
+        matches!(eaw(c), EastAsianWidth::Fullwidth | EastAsianWidth::Wide | EastAsianWidth::Halfwidth)
+            && !is_hangul(c)
+    };
+    (ambiguous(prev) && wide(next)) || (ambiguous(next) && wide(prev))
+}
+
 /// Whether a line break in the source between the end of `text`, which it left a
 /// space on, and `next` is nothing at all:
 /// <https://drafts.csswg.org/css-text/#line-break-transform>
-fn drops_break(text: &str, next: char) -> bool {
+fn drops_break(text: &str, next: char, language: Language) -> bool {
     // Wide letters of scripts that do not put spaces between words.
     let is_wide = |c| {
         matches!(c, '\u{1100}'..='\u{115f}' | '\u{2e80}'..='\u{312f}' | '\u{3190}'..='\u{a4cf}'
@@ -381,10 +411,28 @@ fn drops_break(text: &str, next: char) -> bool {
             | '\u{20000}'..='\u{3fffd}')
     };
     let mut before = text.chars().rev();
-    let ends_in_space = before.next() == Some(' ');
+    if before.next() != Some(' ') {
+        return false;
+    }
     let zero = '\u{200b}';
-    ends_in_space
-        && before.next().is_some_and(|last| (is_wide(last) && is_wide(next)) || last == zero || next == zero)
+    let mut is_zero = next == zero;
+    let mut last = None;
+    for c in before {
+        if c == zero {
+            is_zero = true;
+            continue;
+        }
+        if is_default_ignorable(c) {
+            continue;
+        }
+        last = Some(c);
+        break;
+    }
+    if is_zero {
+        return true;
+    }
+    let Some(last) = last else { return false };
+    (is_wide(last) && is_wide(next)) || removes_cjk_punctuation_break(last, next, language)
 }
 
 /// Whether a character is a space that may stick out at the end of a line.

@@ -62,9 +62,16 @@ fn white_space_and_wrapping() {
         value_text("white-space-trim", "discard-inner discard-before").as_deref(),
         Some("discard-before discard-inner")
     );
+    use spook_css::text::Language;
     let line = style_of("#t{line-break: loose}", "<div id=t lang=ja>");
     assert_eq!(line.text.line_break, spook_css::text::LineBreak::Loose);
-    assert_eq!(line.language, spook_css::text::Language::Japanese);
+    assert_eq!(line.language, Language::Japanese);
+    assert_eq!(style_of("#t{}", "<div id=t lang=en-Hrkt>").language, Language::Japanese);
+    assert_eq!(style_of("#t{}", "<div id=t lang=ja-Hang>").language, Language::Korean);
+    assert_eq!(style_of("#t{}", "<div id=t lang=zh-Hant>").language, Language::Chinese);
+    assert_eq!(style_of("#t{}", "<div id=t lang=tr-Cyrl>").language, Language::Other);
+    assert_eq!(style_of("#t{}", "<div id=t lang=tr>").language, Language::Turkish);
+    assert_eq!(style_of("#t{}", "<div id=t lang=''>").language, Language::Unknown);
     assert_eq!(line.value_text("line-break").as_deref(), Some("loose"));
     assert_eq!(value_text("line-break", "strict").as_deref(), Some("strict"));
     assert_eq!(value_text("line-break", "nope"), None);
