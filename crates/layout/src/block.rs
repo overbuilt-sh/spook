@@ -1,5 +1,6 @@
 //! Block formatting: <https://drafts.csswg.org/css2/visuren.html#block-formatting>
 
+use crate::align::{block_space, static_part};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
 use crate::breaks::{Breaking, Groups, LineSpan, room_for_repeats};
 use crate::clamp::Clamp;
@@ -50,6 +51,8 @@ pub enum Sizing {
     Stretch,
     /// Fit the content, as inline-blocks do.
     ShrinkToFit,
+    /// Fill it even as something that would not do so by itself.
+    Fill,
 }
 
 /// Which of a box's two natural widths: as narrow as it goes without anything
@@ -80,8 +83,8 @@ pub struct Space {
     /// Whether what is around the box starts on the right.
     pub rtl: bool,
     /// How much of the free space goes to the left, if what is around the box
-    /// aligns it.
-    pub align: Option<f32>,
+    /// aligns it, and how much of what is missing.
+    pub align: Option<[f32; 2]>,
     /// For a box whose content is turned: whether its width and height
     /// are given.
     pub turned: Option<[bool; 2]>,
@@ -351,8 +354,9 @@ impl Layout<'_> {
             None => self.content_width(node, (containing_width, containing_height), available, sizing),
         };
 
-        if sizing == Sizing::Stretch {
-            let spare = (given - width - horizontal - margin.left - margin.right).max(0.0);
+        if sizing == Sizing::Stretch || space.align.is_some() {
+            let room = given - width - horizontal - margin.left - margin.right;
+            let spare = room.max(0.0);
             match (&style.margin.left, &style.margin.right) {
                 (Size::Auto, Size::Auto) => (margin.left, margin.right) = (spare / 2.0, spare / 2.0),
                 (Size::Auto, _) => margin.left = spare,
@@ -362,8 +366,8 @@ impl Layout<'_> {
             if let (Some(align), true) =
                 (space.align, style.margin.left != Size::Auto && style.margin.right != Size::Auto)
             {
-                margin.left += spare * align;
-                margin.right += spare * (1.0 - align);
+                margin.left += spare * align[0] + room.min(0.0) * align[1];
+                margin.right += spare * (1.0 - align[0]);
             } else if space.rtl {
                 // The margin at the end gives way.
                 margin.left = given - width - horizontal - margin.right;
@@ -691,7 +695,8 @@ impl Layout<'_> {
     ) -> f32 {
         let style = &node.style;
         let inset = inset(style, basis.0);
-        if let Some(natural) = &node.replaced {
+        let is_filled = sizing == Sizing::Fill && style.width == Size::Auto;
+        if let Some(natural) = node.replaced.as_ref().filter(|_| !is_filled) {
             return natural.used_width(style, (Some(basis.0), basis.1), &inset, Some(available));
         }
         if let BoxContent::Turned(inner, _) = &node.content {
@@ -699,7 +704,7 @@ impl Layout<'_> {
                 return self.turned_content(node, inner, basis, available, sizing);
             }
             if inner.node.is_some() {
-                let sizing = if style.is_item { sizing } else { Sizing::ShrinkToFit };
+                let sizing = if style.is_item || is_filled { sizing } else { Sizing::ShrinkToFit };
                 let edges = crate::block::inset(&inner.style, basis.0);
                 let horizontal = edges.left + edges.right;
                 return self.content_width(inner, basis, available - horizontal, sizing) + horizontal;
@@ -707,7 +712,7 @@ impl Layout<'_> {
         }
         if let BoxContent::Captioned(parts) = &node.content {
             let own = self.captioned_width(parts, basis, available);
-            let stretches = sizing == Sizing::Stretch && style.is_item;
+            let stretches = is_filled || sizing == Sizing::Stretch && style.is_item;
             return if stretches { own.max(available) } else { own };
         }
         let specified = |size: &Size| match size {
@@ -741,6 +746,7 @@ impl Layout<'_> {
         // Tables only stretch as items, and text controls also between insets.
         let is_wide = !style.display.is_table() && (node.columns.is_none() || style.position.leaves_flow());
         let width = own.or(by_height).unwrap_or_else(|| match sizing {
+            Sizing::Fill => available,
             Sizing::Stretch if is_wide || style.is_item => available,
             _ => self.fit_content(node, available),
         });
@@ -881,7 +887,11 @@ impl Layout<'_> {
                     place.x = left + (right - left).max(0.0) * part;
                     place.width = 0.0;
                 }
-                contents.fragments.push(placeholder(block, place, [f32::from(parent.rtl), 0.0]));
+                let align = match style.was_inline {
+                    true => [f32::from(parent.rtl), 0.0],
+                    false => static_part(block, parent, parent.rtl),
+                };
+                contents.fragments.push(placeholder(block, place, align));
                 continue;
             }
             if style.float != Float::None {
@@ -898,9 +908,7 @@ impl Layout<'_> {
             let mut laid;
             self.trims.set(trimmed.map(|which| which == Some(index)));
             if let Some(span) = flow.span.filter(|_| style.breaks.spans) {
-                let mut space = Space::new(span, height, Sizing::Stretch, true);
-                (space.rtl, space.align) = (parent.rtl, parent.text_align.of_blocks());
-                laid = self.block(block, space);
+                laid = self.block(block, block_space(block, parent, (span, height), true));
                 laid.fragment.rect.x = laid.margin.left;
                 if let Some(breaking) = &mut laid.fragment.breaking {
                     breaking.spans = Some([laid.margin.top, laid.margin.bottom]);
@@ -909,8 +917,7 @@ impl Layout<'_> {
                 laid = self.beside_floats(block, parent, &mut top, (width, height), flow);
             } else {
                 let before = flow.enter(0.0, top);
-                let mut space = Space::new(width, height, Sizing::Stretch, false);
-                (space.rtl, space.align) = (parent.rtl, parent.text_align.of_blocks());
+                let space = block_space(block, parent, (width, height), false);
                 laid = self.block_in(block, space, Some(flow));
                 flow.leave(before);
                 laid.fragment.rect.x = laid.margin.left;
@@ -949,9 +956,8 @@ impl Layout<'_> {
         (width, height): (f32, Option<f32>),
         flow: &Flow,
     ) -> LaidOut {
-        let mut space = Space::new(width, height, Sizing::Stretch, true);
-        let (rtl, align) = (parent.rtl, parent.text_align.of_blocks());
-        (space.rtl, space.align) = (rtl, align);
+        let mut space = block_space(block, parent, (width, height), true);
+        let (rtl, align) = (space.rtl, space.align);
         let style = &block.style;
         if flow.ends(*top).iter().all(|end| *end <= 0.0) {
             let mut laid = self.block(block, space);
@@ -962,13 +968,13 @@ impl Layout<'_> {
         let inset = inset(style, width);
         let horizontal = inset.left + inset.right;
         let stretches = match style.width {
-            Size::Auto => block.replaced.is_none(),
+            Size::Auto => block.replaced.is_none() || space.sizing == Sizing::Fill,
             Size::Stretch => true,
             _ => false,
         };
         let needed = match stretches {
             true => self.intrinsic(block, Intrinsic::Min),
-            false => self.content_width(block, (width, height), width, Sizing::Stretch),
+            false => self.content_width(block, (width, height), width, space.sizing),
         };
         // The floats further down only matter once the height is known. Trying
         // again is limited, as every box inside may want to do the same.

@@ -8,6 +8,7 @@ mod order;
 mod text;
 pub mod transform;
 
+use crate::align::static_part;
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, inset};
 use crate::boxes::{BoxNode, InlineItem};
 use crate::breaks::LineSpan;
@@ -1374,7 +1375,10 @@ impl Lines<'_> {
                     };
                     let y = if self.block.writing.is_flipped() { 2.0 * top + height - y } else { y };
                     let width = if node.style.was_inline { 0.0 } else { self.width };
-                    let align = [f32::from(base % 2), 0.0];
+                    let align = match node.style.was_inline {
+                        true => [f32::from(base % 2), 0.0],
+                        false => static_part(&node, self.block, base % 2 == 1),
+                    };
                     siblings.push(placeholder(&node, Rect { x, y, width, height: 0.0 }, align));
                 }
                 Piece::Open { node, style, start, .. } => {

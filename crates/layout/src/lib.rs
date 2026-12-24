@@ -6,6 +6,7 @@
 //!
 //! Known gaps: hyphenation without soft hyphens, and `line-break` other than `anywhere`.
 
+mod align;
 mod bidi;
 mod block;
 mod boxes;

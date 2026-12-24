@@ -1534,3 +1534,68 @@ fn floats_after_a_line_go_to_the_next_page() {
         assert_eq!(paged(css, &html, "t"), expected, "{class}");
     }
 }
+
+#[test]
+fn absolute_boxes_are_aligned() {
+    let place = |container: &str, item: &str| {
+        let css = format!(
+            "img{{display:block}} #c{{position:relative;width:100px;height:50px;{container}}} #t{{position:absolute;{item}}}"
+        );
+        boxes(&css, "<div id=c><div id=t><img></div></div>", "t")[0]
+    };
+    // Without a size of their own they fit their content, unless they stretch.
+    assert_eq!(place("", "inset:0;place-self:center"), [30.0, 15.0, 40.0, 20.0]);
+    assert_eq!(place("", "inset:0;place-self:end"), [60.0, 30.0, 40.0, 20.0]);
+    assert_eq!(place("", "inset:0;place-self:stretch"), [0.0, 0.0, 100.0, 50.0]);
+    assert_eq!(place("", "inset:0 10px 0 20px;justify-self:end"), [50.0, 0.0, 40.0, 50.0]);
+    assert_eq!(place("direction:rtl", "inset:0;justify-self:start")[0], 60.0);
+    assert_eq!(place("direction:rtl", "inset:0;justify-self:self-start;direction:ltr")[0], 0.0);
+    assert_eq!(place("direction:rtl", "inset:0;justify-self:left")[0], 0.0);
+    // Auto margins come first, and one side is not enough.
+    assert_eq!(place("", "inset:0;margin:0 auto 0 0;justify-self:end")[0], 0.0);
+    assert_eq!(place("", "left:5px;justify-self:end")[0], 5.0);
+    // The axes are those of the containing block.
+    assert_eq!(place("writing-mode:vertical-rl", "inset:0;align-self:start")[0], 60.0);
+    assert_eq!(place("writing-mode:vertical-rl", "inset:0;justify-self:end")[1], 30.0);
+    // What is too large stays inside for as long as it can.
+    let wide = |css: &str| place("", &format!("inset:0 10px 0 20px;{css}"))[0];
+    assert_eq!(wide("width:80px;justify-self:center"), 15.0);
+    assert_eq!(wide("width:95px;justify-self:center"), 5.0);
+    assert_eq!(wide("width:120px;justify-self:center"), 0.0);
+    assert_eq!(wide("width:120px;justify-self:unsafe center"), -5.0);
+}
+
+#[test]
+fn static_positions_are_aligned() {
+    let place = |css: &str| {
+        let css = format!(
+            "#c{{width:100px;padding-top:30px}} #t{{position:absolute;width:40px;height:20px;{css}}}"
+        );
+        boxes(&css, "<div id=c><div id=t></div></div>", "t")[0]
+    };
+    assert_eq!(place("")[..2], [0.0, 30.0]);
+    assert_eq!(place("place-self:center")[..2], [30.0, 20.0]);
+    assert_eq!(place("place-self:end")[..2], [60.0, 10.0]);
+}
+
+#[test]
+fn blocks_are_aligned() {
+    let place = |container: &str, item: &str| {
+        let css = format!("img{{display:block}} #c{{width:100px;{container}}} #t{{{item}}}");
+        boxes(&css, "<div id=c><div id=t><img></div></div>", "t")[0]
+    };
+    assert_eq!(place("", "justify-self:center"), [30.0, 0.0, 40.0, 20.0]);
+    assert_eq!(place("justify-items:end", ""), [60.0, 0.0, 40.0, 20.0]);
+    assert_eq!(place("justify-items:end", "justify-self:normal")[2], 100.0);
+    assert_eq!(place("", "justify-self:end;margin-right:10px")[0], 50.0);
+    assert_eq!(place("", "justify-self:end;margin:auto")[0], 30.0);
+    assert_eq!(place("direction:rtl", "justify-self:start")[0], 60.0);
+    assert_eq!(place("", "justify-self:end;width:120px")[0], -20.0);
+    assert_eq!(place("", "justify-self:safe end;width:120px")[0], 0.0);
+    // Text by itself is not in a box that anyone asked to align.
+    let text = boxes("#c{width:100px;justify-items:end}", "<div id=c><img id=t><p></p></div>", "t");
+    assert_eq!(text[0][0], 0.0);
+    let image =
+        boxes("#c{width:100px} #t{display:block;justify-self:stretch}", "<div id=c><img id=t></div>", "t");
+    assert_eq!(image[0][2..], [100.0, 50.0]);
+}
