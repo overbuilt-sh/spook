@@ -54,6 +54,7 @@ mod source;
 mod svg_queries;
 mod svg_selecting;
 pub mod timing;
+mod turning;
 mod vector;
 mod view;
 mod web_fonts;

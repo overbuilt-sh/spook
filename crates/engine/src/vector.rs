@@ -218,7 +218,14 @@ impl Surroundings<'_> {
             sources,
         });
         let movers = Tree::new(self.document, &tree, viewport);
-        let source = paint::Source { tree: &tree, movers: &movers, finds: None, selected: None, paper: None };
+        let source = paint::Source {
+            tree: &tree,
+            movers: &movers,
+            finds: None,
+            selected: None,
+            turning: None,
+            paper: None,
+        };
         let painting = paint::paint(self.document, source, viewport, self.pictures, self.fonts, scene);
         let items = painting.list.items.iter().filter_map(|item| match item {
             // There are no documents in pictures, and no window either.
