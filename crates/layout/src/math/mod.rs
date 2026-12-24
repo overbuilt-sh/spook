@@ -22,6 +22,7 @@ use spook_css::{ComputedStyle, Display, Edges, LengthPercentage, TextAlign, View
 use spook_text::{FontMetrics, Growth, MathConstant, ShapedText, Stretched};
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The content of a MathML element.
 pub struct Formula {
@@ -203,7 +204,7 @@ impl Sheet {
 fn piece_of_text(
     node: &BoxNode,
     text: &str,
-    shaped: Rc<ShapedText>,
+    shaped: Arc<ShapedText>,
     metrics: FontMetrics,
     rtl: bool,
 ) -> Fragment {

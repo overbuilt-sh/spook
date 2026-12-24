@@ -1,5 +1,6 @@
-use crate::color::{self, ColorGlyph};
+use crate::color;
 use crate::database::{FontDatabase, Look};
+use crate::glyphs::{Drawn, Glyphs};
 use crate::math::{Growth, Ink, MathConstant, Stretched};
 use crate::web::{self, WebFace};
 use crate::{
@@ -10,26 +11,22 @@ use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag, shape}
 use icu_properties::CodePointMapData;
 use icu_properties::props::VerticalOrientation;
 use skrifa::raw::types::Matrix;
-use skrifa::{DrawMemory, Font, GlyphId, HintOptions, PathSink, RasterTarget, ScalerFont};
+use skrifa::{DrawMemory, Font, GlyphId, PathSink, ScalerFont};
 use spook_css::font::{
     BasePalette, FeatureGroup, FontFace, FontOptions, FontPalette, Palette, Setting, Synthesis,
 };
 use spook_css::writing::Orientation;
-use spook_css::{Color, FontFamily, FontStyle};
+use spook_css::{FontFamily, FontStyle};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Words kept before the cache starts over.
-const MAX_FITTED: usize = 64;
 const MAX_CACHED_WORDS: usize = 50_000;
 
 /// How large the capitals are that stand in for small ones.
 const SMALL_CAPS: f32 = 0.7;
-/// How far slanted letters lean, for each unit up.
-const SLANT: f32 = 0.25;
-/// How much wider bold strokes are, in ems.
-const BOLD: f32 = 1.0 / 32.0;
 
 type Options = Option<Rc<FontOptions>>;
 type WordKey = (usize, [u32; 3], Option<bool>, Option<Orientation>);
@@ -65,15 +62,15 @@ pub(crate) struct Cache {
     /// Those that are no longer needed are `None`.
     faces: Vec<Option<Face>>,
     face_ids: HashMap<FaceKey, Option<FaceId>>,
-    /// Those that fit glyphs to pixels, by face and size.
-    fitted: HashMap<(FaceId, u32), ScalerFont>,
+    /// What drawing needs of the same.
+    glyphs: Glyphs,
     lists: HashMap<ListKey, usize>,
     /// The last few selections, which nearly every request repeats.
     recent: [Option<(ListKey, usize)>; 4],
     next_recent: usize,
     selections: Vec<Selection>,
     /// Shaped words by selection, size, spacing and direction.
-    words: Vec<HashMap<Box<str>, Rc<ShapedText>>>,
+    words: Vec<HashMap<Box<str>, Arc<ShapedText>>>,
     word_lists: HashMap<WordKey, usize>,
     /// The last one used, which text nearly always stays with.
     recent_words: Option<(WordKey, usize)>,
@@ -88,15 +85,9 @@ pub(crate) struct Cache {
 
 pub(crate) struct Face {
     pub(crate) font: Font,
-    scaler: ScalerFont,
-    /// Changes to the letters that the font cannot do itself.
-    is_bold: bool,
-    is_slanted: bool,
+    drawn: Arc<Drawn>,
     has_small_caps: [bool; 2],
-    substitutes: bool,
     rule: Option<Rc<FontFace>>,
-    /// The palette, if there are glyphs with colors.
-    colors: Option<Vec<Color>>,
 }
 
 impl Face {
@@ -132,58 +123,12 @@ impl Fonts {
 
     /// The outline of a glyph, or `None` if it has nothing to draw.
     pub fn outline(&self, face: FaceId, glyph: u32) -> Option<Vec<OutlineCommand>> {
-        self.outline_for(face, glyph, None)
+        self.cache.borrow_mut().glyphs.outline(face, glyph)
     }
 
-    /// The same, still in ems, but with its horizontal edges moved to whole
-    /// pixels if there are this many of them in an em.
-    pub fn outline_for(&self, id: FaceId, glyph: u32, pixels: Option<f32>) -> Option<Vec<OutlineCommand>> {
-        let mut cache = self.cache.borrow_mut();
-        let cache = &mut *cache;
-        let face = cache.faces.get(id.0 as usize)?.as_ref()?;
-        let slant = if face.is_slanted { SLANT } else { 0.0 };
-        let lean = Matrix { xy: slant, ..Matrix::default() };
-        let commands = match pixels {
-            None => {
-                let scale = 1.0 / f32::from(face.font.units_per_em());
-                outline(&face.scaler, GlyphId::new(glyph), scale, lean)?
-            }
-            Some(pixels) => {
-                if cache.fitted.len() >= MAX_FITTED {
-                    cache.fitted.clear();
-                }
-                let scaler = cache.fitted.entry((id, pixels.to_bits())).or_insert_with(|| {
-                    // Without instructions in the font, the shapes decide. That
-                    // only suits glyphs that stand for a letter.
-                    let options = if face.substitutes {
-                        HintOptions::interpreter()
-                    } else {
-                        HintOptions::auto_fallback()
-                    };
-                    let options = options.with_target(RasterTarget::Light);
-                    ScalerFont::hinted(face.font.clone(), pixels, options.with_preserve_linear_metrics(true))
-                });
-                outline(scaler, GlyphId::new(glyph), 1.0 / pixels, lean)?
-            }
-        };
-        if face.is_bold {
-            // Two copies next to each other have wider strokes.
-            let moved = |by: f32| commands.iter().map(move |command| command.moved(by));
-            return Some(moved(-BOLD / 2.0).chain(moved(BOLD / 2.0)).collect());
-        }
-        Some(commands)
-    }
-
-    /// Whether some glyphs of a font have colors.
-    pub fn has_colors(&self, face: FaceId) -> bool {
-        self.cache.borrow().get(face).is_some_and(|face| face.colors.is_some())
-    }
-
-    /// A glyph with colors of its own, if it is one.
-    pub fn color_glyph(&self, face: FaceId, glyph: u32) -> Option<ColorGlyph> {
-        let cache = self.cache.borrow();
-        let face = cache.get(face)?;
-        color::glyph(&face.font, &face.scaler, face.colors.as_ref()?, glyph)
+    /// For drawing what these fonts shape.
+    pub fn glyphs(&self) -> Glyphs {
+        self.cache.borrow().glyphs.clone()
     }
 
     /// Finds an installed font by its full name.
@@ -225,11 +170,12 @@ impl Fonts {
     /// Frees fonts that no page uses anymore.
     pub fn forget(&self, faces: &[Rc<WebFace>]) {
         let mut cache = self.cache.borrow_mut();
-        let Cache { faces: all, face_ids, .. } = &mut *cache;
+        let Cache { faces: all, face_ids, glyphs, .. } = &mut *cache;
         face_ids.retain(|key, id| {
             let gone = faces.iter().any(|face| key.source == Source::Web(face.id));
             if let Some(id) = id.filter(|_| gone) {
                 all[id.0 as usize] = None;
+                glyphs.forget(id);
             }
             !gone
         });
@@ -246,8 +192,9 @@ impl Cache {
             return *id;
         }
         let id = load(&key, &self.palettes).map(|face| {
+            let id = self.glyphs.add(face.drawn.clone());
             self.faces.push(Some(face));
-            FaceId(self.faces.len() as u32 - 1)
+            id
         });
         self.face_ids.insert(key, id);
         id
@@ -594,16 +541,16 @@ fn load(
         };
         color::colors(&font, base, page.map(|page| &**page))
     });
-    Some(Face {
+    let drawn = Drawn {
         scaler: ScalerFont::unhinted(font.clone(), None),
-        font,
+        font: font.clone(),
         is_bold,
         is_slanted: leans,
         substitutes: data.substitutes(),
-        has_small_caps: [*b"smcp", *b"c2sc"].map(|name| data.has_feature(name)),
-        rule,
         colors,
-    })
+    };
+    let has_small_caps = [*b"smcp", *b"c2sc"].map(|name| data.has_feature(name));
+    Some(Face { font, drawn: drawn.into(), has_small_caps, rule })
 }
 
 /// The weight that a font says it has.
@@ -788,7 +735,7 @@ impl TextShaper for Fonts {
         lines
     }
 
-    fn shape_in(&self, request: &FontRequest, text: &str, rtl: Option<bool>) -> Rc<ShapedText> {
+    fn shape_in(&self, request: &FontRequest, text: &str, rtl: Option<bool>) -> Arc<ShapedText> {
         let mut cache = self.cache.borrow_mut();
         let selection = cache.selection(self.database, request);
         let spacing = [request.size, request.letter_spacing, request.word_spacing].map(f32::to_bits);
@@ -797,7 +744,7 @@ impl TextShaper for Fonts {
         if let Some(shaped) = cache.words[list].get(text) {
             return shaped.clone();
         }
-        let shaped = Rc::new(cache.shape(self.database, selection, request, text, rtl));
+        let shaped = Arc::new(cache.shape(self.database, selection, request, text, rtl));
         if cache.word_count >= MAX_CACHED_WORDS {
             cache.forget_words();
         }

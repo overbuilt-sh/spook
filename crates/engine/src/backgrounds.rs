@@ -13,7 +13,7 @@ use spook_css::image::{self, Extent, ObjectFit, Shape, StopColor};
 use spook_css::{Color, ComputedStyle, Edges, LengthPercentage};
 use spook_graphics::{DisplayItem, Gradient, GradientLine, Radii, Tiling};
 use spook_layout::{Fragment, Natural, Picture, Rect};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// The areas of a box on the page.
 pub struct Areas<'a> {
@@ -140,7 +140,7 @@ pub fn layer(layer: &Layer, origin: Rect, clip: Rect, pictures: Pictures, items:
         }
         (None, image::Image::Gradient(gradient)) => {
             if let Some(gradient) = resolve(gradient, size) {
-                items.push(DisplayItem::Gradient { gradient: Rc::new(gradient), rect, tiling });
+                items.push(DisplayItem::Gradient { gradient: Arc::new(gradient), rect, tiling });
             }
         }
         _ => {}

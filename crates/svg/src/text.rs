@@ -14,6 +14,7 @@ use spook_graphics::{Brush, DisplayItem};
 use spook_text::{FontMetrics, OutlineCommand, ShapedText, TextShaper};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// More are not drawn.
 const MAX_LETTERS: usize = 100_000;
@@ -24,7 +25,7 @@ pub struct Piece {
     /// The element that they are in.
     pub node: NodeId,
     pub style: Rc<ComputedStyle>,
-    pub shaped: Rc<ShapedText>,
+    pub shaped: Arc<ShapedText>,
     pub metrics: FontMetrics,
     /// Which letters these are, counted from the start of the text.
     pub letters: Range<usize>,
@@ -552,7 +553,7 @@ impl Painter<'_, '_> {
             }
             let is_plain = matches!(fill, Some(Brush::Color(_)));
             let needs_path = stroke.is_some() || fill.is_some() && !is_plain;
-            let path: Option<Rc<[OutlineCommand]>> = needs_path.then(|| piece.outline(scene).into());
+            let path: Option<Arc<[OutlineCommand]>> = needs_path.then(|| piece.outline(scene).into());
             for part in order(style) {
                 match (part, &fill, &path) {
                     (Part::Fill, Some(Brush::Color(color)), _) => {
@@ -586,7 +587,7 @@ impl Painter<'_, '_> {
 }
 
 /// The lines on a piece of text, and whether they go through it.
-fn decorations(piece: &Piece) -> Vec<(bool, Rc<[OutlineCommand]>)> {
+fn decorations(piece: &Piece) -> Vec<(bool, Arc<[OutlineCommand]>)> {
     let mut found = Vec::new();
     let [offset, thickness] = piece.metrics.underline;
     let mut line = |through: bool, y: f32| {

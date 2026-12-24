@@ -4,7 +4,7 @@
 use super::property::{Value, color, keyword, length, non_negative_length, number};
 use super::{Color, Length, calc};
 use crate::syntax::{Cursor, Token};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// What each channel of a pixel is made of: shares of red, green, blue and
 /// alpha, and a constant.
@@ -22,7 +22,7 @@ pub enum Filter<L> {
         color: Option<Color>,
     },
     /// An SVG filter.
-    Reference(Rc<str>),
+    Reference(Arc<str>),
 }
 
 impl Filter<Length> {

@@ -12,10 +12,9 @@ use spook_css::background::Composite;
 use spook_css::decoration::LineStyle;
 use spook_css::filter::Filter;
 use spook_css::{BorderStyle, Color};
-use spook_text::{ColorGlyph, FaceId, Fonts, Layer, OutlineCommand, ShapedText};
+use spook_text::{ColorGlyph, FaceId, Glyphs, Layer, OutlineCommand, ShapedText};
 use std::collections::HashMap;
-use std::rc::Rc;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 use tiny_skia::{
     FillRule, FilterQuality, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapMut, SpreadMode,
     Transform,
@@ -38,10 +37,11 @@ const MAX_DEVIATION: f32 = 500.0;
 pub struct Rasterizer {
     /// Counts what was drawn.
     frame: u64,
+    source: Glyphs,
     /// By face, glyph, and the size that they are for if it matters.
     glyphs: HashMap<(FaceId, u32, Option<u32>), Option<Path>>,
     /// Those with colors of their own.
-    colored: HashMap<(FaceId, u32), Option<Rc<Colored>>>,
+    colored: HashMap<(FaceId, u32), Option<Arc<Colored>>>,
 }
 
 /// A glyph with colors of its own, in ems.
@@ -52,6 +52,11 @@ enum Colored {
 }
 
 impl Rasterizer {
+    /// Draws text of the fonts that `source` is from.
+    pub fn new(source: Glyphs) -> Self {
+        Self { source, ..Self::default() }
+    }
+
     /// Draws `list` over an opaque `background`. `pixels` is tightly packed
     /// RGBA, `scale` is device pixels per CSS pixel, and `scroll` is the CSS
     /// pixel shown at the top left. Returns false if the buffer has the wrong
@@ -60,7 +65,6 @@ impl Rasterizer {
     pub fn draw(
         &mut self,
         list: &DisplayList,
-        fonts: &Fonts,
         background: Color,
         pixels: &mut [u8],
         width: u32,
@@ -74,14 +78,14 @@ impl Rasterizer {
         let mut canvas = Canvas::new(target, scale, scroll);
         let paint = canvas.paint(background, false);
         canvas.fill_rect(canvas.whole(), &paint);
-        self.items(&mut canvas, fonts, &list.items, list.reaches());
+        self.items(&mut canvas, &list.items, list.reaches());
         true
     }
 
     /// Draws `list` over nothing, as a picture of its own.
-    pub fn picture(&mut self, list: &DisplayList, fonts: &Fonts, width: u32, height: u32) -> Option<Bitmap> {
+    pub fn picture(&mut self, list: &DisplayList, width: u32, height: u32) -> Option<Bitmap> {
         let mut picture = Pixmap::new(width, height)?;
-        self.items(&mut Canvas::new(picture.as_mut(), 1.0, [0.0; 2]), fonts, &list.items, list.reaches());
+        self.items(&mut Canvas::new(picture.as_mut(), 1.0, [0.0; 2]), &list.items, list.reaches());
         Some(Bitmap::of(picture))
     }
 
@@ -89,25 +93,18 @@ impl Rasterizer {
     pub fn draw_over(
         &mut self,
         list: &DisplayList,
-        fonts: &Fonts,
         pixels: &mut [u8],
         [width, height]: [u32; 2],
         scale: f32,
     ) -> bool {
         let Some(target) = PixmapMut::from_bytes(pixels, width, height) else { return false };
         let mut canvas = Canvas::new(target, scale, [0.0; 2]);
-        self.items(&mut canvas, fonts, &list.items, list.reaches());
+        self.items(&mut canvas, &list.items, list.reaches());
         true
     }
 
     /// `reaches` are those of the list, if known.
-    fn items(
-        &mut self,
-        canvas: &mut Canvas,
-        fonts: &Fonts,
-        items: &[DisplayItem],
-        reaches: &[Option<[f32; 2]>],
-    ) {
+    fn items(&mut self, canvas: &mut Canvas, items: &[DisplayItem], reaches: &[Option<[f32; 2]>]) {
         let mut index = 0;
         while let Some(item) = items.get(index) {
             if index % DisplayList::STEP == 0
@@ -132,13 +129,13 @@ impl Rasterizer {
                     let transform = canvas.transform.pre_concat(matrix(*transform));
                     if let Some(brush) = fill {
                         let rule = if *even_odd { FillRule::EvenOdd } else { FillRule::Winding };
-                        self.brush(canvas, fonts, brush, transform, |canvas, paint| {
+                        self.brush(canvas, brush, transform, |canvas, paint| {
                             canvas.fill_path(&path, paint, rule, transform);
                         });
                     }
                     if let Some(Stroke { brush, shape }) = stroke {
                         let shape = stroke::shape(shape);
-                        self.brush(canvas, fonts, brush, transform, |canvas, paint| {
+                        self.brush(canvas, brush, transform, |canvas, paint| {
                             canvas.stroke_path(&path, paint, &shape, transform);
                         });
                     }
@@ -165,10 +162,10 @@ impl Rasterizer {
                     draw_gradient(canvas, gradient, *rect, tiling);
                 }
                 DisplayItem::Drawing { items, rect, tiling } => {
-                    self.drawing(canvas, fonts, items, *rect, tiling);
+                    self.drawing(canvas, items, *rect, tiling);
                 }
                 DisplayItem::Line { rect, style, color, skip } => {
-                    let gaps = skip.as_ref().map(|skip| self.crossings(fonts, skip, *rect));
+                    let gaps = skip.as_ref().map(|skip| self.crossings(skip, *rect));
                     for part in line::parts(*rect, &gaps.unwrap_or_default()) {
                         if *style == LineStyle::Solid {
                             draw_rect(canvas, part, Radii::default(), *color);
@@ -188,25 +185,25 @@ impl Rasterizer {
                         None => canvas.push_clip_all(),
                     }
                 }
-                DisplayItem::PushClipText(runs) => self.clip_text(canvas, fonts, runs),
+                DisplayItem::PushClipText(runs) => self.clip_text(canvas, runs),
                 DisplayItem::PushOpacity(opacity) => {
                     canvas.push_opacity(*opacity, &items[index..]);
                 }
                 DisplayItem::PushMask(layers) => {
                     let transform = canvas.transform;
                     canvas.push_mask(&items[index..], |corner, size| {
-                        self.mask(fonts, layers, transform, corner, size)
+                        self.mask(layers, transform, corner, size)
                     });
                 }
                 DisplayItem::PushBlend(mode) => canvas.push_blend(*mode, &items[index..]),
                 DisplayItem::PushFilters(filters) => {
                     let length = group(&items[index..]);
-                    self.filtered(canvas, fonts, &items[index..index + length], filters);
+                    self.filtered(canvas, &items[index..index + length], filters);
                     index += length + 1;
                 }
                 DisplayItem::PushEffects(effects) => {
                     let length = group(&items[index..]);
-                    self.effects(canvas, fonts, &items[index..index + length], effects);
+                    self.effects(canvas, &items[index..index + length], effects);
                     index += length + 1;
                 }
                 DisplayItem::Backdrop { rect, radii, filters, own } => {
@@ -223,20 +220,14 @@ impl Rasterizer {
                 DisplayItem::Embedded(..) => {}
                 DisplayItem::Pop => canvas.pop(),
                 DisplayItem::Text { shaped, origin, size, color, blur } => {
-                    self.text(canvas, fonts, shaped, *origin, *size, *color, *blur);
+                    self.text(canvas, shaped, *origin, *size, *color, *blur);
                 }
             }
         }
     }
 
     /// Draws a group by itself, applies filters, and adds the result.
-    fn filtered(
-        &mut self,
-        canvas: &mut Canvas,
-        fonts: &Fonts,
-        items: &[DisplayItem],
-        filters: &[Filter<f32>],
-    ) {
+    fn filtered(&mut self, canvas: &mut Canvas, items: &[DisplayItem], filters: &[Filter<f32>]) {
         if canvas.depth >= MAX_DEPTH {
             return;
         }
@@ -256,14 +247,14 @@ impl Rasterizer {
             }
             items = rest;
         }
-        self.items(&mut inner, fonts, items, &[]);
+        self.items(&mut inner, items, &[]);
         let picture = filter::apply(picture, filters, transform, Edge::Nothing);
         canvas.draw_pixmap(&picture, [left as i32, top as i32]);
     }
 
     /// The same for filters of several steps. These only work on pictures that
     /// are upright, so a group that is turned is turned afterwards.
-    fn effects(&mut self, canvas: &mut Canvas, fonts: &Fonts, items: &[DisplayItem], effects: &Effects) {
+    fn effects(&mut self, canvas: &mut Canvas, items: &[DisplayItem], effects: &Effects) {
         let [x, y, width, height] = effects.bounds();
         let transform = canvas.transform;
         let is_empty = effects.steps.is_empty() || width <= 0.0 || height <= 0.0;
@@ -286,7 +277,7 @@ impl Rasterizer {
             let size = [right.ceil() - left, bottom.ceil() - top];
             if size[0] * size[1] < canvas::MAX_AREA {
                 let inside = transform.post_translate(-left, -top);
-                if let Some(picture) = self.apart(canvas.depth, fonts, items, effects, size, inside) {
+                if let Some(picture) = self.apart(canvas.depth, items, effects, size, inside) {
                     canvas.draw_pixmap(&picture, [left as i32, top as i32]);
                 }
                 return;
@@ -296,7 +287,7 @@ impl Rasterizer {
         let scale = scale.min((canvas::MAX_AREA / 2.0 / (width * height)).sqrt());
         let size = [(width * scale).ceil(), (height * scale).ceil()];
         let inside = Transform::from_translate(-x, -y).post_scale(scale, scale);
-        if let Some(picture) = self.apart(canvas.depth, fonts, items, effects, size, inside) {
+        if let Some(picture) = self.apart(canvas.depth, items, effects, size, inside) {
             let rect = [x, y, size[0] / scale, size[1] / scale];
             if let Some(place) = Placement::new(canvas, rect, &Tiling::once(rect)) {
                 place.fill(canvas, &picture);
@@ -308,7 +299,6 @@ impl Rasterizer {
     fn apart(
         &mut self,
         depth: usize,
-        fonts: &Fonts,
         items: &[DisplayItem],
         effects: &Effects,
         [width, height]: [f32; 2],
@@ -319,7 +309,7 @@ impl Rasterizer {
             let mut inner = Canvas::new(picture.as_mut(), 1.0, [0.0; 2]);
             inner.transform = transform;
             inner.depth = depth + 1;
-            self.items(&mut inner, fonts, items, &[]);
+            self.items(&mut inner, items, &[]);
             Some(picture)
         };
         let source = draw(items, transform)?;
@@ -329,20 +319,13 @@ impl Rasterizer {
     }
 
     /// Draws a small drawing once and copies the result.
-    fn drawing(
-        &mut self,
-        canvas: &mut Canvas,
-        fonts: &Fonts,
-        items: &[DisplayItem],
-        rect: [f32; 4],
-        tiling: &Tiling,
-    ) {
+    fn drawing(&mut self, canvas: &mut Canvas, items: &[DisplayItem], rect: [f32; 4], tiling: &Tiling) {
         let Some(place) = Placement::new(canvas, rect, tiling) else { return };
         let [width, height] = place.size.map(|side| side.ceil().clamp(1.0, MAX_DRAWING));
         let Some(mut pixmap) = Pixmap::new(width as u32, height as u32) else { return };
         let mut inner = Canvas::new(pixmap.as_mut(), 1.0, [0.0; 2]);
         inner.transform = Transform::from_scale(width / tiling.tile[2], height / tiling.tile[3]);
-        self.items(&mut inner, fonts, items, &[]);
+        self.items(&mut inner, items, &[]);
         place.fill(canvas, &pixmap);
     }
 
@@ -350,7 +333,6 @@ impl Rasterizer {
     fn brush(
         &mut self,
         canvas: &mut Canvas,
-        fonts: &Fonts,
         brush: &Brush,
         transform: Transform,
         draw: impl FnOnce(&mut Canvas, &Paint),
@@ -381,7 +363,7 @@ impl Rasterizer {
                 inner.depth = canvas.depth + 1;
                 let (sx, sy) = (across / width, down / height);
                 inner.transform = Transform::from_row(sx, 0.0, 0.0, sy, -x * sx, -y * sy);
-                self.items(&mut inner, fonts, &pattern.items, &[]);
+                self.items(&mut inner, &pattern.items, &[]);
                 // Pixels are only kept as they are if they line up.
                 let exact = whole.kx == 0.0
                     && whole.ky == 0.0
@@ -400,7 +382,6 @@ impl Rasterizer {
     /// pixels: <https://drafts.fxtf.org/css-masking/#the-mask-composite>
     fn mask(
         &mut self,
-        fonts: &Fonts,
         layers: &[MaskLayer],
         transform: Transform,
         [left, top]: [i32; 2],
@@ -411,7 +392,7 @@ impl Rasterizer {
             let mut pixmap = Pixmap::new(width, height)?;
             let mut canvas = Canvas::new(pixmap.as_mut(), 1.0, [0.0; 2]);
             canvas.transform = transform.post_translate(-left as f32, -top as f32);
-            self.items(&mut canvas, fonts, &layer.items, &[]);
+            self.items(&mut canvas, &layer.items, &[]);
             let mut mask = Mask::new(width, height)?;
             for (value, pixel) in mask.data_mut().iter_mut().zip(pixmap.pixels()) {
                 let [red, green, blue] = [pixel.red(), pixel.green(), pixel.blue()].map(f32::from);
@@ -439,7 +420,7 @@ impl Rasterizer {
     }
 
     /// Makes the letters of a text the clip for what follows.
-    fn clip_text(&mut self, canvas: &mut Canvas, fonts: &Fonts, runs: &[TextRun]) {
+    fn clip_text(&mut self, canvas: &mut Canvas, runs: &[TextRun]) {
         let mut builder = PathBuilder::new();
         for TextRun { shaped, origin, size } in runs {
             let t = canvas.transform;
@@ -452,7 +433,7 @@ impl Rasterizer {
                     let outline = self
                         .glyphs
                         .entry((run.face, glyph.id, None))
-                        .or_insert_with(|| path(&fonts.outline(run.face, glyph.id)?));
+                        .or_insert_with(|| path(&self.source.outline(run.face, glyph.id)?));
                     let place = Transform { tx: x, ty: y, ..em };
                     if let Some(outline) = outline.clone().and_then(|outline| outline.transform(place)) {
                         builder.push_path(&outline);
@@ -466,9 +447,9 @@ impl Rasterizer {
         }
     }
 
-    fn colored(&mut self, fonts: &Fonts, face: FaceId, glyph: u32) -> Option<Rc<Colored>> {
+    fn colored(&mut self, face: FaceId, glyph: u32) -> Option<Arc<Colored>> {
         let load = || {
-            Some(Rc::new(match fonts.color_glyph(face, glyph)? {
+            Some(Arc::new(match self.source.color_glyph(face, glyph)? {
                 ColorGlyph::Layers(layers) => {
                     let layer = |layer: &Layer| Some((path(&layer.outline)?, layer.color, layer.alpha));
                     Colored::Layers(layers.iter().filter_map(layer).collect())
@@ -480,7 +461,7 @@ impl Rasterizer {
     }
 
     /// Where letters cross a line.
-    fn crossings(&mut self, fonts: &Fonts, text: &TextRun, [_, y, _, thickness]: [f32; 4]) -> Vec<[f32; 2]> {
+    fn crossings(&mut self, text: &TextRun, [_, y, _, thickness]: [f32; 4]) -> Vec<[f32; 2]> {
         let TextRun { shaped, origin, size } = text;
         let mut found = Vec::new();
         for run in shaped.runs.iter().filter(|run| !run.upright) {
@@ -489,7 +470,7 @@ impl Rasterizer {
                 let outline = self
                     .glyphs
                     .entry((run.face, glyph.id, None))
-                    .or_insert_with(|| path(&fonts.outline(run.face, glyph.id)?));
+                    .or_insert_with(|| path(&self.source.outline(run.face, glyph.id)?));
                 let Some(outline) = outline else { continue };
                 let [left, baseline] = [origin[0] + glyph.x, origin[1] + glyph.y];
                 let band = [y - baseline, y + thickness - baseline].map(|y| y / size);
@@ -506,7 +487,6 @@ impl Rasterizer {
     fn text(
         &mut self,
         canvas: &mut Canvas,
-        fonts: &Fonts,
         shaped: &ShapedText,
         origin: [f32; 2],
         size: f32,
@@ -536,9 +516,9 @@ impl Rasterizer {
             // Large glyphs have no use for it.
             let pixels = (size * t.sy).abs();
             let pixels = (upright && t.sx == t.sy && (4.0..=MAX_FITTED).contains(&pixels)).then_some(pixels);
-            let has_colors = fonts.has_colors(run.face);
+            let has_colors = self.source.has_colors(run.face);
             for glyph in &run.glyphs {
-                if has_colors && let Some(colored) = self.colored(fonts, run.face, glyph.id) {
+                if has_colors && let Some(colored) = self.colored(run.face, glyph.id) {
                     let at = [origin[0] + glyph.x, origin[1] + glyph.y];
                     match &*colored {
                         Colored::Layers(layers) if shadow.is_some() => {
@@ -560,7 +540,7 @@ impl Rasterizer {
                 let outline = self
                     .glyphs
                     .entry((run.face, glyph.id, pixels.map(f32::to_bits)))
-                    .or_insert_with(|| path(&fonts.outline_for(run.face, glyph.id, pixels)?));
+                    .or_insert_with(|| path(&self.source.outline_for(run.face, glyph.id, pixels)?));
                 let Some(outline) = outline else { continue };
                 let [x, y] = canvas.device(origin[0] + glyph.x, origin[1] + glyph.y);
                 // Whole-pixel baselines keep a line of text evenly sharp.
@@ -882,6 +862,14 @@ fn draw_border(
 mod tests {
     use super::*;
 
+    /// Pages and windows are on different threads.
+    #[test]
+    fn drawing_works_on_any_thread() {
+        fn check<T: Send>() {}
+        check::<DisplayList>();
+        check::<Rasterizer>();
+    }
+
     #[test]
     fn kept_copies_of_pictures_look_the_same() {
         let mut full = Pixmap::new(300, 200).unwrap();
@@ -902,7 +890,7 @@ mod tests {
         let draw = |frame| {
             let mut picture = Pixmap::new(200, 160).unwrap();
             let mut canvas = Canvas::new(picture.as_mut(), 2.0, [0.0; 2]);
-            Rasterizer { frame, ..Rasterizer::default() }.items(&mut canvas, &Fonts::default(), &items, &[]);
+            Rasterizer { frame, ..Rasterizer::default() }.items(&mut canvas, &items, &[]);
             picture
         };
         let (first, second, third) = (draw(1), draw(2), draw(3));

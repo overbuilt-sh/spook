@@ -28,6 +28,7 @@ use crate::values::{
 };
 use std::borrow::Cow;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// One value per side of a box.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -167,9 +168,9 @@ pub struct ComputedStyle {
     pub shape: Option<Rc<(Option<ClipPath<LengthPercentage>>, LengthPercentage)>>,
     pub mask: Option<Rc<BackgroundStyle>>,
     pub(crate) decoration: Option<Rc<TextDecoration>>,
-    pub filters: Option<Rc<[Filter<f32>]>>,
+    pub filters: Option<Arc<[Filter<f32>]>>,
     /// The same for what is behind the box.
-    pub backdrop_filters: Option<Rc<[Filter<f32>]>>,
+    pub backdrop_filters: Option<Arc<[Filter<f32>]>>,
     pub blend_mode: BlendMode,
     pub clamp: Option<Rc<LineClamp>>,
     pub columns: Option<Rc<ColumnStyle>>,

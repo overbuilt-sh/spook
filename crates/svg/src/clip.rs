@@ -12,7 +12,7 @@ use spook_css::{Color, ComputedStyle, Display, LengthPercentage};
 use spook_dom::{Element, NodeId};
 use spook_graphics::{Brush, DisplayItem, MaskLayer};
 use spook_text::OutlineCommand;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// What is left of something: all that is inside of any of the parts, and of
 /// the clip around them.
@@ -24,7 +24,7 @@ pub struct Clip {
 
 #[derive(Clone)]
 struct Part {
-    path: Rc<[OutlineCommand]>,
+    path: Arc<[OutlineCommand]>,
     even_odd: bool,
     clip: Option<Clip>,
 }
@@ -44,7 +44,7 @@ impl Clip {
             return count + 1;
         }
         if self.parts.is_empty() {
-            out.push(DisplayItem::PushClipPath { path: Rc::from([]), even_odd: false });
+            out.push(DisplayItem::PushClipPath { path: Arc::from([]), even_odd: false });
             return count + 1;
         }
         let mut items = Vec::new();

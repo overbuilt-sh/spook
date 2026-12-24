@@ -16,7 +16,7 @@ use crate::DisplayItem;
 use picture::Picture;
 use spook_css::Color;
 use spook_css::filter::{BlendMode, ColorMatrix};
-use std::rc::Rc;
+use std::sync::Arc;
 use tiny_skia::{Pixmap, Transform};
 
 /// Steps whose last one is the result. Without any, nothing shows.
@@ -65,7 +65,7 @@ pub enum Effect {
         deviation: [f32; 2],
         color: Color,
     },
-    Image(Rc<[DisplayItem]>),
+    Image(Arc<[DisplayItem]>),
     Merge,
     /// Makes shapes larger, or smaller.
     Morph {

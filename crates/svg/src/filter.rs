@@ -16,6 +16,7 @@ use spook_graphics::effects::{
     Convolution, Edges, Effect, Effects, Input, Light, Operator, Step, Surface, Transfer, Turbulence,
 };
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// More steps than this do not run.
 const MAX_STEPS: usize = 200;
@@ -292,7 +293,7 @@ impl Painter<'_, '_> {
         units: &Units,
         region: Area,
         view: View,
-    ) -> Option<Rc<[DisplayItem]>> {
+    ) -> Option<Arc<[DisplayItem]>> {
         let address = href(element)?;
         if address.trim().starts_with('#') {
             let target = self.scene.target(address)?;
