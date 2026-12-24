@@ -6,6 +6,7 @@
 
 use crate::backgrounds::{self, Areas};
 use crate::controls::{self, Editing};
+use crate::find::{self, Finds, Mark};
 use crate::hits::{HitMap, Link, LinkKind, Space, SpaceKind};
 use crate::images::Image;
 use crate::scroll::Tree;
@@ -74,10 +75,18 @@ impl Painting {
     }
 }
 
+/// What there is to paint.
+#[derive(Clone, Copy)]
+pub struct Source<'a> {
+    pub tree: &'a LayoutTree,
+    pub movers: &'a Tree,
+    /// What a search has found.
+    pub finds: Option<&'a Finds>,
+}
+
 pub fn paint(
     document: &Document,
-    tree: &LayoutTree,
-    movers: &Tree,
+    Source { tree, movers, finds }: Source,
     viewport: Viewport,
     pictures: Pictures,
     fonts: &Fonts,
@@ -108,6 +117,7 @@ pub fn paint(
         movers,
         pictures,
         viewport,
+        finds,
         canvas: source,
         list,
         hits: HitMap::default(),
@@ -236,6 +246,7 @@ enum Pushed {
 
 struct Painter<'a, 's> {
     document: &'a Document,
+    finds: Option<&'a Finds>,
     /// For SVG elements.
     scene: &'a Scene<'s>,
     movers: &'a Tree,
@@ -998,6 +1009,14 @@ impl<'a> Painter<'a, '_> {
                         blur: Some(shadow.blur),
                     });
                 }
+                let marks = self.finds.map_or(&[][..], |finds| finds.marks(fragment));
+                let radii = Radii::default();
+                let marked = |mark: &Mark| [rect.x + mark.from, rect.y, mark.to - mark.from, rect.height];
+                self.list.items.extend(marks.iter().map(|mark| DisplayItem::Rect {
+                    rect: marked(mark),
+                    radii,
+                    color: if mark.is_active { find::ACTIVE } else { find::MARK },
+                }));
                 self.text_lines(below, across, &run, None);
                 self.list.items.push(DisplayItem::Text {
                     shaped: shaped.clone(),
@@ -1006,6 +1025,20 @@ impl<'a> Painter<'a, '_> {
                     color: style.color,
                     blur: None,
                 });
+                // The colors of the page may not be readable on a mark.
+                for mark in marks {
+                    self.list.items.extend([
+                        DisplayItem::PushClip { rect: marked(mark), radii },
+                        DisplayItem::Text {
+                            shaped: shaped.clone(),
+                            origin: [rect.x, baseline],
+                            size: style.font_size,
+                            color: find::INK,
+                            blur: None,
+                        },
+                        DisplayItem::Pop,
+                    ]);
+                }
                 self.text_lines(above, across, &run, None);
                 self.list.items.extend(turn.map(|_| DisplayItem::Pop));
             }

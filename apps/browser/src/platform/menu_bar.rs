@@ -61,6 +61,10 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
                 command("Copy", C::Copy),
                 command("Paste", C::Paste),
                 command("Select All", C::SelectAll),
+                Line,
+                command("Find in Page…", C::Find),
+                command("Find Next", C::FindNext),
+                command("Find Previous", C::FindPrevious),
             ],
         ),
         (

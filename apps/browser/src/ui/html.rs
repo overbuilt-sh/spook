@@ -91,6 +91,11 @@ impl Html {
 
     /// A field for text, which shows `value` until someone types.
     pub fn field(&mut self, field: Field, value: &str, hint: &str) -> &mut Self {
+        self.field_with(field, value, hint, "")
+    }
+
+    /// The same with something at its end.
+    pub fn field_with(&mut self, field: Field, value: &str, hint: &str, end: &str) -> &mut Self {
         let typed = self.typing.take_if(|(typing, _)| *typing == field);
         let focused = if typed.is_some() { " focused" } else { "" };
         let _ = write!(self.text, "<div class='input{focused}' id={}>", field.id());
@@ -104,6 +109,6 @@ impl Html {
                 let _ = write!(self.text, "<div class=text><div class='line cut'>{value}</div></div>");
             }
         }
-        self.end()
+        self.add(end).end()
     }
 }

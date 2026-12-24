@@ -6,7 +6,7 @@ use crate::edit::{Edit, Step};
 use crate::history;
 use crate::search;
 use crate::ui::suggestions::{Kind, Suggestion};
-use crate::ui::{FIELD_PADDING, Typed, header};
+use crate::ui::{FIELD_PADDING, Typed, find, header};
 use spook_engine::{Key, Modifiers, Url};
 use std::borrow::Cow;
 
@@ -19,6 +19,8 @@ const MOST_BOOKMARKS: usize = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Address,
+    /// Searches in the page.
+    Find,
     /// Searches in the pages for the history and the bookmarks.
     History,
     Bookmarks,
@@ -30,8 +32,9 @@ pub enum Field {
 }
 
 impl Field {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Address,
+        Self::Find,
         Self::History,
         Self::Bookmarks,
         Self::BookmarkName,
@@ -44,6 +47,7 @@ impl Field {
     pub fn id(self) -> &'static str {
         match self {
             Self::Address => "address",
+            Self::Find => "find",
             Self::History => "history",
             Self::Bookmarks => "bookmarks",
             Self::BookmarkName => "bookmark-name",
@@ -113,6 +117,7 @@ impl Browser {
     fn value_of(&self, field: Field) -> String {
         match field {
             Field::Address => String::new(),
+            Field::Find => self.find.as_ref().map(|find| find.query.clone()).unwrap_or_default(),
             Field::History => self.library.history_query.clone(),
             Field::Bookmarks => self.library.bookmarks_query.clone(),
             Field::Answer => self.answer.clone(),
@@ -136,7 +141,8 @@ impl Browser {
                 let panels = self.overlays.iter_mut().rev().map(|(_, panel)| panel);
                 let [x, _, width, _] =
                     panels.chain([&mut self.screen]).find_map(|panel| panel.rect_of(field.id()))?;
-                Some((x + FIELD_PADDING, width - 2.0 * FIELD_PADDING))
+                let end = if field == Field::Find { find::COUNT } else { 0.0 };
+                Some((x + FIELD_PADDING, width - 2.0 * FIELD_PADDING - end))
             }
         }
     }
@@ -172,6 +178,7 @@ impl Browser {
         let text = self.typing.as_ref().map(|typing| typing.edit.text().to_owned()).unwrap_or_default();
         match self.typing.as_ref().map(|typing| typing.field) {
             Some(Field::Address) => self.suggest(completes),
+            Some(Field::Find) => self.change_find(text),
             Some(Field::History) => self.library.history_query = text,
             Some(Field::Bookmarks) => self.library.bookmarks_query = text,
             Some(Field::Answer) => self.answer = text,
@@ -294,6 +301,7 @@ impl Browser {
                 }
                 self.tabs.active_mut().is_typed = kind == Kind::Address;
             }
+            Field::Find => self.run(Command::FindNext),
             Field::BookmarkName => self.run(Command::Done),
             Field::History | Field::Bookmarks | Field::Answer | Field::UserName | Field::Password => {}
         }
@@ -403,7 +411,9 @@ impl Browser {
                 edit.delete(step(false));
                 return self.text_changed(false);
             }
+            "Enter" if *field == Field::Find && shift => return self.run(Command::FindPrevious),
             "Enter" => return self.submit(alt),
+            "Escape" if *field == Field::Find => return self.run(Command::CloseFind),
             "Escape" | "Tab" => return self.run(Command::Done),
             // The keys that Emacs had, which macOS has everywhere.
             "a" if is_mac && control => edit.go(Step::Start, shift),

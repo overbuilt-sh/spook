@@ -7,8 +7,8 @@
 
 use crate::frames::{Frames, Next};
 use spook_engine::{
-    ChosenFile, Context, Dialog, Download, Failure, FileRequest, Key, Modifiers, MouseCursor, Page, Picture,
-    Region, SignIn, Url, Visit, Wish,
+    ChosenFile, Context, Dialog, Download, Failure, FileRequest, Finding, Key, Modifiers, MouseCursor, Page,
+    Picture, Region, SignIn, Url, Visit, Wish,
 };
 use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -72,6 +72,10 @@ pub enum Order {
     KeyPressed(PaneId, Key),
     KeyReleased(PaneId, Key),
     Insert(PaneId, String),
+    /// Searches in a page, or ends that without any text.
+    Find(TabId, String),
+    /// Goes to the next find, or to the one before.
+    FindNext(TabId, bool),
     /// Asks for the selected text, and deletes it if `cut`.
     Copy {
         pane: PaneId,
@@ -177,6 +181,8 @@ pub enum News {
     WantsFiles(TabId, FileRequest),
     /// A file to save, or why there is none.
     Download(TabId, Result<Download, String>),
+    /// What a search has found, or nothing if the page is gone.
+    Found(TabId, Option<Finding>),
     /// Whether the page wants to keep its tab open.
     Objects(TabId, bool),
 }
@@ -360,6 +366,8 @@ struct Tab {
     is_waiting: bool,
     /// Files that it saved since the user did something with it.
     files: usize,
+    /// What a search in it has found.
+    finding: Option<Finding>,
 }
 
 struct Pane {
@@ -383,7 +391,18 @@ struct Pane {
 impl Tab {
     fn new(page: Page, is_private: bool) -> Self {
         let turn = Instant::now();
-        Self { page, is_private, zoom: 1.0, told: None, is_touched: true, turn, is_waiting: false, files: 0 }
+        let (is_touched, is_waiting) = (true, false);
+        Self {
+            page,
+            is_private,
+            zoom: 1.0,
+            told: None,
+            is_touched,
+            turn,
+            is_waiting,
+            files: 0,
+            finding: None,
+        }
     }
 }
 
@@ -430,6 +449,7 @@ impl Host {
             }
             self.give_turns();
             self.zoom();
+            self.look_again();
             // The state tells which page the rest is about.
             let later = self.open_tabs();
             self.tell();
@@ -565,6 +585,18 @@ impl Host {
                     self.send(News::Copied(pane, text));
                 }
             }
+            Order::Find(tab, text) => {
+                self.with(tab, |tab| {
+                    // This is told even if it is the same as before.
+                    let finding = tab.page.find(&text);
+                    tab.finding = (!text.is_empty()).then_some(finding);
+                });
+                self.tell_finding(tab);
+            }
+            Order::FindNext(tab, forward) => {
+                self.with(tab, |tab| tab.finding = Some(tab.page.find_next(forward)));
+                self.tell_finding(tab);
+            }
             Order::Files(tab, files) => _ = self.with(tab, |tab| tab.page.give_files(files)),
             Order::Download(tab, url) => {
                 self.with(tab, |tab| {
@@ -602,6 +634,27 @@ impl Host {
                 let _ = done.send(());
             }
             Order::Quit => {}
+        }
+    }
+
+    fn tell_finding(&mut self, tab: TabId) {
+        if let Some(finding) = self.tabs.get(&tab).and_then(|tab| tab.finding) {
+            self.send(News::Found(tab, Some(finding)));
+        }
+    }
+
+    /// Tells what pages did to the finds in them.
+    fn look_again(&mut self) {
+        let searched = |(id, tab): (&TabId, &Tab)| (tab.is_touched && tab.finding.is_some()).then_some(*id);
+        let searched: Vec<TabId> = self.tabs.iter().filter_map(searched).collect();
+        for id in searched {
+            let found = self.with(id, |tab| {
+                let new = tab.page.is_searched().then(|| tab.page.found());
+                (std::mem::replace(&mut tab.finding, new) != new).then_some(new)
+            });
+            if let Some(Some(finding)) = found {
+                self.send(News::Found(id, finding));
+            }
         }
     }
 
@@ -881,6 +934,7 @@ pub fn site_key(url: &Url) -> &str {
 /// Whether a later order makes this one pointless, or includes it.
 fn replaces(next: &Order, order: &Order) -> bool {
     match (next, order) {
+        (Order::Find(a, _), Order::Find(b, _)) => a == b,
         (Order::Moved(a, ..), Order::Moved(b, ..)) | (Order::Area(a, _), Order::Area(b, _)) => a == b,
         _ => false,
     }

@@ -3,13 +3,14 @@
 
 use crate::bars::{Recent, intersect};
 use crate::controls;
+use crate::find::{self, Finds, Search};
 use crate::geometry::{self, Places};
 use crate::images::{Image, Images, Pictures, Status};
 use crate::loader;
 use crate::network::{Network, Session, Signal, Workers};
 use crate::page::Tabs;
 use crate::paint::{self, Painting};
-use crate::scroll::{Offsets, Tree, clamp};
+use crate::scroll::{Link, Offsets, Tree, clamp};
 use crate::sheets::{LoadedSheet, Sheets};
 use crate::svg_queries;
 use crate::timing::{Stage, measure};
@@ -89,8 +90,9 @@ pub struct View {
     pub scroll: Cell<[f32; 2]>,
     /// How far the boxes in the page are scrolled.
     offsets: RefCell<Offsets>,
-    /// Counts all scrolling.
+    /// Counts all scrolling, and changes of what is searched.
     scrolls: Cell<u64>,
+    search: RefCell<Option<Search>>,
     /// What scripts have to hear about: what was scrolled, and what still is.
     /// `None` stands for the page.
     scrolled: RefCell<[Vec<Option<NodeId>>; 2]>,
@@ -155,6 +157,8 @@ pub struct Frame {
     /// How often pictures had moved.
     moves: u64,
     focused: Option<NodeId>,
+    search: Option<Search>,
+    finds: Option<Finds>,
     pub tree: LayoutTree,
     pub painting: Painting,
     pub movers: Tree,
@@ -237,6 +241,7 @@ impl View {
             scroll: Cell::default(),
             offsets: RefCell::default(),
             scrolls: Cell::default(),
+            search: RefCell::default(),
             scrolled: RefCell::default(),
             rests_at: Cell::default(),
             shows_bars: Cell::default(),
@@ -632,6 +637,7 @@ impl View {
             && frame.images == generation
             && frame.moves == moves
             && frame.focused == focused
+            && frame.search == *self.search.borrow()
         {
             return frame.clone();
         }
@@ -640,7 +646,8 @@ impl View {
         });
         let viewport = self.current_viewport();
         if let Some(old) = old {
-            let new = if old.moves == moves {
+            let is_same = old.search == *self.search.borrow();
+            let new = if old.moves == moves && is_same {
                 self.redrawn(old, looks)
             } else if old.looks == looks
                 && let Ok(old) = Rc::try_unwrap(old)
@@ -648,10 +655,13 @@ impl View {
                 // Pictures that move keep their size.
                 self.images.borrow_mut().forget_shown();
                 let document = &*self.document.borrow();
+                let (search, finds) = self.finds(&old.tree, &old.movers);
                 let painting = self.with_scene(document, |scene, find| {
-                    paint::paint(document, &old.tree, &old.movers, viewport, find, &self.fonts, scene)
+                    let source =
+                        paint::Source { tree: &old.tree, movers: &old.movers, finds: finds.as_ref() };
+                    paint::paint(document, source, viewport, find, &self.fonts, scene)
                 });
-                Some(Rc::new(Frame { moves, painting, ..old }))
+                Some(Rc::new(Frame { moves, painting, search, finds, ..old }))
             } else {
                 None
             };
@@ -663,7 +673,7 @@ impl View {
         self.images.borrow_mut().forget_shown();
         let document = &*self.document.borrow();
         self.web_fonts.borrow().activate();
-        let (tree, movers, painting) = self.with_scene(document, |scene, find| {
+        let (tree, movers, painting, search, finds) = self.with_scene(document, |scene, find| {
             let sizes = |picture: Picture| find(picture).as_ref().map(Image::natural_size);
             let (styles, counters) = (self.styles.borrow(), self.counter_styles.borrow());
             let foreign = |node, size| scene.foreign(node, size);
@@ -674,10 +684,11 @@ impl View {
             let movers = Tree::new(document, &tree, viewport);
             self.scroll.set(clamp(self.scroll.get(), movers.range));
             movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
-            let painting = measure(Stage::Paint, || {
-                paint::paint(document, &tree, &movers, viewport, find, &self.fonts, scene)
-            });
-            (tree, movers, painting)
+            let (search, finds) = self.finds(&tree, &movers);
+            let source = paint::Source { tree: &tree, movers: &movers, finds: finds.as_ref() };
+            let painting =
+                measure(Stage::Paint, || paint::paint(document, source, viewport, find, &self.fonts, scene));
+            (tree, movers, painting, search, finds)
         });
         self.web_fonts.borrow_mut().start();
         let places = OnceCell::new();
@@ -688,6 +699,8 @@ impl View {
             images: generation,
             moves,
             focused,
+            search,
+            finds,
             tree,
             painting,
             movers,
@@ -695,6 +708,58 @@ impl View {
         });
         *self.frame.borrow_mut() = Some(frame.clone());
         frame
+    }
+
+    /// What is searched for, and where that is.
+    fn finds(&self, tree: &LayoutTree, movers: &Tree) -> (Option<Search>, Option<Finds>) {
+        let search = self.search.borrow().clone();
+        let root = tree.root.as_ref().filter(|_| search.is_some());
+        let finds =
+            search.as_ref().zip(root).map(|(search, root)| find::find(root, movers, &self.fonts, search));
+        (search, finds)
+    }
+
+    pub fn search(&self) -> Option<Search> {
+        self.search.borrow().clone()
+    }
+
+    pub fn set_search(&self, search: Option<Search>) {
+        if self.search.replace(search.clone()) != search {
+            self.scrolls.set(self.scrolls.get() + 1);
+        }
+    }
+
+    /// How many times this document has what is searched for.
+    pub fn count_finds(&self) -> usize {
+        self.frame().finds.as_ref().map_or(0, |finds| finds.places.len())
+    }
+
+    /// The first find that is not above the window.
+    pub fn first_find(&self) -> Option<usize> {
+        let frame = self.frame();
+        let places = &frame.finds.as_ref()?.places;
+        places.iter().position(|place| frame.on_window(place, self.scroll.get()).y >= 0.0)
+    }
+
+    /// Scrolls until a find is seen, in all documents around this one too.
+    pub fn show_find(&self, index: usize) {
+        let frame = self.frame();
+        let Some(place) = frame.finds.as_ref().and_then(|finds| finds.places.get(index)) else { return };
+        let rect = || frame.on_window(place, self.scroll.get());
+        // In the middle, unless it is seen already.
+        let space = 40.0;
+        let is_seen = {
+            let Viewport { width, height } = self.current_viewport();
+            let Rect { x, y, width: wide, height: high } = rect();
+            y >= space && y + high <= f64::from(height) - space && x >= 0.0 && x + wide <= f64::from(width)
+        };
+        let down = if is_seen { Alignment::Nearest } else { Alignment::Center };
+        self.bring(place.link, &rect, Edges::all(0.0), [Alignment::Nearest, down]);
+        if let Some((around, container)) = &self.around
+            && let Some(around) = around.upgrade()
+        {
+            around.bring_into_view(*container, [Alignment::Nearest; 2]);
+        }
     }
 
     /// Calls `run` with what SVG elements need to know, and with a way to find
@@ -1010,6 +1075,18 @@ impl View {
         };
         let margin = self.style_of(node).map(|style| style.scroll.margin.map(|m| m.resolve(0.0)));
         let margin = margin.unwrap_or(Edges::all(0.0)).map(|length| f64::from(*length));
+        // A sticky box is wanted where it belongs, not where it sticks.
+        let rect = || {
+            let rect = spook_bindings::union(&self.boxes(node));
+            let [x, y] = frame.movers.stuck_by(node, link).map(f64::from);
+            Rect { x: rect.x - x, y: rect.y - y, ..rect }
+        };
+        self.bring(link, &rect, margin, place);
+    }
+
+    /// Scrolls everything around something that `link` moves.
+    fn bring(&self, link: Link, rect: &dyn Fn() -> Rect, margin: Edges<f64>, place: [Alignment; 2]) {
+        let frame = self.frame();
         let mut next = link.mover;
         loop {
             let scroller = frame.movers.scroller_around(next);
@@ -1032,10 +1109,7 @@ impl View {
                     (port, root.map(|root| root.style.clone()))
                 }
             };
-            let mut rect = spook_bindings::union(&self.boxes(node));
-            // A sticky box is wanted where it belongs, not where it sticks.
-            let [x, y] = frame.movers.stuck_by(node, link).map(f64::from);
-            (rect.x, rect.y) = (rect.x - x, rect.y - y);
+            let rect = rect();
             let padding = style.map(|style| {
                 let of = |length: &Option<LengthPercentage>, size: f64| {
                     f64::from(length.as_ref().map_or(0.0, |length| length.resolve(size as f32)))

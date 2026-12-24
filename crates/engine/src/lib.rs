@@ -24,6 +24,7 @@ mod backgrounds;
 mod bars;
 mod controls;
 mod downloads;
+mod find;
 mod geometry;
 mod hits;
 mod images;
@@ -43,7 +44,7 @@ mod view;
 mod web_fonts;
 
 pub use downloads::Download;
-pub use page::{Asker, Context, Failure, FailureKind, Page, Picture, SignIn, Visit, Waker, Wish};
+pub use page::{Asker, Context, Failure, FailureKind, Finding, Page, Picture, SignIn, Visit, Waker, Wish};
 pub use site_data::SiteData;
 pub use spook_bindings::input::{Key, Modifiers};
 pub use spook_bindings::{ChosenFile, Dialog, FileRequest, NewTab, Region};

@@ -14,7 +14,7 @@ use crate::settings::Settings;
 use crate::tabs::{Saved, Tab, Tabs};
 use crate::ui::menu::Menu;
 use crate::ui::{
-    Html, Panel, Screen, Theme, downloads, escape, header, icon, icons, screens, strip, suggestions,
+    Html, Panel, Screen, Theme, downloads, escape, find, header, icon, icons, screens, strip, suggestions,
 };
 use spook_engine::{Download, FileRequest, Key, Modifiers, MouseCursor, Page, Url};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -24,12 +24,14 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 mod asking;
+mod finding;
 mod library;
 mod menus;
 mod typing;
 
 pub use asking::Exit;
 use asking::{Closing, Sheet};
+use finding::Find;
 use library::Library;
 pub use typing::Field;
 use typing::Typing;
@@ -165,6 +167,7 @@ enum Overlay {
     Notice,
     Bookmark,
     Downloads,
+    Find,
     Sheet(Sheet),
     Suggestions,
 }
@@ -217,6 +220,9 @@ pub struct Browser {
     editing: Option<BookmarkId>,
     is_new_bookmark: bool,
     shows_downloads: bool,
+    find: Option<Find>,
+    /// What was searched before that.
+    last_find: String,
     /// What the user types to answer a script, or to sign in: the name and the
     /// password.
     answer: String,
@@ -268,6 +274,8 @@ impl Browser {
             editing: None,
             is_new_bookmark: false,
             shows_downloads: false,
+            find: None,
+            last_find: String::new(),
             answer: String::new(),
             login: Default::default(),
             closing: None,
@@ -330,6 +338,7 @@ impl Browser {
     }
 
     pub fn select(&mut self, id: TabId) {
+        self.close_find();
         (self.typing, self.editing, self.menu, self.closing) = (None, None, None, None);
         (self.shows_downloads, self.login) = (false, Default::default());
         self.tabs.select(id);
@@ -453,6 +462,9 @@ impl Browser {
                 let Some(tab) = self.tabs.get_mut(id) else { return Some(News::Broken(id)) };
                 (tab.is_broken, tab.loading_since, tab.state.is_loading) = (true, None, false);
                 tab.state.target = None;
+                if self.tabs.active().id == id {
+                    self.close_find();
+                }
                 self.show();
             }
             News::Frame(pane, frame) if pane == self.id => self.take_frame(frame),
@@ -485,6 +497,11 @@ impl Browser {
                 }
             }
             News::Download(id, download) if self.tabs.get(id).is_some() => self.save_file(id, download),
+            News::Found(id, finding) if self.tabs.get(id).is_some() => {
+                if self.tabs.active().id == id {
+                    self.take_finding(finding);
+                }
+            }
             News::Focuses(id) if self.tabs.get(id).is_some() => self.select(id),
             news => return Some(news),
         }
@@ -566,6 +583,9 @@ impl Browser {
             Command::EditAddress => self.edit_address(),
             Command::Go(url) => self.navigate(url),
             Command::SelectTab(id) => self.select(id),
+            Command::Find | Command::FindNext | Command::FindPrevious | Command::CloseFind => {
+                self.run_find(&command);
+            }
             Command::ZoomIn | Command::ZoomOut | Command::ZoomReset => self.change_zoom(&command),
             Command::FullScreen => self.effects.push(Effect::FullScreen),
             Command::Minimize => self.effects.push(Effect::Minimize),
@@ -732,6 +752,9 @@ impl Browser {
     fn free_key(&mut self, key: &Key) {
         if let Some(command) = Shortcut::command(key) {
             return self.run(command);
+        }
+        if key.key == "Escape" && self.find.is_some() {
+            return self.run(Command::CloseFind);
         }
         if key.key == "Escape" && self.tabs.active().is_loading() {
             return self.run(Command::Stop);
@@ -1259,6 +1282,16 @@ impl Browser {
                 Overlay::Downloads,
                 html,
                 [left + width - wide - 6.0, self.header.rect[1] + 40.0, wide, height - 8.0],
+            ));
+        }
+        if let Some(find) = &self.find {
+            let mut html = self.new_html();
+            find::html(&mut html, self.theme, &find.query, find.finding);
+            let wide = 340.0_f32.min(width - 16.0);
+            wanted.push((
+                Overlay::Find,
+                html,
+                [left + width - wide - 14.0_f32.min((width - wide) / 2.0), top + 8.0, wide, find::HEIGHT],
             ));
         }
         if let Some(sheet) = self.sheet() {

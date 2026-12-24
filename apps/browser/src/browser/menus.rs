@@ -19,6 +19,7 @@ impl Browser {
             Item::new("New Private Window", Command::NewWindow { is_private: true }),
             Item::new("Reopen Closed Tab", Command::ReopenTab).enabled(can_reopen),
             Item::Line,
+            Item::new("Find in Page…", Command::Find).enabled(self.shows_page()),
             Item::new("Zoom In", Command::ZoomIn).enabled(has_page),
             Item::new("Zoom Out", Command::ZoomOut).enabled(has_page),
             Item::new("Actual Size", Command::ZoomReset).enabled(has_page && self.zoom() != 1.0),

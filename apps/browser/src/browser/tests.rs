@@ -510,6 +510,20 @@ fn pictures() {
     browser.navigate(Url::parse("https://does-not-exist.invalid/").unwrap());
     until(&mut browser, |browser| browser.tabs.active().state.failure.is_some());
     save(&mut browser, "failure", &usual);
+    browser.run(Command::Find);
+    let text = "<title>Ghosts</title><body style='font: 16px/26px system-ui; max-width: 700px; margin: 40px auto'>\
+                <h1>Ghosts in old houses</h1><p>A ghost is said to be seen where it lived. Most <b>gho</b>sts are \
+                quiet, and few of them ever leave the house.<p style='background:#223;color:white;padding:20px'>\
+                Some ghosts are white on dark.";
+    go(&mut browser, &page("ghosts.html", text), "Ghosts");
+    browser.run(Command::Find);
+    type_text(&mut browser, "ghost");
+    let count = |b: &Browser| b.find.as_ref().and_then(|find| find.finding).map(|finding| finding.count);
+    until(&mut browser, |b| count(b) == Some(4));
+    browser.run(Command::FindNext);
+    until(&mut browser, |b| b.find.as_ref().is_some_and(|find| find.finding.is_some_and(|f| f.place == 2)));
+    save(&mut browser, "find", &[(1100.0, 720.0, 2.0), (460.0, 420.0, 1.0)]);
+    browser.run(Command::CloseFind);
     let text = "<h1 style='font:700 32px system-ui'>A page</h1><p>With some text on it.";
     let button = format!(
         "<button {BUTTON} onclick='confirm(1); confirm(\"Do you want to delete “Summer 2026”? \
@@ -823,4 +837,42 @@ fn servers_get_a_name_and_a_password() {
     until(&mut browser, is_asked);
     browser.key_pressed(&key("Escape"), None);
     assert!(!is_asked(&browser) && browser.shows_page());
+}
+
+#[test]
+fn words_are_found_in_pages() {
+    let mut browser = browser();
+    // There is nothing to search in here.
+    browser.run(Command::Find);
+    assert!(browser.find.is_none());
+    let text = "<title>Find</title><p>ghost<p>ghost<p>ghosts <input value=ghost autofocus>";
+    go(&mut browser, &page("find.html", text), "Find");
+    let found = |browser: &Browser| {
+        let finding = browser.find.as_ref().and_then(|find| find.finding);
+        finding.map(|finding| (finding.place, finding.count))
+    };
+    browser.run(Command::Find);
+    type_text(&mut browser, "ghost");
+    until(&mut browser, |b| found(b) == Some((1, 4)));
+    browser.key_pressed(&key("Enter"), None);
+    until(&mut browser, |b| found(b) == Some((2, 4)));
+    choose(&mut browser, &Command::FindPrevious);
+    choose(&mut browser, &Command::FindPrevious);
+    until(&mut browser, |b| found(b) == Some((4, 4)));
+    type_text(&mut browser, "s");
+    until(&mut browser, |b| found(b) == Some((1, 1)));
+    type_text(&mut browser, "!");
+    until(&mut browser, |b| found(b) == Some((0, 0)));
+    browser.key_pressed(&key("Escape"), None);
+    assert!(browser.find.is_none() && browser.typing.is_none());
+    // The words are there again, until another page comes.
+    browser.run(Command::Find);
+    assert_eq!(typed(&browser), "ghosts!");
+    type_text(&mut browser, "g");
+    until(&mut browser, |b| found(b) == Some((1, 4)));
+    go(&mut browser, &page("find-2.html", "<title>Other</title>ghost"), "Other");
+    until(&mut browser, |b| b.find.is_none());
+    browser.run(Command::Screen(Screen::History));
+    browser.run(Command::Find);
+    assert_eq!(browser.typing.as_ref().map(|typing| typing.field), Some(Field::History));
 }

@@ -6,6 +6,7 @@
 //! by element id, see [`crate::browser::Browser::control`].
 
 pub mod downloads;
+pub mod find;
 pub mod header;
 mod html;
 pub mod library;
@@ -36,6 +37,7 @@ pub mod icons {
     pub const BACK: &str = "M9.8 3.5L5.3 8l4.5 4.5";
     pub const FORWARD: &str = "M6.2 3.5L10.7 8l-4.5 4.5";
     pub const DOWN: &str = "M4 6.2L8 10.2l4-4";
+    pub const UP: &str = "M4 9.8L8 5.8l4 4";
     pub const RELOAD: &str = "M12.8 8a4.8 4.8 0 1 1-1.5-3.5M12.9 2.4v2.7h-2.7";
     pub const DOTS: &str = "M3.5 8h.01M8 8h.01M12.5 8h.01";
     pub const LOCK: &str = "M5.2 7V5.4a2.8 2.8 0 0 1 5.6 0V7M4.6 7h6.8a.9.9 0 0 1 .9.9v4a.9.9 0 0 1-.9.9H4.6a.9.9 0 0 1-.9-.9v-4a.9.9 0 0 1 .9-.9z";

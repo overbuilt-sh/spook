@@ -103,7 +103,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
 - **Web APIs:** DOM, events, forms, frames, dialogs, popovers, `fetch` with CORS, streams, cookies, storage, IndexedDB,
   caches, private files (OPFS), WebSockets, Web Crypto
 - **Browser:** windows, private windows, tabs that can be moved, pinned and reopened, and tabs and logins that survive a
-  restart; search from the address field, history, bookmarks, downloads, uploads and zoom
+  restart; search from the address field and in pages, history, bookmarks, downloads, uploads and zoom
 
 ## Not yet
 

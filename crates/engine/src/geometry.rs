@@ -2,7 +2,7 @@
 
 use crate::scroll::{Link, Links, Tree};
 use spook_bindings::Rect;
-use spook_css::{Display, Edges, Position};
+use spook_css::{Display, Edges, Position, WritingMode};
 use spook_dom::NodeId;
 use spook_layout::{Fragment, FragmentContent};
 use std::collections::HashMap;
@@ -24,7 +24,7 @@ pub struct Placed {
 pub type Places = HashMap<NodeId, Vec<Placed>>;
 
 #[derive(Clone, Copy)]
-struct Around {
+pub struct Around {
     /// The way from here to the page.
     matrix: [f32; 6],
     links: Links,
@@ -44,13 +44,36 @@ impl Default for Around {
 
 impl Around {
     /// Makes the corner of a box in it the origin. Returns what moves the box.
-    fn enter(&mut self, movers: &Tree, fragment: &Fragment) -> Link {
+    pub fn enter(&mut self, movers: &Tree, fragment: &Fragment) -> Link {
         let ([a, b, c, d, e, f], rect) = (self.matrix, fragment.rect);
         self.matrix = [a, b, c, d, a * rect.x + c * rect.y + e, b * rect.x + d * rect.y + f];
         if let Some(transform) = fragment.transform() {
             self.matrix = then(transform, self.matrix);
         }
         self.links.of(movers, fragment)
+    }
+
+    /// Goes on to what is in a box that this has entered. `link` moves the box.
+    pub fn go_inside(&mut self, movers: &Tree, fragment: &Fragment, link: Link) {
+        self.links = self.links.inside(movers, fragment, link);
+    }
+
+    /// Where the corner of what this has entered is on the page.
+    pub fn corner(&self) -> [f32; 2] {
+        [self.matrix[4], self.matrix[5]]
+    }
+
+    /// Where a part of a text is, given where it starts and ends in its line.
+    pub fn place(&self, fragment: &Fragment, [from, to]: [f32; 2], link: Link) -> Placed {
+        let ([a, b, c, d, e, f], rect) = (self.matrix, fragment.rect);
+        let (x, y, size) = match fragment.style.writing {
+            WritingMode::HorizontalTb => (from, 0.0, [to - from, rect.height]),
+            WritingMode::SidewaysLr => (0.0, rect.height - to, [rect.width, to - from]),
+            _ => (0.0, from, [rect.width, to - from]),
+        };
+        let matrix = [a, b, c, d, a * x + c * y + e, b * x + d * y + f];
+        let border = Edges::all(0.0);
+        Placed { rect: bounds(matrix, size[0], size[1]), border, size, around: self.width, link }
     }
 }
 
