@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<!-- What single calls into the DOM cost. Every browser runs the same loops; see README.md. -->
+<meta charset="utf-8">
+<title>Calls</title>
+<style>
+  body { font: 16px sans-serif; margin: 0 }
+  .row { padding: 2px } .row.on { color: teal } .list > .row:first-child { margin-top: 1px }
+  .hidden { display: none }
+</style>
+<div id="list" class="list"></div>
+<div id="box" class="hidden"></div>
+<svg id="svg" width="100" height="100"><path id="path" d="M0 0L10 10"/></svg>
+<canvas id="canvas" width="300" height="150"></canvas>
+<pre id="results"></pre>
+<script>
+  const d = document;
+  const list = d.getElementById('list');
+  for (let i = 0; i < 1000; i++) {
+    const row = d.createElement('div');
+    row.className = i % 2 ? 'row odd' : 'row even';
+    row.id = 'row' + i;
+    row.innerHTML = '<span class="name">Name ' + i + '</span> <a href="#' + i + '">link</a>';
+    list.appendChild(row);
+  }
+  const rows = [...list.children];
+  const e = rows[500], box = d.getElementById('box'), text = e.firstChild.firstChild;
+  const loose = d.createElement('div'), child = d.createElement('i'), leaf = d.createElement('b');
+  loose.append(child, d.createElement('u'));
+  const path = d.getElementById('path'), context = d.getElementById('canvas').getContext('2d');
+  const heard = d.createElement('button');
+  loose.append(heard);
+  let sum = 0;
+  heard.addEventListener('ping', () => { sum++ });
+  const event = new Event('ping'), listener = () => {};
+  const template = d.createElement('template');
+  template.innerHTML = '<div class="row"><span class="name"> </span><a href="#">link</a></div>';
+  const row = template.content.firstChild;
+  class Plain extends HTMLElement { connectedCallback() { sum++ } }
+  customElements.define('x-plain', Plain);
+
+  // What it is called, and what happens in the loop. An empty loop comes first,
+  // and its time is taken away from the others.
+  const cases = {
+    'empty loop': i => { sum += i & 1 },
+
+    'nodeType': i => { sum += e.nodeType },
+    'firstChild': i => { sum += e.firstChild === text ? 1 : 0 },
+    'parentNode': i => { sum += child.parentNode === loose ? 1 : 0 },
+    'childNodes[i]': i => { sum += list.childNodes[i % 1000] === e ? 1 : 0 },
+    'children.length': i => { sum += list.children.length },
+    'tagName': i => { sum += e.tagName.length },
+    'isConnected': i => { sum += e.isConnected ? 1 : 0 },
+    'contains': i => { sum += list.contains(text) ? 1 : 0 },
+    'property on a node': i => { e.mine = i },
+
+    'createElement': i => { d.createElement('div') },
+    'createElementNS, SVG': i => { d.createElementNS('http://www.w3.org/2000/svg', 'g') },
+    'createTextNode': i => { d.createTextNode('text') },
+    'cloneNode(true) of a row': i => { row.cloneNode(true) },
+    'custom element': i => { d.createElement('x-plain') },
+
+    'append and remove, loose': i => { loose.appendChild(leaf); loose.removeChild(leaf) },
+    'append and remove, hidden': i => { box.appendChild(leaf); box.removeChild(leaf) },
+    'move the first of 1000 to the end': i => { list.appendChild(list.firstChild) },
+    'insertBefore in the middle of 1000': i => { list.insertBefore(leaf, e); leaf.remove() },
+
+    'getAttribute': i => { sum += e.getAttribute('id').length },
+    'setAttribute, loose': i => { child.setAttribute('data-n', i & 1 ? 'a' : 'b') },
+    'setAttribute, shown': i => { e.setAttribute('title', i & 1 ? 'a' : 'b') },
+    'className': i => { e.className = i & 1 ? 'row' : 'row on' },
+    'className, the same': i => { e.className = 'row' },
+    'classList.toggle': i => { e.classList.toggle('on') },
+    'classList.contains': i => { sum += e.classList.contains('row') ? 1 : 0 },
+    'id': i => { sum += e.id.length },
+    'dataset': i => { child.dataset.key = i & 1 ? 'a' : 'b' },
+    'style.width =': i => { child.style.width = (i & 63) + 'px' },
+    'style.transform =': i => { child.style.transform = 'translate(' + (i & 63) + 'px, 0px)' },
+    'style.setProperty(--x)': i => { child.style.setProperty('--x', i & 63) },
+    'style.width': i => { sum += child.style.width.length },
+
+    'textContent =': i => { child.textContent = i & 1 ? 'one' : 'two' },
+    'text.data =': i => { text.data = i & 1 ? 'one' : 'two' },
+    'innerHTML = a row': i => { child.innerHTML = '<div class="row"><b>One</b> and <i title=x>two</i></div>' },
+    'innerHTML': i => { sum += e.innerHTML.length },
+
+    'getElementById': i => { sum += d.getElementById('row500') === e ? 1 : 0 },
+    'querySelector, by id': i => { sum += d.querySelector('#row500') === e ? 1 : 0 },
+    'querySelector, by class, near': i => { sum += e.querySelector('.name') ? 1 : 0 },
+    'querySelectorAll, 1000 of 3000': i => { sum += list.querySelectorAll('.name').length },
+    'getElementsByClassName, near': i => { sum += e.getElementsByClassName('name').length },
+    'matches': i => { sum += e.matches('.list > .row') ? 1 : 0 },
+    'closest': i => { sum += text.parentNode.closest('.list') === list ? 1 : 0 },
+
+    'new Event': i => { new Event('ping') },
+    'dispatchEvent, 1 listener': i => { heard.dispatchEvent(event) },
+    'click(), 6 deep': i => { e.firstChild.click() },
+    'add and remove a listener': i => {
+      heard.addEventListener('pong', listener); heard.removeEventListener('pong', listener)
+    },
+
+    'offsetWidth, nothing changed': i => { sum += e.offsetWidth },
+    'getBoundingClientRect': i => { sum += e.getBoundingClientRect().width },
+    'getComputedStyle().color': i => { sum += getComputedStyle(e).color.length },
+    'write style, read offsetWidth': i => { e.style.width = 100 + (i & 63) + 'px'; sum += e.offsetWidth },
+
+    'svg setAttribute(d)': i => { path.setAttribute('d', 'M0 0L' + (i & 63) + ' 10') },
+    'canvas fillRect': i => { context.fillRect(i & 63, 0, 1, 1) },
+    'canvas path of 2 lines': i => {
+      context.beginPath(); context.moveTo(0, 0); context.lineTo(9, 9); context.lineTo(i & 63, 0)
+    },
+    'canvas fillStyle =': i => { context.fillStyle = i & 1 ? '#ff0000' : 'rgb(0, 0, 255)' },
+
+    'performance.now': i => { sum += performance.now() > 0 ? 1 : 0 },
+    'setTimeout and clearTimeout': i => { clearTimeout(setTimeout(listener, 1000)) },
+    'queueMicrotask': i => { queueMicrotask(listener) },
+    'Promise.then': i => { Promise.resolve().then(listener) },
+  };
+
+  // Some change the page, so each starts from the same one.
+  const reset = () => {
+    list.append(...rows);
+    e.className = 'row';
+    e.style.width = '';
+    child.textContent = '';
+    d.body.offsetWidth;
+  };
+  const run = (name, count) => {
+    const call = cases[name];
+    for (let i = 0; i < count; i++) call(i);
+  };
+
+  // The best of several rounds, as others may use the machine too.
+  const measure = async () => {
+    const lines = {};
+    const wanted = new URLSearchParams(location.search).get('cases');
+    for (const name in cases) {
+      if (wanted && !wanted.split('|').includes(name)) continue;
+      reset();
+      let count = 1, best = Infinity;
+      const round = () => {
+        const start = performance.now();
+        run(name, count);
+        return performance.now() - start;
+      };
+      // Long enough for clocks that only know tenths of milliseconds, also in the fastest of three rounds.
+      while (Math.min(round(), round(), round()) < 5) count *= 2;
+      for (let i = 0; i < 15; i++) {
+        await new Promise(done => setTimeout(done, 0));
+        best = Math.min(best, round() / count * 1e6);
+      }
+      lines[name] = best;
+    }
+    d.getElementById('results').textContent = JSON.stringify(lines);
+    d.title = 'done';
+    if (location.protocol === 'http:') fetch('/results', { method: 'POST', body: JSON.stringify(lines) });
+  };
+  if (location.hash === '#measure') measure();
+</script>
