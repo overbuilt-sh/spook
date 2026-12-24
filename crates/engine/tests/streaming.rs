@@ -352,3 +352,33 @@ fn styles_for_print_apply_once_they_are_for_all() {
         "1",
     );
 }
+
+#[test]
+fn preloads_do_not_get_data_into_a_sandbox() {
+    let read = |headers: &'static str| {
+        let server = serve(headers);
+        let mut page = Page::new(100.0, 100.0);
+        page.navigate(server.url.clone());
+        server
+            .page
+            .send("<!doctype html><link rel=preload as=fetch crossorigin href=/data><link rel=preload as=fetch crossorigin=use-credentials href=/more>")
+            .unwrap();
+        for path in ["/data", "/more"] {
+            for _ in 0..100 {
+                if server.has_seen(path) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let script = "<script>let read = []; const get = (path, options) => fetch(path, options)\
+                      .then(answer => answer.text()).then(() => read.push('read'), () => read.push('failed'));\
+                      get('/data'); get('/more', { credentials: 'include' })</script>";
+        server.page.send(script).unwrap();
+        server.page.send("").unwrap();
+        wait_for(&mut page, |page| run(page, "read.length") == "2");
+        run(&mut page, "read.join()")
+    };
+    assert_eq!(read(""), "read,read");
+    assert_eq!(read("Content-Security-Policy: sandbox allow-scripts\r\n"), "failed,failed");
+}

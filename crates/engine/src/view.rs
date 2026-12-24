@@ -220,7 +220,7 @@ impl View {
         let Setup { tabs, fonts, session, storage, signal, viewport, scale, encoding } = setup;
         let (sender, answers) = channel();
         let given = session.pictures.clone();
-        network.set_client(url.clone());
+        network.set_document(url.clone());
         Self {
             document,
             root,

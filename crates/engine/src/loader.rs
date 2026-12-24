@@ -153,7 +153,7 @@ fn stream(
     wake: impl Fn(),
 ) {
     let network = network.with(Arc::new(response.policies())).at(Place::top(&response.url));
-    network.set_client(Some(response.url.clone()));
+    network.set_document(Some(response.url.clone()));
     let refresh = response.header("refresh").map(str::to_owned);
     let mut ahead = Lookahead::new(Some(response.url.clone()), network.clone());
     ahead.links(&response);
@@ -274,7 +274,7 @@ fn parse_as(
     refresh: Option<String>,
 ) -> Loaded {
     let network = network.at(url.as_ref().map(Place::top).unwrap_or_default());
-    network.set_client(url.clone());
+    network.set_document(url.clone());
     let ahead = if content_type == "text/html" {
         let mut ahead = Lookahead::new(url.clone(), network.clone());
         ahead.push(&markup);

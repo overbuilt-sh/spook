@@ -4,7 +4,7 @@ use crate::page::Waker;
 use crate::profile::Profile;
 use spook_bindings::{BlobLoader, Connect, Post, Region, ServiceWorkers, SessionAreas, StorageArea};
 use spook_graphics::Bitmap;
-use spook_net::policies::{Destination, Policies, ReferrerPolicy};
+use spook_net::policies::{Destination, Policies, ReferrerPolicy, Sandbox};
 use spook_net::{
     CacheMode, Client, Credentials, Error, Event, Load, Loading, Mode, Place, Request, Response, Url,
 };
@@ -46,7 +46,7 @@ pub struct Session {
 const MAX_LOADS: usize = 1000;
 
 /// Requests that differ in any of these get answers of their own.
-type Key = (Url, Option<Credentials>, Destination, ReferrerPolicy, [String; 2]);
+type Key = (Url, Option<String>, Option<Credentials>, Destination, ReferrerPolicy, [String; 2]);
 
 type Done = Box<dyn FnOnce(Result<Response, Error>) + Send>;
 
@@ -107,6 +107,13 @@ impl Network {
 
     pub fn use_blobs(&self, blobs: BlobLoader) {
         *lock(&self.blobs) = Some(blobs);
+    }
+
+    /// The document is at `url`. In a sandbox, it does not ask in the name of
+    /// its site.
+    pub fn set_document(&self, url: Option<Url>) {
+        let is_own = self.policies.sandbox().allows(Sandbox::SAME_ORIGIN);
+        self.set_client(if is_own { url } else { Url::parse("data:,").ok() });
     }
 
     pub fn set_client(&self, client: Option<Url>) {
@@ -198,7 +205,9 @@ impl Network {
         let usual = ReferrerPolicy::StrictOriginWhenCrossOrigin;
         let referrer_policy = request.referrer_policy.or(policies.referrer()).or(usual);
         let proof = [request.nonce.clone(), request.integrity.clone()];
-        (request.url.clone(), cors, request.destination, referrer_policy, proof)
+        // What one origin may read is not for others.
+        let origin = request.client.as_ref().map(|client| client.origin().ascii_serialization());
+        (request.url.clone(), origin, cors, request.destination, referrer_policy, proof)
     }
 
     /// Loads something, and passes it on on another thread, where that must
