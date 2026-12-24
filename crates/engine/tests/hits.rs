@@ -349,7 +349,8 @@ fn boxes_that_move_alone() {
         page.catch_up();
         let place = page.evaluate("getComputedStyle(t).transform").unwrap();
         let mut after = scene.clone();
-        after.play(std::time::Instant::now());
+        // The page knows of a jump at once, and a track with its next look.
+        after.play(std::time::Instant::now() + std::time::Duration::from_millis(17));
         if !spook_engine::Rasterizer::is_same(&scene, &after, SIZE, 1.0) {
             continue;
         }
