@@ -37,7 +37,10 @@ pub const DOM_TOKEN_LIST: Interface = interface("DOMTokenList").class(|| Rc::new
     }),
     Method("contains", 1, |cx| {
         let token = cx.string(0)?;
-        Ok(tokens(cx)?.contains(&token).into())
+        let (element, attribute) = target(cx)?;
+        let document = cx.world.document.borrow();
+        let value = document.element(element).and_then(|e| e.attr(attribute)).unwrap_or("");
+        Ok(value.split_ascii_whitespace().any(|known| known == token).into())
     }),
     Method("add", 0, |cx| {
         let new = arguments(cx, cx.arg_count())?;

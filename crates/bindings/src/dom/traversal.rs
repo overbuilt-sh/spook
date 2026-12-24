@@ -358,6 +358,9 @@ fn previous_in_tree(document: &spook_dom::Document, node: NodeId) -> Option<Node
 /// Moves iterators away from a node that is about to go:
 /// <https://dom.spec.whatwg.org/#nodeiterator-pre-removing-steps>
 pub fn removing(cx: &mut Cx, node: NodeId) {
+    if cx.world.iterators_over.borrow().is_empty() {
+        return;
+    }
     let iterators: Vec<Rc<Traversal>> =
         cx.world.iterators_over.borrow().iter().filter_map(std::rc::Weak::upgrade).collect();
     let document = cx.world.document.borrow();

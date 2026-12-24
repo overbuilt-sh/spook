@@ -1,10 +1,9 @@
 //! Members that several kinds of nodes share:
 //! <https://dom.spec.whatwg.org/#mixins>
 
-use super::{collection, mutation};
+use super::{collection, mutation, queries};
 use crate::webidl::Cx;
 use crate::webidl::Member::{self, Get, Method};
-use spook_css::{SelectorList, SelectorTree, parse_selector_list};
 use spook_dom::{Document, NodeData, NodeId};
 use spook_js::{JsResult, Value};
 
@@ -68,34 +67,23 @@ pub const PARENT_NODE: &[Member] = &[
     }),
     Method("querySelector", 1, |cx| {
         let node = cx.this_node()?;
-        let list = selectors(cx)?;
+        let list = queries::selectors(cx)?;
         let found = {
             let document = cx.world.document.borrow();
-            let tree = SelectorTree::scoped(&document, node);
-            document.descendants(node).find(|n| list.matches(&tree, *n))
+            queries::find(&document, node, &list, 1).first().copied()
         };
         cx.wrap_opt(found)
     }),
     Method("querySelectorAll", 1, |cx| {
         let node = cx.this_node()?;
-        let list = selectors(cx)?;
+        let list = queries::selectors(cx)?;
         let found = {
             let document = cx.world.document.borrow();
-            let tree = SelectorTree::scoped(&document, node);
-            document.descendants(node).filter(|n| list.matches(&tree, *n)).collect()
+            queries::find(&document, node, &list, usize::MAX)
         };
         collection::list(cx, found)
     }),
 ];
-
-/// The selectors in the first argument.
-pub fn selectors(cx: &mut Cx) -> JsResult<SelectorList> {
-    let text = cx.string(0)?;
-    match parse_selector_list(&text) {
-        Some(list) => Ok(list),
-        None => cx.throw("SyntaxError", &format!("'{text}' is not a valid selector")),
-    }
-}
 
 /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
 fn nodes_argument(cx: &mut Cx, like: NodeId) -> JsResult<NodeId> {

@@ -126,8 +126,7 @@ pub fn insert(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<NodeId>,
         before.map_or_else(|| document.last_child(parent), |before| document.previous_sibling(before))
     };
     if let Some(before) = before {
-        let index = cx.world.document.borrow().index_of(before);
-        super::range::inserted(&cx.world, parent, index, nodes.len() as u32);
+        super::range::inserting(&cx.world, parent, before, nodes.len() as u32);
     }
     for child in &nodes {
         if is_fragment {
@@ -155,9 +154,7 @@ pub fn insert(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<NodeId>,
         for id in &inserted {
             crate::html::custom_elements::connected(cx, *id);
         }
-        for id in inserted {
-            crate::html::connected(cx, id);
-        }
+        crate::html::all_connected(cx, inserted);
     }
 }
 
@@ -185,13 +182,13 @@ pub fn adopt(cx: &mut Cx, node: NodeId, target: NodeId) {
 
 /// <https://dom.spec.whatwg.org/#concept-node-remove>
 pub fn remove(cx: &mut Cx, node: NodeId, records: bool) {
-    let (parent, previous, next, index, was_connected) = {
+    let (parent, previous, next, was_connected) = {
         let document = cx.world.document.borrow();
         let Some(parent) = document.parent(node) else { return };
         let (previous, next) = (document.previous_sibling(node), document.next_sibling(node));
-        (parent, previous, next, document.index_of(node), document.is_connected(parent))
+        (parent, previous, next, document.is_connected(parent))
     };
-    super::range::removing(&cx.world, node, parent, index);
+    super::range::removing(&cx.world, node, parent);
     super::traversal::removing(cx, node);
     crate::html::media::removing(cx, node);
     let removed: Vec<NodeId> = if was_connected {
@@ -336,21 +333,30 @@ pub fn set_attr(cx: &mut Cx, element: NodeId, name: &str, value: &str) {
 
 /// Changes the attribute with the same namespace and local name, or adds one.
 pub fn set_attribute(cx: &mut Cx, element: NodeId, attribute: Attribute) {
-    let namespace = attribute.namespace.clone();
-    let local = attribute.local_name().to_owned();
-    let old = self::attribute(cx, element, namespace.as_deref(), &local);
-    observer::queue_attribute_record(cx, element, &local, namespace.as_deref(), old.as_deref());
-    {
+    let (namespace, local) = (attribute.namespace.as_deref(), attribute.local_name());
+    let old = {
         let mut document = cx.world.document.borrow_mut();
-        let Some(target) = document.element_mut(element) else { return };
-        let same = |a: &&mut Attribute| a.namespace == namespace && a.local_name() == local;
-        match target.attributes.iter_mut().find(same) {
-            Some(known) => known.value.clone_from(&attribute.value),
-            None => target.attributes.push(attribute.clone()),
+        let Some(target) = document.element(element) else { return };
+        let same = |a: &Attribute| a.namespace == attribute.namespace && a.local_name() == local;
+        let known = target.attributes.iter().position(same);
+        if known.is_some_and(|known| target.attributes[known].value == attribute.value) {
+            // Only the observers care, so nothing has to be looked at again.
+            Some(attribute.value.clone())
+        } else {
+            let Some(target) = document.element_mut(element) else { return };
+            match known {
+                Some(known) => {
+                    Some(std::mem::replace(&mut target.attributes[known].value, attribute.value.clone()))
+                }
+                None => {
+                    target.attributes.push(attribute.clone());
+                    None
+                }
+            }
         }
-    }
-    let value = Some(attribute.value.as_str());
-    changed(cx, element, namespace.as_deref(), &local, old.as_deref(), value);
+    };
+    observer::queue_attribute_record(cx, element, local, namespace, old.as_deref());
+    changed(cx, element, namespace, local, old.as_deref(), Some(&attribute.value));
 }
 
 pub fn remove_attr(cx: &mut Cx, element: NodeId, name: &str) {
