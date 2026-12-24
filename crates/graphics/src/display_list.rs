@@ -1,3 +1,4 @@
+use crate::contents::Contents;
 use crate::effects::Effects;
 use crate::{Bitmap, Brush, Gradient, Surface};
 use spook_css::background::Composite;
@@ -6,7 +7,7 @@ use spook_css::filter::{BlendMode, Filter};
 use spook_css::{BorderStyle, Color};
 use spook_text::{OutlineCommand, ShapedText};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineCap {
@@ -217,6 +218,13 @@ pub enum DisplayItem {
     Pop,
 }
 
+/// Without what is in it, which can be a lot.
+impl std::fmt::Debug for DisplayItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DisplayItem")
+    }
+}
+
 impl DisplayItem {
     /// Whether this goes with a [`Self::Pop`].
     /// Nothing is drawn above and below these, except for rounding. `None` if
@@ -270,6 +278,8 @@ pub struct DisplayList {
     reaches: Vec<Option<[f32; 2]>>,
     /// Where the items are that only refer to something, once finished.
     references: Vec<u32>,
+    /// Only known once this was compared with another list.
+    contents: OnceLock<Contents>,
 }
 
 impl DisplayList {
@@ -293,6 +303,11 @@ impl DisplayList {
         };
         let places = self.items.iter().enumerate().filter(|(_, item)| is_reference(item));
         self.references = places.map(|(index, _)| index as u32).collect();
+        self.contents = OnceLock::new();
+    }
+
+    pub(crate) fn contents(&self) -> &Contents {
+        self.contents.get_or_init(|| Contents::of(&self.items))
     }
 
     pub(crate) fn references(&self) -> impl Iterator<Item = &DisplayItem> {

@@ -45,6 +45,7 @@ pub enum Input {
 }
 
 /// Lengths are in the units of the filter.
+#[derive(Debug)]
 pub enum Effect {
     /// The first input is on top.
     Blend(BlendMode),

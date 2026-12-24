@@ -1420,10 +1420,106 @@ fn pages_with_frames_reuse_what_is_drawn() {
     };
     page.scroll_to(20.0);
     assert_eq!(share(&mut page), 0.1);
-    // What is in the frame scrolls, or changes.
+    // What is in the frame scrolls, but nothing of that shows.
     assert!(wheel(&mut page, 50.0, 10.0, 15.0));
-    assert_eq!(share(&mut page), 1.0);
+    assert_eq!(share(&mut page), 0.0);
     page.evaluate("document.querySelector('iframe').contentDocument.body.style.background = 'red'").unwrap();
-    assert_eq!(share(&mut page), 1.0);
+    // 30 pixels of its 50 are in view.
+    assert!(share(&mut page) < 0.08);
     assert_eq!(pixels[..3], [255, 0, 0]);
+}
+
+#[test]
+fn frames_of_pages_that_change_are_the_same() {
+    let mut page = Page::new(300.0, 400.0);
+    let rows: String = (0..30)
+        .map(|row| {
+            format!(
+                "<section id=s{row}><p>Row {row} has <b>some</b> words</p><div class=half><i></i><i class=two></i></div>
+                <div class=clip><u></u></div></section>"
+            )
+        })
+        .collect();
+    page.load_html(
+        &format!(
+            "<style>body {{ margin: 0; font: 13px serif }} section {{ height: 61px; border-bottom: 1px solid }}
+            p {{ margin: 0 }} .half {{ opacity: .5; height: 20px }}
+            i {{ display: block; width: 40px; height: 14px; background: green }}
+            .two {{ margin: -9px 0 0 20px; background: red }}
+            .clip {{ overflow: hidden; width: 60px; height: 12px }} u {{ display: block; width: 90px; height: 30px;
+            background: linear-gradient(90deg, blue, yellow) }} .blur {{ filter: blur(3px) }} .odd {{ filter: url(#f) }}
+            nav {{ position: fixed; top: 0; right: 0; width: 80px; height: 40px; background: #0f08;
+            backdrop-filter: blur(2px) }}</style>
+            <svg width=0 height=0 style='position: absolute'><filter id=f><feOffset dx=6 dy=4 /></filter></svg>
+            <nav>Menu</nav><main id=main style='overflow: hidden'>{rows}</main>
+            <script>let row = n => document.getElementById('s' + n)</script>"
+        ),
+        None,
+    );
+    page.wait();
+    // How far to scroll, what else to change, and how much of the picture may
+    // be new.
+    let steps = [
+        (0.0, "row(1).querySelector('b').textContent = 'other'", 0.1),
+        (0.0, "row(2).style.background = 'pink'", 0.3),
+        (20.0, "row(3).querySelector('i').remove()", 0.4),
+        // Two groups become one, and the other way around.
+        (
+            0.0,
+            "row(4).querySelector('.half').innerHTML = '<div class=half><i></i></div><i class=two></i>'",
+            0.3,
+        ),
+        (0.0, "row(4).querySelector('.half').innerHTML = '<i></i><i class=two></i>'", 0.3),
+        (
+            0.0,
+            "row(4).querySelector('.half').outerHTML = '<div class=half><i></i></div><div class=half><i class=two></i></div>'",
+            0.7,
+        ),
+        (0.0, "row(3).querySelector('.clip').style.width = '80px'", 0.2),
+        (0.0, "row(3).querySelector('.clip').style.borderRadius = '6px'", 0.2),
+        (30.0, "row(5).className = 'blur'", 0.6),
+        (0.0, "row(5).querySelector('b').textContent = 'another'", 0.5),
+        (0.0, "row(5).className = 'odd'", 0.5),
+        (-10.0, "row(5).querySelector('b').textContent = 'one more'", 0.5),
+        (0.0, "row(4).style.transform = 'translate(30px, 9px)'", 0.4),
+        (0.0, "row(4).style.transform = 'rotate(3deg)'", 0.5),
+        (12.0, "row(4).querySelector('.clip').style.height = '20px'", 0.5),
+        // All that follows moves down, and more than that is below.
+        (0.0, "row(3).before('A line'); main.append('More')", 1.0),
+        (40.0, "main.append('And more')", 0.4),
+        (0.0, "row(6).after(row(4))", 1.0),
+        (0.0, "document.querySelector('nav').textContent = ''", 0.1),
+        (0.0, "document.querySelector('nav').remove()", 0.1),
+        (0.0, "document.body.style.background = 'gray'", 1.0),
+        (0.0, "", 0.0),
+    ];
+    let (width, height, scale) = (600, 800, 2.0);
+    for threads in [1, 3] {
+        let mut rasterizer = page.rasterizer().on_threads(threads);
+        let mut alone = page.rasterizer();
+        let mut old = page.scene(scale);
+        let mut pixels = vec![0; (width * height * 4) as usize];
+        rasterizer.draw(&old, &mut pixels, width, height, scale);
+        for (by, script, share) in steps {
+            if threads > 1 && script.contains("nav") {
+                continue;
+            }
+            if !script.is_empty() {
+                page.evaluate(&format!("{{ {script} }}"))
+                    .unwrap_or_else(|error| panic!("{script}: {error:?}"));
+            }
+            page.scroll_to(page.scroll() + by);
+            let new = page.scene(scale);
+            rasterizer.redraw(&old, &new, &mut pixels, width, height, scale);
+            let drawn = rasterizer.drawn() as f32 / (width * height) as f32;
+            let mut whole = vec![0; pixels.len()];
+            alone.draw(&new, &mut whole, width, height, scale);
+            // A group of one thing is rounded in another way.
+            let pairs = || pixels.iter().zip(&whole).map(|(a, b)| a.abs_diff(*b));
+            let (most, count) = (pairs().max(), pairs().filter(|by| *by > 1).count());
+            assert!(most <= Some(48) && count < 400, "{script}: {count} by up to {most:?}");
+            assert!(threads > 1 || drawn <= share, "{script}: {drawn} is new");
+            old = new;
+        }
+    }
 }

@@ -50,14 +50,18 @@ They are only there if the program around the engine asks for them, so pictures 
 
 ## What was drawn already
 
-A buffer that comes back from the window still has an earlier frame on it. If only scrolling happened since then, most of
-that frame moves by whole pixels. `graphics/src/damage.rs` walks the display list once, with where everything was and
-where it is now. What does not move just like the page is drawn again: sticky and fixed boxes, the content of boxes that
-scroll by themselves, canvases that changed and scrollbars. So is what came into view. Everything else stays.
+A buffer that comes back from the window still has an earlier frame on it. If the page scrolled since then, most of that
+frame moves by whole pixels. `graphics/src/damage.rs` finds what has to be drawn again: what came into view, what does
+not move just like the page, such as sticky and fixed boxes and the content of boxes that scroll by themselves, canvases
+that changed, and scrollbars. Everything else stays.
+
+Pages also change while they scroll, and then have a new display list. `contents.rs` gives each thing in a list a number
+for how it looks and for the groups around it. The things that both lists have in the same order stay, and the others
+are drawn again, where they were and where they are. This is exact, since what is left is drawn in the same order as
+before. The numbers are kept with the list, so each is only worked out once.
 
 Each part is drawn into a small picture of its own, so clips and layers are only as large as that part. If more than 70%
-is new, or if something moves in a way that cannot be told, the whole frame is drawn. A new display list also means a
-whole frame, so pages that change while they scroll gain nothing yet.
+is new, the whole frame is drawn.
 
 A list that is put together from several documents is kept for as long as none of them changes, so pages with frames
 inside gain as well.

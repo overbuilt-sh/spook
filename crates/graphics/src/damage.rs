@@ -1,16 +1,18 @@
-//! What has to be drawn again if a page only scrolled since the last frame.
+//! What has to be drawn again since the last frame.
 //!
-//! Most of the last frame moves by whole pixels then. The rest is what came
-//! into view, and what does not move along with the page.
+//! If a page scrolled, most of the last frame moves by whole pixels. The rest is
+//! what came into view, what does not move along with the page, and what changed.
 
 use crate::canvas::{Bounds, base_transform, contains, intersect, is_empty, shifted, union};
-use crate::{DisplayItem, Moment, Scene, filter};
+use crate::contents::{Contents, Thing, matching};
+use crate::{DisplayItem, Scene, filter};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tiny_skia::Transform;
 
 /// How high a band is that one thread draws, in pixels.
 const BAND: u32 = 128;
-/// More parts than this are drawn as one.
+/// If there are more parts than this, some are drawn as one.
 const MAX_PARTS: usize = 8;
 /// If more of the picture than this changes, all of it is drawn.
 const MOST: f32 = 0.7;
@@ -50,32 +52,203 @@ pub fn bands(parts: &[[u32; 4]], backdrops: &[Bounds]) -> Vec<[u32; 4]> {
 
 /// Where a scene filters what is behind something.
 pub fn backdrops(scene: &Scene, scale: f32) -> Vec<Bounds> {
-    let (mut parts, mut backdrops) = (Vec::new(), Vec::new());
-    if !scene.list.items.iter().any(|item| matches!(item, DisplayItem::Backdrop { .. })) {
-        return backdrops;
+    let is_backdrop = |item: &DisplayItem| matches!(item, DisplayItem::Backdrop { .. });
+    if !scene.list.items.iter().any(is_backdrop) {
+        return Vec::new();
     }
-    let mut walk =
-        Walk { scenes: [scene; 2], scale, by: [0.0; 2], parts: &mut parts, backdrops: &mut backdrops };
-    // Nothing changed, so nothing keeps this from getting to the end.
-    let _ = walk.items(&scene.list.items, [base_transform(scale, scene.scroll); 2]);
-    backdrops
+    Placed::new(scene, scale).backdrops().collect()
 }
 
-/// Where a group is, in the old picture and the new one.
+/// Where a group is.
 #[derive(Clone, Copy)]
-struct Inside {
-    transforms: [Transform; 2],
+struct Place {
+    transform: Transform,
     /// What the clips leave.
-    limits: [Bounds; 2],
-    /// Whether it moves just like the page.
-    follows: bool,
+    limit: Bounds,
     /// How much further filters around it carry a change.
     reach: f32,
+    /// Filters of several steps can carry one anywhere within this.
+    carried: Option<Bounds>,
+}
+
+/// A scene with the places of all groups.
+struct Placed<'a> {
+    scene: &'a Scene,
+    contents: &'a Contents,
+    places: Vec<Place>,
+}
+
+impl<'a> Placed<'a> {
+    fn new(scene: &'a Scene, scale: f32) -> Self {
+        let contents = scene.list.contents();
+        let mut places: Vec<Place> = Vec::with_capacity(contents.groups.len());
+        for group in &contents.groups {
+            let Some(item) = group.item else {
+                let transform = base_transform(scale, scene.scroll);
+                places.push(Place { transform, limit: EVERYTHING, reach: 0.0, carried: None });
+                continue;
+            };
+            let around = places[group.parent as usize];
+            let Place { transform, limit, reach, carried } = around;
+            places.push(match &scene.list.items[item as usize] {
+                DisplayItem::PushFixed => Place { transform: base_transform(scale, [0.0; 2]), ..around },
+                item @ (DisplayItem::PushShift(shift) | DisplayItem::PushUnshift(shift)) => {
+                    let undo = matches!(item, DisplayItem::PushUnshift(_));
+                    let transform = shifted(transform, scene.moment.shift(shift), undo);
+                    Place { transform, ..around }
+                }
+                DisplayItem::PushTransform([a, b, c, d, e, f]) => {
+                    let own = Transform::from_row(*a, *b, *c, *d, *e, *f);
+                    Place { transform: transform.pre_concat(own), ..around }
+                }
+                DisplayItem::PushClip { rect, .. } => {
+                    // Edges may be moved to whole pixels.
+                    let clip = grown(bounds_of(transform, *rect), 1.0);
+                    Place { limit: intersect(limit, clip), ..around }
+                }
+                DisplayItem::PushFilters(filters) => {
+                    let scale = transform.sx.hypot(transform.ky);
+                    Place { reach: reach + filter::reach(filters, scale), ..around }
+                }
+                DisplayItem::PushEffects(effects) => {
+                    let all = grown(bounds_of(transform, effects.bounds()), 1.0);
+                    let all = shown(all, limit, reach);
+                    Place { carried: carried.or(Some(all)), ..around }
+                }
+                _ => around,
+            });
+        }
+        Self { scene, contents, places }
+    }
+
+    fn item(&self, thing: &Thing) -> &'a DisplayItem {
+        &self.scene.list.items[thing.item as usize]
+    }
+
+    fn place(&self, thing: &Thing) -> &Place {
+        &self.places[thing.group as usize]
+    }
+
+    /// Everything that a change of something may have an effect on. `None` if
+    /// that is not known.
+    fn effect(&self, thing: &Thing) -> Option<Bounds> {
+        let place = self.place(thing);
+        if let Some(carried) = place.carried {
+            return Some(carried);
+        }
+        Some(shown(drawn(self.item(thing), place.transform)?, place.limit, place.reach))
+    }
+
+    fn backdrops(&self) -> impl Iterator<Item = Bounds> {
+        self.contents.things.iter().filter_map(|thing| match self.item(thing) {
+            DisplayItem::Backdrop { rect, .. } => Some(bounds_of(self.place(thing).transform, *rect)),
+            _ => None,
+        })
+    }
+}
+
+/// How a group compares with one of the last picture.
+#[derive(Clone, Copy)]
+struct Pair {
+    /// Whether it moved just like the page.
+    follows: bool,
+    /// Whether what clips leave did as well.
+    same_limit: bool,
+}
+
+struct Comparison<'a> {
+    old: Placed<'a>,
+    new: Placed<'a>,
+    by: [f32; 2],
+    pairs: HashMap<[u32; 2], Pair>,
+    /// Which new group an old one became, and the other way around.
+    partners: [HashMap<u32, u32>; 2],
+}
+
+impl Comparison<'_> {
+    fn pair(&mut self, groups: [u32; 2]) -> Pair {
+        if let Some(pair) = self.pairs.get(&groups) {
+            return *pair;
+        }
+        let [old, new] = groups.map(|group| group as usize);
+        let (one, other) = (self.old.contents.groups[old], self.new.contents.groups[new]);
+        let items = [
+            one.item.map(|item| &self.old.scene.list.items[item as usize]),
+            other.item.map(|item| &self.new.scene.list.items[item as usize]),
+        ];
+        let mut follows = items[1].is_none() || self.pair([one.parent, other.parent]).follows;
+        let (old, new) = (self.old.places[old], self.new.places[new]);
+        follows &= is_moved(old.transform, new.transform, self.by);
+        match items {
+            // Only the bounds of these are compared, which is not enough if
+            // they are turned.
+            [Some(DisplayItem::PushClip { rect: old, .. }), Some(DisplayItem::PushClip { rect, .. })] => {
+                follows &= old == rect || (new.transform.kx, new.transform.ky) == (0.0, 0.0);
+            }
+            // What is in two such groups looks different from what is in one.
+            [_, Some(item)] if is_picture(item) => {
+                let [forth, back] = &mut self.partners;
+                follows &= *forth.entry(groups[0]).or_insert(groups[1]) == groups[1];
+                follows &= *back.entry(groups[1]).or_insert(groups[0]) == groups[0];
+            }
+            _ => {}
+        }
+        let limit = moved(old.limit, self.by);
+        let is_near = |(old, new): (&f32, &f32)| old == new || (old - new).abs() < 0.02;
+        let pair = Pair { follows, same_limit: limit.iter().zip(&new.limit).all(is_near) };
+        self.pairs.insert(groups, pair);
+        pair
+    }
+
+    /// Whether something looks as before, apart from where the page is.
+    fn is_same(&mut self, old: &Thing, new: &Thing) -> Option<bool> {
+        let pair = self.pair([old.group, new.group]);
+        if !pair.follows {
+            return Some(false);
+        }
+        if let DisplayItem::Surface { surface, .. } = self.new.item(new) {
+            let pixels = |placed: &Placed| placed.scene.moment.pixels(surface).map(|it| Arc::as_ptr(&it));
+            if pixels(&self.old) != pixels(&self.new) {
+                return Some(false);
+            }
+        }
+        if pair.same_limit {
+            return Some(true);
+        }
+        let place = self.new.place(new);
+        if place.carried.is_some() {
+            return Some(false);
+        }
+        // Nothing is cut off, neither then nor now.
+        let all = grown(drawn(self.new.item(new), place.transform)?, place.reach + 2.0);
+        let limits = [moved(self.old.place(old).limit, self.by), place.limit];
+        Some(is_empty(all) || limits.into_iter().all(|limit| contains(limit, all)))
+    }
+}
+
+/// Whether what is inside goes together before it is drawn.
+fn is_picture(item: &DisplayItem) -> bool {
+    matches!(
+        item,
+        DisplayItem::PushOpacity(_)
+            | DisplayItem::PushBlend(_)
+            | DisplayItem::PushFilters(_)
+            | DisplayItem::PushEffects(_)
+            | DisplayItem::PushMask(_)
+            | DisplayItem::PushClipText(_)
+    )
+}
+
+fn is_moved(old: Transform, new: Transform, [x, y]: [f32; 2]) -> bool {
+    let old = old.post_translate(x, y);
+    let turns = |t: Transform| [t.sx, t.kx, t.ky, t.sy];
+    // Large numbers are not exact.
+    turns(old) == turns(new) && (old.tx - new.tx).abs().max((old.ty - new.ty).abs()) < 0.02
 }
 
 /// Returns `None` if everything has to be drawn.
 pub fn between(old: &Scene, new: &Scene, scale: f32, [width, height]: [u32; 2]) -> Option<Damage> {
-    if !Arc::ptr_eq(&old.list, &new.list) || old.background != new.background {
+    if old.background != new.background {
         return None;
     }
     let (before, after) = (base_transform(scale, old.scroll), base_transform(scale, new.scroll));
@@ -90,9 +263,36 @@ pub fn between(old: &Scene, new: &Scene, scale: f32, [width, height]: [u32; 2]) 
         [0.0, 0.0, whole[2], by[1]],
         [0.0, whole[3] + by[1], whole[2], whole[3]],
     ];
-    let mut backdrops = Vec::new();
-    let mut walk = Walk { scenes: [old, new], scale, by, parts: &mut parts, backdrops: &mut backdrops };
-    walk.items(&new.list.items, [before, after])?;
+    let mut comparison = Comparison {
+        old: Placed::new(old, scale),
+        new: Placed::new(new, scale),
+        by,
+        pairs: HashMap::new(),
+        partners: Default::default(),
+    };
+    let things = [&comparison.old.contents.things, &comparison.new.contents.things];
+    let matches = if Arc::ptr_eq(&old.list, &new.list) {
+        (0..things[0].len()).map(|index| (index, index)).collect()
+    } else {
+        matching(things[0], things[1])
+    };
+    let mut next = [0; 2];
+    for (one, other) in matches.into_iter().chain([(things[0].len(), things[1].len())]) {
+        for thing in &things[0][next[0]..one] {
+            parts.push(moved(comparison.old.effect(thing)?, by));
+        }
+        for thing in &things[1][next[1]..other] {
+            parts.push(comparison.new.effect(thing)?);
+        }
+        if let (Some(one), Some(other)) = (things[0].get(one), things[1].get(other))
+            && !comparison.is_same(one, other)?
+        {
+            parts.push(moved(comparison.old.effect(one)?, by));
+            parts.push(comparison.new.effect(other)?);
+        }
+        next = [one + 1, other + 1];
+    }
+    let backdrops: Vec<Bounds> = comparison.new.backdrops().collect();
     // These stay in place, so they are always wrong if the page moved.
     let fixed = base_transform(scale, [0.0; 2]);
     for (scene, by) in [(old, by), (new, [0.0; 2])] {
@@ -112,6 +312,16 @@ pub fn between(old: &Scene, new: &Scene, scale: f32, [width, height]: [u32; 2]) 
     });
     (area <= MOST * whole[2] * whole[3])
         .then(|| Damage { by: by.map(|along| along as i32), parts: parts.collect() })
+}
+
+fn grown([left, top, right, bottom]: Bounds, by: f32) -> Bounds {
+    [left - by, top - by, right + by, bottom + by]
+}
+
+/// What clips leave of something, and how far filters then carry that.
+fn shown(bounds: Bounds, limit: Bounds, reach: f32) -> Bounds {
+    let left = intersect(bounds, limit);
+    if is_empty(left) { NOTHING } else { grown(left, reach) }
 }
 
 fn area([left, top, right, bottom]: &Bounds) -> f32 {
@@ -148,133 +358,21 @@ fn merged(parts: Vec<Bounds>, backdrops: &[Bounds], whole: Bounds) -> Vec<Bounds
             continue;
         }
         done.push(part);
-    }
-    if done.len() > MAX_PARTS { vec![done.into_iter().fold(NOTHING, union)] } else { done }
-}
-
-struct Walk<'a> {
-    scenes: [&'a Scene; 2],
-    scale: f32,
-    by: [f32; 2],
-    parts: &'a mut Vec<Bounds>,
-    backdrops: &'a mut Vec<Bounds>,
-}
-
-impl Walk<'_> {
-    fn follows(&self, [old, new]: [Transform; 2]) -> bool {
-        let old = old.post_translate(self.by[0], self.by[1]);
-        let turns = |t: Transform| [t.sx, t.kx, t.ky, t.sy];
-        // Large numbers are not exact.
-        let is_near = (old.tx - new.tx).abs().max((old.ty - new.ty).abs()) < 0.02;
-        turns(old) == turns(new) && is_near
-    }
-
-    fn items(&mut self, items: &[DisplayItem], transforms: [Transform; 2]) -> Option<()> {
-        let limits = [EVERYTHING; 2];
-        let mut stack = vec![Inside { transforms, limits, follows: true, reach: 0.0 }];
-        // What changes in the outermost group that does not follow, and how
-        // deep that is.
-        let (mut changed, mut depth) = (NOTHING, None);
-        for item in items {
-            let inside = *stack.last()?;
-            let Inside { transforms, limits, follows, reach } = inside;
-            let next = match item {
-                DisplayItem::Pop => {
-                    stack.pop();
-                    if depth == Some(stack.len()) {
-                        self.parts.push(changed);
-                        (changed, depth) = (NOTHING, None);
-                    }
-                    continue;
-                }
-                DisplayItem::PushFixed => {
-                    let fixed = base_transform(self.scale, [0.0; 2]);
-                    Inside { transforms: [fixed; 2], ..inside }
-                }
-                DisplayItem::PushShift(shift) | DisplayItem::PushUnshift(shift) => {
-                    let undo = matches!(item, DisplayItem::PushUnshift(_));
-                    let [old, new] = self.scenes.map(|scene| scene.moment.shift(shift));
-                    let transforms = [shifted(transforms[0], old, undo), shifted(transforms[1], new, undo)];
-                    Inside { transforms, ..inside }
-                }
-                DisplayItem::PushTransform([a, b, c, d, e, f]) => {
-                    let own = Transform::from_row(*a, *b, *c, *d, *e, *f);
-                    Inside { transforms: transforms.map(|transform| transform.pre_concat(own)), ..inside }
-                }
-                DisplayItem::PushClip { rect, .. } => {
-                    let clip = |index: usize| {
-                        // Edges may be moved to whole pixels.
-                        let [left, top, right, bottom] = bounds_of(transforms[index], *rect);
-                        intersect(limits[index], [left - 1.0, top - 1.0, right + 1.0, bottom + 1.0])
-                    };
-                    Inside { limits: [clip(0), clip(1)], ..inside }
-                }
-                DisplayItem::PushFilters(filters) => {
-                    let scale = transforms[1].sx.hypot(transforms[1].ky);
-                    Inside { reach: reach + filter::reach(filters, scale), ..inside }
-                }
-                DisplayItem::PushEffects(effects) => {
-                    // These can carry anything anywhere within their bounds.
-                    if !follows {
-                        changed =
-                            self.add(changed, inside, transforms.map(|t| bounds_of(t, effects.bounds())));
-                    }
-                    Inside { reach: f32::INFINITY, ..inside }
-                }
-                item if item.is_push() => inside,
-                DisplayItem::Backdrop { rect, .. } => {
-                    self.backdrops.push(bounds_of(transforms[1], *rect));
-                    if !follows {
-                        changed = self.add(changed, inside, transforms.map(|t| bounds_of(t, *rect)));
-                    }
-                    continue;
-                }
-                item => {
-                    if !follows {
-                        let bounds = [drawn(item, transforms[0])?, drawn(item, transforms[1])?];
-                        changed = self.add(changed, inside, bounds);
-                    } else if let DisplayItem::Surface { surface, .. } = item {
-                        let pixels =
-                            |moment: &Moment| moment.pixels(surface).map(|pixels| Arc::as_ptr(&pixels));
-                        if pixels(&self.scenes[0].moment) != pixels(&self.scenes[1].moment) {
-                            if reach.is_infinite() {
-                                return None;
-                            }
-                            let bounds = [drawn(item, transforms[0])?, drawn(item, transforms[1])?];
-                            let part = self.add(NOTHING, inside, bounds);
-                            self.parts.push(part);
-                        }
-                    }
-                    continue;
-                }
+        if done.len() > MAX_PARTS {
+            // Those that waste the least go together.
+            let pairs = (1..done.len()).flat_map(|right| (0..right).map(move |left| (left, right)));
+            let waste = |(left, right): &(usize, usize)| {
+                let [left, right] = [left, right].map(|index| done[*index]);
+                area(&union(left, right)) - area(&left) - area(&right)
             };
-            let next = Inside { follows: follows && self.follows(next.transforms), ..next };
-            if follows && !next.follows {
-                // How filters with several steps spread a change is not known.
-                if next.reach.is_infinite() {
-                    return None;
-                }
-                depth = Some(stack.len());
+            let cheapest = pairs.min_by(|a, b| waste(a).total_cmp(&waste(b)));
+            if let Some((left, right)) = cheapest {
+                let right = done.swap_remove(right);
+                waiting.push(union(right, done.swap_remove(left)));
             }
-            stack.push(next);
         }
-        // Lists that are not balanced draw until their end.
-        self.parts.push(changed);
-        Some(())
     }
-
-    fn add(&self, all: Bounds, inside: Inside, [old, new]: [Bounds; 2]) -> Bounds {
-        let reach = if inside.reach.is_finite() { inside.reach } else { 0.0 };
-        let shown = |bounds: Bounds, limit: Bounds| {
-            let [left, top, right, bottom] = intersect(bounds, limit);
-            if is_empty([left, top, right, bottom]) {
-                return NOTHING;
-            }
-            [left - reach, top - reach, right + reach, bottom + reach]
-        };
-        let old = moved(shown(old, inside.limits[0]), self.by);
-        union(union(all, old), shown(new, inside.limits[1]))
-    }
+    done
 }
 
 fn bounds_of(t: Transform, [x, y, width, height]: [f32; 4]) -> Bounds {
@@ -320,6 +418,8 @@ fn drawn(item: &DisplayItem, transform: Transform) -> Option<Bounds> {
                 bounds_of(transform.pre_concat(Transform::from_row(a, b, c, d, e, f)), rect);
             return Some([left - 1.0, top - 1.0, right + 1.0, bottom + 1.0]);
         }
+        DisplayItem::Backdrop { rect, .. } => (*rect, 0.0),
+        DisplayItem::PushEffects(effects) => (effects.bounds(), 0.0),
         DisplayItem::Embedded(..) => return Some(NOTHING),
         _ => return None,
     };

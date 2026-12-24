@@ -153,6 +153,7 @@ pub fn displace(picture: &Picture, map: &Picture, scale: [f32; 2], channels: [us
 }
 
 /// <https://drafts.fxtf.org/filter-effects/#feConvolveMatrixElement>
+#[derive(Debug)]
 pub struct Convolution {
     pub size: [usize; 2],
     pub kernel: Vec<f32>,

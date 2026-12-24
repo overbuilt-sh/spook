@@ -6,6 +6,7 @@
 mod bitmap;
 mod brush;
 mod canvas;
+mod contents;
 mod damage;
 mod display_list;
 pub mod effects;
