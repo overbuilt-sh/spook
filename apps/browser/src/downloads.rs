@@ -122,21 +122,21 @@ impl Downloads {
         self.list.iter().filter(|item| ids.contains(&item.id)).collect()
     }
 
+    /// Also removes what is there of it, as its thread may wait for the server
+    /// until the browser ends.
     pub fn stop(&self, id: DownloadId) {
-        if let Some(item) = self.get(id) {
+        if let Some(item) = self.get(id).filter(|item| item.is_running()) {
+            let mut part = lock(&item.shared.part);
             item.shared.is_stopped.store(true, Ordering::Relaxed);
-        }
-    }
-
-    /// Stops all, and removes what is there of them.
-    pub fn stop_all(&self) {
-        for item in self.list.iter().filter(|item| item.is_running()) {
-            item.shared.is_stopped.store(true, Ordering::Relaxed);
-            if let Some(part) = lock(&item.shared.part).take() {
+            if let Some(part) = part.take() {
                 // It may have ended just now.
                 let _ = std::fs::remove_file(part);
             }
         }
+    }
+
+    pub fn stop_all(&self) {
+        self.list.iter().for_each(|item| self.stop(item.id));
     }
 
     /// Forgets those that ended. The files stay.
@@ -160,13 +160,19 @@ fn save(
     progress: &Progress,
 ) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(directory)?;
+    let stopped = || std::io::Error::other("it was stopped");
+    // Whoever stops it finds the file, or there is none.
+    let mut shared = lock(&progress.part);
+    if progress.is_stopped.load(Ordering::Relaxed) {
+        return Err(stopped());
+    }
     let (mut file, part) = create(directory, &format!("{name}.{PART}"))?;
-    *lock(&progress.part) = Some(part.clone());
+    *shared = Some(part.clone());
+    drop(shared);
     // Systems warn before they run what came from the internet.
     if let Err(error) = platform::mark_as_foreign(&part) {
         eprintln!("could not mark a file as downloaded: {error}");
     }
-    let stopped = || std::io::Error::other("it was stopped");
     let mut buffer = vec![0; 128 * 1024];
     let mut received = 0;
     loop {
@@ -308,6 +314,42 @@ mod tests {
         assert!(names(&directory).is_empty());
         downloads.forget(Whose::Private);
         assert_eq!(downloads.list.len(), 1);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn what_is_stopped_is_gone_even_if_the_server_is_silent() {
+        struct Silent(std::sync::mpsc::Receiver<()>);
+        impl Read for Silent {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                let _ = self.0.recv();
+                Ok(0)
+            }
+        }
+        let directory = directory("silent");
+        for is_forgotten in [false, true] {
+            let mut downloads = Downloads::default();
+            let (speaks, hears) = std::sync::mpsc::channel();
+            let (ends, ended) = std::sync::mpsc::channel();
+            let wake = Arc::new(move || _ = ends.send(()));
+            let body = download("secret", None, Silent(hears));
+            downloads.start(body, directory.clone(), Whose::Private, wake);
+            let end = Instant::now() + Duration::from_secs(10);
+            while !directory.is_dir() || names(&directory).is_empty() {
+                assert!(Instant::now() < end);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if is_forgotten {
+                downloads.forget(Whose::Private);
+            } else {
+                downloads.stop(downloads.list[0].id);
+            }
+            // The browser may end now.
+            assert!(names(&directory).is_empty(), "{is_forgotten}");
+            drop(speaks);
+            ended.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(names(&directory).is_empty(), "{is_forgotten}");
+        }
         std::fs::remove_dir_all(directory).unwrap();
     }
 

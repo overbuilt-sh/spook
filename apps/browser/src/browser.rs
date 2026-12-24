@@ -219,6 +219,7 @@ impl Shared {
         self.downloads.borrow_mut().forget(Whose::Private);
         self.private_permits.take();
         self.pages.send(Order::Permits(Whose::Private, Said::default()));
+        self.pages.send(Order::Zooms(Whose::Private, BTreeMap::new()));
     }
 
     /// Takes in news that are about no window. Gives others back.
