@@ -191,17 +191,18 @@ fn half(picture: &Pixmap) -> Option<Pixmap> {
         return None;
     }
     let mut out = Pixmap::new(width / 2, height / 2)?;
-    let row = out.width() as usize;
-    for (index, pixel) in out.pixels_mut().iter_mut().enumerate() {
-        let (x, y) = ((index % row) as u32 * 2, (index / row) as u32 * 2);
-        let block = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)].map(|(x, y)| picture.pixel(x, y));
-        let mean = |channel: fn(PremultipliedColorU8) -> u8| {
-            (block.iter().flatten().map(|p| u16::from(channel(*p))).sum::<u16>() / 4) as u8
-        };
-        let alpha = mean(PremultipliedColorU8::alpha);
-        let color = [PremultipliedColorU8::red, PremultipliedColorU8::green, PremultipliedColorU8::blue];
-        let [red, green, blue] = color.map(mean);
-        *pixel = PremultipliedColorU8::from_rgba(red, green, blue, alpha).unwrap_or(*pixel);
+    let (row, own) = (width as usize * 4, width as usize / 2 * 4);
+    let pairs = picture.data().chunks_exact(row * 2);
+    for (out, pair) in out.data_mut().chunks_exact_mut(own).zip(pairs) {
+        let (upper, lower) = pair.split_at(row);
+        let blocks = upper.as_chunks::<8>().0.iter().zip(lower.as_chunks::<8>().0);
+        for (out, (upper, lower)) in out.as_chunks_mut::<4>().0.iter_mut().zip(blocks) {
+            // Colors are never more than their alpha, and neither are their means.
+            *out = std::array::from_fn(|channel| {
+                let sum = [upper[channel], upper[channel + 4], lower[channel], lower[channel + 4]];
+                (sum.into_iter().map(u16::from).sum::<u16>() / 4) as u8
+            });
+        }
     }
     Some(out)
 }
@@ -209,6 +210,48 @@ fn half(picture: &Pixmap) -> Option<Pixmap> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How it was done one pixel after the other.
+    fn slow_half(picture: &Pixmap) -> Option<Pixmap> {
+        let (width, height) = (picture.width(), picture.height());
+        if width < 2 || height < 2 {
+            return None;
+        }
+        let mut out = Pixmap::new(width / 2, height / 2)?;
+        let row = out.width() as usize;
+        for (index, pixel) in out.pixels_mut().iter_mut().enumerate() {
+            let (x, y) = ((index % row) as u32 * 2, (index / row) as u32 * 2);
+            let block = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)].map(|(x, y)| picture.pixel(x, y));
+            let mean = |channel: fn(PremultipliedColorU8) -> u8| {
+                (block.iter().flatten().map(|p| u16::from(channel(*p))).sum::<u16>() / 4) as u8
+            };
+            let alpha = mean(PremultipliedColorU8::alpha);
+            let color = [PremultipliedColorU8::red, PremultipliedColorU8::green, PremultipliedColorU8::blue];
+            let [red, green, blue] = color.map(mean);
+            *pixel = PremultipliedColorU8::from_rgba(red, green, blue, alpha).unwrap_or(*pixel);
+        }
+        Some(out)
+    }
+
+    #[test]
+    fn halves_have_the_mean_of_four_pixels() {
+        for (width, height) in [(2, 2), (3, 5), (64, 7), (201, 90)] {
+            let mut picture = Pixmap::new(width, height).unwrap();
+            for (index, pixel) in picture.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let noise = (index as u32).wrapping_mul(2_654_435_761);
+                let alpha = (noise >> 24) as u8;
+                *pixel = [noise as u8, (noise >> 8) as u8, (noise >> 16) as u8, 255].map(|c| c.min(alpha));
+            }
+            assert_eq!(half(&picture).unwrap().data(), slow_half(&picture).unwrap().data());
+        }
+        let picture = Pixmap::new(3000, 2000).unwrap();
+        let time = |half: fn(&Pixmap) -> Option<Pixmap>| {
+            let start = std::time::Instant::now();
+            assert!(half(&picture).is_some());
+            start.elapsed()
+        };
+        println!("{:?} instead of {:?}", time(half), time(slow_half));
+    }
     use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
 
     #[test]
