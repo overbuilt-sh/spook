@@ -96,3 +96,19 @@ comparisons with each other.
 - **Doing less is not being faster.** `report.py` says "not comparable" when more than a tenth of what Helium shows has
   nothing in its place in Spook. That does not notice everything: look at the pictures in `~/bench/pictures` before you
   claim anything.
+
+## Single calls into the DOM
+
+`calls/calls.html` calls one thing at a time, from `createElement` to `getComputedStyle`, in any browser. On a Linux
+machine with `perf`:
+
+```sh
+cargo build --release -p spook-engine --example calls
+python3 benchmarks/calls/measure.py target/release/examples/calls --helium /opt/helium/helium
+```
+
+It writes a table of nanoseconds per call for each browser, without those of an empty loop, and of instructions for
+Spook. Compare builds of Spook by their instructions, as those hardly depend on what else the machine does. To see
+where they go: `perf record target/release/examples/calls benchmarks/calls/calls.html 'createElement' 300000`.
+
+A call that is cheap here can still make later work expensive: *write style, read offsetWidth* is there for that.
