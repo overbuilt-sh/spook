@@ -12,6 +12,9 @@ const MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// The most pixels of a scaled copy that is kept.
 const MAX_SCALED: u64 = 4 * 1024 * 1024;
 
+/// Pictures with more pixels than this are nearly always shown smaller.
+const LARGE: u64 = 1024 * 1024;
+
 /// A decoded picture.
 pub struct Bitmap {
     pub(crate) full: Arc<Pixmap>,
@@ -65,7 +68,12 @@ impl Bitmap {
             // The others undo themselves.
             other => other,
         };
-        Some(Self { back, ..Self::of(Pixmap::from_vec(pixels, size)?) })
+        let bitmap = Self { back, ..Self::of(Pixmap::from_vec(pixels, size)?) };
+        if u64::from(size.width()) * u64::from(size.height()) > LARGE {
+            // The first frame that shows it would have to wait for this.
+            bitmap.level(0.5);
+        }
+        Some(bitmap)
     }
 
     pub(crate) fn of(picture: Pixmap) -> Self {
@@ -253,6 +261,14 @@ mod tests {
         println!("{:?} instead of {:?}", time(half), time(slow_half));
     }
     use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+
+    #[test]
+    fn large_pictures_come_with_their_halves() {
+        for (side, is_ready) in [(1000, false), (1100, true)] {
+            let bitmap = Bitmap::decode(&Pixmap::new(side, side).unwrap().encode_png().unwrap()).unwrap();
+            assert_eq!(bitmap.halves.get().is_some(), is_ready);
+        }
+    }
 
     #[test]
     fn photos_are_turned_the_way_the_camera_says() {
