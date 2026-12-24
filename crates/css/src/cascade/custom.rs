@@ -97,7 +97,9 @@ impl Resolver<'_> {
                     Some(_) => inherited(),
                 }
             }
-            Value::Inherit | Value::Unset | Value::Revert => inherited(),
+            Value::Inherit | Value::Unset | Value::Revert | Value::RevertLayer | Value::RevertRule => {
+                inherited()
+            }
             _ => None,
         };
         self.done.insert(name.clone(), Done { tokens: tokens.clone(), cycle });
