@@ -12,7 +12,7 @@ use spook_css::writing::WritingMode;
 use spook_css::{ComputedStyle, Display, StyleMap, UnicodeBidi};
 use spook_dom::{Element, NodeId};
 use spook_graphics::{Brush, DisplayItem};
-use spook_text::{Cluster, FontMetrics, GlyphRun, OutlineCommand, ShapedText, TextShaper};
+use spook_text::{Cluster, FontMetrics, Fonts, GlyphRun, OutlineCommand, ShapedText, TextShaper};
 use std::f32::consts::FRAC_PI_2;
 use std::ops::Range;
 use std::rc::Rc;
@@ -78,24 +78,7 @@ impl Piece {
 
     /// The outlines of the letters, in units of the text element.
     pub fn outline(&self, scene: &Scene) -> Vec<OutlineCommand> {
-        transform_path(self.matrix, &self.glyphs(scene))
-    }
-
-    fn glyphs(&self, scene: &Scene) -> Vec<OutlineCommand> {
-        let mut path = Vec::new();
-        for run in &self.shaped.runs {
-            let size = self.style.font_size * run.scale;
-            for glyph in &run.glyphs {
-                let outline = scene.fonts.outline(run.face, glyph.id);
-                let matrix = match run.upright {
-                    // Seen from the line, it lies on its left side.
-                    true => [0.0, -size, size, 0.0, glyph.x, glyph.y],
-                    false => [size, 0.0, 0.0, size, glyph.x, glyph.y],
-                };
-                path.extend(outline.iter().flat_map(|outline| transform_path(matrix, outline)));
-            }
-        }
-        path
+        transform_path(self.matrix, &outlines(&self.shaped, self.style.font_size, scene.fonts))
     }
 
     /// How much space it takes along its line.
@@ -639,7 +622,7 @@ impl Reader<'_, '_> {
         cells.resize(letters.len(), none);
         let new = |letters: Range<usize>, cells: Vec<Cell>, shaped: Arc<ShapedText>| Piece {
             node: source.node,
-            metrics: fonts.metrics(&font),
+            metrics: fonts.exact_metrics(&font),
             style: style.clone(),
             width: shaped.width,
             shaped,
@@ -789,6 +772,24 @@ impl Reader<'_, '_> {
         }
         hidden.into_iter().rev().for_each(|index| _ = pieces.remove(index));
     }
+}
+
+/// The outlines of the letters of some text, which starts at the origin.
+pub fn outlines(shaped: &ShapedText, font_size: f32, fonts: &Fonts) -> Vec<OutlineCommand> {
+    let mut path = Vec::new();
+    for run in &shaped.runs {
+        let size = font_size * run.scale;
+        for glyph in &run.glyphs {
+            let outline = fonts.outline(run.face, glyph.id);
+            let matrix = match run.upright {
+                // Seen from the line, it lies on its left side.
+                true => [0.0, -size, size, 0.0, glyph.x, glyph.y],
+                false => [size, 0.0, 0.0, size, glyph.x, glyph.y],
+            };
+            path.extend(outline.iter().flat_map(|outline| transform_path(matrix, outline)));
+        }
+    }
+    path
 }
 
 /// The glyphs for part of a text, which is between two places along the line.

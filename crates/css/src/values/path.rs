@@ -257,6 +257,18 @@ pub fn absolute(segments: impl IntoIterator<Item = Segment>) -> Vec<Segment> {
     segments.into_iter().map(|segment| pen.absolute(segment)).collect()
 }
 
+/// The same path, this many times as large.
+pub fn zoomed(data: &str, by: f32) -> String {
+    let zoom = |mut segment: Segment| {
+        let is_arc = segment.command.eq_ignore_ascii_case(&b'A');
+        let numbers = segment.numbers.iter_mut().enumerate();
+        // An angle and two flags.
+        numbers.filter(|(index, _)| !is_arc || !(2..5).contains(index)).for_each(|(_, n)| *n *= by);
+        segment
+    };
+    text(&segments(data).map(zoom).collect::<Vec<_>>())
+}
+
 pub fn text(segments: &[Segment]) -> String {
     let mut out = String::new();
     for segment in segments {

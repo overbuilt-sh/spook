@@ -49,8 +49,8 @@ impl<L> Filter<L> {
     }
 }
 
-impl Filter<Length> {
-    pub fn map(&self, pixels: impl Fn(&Length) -> f32) -> Filter<f32> {
+impl<L> Filter<L> {
+    pub fn map(&self, pixels: impl Fn(&L) -> f32) -> Filter<f32> {
         match self {
             Self::Color(matrix, effect) => Filter::Color(*matrix, *effect),
             Self::Blur(deviation) => Filter::Blur(pixels(deviation)),

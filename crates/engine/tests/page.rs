@@ -125,7 +125,7 @@ fn opacity_applies_to_a_group() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(&stack("opacity:.5", "", "display:none"), None);
     // The red behind the green does not shine through.
-    assert_eq!(pixel(&mut page, 20, 20), [128, 255, 128, 255]);
+    assert_eq!(pixel(&mut page, 20, 20), [127, 255, 127, 255]);
 }
 
 #[test]

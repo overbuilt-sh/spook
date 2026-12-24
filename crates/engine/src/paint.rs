@@ -18,9 +18,10 @@ use spook_css::filter::{BlendMode, Filter, colored};
 use spook_css::hash::FastMap;
 use spook_css::image;
 use spook_css::scheme::{ColorScheme, canvas};
-use spook_css::{BorderStyle, Color, PointerEvents, Position, Viewport, WritingMode};
+use spook_css::svg::SvgProperty;
+use spook_css::{BorderStyle, Color, ComputedStyle, PointerEvents, Position, Viewport, WritingMode};
 use spook_dom::{Document, NodeId};
-use spook_graphics::{DisplayItem, DisplayList, MaskLayer, Radii, TextRun};
+use spook_graphics::{Brush, DisplayItem, DisplayList, MaskLayer, Radii, Stroke, StrokeShape, TextRun};
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Painted, Picture, Rect, Segment, TextLine};
 use spook_svg::Scene;
 use spook_text::Fonts;
@@ -244,6 +245,8 @@ struct Placed<'a> {
 enum Part {
     /// All of a fragment.
     Whole,
+    /// The whole box as well, for what is fixed to the window in it.
+    Fixed,
     Content,
     Scrolled,
     Stuck,
@@ -385,7 +388,13 @@ impl<'a> Painter<'a, '_> {
             return;
         }
         let Some(area) = cut(fragment, *x, *y) else { return };
-        around.flow = Some(self.clip(fragment, Part::Whole, around.flow, area, Default::default()));
+        let (flow, fixed) = (around.flow, around.fixed);
+        around.flow = Some(self.clip(fragment, Part::Whole, flow, area, Default::default()));
+        // Unlike other clips, these also apply to what is fixed to the window.
+        around.fixed = match fixed == flow {
+            true => around.flow,
+            false => Some(self.clip(fragment, Part::Fixed, fixed, area, Default::default())),
+        };
     }
 
     /// Makes a clip for the content of a fragment, or for all of it. The same
@@ -511,11 +520,12 @@ impl<'a> Painter<'a, '_> {
             let radii = Areas { fragment: placed.fragment, border_box }.radii(BoxArea::Border);
             self.backdrops = true;
             let own = self.list.items.len() - start;
-            let (rect, filters) = (sides(border_box), colored(filters, style.color));
+            let rect = sides(border_box);
             let mut groups = Vec::new();
-            if !usable(&filters) {
-                spook_svg::push_filters(self.scene, origin, &filters, rect, &mut groups);
+            if !usable(filters) {
+                spook_svg::push_filters(self.scene, origin, filters, style.color, rect, &mut groups);
             }
+            let filters = colored(filters, style.color);
             if usable(&filters) || !groups.is_empty() {
                 let groups = groups.into();
                 backdrop = Some(DisplayItem::Backdrop { rect, radii, filters, groups, own });
@@ -523,13 +533,12 @@ impl<'a> Painter<'a, '_> {
         }
         let groups = self.list.items.len() - start;
         let filtered = style.filters.as_ref().map_or(0, |filters| {
-            let filters = &colored(filters, style.color);
             if usable(filters) {
-                self.list.items.push(DisplayItem::PushFilters(filters.clone()));
+                self.list.items.push(DisplayItem::PushFilters(colored(filters, style.color)));
                 return 1;
             }
-            let border_box = placed.fragment.rect.translate(placed.x, placed.y);
-            spook_svg::push_filters(self.scene, origin, filters, sides(border_box), &mut self.list.items)
+            let rect = sides(placed.fragment.rect.translate(placed.x, placed.y));
+            spook_svg::push_filters(self.scene, origin, filters, style.color, rect, &mut self.list.items)
         });
         self.list.items.extend(backdrop);
         let groups = groups + filtered;
@@ -747,7 +756,7 @@ impl<'a> Painter<'a, '_> {
                     (Rect { x: 0.0, y: 0.0, width, height }, Rect { x: 0.0, y: 0.0, width, height });
                 items.push(DisplayItem::PushFixed);
             }
-            backgrounds::layer(&layer, origin, clip, self.pictures, items);
+            backgrounds::layer(&layer, source.fragment.style.scale, origin, clip, self.pictures, items);
             items.extend(
                 (0..usize::from(clipped)
                     + usize::from(layer.fixed)
@@ -788,7 +797,14 @@ impl<'a> Painter<'a, '_> {
                     let radii = areas.radii(layer.clip);
                     let clip = areas.rect(layer.clip);
                     items.push(DisplayItem::PushClip { rect: sides(clip), radii });
-                    backgrounds::layer(&layer, origin, clip, self.pictures, &mut items);
+                    backgrounds::layer(
+                        &layer,
+                        areas.fragment.style.scale,
+                        origin,
+                        clip,
+                        self.pictures,
+                        &mut items,
+                    );
                     items.push(DisplayItem::Pop);
                 }
                 MaskLayer { items, luminance, composite: layer.composite }
@@ -864,7 +880,10 @@ impl<'a> Painter<'a, '_> {
         self.use_link(around.flow);
         let items = &mut self.list.items;
         if let Some(image) = (self.pictures)(address.map_or(Picture::Element(node), Picture::Address)) {
-            let object = backgrounds::object_area(&fragment.style, image.natural_size(), content);
+            let object = {
+                let natural = image.natural_size().zoomed(fragment.style.scale);
+                backgrounds::object_area(&fragment.style, natural, content)
+            };
             let inside = object.x >= content.x
                 && object.y >= content.y
                 && object.x + object.width <= content.x + content.width
@@ -955,6 +974,7 @@ impl<'a> Painter<'a, '_> {
                 // On whole pixels, to be sharp.
                 let [x, y, width, height] = moved(caret);
                 let rect = [x.floor(), y, width, height];
+                let color = fragment.style.svg.color(SvgProperty::CaretColor, color);
                 self.list.items.push(DisplayItem::Rect { rect, radii, color });
             }
         }
@@ -1057,9 +1077,13 @@ impl<'a> Painter<'a, '_> {
                     let reach = outline.width + outline.offset;
                     // Not further in than the middle.
                     let reach = reach.max(outline.width - rect.width.min(rect.height) / 2.0);
+                    // The inner edge goes along the corners of the box.
+                    let mut radii = grow_radii(radii, [rect.width, rect.height], reach - outline.width);
+                    let round = radii.iter_mut().filter(|[x, y]| *x > 0.0 && *y > 0.0);
+                    round.flatten().for_each(|radius| *radius += outline.width);
                     let item = DisplayItem::Border {
                         rect: grow(area, reach),
-                        radii: grow_radii(radii, [rect.width, rect.height], reach),
+                        radii,
                         widths: [outline.width; 4],
                         colors: [outline.color.unwrap_or(style.color); 4],
                         styles: [outline.style; 4],
@@ -1121,25 +1145,33 @@ impl<'a> Painter<'a, '_> {
                     color: mark.background,
                 }));
                 self.text_lines(below, across, &run, None);
-                self.list.items.push(DisplayItem::Text {
+                let text = DisplayItem::Text {
                     shaped: shaped.clone(),
                     origin: [rect.x, baseline],
                     size: style.font_size,
-                    color: style.color,
+                    color: style.svg.color(SvgProperty::TextFillColor, style.color),
                     blur: None,
-                });
+                };
+                match self.text_stroke(style, &run) {
+                    None => self.list.items.push(text),
+                    Some(stroke) => {
+                        let parts = spook_svg::order(style).into_iter();
+                        let is_first = parts
+                            .take_while(|part| *part != spook_svg::Part::Fill)
+                            .any(|p| p == spook_svg::Part::Stroke);
+                        self.list.items.extend(if is_first { [stroke, text] } else { [text, stroke] });
+                    }
+                }
                 let caret = self.selected.and_then(|selected| selected.caret(fragment));
                 // On whole pixels, to be sharp.
                 let caret = caret.map(|along| [(rect.x + along).floor(), rect.y, 1.0, rect.height]);
                 let composing = self.selected.and_then(|selected| selected.composing(fragment));
                 let composing =
                     composing.map(|[from, to]| [rect.x + from, rect.y + rect.height - 1.0, to - from, 1.0]);
+                let caret = caret.map(|rect| (rect, style.svg.color(SvgProperty::CaretColor, style.color)));
+                let composing = composing.map(|rect| (rect, style.color));
                 let extra = caret.into_iter().chain(composing);
-                self.list.items.extend(extra.map(|rect| DisplayItem::Rect {
-                    rect,
-                    radii,
-                    color: style.color,
-                }));
+                self.list.items.extend(extra.map(|(rect, color)| DisplayItem::Rect { rect, radii, color }));
                 // The colors of the page may not be readable on a mark.
                 for mark in marks {
                     self.list.items.extend([
@@ -1208,6 +1240,21 @@ impl<'a> Painter<'a, '_> {
             }
             FragmentContent::OutOfFlow(_) => {}
         }
+    }
+
+    /// The lines around letters: <https://compat.spec.whatwg.org/#text-stroke>
+    fn text_stroke(&self, style: &ComputedStyle, run: &TextRun) -> Option<DisplayItem> {
+        let width = style.svg.length(SvgProperty::TextStrokeWidth, 0.0).filter(|width| *width > 0.0)?;
+        let color = style.svg.color(SvgProperty::TextStrokeColor, style.color);
+        let path = spook_svg::outlines(&run.shaped, run.size, self.scene.fonts).into();
+        let [x, y] = run.origin;
+        Some(DisplayItem::Path {
+            path,
+            transform: [1.0, 0.0, 0.0, 1.0, x, y],
+            fill: None,
+            even_odd: false,
+            stroke: Some(Stroke { brush: Brush::Color(color), shape: StrokeShape::plain(width) }),
+        })
     }
 
     /// Draws underlines and the like, or their shadow.

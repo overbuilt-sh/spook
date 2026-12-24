@@ -5,7 +5,7 @@ use super::calc::Calc;
 use super::image::{Image, from_end, offset, position};
 use super::path::{Pen, Segment};
 use super::property::{corner_radii, keyword, length, non_negative_length};
-use super::{Length, LengthPercentage};
+use super::{Length, LengthPercentage, path};
 use crate::syntax::{Cursor, Token};
 use std::fmt::Write;
 use std::rc::Rc;
@@ -121,9 +121,25 @@ fn pair<L, M>([a, b]: &[L; 2], length: impl Fn(&L) -> M) -> [M; 2] {
     [length(a), length(b)]
 }
 
-impl ClipPath<Length> {
+impl ClipPath<LengthPercentage> {
+    /// The same for a box this many times as large.
+    pub fn zoomed(&self, by: f32) -> Self {
+        let mut clip = self.map(&|length| length.zoomed(by));
+        clip.zoom_path(by);
+        clip
+    }
+
+    /// Makes only a path larger, whose lengths are not told apart.
+    pub fn zoom_path(&mut self, by: f32) {
+        if let Some(BasicShape::Path { data, .. }) = &mut self.shape {
+            *data = path::zoomed(data, by).into();
+        }
+    }
+}
+
+impl<L> ClipPath<L> {
     /// Computes the lengths in this.
-    pub fn map<M>(&self, length: &impl Fn(&Length) -> M) -> ClipPath<M> {
+    pub fn map<M>(&self, length: &impl Fn(&L) -> M) -> ClipPath<M> {
         ClipPath {
             shape: self.shape.as_ref().map(|shape| shape.map(length)),
             area: self.area,
@@ -132,8 +148,8 @@ impl ClipPath<Length> {
     }
 }
 
-impl BasicShape<Length> {
-    fn map<M>(&self, length: &impl Fn(&Length) -> M) -> BasicShape<M> {
+impl<L> BasicShape<L> {
+    fn map<M>(&self, length: &impl Fn(&L) -> M) -> BasicShape<M> {
         match self {
             Self::Inset { edges, radii } => BasicShape::Inset {
                 edges: edges.each_ref().map(length),
@@ -157,7 +173,7 @@ impl BasicShape<Length> {
             },
             Self::Path { even_odd, data } => BasicShape::Path { even_odd: *even_odd, data: data.clone() },
             Self::Shape { even_odd, commands } => {
-                let argument = |argument: &Argument<Length>| match argument {
+                let argument = |argument: &Argument<L>| match argument {
                     Argument::Across(x) => Argument::Across(length(x)),
                     Argument::Down(y) => Argument::Down(length(y)),
                     Argument::Radius(radius) => Argument::Radius(length(radius)),

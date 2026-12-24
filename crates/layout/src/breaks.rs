@@ -35,6 +35,8 @@ pub struct Breaking {
     pub groups: Groups,
     /// Whether the height follows from the content.
     pub grows: bool,
+    /// How high `max-height` lets it get.
+    pub limit: Option<f32>,
     /// Whether this is never cut.
     pub solid: bool,
     /// Whether every piece has borders and padding of its own.
@@ -266,6 +268,13 @@ impl Clones {
 
     pub fn pop(&mut self) {
         self.0.pop();
+    }
+
+    /// Does something without the last of these.
+    pub fn without_last<T>(of: &mut T, clones: fn(&mut T) -> &mut Self, act: impl FnOnce(&mut T)) {
+        let last = clones(of).0.pop();
+        act(of);
+        clones(of).0.extend(last);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -715,6 +724,8 @@ impl<'a> Planner<'a> {
             let [orphans, widows] = together(&fragment.style);
             let first = if orphans + widows <= count { orphans } else { count };
             let last = breaking.lines[first - 1].bottom;
+            // Nothing keeps lines together that do not fit in any column.
+            let last = if last > self.most() + SLACK { breaking.lines[0].bottom } else { last };
             return if first == count { last + tail(fragment, last, 0.0) } else { last };
         }
         let first = fragment.children.iter().position(|child| !is_aside(child));
@@ -848,14 +859,18 @@ impl<'a> Planner<'a> {
     fn shorten(&self, fragment: &Fragment, top: f32, plan: &mut Plan) -> f32 {
         let known = fragment.breaking.iter().flat_map(|breaking| &breaking.over);
         let whole = fragment.rect.height + known.map(|[_, by]| by).sum::<f32>();
-        let mut height = whole;
+        self.shorten_from(whole, top, plan) - fragment.rect.height
+    }
+
+    /// The same for a box that would be this high if nothing went past.
+    fn shorten_from(&self, mut height: f32, top: f32, plan: &mut Plan) -> f32 {
         plan.over.sort_by(|a, b| a[0].total_cmp(&b[0]));
         for [end, by] in &mut plan.over {
             *by = by.min(top + height - *end).max(0.0);
             height -= *by;
         }
         plan.over.retain(|[_, by]| *by > SLACK);
-        height - fragment.rect.height
+        height
     }
 
     /// Plans what happens to the content of a box that starts at `top`.
@@ -963,9 +978,27 @@ impl<'a> Planner<'a> {
             let below = breaking.map_or(0.0, |breaking| breaking.edges[1]);
             let is_free = fragment.style.min_height == Size::Auto;
             plan.growth = if is_free { new - old } else { (new - (height - below).max(old)).max(0.0) };
+            // What is left empty at the end of a column counts as well.
+            let past: f32 = plan.over.iter().map(|[_, by]| by).sum();
+            if let Some(limit) = breaking.and_then(|breaking| breaking.limit)
+                && height + plan.growth + past > limit + SLACK
+            {
+                plan.growth = self.shorten_from(limit, top, &mut plan) - height;
+            }
         } else {
             plan.growth = self.shorten(fragment, top, &mut plan);
         }
+        plan
+    }
+
+    /// The same for a child that is out of the flow. If that is relative to this
+    /// box, it goes across the borders that are repeated.
+    fn beside(&mut self, fragment: &Fragment, child: &Fragment, y: f32) -> Option<Plan> {
+        if !is_across(fragment, child) {
+            return self.inside(child, y);
+        }
+        let mut plan = None;
+        Clones::without_last(self, |planner| &mut planner.clones, |planner| plan = planner.inside(child, y));
         plan
     }
 
@@ -1140,7 +1173,7 @@ impl<'a> Planner<'a> {
             let child = &children[index];
             if is_aside(child) {
                 let dy = if is_placed(child) { 0.0 } else { shift };
-                let inner = self.inside(child, top + child.rect.y + dy);
+                let inner = self.beside(fragment, child, top + child.rect.y + dy);
                 plan.moves[index] = (dy, inner);
                 continue;
             }
@@ -1278,7 +1311,7 @@ impl<'a> Planner<'a> {
             last = Some(row);
         }
         for (index, child) in children.iter().enumerate().filter(|(_, child)| is_aside(child)) {
-            plan.moves[index] = (0.0, self.inside(child, top + child.rect.y));
+            plan.moves[index] = (0.0, self.beside(fragment, child, top + child.rect.y));
         }
         ends.align(children, &mut plan.moves);
         let last = rows.iter().map(|row| row.bottom).fold(0.0, f32::max);
@@ -1490,6 +1523,13 @@ fn is_placed(fragment: &Fragment) -> bool {
 
 fn together(style: &ComputedStyle) -> [usize; 2] {
     [style.together.orphans, style.together.widows].map(|lines| lines.clamp(1, 1 << 20) as usize)
+}
+
+/// Whether a child is positioned relative to a box that repeats its borders.
+pub fn is_across(fragment: &Fragment, child: &Fragment) -> bool {
+    fragment.breaking.as_ref().is_some_and(|breaking| breaking.clones)
+        && fragment.style.contains_absolute()
+        && child.style.position == Position::Absolute
 }
 
 /// Moves everything to where the plan says.

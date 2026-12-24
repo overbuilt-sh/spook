@@ -20,6 +20,12 @@ impl Natural {
         Self { width: Some(width), height: Some(height), ratio }
     }
 
+    /// The same picture this many times as large.
+    pub fn zoomed(self, by: f32) -> Self {
+        let zoom = |side: Option<f32>| side.map(|side| side * by);
+        Self { width: zoom(self.width), height: zoom(self.height), ratio: self.ratio }
+    }
+
     /// The same picture on its side.
     pub fn turned(self) -> Self {
         Self { width: self.height, height: self.width, ratio: self.ratio.map(|ratio| 1.0 / ratio) }
@@ -41,7 +47,8 @@ impl Natural {
         let transferred = transferred(style, proportion, basis, inset);
         let width = across(&style.width).or(transferred.width).unwrap_or_else(|| {
             let natural = self.width.or(self.height.zip(proportion).map(|(h, p)| p.across(h)));
-            let natural = natural.or(available.filter(|_| proportion.is_some())).unwrap_or(300.0);
+            let natural =
+                natural.or(available.filter(|_| proportion.is_some())).unwrap_or(300.0 * style.scale);
             natural.min(transferred.max).max(transferred.min)
         });
         width
@@ -50,8 +57,8 @@ impl Natural {
     }
 
     /// The height of the content area if no property sets it.
-    pub fn height_for(&self, width: f32, proportion: Option<Proportion>) -> f32 {
-        proportion.map_or(self.height.unwrap_or(150.0), |proportion| proportion.down(width))
+    pub fn height_for(&self, style: &ComputedStyle, width: f32, proportion: Option<Proportion>) -> f32 {
+        proportion.map_or(self.height.unwrap_or(150.0 * style.scale), |proportion| proportion.down(width))
     }
 }
 

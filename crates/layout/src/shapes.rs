@@ -14,6 +14,9 @@ pub struct Outline {
     edges: Edging,
     /// How far text stays away.
     margin: f32,
+    /// Whether this is only known to about a pixel, as with pictures. Its reach
+    /// is in whole pixels then.
+    is_rough: bool,
 }
 
 #[derive(PartialEq)]
@@ -97,7 +100,7 @@ impl Outline {
                     }
                 }
             }
-            return Some(Self { edges: Edging::Rows(rows), margin: away });
+            return Some(Self { edges: Edging::Rows(rows), margin: away, is_rough: true });
         }
         let shape = flow.shape.as_ref()?;
         let mut radii = match writing {
@@ -135,7 +138,7 @@ impl Outline {
                     let mut lines = flatten(&of_shape(shape, size)?.0);
                     lines.iter_mut().flatten().for_each(shift);
                     lines.retain(|[from, to]| from != to);
-                    return Some(Self { edges: Edging::Lines(lines), margin: away });
+                    return Some(Self { edges: Edging::Lines(lines), margin: away, is_rough: away > 0.0 });
                 }
             },
         };
@@ -146,21 +149,17 @@ impl Outline {
         if (0..2).any(|axis| points.iter().all(|point| point[axis] == points[0][axis])) {
             lines.clear();
         }
-        Some(Self { edges: Edging::Lines(lines), margin: away })
+        Some(Self { edges: Edging::Lines(lines), margin: away, is_rough: away > 0.0 })
     }
 
     /// How far left and right this reaches between two heights, if it does.
-    /// These are whole pixels, so that text next to it stays sharp.
-    pub fn reach(&self, band: [f32; 2]) -> Option<[f32; 2]> {
-        self.exact_reach(band).map(|ends| ends.map(f32::round))
-    }
-
-    fn exact_reach(&self, [top, bottom]: [f32; 2]) -> Option<[f32; 2]> {
+    pub fn reach(&self, [top, bottom]: [f32; 2]) -> Option<[f32; 2]> {
         let mut found: Option<[f32; 2]> = None;
         let mut include = |left: f32, right: f32| {
             let [start, end] = found.unwrap_or([f32::INFINITY, f32::NEG_INFINITY]);
             found = Some([start.min(left), end.max(right)]);
         };
+        let edges = [top, bottom.max(top)];
         // Being next to each other is not enough.
         let (top, bottom) = (top + 0.01, bottom.max(top + 0.03) - 0.01);
         let lines = match &self.edges {
@@ -177,7 +176,7 @@ impl Outline {
                         include(from - reach, to + reach);
                     }
                 }
-                return found;
+                return self.settled(found);
             }
         };
         let mut line = |[from, to]: [[f32; 2]; 2]| {
@@ -190,7 +189,7 @@ impl Outline {
                 _ => low[0],
             };
             let ends = match high[1] > low[1] {
-                true => [at(top.max(low[1])), at(bottom.min(high[1]))],
+                true => edges.map(|y| at(y.clamp(low[1], high[1]))),
                 false => [low[0], high[0]],
             };
             include(ends[0].min(ends[1]), ends[0].max(ends[1]));
@@ -217,7 +216,11 @@ impl Outline {
                 }
             }
         }
-        found
+        self.settled(found)
+    }
+
+    fn settled(&self, found: Option<[f32; 2]>) -> Option<[f32; 2]> {
+        found.map(|ends| if self.is_rough { ends.map(f32::round) } else { ends })
     }
 }
 

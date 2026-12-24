@@ -82,15 +82,15 @@ pub enum ObjectFit {
     ScaleDown,
 }
 
-impl Image<Length> {
+impl<L> Image<L> {
     /// Computes the lengths in this, and fills in the current color.
-    pub fn map<M>(&self, current: Color, length: &impl Fn(&Length) -> M) -> Image<M> {
+    pub fn map<M>(&self, current: Color, length: &impl Fn(&L) -> M) -> Image<M> {
         let gradient = match self {
             Self::None => return Image::None,
             Self::Url(address) => return Image::Url(address.clone()),
             Self::Gradient(gradient) => gradient,
         };
-        let pair = |[x, y]: &[Length; 2]| [length(x), length(y)];
+        let pair = |[x, y]: &[L; 2]| [length(x), length(y)];
         let shape = match &gradient.shape {
             Shape::Linear(angle) => Shape::Linear(*angle),
             Shape::Corner(corner) => Shape::Corner(*corner),
@@ -107,7 +107,7 @@ impl Image<Length> {
             },
             Shape::Conic { from, at } => Shape::Conic { from: *from, at: pair(at) },
         };
-        let stop = |stop: &Stop<Length>| Stop {
+        let stop = |stop: &Stop<L>| Stop {
             color: if stop.color == StopColor::Current {
                 StopColor::Color(current.into())
             } else {

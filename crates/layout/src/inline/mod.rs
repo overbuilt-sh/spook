@@ -895,7 +895,12 @@ impl Layout<'_> {
             LineHeight::Number(n) => n * style.font_size,
             LineHeight::Px(px) => px,
         };
-        let above = metrics.ascent + (height - content) / 2.0;
+        let mut half = (height - content) / 2.0;
+        if metrics.ascent.fract() == 0.0 {
+            // Text stays at whole pixels, as in other browsers.
+            half = half.floor();
+        }
+        let above = metrics.ascent + half;
         Extent { metrics, above, below: height - above }
     }
 

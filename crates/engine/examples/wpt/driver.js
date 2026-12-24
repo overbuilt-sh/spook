@@ -63,7 +63,7 @@
       event.stopImmediatePropagation();
       const complete = { type: "testdriver-complete", id };
       try {
-        complete.answer = await COOKIES[action](...values);
+        complete.answer = await EVERYWHERE[action](...values);
       } catch (error) {
         complete.error = String(error);
       }
@@ -178,13 +178,28 @@
   }
 
   /** What works from windows of other origins too. */
-  const COOKIES = {
+  const EVERYWHERE = {
+    set_permission: ({ descriptor, state }) => {
+      if (helper) return ask("set_permission", { descriptor, state });
+      return shared.add(() => ["permit", 0, descriptor.name, state]);
+    },
+    set_geolocation_override: ({ coordinates, error }) => {
+      if (helper) return ask("set_geolocation_override", { coordinates, error });
+      const { latitude, longitude, accuracy = 1, altitude, altitudeAccuracy, heading, speed } = coordinates ?? {};
+      const fields = [latitude, longitude, accuracy, altitude, altitudeAccuracy, heading, speed];
+      const kind = coordinates ? "place" : error ? "noPlace" : "anyPlace";
+      return shared.add(() => [kind, 0, ...(coordinates ? fields : [])]);
+    },
     get_all_cookies: () => helper ? ask("get_all_cookies") : shared.add(() => ["cookies", 0]),
-    get_named_cookie: async name => (await COOKIES.get_all_cookies()).find(cookie => cookie.name === name),
+    get_named_cookie: async name => (await EVERYWHERE.get_all_cookies()).find(cookie => cookie.name === name),
     delete_all_cookies: () => helper ? ask("delete_all_cookies") : shared.add(() => ["deleteCookies", 0]),
   };
 
   const wait = time => new Promise(resolve => setTimeout(resolve, time));
+
+  const { bidi } = window.test_driver_internal;
+  if (bidi?.permissions) bidi.permissions.set_permission = EVERYWHERE.set_permission;
+  if (bidi?.emulation) bidi.emulation.set_geolocation_override = EVERYWHERE.set_geolocation_override;
 
   Object.assign(window.test_driver_internal, {
     in_automation: true,
@@ -226,7 +241,7 @@
     },
 
     set_test_context: use,
-    ...COOKIES,
+    ...EVERYWHERE,
 
     async action_sequence(sources, context = null) {
       const view = context ?? window;

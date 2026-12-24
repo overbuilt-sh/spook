@@ -104,6 +104,10 @@ impl Host for Surroundings<'_> {
         self.instances.get(self, user, target, parent)
     }
 
+    fn window(&self) -> [f32; 2] {
+        self.styles.window()
+    }
+
     fn highlights(&self) -> Option<&Highlights> {
         self.highlights.as_deref()
     }
@@ -137,7 +141,7 @@ impl Host for Surroundings<'_> {
 
     fn draw_layer(&self, layer: &Layer, origin: Area, clip: Area, out: &mut Vec<DisplayItem>) -> bool {
         let [origin, clip] = [origin, clip].map(|[x, y, width, height]| Rect { x, y, width, height });
-        backgrounds::layer(layer, origin, clip, self.pictures, out);
+        backgrounds::layer(layer, 1.0, origin, clip, self.pictures, out);
         match layer.image {
             spook_css::image::Image::Url(address) => (self.pictures)(Picture::Address(address)).is_some(),
             _ => true,
@@ -450,7 +454,20 @@ impl Vector {
             return;
         }
         self.is_shown.set(true);
-        let index = self.style([300.0, 150.0]);
+        let size = [300.0, 150.0];
+        let mut index = self.style(size);
+        let target = fragment.and_then(|id| {
+            let styled = &self.styled.borrow()[index];
+            // Few have rules for it, and all others can keep their styles.
+            let target = |scene: &Scene| scene.target(self.root, &format!("#{id}"));
+            styled.styles.uses_target().then(|| self.with_scene(styled, None, target))
+        });
+        let known = self.document.borrow().interaction();
+        if let Some(target) = target.filter(|target| known.target != *target) {
+            self.document.borrow_mut().set_interaction(Interaction { target, ..known });
+            self.styled.borrow_mut().clear();
+            index = self.style(size);
+        }
         self.with_scene(&self.styled.borrow()[index], Some(outer), |scene| {
             let node = match fragment {
                 Some(id) => scene.target(self.root, &format!("#{id}")),
@@ -587,10 +604,11 @@ impl Vector {
         });
         let inner = inner.unwrap_or(IDENTITY);
         let style = styles.get(&self.root);
-        let filters = style.and_then(|style| style.filters.as_ref());
+        let filters = style.and_then(|style| Some((style.filters.as_ref()?, style.color)));
         let pushed = self.with_scene(&all[index], None, |scene| {
-            let pushed =
-                filters.map_or(0, |filters| spook_svg::push_filters(scene, self.root, filters, rect, out));
+            let pushed = filters.map_or(0, |(filters, color)| {
+                spook_svg::push_filters(scene, self.root, filters, color, rect, out)
+            });
             spook_svg::draw(scene, self.root, [0.0, 0.0, across, down], [outer, inner], out);
             pushed
         });

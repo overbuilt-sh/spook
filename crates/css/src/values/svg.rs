@@ -34,6 +34,11 @@ pub enum SvgProperty {
     ShapeRendering,
     TextRendering,
     ImageRendering,
+    /// These are for text outside of SVG.
+    TextFillColor,
+    TextStrokeWidth,
+    TextStrokeColor,
+    CaretColor,
     // Not inherited.
     X,
     Y,
@@ -70,6 +75,10 @@ enum Grammar {
         plain: bool,
         words: &'static [&'static str],
     },
+    /// The width of a line, as borders have.
+    Line,
+    /// A color for the caret and maybe one for the letter in it.
+    Caret,
     Dashes,
     Url,
     Order,
@@ -93,7 +102,7 @@ const PLACE: Grammar = Grammar::Length { negative: true, plain: false, words: &[
 const RADIUS: Grammar = Grammar::Length { negative: false, plain: false, words: &["auto"] };
 
 /// By name, with what it is at first.
-const PROPERTIES: [(SvgProperty, &str, Grammar, &str); 40] = [
+const PROPERTIES: [(SvgProperty, &str, Grammar, &str); 44] = [
     (P::Fill, "fill", Grammar::Paint, "rgb(0, 0, 0)"),
     (P::FillOpacity, "fill-opacity", Grammar::Opacity, "1"),
     (P::FillRule, "fill-rule", Grammar::Words(&["nonzero", "evenodd"]), "nonzero"),
@@ -155,6 +164,10 @@ const PROPERTIES: [(SvgProperty, &str, Grammar, &str); 40] = [
         ]),
         "auto",
     ),
+    (P::TextFillColor, "-webkit-text-fill-color", Grammar::Color, "currentcolor"),
+    (P::TextStrokeWidth, "-webkit-text-stroke-width", Grammar::Line, "0px"),
+    (P::TextStrokeColor, "-webkit-text-stroke-color", Grammar::Color, "currentcolor"),
+    (P::CaretColor, "caret-color", Grammar::Caret, "auto"),
     (P::X, "x", PLACE, "0px"),
     (P::Y, "y", PLACE, "0px"),
     (P::Cx, "cx", PLACE, "0px"),
@@ -243,6 +256,7 @@ pub enum SvgValue<L> {
     Length(L),
     Lengths(Rc<[L]>),
     Color(SvgColor),
+    Colors([SvgColor; 2]),
     /// An element to paint with, and what to use without it.
     Server(Rc<str>, Option<SvgColor>),
     Url(Rc<str>),
@@ -286,7 +300,7 @@ fn paint(cursor: &mut Cursor) -> Option<SvgColor> {
     keyword(cursor, &words).or_else(|| plain_color(cursor))
 }
 
-fn plain_color(cursor: &mut Cursor) -> Option<SvgColor> {
+pub(super) fn plain_color(cursor: &mut Cursor) -> Option<SvgColor> {
     Some(match color(cursor)? {
         Value::Color(color) => SvgColor::Color(color),
         Value::MixedColor(tokens) => SvgColor::Mixed(tokens),
@@ -346,6 +360,21 @@ pub(super) fn value(mut cursor: Cursor, property: SvgProperty) -> Option<SvgValu
                 SvgValue::Length(length)
             }
         }
+        Grammar::Caret => match word(&mut cursor, &["auto"]) {
+            Some(auto) => auto,
+            None => {
+                let first = plain_color(&mut cursor)?;
+                cursor.skip_whitespace();
+                match cursor.is_empty() || word(&mut cursor, &["auto"]).is_some() {
+                    true => SvgValue::Color(first),
+                    false => SvgValue::Colors([first, plain_color(&mut cursor)?]),
+                }
+            }
+        },
+        Grammar::Line => match super::property::border_width(&mut cursor)? {
+            Value::Length(width) => SvgValue::Length(width),
+            _ => return None,
+        },
         Grammar::Dashes => return dashes(cursor),
         Grammar::Order => SvgValue::Word(order(&mut cursor)?),
         Grammar::Path => return path(cursor),
@@ -446,6 +475,7 @@ impl SvgValue<Length> {
             Self::Length(written) => SvgValue::Length(length(written)),
             Self::Lengths(list) => SvgValue::Lengths(list.iter().map(length).collect()),
             Self::Color(own) => SvgValue::Color(color(own)),
+            Self::Colors(both) => SvgValue::Colors(both.each_ref().map(color)),
             Self::Server(address, other) => SvgValue::Server(address.clone(), other.as_ref().map(color)),
             Self::Url(address) => SvgValue::Url(address.clone()),
             Self::Path { even_odd, data } => SvgValue::Path { even_odd: *even_odd, data: data.clone() },
@@ -467,6 +497,19 @@ impl SvgStyle {
     /// What children start with.
     pub(crate) fn inherit(&self) -> Self {
         Self { inherited: self.inherited.clone(), own: None }
+    }
+
+    /// Changes all lengths.
+    pub(crate) fn zoom(&mut self, length: &impl Fn(&LengthPercentage) -> LengthPercentage) {
+        for list in [&mut self.inherited, &mut self.own].into_iter().flatten() {
+            for (_, value) in Rc::make_mut(list) {
+                match value {
+                    SvgValue::Length(own) => *own = length(own),
+                    SvgValue::Lengths(all) => *all = all.iter().map(length).collect(),
+                    _ => {}
+                }
+            }
+        }
     }
 
     pub fn get(&self, property: SvgProperty) -> Option<&SvgValue<LengthPercentage>> {
@@ -521,9 +564,15 @@ impl SvgStyle {
 
     /// The color of a property that is always one.
     pub fn color(&self, property: SvgProperty, current: Color) -> Color {
-        let initial = if property == P::LightingColor { Color::WHITE } else { Color::BLACK };
+        let initial = match property {
+            P::LightingColor => Color::WHITE,
+            P::TextFillColor | P::TextStrokeColor | P::CaretColor => current,
+            _ => Color::BLACK,
+        };
         match self.get(property) {
-            Some(SvgValue::Color(color)) => color.resolve(current).unwrap_or(initial),
+            Some(SvgValue::Color(color) | SvgValue::Colors([color, _])) => {
+                color.resolve(current).unwrap_or(initial)
+            }
             _ => initial,
         }
     }
@@ -537,12 +586,15 @@ impl SvgStyle {
             other => (write.color)(other.resolve(write.current).unwrap_or(Color::BLACK)),
         };
         match self.get(property) {
+            None if property.initial() == "currentcolor" => (write.color)(write.current),
+            None | Some(SvgValue::Word(_)) if property == P::CaretColor => (write.color)(write.current),
             None => property.initial().to_owned(),
             Some(SvgValue::Word(word)) => (*word).to_owned(),
             Some(SvgValue::Number(n)) => (write.number)(*n),
             Some(SvgValue::Length(length)) => (write.length)(length),
             Some(SvgValue::Lengths(list)) => list.iter().map(write.length).collect::<Vec<_>>().join(", "),
             Some(SvgValue::Color(own)) => color(own),
+            Some(SvgValue::Colors([first, second])) => format!("{} {}", color(first), color(second)),
             Some(SvgValue::Server(address, None)) => format!("url({})", (write.string)(address)),
             Some(SvgValue::Server(address, Some(other))) => {
                 format!("url({}) {}", (write.string)(address), color(other))

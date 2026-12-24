@@ -207,15 +207,22 @@ impl Overlay {
             }
             let adds = |end: &End| !matches!(end, End::Frame(_, Composite::Replace));
             let under = ends.iter().any(adds).then(|| style.clone());
+            let zoom = style.scale;
+            // A frame can be for another zoom.
+            let fitted = |frame: &Rc<ComputedStyle>| match frame.scale == zoom {
+                true => frame.clone(),
+                false => Rc::new(frame.zoomed(zoom / frame.scale)),
+            };
             let value = |end: &End| {
                 let (mut value, how) = match (end, &under) {
-                    (End::Frame(frame, Composite::Replace), _) => (frame.clone(), None),
-                    (End::Frame(frame, Composite::Add), _) => (frame.clone(), Some(How::Add)),
-                    (End::Frame(frame, Composite::Accumulate), _) => (frame.clone(), Some(How::Accumulate)),
+                    (End::Frame(frame, Composite::Replace), _) => (fitted(frame), None),
+                    (End::Frame(frame, Composite::Add), _) => (fitted(frame), Some(How::Add)),
+                    (End::Frame(frame, Composite::Accumulate), _) => (fitted(frame), Some(How::Accumulate)),
                     (End::Under, Some(under)) => return Rc::new(under.clone()),
                     (End::Under, None) => return Rc::default(),
                 };
                 if let Some((last, count)) = before {
+                    let last = &fitted(last);
                     // Beyond some number nothing sensible is left.
                     for _ in 0..(*count).min(1000) {
                         let mut sum = (*value).clone();

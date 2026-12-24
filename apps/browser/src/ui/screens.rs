@@ -55,7 +55,7 @@ const NOTICE: &str = "\
 fn notice(theme: Theme, [title, text, button, detail]: [&str; 4], is_down: bool) -> String {
     format!(
         "{}<div class=notice><div class=sign>{}</div><h1>{title}</h1><p>{text}</p>\
-         <div class='button main{}' id=retry>{button}</div><div class=detail>{detail}</div></div>",
+         <div class='button main{}' id=retry role=button>{button}</div><div class=detail>{detail}</div></div>",
         theme.head(NOTICE),
         icon(icons::WARNING),
         if is_down { " down" } else { "" },

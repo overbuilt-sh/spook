@@ -148,6 +148,7 @@ pub enum Longhand {
     Inset(u8),
     Position,
     ZIndex,
+    Zoom,
     Clip,
     Opacity,
     BoxShadow,
@@ -462,6 +463,24 @@ pub fn placed_name(name: &str, writing: WritingMode, rtl: bool) -> Cow<'_, str> 
     found.map_or(straight, Cow::Owned)
 }
 
+/// How the properties start that also have a name with `-webkit-`:
+/// <https://compat.spec.whatwg.org/#css-simple-aliases>
+const SAME_WITH_PREFIX: [&str; 13] = [
+    "mask",
+    "animation",
+    "transition",
+    "flex",
+    "border-",
+    "box-shadow",
+    "box-sizing",
+    "align-",
+    "justify-content",
+    "order",
+    "background-",
+    "perspective",
+    "transform",
+];
+
 const GRID_TEMPLATE: [Longhand; 3] =
     [Longhand::GridTemplateRows, Longhand::GridTemplateColumns, Longhand::GridTemplateAreas];
 const GRID_AUTO: [Longhand; 3] = [Longhand::GridAutoRows, Longhand::GridAutoColumns, Longhand::GridAutoFlow];
@@ -485,7 +504,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
     }
     let name = &*physical(&name.to_ascii_lowercase()).into_owned();
     let is_old = name == "-webkit-mask-composite";
-    let is_same = |name: &&str| ["mask", "animation", "transition"].iter().any(|own| name.starts_with(own));
+    let is_same = |name: &&str| SAME_WITH_PREFIX.iter().any(|own| name.starts_with(own));
     let name = name.strip_prefix("-webkit-").filter(is_same).unwrap_or(name);
     let Some(targets) = longhands(name) else { return };
     if has_references(cursor.tokens()) {
@@ -565,6 +584,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "animation" => motion::animation(cursor),
         "transition" => motion::transition(cursor),
         "outline" | "column-rule" => border(cursor, &targets),
+        "-webkit-text-stroke" => text_stroke(cursor, &targets),
         "columns" | "-webkit-columns" => {
             columns::columns(cursor).map(|values| targets.into_iter().zip(values).collect())
         }
@@ -580,6 +600,27 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         _ => scroll::shorthand(name, cursor)
             .unwrap_or_else(|| single(cursor, targets[0]).map(|value| vec![(targets[0], value)])),
     };
+    if parsed.is_none()
+        && cursor.tokens().iter().any(|t| matches!(t, Token::Function(name) if name == "sign"))
+    {
+        let mut all = Vec::new();
+        parse_property(name, Cursor::new(&[Token::Percentage(1.0)]), important, &mut all);
+        let takes_parts = !std::mem::take(&mut all).is_empty();
+        if calc::has_loose_sign(cursor.tokens(), !takes_parts) {
+            return;
+        }
+        if let Some(tokens) = calc::with_signs(cursor.tokens(), &|_| 1.0)
+            && tokens != cursor.tokens()
+        {
+            parse_property(name, Cursor::new(&tokens), important, &mut all);
+        }
+        if !all.is_empty() {
+            let unparsed = Rc::new(Unparsed::new(name, cursor));
+            let targets = longhands(name).into_iter().flatten();
+            targets.for_each(|t| push(t, Value::Unparsed(unparsed.clone())));
+        }
+        return;
+    }
     for (property, value) in parsed.into_iter().flatten() {
         push(property, value);
     }
@@ -867,6 +908,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "position" => vec![Longhand::Position],
         "clip" => vec![Longhand::Clip],
         "z-index" => vec![Longhand::ZIndex],
+        "zoom" => vec![Longhand::Zoom],
         "opacity" => vec![Longhand::Opacity],
         "box-shadow" => vec![Longhand::BoxShadow],
         "text-shadow" => vec![Longhand::TextShadow],
@@ -965,6 +1007,9 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "bottom" => vec![Longhand::Inset(2)],
         "left" => vec![Longhand::Inset(3)],
         "marker" => SvgProperty::MARKERS.map(Longhand::Svg).to_vec(),
+        "-webkit-text-stroke" => {
+            vec![Longhand::Svg(SvgProperty::TextStrokeWidth), Longhand::Svg(SvgProperty::TextStrokeColor)]
+        }
         _ if let Some(property) = SvgProperty::from_name(name) => vec![Longhand::Svg(property)],
         _ if let Some(parts) = scroll::longhands(name) => parts.into_iter().map(Longhand::Scroll).collect(),
         _ => {
@@ -1113,6 +1158,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::ZIndex => {
             keyword(&mut cursor, &[("auto", Value::Auto)]).or_else(|| integer(&mut cursor))?
         }
+        Longhand::Zoom => zoom(&mut cursor)?,
         Longhand::Clip => keyword(&mut cursor, &[("auto", Value::Auto)]).or_else(|| clip(&mut cursor))?,
         Longhand::Opacity => Value::Number(calc::share(&mut cursor)?),
         Longhand::ColorScheme => Value::ColorScheme(ColorScheme::parse(&mut cursor)?),
@@ -1659,6 +1705,20 @@ pub(super) fn number(cursor: &mut Cursor) -> Option<f32> {
     calc::parse_number(cursor)
 }
 
+/// <https://drafts.csswg.org/css-viewport/#zoom-property>
+fn zoom(cursor: &mut Cursor) -> Option<Value> {
+    if let Some(normal) = keyword(cursor, &[("normal", Value::Number(1.0))]) {
+        return Some(normal);
+    }
+    let is_plain = matches!(cursor.peek(), Some(Token::Number(_) | Token::Percentage(_)));
+    let zoom = calc::share(cursor)?;
+    if is_plain && zoom < 0.0 {
+        return None;
+    }
+    // Pages use zero for what they do not want to zoom.
+    Some(Value::Number(if zoom > 0.0 { zoom } else { 1.0 }))
+}
+
 fn flex_direction(cursor: &mut Cursor) -> Option<Value> {
     let direction = |column, reverse| Value::FlexDirection { column, reverse };
     keyword(
@@ -1979,7 +2039,7 @@ fn display(mut cursor: Cursor) -> Option<Value> {
     }))
 }
 
-fn border_width(cursor: &mut Cursor) -> Option<Value> {
+pub(super) fn border_width(cursor: &mut Cursor) -> Option<Value> {
     let px = |n| Value::Length(Length::Px(n));
     if matches!(cursor.peek(), Some(Token::Percentage(_))) {
         return None;
@@ -2086,6 +2146,24 @@ fn border(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
         _ => line_color.clone(),
     };
     Some(targets.iter().map(|t| (*t, pick(t).unwrap_or(Value::Initial))).collect())
+}
+
+fn text_stroke(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
+    let (mut width, mut line_color) = (None, None);
+    while !cursor.is_empty() || width.is_none() && line_color.is_none() {
+        if width.is_none()
+            && let Some(Value::Length(length)) = border_width(&mut cursor)
+        {
+            width = Some(SvgValue::Length(length));
+        } else if line_color.is_none() {
+            line_color = Some(SvgValue::Color(svg::plain_color(&mut cursor)?));
+        } else {
+            return None;
+        }
+        cursor.skip_whitespace();
+    }
+    let values = [width, line_color].map(|value| value.map_or(Value::Initial, Value::Svg));
+    Some(targets.iter().copied().zip(values).collect())
 }
 
 const SYNTHESIS: [Synthesis; 3] = [Synthesis::Weight, Synthesis::Style, Synthesis::SmallCaps];

@@ -12,6 +12,7 @@ mod mix;
 mod pages;
 mod presentation;
 mod styles;
+mod zoom;
 
 pub use computed::{ComputedStyle, Edges, FontRequest, FontUnits, Outline, Parts, TableStyle};
 pub use counters::CounterStyles;

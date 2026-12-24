@@ -292,6 +292,9 @@ impl Animations {
             }
             return;
         }
+        // Another zoom alone does not start any.
+        let (before, after) = (before.map(ComputedStyle::without_zoom), &after.without_zoom());
+        let before = before.as_ref();
         let mut probe = Probe((**after).clone());
         // Those that go on, turn around or end.
         let mut known = Vec::new();

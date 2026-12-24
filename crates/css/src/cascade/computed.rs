@@ -4,6 +4,7 @@ use super::effects::Overlay;
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
 use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
+use crate::values::calc::with_signs;
 use crate::values::clamp::{Continue, LineClamp};
 use crate::values::columns::{Breaks, ColumnStyle, TogetherLines};
 use crate::values::contain::{Containment, ContentVisibility};
@@ -22,13 +23,13 @@ use crate::values::scroll::{ScrollPart, ScrollStyle, ScrollValue};
 use crate::values::shape::{ClipPath, FlowShape};
 use crate::values::svg::SvgStyle;
 use crate::values::text::TabSize;
-use crate::values::transform::TransformStyle;
+use crate::values::transform::{Transform, TransformStyle};
 use crate::values::writing::Orientation;
 use crate::values::{
     AspectRatio, BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle,
     FontUnit, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor, Overflow,
-    PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, UserSelect, Value, VerticalAlign,
-    WhiteSpace, WritingMode, parse_property, placed_name,
+    PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, Unparsed, UserSelect, Value,
+    VerticalAlign, WhiteSpace, WritingMode, parse_property, placed_name,
 };
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -130,9 +131,17 @@ pub struct ComputedStyle {
     /// The colors of the thumb and the track of scrollbars, if not the usual.
     pub scrollbar_color: Option<Rc<[Color; 2]>>,
     pub(crate) custom: CustomProperties,
+    /// How much larger the lengths here are than they were written.
+    pub scale: f32,
+    /// How much larger all of this is drawn on top of that, in SVG.
+    pub outer_scale: f32,
+    /// Whether this is of the outermost element.
+    pub is_root: bool,
     /// Only some of these are inherited.
     pub svg: SvgStyle,
     // Not inherited.
+    /// The element's own `zoom`.
+    pub zoom: f32,
     /// Whether a control looks like the system's.
     pub appearance: bool,
     pub display: Display,
@@ -354,7 +363,11 @@ impl Default for ComputedStyle {
             text_shadows: None,
             scrollbar_color: None,
             custom,
+            scale: 1.0,
+            outer_scale: 1.0,
+            is_root: false,
             svg: SvgStyle::default(),
+            zoom: 1.0,
             display: Display::Inline,
             blockifies: false,
             is_item: false,
@@ -460,6 +473,8 @@ struct Context<'a> {
     line_height: LineHeight,
     units: FontUnits<'a>,
     root_font_size: f32,
+    /// How much larger lengths get.
+    zoom: f32,
     /// `None` for the root element itself.
     root: Option<&'a ComputedStyle>,
     viewport: Viewport,
@@ -467,27 +482,42 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
+    /// What is left of a declaration that waited for the size of units.
+    fn signed(&self, unparsed: &Unparsed, property: Longhand, font_size: f32) -> Value {
+        let result = |length: &Length| self.length(length, font_size).resolve(1.0);
+        let mut longhands = Vec::new();
+        if let Some(tokens) = with_signs(&unparsed.tokens, &result) {
+            parse_property(&unparsed.property, Cursor::new(&tokens), false, &mut longhands);
+        }
+        let is_known = |d: &Declaration| d.property == property && !matches!(d.value, Value::Unparsed(_));
+        longhands.into_iter().rev().find(is_known).map_or(Value::Unset, |known| known.value)
+    }
+
     fn font_unit(&self, unit: FontUnit, font: &FontRequest, line: LineHeight) -> f32 {
         match (unit, line) {
             (FontUnit::Line, LineHeight::Number(n)) => n * font.size,
             (FontUnit::Line, LineHeight::Px(height)) => height,
             _ => {
-                let font = FontRequest { letter_spacing: 0.0, word_spacing: 0.0, ..font.clone() };
-                (self.units)(&font, unit)
+                let mut font = FontRequest { letter_spacing: 0.0, word_spacing: 0.0, ..font.clone() };
+                // Fonts round some of these, so that the zoom comes last.
+                font.size /= self.zoom;
+                (self.units)(&font, unit) * self.zoom
             }
         }
     }
 
     /// Resolves everything but percentages.
     fn length(&self, length: &Length, font_size: f32) -> LengthPercentage {
-        let Viewport { width, height, .. } = self.viewport;
+        let [width, height] = [self.viewport.width, self.viewport.height].map(|side| side * self.zoom);
         LengthPercentage::Px(match *length {
-            Length::Px(n) => n,
+            Length::Px(n) => n * self.zoom,
             Length::Em(n) => n * font_size,
             Length::Rem(n) => n * self.root_font_size,
             Length::Font(n, unit) => n * self.font_unit(unit, &self.font, self.line_height),
             Length::RootFont(n, unit) => match self.root {
-                Some(root) => n * self.font_unit(unit, &root.font(), root.line_height),
+                Some(root) => {
+                    n * self.font_unit(unit, &root.font(), root.line_height) / root.scale * self.zoom
+                }
                 None => n * self.font_unit(unit, &self.font, self.line_height),
             },
             Length::Vw(n) => n * width / 100.0,
@@ -511,6 +541,12 @@ impl Context<'_> {
             }
         })
     }
+}
+
+fn initial_columns(zoom: f32) -> ColumnStyle {
+    let mut columns = ColumnStyle::default();
+    columns.rule.width *= zoom;
+    columns
 }
 
 impl ComputedStyle {
@@ -551,6 +587,8 @@ impl ComputedStyle {
             text_shadows: parent.text_shadows.clone(),
             scrollbar_color: parent.scrollbar_color.clone(),
             custom: parent.custom.clone(),
+            scale: parent.scale,
+            outer_scale: parent.outer_scale,
             svg: parent.svg.inherit(),
             ..Self::default()
         }
@@ -628,8 +666,57 @@ impl ComputedStyle {
                 _ => {}
             }
         }
+        let zoomed;
+        let mut parent = parent;
+        let root_font_size = root.map_or(16.0, |root| root.font_size / root.scale);
+        let mut copies_zoom = false;
+        if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::Zoom) {
+            let resolved = substitutions.resolve(winner, &style.custom, false);
+            let signed;
+            let mut value = &resolved.value;
+            if let Value::Unparsed(unparsed) = value {
+                // Known gap: the own size of the font is not known yet.
+                let context = Context {
+                    parent,
+                    font: parent.font(),
+                    line_height: parent.line_height,
+                    units,
+                    root_font_size: root_font_size * parent.scale,
+                    zoom: parent.scale,
+                    root,
+                    viewport,
+                    is_vertical: parent.writing.is_vertical(),
+                };
+                signed = context.signed(unparsed, Longhand::Zoom, parent.font_size);
+                value = &signed;
+            }
+            style.zoom = match value {
+                Value::Number(zoom) => *zoom,
+                Value::Inherit => {
+                    copies_zoom = true;
+                    parent.zoom
+                }
+                _ => 1.0,
+            };
+        }
+        if let Some(overlay) = overlay {
+            overlay.apply(&mut style, |property| property == Longhand::Zoom);
+        }
+        if style.zoom != 1.0 {
+            zoomed = parent.zoomed(style.zoom);
+            parent = &zoomed;
+            style = Self {
+                custom: style.custom,
+                color_scheme: style.color_scheme,
+                zoom: style.zoom,
+                flex: style.flex,
+                ..Self::inheriting(parent)
+            };
+        }
+        style.copies_parent |= copies_zoom;
         style.dark = style.color_scheme.is_dark(viewport.dark);
         if root.is_none() {
+            style.is_root = true;
             style.color = canvas(style.dark)[1];
         }
         let resolved: Vec<_>;
@@ -646,7 +733,8 @@ impl ComputedStyle {
             font: parent.font(),
             line_height: parent.line_height,
             units,
-            root_font_size: root.map_or(16.0, |root| root.font_size),
+            root_font_size: root_font_size * style.scale,
+            zoom: style.scale,
             root,
             viewport,
             is_vertical: false,
@@ -715,7 +803,10 @@ impl ComputedStyle {
         if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::LineHeight) {
             context.line_height = match parent.line_height {
                 LineHeight::Number(n) => LineHeight::Px(n * parent.font_size),
-                other => other,
+                LineHeight::Normal => {
+                    LineHeight::Px(context.font_unit(FontUnit::Line, &parent.font(), LineHeight::Normal))
+                }
+                height => height,
             };
             style.apply(winner, &context);
         }
@@ -725,16 +816,21 @@ impl ComputedStyle {
         context.line_height = style.line_height;
         // Border colors follow `color` until something sets them.
         style.border_color = Edges::all(style.color);
-        style.border_width = Edges::all(MEDIUM_BORDER);
+        style.border_width = Edges::all(MEDIUM_BORDER * style.scale);
         for declaration in declarations {
             let property = declaration.property;
-            let is_done = matches!(property, Longhand::FontSize | Longhand::Color | Longhand::LineHeight);
+            let is_done = matches!(
+                property,
+                Longhand::FontSize | Longhand::Color | Longhand::LineHeight | Longhand::Zoom
+            );
             if !is_done && !is_font(property) {
                 style.apply(declaration, &context);
             }
         }
         if let Some(overlay) = overlay {
-            overlay.apply(&mut style, |property| !is_early(property) && property != Longhand::LineHeight);
+            overlay.apply(&mut style, |property| {
+                !is_early(property) && !matches!(property, Longhand::LineHeight | Longhand::Zoom)
+            });
         }
         for side in 0..4 {
             if matches!(style.border_style.get(side), BorderStyle::None | BorderStyle::Hidden) {
@@ -887,6 +983,7 @@ impl ComputedStyle {
             line_height: self.line_height,
             units,
             root_font_size,
+            zoom: self.scale,
             root: None,
             viewport,
             is_vertical: self.writing.is_vertical(),
@@ -908,6 +1005,7 @@ impl ComputedStyle {
             line_height: self.line_height,
             units,
             root_font_size,
+            zoom: self.scale,
             root: None,
             viewport,
             is_vertical: self.writing.is_vertical(),
@@ -951,7 +1049,8 @@ impl ComputedStyle {
     }
 
     pub(super) fn outline(&self) -> Outline {
-        self.outline.as_deref().copied().unwrap_or_default()
+        let initial = || Outline { width: MEDIUM_BORDER * self.scale, ..Outline::default() };
+        self.outline.as_deref().copied().unwrap_or_else(initial)
     }
 
     pub fn clips_overflow(&self) -> bool {
@@ -1028,7 +1127,7 @@ impl ComputedStyle {
         let contained = self.containment(false);
         contained.layout
             || contained.paint
-            || self.is_filtered()
+            || self.is_filtered() && !self.is_root
             || ((self.is_transformed() || self.will_change.contains) && self.display != Display::Inline)
     }
 
@@ -1054,6 +1153,12 @@ impl ComputedStyle {
         let property = declaration.property;
         if property == Longhand::Custom {
             return;
+        }
+        // What is left of these waits for the size of units.
+        if let Value::Unparsed(unparsed) = &declaration.value {
+            let size = if property == Longhand::FontSize { context.parent.font_size } else { self.font_size };
+            let value = context.signed(unparsed, property, size);
+            return self.apply(&Declaration { value, ..*declaration }, context);
         }
         let inherited = matches!(
             property,
@@ -1119,12 +1224,15 @@ impl ComputedStyle {
             }
             Value::Unset | Value::Revert if inherited => self.copy(property, context.parent),
             Value::Initial | Value::Unset | Value::Revert => {
-                let initial = Self {
+                let mut initial = Self {
                     color: canvas(self.dark)[1],
                     border_color: Edges::all(self.color),
                     border_width: Edges::all(MEDIUM_BORDER),
                     ..Self::default()
                 };
+                if self.scale != 1.0 {
+                    initial = initial.zoomed(self.scale);
+                }
                 self.copy(property, &initial);
             }
             value => self.set(property, value, context),
@@ -1168,7 +1276,7 @@ impl ComputedStyle {
                     _ => true,
                 };
                 self.font_size = match value {
-                    Value::KeywordSize(size) => *size,
+                    Value::KeywordSize(size) => *size * self.scale,
                     Value::Length(l) => context.length(l, parent).resolve(parent),
                     Value::Smaller => parent / 1.2,
                     Value::MathSize => {
@@ -1433,8 +1541,14 @@ impl ComputedStyle {
             }
             (Longhand::OutlineOffset, _) => self.outline_mut().offset = length().resolve(0.0),
             (Longhand::Transform, Value::Transforms(list)) => {
-                self.transform_mut().list =
-                    list.iter().map(|t| t.map(&|l| context.length(l, font_size))).collect();
+                let transform = |transform: &Transform<Length>| {
+                    let mut transform = transform.map(&|l| context.length(l, font_size));
+                    if context.zoom != 1.0 {
+                        transform.zoom_matrices(context.zoom);
+                    }
+                    transform
+                };
+                self.transform_mut().list = list.iter().map(transform).collect();
             }
             (Longhand::TransformOrigin, Value::TransformOrigin(at)) => {
                 self.transform_mut().origin = Some(at.each_ref().map(|l| context.length(l, font_size)));
@@ -1451,7 +1565,8 @@ impl ComputedStyle {
             (Longhand::BackfaceVisibility, Value::Flag(shown)) => self.transform_mut().backface = *shown,
             (Longhand::Isolation, Value::Flag(on)) => self.isolated = *on,
             (Longhand::ShapeOutside, Value::ClipPath(shape)) => {
-                let shape = shape.as_ref().map(|shape| shape.map(&|l| context.length(l, font_size)));
+                let mut shape = shape.as_ref().map(|shape| shape.map(&|l| context.length(l, font_size)));
+                shape.iter_mut().filter(|_| context.zoom != 1.0).for_each(|own| own.zoom_path(context.zoom));
                 (self.shape_mut().shape, self.shape_mut().picture) = (shape, None);
             }
             (Longhand::ShapeOutside, Value::FlowPicture(picture)) => {
@@ -1465,7 +1580,14 @@ impl ComputedStyle {
                 self.shape_mut().threshold = n.clamp(0.0, 1.0);
             }
             (Longhand::ClipPath, Value::ClipPath(clip)) => {
-                self.clip_path = clip.as_ref().map(|clip| clip.map(&|l| context.length(l, font_size)).into());
+                let compute = |clip: &Rc<ClipPath<Length>>| {
+                    let mut clip = clip.map(&|l| context.length(l, font_size));
+                    if context.zoom != 1.0 {
+                        clip.zoom_path(context.zoom);
+                    }
+                    Rc::new(clip)
+                };
+                self.clip_path = clip.as_ref().map(compute);
             }
             (Longhand::Contain, Value::Contain(contain)) => self.contain = *contain,
             (Longhand::ContentVisibility, Value::ContentVisibility(value)) => {
@@ -1488,7 +1610,7 @@ impl ComputedStyle {
                 };
             }
             // This was the first thing to do.
-            (Longhand::ColorScheme, _) => {}
+            (Longhand::ColorScheme | Longhand::Zoom, _) => {}
             (Longhand::PointerEvents, Value::PointerEvents(events)) => self.pointer_events = *events,
             // It is not inherited, but this has the same effect.
             (Longhand::UserSelect, Value::UserSelect(UserSelect::Auto)) => {
@@ -1631,15 +1753,18 @@ impl ComputedStyle {
     }
 
     pub(super) fn columns_mut(&mut self) -> &mut ColumnStyle {
-        Rc::make_mut(self.columns.get_or_insert_default())
+        let scale = self.scale;
+        Rc::make_mut(self.columns.get_or_insert_with(|| initial_columns(scale).into()))
     }
 
     pub(crate) fn columns(&self) -> ColumnStyle {
-        self.columns.as_deref().cloned().unwrap_or_default()
+        self.columns.as_deref().cloned().unwrap_or_else(|| initial_columns(self.scale))
     }
 
     pub(super) fn outline_mut(&mut self) -> &mut Outline {
-        Rc::make_mut(self.outline.get_or_insert_default())
+        let scale = self.scale;
+        let initial = || Rc::new(Outline { width: MEDIUM_BORDER * scale, ..Outline::default() });
+        Rc::make_mut(self.outline.get_or_insert_with(initial))
     }
 
     pub(super) fn transform_mut(&mut self) -> &mut TransformStyle {
@@ -1671,6 +1796,7 @@ impl ComputedStyle {
             Longhand::Continue => {
                 self.clamp_mut().mode = from.clamp.as_ref().map_or(Continue::Auto, |clamp| clamp.mode);
             }
+            Longhand::Zoom => self.zoom = from.zoom,
             Longhand::Color => self.color = from.color,
             Longhand::BackgroundColor => self.background_color = from.background_color,
             Longhand::FontSize => {

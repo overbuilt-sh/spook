@@ -1,8 +1,9 @@
 //! The page for what the user can choose.
 
 use super::{Html, Theme, icon, icons, library::LIST};
-use crate::browser::{CLIPBOARD, Field};
+use crate::browser::Field;
 use crate::commands::Command;
+use crate::powers::Power;
 use crate::settings::{Appearance, Settings};
 use spook_engine::SiteData;
 
@@ -85,15 +86,18 @@ pub fn html(out: &mut Html, theme: Theme, look: &Look) {
     out.add(&theme.head(&format!("{}{LIST}{STYLE}", super::PAGE)));
     out.add("<div class=page><h1>Settings</h1><h2>General</h2><div class=group>");
 
-    out.setting("Appearance", "").add("<div class='row choices'>");
+    out.setting("Appearance", "").add("<div class='row choices' role=radiogroup aria-label=Appearance>");
     for choice in Appearance::ALL {
-        let class = if choice == settings.appearance { "choice on" } else { "choice" };
-        out.start(class, "", Command::Appearance(choice)).add(choice.label()).end();
+        let is_chosen = choice == settings.appearance;
+        let class = if is_chosen { "choice on" } else { "choice" };
+        out.start(class, &format!("role=radio aria-checked={is_chosen}"), Command::Appearance(choice))
+            .add(choice.label())
+            .end();
     }
     out.end().end();
 
     out.setting("Search with", "For words that are typed in the address field.");
-    out.start("button menu", "", Command::EngineMenu).say(settings.engine.name());
+    out.start("button menu", "aria-haspopup=menu", Command::EngineMenu).say(settings.engine.name());
     out.add(&icon(icons::DOWN)).end().end();
 
     out.setting("New tabs open", "").add("<div class=home>");
@@ -101,7 +105,8 @@ pub fn html(out: &mut Html, theme: Theme, look: &Look) {
 
     let class = if settings.shows_bookmarks { "switch on" } else { "switch" };
     out.setting("Bookmarks bar", "");
-    out.start(class, "", Command::ToggleBookmarks).add("<div class=knob></div>").end().end();
+    let more = format!("role=switch aria-label='Bookmarks bar' aria-checked={}", settings.shows_bookmarks);
+    out.start(class, &more, Command::ToggleBookmarks).add("<div class=knob></div>").end().end();
 
     out.setting("Downloads go to", directory);
     if settings.downloads.is_some() {
@@ -141,13 +146,17 @@ fn write_permissions(out: &mut Html, settings: &Settings) {
     out.add("<h2>Permissions</h2><div class=list>");
     for (site, given) in &settings.permissions {
         let told = |(name, may): (&String, &bool)| {
-            let what = if name == CLIPBOARD { "read the clipboard" } else { name };
+            let power = Power::ALL.into_iter().find(|power| power.name() == name);
+            let what = match power {
+                Some(power) => power.verb(),
+                None => name,
+            };
             format!("{} {what}", if *may { "can" } else { "cannot" })
         };
         let told: Vec<String> = given.iter().map(told).collect();
         out.add("<div class='row item'><div class='title cut'>").say(site);
         out.add("</div><div class='site cut'>").say(&told.join(", ")).end();
-        out.icon(icons::CROSS, Command::ForgetPermissions(site.clone())).end();
+        out.icon(icons::CROSS, "Forget", Command::ForgetPermissions(site.clone())).end();
     }
     out.end();
 }
@@ -163,7 +172,7 @@ fn write_sites(out: &mut Html, sites: &[SiteData], query: &str) {
     for site in found.iter().take(MOST) {
         out.add("<div class='row item'><div class='title cut'>").say(&site.site);
         out.add("</div><div class='site cut'>").say(&stored(site)).end();
-        out.icon(icons::CROSS, Command::ForgetSite(Some(site.site.clone()))).end();
+        out.icon(icons::CROSS, "Remove", Command::ForgetSite(Some(site.site.clone()))).end();
     }
     let rest = found.len().saturating_sub(MOST);
     if found.is_empty() {

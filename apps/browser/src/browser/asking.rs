@@ -4,9 +4,10 @@ use super::{Browser, Effect, Field, Typing};
 use crate::commands::Command;
 use crate::edit::Edit;
 use crate::pages::{Answer, Order, Question, TabId, next_id};
+use crate::powers::{Power, Reply, Said, Want};
 use crate::tabs::name_of;
 use crate::ui::{Html, sheet};
-use spook_engine::{Dialog, Key, Tell, Url, is_local};
+use spook_engine::{Dialog, Key, Url, is_local};
 use std::time::{Duration, Instant};
 
 /// How long pages have to object to being closed. One that is stuck does not
@@ -15,8 +16,6 @@ const PATIENCE: Duration = Duration::from_millis(1500);
 
 /// The least time that it takes to read what a site wants.
 const READING: Duration = Duration::from_millis(500);
-/// What reading the clipboard is called in the settings.
-pub const CLIPBOARD: &str = "clipboard-read";
 
 /// What the user wants to close.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,7 +39,7 @@ pub enum Sheet {
     Close,
     Script,
     SignIn,
-    Clipboard,
+    Permit,
 }
 
 impl Browser {
@@ -53,8 +52,8 @@ impl Browser {
             Some(Sheet::Script)
         } else if tab.state.sign_in.is_some() && !tab.refuses_sign_in && self.shows_page() {
             Some(Sheet::SignIn)
-        } else if !tab.pastes.is_empty() && self.shows_page() {
-            Some(Sheet::Clipboard)
+        } else if !tab.wants.is_empty() && self.shows_page() {
+            Some(Sheet::Permit)
         } else {
             None
         }
@@ -111,14 +110,14 @@ impl Browser {
                 let other = question.can_block.then_some(("Stop asking", Command::BlockDialogs));
                 sheet::html(out, self.theme, &sheet::Look { other, ..look });
             }
-            Sheet::Clipboard => {
-                let site = tab.paste_site.as_ref().map_or("this page", name_of);
+            Sheet::Permit => {
+                let Some(Want { power, site, .. }) = tab.wants.front() else { return };
                 let look = sheet::Look {
-                    title: format!("Let {site} read the clipboard?"),
-                    text: "It gets what you copied last, now and whenever you click something there.",
+                    title: format!("Let {} {}?", name_of(site), power.verb()),
+                    text: power.meaning(),
                     no: Some("Not now"),
                     yes: "Allow",
-                    other: Some(("Never", Command::NeverPaste)),
+                    other: Some(("Never", Command::NeverAllow)),
                     ..Default::default()
                 };
                 sheet::html(out, self.theme, &look);
@@ -171,62 +170,101 @@ impl Browser {
         self.shared.pages.ask(id, question);
     }
 
-    /// A script wants to read the clipboard. The user is asked, unless that was
+    /// A script wants to do something. The user is asked, unless that was
     /// answered before.
-    pub(super) fn take_clipboard_request(&mut self, id: TabId, url: &Url, tell: Tell) {
-        let site = url.origin().ascii_serialization();
+    pub(super) fn take_want(&mut self, id: TabId, power: Power, site: Url, reply: Reply) {
         let settings = self.shared.settings.borrow();
-        let known = settings.permissions.get(&site).and_then(|given| given.get(CLIPBOARD)).copied();
         // Nothing of private windows is written down, but the rest counts there.
-        let known = self.permits.get(&site).copied().or(known);
+        let own = self.is_private.then(|| power.of(&self.shared.private_permits.borrow(), &site)).flatten();
+        let known = own.or_else(|| power.of(&settings.permissions, &site));
         drop(settings);
         let is_seen = self.tabs.active().id == id;
-        let Some(tab) = self.tabs.get_mut(id).filter(|_| is_seen && known != Some(false)) else {
-            return tell(None);
-        };
-        if tab.pastes.is_empty() {
-            (tab.paste_asked, tab.paste_site) = (Some(Instant::now()), Some(url.clone()));
-        } else if tab.paste_site.as_ref().map(Url::origin) != Some(url.origin()) {
-            // The question is about another one.
-            return tell(None);
+        let Some(tab) = self.tabs.get_mut(id) else { return reply.refuse(power, false) };
+        match known {
+            Some(true) => return self.grant(id, vec![reply]),
+            Some(false) => return reply.refuse(power, true),
+            None => {}
         }
-        tab.pastes.push(tell);
-        if known == Some(true) {
-            self.effects.push(Effect::GiveClipboard(id));
+        let origin = site.origin();
+        // Nobody would know who asks in a tab that is not seen.
+        if !is_seen || tab.declined.contains(&(power, origin.ascii_serialization())) {
+            return reply.refuse(power, false);
+        }
+        let same = tab.wants.iter_mut().find(|want| want.power == power && want.site.origin() == origin);
+        match same {
+            Some(want) => want.replies.push(reply),
+            None => {
+                if tab.wants.is_empty() {
+                    tab.asked = Some(Instant::now());
+                }
+                tab.wants.push_back(Want { power, site, replies: vec![reply] });
+            }
         }
         self.is_stale = true;
     }
 
-    /// Tells the page in a tab what is in the clipboard, or that it does not get
-    /// to know.
+    /// Tells those who wait that they may.
+    fn grant(&mut self, id: TabId, replies: Vec<Reply>) {
+        for reply in replies {
+            match reply {
+                // Pages have to know it by then, as they may use it at once.
+                Reply::Permit(tell) => self.send(Order::Grant(tell)),
+                Reply::Paste(tell) => {
+                    if let Some(tab) = self.tabs.get_mut(id) {
+                        tab.pastes.push(tell);
+                    }
+                    let effect = Effect::GiveClipboard(id);
+                    if !self.effects.contains(&effect) {
+                        self.effects.push(effect);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Tells the page in a tab what is in the clipboard.
     pub fn give_clipboard(&mut self, id: TabId, text: Option<String>) {
         if let Some(tab) = self.tabs.get_mut(id) {
             std::mem::take(&mut tab.pastes).into_iter().for_each(|tell| tell(text.clone()));
         }
     }
 
-    pub(super) fn never_paste(&mut self) {
-        if self.sheet() == Some(Sheet::Clipboard) {
-            self.permit_clipboard(false);
-            self.give_clipboard(self.tabs.active().id, None);
+    pub(super) fn never_allow(&mut self) {
+        if self.sheet() == Some(Sheet::Permit) {
+            self.decide(Some(false));
         }
     }
 
-    /// Notes what the user said about the site of the active tab.
-    fn permit_clipboard(&mut self, may_read: bool) {
-        let Some(origin) = self.tabs.active().paste_site.as_ref().map(Url::origin) else { return };
-        // Files and the like cannot be told apart later.
-        if !origin.is_tuple() {
-            return;
+    /// Takes the answer to the first question of the active tab, which is
+    /// `None` if the user does not want to decide.
+    fn decide(&mut self, may: Option<bool>) {
+        self.is_stale = true;
+        let tab = self.tabs.active_mut();
+        let Some(Want { power, site, replies }) = tab.wants.pop_front() else { return };
+        // The next one has to be read as well.
+        tab.asked = Some(Instant::now());
+        let (id, origin) = (tab.id, site.origin());
+        match may {
+            // Files and the like cannot be told apart later.
+            Some(may) if origin.is_tuple() => self.remember(origin.ascii_serialization(), power, may),
+            // Those that read the clipboard need a click each time.
+            None if power != Power::Clipboard => tab.declined.push((power, origin.ascii_serialization())),
+            _ => {}
         }
-        let site = origin.ascii_serialization();
+        match may {
+            Some(true) => self.grant(id, replies),
+            _ => Want { power, site, replies }.refuse(may.is_some()),
+        }
+    }
+
+    fn remember(&mut self, site: String, power: Power, may: bool) {
+        let note = |said: &mut Said| _ = said.entry(site).or_default().insert(power.name().into(), may);
         if self.is_private {
-            self.permits.insert(site, may_read);
+            note(&mut self.shared.private_permits.borrow_mut());
         } else {
-            self.choose(|settings| {
-                settings.permissions.entry(site).or_default().insert(CLIPBOARD.into(), may_read);
-            });
+            self.choose(|settings| note(&mut settings.permissions));
         }
+        self.shared.tell_permits();
     }
 
     /// Has the user sign in where the active tab is, if it wants that.
@@ -281,8 +319,8 @@ impl Browser {
         let sheet = self.sheet();
         // Pages can guess when the next click or key comes, but nobody reads
         // that fast.
-        let asked = self.tabs.active().paste_asked;
-        if sheet == Some(Sheet::Clipboard) && is_yes && asked.is_some_and(|at| at.elapsed() < READING) {
+        let asked = self.tabs.active().asked;
+        if sheet == Some(Sheet::Permit) && is_yes && asked.is_some_and(|at| at.elapsed() < READING) {
             return;
         }
         if !self.is_typing_elsewhere() {
@@ -312,11 +350,7 @@ impl Browser {
                 self.tabs.active_mut().refuses_sign_in = true;
                 self.login = Default::default();
             }
-            Some(Sheet::Clipboard) if is_yes => {
-                self.permit_clipboard(true);
-                self.effects.push(Effect::GiveClipboard(id));
-            }
-            Some(Sheet::Clipboard) => self.give_clipboard(id, None),
+            Some(Sheet::Permit) => self.decide(is_yes.then_some(true)),
             None => {}
         }
     }

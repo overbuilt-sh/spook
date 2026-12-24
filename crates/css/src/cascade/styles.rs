@@ -307,6 +307,11 @@ struct Events {
 }
 
 impl Styles {
+    /// The size that units like `vw` are parts of.
+    pub fn window(&self) -> [f32; 2] {
+        self.viewport.map_or([0.0; 2], |viewport| [viewport.width, viewport.height])
+    }
+
     pub fn map(&self) -> &StyleMap {
         &self.map
     }
@@ -681,6 +686,11 @@ impl Styles {
     }
 
     // What changes mean.
+
+    /// Whether rules have `:target`.
+    pub fn uses_target(&self) -> bool {
+        self.uses(Feature::State(State::Target))
+    }
 
     fn uses(&self, feature: Feature) -> bool {
         self.engine.as_ref().is_some_and(|engine| engine.dependencies.contains(feature))

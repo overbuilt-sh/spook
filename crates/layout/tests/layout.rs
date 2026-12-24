@@ -538,8 +538,9 @@ fn text_flows_around_shapes() {
     assert_eq!(places("shape-outside:inset(-50px)"), [80.0, 80.0, 80.0, 80.0, 0.0]);
     let triangle = places("shape-outside:polygon(0 0, 80px 80px, 0 80px)");
     assert_eq!(triangle, [20.0, 40.0, 60.0, 80.0, 0.0]);
-    // Ends are on whole pixels.
-    assert_eq!(places("shape-outside:circle()"), [75.0, 80.0, 80.0, 75.0, 0.0]);
+    // Text does not have to start at whole pixels.
+    let circle = places("shape-outside:circle()").into_iter().map(|x| (x * 10.0).round() / 10.0);
+    assert_eq!(circle.collect::<Vec<_>>(), [74.6, 80.0, 80.0, 74.6, 0.0]);
 }
 
 #[test]
@@ -1412,4 +1413,41 @@ fn pictures_with_percentages_shrink() {
     // With vertical text, the width is what they see as their height.
     let vertical = format!("{css} img{{writing-mode:vertical-rl}}");
     assert_eq!(boxes(&vertical, &html("20px"), "i")[0][2], 40.0);
+}
+
+#[test]
+fn columns_do_not_stretch_boxes_past_their_limit() {
+    let css = "#c{columns:2;column-gap:0;column-fill:auto;width:100px;height:100px} #a{height:50px} #b{height:150px;contain:size}";
+    let html = |style: &str| {
+        format!("<div id=c><div id=t style='{style}'><div id=a></div><div id=b></div></div></div>")
+    };
+    for display in ["block", "flex;flex-direction:column", "grid"] {
+        let of = |more: &str, id: &str| -> Vec<f32> {
+            let pieces = boxes(css, &html(&format!("display:{display};{more}")), id);
+            pieces.iter().map(|[.., height]| *height).collect()
+        };
+        // The second box starts in the second column and goes past its end.
+        assert_eq!(of("", "t"), [100.0, 150.0], "{display}");
+        assert_eq!(of("max-height:200px", "t"), [100.0, 100.0], "{display}");
+        assert_eq!(of("max-height:220px", "t"), [100.0, 120.0], "{display}");
+        assert_eq!(of("max-height:200px", "b"), [150.0], "{display}");
+    }
+}
+
+#[test]
+fn positioned_boxes_go_across_repeated_borders() {
+    let css = "#c{columns:2;column-gap:0;column-fill:auto;width:100px;height:100px}
+        #a{position:relative;box-decoration-break:clone;border:solid;border-width:20px 0;padding:10px;height:80px}
+        #t{position:absolute;top:0;left:0;width:100%;height:180px}";
+    let pieces = boxes(css, "<div id=c><div id=a><div id=t></div></div></div>", "t");
+    assert_eq!(pieces, [[0.0, 20.0, 50.0, 80.0], [50.0, 0.0, 50.0, 100.0]]);
+}
+
+#[test]
+fn lines_that_fit_nowhere_do_not_stay_together() {
+    let css = "#c{columns:2;column-gap:0;column-fill:auto;width:100px;height:100px;line-height:0}
+        #g{display:grid;grid-template-columns:25px 25px;grid-template-rows:130px} #t{align-self:end}
+        i{display:inline-block;width:25px;height:60px}";
+    let html = "<div id=c><div id=g><div></div><div id=t><i></i><i></i></div></div></div>";
+    assert_eq!(boxes(css, html, "t"), [[25.0, 10.0, 25.0, 90.0], [75.0, 0.0, 25.0, 60.0]]);
 }

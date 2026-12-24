@@ -340,7 +340,9 @@ impl<'a> Canvas<'a> {
     /// `items` is everything after the push, of which only the part up to the
     /// matching pop matters.
     pub fn push_opacity(&mut self, opacity: f32, items: &[DisplayItem]) {
-        let opacity = opacity.clamp(0.0, 1.0);
+        // In as many steps as colors have, so that groups and single items look
+        // the same.
+        let opacity = (opacity.clamp(0.0, 1.0) * 255.0).round() / 255.0;
         if opacity == 0.0 {
             return self.push_clip_all();
         }

@@ -459,3 +459,50 @@ fn transforms_go_by_the_box_that_is_chosen() {
     assert_eq!([drawing.at(170, 30), drawing.at(170, 47), drawing.at(170, 60)], [white, lime, blue]);
     assert_eq!([5, 15, 25, 35].map(|x| drawing.at(x, 65)), [white, lime, blue, white]);
 }
+
+#[test]
+fn zoom_makes_all_larger() {
+    let mut page = Page::new(WIDTH as f32, HEIGHT as f32);
+    let html = "<!DOCTYPE html><style>body{margin:0}div,svg,iframe{display:block;border:0;zoom:2}</style>\
+        <div id=a style='width:10px;height:10px;background:lime'></div>\
+        <svg id=b width=10 height=10><rect id=r width=5 height=10 fill=blue /></svg>\
+        <iframe id=c style='width:20px;height:10px' srcdoc='<style>body{margin:0}p{margin:0;\
+        width:50vw;height:10px;background:red}</style><p id=p>'></iframe>";
+    page.load_html(html, None);
+    page.wait();
+    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    page.render(&mut pixels, WIDTH as u32, HEIGHT as u32, 1.0);
+    let drawing = Drawing(pixels);
+    let (lime, blue, red, white) = ([0, 255, 0], [0, 0, 255], [255, 0, 0], [255; 3]);
+    assert_eq!([(19, 19), (21, 10)].map(|(x, y)| drawing.at(x, y)), [lime, white]);
+    assert_eq!([(9, 39), (11, 30)].map(|(x, y)| drawing.at(x, y)), [blue, white]);
+    assert_eq!([(19, 59), (21, 50)].map(|(x, y)| drawing.at(x, y)), [red, white]);
+    let mut is = |script: &str, value: &str| assert_eq!(page.evaluate(script).unwrap(), value, "{script}");
+    is("[a.offsetWidth, a.getBoundingClientRect().width, getComputedStyle(a).width].join()", "10,20,10px");
+    is("[r.getBBox().width, r.getBoundingClientRect().width].join()", "5,10");
+    is("document.elementFromPoint(9, 39).id", "r");
+    is("[c.contentWindow.innerWidth, c.contentWindow.devicePixelRatio].join()", "20,2");
+    is("c.contentDocument.getElementById('p').getBoundingClientRect().width", "10");
+    is("a.currentCSSZoom", "2");
+}
+
+#[test]
+fn letters_have_lines_and_colors_of_their_own() {
+    let page = |style: &str| {
+        let mut page = Page::new(WIDTH as f32, HEIGHT as f32);
+        page.load_html(&format!("<body style='margin:0;font:40px sans-serif;color:red;{style}'>MMM"), None);
+        let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+        assert!(page.render(&mut pixels, WIDTH as u32, HEIGHT as u32, 1.0));
+        let count = |wanted: [u8; 3]| pixels.chunks(4).filter(|pixel| pixel[..3] == wanted).count();
+        [count([255, 0, 0]), count([0, 0, 255])]
+    };
+    let [red, blue] = page("");
+    assert!(red > 50 && blue == 0);
+    let [red, blue] = page("-webkit-text-fill-color:transparent");
+    assert!(red == 0 && blue == 0);
+    let [red, blue] = page("-webkit-text-fill-color:transparent;-webkit-text-stroke:blue 4px");
+    assert!(red == 0 && blue > 50);
+    let under = page("-webkit-text-stroke:blue 4px");
+    let over = page("-webkit-text-stroke:blue 4px;paint-order:stroke");
+    assert!(over[0] > under[0] && over[1] > 50);
+}

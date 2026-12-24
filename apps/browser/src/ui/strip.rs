@@ -124,7 +124,11 @@ pub fn html(look: &Look) -> String {
     }
     let top = ((bar.height - TAB_HEIGHT) / 2.0).round();
     let room = places.room.min(places.width);
-    let _ = write!(html, "</div><div class=track style='left:{}px;top:{top}px;width:{room}px'>", places.left);
+    let _ = write!(
+        html,
+        "</div><div class=track role=tablist aria-label=Tabs style='left:{}px;top:{top}px;width:{room}px'>",
+        places.left
+    );
     let mut front = None;
     for (index, tab) in tabs.iter().enumerate() {
         let (x, wide) = places.tabs[index];
@@ -149,8 +153,8 @@ pub fn html(look: &Look) -> String {
         write_tab(&mut html, look, tab, x, wide);
     }
     let _ = write!(html, "</div><div class=new style='top:{}px'>", top + 2.0);
-    let button =
-        Button { id: "new-tab", icon: icons::PLUS, is_enabled: true, is_down: look.down == Some("new-tab") };
+    let (id, label, is_down) = ("new-tab", "New tab", look.down == Some("new-tab"));
+    let button = Button { id, icon: icons::PLUS, label, is_enabled: true, is_down };
     button.write(&mut html);
     html + "</div></div>"
 }
@@ -170,7 +174,12 @@ fn write_tab(html: &mut String, look: &Look, tab: &Tab, x: f32, width: f32) {
         }
     }
     let id = tab.id;
-    let _ = write!(html, "<div class='{class}' id=tab-{id} style='left:{x}px;width:{width}px'>");
+    let _ = write!(
+        html,
+        "<div class='{class}' id=tab-{id} role=tab aria-label='{}' aria-selected={is_active} \
+         style='left:{x}px;width:{width}px'>",
+        escape(tab.title())
+    );
     if tab.is_loading() {
         let turned = format!("<svg style='transform:rotate({}deg)' ", look.turn);
         let _ =
@@ -185,7 +194,12 @@ fn write_tab(html: &mut String, look: &Look, tab: &Tab, x: f32, width: f32) {
         if width >= WITH_CLOSE {
             let name = format!("close-{id}");
             let down = if look.down == Some(name.as_str()) { " down" } else { "" };
-            let _ = write!(html, "<div class='close{down}' id={name}>{}</div>", icon(icons::CROSS));
+            let _ = write!(
+                html,
+                "<div class='close{down}' id={name} role=button aria-label='Close {}'>{}</div>",
+                escape(tab.title()),
+                icon(icons::CROSS)
+            );
         }
     }
     *html += "</div>";

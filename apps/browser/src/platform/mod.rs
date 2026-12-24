@@ -1,15 +1,20 @@
 //! What differs between systems. Everything else goes through this.
 
 #[cfg(target_os = "macos")]
+mod location;
+#[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 mod menu_bar;
+#[cfg(target_os = "macos")]
+mod notices;
 #[cfg(target_os = "macos")]
 mod print;
 pub mod title_bar;
 
 use crate::commands::Command;
-use spook_engine::Key;
+use crate::pages::TabId;
+use spook_engine::{Key, Noticed, Permission};
 use std::path::Path;
 use std::process;
 
@@ -34,7 +39,7 @@ pub fn block_on<T>(future: impl Future<Output = T>) -> T {
 
 /// What the system wants from the browser.
 #[derive(Clone, Debug)]
-#[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "only macOS has a menu bar"))]
+#[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "only macOS tells this"))]
 pub enum Request {
     /// Something was chosen in the menu bar.
     Run(Command),
@@ -43,6 +48,8 @@ pub enum Request {
     Key(Key),
     /// Open these addresses or files, or a window if there are none.
     Open(Vec<String>),
+    /// What became of something that the page in this tab has shown.
+    Noticed(TabId, u64, Noticed),
 }
 
 /// Has the system open a file with whatever is meant for it.
@@ -75,7 +82,11 @@ fn run(command: &mut process::Command) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
+pub use location::locate;
+#[cfg(target_os = "macos")]
 pub use macos::{listen, mark_as_foreign, menu_bar, reduces_motion, set_up};
+#[cfg(target_os = "macos")]
+pub use notices::{close as close_notice, show as show_notice};
 #[cfg(target_os = "macos")]
 pub use print::print;
 
@@ -83,16 +94,38 @@ pub use print::print;
 /// are saved instead, and another program can print them.
 pub const CAN_PRINT: bool = cfg!(target_os = "macos");
 
+/// Whether the system can do this for a page. If not, sites hear that they may
+/// not, and the user is not asked for nothing.
+pub fn can(_: Permission) -> bool {
+    #[cfg(target_os = "macos")]
+    if notices::is_application() {
+        return true;
+    }
+    // Nothing gets that far in tests.
+    cfg!(test)
+}
+
 /// Other systems pass addresses as arguments, and have no menu bar.
 #[cfg(not(target_os = "macos"))]
 mod other {
     use super::Request;
+    use crate::pages::TabId;
+    use spook_engine::{NoPlace, Notice, Seeker};
     use std::path::Path;
     use winit::event_loop::EventLoopBuilder;
 
     pub fn set_up<T>(_: &mut EventLoopBuilder<T>) {}
 
-    pub fn listen(_: impl Fn(Request) + 'static) {}
+    pub fn listen(_: impl Fn(Request) + Send + Sync + 'static) {}
+
+    /// Pages are not allowed to ask for this and the next one.
+    pub fn locate(seeker: Seeker) {
+        seeker.tell(Err(NoPlace::Unavailable));
+    }
+
+    pub fn show_notice(_: TabId, _: String, _: Notice) {}
+
+    pub fn close_notice(_: TabId, _id: u64) {}
 
     pub fn menu_bar() {}
 
@@ -118,4 +151,6 @@ mod other {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub use other::{listen, mark_as_foreign, menu_bar, print, reduces_motion, set_up};
+pub use other::{
+    close_notice, listen, locate, mark_as_foreign, menu_bar, print, reduces_motion, set_up, show_notice,
+};

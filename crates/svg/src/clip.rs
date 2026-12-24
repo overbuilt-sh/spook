@@ -4,7 +4,7 @@ use crate::matrix::{IDENTITY, Matrix, invert, multiply, place, transform_path, t
 use crate::measure::{Area, contains};
 use crate::paint::Painter;
 use crate::path::{ellipse, rounded};
-use crate::scene::{Scene, View, by_box, of_box};
+use crate::scene::{Scene, View, by_box, of_box, zoomed_at};
 use crate::shapes;
 use spook_css::shape::{BasicShape, ClipPath, ShapeBox};
 use spook_css::svg::SvgProperty as P;
@@ -123,11 +123,13 @@ pub fn of_shape(scene: &Scene, clip: &ClipPath<LengthPercentage>, node: NodeId, 
 /// The clip that a `<clipPath>` element is for something that is not from SVG,
 /// around whose box coordinates start. `None` if there is no such element.
 pub fn clip_element(scene: &Scene, from: NodeId, address: &str, [x, y, width, height]: Area) -> Option<Clip> {
-    let area = || [0.0, 0.0, width, height];
+    let zoom = scene.zoom(from);
+    let size = [width / zoom, height / zoom];
+    let area = || [0.0, 0.0, size[0], size[1]];
     let mut clip = scene.with(from, address, Some("clipPath"), |scene, node, element| {
-        of_element(scene, node, element, &area, [width, height], &mut Vec::new())
+        of_element(scene, node, element, &area, size, &mut Vec::new())
     })?;
-    clip.transform(translation(x, y));
+    clip.transform(zoomed_at([x, y], zoom));
     Some(clip)
 }
 
@@ -260,7 +262,9 @@ pub fn mask_element(
     [x, y, width, height]: Area,
     out: &mut Vec<DisplayItem>,
 ) -> Option<bool> {
-    let matrix = translation(x, y);
+    let zoom = scene.zoom(from);
+    let matrix = zoomed_at([x, y], zoom);
+    let [width, height] = [width / zoom, height / zoom];
     scene
         .with(from, address, Some("mask"), |scene, node, _| {
             Painter::new(scene).mask_layer(node, [0.0, 0.0, width, height], [width, height], matrix)

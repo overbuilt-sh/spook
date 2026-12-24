@@ -19,6 +19,7 @@ use std::cell::RefCell;
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use winit::event_loop::EventLoopBuilder;
 use winit::platform::macos::EventLoopBuilderExtMacOS;
@@ -26,7 +27,7 @@ use winit::platform::macos::EventLoopBuilderExtMacOS;
 struct State {
     /// By the tag of the entry.
     commands: Vec<(Command, Option<Shortcut>)>,
-    send: Box<dyn Fn(Request)>,
+    send: Arc<dyn Fn(Request) + Send + Sync>,
 }
 
 define_class!(
@@ -162,8 +163,10 @@ thread_local! {
 
 /// Passes on what the system wants. Call this before the event loop runs.
 #[allow(unsafe_code)]
-pub fn listen(send: impl Fn(Request) + 'static) {
+pub fn listen(send: impl Fn(Request) + Send + Sync + 'static) {
     let Some(main) = MainThreadMarker::new() else { return };
+    let send = Arc::new(send);
+    super::notices::listen(send.clone());
     let mut commands = Vec::new();
     for (_, entries) in entries() {
         for entry in entries {
@@ -173,7 +176,7 @@ pub fn listen(send: impl Fn(Request) + 'static) {
             }
         }
     }
-    let target = Target::alloc(main).set_ivars(State { commands, send: Box::new(send) });
+    let target = Target::alloc(main).set_ivars(State { commands, send });
     // SAFETY: This is how objects are made that NSObject is the parent of.
     let target: Retained<Target> = unsafe { msg_send![super(target), init] };
     // AppKit takes what was opened to launch the application right after this

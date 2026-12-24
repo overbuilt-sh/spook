@@ -17,6 +17,10 @@
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSLocationWhenInUseUsageDescription</key>
+  <string>Sites that you allow to can see where you are.</string>
+  <key>NSLocationUsageDescription</key>
+  <string>Sites that you allow to can see where you are.</string>
   <key>NSUserActivityTypes</key>
   <array><string>NSUserActivityTypeBrowsingWeb</string></array>
   <key>CFBundleURLTypes</key>

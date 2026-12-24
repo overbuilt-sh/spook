@@ -1,10 +1,17 @@
-//! `navigator.permissions`: <https://w3c.github.io/permissions/>. Little here
-//! needs a permission yet, and what does not exist is denied.
+//! `navigator.permissions`: <https://w3c.github.io/permissions/>. What does not
+//! exist here is denied.
+//!
+//! Known gap: workers cannot ask.
 
-use super::storage_access;
+use super::{geolocation, notifications, storage_access};
+use crate::dom::events;
 use crate::webidl::Member::{Async, Get, Handler};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_js::JsResult;
+use crate::world::World;
+use spook_js::{JsResult, ObjectId, Tracer, Value, Vm};
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::rc::Rc;
 
 const NAMES: &[&str] = &[
     "accelerometer",
@@ -29,18 +36,106 @@ const NAMES: &[&str] = &[
     "xr-spatial-tracking",
 ];
 
+/// What sites may only do if the user agrees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Permission {
+    Location,
+    Notifications,
+}
+
+/// What the user said about it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Permit {
+    /// Nothing yet.
+    #[default]
+    Ask,
+    Granted,
+    Denied,
+}
+
+/// Takes the answer of the user.
+pub type TellPermit = Box<dyn FnOnce(Permit) + Send>;
+
+/// Whether a document may do it.
+pub fn permit(cx: &Cx, permission: Permission) -> Permit {
+    let is_allowed = match permission {
+        Permission::Location => geolocation::is_allowed(cx),
+        Permission::Notifications => notifications::is_allowed(cx),
+    };
+    if is_allowed { cx.world.embedder.permit(permission) } else { Permit::Denied }
+}
+
 struct Status {
     name: String,
-    state: &'static str,
+    state: Cell<&'static str>,
+}
+
+/// Those that can change, with their windows. The oldest are forgotten if a
+/// script asks again and again.
+#[derive(Default)]
+pub struct Statuses(RefCell<VecDeque<(ObjectId, u32, Permission)>>);
+
+const MOST: usize = 256;
+
+impl Statuses {
+    pub fn trace(&self, tracer: &mut Tracer) {
+        self.0.borrow().iter().for_each(|(object, ..)| tracer.object(*object));
+    }
+
+    /// Forgets those of a window, or all of them.
+    pub fn close(&self, realm: Option<u32>) {
+        self.0.borrow_mut().retain(|(_, own, _)| realm.is_some_and(|realm| *own != realm));
+    }
+}
+
+/// Tells scripts if the user said something else than before.
+pub fn permits_changed(vm: &mut Vm, world: &Rc<World>) {
+    let known: Vec<_> = world.statuses.0.borrow().iter().copied().collect();
+    for (object, realm, permission) in known {
+        world.task(vm, |cx| {
+            cx.in_realm(realm, |cx| {
+                let Some(status) = cx.state_of::<Status>(object.into()) else { return };
+                let state = word(permit(cx, permission));
+                if status.state.replace(state) != state {
+                    events::fire(cx, object.into(), "change", false, false);
+                }
+            });
+        });
+    }
 }
 
 impl State for Status {}
+
+fn word(permit: Permit) -> &'static str {
+    match permit {
+        Permit::Ask => "prompt",
+        Permit::Granted => "granted",
+        Permit::Denied => "denied",
+    }
+}
 
 fn query(cx: &mut Cx) -> JsResult {
     let descriptor = cx.dict(0)?;
     let Some(name) = cx.member_string(descriptor, "name")? else {
         return cx.type_error("The permission has no name");
     };
+    let permission = match name.as_str() {
+        "geolocation" => Some(Permission::Location),
+        "notifications" => Some(Permission::Notifications),
+        _ => None,
+    };
+    if let Some(permission) = permission {
+        let state = Cell::new(word(permit(cx, permission)));
+        let status = cx.create("PermissionStatus", Status { name, state })?;
+        if let Value::Object(object) = status {
+            let mut known = cx.world.statuses.0.borrow_mut();
+            if known.len() == MOST {
+                known.pop_front();
+            }
+            known.push_back((object, cx.window().realm, permission));
+        }
+        return Ok(status);
+    }
     let state = match name.as_str() {
         // The user has to click first, but is not asked.
         "clipboard-write" => "granted",
@@ -50,7 +145,7 @@ fn query(cx: &mut Cx) -> JsResult {
         name if NAMES.contains(&name) => "denied",
         _ => return cx.type_error("There is no permission with this name"),
     };
-    cx.create("PermissionStatus", Status { name, state })
+    cx.create("PermissionStatus", Status { name, state: Cell::new(state) })
 }
 
 pub const PERMISSIONS: Interface = interface("Permissions").members(&[Async("query", 1, query)]);
@@ -62,7 +157,7 @@ pub const PERMISSION_STATUS: Interface = interface("PermissionStatus").extends("
     }),
     Get("state", |cx| {
         let status = cx.state::<Status>()?;
-        cx.new_string(status.state)
+        cx.new_string(status.state.get())
     }),
     Handler("onchange"),
 ]);

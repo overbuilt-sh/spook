@@ -2,7 +2,7 @@
 //! <https://w3c.github.io/IntersectionObserver/>
 
 use super::geometry::new_rect;
-use super::view::{style, union};
+use super::view::{style, union, unzoomed};
 use crate::embedder::Rect;
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, Platform, State, interface};
@@ -210,7 +210,7 @@ fn measure(cx: &Cx, node: NodeId) -> ([f64; 2], Rect) {
     if boxes.is_empty() {
         return Default::default();
     }
-    let outer = union(&boxes);
+    let outer = unzoomed(cx, node, union(&boxes));
     let border = [outer.width, outer.height];
     let is_svg = cx
         .world
@@ -224,7 +224,8 @@ fn measure(cx: &Cx, node: NodeId) -> ([f64; 2], Rect) {
     if style(cx, node, "display") == "inline" && crate::html::html_name(cx, node) != "img" {
         return Default::default();
     }
-    let [top, right, bottom, left] = cx.view_of(node).borders(node);
+    let zoom = cx.view_of(node).zoom(node);
+    let [top, right, bottom, left] = cx.view_of(node).borders(node).map(|side| side / zoom);
     let padding = ["padding-top", "padding-right", "padding-bottom", "padding-left"]
         .map(|name| style(cx, node, name).trim_end_matches("px").parse::<f64>().unwrap_or(0.0));
     let content = Rect {
@@ -253,12 +254,12 @@ fn size_for(cx: &Cx, node: NodeId, part: Part) -> [f64; 2] {
     match part {
         Part::Border => border,
         Part::Content => [content.width, content.height],
-        Part::DevicePixels => in_pixels(cx, content),
+        Part::DevicePixels => in_pixels(cx, node, content),
     }
 }
 
-fn in_pixels(cx: &Cx, content: Rect) -> [f64; 2] {
-    let ratio = cx.view().device_pixel_ratio();
+fn in_pixels(cx: &Cx, node: NodeId, content: Rect) -> [f64; 2] {
+    let ratio = cx.view().device_pixel_ratio() * cx.view_of(node).zoom(node);
     [(content.width * ratio).round(), (content.height * ratio).round()]
 }
 
@@ -325,7 +326,7 @@ fn resize(cx: &mut Cx) {
 fn resize_entry(cx: &mut Cx, node: NodeId) -> JsResult {
     let (border, content) = measure(cx, node);
     let mut sizes = [Value::Undefined; 3];
-    let all = [border, [content.width, content.height], in_pixels(cx, content)];
+    let all = [border, [content.width, content.height], in_pixels(cx, node, content)];
     for (value, size) in sizes.iter_mut().zip(all) {
         let size = cx.create("ResizeObserverSize", Size(size))?;
         *value = cx.vm.new_array(vec![size]).into();
@@ -556,13 +557,15 @@ fn intersect(cx: &mut Cx, observer: Value) {
     let mut bounds = match root {
         Some(root) => padding_box(cx, root),
         None => {
-            let [width, height] = cx.view().viewport();
+            // What is in a frame shows in that.
+            let [width, height] = cx.view_of(nodes[0]).viewport();
             Rect { x: 0.0, y: 0.0, width, height }
         }
     };
     let margin = |side: usize, of: f64| {
         let (n, is_percent) = state.margin[side];
-        if is_percent { n / 100.0 * of } else { n }
+        let zoom = || root.map_or(1.0, |root| cx.view_of(root).zoom(root));
+        if is_percent { n / 100.0 * of } else { n * zoom() }
     };
     let [top, bottom] = [0, 2].map(|side| margin(side, bounds.height));
     let [right, left] = [1, 3].map(|side| margin(side, bounds.width));

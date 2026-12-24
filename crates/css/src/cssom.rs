@@ -310,6 +310,7 @@ fn takes_length(name: &str) -> bool {
             "flex"
                 | "order"
                 | "z-index"
+                | "zoom"
                 | "line-height"
                 | "scale"
                 | "tab-size"
@@ -658,6 +659,14 @@ impl ComputedStyle {
         names
     }
 
+    /// The value of `transform` in a box of this size.
+    pub fn transform_text(&self, size: [f32; 2]) -> String {
+        match &self.transform {
+            Some(transform) if !transform.list.is_empty() => transforms::matrix(&transform.list_matrix(size)),
+            _ => "none".to_owned(),
+        }
+    }
+
     /// The computed value of a property as text. Where the used value counts,
     /// layout has to tell. `None` for properties that do not exist.
     pub fn value_text(&self, name: &str) -> Option<String> {
@@ -874,7 +883,7 @@ impl ComputedStyle {
             "list-style-position" => on(self.list_inside, "inside", "outside"),
             "list-style-image" => self.list_image.as_ref().map_or_else(|| word("none"), |a| url_text(a)),
             "border-collapse" => on(table.collapse, "collapse", "separate"),
-            "border-spacing" => format!("{} {}", px(table.spacing[0]), px(table.spacing[1])),
+            "border-spacing" => two(px(table.spacing[0]), px(table.spacing[1])),
             "caption-side" => on(table.caption_bottom, "bottom", "top"),
             "empty-cells" => on(table.hide_empty, "hide", "show"),
             "table-layout" => on(self.fixed_table, "fixed", "auto"),
@@ -886,6 +895,11 @@ impl ComputedStyle {
             "marker" => {
                 let [start, middle, end] = SvgProperty::MARKERS.map(|marker| self.svg_text(marker));
                 if start == middle && middle == end { start } else { String::new() }
+            }
+            "-webkit-text-stroke" => {
+                let [width, color] = [SvgProperty::TextStrokeWidth, SvgProperty::TextStrokeColor]
+                    .map(|part| self.svg_text(part));
+                format!("{width} {color}")
             }
             _ if let Some(property) = SvgProperty::from_name(name) => self.svg_text(property),
             "appearance" => on(self.appearance, "auto", "none"),
@@ -921,6 +935,7 @@ impl ComputedStyle {
                 },
             ),
             "opacity" => number(self.opacity),
+            "zoom" => number(self.zoom),
             "float" => word(match self.float {
                 Float::None => "none",
                 Float::Left => "left",
@@ -992,12 +1007,7 @@ impl ComputedStyle {
             "font-variant-numeric" => self.features_text(FeatureGroup::Numeric),
             "font-variant-east-asian" => self.features_text(FeatureGroup::EastAsian),
             "font-variant-position" => self.features_text(FeatureGroup::Position),
-            "transform" => match &self.transform {
-                Some(transform) if !transform.list.is_empty() => {
-                    transforms::matrix(&transform.list_matrix([0.0; 2]))
-                }
-                _ => word("none"),
-            },
+            "transform" => self.transform_text([0.0; 2]),
             "translate" | "rotate" | "scale" => {
                 let single = self.transform.as_ref().and_then(|transform| match name {
                     "translate" => transform.translate.as_ref(),

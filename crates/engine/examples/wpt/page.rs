@@ -2,9 +2,13 @@
 
 use crate::server::{self, Address};
 use spook_dom::{Document, Element};
-use spook_engine::{Clip, Cookie, Key, Modifiers, Page, Scene, Sheet, Url, trust_only};
-use std::cell::RefCell;
+use spook_engine::{
+    Clip, Cookie, Key, Modifiers, NoPlace, NoticeOrder, Noticed, Page, Permission, Permit, Place, Scene,
+    Seeker, Sheet, TellPermit, Url, trust_only,
+};
+use std::cell::{Cell, RefCell};
 use std::error::Error;
+use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 /// Paper is this large, as all browsers agree for these tests.
@@ -45,9 +49,51 @@ fn test(first: &Page, origin: &Address, path: &str) -> Option<String> {
     drawing(first, &url, &source, &document).map(|status| format!("{status}\t0\t0"))
 }
 
+/// What a test sets up around its page.
+#[derive(Default)]
+struct Surroundings {
+    /// For the location, and for notifications.
+    permits: Rc<[Cell<Permit>; 2]>,
+    /// Where the user is, or why nobody knows, and since when.
+    place: Option<(Result<Place, NoPlace>, f64)>,
+    seekers: Vec<Seeker>,
+    /// Questions stay open, as nobody is there.
+    questions: Vec<(Permission, TellPermit)>,
+}
+
+fn now() -> f64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs_f64() * 1000.0
+}
+
+impl Surroundings {
+    fn new(page: &mut Page) -> Self {
+        let own = Self::default();
+        let permits = own.permits.clone();
+        page.set_permits(Some(Rc::new(move |permission, _| permits[permission as usize].get())));
+        own
+    }
+
+    fn serve(&mut self, page: &mut Page) {
+        self.questions.extend(page.permission_requests());
+        for order in page.notices() {
+            if let NoticeOrder::Show(notice) = order {
+                page.noticed(notice.id, Noticed::Shown);
+            }
+        }
+        self.seekers.extend(page.seekers());
+        let (place, since) = self.place.unwrap_or((Err(NoPlace::Unavailable), f64::NEG_INFINITY));
+        // Who knows the place already only wants the next one.
+        let is_new = |seeker: &mut Seeker| seeker.after == f64::NEG_INFINITY || since > seeker.after;
+        for seeker in self.seekers.extract_if(.., is_new) {
+            seeker.tell(place.map(|place| Place { time: now(), ..place }));
+        }
+    }
+}
+
 /// Does the next thing that a test wants of the user, if there is any. See
 /// `driver.js`.
-fn drive(page: &mut Page) -> bool {
+fn drive(page: &mut Page, around: &mut Surroundings) -> bool {
+    around.serve(page);
     let step = page.evaluate("self.__driver ? __driver.next() : ''").unwrap_or_default();
     let mut fields = step.split('\t');
     let kind = fields.next().unwrap_or("");
@@ -67,6 +113,35 @@ fn drive(page: &mut Page) -> bool {
             let _ = page.evaluate(&format!("__driver.answer = [{}]; ''", cookies.join(", ")));
         }
         "report" => page.report_test(&fields.join("\t")),
+        "permit" => {
+            let permit = match text(1) {
+                "granted" => Permit::Granted,
+                "denied" => Permit::Denied,
+                _ => Permit::Ask,
+            };
+            match text(0) {
+                "geolocation" => around.permits[Permission::Location as usize].set(permit),
+                "notifications" => around.permits[Permission::Notifications as usize].set(permit),
+                _ => {}
+            }
+            page.permits_changed();
+        }
+        "anyPlace" => around.place = None,
+        "noPlace" => around.place = Some((Err(NoPlace::Unavailable), now())),
+        "place" => {
+            let number = |index: usize| text(index).parse::<f64>().ok();
+            let place = Place {
+                latitude: number(0).unwrap_or_default(),
+                longitude: number(1).unwrap_or_default(),
+                accuracy: number(2).unwrap_or_default(),
+                altitude: number(3),
+                altitude_accuracy: number(4),
+                heading: number(5),
+                speed: number(6),
+                time: 0.0,
+            };
+            around.place = Some((Ok(place), now()));
+        }
         "deleteCookies" => page.remove_cookies(),
         "keyDown" | "keyUp" => {
             let (key, code) = (text(0).to_owned(), text(1).to_owned());
@@ -138,6 +213,7 @@ fn harness(first: &Page, url: Url, document: &Document) -> Option<String> {
         .any(|meta| meta.attr("name") == Some("timeout") && meta.attr("content") == Some("long"));
     let mut page = first.private_sibling();
     page.set_opens_windows(true);
+    let mut around = Surroundings::new(&mut page);
     page.navigate(url);
     let start = Instant::now();
     let end = start + if is_long { LONG } else { NORMAL };
@@ -151,7 +227,7 @@ fn harness(first: &Page, url: Url, document: &Document) -> Option<String> {
             // take memory until they are collected.
             std::thread::sleep(Duration::from_millis(5));
         }
-        while Instant::now() < end && drive(page) {}
+        while Instant::now() < end && drive(page, &mut around) {}
         report = page.evaluate("self.__report || ''").unwrap_or_default();
         if report.is_empty() && (page.is_at_rest() || Instant::now() >= end) {
             // Without anything left to do, no result can come anymore.

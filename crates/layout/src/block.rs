@@ -377,7 +377,7 @@ impl Layout<'_> {
         };
         let proportion = Proportion::new(style, node.replaced.as_ref(), &inset);
         let natural_height = match &node.replaced {
-            Some(natural) => Some(natural.height_for(width, proportion)),
+            Some(natural) => Some(natural.height_for(style, width, proportion)),
             None => proportion.filter(|_| !space.ignore_height).map(|proportion| proportion.down(width)),
         };
         let min_height = specified(&style.min_height).unwrap_or(0.0);
@@ -509,6 +509,8 @@ impl Layout<'_> {
                 std::mem::take(&mut contents.groups)
             },
             grows: proportion.is_none() && (space.ignore_height || specified(&style.height).is_none()),
+            limit: (space.exact_height.is_none() && max_height.is_finite())
+                .then_some(max_height.max(min_height) + vertical),
             solid: style.overflow_x.is_user_scrollable()
                 || style.overflow_y.is_user_scrollable()
                 || style.clamp.is_some()

@@ -6,8 +6,8 @@
 use crate::matrix::{invert, translation};
 use crate::measure::{Area, union};
 use crate::paint::Painter;
-use crate::scene::{Scene, View, by_box, diagonal, fit, href, of_box};
-use spook_css::filter::{BlendMode, ColorMatrix, Filter, hue_rotation, saturation};
+use crate::scene::{Scene, View, by_box, diagonal, fit, href, of_box, zoomed_at};
+use spook_css::filter::{BlendMode, ColorMatrix, Filter, colored, hue_rotation, saturation};
 use spook_css::svg::{SvgColor, SvgProperty as P, SvgValue, numbers};
 use spook_css::{Color, ComputedStyle};
 use spook_dom::{Element, NodeId};
@@ -27,15 +27,24 @@ const MAX_STEPS: usize = 200;
 pub fn push_filters(
     scene: &Scene,
     from: NodeId,
-    filters: &[Filter<f32>],
+    filters: &Arc<[Filter<f32>]>,
+    color: Color,
     area: Area,
     out: &mut Vec<DisplayItem>,
 ) -> usize {
-    let [x, y, width, height] = area;
+    let zoom = scene.zoom(from);
+    let [x, y, width, height] = [area[0], area[1], area[2] / zoom, area[3] / zoom];
     let (own, viewport) = ([0.0, 0.0, width, height], [width, height]);
-    let view = View { matrix: translation(x, y), viewport, styles: scene.styles };
+    let view = View { matrix: zoomed_at([x, y], zoom), viewport, styles: scene.styles };
+    // These are in the units of what is filtered.
+    let smaller: Arc<[_]>;
+    let mut filters = filters;
+    if zoom != 1.0 {
+        smaller = filters.iter().map(|filter| filter.map(|length| length / zoom)).collect();
+        filters = &smaller;
+    }
     let mut painter = Painter::new(scene);
-    let pushed = painter.filters(from, filters, Some(own), view).unwrap_or(0);
+    let pushed = painter.filters(from, filters, color, Some(own), view).unwrap_or(0);
     out.append(&mut painter.out);
     pushed
 }
@@ -44,26 +53,33 @@ impl Painter<'_, '_> {
     pub fn filters(
         &mut self,
         from: NodeId,
-        filters: &[Filter<f32>],
+        filters: &Arc<[Filter<f32>]>,
+        color: Color,
         area: Option<Area>,
         view: View,
     ) -> Option<usize> {
         let mut groups = Vec::new();
-        for part in filters.chunk_by(|a, b| ![a, b].iter().any(|f| matches!(f, Filter::Reference(_)))) {
+        // Whether what a filter gets shows the color of a link.
+        let mut from_link = false;
+        let is_open = |filter: &Filter<f32>| matches!(filter, Filter::Shadow { color: None, .. });
+        let tinted = colored(filters, color);
+        let mut rest = filters.iter().map(is_open);
+        for part in tinted.chunk_by(|a, b| ![a, b].iter().any(|f| matches!(f, Filter::Reference(_)))) {
             groups.push(match part {
                 [Filter::Reference(address)] => {
                     let steps = match self.scene.refer(from, address, "filter") {
-                        Some((node, element)) => self.steps(node, element, area, view),
+                        Some((node, element)) => self.steps(node, element, area, view, from_link),
                         None => self.scene.with(from, address, Some("filter"), |scene, node, element| {
                             let view =
                                 View { matrix: view.matrix, viewport: view.viewport, styles: scene.styles };
-                            Painter::new(scene).steps(node, element, area, view)
+                            Painter::new(scene).steps(node, element, area, view, from_link)
                         })?,
                     };
                     DisplayItem::PushEffects(steps.into())
                 }
                 _ => DisplayItem::PushFilters(part.into()),
             });
+            from_link |= rest.by_ref().take(part.len()).fold(false, |any, is_open| any | is_open);
         }
         let back = invert(view.matrix)?;
         // What is inside keeps its own units.
@@ -74,7 +90,14 @@ impl Painter<'_, '_> {
         Some(count + 2)
     }
 
-    fn steps(&mut self, node: NodeId, filter: &Element, area: Option<Area>, view: View) -> Effects {
+    fn steps(
+        &mut self,
+        node: NodeId,
+        filter: &Element,
+        area: Option<Area>,
+        view: View,
+        is_tainted: bool,
+    ) -> Effects {
         let mut effects = Effects { origin: [0.0; 2], region: [0.0; 4], steps: Vec::new() };
         let Some(style) = self.scene.styles.get(&node) else { return effects };
         let boxed = by_box(filter, "filterUnits", true);
@@ -138,7 +161,10 @@ impl Painter<'_, '_> {
             // Colors of things that are copied do not change.
             let linear = linear && !matches!(effect, Effect::Offset(_) | Effect::Tile | Effect::Flood(_));
             // Moving pixels must not tell scripts the color of a link.
-            let from_link = |input: &Input| matches!(input, Input::Step(index) if tainted[*index]);
+            let from_link = |input: &Input| match input {
+                Input::Step(index) => tainted[*index],
+                _ => is_tainted,
+            };
             let is_tainted = inputs.iter().any(from_link) || uses_color(&effect, style);
             if let Effect::Displace { scale, .. } = &mut effect
                 && inputs.get(1).is_some_and(from_link)

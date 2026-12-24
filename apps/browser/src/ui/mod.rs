@@ -3,7 +3,8 @@
 //! Each part of the window is a page of its own, so that only those parts are
 //! drawn again that changed. They share nothing with web pages, not even the
 //! thread, run no scripts and have no address. What the mouse is over is found
-//! by element id, see [`crate::browser::Browser::control`].
+//! by element id, see [`crate::browser::Browser::control`]. Screen readers go by
+//! the roles and names in it, so all that can be clicked needs both.
 
 pub mod downloads;
 pub mod find;
@@ -66,7 +67,7 @@ const PAGE: &str = "\
 pub fn icon(lines: &str) -> String {
     let width = if lines == icons::DOTS { 2.2 } else { 1.4 };
     format!(
-        "<svg viewBox='0 0 16 16' width=16 height=16 fill=none stroke=currentColor stroke-width={width} \
+        "<svg aria-hidden=true viewBox='0 0 16 16' width=16 height=16 fill=none stroke=currentColor stroke-width={width} \
          stroke-linecap=round stroke-linejoin=round><path d='{lines}'/></svg>"
     )
 }
@@ -91,25 +92,33 @@ pub fn escape(text: &str) -> String {
 }
 
 /// What stands for a site: its icon, by the name that pages of the interface
-/// know it by, or a letter on a color.
+/// know it by, or a letter on a color. Its name is always next to it.
 pub fn tile(icon: Option<&str>, url: Option<&Url>, title: &str) -> String {
     if let Some(name) = icon {
-        return format!("<div class=tile><img src='picture:{}' width=16 height=16></div>", escape(name));
+        return format!(
+            "<div class=tile aria-hidden=true><img src='picture:{}' width=16 height=16></div>",
+            escape(name)
+        );
     }
-    let Some(url) = url else { return format!("<div class='tile logo'>{LOGO}</div>") };
+    let Some(url) = url else { return format!("<div class='tile logo' aria-hidden=true>{LOGO}</div>") };
     let name = if url.host_str().is_some() { name_of(url) } else { title };
     let Some(initial) = name.chars().find(|c| c.is_alphanumeric()) else {
-        return format!("<div class='tile plain'>{}</div>", self::icon(icons::PAGE));
+        return format!("<div class='tile plain' aria-hidden=true>{}</div>", self::icon(icons::PAGE));
     };
     const COLORS: [&str; 7] = ["#d9552d", "#2f74e0", "#17855a", "#9544e0", "#c93a7f", "#a8730c", "#0c7a90"];
     let hash = name.bytes().fold(0usize, |hash, b| hash.wrapping_mul(31).wrapping_add(b.into()));
     let color = COLORS[hash % COLORS.len()];
-    format!("<div class='tile letter' style='background:{color}'>{}</div>", initial.to_uppercase())
+    format!(
+        "<div class='tile letter' aria-hidden=true style='background:{color}'>{}</div>",
+        initial.to_uppercase()
+    )
 }
 
 pub struct Button<'a> {
     pub id: &'a str,
     pub icon: &'a str,
+    /// Its name, for those who cannot see the icon.
+    pub label: &'a str,
     pub is_enabled: bool,
     pub is_down: bool,
 }
@@ -121,6 +130,13 @@ impl Button<'_> {
             Self { is_down: true, .. } => "icon down",
             _ => "icon",
         };
-        let _ = write!(html, "<div class='{class}' id={}>{}</div>", self.id, icon(self.icon));
+        let _ = write!(
+            html,
+            "<div class='{class}' id={} role=button aria-label='{}' aria-disabled={}>{}</div>",
+            self.id,
+            escape(self.label),
+            !self.is_enabled,
+            icon(self.icon)
+        );
     }
 }

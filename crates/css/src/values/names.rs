@@ -5,6 +5,9 @@ use super::{Longhand, longhands};
 use crate::hash::FastMap;
 
 pub const LONGHANDS: &[&str] = &[
+    "-webkit-text-fill-color",
+    "-webkit-text-stroke-color",
+    "-webkit-text-stroke-width",
     "align-content",
     "align-items",
     "align-self",
@@ -62,6 +65,7 @@ pub const LONGHANDS: &[&str] = &[
     "break-before",
     "break-inside",
     "caption-side",
+    "caret-color",
     "clear",
     "clip",
     "clip-path",
@@ -287,6 +291,7 @@ pub const LONGHANDS: &[&str] = &[
     "x",
     "y",
     "z-index",
+    "zoom",
 ];
 
 thread_local! {

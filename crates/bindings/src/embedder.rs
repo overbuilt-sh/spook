@@ -4,6 +4,9 @@ use crate::dom::range::{LiveRange, Point};
 use crate::html::choices::ChoiceRequest;
 use crate::html::clipboard::Tell;
 use crate::html::files::FileRequest;
+use crate::html::geolocation::{NoPlace, Seeker};
+use crate::html::notifications::Notice;
+use crate::html::permission_status::{Permission, Permit, TellPermit};
 use crate::html::storage::{SessionAreas, StorageArea};
 use crate::html::tabs::Tab;
 use crate::post::Post;
@@ -454,6 +457,26 @@ pub trait Embedder {
         tell(None);
     }
 
+    /// What the user said about something that the page wants to do.
+    fn permit(&self, _: Permission) -> Permit {
+        Permit::Denied
+    }
+
+    /// Asks the user about it.
+    fn ask_permit(&self, _: Permission, tell: TellPermit) {
+        tell(Permit::Denied);
+    }
+
+    /// Finds out where the user is. The page may know.
+    fn locate(&self, seeker: Seeker) {
+        seeker.tell(Err(NoPlace::Unavailable));
+    }
+
+    /// Has the system show something. The page may do that.
+    fn notify(&self, _: Notice) {}
+
+    fn close_notice(&self, _id: u64) {}
+
     /// Shows the options of a `<select>`.
     fn show_choices(&self, _: ChoiceRequest) {}
 
@@ -598,6 +621,12 @@ pub trait Embedder {
     /// The border boxes of an element, relative to the viewport.
     fn boxes(&self, node: NodeId) -> Vec<Rect>;
 
+    /// How much larger than its own pixels say an element is, which is what
+    /// scripts count in. All else here is in pixels of the page.
+    fn zoom(&self, _node: NodeId) -> f64 {
+        1.0
+    }
+
     /// The boxes around part of a text, given in UTF-16 units.
     // Known gap: this is all of the text outside of SVG.
     fn text_boxes(&self, node: NodeId, _part: std::ops::Range<u32>) -> Vec<Rect> {
@@ -710,8 +739,8 @@ pub trait Embedder {
     /// Scrolls the content of an element as far as that goes.
     fn scroll_element(&self, _node: NodeId, _scrolling: Scrolling) {}
 
-    /// The first box of an element on the page as if nothing was scrolled. Only
-    /// sticky boxes are where scrolling puts them.
+    /// The first box of an element on the page as if nothing was scrolled or
+    /// transformed. Only sticky boxes are where scrolling puts them.
     fn unscrolled_box(&self, node: NodeId) -> Option<Rect> {
         let ([x, y], rect) = (self.scroll(), *self.boxes(node).first()?);
         Some(Rect { x: rect.x + x, y: rect.y + y, ..rect })

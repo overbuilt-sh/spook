@@ -637,11 +637,22 @@ impl StyleEngine {
         // Animations come after everything but what is important.
         let last = (1, u32::MAX, true, u32::MAX, Specificity::default(), 0, usize::MAX);
         matched.extend(animated.iter().map(|d| (last, d)));
+        // What is in an SVG picture is drawn larger as a whole.
+        let is_in_svg = element.namespace == Namespace::Svg && is_part(document, id, element);
+        let drawn;
+        let mut around: &ComputedStyle = parent;
+        if is_in_svg && parent.scale != 1.0 {
+            drawn = parent.drawn_larger();
+            around = &drawn;
+        }
         let compute = |matched: &mut Vec<(Key, &Declaration)>,
                        parent: &ComputedStyle,
                        root: Option<&ComputedStyle>,
                        effects: &[Effect]| {
-            let declarations = cascade(matched);
+            let mut declarations = cascade(matched);
+            if is_in_svg {
+                declarations.retain(|d| d.property != Longhand::Zoom);
+            }
             let style = |declarations: &[&Declaration], overlay: Option<&Overlay>| {
                 ComputedStyle::compute(declarations, parent, root, viewport, substitutions, units, overlay)
             };
@@ -656,7 +667,7 @@ impl StyleEngine {
             (style(&declarations, Some(&overlay)), Some(base))
         };
         let own_effects = effects.map_or(&[][..], |effects| &effects.own);
-        let (mut style, mut base) = compute(&mut matched, parent, root, own_effects);
+        let (mut style, mut base) = compute(&mut matched, around, root, own_effects);
         for style in std::iter::once(&mut style).chain(&mut base) {
             super::mathml::settle(style, element);
             if is_on_top {
@@ -745,6 +756,14 @@ impl StyleEngine {
             (key, d)
         }));
     }
+}
+
+/// Whether an SVG element is in a picture, rather than one itself.
+fn is_part(document: &Document, id: NodeId, element: &Element) -> bool {
+    let is_svg = |id| document.element(id).is_some_and(|e| e.namespace == Namespace::Svg);
+    let holds = |id| is_svg(id) && document.element(id).is_some_and(|e| e.name != "foreignObject");
+    let host = || document.host(document.root_of(id));
+    element.name != "svg" || document.parent(id).is_some_and(holds) || host().is_some_and(is_svg)
 }
 
 /// How many shadow trees a tree is in, counting itself.

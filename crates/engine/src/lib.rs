@@ -60,13 +60,17 @@ mod web_fonts;
 
 pub use ahead::Ahead;
 pub use downloads::Download;
-pub use page::{Asker, Context, Failure, FailureKind, Finding, Page, Picture, SignIn, Visit, Waker, Wish};
+pub use page::{
+    Asker, Context, Failure, FailureKind, Finding, NoticeOrder, Page, Permits, Picture, SignIn, Visit, Waker,
+    Wish,
+};
 pub use services::{Areas, Browser, Services};
 pub use site_data::SiteData;
 pub use source::source_of;
 pub use spook_bindings::input::{Key, Modifiers};
 pub use spook_bindings::{
-    Choice, ChoiceRequest, ChosenFile, Clip, Dialog, FileRequest, NewTab, Region, Tell,
+    Choice, ChoiceRequest, ChosenFile, Clip, Dialog, FileRequest, NewTab, NoPlace, Notice, Noticed,
+    Permission, Permit, Place, Region, Seeker, Tell, TellPermit,
 };
 pub use spook_css::MouseCursor;
 pub use spook_dom::NodeId;

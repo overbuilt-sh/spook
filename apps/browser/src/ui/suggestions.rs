@@ -46,10 +46,11 @@ pub fn html(out: &mut Html, theme: Theme, list: &[Suggestion], chosen: usize, wo
         .detail{flex:1 1 0;color:var(--dim);font-size:12px}\
         .detail.alone{color:var(--text);font-size:13px}\
         .tag{flex:none;color:var(--accent);font-size:12px;font-weight:600}";
-    out.add(&theme.head(STYLE)).add("<div class=all>");
+    out.add(&theme.head(STYLE)).add("<div class=all role=listbox aria-label=Suggestions>");
     for (index, Suggestion { kind, title, detail, url, command }) in list.iter().enumerate() {
         let class = if index == chosen { "row item chosen" } else { "row item" };
-        out.start(class, "", command.clone()).add("<div class=kind>");
+        let more = format!("role=option aria-selected={}", index == chosen);
+        out.start(class, &more, command.clone()).add("<div class=kind>");
         match kind {
             Kind::Search => out.add(&icon(icons::SEARCH)),
             Kind::Bookmark => out.add(&icon(icons::STAR)),

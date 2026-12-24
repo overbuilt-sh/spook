@@ -147,7 +147,8 @@ impl View {
             let document = self.document.borrow();
             let root = document.children(self.root).find(|node| document.element(*node).is_some());
             let root = root.and_then(|root| self.style_of(root));
-            return measure(root.as_deref().unwrap_or(&usual), own);
+            let root = root.as_deref().unwrap_or(&usual);
+            return measure(root, own) / root.scale;
         }
         if let Some(style) = node.and_then(|node| self.style_of(node)) {
             return measure(&style, unit);

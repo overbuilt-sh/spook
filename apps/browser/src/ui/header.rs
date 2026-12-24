@@ -66,22 +66,26 @@ pub struct Look<'a> {
 pub fn html(look: &Look) -> String {
     let Look { theme, tab, width, typing, down, .. } = look;
     let mut html = theme.head(STYLE);
-    html += "<div class=bar><div class='row left'>";
+    html += "<div class=bar role=toolbar aria-label=Navigation><div class='row left'>";
     let has_page = tab.screen.is_none();
-    let button = |html: &mut String, id: &str, icon: &str, is_enabled: bool| {
-        Button { id, icon, is_enabled, is_down: *down == Some(id) }.write(html);
+    let button = |html: &mut String, id: &str, icon: &str, label: &str, is_enabled: bool| {
+        Button { id, icon, label, is_enabled, is_down: *down == Some(id) }.write(html);
     };
-    button(&mut html, "back", icons::BACK, tab.state.can_go(-1) || !has_page && tab.state.can_go(0));
-    button(&mut html, "forward", icons::FORWARD, has_page && tab.state.can_go(1));
+    button(&mut html, "back", icons::BACK, "Back", tab.state.can_go(-1) || !has_page && tab.state.can_go(0));
+    button(&mut html, "forward", icons::FORWARD, "Forward", has_page && tab.state.can_go(1));
     if tab.is_loading() {
-        button(&mut html, "stop", icons::CROSS, true);
+        button(&mut html, "stop", icons::CROSS, "Stop", true);
     } else {
-        button(&mut html, "reload", icons::RELOAD, has_page && tab.url().is_some());
+        button(&mut html, "reload", icons::RELOAD, "Reload", has_page && tab.url().is_some());
     }
     html += "</div>";
     let (x, wide) = field(*width);
     let focused = if typing.is_some() { " focused" } else { "" };
-    let _ = write!(html, "<div class='row field{focused}' id=address style='left:{x}px;width:{wide}px'>");
+    let _ = write!(
+        html,
+        "<div class='row field{focused}' id=address role=textbox aria-label=Address \
+         style='left:{x}px;width:{wide}px'>"
+    );
     match typing {
         Some(typed) => typed.write(&mut html, "Search or type an address"),
         None => {
@@ -91,7 +95,7 @@ pub fn html(look: &Look) -> String {
     }
     html += "</div><div class='row right'>";
     if let Some(progress) = look.downloads {
-        button(&mut html, "downloads", icons::DOWNLOAD, true);
+        button(&mut html, "downloads", icons::DOWNLOAD, "Downloads", true);
         if let Some(part) = progress {
             let _ = write!(
                 html,
@@ -100,7 +104,7 @@ pub fn html(look: &Look) -> String {
             );
         }
     }
-    button(&mut html, "menu", icons::DOTS, true);
+    button(&mut html, "menu", icons::DOTS, "Menu", true);
     html + "</div></div>"
 }
 
@@ -111,13 +115,19 @@ fn write_tools(html: &mut String, Look { tab, zoom, is_kept, .. }: &Look) {
     }
     *html += "<div class='row tools'>";
     if !tab.blocked.is_empty() {
-        let _ = write!(html, "<div class='row chip' id=blocked>{} blocked</div>", icon(icons::TABS));
+        let _ =
+            write!(html, "<div class='row chip' id=blocked role=button>{} blocked</div>", icon(icons::TABS));
     }
     if *zoom != 1.0 {
-        let _ = write!(html, "<div class='row chip' id=zoom>{:.0}%</div>", zoom * 100.0);
+        let _ = write!(html, "<div class='row chip' id=zoom role=button>{:.0}%</div>", zoom * 100.0);
     }
     let kept = if *is_kept { " kept" } else { "" };
-    let _ = write!(html, "<div class='icon{kept}' id=star>{}</div></div>", icon(icons::STAR));
+    let _ = write!(
+        html,
+        "<div class='icon{kept}' id=star role=button aria-label='Bookmark this page' aria-pressed={is_kept}>\
+         {}</div></div>",
+        icon(icons::STAR)
+    );
 }
 
 /// The site and whether the connection to it is secure. The rest of the address
@@ -130,11 +140,11 @@ fn write_site(html: &mut String, tab: &Tab) {
     let is_secure = tab.state.failure.is_none() && !tab.is_broken;
     match url.scheme() {
         "https" if is_secure => {
-            let _ = write!(html, "<div class=sign>{}</div>", icon(icons::LOCK));
+            let _ = write!(html, "<div class=sign role=img aria-label=Secure>{}</div>", icon(icons::LOCK));
         }
         "http" if !spook_engine::is_local(url) => *html += "<div class=warn>Not secure</div>",
         "file" => {
-            let _ = write!(html, "<div class=sign>{}</div>", icon(icons::PAGE));
+            let _ = write!(html, "<div class=sign role=img aria-label=File>{}</div>", icon(icons::PAGE));
         }
         _ => {}
     }

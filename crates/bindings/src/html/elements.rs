@@ -6,6 +6,7 @@ use super::trusted_types::{self, Kind};
 use super::{activation, custom_elements, factories, files, focus, forms, handlers, navigable};
 use crate::cssom::{declaration, sheets, view};
 use crate::dom::{collection, element, mutation, node, shadow, token_list};
+use crate::embedder::Rect;
 use crate::webidl::Member::{self, Attr, Const, Get, Method, Reflect, Static};
 use crate::webidl::Reflect::{
     Bool, Clamped, Double, Enum, Long, NonNegative, NullableEnum, NullableStr, Positive, Str, ULong, Url,
@@ -615,6 +616,13 @@ fn natural_size(cx: &mut Cx, axis: usize) -> JsResult {
     Ok(size.map_or(0.0, |size| size[axis]).into())
 }
 
+/// <https://drafts.csswg.org/cssom-view/#dom-htmlimageelement-x>
+fn corner(cx: &mut Cx, read: fn(Rect) -> f64) -> JsResult {
+    let node = cx.this_node()?;
+    let place = super::is_shown(cx, node).then(|| cx.view_of(node).unscrolled_box(node)).flatten();
+    Ok(place.map_or(0.0, read).into())
+}
+
 fn set_number(cx: &mut Cx, attribute: &str) -> JsResult {
     super::reflect::set(cx, attribute, ULong(0))
 }
@@ -631,6 +639,8 @@ pub const IMAGE: Interface = html(
         Reflect("isMap", "ismap", Bool),
         Attr("width", |cx| image_size(cx, 0), |cx| set_number(cx, "width")),
         Attr("height", |cx| image_size(cx, 1), |cx| set_number(cx, "height")),
+        Get("x", |cx| corner(cx, |rect| rect.x)),
+        Get("y", |cx| corner(cx, |rect| rect.y)),
         Get("naturalWidth", |cx| natural_size(cx, 0)),
         Get("naturalHeight", |cx| natural_size(cx, 1)),
         Get("complete", |cx| Ok((picture(cx)? != Some(crate::embedder::Picture::Loading)).into())),

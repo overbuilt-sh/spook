@@ -57,6 +57,14 @@ impl Calc {
         }
     }
 
+    /// The same for something this many times as large, once it is computed.
+    pub fn zoomed(&self, by: f32) -> Self {
+        self.map(&|leaf| match leaf {
+            Length::Px(px) => Length::Px(px * by),
+            other => other.clone(),
+        })
+    }
+
     pub fn has_percentage(&self) -> bool {
         !self.all(&|length| !matches!(length, Length::Percent(_)))
     }
@@ -164,6 +172,93 @@ pub fn share(cursor: &mut Cursor) -> Option<f32> {
     };
     cursor.next();
     Some(share)
+}
+
+/// Replaces every `sign()` of a length by its result, which only an element
+/// knows. `None` if one of them is wrong.
+pub fn with_signs(tokens: &[Token], result: &dyn Fn(&Length) -> f32) -> Option<Vec<Token>> {
+    replace_signs(tokens, result, 0)
+}
+
+const MATH: [&str; 22] = [
+    "calc",
+    "-webkit-calc",
+    "min",
+    "max",
+    "clamp",
+    "hypot",
+    "abs",
+    "sign",
+    "round",
+    "mod",
+    "rem",
+    "sqrt",
+    "pow",
+    "exp",
+    "log",
+    "sin",
+    "cos",
+    "tan",
+    "asin",
+    "acos",
+    "atan",
+    "atan2",
+];
+
+/// Whether there is a `sign()` of a percentage where only lengths can be parts
+/// of something: in functions other than those for math, or anywhere if `all`.
+pub fn has_loose_sign(tokens: &[Token], all: bool) -> bool {
+    let mut cursor = Cursor::new(tokens);
+    while let Some(token) = cursor.next() {
+        let Token::Function(name) = token else { continue };
+        let name = name.to_ascii_lowercase();
+        let body = cursor.block(&Token::CloseParen).tokens();
+        let is_loose = match &*name {
+            "sign" => all && body.iter().any(|token| matches!(token, Token::Percentage(_))),
+            _ => false,
+        };
+        if is_loose || has_loose_sign(body, all || !MATH.contains(&&*name)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn replace_signs(tokens: &[Token], result: &dyn Fn(&Length) -> f32, depth: usize) -> Option<Vec<Token>> {
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    let mut cursor = Cursor::new(tokens);
+    let mut out = Vec::with_capacity(tokens.len());
+    while let Some(token) = cursor.next() {
+        if !matches!(token, Token::Function(name) if name.eq_ignore_ascii_case("sign")) {
+            out.push(token.clone());
+            continue;
+        }
+        let mut body = replace_signs(cursor.block(&Token::CloseParen).tokens(), result, depth + 1)?;
+        // Known gap: there are no containers yet, and without one these are
+        // parts of the window.
+        for token in &mut body {
+            if let Token::Dimension(_, unit) = token
+                && let Some(side) = unit.strip_prefix("cq")
+            {
+                *unit = format!("v{side}");
+            }
+        }
+        let sign = match sum(Cursor::new(&body), 1)? {
+            Term::Number(n) => n,
+            Term::Length(calc) => {
+                let is_part = |length: &Length| matches!(length, Length::Percent(_));
+                // Known gap: what these are parts of is only known in layout.
+                if calc.has_percentage() && !calc.all(&is_part) {
+                    return None;
+                }
+                result(&Length::Calc(calc.into()))
+            }
+        };
+        out.push(Token::Number(if sign == 0.0 || sign.is_nan() { 0.0 } else { sign.signum() }));
+    }
+    Some(out)
 }
 
 /// Reads a math function, or leaves the cursor where it was.

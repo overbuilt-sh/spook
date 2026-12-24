@@ -11,14 +11,18 @@ use crate::pages::{
     system_region,
 };
 use crate::platform::title_bar::TitleBar;
+use crate::powers::Said;
 use crate::printing::{self, Purpose};
 use crate::settings::Settings;
-use crate::tabs::{Saved, Tab, Tabs};
+use crate::tabs::{Saved, Tab, Tabs, name_of};
 use crate::ui::menu::Menu;
 use crate::ui::{
     Html, Panel, Screen, Theme, downloads, escape, find, header, icon, icons, screens, strip, suggestions,
 };
-use spook_engine::{Clip, Download, FileRequest, Key, Modifiers, MouseCursor, Page, Url, source_of};
+use spook_engine::{
+    Clip, Download, FileRequest, Key, Modifiers, MouseCursor, NoticeOrder, Noticed, Page, Seeker, Url,
+    source_of,
+};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -32,7 +36,7 @@ mod library;
 mod menus;
 mod typing;
 
-pub use asking::{CLIPBOARD, Exit};
+pub use asking::Exit;
 use asking::{Closing, Sheet};
 use finding::Find;
 use library::Library;
@@ -66,6 +70,8 @@ pub struct Shared {
     pub history: RefCell<History>,
     pub bookmarks: RefCell<Bookmarks>,
     pub downloads: RefCell<Downloads>,
+    /// What the user said in private windows that sites may do.
+    private_permits: RefCell<Said>,
     /// The windows whose pages are fine with quitting.
     pub may_quit: RefCell<Vec<PaneId>>,
     /// Whether the user wants to quit although files are not complete.
@@ -80,6 +86,7 @@ pub struct Shared {
 impl Shared {
     pub fn new(pages: Pages, settings: Settings, history: History, bookmarks: Bookmarks) -> Rc<Self> {
         pages.send(Order::Zooms(false, settings.zooms.clone()));
+        pages.send(Order::Permits(false, settings.permissions.clone()));
         Rc::new(Self {
             pages,
             interface: Page::new(800.0, 600.0),
@@ -87,12 +94,26 @@ impl Shared {
             history: RefCell::new(history),
             bookmarks: RefCell::new(bookmarks),
             downloads: RefCell::default(),
+            private_permits: RefCell::default(),
             may_quit: RefCell::default(),
             may_lose_downloads: Cell::default(),
             offset: OnceCell::new(),
             closed: RefCell::default(),
             early: RefCell::default(),
         })
+    }
+
+    /// Lets the pages know what the user said that sites may do.
+    fn tell_permits(&self) {
+        self.pages.send(Order::Permits(false, self.settings.borrow().permissions.clone()));
+        self.pages.send(Order::Permits(true, self.private_permits.borrow().clone()));
+    }
+
+    /// Forgets what only counted in private windows, once there are none.
+    pub fn forget_private(&self) {
+        self.downloads.borrow_mut().forget_private();
+        self.private_permits.take();
+        self.tell_permits();
     }
 
     pub fn next_news(&self) -> Option<News> {
@@ -152,6 +173,10 @@ pub enum Effect {
     ShowFile(PathBuf),
     /// Has the user choose where downloads go.
     ChooseDirectory,
+    /// Finds out where the user is, for [`Browser::seekers`].
+    Locate,
+    /// Has the system show something of a page, below the name of its site.
+    Notice(TabId, String, NoticeOrder),
     /// Prints or saves a PDF file with this name.
     Paper(Purpose, Vec<u8>, String),
 }
@@ -242,8 +267,6 @@ pub struct Browser {
     /// password.
     answer: String,
     login: (String, String),
-    /// What sites may do in a private window, by origin.
-    permits: BTreeMap<String, bool>,
     closing: Option<Closing>,
     /// The question that was drawn last.
     asked: Option<u64>,
@@ -252,6 +275,8 @@ pub struct Browser {
     /// Whether the user asked for less movement.
     reduces_motion: bool,
     is_stale: bool,
+    /// Pages that want to know where the user is, and may.
+    pub seekers: Vec<Seeker>,
     pub effects: Vec<Effect>,
 }
 
@@ -297,12 +322,12 @@ impl Browser {
             last_find: String::new(),
             answer: String::new(),
             login: Default::default(),
-            permits: BTreeMap::new(),
             closing: None,
             asked: None,
             notice: None,
             reduces_motion: false,
             is_stale: true,
+            seekers: Vec::new(),
             effects: Vec::new(),
             shared,
         }
@@ -417,6 +442,10 @@ impl Browser {
 
     fn let_go(&mut self, tab: Tab, place: usize) {
         self.send(Order::Close(tab.id));
+        // Nobody would hear of a click.
+        for notice in &tab.notices {
+            self.effects.push(Effect::Notice(tab.id, String::new(), NoticeOrder::Close(*notice)));
+        }
         if let Some(name) = &tab.icon_name {
             self.shared.interface.set_picture(name, None);
         }
@@ -468,7 +497,9 @@ impl Browser {
                     }
                     if state.url != tab.state.url {
                         tab.blocked.clear();
-                        tab.pastes.clear();
+                        tab.declined.clear();
+                        // An address can change while the page stays.
+                        std::mem::take(&mut tab.wants).into_iter().for_each(|want| want.refuse(false));
                     }
                     wants_name = state.sign_in.is_some() && state.sign_in != tab.state.sign_in;
                     tab.refuses_sign_in &= !wants_name;
@@ -537,8 +568,15 @@ impl Browser {
             }
             // Only what the user looks at can put something there.
             News::Copies(id, text) if self.tabs.active().id == id => self.effects.push(Effect::Copy(text)),
-            News::WantsClipboard(id, site, tell) if self.tabs.get(id).is_some() => {
-                self.take_clipboard_request(id, &site, tell);
+            News::Wants(id, power, site, answer) if self.tabs.get(id).is_some() => {
+                self.take_want(id, power, site, answer);
+            }
+            News::Seeks(id, seeker) if self.tabs.get(id).is_some() => {
+                self.seekers.push(seeker);
+                self.effects.push(Effect::Locate);
+            }
+            News::Notices(id, site, order) if self.tabs.get(id).is_some() => {
+                self.take_notice(id, &site, order);
             }
             News::WantsChoice(id, request) if self.tabs.get(id).is_some() => self.open_choices(id, request),
             News::Download(id, download) if self.tabs.get(id).is_some() => self.save_file(id, download),
@@ -564,6 +602,34 @@ impl Browser {
             news => return Some(news),
         }
         None
+    }
+
+    fn take_notice(&mut self, id: TabId, site: &Url, order: NoticeOrder) {
+        let Some(tab) = self.tabs.get_mut(id) else { return };
+        match &order {
+            NoticeOrder::Show(notice) => tab.notices.push(notice.id),
+            NoticeOrder::Close(notice) => tab.notices.retain(|known| known != notice),
+        }
+        self.effects.push(Effect::Notice(id, name_of(site).to_owned(), order));
+    }
+
+    /// What the pages of this window still show outside of the browser.
+    pub fn notices(&self) -> impl Iterator<Item = (TabId, u64)> {
+        self.tabs.iter().flat_map(|tab| tab.notices.iter().map(|notice| (tab.id, *notice)))
+    }
+
+    /// Something became of what a page has shown outside of the browser. A click
+    /// leads to its tab. Returns whether that is here.
+    pub fn noticed(&mut self, id: TabId, notice: u64, what: Noticed) -> bool {
+        let Some(tab) = self.tabs.get_mut(id) else { return false };
+        if matches!(what, Noticed::Closed | Noticed::Failed) {
+            tab.notices.retain(|known| *known != notice);
+        }
+        if what == Noticed::Clicked {
+            self.select(id);
+        }
+        self.send(Order::Noticed(id, notice, what));
+        true
     }
 
     fn take_frame(&mut self, frame: Frame) {
@@ -1591,7 +1657,7 @@ impl Browser {
         };
         match command {
             Command::Answer(is_yes) => self.answer(is_yes),
-            Command::NeverPaste => self.never_paste(),
+            Command::NeverAllow => self.never_allow(),
             Command::BlockDialogs => self.shared.pages.answer(Answer::Block),
             Command::Pick(tab, option) => self.send(Order::Pick(tab, option)),
             Command::Download(url) => self.send(Order::Download(self.tabs.active().id, url)),

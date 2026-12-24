@@ -6,7 +6,7 @@ use crate::measure::Area;
 use spook_css::background::Layer;
 use spook_css::link;
 use spook_css::svg::{SvgProperty, leading_number, numbers};
-use spook_css::{Color, ComputedStyle, Display, StyleMap};
+use spook_css::{Color, ComputedStyle, Display, LineHeight, StyleMap};
 use spook_dom::{Attribute, Document, Element, Namespace, NodeId};
 use spook_graphics::DisplayItem;
 use spook_text::{FontUnit, Fonts, TextShaper};
@@ -44,6 +44,9 @@ pub trait Host {
     /// Draws the boxes in a `<foreignObject>` of a scene, whose corner is where
     /// coordinates start.
     fn draw_boxes(&self, scene: &Scene, node: NodeId, size: [f32; 2], out: &mut Vec<DisplayItem>);
+
+    /// The size that units like `vw` are parts of.
+    fn window(&self) -> [f32; 2];
 
     /// What is behind selected text.
     fn highlights(&self) -> Option<&Highlights> {
@@ -212,9 +215,23 @@ impl<'a> Scene<'a> {
             "em" => style.font_size,
             "ex" => self.fonts.unit(&style.font(), FontUnit::X),
             "ch" => self.fonts.unit(&style.font(), FontUnit::Zero),
-            "rem" => {
+            "cap" => self.fonts.unit(&style.font(), FontUnit::Capital),
+            "ic" => self.fonts.unit(&style.font(), FontUnit::Ideograph),
+            "lh" => match style.line_height {
+                LineHeight::Normal => self.fonts.unit(&style.font(), FontUnit::Line),
+                LineHeight::Number(times) => times * style.font_size,
+                LineHeight::Px(height) => height,
+            },
+            "vw" | "vi" => self.host.window()[0] / 100.0,
+            "vh" | "vb" => self.host.window()[1] / 100.0,
+            "vmin" => self.host.window().into_iter().fold(f32::INFINITY, f32::min) / 100.0,
+            "vmax" => self.host.window().into_iter().fold(0.0, f32::max) / 100.0,
+            // Those of the root element.
+            "rem" | "rex" | "rch" | "rcap" | "ric" | "rlh" => {
                 let root = self.document.descendants(self.document.root()).find_map(|n| self.styles.get(&n));
-                root.map_or(16.0, |root| root.font_size)
+                let usual = ComputedStyle::default();
+                let root = root.map_or(&usual, |root| root);
+                self.parse_length(&format!("1{}", &unit[1..]), root, basis)? / root.scale
             }
             _ => return None,
         };
@@ -240,6 +257,23 @@ impl<'a> Scene<'a> {
         let at = |property, basis| style.svg.length(property, basis).unwrap_or(0.0);
         let corner = [at(SvgProperty::X, around[0]), at(SvgProperty::Y, around[1])];
         self.fitted(element, [corner[0], corner[1], width, height])
+    }
+
+    /// How much larger than their own pixels say what is in an element is drawn.
+    pub fn zoom(&self, node: NodeId) -> f32 {
+        self.styles.get(&node).map_or(1.0, |style| style.scale)
+    }
+
+    /// The place of what is in an outermost `<svg>`, which is in `area`.
+    pub fn outer_viewport(&self, svg: NodeId, element: &Element, area: Area) -> Option<Viewport> {
+        let zoom = self.zoom(svg);
+        if zoom == 1.0 {
+            return self.fitted(element, area);
+        }
+        let [x, y, width, height] = area;
+        let mut viewport = self.fitted(element, [0.0, 0.0, width / zoom, height / zoom])?;
+        viewport.matrix = multiply(zoomed_at([x, y], zoom), viewport.matrix);
+        Some(viewport)
     }
 
     /// Fits the `viewBox` of an element into an area. `None` if nothing shows.
@@ -287,6 +321,11 @@ pub fn fit(ratio: &str, from: Area, to: Area) -> Matrix {
     let dy = (to[3] - from[3] * sy) * part("Y");
     let moved = translation(to[0] + dx, to[1] + dy);
     multiply(multiply(moved, scaling(sx, sy)), translation(-from[0], -from[1]))
+}
+
+/// Moves something to a corner, and makes it larger.
+pub fn zoomed_at([x, y]: [f32; 2], zoom: f32) -> Matrix {
+    [zoom, 0.0, 0.0, zoom, x, y]
 }
 
 /// The transform of coordinates that are parts of a box.

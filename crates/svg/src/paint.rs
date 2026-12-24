@@ -4,10 +4,10 @@ use crate::clip;
 use crate::matrix::{IDENTITY, Matrix, invert, multiply, scale_of, scaling, transform_path, translation};
 use crate::measure::{Area, Track};
 use crate::path::rounded;
-use crate::scene::{Scene, View, Viewport, diagonal, fit, href, is_wanted};
+use crate::scene::{Scene, View, Viewport, diagonal, fit, href, is_wanted, zoomed_at};
 use crate::shapes;
 use spook_css::background::{BoxArea, Layer, MaskMode};
-use spook_css::filter::{BlendMode, colored};
+use spook_css::filter::BlendMode;
 use spook_css::image::Image;
 use spook_css::svg::{SvgColor, SvgProperty as P, SvgValue};
 use spook_css::{BorderStyle, Color, ComputedStyle, Display, Outline, Overflow, StyleMap};
@@ -39,6 +39,13 @@ pub struct Paints<'p> {
     pub found: [OnceCell<Option<Brush>>; 2],
 }
 
+/// Splits a matrix into the part that lines grow with even if they do not scale,
+/// and the rest.
+pub fn without_transforms(style: &ComputedStyle, matrix: Matrix) -> [Matrix; 2] {
+    let zoom = style.outer_scale;
+    if zoom == 1.0 { [IDENTITY, matrix] } else { [zoomed_at([0.0; 2], zoom), matrix.map(|n| n / zoom)] }
+}
+
 /// Draws what is in an `<svg>` element into `area`, which is in the units
 /// around `matrix`. `inner` moves all of it in its own units.
 pub fn draw(
@@ -49,7 +56,7 @@ pub fn draw(
     out: &mut Vec<DisplayItem>,
 ) {
     let Some(element) = scene.svg(svg) else { return };
-    let Some(viewport) = scene.fitted(element, area) else { return };
+    let Some(viewport) = scene.outer_viewport(svg, element, area) else { return };
     let view =
         View { matrix, viewport: viewport.size, styles: scene.styles }.then(viewport.matrix).then(inner);
     let mut painter = Painter::new(scene);
@@ -346,7 +353,7 @@ impl<'a, 's> Painter<'a, 's> {
             if is_empty && (shapes::is_shape(name) || name == "image") {
                 return None;
             }
-            self.filters(node, &colored(filters, style.color), area, *view);
+            self.filters(node, filters, style.color, area, *view);
         }
         Some(pushes(self))
     }
@@ -563,9 +570,10 @@ impl<'a, 's> Painter<'a, 's> {
         matrix: Matrix,
     ) {
         if style.svg.word(P::VectorEffect) == "non-scaling-stroke" {
-            // As wide as it would be without any transform.
-            let stroke = Some(Stroke { brush: moved(brush, matrix), shape });
-            let (path, transform) = (transform_path(matrix, path).into(), IDENTITY);
+            // As wide as it would be without any transform, but `zoom` is none.
+            let [transform, inner] = without_transforms(style, matrix);
+            let stroke = Some(Stroke { brush: moved(brush, inner), shape });
+            let path = transform_path(inner, path).into();
             self.out.push(DisplayItem::Path { path, transform, fill: None, even_odd: false, stroke });
             return;
         }
@@ -834,7 +842,7 @@ impl Scene<'_> {
             "foreignObject" => Some(shapes::area(style, view.viewport, [0.0; 2])),
             "text" | "tspan" | "textPath" => {
                 let area = self.text_layout(node, view)?.bounds(node)?;
-                let grow = match strokes && style.svg.get(P::Stroke).is_some() {
+                let grow = match strokes && crate::hits::is_lined(style) {
                     true => style.svg.length(P::StrokeWidth, diagonal(view.viewport)).unwrap_or(1.0) / 2.0,
                     false => 0.0,
                 };
@@ -845,9 +853,7 @@ impl Scene<'_> {
                     return shapes::empty_bounds(element, style, view.viewport);
                 };
                 let area = crate::bounds(&path);
-                let has_line =
-                    !matches!(style.svg.get(P::Stroke), None | Some(SvgValue::Color(SvgColor::None)));
-                if !strokes || !has_line {
+                if !strokes || !crate::hits::is_lined(style) {
                     return area;
                 }
                 let shape = stroke_shape(self, element, style, view.viewport, || 0.0);
