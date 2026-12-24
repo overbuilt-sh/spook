@@ -225,3 +225,33 @@ fn workers_rest_while_others_talk() {
     page.settle();
     assert_eq!(page.log(), "2");
 }
+
+#[test]
+fn locks_are_shared_with_workers() {
+    let worker = "navigator.locks.request('a', { mode: 'shared' }, () => {
+            postMessage('has it'); return new Promise(() => {}) });
+        onmessage = () => close();";
+    let page = "<script>
+        const log = text => console.log(text), w = new Worker('w.js');
+        w.onmessage = async e => {
+            log(e.data);
+            await navigator.locks.request('a', { ifAvailable: true }, lock => log(lock));
+            const c = new AbortController();
+            const waits = navigator.locks.request('a', { signal: c.signal }, () => log('never'));
+            const { held, pending } = await navigator.locks.query();
+            log([held[0].mode, pending[0].mode, held[0].clientId !== pending[0].clientId].join());
+            c.abort();
+            await waits.catch(e => log(e.name));
+            const next = navigator.locks.request('a', lock => lock.name + lock.mode);
+            w.postMessage('');
+            log(await next);
+            const lost = navigator.locks.request('a', () => new Promise(() => {})).catch(e => log(e.name));
+            log(await navigator.locks.request('a', { steal: true }, async () => 'stolen'));
+            await lost;
+            await navigator.locks.request('-a', () => {}).catch(e => log(e.name));
+        }</script>";
+    assert_eq!(
+        output(page, &[("w.js", worker)]),
+        "has it\nnull\nshared,exclusive,true\nAbortError\naexclusive\nAbortError\nstolen\nNotSupportedError"
+    );
+}

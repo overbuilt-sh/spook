@@ -6,12 +6,14 @@ mod caches;
 mod content;
 mod files;
 mod keeper;
+mod locks;
 mod record;
 
 pub use caches::{Cache, Caches, Query, Refusal, Store};
 pub use content::{Content, Unwritten};
 pub use files::{Fault, Files, Lock, Open, Path as FilePath, Tree};
 pub use keeper::{Keeper, Kept, Origin};
+pub use locks::{LockInfo, Locks, News, Otherwise};
 pub use record::{Answer, Asked, List};
 
 use spook_databases::Databases;
@@ -38,6 +40,8 @@ pub struct Stores {
     pub caches: Caches,
     /// What `navigator.storage.getDirectory()` has.
     pub files: Files,
+    /// What `navigator.locks` has. These are never written.
+    pub locks: Locks,
 }
 
 impl Stores {
@@ -50,6 +54,7 @@ impl Stores {
             databases: Databases::new(databases.as_deref()),
             caches: Caches::new(caches),
             files: Files::new(files),
+            locks: Locks::default(),
         }
     }
 

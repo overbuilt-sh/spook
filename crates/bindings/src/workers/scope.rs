@@ -99,13 +99,16 @@ pub fn run(mut plan: Plan) {
     open(&mut vm, &world, plan, is_module);
     world.task(&mut vm, |cx| begin(cx, source, &address));
     let mut frame = Instant::now();
-    while !post.is_stopped() && !world.is_closing() {
+    while !post.is_stopped() {
         // Service workers end if nobody needs them.
         let left = if is_service { service_workers::left(&world) } else { None };
         if is_service && left.is_none() {
             break;
         }
         let mut next = world.run(&mut vm, TURN);
+        if world.is_closing() {
+            break;
+        }
         if world.wants_frame() {
             let left = (frame + FRAME).saturating_duration_since(Instant::now());
             if left.is_zero() {

@@ -43,17 +43,17 @@ fn new_hidden(cx: &mut Cx, data: impl HostData) -> Value {
 
 // Promises.
 
-fn new_promise(cx: &mut Cx) -> Value {
+pub fn new_promise(cx: &mut Cx) -> Value {
     cx.vm.new_host_promise().into()
 }
 
-fn resolve(cx: &mut Cx, promise: Value, value: Value) {
+pub fn resolve(cx: &mut Cx, promise: Value, value: Value) {
     if let Value::Object(promise) = promise {
         cx.vm.settle_promise(promise, Ok(value));
     }
 }
 
-fn reject(cx: &mut Cx, promise: Value, reason: Value) {
+pub fn reject(cx: &mut Cx, promise: Value, reason: Value) {
     if let Value::Object(promise) = promise {
         cx.vm.settle_promise(promise, Err(reason));
     }

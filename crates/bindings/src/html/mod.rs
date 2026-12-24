@@ -25,6 +25,7 @@ pub mod history;
 pub mod input;
 pub mod loads;
 pub mod location;
+pub mod locks;
 pub mod markup;
 pub mod media;
 pub mod messaging;

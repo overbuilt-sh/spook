@@ -31,6 +31,7 @@ pub const EVERYWHERE: &[Member] = &[
     Get("hardwareConcurrency", |_| Ok(4.0.into())),
     super::storage_manager::STORAGE,
     crate::service_workers::NAVIGATOR,
+    super::locks::LOCKS,
     Method("taintEnabled", 0, |_| Ok(Value::FALSE)),
 ];
 

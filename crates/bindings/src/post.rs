@@ -135,7 +135,8 @@ impl Post {
     }
 
     pub fn state(&self) -> Rest {
-        if self.is_stopped() { Rest::Forever } else { lock(&self.state).rest }
+        // One that was stopped still has to clear up, and tells when it did.
+        if self.is_stopped() { Rest::Never } else { lock(&self.state).rest }
     }
 
     /// Waits until something comes, or for some time.

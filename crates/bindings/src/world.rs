@@ -152,6 +152,7 @@ pub struct World {
     pub databases: crate::indexed_db::Live,
     pub sockets: crate::html::websocket::Sockets,
     pub jobs: crate::jobs::Jobs,
+    pub locks: crate::html::locks::Locks,
     /// Objects that have to stay although no script can reach them.
     pub kept: RefCell<Vec<ObjectId>>,
 
@@ -280,6 +281,7 @@ impl World {
             databases: crate::indexed_db::Live::default(),
             sockets: crate::html::websocket::Sockets::default(),
             jobs: crate::jobs::Jobs::default(),
+            locks: crate::html::locks::Locks::default(),
             kept: RefCell::default(),
             post,
             commons,
@@ -308,6 +310,7 @@ impl World {
         self.databases.close(|_| true);
         self.sockets.close(|_| true);
         self.jobs.close(None);
+        self.locks.close(None);
         self.ports.take();
         if !self.is_worker() {
             self.commons.pipes.clear();
@@ -459,6 +462,7 @@ impl World {
         if let Some(client) = window.services.client.get() {
             window.view.service_workers().leave(client);
         }
+        self.locks.close(Some(window));
         let ended: Vec<Running> = self.workers.borrow_mut().extract_if(.., |w| !w.leave(window)).collect();
         drop(ended);
         vm.release_realm(window.realm);
@@ -620,6 +624,7 @@ impl World {
         self.databases.trace(tracer);
         self.sockets.trace(tracer);
         self.jobs.trace(tracer);
+        self.locks.trace(tracer);
         self.ports.borrow().values().for_each(|port| port.trace(self, tracer));
         self.channels.borrow().values().for_each(|channel| tracer.object(channel.object));
         self.workers.borrow().iter().for_each(|worker| worker.trace(tracer));

@@ -261,6 +261,8 @@ const MAIN: &[&Interface] = &[
     &html::storage::STORAGE,
     &html::cookies::COOKIE_STORE,
     &html::storage_manager::STORAGE_MANAGER,
+    &html::locks::LOCK,
+    &html::locks::LOCK_MANAGER,
     &html::messaging::MESSAGE_CHANNEL,
     &html::messaging::MESSAGE_PORT,
     &html::broadcast::BROADCAST_CHANNEL,
