@@ -1,7 +1,7 @@
 //! Shorthands for sides and the properties they stand for, as text:
 //! <https://drafts.csswg.org/cssom/#serialize-a-css-value>
 
-use super::{DeclarationText, SIDES, four, layers, motion, two, value_text};
+use super::{DeclarationText, SIDES, border_image, four, layers, motion, two, value_text};
 use crate::values::WIDE_KEYWORDS;
 use crate::values::inline::write as inline;
 
@@ -34,6 +34,13 @@ pub fn side_names(shorthand: &str) -> Option<Vec<String>> {
     })
 }
 
+const CORNERS: [&str; 4] = [
+    "border-top-left-radius",
+    "border-top-right-radius",
+    "border-bottom-right-radius",
+    "border-bottom-left-radius",
+];
+
 /// The properties that a shorthand sets, if its value can be taken apart.
 pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
     let names: &[&str] = match shorthand {
@@ -41,6 +48,8 @@ pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
         "vertical-align" => &["baseline-source", "alignment-baseline", "baseline-shift"],
         "marker" => &["marker-start", "marker-mid", "marker-end"],
         "mask" => &layers::MASK_PARTS,
+        "border-image" => &border_image::PARTS,
+        "border-radius" => &CORNERS,
         _ => match motion::part_names(shorthand) {
             Some(names) => names,
             None => return side_names(shorthand),
@@ -60,7 +69,8 @@ fn leaves(name: &str) -> Vec<String> {
         _ => vec![name.to_owned()],
     };
     let parts = |owner: String| ["width", "style", "color"].map(|part| format!("{owner}-{part}"));
-    owners.into_iter().flat_map(parts).collect()
+    let pictures = border_image::PARTS.iter().filter(|_| name == "border").map(|part| (*part).to_owned());
+    owners.into_iter().flat_map(parts).chain(pictures).collect()
 }
 
 /// Removes a property, and all that it stands for. What is left of a shorthand
@@ -148,6 +158,35 @@ fn line_parts(value: &str) -> Option<[Option<&str>; 3]> {
     Some(parts)
 }
 
+/// The two radii of each corner in a value of `border-radius`.
+fn corners(value: &str) -> Option<[String; 4]> {
+    let spaced = border_image::spaced(value);
+    let words = words(&spaced);
+    let (across, down) = match words.iter().position(|word| *word == "/") {
+        Some(at) => (&words[..at], &words[at + 1..]),
+        None => (&words[..], &words[..]),
+    };
+    let (across, down) = (across.join(" "), down.join(" "));
+    let (across, down) = (spread(&across, 4)?, spread(&down, 4)?);
+    Some([0, 1, 2, 3].map(|at| two(across[at].to_owned(), down[at].to_owned())))
+}
+
+/// Writes `border-radius` in as few words as possible.
+pub fn join_corners(corners: &[String; 4]) -> String {
+    let radii = |at: usize| {
+        four(corners.each_ref().map(|corner| {
+            let words = words(corner);
+            words.get(at).or(words.first()).map(|word| (*word).to_owned()).unwrap_or_default()
+        }))
+    };
+    let (across, down) = (radii(0), radii(1));
+    if across == down { across } else { format!("{across} / {down}") }
+}
+
+pub fn order_corners(value: &str) -> String {
+    corners(value).map_or_else(|| value.to_owned(), |corners| join_corners(&corners))
+}
+
 /// Puts the value of a border in the order that everyone expects.
 pub fn order_line(value: &str) -> String {
     let Some(parts) = line_parts(value) else { return value.to_owned() };
@@ -216,19 +255,33 @@ impl DeclarationText {
         {
             return Some(self.clone());
         }
+        if self.name == "border"
+            && let Some(at) = border_image::PARTS.iter().position(|part| *part == name)
+        {
+            return Some(if self.is_plain() {
+                self.with(border_image::INITIAL[at])
+            } else {
+                self.undivided()
+            });
+        }
         if matches!(self.name.as_str(), "animation" | "transition") && name.starts_with(&self.name) {
             if !self.is_plain() {
                 return Some(self.undivided());
             }
             return Some(self.with(&motion::part(&self.name, &self.value, name)?));
         }
-        if matches!(self.name.as_str(), "text-box" | "vertical-align" | "marker" | "mask") {
+        if matches!(
+            self.name.as_str(),
+            "text-box" | "vertical-align" | "marker" | "mask" | "border-image" | "border-radius"
+        ) {
             let at = part_names(&self.name)?.iter().position(|part| part == name)?;
             if !self.is_plain() {
                 return Some(self.undivided());
             }
             match self.name.as_str() {
                 "marker" => return Some(self.clone()),
+                "border-radius" => return Some(self.with(&corners(&self.value)?[at])),
+                "border-image" => return Some(self.with(&border_image::parts(&self.value)[at])),
                 "mask" => return Some(self.with(&layers::mask_part(&self.value, at)?)),
                 _ => {}
             }
@@ -299,6 +352,8 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
             Some(value) => value,
             None => return nothing,
         },
+        "border-radius" => join_corners(&values.collect::<Vec<_>>().try_into().ok()?),
+        "border-image" => border_image::join(&values.collect::<Vec<_>>().try_into().ok()?),
         "mask" => match layers::mask(&values.collect::<Vec<_>>()) {
             Some(mask) => mask,
             None => return nothing,
@@ -325,6 +380,13 @@ mod tests {
         is("scroll-margin: 1px 2px 3px", "scroll-margin-left", "2px");
         is("scroll-padding-block: auto 3px", "scroll-padding-block-end", "3px");
         is("border: 2px solid red", "border-left-style", "solid");
+        is("border: 2px solid red", "border-image-slice", "100%");
+        is("border-radius: 1px 2px / 3px", "border-top-right-radius", "2px 3px");
+        is(
+            "border-radius: 1px 2px 1px; border-top-left-radius: 4px 5px",
+            "border-radius",
+            "4px 2px 1px / 5px 2px 1px",
+        );
         is("border-block: 2px solid rgb(1, 2, 3)", "border-block-end-color", "rgb(1, 2, 3)");
         is("border-inline-start: solid", "border-inline-start-width", "medium");
         is("padding-block: var(--a)", "padding-block-start", "");

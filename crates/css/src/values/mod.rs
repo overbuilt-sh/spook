@@ -2,6 +2,7 @@
 
 pub mod align;
 pub mod background;
+pub mod border_image;
 pub(crate) mod calc;
 pub mod clamp;
 mod color;
