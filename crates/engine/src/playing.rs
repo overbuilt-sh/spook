@@ -10,7 +10,7 @@ use crate::turning::Group;
 use crate::view::View;
 use spook_animation::{Animation, Course, Span, Target};
 use spook_css::ComputedStyle;
-use spook_dom::{Document, NodeId};
+use spook_dom::Document;
 use spook_graphics::Track;
 use spook_text::TextShaper;
 use std::cell::Cell;
@@ -161,7 +161,7 @@ impl View {
         }
         // What scrolls in there has to know where it is.
         let turns = styles.iter().any(|style| style.transform != first.transform);
-        if turns && holds_movers(&document, movers, target.0) {
+        if turns && holds_movers(&document, movers, target) {
             return None;
         }
         let track = |group: &Group| {
@@ -185,9 +185,13 @@ impl View {
     }
 }
 
-/// Whether something in an element scrolls or sticks.
-pub fn holds_movers(document: &Document, movers: &crate::scroll::Tree, node: NodeId) -> bool {
+/// Whether something in a box scrolls or sticks. No other element is ever in a
+/// pseudo-element.
+pub fn holds_movers(document: &Document, movers: &crate::scroll::Tree, (node, part): Target) -> bool {
     let mut inside = movers.movers.iter().filter_map(|mover| mover.node);
+    if part.is_some() {
+        return inside.any(|inner| inner == node);
+    }
     inside.any(|inner| document.flat_ancestors(inner).any(|around| around == node))
 }
 
@@ -308,9 +312,13 @@ mod tests {
             @keyframes dot { 0% { transform: scale(0); opacity: 0 } 25% { transform: scale(0); opacity: 0.1 }
                 50% { transform: scale(0.1); opacity: 0.3 } 75% { transform: scale(0.5); opacity: 0.5 }
                 100% { transform: scale(1); opacity: 0 } }</style>";
-        for holder in ["", "<style>li { position: static !important }</style>"] {
-            let mut page =
-                open(&format!("{rules}{holder}<script></script><ul><li></ul><div class=far></div>"));
+        for (holder, label) in [
+            ("", ""),
+            ("<style>li { position: static !important }</style>", ""),
+            ("", "<p style='overflow: hidden; width: 5px; height: 5px'>text"),
+        ] {
+            let html = format!("{rules}{holder}<script></script><ul><li>{label}</ul><div class=far></div>");
+            let mut page = open(&html);
             // Long enough for a whole round.
             let (scene, count) = show(&mut page, 7000);
             assert_eq!([Stage::Layout, Stage::Paint].map(|stage| count[stage as usize]), [0; 2]);
