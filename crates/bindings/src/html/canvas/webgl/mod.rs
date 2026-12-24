@@ -8,9 +8,18 @@ use crate::webidl::{
 use spook_dom::NodeId;
 use spook_js::{JsResult, Tracer, Value};
 use spook_webgl::{Attributes, Context, Error, Rect};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+mod draw;
+mod programs;
+pub const SHADER: Interface = interface("WebGLShader");
+pub const PROGRAM: Interface = interface("WebGLProgram");
+pub const LOCATION: Interface = interface("WebGLUniformLocation");
+pub const BUFFER: Interface = interface("WebGLBuffer");
 
 pub(super) struct Gl {
+    current: Cell<Value>,
+    objects: Rc<Cell<usize>>,
     canvas: Value,
     pub(super) backing: Backing,
     gl: RefCell<Context>,
@@ -18,6 +27,7 @@ pub(super) struct Gl {
 impl State for Gl {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.canvas);
+        tracer.value(self.current.get());
     }
 }
 impl Gl {
@@ -85,7 +95,13 @@ pub(super) fn create(cx: &mut Cx, node: NodeId) -> JsResult {
         return Ok(Value::Null);
     }
     cx.view_of(node).show_surface(node, &backing.surface);
-    let state = Gl { canvas: cx.this, backing, gl: RefCell::new(gl) };
+    let state = Gl {
+        current: Cell::new(Value::Null),
+        objects: Default::default(),
+        canvas: cx.this,
+        backing,
+        gl: RefCell::new(gl),
+    };
     if !attributes.alpha {
         state.present(cx);
     }
@@ -163,6 +179,51 @@ fn read_pixels(cx: &mut Cx) -> JsResult {
     Ok(Value::Undefined)
 }
 pub const CONTEXT: Interface = interface("WebGLRenderingContext").members(&[
+    Method("createShader", 1, programs::shader),
+    Method("shaderSource", 2, programs::source),
+    Method("compileShader", 1, programs::compile),
+    Method("getShaderParameter", 2, programs::shader_parameter),
+    Method("getShaderInfoLog", 1, programs::shader_log),
+    Method("createProgram", 0, programs::program),
+    Method("attachShader", 2, programs::attach),
+    Method("linkProgram", 1, programs::link),
+    Method("getProgramParameter", 2, programs::program_parameter),
+    Method("getProgramInfoLog", 1, programs::program_log),
+    Method("useProgram", 1, programs::use_program),
+    Method("getAttribLocation", 2, programs::attribute),
+    Method("getUniformLocation", 2, programs::uniform),
+    Method("uniform1f", 2, |cx| programs::set(cx, 1, false)),
+    Method("uniform1i", 2, |cx| programs::set(cx, 1, true)),
+    Method("uniform2f", 3, |cx| programs::set(cx, 2, false)),
+    Method("uniform3f", 4, |cx| programs::set(cx, 3, false)),
+    Method("uniform4f", 5, |cx| programs::set(cx, 4, false)),
+    Method("createBuffer", 0, draw::create),
+    Method("deleteBuffer", 1, draw::delete),
+    Method("bindBuffer", 2, draw::bind),
+    Method("bufferData", 3, draw::data),
+    Method("bufferSubData", 3, draw::sub_data),
+    Method("enableVertexAttribArray", 1, |cx| draw::enable(cx, true)),
+    Method("disableVertexAttribArray", 1, |cx| draw::enable(cx, false)),
+    Method("vertexAttribPointer", 6, draw::pointer),
+    Method("drawArrays", 3, |cx| draw::draw(cx, false)),
+    Method("drawElements", 4, |cx| draw::draw(cx, true)),
+    Const("VERTEX_SHADER", 35633.),
+    Const("FRAGMENT_SHADER", 35632.),
+    Const("COMPILE_STATUS", 35713.),
+    Const("LINK_STATUS", 35714.),
+    Const("SHADER_TYPE", 35663.),
+    Const("ARRAY_BUFFER", 34962.),
+    Const("ELEMENT_ARRAY_BUFFER", 34963.),
+    Const("STATIC_DRAW", 35044.),
+    Const("DYNAMIC_DRAW", 35048.),
+    Const("STREAM_DRAW", 35040.),
+    Const("FLOAT", 5126.),
+    Const("UNSIGNED_SHORT", 5123.),
+    Const("BYTE", 5120.),
+    Const("SHORT", 5122.),
+    Const("TRIANGLES", 4.),
+    Const("TRIANGLE_STRIP", 5.),
+    Const("TRIANGLE_FAN", 6.),
     Get("canvas", |cx| Ok(cx.state::<Gl>()?.canvas)),
     Get("drawingBufferWidth", |cx| Ok((cx.state::<Gl>()?.gl.borrow().size().0 as u32).into())),
     Get("drawingBufferHeight", |cx| Ok((cx.state::<Gl>()?.gl.borrow().size().1 as u32).into())),

@@ -3,6 +3,31 @@ mod common;
 use common::Page;
 
 #[test]
+fn shader_triangle() {
+    let mut page = Page::new("<canvas width=8 height=8></canvas>", &[]);
+    let result = page.run(
+        r#"const c=document.querySelector('canvas'),gl=c.getContext('webgl');
+    const p=gl.createProgram();
+    function shader(stage,source){
+        const s=gl.createShader(stage);gl.shaderSource(s,source);gl.compileShader(s);
+        if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+        gl.attachShader(p,s);
+    }
+    shader(gl.VERTEX_SHADER,"attribute vec2 xy;void main(){gl_Position=vec4(xy,0.,1.);}");
+    shader(gl.FRAGMENT_SHADER,"precision highp float;uniform vec4 tint;void main(){gl_FragColor=tint;}");
+    gl.linkProgram(p);gl.useProgram(p);
+    gl.uniform4f(gl.getUniformLocation(p,"tint"),0,1,0,1);
+    gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,0,1]),gl.STATIC_DRAW);
+    const i=gl.getAttribLocation(p,"xy");gl.enableVertexAttribArray(i);
+    gl.vertexAttribPointer(i,2,gl.FLOAT,false,0,0);gl.drawArrays(gl.TRIANGLES,0,3);
+    const d=document.createElement('canvas').getContext('2d');d.drawImage(c,0,0);
+    console.log(gl.getError(),d.getImageData(0,0,1,1).data.join(),d.getImageData(0,7,1,1).data.join());"#,
+    );
+    assert_eq!(result, "0 0,0,0,0 0,255,0,255");
+}
+
+#[test]
 fn webgl_canvas() {
     let mut page = Page::new("<canvas width=4 height=3></canvas>", &[]);
     let result=page.run("const c=document.querySelector('canvas'),gl=c.getContext('webgl');

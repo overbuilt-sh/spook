@@ -272,6 +272,14 @@ const MAIN: &[&Interface] = &[
     &html::canvas::BITMAP_CONTEXT,
     #[cfg(feature = "webgl")]
     &html::canvas::webgl::CONTEXT,
+    #[cfg(feature = "webgl")]
+    &html::canvas::webgl::SHADER,
+    #[cfg(feature = "webgl")]
+    &html::canvas::webgl::PROGRAM,
+    #[cfg(feature = "webgl")]
+    &html::canvas::webgl::LOCATION,
+    #[cfg(feature = "webgl")]
+    &html::canvas::webgl::BUFFER,
     &html::canvas::IMAGE_BITMAP,
     &html::canvas::CANVAS_GRADIENT,
     &html::canvas::CANVAS_PATTERN,
