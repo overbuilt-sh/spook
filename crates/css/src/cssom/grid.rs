@@ -163,7 +163,7 @@ fn is_names(piece: &str) -> bool {
     piece.starts_with('[')
 }
 
-fn or<'a>(text: String, usual: &'a str) -> String {
+fn or(text: String, usual: &str) -> String {
     if text.is_empty() { usual.to_owned() } else { text }
 }
 

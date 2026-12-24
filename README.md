@@ -92,7 +92,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
 
 ## Works today
 
-- **Layout:** block and inline, flexbox, grid, tables, columns, floats, positioning, containment
+- **Layout:** block and inline, flexbox, grid with subgrids, tables, columns, floats, positioning, containment
 - **Style:** most selectors, `:has()`, nesting, custom properties, math functions, media and feature queries, shadow trees
 - **Motion:** CSS animations and transitions, Web Animations from scripts, SVG animation
 - **Drawing:** transforms, filters, blend modes, masks, clipping, shadows, gradients, SVG shapes, 2D canvas, and images
