@@ -103,7 +103,7 @@ impl Around {
 
 /// Whether a fragment is part of the box of its element.
 fn is_own_box(fragment: &Fragment) -> bool {
-    !matches!(fragment.content, FragmentContent::Text { .. }) && !fragment.style.is_backdrop
+    !matches!(fragment.content, FragmentContent::Text { .. }) && !fragment.style.is_part
 }
 
 /// Finds the boxes of all elements.

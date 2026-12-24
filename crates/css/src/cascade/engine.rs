@@ -708,9 +708,9 @@ impl StyleEngine {
                 let effects = effects.map_or(&[][..], |effects| effects.of(*part));
                 let (mut computed, mut own) = compute(matched, &style, root, effects);
                 for style in std::iter::once(&mut computed).chain(&mut own) {
+                    style.is_part = true;
                     if *part == PseudoElement::Backdrop {
                         style.lift();
-                        style.is_backdrop = true;
                     }
                 }
                 let computed = Rc::new(computed);

@@ -1999,6 +1999,32 @@ fn printed_pages_change_like_others() {
     assert_eq!(run(true), run(false));
 }
 
+/// Cards are often links that cover all of it with their `::after`.
+#[test]
+fn boxes_of_elements_leave_their_pseudo_elements_out() {
+    let mut page = Page::new(400.0, 400.0);
+    page.load_html(
+        "<style>body{margin:0;font:20px/20px monospace} div{position:relative;width:300px;height:50px}
+        a::after{content:'x'} .all::after{position:absolute;inset:0} .side::after{float:right}
+        .block{display:block;height:30px} .block::after{display:block;height:45px}</style>
+        <div><a class=all>link</a></div><div><a class=side>link</a></div><div><a class=block>link</a></div>
+        <div><b>link</b></div>",
+        None,
+    );
+    page.wait();
+    let sizes = |page: &mut Page, of: &str| {
+        let each =
+            "(e => [e.getBoundingClientRect().width, e.offsetHeight, e.getClientRects().length].join())";
+        page.evaluate(&format!("[...document.querySelectorAll('{of}')].map{each}.join(' ')")).unwrap()
+    };
+    let text = sizes(&mut page, "b");
+    assert_eq!(sizes(&mut page, ".all, .side"), format!("{text} {text}"));
+    assert_eq!(sizes(&mut page, ".block"), "300,30,1");
+    // They still belong to the element where it matters.
+    let hit = "[[290, 45], [299, 55]].map(at => document.elementFromPoint(...at).className).join()";
+    assert_eq!(page.evaluate(hit).as_deref(), Ok("all,side"));
+}
+
 /// Text must not jump when a picture comes.
 #[test]
 fn pictures_have_their_room_before_they_come() {

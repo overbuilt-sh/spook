@@ -152,9 +152,9 @@ pub struct ComputedStyle {
     pub is_item: bool,
     /// Whether `display` is only that of a block because of `position` or so.
     pub was_inline: bool,
-    /// Whether this is for what is behind something on top of the page, which
-    /// is not part of the element's own box.
-    pub is_backdrop: bool,
+    /// Whether this is for a pseudo-element like `::after`, which is not part of
+    /// the element's own box, wherever it is.
+    pub is_part: bool,
     pub position: Position,
     /// `None` is `auto`.
     pub z_index: Option<i32>,
@@ -373,7 +373,7 @@ impl Default for ComputedStyle {
             blockifies: false,
             is_item: false,
             was_inline: false,
-            is_backdrop: false,
+            is_part: false,
             position: Position::Static,
             z_index: None,
             clip: None,
