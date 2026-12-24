@@ -469,6 +469,21 @@ fn rows_without_a_share_close() {
 }
 
 #[test]
+fn spaces_between_items_take_no_room() {
+    for display in ["flex", "inline-flex", "grid", "inline-grid"] {
+        for space in ["normal", "pre", "pre-wrap", "break-spaces"] {
+            let css = format!(
+                "#a{{display:{display};white-space:{space};justify-content:start;vertical-align:top}} b{{width:30px;height:9px}}"
+            );
+            let html = "<div id=a>\n  <b id=t></b>\n\t<b></b>\n</div>";
+            assert_eq!(boxes(&css, html, "t")[0], [0.0, 0.0, 30.0, 9.0], "{display} {space}");
+            let height = if display.ends_with("flex") { 9.0 } else { 18.0 };
+            assert_eq!(boxes(&css, html, "a")[0][3], height, "{display} {space}");
+        }
+    }
+}
+
+#[test]
 fn pictures_that_follow_a_width_do_not_hold_it_open() {
     // Images are 40 wide. The box of the item is 24 wide if there is room.
     let width = |css: &str| {
