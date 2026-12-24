@@ -95,6 +95,8 @@ pub enum PseudoClass {
     Host(Option<SelectorList>),
     /// The same, if it or something around it matches this.
     HostContext(SelectorList),
+    /// A state that a custom element gives itself.
+    Named(String),
     /// Valid, but never true: `:visited` tells nobody anything.
     Never,
 }
@@ -128,6 +130,15 @@ pub enum State {
     ReadOnly,
     Required,
     Optional,
+    Valid,
+    Invalid,
+    UserValid,
+    UserInvalid,
+    InRange,
+    OutOfRange,
+    Default,
+    /// Any of the states that a custom element gives itself.
+    Named,
     Defined,
     PopoverOpen,
     Modal,

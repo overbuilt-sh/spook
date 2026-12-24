@@ -226,7 +226,7 @@ pub const HTML_ELEMENT: Interface = interface("HTMLElement")
             mutation::replace(cx, parent, fragment, node)?;
             Ok(Value::Undefined)
         }),
-        Method("attachInternals", 0, custom_elements::attach_internals),
+        Method("attachInternals", 0, super::internals::attach),
         Attr("popover", popover::get, |cx| super::reflect::set(cx, "popover", NullableStr)),
         Method("showPopover", 0, popover::show_method),
         Method("hidePopover", 0, popover::hide_method),
@@ -860,7 +860,7 @@ pub const OBJECT: Interface = html(
         Reflect("border", "border", Str),
     ],
 )
-.mixins(&[forms::VALIDATION]);
+.mixins(&[super::validity::VALIDATION]);
 
 pub const PARAM: Interface = html(
     "HTMLParamElement",
@@ -1500,11 +1500,13 @@ pub const FORM: Interface = html(
         }),
         Method("checkValidity", 0, |cx| {
             let node = cx.this_node()?;
-            Ok(forms::check_form(cx, node).is_empty().into())
+            Ok(super::validity::check_form(cx, node).is_fine().into())
         }),
         Method("reportValidity", 0, |cx| {
             let node = cx.this_node()?;
-            Ok(forms::check_form(cx, node).is_empty().into())
+            let findings = super::validity::check_form(cx, node);
+            super::validity::report(cx, &findings);
+            Ok(findings.is_fine().into())
         }),
         Member::ArrayLike,
     ],
@@ -1521,7 +1523,7 @@ pub const FIELD_SET: Interface = html(
         Get("elements", |cx| descendants(cx, "elements", forms::is_listed)),
     ],
 )
-.mixins(&[forms::VALIDATION]);
+.mixins(&[super::validity::VALIDATION]);
 
 pub const LEGEND: Interface = html(
     "HTMLLegendElement",
@@ -1663,7 +1665,7 @@ pub const INPUT: Interface = html(
         Reflect("useMap", "usemap", Str),
     ],
 )
-.mixins(&[SUBMITTER, forms::VALIDATION, forms::TEXT_SELECTION, POPOVER_TARGET]);
+.mixins(&[SUBMITTER, super::validity::VALIDATION, forms::TEXT_SELECTION, POPOVER_TARGET]);
 
 pub const TEXT_AREA: Interface = html(
     "HTMLTextAreaElement",
@@ -1692,7 +1694,7 @@ pub const TEXT_AREA: Interface = html(
         LABELS,
     ],
 )
-.mixins(&[forms::VALIDATION, forms::TEXT_SELECTION]);
+.mixins(&[super::validity::VALIDATION, forms::TEXT_SELECTION]);
 
 pub const BUTTON: Interface = html(
     "HTMLButtonElement",
@@ -1707,7 +1709,7 @@ pub const BUTTON: Interface = html(
         LABELS,
     ],
 )
-.mixins(&[SUBMITTER, forms::VALIDATION, POPOVER_TARGET]);
+.mixins(&[SUBMITTER, super::validity::VALIDATION, POPOVER_TARGET]);
 
 pub const SELECT: Interface = html(
     "HTMLSelectElement",
@@ -1766,7 +1768,7 @@ pub const SELECT: Interface = html(
         Member::ArrayLike,
     ],
 )
-.mixins(&[forms::VALIDATION])
+.mixins(&[super::validity::VALIDATION])
 .class(|| std::rc::Rc::new(forms::SelectObject));
 
 pub const DATA_LIST: Interface =
@@ -1872,7 +1874,7 @@ pub const OUTPUT: Interface = html(
         LABELS,
     ],
 )
-.mixins(&[forms::VALIDATION]);
+.mixins(&[super::validity::VALIDATION]);
 
 /// The value of a `<progress>` or `<meter>` within its limits.
 fn gauge(cx: &mut Cx, name: &str) -> JsResult<f64> {

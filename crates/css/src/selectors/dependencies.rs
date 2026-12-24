@@ -185,6 +185,7 @@ impl Dependencies {
     fn pseudo(&mut self, names: &Names, pseudo: &PseudoClass, goal: Goal) {
         match pseudo {
             PseudoClass::State(state) => self.note(Feature::State(*state), goal),
+            PseudoClass::Named(_) => self.note(Feature::State(State::Named), goal),
             PseudoClass::Link => self.note(Feature::Link, goal),
             PseudoClass::ViewTypes(_) => self.note(Feature::ViewTransition, goal),
             PseudoClass::Not(list) | PseudoClass::Is(list) | PseudoClass::Where(list) => {

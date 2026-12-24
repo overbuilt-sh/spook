@@ -1,5 +1,6 @@
 use crate::changes::{Journals, Seen};
 use crate::flat::Slots;
+use crate::forms::Judges;
 use crate::moments::{self, Field, Formats};
 use crate::names::Names;
 use crate::{Animated, Attribute, DocumentKind, Element, Mode, Namespace, NodeData, NodeId};
@@ -72,6 +73,7 @@ pub struct Document {
     /// The user's language, and what makes the formats of it.
     language: Option<(String, MakeFormats)>,
     formats: OnceLock<Arc<Formats>>,
+    judges: Judges,
 }
 
 pub type MakeFormats = fn(&str) -> Arc<Formats>;
@@ -104,6 +106,7 @@ impl Document {
             names: Mutex::default(),
             language: None,
             formats: OnceLock::new(),
+            judges: Judges::default(),
         };
         document.root = document.create(NodeData::Document(DocumentKind::default()));
         document
@@ -608,7 +611,9 @@ impl Document {
                 .parent(id)
                 .and_then(|p| self.element(p))
                 .is_some_and(|e| e.name == "optgroup" && e.is_disabled()),
-            "button" | "input" | "select" | "textarea" | "fieldset" => {
+            name if matches!(name, "button" | "input" | "select" | "textarea" | "fieldset")
+                || element.is_in_forms() =>
+            {
                 let mut below = id;
                 self.ancestors(id).any(|around| {
                     let child = std::mem::replace(&mut below, around);
@@ -691,6 +696,14 @@ impl Document {
     pub fn set_language(&mut self, language: &str, make: MakeFormats) {
         self.language = Some((language.to_owned(), make));
         self.formats = OnceLock::new();
+    }
+
+    pub fn set_judges(&mut self, judges: Judges) {
+        self.judges = judges;
+    }
+
+    pub fn judges(&self) -> &Judges {
+        &self.judges
     }
 
     pub fn formats(&self) -> &Formats {

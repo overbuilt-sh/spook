@@ -3,22 +3,11 @@
 use crate::dom::{aria, mutation};
 use crate::webidl::{Cx, Reflect};
 use crate::world::World;
+pub use spook_dom::forms::integer as parse_integer;
 use spook_dom::{Document, NodeId};
 use spook_js::{JsResult, PropertyKey, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-
-/// <https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-integers>
-pub fn parse_integer(text: &str) -> Option<i64> {
-    let text = text.trim_start_matches(|c: char| c.is_ascii_whitespace());
-    let (negative, digits) = match text.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, text.strip_prefix('+').unwrap_or(text)),
-    };
-    let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
-    let number: i64 = digits[..end].parse().ok()?;
-    Some(if negative { -number } else { number })
-}
 
 /// <https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-floating-point-number-values>
 pub fn parse_float(text: &str) -> Option<f64> {

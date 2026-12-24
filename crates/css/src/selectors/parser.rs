@@ -280,7 +280,11 @@ fn parse_attribute(mut cursor: Cursor) -> Option<AttributeSelector> {
 /// <https://drafts.csswg.org/css-shadow-parts/#part>
 fn is_about_itself(pseudo: &PseudoClass) -> bool {
     match pseudo {
-        PseudoClass::Lang(_) | PseudoClass::Dir(_) | PseudoClass::State(_) | PseudoClass::Never => true,
+        PseudoClass::Lang(_)
+        | PseudoClass::Dir(_)
+        | PseudoClass::State(_)
+        | PseudoClass::Named(_)
+        | PseudoClass::Never => true,
         PseudoClass::Link | PseudoClass::Heading(_) => true,
         PseudoClass::Is(list) | PseudoClass::Where(list) | PseudoClass::Not(list) => {
             list.0.iter().all(|selector| {
@@ -435,7 +439,8 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "only-child" => PseudoClass::OnlyChild,
                 "only-of-type" => PseudoClass::OnlyOfType,
                 "heading" => PseudoClass::Heading(Vec::new()),
-                "visited" => PseudoClass::Never,
+                // Nothing fills in controls by itself yet.
+                "visited" | "autofill" | "-webkit-autofill" => PseudoClass::Never,
                 "host" => PseudoClass::Host(None),
                 "hover" => PseudoClass::State(State::Hover),
                 "active" => PseudoClass::State(State::Active),
@@ -452,6 +457,13 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "read-only" => PseudoClass::State(State::ReadOnly),
                 "required" => PseudoClass::State(State::Required),
                 "optional" => PseudoClass::State(State::Optional),
+                "valid" => PseudoClass::State(State::Valid),
+                "invalid" => PseudoClass::State(State::Invalid),
+                "user-valid" => PseudoClass::State(State::UserValid),
+                "user-invalid" => PseudoClass::State(State::UserInvalid),
+                "in-range" => PseudoClass::State(State::InRange),
+                "out-of-range" => PseudoClass::State(State::OutOfRange),
+                "default" => PseudoClass::State(State::Default),
                 "popover-open" => PseudoClass::State(State::PopoverOpen),
                 "active-view-transition" => PseudoClass::ViewTypes(None),
                 "modal" => PseudoClass::State(State::Modal),
@@ -504,6 +516,17 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                         })
                         .collect::<Option<_>>()?,
                 ),
+                "state" => {
+                    let mut body = body;
+                    body.trim();
+                    let Some(Token::Ident(name)) = body.next() else { return None };
+                    let name = name.to_string();
+                    body.trim();
+                    if !body.is_empty() {
+                        return None;
+                    }
+                    PseudoClass::Named(name)
+                }
                 "dir" => {
                     let mut body = body;
                     body.trim();

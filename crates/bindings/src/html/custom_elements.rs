@@ -1,21 +1,29 @@
 //! <https://html.spec.whatwg.org/multipage/custom-elements.html>
 
+use super::forms;
 use crate::dom::mutation;
-use crate::webidl::Member::{Async, Get, Method};
+use crate::webidl::Member::{Async, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_dom::{Namespace, NodeId, is_custom_element_name};
 use spook_js::{FastMap, FastSet, JsResult, ObjectId, Tracer, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
 use std::rc::Rc;
 
-const CALLBACKS: [&str; 5] = [
+const CALLBACKS: [&str; 8] = [
     "connectedCallback",
     "disconnectedCallback",
     "adoptedCallback",
     "attributeChangedCallback",
     "connectedMoveCallback",
+    "formAssociatedCallback",
+    "formDisabledCallback",
+    "formResetCallback",
 ];
+
+/// How many of `CALLBACKS` there are for elements that have no part in forms.
+const PLAIN: usize = 5;
 
 struct Definition {
     name: String,
@@ -26,6 +34,8 @@ struct Definition {
     callbacks: [Value; CALLBACKS.len()],
     observed: Vec<String>,
     disabled: Vec<String>,
+    /// Whether these elements take part in forms.
+    in_forms: bool,
     /// Elements that are being upgraded. `None` marks one that is done.
     building: RefCell<Vec<Option<Value>>>,
 }
@@ -79,6 +89,9 @@ pub struct Reactions {
     is_used: Cell<bool>,
     /// Elements whose constructor threw.
     failed: RefCell<FastSet<NodeId>>,
+    /// Elements that take part in forms, with the form and whether they are
+    /// disabled, as far as they heard.
+    in_forms: RefCell<Vec<(NodeId, Option<NodeId>, bool)>>,
     /// What each element has to hear.
     queues: RefCell<FastMap<NodeId, VecDeque<Reaction>>>,
     /// Elements with something in their queue: for each native that a script
@@ -108,6 +121,7 @@ impl Reactions {
 
     pub fn forget(&self, document: &spook_dom::Document) {
         self.custom.borrow_mut().retain(|node, _| document.contains(*node));
+        self.in_forms.borrow_mut().retain(|(node, ..)| document.contains(*node));
         self.failed.borrow_mut().retain(|node| document.contains(*node));
     }
 }
@@ -195,20 +209,30 @@ fn define(cx: &mut Cx) -> JsResult {
     Ok(Value::Undefined)
 }
 
+fn read_callbacks(
+    cx: &mut Cx,
+    prototype: ObjectId,
+    callbacks: &mut [Value; CALLBACKS.len()],
+    which: Range<usize>,
+) -> JsResult<()> {
+    for index in which {
+        if let Some(callback) = cx.member(Some(prototype), CALLBACKS[index])? {
+            if !cx.vm.is_function(callback) {
+                return cx.type_error(&format!("{} is not a function", CALLBACKS[index]));
+            }
+            callbacks[index] = callback;
+        }
+    }
+    Ok(())
+}
+
 fn read_definition(cx: &mut Cx, name: &str, local: &str, constructor: Value) -> JsResult<Definition> {
     let key = cx.vm.key("prototype");
     let Value::Object(prototype) = cx.vm.get_value(constructor, key)? else {
         return cx.type_error("The constructor has no prototype");
     };
     let mut callbacks = [Value::Undefined; CALLBACKS.len()];
-    for (slot, name) in callbacks.iter_mut().zip(CALLBACKS) {
-        if let Some(callback) = cx.member(Some(prototype), name)? {
-            if !cx.vm.is_function(callback) {
-                return cx.type_error(&format!("{name} is not a function"));
-            }
-            *slot = callback;
-        }
-    }
+    read_callbacks(cx, prototype, &mut callbacks, 0..PLAIN)?;
     let list = |cx: &mut Cx, name: &str| match cx.member(constructor.as_object(), name)? {
         Some(value) => {
             let values = cx.vm.values_of(value)?;
@@ -218,6 +242,10 @@ fn read_definition(cx: &mut Cx, name: &str, local: &str, constructor: Value) -> 
     };
     let observed = if callbacks[3].is_undefined() { Vec::new() } else { list(cx, "observedAttributes")? };
     let disabled = list(cx, "disabledFeatures")?;
+    let in_forms = cx.member_bool(constructor.as_object(), "formAssociated")?;
+    if in_forms {
+        read_callbacks(cx, prototype, &mut callbacks, PLAIN..CALLBACKS.len())?;
+    }
     Ok(Definition {
         name: name.to_owned(),
         local: local.to_owned(),
@@ -225,6 +253,7 @@ fn read_definition(cx: &mut Cx, name: &str, local: &str, constructor: Value) -> 
         callbacks,
         observed,
         disabled,
+        in_forms,
         building: RefCell::default(),
     })
 }
@@ -340,6 +369,9 @@ pub fn attribute_changed(
     old: Option<&str>,
     new: Option<&str>,
 ) {
+    if matches!(local, "form" | "id" | "disabled") {
+        find_forms(cx);
+    }
     let is_observed = {
         let custom = cx.world.reactions.custom.borrow();
         custom.get(&node).is_some_and(|definition| definition.observed.iter().any(|name| name == local))
@@ -348,6 +380,55 @@ pub fn attribute_changed(
         let arguments =
             [Some(local), old, new, namespace].map(|t| cx.nullable(t).unwrap_or(Value::Null)).to_vec();
         call(cx, node, 3, arguments);
+    }
+}
+
+fn join_forms(cx: &Cx, node: NodeId, definition: &Definition) {
+    if !definition.in_forms {
+        return;
+    }
+    if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
+        element.extra_mut().in_forms = true;
+    }
+    cx.world.reactions.in_forms.borrow_mut().push((node, None, false));
+}
+
+/// Tells custom elements if they belong to another form, or are disabled or not.
+pub fn find_forms(cx: &mut Cx) {
+    if cx.world.reactions.in_forms.borrow().is_empty() {
+        return;
+    }
+    let mut news = Vec::new();
+    {
+        let document = cx.world.document.borrow();
+        for (node, form, is_disabled) in cx.world.reactions.in_forms.borrow_mut().iter_mut() {
+            let now = (forms::owner(&document, *node), document.is_disabled(*node));
+            if now != (*form, *is_disabled) {
+                news.push((
+                    *node,
+                    (now.0 != *form).then_some(now.0),
+                    (now.1 != *is_disabled).then_some(now.1),
+                ));
+                (*form, *is_disabled) = now;
+            }
+        }
+    }
+    for (node, form, is_disabled) in news {
+        if let Some(form) = form {
+            let form = cx.wrap_opt(form).unwrap_or(Value::Null);
+            call(cx, node, PLAIN, vec![form]);
+        }
+        if let Some(is_disabled) = is_disabled {
+            call(cx, node, PLAIN + 1, vec![is_disabled.into()]);
+        }
+    }
+}
+
+/// Tells the custom elements of a form that it was reset.
+pub fn form_reset(cx: &mut Cx, form: NodeId) {
+    let all = cx.world.reactions.in_forms.borrow().clone();
+    for (node, ..) in all.into_iter().filter(|(_, own, _)| *own == Some(form)) {
+        call(cx, node, PLAIN + 2, Vec::new());
     }
 }
 
@@ -425,7 +506,11 @@ fn upgrade(cx: &mut Cx, node: NodeId, element: Value, definition: &Rc<Definition
     let result = cx.vm.construct_object(definition.constructor, &[]);
     definition.building.borrow_mut().pop();
     let problem = match result {
-        Ok(made) if made == element => return Ok(element),
+        Ok(made) if made == element => {
+            join_forms(cx, node, definition);
+            find_forms(cx);
+            return Ok(element);
+        }
         Ok(_) => cx.type_error("The constructor returned another object"),
         Err(error) => Err(error),
     };
@@ -524,39 +609,8 @@ pub fn construct(cx: &mut Cx) -> JsResult {
             let data = spook_dom::Element::new(definition.local.as_str(), Vec::new());
             let node = mutation::create_in(cx, document, spook_dom::NodeData::Element(data));
             cx.world.reactions.custom.borrow_mut().insert(node, definition.clone());
+            join_forms(cx, node, &definition);
             Ok(world.wrap_as(cx.vm, node, id, Some(prototype)))
         }
     }
-}
-
-pub const INTERNALS: Interface = interface("ElementInternals")
-    .members(&[
-        Get("shadowRoot", |cx| {
-            let owner = cx.state::<crate::dom::collection::Owner>()?.0;
-            let root = cx.node_of(owner).and_then(|n| cx.world.document.borrow().shadow_root(n));
-            cx.wrap_opt(root)
-        }),
-        Method("setFormValue", 1, |_| Ok(Value::Undefined)),
-        Method("setValidity", 0, |_| Ok(Value::Undefined)),
-        Get("willValidate", |_| Ok(Value::TRUE)),
-        Get("validationMessage", |cx| cx.new_string("")),
-        Method("checkValidity", 0, |_| Ok(Value::TRUE)),
-        Method("reportValidity", 0, |_| Ok(Value::TRUE)),
-    ])
-    .mixins(&[crate::dom::aria::ARIA]);
-
-/// `element.attachInternals()`
-pub fn attach_internals(cx: &mut Cx) -> JsResult {
-    let node = cx.this_node()?;
-    if !is_defined(cx, node) || disables(cx, node, "internals") {
-        return cx.throw("NotSupportedError", "This element cannot have internals");
-    }
-    let platform = cx.platform();
-    if platform.is_some_and(|p| p.cache.borrow().iter().any(|(name, _)| *name == "internals")) {
-        return cx.throw("NotSupportedError", "The internals are attached already");
-    }
-    cx.cached("internals", |cx| {
-        let owner = crate::dom::collection::Owner(cx.this);
-        cx.create("ElementInternals", owner)
-    })
 }

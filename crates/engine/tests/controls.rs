@@ -225,3 +225,75 @@ fn hosts_choose_dates_and_colors() {
     assert_eq!(page.evaluate("c.value + said").unwrap(), "#ff0000i,i,c");
     assert!(page.picker_request().is_none());
 }
+
+#[test]
+fn styles_know_what_is_valid() {
+    let mut page = page(
+        "<style>form:invalid { color: rgb(1, 0, 0) } fieldset:valid { color: rgb(2, 0, 0) }
+        input:invalid { color: rgb(3, 0, 0) } input:out-of-range { width: 77px }
+        input:user-invalid { height: 33px } :default { color: rgb(4, 0, 0) }</style>
+        <form><fieldset><input id=a required><input id=n type=number max=3 value=2></fieldset>
+        <button id=b>Send</button></form>",
+    );
+    let mut read = |script: &str| page.evaluate(script).unwrap_or_else(|error| error);
+    let color = |of: &str| format!("getComputedStyle(document.querySelector('{of}')).color");
+    assert_eq!(read(&color("form")), "rgb(1, 0, 0)");
+    assert_eq!(read(&color("#a")), "rgb(3, 0, 0)");
+    assert_eq!(read(&color("#b")), "rgb(4, 0, 0)");
+    assert_eq!(read(&format!("a.value = 'x'; {}", color("fieldset"))), "rgb(2, 0, 0)");
+    assert_eq!(read(&format!("{} == 'rgb(1, 0, 0)'", color("form"))), "false");
+    assert_eq!(read("n.value = 9; getComputedStyle(n).width"), "77px");
+    assert_eq!(read("getComputedStyle(n).height == '33px'"), "false");
+    assert_eq!(read("b.click(); getComputedStyle(n).height"), "33px");
+    assert_eq!(read(&format!("n.remove(); {}", color("fieldset"))), "rgb(2, 0, 0)");
+}
+
+#[test]
+fn messages_tell_what_is_wrong() {
+    let mut page =
+        page("<form><input id=a type=email value=x><input id=b required><button id=c>Send</button></form>");
+    let mut run = |script: &str| page.evaluate(script).unwrap_or_else(|error| error);
+    assert_eq!(run("c.click(); document.activeElement.id"), "a");
+    let problem = page.problem().expect("something is wrong");
+    assert!(problem.message.contains("email address"), "{}", problem.message);
+    assert!(problem.area[2] > 0);
+    assert_eq!(page.problem(), None);
+    // Scripts can take care of it themselves.
+    let mut run = |script: &str| page.evaluate(script).unwrap_or_else(|error| error);
+    assert_eq!(
+        run("a.oninvalid = b.oninvalid = e => e.preventDefault(); String(a.form.reportValidity())"),
+        "false"
+    );
+    assert_eq!(page.problem(), None);
+}
+
+#[test]
+fn custom_elements_take_part_in_forms() {
+    let mut page = page(
+        "<style>my-box:invalid { color: rgb(1, 0, 0) } my-box:state(on) { width: 55px; display: block }</style>
+        <form id=f><my-box id=x name=box></my-box></form><script>
+        const log = [];
+        customElements.define('my-box', class extends HTMLElement {
+            static formAssociated = true;
+            constructor() { super(); this.own = this.attachInternals(); }
+            formAssociatedCallback(form) { log.push('form ' + (form && form.id)); }
+            formDisabledCallback(is) { log.push('disabled ' + is); }
+            formResetCallback() { log.push('reset'); }
+        });</script>",
+    );
+    let mut run = |script: &str| page.evaluate(script).unwrap_or_else(|error| error);
+    assert_eq!(
+        run("x.own.setFormValue('7'); new FormData(f).get('box') + x.own.form.id + f.elements.length"),
+        "7f1"
+    );
+    assert_eq!(
+        run("x.own.setValidity({valueMissing: true}, 'No'); getComputedStyle(x).color"),
+        "rgb(1, 0, 0)"
+    );
+    assert_eq!(run("x.own.validationMessage + f.checkValidity()"), "Nofalse");
+    assert_eq!(run("x.own.states.add('on'); getComputedStyle(x).width"), "55px");
+    assert_eq!(
+        run("x.setAttribute('disabled', ''); f.reset(); x.remove(); log.join()"),
+        "form f,disabled true,reset,form null"
+    );
+}

@@ -1,7 +1,7 @@
 //! What authors say about elements to those who do not see them:
 //! <https://w3c.github.io/aria/#ARIAMixin>
 
-use super::collection::Owner;
+use crate::html::internals::Internals;
 use crate::webidl::Member::{self, Reflect};
 use crate::webidl::Reflect::{Element, Elements, NullableStr};
 use crate::webidl::{Cx, Reflect as Kind};
@@ -38,7 +38,7 @@ pub fn default_of(world: &World, node: NodeId, attribute: &str) -> Option<String
 }
 
 fn owner(cx: &mut Cx) -> JsResult<NodeId> {
-    let owner = cx.state::<Owner>()?.0;
+    let owner = cx.state::<Internals>()?.element;
     match cx.node_of(owner) {
         Some(node) => Ok(node),
         None => cx.type_error("Illegal invocation"),

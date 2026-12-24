@@ -2,7 +2,6 @@
 
 use super::activation::fire_input;
 use super::{forms, input};
-use crate::dom::events;
 use crate::webidl::Cx;
 use crate::world::World;
 use spook_dom::moments::ICON;
@@ -120,7 +119,7 @@ pub fn give(vm: &mut Vm, world: &Rc<World>, node: NodeId, value: &str, is_final:
             cx.world.input.gave.set(Some(node));
         }
         if is_final && cx.world.input.gave.take().is_some() {
-            events::fire_at(cx, node, "change", true, false);
+            forms::changed(cx, node);
         }
     });
 }

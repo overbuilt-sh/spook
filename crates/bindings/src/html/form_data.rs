@@ -166,6 +166,11 @@ fn read(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) -> Entries {
             continue;
         }
         let name = element.attr("name").unwrap_or("").to_owned();
+        if element.is_in_forms() {
+            drop(document);
+            entries.extend(super::internals::entries_of(cx, node, &name));
+            continue;
+        }
         if kind == "image" {
             let prefix = if name.is_empty() { String::new() } else { format!("{name}.") };
             let [x, y] = cx.world.input.clicked_at.get();

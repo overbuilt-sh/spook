@@ -190,7 +190,7 @@ fn activate(cx: &mut Cx, node: NodeId, event: Value, is_user: bool) {
                 let is_connected = cx.world.document.borrow().is_connected(node);
                 if is_connected {
                     fire_input(cx, node);
-                    events::fire_at(cx, node, "change", true, false);
+                    forms::changed(cx, node);
                 }
             }
             _ => {}

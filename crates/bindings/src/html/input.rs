@@ -105,8 +105,6 @@ pub struct Input {
     pub beside: Cell<Option<bool>>,
     /// Whether what a click does now is because of the user.
     pub is_by_user: Cell<bool>,
-    /// Where in a picture that submits a form the user clicked.
-    pub clicked_at: Cell<[i32; 2]>,
     pub submitting: RefCell<Vec<NodeId>>,
     pub collecting: RefCell<Vec<NodeId>>,
     /// What an input method changes outside of controls.
@@ -1262,7 +1260,7 @@ fn step_number(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     }
     if forms::step_by(cx, node, if key.key == "ArrowUp" { 1.0 } else { -1.0 }) == Some(true) {
         activation::fire_input(cx, node);
-        events::fire_at(cx, node, "change", true, false);
+        forms::changed(cx, node);
         remember(cx);
     }
     true
@@ -1560,6 +1558,7 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         let text = crate::dom::text::replace(&old, start, end - start, &new);
         let extra = element.extra_mut();
         extra.value = Some(text);
+        extra.is_typed = true;
         extra.selection = (caret, caret);
         extra.composing = is_composing.then_some((start, caret));
         if let Some((from, to)) = cx.world.input.composed.take().filter(|_| is_composing) {
@@ -1594,7 +1593,7 @@ pub fn commit(cx: &mut Cx) {
         document.contains(node) && forms::value(&document, node) != before
     };
     if is_changed && cx.world.input.edited.borrow().contains(&node) {
-        events::fire_at(cx, node, "change", true, false);
+        forms::changed(cx, node);
     }
 }
 

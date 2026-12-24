@@ -1,3 +1,4 @@
+use crate::forms::Complaint;
 use crate::moments::{Draft, Unit};
 use std::sync::Arc;
 
@@ -176,6 +177,16 @@ pub struct Extra {
     pub animated: Option<Animated>,
     /// Whether the policy of the page forbids what is in its `style` attribute.
     pub has_blocked_style: bool,
+    /// Whether this custom element takes part in forms.
+    pub in_forms: bool,
+    /// What a script says is wrong with this control.
+    pub complaint: Option<Box<Complaint>>,
+    /// Whether the user typed the value.
+    pub is_typed: bool,
+    /// Whether the user was done with this control once, or tried to send it.
+    pub was_used: bool,
+    /// What a custom element says about itself, for `:state()`.
+    pub states: Vec<String>,
     /// Whether this custom element has its class.
     pub defined: bool,
     /// Selected text in a control, in UTF-16 units.
@@ -210,6 +221,11 @@ impl Element {
 
     pub fn attr(&self, name: &str) -> Option<&str> {
         self.attributes.iter().find(|a| a.name == name).map(|a| a.value.as_str())
+    }
+
+    /// Whether this is a custom element that takes part in forms.
+    pub fn is_in_forms(&self) -> bool {
+        self.extra.as_ref().is_some_and(|extra| extra.in_forms)
     }
 
     /// Where a link goes. SVG has an older attribute for that as well:
@@ -384,10 +400,11 @@ impl Element {
     pub fn is_disabled(&self) -> bool {
         self.attr("disabled").is_some()
             && self.namespace == Namespace::Html
-            && matches!(
-                self.name.as_str(),
-                "button" | "input" | "select" | "textarea" | "optgroup" | "option" | "fieldset"
-            )
+            && (self.is_in_forms()
+                || matches!(
+                    self.name.as_str(),
+                    "button" | "input" | "select" | "textarea" | "optgroup" | "option" | "fieldset"
+                ))
     }
 }
 

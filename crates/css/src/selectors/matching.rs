@@ -5,7 +5,7 @@ use super::{
     AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, Selector, SelectorList, State,
 };
 use crate::hash::{FastMap, FastSet};
-use spook_dom::{Document, Element, Namespace, NodeData, NodeId, is_custom_element_name};
+use spook_dom::{Document, Element, Namespace, NodeData, NodeId, forms, is_custom_element_name};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
@@ -461,6 +461,7 @@ fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &E
                 Some(list) => list.iter().any(|name| types.contains(name)),
             }) && is_root(document, id)
         }
+        PseudoClass::Named(name) => element.extra.as_ref().is_some_and(|e| e.states.contains(name)),
         PseudoClass::Dir(rtl) => {
             document.facts(id).map_or_else(|| document.is_rtl(id), |facts| facts.rtl) == *rtl
         }
@@ -578,8 +579,11 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
     let around = |inner: Option<NodeId>| inner.is_some_and(|n| document.flat_ancestors(n).any(|n| n == id));
     let is_html = element.namespace == Namespace::Html;
     let is_one = |names: &[&str]| is_html && names.contains(&element.name.as_str());
-    let can_be_disabled =
-        || is_one(&["button", "input", "select", "textarea", "optgroup", "option", "fieldset"]);
+    let can_be_disabled = || {
+        is_one(&["button", "input", "select", "textarea", "optgroup", "option", "fieldset"])
+            || element.is_in_forms()
+    };
+    let was_used = || element.extra.as_ref().is_some_and(|extra| extra.was_used);
     let is_button = |kind: &str| is_one(&["input"]) && element.input_type() == kind;
     let is_read_write = || {
         if element.is_text_control() || element.is_dated() {
@@ -615,6 +619,11 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
         State::Indeterminate => {
             (is_button("checkbox") && element.extra.as_ref().is_some_and(|e| e.indeterminate))
                 || (is_one(&["progress"]) && element.attr("value").is_none())
+                || (is_button("radio")
+                    && !element.is_checked()
+                    && !forms::radio_group(document, id)
+                        .into_iter()
+                        .any(|n| document.element(n).is_some_and(Element::is_checked)))
         }
         State::Enabled => can_be_disabled() && !document.is_disabled(id),
         State::Disabled => can_be_disabled() && document.is_disabled(id),
@@ -627,6 +636,14 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
         State::ReadOnly => !is_read_write(),
         State::Required => is_one(&["input", "select", "textarea"]) && element.attr("required").is_some(),
         State::Optional => is_one(&["input", "select", "textarea"]) && element.attr("required").is_none(),
+        State::Valid => forms::is_valid(document, id) == Some(true),
+        State::Invalid => forms::is_valid(document, id) == Some(false),
+        State::UserValid => was_used() && forms::is_valid(document, id) == Some(true),
+        State::UserInvalid => was_used() && forms::is_valid(document, id) == Some(false),
+        State::InRange => forms::is_in_range(document, id) == Some(true),
+        State::OutOfRange => forms::is_in_range(document, id) == Some(false),
+        State::Default => forms::is_default(document, id),
+        State::Named => element.extra.as_ref().is_some_and(|extra| !extra.states.is_empty()),
         State::Defined => {
             !is_html
                 || !(is_custom_element_name(&element.name) || element.attr("is").is_some())

@@ -946,6 +946,7 @@ fn find_new(cx: &mut Cx, document: NodeId) {
     let new = new_elements(cx, document);
     policy::find_new(cx, document, &new);
     super::custom_elements::upgrade_all(cx, &new);
+    super::custom_elements::find_forms(cx);
     super::navigable::find_containers(cx, &new);
     super::media::find_new(cx, &new);
     super::handlers::find_body(cx, document);

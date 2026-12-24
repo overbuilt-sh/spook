@@ -40,9 +40,9 @@ use spook_animation::{Animations, Handle, Target};
 use spook_bindings::{
     Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, Connect, Dialog, Embedder, FileRequest, FontState,
     LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission, Permit, PickerRequest,
-    Picture as PictureState, PictureChoice, PictureSource, Pixels, Point, Post, Rect, Region, Request,
-    Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea,
-    SvgLetter, Tab, Tell, TellPermit, TextPlace, TextStep, TextUnit,
+    Picture as PictureState, PictureChoice, PictureSource, Pixels, Point, Post, Problem, Rect, Region,
+    Request, Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side,
+    StorageArea, SvgLetter, Tab, Tell, TellPermit, TextPlace, TextStep, TextUnit,
 };
 use spook_css::font::FontFace;
 use spook_css::link;
@@ -322,6 +322,7 @@ impl View {
         url: Option<Url>,
         network: Network,
     ) -> Self {
+        document.set_judges(spook_bindings::JUDGES);
         document.set_language(setup.session.region.borrow().locale(), spook_bindings::date_formats);
         let root = document.root();
         Self::of(setup, Rc::new(RefCell::new(document)), root, sheets, url, network)
@@ -2737,6 +2738,11 @@ impl Embedder for View {
 
     fn show_picker(&self, request: PickerRequest) {
         self.tabs.asks.pickers.replace(Some(request));
+        self.signal.wake();
+    }
+
+    fn show_problem(&self, problem: Problem) {
+        self.tabs.asks.problem.replace(Some(problem));
         self.signal.wake();
     }
 
