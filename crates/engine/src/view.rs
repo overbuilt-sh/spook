@@ -1453,6 +1453,11 @@ struct Background {
     signal: Arc<Signal>,
 }
 
+/// Loads things for workers.
+pub fn background(network: Network, signal: Arc<Signal>) -> Arc<dyn Loader> {
+    Arc::new(Background { network, signal })
+}
+
 impl Loader for Background {
     fn load(&self, request: Request, done: Box<dyn FnOnce(Result<Response, String>) + Send>) {
         let loading = self.network.load(request, |result| done(result.map_err(|error| error.to_string())));
@@ -1487,7 +1492,7 @@ impl View {
 
 impl Embedder for View {
     fn loader(&self) -> Arc<dyn Loader> {
-        Arc::new(Background { network: self.network.clone(), signal: self.signal.clone() })
+        background(self.network.clone(), self.signal.clone())
     }
 
     fn console(&self, level: &str, message: &str) {

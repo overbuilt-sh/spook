@@ -16,12 +16,12 @@ use crate::profile::Profile;
 use crate::scroll::Gesture;
 use crate::site_data::SiteData;
 use crate::timing::{Stage, measure};
-use crate::view::{FirstLook, Frame, Message, Setup, View};
+use crate::view::{FirstLook, Frame, Message, Setup, View, background};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::user_activation;
 use spook_bindings::{
-    Connect, Embedder, Input, Navigation as Wanted, Origin, Region, Rest, SessionAreas, State, World, open,
-    shown, speculation, traversed,
+    Connect, Embedder, Home, Input, Navigation as Wanted, Origin, Region, Rest, SessionAreas, State, World,
+    open, shown, speculation, traversed,
 };
 use spook_css::{MouseCursor, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
@@ -171,6 +171,11 @@ enum NavigationKind {
 
 /// How much memory the scripts of a page may use.
 const MAX_HEAP: usize = 1 << 30;
+
+/// What the scripts of a page may use.
+fn limits() -> Limits {
+    Limits { heap_bytes: MAX_HEAP, ..Limits::default() }
+}
 
 impl Page {
     /// Creates an empty page of the given size in CSS pixels.
@@ -449,7 +454,13 @@ impl Page {
         let (sender, result) = channel();
         let url = request.url.clone();
         let (signal, mut network) = (self.signal.clone(), Network::new(&self.session));
-        network.announce(&self.session, &mut request);
+        let home = Home {
+            loader: background(network.clone(), signal.clone()),
+            region: self.session.region.borrow().clone(),
+            limits: limits(),
+            stores: self.session.stores.clone(),
+        };
+        network.announce(&self.session, &mut request, home);
         let ahead = self.shown.view.prefetched.borrow_mut().take(&request);
         // Service workers did not see what came ahead.
         let ahead = ahead.filter(|_| !self.session.services.would_answer(&url));
@@ -1329,8 +1340,7 @@ impl Shown {
 
     fn start_scripts(&mut self, origin: Origin, input: Input) -> &mut Scripts {
         let document = self.view.document.clone();
-        let (mut vm, world) =
-            World::new(document, self.view.clone(), Limits { heap_bytes: MAX_HEAP, ..Limits::default() });
+        let (mut vm, world) = World::new(document, self.view.clone(), limits());
         open(&mut vm, &world, origin, input);
         self.view.share_post(&world.post);
         self.scripts.insert(Scripts { vm, world })

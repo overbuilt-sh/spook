@@ -337,7 +337,7 @@ pub fn launch_service(
         is_secure: true,
         is_isolated: false,
         place: setting.place,
-        stores: setting.stores,
+        stores: setting.home.stores,
         services: service.all(),
         service: Some(service),
         reserved: None,
@@ -345,9 +345,9 @@ pub fn launch_service(
         post: post.clone(),
         parent,
         commons: setting.commons,
-        loader: setting.loader,
-        region: setting.region,
-        limits: Limits { can_block: false, can_import: false, ..setting.limits },
+        loader: setting.home.loader,
+        region: setting.home.region,
+        limits: Limits { can_block: false, can_import: false, ..setting.home.limits },
     };
     plan.commons.workers.fetch_add(1, Ordering::Relaxed);
     // Whatever happens, there is no worker without a thread.

@@ -3,7 +3,7 @@
 //! Only what a host asks to keep is kept: see [`crate::Page::with_profile`].
 
 use crate::network::Session;
-use spook_bindings::StorageArea;
+use spook_bindings::{ServiceWorkers, StorageArea};
 use spook_databases::{file_name, key_of};
 use spook_net::private::{self, make_directory};
 use spook_net::{Client, Cookies};
@@ -267,6 +267,7 @@ impl Session {
         let mut session = Self::default();
         session.client = profile.client();
         session.stores = Arc::new(profile.stores());
+        session.services = Arc::new(ServiceWorkers::new(session.stores.clone()));
         session.profile = Some(profile);
         session
     }
@@ -287,6 +288,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.save(true);
+        self.services.stop();
         self.stores.finish();
     }
 }

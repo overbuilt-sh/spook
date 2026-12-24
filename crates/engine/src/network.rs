@@ -4,7 +4,7 @@ use crate::page::Waker;
 use crate::parsed::ParsedSheets;
 use crate::profile::Profile;
 use spook_bindings::{
-    BlobLoader, Connect, Post, Region, Reserved, ServiceWorkers, SessionAreas, StorageArea,
+    BlobLoader, Connect, Home, Post, Region, Reserved, ServiceWorkers, SessionAreas, StorageArea,
 };
 use spook_graphics::Bitmap;
 use spook_net::policies::{Destination, Policies, ReferrerPolicy, Sandbox};
@@ -114,8 +114,8 @@ impl Network {
     }
 
     /// Announces the document of a navigation to service workers.
-    pub fn announce(&mut self, session: &Session, request: &mut Request) {
-        let reserved = session.services.reserve(None, None, request.replaces.clone());
+    pub fn announce(&mut self, session: &Session, request: &mut Request, home: Home) {
+        let reserved = session.services.reserve(None, None, request.replaces.clone(), home);
         request.controller = Control::By(reserved.clone());
         self.reserved = Some(reserved);
     }

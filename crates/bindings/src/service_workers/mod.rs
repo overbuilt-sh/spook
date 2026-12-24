@@ -9,6 +9,7 @@ mod fetch;
 mod global;
 mod lifecycle;
 mod preload;
+mod saved;
 mod scripts;
 
 pub use container::{
@@ -48,6 +49,8 @@ const LONGEST: Duration = Duration::from_secs(5 * 60);
 #[derive(Default)]
 pub struct ServiceWorkers {
     inside: Mutex<Inside>,
+    /// Where they are when the browser is closed.
+    stores: Arc<Stores>,
     pub(crate) shared: Shared,
 }
 
@@ -55,6 +58,9 @@ pub struct ServiceWorkers {
 struct Inside {
     life: Lifecycle,
     settings: HashMap<String, Setting>,
+    /// The storage keys whose workers were looked up, and how far those reach into
+    /// the network before there is a page that knows.
+    known: HashMap<String, Space>,
     clients: HashMap<String, Reach>,
     tickets: HashMap<u64, Ticket>,
     running: HashMap<u64, Running>,
@@ -93,16 +99,23 @@ impl fmt::Debug for ServiceWorkers {
 
 type Done = Box<dyn FnOnce(&mut Lifecycle, bool) + Send>;
 
-/// What workers of a storage key are run with. It comes from the pages there.
+/// What pages give the workers that they use.
 #[derive(Clone)]
-pub struct Setting {
+pub struct Home {
     pub loader: Arc<dyn Loader>,
     pub region: Region,
+    pub limits: Limits,
+    pub stores: Arc<Stores>,
+}
+
+/// What workers of a storage key are run with. It comes from the pages there, or
+/// from the first one that is about to be loaded.
+#[derive(Clone)]
+pub struct Setting {
+    pub home: Home,
     pub place: Place,
     /// How far into the network the pages may reach.
     pub space: Space,
-    pub limits: Limits,
-    pub stores: Arc<Stores>,
     pub origin: url::Origin,
     pub commons: Arc<Commons>,
 }
@@ -228,6 +241,11 @@ impl Inside {
 }
 
 impl ServiceWorkers {
+    /// Keeps workers there, and finds those of the last time.
+    pub fn new(stores: Arc<Stores>) -> Self {
+        Self { stores, ..Self::default() }
+    }
+
     fn inside(&self) -> MutexGuard<'_, Inside> {
         lock(&self.inside)
     }
@@ -277,6 +295,7 @@ impl ServiceWorkers {
                     }
                 }
             }
+            self.save(inside);
             result
         };
         // These may be done at once.
@@ -413,6 +432,7 @@ impl ServiceWorkers {
         setting: impl FnOnce(Arc<Commons>) -> Setting,
     ) -> Option<WorkerInfo> {
         let mut old = None;
+        self.look_up(&key);
         self.change(|inside| {
             // These pages are the last to know how to load something. What the one
             // before knew can say goodbye to this, so it goes once this is unlocked.
@@ -425,6 +445,7 @@ impl ServiceWorkers {
             if let Some(before) = replaces {
                 inside.navigated(before, Some(id));
             }
+            inside.life.wake(&key);
             let id = id.to_owned();
             let worker = match maker {
                 Some(maker) => inside.life.enter_like(id, key, address, &maker),
@@ -626,18 +647,34 @@ impl ServiceWorkers {
 
     /// Ends all workers of a storage key, and forgets its registrations.
     pub fn clear(self: &Arc<Self>, key: &str) {
-        self.change(|inside| inside.life.clear(key));
+        self.change(|inside| {
+            // What is in the file goes with it.
+            inside.known.entry(key.to_owned()).or_insert(Space::Public);
+            inside.life.clear(key);
+        });
     }
 
     /// How much the scripts take, by storage key. Those that only just asked for
     /// a worker are there too.
     pub fn sizes(&self) -> BTreeMap<String, u64> {
-        self.inside().life.sizes()
+        let mut sizes = self.stores.workers.sizes();
+        let inside = self.inside();
+        sizes.retain(|key, _| !inside.known.contains_key(key));
+        sizes.extend(inside.life.sizes());
+        sizes
     }
+}
 
-    /// Ends all threads.
+impl ServiceWorkers {
+    /// Ends all threads, once there are no pages anymore.
     pub fn stop(&self) {
-        self.inside().running.values().for_each(|running| running.post.stop());
+        let settings = {
+            let mut inside = self.inside();
+            inside.running.values().for_each(|running| running.post.stop());
+            std::mem::take(&mut inside.settings)
+        };
+        // These may know this, and have something to say when they go.
+        drop(settings);
     }
 }
 

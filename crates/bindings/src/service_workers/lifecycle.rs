@@ -68,6 +68,12 @@ pub struct Worker {
     busy: usize,
 }
 
+impl Worker {
+    pub fn new(registration: u64, script: Script, state: State, events: BTreeSet<String>) -> Self {
+        Self { registration, script, state, events, skips_waiting: false, asks_again: false, busy: 0 }
+    }
+}
+
 /// Whether servers are asked for pages at once, and what they are told then.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NavigationPreload {
@@ -89,13 +95,19 @@ pub struct Registration {
     pub via_cache: ViaCache,
     pub preload: NavigationPreload,
     /// When the server was last asked for its script.
-    checked: Option<SystemTime>,
+    pub checked: Option<SystemTime>,
     pub installing: Option<u64>,
     pub waiting: Option<u64>,
     pub active: Option<u64>,
 }
 
 impl Registration {
+    pub fn new(key: String, scope: Url, via_cache: ViaCache) -> Self {
+        let preload = NavigationPreload::default();
+        let (installing, waiting, active) = (None, None, None);
+        Self { version: 0, key, scope, via_cache, preload, checked: None, installing, waiting, active }
+    }
+
     fn newest(&self) -> Option<u64> {
         self.installing.or(self.waiting).or(self.active)
     }
@@ -237,6 +249,8 @@ pub struct Lifecycle {
     jobs: BTreeMap<Spot, VecDeque<Job>>,
     last: u64,
     effects: Vec<Effect>,
+    /// The storage keys of which something has to be stored.
+    touched: BTreeSet<String>,
 }
 
 /// An address as a scope or script: without its fragment.
@@ -251,7 +265,28 @@ impl Lifecycle {
         std::mem::take(&mut self.effects)
     }
 
-    fn id(&mut self) -> u64 {
+    pub fn take_touched(&mut self) -> BTreeSet<String> {
+        std::mem::take(&mut self.touched)
+    }
+
+    /// Something about a registration changed that should outlive the browser.
+    pub fn touch(&mut self, registration: u64) {
+        if let Some(own) = self.registrations.get(&registration) {
+            self.touched.insert(own.key.clone());
+        }
+    }
+
+    pub fn add(&mut self, id: u64, registration: Registration) {
+        self.map.insert(registration.spot(), id);
+        self.registrations.insert(id, registration);
+    }
+
+    /// Goes on with what waited for a page, or for the browser to start again.
+    pub fn wake(&mut self, key: &str) {
+        self.of_key(key).into_iter().for_each(|id| self.try_activate(id));
+    }
+
+    pub fn id(&mut self) -> u64 {
         self.last += 1;
         self.last
     }
@@ -357,6 +392,7 @@ impl Lifecycle {
         let Some(id) = self.at(spot) else { return };
         if self.registrations[&id].newest().is_none() {
             self.map.remove(spot);
+            self.touched.insert(spot.0.clone());
             self.registrations.remove(&id);
         }
     }
@@ -377,6 +413,7 @@ impl Lifecycle {
             }
             Task::Unregister => {
                 let known = self.map.remove(spot);
+                self.touched.insert(spot.0.clone());
                 self.settle(spot, &Outcome::Unregistered(known.is_some()));
                 if let Some(id) = known {
                     self.try_clear(id);
@@ -409,19 +446,7 @@ impl Lifecycle {
             }
             None => {
                 let id = self.id();
-                let registration = Registration {
-                    version: 0,
-                    key: spot.0.clone(),
-                    scope,
-                    via_cache,
-                    preload: NavigationPreload::default(),
-                    checked: None,
-                    installing: None,
-                    waiting: None,
-                    active: None,
-                };
-                self.registrations.insert(id, registration);
-                self.map.insert(spot.clone(), id);
+                self.add(id, Registration::new(spot.0.clone(), scope, via_cache));
                 None
             }
         };
@@ -441,8 +466,13 @@ impl Lifecycle {
 
     /// The server was asked for the script of a registration.
     pub fn checked(&mut self, spot: &Spot) {
-        if let Some(own) = self.at(spot).and_then(|id| self.registrations.get_mut(&id)) {
-            own.checked = Some(SystemTime::now());
+        let Some(id) = self.at(spot) else { return };
+        let Some(own) = self.registrations.get_mut(&id) else { return };
+        let now = SystemTime::now();
+        let old = own.checked.replace(now);
+        // This happens for every page, and need not be known exactly.
+        if old.is_none_or(|old| now.duration_since(old).is_ok_and(|age| age > LONGEST_UNCHECKED / 24)) {
+            self.touch(id);
         }
     }
 
@@ -479,16 +509,8 @@ impl Lifecycle {
             }
             Ok(Loaded::Changed(script)) => {
                 let worker = self.id();
-                let (state, events) = (State::Parsed, BTreeSet::new());
-                let made = Worker {
-                    registration: id,
-                    script,
-                    state,
-                    events,
-                    skips_waiting: false,
-                    asks_again,
-                    busy: 0,
-                };
+                let made = Worker::new(id, script, State::Parsed, BTreeSet::new());
+                let made = Worker { asks_again, ..made };
                 self.workers.insert(worker, made);
                 if let Some(job) = self.job(spot) {
                     job.worker = Some(worker);
@@ -588,6 +610,7 @@ impl Lifecycle {
         change(own);
         self.last += 1;
         own.version = self.last;
+        self.touch(id);
         if let Some(own) = self.snapshot(id) {
             self.tell_all(id, News::Changed(own));
         }
@@ -608,6 +631,7 @@ impl Lifecycle {
             }
         }
         let registration = own.registration;
+        self.touch(registration);
         self.tell_all(registration, News::State(worker, state));
     }
 
@@ -820,6 +844,7 @@ impl Lifecycle {
             }
         }
         self.map.retain(|spot, _| !of_key(spot));
+        self.touched.insert(key.to_owned());
         for (id, client) in self.clients.iter_mut().filter(|(_, client)| client.key == key) {
             if client.controller.take().is_some() {
                 self.effects.push(Effect::Tell(id.clone(), News::Controlled(None)));
@@ -938,6 +963,27 @@ mod tests {
         // A worker for the scripts of someone else is none.
         register(all, "", "https://b.example/sw.js", 5);
         assert_eq!(all.take(), [Effect::Settle(5, Outcome::Failed(Failure::Security))]);
+    }
+
+    #[test]
+    fn caches_hide_new_versions_for_a_day_at_most() {
+        let all = &mut Lifecycle::default();
+        active(all, "");
+        let id = all.at(&spot("")).unwrap();
+        let hour = Duration::from_secs(60 * 60);
+        for (hours, expected) in [(23, ViaCache::Imports), (25, ViaCache::None)] {
+            all.registrations.get_mut(&id).unwrap().checked = Some(SystemTime::now() - hours * hour);
+            all.update(id);
+            let effects = all.take();
+            let [Effect::Load { via_cache, .. }] = &effects[..] else { panic!("{effects:?}") };
+            assert_eq!(*via_cache, expected);
+            all.checked(&spot(""));
+            assert!(!all.registrations[&id].is_stale());
+            all.loaded(&spot(""), Ok(Loaded::Unchanged));
+        }
+        // A clock that was set back is no reason to hide anything, or to panic.
+        all.registrations.get_mut(&id).unwrap().checked = Some(SystemTime::now() + 48 * hour);
+        assert!(!all.registrations[&id].is_stale());
     }
 
     #[test]

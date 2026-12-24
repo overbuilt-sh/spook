@@ -46,7 +46,7 @@ pub fn load(all: Arc<ServiceWorkers>, load: Effect, setting: Setting) {
         request.cache = CacheMode::NoCache;
     }
     request.headers.push(("Service-Worker".to_owned(), "script".to_owned()));
-    let loader = setting.loader.clone();
+    let loader = setting.home.loader.clone();
     let check = Check { all, setting, spot, is_module, via_cache, known };
     sign(&mut request, &check.setting);
     loader.load(request, Box::new(move |result| check.main_arrived(script, result)));
@@ -88,7 +88,7 @@ impl Check {
 
     fn main_arrived(self, script: Url, result: Result<Response, String>) {
         if result.as_ref().is_ok_and(|response| !response.times.is_cached) {
-            self.all.inside().life.checked(&self.spot);
+            self.all.change(|inside| inside.life.checked(&self.spot));
         }
         let answer = match check(result) {
             Ok(answer) => answer,
@@ -138,7 +138,7 @@ impl Check {
         }
         request.policies = Some(policies_of(&main, self.setting.space));
         sign(&mut request, &self.setting);
-        let loader = self.setting.loader.clone();
+        let loader = self.setting.home.loader.clone();
         let done = move |result| {
             // One that is missing now is no reason to replace what works.
             let new = check(result).ok();

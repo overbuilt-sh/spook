@@ -97,6 +97,11 @@ impl<S: Kept> Keeper<S> {
         Self { directory, ..Self::default() }
     }
 
+    /// Whether anything is there after the browser was closed.
+    pub fn is_lasting(&self) -> bool {
+        self.directory.is_some()
+    }
+
     pub fn origin(&self, key: &str) -> Arc<Origin<S>> {
         let mut origins = lock(&self.origins);
         if let Some(origin) = origins.get(key) {
@@ -226,6 +231,11 @@ impl<S: Kept> Origin<S> {
             store.remove();
             own.is_clearing.store(false, Ordering::Release);
         });
+    }
+
+    /// Whether there is nothing to wait for, as nothing was ever stored.
+    pub fn is_missing(&self) -> bool {
+        self.place.is_missing() && !lock(&self.queue).is_running
     }
 
     /// How many bytes everything counts for, as far as is known without waiting.

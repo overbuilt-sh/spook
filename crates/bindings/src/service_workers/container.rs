@@ -1,7 +1,7 @@
 //! What pages have: `navigator.serviceWorker`, registrations and workers.
 
 use super::lifecycle::{Failure, News, Snapshot, State as Stage, Task, ViaCache, WorkerInfo};
-use super::{ClientKind, Reach, Reserved, ServiceWorkers, Setting, Settled, Source, preload};
+use super::{ClientKind, Reach, Reserved, ServiceWorkers, Setting, Settled, Source, control, preload};
 use crate::dom::events;
 use crate::fetch::body;
 use crate::html::messaging::{self, Message};
@@ -87,12 +87,9 @@ pub fn enter(world: &Rc<World>, window: &Rc<Window>, reserved: Option<&Reserved>
     };
     let Some(id) = reserved.map(Reserved::id).or_else(crate::crypto::random_uuid) else { return };
     let setting = |commons| Setting {
-        loader: window.view.loader(),
-        region: window.view.region(),
+        home: control::home(&*window.view, world.limits),
         place: window.view.place(),
         space: world.info(window.document.get()).policies().space(),
-        limits: world.limits,
-        stores: window.view.stores(),
         origin: window.origin.clone(),
         commons,
     };
@@ -118,7 +115,7 @@ pub fn enter(world: &Rc<World>, window: &Rc<Window>, reserved: Option<&Reserved>
     *window.services.controller.borrow_mut() = controller;
     _ = window.services.client.set(id);
     if !world.is_worker() {
-        window.view.use_controller(super::control::control(window));
+        window.view.use_controller(control::control(window));
     }
     focus_moved(world);
 }

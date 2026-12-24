@@ -216,7 +216,7 @@ fn profiles_outlive_the_browser() {
     };
     let mut files = everything(&directory);
     files.extend(everything(&directory.join("storage")));
-    assert_eq!(files.len(), 8);
+    assert_eq!(files.len(), 9);
     #[cfg(unix)]
     for file in files {
         let mode = std::os::unix::fs::PermissionsExt::mode(&file.metadata().unwrap().permissions());
@@ -366,6 +366,59 @@ fn service_workers_answer_pages() {
         "data basic false /data\nabc default false /slow\nsent POST default false /posted\nTypeError\nTypeError\n\
          TypeError\nTypeError\ndata basic true /data\n/frame\ntrue\nmade too"
     );
+}
+
+#[test]
+fn service_workers_outlive_the_browser() {
+    const WORKER: &str = "importScripts('/part.js');
+        onfetch = event => {
+            const { pathname } = new URL(event.request.url);
+            if (pathname === '/') event.respondWith(new Response(`<title>${part}</title>`,
+                { headers: { 'Content-Type': 'text/html' } }));
+        }";
+    let directory = std::env::temp_dir().join(format!("spook-services-{}", std::process::id()));
+    let url = serve(&[
+        ("/", HTML, "<title>from the server</title>"),
+        ("/worker.js", JS, WORKER),
+        ("/part.js", JS, "part = 'from the worker'"),
+    ]);
+    let open = |path: &str| {
+        let mut page = Page::with_profile(200.0, 100.0, &directory).unwrap();
+        page.navigate(url.join(path).unwrap());
+        page.wait();
+        page
+    };
+    let title = |page: &mut Page| page.evaluate("document.title").unwrap();
+    let mut page = open("/");
+    assert_eq!(title(&mut page), "from the server");
+    assert_eq!(run_async(&mut page, REGISTER), "false");
+    run_async(
+        &mut page,
+        "await (await navigator.serviceWorker.ready).navigationPreload.setHeaderValue('own')",
+    );
+    drop(page);
+    // Nobody has to open a page of the site first.
+    let mut page = open("/");
+    assert_eq!(title(&mut page), "from the worker");
+    let known = "const all = await navigator.serviceWorker.getRegistrations();
+        const states = await Promise.all(all.map(async own =>
+            [own.active.state, own.scope.length, (await own.navigationPreload.getState()).headerValue]));
+        return states.join('|')";
+    let expected = format!("activated,{},own", url.as_str().len());
+    assert_eq!(run_async(&mut page, known), expected);
+    assert!(page.site_data()[0].bytes > WORKER.len() as u64);
+    drop(page);
+    // It is there for pages that it does not answer, too.
+    let mut page = open("/other");
+    assert_eq!(run_async(&mut page, known), expected);
+    let unregister = "return (await navigator.serviceWorker.ready).unregister()";
+    assert_eq!(run_async(&mut page, unregister), "true");
+    drop(page);
+    let mut page = open("/");
+    assert_eq!(title(&mut page), "from the server");
+    assert_eq!(run_async(&mut page, known), "");
+    drop(page);
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
@@ -789,7 +842,7 @@ fn scripts_of_others_keep_their_errors() {
     let mut page = load(serve(Box::leak(Box::new([("/", HTML, source), ("/far", TEXT, far)]))));
     page.run_until(std::time::Duration::from_secs(10), &mut |page| page.is_at_rest());
     let found = page.evaluate("log.sort().join()").unwrap();
-    assert_eq!(found, "Script error.||0|0|,Script error.||0|0|,Uncaught 1||0|0|1,rejected 2");
+    assert_eq!(found, "Script error.||0|0|,Script error.||0|0|,Uncaught 1|/|6|50|1,rejected 2");
     page.evaluate("log.length = 0; add('127.0.0.1')").unwrap();
     page.run_until(std::time::Duration::from_secs(10), &mut |page| page.is_at_rest());
     assert_eq!(page.evaluate("log.filter(line => line.includes('secret')).length").unwrap(), "4");

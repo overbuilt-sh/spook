@@ -104,6 +104,7 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
         let checked = sent.and_then(|(response, body)| {
             // What a worker has from others is still theirs.
             let is_elsewhere = if is_made { response.kind == ResponseKind::Opaque } else { is_foreign };
+            let with_credentials = if is_made { !response.is_anonymous } else { with_credentials };
             policy::check_resource(&request, &first_url, &response, is_elsewhere, with_credentials)?;
             if with_cors && !is_made {
                 cors::check(&request, &origin_text, &response)?;
@@ -120,7 +121,9 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
             _ => (is_same && !is_made) || cors::shows_times(&origin_text, &response),
         };
         response.times.is_open = is_open;
-        response.is_anonymous = !with_credentials;
+        if !is_made {
+            response.is_anonymous = !with_credentials;
+        }
         response.times.redirected = redirected;
         response.times.worker = had_worker.then_some(asked_worker);
         let target = match response.status {

@@ -42,77 +42,102 @@ impl Answer {
 /// Changes whenever the format does.
 const VERSION: u8 = 1;
 
-struct Writer(Vec<u8>);
+pub(crate) struct Writer(pub Vec<u8>);
 
 impl Writer {
-    fn text(&mut self, text: &str) {
-        self.0.extend((text.len() as u32).to_le_bytes());
-        self.0.extend(text.as_bytes());
+    pub fn number(&mut self, number: usize) {
+        self.0.extend((number as u32).to_le_bytes());
     }
 
-    fn list(&mut self, list: &List) {
-        self.0.extend((list.len() as u32).to_le_bytes());
+    pub fn bytes(&mut self, bytes: &[u8]) {
+        self.number(bytes.len());
+        self.0.extend(bytes);
+    }
+
+    pub fn text(&mut self, text: &str) {
+        self.bytes(text.as_bytes());
+    }
+
+    pub fn list(&mut self, list: &List) {
+        self.number(list.len());
         for (name, value) in list {
             self.text(name);
             self.text(value);
         }
     }
+
+    /// Everything but the body.
+    pub fn answer(&mut self, answer: &Answer) {
+        self.text(&answer.kind);
+        self.text(&answer.url);
+        self.0.extend(answer.status.to_le_bytes());
+        let flags = u8::from(answer.redirected) | u8::from(answer.is_anonymous) << 1;
+        self.0.extend([flags, u8::from(answer.body.is_some())]);
+        self.text(&answer.status_text);
+        self.list(&answer.headers);
+    }
 }
 
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub &'a [u8]);
 
-impl Reader<'_> {
-    fn bytes<const N: usize>(&mut self) -> Option<[u8; N]> {
+impl<'a> Reader<'a> {
+    pub fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
         let (bytes, rest) = self.0.split_first_chunk()?;
         self.0 = rest;
         Some(*bytes)
     }
 
-    fn text(&mut self) -> Option<String> {
-        let length = u32::from_le_bytes(self.bytes()?) as usize;
-        let (text, rest) = self.0.split_at_checked(length)?;
-        self.0 = rest;
-        String::from_utf8(text.to_vec()).ok()
+    pub fn number(&mut self) -> Option<usize> {
+        Some(u32::from_le_bytes(self.array()?) as usize)
     }
 
-    fn list(&mut self) -> Option<List> {
-        let count = u32::from_le_bytes(self.bytes()?);
+    pub fn bytes(&mut self) -> Option<&'a [u8]> {
+        let length = self.number()?;
+        let (bytes, rest) = self.0.split_at_checked(length)?;
+        self.0 = rest;
+        Some(bytes)
+    }
+
+    pub fn text(&mut self) -> Option<String> {
+        String::from_utf8(self.bytes()?.to_vec()).ok()
+    }
+
+    pub fn list(&mut self) -> Option<List> {
+        let count = self.number()?;
         (0..count).map(|_| Some((self.text()?, self.text()?))).collect()
+    }
+
+    /// What [`Writer::answer`] wrote. The body is empty if there is one.
+    pub fn answer(&mut self) -> Option<Answer> {
+        let (kind, url) = (self.text()?, self.text()?);
+        let status = u16::from_le_bytes(self.array()?);
+        let [flags, has_body] = self.array()?;
+        let (status_text, headers) = (self.text()?, self.list()?);
+        let body = (has_body != 0).then(Arc::default);
+        let (redirected, is_anonymous) = (flags & 1 != 0, flags & 2 != 0);
+        Some(Answer { kind, url, redirected, is_anonymous, status, status_text, headers, body })
     }
 }
 
 /// Everything but the body, and how much this entry counts for.
 pub fn write(charge: u64, asked: &Asked, answer: &Answer) -> Vec<u8> {
-    let flags = u8::from(answer.redirected) | u8::from(answer.is_anonymous) << 1;
     let mut out = Writer(vec![VERSION]);
     out.0.extend(charge.to_le_bytes());
     out.text(&asked.method);
     out.text(&asked.url);
     out.list(&asked.headers);
     out.list(&asked.others);
-    out.text(&answer.kind);
-    out.text(&answer.url);
-    out.0.extend(answer.status.to_le_bytes());
-    out.0.extend([flags, u8::from(answer.body.is_some())]);
-    out.text(&answer.status_text);
-    out.list(&answer.headers);
+    out.answer(answer);
     out.0
 }
 
 /// What [`write()`] wrote. The body is empty if there is one.
 pub fn read(bytes: &[u8]) -> Option<(u64, Asked, Answer)> {
     let mut from = Reader(bytes.strip_prefix(&[VERSION])?);
-    let charge = u64::from_le_bytes(from.bytes()?);
+    let charge = u64::from_le_bytes(from.array()?);
     let asked =
         Asked { method: from.text()?, url: from.text()?, headers: from.list()?, others: from.list()? };
-    let (kind, url) = (from.text()?, from.text()?);
-    let status = u16::from_le_bytes(from.bytes()?);
-    let [flags, has_body] = from.bytes()?;
-    let (status_text, headers) = (from.text()?, from.list()?);
-    let body = (has_body != 0).then(Arc::default);
-    let (redirected, is_anonymous) = (flags & 1 != 0, flags & 2 != 0);
-    let answer = Answer { kind, url, redirected, is_anonymous, status, status_text, headers, body };
-    Some((charge, asked, answer))
+    Some((charge, asked, from.answer()?))
 }
 
 #[cfg(test)]

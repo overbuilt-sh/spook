@@ -64,10 +64,19 @@ origin makes a new identifier, so that nobody can follow it. Its controller is c
 - Clearing the data of a site ends its workers at once and makes them redundant, also with `Clear-Site-Data`.
 - Registrations and scripts count for the total of the site.
 
+## When the browser starts again
+
+Each storage key has one file with its registrations and all scripts, which `crates/storage` writes as a whole whenever
+something changes. It is read when the first page of the site is asked for, so other sites cost nothing.
+
+That page has no worker yet that could be asked how to load things, so navigations carry what is needed. How far into the
+network a worker may reach is stored with it, as an answer that never came from a server cannot tell. A worker that was
+waiting takes over then, as no page can have the old one anymore.
+
 ## Order
 
 1. Registering, installing, activating, updating and removing; messages; clients.
 2. Fetch events for what pages load, then for navigations and workers.
-3. Navigation preload, which asks the server for a page while its worker starts. Then storage across restarts and static
-   routes.
+3. Navigation preload, which asks the server for a page while its worker starts, and storage across restarts. Then
+   static routes.
 4. `CookieStoreManager`. Push messages and notifications need decisions of their own.

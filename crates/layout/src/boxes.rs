@@ -1,6 +1,5 @@
 //! Box generation: <https://drafts.csswg.org/css-display/#box-generation>
 
-use crate::Pictures;
 use crate::block::Cache;
 use crate::controls::{ControlText, columns, control_text};
 use crate::generated::{Counters, first_letter};
@@ -10,6 +9,7 @@ use crate::replaced::{Natural, embedded_size};
 use crate::reuse::{Boxes, Made};
 use crate::table::{self, Captioned, Table};
 use crate::turn::{change, combined, inner_style, outer_style};
+use crate::{Picture, Pictures};
 use spook_css::content::ContentItem;
 use spook_css::image::Image;
 use spook_css::math::italic;

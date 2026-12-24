@@ -3,11 +3,12 @@
 
 use super::lifecycle::{NavigationPreload, State};
 use super::preload::Preload;
-use super::{Asked, Inside, ServiceWorkers, fetch};
-use crate::embedder::{Destination, Mode, Request};
-use crate::post::lock;
+use super::{Asked, Home, Inside, ServiceWorkers, Setting, fetch};
+use crate::embedder::{Destination, Embedder, Mode, Request};
+use crate::post::{Commons, lock};
 use crate::webidl::Cx;
 use crate::window::Window;
+use spook_js::Limits;
 use spook_net::policies::is_trustworthy;
 use spook_net::{Control, Controller, Place, Reply};
 use std::fmt;
@@ -60,6 +61,8 @@ pub struct Reserved {
     from: Option<String>,
     /// Whose place it takes.
     replaces: Option<String>,
+    /// What a worker that nobody used yet is run with.
+    home: Home,
 }
 
 impl fmt::Debug for Reserved {
@@ -119,7 +122,20 @@ impl Controller for Reserved {
         };
         let key = place.storage_key(&origin).filter(|_| is_trustworthy(url) && !id.is_empty());
         let Some(key) = key else { return reply.nobody() };
+        self.all.look_up(&key);
         self.all.change(|inside| {
+            // Nobody else may have been there since the browser started.
+            if let Some(space) = inside.known.get(&key).filter(|_| inside.life.find(&key, url).is_some()) {
+                let setting = || Setting {
+                    home: self.home.clone(),
+                    place: place.clone(),
+                    space: *space,
+                    origin: origin.clone(),
+                    commons: Commons::new(self.all.shared.clone()),
+                };
+                inside.settings.entry(key.clone()).or_insert_with(setting);
+                inside.life.wake(&key);
+            }
             let worker = inside.life.announce(&id, &key, url);
             let from = self.from.clone().filter(|_| request.mode != Mode::Navigate);
             // Others must not find out what else this window showed.
@@ -171,16 +187,17 @@ impl ServiceWorkers {
         from: Option<String>,
         old: Option<String>,
         replaces: Option<String>,
+        home: Home,
     ) -> Arc<Reserved> {
         let id = old.or_else(crate::crypto::random_uuid).unwrap_or_default();
-        Arc::new(Reserved { all: self.clone(), known: Mutex::new((id, None)), from, replaces })
+        Arc::new(Reserved { all: self.clone(), known: Mutex::new((id, None)), from, replaces, home })
     }
 
     /// Whether a worker would answer a request of the user for a page.
     pub fn would_answer(&self, url: &Url) -> bool {
-        let inside = self.inside();
-        let key = Place::top(url).storage_key(&url.origin());
-        key.and_then(|key| inside.life.find(&key, url)).is_some()
+        let Some(key) = Place::top(url).storage_key(&url.origin()) else { return false };
+        self.look_up(&key);
+        self.inside().life.find(&key, url).is_some()
     }
 
     /// Forgets a client that was announced, unless it is there now.
@@ -221,19 +238,25 @@ impl ServiceWorkers {
         let is_page = request.mode == Mode::Navigate && request.method == "GET";
         let setting = inside.settings.get(&registration.key)?;
         let NavigationPreload { is_enabled, header } = &registration.preload;
-        (is_page && *is_enabled).then(|| Preload::start(&*setting.loader, request, header))
+        (is_page && *is_enabled).then(|| Preload::start(&*setting.home.loader, request, header))
     }
 
     /// Calls `look` with the settings for a registration and whether it has an
     /// active worker.
     pub fn with_preload<T>(
-        &self,
+        self: &Arc<Self>,
         registration: u64,
         look: impl FnOnce(&mut NavigationPreload, bool) -> T,
     ) -> Option<T> {
-        let mut inside = self.inside();
-        let own = inside.life.registrations.get_mut(&registration)?;
-        Some(look(&mut own.preload, own.active.is_some()))
+        self.change(|inside| {
+            let own = inside.life.registrations.get_mut(&registration)?;
+            let before = own.preload.clone();
+            let result = look(&mut own.preload, own.active.is_some());
+            if own.preload != before {
+                inside.life.touch(registration);
+            }
+            Some(result)
+        })
     }
 
     /// Passes on what had to wait until a worker was activated. Returns whether
@@ -269,9 +292,19 @@ pub fn control(window: &Window) -> Control {
         .map_or(Control::Nobody, |client| Control::By(Arc::new(Controlled { all, client: client.clone() })))
 }
 
+/// What a page gives the workers that it uses.
+pub fn home(view: &dyn Embedder, limits: Limits) -> Home {
+    Home { loader: view.loader(), region: view.region(), limits, stores: view.stores() }
+}
+
 /// Announces what a script asks for, maybe in place of an empty document.
 pub fn reserve(cx: &Cx, old: Option<&Window>, replaces: Option<String>) -> Arc<Reserved> {
     let window = cx.window();
     let id = |window: &Window| window.services.client.get().cloned();
-    window.view.service_workers().reserve(id(&window), old.and_then(id), replaces)
+    window.view.service_workers().reserve(
+        id(&window),
+        old.and_then(id),
+        replaces,
+        home(&*window.view, cx.world.limits),
+    )
 }

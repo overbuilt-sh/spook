@@ -8,6 +8,7 @@ mod files;
 mod keeper;
 mod locks;
 mod record;
+mod workers;
 
 pub use caches::{Cache, Caches, Query, Refusal, Store};
 pub use content::{Content, Unwritten};
@@ -15,6 +16,7 @@ pub use files::{Fault, Files, Lock, Open, Path as FilePath, Tree};
 pub use keeper::{Keeper, Kept, Origin};
 pub use locks::{LockInfo, Locks, News, Otherwise};
 pub use record::{Answer, Asked, List};
+pub use workers::{Installed, Registered, Workers};
 
 use spook_databases::Databases;
 use std::collections::BTreeMap;
@@ -25,7 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 pub const QUOTA: u64 = 10 << 30;
 
 /// The directories in a profile that this keeps files in.
-pub const DIRECTORIES: [&str; 3] = ["databases", "caches", "files"];
+pub const DIRECTORIES: [&str; 4] = ["databases", "caches", "files", "workers"];
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -40,6 +42,8 @@ pub struct Stores {
     pub caches: Caches,
     /// What `navigator.storage.getDirectory()` has.
     pub files: Files,
+    /// What `navigator.serviceWorker` has. Whoever runs them clears it.
+    pub workers: Workers,
     /// What `navigator.locks` has. These are never written.
     pub locks: Locks,
 }
@@ -48,12 +52,13 @@ impl Stores {
     /// Keeps everything in a directory that has [`DIRECTORIES`], or without one
     /// in memory.
     pub fn new(directory: Option<&Path>) -> Self {
-        let [databases, caches, files] =
+        let [databases, caches, files, workers] =
             DIRECTORIES.map(|name| directory.map(|directory| directory.join(name)));
         Self {
             databases: Databases::new(databases.as_deref()),
             caches: Caches::new(caches),
             files: Files::new(files),
+            workers: Workers::new(workers),
             locks: Locks::default(),
         }
     }
@@ -113,5 +118,6 @@ impl Stores {
         self.databases.finish();
         self.caches.finish();
         self.files.finish();
+        self.workers.finish();
     }
 }
