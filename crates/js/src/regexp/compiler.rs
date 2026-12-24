@@ -101,16 +101,16 @@ pub enum Inst {
 /// A compiled regular expression.
 #[derive(Clone, Debug)]
 pub struct Program {
-    pub insts: Vec<Inst>,
-    pub sets: Vec<FastSet>,
-    pub references: Vec<Vec<u32>>,
-    pub flags: Flags,
-    pub group_count: usize,
-    pub register_count: usize,
+    pub(crate) insts: Vec<Inst>,
+    pub(crate) sets: Vec<FastSet>,
+    pub(crate) references: Vec<Vec<u32>>,
+    pub(crate) flags: Flags,
+    pub(crate) group_count: usize,
+    pub(crate) register_count: usize,
     /// Names in order of appearance with the groups they stand for.
-    pub names: Vec<(crate::string::JsString, Vec<u32>)>,
+    pub(crate) names: Vec<(crate::string::JsString, Vec<u32>)>,
     /// What a match has to start with, if that is known.
-    pub first: Option<FastSet>,
+    pub(crate) first: Option<FastSet>,
 }
 
 const MAX_INSTRUCTIONS: usize = 1 << 22;

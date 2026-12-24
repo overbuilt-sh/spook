@@ -90,7 +90,7 @@ enum Entry {
 
 impl Program {
     /// Looks for a match starting at `start` or, unless `sticky`, after it.
-    pub fn find(
+    pub(crate) fn find(
         &self,
         input: &JsString,
         start: usize,

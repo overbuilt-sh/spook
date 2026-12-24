@@ -36,7 +36,7 @@ mod heap;
 mod host;
 mod intl;
 mod numeric;
-mod regexp;
+pub mod regexp;
 mod stack;
 mod string;
 mod syntax;

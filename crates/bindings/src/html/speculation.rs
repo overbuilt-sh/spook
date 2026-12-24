@@ -9,6 +9,7 @@
 use super::policy;
 use crate::dom::mutation;
 use crate::embedder::{Destination, Mode, ReferrerPolicy, Request};
+use crate::url_pattern::UrlPattern;
 use crate::webidl::Cx;
 use spook_css::{SelectorList, SelectorTree, parse_selector_list};
 use spook_dom::NodeId;
@@ -44,26 +45,8 @@ enum Condition {
     All(Vec<Condition>),
     Any(Vec<Condition>),
     Not(Box<Condition>),
-    Href(Vec<Pattern>),
+    Href(Vec<UrlPattern>),
     Selector(Vec<SelectorList>),
-}
-
-/// The part of <https://urlpattern.spec.whatwg.org/> that rules use: `*` for
-/// anything, and `:name` for anything up to the next `/`.
-struct Pattern {
-    /// None if it can only match pages of others.
-    path: Option<Vec<Piece>>,
-    /// None if this does not matter.
-    query: Option<Vec<Piece>>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Piece {
-    Byte(u8),
-    /// Any number of bytes.
-    Any,
-    /// One or more, but no `/`.
-    Segment,
 }
 
 /// Takes in what a `<script type=speculationrules>` says.
@@ -256,8 +239,8 @@ fn read_condition(cx: &mut Cx, object: ObjectId, base: &Url, depth: usize) -> Js
         }
         "href_matches" => {
             let texts = texts(cx, object, &name)?.unwrap_or_default();
-            let all = texts.iter().map(|text| Pattern::new(text, base)).collect::<Option<Vec<_>>>();
-            all.filter(|all| !all.is_empty()).map(Condition::Href)
+            let all = texts.iter().map(|text| UrlPattern::parse(text, Some(base.as_str()), false).ok());
+            all.collect::<Option<Vec<_>>>().filter(|all| !all.is_empty()).map(Condition::Href)
         }
         "selector_matches" => {
             let texts = texts(cx, object, &name)?.unwrap_or_default();
@@ -281,128 +264,5 @@ impl Condition {
                 lists.iter().any(|list| list.matches(&tree, link))
             }
         }
-    }
-}
-
-impl Pattern {
-    /// None if this uses more than we know.
-    fn new(text: &str, base: &Url) -> Option<Self> {
-        let (own, rest) = match text.find("://") {
-            Some(scheme) => {
-                let length = text[scheme + 3..].find('/').map_or(text.len(), |end| scheme + 3 + end);
-                (Url::parse(&text[..length]).ok()?, &text[length..])
-            }
-            None => (base.clone(), text),
-        };
-        if own.host_str()?.contains(['*', ':', '{', '(']) && text.contains("://") {
-            return None;
-        }
-        let (path, query) = split_query(rest)?;
-        // Something relative starts where the document is.
-        let path = match path {
-            "" if query.is_some() && !text.contains("://") => base.path().to_owned(),
-            "" => "/".to_owned(),
-            path if path.starts_with(['/', '*']) => path.to_owned(),
-            path => {
-                let folder = base.path().rsplit_once('/').map_or("", |(folder, _)| folder);
-                format!("{folder}/{}", path.strip_prefix("./").unwrap_or(path))
-            }
-        };
-        if path.contains("../") {
-            return None;
-        }
-        let path = pieces(&path)?;
-        let query = match query {
-            Some(query) => Some(pieces(query)?),
-            None => None,
-        };
-        Some(Self { path: (own.origin() == base.origin()).then_some(path), query })
-    }
-
-    /// For addresses of the page's own origin.
-    fn matches(&self, url: &Url) -> bool {
-        self.path.as_ref().is_some_and(|path| fits(path, url.path()))
-            && self.query.as_ref().is_none_or(|query| fits(query, url.query().unwrap_or("")))
-    }
-}
-
-/// Splits at the `?` that starts a query. After `*` and names it means
-/// something else, which is left alone.
-fn split_query(text: &str) -> Option<(&str, Option<&str>)> {
-    let Some(at) = text.find('?') else { return Some((text, None)) };
-    let (before, after) = (&text[..at], &text[at + 1..]);
-    if let Some(before) = before.strip_suffix('\\') {
-        return Some((before, Some(after)));
-    }
-    let last = before.rsplit('/').next().unwrap_or("");
-    (!before.ends_with(['*', '}', ')']) && !last.contains(':')).then_some((before, Some(after)))
-}
-
-fn pieces(text: &str) -> Option<Vec<Piece>> {
-    let mut pieces = Vec::new();
-    let mut bytes = text.bytes().peekable();
-    while let Some(byte) = bytes.next() {
-        pieces.push(match byte {
-            b'*' => Piece::Any,
-            b'\\' => Piece::Byte(bytes.next()?),
-            b':' => {
-                let is_name = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
-                bytes.peek().filter(|b| is_name(b))?;
-                while bytes.next_if(is_name).is_some() {}
-                Piece::Segment
-            }
-            b'{' | b'}' | b'(' | b')' | b'+' | b'?' | b'#' => return None,
-            byte => Piece::Byte(byte),
-        });
-    }
-    Some(pieces)
-}
-
-/// Whether a text is what pieces say, as a whole.
-fn fits(pieces: &[Piece], text: &str) -> bool {
-    // Whether the pieces so far fit the first bytes, by the number of those.
-    let mut ends = vec![false; text.len() + 1];
-    ends[0] = true;
-    for piece in pieces {
-        let mut next = vec![false; ends.len()];
-        for at in 0..ends.len() {
-            let before = at.checked_sub(1).map(|before| (before, text.as_bytes()[before]));
-            next[at] = match (piece, before) {
-                (Piece::Any, before) => ends[at] || before.is_some_and(|(before, _)| next[before]),
-                (_, None) => false,
-                (Piece::Byte(byte), Some((before, last))) => ends[before] && *byte == last,
-                (Piece::Segment, Some((before, last))) => last != b'/' && (ends[before] || next[before]),
-            };
-        }
-        ends = next;
-    }
-    ends[text.len()]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn patterns_match_addresses() {
-        let base = Url::parse("https://a.org/dir/page?x").unwrap();
-        let matches = |pattern: &str, url: &str| {
-            Pattern::new(pattern, &base).map(|pattern| pattern.matches(&base.join(url).unwrap()))
-        };
-        assert_eq!(matches("/*", "/any/thing?q"), Some(true));
-        assert_eq!(matches("/logout", "/logout?next=1"), Some(true));
-        assert_eq!(matches("/logout", "/logout/x"), Some(false));
-        assert_eq!(matches("/item/:id", "/item/5"), Some(true));
-        assert_eq!(matches("/item/:id", "/item/5/edit"), Some(false));
-        assert_eq!(matches("/*/edit", "/item/5/edit"), Some(true));
-        assert_eq!(matches("/*\\?*(^|&)add=*", "/x?add=1"), None);
-        assert_eq!(matches("/*\\?add=*", "/x?add=1"), Some(true));
-        assert_eq!(matches("/*\\?add=*", "/x"), Some(false));
-        assert_eq!(matches("/x?a=*", "/x?a=1"), Some(true));
-        assert_eq!(matches("next", "/dir/next"), Some(true));
-        assert_eq!(matches("https://a.org/*", "/x"), Some(true));
-        assert_eq!(matches("https://b.org/*", "/x"), Some(false));
-        assert_eq!(matches("https://*.org/*", "/x"), None);
-        assert_eq!(matches("/a{/b}?", "/a"), None);
     }
 }

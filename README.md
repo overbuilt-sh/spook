@@ -101,7 +101,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
 - **JavaScript:** modules, workers, promises, generators, decorators, `Temporal`, `Intl` in 531 locales
 - **WebAssembly:** all of 3.0, imported as modules or through its API, with threads in the core but not yet across workers
 - **Web APIs:** DOM, events, forms, frames, dialogs, popovers, `fetch` with CORS, streams, cookies, storage, IndexedDB,
-  caches, private files (OPFS), WebSockets, server-sent events, Web Crypto, service workers
+  caches, private files (OPFS), WebSockets, server-sent events, Web Crypto, service workers, URL patterns
 - **Policies:** CSP with reports, sandboxes, Trusted Types, referrers, mixed content, HSTS, subresource integrity,
   cross-origin isolation, and private networks out of reach of public sites
 - **Browser:** windows, private windows, tabs that can be moved, pinned and reopened, and tabs and logins that survive a

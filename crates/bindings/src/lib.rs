@@ -21,6 +21,7 @@ mod service_workers;
 mod streams;
 mod svg;
 mod url_api;
+mod url_pattern;
 mod wasm;
 mod webidl;
 mod window;
@@ -335,6 +336,7 @@ const MAIN: &[&Interface] = &[
     &fetch::xhr::XHR,
     &url_api::URL,
     &url_api::SEARCH_PARAMS,
+    &url_pattern::URL_PATTERN,
     &html::encoding::TEXT_ENCODER,
     &html::encoding::TEXT_DECODER,
     &streams::readable::READABLE_STREAM,

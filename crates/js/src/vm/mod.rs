@@ -307,8 +307,13 @@ impl Vm {
         Ok(())
     }
 
+    /// Whether the running script takes too long.
+    pub fn should_stop(&mut self) -> bool {
+        self.hooks.should_interrupt()
+    }
+
     /// Makes the running script stop as soon as possible.
-    pub(crate) fn terminate(&mut self) -> Error {
+    pub fn terminate(&mut self) -> Error {
         self.terminated = true;
         self.ticks = 1;
         Error::Terminated

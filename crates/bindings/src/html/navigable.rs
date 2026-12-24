@@ -504,7 +504,8 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
         tree.set_owner(document, document);
         document
     };
-    let is_blank = markup.text.is_empty() && origin.url.as_str().starts_with("about:");
+    // The others with nothing in them are loaded like any page.
+    let is_blank = markup.text.is_empty() && origin.url.as_str().starts_with("about:blank");
     let words = navigable.container.and_then(|node| mutation::attr(cx, node, "sandbox"));
     let mut sandbox = navigable.sandbox.get();
     if let Some(words) = words {

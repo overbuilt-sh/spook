@@ -10,7 +10,7 @@ mod set;
 
 pub use compiler::Program;
 pub use matcher::{Captures, MatchError};
-pub use parser::Flags;
+pub(crate) use parser::Flags;
 
 use crate::stack::StackLimit;
 use crate::string::JsString;
@@ -21,13 +21,30 @@ fn parse(source: &JsString, flags: &JsString, stack: StackLimit) -> Result<(pars
 }
 
 /// Checks a regular expression without compiling it.
-pub fn validate(source: &JsString, flags: &JsString, stack: StackLimit) -> Result<(), String> {
+pub(crate) fn validate(source: &JsString, flags: &JsString, stack: StackLimit) -> Result<(), String> {
     parse(source, flags, stack).map(|_| ())
 }
 
-pub fn compile(source: &JsString, flags: &JsString, stack: StackLimit) -> Result<Program, String> {
+pub(crate) fn compile(source: &JsString, flags: &JsString, stack: StackLimit) -> Result<Program, String> {
     let (pattern, flags) = parse(source, flags, stack)?;
     compiler::compile(&pattern, flags)
+}
+
+/// For hosts that match something themselves, on any thread.
+impl Program {
+    pub fn new(source: &str, flags: &str) -> Result<Self, String> {
+        compile(&source.into(), &flags.into(), StackLimit::new(1 << 17))
+    }
+
+    /// Looks for the first match. Returns where it and each group of it start and
+    /// end, in UTF-16.
+    pub fn find_in(
+        &self,
+        input: &str,
+        interrupt: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Captures>, MatchError> {
+        self.find(&input.into(), 0, false, interrupt)
+    }
 }
 
 #[cfg(test)]
