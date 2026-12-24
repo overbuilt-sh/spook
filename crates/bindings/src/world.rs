@@ -3,7 +3,9 @@
 
 use crate::cpu;
 use crate::cssom::observers::Watchers;
+use crate::dom::events::Fields;
 use crate::dom::observer::Observers;
+use crate::dom::queries::Queries;
 use crate::dom::range::LiveRange;
 use crate::dom::shadow::Signals;
 use crate::embedder::{BlobLoader, Dialog, Embedder, Policies, Request, Response};
@@ -24,19 +26,21 @@ use crate::html::permission_status::Statuses;
 use crate::html::reflect::Linked;
 use crate::html::rendering;
 use crate::html::script::ReadyState;
+use crate::html::timers::Timers;
 use crate::post::{self, Commons, Post, Rest};
 use crate::svg::smil::Smil;
 use crate::wasm::{self, Machine};
 use crate::webidl::{Cx, Interface, Listener, Platform, State, install, prepare};
 use crate::window::{DocumentInfo, Window};
 use crate::workers::{Inside, Running};
+use crate::wrappers::Wrappers;
 use spook_dom::{Document, NodeData, NodeId};
 use spook_encoding::Encoding;
-use spook_js::{Error, JsResult, Limits, ObjectId, Tracer, Value, Vm};
+use spook_js::{Error, FastMap, HostClass, JsResult, Limits, ObjectId, Tracer, Value, Vm};
 use spook_net::Load;
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -68,14 +72,6 @@ pub struct Task {
     since: f64,
 }
 
-pub struct Timer {
-    pub callback: Value,
-    pub arguments: Vec<Value>,
-    pub interval: Option<f64>,
-    pub nesting: u32,
-    pub realm: u32,
-}
-
 /// What to do with the answer to a request, with the values it needs.
 pub struct Pending {
     pub done: Box<Done>,
@@ -89,12 +85,12 @@ pub struct Pending {
 
 /// What there is to know about the interfaces by their number.
 struct Tables {
-    ids: HashMap<&'static str, u16>,
+    ids: FastMap<&'static str, u16>,
     parents: Vec<Option<u16>>,
 }
 
 static TABLES: LazyLock<Tables> = LazyLock::new(|| {
-    let ids: HashMap<_, _> =
+    let ids: FastMap<_, _> =
         crate::INTERFACES.iter().enumerate().map(|(id, i)| (i.name, id as u16)).collect();
     let parents = crate::INTERFACES.iter().map(|i| i.parent.and_then(|p| ids.get(p).copied())).collect();
     Tables { ids, parents }
@@ -114,19 +110,22 @@ pub struct World {
     pub wasm: Rc<Machine>,
     interfaces: &'static [&'static Interface],
     tables: &'static Tables,
+    /// How objects of each interface behave, its own way or that of its parent.
+    classes: Vec<Option<Rc<dyn HostClass>>>,
+    /// The state of objects that have none, which are most nodes.
+    nothing: Rc<dyn State>,
     /// By their realms.
     pub windows: RefCell<Vec<Option<Rc<Window>>>>,
     /// The first is the page's own.
     pub navigables: RefCell<Vec<Rc<Navigable>>>,
     /// What stands for pages in other tabs.
     pub tabs: RefCell<Vec<Rc<Navigable>>>,
-    pub documents: RefCell<HashMap<NodeId, Rc<DocumentInfo>>>,
-    wrappers: RefCell<HashMap<NodeId, ObjectId>>,
+    pub documents: RefCell<FastMap<NodeId, Rc<DocumentInfo>>>,
+    wrappers: RefCell<Wrappers>,
 
     // The event loop.
     pub tasks: RefCell<VecDeque<Task>>,
-    /// By when they are due, in milliseconds since the start, and their id.
-    pub timers: RefCell<BTreeMap<(u64, u32), Timer>>,
+    pub timers: RefCell<Timers>,
     pub next_timer: Cell<u32>,
     pub timer_nesting: Cell<u32>,
     /// The timer whose callback runs, or 0.
@@ -164,6 +163,9 @@ pub struct World {
     frame_time: Cell<Instant>,
     pub ranges: RefCell<Vec<Weak<LiveRange>>>,
     pub slot_signals: Signals,
+    pub queries: Queries,
+    /// What events of each interface have.
+    pub event_fields: RefCell<FastMap<u16, Fields>>,
     pub iterators_over: RefCell<Vec<Weak<crate::dom::traversal::NodeIterator>>>,
     pub surfaces: Surfaces,
     #[cfg(feature = "webgl")]
@@ -265,6 +267,12 @@ impl World {
         commons: Arc<Commons>,
     ) -> (Vm, Rc<Self>) {
         let interfaces: &'static [&'static Interface] = &crate::INTERFACES;
+        let mut classes: Vec<Option<Rc<dyn HostClass>>> = Vec::with_capacity(interfaces.len());
+        for (interface, parent) in interfaces.iter().zip(&TABLES.parents) {
+            let inherited = || classes.get(usize::from((*parent)?)).cloned().flatten();
+            let class = interface.class.map(|class| class()).or_else(inherited);
+            classes.push(class);
+        }
         let world = Rc::new(Self {
             document,
             embedder,
@@ -273,6 +281,8 @@ impl World {
             wasm: Rc::default(),
             interfaces,
             tables: &TABLES,
+            classes,
+            nothing: Rc::new(()),
             windows: RefCell::default(),
             documents: RefCell::default(),
             wrappers: RefCell::default(),
@@ -304,6 +314,8 @@ impl World {
             is_styling: Cell::new(false),
             ranges: RefCell::default(),
             slot_signals: Signals::default(),
+            queries: Queries::default(),
+            event_fields: RefCell::default(),
             iterators_over: RefCell::default(),
             surfaces: Surfaces::default(),
             #[cfg(feature = "webgl")]
@@ -437,7 +449,10 @@ impl World {
     }
 
     pub fn is_a(&self, vm: &Vm, value: Value, interface: u16) -> bool {
-        self.platform(vm, value).is_some_and(|p| self.inherits(p.interface, interface))
+        match vm.host_object::<Platform>(value) {
+            Some(platform) => self.inherits(platform.interface, interface),
+            None => self.platform(vm, value).is_some_and(|p| self.inherits(p.interface, interface)),
+        }
     }
 
     // Windows and documents.
@@ -509,7 +524,7 @@ impl World {
 
     /// Functions of its scripts still work if anyone has them.
     pub fn close_realm(&self, vm: &mut Vm, window: &Window) {
-        self.timers.borrow_mut().retain(|_, timer| timer.realm != window.realm);
+        self.timers.borrow_mut().close(window.realm);
         self.idle.close(window.realm);
         self.requests.close(Some(window.realm));
         self.notices.close(Some(window.realm));
@@ -611,12 +626,7 @@ impl World {
             cache: RefCell::default(),
             state,
         };
-        let mut class = None;
-        let mut next = Some(interface);
-        while let Some(id) = next.filter(|_| class.is_none()) {
-            class = self.interfaces[id as usize].class.map(|class| class());
-            next = self.tables.parents[id as usize];
-        }
+        let class = self.classes[interface as usize].clone();
         vm.new_host_object(class, 0, Some(Rc::new(platform)), Some(prototype))
     }
 
@@ -645,7 +655,7 @@ impl World {
     ) -> Value {
         let prototype = prototype
             .unwrap_or_else(|| self.window_for(node).unwrap_or_else(|| self.window(vm)).prototype(interface));
-        let object = self.create(vm, interface, Some(node), Rc::new(()), Some(prototype));
+        let object = self.create(vm, interface, Some(node), self.nothing.clone(), Some(prototype));
         self.wrappers.borrow_mut().insert(node, object);
         // Handlers in the markup count from the start.
         crate::html::handlers::add_from_attributes(self, vm, node, object);
@@ -653,7 +663,7 @@ impl World {
     }
 
     pub fn wrapper(&self, node: NodeId) -> Option<ObjectId> {
-        self.wrappers.borrow().get(&node).copied()
+        self.wrappers.borrow().get(node)
     }
 
     // Collection.
@@ -717,8 +727,8 @@ impl World {
             let wrappers = self.wrappers.borrow();
             let mut bytes = 0;
             for id in std::iter::once(root).chain(document.descendants(root)) {
-                if let Some(object) = wrappers.get(&id) {
-                    tracer.object(*object);
+                if let Some(object) = wrappers.get(id) {
+                    tracer.object(object);
                     self.reactions.trace_node(id, tracer);
                 }
                 self.observers.trace_node(id, tracer);
@@ -735,7 +745,7 @@ impl World {
     }
 
     fn collected(&self, is_live: &dyn Fn(ObjectId) -> bool) {
-        self.wrappers.borrow_mut().retain(|_, object| is_live(*object));
+        self.wrappers.borrow_mut().retain(is_live);
         self.wasm.collected(is_live);
         self.databases.collected(is_live);
         self.sockets.collected(is_live);
@@ -1027,7 +1037,7 @@ impl World {
             let ran_idle = crate::html::idle::run(self, vm, is_idle && self.tasks.borrow().is_empty());
             crate::html::policy::collect(self);
             if is_idle && !ran_idle && self.tasks.borrow().is_empty() && self.post.is_empty() {
-                let next = self.timers.borrow().keys().next().map(|(due, _)| *due as f64);
+                let next = self.timers.borrow().next().map(|(due, _)| due as f64);
                 let timer =
                     next.map(|due| Duration::from_secs_f64((due - self.precise_now()).max(0.0) / 1000.0));
                 let timeout = vm.next_timeout().map(|end| end.saturating_duration_since(Instant::now()));
