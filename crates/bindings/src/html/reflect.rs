@@ -5,7 +5,7 @@ use crate::webidl::{Cx, Reflect};
 use crate::world::World;
 use spook_dom::{Document, NodeId};
 use spook_js::{JsResult, PropertyKey, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 /// <https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-integers>
@@ -54,9 +54,15 @@ pub struct Linked {
     /// What scripts last got for those with several elements.
     seen: RefCell<HashMap<(NodeId, &'static str), Vec<NodeId>>>,
     pub defaults: aria::Defaults,
+    /// How often scripts changed any of that.
+    pub version: Cell<u64>,
 }
 
 impl Linked {
+    pub fn note(&self) {
+        self.version.set(self.version.get() + 1);
+    }
+
     /// Forgets about nodes that are gone.
     pub fn sweep(&self, document: &Document) {
         self.given.borrow_mut().retain(|(node, _), _| document.data(*node).is_some());
@@ -149,6 +155,7 @@ pub fn frozen_strings(cx: &mut Cx, name: &'static str, texts: Vec<String>) -> Js
 fn set_elements(cx: &mut Cx, node: NodeId, attribute: &str, elements: Option<Vec<NodeId>>) {
     let Some(elements) = elements else { return mutation::remove_attr(cx, node, attribute) };
     mutation::set_attr(cx, node, attribute, "");
+    cx.world.linked.note();
     cx.world.linked.given.borrow_mut().insert((node, attribute.to_owned()), elements);
 }
 

@@ -3,6 +3,7 @@
 
 use super::{Page, Scripts};
 use crate::controls;
+use crate::laid::Laid;
 use crate::timing::{Stage, measure};
 use crate::view::View;
 use spook_accessibility::{
@@ -12,7 +13,32 @@ use spook_bindings::{
     Assist, Embedder, World, assist, control_value, default_of, labeled_control, linked_elements, takes_focus,
 };
 use spook_dom::{Document, Namespace, NodeId};
-use std::rc::Rc;
+use spook_net::Url;
+use std::rc::{Rc, Weak};
+
+/// What the tree of a document was made from. While that is the same, only
+/// scrolling and the selection can make a difference.
+#[derive(Clone)]
+pub struct ReadFrom {
+    document: u64,
+    /// What scripts said about elements without attributes.
+    linked: Option<u64>,
+    restyled: u64,
+    laid: Weak<Laid>,
+    focused: Option<NodeId>,
+    url: Option<Url>,
+    frames: Vec<NodeId>,
+}
+
+impl PartialEq for ReadFrom {
+    fn eq(&self, other: &Self) -> bool {
+        let all = |own: &Self| (own.document, own.linked, own.restyled, own.focused);
+        all(self) == all(other)
+            && self.laid.ptr_eq(&other.laid)
+            && self.url == other.url
+            && self.frames == other.frames
+    }
+}
 
 struct Surroundings<'a> {
     view: &'a View,
@@ -132,12 +158,43 @@ impl View {
 
     /// What changed in this document and those inside of it since the last time.
     fn read_accessible(self: &Rc<Self>, world: Option<&World>, updates: &mut Vec<Update>) {
+        let laid = self.laid();
         let focus = self.document.borrow().interaction().focused;
-        let update = self.with_reader(world, |reader| self.accessible.borrow_mut().read(reader, focus));
+        let from = ReadFrom {
+            document: self.document.borrow().version(),
+            linked: world.map(|world| world.linked.version.get()),
+            restyled: self.restyled.get(),
+            laid: Rc::downgrade(&laid),
+            focused: focus,
+            url: self.url.borrow().clone(),
+            frames: self.children().iter().map(|child| child.root).collect(),
+        };
+        let is_same = self.read_from.replace(Some(from.clone())) == Some(from);
+        let mut tree = self.accessible.borrow_mut();
+        let update = self.with_reader(world, |reader| {
+            if is_same && !tree.is_empty() {
+                tree.look_again(reader, &|node| self.can_move(&laid, node))
+            } else {
+                tree.read(reader, focus)
+            }
+        });
+        drop(tree);
         updates.push(update);
         for child in self.children() {
             child.read_accessible(world, updates);
         }
+    }
+
+    /// Whether scrolling can move something within the document.
+    fn can_move(&self, laid: &Laid, node: NodeId) -> bool {
+        let document = &*self.document.borrow();
+        let text = document.text(node).and_then(|_| document.flat_parent(node));
+        let element = text.unwrap_or(node);
+        let places = laid.places(document, element);
+        // Parts of drawings have no places of their own.
+        places.is_empty()
+            || places.iter().any(|place| place.link.is_pinned || place.link.mover.is_some())
+            || laid.movers.scrolls(element)
     }
 
     fn accessible_node(&self, id: Id) -> Option<(Node, Option<Id>)> {
