@@ -154,8 +154,6 @@ struct Asking<'a> {
     /// is when the page scrolls.
     key: Option<(NodeId, bool)>,
     is_pinned: bool,
-    /// The elements around it, from the inside out.
-    ancestors: Vec<NodeId>,
     scrolls: Option<Scrolls<'a>>,
     scopes: Vec<Scope>,
 }
@@ -337,7 +335,8 @@ impl Anchors {
         one == other || scroller(one) == scroller(other)
     }
 
-    /// The nearest element around a box with a name, or else the last one.
+    /// The last element with a name. The draft now prefers elements around the box,
+    /// but no browser does so yet, and neither do the tests.
     fn named(
         &self,
         document: &Document,
@@ -359,7 +358,6 @@ impl Anchors {
         // Rules in shadow trees also know the names from around those.
         let outer = |tree: NodeId| document.host(tree).map(|host| document.root_of(host));
         let trees: Vec<NodeId> = std::iter::successors(tree, |tree| outer(*tree)).collect();
-        let mut best: Option<(usize, NodeId, Rect)> = None;
         for anchor in self.found.borrow().iter().rev() {
             let has = |names: &Names| names.iter().any(|own| **own == *name);
             let names = anchor.style.anchor.as_ref().and_then(|anchor| anchor.names.as_ref());
@@ -371,14 +369,11 @@ impl Anchors {
             if scope_of(&anchor.scopes, anchor.tree) != scope_of(&asking.scopes, anchor.tree) {
                 continue;
             }
-            let far = asking.ancestors.iter().position(|node| *node == anchor.node).unwrap_or(usize::MAX);
-            if best.is_none_or(|(known, ..)| far < known)
-                && let Some(rect) = self.accept(anchor, asking)
-            {
-                best = Some((far, anchor.node, rect));
+            if let Some(rect) = self.accept(anchor, asking) {
+                return Some((anchor.node, rect));
             }
         }
-        best.map(|(_, node, rect)| (node, rect))
+        None
     }
 }
 
@@ -489,10 +484,6 @@ impl Layout<'_> {
                 let waiting = self.anchors.waiting.borrow();
                 waiting.iter().find(|(own, _)| *own == node).map(|(_, order)| *order)
             }),
-            ancestors: match node.node {
-                Some(node) => self.document.flat_ancestors(node).skip(usize::from(!is_pseudo)).collect(),
-                None => Vec::new(),
-            },
             key: node.node.map(|node| (node, is_pseudo)),
             is_pinned: upright.position == Position::Fixed,
             scrolls: self.scrolls,

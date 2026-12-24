@@ -372,7 +372,15 @@ impl Layout<'_> {
             (Some(_), Some(_), Size::Auto) if stretches => size(&Size::Stretch).map(clamp),
             _ => None,
         };
-        let basis = (width, Some(height));
+        // Lines that go down have as much room as there is between the insets.
+        let by_basis = |size: &Size| matches!(size, Size::Fixed(size) if size.has_percentage());
+        let room = match style.height == Size::Auto && node.across().is_some() {
+            true if !by_basis(&style.min_height) && !by_basis(&style.max_height) => {
+                size(&Size::Stretch).map_or(height, |content| content + vertical)
+            }
+            _ => height,
+        };
+        let basis = (width, Some(room));
         let inner = filled.or_else(|| self.inner_height(node, basis, false).0);
         let mut content = self.content_width_in(node, basis, given.max(0.0), sizing, inner);
         if let Some(proportion) = proportion
@@ -391,7 +399,7 @@ impl Layout<'_> {
                 filled = None;
             }
         }
-        let mut space = Space::new(width, Some(height), Sizing::ShrinkToFit, true);
+        let mut space = Space::new(width, Some(room), Sizing::ShrinkToFit, true);
         space.exact_width = Some(content + horizontal);
         if let Some(filled) = &mut filled
             && [&style.min_height, &style.max_height].into_iter().any(is_by_content)
@@ -556,7 +564,7 @@ impl Line<'_> {
                 if (spare < 0.0 || self.center.is_some()) && !self.is_unsafe {
                     // <https://drafts.csswg.org/css-align/#auto-safety-position>
                     let [mut least, mut most] = [start, length - end];
-                    if !self.is_safe {
+                    if !self.is_safe && spare < 0.0 {
                         least = least.min(self.limits[0] - origin);
                         most = most.max(self.limits[1] - origin);
                     }
