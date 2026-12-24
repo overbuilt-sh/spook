@@ -10,7 +10,6 @@ pub(super) fn tokens(mut s: &str) -> Result<Vec<Token<'_>>, String> {
     }
     let mut line = 1;
     let mut out = Vec::new();
-    let mut version = false;
     while !s.is_empty() {
         let error = |msg: &str| format!("ERROR: 0:{line}: {msg}");
         if out.len() >= 32768 {
@@ -31,15 +30,6 @@ pub(super) fn tokens(mut s: &str) -> Result<Vec<Token<'_>>, String> {
             line += s[..end].matches('\n').count();
             s = &s[end..];
             continue;
-        }
-        if b == b'#' {
-            let end = s.find(['\r', '\n']).unwrap_or(s.len());
-            if !version && out.is_empty() && s[1..end].split_ascii_whitespace().eq(["version", "100"]) {
-                version = true;
-                s = &s[end..];
-                continue;
-            }
-            return Err(error("unsupported directive"));
         }
         let n = if b.is_ascii_alphabetic() || b == b'_' {
             let n = s.bytes().take_while(|c| c.is_ascii_alphanumeric() || *c == b'_').count();
@@ -71,6 +61,9 @@ pub(super) fn tokens(mut s: &str) -> Result<Vec<Token<'_>>, String> {
         };
         out.push(Token { text: &s[..n], line });
         s = &s[n..];
+    }
+    if out.iter().any(|t| t.text == "#") {
+        out = super::preprocess::expand(&out)?;
     }
     out.push(Token { text: "", line });
     Ok(out)
