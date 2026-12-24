@@ -432,6 +432,22 @@ pub fn install(
         constructors.push(constructor.into());
         // The members of a global object are its own.
         let target = if interface.name == scope { global } else { prototype };
+        // Static operations are also own properties of the interface objects
+        // that inherit from the interface that declares them.
+        let mut ancestor = parent;
+        while let Some(above) = ancestor {
+            let above_interface = interfaces[above];
+            for member in
+                above_interface.members.iter().chain(above_interface.mixins.iter().copied().flatten())
+            {
+                if let Some(inner @ (Member::Static(..) | Member::StaticGet(..))) =
+                    member.unwrap(scope, is_secure)
+                {
+                    install_member(vm, inner, above as u16, target, constructor, prototype);
+                }
+            }
+            ancestor = parents[above].map(usize::from);
+        }
         for member in interface.members.iter().chain(interface.mixins.iter().copied().flatten()) {
             if let Some(member) = member.unwrap(scope, is_secure) {
                 install_member(vm, member, id, target, constructor, prototype);
