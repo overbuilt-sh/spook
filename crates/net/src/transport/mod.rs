@@ -195,7 +195,14 @@ impl Transport {
                     // Some send a body with these, which nobody expects.
                     let is_conditional = [IF_NONE_MATCH, IF_MODIFIED_SINCE];
                     let is_conditional = is_conditional.iter().any(|name| message.headers.contains_key(name));
-                    connection.is_spoiled = answer.status() == StatusCode::NOT_MODIFIED && !is_conditional;
+                    let headers = answer.headers();
+                    let has_body = headers.contains_key(TRANSFER_ENCODING)
+                        || headers.get(CONTENT_LENGTH).is_some_and(|length| length != "0");
+                    connection.is_spoiled = match answer.status() {
+                        StatusCode::NOT_MODIFIED => !is_conditional,
+                        StatusCode::NO_CONTENT => has_body,
+                        _ => false,
+                    };
                     let offer = answer.headers().get(ALT_SVC).and_then(|offer| offer.to_str().ok());
                     if let Some(offer) = offer.filter(|_| key.is_secure) {
                         self.pool.offered(&key, offer);

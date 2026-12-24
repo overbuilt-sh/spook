@@ -290,6 +290,32 @@ fn redirects_leave_connections_usable() {
 }
 
 #[test]
+fn what_follows_an_answer_without_content_is_not_the_next_one() {
+    let (url, seen) = serve(|head, _, stream| {
+        if !head.contains(" /empty ") {
+            return send(stream, HELLO);
+        }
+        let more = if head.starts_with("POST ") { "Content-Length: 5\r\n" } else { "" };
+        send(stream, &format!("HTTP/1.1 204 No Content\r\n{more}\r\n"));
+        // It comes late, so nobody can see it before the next request.
+        std::thread::sleep(Duration::from_millis(50));
+        more.is_empty() || send(stream, "hello")
+    });
+    let client = Client::default();
+    let connections = |method: &str| {
+        let empty = Request { method: method.into(), ..Request::get(url.join("/empty").unwrap(), None) };
+        assert_eq!(client.fetch(&empty).unwrap().status, 204);
+        // Only then is the connection free again.
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(get(&client, &url).body, b"hello");
+        seen.connections.load(Ordering::SeqCst)
+    };
+    // Without a body, the connection is as good as before.
+    assert_eq!(connections("GET"), 1);
+    assert_eq!(connections("POST"), 2);
+}
+
+#[test]
 fn reports_get_to_other_origins_but_are_not_redirected() {
     let (url, seen) = serve(|head, _, stream| {
         let moved = "HTTP/1.1 302 Found\r\nLocation: /there\r\nContent-Length: 0\r\n\r\n";
