@@ -12,7 +12,7 @@ use super::content::{self, Content, CounterChanges, CounterResets, Quotes};
 use super::counter_style;
 use super::decoration::{self, LineStyle, Lines, UnderlinePosition};
 use super::filter::{self, BlendMode, Filter};
-use super::font::{self, FeatureGroup, Palette, Setting, Synthesis};
+use super::font::{self, FeatureGroup, Palette, Setting, Smoothing, Synthesis};
 use super::grid::{self, Areas, GridLine, Template, Track};
 use super::image::{self, Image, ObjectFit};
 use super::inline::{self, Baseline, BaselineSource, Shift, TextEdge};
@@ -57,6 +57,8 @@ pub enum Longhand {
     FontVariations,
     FontPalette,
     FontSynthesis(Synthesis),
+    FontOpticalSizing,
+    FontSmoothing,
     LineHeight,
     TextAlign,
     DecorationLine,
@@ -256,6 +258,7 @@ pub enum Value {
     FontStretch(u16),
     FontSettings(Vec<Setting<u32>>),
     FontPalette(Palette),
+    FontSmoothing(Smoothing),
     Bolder,
     Lighter,
     Smaller,
@@ -777,6 +780,8 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "font-synthesis-weight" => vec![Longhand::FontSynthesis(Synthesis::Weight)],
         "font-synthesis-style" => vec![Longhand::FontSynthesis(Synthesis::Style)],
         "font-synthesis-small-caps" => vec![Longhand::FontSynthesis(Synthesis::SmallCaps)],
+        "font-optical-sizing" => vec![Longhand::FontOpticalSizing],
+        "-webkit-font-smoothing" => vec![Longhand::FontSmoothing],
         "line-height" => vec![Longhand::LineHeight],
         "font" => [
             Longhand::FontStyle,
@@ -787,6 +792,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
             Longhand::FontFamily,
             Longhand::FontVariations,
             Longhand::FontPalette,
+            Longhand::FontOpticalSizing,
         ]
         .into_iter()
         .chain(FeatureGroup::ALL.map(Longhand::FontFeatures))
@@ -1040,7 +1046,17 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::FontPalette => Value::FontPalette(font::palette(&mut cursor)?),
         Longhand::FontStretch => Value::FontStretch(font::stretch(&mut cursor)?),
         Longhand::FontVariations => font::variations(&mut cursor).map(Value::FontSettings)?,
-        Longhand::FontSynthesis(_) => {
+        Longhand::FontSmoothing => {
+            let smoothing = |name, smoothing| (name, Value::FontSmoothing(smoothing));
+            let all = [
+                smoothing("auto", Smoothing::Auto),
+                smoothing("none", Smoothing::None),
+                smoothing("antialiased", Smoothing::Antialiased),
+                smoothing("subpixel-antialiased", Smoothing::Subpixel),
+            ];
+            keyword(&mut cursor, &all)?
+        }
+        Longhand::FontSynthesis(_) | Longhand::FontOpticalSizing => {
             keyword(&mut cursor, &[("auto", true), ("none", false)]).map(Value::Flag)?
         }
         Longhand::DecorationLine => decoration::lines(&mut cursor)?,
@@ -2315,9 +2331,13 @@ fn font_family(cursor: Cursor) -> Option<Value> {
         families.push(match name.to_ascii_lowercase().as_str() {
             _ if quoted => FontFamily::Named(name),
             "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "default" => return None,
-            "serif" | "ui-serif" => FontFamily::Serif,
-            "sans-serif" | "ui-sans-serif" => FontFamily::SansSerif,
-            "monospace" | "ui-monospace" => FontFamily::Monospace,
+            "serif" => FontFamily::Serif,
+            "sans-serif" => FontFamily::SansSerif,
+            "monospace" => FontFamily::Monospace,
+            "ui-serif" => FontFamily::UiSerif,
+            "ui-sans-serif" => FontFamily::UiSansSerif,
+            "ui-monospace" => FontFamily::UiMonospace,
+            "ui-rounded" => FontFamily::UiRounded,
             "cursive" => FontFamily::Cursive,
             "fantasy" => FontFamily::Fantasy,
             "math" => FontFamily::Math,

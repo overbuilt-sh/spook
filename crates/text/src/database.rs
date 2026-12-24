@@ -6,7 +6,7 @@ use crate::installed;
 use crate::woff;
 use skrifa::raw::{FontRef, TableProvider};
 use skrifa::{Font, Tag};
-use spook_css::{FontFamily, FontStyle};
+use spook_css::{FontFamily, FontStyle, Language};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -73,6 +73,42 @@ pub struct FontDatabase {
     characters: Mutex<HashMap<usize, Option<Characters>>>,
 }
 
+/// The font of the system itself.
+const SYSTEM: &[&str] =
+    &["system font", ".sf ns", "helvetica neue", "ubuntu", "cantarell", "noto sans", "dejavu sans"];
+
+/// The fonts that macOS has for other scripts next to its own one.
+const SYSTEM_SCRIPTS: &[&str] = &[
+    ".sf arabic",
+    ".sf hebrew",
+    ".sf armenian",
+    ".sf georgian",
+    ".sf devanagari",
+    ".sf bangla",
+    ".sf gujarati",
+    ".sf gurmukhi",
+    ".sf kannada",
+    ".sf malayalam",
+    ".sf odia",
+    ".sf tamil",
+    ".sf telugu",
+    ".thonburiui",
+    ".apple sd gothic neoi",
+];
+
+/// Those whose letters macOS gives more room above them:
+/// <https://github.com/WebKit/WebKit/blob/main/Source/WebCore/platform/graphics/coretext/FontCoreText.cpp>
+const RAISED: [&str; 3] = ["times", "helvetica", "courier"];
+
+/// What macOS does with a font that the font itself does not say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Lines have more room above.
+    Raised,
+    /// Small emoji are larger than letters of their size.
+    Enlarged,
+}
+
 /// Concrete families to try for each generic one, on macOS and then Linux.
 fn generic(family: &FontFamily) -> &'static [&'static str] {
     match family {
@@ -92,8 +128,13 @@ fn generic(family: &FontFamily) -> &'static [&'static str] {
             "noto sans math",
             "cambria math",
         ],
-        FontFamily::SystemUi => {
-            &["system font", ".sf ns", "helvetica neue", "ubuntu", "cantarell", "noto sans", "dejavu sans"]
+        FontFamily::SystemUi | FontFamily::UiSansSerif => SYSTEM,
+        FontFamily::UiRounded => {
+            &[".sf ns rounded", "system font", "ubuntu", "cantarell", "noto sans", "dejavu sans"]
+        }
+        FontFamily::UiSerif => &[".new york", "times", "liberation serif", "noto serif", "dejavu serif"],
+        FontFamily::UiMonospace => {
+            &[".sf ns mono", "menlo", "liberation mono", "noto sans mono", "dejavu sans mono"]
         }
     }
 }
@@ -129,6 +170,30 @@ impl FontDatabase {
             _ => generic(family),
         };
         names.iter().find_map(|name| self.named(name, look))
+    }
+
+    /// The faces that belong to a family besides the first one.
+    pub fn companions(&self, family: &FontFamily, look: Look, language: Language) -> Vec<usize> {
+        if !cfg!(target_os = "macos") || !matches!(family, FontFamily::SystemUi | FontFamily::UiSansSerif) {
+            return Vec::new();
+        }
+        let urdu = (language.name() == "ur").then_some(".noto nastaliq urdu ui");
+        let names = urdu.iter().chain(SYSTEM_SCRIPTS);
+        names.filter_map(|name| self.named(name, look)).collect()
+    }
+
+    /// What macOS changes about a face.
+    pub fn change(&self, index: usize) -> Option<Change> {
+        let families = &self.faces[index].families;
+        let is_any = |names: &[&str]| {
+            let is_named = |(own, _): &(String, _)| names.iter().any(|name| own.eq_ignore_ascii_case(name));
+            cfg!(target_os = "macos") && families.iter().any(is_named)
+        };
+        match () {
+            () if is_any(&RAISED) => Some(Change::Raised),
+            () if is_any(&["apple color emoji"]) => Some(Change::Enlarged),
+            () => None,
+        }
     }
 
     /// Any face at all.
@@ -195,7 +260,6 @@ impl FontDatabase {
     #[cfg(test)]
     pub fn some_files(&self) -> Vec<(std::path::PathBuf, u32)> {
         use crate::fallback::{self, Kind};
-        use spook_css::Language;
         let place = |face: usize| match &self.faces[face].source {
             fontdb::Source::File(path) => Some((path.clone(), self.faces[face].index)),
             fontdb::Source::Binary(_) => None,

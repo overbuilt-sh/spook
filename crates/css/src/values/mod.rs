@@ -346,6 +346,10 @@ pub enum FontFamily {
     Fantasy,
     Math,
     SystemUi,
+    UiSerif,
+    UiSansSerif,
+    UiMonospace,
+    UiRounded,
 }
 
 /// Which parts of an element the mouse can hit:

@@ -60,6 +60,7 @@ pub struct Host {
     local: SessionAreas,
     session: Rc<SessionAreas>,
     stores: Arc<Stores>,
+    fonts: Rc<spook_text::Fonts>,
 }
 
 impl Embedder for Host {
@@ -101,7 +102,7 @@ impl Embedder for Host {
     fn wake_after(&self, _: Duration) {}
     fn wake_for_frame(&self) {}
     fn fonts(&self) -> Rc<spook_text::Fonts> {
-        Rc::default()
+        self.fonts.clone()
     }
     fn sheets_changed(&self) {}
     fn has_pending_sheets(&self) -> bool {

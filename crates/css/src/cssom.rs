@@ -25,6 +25,7 @@ use crate::values::background::{BackgroundStyle, Shadow};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap, Rule};
 use crate::values::decoration::{LineStyle, Thickness};
 use crate::values::font::FeatureGroup;
+use crate::values::font::Smoothing;
 use crate::values::grid::{Breadth, GridLine, Template, Track};
 use crate::values::image::{Image, ObjectFit};
 use crate::values::inline::write as inline;
@@ -559,6 +560,10 @@ fn family(family: &FontFamily) -> String {
         FontFamily::Fantasy => "fantasy".to_owned(),
         FontFamily::Math => "math".to_owned(),
         FontFamily::SystemUi => "system-ui".to_owned(),
+        FontFamily::UiSerif => "ui-serif".to_owned(),
+        FontFamily::UiSansSerif => "ui-sans-serif".to_owned(),
+        FontFamily::UiMonospace => "ui-monospace".to_owned(),
+        FontFamily::UiRounded => "ui-rounded".to_owned(),
     }
 }
 
@@ -861,6 +866,18 @@ impl ComputedStyle {
                 TabSize::Spaces(n) => number(n),
                 TabSize::Px(n) => px(n),
             },
+            "font-optical-sizing" => {
+                let is_same = self.font_options.as_ref().is_some_and(|options| options.same_at_sizes);
+                word(if is_same { "none" } else { "auto" })
+            }
+            "-webkit-font-smoothing" => {
+                word(match self.font_options.as_ref().map(|options| options.smoothing).unwrap_or_default() {
+                    Smoothing::Auto => "auto",
+                    Smoothing::None => "none",
+                    Smoothing::Antialiased => "antialiased",
+                    Smoothing::Subpixel => "subpixel-antialiased",
+                })
+            }
             "overflow-wrap" | "word-wrap" => word(match text.overflow_wrap {
                 OverflowWrap::Normal => "normal",
                 OverflowWrap::BreakWord => "break-word",
