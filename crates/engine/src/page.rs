@@ -4,6 +4,7 @@ mod host;
 mod print;
 mod tabs;
 
+pub use accessible::ReadFrom;
 pub use asks::{Asker, NoticeOrder, Permits, SignIn, realm};
 pub use find::Finding;
 pub use host::{Context, Failure, FailureKind, Picture, Visit};

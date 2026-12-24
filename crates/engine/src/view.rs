@@ -189,6 +189,10 @@ pub struct View {
     pub motion: Motion,
     /// What screen readers know of the document, once there are any.
     pub accessible: RefCell<spook_accessibility::Tree>,
+    /// What that was made from.
+    pub read_from: RefCell<Option<crate::page::ReadFrom>>,
+    /// Counts how often any element got another style.
+    pub restyled: Cell<u64>,
     instances: Instances,
     pending: RefCell<Pending>,
     boxes: RefCell<Boxes>,
@@ -349,6 +353,8 @@ impl View {
             counter_styles: RefCell::default(),
             motion: Motion::default(),
             accessible: RefCell::default(),
+            read_from: RefCell::default(),
+            restyled: Cell::new(0),
             instances: Instances::default(),
             pending: RefCell::default(),
             boxes: RefCell::default(),
@@ -808,6 +814,9 @@ impl View {
             fonts: self.unit_changes.get(),
         };
         let changes = measure(Stage::Style, || self.motion.update(&mut styles, &input));
+        if changes.all || !changes.styles.is_empty() {
+            self.restyled.set(self.restyled.get() + 1);
+        }
         self.basis.set(Some(Basis { motion: self.motion.version(), ..basis }));
         if is_checking()
             && let Err(difference) = styles.check(&input)

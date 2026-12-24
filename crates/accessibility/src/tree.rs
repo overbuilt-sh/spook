@@ -186,11 +186,10 @@ impl Tree {
         let focus = focus.map(Id::of).filter(|focus| known.contains(focus));
         let is_whole = self.root != Some(root);
         let gone = self.nodes.keys().filter(|id| !is_whole && !known.contains(id)).copied().collect();
-        let selection = reader.source.host.selection();
-        let selection = selection.and_then(|[from, to]| {
-            let texts: HashMap<Id, &Node> = builder.nodes.iter().map(|node| (node.id, node)).collect();
-            Some([reader.spot(&texts, from)?, reader.spot(&texts, to)?])
-        });
+        let selection = {
+            let new: HashMap<Id, &Node> = builder.nodes.iter().map(|node| (node.id, node)).collect();
+            reader.selection(&|id| new.get(&id).copied())
+        };
         let scroll = reader.source.host.scroll();
         let mut nodes = builder.nodes;
         nodes.retain(|node| is_whole || self.nodes.get(&node.id) != Some(node));
@@ -199,9 +198,46 @@ impl Tree {
         update
     }
 
+    /// The same if nothing is different but the selection and how far things are
+    /// scrolled. `moves` says what that moves within the document.
+    pub fn look_again(&mut self, reader: &Reader, moves: &dyn Fn(NodeId) -> bool) -> Update {
+        let host = reader.source.host;
+        let mut nodes = Vec::new();
+        for (id, node) in &mut self.nodes {
+            if node.area.is_none() || Some(*id) == self.root || !moves(id.node()) {
+                continue;
+            }
+            let is_text = node.role == Role::Text;
+            let has_lines = is_text || !node.lines.is_empty();
+            let text = if is_text { &node.name } else { &node.value };
+            let lines = if has_lines { places::lines(text, host.lines(id.node())) } else { Vec::new() };
+            let area = if is_text { area_of(&lines) } else { host.area(id.node()) };
+            if (area, &lines) != (node.area, &node.lines) {
+                (node.area, node.lines) = (area, lines);
+                nodes.push(node.clone());
+            }
+        }
+        self.selection = reader.selection(&|id| self.nodes.get(&id));
+        self.scroll = host.scroll();
+        Update {
+            root: Id::of(reader.source.root),
+            is_whole: false,
+            nodes,
+            gone: Vec::new(),
+            focus: self.focus,
+            selection: self.selection,
+            scroll: self.scroll,
+        }
+    }
+
     /// Does what an update says. It may come from a process that a page has
     /// taken over, so whatever does not make a tree is left out.
     pub fn apply(&mut self, update: Update) {
+        let is_same = |node: &Node| self.nodes.get(&node.id).is_some_and(|old| old.children == node.children);
+        let has_same_shape = !update.is_whole
+            && self.root == Some(update.root)
+            && update.gone.is_empty()
+            && update.nodes.iter().all(is_same);
         if update.is_whole {
             self.nodes.clear();
         }
@@ -211,6 +247,9 @@ impl Tree {
         self.nodes.extend(update.nodes.into_iter().map(|node| (node.id, node)));
         self.root = Some(update.root);
         (self.focus, self.selection, self.scroll) = (update.focus, update.selection, update.scroll);
+        if has_same_shape {
+            return;
+        }
         self.parents.clear();
         let mut seen = HashSet::from([update.root]);
         let mut next = vec![update.root];
@@ -515,7 +554,7 @@ impl Builder<'_, '_> {
             }
         }
         let lines = places::lines(text, shown);
-        let area = lines.iter().map(|line| line.area).reduce(around_both);
+        let area = area_of(&lines);
         let id = Id::of(node);
         out.push(self.nodes.len());
         self.nodes.push(Node { name: text.to_owned(), area, lines, ..plain(id, Role::Text, Vec::new()) });
@@ -537,6 +576,10 @@ impl Builder<'_, '_> {
             None => document.text(next).is_some(),
         })
     }
+}
+
+fn area_of(lines: &[Line]) -> Option<[f32; 4]> {
+    lines.iter().map(|line| line.area).reduce(around_both)
 }
 
 /// The area that two are in.
@@ -579,10 +622,20 @@ fn single_spaces(text: &str) -> String {
 }
 
 impl Reader<'_> {
+    /// Where the selection starts and ends in a tree with these nodes.
+    fn selection<'a>(&self, nodes: &dyn Fn(Id) -> Option<&'a Node>) -> Option<[Spot; 2]> {
+        let [from, to] = self.source.host.selection()?;
+        Some([self.spot(nodes, from)?, self.spot(nodes, to)?])
+    }
+
     /// Where a place in the document is in the tree.
-    fn spot(&self, nodes: &HashMap<Id, &Node>, (node, offset): (NodeId, u32)) -> Option<Spot> {
+    fn spot<'a>(
+        &self,
+        nodes: &dyn Fn(Id) -> Option<&'a Node>,
+        (node, offset): (NodeId, u32),
+    ) -> Option<Spot> {
         let document = self.source.document;
-        let known = |node: NodeId| nodes.get(&Id::of(node)).copied();
+        let known = |node: NodeId| nodes(Id::of(node));
         if let Some(own) = known(node) {
             if let Some(source) = document.text(node) {
                 return Some(Spot { id: own.id, at: places::place_in(&own.name, source, offset) });

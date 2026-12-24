@@ -1,0 +1,90 @@
+use spook_engine::Page;
+use spook_engine::accessibility::{Role, Tree};
+
+/// Takes in what changed, and says how many nodes that were.
+fn follow(page: &mut Page, tree: &mut Tree) -> usize {
+    let mut updates = page.read_accessible();
+    assert_eq!(updates.len(), 1);
+    let update = updates.remove(0);
+    let count = update.nodes.len();
+    tree.apply(update);
+    count
+}
+
+fn area(tree: &Tree, name: &str) -> [f32; 4] {
+    let node = tree.nodes().find(|node| node.name == name && node.role != Role::Text).expect(name);
+    tree.area(node.id).expect("it has no area")
+}
+
+/// What an update leads to is the same as if everything was read again.
+fn is_right(page: &mut Page, tree: &Tree) {
+    let mut all = Tree::default();
+    page.forget_accessible();
+    follow(page, &mut all);
+    for node in all.nodes() {
+        assert_eq!(tree.get(node.id), Some(node));
+    }
+    assert_eq!((all.len(), all.selection), (tree.len(), tree.selection));
+}
+
+#[test]
+fn scrolling_only_tells_what_it_moves() {
+    let mut page = Page::new(300.0, 200.0);
+    let html = "<style>* { margin: 0 } button { display: block; height: 20px }</style>
+        <button style='position: fixed; top: 5px'>Fixed</button><button style='margin-top: 50px'>Flows</button>
+        <div style='position: sticky; top: 0'><button>Sticky</button></div>
+        <div id=box style='height: 60px; overflow: auto'><button>Inner</button>words<p style='height: 900px'></div>
+        <p style='height: 3000px'>";
+    page.load_html(html, None);
+    page.wait();
+    let mut tree = Tree::default();
+    assert!(follow(&mut page, &mut tree) > 5);
+    let names = ["Fixed", "Flows", "Sticky", "Inner"];
+    let before = names.map(|name| area(&tree, name)[1]);
+    assert_eq!(follow(&mut page, &mut tree), 0);
+    page.evaluate("scrollTo(0, 100); ''").unwrap();
+    let moved = follow(&mut page, &mut tree);
+    let after = names.map(|name| area(&tree, name)[1]);
+    assert_eq!([after[0], after[1]], [before[0], before[1] - 100.0]);
+    assert_eq!([after[2], after[3]], [0.0, before[3] - 100.0]);
+    // The buttons that stay, with their texts and what is around one.
+    assert!((1..=6).contains(&moved), "{moved}");
+    is_right(&mut page, &tree);
+    page.evaluate("box.scrollTop = 10; ''").unwrap();
+    let moved = follow(&mut page, &mut tree);
+    assert_eq!(area(&tree, "Inner")[1], after[3] - 10.0);
+    assert!((1..=4).contains(&moved), "{moved}");
+    is_right(&mut page, &tree);
+}
+
+#[test]
+fn everything_that_changes_is_told() {
+    let mut page = Page::new(300.0, 200.0);
+    let html = "<style>.off { visibility: hidden }</style><p id=p>Some text</p><button id=b>Go</button>
+        <div id=c role=checkbox></div><x-a id=x></x-a>
+        <script>customElements.define('x-a', class extends HTMLElement {
+            constructor() { super(); this.own = this.attachInternals(); this.own.role = 'button' } })</script>";
+    page.load_html(html, None);
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let scripts = [
+        "p.firstChild.data = 'Other text'",
+        "b.className = 'off'",
+        "b.className = ''",
+        "c.ariaChecked = 'true'",
+        "x.own.ariaLabel = 'Own'",
+        "c.ariaLabelledByElements = [p]",
+        "b.focus()",
+    ];
+    for script in scripts {
+        page.evaluate(&format!("{script}; ''")).unwrap();
+        let before = tree.clone();
+        follow(&mut page, &mut tree);
+        assert_ne!(tree, before, "{script}");
+        is_right(&mut page, &tree);
+    }
+    page.evaluate("getSelection().setBaseAndExtent(p.firstChild, 1, p.firstChild, 3); ''").unwrap();
+    assert_eq!(follow(&mut page, &mut tree), 0);
+    assert_eq!(tree.selection.map(|ends| ends.map(|spot| spot.at)), Some([1, 3]));
+}

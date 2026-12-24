@@ -220,6 +220,11 @@ struct Around {
 }
 
 impl Tree {
+    /// Whether what is in an element can scroll there.
+    pub fn scrolls(&self, node: NodeId) -> bool {
+        self.nodes.contains_key(&node)
+    }
+
     /// The tree has to stay where it is in memory, except for the root.
     pub fn new(document: &Document, layout: &LayoutTree, viewport: Viewport) -> Self {
         let Viewport { width, height, .. } = viewport;
