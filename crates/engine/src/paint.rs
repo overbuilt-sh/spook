@@ -1010,7 +1010,11 @@ impl<'a> Painter<'a, '_> {
                     clip.radii,
                 )
             });
-            self.use_link(clip.or(around.flow));
+            let mut link = clip.or(around.flow);
+            if let Some(scroller) = self.movers.scroller(fragment) {
+                link = Some(self.shift(fragment, Part::Scrolled, link, scroller));
+            }
+            self.use_link(link);
             let Some(editing) = &self.editing else { return };
             let moved = |[x, y, width, height]: [f32; 4]| {
                 [x + rect.x - editing.shift[0], y + rect.y - editing.shift[1], width, height]

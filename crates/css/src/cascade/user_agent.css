@@ -86,7 +86,10 @@ button, input, select, textarea {
   text-align: start; min-height: 1.3em; overflow: clip
 }
 input { white-space: pre; cursor: text }
-textarea { white-space: pre-wrap; font-family: monospace; height: 2lh; cursor: text }
+textarea {
+  white-space: pre-wrap; overflow-wrap: break-word; overflow: auto; font-family: monospace; height: 2lh; cursor: text
+}
+textarea[wrap="off" i] { white-space: pre }
 select { box-sizing: border-box; padding-right: 20px; white-space: pre }
 select:is([multiple], [size]:not([size="" i], [size="0"], [size="1"])) { padding: 0; overflow: auto }
 select:is([multiple], [size]) option { padding: 0 6px; box-sizing: border-box; min-inline-size: max-content }

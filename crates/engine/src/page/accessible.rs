@@ -96,9 +96,10 @@ impl Host for Surroundings<'_> {
             let fragment = laid.find(self.document, node)?;
             let mut lines = controls::lines(self.document, fragment, &self.view.fonts)?;
             let [left, top, ..] = self.area(node)?;
+            let scrolled = self.view.offset(Some(node));
             lines.iter_mut().for_each(|line| {
-                line.area[0] += left;
-                line.area[1] += top;
+                line.area[0] += left - scrolled[0];
+                line.area[1] += top - scrolled[1];
             });
             Some(lines)
         };

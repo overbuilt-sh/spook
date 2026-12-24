@@ -637,11 +637,14 @@ fn whole([least, most]: [f32; 2]) -> [f32; 2] {
     [if least > -0.5 { 0.0 } else { least }, if most < 0.5 { 0.0 } else { most }]
 }
 
-/// Whether a block scrolls its content. Text controls do that on their own.
-fn is_scroller(document: &Document, fragment: &Fragment) -> bool {
+/// Whether a block scrolls its content. Text controls with one line do that on
+/// their own.
+pub fn is_scroller(document: &Document, fragment: &Fragment) -> bool {
     let style = &fragment.style;
     let scrolls = style.overflow_x.scrolls() || style.overflow_y.scrolls();
-    let is_text = |node| document.element(node).is_some_and(|element| element.is_text_control());
+    let is_text = |node| {
+        document.element(node).is_some_and(|element| element.is_text_control() && element.name == "input")
+    };
     scrolls && !style.display.is_table() && fragment.node.is_some_and(|node| !is_text(node))
 }
 

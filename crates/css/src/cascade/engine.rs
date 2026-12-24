@@ -26,7 +26,7 @@ use crate::syntax::{
     PageRule, Stylesheet, parse_declarations, parse_stylesheet,
 };
 use crate::values::font::{FontFace, FontPalette};
-use crate::values::{Color, Declaration, Language, Longhand, Value};
+use crate::values::{Color, Declaration, Language, Longhand, Overflow, Value};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -717,6 +717,14 @@ impl StyleEngine {
                 return;
             }
             super::mathml::settle(style, element);
+            if element.is_html("textarea") {
+                // Otherwise what is typed could not be seen.
+                for overflow in [&mut style.overflow_x, &mut style.overflow_y] {
+                    if *overflow == Overflow::Visible {
+                        *overflow = Overflow::Auto;
+                    }
+                }
+            }
             if let Some(language) = language {
                 style.text.language = language;
             }

@@ -699,6 +699,7 @@ pub fn text_dragged(vm: &mut Vm, world: &Rc<World>, offset: u32) {
         if let Some(node) = focused.filter(|n| is_free && is_text(cx, *n)) {
             let anchor = cx.world.input.anchor.get().unwrap_or(offset);
             forms::select(cx, node, anchor.min(offset), anchor.max(offset));
+            cx.view_of(node).reveal_caret(node, offset);
         }
     });
 }
@@ -1333,6 +1334,7 @@ pub fn replay(cx: &mut Cx, node: NodeId, forward: bool) -> bool {
     }
     cx.world.input.anchor.set(Some(selection.0));
     tell(cx, node, "input", kind, None);
+    reveal(cx, node);
     pickers::suggest(cx, node);
     true
 }
@@ -1423,6 +1425,7 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
         cx.world.input.anchor.set(Some(anchor));
         cx.world.input.steps.pause(node);
         forms::select(cx, node, anchor.min(at), anchor.max(at));
+        cx.view_of(node).reveal_caret(node, at);
         return true;
     }
     if is_command && key.key.eq_ignore_ascii_case("a") {
@@ -1681,7 +1684,19 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
     }
     drop(edited);
     tell(cx, node, "input", kind, data);
+    reveal(cx, node);
     pickers::suggest(cx, node);
+}
+
+/// Scrolls until the end of what is selected in a text control is seen.
+fn reveal(cx: &Cx, node: NodeId) {
+    let selection = {
+        let document = cx.world.document.borrow();
+        document.element(node).and_then(|element| Some(element.extra.as_ref()?.selection))
+    };
+    if let Some((_, end)) = selection {
+        cx.view_of(node).reveal_caret(node, end);
+    }
 }
 
 /// Says that the user changes a text control. Returns whether scripts let that

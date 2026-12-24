@@ -1414,8 +1414,9 @@ impl View {
             editing.caret.or_else(|| editing.selection.last().map(|[x, y, w, h]| [x + w, *y, 1.0, *h]))?;
         let own = *view.boxes(node).first()?;
         let corner = view.corner();
-        let left = own.x as f32 + corner[0] + x - editing.shift[0];
-        let top = own.y as f32 + corner[1] + y - editing.shift[1];
+        let scrolled = view.offset(Some(node));
+        let left = own.x as f32 + corner[0] + x - editing.shift[0] - scrolled[0];
+        let top = own.y as f32 + corner[1] + y - editing.shift[1] - scrolled[1];
         Some([left, top, width, height])
     }
 
@@ -1649,7 +1650,8 @@ impl View {
         let rect = self.boxes(node).first().copied()?;
         let document = self.document.borrow();
         let fragment = frame.laid.find(&document, node)?;
-        let point = [x - rect.x as f32, y - rect.y as f32];
+        let [left, top] = self.offset(Some(node));
+        let point = [x - rect.x as f32 + left, y - rect.y as f32 + top];
         controls::offset_at(&document, fragment, &self.fonts(), point)
     }
 
@@ -1697,7 +1699,7 @@ impl View {
         self.scroll.get()
     }
 
-    fn offset(&self, node: Option<NodeId>) -> [f32; 2] {
+    pub(crate) fn offset(&self, node: Option<NodeId>) -> [f32; 2] {
         match node {
             Some(node) => self.offsets.borrow().get(&node).copied().unwrap_or_default(),
             None => self.scroll.get(),
@@ -2983,6 +2985,27 @@ impl Embedder for View {
     fn set_selection(&self, range: Option<Rc<LiveRange>>) {
         *self.selection.borrow_mut() = range;
         self.signal.wake();
+    }
+
+    fn reveal_caret(&self, node: NodeId, at: u32) {
+        let laid = self.laid();
+        let found = {
+            let document = self.document.borrow();
+            laid.find(&document, node).zip(laid.place(&document, node)).and_then(|(fragment, place)| {
+                let scroller = laid.movers.scroller(fragment);
+                let padding = fragment.style.padding.map(|side| f64::from(side.resolve(fragment.rect.width)));
+                let margin = if scroller.is_some() { padding } else { Edges::all(4.0) };
+                let link = Link { mover: scroller.or(place.link?.mover), ..place.link? };
+                Some((link, margin, controls::caret_at(&document, fragment, &self.fonts, at)?))
+            })
+        };
+        let Some((link, margin, area)) = found else { return };
+        let [x, y, width, height] = area.map(f64::from);
+        let rect = || {
+            let (own, [left, top]) = (spook_bindings::union(&self.boxes(node)), self.offset(Some(node)));
+            Rect { x: own.x + x - f64::from(left), y: own.y + y - f64::from(top), width, height }
+        };
+        self.bring(link, &rect, margin, [Alignment::Nearest; 2], Behavior::Instant);
     }
 
     fn reveal_text(&self, at: Point) {

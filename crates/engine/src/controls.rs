@@ -1,9 +1,9 @@
 //! Text that the user edits in form controls: where the caret and the
-//! selection are, and how far the text is scrolled.
+//! selection are, and how far the text of one line is scrolled.
 
 use crate::geometry;
 use crate::laid::around;
-use crate::scroll::Tree;
+use crate::scroll::{Tree, is_scroller};
 use crate::selecting::ends;
 use spook_accessibility::{Shown, Way};
 use spook_bindings::Row;
@@ -14,7 +14,7 @@ use spook_text::{FontUnit, Fonts, TextShaper};
 use std::ops::Range;
 
 /// `[x, y, width, height]` from the corner of the control's border box.
-type Area = [f32; 4];
+pub type Area = [f32; 4];
 
 /// The focused text control.
 pub struct Editing {
@@ -47,6 +47,8 @@ struct Control<'a> {
     runs: Vec<Run<'a>>,
     /// What something else has of the end.
     room: f32,
+    /// Whether its box scrolls like any other.
+    is_scroller: bool,
 }
 
 /// A line as it is seen.
@@ -64,7 +66,8 @@ impl<'a> Control<'a> {
         let shown = control_text(document, node)?;
         let text = if shown.is_placeholder { String::new() } else { shown.text };
         let room = end_room(document, node, &fragment.style);
-        let mut control = Self { fonts, fragment, text, runs: Vec::new(), room };
+        let is_scroller = is_scroller(document, fragment);
+        let mut control = Self { fonts, fragment, text, runs: Vec::new(), room, is_scroller };
         for child in &fragment.children {
             control.collect(child, 0.0, 0.0);
         }
@@ -202,7 +205,12 @@ impl<'a> Control<'a> {
         run.start + places.min_by(|a, b| distance(*a).total_cmp(&distance(*b))).unwrap_or(0)
     }
 
+    /// How far the text moves for the caret to be seen, other than by scrolling
+    /// the box.
     fn shift(&self, caret: usize) -> [f32; 2] {
+        if self.is_scroller {
+            return [0.0; 2];
+        }
         let [left, top, right, bottom] = self.inside();
         let [x, y, height] = self.caret(caret);
         let last = self.caret(self.text.trim_end_matches('\u{200b}').len());
@@ -268,7 +276,19 @@ pub fn editing(document: &Document, root: &Fragment, fonts: &Fonts) -> Option<Ed
     Some(Editing { node, selection, caret, composing, shift: control.shift(end) })
 }
 
-/// The lines of a control, from the corner of its border box.
+/// Where a caret would be in the text of a control, from the corner of its border
+/// box and as far as that is not scrolled.
+pub fn caret_at(document: &Document, fragment: &Fragment, fonts: &Fonts, at: u32) -> Option<Area> {
+    let node = fragment.node?;
+    let (value, ..) = selection(document, node)?;
+    let control = Control::new(document, fonts, fragment, node)?;
+    let at = shown_offset(document, node, &value, byte(&value, at)).min(control.text.len());
+    let ([x, y, height], [across, down]) = (control.caret(at), control.shift(at));
+    Some([x - across, y - down, 1.0, height])
+}
+
+/// The lines of a control, from the corner of its border box and as far as that
+/// is not scrolled.
 pub fn lines(document: &Document, fragment: &Fragment, fonts: &Fonts) -> Option<Vec<Shown>> {
     let node = fragment.node?;
     let (value, _, end) = selection(document, node)?;
@@ -287,7 +307,7 @@ pub fn lines(document: &Document, fragment: &Fragment, fonts: &Fonts) -> Option<
 }
 
 /// The place in a control's value, in UTF-16 units, that is nearest to a point
-/// given from the corner of its border box.
+/// given from the corner of its border box, as far as that is not scrolled.
 pub fn offset_at(document: &Document, fragment: &Fragment, fonts: &Fonts, [x, y]: [f32; 2]) -> Option<u32> {
     let node = fragment.node?;
     let (value, _, end) = field(document, node).or_else(|| selection(document, node))?;

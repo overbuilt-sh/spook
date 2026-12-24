@@ -528,3 +528,26 @@ fn carets_go_along_the_lines_that_are_seen() {
     (0..3).for_each(|_| _ = page.click(5.0, 45.0));
     assert_eq!(page.evaluate("[t.selectionStart, t.selectionEnd] + ''").unwrap(), "16,18");
 }
+
+#[test]
+fn text_areas_scroll_like_other_boxes() {
+    let mut page = page(
+        "<style>textarea{display:block;width:80px;height:30px;border:0;padding:0;font:10px/10px monospace}</style>\
+         <textarea id=t></textarea><textarea id=o style='overflow:visible'></textarea>",
+    );
+    page.evaluate("t.value = [...'abcdefghij'].join('\\n'); t.focus(); t.setSelectionRange(0, 0)").unwrap();
+    assert_eq!(
+        page.evaluate("[t.scrollHeight, t.scrollTop, getComputedStyle(t).overflow] + ''").unwrap(),
+        "100,0,auto"
+    );
+    assert_eq!(page.evaluate("getComputedStyle(o).overflow").unwrap(), "auto");
+    // The caret stays in view.
+    (0..4).for_each(|_| press(&mut page, "ArrowDown"));
+    assert_eq!(page.evaluate("t.scrollTop").unwrap(), "20");
+    page.evaluate("t.scrollTop = 50").unwrap();
+    page.click(2.0, 15.0);
+    assert_eq!(page.evaluate("[t.selectionStart, t.scrollTop] + ''").unwrap(), "12,50");
+    page.evaluate("t.setSelectionRange(19, 19)").unwrap();
+    press(&mut page, "Enter");
+    assert_eq!(page.evaluate("[t.scrollHeight, t.scrollTop] + ''").unwrap(), "110,80");
+}

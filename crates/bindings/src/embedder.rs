@@ -813,6 +813,9 @@ pub trait Embedder {
     /// Marks the text that an input method is changing.
     fn set_composing(&self, _range: Option<Rc<LiveRange>>) {}
 
+    /// Scrolls until a caret at a place in a text control would be seen.
+    fn reveal_caret(&self, _control: NodeId, _at: u32) {}
+
     /// Scrolls until a place in the text is seen.
     fn reveal_text(&self, _at: Point) {}
 
