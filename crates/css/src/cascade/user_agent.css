@@ -19,9 +19,11 @@ colgroup { display: table-column-group }
 col { display: table-column }
 
 
-area, base, datalist, head, link, meta, noembed, noframes, noscript, param, script, style, template, title,
+area, base, datalist, head, link, meta, noembed, noframes, param, script, style, template, title,
 source, track, audio,
 [hidden], input[type="hidden" i] { display: none }
+/* Some pages have it cover everything, as it only shows without scripts. */
+noscript { display: none !important }
 
 body { margin: 8px }
 p, blockquote, figure, dl, ul, ol, menu, pre, listing, plaintext, xmp { margin-block: 1em }

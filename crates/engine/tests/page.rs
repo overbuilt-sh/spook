@@ -43,6 +43,17 @@ fn pixel(page: &mut Page, x: usize, y: usize) -> [u8; 4] {
 }
 
 #[test]
+fn pages_do_not_ask_for_scripts_that_run() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<style>.cover { display: flex; position: fixed; inset: 0 }</style>
+        <noscript id=n class=cover>Enable scripts</noscript><p id=p>Hello</p>",
+        None,
+    );
+    assert!(page.element_rect("n").is_none() && page.element_rect("p").is_some());
+}
+
+#[test]
 fn draws_boxes_exactly() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(
