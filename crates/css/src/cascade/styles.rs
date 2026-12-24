@@ -584,6 +584,9 @@ impl Styles {
                     {
                         result.elements.extend(Self::showers(document, id));
                     }
+                    if let Some(parent) = document.parent(id) {
+                        Self::scheme_changed(document, parent, id, &mut events);
+                    }
                 }
                 Change::Text { parent } => {
                     self.children_changed(document, parent, None, &mut events);
@@ -686,6 +689,7 @@ impl Styles {
             }
         }
         if let Some((child, is_new)) = child {
+            Self::scheme_changed(document, parent, child, events);
             if is_new && document.element(child).is_some() {
                 self.sibling_came(document, parent, child, events);
             }
@@ -705,6 +709,18 @@ impl Styles {
         }
         // A control may show the text in a node even if that has no box.
         events.controls.extend(events.selects.around(document, parent));
+    }
+
+    /// A `<meta>` in the head may say whether the page can be dark.
+    fn scheme_changed(document: &Document, parent: NodeId, child: NodeId, events: &mut Events) {
+        // What was removed may be gone.
+        let is = |id, name| document.element(id).is_none_or(|element| element.is_html(name));
+        let page = match document.element(parent) {
+            Some(element) if element.is_html("head") && is(child, "meta") => document.parent(parent),
+            Some(element) if element.is_html("html") && is(child, "head") => Some(parent),
+            _ => None,
+        };
+        events.tasks.extend(page.filter(|_| document.text(child).is_none()).map(|page| (page, Task::Rules)));
     }
 
     /// All in an element may be disabled, enabled or selected now.

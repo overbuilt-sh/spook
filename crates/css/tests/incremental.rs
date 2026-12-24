@@ -100,3 +100,47 @@ fn run(seed: u64) -> Result<(), (usize, String)> {
 fn incremental_styles_are_the_same() {
     changes::run_all(run);
 }
+
+/// `<meta name=color-scheme>` counts for the root element.
+#[test]
+fn pages_turn_dark() {
+    let mut document = spook_html::parse("<title>x</title><meta name=color-scheme content=dark><p>x");
+    let engine = Rc::new(StyleEngine::new([]));
+    let mut styles = Styles::default();
+    let mut is_dark = |document: &Document| {
+        let input = StyleInput {
+            engine: &engine,
+            document,
+            root: document.root(),
+            container: None,
+            viewport: VIEWPORT,
+            units: &|font, _| font.size / 2.0,
+            fonts: 0,
+        };
+        styles.update(&input);
+        styles.check(&input).unwrap();
+        let top = document.children(document.root()).find(|id| document.element(*id).is_some()).unwrap();
+        styles.map()[&top].dark
+    };
+    let is_meta = |id: &NodeId| document.element(*id).is_some_and(|element| element.name == "meta");
+    let meta = document.descendants(document.root()).find(is_meta).unwrap();
+    let head = document.parent(meta).unwrap();
+    let set = |document: &mut Document, value: &str| {
+        let attributes = &mut document.element_mut(meta).unwrap().attributes;
+        attributes.iter_mut().find(|attribute| attribute.name == "content").unwrap().value = value.into();
+    };
+    assert!(is_dark(&document));
+    set(&mut document, "light");
+    assert!(!is_dark(&document));
+    set(&mut document, "dark");
+    assert!(is_dark(&document));
+    document.detach(meta);
+    assert!(!is_dark(&document));
+    document.append(head, meta);
+    assert!(is_dark(&document));
+    let top = document.parent(head).unwrap();
+    document.detach(head);
+    assert!(!is_dark(&document));
+    document.append(top, head);
+    assert!(is_dark(&document));
+}
