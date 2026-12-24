@@ -40,7 +40,12 @@ pub fn enter(
         return policies.enter(own.unwrap_or(&Origin::new_opaque()), None);
     };
     let target = declared_origin(cx, node, around);
-    let allow = mutation::attr(cx, node, "allow").unwrap_or_default();
+    let mut allow = mutation::attr(cx, node, "allow").unwrap_or_default();
+    if mutation::attr(cx, node, "allowfullscreen").is_some()
+        && !allow.split(';').any(|part| part.split_ascii_whitespace().next() == Some("fullscreen"))
+    {
+        allow.push_str("; fullscreen *");
+    }
     let outer = cx.world.info(around.document.get()).policies();
     let frame = Frame { around: &outer, allow: &allow, target: &target };
     policies.enter(own.unwrap_or(&target), Some(frame));

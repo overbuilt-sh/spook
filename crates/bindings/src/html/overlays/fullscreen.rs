@@ -6,11 +6,11 @@ use crate::html::{is_shown, user_activation};
 use crate::webidl::Cx;
 use spook_dom::{Namespace, NodeId};
 use spook_js::{JsResult, Value};
+use spook_net::policies::Feature;
 
 pub fn enabled(cx: &Cx, document: NodeId) -> bool {
-    cx.world
-        .window_for(document)
-        .is_some_and(|w| w.document.get() == document && w.navigable.container.is_none())
+    cx.world.window_for(document).is_some_and(|w| w.document.get() == document)
+        && cx.world.info(document).policies().permits(Feature::FULLSCREEN, None)
 }
 
 pub fn element(cx: &mut Cx) -> JsResult {
@@ -69,14 +69,31 @@ pub fn enter(cx: &mut Cx, node: NodeId) -> JsResult {
         return cx.type_error("Cannot enter fullscreen");
     }
     user_activation::use_up(&cx.world);
-    if cx.world.document.borrow().fullscreen_element(document) != Some(node) {
-        popover::hide_around(cx, node);
-        if !is_shown(cx, node) || cx.world.info_document(node) != document || popover::is_open(cx, node) {
+    let mut chain = vec![(document, node)];
+    let mut current = window;
+    while let Some(frame) = current.navigable.container {
+        let Some(parent) = cx.world.window_for(frame) else {
+            queue(cx, document, node, "fullscreenerror");
+            return cx.type_error("The frame is no longer active");
+        };
+        chain.push((parent.document.get(), frame));
+        current = parent;
+    }
+    for &(_, target) in chain.iter().rev() {
+        popover::hide_around(cx, target);
+    }
+    // Hiding a popover can run script. Validate the whole chain before changing it.
+    for &(owner, target) in &chain {
+        if !is_shown(cx, target) || cx.world.info_document(target) != owner || popover::is_open(cx, target) || !enabled(cx, owner) {
             queue(cx, document, node, "fullscreenerror");
             return cx.type_error("The fullscreen target changed");
         }
-        cx.world.document.borrow_mut().enter_fullscreen(node);
-        queue(cx, document, node, "fullscreenchange");
+    }
+    for (owner, target) in chain.into_iter().rev() {
+        if cx.world.document.borrow().fullscreen_element(owner) != Some(target) {
+            cx.world.document.borrow_mut().enter_fullscreen(target);
+            queue(cx, owner, target, "fullscreenchange");
+        }
     }
     Ok(Value::Undefined)
 }
@@ -90,8 +107,27 @@ pub fn exit(cx: &mut Cx) -> JsResult {
 }
 
 pub fn leave(cx: &mut Cx, document: NodeId, all: bool) -> bool {
+    let mut owner = document;
+    loop {
+        let tree = cx.world.document.borrow();
+        let Some(node) = tree.fullscreen_element(owner) else { return false };
+        let Some(frame) = cx.world.window_for(owner).and_then(|w| w.navigable.container) else { break };
+        if !all && tree.top_layer().iter().any(|&other| other != node && tree.owner(other) == owner && tree.element(other).and_then(|e| e.extra.as_ref()).is_some_and(|e| e.fullscreen)) {
+            break;
+        }
+        if tree.fullscreen_element(tree.owner(frame)) != Some(frame) {
+            break;
+        }
+        owner = tree.owner(frame);
+    }
+    clear(cx, owner, all);
+    true
+}
+
+fn clear(cx: &mut Cx, document: NodeId, all: bool) {
     let mut tree = cx.world.document.borrow_mut();
-    let Some(node) = tree.fullscreen_element(document) else { return false };
+    let Some(node) = tree.fullscreen_element(document) else { return };
+    let frame = tree.element(node).is_some_and(|e| e.is_html("iframe"));
     tree.remove_from_top_layer(node);
     if all {
         while let Some(other) = tree.fullscreen_element(document) {
@@ -100,7 +136,13 @@ pub fn leave(cx: &mut Cx, document: NodeId, all: bool) -> bool {
     }
     drop(tree);
     queue(cx, document, node, "fullscreenchange");
-    true
+    if frame || all {
+        for child in cx.world.open_windows() {
+            if child.navigable.container.is_some_and(|container| container == node || (all && cx.world.info_document(container) == document)) {
+                clear(cx, child.document.get(), true);
+            }
+        }
+    }
 }
 
 pub fn removed(cx: &mut Cx, node: NodeId) {
@@ -113,8 +155,9 @@ pub fn removed(cx: &mut Cx, node: NodeId) {
     let document = tree.owner(node);
     let current = tree.fullscreen_element(document) == Some(node);
     drop(tree);
-    cx.world.document.borrow_mut().remove_from_top_layer(node);
     if current {
-        queue(cx, document, node, "fullscreenchange");
+        leave(cx, document, false);
+    } else {
+        cx.world.document.borrow_mut().remove_from_top_layer(node);
     }
 }

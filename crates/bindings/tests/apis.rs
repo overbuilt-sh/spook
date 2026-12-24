@@ -65,6 +65,13 @@ fn gamepad_buttons_and_disconnect() {
 }
 
 #[test]
+fn fullscreen_obeys_frame_permissions() {
+    let mut page = Page::new("<!doctype html><iframe allow=\"fullscreen 'none'\"></iframe>", &[]);
+    assert_eq!(page.eval("document.fullscreenEnabled"), "true");
+    assert_eq!(page.eval("document.querySelector('iframe').contentDocument.fullscreenEnabled"), "false");
+}
+
+#[test]
 fn addresses_and_queries() {
     check(&[
         ("new URL('../x?a=1#h', location).href", "https://example.org/x?a=1#h"),
