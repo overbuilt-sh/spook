@@ -428,3 +428,33 @@ fn scripts_find_places_in_text() {
     let range = "(r => [r.startContainer.data, r.startOffset, r.collapsed].join())(document.caretRangeFromPoint(25, 15))";
     assert_eq!(page.evaluate(range).as_deref(), Ok("one two,2,true"));
 }
+
+#[test]
+fn a_caret_goes_through_all_text() {
+    let mut page = load(
+        "<p id=p>one <a id=a href=#x>two</a></p><p id=e contenteditable>own</p><p id=q>last</p><button id=b>Go</button>\
+         <iframe id=f srcdoc='inner'></iframe>",
+    );
+    let press = |page: &mut Page, key: &str| {
+        page.key_pressed(&Key { key: key.into(), ..Key::default() });
+        let script =
+            "(s => [s.focusNode?.data, s.focusOffset, document.activeElement.id].join())(getSelection())";
+        page.evaluate(script).unwrap()
+    };
+    // Without it, the arrow keys are for scrolling.
+    assert!(page.key_pressed(&Key { key: "ArrowRight".into(), ..Key::default() }));
+    page.set_has_caret(true);
+    assert_eq!(press(&mut page, "ArrowRight"), "one ,0,");
+    assert_eq!(pixel(&mut page, 0, 15), [0, 0, 0, 255]);
+    assert_eq!(press(&mut page, "ArrowRight"), "one ,1,");
+    // In a link it has the focus, so that the enter key follows it.
+    page.evaluate("getSelection().collapse(a.firstChild, 1); ''").unwrap();
+    assert_eq!(press(&mut page, "ArrowRight"), "two,2,a");
+    // Text that can be changed is passed over, as it would keep the keys.
+    page.evaluate("getSelection().collapse(a.firstChild, 3); ''").unwrap();
+    assert!(press(&mut page, "ArrowRight").starts_with("last,"));
+    // The tab key goes on from there, and takes the caret along.
+    assert!(press(&mut page, "Tab").ends_with(",b"));
+    page.set_has_caret(false);
+    assert!(page.key_pressed(&Key { key: "ArrowRight".into(), ..Key::default() }));
+}

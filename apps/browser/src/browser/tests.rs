@@ -1605,6 +1605,18 @@ fn all_of_the_window_gets_more_contrast() {
 }
 
 #[test]
+fn a_key_gives_pages_a_caret() {
+    let mut browser = browser();
+    // The title comes last, as there is nothing to move through before.
+    let text = "<p>Text</p><script>document.onselectionchange = () => document.title = 'Moved';
+        document.title = 'Still'</script>";
+    go(&mut browser, &page("caret.html", text), "Still");
+    browser.run(Command::CaretBrowsing);
+    browser.key_pressed(&Key { key: "ArrowRight".into(), ..Key::default() }, None);
+    until(&mut browser, |b| b.tabs.active().title() == "Moved");
+}
+
+#[test]
 fn pages_hear_whether_the_user_likes_them_dark() {
     let mut browser = browser();
     browser.set_system_theme(Theme::Dark);

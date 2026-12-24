@@ -918,6 +918,10 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
                 forms::select(cx, next, 0, u32::MAX);
             }
             cx.view_of(next).reveal(next);
+            if cx.view_of(next).has_caret() && !is_text(cx, next) {
+                let document = cx.world.document.borrow().owner(next);
+                select_text(cx, document, (next, 0), (next, 0));
+            }
         }
         return true;
     }
@@ -932,6 +936,9 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
     }
     let is_list = focused.is_some_and(|node| super::html_name(cx, node) == "select");
     if !is_list && select_with_key(cx, key) {
+        return true;
+    }
+    if browse_with_caret(cx, focused, key) {
         return true;
     }
     let Some(node) = focused else { return false };
@@ -1027,6 +1034,54 @@ fn move_caret(cx: &mut Cx, document: NodeId, host: NodeId, key: &Key) -> bool {
     if let Some(to) = to {
         select_text(cx, document, to, to);
         view.reveal_text(to);
+    }
+    true
+}
+
+/// Moves the caret through text that cannot be changed, if the user wants one.
+fn browse_with_caret(cx: &mut Cx, focused: Option<NodeId>, key: &Key) -> bool {
+    /// How much text that can be changed it passes over.
+    const MOST: usize = 10_000;
+    let window = window_in_use(cx);
+    if !window.view.has_caret() || key.modifiers.shift {
+        return false;
+    }
+    // These need the arrow keys for themselves.
+    let is_busy = |node| matches!(&*super::html_name(cx, node), "select" | "input" | "audio" | "video");
+    let Some((step, forward)) = step_of(key).filter(|_| !focused.is_some_and(is_busy)) else { return false };
+    let document = window.document.get();
+    let from = range::ends_of(cx, document);
+    let from = from.filter(|(_, focus)| cx.world.document.borrow().is_connected(focus.0));
+    let to = if let Some((anchor, focus)) = from {
+        if anchor != focus && step == TextStep::Letter {
+            let is_reversed = range::compare(&cx.world.document.borrow(), anchor, focus).is_gt();
+            Some(if forward == is_reversed { anchor } else { focus })
+        } else {
+            let mut to = window.view.text_step(focus, step, forward);
+            for _ in 0..MOST {
+                let Some(at) = to else { break };
+                if !super::elements::is_editable(&cx.world.document.borrow(), at.0) {
+                    break;
+                }
+                to = window.view.text_step(at, TextStep::Letter, forward).filter(|next| *next != at);
+            }
+            to.filter(|to| !super::elements::is_editable(&cx.world.document.borrow(), to.0))
+        }
+    } else {
+        // It starts at the first text that shows.
+        let [_, height] = window.view.viewport();
+        let mut rows = (0..height as u32).step_by(8);
+        rows.find_map(|y| window.view.text_at(1.0, y.into())).map(|place| place.nearest)
+    };
+    if let Some(to) = to {
+        // The enter key follows the link that it is in, and the tab key goes on
+        // from there.
+        let around: Vec<NodeId> = cx.world.document.borrow().flat_ancestors(to.0).collect();
+        let new = around.into_iter().find(|node| focus::is_focusable(cx, *node));
+        focus::set(cx, new, true);
+        cx.world.input.start.set(Some(to.0));
+        select_text(cx, document, to, to);
+        window.view.reveal_text(to);
     }
     true
 }

@@ -161,6 +161,8 @@ pub struct View {
     scrolled: RefCell<[Vec<Option<NodeId>>; 2]>,
     /// Scrollbars that show, if any ever do.
     pub shows_bars: Cell<bool>,
+    /// Whether there is a caret in text that cannot be changed too.
+    pub has_caret: Cell<bool>,
     bars: RefCell<Vec<Recent>>,
     /// When the user will have stopped scrolling, unless there is more.
     rests_at: Cell<Option<Instant>>,
@@ -373,6 +375,7 @@ impl View {
             rests_at: Cell::default(),
             glides: RefCell::default(),
             shows_bars: Cell::default(),
+            has_caret: Cell::default(),
             bars: RefCell::default(),
             surfaces: RefCell::default(),
             films: RefCell::default(),
@@ -1369,7 +1372,11 @@ impl View {
             (range.start.get() == range.end.get()).then(|| range.start.get())?
         };
         let document = self.document.borrow();
-        let host = spook_bindings::editing_host(&document, point.0)?;
+        let Some(host) = spook_bindings::editing_host(&document, point.0) else {
+            let focused = document.interaction().focused.and_then(|focused| document.element(focused));
+            let is_free = self.has_caret.get() && !focused.is_some_and(|field| field.is_text_control());
+            return is_free.then_some(point);
+        };
         let is_in_use = document.interaction().focused.is_none_or(|focused| {
             document.is_inclusive_descendant(host, focused)
                 || document.is_inclusive_descendant(focused, host)
@@ -2584,11 +2591,13 @@ impl Embedder for View {
         network.reserved = None;
         network.use_controller(Control::Unknown);
         let shows_bars = self.shows_bars.get();
+        let has_caret = self.has_caret.get();
         let mut view =
             Self::of(setup, self.document.clone(), document, Vec::new(), Some(url.clone()), network);
         view.around = container.map(|node| (Rc::downgrade(&self), node));
         view.is_parsing.set(true);
         view.shows_bars.set(shows_bars);
+        view.has_caret.set(has_caret);
         let view = Rc::new(view);
         let mut children = self.children.borrow_mut();
         children.retain(|(node, view)| view.strong_count() > 0 && (node.is_none() || *node != container));
@@ -2894,6 +2903,10 @@ impl Embedder for View {
             return if is_svg { self.svg_box(node).into_iter().collect() } else { Vec::new() };
         }
         boxes.iter().map(|place| laid.on_window(place, self.scroll.get())).collect()
+    }
+
+    fn has_caret(&self) -> bool {
+        self.has_caret.get()
     }
 
     fn text_at(&self, x: f64, y: f64) -> Option<TextPlace> {

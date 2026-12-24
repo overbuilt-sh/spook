@@ -762,6 +762,11 @@ pub trait Embedder {
         None
     }
 
+    /// Whether the user goes through text that cannot be changed with a caret.
+    fn has_caret(&self) -> bool {
+        false
+    }
+
     fn text_step(&self, _from: Point, _step: TextStep, _forward: bool) -> Option<Point> {
         None
     }

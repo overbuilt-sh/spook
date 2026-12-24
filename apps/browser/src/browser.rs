@@ -93,6 +93,8 @@ pub struct Shared {
     pub may_quit: RefCell<Vec<PaneId>>,
     /// Whether the user wants to quit although files are not complete.
     pub may_lose_downloads: Cell<bool>,
+    /// Whether arrow keys move a caret through pages.
+    has_caret: Cell<bool>,
     offset: OnceCell<i64>,
     /// News that came while waiting for something else.
     early: RefCell<VecDeque<News>>,
@@ -118,6 +120,7 @@ impl Shared {
             downloads: RefCell::default(),
             private_permits: RefCell::default(),
             may_quit: RefCell::default(),
+            has_caret: Cell::new(false),
             may_lose_downloads: Cell::default(),
             offset: OnceCell::new(),
             early: RefCell::default(),
@@ -890,6 +893,17 @@ impl Browser {
             }
             Command::Print => self.print(active, Purpose::Print),
             Command::SavePages => self.print(active, Purpose::Save),
+            Command::CaretBrowsing => {
+                let has_caret = !self.shared.has_caret.get();
+                self.shared.has_caret.set(has_caret);
+                self.send(Order::Caret(has_caret));
+                let is = if has_caret {
+                    "Arrow keys move a caret now. F7 ends that."
+                } else {
+                    "Arrow keys scroll again."
+                };
+                self.say(is.to_owned());
+            }
             Command::ViewSource => {
                 if let Some(url) = self.source() {
                     self.open(url, Some(active), true);

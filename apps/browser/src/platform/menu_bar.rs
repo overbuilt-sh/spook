@@ -85,6 +85,7 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
                 command("Tabs at the Side or Top", C::Column(None)),
                 command("Names or Icons of Tabs at the Side", C::ToggleIcons),
                 Line,
+                command("Caret Browsing", C::CaretBrowsing),
                 command("View Source", C::ViewSource),
                 command("Full Screen", C::FullScreen),
             ],

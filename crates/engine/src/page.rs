@@ -88,6 +88,7 @@ pub struct Page {
     /// How the scrollbars looked then.
     drawn_bars: Looks,
     shows_bars: bool,
+    has_caret: bool,
     keys_glide: bool,
     is_awaited: Arc<AtomicBool>,
     /// The scrollbar that the mouse holds, and where.
@@ -302,6 +303,7 @@ impl Page {
             drawn: None,
             drawn_bars: Looks::new(),
             shows_bars: false,
+            has_caret: false,
             keys_glide: false,
             is_awaited: Arc::default(),
             dragged: None,
@@ -358,6 +360,7 @@ impl Page {
         self.set_scale(other.scale);
         self.set_prefers_dark(other.viewport.dark);
         self.set_shows_scrollbars(other.shows_bars);
+        self.set_has_caret(other.has_caret);
         self.set_needs(other.viewport.needs);
         self.keys_glide = other.keys_glide;
         self.is_awaited = other.is_awaited.clone();
@@ -434,6 +437,16 @@ impl Page {
     /// What the user asked the system for.
     pub fn set_needs(&mut self, needs: Needs) {
         self.set_viewport(Viewport { needs, ..self.viewport });
+    }
+
+    /// Has the arrow keys move a caret through all text, and not scroll.
+    pub fn set_has_caret(&mut self, has_caret: bool) {
+        self.has_caret = has_caret;
+        let mut views = vec![self.shown.view.clone()];
+        while let Some(view) = views.pop() {
+            view.has_caret.set(has_caret);
+            views.extend(view.children());
+        }
     }
 
     /// Shows scrollbars while something scrolls. Without this there are none.
@@ -1097,6 +1110,7 @@ impl Page {
             self.previous = None;
         }
         shown.view.shows_bars.set(self.shows_bars);
+        shown.view.has_caret.set(self.has_caret);
         self.replace(shown);
         self.note_challenge(realm);
         self.signal.wake();
@@ -1632,7 +1646,8 @@ impl Page {
                     key,
                 )
         };
-        let needs_scripts = selects_all || (key.key == "Tab" && !is_command) || has_access_key();
+        let needs_scripts =
+            selects_all || (key.key == "Tab" && !is_command) || has_access_key() || self.has_caret;
         if self.shown.scripts.is_none() && !needs_scripts {
             return true;
         }

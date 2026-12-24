@@ -123,6 +123,8 @@ pub enum Command {
     SavePages,
     /// Shows how the page is written, in another tab.
     ViewSource,
+    /// Goes through pages with a caret, or no longer.
+    CaretBrowsing,
     /// Saves what is at an address.
     Download(Url),
     /// Shows or hides the newest ones.
@@ -202,6 +204,7 @@ fn table() -> Vec<(Shortcut, Command)> {
         (shifted("t"), Command::ReopenTab),
         (primary("l"), Command::EditAddress),
         (primary("r"), Command::Reload),
+        (plain("f7"), Command::CaretBrowsing),
         (primary("f"), Command::Find),
         (primary("p"), Command::Print),
         (primary("g"), Command::FindNext),

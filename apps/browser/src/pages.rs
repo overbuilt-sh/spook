@@ -133,6 +133,8 @@ pub enum Order {
     /// Whether the user prefers dark pages.
     PrefersDark(bool),
     Needs(Needs),
+    /// Whether arrow keys move a caret.
+    Caret(bool),
     /// Whether something wants to hear [`News::Accessible`].
     Listen(bool),
     /// Does something for the user with an element.
@@ -215,6 +217,7 @@ impl Order {
                 | Self::Permits(..)
                 | Self::PrefersDark(_)
                 | Self::Needs(_)
+                | Self::Caret(_)
                 | Self::Listen(_)
                 | Self::Taken(_)
                 | Self::Broke(_)
@@ -866,6 +869,13 @@ impl Host {
                 let tabs: Vec<TabId> = self.tabs.keys().copied().collect();
                 for tab in tabs {
                     self.with(tab, |tab| tab.page.set_needs(needs));
+                }
+            }
+            Order::Caret(has_caret) => {
+                self.unseen().for_each(|page| page.set_has_caret(has_caret));
+                let tabs: Vec<TabId> = self.tabs.keys().copied().collect();
+                for tab in tabs {
+                    self.with(tab, |tab| tab.page.set_has_caret(has_caret));
                 }
             }
             Order::Listen(is_heard) => {
