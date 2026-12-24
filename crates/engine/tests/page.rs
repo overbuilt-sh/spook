@@ -1288,6 +1288,27 @@ fn round_corners_let_the_mouse_through() {
 }
 
 #[test]
+fn corners_rounder_than_there_is_room_can_be_clicked() {
+    let mut page = Page::new(200.0, 200.0);
+    for radius in ["9999px", "1e30px", "50% / 20px", "20px"] {
+        let html = format!(
+            "<style>body {{ margin: 0 }} a {{ display: block; width: 120px; height: 40px;
+            border-radius: {radius} }}</style><a id=a onclick=\"document.title = 'yes'\"></a>"
+        );
+        page.load_html(&html, None);
+        // Pages with scripts are not there at once.
+        page.wait();
+        for x in [15.0, 60.0, 105.0] {
+            assert_eq!(page.element_id_at(x, 20.0).as_deref(), Some("a"), "{radius} at {x}");
+        }
+        assert_ne!(page.element_id_at(1.0, 1.0).as_deref(), Some("a"), "{radius}");
+        page.mouse_pressed(60.0, 20.0, 0, Modifiers::default());
+        page.mouse_released(60.0, 20.0, 0, Modifiers::default());
+        assert_eq!(page.evaluate("document.title").unwrap(), "yes", "{radius}");
+    }
+}
+
+#[test]
 fn padding_and_empty_tracks_count_for_scrolling() {
     let mut page = Page::new(200.0, 200.0);
     page.load_html(
