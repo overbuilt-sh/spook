@@ -46,8 +46,8 @@ pub enum Action {
 pub struct Stencil {
     pub compare: Compare,
     pub reference: u8,
-    pub read_mask: u8,
-    pub write_mask: u8,
+    pub read_mask: u32,
+    pub write_mask: u32,
     pub fail: Action,
     pub depth_fail: Action,
     pub pass: Action,
@@ -57,8 +57,8 @@ impl Default for Stencil {
         Self {
             compare: Compare::Always,
             reference: 0,
-            read_mask: 255,
-            write_mask: 255,
+            read_mask: u32::MAX,
+            write_mask: u32::MAX,
             fail: Action::Keep,
             depth_fail: Action::Keep,
             pass: Action::Keep,
@@ -77,7 +77,8 @@ impl Stencil {
             Action::IncrementWrap => old.wrapping_add(1),
             Action::DecrementWrap => old.wrapping_sub(1),
         };
-        (x & self.write_mask) | (old & !self.write_mask)
+        let mask = self.write_mask as u8;
+        (x & mask) | (old & !mask)
     }
 }
 #[derive(Clone, Copy)]
@@ -236,7 +237,7 @@ impl Context {
             rgba[3] = 255;
         }
         let z = depth_bytes(s.clear_depth);
-        let mask = s.stencil[0].write_mask;
+        let mask = s.stencil[0].write_mask as u8;
         for (i, pixel) in self.color.bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             if s.scissor_test && !s.scissor.contains(i % self.width, i / self.width) {
                 continue;
@@ -276,7 +277,8 @@ impl Context {
         {
             let st = s.stencil[usize::from(!front)];
             let old = buf.bytes[i];
-            let accepted = st.compare.test(st.reference & st.read_mask, old & st.read_mask);
+            let mask = st.read_mask as u8;
+            let accepted = st.compare.test(st.reference & mask, old & mask);
             let op = if !accepted {
                 st.fail
             } else if !pass {

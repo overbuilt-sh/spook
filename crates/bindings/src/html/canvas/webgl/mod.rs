@@ -200,6 +200,10 @@ fn read_pixels(cx: &mut Cx) -> JsResult {
     Ok(Value::Undefined)
 }
 pub const CONTEXT: Interface = interface("WebGLRenderingContext").members(&[
+    Method("compressedTexImage2D", 7, |cx| textures::compressed(cx, 6)),
+    Method("compressedTexSubImage2D", 8, |cx| textures::compressed(cx, 7)),
+    Method("copyTexImage2D", 8, |cx| textures::copy(cx, false)),
+    Method("copyTexSubImage2D", 8, |cx| textures::copy(cx, true)),
     Method("getParameter", 1, state::parameter),
     Method("enable", 1, |cx| state::toggle(cx, Some(true))),
     Method("disable", 1, |cx| state::toggle(cx, Some(false))),

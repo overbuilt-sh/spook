@@ -3,6 +3,23 @@ mod common;
 use common::Page;
 
 #[test]
+fn webgl_copy() {
+    let mut page = Page::new("<canvas width=3 height=2></canvas>", &[]);
+    let result = page.run(
+        "const gl=document.querySelector('canvas').getContext('webgl');
+    gl.clearColor(0,1,0,1);gl.clear(gl.COLOR_BUFFER_BIT);
+    const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);
+    gl.copyTexImage2D(gl.TEXTURE_2D,0,gl.RGBA,0,0,2,2,0);
+    gl.texSubImage2D(gl.TEXTURE_2D,0,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new ImageData(1,1));
+    gl.bindFramebuffer(gl.FRAMEBUFFER,gl.createFramebuffer());
+    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t,0);
+    const bytes=new Uint8Array(8);gl.readPixels(0,0,2,1,gl.RGBA,gl.UNSIGNED_BYTE,bytes);
+    console.log(gl.getError(),bytes.join());",
+    );
+    assert_eq!(result, "0 0,255,0,255,0,0,0,0");
+}
+
+#[test]
 fn webgl_texture() {
     let mut page = Page::new("<canvas width=4 height=2></canvas>", &[]);
     let result=page.run("const c=document.querySelector('canvas'),gl=c.getContext('webgl');

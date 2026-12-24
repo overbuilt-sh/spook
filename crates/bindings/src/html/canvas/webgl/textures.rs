@@ -1,4 +1,62 @@
 use super::*;
+pub(super) fn compressed(cx: &mut Cx, at: usize) -> JsResult {
+    let gl = cx.state::<Gl>()?;
+    for i in 0..at {
+        cx.long(i)?;
+    }
+    if !matches!(cx.arg(at).as_object().map(|o| cx.vm.shape(o)), Some(spook_js::Shape::View(..))) {
+        return cx.type_error("Expected an ArrayBufferView");
+    }
+    // WebGL 1 has no compressed formats until a compression extension is enabled.
+    gl.error(Error::InvalidEnum)
+}
+pub(super) fn copy(cx: &mut Cx, sub: bool) -> JsResult {
+    let gl = cx.state::<Gl>()?;
+    let (cube, face) = match face(cx.ulong(0)?) {
+        Ok(f) => f,
+        Err(e) => return gl.error(e),
+    };
+    let level = cx.long(1)? as usize;
+    let offset = if sub { [cx.long(2)? as usize, cx.long(3)? as usize] } else { [0; 2] };
+    let internal = if sub { 0 } else { cx.ulong(2)? };
+    let i = if sub { 4 } else { 3 };
+    let [x, y, w, h] = [cx.long(i)?, cx.long(i + 1)?, cx.long(i + 2)?, cx.long(i + 3)?];
+    let size = [w as usize, h as usize];
+    if level > 12 || size.iter().any(|&n| n > MAX_SIZE >> level) || !sub && cx.long(7)? != 0 {
+        return gl.error(Error::InvalidValue);
+    }
+    let texture = match bound(cx, &gl, cube) {
+        Ok(t) => t,
+        Err(e) => return gl.error(e),
+    };
+    let fmt = if sub {
+        let Some(f) = texture.borrow().format(face, level) else {
+            return gl.error(Error::InvalidOperation);
+        };
+        f
+    } else {
+        match format(internal, 5121) {
+            Ok(f) => f,
+            Err(e) => return gl.error(e),
+        }
+    };
+    let mut pixels = vec![0; size[0] * size[1] * 4];
+    let read = gl.gl.borrow_mut().read_target(x, y, size[0], size[1], &mut pixels);
+    if let Err(e) = read {
+        return gl.error(e);
+    }
+    let bytes = if fmt == Format::Rgba { pixels } else { convert(&pixels, fmt, false) };
+    let unpack = spook_webgl::Unpack { alignment: 1, ..Default::default() };
+    let result = if sub {
+        texture.borrow_mut().sub_image(face, level, offset, size, &bytes, unpack)
+    } else {
+        texture.borrow_mut().image(face, level, size, fmt, Some(&bytes), unpack)
+    };
+    if let Err(e) = result {
+        return gl.error(e);
+    }
+    Ok(Value::Undefined)
+}
 use spook_webgl::{Filter, Format, MAX_SIZE, Texture, Wrap};
 
 type Handle = Rc<RefCell<Texture>>;
@@ -145,13 +203,13 @@ fn format(f: u32, ty: u32) -> Result<Format, Error> {
         _ => Err(Error::InvalidEnum),
     }
 }
-fn convert(bytes: &[u8], format: Format) -> Vec<u8> {
+fn convert(bytes: &[u8], format: Format, premultiplied: bool) -> Vec<u8> {
     let mut result = Vec::with_capacity(bytes.len() / 4 * format.size());
     for &[r, g, b, a] in bytes.as_chunks::<4>().0 {
         let straight = |v: u8| {
             if a == 0 { 0 } else { ((u16::from(v) * 255 + u16::from(a) / 2) / u16::from(a)).min(255) as u8 }
         };
-        let [r, g, b] = [r, g, b].map(straight);
+        let [r, g, b] = if premultiplied { [r, g, b].map(straight) } else { [r, g, b] };
         let [x, y, z, w] = [r, g, b, a].map(u16::from);
         match format {
             Format::Alpha => result.push(a),
@@ -172,10 +230,7 @@ fn convert(bytes: &[u8], format: Format) -> Vec<u8> {
 }
 pub(super) fn image(cx: &mut Cx, sub: bool) -> JsResult {
     let gl = cx.state::<Gl>()?;
-    let (cube, face) = match face(cx.ulong(0)?) {
-        Ok(f) => f,
-        Err(e) => return gl.error(e),
-    };
+    let target = cx.ulong(0)?;
     let level = cx.long(1)? as usize;
     let internal = if sub { 0 } else { cx.ulong(2)? };
     let offset = if sub { [cx.long(2)? as usize, cx.long(3)? as usize] } else { [0; 2] };
@@ -197,6 +252,22 @@ pub(super) fn image(cx: &mut Cx, sub: bool) -> JsResult {
     };
     let (f, ty) = (cx.ulong(i)?, cx.ulong(i + 1)?);
     let pixels = cx.arg(i + 2);
+    let image_data = if array { None } else { super::super::pixels::read(cx, pixels) };
+    let source = if !array && image_data.is_none() {
+        let Some(src) = super::super::source(cx, pixels)? else {
+            return Ok(Value::Undefined);
+        };
+        if !src.is_clean {
+            return cx.throw("SecurityError", "The texture source is not origin-clean");
+        }
+        Some(src)
+    } else {
+        None
+    };
+    let (cube, face) = match face(target) {
+        Ok(f) => f,
+        Err(e) => return gl.error(e),
+    };
     let fmt = match format(f, ty) {
         Ok(fmt) => fmt,
         Err(e) => return gl.error(e),
@@ -215,19 +286,20 @@ pub(super) fn image(cx: &mut Cx, sub: bool) -> JsResult {
         return gl.error(Error::InvalidOperation);
     }
     let mut unpack = gl.unpack.get();
-    let data = if !array {
-        let Some(src) = super::super::source(cx, pixels)? else {
+    let data = if let Some((w, h, bytes)) = image_data {
+        size = [w as usize, h as usize];
+        if size.iter().any(|&x| x > MAX_SIZE >> level) || bytes.len() != size[0] * size[1] * 4 {
             return gl.error(Error::InvalidValue);
-        };
-        if !src.is_clean {
-            return cx.throw("SecurityError", "The texture source is not origin-clean");
         }
+        unpack.alignment = 1;
+        Some(convert(&bytes, fmt, false))
+    } else if let Some(src) = source {
         size = src.picture.size().map(|n| n as usize);
         if size.iter().any(|&x| x > MAX_SIZE >> level) {
             return gl.error(Error::InvalidValue);
         }
         unpack.alignment = 1;
-        Some(convert(src.picture.bytes(), fmt))
+        Some(convert(src.picture.bytes(), fmt, true))
     } else if pixels.is_nullish() {
         None
     } else {
