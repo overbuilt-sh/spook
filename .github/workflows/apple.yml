@@ -1,0 +1,60 @@
+name: Apple silicon
+
+# The tests, and a page in the application, on the Macs that people have. CI does not wait for it, as it can take hours
+# until GitHub has such a Mac. A failure here is one of main all the same.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Of the commits that wait only the newest gets a Mac.
+concurrency:
+  group: apple-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Has the name of the job in mac-run.yml, as that is part of the cache's key.
+  app:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.101.0 --profile minimal && rustup default 1.101.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # What others wrote, not our crates. Only main's is of use to all, and there is room for 10 GB.
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --workspace --locked --no-fail-fast
+      - if: ${{ !cancelled() }}
+        run: |
+          # Both at once, so that they share what is built.
+          cargo build --release --locked -p spook-browser -p spook-headless
+          sh apps/browser/macos/bundle.sh
+      - name: Open a page in both
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/site" out
+          cat > "$RUNNER_TEMP/site/index.html" <<'HTML'
+          <!DOCTYPE html><title>It works</title><h1>It works</h1>
+          <script>requestAnimationFrame(() => requestAnimationFrame(() => fetch("drawn.txt")))</script>
+          HTML
+          echo yes > "$RUNNER_TEMP/site/drawn.txt"
+          python3 -u -m http.server 8123 --bind 127.0.0.1 --directory "$RUNNER_TEMP/site" 2> server.log &
+          sleep 2
+          target/release/spook-headless http://127.0.0.1:8123/ out/headless.png 2>&1 | tee headless.log
+          grep -q "It works" headless.log
+          grep -q "GET /drawn.txt" server.log
+          : > server.log
+          SPOOK_PROFILE="$RUNNER_TEMP/profile" target/Spook.app/Contents/MacOS/Spook http://127.0.0.1:8123/ 2> app.log &
+          app=$!
+          for _ in $(seq 60); do grep -q "GET /drawn.txt" server.log && break; sleep 1; done
+          sleep 5
+          screencapture -x out/app.png || true
+          cat app.log server.log
+          kill -0 $app
+          grep -q "GET /drawn.txt" server.log
+          kill $app

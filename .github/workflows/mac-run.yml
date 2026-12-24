@@ -24,7 +24,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Has the name of the job in mac-app.yml, as that is part of the cache's key.
+  # Has the name of the job in apple.yml, as that is part of the cache's key.
   app:
     runs-on: macos-latest
     timeout-minutes: 45
@@ -51,7 +51,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: false
-      # Apart, as in mac-app.yml, so that both use the same parts of the cache.
+      # Apart, as in apple.yml, so that both use the same parts of the cache.
       - run: cargo build --release --locked -p spook-browser
       - run: cargo build --release --locked -p spook-headless
       - name: Run it
