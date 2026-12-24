@@ -673,7 +673,18 @@ impl StyleEngine {
             let style = |declarations: &[&Declaration], overlay: Option<&Overlay>| {
                 ComputedStyle::compute(declarations, parent, root, viewport, substitutions, units, overlay)
             };
-            let base = style(&declarations, None);
+            let mut base = style(&declarations, None);
+            // The default textarea height and rows hint size a fixed field only.
+            if base.field_sizing_content && element.is_html("textarea") {
+                declarations = matched
+                    .iter()
+                    .filter_map(|(key, d)| {
+                        let rows = d.property == Longhand::Height && (key.0 == 0 || *key == weakest);
+                        (!rows).then_some(*d)
+                    })
+                    .collect();
+                base = style(&declarations, None);
+            }
             if effects.is_empty() {
                 return (base, None);
             }

@@ -1276,6 +1276,19 @@ fn elements_animate() {
 }
 
 #[test]
+fn interpolate_size_uses_the_current_contents() {
+    let url = serve(&[(
+        "/",
+        HTML,
+        "<body style='interpolate-size:allow-keywords'><div><p style='height:80px;margin:0'></p></div>",
+    )]);
+    let mut page = load(url);
+    page.evaluate("const box = document.querySelector('div'); const grow = box.animate({height:['0px','auto']},1000); grow.pause(); grow.currentTime = 500").unwrap();
+    assert_eq!(page.evaluate("box.offsetHeight").as_deref(), Ok("40"));
+    assert_eq!(page.evaluate("box.firstChild.style.height = '120px'; box.offsetHeight").as_deref(), Ok("60"));
+}
+
+#[test]
 fn styles_animate() {
     const PAGE: &str = "<style>@keyframes grow { from { width: 10px } to { width: 20px } }
         div { width: 5px; animation: grow 50ms } p { width: 10px; transition: width 50ms }</style><div></div><p>";

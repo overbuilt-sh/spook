@@ -565,7 +565,7 @@ impl Builder<'_> {
             picture,
             marker,
             columns: match source {
-                Source::Element(id) => columns(self.document, id),
+                Source::Element(id) if !style.field_sizing_content => columns(self.document, id),
                 _ => None,
             },
             is_centered: !flex && matches!(source, Source::Element(id) if is_centered(self.document, id)),
