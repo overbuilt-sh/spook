@@ -1,5 +1,6 @@
 //! Keeping workers for the next time that the browser starts.
 
+use super::cookies::Subscription;
 use super::lifecycle::{Lifecycle, NavigationPreload, Registration, Script, State, ViaCache, Worker};
 use super::{Inside, ServiceWorkers, routes};
 use spook_net::policies::Space;
@@ -64,6 +65,10 @@ impl Lifecycle {
             ];
             let checked = own.checked.and_then(|checked| checked.duration_since(SystemTime::UNIX_EPOCH).ok());
             others.extend(checked.map(|checked| ("checked".to_owned(), checked.as_secs().to_string())));
+            for wanted in &own.cookies {
+                others.push(("cookiesFor".to_owned(), wanted.url.to_string()));
+                others.extend(wanted.name.clone().map(|name| ("cookiesNamed".to_owned(), name)));
+            }
             let workers = [(own.active, true), (own.waiting, false)];
             let workers = workers.into_iter().filter_map(|(worker, is_active)| {
                 let own = self.workers.get(&worker?)?;
@@ -98,6 +103,16 @@ impl Lifecycle {
         let id = self.id();
         let mut registration = Registration::new(key.to_owned(), scope, via_cache.unwrap_or_default());
         (registration.preload, registration.checked) = (preload, checked);
+        for (name, value) in &own.others {
+            match (name.as_str(), registration.cookies.last_mut()) {
+                ("cookiesFor", _) => {
+                    let url = Url::parse(value).ok()?;
+                    registration.cookies.push(Subscription { name: None, url });
+                }
+                ("cookiesNamed", Some(last)) => last.name = Some(value.clone()),
+                _ => {}
+            }
+        }
         for own in own.workers {
             let url = Url::parse(&own.url).ok()?;
             let script = Script {
@@ -151,6 +166,9 @@ mod tests {
             ("preloadHeader", "own"),
             ("preloads", "true"),
             ("checked", "1700000000"),
+            ("cookiesFor", "https://a.example/"),
+            ("cookiesFor", "https://a.example/b"),
+            ("cookiesNamed", "c"),
         ];
         let mut active = worker("old.js", true);
         let route = [("source", "network"), ("all", "1"), ("method", "GET")];

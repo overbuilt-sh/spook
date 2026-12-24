@@ -4,6 +4,7 @@
 //!
 //! <https://w3c.github.io/ServiceWorker/#algorithms>
 
+use super::cookies::Subscription;
 use super::routes::Route;
 use spook_storage::Answer;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -98,6 +99,8 @@ pub struct Registration {
     pub scope: Url,
     pub via_cache: ViaCache,
     pub preload: NavigationPreload,
+    /// Which cookies it wants to hear of.
+    pub cookies: Vec<Subscription>,
     /// When the server was last asked for its script.
     pub checked: Option<SystemTime>,
     pub installing: Option<u64>,
@@ -109,7 +112,19 @@ impl Registration {
     pub fn new(key: String, scope: Url, via_cache: ViaCache) -> Self {
         let preload = NavigationPreload::default();
         let (installing, waiting, active) = (None, None, None);
-        Self { version: 0, key, scope, via_cache, preload, checked: None, installing, waiting, active }
+        let cookies = Vec::new();
+        Self {
+            version: 0,
+            key,
+            scope,
+            via_cache,
+            preload,
+            cookies,
+            checked: None,
+            installing,
+            waiting,
+            active,
+        }
     }
 
     fn newest(&self) -> Option<u64> {

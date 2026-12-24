@@ -1,13 +1,15 @@
 //! What pages have: `navigator.serviceWorker`, registrations and workers.
 
 use super::lifecycle::{Failure, News, Snapshot, State as Stage, Task, ViaCache, WorkerInfo};
-use super::{ClientKind, Reach, Reserved, ServiceWorkers, Setting, Settled, Source, control, preload};
+use super::{
+    ClientKind, Reach, Reserved, ServiceWorkers, Setting, Settled, Source, control, cookies, preload,
+};
 use crate::dom::events;
 use crate::fetch::body;
 use crate::html::messaging::{self, Message};
 use crate::html::{focus, location, navigable, trusted_types};
 use crate::jobs;
-use crate::webidl::Member::{self, Async, AsyncGet, Attr, Get, Handler, Method, Secure};
+use crate::webidl::Member::{self, Async, AsyncGet, Attr, Get, Handler, Method, Secure, WithServiceWorkers};
 use crate::webidl::{Cx, Interface, State, interface};
 use crate::window::Window;
 use crate::world::World;
@@ -61,7 +63,7 @@ pub struct Registration {
     pub id: u64,
     /// Of what it knows.
     version: Cell<u64>,
-    scope: Url,
+    pub scope: Url,
     via_cache: Cell<ViaCache>,
     workers: RefCell<[Option<WorkerInfo>; 3]>,
 }
@@ -528,6 +530,7 @@ pub const REGISTRATION: Interface =
             schedule(cx, scope, Task::Unregister)
         }),
         Get("navigationPreload", |cx| cx.cached("navigationPreload", preload::manager)),
+        WithServiceWorkers(&Get("cookies", |cx| cx.cached("cookies", cookies::manager))),
         Handler("onupdatefound"),
     ]);
 

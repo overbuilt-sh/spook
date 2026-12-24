@@ -212,7 +212,7 @@ impl Embedder for Host {
 
     /// Only documents see them, and service workers.
     fn cookies(&self) -> Arc<Cookies> {
-        Arc::default()
+        if self.service.is_some() { self.loader.client().cookies } else { Arc::default() }
     }
 
     fn stores(&self) -> Arc<Stores> {

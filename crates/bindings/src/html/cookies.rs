@@ -3,13 +3,13 @@
 //! Which cookies a page has is decided in `spook_net`, with where it is.
 
 use crate::dom::events::{self, Event};
-use crate::webidl::Member::{Async, Attr, Field, Get, Handler};
+use crate::webidl::Member::{Async, Attr, Field, Get, Handler, InWindows};
 use crate::webidl::{self, Cx, Interface, Member, State, interface};
 use crate::window::Window;
 use crate::world::World;
 use spook_dom::NodeId;
 use spook_js::{JsResult, ObjectId, Value, Vm};
-use spook_net::{Access, Cookie, Cookies, Url, default_path};
+use spook_net::{Access, Change, Cookie, Cookies, Url, default_path};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -81,6 +81,10 @@ pub fn store(cx: &mut Cx) -> JsResult {
         // It ends with the page and with the object.
         let (post, realm, called) = (cx.world.post.clone(), window.realm, Arc::downgrade(&is_called));
         let object = cx.create("CookieStore", Store { seen: Cell::new(seen), is_called })?;
+        if cx.world.is_worker() {
+            // These hear of changes in another way.
+            return Ok(object);
+        }
         cookies.watch(move || {
             let Some(called) = called.upgrade().filter(|_| !post.is_stopped()) else { return false };
             if !called.swap(true, Ordering::Relaxed) {
@@ -111,18 +115,23 @@ fn tell(world: &Rc<World>, vm: &mut Vm, realm: u32) {
     let (_, url, access) = of_window(&window);
     for change in changes.into_iter().filter(|change| access.sees(&change.cookie, &url)) {
         world.queue_for(Some(&window), vec![object], move |cx, values| {
-            let item = Item { name: change.cookie.name, value: change.cookie.value };
-            let (mut changed, mut deleted) = (Vec::new(), Vec::new());
-            if change.is_removal {
-                deleted.push(item.make(cx, false));
-            } else {
-                changed.push(item.make(cx, true));
-            }
-            let lists = [("changed", frozen(cx, changed)), ("deleted", frozen(cx, deleted))];
+            let lists = lists(cx, change);
             let event = events::create(cx, "CookieChangeEvent", "change", [false; 3], &lists);
             events::dispatch(cx, values[0], event);
         });
     }
+}
+
+/// <https://cookiestore.spec.whatwg.org/#prepare-lists>
+pub fn lists(cx: &mut Cx, change: Change) -> [(&'static str, Value); 2] {
+    let item = Item { name: change.cookie.name, value: change.cookie.value };
+    let (mut changed, mut deleted) = (Vec::new(), Vec::new());
+    if change.is_removal {
+        deleted.push(item.make(cx, false));
+    } else {
+        changed.push(item.make(cx, true));
+    }
+    [("changed", frozen(cx, changed)), ("deleted", frozen(cx, deleted))]
 }
 
 struct Item {
@@ -359,22 +368,23 @@ fn delete(cx: &mut Cx) -> JsResult {
     Draft { name, value, domain, path, max_age: Some(0.0), same_site, is_partitioned }.set(cx)
 }
 
-pub const COOKIE_STORE: Interface = interface("CookieStore").extends("EventTarget").secure().members(&[
-    Async("get", 0, |cx| {
-        let found = query(cx, true)?.into_iter().next();
-        settle(cx, move |cx| found.map_or(Value::Null, |item| item.make(cx, true)))
-    }),
-    Async("getAll", 0, |cx| {
-        let found = query(cx, false)?;
-        settle(cx, move |cx| {
-            let items = found.iter().map(|item| item.make(cx, true)).collect();
-            cx.vm.new_array(items).into()
-        })
-    }),
-    Async("set", 1, set),
-    Async("delete", 1, delete),
-    Handler("onchange"),
-]);
+pub const COOKIE_STORE: Interface =
+    interface("CookieStore").with_service_workers().extends("EventTarget").secure().members(&[
+        Async("get", 0, |cx| {
+            let found = query(cx, true)?.into_iter().next();
+            settle(cx, move |cx| found.map_or(Value::Null, |item| item.make(cx, true)))
+        }),
+        Async("getAll", 0, |cx| {
+            let found = query(cx, false)?;
+            settle(cx, move |cx| {
+                let items = found.iter().map(|item| item.make(cx, true)).collect();
+                cx.vm.new_array(items).into()
+            })
+        }),
+        Async("set", 1, set),
+        Async("delete", 1, delete),
+        InWindows(&Handler("onchange")),
+    ]);
 
-/// `window.cookieStore`
+/// `cookieStore` of windows and service workers
 pub const STORE: Member = Get("cookieStore", store);

@@ -77,6 +77,13 @@ origin makes a new identifier, so that nobody can follow it. Its controller is c
 - Clearing the data of a site ends its workers at once and makes them redundant, also with `Clear-Site-Data`.
 - Registrations and scripts count for the total of the site.
 
+## Cookies
+
+A worker reads and sets cookies as a page at the address of its script could, so never those with `HttpOnly`. It hears of
+changes only for what its registration subscribed to, and only of cookies that a script at both the scope and the
+subscribed address could read. Subscriptions are stored with the registration. As workers need a page to know how to load
+things, a site that was not opened since the browser started hears of nothing.
+
 ## When the browser starts again
 
 Each storage key has one file with its registrations and all scripts, which `crates/storage` writes as a whole whenever
@@ -92,4 +99,4 @@ waiting takes over then, as no page can have the old one anymore.
 2. Fetch events for what pages load, then for navigations and workers.
 3. Navigation preload, which asks the server for a page while its worker starts, and storage across restarts. Then
    static routes. All of this is done.
-4. `CookieStoreManager`. Push messages and notifications need decisions of their own.
+4. Changes of cookies. Push messages and notifications need decisions of their own.

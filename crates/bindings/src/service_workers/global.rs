@@ -7,6 +7,7 @@ use crate::dom::events;
 use crate::embedder::{CacheMode, Destination, Request, Response};
 use crate::fetch::body;
 use crate::fetch::response::{answer, from_answer};
+use crate::html::cookies;
 use crate::html::messaging::{self, Message};
 use crate::jobs;
 use crate::post::Letter;
@@ -530,6 +531,8 @@ pub const SCOPE: Interface =
             tell(());
             Ok(promise)
         }),
+        cookies::STORE,
+        Handler("oncookiechange"),
         Handler("oninstall"),
         Handler("onactivate"),
         Handler("onfetch"),

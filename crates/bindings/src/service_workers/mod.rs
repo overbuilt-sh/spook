@@ -5,6 +5,7 @@
 
 mod container;
 mod control;
+mod cookies;
 mod fetch;
 mod global;
 mod lifecycle;
@@ -17,6 +18,7 @@ pub use container::{
     CONTAINER, NAVIGATOR, REGISTRATION, SERVICE_WORKER, Services, enter, focus_moved, start,
 };
 pub use control::{Reserved, reserve, sign};
+pub use cookies::{EVENT as COOKIE_EVENT, MANAGER as COOKIE_MANAGER};
 pub use fetch::FETCH_EVENT;
 pub use global::{
     CLIENT, CLIENTS, EXTENDABLE_EVENT, EXTENDABLE_MESSAGE_EVENT, INSTALL_EVENT, Made, SCOPE, Service,
@@ -52,6 +54,7 @@ pub struct ServiceWorkers {
     inside: Mutex<Inside>,
     /// Where they are when the browser is closed.
     stores: Arc<Stores>,
+    cookies: cookies::Watch,
     pub(crate) shared: Shared,
 }
 
@@ -447,6 +450,7 @@ impl ServiceWorkers {
                 inside.navigated(before, Some(id));
             }
             inside.life.wake(&key);
+            self.watch_cookies(inside);
             let id = id.to_owned();
             let worker = match maker {
                 Some(maker) => inside.life.enter_like(id, key, address, &maker),
@@ -634,7 +638,7 @@ impl ServiceWorkers {
     /// What all workers wait for.
     pub fn rest(&self) -> Rest {
         let inside = self.inside();
-        if !inside.tickets.is_empty() || inside.life.has_jobs() {
+        if !inside.tickets.is_empty() || inside.life.has_jobs() || self.cookies.has_news() {
             return Rest::Never;
         }
         let updates = inside.updating.values().map(|due| Rest::Until(*due));

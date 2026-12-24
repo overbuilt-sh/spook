@@ -58,6 +58,8 @@ pub enum Member {
     InDedicatedWorkers(&'static Member),
     /// A member that service workers do not have.
     Lasting(&'static Member),
+    /// A member that windows and service workers have, but no other workers.
+    WithServiceWorkers(&'static Member),
     /// A member that only secure contexts have.
     Secure(&'static Member),
 }
@@ -73,6 +75,9 @@ impl Member {
                 inside.unwrap(scope, is_secure).filter(|_| scope == "DedicatedWorkerGlobalScope")
             }
             Self::Lasting(inside) => inside.unwrap(scope, is_secure).filter(|_| scope != SERVICE),
+            Self::WithServiceWorkers(inside) => {
+                inside.unwrap(scope, is_secure).filter(|_| matches!(scope, "Window" | SERVICE))
+            }
             Self::Secure(inside) => inside.unwrap(scope, is_secure).filter(|_| is_secure),
             member => Some(member),
         }
@@ -158,6 +163,8 @@ pub enum Exposed {
     Itself,
     /// Everywhere but in service workers.
     Lasting,
+    /// Windows and service workers.
+    WithServiceWorkers,
     /// In workers that are no service workers.
     LastingWorker,
     Everywhere,
@@ -215,6 +222,11 @@ impl Interface {
     /// Everywhere but in service workers.
     pub const fn lasting(self) -> Self {
         Self { exposed: Exposed::Lasting, ..self }
+    }
+
+    /// In windows and service workers.
+    pub const fn with_service_workers(self) -> Self {
+        Self { exposed: Exposed::WithServiceWorkers, ..self }
     }
 
     /// In workers that are no service workers.
@@ -443,6 +455,7 @@ pub fn install(
             Exposed::Worker => scope == "Window",
             Exposed::DedicatedWorker => scope != "DedicatedWorkerGlobalScope",
             Exposed::Lasting => scope == SERVICE,
+            Exposed::WithServiceWorkers => !matches!(scope, "Window" | SERVICE),
             Exposed::LastingWorker => matches!(scope, "Window" | SERVICE),
             Exposed::Itself => scope != interface.name,
             Exposed::Within(name) => scope != name,
@@ -632,7 +645,11 @@ fn install_member(
             iterate_with(vm, target, "entries");
         }
         // Unwrapped before.
-        Member::InWindows(_) | Member::InDedicatedWorkers(_) | Member::Lasting(_) | Member::Secure(_) => {}
+        Member::InWindows(_)
+        | Member::InDedicatedWorkers(_)
+        | Member::Lasting(_)
+        | Member::WithServiceWorkers(_)
+        | Member::Secure(_) => {}
         Member::Iterable(pairs) | Member::SetLike(pairs) => {
             install_iterable(vm, id, target, pairs, matches!(member, Member::SetLike(_)));
         }
