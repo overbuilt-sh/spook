@@ -178,7 +178,7 @@ impl Players {
                 Some((_, source)) => source.is_busy(),
                 None => media.network.get() == LOADING && media.ready.get() < Ready::Current,
             };
-            if is_loading || media.is_seeking.get() {
+            if is_loading || media.is_seeking.get() || media.with(Player::is_busy) == Some(true) {
                 Rest::Never
             } else if media.is_paused.get() {
                 Rest::Forever

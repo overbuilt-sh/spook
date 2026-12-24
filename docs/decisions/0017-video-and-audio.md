@@ -36,17 +36,25 @@ they get right to the last bit:
 | `filmcraft-vp9` 0.9.0 | MIT or Apache-2.0 | none | 5.0 ms | 12.9 ms | 8.3 ms | 311 |
 | `fabric_vp9` 0.1.3 | MIT or Apache-2.0 | none | 11.9 ms | 25.4 ms | | 311 |
 
-A picture is due every 16.7 ms. This was measured on a server with an AMD EPYC, on one core, while nothing else ran. The
+A picture is due every 16.7 ms at 60 a second. This was measured on a server with an AMD EPYC, on one core, while nothing else ran. The
 one film that all of them miss may be our own mistake in taking it out of its file.
 
 We take `rusty_vp9`. Those without unsafe code are too slow for 1080p60, or have little left on slower computers.
 `vp9dec` was written without looking at others, has limits of its own and would be the safer one, but is fast only with
-AVX2, which no computer with ARM has. `rusty_vp9` has code for ARM at least for moving blocks. **How fast it is on ARM is
-not measured yet.** libvpx is not needed: it takes about as long, and is C.
+AVX2, which no computer with ARM has. `rusty_vp9` has code for ARM at least for moving blocks. libvpx is not needed: it is up to twice as fast, but C.
+
+On a Mac with ARM that was busy with other things, `rusty_vp9` takes 6.4 ms a frame at 1080p and 3.1 ms at 720p, and
+gets the same pictures. The slowest frame took 30 ms, which the 4 pictures that wait make up for. With such frames, none
+came too late in 1080p60, even after 40 jumps and on half a processor. Two things are slow:
+
+- **Jumps** decode everything since the last frame that needs no other. That can be 4 seconds of film, and then takes a second.
+- **4K60** needs about 4 times as long as 1080p60, so 26 ms a frame on that Mac. It needs a thread for each column of
+  tiles, which films of that size have at least 4 of, and NEON for the transforms and the loop filter.
 
 - **What it is made of:** no dependencies, build scripts or macros, and the published source is that of its repository. Parts of it
   follow libvpx, but it does not come with its licence, so [we add that](../../crates/media/NOTICE.md).
-- **Fuzzing** with the address sanitizer found no access outside of memory so far. It found additions that overflow in
+- **Fuzzing** with the address sanitizer found no access outside of memory in any of them. A few bytes could make
+  `lewton` take gigabytes for the code books of Vorbis, so we look at their sizes first. It found additions that overflow in
   the inverse transform with broken films, which wrap in a release build, as in C.
 - **Limits:** no pictures larger than 4096x2304, which is checked for every frame before the decoder sees it. A film fails if
   a frame takes longer than 5 seconds. Files stop loading after 150 MB, so longer ones only play their start for now.

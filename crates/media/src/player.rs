@@ -186,6 +186,10 @@ struct State {
     /// Counts what threads have to look at.
     version: u64,
     inbox: VecDeque<Input>,
+    /// Whether something that came is looked at.
+    is_reading: bool,
+    /// Whether there is what the picture for where it is can be made of.
+    awaits_picture: bool,
     /// The sources, and whether it is known what they have.
     sources: BTreeMap<usize, bool>,
     pictures: Option<Lane>,
@@ -572,6 +576,12 @@ impl Player {
         ranges.reduce(|a, b| both(&a, &b)).unwrap_or_default()
     }
 
+    /// Whether it will have something to tell soon, even if it does not play.
+    pub fn is_busy(&self) -> bool {
+        let state = lock(&self.shared.state);
+        !state.has_failed && (!state.inbox.is_empty() || state.is_reading || state.awaits_picture)
+    }
+
     /// How many bytes it keeps.
     pub fn bytes(&self) -> usize {
         let state = lock(&self.shared.state);
@@ -694,7 +704,9 @@ impl Main {
                 if state.is_gone {
                     return;
                 }
-                (state.version, state.inbox.pop_front())
+                let input = state.inbox.pop_front();
+                state.is_reading |= input.is_some();
+                (state.version, input)
             };
             let is_busy = input.is_some();
             if let Some(input) = input {
@@ -704,6 +716,10 @@ impl Main {
                 self.shared.fail(Failure::Decode(error));
             }
             let longest = self.look();
+            // What it led to is told by now, unless there is more since then.
+            let mut state = lock(&self.shared.state);
+            state.is_reading &= state.version != version;
+            drop(state);
             if !is_busy {
                 self.shared.wait(version, longest);
             }
@@ -883,7 +899,9 @@ impl Main {
         }
         // Scripts find the first picture there once what they added is done. That
         // takes a moment, but never long.
-        let is_first = until.is_some() && !has_picture && !state.had_picture;
+        let awaits_picture = until.is_some() && !has_picture;
+        state.is_reading |= std::mem::replace(&mut state.awaits_picture, awaits_picture);
+        let is_first = awaits_picture && !state.had_picture;
         let is_waiting = |since: Instant| is_first && now.saturating_duration_since(since) < FIRST;
         news.extend(
             self.done.extract_if(.., |(_, since)| !is_waiting(*since)).map(|(done, _)| News::Done(done)),
@@ -1190,6 +1208,7 @@ impl Seeing {
             let is_right = jumps == Some(state.jumps);
             if is_right {
                 (state.has_picture, state.had_picture) = (true, true);
+                state.is_reading = true;
                 let mut shown = lock(&self.shared.shown);
                 (shown.now, shown.size) = (Some(picture), Some(size));
             }
