@@ -348,6 +348,27 @@ mod tests {
         }
     }
 
+    /// What a group looks like is kept, but not if something in it moves.
+    #[test]
+    fn kept_pictures_do_not_hold_what_moves() {
+        let mut page = open(
+            "<style>@keyframes go { 50% { transform: translate(25px, 12px) } }
+            .around { margin: 8px; filter: drop-shadow(5px 5px 2px blue) } #t { animation: go 1s infinite }</style>
+            <div class=around><div id=t></div></div>",
+        );
+        let (mut scene, _) = show(&mut page, 400);
+        assert_eq!(scene.tracks.len(), 1);
+        let (start, mut keeping) = (scene.tracks[0].start, page.rasterizer().for_frames());
+        for step in 0..12 {
+            scene.play(start + Duration::from_millis(step * 47));
+            let mut pixels = vec![0; 60 * 60 * 4];
+            assert!(keeping.draw(&scene, &mut pixels, 60, 60, 1.0));
+            let once = draw(&mut page, &scene);
+            let most = pixels.iter().zip(&once).map(|(one, other)| one.abs_diff(*other)).max();
+            assert!(most <= Some(16), "step {step}: {most:?}");
+        }
+    }
+
     #[test]
     fn scripts_see_the_time_of_what_shows() {
         let mut page = open("<script></script><div id=t class=pulse></div>");
