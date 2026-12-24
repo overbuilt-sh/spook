@@ -28,7 +28,10 @@ use crate::timing::{Stage, measure};
 use crate::vector::{Instances, Kind, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
-    Alignment, Behavior, BlobLoader, ChoiceRequest, Connect, Dialog, Embedder, FileRequest, FontState, LiveRange, Loader, Navigation, NewTab, Picture as PictureState, PictureSource, Pixels, Point, Post, Rect, Region, Request, Response, ScriptSheet, Scrolling, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab, Tell, TextPlace, TextStep, TextUnit,
+    Alignment, Behavior, BlobLoader, ChoiceRequest, Connect, Dialog, Embedder, FileRequest, FontState,
+    LiveRange, Loader, Navigation, NewTab, Picture as PictureState, PictureSource, Pixels, Point, Post, Rect,
+    Region, Request, Response, ScriptSheet, Scrolling, ServiceWorkers, SessionAreas, SharedSurface, Side,
+    StorageArea, SvgLetter, Tab, Tell, TextPlace, TextStep, TextUnit,
 };
 use spook_css::font::FontFace;
 use spook_css::link;
@@ -2180,7 +2183,7 @@ impl Embedder for View {
         let laid = self.laid();
         if let Some((_, link)) = self.text_rect(&laid, at) {
             let rect = || self.text_rect(&laid, at).map_or(Rect::default(), |(rect, _)| rect);
-            self.bring(link, &rect, Edges::all(4.0), [Alignment::Nearest; 2]);
+            self.bring(link, &rect, Edges::all(4.0), [Alignment::Nearest; 2], Behavior::Instant);
         }
     }
 

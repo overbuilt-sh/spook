@@ -87,8 +87,28 @@ What a header with `backdrop-filter: blur()` lies on changes with every step, so
 We do not keep the part of a blur that only moved, nor blur only some rows: headers are rarely much higher than the
 blur reaches, so nearly all of it is new each time.
 
+## Scrolling that takes a moment
+
+Keys, `scroll-behavior` and scripts that ask for it scroll bit by bit (`engine/src/glide.rs`). It moves like something
+on a spring that never swings past its end. Another key gives it another end but keeps its speed, so a key that is
+held down moves the page evenly. If the system asks for less movement, all of this happens at once, and pages can see
+that in `prefers-reduced-motion`. Pages without a window scroll at once for keys.
+
+## Where scrolling ends
+
+The tree of what moves also knows the boxes with `scroll-snap-align` (`engine/src/snaps.rs`). Scripts and keys go to the
+right place directly. The wheel can go anywhere, and what it scrolled glides to a place once it rests. After a layout,
+a box stays with what it was at. If that was several things, the one with the focus counts first.
+
+If nothing snaps, `engine/src/anchor.rs` finds what is seen first in the old layout, and scrolls by as much as that has
+moved in the new one. It does nothing at the start of a page, or if the style of the box or of one around it asked for
+the change.
+
 ## Known gaps
 
-`scroll-behavior`, scroll snapping and `overflow-anchor` do nothing, so `CSS.supports` denies them. Text areas follow
-the caret but not the wheel. Pages in vertical text do not scroll to the left. Grids in
-vertical text do not scroll to tracks that nothing is in.
+- A wheel with notches scrolls at once.
+- `scroll-snap-stop` does not hold the wheel. Boxes that only scroll in one direction do not pass places for the other
+  one on. Changes of `scroll-snap-align` move the page at once, even with `scroll-behavior: smooth`.
+- Only boxes of elements are anchors, not lines of text.
+- Text areas follow the caret but not the wheel. Pages in vertical text do not scroll to the left. Grids in vertical
+  text do not scroll to tracks that nothing is in.
