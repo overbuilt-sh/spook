@@ -323,8 +323,13 @@ fn tile_size(size: &BackgroundSize<LengthPercentage>, natural: Natural, area: [f
     }
 }
 
+/// How large a picture is that goes into an area of this size.
+pub fn natural_area(natural: Natural, area: [f32; 2]) -> [f32; 2] {
+    tile_size(&BackgroundSize::Sizes([None, None]), natural, area)
+}
+
 /// Works out where a gradient goes in a box of this size.
-fn resolve(gradient: &image::Gradient<LengthPercentage>, [width, height]: [f32; 2]) -> Option<Gradient> {
+pub fn resolve(gradient: &image::Gradient<LengthPercentage>, [width, height]: [f32; 2]) -> Option<Gradient> {
     let point = |at: &[LengthPercentage; 2]| [at[0].resolve(width), at[1].resolve(height)];
     // The length that positions are measured along.
     let (line, length) = match &gradient.shape {
