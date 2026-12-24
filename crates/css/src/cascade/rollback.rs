@@ -12,12 +12,14 @@ pub(crate) struct Cascaded<'a, 'b> {
     pub declarations: &'b [&'a Declaration],
     /// Those without one are stronger than all others.
     pub keys: &'b [(Key, &'a Declaration)],
+    /// What units such as `cqw` are parts of, if not of the window.
+    pub containers: Option<&'b dyn Fn() -> [f32; 2]>,
 }
 
 impl<'a, 'b> From<&'b [&'a Declaration]> for Cascaded<'a, 'b> {
     /// For declarations that all come from one place.
     fn from(declarations: &'b [&'a Declaration]) -> Self {
-        Self { declarations, keys: &[] }
+        Self { declarations, keys: &[], containers: None }
     }
 }
 

@@ -1,10 +1,12 @@
 mod condition;
+mod container;
 mod import;
 mod media;
 mod parser;
 mod tokenizer;
 
 pub(crate) use condition::eat_word;
+pub use container::{Container, ContainerQueries};
 pub use import::{Import, imports};
 pub use media::MediaQueryList;
 pub(crate) use parser::{

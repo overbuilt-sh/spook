@@ -88,7 +88,7 @@ impl StyleEngine {
         let size = pick(&|page| page.size.as_ref().map(|(_, important)| *important));
         let size = match size.and_then(|page| page.size.as_ref()).map(|(size, _)| size) {
             Some(PageSize::Lengths(width, height)) => [width.clone(), height.clone()]
-                .map(|side| style.length_in_page(&side, root.font_size, viewport, units)),
+                .map(|side| style.own_length(&side, root.font_size, viewport, units, None)),
             Some(&PageSize::Paper(size, is_wide)) => {
                 let [width, height] = size.unwrap_or(paper);
                 match is_wide {
