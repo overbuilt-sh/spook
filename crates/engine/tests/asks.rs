@@ -1,6 +1,8 @@
 //! What pages want from the user: dialogs, files, and names with passwords.
 
-use spook_engine::{Choice, ChosenFile, Dialog, FileRequest, Key, Modifiers, NodeId, Page, Url};
+use spook_engine::{
+    Choice, ChosenFile, Dialog, FileRequest, Key, Modifiers, NodeId, Page, Url, parse_address,
+};
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -306,4 +308,28 @@ fn options_are_chosen_from_a_list() {
     assert_eq!(press("2", Modifiers { meta: true, ..none }), "bc");
     assert_eq!(press("1", Modifiers { meta: true, ..none }), "c");
     assert_eq!(press("0", none), "a");
+}
+
+#[test]
+fn scripts_copy_text_after_a_click() {
+    let mut page = Page::new(300.0, 200.0);
+    let html = "<style>*{margin:0}</style><p id=p>Some words</p><textarea id=t>a secret</textarea>\
+                <script>said = ''; copy = text => navigator.clipboard.writeText(text)\
+                .then(() => said += 'yes ', error => said += error.name + ' ')</script>";
+    page.load_html(html, parse_address("http://localhost/"));
+    page.wait();
+    page.evaluate("copy('too early')").unwrap();
+    assert_eq!(page.evaluate("document.execCommand('copy')").unwrap(), "false");
+    assert_eq!(page.copied(), None);
+    page.mouse_pressed(200.0, 150.0, 0, Modifiers::default());
+    page.mouse_released(200.0, 150.0, 0, Modifiers::default());
+    page.evaluate("copy('now')").unwrap();
+    assert_eq!(page.copied().as_deref(), Some("now"));
+    assert_eq!(page.evaluate("said").unwrap(), "NotAllowedError yes ");
+    let copy = |page: &mut Page, before: &str| {
+        page.evaluate(&format!("{before}; document.execCommand('copy')")).unwrap();
+        page.copied()
+    };
+    assert_eq!(copy(&mut page, "getSelection().selectAllChildren(p)").as_deref(), Some("Some words"));
+    assert_eq!(copy(&mut page, "t.focus(); t.setSelectionRange(2, 8)").as_deref(), Some("secret"));
 }

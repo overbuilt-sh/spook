@@ -171,6 +171,7 @@ const MAIN: &[&Interface] = &[
     &html::overlays::dialog::DIALOG,
     &html::overlays::close_watcher::CLOSE_WATCHER,
     &html::user_activation::USER_ACTIVATION,
+    &html::clipboard::CLIPBOARD,
     &html::permissions::PERMISSIONS_POLICY,
     &html::elements::DIRECTORY,
     &html::elements::DIV,

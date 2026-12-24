@@ -151,8 +151,14 @@ impl History {
     fn forget_oldest(&mut self) {
         let mut times: Vec<u64> = self.all.values().map(|seen| seen.last).collect();
         times.sort_unstable();
-        let oldest = times[times.len() / 20];
-        self.all.retain(|_, seen| seen.last > oldest);
+        let mut left = times.len() / 20 + 1;
+        let oldest = times[left - 1];
+        // Many can be from the same time.
+        self.all.retain(|_, seen| {
+            let goes = left > 0 && seen.last <= oldest;
+            left -= usize::from(goes);
+            !goes
+        });
     }
 
     /// All that match, the latest first.

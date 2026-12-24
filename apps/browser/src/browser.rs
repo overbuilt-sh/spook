@@ -511,6 +511,8 @@ impl Browser {
                     self.effects.push(Effect::ChooseFiles(id, request));
                 }
             }
+            // Only what the user looks at can put something there.
+            News::Copies(id, text) if self.tabs.active().id == id => self.effects.push(Effect::Copy(text)),
             News::WantsChoice(id, request) if self.tabs.get(id).is_some() => self.open_choices(id, request),
             News::Download(id, download) if self.tabs.get(id).is_some() => self.save_file(id, download),
             News::Found(id, finding) if self.tabs.get(id).is_some() => {

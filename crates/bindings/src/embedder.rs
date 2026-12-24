@@ -244,6 +244,9 @@ pub trait Embedder {
         None
     }
 
+    /// Puts text into the clipboard of the system.
+    fn copy(&self, _text: String) {}
+
     /// Shows the options of a `<select>`.
     fn show_choices(&self, _: ChoiceRequest) {}
 

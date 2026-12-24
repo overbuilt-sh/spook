@@ -495,10 +495,17 @@ pub const DOCUMENT: Interface = interface("Document")
             if command.eq_ignore_ascii_case("insertHTML") && cx.has(2) {
                 trusted_types::argument(cx, Some(node), Kind::Html, 2, "Document execCommand")?;
             }
+            if command.eq_ignore_ascii_case("copy") {
+                let selection = cx.cached("selection", |cx| range::new_selection(cx, node))?;
+                return Ok(crate::html::clipboard::copy_selection(cx, selection).into());
+            }
             Ok(Value::FALSE)
         }),
         Method("queryCommandEnabled", 1, |_| Ok(Value::FALSE)),
-        Method("queryCommandSupported", 1, |_| Ok(Value::FALSE)),
+        Method("queryCommandSupported", 1, |cx| {
+            let command = cx.string(0)?;
+            Ok(command.eq_ignore_ascii_case("copy").into())
+        }),
         Method("elementFromPoint", 2, crate::cssom::view::element_from_point),
         Method("elementsFromPoint", 2, crate::cssom::view::elements_from_point),
         Get("fullscreenElement", |_| Ok(Value::Null)),

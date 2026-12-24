@@ -1452,6 +1452,11 @@ impl Embedder for View {
         }
     }
 
+    fn copy(&self, text: String) {
+        self.tabs.asks.copied.replace(Some(text));
+        self.signal.wake();
+    }
+
     fn show_choices(&self, request: ChoiceRequest) {
         self.tabs.asks.choices.replace(Some(request));
         self.signal.wake();

@@ -201,6 +201,8 @@ pub enum News {
     Asks(TabId, Question),
     /// A control of the page wants files.
     WantsFiles(TabId, FileRequest),
+    /// A script puts text into the clipboard.
+    Copies(TabId, String),
     /// A control of the page wants to show its options.
     WantsChoice(TabId, ChoiceRequest),
     /// A file to save, or why there is none.
@@ -791,9 +793,10 @@ impl Host {
                 if let Some(ChoiceRequest { area, .. }) = &mut choices {
                     *area = area.map(|length| length * tab.zoom);
                 }
-                (opened, blocked, tab.page.wishes(), request, choices, files)
+                (opened, blocked, tab.page.wishes(), request, choices, tab.page.copied(), files)
             });
-            let Some((opened, blocked, wishes, request, choices, files)) = found else { continue };
+            let Some((opened, blocked, wishes, request, choices, copied, files)) = found else { continue };
+            news.extend(copied.map(|text| News::Copies(opener, text)));
             news.extend(choices.map(|request| News::WantsChoice(opener, request)));
             news.extend(request.map(|request| News::WantsFiles(opener, request)));
             news.extend(files.into_iter().map(|file| News::Download(opener, file)));

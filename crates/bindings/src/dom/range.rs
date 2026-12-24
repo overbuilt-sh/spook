@@ -745,6 +745,13 @@ pub fn new_selection(cx: &mut Cx, document: NodeId) -> JsResult {
     cx.create("Selection", state)
 }
 
+/// The text in a selection, if there is a range in it.
+pub fn selected_text(cx: &Cx, selection: Value) -> Option<String> {
+    let range = cx.state_of::<Selection>(selection)?.range.get();
+    let range = cx.state_of::<RangeState>(range)?;
+    Some(to_text(&cx.world.document.borrow(), &range.live))
+}
+
 fn selected(cx: &mut Cx) -> JsResult<Option<Rc<LiveRange>>> {
     let selection = cx.state::<Selection>()?;
     let range = cx.state_of::<RangeState>(selection.range.get()).map(|r| r.live.clone());

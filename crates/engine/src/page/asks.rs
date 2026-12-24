@@ -22,6 +22,8 @@ pub struct Asks {
     pub saves_files: Cell<bool>,
     pub files: RefCell<Option<FileRequest>>,
     pub choices: RefCell<Option<ChoiceRequest>>,
+    /// Text for the clipboard.
+    pub copied: RefCell<Option<String>>,
     /// Also filled by other threads.
     pub downloads: Arc<Mutex<Vec<Result<Download, String>>>>,
 }
@@ -128,6 +130,11 @@ impl Page {
             give_files(&mut scripts.vm, &scripts.world, node, files);
             self.after_scripts();
         }
+    }
+
+    /// What a script put into the clipboard since the last call.
+    pub fn copied(&mut self) -> Option<String> {
+        self.tabs.asks.copied.take()
     }
 
     /// The `<select>` that wants its options to be shown, once. The answer goes
