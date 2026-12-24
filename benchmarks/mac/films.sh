@@ -17,7 +17,6 @@ cd - > /dev/null
 export FILES="$work/aac.m4a $work/he.m4a $work/he2.m4a $work/h264-720.mp4 $work/h264-1080.mp4"
 cargo test --release --locked -p spook-media -- --include-ignored --nocapture --test-threads=1 > "$OUT/tests.txt" 2>&1
 echo "tests: $?"; grep -E "RESULT|FAILED|panicked|left:|right:|test result|^error|SIG" "$OUT/tests.txt" | cut -c1-400 | head -40
-base64 -i "$work/he2.m4a" | head -c 0
 cat > "$work/index.html" <<'H'
 <!DOCTYPE html><title>film</title><style>body{margin:0}video{width:100vw;height:100vh}</style><video></video><script>
 const film = document.querySelector("video"), start = performance.now(), name = location.search.slice(1);
@@ -54,17 +53,20 @@ for kind in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
 S
 swiftc -O -o "$work/click" "$work/click.swift"
 python3 -u -m http.server 8124 --bind 127.0.0.1 --directory "$work" 2> "$work/server.log" &
-numbers() { awk -v kind="$1" '$2 == kind {print $3}' "$work/trace" | sort -n | awk -v kind="$1" '{all[NR] = $1} END {if (NR) print "  " kind ": " NR " times, ms median " all[int((NR + 1) / 2)] ", 95% " all[int(NR * 0.95)] ", most " all[NR]}'; }
-for name in vp9-720.webm h264-720.mp4 h264-1080.mp4 stream.mp4; do
+numbers() { awk -v kind="$1" '$2 == kind {print $3}' "$work/trace" | sort -n | awk -v kind="$1" '{all[NR] = $1} END {if (NR) print kind ": " NR " times, ms median " all[int((NR + 1) / 2)] ", 95% " all[int(NR * 0.95)] ", most " all[NR]}'; }
+grep -E "Resolution|Refresh|Chipset" "$OUT/mac.txt"
+for name in stream.mp4 vp9-720.webm h264-720.mp4 h264-1080.mp4 stream.mp4; do
     : > "$work/server.log"
     SPOOK_TRACE=$work/trace SPOOK_PROFILE=$work/profile-$name "$app" "http://127.0.0.1:8124/?$name" 2> "$work/err" &
     sleep 9; "$work/click"; sleep 24
-    echo "== $name, processor and memory: $(ps -o %cpu=,rss= -p "$(pgrep -x spook-browser | head -1)"), load $(sysctl -n vm.loadavg)"
+    echo "FOUND == $name, processor and memory: $(ps -o %cpu=,rss= -p "$(pgrep -x spook-browser | head -1)"), load $(sysctl -n vm.loadavg)"
     killall spook-browser; wait $! 2> /dev/null; sleep 2
     python3 -c 'import re, sys, urllib.parse
 for line in open(sys.argv[1]):
-    if "/tell" in line: print("  page:", urllib.parse.unquote(re.search(r"/tell\?(\S*)", line)[1]))' "$work/server.log"
+    if "/tell" in line: print("page:", urllib.parse.unquote(re.search(r"/tell\?(\S*)", line)[1]))' "$work/server.log"
     grep FILM "$work/err"; grep -v FILM "$work/err" | head -5
     grep " card" "$work/trace" | head -1 | cut -d" " -f2-; numbers draw; numbers presented; numbers window
+    awk '$2 == "window" { if (last) print "x gap", ($1 - last); last = $1 }' "$work/trace" > "$work/gaps"; head -2 "$work/trace"
+    cp "$work/trace" "$work/old"; cp "$work/gaps" "$work/trace"; numbers gap
 done
 exit 0
