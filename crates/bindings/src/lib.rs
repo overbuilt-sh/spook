@@ -49,6 +49,7 @@ pub use html::choices::{Choice, ChoiceRequest, pick as pick_choice};
 pub use html::clipboard::Tell;
 pub use html::feed::{Feed, Input};
 pub use html::files::{ChosenFile, FileRequest, give as give_files};
+pub use html::filled::{Filled, Spot, fill_in, filled};
 pub use html::focus::takes_focus;
 pub use html::forms::{labeled as labeled_control, value as control_value};
 pub use html::geolocation::{NoPlace, Place, Seeker};

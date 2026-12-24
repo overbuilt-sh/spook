@@ -1,6 +1,7 @@
 mod asks;
 mod find;
 mod host;
+mod kept;
 mod print;
 mod tabs;
 
@@ -8,6 +9,7 @@ pub use accessible::ReadFrom;
 pub use asks::{Asker, NoticeOrder, Permits, SignIn, realm};
 pub use find::Finding;
 pub use host::{Context, Failure, FailureKind, Picture, Visit};
+use kept::{Remains, Shelf};
 use print::Printing;
 pub use tabs::{Tabs, Wish};
 
@@ -38,6 +40,7 @@ use spook_media::Mixer;
 use spook_net::policies::{Destination, Policies};
 use spook_net::{CacheMode, Cookie, Mode, Request, Revisit, Url, registrable};
 use spook_text::Fonts;
+use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -45,8 +48,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-/// Documents kept for going back and forward without loading them again.
-const MAX_KEPT: usize = 8;
 /// Time between two frames of an animation.
 const FRAME: Duration = Duration::from_millis(16);
 /// How long scripts may go on before the host gets its turn.
@@ -97,8 +98,8 @@ pub struct Page {
     selecting: Option<Selecting>,
 
     history: Vec<Entry>,
-    /// Documents that history entries refer to, oldest first.
-    kept: Vec<Shown>,
+    /// Documents that history entries refer to.
+    kept: kept::Place,
     next_id: u64,
     current: usize,
     loading: Option<Navigation>,
@@ -156,6 +157,10 @@ struct Shown {
     /// Where to scroll to as soon as the page is long enough.
     goal: Option<Goal>,
     last_frame: Option<(Instant, Stamp)>,
+    /// What was left of it, if it was here before. Its history entries have the same.
+    remains: Rc<RefCell<Remains>>,
+    /// Whether some of that is in its place again.
+    is_filled: bool,
 }
 
 struct Scripts {
@@ -182,7 +187,7 @@ struct Entry {
     scroll: [f32; 2],
     state: Option<State>,
     /// Of the document, once that is gone.
-    title: String,
+    remains: Rc<RefCell<Remains>>,
 }
 
 struct Navigation {
@@ -211,7 +216,7 @@ fn limits() -> Limits {
 impl Page {
     /// Creates an empty page of the given size in CSS pixels.
     pub fn new(width: f32, height: f32) -> Self {
-        Self::with(width, height, Rc::new(Fonts::new()), Rc::default())
+        Self::with(width, height, Rc::new(Fonts::new()), Rc::default(), &Rc::default())
     }
 
     /// Creates a page that keeps cookies and stored data in a directory. Pages
@@ -223,7 +228,7 @@ impl Page {
     /// Creates a page that has cookies, stored data and the network from
     /// somewhere else.
     pub fn with_services(width: f32, height: f32, services: Services) -> Self {
-        Self::with(width, height, Rc::new(Fonts::new()), Rc::new(Session::new(services)))
+        Self::with(width, height, Rc::new(Fonts::new()), Rc::new(Session::new(services)), &Rc::default())
     }
 
     /// Whether what sites store now will be there after a restart. It will not
@@ -245,8 +250,8 @@ impl Page {
         self.session.services.browser.finish();
     }
 
-    fn with(width: f32, height: f32, fonts: Rc<Fonts>, session: Rc<Session>) -> Self {
-        Self::for_tab(Viewport::screen(width, height), fonts, session, Rc::default(), Rc::default())
+    fn with(width: f32, height: f32, fonts: Rc<Fonts>, session: Rc<Session>, shelf: &Rc<Shelf>) -> Self {
+        Self::for_tab(Viewport::screen(width, height), fonts, session, Rc::default(), Rc::default(), shelf)
     }
 
     fn for_tab(
@@ -255,6 +260,7 @@ impl Page {
         session: Rc<Session>,
         storage: Rc<SessionAreas>,
         tabs: Rc<Tabs>,
+        shelf: &Rc<Shelf>,
     ) -> Self {
         let signal = Arc::<Signal>::default();
         session.tabs.borrow_mut().push(Rc::downgrade(&storage));
@@ -297,7 +303,7 @@ impl Page {
             is_selecting: false,
             selecting: None,
             history: Vec::new(),
-            kept: Vec::new(),
+            kept: shelf.place(),
             next_id: 1,
             current: 0,
             loading: None,
@@ -311,7 +317,8 @@ impl Page {
     /// stored data.
     pub fn sibling(&self) -> Self {
         let Viewport { width, height, .. } = self.viewport;
-        let mut page = Self::with(width, height, self.fonts.clone(), self.session.clone());
+        let mut page =
+            Self::with(width, height, self.fonts.clone(), self.session.clone(), &self.kept.shelf());
         page.inherit(self);
         if self.tabs.is_on.get() {
             page.set_opens_tabs(true);
@@ -335,7 +342,7 @@ impl Page {
         let session = Session::new(services);
         session.region.replace(self.session.region.borrow().clone());
         session.mixer.replace(self.session.mixer.borrow().clone());
-        let mut page = Self::with(width, height, self.fonts.clone(), Rc::new(session));
+        let mut page = Self::with(width, height, self.fonts.clone(), Rc::new(session), &self.kept.shelf());
         page.inherit(self);
         page
     }
@@ -501,8 +508,8 @@ impl Page {
     fn traverse(&mut self, index: usize) {
         let Entry { url, document, scroll, state, .. } = &self.history[index];
         let (url, document, scroll, state) = (url.clone(), *document, *scroll, state.clone());
-        let kept = self.kept.iter().position(|shown| shown.id == document);
-        if document != self.shown.id && kept.is_none() {
+        let is_kept = self.kept.has(document);
+        if document != self.shown.id && !is_kept {
             // This should look as it did, and not as it does now.
             let request =
                 Request { cache: CacheMode::ForceCache, revisit: Revisit::History, ..navigation_to(url) };
@@ -514,8 +521,7 @@ impl Page {
         self.loading = None;
         self.save_scroll();
         self.current = index;
-        if let Some(kept) = kept {
-            let shown = self.kept.remove(kept);
+        if let Some(shown) = self.kept.take(document) {
             self.tabs.enter(&shown.view.policies(), shown.url.as_ref());
             self.replace(shown);
             self.shown.view.viewport.set(self.viewport);
@@ -526,7 +532,7 @@ impl Page {
         self.shown.view.set_url(url.clone());
         self.shown.update();
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
-            if kept.is_some() {
+            if is_kept {
                 world.post.set_asleep(false);
                 measure(Stage::Script, || shown(vm, world, true));
             }
@@ -577,6 +583,7 @@ impl Page {
         self.shown.view.woken();
         self.shown.view.glide();
         self.session.clear_as_asked();
+        self.kept.shelf().tidy(Instant::now());
         if let Some(navigation) = &self.loading {
             match navigation.result.try_recv() {
                 Ok(found) => {
@@ -744,6 +751,9 @@ impl Page {
             self.shown.view.wake_at(later);
         }
         let is_complete = self.shown.is_complete();
+        if self.shown.wants_filling() && !self.shown.view.is_parsing.get() {
+            self.shown.fill_in(is_complete);
+        }
         if self.previous.is_some() {
             let has_content = !self.shown.view.has_pending_sheets()
                 && !self.shown.view.frame().painting.list.items.is_empty();
@@ -838,17 +848,24 @@ impl Page {
             (_, Some(index)) => {
                 // Entries for other parts of this document now mean the new one.
                 let old = self.history[index].document;
+                // What the user left there is for this one now.
+                self.shown.remains = self.history[index].remains.clone();
                 for entry in self.history.iter_mut().filter(|e| e.document == old) {
                     entry.document = self.shown.id;
                 }
-                self.kept.retain(|shown| shown.id != old);
+                self.kept.retain(|document| document != old);
                 self.current = index;
                 self.shown.goal = Some(Goal::Position(self.history[index].scroll));
             }
             (NavigationKind::Replace, _) if !self.history.is_empty() => {
                 let document = self.shown.id;
-                self.history[self.current] =
-                    Entry { url, document, scroll: [0.0; 2], state: None, title: String::new() };
+                self.history[self.current] = Entry {
+                    url,
+                    document,
+                    scroll: [0.0; 2],
+                    state: None,
+                    remains: self.shown.remains.clone(),
+                };
                 self.forget_unused();
             }
             _ => self.push_history(url, None),
@@ -858,15 +875,15 @@ impl Page {
 
     fn push_history(&mut self, url: Url, state: Option<State>) {
         self.history.truncate(self.current + 1);
-        let (document, title) = (self.shown.id, String::new());
-        self.history.push(Entry { url, document, scroll: [0.0; 2], state, title });
+        let (document, remains) = (self.shown.id, self.shown.remains.clone());
+        self.history.push(Entry { url, document, scroll: [0.0; 2], state, remains });
         self.current = self.history.len() - 1;
         self.forget_unused();
     }
 
     fn forget_unused(&mut self) {
         let history = &self.history;
-        self.kept.retain(|shown| history.iter().any(|entry| entry.document == shown.id));
+        self.kept.retain(|document| history.iter().any(|entry| entry.document == document));
     }
 
     fn update_history(&self) {
@@ -968,12 +985,10 @@ impl Page {
             world.post.set_asleep(true);
             old.view.navigations();
         }
-        if self.history.iter().any(|entry| entry.document == old.id) {
-            if self.kept.len() == MAX_KEPT {
-                let forgotten = self.kept.remove(0);
-                self.remember_title(&forgotten);
-            }
-            self.kept.push(old);
+        if self.history.iter().any(|entry| entry.document == old.id)
+            && let Some(due) = self.kept.put(old)
+        {
+            self.signal.wake_at(due);
         }
     }
 
@@ -1597,6 +1612,8 @@ impl Shown {
             started: Instant::now(),
             goal,
             last_frame: None,
+            remains: Rc::default(),
+            is_filled: false,
         };
         shown.update();
         shown

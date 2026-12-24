@@ -116,6 +116,15 @@ impl Bitmap {
         (level.width(), level.height(), level.pixels().iter().flat_map(color).collect())
     }
 
+    /// How much memory it takes, with its smaller copies.
+    pub fn bytes(&self) -> usize {
+        let halves = self.halves.get().into_iter().flatten().map(|half| half.data().len());
+        let scaled = self.scaled.lock().unwrap_or_else(PoisonError::into_inner);
+        let scaled = scaled.copy.as_ref().map_or(0, |copy| copy.data().len());
+        let unturned = self.unturned.get().filter(|other| !std::ptr::eq(&***other, self));
+        self.full.data().len() + halves.sum::<usize>() + scaled + unturned.map_or(0, |other| other.bytes())
+    }
+
     pub fn width(&self) -> f32 {
         self.full.width() as f32
     }

@@ -1025,6 +1025,18 @@ impl View {
         laid
     }
 
+    /// The boxes in the page that are scrolled, and how far.
+    pub fn scrolled_boxes(&self) -> Vec<(NodeId, [f32; 2])> {
+        let offsets = self.offsets.borrow();
+        offsets.iter().filter(|(_, to)| **to != [0.0; 2]).map(|(node, to)| (*node, *to)).collect()
+    }
+
+    /// How much memory the pictures take, here and in documents inside.
+    pub fn picture_bytes(&self) -> usize {
+        let inside: usize = self.children().iter().map(|child| child.picture_bytes()).sum();
+        inside + self.images.borrow().bytes()
+    }
+
     /// Puts the boxes away while the page has others for a moment.
     pub fn put_away(&self) -> Option<Aside> {
         self.update_styles();

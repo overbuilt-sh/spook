@@ -389,6 +389,11 @@ impl Vm {
         Ok(())
     }
 
+    /// About how many bytes the heap has, with garbage.
+    pub fn memory(&self) -> usize {
+        self.heap.live + self.heap.allocated
+    }
+
     /// Frees all unreachable memory.
     pub fn collect_garbage(&mut self) {
         if self.entries == 0 {

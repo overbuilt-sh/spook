@@ -134,7 +134,14 @@ impl Page {
             asks: self.tabs.asks.inherit(),
         });
         let storage = self.storage.open(new.has_opener);
-        let mut page = Self::for_tab(self.viewport, self.fonts.clone(), self.session.clone(), storage, tabs);
+        let mut page = Self::for_tab(
+            self.viewport,
+            self.fonts.clone(),
+            self.session.clone(),
+            storage,
+            tabs,
+            &self.kept.shelf(),
+        );
         page.inherit(self);
         page.set_opens_tabs(true);
         page

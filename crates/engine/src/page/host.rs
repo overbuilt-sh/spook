@@ -1,6 +1,6 @@
 //! What browsers want to know of a page besides how it looks.
 
-use super::{Entry, NavigationKind, Page, Shown, navigation_to};
+use super::{Entry, NavigationKind, Page, Remains, navigation_to};
 use crate::images::Image;
 use crate::loader;
 use crate::network::Network;
@@ -204,12 +204,14 @@ impl Page {
     /// The history of this page, and which one of it is shown.
     pub fn visits(&self) -> (Vec<Visit>, usize) {
         let visit = |entry: &Entry| {
-            let known = || self.kept.iter().find(|shown| shown.id == entry.document);
-            let (title, scroll) = match () {
-                () if entry.document == self.shown.id => (&self.shown.title, entry.scroll),
-                () => (known().map_or(&entry.title, |shown| &shown.title), entry.scroll),
+            let title = match entry.document == self.shown.id {
+                true => self.shown.title.clone(),
+                false => {
+                    let kept = self.kept.title(entry.document);
+                    kept.unwrap_or_else(|| entry.remains.borrow().title.clone())
+                }
             };
-            Visit { url: entry.url.clone(), title: title.clone(), scroll: scroll[1] }
+            Visit { url: entry.url.clone(), title, scroll: entry.scroll[1] }
         };
         let mut visits: Vec<_> = self.history.iter().map(visit).collect();
         if let Some(current) = self.history.get(self.current).filter(|e| e.document == self.shown.id) {
@@ -228,7 +230,7 @@ impl Page {
                 document: self.next_id,
                 scroll: [0.0, scroll],
                 state: None,
-                title,
+                remains: Remains::titled(title),
             });
             self.next_id += 1;
         }
@@ -238,13 +240,6 @@ impl Page {
     /// Goes to an address without leaving a way back to the current one.
     pub fn navigate_instead(&mut self, url: Url) {
         self.start(navigation_to(url), NavigationKind::Replace);
-    }
-
-    /// Notes what a document that is let go was called.
-    pub(super) fn remember_title(&mut self, shown: &Shown) {
-        for entry in self.history.iter_mut().filter(|entry| entry.document == shown.id) {
-            entry.title.clone_from(&shown.title);
-        }
     }
 
     /// Finds the icon of the document once that is complete.
