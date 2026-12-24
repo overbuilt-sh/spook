@@ -8,7 +8,7 @@
 //! scrolling, so that is up to those who draw.
 
 use crate::align::{Ends, own_ends, part, turn_ends};
-use crate::block::{Intrinsic, Layout, Sizing, Space, content_size, inset};
+use crate::block::{Intrinsic, Layout, Sizing, Space, content_size, inset, is_by_content};
 use crate::boxes::BoxNode;
 use crate::fragment::OutOfFlow;
 use crate::replaced::Proportion;
@@ -345,6 +345,17 @@ impl Layout<'_> {
         }
         let mut space = Space::new(width, Some(height), Sizing::ShrinkToFit, true);
         space.exact_width = Some(content + horizontal);
+        if let Some(filled) = &mut filled
+            && [&style.min_height, &style.max_height].into_iter().any(is_by_content)
+        {
+            let natural = self.measure(node, Space { ignore_height: true, ..space }).natural - vertical;
+            if is_by_content(&style.max_height) {
+                *filled = filled.min(natural);
+            }
+            if is_by_content(&style.min_height) {
+                *filled = filled.max(natural);
+            }
+        }
         space.exact_height = filled.map(|filled| filled + vertical);
         let mut fragment = self.block(node, space).fragment;
 
