@@ -134,9 +134,11 @@ fn endless_scripts_are_stopped() {
     let mut page = Page::start("<p>", &[]);
     page.settle();
     for _ in 0..3 {
-        page.world.clone().task(&mut page.vm, |cx| _ = cx.vm.run_script("for (;;);", ""));
+        page.world
+            .clone()
+            .task(&mut page.vm, |cx| _ = cx.vm.run_script("function forever() { for (;;); } forever()", ""));
     }
-    assert_eq!(page.log().matches("took too long").count(), 3);
+    assert_eq!(page.log().matches("took too long\n    at forever (").count(), 3);
     // Only what a script does itself counts, and not that it had to wait.
     let is_done = page.world.clone().task(&mut page.vm, |cx| {
         std::thread::sleep(std::time::Duration::from_millis(700));

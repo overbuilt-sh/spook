@@ -556,6 +556,11 @@ pub trait Embedder {
         true
     }
 
+    /// When something was painted at first, and when text or a picture was.
+    fn painted(&self) -> [Option<std::time::Instant>; 2] {
+        [None; 2]
+    }
+
     fn has_loads(&self) -> bool {
         false
     }

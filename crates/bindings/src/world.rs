@@ -792,7 +792,10 @@ impl World {
         if outermost {
             if self.is_late() {
                 self.stops.set(self.stops.get() + 1);
-                self.embedder.console("error", "A script was stopped because it took too long");
+                let place = vm.take_stopped_at().filter(|place| !place.is_empty());
+                let place = place.map(|place| format!("\n{place}")).unwrap_or_default();
+                self.embedder
+                    .console("error", &format!("A script was stopped because it took too long{place}"));
             }
             self.deadline.set(None);
         }
@@ -1035,6 +1038,9 @@ impl World {
             self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::html::autofocus::flush);
         }
         for window in self.open_windows() {
+            if window.timeline.has_new_paint(&window) {
+                self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::performance::painted);
+            }
             if window.has_view_changed() {
                 self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::cssom::media::view_changed);
             }
@@ -1144,7 +1150,10 @@ impl World {
             || !self.post.is_empty()
             || self.databases.is_busy()
             || self.jobs.is_busy()
-            || self.open_windows().iter().any(|window| window.scripts.has_work(self, window));
+            || self
+                .open_windows()
+                .iter()
+                .any(|window| window.scripts.has_work(self, window) || window.timeline.has_news(window));
         if is_busy {
             return Some(Rest::Never);
         }

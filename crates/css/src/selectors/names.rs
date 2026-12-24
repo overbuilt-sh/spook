@@ -1,8 +1,11 @@
 //! Names as numbers. Style sheets only ever ask about so many of them, and
 //! numbers are quick to compare.
 
+use super::matching::matches_attribute;
 use super::scope::ScopeRule;
-use super::{Combinator, Compound, PseudoClass, Reach, Selector, SelectorList};
+use super::{
+    AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, Reach, Selector, SelectorList,
+};
 use crate::hash::{FastMap, FastSet};
 use spook_dom::Element;
 use std::borrow::Cow;
@@ -32,6 +35,8 @@ pub struct Names {
     /// Those that came with the last style sheets.
     latest: Tables,
     count: Name,
+    /// What selectors ask about the values of attributes.
+    tests: FastMap<Name, Vec<AttributeSelector>>,
     /// Selectors of outer rules, which many inner ones share.
     seen: FastSet<*const SelectorList>,
 }
@@ -80,8 +85,18 @@ impl Names {
         self.count
     }
 
-    pub fn attribute(&self, name: &str) -> Option<Name> {
+    fn attribute(&self, name: &str) -> Option<Name> {
         self.all.attributes.get(&*lower(name)).copied()
+    }
+
+    /// The number of an attribute, if selectors can tell two versions of an
+    /// element apart by it.
+    pub fn changed_attribute(&self, name: &str, old: &Element, new: &Element) -> Option<Name> {
+        let number = self.attribute(name)?;
+        let mut tests = self.tests.get(&number).into_iter().flatten();
+        let is_other = old.attr(name).is_some() != new.attr(name).is_some()
+            || tests.any(|test| matches_attribute(test, old) != matches_attribute(test, new));
+        is_other.then_some(number)
     }
 
     pub fn id(&self, name: &str) -> Option<Name> {
@@ -141,8 +156,16 @@ impl Names {
         let mut names = Vec::new();
         names.extend(compound.ids.iter().map(|name| self.number_one(|t| &mut t.ids, name)));
         names.extend(compound.classes.iter().map(|name| self.number_one(|t| &mut t.classes, name)));
-        let attributes = compound.attributes.iter();
-        names.extend(attributes.map(|a| self.number_one(|t| &mut t.attributes, &lower(&a.name))));
+        for attribute in &compound.attributes {
+            let name = self.number_one(|t| &mut t.attributes, &lower(&attribute.name));
+            names.push(name);
+            if attribute.operator != AttributeMatch::Exists {
+                let tests = self.tests.entry(name).or_default();
+                if !tests.contains(attribute) {
+                    tests.push(attribute.clone());
+                }
+            }
+        }
         names.extend(compound.tag.iter().map(|name| self.number_one(|t| &mut t.tags, &lower(name))));
         names.into()
     }

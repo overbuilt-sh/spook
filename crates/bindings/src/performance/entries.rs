@@ -10,13 +10,14 @@ use spook_net::{Load, Metric, ResponseKind, Revisit, Routed};
 use std::sync::atomic::Ordering;
 
 /// What there are entries of, in the order of the alphabet.
-pub const SUPPORTED: &[&str] = &["mark", "measure", "navigation", "resource"];
+pub const SUPPORTED: &[&str] = &["mark", "measure", "navigation", "paint", "resource"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Mark,
     Measure,
     Navigation,
+    Paint,
     Resource,
 }
 
@@ -204,6 +205,10 @@ impl Entry {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn of_paint(name: &str, start: f64) -> Self {
+        Self::new(Kind::Paint, name.to_owned(), start, 0.0, Value::Null)
     }
 
     pub fn of_document(name: String) -> Self {
@@ -609,6 +614,11 @@ pub const NAVIGATION: Interface =
         Get("redirectCount", |cx| Ok(redirects(cx).into())),
         Method("toJSON", 0, |cx| to_json(cx, &[OWN, LOAD, DOCUMENT])),
     ]);
+
+/// <https://w3c.github.io/paint-timing/#sec-PerformancePaintTiming>
+pub const PAINT: Interface = interface("PerformancePaintTiming")
+    .extends("PerformanceEntry")
+    .members(&[Method("toJSON", 0, |cx| to_json(cx, &[OWN]))]);
 
 /// `performance.timing`, with the time that all others are after.
 pub struct Timing(pub f64);
