@@ -648,7 +648,9 @@ mod work {
 #[cfg(test)]
 mod tests {
     use super::work::STEPS;
-    use crate::{StyleEngine, Viewport, parse_stylesheet};
+    use crate::{StyleEngine, StyleInput, Styles, Viewport, parse_stylesheet};
+    use spook_dom::Interaction;
+    use std::rc::Rc;
 
     /// How many steps it takes to find the styles of a document.
     fn steps(css: &str, html: &str) -> u64 {
@@ -681,5 +683,41 @@ mod tests {
             format!("{rules} :scope * {{ color: red }} {ends}")
         };
         is_linear(|depth| steps(&css(depth), &html), 10);
+    }
+
+    /// How many steps it takes when the mouse moves from the first paragraph,
+    /// which is in a list with many other elements, to the second.
+    fn steps_of_a_move(css: &str) -> u64 {
+        let html = format!("<div>{}<p class=a></div><p class=a>", "<i class=b><b></b></i>".repeat(1000));
+        let mut document = spook_html::parse(&html);
+        let engine = Rc::new(StyleEngine::new([parse_stylesheet(css).into()]));
+        let mut styles = Styles::default();
+        let texts: Vec<_> = document
+            .descendants(document.root())
+            .filter(|id| document.element(*id).is_some_and(|element| element.name == "p"))
+            .collect();
+        for text in texts {
+            document.set_interaction(Interaction { hovered: Some(text), ..Interaction::default() });
+            STEPS.set(0);
+            styles.update(&StyleInput {
+                engine: &engine,
+                document: &document,
+                root: document.root(),
+                container: None,
+                viewport: Viewport::screen(800.0, 600.0),
+                units: &|font, _| font.size,
+                fonts: 0,
+            });
+        }
+        STEPS.get()
+    }
+
+    #[test]
+    fn only_rules_for_an_element_matter_when_the_mouse_moves() {
+        let css = ".a:hover .b{color:red} .c:is(:hover,:focus) .b{color:red} .a:has(.b:hover) .b{color:red}";
+        let steps = steps_of_a_move(css);
+        assert!(steps < 50, "{steps} steps");
+        let steps = steps_of_a_move("div:hover .b{color:red}");
+        assert!(steps >= 1000, "{steps} steps");
     }
 }

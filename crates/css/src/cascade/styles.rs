@@ -1319,7 +1319,7 @@ impl Styles {
                 if !self.is_known(document, place) {
                     continue;
                 }
-                let named = names.iter().flat_map(|name| dependencies.having(Feature::Name(*name)));
+                let named = names.iter().flat_map(|name| dependencies.having(Feature::Name(*name), &[]));
                 let found: FastSet<usize> = named.chain(open.iter().copied()).collect();
                 for index in found {
                     let place = if dependencies.having[index].is_far { root } else { place };
@@ -1334,10 +1334,11 @@ impl Styles {
             let mut next = Vec::new();
             let mut everywhere = FastSet::default();
             for (id, feature) in features {
-                for (place, key) in dependencies.targets(feature) {
+                let names = self.facts_of(id).map_or(&[][..], |facts| &facts.names);
+                for (place, key) in dependencies.targets(feature, names) {
                     asked.entry(id).or_default()[place as usize].add(key);
                 }
-                for index in dependencies.having(feature) {
+                for index in dependencies.having(feature, names) {
                     let is_new = match dependencies.having[index].is_far {
                         true => everywhere.insert(index),
                         false => looked.insert((index, id)),
