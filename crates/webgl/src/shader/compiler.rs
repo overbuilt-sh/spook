@@ -44,6 +44,22 @@ pub(super) fn compile(stage: Stage, source: &str) -> Result<Shader> {
     let out = if stage == Stage::Vertex { "gl_Position" } else { "gl_FragColor" };
     c.scopes[0]
         .insert(out.into(), Var { value: Value::scalar(VEC4, 0), storage: Storage::Local, precision: 3 });
+    if stage == Stage::Fragment {
+        for (name, ty) in
+            [("gl_FragCoord", VEC4), ("gl_FrontFacing", BOOL), ("gl_PointCoord", Type(Kind::Float, 2))]
+        {
+            let mut value = Value::scalar(ty, 0);
+            for r in &mut value.r[..ty.len()] {
+                *r = c.emit(Op::Input)?;
+            }
+            c.scopes[0].insert(name.into(), Var { value, storage: Storage::Const, precision: 2 });
+        }
+    } else {
+        c.scopes[0].insert(
+            "gl_PointSize".into(),
+            Var { value: Value::scalar(FLOAT, 1), storage: Storage::Local, precision: 2 },
+        );
+    }
     let mut main = false;
     while !c.peek().is_empty() {
         if c.eat("precision") {

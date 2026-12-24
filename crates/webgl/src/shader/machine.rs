@@ -122,6 +122,13 @@ impl<'a> Machine<'a> {
     pub(crate) fn set(&mut self, r: Reg, x: [f32; 4]) {
         self.regs[r as usize] = x;
     }
+    pub(crate) fn coordinates(&mut self, coords: [[f32; 4]; 4], front: bool) {
+        let regs = self.shader.globals["gl_FragCoord"].value;
+        for (i, reg) in regs.regs().iter().enumerate() {
+            self.set(*reg, coords.map(|p| p[i]));
+        }
+        self.set(self.shader.globals["gl_FrontFacing"].value.r[0], [f32::from(front); 4]);
+    }
     pub(crate) fn get(&self, r: Reg) -> [f32; 4] {
         self.regs[r as usize]
     }
