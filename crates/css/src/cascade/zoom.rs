@@ -122,6 +122,9 @@ impl ComputedStyle {
         }
         layers(&mut style.background, by);
         style.mask.iter_mut().for_each(|mask| layers(mask, by));
+        if let Some(image) = &mut style.border_image {
+            Rc::make_mut(image).map_lengths(&length);
+        }
         style.object_position = style.object_position.map(|at| Rc::new(at.each_ref().map(length)));
         if style.outline.is_some() {
             let outline = style.outline_mut();

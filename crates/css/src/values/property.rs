@@ -4,10 +4,12 @@
 use super::MouseCursor;
 use super::align::{Alignment, Kind, Place};
 use super::background::{self, LayerPart, LayerValues, ShadowValue};
+use super::border_image::{self, BorderImagePart, BorderImageValue};
 use super::calc;
 use super::clamp::{self, Continue};
 use super::columns::{self, Break, ColumnFill, ColumnWrap};
 use super::contain::{self, Containment, ContentVisibility};
+use super::container::{self, ContainerNames, ContainerType};
 use super::content::{self, Content, CounterChanges, CounterResets, Quotes};
 use super::counter_style;
 use super::decoration::{self, LineStyle, Lines, UnderlinePosition};
@@ -27,9 +29,9 @@ use super::text::{Case, OverflowWrap, Spaces, TextTransform, WordBreak};
 use super::transform::{self, Transform};
 use super::writing::{Combine, Orientation, WritingMode};
 use super::{
-    AspectRatio, BorderStyle, Clear, Color, Display, FlexWrap, Float, FontFamily, FontStyle, FontUnit,
-    Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign, UnicodeBidi, UserSelect,
-    WhiteSpace,
+    AspectRatio, BorderStyle, Clear, Color, ContainerUnit, Display, FlexWrap, Float, FontFamily, FontStyle,
+    FontUnit, Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign, UnicodeBidi,
+    UserSelect, WhiteSpace,
 };
 use crate::cascade::{has_references, is_valid};
 use crate::syntax::{Cursor, Token};
@@ -110,6 +112,7 @@ pub enum Longhand {
     BorderColor(u8),
     /// Corners count from the top left, clockwise.
     BorderRadius(u8),
+    BorderImage(BorderImagePart),
     OverflowX,
     OverflowY,
     TextOverflow,
@@ -193,6 +196,8 @@ pub enum Longhand {
     ShapeImageThreshold,
     Contain,
     ContentVisibility,
+    ContainerType,
+    ContainerName,
     ContainIntrinsicWidth,
     ContainIntrinsicHeight,
     WillChange,
@@ -331,6 +336,7 @@ pub enum Value {
     /// Horizontal and vertical.
     Spacing([Length; 2]),
     ObjectPosition(Rc<[Length; 2]>),
+    BorderImage(Rc<BorderImageValue>),
     /// `None` for `none`.
     ClipPath(Option<Rc<ClipPath<Length>>>),
     LinkParameters(Option<Rc<[LinkParameter]>>),
@@ -349,6 +355,8 @@ pub enum Value {
     },
     Contain(Containment),
     ContentVisibility(ContentVisibility),
+    ContainerType(ContainerType),
+    ContainerName(ContainerNames),
     Cursor(MouseCursor),
     PointerEvents(PointerEvents),
     UserSelect(UserSelect),
@@ -543,7 +551,11 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
     let parsed = match name {
         "inset" => sides(cursor, Longhand::Inset, length_or_auto),
         "border-radius" => border_radius(cursor),
+        "border-image" | "-webkit-border-image" => border_image::shorthand(cursor),
         "overflow" => start_and_end(cursor, &targets, overflow),
+        "container" => {
+            container::container(cursor).map(|values| targets.iter().copied().zip(values).collect())
+        }
         "contain-intrinsic-size" => start_and_end(cursor, &targets, contain::intrinsic_size),
         "glyph-orientation-vertical" => glyph_orientation(cursor),
         "margin-inline" | "margin-block" | "inset-inline" | "inset-block" => {
@@ -866,6 +878,12 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "counter-reset" => vec![Longhand::CounterReset],
         "counter-increment" => vec![Longhand::CounterIncrement],
         "counter-set" => vec![Longhand::CounterSet],
+        "border-image" | "-webkit-border-image" => BorderImagePart::ALL.map(Longhand::BorderImage).to_vec(),
+        "border-image-source" => vec![Longhand::BorderImage(BorderImagePart::Source)],
+        "border-image-slice" => vec![Longhand::BorderImage(BorderImagePart::Slice)],
+        "border-image-width" => vec![Longhand::BorderImage(BorderImagePart::Width)],
+        "border-image-outset" => vec![Longhand::BorderImage(BorderImagePart::Outset)],
+        "border-image-repeat" => vec![Longhand::BorderImage(BorderImagePart::Repeat)],
         "border-radius" => all(Longhand::BorderRadius),
         "border-top-left-radius" => vec![Longhand::BorderRadius(0)],
         "border-top-right-radius" => vec![Longhand::BorderRadius(1)],
@@ -975,6 +993,9 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "shape-margin" | "-webkit-shape-margin" => vec![Longhand::ShapeMargin],
         "contain" => vec![Longhand::Contain],
         "content-visibility" => vec![Longhand::ContentVisibility],
+        "container" => vec![Longhand::ContainerName, Longhand::ContainerType],
+        "container-name" => vec![Longhand::ContainerName],
+        "container-type" => vec![Longhand::ContainerType],
         "contain-intrinsic-size" => vec![Longhand::ContainIntrinsicWidth, Longhand::ContainIntrinsicHeight],
         "contain-intrinsic-width" | "contain-intrinsic-inline-size" => vec![Longhand::ContainIntrinsicWidth],
         "contain-intrinsic-height" | "contain-intrinsic-block-size" => vec![Longhand::ContainIntrinsicHeight],
@@ -998,7 +1019,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "border-width" => all(Longhand::BorderWidth),
         "border-style" => all(Longhand::BorderStyle),
         "border-color" => all(Longhand::BorderColor),
-        "border" => (0..4).flat_map(line).collect(),
+        "border" => (0..4).flat_map(line).chain([Longhand::BorderImage(BorderImagePart::All)]).collect(),
         "inset" => all(Longhand::Inset),
         "inset-inline" => inline(Longhand::Inset),
         "inset-block" => block(Longhand::Inset),
@@ -1085,6 +1106,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
                 ],
             )?
         }
+        Longhand::BorderImage(part) => border_image::longhand(&mut cursor, part)?,
         Longhand::ObjectPosition => Value::ObjectPosition(image::position(&mut cursor)?.into()),
         Longhand::BoxShadow => return background::shadows(cursor, false).map(Value::Shadows),
         Longhand::TextShadow => return background::shadows(cursor, true).map(Value::Shadows),
@@ -1156,6 +1178,8 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             ],
         )?,
         Longhand::ContentVisibility => contain::content_visibility(&mut cursor)?,
+        Longhand::ContainerType => container::container_type(&mut cursor)?,
+        Longhand::ContainerName => container::container_name(&mut cursor)?,
         Longhand::ContainIntrinsicWidth | Longhand::ContainIntrinsicHeight => {
             contain::intrinsic_size(&mut cursor)?
         }
@@ -1613,7 +1637,7 @@ pub(super) fn simple_length(cursor: &mut Cursor) -> Option<Length> {
             "mm" => Length::Px(n * 96.0 / 25.4),
             "pt" => Length::Px(n * 96.0 / 72.0),
             "pc" => Length::Px(n * 16.0),
-            _ => return None,
+            unit => Length::Container(*n, ContainerUnit::named(unit)?),
         },
         _ => return None,
     };
@@ -1640,6 +1664,7 @@ pub(super) fn non_negative_length(cursor: &mut Cursor) -> Option<Length> {
     | Length::Vmax(n)
     | Length::Vi(n)
     | Length::Vb(n)
+    | Length::Container(n, _)
     | Length::Percent(n) = length
         && n < 0.0
     {
@@ -1709,7 +1734,7 @@ pub(super) fn color(cursor: &mut Cursor) -> Option<Value> {
     Some(Value::MixedColor(before[..before.len() - cursor.tokens().len()].into()))
 }
 
-pub(super) fn number(cursor: &mut Cursor) -> Option<f32> {
+pub(crate) fn number(cursor: &mut Cursor) -> Option<f32> {
     if let Some(Token::Number(n)) = cursor.peek() {
         cursor.next();
         return Some(*n);
@@ -2056,8 +2081,9 @@ pub(super) fn border_width(cursor: &mut Cursor) -> Option<Value> {
     if matches!(cursor.peek(), Some(Token::Percentage(_))) {
         return None;
     }
-    non_negative(cursor)
-        .or_else(|| keyword(cursor, &[("thin", px(1.0)), ("medium", px(3.0)), ("thick", px(5.0))]))
+    non_negative(cursor).or_else(|| {
+        keyword(cursor, &[("hairline", px(1.0)), ("thin", px(1.0)), ("medium", px(3.0)), ("thick", px(5.0))])
+    })
 }
 
 fn border_style(cursor: &mut Cursor) -> Option<Value> {
@@ -2155,6 +2181,7 @@ fn border(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
     let pick = |target: &Longhand| match target {
         Longhand::BorderWidth(_) | Longhand::OutlineWidth | Longhand::ColumnRuleWidth => width.clone(),
         Longhand::BorderStyle(_) | Longhand::OutlineStyle | Longhand::ColumnRuleStyle => style.clone(),
+        Longhand::BorderImage(_) => None,
         _ => line_color.clone(),
     };
     Some(targets.iter().map(|t| (*t, pick(t).unwrap_or(Value::Initial))).collect())

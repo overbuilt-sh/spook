@@ -1,6 +1,7 @@
 //! What scripts ask for: declarations as text, computed values and media
 //! queries. <https://drafts.csswg.org/cssom/>
 
+mod border_image;
 mod filters;
 mod generated;
 mod gradients;
@@ -15,14 +16,16 @@ mod transforms;
 pub use motion::easing as easing_text;
 pub use parts::{find_sided, join_sides, part_names, remove_declaration, side_names};
 pub use rules::{
-    ImportText, PAGED, RuleKind, RuleText, SCOPED, import_text, inner_rule_text, keyframe_selector_text,
-    page_selector_text, rule_text, rule_texts, scope_text, selector_text, write_declarations, write_rule,
+    ImportText, PAGED, RuleKind, RuleText, SCOPED, container_text, import_text, inner_rule_text,
+    keyframe_selector_text, page_selector_text, rule_text, rule_texts, scope_text, selector_text,
+    write_declarations, write_rule,
 };
 
 use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
 use crate::values::background::{BackgroundStyle, Shadow};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap, Rule};
+use crate::values::container::ContainerType;
 use crate::values::decoration::{LineStyle, Thickness};
 use crate::values::font::FeatureGroup;
 use crate::values::grid::{Breadth, GridLine, Template, Track};
@@ -39,6 +42,7 @@ use crate::values::{
     longhands, parse_property, placed,
 };
 use std::fmt::Write;
+use std::rc::Rc;
 
 /// Whether a media query is true. An empty one is.
 pub fn media_matches(query: &str, viewport: Viewport) -> bool {
@@ -197,10 +201,11 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
     }
     // Names that authors make up keep their capitals.
-    let has_names = ["font", "content", "counter", "grid", "list-style", "animation", "transition"]
-        .iter()
-        .any(|part| name.contains(part))
-        || name == "page";
+    let has_names =
+        ["font", "content", "counter", "grid", "list-style", "animation", "transition", "container"]
+            .iter()
+            .any(|part| name.contains(part))
+            || name == "page";
     let lower = |token: &Token| match token {
         Token::Ident(word) if !has_names => Token::Ident(word.to_ascii_lowercase()),
         other => other.clone(),
@@ -231,7 +236,16 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             let usual = if own == "clip-path" { "border-box" } else { "margin-box" };
             return Some(shapes::specified(&tokens, usual));
         }
+        "border-radius" => return Some(parts::order_corners(&text)),
+        _ if own.starts_with("border-image") => return Some(border_image::specified(own, &text)),
         "filter" | "backdrop-filter" => return Some(filters::specified(&tokens)),
+        "container" => {
+            let parts: Vec<&str> = text.split('/').map(str::trim).collect();
+            return Some(match parts[..] {
+                [name, kind] if !kind.eq_ignore_ascii_case("normal") => format!("{name} / {kind}"),
+                _ => parts[0].to_owned(),
+            });
+        }
         "stroke-dasharray" => {
             let mut words = layers::pieces(&text);
             words.retain(|word| word != ",");
@@ -314,6 +328,7 @@ fn close(tokens: &mut Vec<Token>) {
 /// Whether a bare zero for a property is a length.
 fn takes_length(name: &str) -> bool {
     let is_number = name.contains("grow")
+        || name.starts_with("border-image")
         || name.contains("shrink")
         || matches!(
             name,
@@ -743,6 +758,11 @@ impl ComputedStyle {
                 ObjectFit::None => "none",
                 ObjectFit::ScaleDown => "scale-down",
             }),
+            _ if let own = name.trim_start_matches("-webkit-")
+                && own.starts_with("border-image") =>
+            {
+                return border_image::computed(&self.border_image.clone().unwrap_or_default(), own);
+            }
             "object-position" => match &self.object_position {
                 Some(at) => format!("{} {}", length(&at[0]), length(&at[1])),
                 None => word("50% 50%"),
@@ -1045,6 +1065,21 @@ impl ComputedStyle {
                     }),
                 }
             }
+            "container-type" => word(self.container_type.word()),
+            "container-name" => self.container_name.as_ref().map_or_else(
+                || word("none"),
+                |names| {
+                    let ident = |name: &Rc<str>| write_tokens(&[Token::Ident(name.to_string())]);
+                    names.iter().map(ident).collect::<Vec<_>>().join(" ")
+                },
+            ),
+            "container" => {
+                let name = self.value_text("container-name")?;
+                match self.container_type {
+                    ContainerType::Normal => name,
+                    kind => format!("{name} / {}", kind.word()),
+                }
+            }
             "contain-intrinsic-width" | "contain-intrinsic-height" => {
                 let size = self.contain_intrinsic[usize::from(name.ends_with("height"))];
                 size.map_or_else(|| word("none"), px)
@@ -1127,6 +1162,19 @@ impl ComputedStyle {
             let side = side.trim_end_matches('-');
             SIDES.iter().position(|s| *s == side).map(|side| value(side as u8))
         };
+        let line = |side: u8| {
+            let (width, style) = (self.border_width.get(side), self.border_style.get(side));
+            [px(*width), border_style(*style).to_owned(), color_text(*self.border_color.get(side))].join(" ")
+        };
+        if name == "border" {
+            // Borders that are not all the same have no common text.
+            let is_same = (1..4).all(|side| line(side) == line(0)) && self.border_image.is_none();
+            return Some(if is_same { line(0) } else { String::new() });
+        }
+        if let Some(side) = name.strip_prefix("border-").and_then(|own| SIDES.iter().position(|s| *s == own))
+        {
+            return Some(line(side as u8));
+        }
         let inset = |side: u8| size(self.inset.get(side), "auto");
         if name == "inset" {
             return Some(four([0, 1, 2, 3].map(inset)));
@@ -1139,7 +1187,7 @@ impl ComputedStyle {
                 two(length(&self.border_radius[corner][0]), length(&self.border_radius[corner][1]))
             };
             if corner.is_empty() {
-                return Some(four([0, 1, 2, 3].map(one)));
+                return Some(parts::join_corners(&[0, 1, 2, 3].map(one)));
             }
             return CORNERS.iter().position(|c| *c == corner.trim_end_matches('-')).map(one);
         }
