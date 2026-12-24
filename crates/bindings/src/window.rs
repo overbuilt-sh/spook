@@ -324,7 +324,7 @@ pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, input: Input) {
             AnyParser::Html(Box::new(parser))
         };
         window.scripts.feed.replace(feed);
-        script::start(&window, parser);
+        script::start(world, &window, parser);
     });
 }
 

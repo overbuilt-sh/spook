@@ -113,7 +113,8 @@ pub const REGISTRY: Interface = interface("CustomElementRegistry").members(&[
     }),
     Method("upgrade", 1, |cx| {
         let root = cx.node(0)?;
-        upgrade_all(cx, root);
+        let nodes = cx.world.document.borrow().shadow_including_descendants(root);
+        upgrade_all(cx, &nodes);
         Ok(Value::Undefined)
     }),
 ]);
@@ -213,14 +214,13 @@ pub fn disables(cx: &Cx, node: NodeId, feature: &str) -> bool {
     definition_for(cx, node).is_some_and(|d| d.disabled.iter().any(|f| f == feature))
 }
 
-/// Upgrades every element below a node that has a definition by now.
-pub fn upgrade_all(cx: &mut Cx, root: NodeId) {
+/// Upgrades those of some elements that have a definition by now.
+pub fn upgrade_all(cx: &mut Cx, nodes: &[NodeId]) {
     if cx.world.reactions.definitions.borrow().is_empty() {
         return;
     }
-    let all = cx.world.document.borrow().shadow_including_descendants(root);
-    for node in all {
-        try_upgrade(cx, node);
+    for node in nodes {
+        try_upgrade(cx, *node);
     }
 }
 

@@ -106,6 +106,8 @@ pub struct Scripts {
     importers: RefCell<HashMap<String, String>>,
     /// Elements that the parser added, whose policies were looked at.
     pub examined: RefCell<HashSet<NodeId>>,
+    /// How many of the elements that were made it has looked at.
+    noted: Cell<usize>,
     /// Elements that the parser added, whose loads were looked at.
     watched: RefCell<HashSet<NodeId>>,
     /// Scripts whose `async` attribute was set to false.
@@ -301,10 +303,13 @@ impl Scripts {
 /// Marks a wanted module that a preload will bring.
 const PRELOADING: &str = "\0preloading";
 
-pub fn start(window: &Window, parser: AnyParser) {
+pub fn start(world: &World, window: &Window, parser: AnyParser) {
     let scripts = &window.scripts;
     *scripts.parser.borrow_mut() = Some(parser);
     scripts.parsing.set(true);
+    let mut document = world.document.borrow_mut();
+    document.note_created(true);
+    scripts.noted.set(document.created().len());
 }
 
 /// Whether this is a `<script>` inside of an `<svg>`, which works the same.
@@ -905,11 +910,21 @@ fn parse(cx: &mut Cx) {
     }
 }
 
+/// The elements in a document that the parser made since this was last called.
+fn new_elements(cx: &Cx, document: NodeId) -> Vec<NodeId> {
+    let window = cx.window();
+    let tree = cx.world.document.borrow();
+    let all = tree.created();
+    let new = all.get(window.scripts.noted.replace(all.len())..).unwrap_or_default();
+    new.iter().copied().filter(|n| tree.owner(*n) == document && tree.is_connected(*n)).collect()
+}
+
 /// Notices what the parser added.
 fn find_new(cx: &mut Cx, document: NodeId) {
-    policy::find_new(cx, document);
-    super::custom_elements::upgrade_all(cx, document);
-    super::navigable::find_containers(cx, document);
+    let new = new_elements(cx, document);
+    policy::find_new(cx, document, &new);
+    super::custom_elements::upgrade_all(cx, &new);
+    super::navigable::find_containers(cx, &new);
     super::handlers::find_body(cx, document);
     super::custom_elements::run_reactions(cx);
 }
@@ -989,6 +1004,10 @@ fn finish(cx: &mut Cx) {
     }
     if info.ready.get() == ReadyState::Loading {
         find_new(cx, document);
+        let is_parsing = |window: &Rc<Window>| window.scripts.parser.borrow().is_some();
+        if !world.open_windows().iter().any(is_parsing) {
+            world.document.borrow_mut().note_created(false);
+        }
         watch_parsed(cx, document);
         window.timeline.reached(performance::Step::Interactive, window.now());
         set_ready(cx, document, ReadyState::Interactive);
@@ -1111,12 +1130,13 @@ pub fn write(cx: &mut Cx, text: &str) -> bool {
     if can_write && scripts.blocking.borrow().is_none() {
         parse(cx);
     }
-    if can_write && scripts.opened.get() {
-        // Nothing else says when this is over.
+    if can_write {
         let document = window.document.get();
-        policy::find_new(cx, document);
-        super::navigable::find_containers(cx, document);
-        watch_parsed(cx, document);
+        find_new(cx, document);
+        if scripts.opened.get() {
+            // Nothing else says when this is over.
+            watch_parsed(cx, document);
+        }
     }
     can_write
 }
