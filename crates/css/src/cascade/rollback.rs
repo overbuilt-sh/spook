@@ -2,6 +2,7 @@
 //! <https://drafts.csswg.org/css-cascade-5/#default>
 
 use super::engine::Key;
+use super::functions::Facts;
 use crate::values::{Declaration, Longhand, Value};
 use std::rc::Rc;
 
@@ -14,12 +15,13 @@ pub(crate) struct Cascaded<'a, 'b> {
     pub keys: &'b [(Key, &'a Declaration)],
     /// What units such as `cqw` are parts of, if not of the window.
     pub containers: Option<&'b dyn Fn() -> [f32; 2]>,
+    pub facts: Facts<'b>,
 }
 
 impl<'a, 'b> From<&'b [&'a Declaration]> for Cascaded<'a, 'b> {
     /// For declarations that all come from one place.
     fn from(declarations: &'b [&'a Declaration]) -> Self {
-        Self { declarations, keys: &[], containers: None }
+        Self { declarations, keys: &[], containers: None, facts: Facts::default() }
     }
 }
 

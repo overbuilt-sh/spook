@@ -272,6 +272,8 @@ pub struct Styles {
     having: Having,
     shared: Shared,
     substitutions: Substitutions,
+    /// Whether any style ever depended on the number of siblings.
+    counts_siblings: bool,
     /// Whether the media queries of each rule match.
     active: Vec<bool>,
     viewport: Option<Viewport>,
@@ -311,6 +313,8 @@ struct Events {
     /// direction of its text.
     turned: FastSet<NodeId>,
     selects: Selects,
+    /// Those with other children, if that may matter to the styles of these.
+    counted: FastSet<NodeId>,
 }
 
 /// Where a `:has()` was asked again already, by its number.
@@ -989,6 +993,9 @@ impl Styles {
                 }
             }
         }
+        if self.counts_siblings {
+            events.counted.insert(parent);
+        }
         self.turn_around(document, parent, events);
         let Some(element) = document.element(parent) else { return };
         match element.name.as_str() {
@@ -1138,6 +1145,9 @@ impl Styles {
         let mut features = Vec::new();
         let (mut has_state, mut shows) = (false, new.namespace != Namespace::Html);
         let shows_attributes = self.map.get(&id).is_some_and(|style| style.shows_attributes());
+        if !names.is_empty() && self.map.get(&id).is_some_and(|style| style.asks_attributes) {
+            events.tasks.push((id, Task::Style));
+        }
         let shown_class = |element: &Element| element.shown_attr("class").map(str::to_owned);
         if !names.contains(&"class") && shown_class(old) != shown_class(new) {
             names.push("class");
@@ -1326,6 +1336,11 @@ impl Styles {
             }
             result.children.push(host);
             result.children.extend(slots_of(document, host));
+        }
+        for id in events.counted.iter().flat_map(|parent| document.children(*parent)) {
+            if self.map.get(&id).is_some_and(|style| style.counts_siblings) {
+                self.ask(document, root, id, Task::Style);
+            }
         }
         for (id, task) in events.tasks {
             self.ask(document, root, id, task);
@@ -1561,6 +1576,7 @@ impl Styles {
                 }
                 let (mut style, base) =
                     engine.compute((&context, &self.map), id, &matches, parent, top.as_deref());
+                self.counts_siblings |= style.counts_siblings;
                 let before =
                     before.map(|before| (before.base.unwrap_or_else(|| before.style.clone()), before.style));
                 let after = base.as_ref().unwrap_or(&style);
