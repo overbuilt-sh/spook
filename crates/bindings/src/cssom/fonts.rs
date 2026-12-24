@@ -276,6 +276,14 @@ fn load_all(cx: &mut Cx, faces: Vec<Value>) -> JsResult {
 pub const FONT_FACE_SET: Interface = interface("FontFaceSet").extends("EventTarget").members(&[
     AsyncGet("ready", |cx| {
         let set = cx.state::<Set>()?;
+        // What the script just changed may need more fonts.
+        if set.is_ready.get() {
+            let view = cx.view();
+            if !view.has_fonts_for_text() || view.is_loading_fonts() {
+                set.is_ready.set(false);
+                set.ready.set(None);
+            }
+        }
         if let Some(ready) = set.ready.get() {
             return Ok(ready.into());
         }

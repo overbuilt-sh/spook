@@ -82,7 +82,7 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
     policy::connected(cx, node);
     sheet_instruction(cx, node);
     match name_with_scripts(cx, node).as_str() {
-        "" if is_image(cx, node) => loads::image_changed(cx, node),
+        "" | "input" if is_image(cx, node) => loads::image_changed(cx, node),
         "script" => script::prepare(cx, node),
         "link" => loads::link_changed(cx, node),
         "style" => loads::style_changed(cx, node),
@@ -165,6 +165,7 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
         ("style", "media") => cx.view_of(node).sheets_changed(),
         ("style", "type") => loads::style_changed(cx, node),
         ("", "href" | "crossorigin") if is_image(cx, node) => loads::image_changed(cx, node),
+        ("input", "src" | "type") if is_image(cx, node) => loads::image_changed(cx, node),
         ("img", "src" | "srcset" | "crossorigin" | "referrerpolicy") => loads::image_changed(cx, node),
         ("iframe", "src" | "srcdoc") | ("frame", "src") => navigable::source_changed(cx, node, name),
         ("iframe" | "frame", "name") => {

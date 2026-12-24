@@ -7,6 +7,7 @@ use crate::{Control, Place};
 use spook_policy::{Cause, Destination, Policies, ReferrerPolicy, Space};
 use std::fmt;
 use std::io::Read;
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 use url::Url;
@@ -250,6 +251,8 @@ pub struct Times {
     /// How the routes of that worker were used, if it has any.
     pub routed: Option<Routed>,
     pub asked: Option<Instant>,
+    /// When the server said something before its answer.
+    pub hinted: Option<Instant>,
     pub answered: Option<Instant>,
     /// Whether the page may know any of this:
     /// <https://fetch.spec.whatwg.org/#concept-tao-check>
@@ -258,6 +261,14 @@ pub struct Times {
     pub protocol: &'static str,
     /// Whether this was known from before.
     pub is_cached: bool,
+    /// Whether the server said that what was known is still right.
+    pub is_renewed: bool,
+    /// How many bytes of the body arrived by now, which may be compressed.
+    pub arrived: Option<Arc<AtomicUsize>>,
+    /// How the body was compressed, by name.
+    pub encoding: String,
+    /// What the server measured.
+    pub metrics: Vec<Metric>,
     /// Whether the page knows of this already, as it asked for it ahead.
     pub is_told: bool,
 }
@@ -280,9 +291,8 @@ pub struct Loaded {
     pub kind: ResponseKind,
     pub content_type: String,
     pub size: usize,
-    /// How it was compressed, by name.
-    pub encoding: String,
-    pub metrics: Vec<Metric>,
+    /// Whether the connection was encrypted in the end.
+    pub is_secure: bool,
     pub times: Times,
 }
 
@@ -298,8 +308,7 @@ impl Load {
             Destination::Frame => "frame",
             _ => "other",
         };
-        let mut url = request.url.clone();
-        url.set_fragment(None);
+        let url = request.url.clone();
         let started = Instant::now();
         let is_shared = request.destination == Destination::SharedWorker;
         Self { url, initiator, started, ended: started, is_shared, response: None }
@@ -309,8 +318,12 @@ impl Load {
     pub fn end<E>(self, result: &Result<Response, E>) -> Self {
         match result {
             Ok(response) => self.answered(response),
-            Err(_) => Self { ended: Instant::now(), ..self },
+            Err(_) => self.failed(),
         }
+    }
+
+    pub fn failed(self) -> Self {
+        Self { ended: Instant::now(), ..self }
     }
 
     pub fn answered(self, response: &Response) -> Self {
@@ -322,8 +335,7 @@ impl Load {
             kind: if is_hidden { ResponseKind::Opaque } else { response.kind },
             content_type: kind.map(|kind| kind.minimized().to_owned()).unwrap_or_default(),
             size: response.body.len(),
-            encoding: encoding_of(response),
-            metrics: server_timing::read(&response.headers),
+            is_secure: response.url.scheme() == "https",
             times: response.times.clone(),
         };
         // Some things are on their way before anyone asks for them.
@@ -340,10 +352,18 @@ impl Load {
     }
 }
 
+impl Times {
+    /// Keeps what is in headers that the page may not read.
+    pub(crate) fn read(&mut self, headers: &[(String, String)]) {
+        self.encoding = encoding_of(headers);
+        self.metrics = server_timing::read(headers);
+    }
+}
+
 /// <https://w3c.github.io/resource-timing/#dom-performanceresourcetiming-contentencoding>
-fn encoding_of(response: &Response) -> String {
+fn encoding_of(headers: &[(String, String)]) -> String {
     let is_own = |(name, _): &&(String, String)| name.eq_ignore_ascii_case("content-encoding");
-    let mut values = response.headers.iter().filter(is_own).map(|(_, value)| value.trim());
+    let mut values = headers.iter().filter(is_own).map(|(_, value)| value.trim());
     let first = values.next().unwrap_or_default().to_ascii_lowercase();
     match first.as_str() {
         _ if values.next().is_some() || first.contains(',') => "multiple".to_owned(),

@@ -7,6 +7,7 @@ use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, Op, State, interface};
 use spook_js::{JsResult, ObjectId, Tracer, Value};
 use spook_net::{Load, Metric, ResponseKind, Revisit, Routed};
+use std::sync::atomic::Ordering;
 
 /// What there are entries of, in the order of the alphabet.
 pub const SUPPORTED: &[&str] = &["mark", "measure", "navigation", "resource"];
@@ -49,6 +50,7 @@ struct Loaded {
     looked_up: f64,
     fetch: f64,
     asked: f64,
+    hinted: f64,
     answered: f64,
     end: f64,
 }
@@ -71,6 +73,7 @@ impl Loaded {
             looked_up: known(times.routed.as_ref().and_then(|routed| routed.looked_up)),
             fetch,
             asked: known(times.asked),
+            hinted: known(times.hinted),
             answered: known(times.answered),
             end,
             load,
@@ -400,6 +403,32 @@ fn source(cx: &mut Cx, get: fn(&Routed) -> &'static str) -> JsResult {
     cx.new_string(name)
 }
 
+/// Something about the body, which pages know of what they may read.
+fn if_read(cx: &mut Cx, get: fn(&Loaded) -> f64) -> JsResult {
+    let may_read = |loaded: &&Loaded| {
+        loaded.load.response.as_ref().is_some_and(|response| response.kind != ResponseKind::Opaque)
+    };
+    Ok(about(cx, |loaded| loaded.filter(may_read).map_or(0.0, get))?.into())
+}
+
+/// How large the body was on its way.
+fn arrived(loaded: &Loaded) -> f64 {
+    let times = loaded.load.response.as_ref().map(|response| &response.times);
+    let count = times.and_then(|times| times.arrived.as_ref());
+    count.map_or_else(|| size(loaded), |count| count.load(Ordering::Relaxed) as f64)
+}
+
+/// What arrived for this load. As the specification has it, 300 stands for the
+/// headers.
+fn transferred(loaded: &Loaded) -> f64 {
+    let is_renewed = loaded.load.response.as_ref().is_some_and(|response| response.times.is_renewed);
+    match loaded.delivery() {
+        "" if is_renewed => 300.0,
+        "" => arrived(loaded) + 300.0,
+        _ => 0.0,
+    }
+}
+
 fn size(loaded: &Loaded) -> f64 {
     loaded.load.response.as_ref().map_or(0.0, |response| response.size as f64)
 }
@@ -426,7 +455,9 @@ const LOAD: &[&str] = &[
     "connectEnd",
     "secureConnectionStart",
     "requestStart",
+    "firstInterimResponseStart",
     "responseStart",
+    "finalResponseHeadersStart",
     "responseEnd",
     "transferSize",
     "encodedBodySize",
@@ -465,17 +496,19 @@ pub const RESOURCE: Interface =
         Get("connectStart", CONNECT),
         Get("connectEnd", CONNECT),
         Get("secureConnectionStart", |cx| {
-            if_open(cx, |l| if l.load.url.scheme() == "https" { l.fetch } else { 0.0 })
+            if_open(cx, |l| {
+                let is_secure = l.load.response.as_ref().is_some_and(|response| response.is_secure);
+                if is_secure { l.fetch } else { 0.0 }
+            })
         }),
         Get("requestStart", |cx| of_load(cx, |l| l.asked)),
-        Get("responseStart", |cx| of_load(cx, |l| l.answered)),
+        Get("firstInterimResponseStart", |cx| of_load(cx, |l| l.hinted)),
+        Get("responseStart", |cx| of_load(cx, |l| if l.hinted > 0.0 { l.hinted } else { l.answered })),
+        Get("finalResponseHeadersStart", |cx| of_load(cx, |l| l.answered)),
         Get("responseEnd", |cx| of_load(cx, |l| l.end)),
-        // As the specification has it, 300 stands for the headers.
-        Get("transferSize", |cx| {
-            if_open(cx, |l| if l.delivery().is_empty() { size(l) + 300.0 } else { 0.0 })
-        }),
-        Get("encodedBodySize", |cx| if_open(cx, size)),
-        Get("decodedBodySize", |cx| if_open(cx, size)),
+        Get("transferSize", |cx| if_open(cx, transferred)),
+        Get("encodedBodySize", |cx| if_read(cx, arrived)),
+        Get("decodedBodySize", |cx| if_read(cx, size)),
         Get("responseStatus", |cx| {
             of_load(cx, |l| {
                 let response = l.load.response.as_ref();
@@ -498,7 +531,7 @@ pub const RESOURCE: Interface =
         Get("contentEncoding", |cx| {
             let name = about(cx, |loaded| {
                 let response = loaded?.load.response.as_ref()?;
-                (response.kind != ResponseKind::Opaque).then(|| response.encoding.clone())
+                (response.kind != ResponseKind::Opaque).then(|| response.times.encoding.clone())
             })?;
             cx.new_string(&name.unwrap_or_default())
         }),
@@ -506,7 +539,7 @@ pub const RESOURCE: Interface =
             cx.cached("serverTiming", |cx| {
                 let metrics = about(cx, |loaded| {
                     let response = loaded.filter(|loaded| loaded.is_open())?.load.response.as_ref()?;
-                    Some(response.metrics.clone())
+                    Some(response.times.metrics.clone())
                 })?;
                 let mut list = Vec::new();
                 for metric in metrics.unwrap_or_default() {

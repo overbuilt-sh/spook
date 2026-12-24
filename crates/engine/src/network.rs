@@ -307,7 +307,8 @@ impl Network {
 
     /// Opens a stream of messages.
     pub fn listen(&self, request: Request, tell: impl FnMut(StreamNews) + Send + 'static) -> EventStream {
-        EventStream::open(&self.client, self.complete(request), tell)
+        let loads = self.loads.clone();
+        EventStream::open(&self.client, self.complete(request), move |load| self::tell(&loads, load), tell)
     }
 
     /// The same for scripts, which may ask for something that started early.

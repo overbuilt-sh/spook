@@ -6,6 +6,7 @@ use crate::embedder::{Picture, PictureSource, Request};
 use crate::streams::queue_microtask;
 use crate::webidl::Cx;
 use spook_dom::{Element, Namespace, NodeId};
+use spook_js::{JsResult, ObjectId, Tracer, Value};
 use spook_net::policies::{Cause, Inline};
 use std::cell::RefCell;
 use url::Url;
@@ -21,15 +22,28 @@ enum What {
 
 /// Elements that will get a `load` or `error` event.
 #[derive(Default)]
-pub struct Loads(RefCell<Vec<(NodeId, What)>>);
+pub struct Loads(RefCell<Vec<(NodeId, What)>>, RefCell<Vec<Decoding>>);
+
+/// Someone who waits until the picture of an element can be drawn.
+struct Decoding {
+    node: NodeId,
+    source: PictureSource,
+    promise: ObjectId,
+}
 
 impl Loads {
     pub fn nodes(&self) -> Vec<NodeId> {
-        self.0.borrow().iter().map(|(node, _)| *node).collect()
+        let decoding = self.1.borrow();
+        let nodes = decoding.iter().map(|waiting| waiting.node);
+        self.0.borrow().iter().map(|(node, _)| *node).chain(nodes).collect()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.borrow().is_empty()
+        self.0.borrow().is_empty() && self.1.borrow().is_empty()
+    }
+
+    pub fn trace(&self, tracer: &mut Tracer) {
+        self.1.borrow().iter().for_each(|waiting| tracer.object(waiting.promise));
     }
 
     /// Whether the page is not complete without one of them.
@@ -63,7 +77,7 @@ impl Loads {
 pub fn is_image(element: &Element) -> bool {
     match element.namespace {
         Namespace::Svg => matches!(element.name.as_str(), "image" | "feImage"),
-        _ => element.is_html("img"),
+        _ => element.is_html("img") || element.is_html("input") && element.input_type() == "image",
     }
 }
 
@@ -174,10 +188,52 @@ pub fn style_changed(cx: &mut Cx, node: NodeId) {
     }
 }
 
+/// `image.decode()`
+pub fn decode(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let window = loads_of(cx, node);
+    let promise = cx.vm.new_host_promise();
+    match image_source(cx, node) {
+        Some(source) => {
+            window.loads.1.borrow_mut().push(Decoding { node, source, promise });
+            cx.world.embedder.wake_after(std::time::Duration::ZERO);
+        }
+        None => settle(cx, promise, false),
+    }
+    Ok(promise.into())
+}
+
+fn settle(cx: &mut Cx, promise: ObjectId, has_worked: bool) {
+    let result = match has_worked {
+        true => Ok(Value::Undefined),
+        false => Err(cx.new_exception("EncodingError", "The picture cannot be decoded")),
+    };
+    cx.vm.settle_promise(promise, result);
+}
+
+/// Tells those who wait for a picture, unless it still loads.
+fn decoded(cx: &mut Cx) {
+    let window = cx.window();
+    for waiting in window.loads.1.take() {
+        let source = image_source(cx, waiting.node);
+        let state = match &source {
+            _ if window.loads.is_planned(waiting.node) => Picture::Loading,
+            Some(source) if *source == waiting.source => cx.view().picture(source),
+            // The element shows another one by now.
+            _ => Picture::Failed,
+        };
+        match state {
+            Picture::Loading => window.loads.1.borrow_mut().push(waiting),
+            _ => settle(cx, waiting.promise, state != Picture::Failed),
+        }
+    }
+}
+
 /// Sends the events of what finished loading.
 pub fn progress(cx: &mut Cx) {
     let planned = cx.window().loads.nodes();
     planned.into_iter().for_each(|node| start_picture(cx, node));
+    decoded(cx);
     let waiting = cx.window().loads.0.take();
     let mut done = Vec::new();
     for (node, what) in waiting {

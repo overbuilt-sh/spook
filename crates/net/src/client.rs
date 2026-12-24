@@ -12,6 +12,7 @@ use spook_policy::Space;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::task::JoinHandle;
 
 /// What a browser session loads with. Everything in here is shared by those
@@ -73,15 +74,17 @@ pub(crate) struct Keeping {
     key: CacheKey,
     entry: Entry,
     body: Vec<u8>,
+    arrived: Arc<AtomicUsize>,
 }
 
 impl Keeping {
-    pub fn new(cache: Arc<Cache>, key: CacheKey, entry: Entry) -> Self {
-        Self { cache, key, entry, body: Vec::new() }
+    pub fn new(cache: Arc<Cache>, key: CacheKey, entry: Entry, arrived: Arc<AtomicUsize>) -> Self {
+        Self { cache, key, entry, body: Vec::new(), arrived }
     }
 
     fn finish(self) {
-        self.cache.store(self.key, Entry { body: self.body.into(), ..self.entry });
+        let arrived = self.arrived.load(Ordering::Relaxed);
+        self.cache.store(self.key, Entry { body: self.body.into(), arrived, ..self.entry });
     }
 }
 

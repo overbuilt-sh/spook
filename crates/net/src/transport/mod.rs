@@ -26,7 +26,7 @@ use hyper::{Method, StatusCode, Uri, Version};
 use pool::{Arriving, Connection, Pool};
 use spook_policy::Space;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use url::Url;
 
@@ -63,6 +63,8 @@ pub struct Answer {
     pub headers: HeaderMap,
     /// By its name in ALPN.
     pub protocol: &'static str,
+    /// When something came before it.
+    pub hinted: Option<Instant>,
     /// Where the server is.
     pub space: Space,
     pub body: Body,
@@ -122,7 +124,10 @@ impl Transport {
                 }
             };
             let is_reused = connection.is_reused;
-            let request = message.build(connection.is_multiplexed())?;
+            let mut request = message.build(connection.is_multiplexed())?;
+            let hinted = Arc::new(OnceLock::new());
+            let hint = hinted.clone();
+            hyper::ext::on_informational(&mut request, move |_| _ = hint.set(Instant::now()));
             let sent = tokio::time::timeout(PATIENCE, connection.send(request)).await;
             let failure = match sent.map_err(|_| Error::Network("the server does not answer".into()))? {
                 Ok(answer) if answer.status() == StatusCode::MISDIRECTED_REQUEST && connection.is_shared => {
@@ -139,7 +144,7 @@ impl Transport {
                     if let Some(offer) = offer.filter(|_| key.is_secure) {
                         self.pool.offered(&key, offer);
                     }
-                    return Ok(Answer::new(answer, connection));
+                    return Ok(Answer { hinted: hinted.get().copied(), ..Answer::new(answer, connection) });
                 }
                 Err(failure) => failure,
             };
@@ -217,7 +222,7 @@ impl Answer {
             Version::HTTP_10 => "http/1.0",
             _ => "http/1.1",
         };
-        Self { status: parts.status, reason, headers: parts.headers, protocol, space, body }
+        Self { status: parts.status, reason, headers: parts.headers, protocol, hinted: None, space, body }
     }
 }
 

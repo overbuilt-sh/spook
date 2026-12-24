@@ -351,3 +351,37 @@ fn pages_from_the_internet_do_not_connect_to_this_machine() {
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(seen.connections.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn it_is_known_what_arrived_and_when() {
+    // "hello" as gzip, stored without compressing it.
+    const PACKED: &[u8] = b"\x1f\x8b\x08\0\0\0\0\0\0\xff\x01\x05\0\xfa\xffhello\x86\xa6\x10\x36\x05\0\0\0";
+    let (url, seen) = serve(|head, _, stream| {
+        if head.to_ascii_lowercase().contains("if-none-match") {
+            return send(stream, "HTTP/1.1 304 Not Modified\r\nETag: \"a\"\r\n\r\n");
+        }
+        send(stream, "HTTP/1.1 103 Early Hints\r\n\r\n");
+        std::thread::sleep(Duration::from_millis(20));
+        let head = "Content-Encoding: gzip\r\nETag: \"a\"\r\nCache-Control: max-age=60";
+        send(stream, &format!("HTTP/1.1 200 OK\r\n{head}\r\nContent-Length: {}\r\n\r\n", PACKED.len()));
+        stream.write_all(PACKED).is_ok()
+    });
+    let client = Client::default();
+    let arrived = |response: &Response| {
+        assert_eq!(response.body, b"hello");
+        response.times.arrived.as_ref().unwrap().load(Ordering::Relaxed)
+    };
+    let first = get(&client, &url);
+    assert_eq!((arrived(&first), first.times.encoding.as_str()), (PACKED.len(), "gzip"));
+    let hinted = first.times.hinted.unwrap();
+    assert!(first.times.asked.unwrap() < hinted && hinted < first.times.answered.unwrap());
+    // The cache knows as well.
+    let known = get(&client, &url);
+    assert_eq!((arrived(&known), known.times.is_cached), (PACKED.len(), true));
+    // Whoever wants news makes the browser ask.
+    let mut request = Request::get(url, None);
+    request.headers.push(("Cache-Control".to_owned(), "max-age=0".to_owned()));
+    let renewed = client.fetch(&request).unwrap();
+    assert_eq!((arrived(&renewed), renewed.times.is_renewed), (PACKED.len(), true));
+    assert_eq!(seen.requests.lock().unwrap().len(), 2);
+}

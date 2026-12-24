@@ -152,6 +152,7 @@ impl Window {
         self.timeline.trace(tracer);
         self.types.trace(tracer);
         self.services.trace(tracer);
+        self.loads.trace(tracer);
         self.iterators.borrow().values().for_each(|o| tracer.object(*o));
         self.elsewhere.borrow().iter().for_each(|(.., v)| tracer.value(*v));
         let world = &self.platform.world;

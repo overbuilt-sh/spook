@@ -10,7 +10,7 @@ use crate::post::Post;
 use crate::service_workers::ServiceWorkers;
 pub use crate::svg::Side;
 use spook_css::font::FontFace;
-use spook_dom::{Element, NodeId};
+use spook_dom::{Element, Namespace, NodeId};
 use spook_net::policies::Cause;
 pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
 pub use spook_net::{
@@ -130,6 +130,8 @@ pub struct PictureSource {
     pub is_from_set: bool,
     /// Whether it is not an element that asks, but its style.
     pub is_from_style: bool,
+    /// What pages see as the one who asked.
+    pub initiator: &'static str,
     /// Whether it is not shown, but has elements that others refer to.
     pub is_document: bool,
 }
@@ -161,6 +163,7 @@ impl From<Url> for PictureSource {
             destination: Destination::Image,
             is_from_set: false,
             is_from_style: true,
+            initiator: "",
             is_document: false,
         }
     }
@@ -173,6 +176,14 @@ impl PictureSource {
             url,
             is_from_set: false,
             is_from_style: false,
+            initiator: match element.name.as_str() {
+                "embed" => "embed",
+                "object" => "object",
+                "input" => "input",
+                "video" => "video",
+                "image" if element.namespace == Namespace::Svg => "image",
+                _ => "img",
+            },
             is_document: false,
             destination: match element.name.as_str() {
                 "embed" => Destination::Embed,
@@ -195,6 +206,7 @@ impl PictureSource {
             referrer_policy: self.referrer_policy.or(from.referrer_policy),
             destination: self.destination,
             is_from_set: self.is_from_set,
+            initiator: if self.initiator.is_empty() { from.initiator } else { self.initiator },
             ..from
         }
     }

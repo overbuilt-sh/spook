@@ -618,6 +618,9 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
     request.credentials = options.credentials.unwrap_or(Credentials::SameOrigin);
     request.referrer_policy = options.referrer_policy;
     request.nonce = options.nonce;
+    if is_preload {
+        request.initiator = "other";
+    }
     let from_map = || cx.window().scripts.integrity_of(&address);
     request.integrity = options.integrity.unwrap_or_else(from_map);
     request.is_from_parser = options.is_from_parser;
@@ -1080,7 +1083,7 @@ fn watch_parsed(cx: &mut Cx, document: NodeId) {
     for (node, name) in found {
         match name.as_str() {
             "body" | "frameset" => _ = cx.wrap(node),
-            "img" | "image" | "feImage" => super::loads::image_changed(cx, node),
+            "img" | "image" | "feImage" | "input" => super::loads::image_changed(cx, node),
             "link" => super::loads::link_changed(cx, node),
             _ => super::loads::style_changed(cx, node),
         }

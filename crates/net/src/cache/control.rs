@@ -155,6 +155,7 @@ mod tests {
             headers: headers.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect(),
             varied: Vec::new(),
             body: Bytes::new(),
+            arrived: 0,
             asked: answered,
             answered,
             space: spook_policy::Space::Public,

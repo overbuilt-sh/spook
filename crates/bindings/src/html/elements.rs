@@ -635,12 +635,7 @@ pub const IMAGE: Interface = html(
         Reflect("decoding", "decoding", Enum(&["sync", "async", "auto"], "auto", "auto")),
         Reflect("loading", "loading", Enum(&["lazy", "eager"], "eager", "eager")),
         Reflect("fetchPriority", "fetchpriority", Enum(&["high", "low", "auto"], "auto", "auto")),
-        Member::Async("decode", 0, |cx| {
-            if matches!(picture(cx)?, Some(crate::embedder::Picture::Failed) | None) {
-                return cx.throw("EncodingError", "The picture cannot be decoded");
-            }
-            Ok(Value::Undefined)
-        }),
+        Member::Async("decode", 0, super::loads::decode),
         Reflect("name", "name", Str),
         Reflect("lowsrc", "lowsrc", Url),
         Reflect("align", "align", Str),

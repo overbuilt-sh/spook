@@ -291,6 +291,7 @@ fn import_scripts(cx: &mut Cx) -> JsResult {
         let failed = format!("Cannot load the script {url}");
         let mut request = Request::get(url.clone(), client.clone());
         request.destination = Destination::Script;
+        request.initiator = "other";
         request.cause = policy::cause(cx, None);
         let is_service = world.inside().is_some_and(|inside| inside.service.is_some());
         let found = if is_service {

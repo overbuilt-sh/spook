@@ -20,7 +20,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, SystemTime};
 
 /// Changes with the format, so that files of another one are not read.
-const VERSION: &str = "1";
+const VERSION: &str = "2";
 /// How much all files may have together.
 const LIMIT: u64 = 512 << 20;
 /// The largest file.
@@ -243,6 +243,7 @@ fn encode(key: &Key, entry: &Entry) -> String {
         &entry.body.len().to_string(),
         &sum.sum().to_string(),
         &(entry.space as u8).to_string(),
+        &entry.arrived.to_string(),
     ];
     record::write(&about) + &first + &second
 }
@@ -259,8 +260,8 @@ fn decode(bytes: Vec<u8>, key: &Key) -> Option<Entry> {
     let (about, start) = line()?;
     let (headers, _) = line()?;
     let (varied, end) = line()?;
-    let [version, known, url, status, status_text, asked, answered, size, sum, space] =
-        <[String; 10]>::try_from(record::read(about)).ok()?;
+    let [version, known, url, status, status_text, asked, answered, size, sum, space, arrived] =
+        <[String; 11]>::try_from(record::read(about)).ok()?;
     let body = bytes.slice(end..);
     let mut own = Crc::new();
     own.update(&bytes[start..]);
@@ -291,6 +292,7 @@ fn decode(bytes: Vec<u8>, key: &Key) -> Option<Entry> {
             .map(|field| (field[0].clone(), (field[1] == "1").then(|| field[2].clone())))
             .collect(),
         body,
+        arrived: arrived.parse().ok()?,
         asked: time(&asked)?,
         answered: time(&answered)?,
         space: Space::ALL.into_iter().find(|known| (*known as u8).to_string() == space)?,
@@ -318,6 +320,7 @@ mod tests {
             headers: vec![("etag".into(), "\"\u{e9}\n\"".into()), ("empty".into(), String::new())],
             varied: vec![("cookie".into(), None), ("accept".into(), Some("*/*".into()))],
             body: Bytes::from_static(body),
+            arrived: 3,
             asked: time,
             answered: time + Duration::from_millis(5),
             space: Space::Local,

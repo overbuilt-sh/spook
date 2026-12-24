@@ -9,6 +9,8 @@ use std::convert::Infallible;
 use std::future::poll_fn;
 use std::io;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
@@ -59,6 +61,8 @@ pub struct Body {
     /// How long nothing may arrive.
     patience: Duration,
     ends_with_connection: bool,
+    /// How many bytes there were by now, before they are decompressed.
+    pub arrived: Arc<AtomicUsize>,
 }
 
 impl Body {
@@ -70,6 +74,7 @@ impl Body {
             left: crate::MAX_BODY,
             patience: PATIENCE,
             ends_with_connection,
+            arrived: Arc::default(),
         }
     }
 
@@ -101,6 +106,7 @@ impl Body {
                 Next::Failed(error, _) => return Err(error),
                 Next::End => return self.end(),
             };
+            self.arrived.fetch_add(bytes.len(), Ordering::Relaxed);
             let bytes = self.pass(bytes)?;
             if !bytes.is_empty() {
                 return Ok(Some(bytes));

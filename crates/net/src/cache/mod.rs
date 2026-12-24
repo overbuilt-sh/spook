@@ -19,7 +19,7 @@ use spook_policy::Space;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
@@ -80,6 +80,8 @@ pub struct Entry {
     /// The headers of the request that the answer depends on.
     pub varied: Vec<(String, Option<String>)>,
     pub body: Bytes,
+    /// How many bytes of the body the server sent.
+    pub arrived: usize,
     pub asked: SystemTime,
     pub answered: SystemTime,
     /// Where the server was.
@@ -98,6 +100,7 @@ impl Entry {
             headers: response.headers.iter().filter(|(name, _)| !is_cookie(name)).cloned().collect(),
             varied: names.map(|name| (name.to_owned(), sent(request, name))).collect(),
             body: Bytes::new(),
+            arrived: 0,
             asked,
             answered: SystemTime::now(),
             space: response.space,
@@ -136,6 +139,15 @@ impl Entry {
         Self { headers, asked, answered: SystemTime::now(), ..self.clone() }
     }
 
+    fn count(&self) -> Option<Arc<AtomicUsize>> {
+        Some(Arc::new(self.arrived.into()))
+    }
+
+    /// Those of a request that the server answered with this being right still.
+    pub fn times(&self, asked: Times) -> Times {
+        Times { is_renewed: true, arrived: self.count(), ..asked }
+    }
+
     pub fn response(&self, url: &Url) -> Response {
         Response {
             url: url.clone(),
@@ -146,7 +158,7 @@ impl Entry {
             body: Vec::new(),
             kind: ResponseKind::Basic,
             referrer: None,
-            times: Times { is_cached: true, ..Times::default() },
+            times: Times { is_cached: true, arrived: self.count(), ..Times::default() },
             before: Vec::new(),
             is_anonymous: false,
             space: self.space,
@@ -158,6 +170,14 @@ impl Entry {
         let headers = self.headers.iter().map(|(name, value)| name.len() + value.len() + 48);
         self.body.len() + headers.sum::<usize>() + 256
     }
+}
+
+/// Whether whoever asks does not want an answer from before without a question to
+/// the server: <https://www.rfc-editor.org/rfc/rfc9111#section-5.2.1>
+pub fn wants_news(request: &HeaderMap) -> bool {
+    let values = request.get_all("cache-control").iter().filter_map(|value| value.to_str().ok());
+    let mut parts = values.flat_map(|value| value.split(',')).map(str::trim);
+    parts.any(|part| part.eq_ignore_ascii_case("max-age=0") || part.eq_ignore_ascii_case("no-cache"))
 }
 
 /// All values of a header, together.

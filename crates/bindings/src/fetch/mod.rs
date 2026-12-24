@@ -113,6 +113,7 @@ pub fn send_beacon(cx: &mut Cx) -> JsResult {
     let client = cx.world.info(document).client();
     let mut request = Request::get(url, client);
     request.method = "POST".to_owned();
+    request.initiator = "beacon";
     request.keepalive = true;
     request.credentials = Credentials::Include;
     let data = cx.arg(1);

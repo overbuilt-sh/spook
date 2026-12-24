@@ -3,7 +3,7 @@
 //! <https://html.spec.whatwg.org/multipage/server-sent-events.html>
 
 use crate::client::Content;
-use crate::{CacheMode, Client, Error, Loading, Request, Response};
+use crate::{CacheMode, Client, Error, Load, Loading, Request, Response};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -45,10 +45,11 @@ pub struct StreamMessage {
 pub struct EventStream(#[allow(dead_code, reason = "this stops when dropped")] Loading);
 
 impl EventStream {
-    /// Asks for a stream, and again whenever it ends.
+    /// Asks for a stream, and again whenever it ends, which `ended` hears of.
     pub fn open(
         client: &Client,
         mut request: Request,
+        ended: impl Fn(Load) + Send + 'static,
         mut tell: impl FnMut(StreamNews) + Send + 'static,
     ) -> Self {
         let client = client.clone();
@@ -59,6 +60,7 @@ impl EventStream {
             let (mut id, mut pause, mut failures) = (String::new(), PAUSE, 0_u32);
             loop {
                 request.events = Some(id.clone());
+                let load = Load::start(&request);
                 match client.open(&request).await {
                     Ok((response, content)) if is_stream(&response) => {
                         failures = 0;
@@ -66,11 +68,18 @@ impl EventStream {
                         let origin = response.url.origin().ascii_serialization();
                         let mut parser = Parser::new(id, pause);
                         read(&mut parser, content, &origin, &room, &mut tell).await;
+                        ended(load.answered(&response));
                         (id, pause) = (parser.last_id, parser.pause);
                     }
                     // Only a network that fails may get better.
-                    Err(Error::Network(_)) => failures += 1,
-                    _ => return tell(StreamNews::Failed),
+                    Err(Error::Network(_)) => {
+                        failures += 1;
+                        ended(load.failed());
+                    }
+                    other => {
+                        ended(load.end(&other.map(|(response, _)| response)));
+                        return tell(StreamNews::Failed);
+                    }
                 }
                 tell(StreamNews::Interrupted);
                 let longer = pause.saturating_mul(1 << failures.saturating_sub(1).min(5));

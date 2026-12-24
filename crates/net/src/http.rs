@@ -156,10 +156,14 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
         let (mut response, body) = checked?;
         is_open &= match response.kind {
             ResponseKind::Opaque if is_made => false,
-            kind if is_made && kind != ResponseKind::Cors => true,
-            _ => (is_same && !is_made) || cors::shows_times(&origin_text, &response),
+            // Workers of other origins say as little as their servers.
+            kind if is_made && kind != ResponseKind::Cors && (is_same || request.mode != Mode::Navigate) => {
+                true
+            }
+            _ => (is_same && !is_foreign && !is_made) || cors::shows_times(&origin_text, &response),
         };
         response.times.is_open = is_open;
+        response.times.read(&response.headers);
         if !is_made {
             response.is_anonymous = !with_credentials;
         }
@@ -363,6 +367,7 @@ async fn send(
     }
     let (partition, reach) = (partition(request), policy::reach(request));
     let key = partition.clone().map(|partition| cache::Key::new(partition, with_credentials, url));
+    let wants_news = cache::wants_news(&headers);
     let mode = cache_mode(request, &mut headers);
     let mut known = None;
     if let Some(key) = key.as_ref().filter(|_| reads(mode) && request.method == "GET") {
@@ -371,6 +376,7 @@ async fn send(
         known.take_if(|entry| entry.space > reach);
         if let Some(entry) = &known {
             let freshness = match mode {
+                CacheMode::Default if wants_news => Freshness::Stale,
                 CacheMode::ForceCache | CacheMode::OnlyIfCached => Freshness::Fresh,
                 CacheMode::NoCache => Freshness::Stale,
                 _ => entry.freshness(SystemTime::now()),
@@ -413,7 +419,9 @@ async fn send(
     let times = Times {
         asked: Some(start),
         answered: Some(Instant::now()),
+        hinted: answer.hinted,
         protocol: answer.protocol,
+        arrived: Some(answer.body.arrived.clone()),
         ..Times::default()
     };
     let headers: Vec<(String, String)> = answer
@@ -462,7 +470,10 @@ async fn send(
     {
         answer.body.skip();
         let entry = old.renewed(&response, asked);
-        let answer = (Response { times, ..entry.response(url) }, Content::Whole(entry.body.clone()));
+        let answer = (
+            Response { times: entry.times(times), ..entry.response(url) },
+            Content::Whole(entry.body.clone()),
+        );
         client.cache.store(key.clone(), entry);
         return Ok(answer);
     }
@@ -489,7 +500,12 @@ async fn send(
         } else if request.method == "GET" && mode != CacheMode::NoStore && !is_file {
             if cache::may_be_kept(response.status, &response.headers) {
                 let entry = Entry::new(&response, &message.headers, asked);
-                keeping = Some(Box::new(Keeping::new(client.cache.clone(), key, entry)));
+                keeping = Some(Box::new(Keeping::new(
+                    client.cache.clone(),
+                    key,
+                    entry,
+                    answer.body.arrived.clone(),
+                )));
             } else if response.status < 500 {
                 client.cache.remove(key);
             }
