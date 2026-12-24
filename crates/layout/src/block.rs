@@ -1144,7 +1144,8 @@ impl Layout<'_> {
         let style = &node.style;
         // Pictures do not keep a box from getting narrow if they follow its width:
         // https://drafts.csswg.org/css-sizing/#min-content-zero
-        let basis = (intrinsic == Intrinsic::Min && node.replaced.is_some()).then_some(0.0);
+        let basis = (intrinsic == Intrinsic::Min && node.replaced.is_some() && !style.writing.is_vertical())
+            .then_some(0.0);
         let squeezed = |size: &Size, horizontal| {
             let basis = basis.filter(|_| size.has_percentage())?;
             content_size(size, Some(basis), horizontal, style)
