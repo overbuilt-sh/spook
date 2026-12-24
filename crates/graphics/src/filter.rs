@@ -1,6 +1,6 @@
 //! Changing a finished picture: <https://drafts.fxtf.org/filter-effects/>
 
-use crate::shadow::box_radii;
+use crate::shadow::{average_all, box_radii};
 use spook_css::Color;
 use spook_css::filter::{ColorMatrix, Filter};
 use tiny_skia::{ColorU8, Pixmap, PremultipliedColorU8, Transform};
@@ -241,29 +241,6 @@ fn blur_lines<T: Copy + Into<f32>>(
                 }
             }
         }
-    }
-}
-
-/// The same as [`average`](crate::shadow::average) for many lines at once.
-fn average_all<const N: usize>(values: &mut [[f32; N]], copy: &mut [[f32; N]], radius: usize) {
-    if radius == 0 {
-        return;
-    }
-    copy.copy_from_slice(values);
-    let share = 1.0 / (2 * radius + 1) as f32;
-    let mut sums = [0.0; N];
-    for next in copy.iter().take(radius) {
-        (0..N).for_each(|lane| sums[lane] += next[lane]);
-    }
-    for (index, values) in values.iter_mut().enumerate() {
-        if let Some(next) = copy.get(index + radius) {
-            (0..N).for_each(|lane| sums[lane] += next[lane]);
-        }
-        if index > radius {
-            let last = &copy[index - radius - 1];
-            (0..N).for_each(|lane| sums[lane] -= last[lane]);
-        }
-        (0..N).for_each(|lane| values[lane] = sums[lane] * share);
     }
 }
 

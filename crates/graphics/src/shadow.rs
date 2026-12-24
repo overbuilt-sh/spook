@@ -7,6 +7,8 @@ use tiny_skia::{FillRule, Mask, Path, Transform};
 
 /// Blurs larger than this, in pixels, work on a smaller picture.
 const MAX_DEVIATION: f32 = 6.0;
+/// How many lines are blurred at once.
+const LINES: usize = 32;
 
 /// Draws paths, given in device pixels, and blurs them. The result covers
 /// `[left, top, width, height]`.
@@ -31,23 +33,16 @@ pub fn blurred(
     let (across, down) = (small.width() as usize, small.height() as usize);
     let mut values: Vec<f32> = small.data().iter().map(|v| f32::from(*v)).collect();
     let radii = box_radii(deviation);
-    let mut line = vec![0.0; across.max(down)];
-    for row in values.chunks_mut(across) {
-        for radius in radii {
-            average(row, &mut line[..across], radius);
+    blur_lines(&mut values, (across, 1), (down, across), radii);
+    blur_lines(&mut values, (down, across), (across, 1), radii);
+    if scale == 1.0 {
+        let rows = values.chunks_exact(across).skip(margin as usize);
+        for (out, row) in out.data_mut().chunks_exact_mut(width as usize).zip(rows) {
+            for (out, value) in out.iter_mut().zip(&row[margin as usize..]) {
+                *out = (value + 0.5) as u8;
+            }
         }
-    }
-    let mut column = vec![0.0; down];
-    for x in 0..across {
-        for y in 0..down {
-            column[y] = values[y * across + x];
-        }
-        for radius in radii {
-            average(&mut column, &mut line[..down], radius);
-        }
-        for y in 0..down {
-            values[y * across + x] = column[y];
-        }
+        return Some(out);
     }
     // Back to full size, in between the nearest four values.
     let at = |x: usize, y: usize| values[y.min(down - 1) * across + x.min(across - 1)];
@@ -73,6 +68,57 @@ pub fn box_radii(deviation: f32) -> [usize; 3] {
     std::array::from_fn(|index| if (index as f32) < count { low / 2 } else { low / 2 + 1 })
 }
 
+/// Blurs several lines at once, which processors are good at. Lines and what they
+/// are made of are both given as a count and a distance.
+fn blur_lines(
+    data: &mut [f32],
+    (length, step): (usize, usize),
+    (count, stride): (usize, usize),
+    radii: [usize; 3],
+) {
+    let mut lines = vec![[0.0; LINES]; length];
+    let mut copy = lines.clone();
+    for first in (0..count).step_by(LINES) {
+        let starts = (first..count.min(first + LINES)).map(|index| index * stride);
+        for (at, values) in lines.iter_mut().enumerate() {
+            for (value, start) in values.iter_mut().zip(starts.clone()) {
+                *value = data[start + at * step];
+            }
+        }
+        for radius in radii {
+            average_all(&mut lines, &mut copy, radius);
+        }
+        for (at, values) in lines.iter().enumerate() {
+            for (value, start) in values.iter().zip(starts.clone()) {
+                data[start + at * step] = *value;
+            }
+        }
+    }
+}
+
+/// The same as [`average`] for many lines at once.
+pub fn average_all<const N: usize>(values: &mut [[f32; N]], copy: &mut [[f32; N]], radius: usize) {
+    if radius == 0 {
+        return;
+    }
+    copy.copy_from_slice(values);
+    let share = 1.0 / (2 * radius + 1) as f32;
+    let mut sums = [0.0; N];
+    for next in copy.iter().take(radius) {
+        (0..N).for_each(|lane| sums[lane] += next[lane]);
+    }
+    for (index, values) in values.iter_mut().enumerate() {
+        if let Some(next) = copy.get(index + radius) {
+            (0..N).for_each(|lane| sums[lane] += next[lane]);
+        }
+        if index > radius {
+            let last = &copy[index - radius - 1];
+            (0..N).for_each(|lane| sums[lane] -= last[lane]);
+        }
+        (0..N).for_each(|lane| values[lane] = sums[lane] * share);
+    }
+}
+
 /// Replaces each value by the average of those up to `radius` away.
 pub fn average(values: &mut [f32], copy: &mut [f32], radius: usize) {
     if radius == 0 {
@@ -87,5 +133,80 @@ pub fn average(values: &mut [f32], copy: &mut [f32], radius: usize) {
             sum -= copy[index - radius - 1];
         }
         values[index] = sum * share;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tiny_skia::PathBuilder;
+
+    /// What this has to be the same as.
+    fn blurred_line_by_line(
+        paths: &[(Path, Transform)],
+        deviation: f32,
+        [left, top, width, height]: [u32; 4],
+    ) -> Option<Mask> {
+        let mut out = Mask::new(width, height)?;
+        let scale = (MAX_DEVIATION / deviation).min(1.0);
+        let deviation = deviation * scale;
+        // What is just outside bleeds in.
+        let margin = (deviation * 3.0).ceil() + 1.0;
+        let side = |length: u32| (length as f32 * scale + 2.0 * margin).ceil() as u32;
+        let mut small = Mask::new(side(width), side(height))?;
+        let place = Transform::from_translate(-(left as f32), -(top as f32))
+            .post_scale(scale, scale)
+            .post_translate(margin, margin);
+        for (path, transform) in paths {
+            small.fill_path(path, FillRule::Winding, true, transform.post_concat(place));
+        }
+        let (across, down) = (small.width() as usize, small.height() as usize);
+        let mut values: Vec<f32> = small.data().iter().map(|v| f32::from(*v)).collect();
+        let radii = box_radii(deviation);
+        let mut line = vec![0.0; across.max(down)];
+        for row in values.chunks_mut(across) {
+            for radius in radii {
+                average(row, &mut line[..across], radius);
+            }
+        }
+        let mut column = vec![0.0; down];
+        for x in 0..across {
+            for y in 0..down {
+                column[y] = values[y * across + x];
+            }
+            for radius in radii {
+                average(&mut column, &mut line[..down], radius);
+            }
+            for y in 0..down {
+                values[y * across + x] = column[y];
+            }
+        }
+        // Back to full size, in between the nearest four values.
+        let at = |x: usize, y: usize| values[y.min(down - 1) * across + x.min(across - 1)];
+        for (index, out) in out.data_mut().iter_mut().enumerate() {
+            let (x, y) = ((index % width as usize) as f32, (index / width as usize) as f32);
+            let (x, y) = ((x + 0.5) * scale + margin - 0.5, (y + 0.5) * scale + margin - 0.5);
+            let (column, row) = (x as usize, y as usize);
+            let (dx, dy) = (x.fract(), y.fract());
+            let upper = at(column, row) * (1.0 - dx) + at(column + 1, row) * dx;
+            let lower = at(column, row + 1) * (1.0 - dx) + at(column + 1, row + 1) * dx;
+            *out = (upper * (1.0 - dy) + lower * dy + 0.5) as u8;
+        }
+        Some(out)
+    }
+
+    #[test]
+    fn shadows_can_be_blurred_several_lines_at_once() {
+        for deviation in [0.4, 3.0, 5.9, 6.0, 17.0, 60.0] {
+            for region in [[0, 0, 70, 45], [13, 9, 33, 100], [30, 20, 1, 2]] {
+                let mut path = PathBuilder::new();
+                path.push_circle(40.0, 30.0, 22.5);
+                path.push_rect(tiny_skia::Rect::from_xywh(5.0, 40.0, 50.0, 30.0).unwrap());
+                let paths = [(path.finish().unwrap(), Transform::identity())];
+                let one = blurred(&paths, deviation, region).unwrap();
+                let other = blurred_line_by_line(&paths, deviation, region).unwrap();
+                assert!(one.data() == other.data(), "{region:?} by {deviation}");
+            }
+        }
     }
 }
