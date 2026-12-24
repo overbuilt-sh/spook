@@ -29,3 +29,4 @@ unicode-segmentation.workspace = true
 png.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
+socket2.workspace = true

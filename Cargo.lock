@@ -3139,6 +3139,7 @@ dependencies = [
  "png",
  "rcgen",
  "rustls",
+ "socket2",
  "spook-bindings",
  "spook-css",
  "spook-databases",

@@ -154,11 +154,19 @@ fn start_python(root: &Path, ports: Ports, certificate: &str) -> Option<[u16; 4]
 trait Stream: Read + Write {
     /// Says that nothing more comes.
     fn end(&mut self);
+    /// Forgets a connection that the other side has closed.
+    fn forget(&self);
 }
 
 impl Stream for TcpStream {
     fn end(&mut self) {
         let _ = self.shutdown(Shutdown::Both);
+    }
+
+    /// Otherwise its port stays taken for half a minute, and with many tests a
+    /// system runs out of them.
+    fn forget(&self) {
+        let _ = socket2::SockRef::from(self).set_linger(Some(Duration::ZERO));
     }
 }
 
@@ -167,6 +175,10 @@ impl Stream for StreamOwned<ServerConnection, TcpStream> {
         self.conn.send_close_notify();
         let _ = self.flush();
         self.sock.end();
+    }
+
+    fn forget(&self) {
+        self.sock.forget();
     }
 }
 
@@ -263,7 +275,10 @@ impl Site {
     fn talk(&self, stream: impl Stream, scheme: &str) -> Option<()> {
         let mut reader = BufReader::new(stream);
         loop {
-            let request = receive(&mut reader, scheme)?;
+            let Some(request) = receive(&mut reader, scheme) else {
+                reader.get_ref().forget();
+                return None;
+            };
             if [".py", ".asis"].iter().any(|end| request.url.path().ends_with(end)) {
                 return self.ask_python(&request, reader.get_mut());
             }
@@ -308,6 +323,7 @@ impl Site {
         loop {
             let count = other.read(&mut buffer).ok()?;
             if count == 0 {
+                other.forget();
                 stream.end();
                 return None;
             }
