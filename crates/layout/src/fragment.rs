@@ -7,6 +7,7 @@ use spook_css::{Color, ComputedStyle, Display, Edges, Overflow, WritingMode};
 use spook_dom::NodeId;
 use spook_text::{FontMetrics, ShapedText};
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -57,7 +58,7 @@ pub enum FragmentContent {
     Text {
         /// After white space was collapsed.
         text: String,
-        shaped: Rc<ShapedText>,
+        shaped: Arc<ShapedText>,
         metrics: FontMetrics,
         lines: Option<Rc<TextLines>>,
         /// Whether it runs from right to left.

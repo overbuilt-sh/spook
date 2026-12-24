@@ -2,14 +2,14 @@
 
 use crate::DisplayItem;
 use spook_css::Color;
-use std::rc::Rc;
+use std::sync::Arc;
 use tiny_skia::{GradientStop, LinearGradient, Point, RadialGradient, Shader, SpreadMode, Transform};
 
 #[derive(Clone)]
 pub enum Brush {
     Color(Color),
-    Gradient(Rc<ShapeGradient>),
-    Pattern(Rc<ShapePattern>),
+    Gradient(Arc<ShapeGradient>),
+    Pattern(Arc<ShapePattern>),
 }
 
 impl From<Color> for Brush {
@@ -48,7 +48,7 @@ pub struct ShapeGradient {
 /// A drawing that repeats in all directions.
 #[derive(Clone)]
 pub struct ShapePattern {
-    pub items: Rc<[DisplayItem]>,
+    pub items: Arc<[DisplayItem]>,
     pub tile: [f32; 4],
     /// From the units of the drawing to those of the path.
     pub transform: [f32; 6],

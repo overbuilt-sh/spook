@@ -228,11 +228,11 @@ impl Page {
         };
         let view = View::new(setup, spook_html::parse(""), Vec::new(), None, network);
         Self {
+            rasterizer: Rasterizer::new(fonts.glyphs()),
             fonts,
             session,
             storage,
             signal,
-            rasterizer: Rasterizer::default(),
             viewport,
             scale: 1.0,
             opens_windows: false,
@@ -1152,15 +1152,14 @@ impl Page {
         let whole =
             (self.previous.is_none() && self.shown.view.has_embedded()).then(|| self.shown.view.drawing());
         let (list, background) = (whole.as_ref().unwrap_or(&painting.list), painting.background);
-        let (rasterizer, fonts) = (&mut self.rasterizer, &self.fonts);
-        let is_drawn = measure(Stage::Draw, || {
-            rasterizer.draw(list, fonts, background, pixels, width, height, scale, scroll)
-        });
+        let rasterizer = &mut self.rasterizer;
+        let is_drawn =
+            measure(Stage::Draw, || rasterizer.draw(list, background, pixels, width, height, scale, scroll));
         if self.previous.is_none() && self.shows_bars {
             let now = Instant::now();
             self.drawn_bars = bars::looks(&self.shown.view, now);
             let list = bars::drawing(&self.bars(), now);
-            self.rasterizer.draw_over(&list, &self.fonts, pixels, [width, height], scale);
+            self.rasterizer.draw_over(&list, pixels, [width, height], scale);
         }
         is_drawn
     }

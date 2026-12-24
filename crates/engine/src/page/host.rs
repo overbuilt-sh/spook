@@ -10,7 +10,7 @@ use spook_dom::Document;
 use spook_graphics::{Bitmap, DisplayList};
 use spook_net::policies::Destination;
 use spook_net::{Error, Mode, Request, Response, Url};
-use spook_text::{FontRequest, Fonts, TextShaper};
+use spook_text::{FontRequest, TextShaper};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -315,8 +315,7 @@ impl Page {
         let mut list = DisplayList::default();
         image.draw(area, &mut list.items);
         list.finish();
-        let fonts: &Fonts = &self.fonts;
-        Some(Picture(self.rasterizer.picture(&list, fonts, pixels, pixels)?.into()))
+        Some(Picture(self.rasterizer.picture(&list, pixels, pixels)?.into()))
     }
 }
 

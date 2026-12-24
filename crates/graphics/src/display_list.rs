@@ -5,7 +5,6 @@ use spook_css::decoration::LineStyle;
 use spook_css::filter::{BlendMode, Filter};
 use spook_css::{BorderStyle, Color};
 use spook_text::{OutlineCommand, ShapedText};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -55,7 +54,7 @@ pub type Radii = [[f32; 2]; 4];
 /// Some text on one line. `origin` is the start of the baseline.
 #[derive(Clone, Debug)]
 pub struct TextRun {
-    pub shaped: Rc<ShapedText>,
+    pub shaped: Arc<ShapedText>,
     pub origin: [f32; 2],
     pub size: f32,
 }
@@ -118,7 +117,7 @@ pub enum DisplayItem {
     },
     /// `origin` is the start of the baseline.
     Text {
-        shaped: Rc<ShapedText>,
+        shaped: Arc<ShapedText>,
         origin: [f32; 2],
         size: f32,
         color: Color,
@@ -148,7 +147,7 @@ pub enum DisplayItem {
     },
     /// `transform` is `[a, b, c, d, e, f]`, from the path's units to CSS pixels.
     Path {
-        path: Rc<[OutlineCommand]>,
+        path: Arc<[OutlineCommand]>,
         transform: [f32; 6],
         fill: Option<Brush>,
         even_odd: bool,
@@ -162,13 +161,13 @@ pub enum DisplayItem {
     },
     /// The same for a gradient, whose points are relative to a copy.
     Gradient {
-        gradient: Rc<Gradient>,
+        gradient: Arc<Gradient>,
         rect: [f32; 4],
         tiling: Tiling,
     },
     /// The same for a small drawing, whose points are too.
     Drawing {
-        items: Rc<[DisplayItem]>,
+        items: Arc<[DisplayItem]>,
         rect: [f32; 4],
         tiling: Tiling,
     },
@@ -178,12 +177,12 @@ pub enum DisplayItem {
         radii: Radii,
     },
     /// The same, but shows only what is inside the letters of a text.
-    PushClipText(Rc<[TextRun]>),
+    PushClipText(Arc<[TextRun]>),
     /// Shows what follows only as much as the masks say, topmost first.
-    PushMask(Rc<[MaskLayer]>),
+    PushMask(Arc<[MaskLayer]>),
     /// Shows what follows only inside of a path in CSS pixels.
     PushClipPath {
-        path: Rc<[OutlineCommand]>,
+        path: Arc<[OutlineCommand]>,
         even_odd: bool,
     },
     /// Draws what follows as one picture that is then made see-through.
@@ -193,15 +192,15 @@ pub enum DisplayItem {
     /// layer, of which one that is `Normal` is just that.
     PushBlend(BlendMode),
     /// Draws what follows as one picture that is then changed.
-    PushFilters(Rc<[Filter<f32>]>),
+    PushFilters(Arc<[Filter<f32>]>),
     /// The same with a filter made of several steps.
-    PushEffects(Rc<Effects>),
+    PushEffects(Arc<Effects>),
     /// Changes what is behind a rectangle. The last `own` pushes belong to the
     /// same box, so that is below them.
     Backdrop {
         rect: [f32; 4],
         radii: Radii,
-        filters: Rc<[Filter<f32>]>,
+        filters: Arc<[Filter<f32>]>,
         own: usize,
     },
     /// The place of another document, by a number and its rectangle. Nothing is

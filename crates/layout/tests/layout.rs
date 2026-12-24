@@ -2,7 +2,7 @@ use spook_css::{StyleEngine, Viewport, parse_stylesheet};
 use spook_dom::{Document, NodeId};
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Natural, Picture, Sources, layout};
 use spook_text::{FontMetrics, FontRequest, ShapedText, TextShaper};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Every character is half an em wide; lines are exactly one em tall.
 struct FixedFont;
@@ -20,8 +20,8 @@ impl TextShaper for FixedFont {
             sunk: 0.0,
         }
     }
-    fn shape_in(&self, font: &FontRequest, text: &str, _: Option<bool>) -> Rc<ShapedText> {
-        Rc::new(ShapedText {
+    fn shape_in(&self, font: &FontRequest, text: &str, _: Option<bool>) -> Arc<ShapedText> {
+        Arc::new(ShapedText {
             width: text.chars().count() as f32 * (font.size / 2.0 + font.letter_spacing),
             ..ShapedText::default()
         })

@@ -24,6 +24,7 @@ use spook_dom::NodeId;
 use spook_text::{FontMetrics, ShapedText};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
 const SOFT_HYPHEN: char = '\u{ad}';
@@ -52,7 +53,7 @@ enum Event<'a> {
 enum Piece {
     Text {
         text: String,
-        shaped: Rc<ShapedText>,
+        shaped: Arc<ShapedText>,
         node: Option<NodeId>,
         style: Style,
         level: u8,
@@ -377,7 +378,7 @@ impl Layout<'_> {
         let mut add = |content: &str| {
             let shaped = if content == "\t" {
                 chunk.tabs = true;
-                Rc::default()
+                Arc::default()
             } else {
                 shape(content)
             };
@@ -425,12 +426,8 @@ impl Layout<'_> {
     }
 
     /// The width without spaces that hang, which is measured only once.
-    fn kept_width(&self, shaped: &ShapedText, shape: impl FnOnce() -> Rc<ShapedText>) -> f32 {
-        shaped.kept.get().unwrap_or_else(|| {
-            let width = shape().width;
-            shaped.kept.set(Some(width));
-            width
-        })
+    fn kept_width(&self, shaped: &ShapedText, shape: impl FnOnce() -> Arc<ShapedText>) -> f32 {
+        *shaped.kept.get_or_init(|| shape().width)
     }
 
     /// Stretches the tabs of a chunk that starts at `x` to the next tab stop:
@@ -457,7 +454,7 @@ impl Layout<'_> {
                         width += stop;
                     }
                 }
-                *shaped = Rc::new(ShapedText { width, ..ShapedText::default() });
+                *shaped = Arc::new(ShapedText { width, ..ShapedText::default() });
             }
             x += advance(piece, basis);
         }
@@ -547,7 +544,7 @@ impl Layout<'_> {
         Some(rest)
     }
 
-    fn shape(&self, style: &ComputedStyle, text: &str, level: u8) -> Rc<ShapedText> {
+    fn shape(&self, style: &ComputedStyle, text: &str, level: u8) -> Arc<ShapedText> {
         self.shaper.shape_in(&style.font(), text, Some(level % 2 == 1))
     }
 
@@ -933,7 +930,7 @@ struct Lines<'a> {
     /// Inline boxes that continue onto the next line.
     open: Vec<OpenBox>,
     /// Goes at the end of the next line, where the content is cut off.
-    ellipsis: Option<Rc<ShapedText>>,
+    ellipsis: Option<Arc<ShapedText>>,
 }
 
 impl Lines<'_> {
@@ -1068,7 +1065,7 @@ impl Lines<'_> {
         {
             let mut ellipsis = self.layout.shaper.shape(&self.block.font(), text);
             // It does not make the line higher.
-            Rc::make_mut(&mut ellipsis).fallback = [0.0; 2];
+            Arc::make_mut(&mut ellipsis).fallback = [0.0; 2];
             let room = self.edges.1 - self.edges.0 - self.indent - ellipsis.width;
             let width = |line: &[Chunk]| {
                 let trailing = line.last().map_or(0.0, |chunk| chunk.trailing);
@@ -1242,7 +1239,7 @@ impl Lines<'_> {
                     if gap > 0.0 && level % 2 == 1 {
                         // The space is to the left of the letters.
                         let glyphs =
-                            Rc::make_mut(&mut shaped).runs.iter_mut().flat_map(|run| &mut run.glyphs);
+                            Arc::make_mut(&mut shaped).runs.iter_mut().flat_map(|run| &mut run.glyphs);
                         glyphs.for_each(|glyph| glyph.x += gap);
                     }
                     let metrics = if Rc::ptr_eq(&own, &style) {

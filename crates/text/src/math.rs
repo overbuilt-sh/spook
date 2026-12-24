@@ -6,7 +6,7 @@ use crate::{FaceId, FontRequest, Glyph, GlyphRun, ShapedText, TextShaper};
 use skrifa::GlyphId;
 use skrifa::raw::TableProvider;
 use skrifa::raw::tables::math::{Math, PartFlags, StretchAxis};
-use std::rc::Rc;
+use std::sync::Arc;
 
 pub use skrifa::raw::tables::math::MathConstant;
 
@@ -33,7 +33,7 @@ pub struct Ink {
 /// A sign as large as it was asked to be.
 #[derive(Clone, Debug)]
 pub struct Stretched {
-    pub shaped: Rc<ShapedText>,
+    pub shaped: Arc<ShapedText>,
     pub ink: Ink,
 }
 
@@ -232,9 +232,9 @@ struct Sign<'a> {
 }
 
 impl Sign<'_> {
-    fn shaped(&self, width: f32, glyphs: Vec<Glyph>) -> Rc<ShapedText> {
+    fn shaped(&self, width: f32, glyphs: Vec<Glyph>) -> Arc<ShapedText> {
         let runs = vec![GlyphRun { face: self.id, scale: self.face.adjust(), upright: false, glyphs }];
-        Rc::new(ShapedText { width, runs, ..ShapedText::default() })
+        Arc::new(ShapedText { width, runs, ..ShapedText::default() })
     }
 
     fn whole(&self, glyph: GlyphId) -> Stretched {

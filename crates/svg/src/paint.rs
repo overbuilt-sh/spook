@@ -15,6 +15,7 @@ use spook_dom::{Element, NodeId};
 use spook_graphics::{Brush, DisplayItem, LineCap, LineJoin, MaskLayer, Stroke, StrokeShape};
 use spook_text::OutlineCommand;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// How many elements are drawn at most, as those that refer to each other can
 /// stand for any number.
@@ -372,7 +373,7 @@ impl<'a, 's> Painter<'a, 's> {
 
     fn shape(&mut self, element: &Element, style: &ComputedStyle, view: View, paints: Option<&Paints>) {
         let Some(path) = shapes::outline(self.scene, element, style, view.viewport) else { return };
-        let path: Rc<[OutlineCommand]> = path.into();
+        let path: Arc<[OutlineCommand]> = path.into();
         let area = || crate::bounds(&path);
         let track = || Track::new(&path).length();
         let mut brush = |property| {
@@ -399,7 +400,13 @@ impl<'a, 's> Painter<'a, 's> {
         }
     }
 
-    pub fn fill(&mut self, path: &Rc<[OutlineCommand]>, even_odd: bool, fill: Option<Brush>, matrix: Matrix) {
+    pub fn fill(
+        &mut self,
+        path: &Arc<[OutlineCommand]>,
+        even_odd: bool,
+        fill: Option<Brush>,
+        matrix: Matrix,
+    ) {
         if fill.is_some() {
             let path = path.clone();
             self.out.push(DisplayItem::Path { path, transform: matrix, fill, even_odd, stroke: None });
@@ -409,7 +416,7 @@ impl<'a, 's> Painter<'a, 's> {
     pub fn stroke(
         &mut self,
         style: &ComputedStyle,
-        path: &Rc<[OutlineCommand]>,
+        path: &Arc<[OutlineCommand]>,
         brush: Brush,
         shape: StrokeShape,
         matrix: Matrix,
@@ -425,7 +432,7 @@ impl<'a, 's> Painter<'a, 's> {
         // What was just filled can take its line along.
         if let Some(DisplayItem::Path { path: last, transform, stroke: none @ None, .. }) =
             self.out.last_mut()
-            && Rc::ptr_eq(last, path)
+            && Arc::ptr_eq(last, path)
             && *transform == matrix
         {
             *none = stroke;
@@ -500,12 +507,12 @@ pub fn faded(brush: Brush, opacity: f32) -> Brush {
             Brush::Color(Color { a: (f32::from(color.a) * opacity.max(0.0)).round() as u8, ..color })
         }
         Brush::Gradient(gradient) => {
-            let mut gradient = Rc::unwrap_or_clone(gradient);
+            let mut gradient = Arc::unwrap_or_clone(gradient);
             gradient.opacity *= opacity;
             Brush::Gradient(gradient.into())
         }
         Brush::Pattern(pattern) => {
-            let mut pattern = Rc::unwrap_or_clone(pattern);
+            let mut pattern = Arc::unwrap_or_clone(pattern);
             pattern.opacity *= opacity;
             Brush::Pattern(pattern.into())
         }
@@ -517,12 +524,12 @@ pub fn moved(brush: Brush, matrix: Matrix) -> Brush {
     match brush {
         Brush::Color(color) => Brush::Color(color),
         Brush::Gradient(gradient) => {
-            let mut gradient = Rc::unwrap_or_clone(gradient);
+            let mut gradient = Arc::unwrap_or_clone(gradient);
             gradient.transform = multiply(matrix, gradient.transform);
             Brush::Gradient(gradient.into())
         }
         Brush::Pattern(pattern) => {
-            let mut pattern = Rc::unwrap_or_clone(pattern);
+            let mut pattern = Arc::unwrap_or_clone(pattern);
             pattern.transform = multiply(matrix, pattern.transform);
             Brush::Pattern(pattern.into())
         }

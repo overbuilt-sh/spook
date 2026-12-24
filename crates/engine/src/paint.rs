@@ -22,7 +22,7 @@ use spook_svg::Scene;
 use spook_text::Fonts;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Finds a picture, if it has loaded.
 pub type Pictures<'a> = &'a dyn Fn(Picture) -> Option<Image>;
@@ -444,7 +444,7 @@ impl<'a> Painter<'a, '_> {
             let layers = self.masks(mask, placed);
             self.list.items.push(DisplayItem::PushMask(layers.into()));
         }
-        let usable = |filters: &Rc<[Filter<f32>]>| {
+        let usable = |filters: &Arc<[Filter<f32>]>| {
             // Those made of elements need more than a list.
             !filters.iter().any(|filter| matches!(filter, Filter::Reference(_)))
         };

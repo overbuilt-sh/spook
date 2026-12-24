@@ -7,6 +7,7 @@ mod baselines;
 mod color;
 mod database;
 mod fonts;
+mod glyphs;
 mod math;
 mod web;
 mod woff;
@@ -15,10 +16,11 @@ pub use baselines::Baselines;
 pub use color::{ColorGlyph, Layer};
 pub use database::FontData;
 pub use fonts::Fonts;
+pub use glyphs::Glyphs;
 pub use math::{Growth, Ink, MathConstant, Stretched};
 pub use spook_css::{FontRequest, FontUnit};
-use std::cell::Cell;
-use std::rc::Rc;
+
+use std::sync::{Arc, OnceLock};
 pub use web::WebFace;
 
 /// Distances from the baseline in pixels, all positive.
@@ -69,7 +71,7 @@ pub struct ShapedText {
     pub fallback: [f32; 2],
     pub runs: Vec<GlyphRun>,
     /// The width without the spaces at the end, for layout to remember.
-    pub kept: Cell<Option<f32>>,
+    pub kept: OnceLock<f32>,
 }
 
 pub trait TextShaper {
@@ -79,9 +81,9 @@ pub trait TextShaper {
     }
     /// `rtl` is whether the text runs from right to left. Without it, the
     /// letters decide.
-    fn shape_in(&self, font: &FontRequest, text: &str, rtl: Option<bool>) -> Rc<ShapedText>;
+    fn shape_in(&self, font: &FontRequest, text: &str, rtl: Option<bool>) -> Arc<ShapedText>;
 
-    fn shape(&self, font: &FontRequest, text: &str) -> Rc<ShapedText> {
+    fn shape(&self, font: &FontRequest, text: &str) -> Arc<ShapedText> {
         self.shape_in(font, text, None)
     }
 
