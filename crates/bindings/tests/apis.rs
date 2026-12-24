@@ -33,7 +33,10 @@ fn fullscreen_requires_input_and_escape_always_exits() {
 fn pointer_lock_waits_for_the_browser_and_keeps_coordinates_fixed() {
     let mut page = Page::new("<!doctype html><body>", &[]);
     let world = page.world.clone();
-    assert_eq!(page.run("document.body.requestPointerLock().catch(e => console.log(e.name))"), "NotAllowedError");
+    assert_eq!(
+        page.run("document.body.requestPointerLock().catch(e => console.log(e.name))"),
+        "NotAllowedError"
+    );
     page.run("onkeydown = () => document.body.requestPointerLock(); let moves = []; document.body.onmousemove = e => moves.push(e.clientX, e.movementX)");
     input::key_pressed(&mut page.vm, &world, &Key { key: "a".into(), ..Key::default() });
     assert_eq!(page.eval("document.pointerLockElement"), "null");
@@ -51,7 +54,12 @@ fn gamepad_buttons_and_disconnect() {
     page.run("let pad; window.addEventListener('gamepadconnected', e => pad = e.gamepad)");
     let sample = spook_bindings::gamepad::Sample { axes: vec![0.5], buttons: vec![1.0], standard: false };
     spook_bindings::gamepad::update(&mut page.vm, &world, 0, Some(sample));
-    assert_eq!(page.eval("pad === navigator.getGamepads()[0] && pad.buttons[0].pressed && Object.isFrozen(pad.axes)"), "true");
+    assert_eq!(
+        page.eval(
+            "pad === navigator.getGamepads()[0] && pad.buttons[0].pressed && Object.isFrozen(pad.axes)"
+        ),
+        "true"
+    );
     spook_bindings::gamepad::update(&mut page.vm, &world, 0, None);
     assert_eq!(page.eval("!pad.connected && navigator.getGamepads()[0] === null"), "true");
 }

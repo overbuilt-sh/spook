@@ -765,13 +765,18 @@ impl Window {
             self.browser.release_pointer(old);
         }
         if let Some(id) = request {
-            if self.window.set_cursor_grab(CursorGrabMode::Locked)
-                .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined)).is_err() {
+            if self
+                .window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined))
+                .is_err()
+            {
                 self.browser.release_pointer(id);
                 return;
             }
             self.pointer_lock = Some(id);
-            let origin = self.browser.tabs.active().state.url.as_ref().map(|u| u.origin().ascii_serialization());
+            let origin =
+                self.browser.tabs.active().state.url.as_ref().map(|u| u.origin().ascii_serialization());
             let origin = origin.filter(|s| s != "null").unwrap_or_else(|| "This page".into());
             self.browser.say(format!("{origin} controls the pointer. Press Esc to exit."));
             self.browser.send(Order::PointerLock(id, true));
@@ -923,8 +928,10 @@ impl ApplicationHandler<Wake> for App {
                 }
             }
             if wants {
-                let devices = window.gamepads.get_or_insert_with(|| Box::new(crate::gamepads::Devices::new(tab.id)));
-                let deadline = devices.read(|index, pad| self.shared.pages.send(Order::Gamepad(tab.id, index, pad)));
+                let devices =
+                    window.gamepads.get_or_insert_with(|| Box::new(crate::gamepads::Devices::new(tab.id)));
+                let deadline =
+                    devices.read(|index, pad| self.shared.pages.send(Order::Gamepad(tab.id, index, pad)));
                 next = next.into_iter().chain(deadline).min();
             }
             if std::mem::take(&mut window.gives_up) {
@@ -950,7 +957,12 @@ impl ApplicationHandler<Wake> for App {
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
-    fn device_event(&mut self, _: &ActiveEventLoop, _: winit::event::DeviceId, event: winit::event::DeviceEvent) {
+    fn device_event(
+        &mut self,
+        _: &ActiveEventLoop,
+        _: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    ) {
         if let winit::event::DeviceEvent::MouseMotion { delta } = event
             && let Some(id) = self.windows.iter().find_map(|w| w.pointer_lock)
         {
@@ -997,7 +1009,11 @@ impl ApplicationHandler<Wake> for App {
                 self.modifiers = modifiers.state();
                 return;
             }
-            WindowEvent::CursorMoved { .. } | WindowEvent::CursorLeft { .. } if window.pointer_lock.is_some() => return,
+            WindowEvent::CursorMoved { .. } | WindowEvent::CursorLeft { .. }
+                if window.pointer_lock.is_some() =>
+            {
+                return;
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 let position = position.to_logical::<f32>(window.window.scale_factor());
                 browser.mouse_moved(position.x, position.y, modifiers);
