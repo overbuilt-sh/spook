@@ -2,10 +2,10 @@
 //! <https://drafts.csswg.org/css-animations/>,
 //! <https://drafts.csswg.org/css-transitions/>
 
-use super::calc::{self, Calc};
+use super::calc;
 use super::easing::Easing;
+use super::longhands;
 use super::property::{Longhand, Value, keyword, number, wide_keyword};
-use super::{Length, longhands};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
 
@@ -277,34 +277,7 @@ fn time(cursor: &mut Cursor) -> Option<f64> {
             cursor.next();
             Some(time)
         }
-        // Math functions know lengths, and times are added up in the same way.
-        Token::Function(_) => {
-            let mut ahead = *cursor;
-            let start = cursor.tokens();
-            ahead.next();
-            ahead.block(&Token::CloseParen);
-            let used = &start[..start.len() - ahead.tokens().len()];
-            let tokens: Option<Vec<Token>> = used
-                .iter()
-                .map(|token| match token {
-                    Token::Dimension(n, unit) => {
-                        Some(Token::Dimension(n * scale(&unit.to_ascii_lowercase())? as f32, "px".to_owned()))
-                    }
-                    Token::Percentage(_) => None,
-                    other => Some(other.clone()),
-                })
-                .collect();
-            let time = match calc::parse_length(&mut Cursor::new(&tokens?))? {
-                Length::Px(time) => time,
-                Length::Calc(calc) => Calc::evaluate(&calc, &|leaf| match leaf {
-                    Length::Px(time) => *time,
-                    _ => 0.0,
-                }),
-                _ => return None,
-            };
-            *cursor = ahead;
-            Some(f64::from(time))
-        }
+        Token::Function(_) => calc::parse_time(cursor),
         _ => None,
     }
 }

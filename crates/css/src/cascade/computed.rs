@@ -5,7 +5,7 @@ use crate::corners::fit_corners;
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
 use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
-use crate::values::calc::with_signs;
+use crate::values::calc::{self, Calc};
 use crate::values::clamp::{Continue, LineClamp};
 use crate::values::columns::{Breaks, ColumnStyle, TogetherLines};
 use crate::values::contain::{Containment, ContentVisibility};
@@ -485,9 +485,11 @@ struct Context<'a> {
 impl Context<'_> {
     /// What is left of a declaration that waited for the size of units.
     fn signed(&self, unparsed: &Unparsed, property: Longhand, font_size: f32) -> Value {
-        let result = |length: &Length| self.length(length, font_size).resolve(1.0);
+        let basis = if property == Longhand::LineHeight { font_size } else { 1.0 };
+        let result = |length: &Length| self.length(length, font_size).resolve(basis);
         let mut longhands = Vec::new();
-        if let Some(tokens) = with_signs(&unparsed.tokens, &result) {
+        let hint = calc::math_hint(&unparsed.property);
+        if let Some(tokens) = calc::resolve_math_tokens(&unparsed.tokens, hint, &result) {
             parse_property(&unparsed.property, Cursor::new(&tokens), false, &mut longhands);
         }
         let is_known = |d: &Declaration| d.property == property && !matches!(d.value, Value::Unparsed(_));
@@ -511,7 +513,10 @@ impl Context<'_> {
     fn length(&self, length: &Length, font_size: f32) -> LengthPercentage {
         let [width, height] = [self.viewport.width, self.viewport.height].map(|side| side * self.zoom);
         LengthPercentage::Px(match *length {
-            Length::Px(n) => n * self.zoom,
+            Length::Px(n) => {
+                let n = n * self.zoom;
+                if n.is_finite() { n } else { calc::finite(n) }
+            }
             Length::Em(n) => n * font_size,
             Length::Rem(n) => n * self.root_font_size,
             Length::Font(n, unit) => n * self.font_unit(unit, &self.font, self.line_height),
@@ -527,18 +532,32 @@ impl Context<'_> {
             Length::Vb(n) => n * if self.is_vertical { width } else { height } / 100.0,
             Length::Vmin(n) => n * width.min(height) / 100.0,
             Length::Vmax(n) => n * width.max(height) / 100.0,
-            Length::Percent(n) => return LengthPercentage::Percent(n),
+            Length::Viewport(n, unit) => n * unit.size(width, height, self.is_vertical) / 100.0,
+            Length::Percent(n) => {
+                return LengthPercentage::Percent(if n.is_finite() { n } else { calc::finite(n) });
+            }
             Length::Calc(ref calc) => {
                 let calc = calc.map(&|leaf| match self.length(leaf, font_size) {
-                    LengthPercentage::Px(n) => Length::Px(n),
+                    LengthPercentage::Px(n) => Length::Px(calc::finite(n)),
                     LengthPercentage::Percent(n) => Length::Percent(n),
                     LengthPercentage::Calc(calc) => Length::Calc(calc),
                 });
+                let calc = calc::simplify(calc);
                 if calc.is_nan() {
                     return LengthPercentage::ZERO;
                 }
-                let calc = LengthPercentage::Calc(calc.into());
-                return if calc.has_percentage() { calc } else { LengthPercentage::Px(calc.resolve(0.0)) };
+                match calc {
+                    Calc::Length(Length::Px(n)) => return LengthPercentage::Px(calc::finite(n)),
+                    Calc::Length(Length::Percent(n)) => return LengthPercentage::Percent(n),
+                    other => {
+                        let calc = LengthPercentage::Calc(other.into());
+                        return if calc.has_percentage() {
+                            calc
+                        } else {
+                            LengthPercentage::Px(calc.resolve(0.0))
+                        };
+                    }
+                }
             }
         })
     }

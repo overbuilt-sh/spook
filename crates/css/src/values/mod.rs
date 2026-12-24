@@ -64,6 +64,8 @@ pub enum Length {
     Vi(f32),
     /// Across them.
     Vb(f32),
+    /// The small, large and dynamic viewport units, and container query units.
+    Viewport(f32, ViewportUnit),
     Percent(f32),
     Calc(Rc<Calc>),
 }
@@ -85,6 +87,82 @@ pub enum FontUnit {
     Script,
     /// The same for scripts in scripts.
     InnerScript,
+}
+
+/// Viewport units that have their own name, and which differ in what viewport
+/// they measure: <https://drafts.csswg.org/css-values-4/#viewport-relative-lengths>
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewportUnit {
+    Svw,
+    Lvw,
+    Dvw,
+    Svh,
+    Lvh,
+    Dvh,
+    Svi,
+    Lvi,
+    Dvi,
+    Svb,
+    Lvb,
+    Dvb,
+    Svmin,
+    Lvmin,
+    Dvmin,
+    Svmax,
+    Lvmax,
+    Dvmax,
+    Cqw,
+    Cqh,
+    Cqi,
+    Cqb,
+    Cqmin,
+    Cqmax,
+}
+
+impl ViewportUnit {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Svw => "svw",
+            Self::Lvw => "lvw",
+            Self::Dvw => "dvw",
+            Self::Svh => "svh",
+            Self::Lvh => "lvh",
+            Self::Dvh => "dvh",
+            Self::Svi => "svi",
+            Self::Lvi => "lvi",
+            Self::Dvi => "dvi",
+            Self::Svb => "svb",
+            Self::Lvb => "lvb",
+            Self::Dvb => "dvb",
+            Self::Svmin => "svmin",
+            Self::Lvmin => "lvmin",
+            Self::Dvmin => "dvmin",
+            Self::Svmax => "svmax",
+            Self::Lvmax => "lvmax",
+            Self::Dvmax => "dvmax",
+            Self::Cqw => "cqw",
+            Self::Cqh => "cqh",
+            Self::Cqi => "cqi",
+            Self::Cqb => "cqb",
+            Self::Cqmin => "cqmin",
+            Self::Cqmax => "cqmax",
+        }
+    }
+
+    /// How large the viewport side this unit measures is. Container query
+    /// units use the viewport until there are query containers.
+    pub fn size(self, width: f32, height: f32, is_vertical: bool) -> f32 {
+        let inline = if is_vertical { height } else { width };
+        let block = if is_vertical { width } else { height };
+        match self {
+            Self::Svw | Self::Lvw | Self::Dvw | Self::Cqw => width,
+            Self::Svh | Self::Lvh | Self::Dvh | Self::Cqh => height,
+            Self::Svi | Self::Lvi | Self::Dvi | Self::Cqi => inline,
+            Self::Svb | Self::Lvb | Self::Dvb | Self::Cqb => block,
+            Self::Svmin | Self::Lvmin | Self::Dvmin | Self::Cqmin => width.min(height),
+            Self::Svmax | Self::Lvmax | Self::Dvmax | Self::Cqmax => width.max(height),
+        }
+    }
 }
 
 /// Reads a length in a media query, where only the initial font size and no
@@ -115,6 +193,7 @@ pub(crate) fn length_in(cursor: &mut Cursor, [width, height]: [f32; 2]) -> Optio
         Length::Vh(n) | Length::Vb(n) => n / 100.0 * height,
         Length::Vmin(n) => n / 100.0 * width.min(height),
         Length::Vmax(n) => n / 100.0 * width.max(height),
+        Length::Viewport(n, unit) => n / 100.0 * unit.size(width, height, false),
         Length::Percent(_) | Length::Calc(_) => 0.0,
     };
     Some(match property::length(cursor)? {

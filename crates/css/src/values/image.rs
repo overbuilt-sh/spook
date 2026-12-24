@@ -173,21 +173,17 @@ fn image_set(body: Cursor) -> Option<Image<Length>> {
         };
         let (mut density, mut known) = (1.0, true);
         while part.skip_whitespace() {
-            match part.next()? {
-                Token::Dimension(n, unit) => {
-                    density = match unit.as_str() {
-                        "x" | "dppx" => *n,
-                        "dpi" => n / 96.0,
-                        "dpcm" => n * 2.54 / 96.0,
-                        _ => return None,
-                    }
-                }
+            match part.peek()? {
                 Token::Function(name) if name.eq_ignore_ascii_case("type") => {
+                    part.next();
                     let mut kind = part.block(&Token::CloseParen);
                     kind.trim();
                     let Some(Token::String(kind)) = kind.next() else { return None };
                     let kinds = ["png", "jpeg", "gif", "webp", "bmp", "svg+xml"];
                     known = kind.strip_prefix("image/").is_some_and(|kind| kinds.contains(&kind));
+                }
+                Token::Dimension(_, _) | Token::Function(_) => {
+                    density = calc::parse_resolution(&mut part)?;
                 }
                 _ => return None,
             }
@@ -210,8 +206,8 @@ pub fn angle(cursor: &mut Cursor) -> Option<f32> {
     let angle = match cursor.peek()? {
         Token::Number(n) if *n == 0.0 => 0.0,
         Token::Dimension(n, unit) => calc::angle(*n, unit)?,
-        // Math functions already turn angles into numbers.
-        _ => return calc::parse_number(cursor),
+        Token::Function(_) => return calc::parse_angle(cursor),
+        _ => return None,
     };
     cursor.next();
     Some(angle)

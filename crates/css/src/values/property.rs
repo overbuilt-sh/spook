@@ -601,23 +601,19 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
             .unwrap_or_else(|| single(cursor, targets[0]).map(|value| vec![(targets[0], value)])),
     };
     if parsed.is_none()
-        && cursor.tokens().iter().any(|t| matches!(t, Token::Function(name) if name == "sign"))
+        && cursor.tokens().iter().any(|t| matches!(t, Token::Function(name) if calc::is_math_function(name)))
     {
-        let mut all = Vec::new();
-        parse_property(name, Cursor::new(&[Token::Percentage(1.0)]), important, &mut all);
-        let takes_parts = !std::mem::take(&mut all).is_empty();
-        if calc::has_loose_sign(cursor.tokens(), !takes_parts) {
-            return;
-        }
-        if let Some(tokens) = calc::with_signs(cursor.tokens(), &|_| 1.0)
+        let hint = calc::math_hint(name);
+        if let Some(tokens) = calc::resolve_math_tokens(cursor.tokens(), hint, &|_| 1.0)
             && tokens != cursor.tokens()
         {
+            let mut all = Vec::new();
             parse_property(name, Cursor::new(&tokens), important, &mut all);
-        }
-        if !all.is_empty() {
-            let unparsed = Rc::new(Unparsed::new(name, cursor));
-            let targets = longhands(name).into_iter().flatten();
-            targets.for_each(|t| push(t, Value::Unparsed(unparsed.clone())));
+            if !all.is_empty() {
+                let unparsed = Rc::new(Unparsed::new(name, cursor));
+                let targets = longhands(name).into_iter().flatten();
+                targets.for_each(|t| push(t, Value::Unparsed(unparsed.clone())));
+            }
         }
         return;
     }
@@ -1462,7 +1458,15 @@ fn size_keyword(cursor: &mut Cursor, none: &str) -> Option<Value> {
 }
 
 pub(super) fn integer(cursor: &mut Cursor) -> Option<Value> {
-    number(cursor).filter(|n| n.fract() == 0.0).map(Value::Number)
+    if let Some(Token::Number(n)) = cursor.peek() {
+        let n = *n;
+        cursor.next();
+        return (n.fract() == 0.0).then_some(Value::Number(n));
+    }
+    // A math function that makes a number rounds to the nearest integer, with
+    // halves going up: <https://drafts.csswg.org/css-values-4/#calc-type-checking>
+    let n = calc::parse_number(cursor)?;
+    Some(Value::Number(((f64::from(n) + 0.5).floor()).clamp(-1e9, 1e9) as f32))
 }
 
 fn position(cursor: &mut Cursor) -> Option<Value> {
@@ -1589,12 +1593,36 @@ pub(super) fn simple_length(cursor: &mut Cursor) -> Option<Length> {
             "rcap" => Length::RootFont(*n, FontUnit::Capital),
             "ric" => Length::RootFont(*n, FontUnit::Ideograph),
             "rlh" => Length::RootFont(*n, FontUnit::Line),
-            "vw" | "svw" | "lvw" | "dvw" => Length::Vw(*n),
-            "vh" | "svh" | "lvh" | "dvh" => Length::Vh(*n),
-            "vi" | "svi" | "lvi" | "dvi" => Length::Vi(*n),
-            "vb" | "svb" | "lvb" | "dvb" => Length::Vb(*n),
+            "vw" => Length::Vw(*n),
+            "vh" => Length::Vh(*n),
+            "vi" => Length::Vi(*n),
+            "vb" => Length::Vb(*n),
             "vmin" => Length::Vmin(*n),
             "vmax" => Length::Vmax(*n),
+            "svw" => Length::Viewport(*n, crate::values::ViewportUnit::Svw),
+            "lvw" => Length::Viewport(*n, crate::values::ViewportUnit::Lvw),
+            "dvw" => Length::Viewport(*n, crate::values::ViewportUnit::Dvw),
+            "svh" => Length::Viewport(*n, crate::values::ViewportUnit::Svh),
+            "lvh" => Length::Viewport(*n, crate::values::ViewportUnit::Lvh),
+            "dvh" => Length::Viewport(*n, crate::values::ViewportUnit::Dvh),
+            "svi" => Length::Viewport(*n, crate::values::ViewportUnit::Svi),
+            "lvi" => Length::Viewport(*n, crate::values::ViewportUnit::Lvi),
+            "dvi" => Length::Viewport(*n, crate::values::ViewportUnit::Dvi),
+            "svb" => Length::Viewport(*n, crate::values::ViewportUnit::Svb),
+            "lvb" => Length::Viewport(*n, crate::values::ViewportUnit::Lvb),
+            "dvb" => Length::Viewport(*n, crate::values::ViewportUnit::Dvb),
+            "svmin" => Length::Viewport(*n, crate::values::ViewportUnit::Svmin),
+            "lvmin" => Length::Viewport(*n, crate::values::ViewportUnit::Lvmin),
+            "dvmin" => Length::Viewport(*n, crate::values::ViewportUnit::Dvmin),
+            "svmax" => Length::Viewport(*n, crate::values::ViewportUnit::Svmax),
+            "lvmax" => Length::Viewport(*n, crate::values::ViewportUnit::Lvmax),
+            "dvmax" => Length::Viewport(*n, crate::values::ViewportUnit::Dvmax),
+            "cqw" => Length::Viewport(*n, crate::values::ViewportUnit::Cqw),
+            "cqh" => Length::Viewport(*n, crate::values::ViewportUnit::Cqh),
+            "cqi" => Length::Viewport(*n, crate::values::ViewportUnit::Cqi),
+            "cqb" => Length::Viewport(*n, crate::values::ViewportUnit::Cqb),
+            "cqmin" => Length::Viewport(*n, crate::values::ViewportUnit::Cqmin),
+            "cqmax" => Length::Viewport(*n, crate::values::ViewportUnit::Cqmax),
             "in" => Length::Px(n * 96.0),
             "q" => Length::Px(n * 96.0 / 101.6),
             "cm" => Length::Px(n * 96.0 / 2.54),
@@ -1628,6 +1656,7 @@ pub(super) fn non_negative_length(cursor: &mut Cursor) -> Option<Length> {
     | Length::Vmax(n)
     | Length::Vi(n)
     | Length::Vb(n)
+    | Length::Viewport(n, _)
     | Length::Percent(n) = length
         && n < 0.0
     {

@@ -434,12 +434,8 @@ fn length(length: &LengthPercentage) -> String {
     match length {
         LengthPercentage::Px(n) => px(*n),
         LengthPercentage::Percent(n) => format!("{}%", number(*n)),
-        // Sums of a length and a percentage, which is what most of these are.
-        LengthPercentage::Calc(_) => {
-            let fixed = length.resolve(0.0);
-            let percent = length.resolve(100.0) - fixed;
-            let sign = if fixed < 0.0 { '-' } else { '+' };
-            format!("calc({}% {sign} {})", number(percent), px(fixed.abs()))
+        LengthPercentage::Calc(calc) => {
+            crate::values::calc::serialize_computed_length(calc).unwrap_or_else(|| "calc(0px)".to_owned())
         }
     }
 }
