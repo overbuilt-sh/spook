@@ -723,7 +723,8 @@ impl View {
         if self.sheets_changed.take() || is_new {
             self.sheets_seen.set(document.version());
             let base = loader::base(&document, self.root, self.url.borrow().as_ref());
-            self.sheets.borrow_mut().update(&document, self.root, base.as_ref());
+            let viewport = || self.current_viewport();
+            self.sheets.borrow_mut().update(&document, self.root, base.as_ref(), viewport);
         }
     }
 

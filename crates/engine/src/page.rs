@@ -665,6 +665,9 @@ impl Page {
                 break;
             }
         }
+        if let Some(due) = world.rendering_due() {
+            view.wake_at(due);
+        }
         match measure(Stage::Script, || world.run(vm, limit())) {
             Some(Duration::ZERO) => {
                 // That there is more to do has to show.
@@ -755,7 +758,9 @@ impl Page {
             self.shown.fill_in(is_complete);
         }
         if self.previous.is_some() {
-            let has_content = !self.shown.view.has_pending_sheets()
+            let is_blocked = || self.shown.scripts.as_ref().is_some_and(|s| s.world.is_render_blocked());
+            let has_content = !is_blocked()
+                && !self.shown.view.has_pending_sheets()
                 && !self.shown.view.frame().painting.list.items.is_empty();
             let waited = self.shown.started.elapsed();
             if has_content || is_complete || waited >= PATIENCE {
@@ -793,7 +798,11 @@ impl Page {
             let due = self.shown.view.due().map_or(end, |due| due.min(end));
             // Some pictures and fonts are only asked for once something shows them,
             // as a browser does whenever there is time.
-            if due.saturating_duration_since(Instant::now()) > FRAME && self.loading.is_none() {
+            let is_blocked = || self.shown.scripts.as_ref().is_some_and(|s| s.world.is_render_blocked());
+            if due.saturating_duration_since(Instant::now()) > FRAME
+                && self.loading.is_none()
+                && !is_blocked()
+            {
                 self.shown.view.prepare();
             }
             self.signal.wait(due.saturating_duration_since(Instant::now()));

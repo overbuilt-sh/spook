@@ -79,6 +79,11 @@ impl Parser {
         parser
     }
 
+    /// Whether an element is among those that new ones may go into.
+    pub fn is_open(&self, node: NodeId) -> bool {
+        self.builder.open.contains(&node)
+    }
+
     /// Waits for more text at the end of what is there.
     pub fn keep_open(&mut self) {
         self.tokenizer.keep_open();
@@ -386,7 +391,7 @@ impl TreeBuilder {
             document.set_owner(content, owner);
             element.extra_mut().content = Some(content);
         }
-        if element.name == "script" && self.context.is_none() {
+        if matches!(element.name.as_str(), "script" | "link" | "style") && self.context.is_none() {
             let extra = element.extra_mut();
             extra.parser_inserted = true;
             extra.had_duplicates = self.had_duplicates;

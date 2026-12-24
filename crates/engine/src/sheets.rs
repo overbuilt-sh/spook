@@ -92,6 +92,8 @@ struct Loading {
     encoding: Encoding,
     /// Whether the document is in quirks mode.
     is_lax: bool,
+    /// What the page is shown on, if it is not drawn before this is there.
+    blocks_for: Option<Viewport>,
     /// How many more may be loaded for the same element.
     budget: Arc<AtomicIsize>,
 }
@@ -135,6 +137,7 @@ impl Source {
                     nonce: self.nonce.clone(),
                     integrity: self.integrity.clone(),
                     referrer_policy: self.referrer_policy,
+                    blocks_rendering: loading.blocks_for.is_some(),
                     ..loading.network.request(url.clone())
                 };
                 let loading = &Loading { is_lax: self.is_lax, ..loading.clone() };
@@ -239,7 +242,8 @@ pub fn gather(
     encoding: Encoding,
     network: &Network,
 ) -> Vec<LoadedSheet> {
-    let loading = Loading { network: network.clone(), encoding, is_lax: false, budget: budget() };
+    let loading =
+        Loading { network: network.clone(), encoding, is_lax: false, blocks_for: None, budget: budget() };
     let sources = find(document, document.root(), base);
     thread::scope(|scope| {
         let tasks: Vec<_> = sources
@@ -343,7 +347,7 @@ impl Sheets {
         Self {
             sheets,
             adopted: Vec::new(),
-            loading: Loading { network, encoding, is_lax: false, budget: budget() },
+            loading: Loading { network, encoding, is_lax: false, blocks_for: None, budget: budget() },
             signal,
             parsed,
             engine: None,
@@ -353,7 +357,13 @@ impl Sheets {
     }
 
     /// Finds out what the document asks for now, and starts to load what is new.
-    pub fn update(&mut self, document: &Document, root: NodeId, base: Option<&Url>) {
+    pub fn update(
+        &mut self,
+        document: &Document,
+        root: NodeId,
+        base: Option<&Url>,
+        viewport: impl Fn() -> Viewport,
+    ) {
         let mut old = std::mem::take(&mut self.sheets);
         let mut changed = false;
         for (node, source) in find(document, root, base) {
@@ -406,7 +416,11 @@ impl Sheets {
                 ready(source.clone().load(&self.loading), &self.loading.network, &self.parsed)
             } else {
                 let (sender, result) = channel();
-                let (source, loading, signal) = (source.clone(), self.loading.clone(), self.signal.clone());
+                let (source, signal) = (source.clone(), self.signal.clone());
+                let blocks_for = spook_bindings::blocks_rendering(document, node)
+                    .then(&viewport)
+                    .filter(|viewport| media_matches(&source.media, *viewport));
+                let loading = Loading { blocks_for, ..self.loading.clone() };
                 let task = move || {
                     if sender.send(source.load(&loading)).is_ok() {
                         signal.wake();
@@ -644,8 +658,15 @@ fn with_imports(style: StyleText, loading: &Loading, around: &[Url]) -> Vec<Styl
                 if let Some((referrer, policy)) = &style.referrer {
                     (request.referrer, request.referrer_policy) = (Some(referrer.clone()), *policy);
                 }
+                let fits = |viewport: &Viewport| {
+                    let mut media = import.wrappers.iter().filter_map(|rule| rule.strip_prefix("media "));
+                    media.all(|media| media_matches(media, *viewport))
+                };
+                let blocks_for = loading.blocks_for.filter(fits);
+                request.blocks_rendering = blocks_for.is_some();
+                let loading = Loading { blocks_for, ..loading.clone() };
                 let task = move || {
-                    wrap(load_stylesheet(request, loading, around).unwrap_or_default(), &import.wrappers)
+                    wrap(load_stylesheet(request, &loading, around).unwrap_or_default(), &import.wrappers)
                 };
                 thread::Builder::new().spawn_scoped(scope, task).ok()
             })

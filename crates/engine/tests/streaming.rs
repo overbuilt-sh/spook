@@ -325,6 +325,112 @@ fn a_style_in_the_markup_does_not_delay_loading() {
 }
 
 #[test]
+fn frames_wait_for_what_a_page_expects() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server
+        .page
+        .send(
+            "<!doctype html><link rel=expect href='#second' blocking=render>\
+             <script>requestAnimationFrame(() => self.framed = document.body.children.length)</script>\
+             <body><p id=first>text</p><script>self.ready = 'yes'</script>",
+        )
+        .unwrap();
+    wait_for(&mut page, |page| run(page, "self.ready") == "yes");
+    page.run_until(Duration::from_millis(200), &mut |_| false);
+    assert_eq!(run(&mut page, "[self.framed, performance.getEntriesByType('paint').length].join()"), ",0");
+    // It has to be there as a whole.
+    server.page.send("<p id=second>").unwrap();
+    page.run_until(Duration::from_millis(200), &mut |_| false);
+    assert_eq!(run(&mut page, "document.body.lastChild.id + self.framed"), "secondundefined");
+    server.page.send("text</p><p>").unwrap();
+    wait_for(&mut page, |page| run(page, "self.framed") == "4");
+    assert_eq!(run(&mut page, "document.readyState"), "loading");
+    server.page.send("").unwrap();
+}
+
+#[test]
+fn frames_do_not_wait_for_what_is_asked_for_in_the_body() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server
+        .page
+        .send(
+            "<!doctype html><link id=a rel=expect href='#last'><link id=b rel=expect href='' blocking=render>\
+             <script>requestAnimationFrame(() => self.framed = 'yes')</script><body>text\
+             <script>a.blocking = 'render'; b.href = '#last'</script>",
+        )
+        .unwrap();
+    wait_for(&mut page, |page| run(page, "self.framed") == "yes");
+    assert_eq!(run(&mut page, "document.readyState"), "loading");
+    server.page.send("").unwrap();
+}
+
+#[test]
+fn frames_wait_for_modules_that_ask_for_it() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server
+        .page
+        .send(
+            "<!doctype html><script type=module async blocking=render>import '/slow-a.js'; self.ran = 'yes'</script>\
+             <script>requestAnimationFrame(() => self.framed = String(self.ran))</script><body>text",
+        )
+        .unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| !matches!(run(page, "self.framed").as_str(), "" | "undefined"));
+    assert_eq!(run(&mut page, "self.framed"), "yes");
+}
+
+#[test]
+fn frames_do_not_wait_for_scripts_that_the_parser_goes_past() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server
+        .page
+        .send(
+            "<!doctype html><script async src=/slow-a.js></script><script defer src=/slow-b.js></script>\
+             <script type=module src=/slow-c.js></script><script>\
+             document.head.append(Object.assign(document.createElement('script'), { src: '/slow-d.js' }));\
+             requestAnimationFrame(() => self.framed = performance.getEntriesByType('resource').length)\
+             </script><body>text",
+        )
+        .unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| !matches!(run(page, "self.framed").as_str(), "" | "undefined"));
+    assert_eq!(run(&mut page, "self.framed"), "0", "something slow came first");
+}
+
+#[test]
+fn frames_wait_for_the_styles_in_the_head() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server
+        .page
+        .send(
+            "<!doctype html><script>requestAnimationFrame(() => \
+             self.framed = getComputedStyle(document.body).backgroundColor)</script>\
+             <link rel=stylesheet href=/slow.css><link rel=stylesheet href=/print.css media=print>\
+             <script async src=/a.js></script><body>text<link rel=stylesheet href=/b.css>",
+        )
+        .unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+    wait_for(&mut page, |page| run(page, "self.framed") == "rgb(0, 255, 0)");
+    let list = "performance.getEntriesByType('resource').map(entry => new URL(entry.name).pathname + ' ' + \
+                entry.renderBlockingStatus).sort().join()";
+    let expected = "/a.js non-blocking,/b.css non-blocking,/print.css non-blocking,/slow.css blocking";
+    wait_for(&mut page, |page| run(page, list) == expected);
+    let paints = "performance.getEntriesByType('paint').map(entry => entry.name).sort().join()";
+    wait_for(&mut page, |page| run(page, paints) == "first-contentful-paint,first-paint");
+}
+
+#[test]
 fn preloads_do_not_delay_the_page() {
     let server = serve("");
     let mut page = Page::new(100.0, 100.0);

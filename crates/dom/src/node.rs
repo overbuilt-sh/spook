@@ -182,7 +182,8 @@ pub struct Extra {
     /// The text that this `<script>` may run, if a script set it or changed
     /// what the parser is still reading.
     pub trusted_text: Option<Box<str>>,
-    /// Whether the parser made this `<script>` and so decides when it runs.
+    /// Whether the parser of its document made this `<script>`, `<link>` or
+    /// `<style>`, and so decides when a script runs.
     pub parser_inserted: bool,
     /// Whether its tag had two attributes of the same name.
     pub had_duplicates: bool,

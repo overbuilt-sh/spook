@@ -181,10 +181,18 @@ pub fn moved(cx: &mut Cx, url: Url) {
     }
 }
 
-/// The part of a document that an address points at.
+/// The part of a document that an address points at:
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#find-a-potential-indicated-element>
 pub fn indicated(document: &Document, root: NodeId, url: &Url) -> Option<NodeId> {
     let fragment = url.fragment().filter(|fragment| !fragment.is_empty())?;
-    document.element_by_id(root, fragment).or_else(|| document.element_by_id(root, &percent_decode(fragment)))
+    let is_anchor = |node: &NodeId, name: &str| {
+        document.element(*node).is_some_and(|e| e.is_html("a") && e.attr("name") == Some(name))
+    };
+    let find = |name: &str| {
+        let by_id = document.element_by_id(root, name);
+        by_id.or_else(|| document.descendants(root).find(|node| is_anchor(node, name)))
+    };
+    find(fragment).or_else(|| find(&percent_decode(fragment)))
 }
 
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#scrolling-to-a-fragment>

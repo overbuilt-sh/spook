@@ -139,6 +139,8 @@ pub struct Request {
     pub integrity: String,
     /// Whether the markup asks for this, and not a script.
     pub is_from_parser: bool,
+    /// Whether the page is not drawn before this is there, as pages are told.
+    pub blocks_rendering: bool,
     /// Whether this is a script that nothing on the page waits for. Those that
     /// are modules may lead to many others, so they should not wait.
     pub can_wait: bool,
@@ -193,6 +195,7 @@ impl Request {
             nonce: String::new(),
             integrity: String::new(),
             is_from_parser: false,
+            blocks_rendering: false,
             can_wait: false,
             good_for: Duration::ZERO,
             is_from_set: false,
@@ -314,6 +317,8 @@ pub struct Load {
     pub ended: Instant,
     /// Whether it is for something that does not belong to the page.
     pub is_shared: bool,
+    /// Whether the page was not drawn before it was there.
+    pub blocks_rendering: bool,
     pub response: Option<Loaded>,
 }
 
@@ -343,7 +348,8 @@ impl Load {
         let url = request.url.clone();
         let started = Instant::now();
         let is_shared = request.destination == Destination::SharedWorker;
-        Self { url, initiator, started, ended: started, is_shared, response: None }
+        let blocks_rendering = request.blocks_rendering;
+        Self { url, initiator, started, ended: started, is_shared, blocks_rendering, response: None }
     }
 
     /// The same, once it is over.
@@ -374,6 +380,12 @@ impl Load {
         let first = loaded.times.redirected.or(loaded.times.asked);
         let started = first.map_or(self.started, |first| first.min(self.started));
         Self { started, ended: Instant::now(), response: Some(loaded), ..self }
+    }
+
+    /// Whether it matters to pages: they are told of it, or what they were told
+    /// before is not all.
+    pub fn has_news(&self) -> bool {
+        self.is_told() || self.blocks_rendering && !self.is_shared
     }
 
     /// Whether pages are told of it. What needs no server is not a load.

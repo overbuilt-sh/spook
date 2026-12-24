@@ -93,9 +93,11 @@ fn settle(cx: &mut Cx, root: NodeId, owner: NodeId) {
             tree.set_owner(node, owner);
             let content = tree.element(node).and_then(|e| e.extra.as_ref()?.content);
             roots.extend(content);
-            if let Some(element) = tree.element_mut(node).filter(|e| e.name == "script") {
-                let extra = element.extra_mut();
-                extra.already_started = true;
+            let Some(element) = tree.element_mut(node) else { continue };
+            if element.name == "script" {
+                element.extra_mut().already_started = true;
+            }
+            if let Some(extra) = element.extra.as_deref_mut() {
                 extra.parser_inserted = false;
             }
         }
