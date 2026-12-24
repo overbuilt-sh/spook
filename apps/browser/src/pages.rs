@@ -109,6 +109,7 @@ pub enum Order {
     Navigate(TabId, Url, u64),
     Reload(TabId),
     Stop(TabId),
+    ExitFullscreen(TabId),
     /// This many entries forward, or back if negative.
     Go(TabId, isize),
     Show(PaneId, Option<TabId>),
@@ -333,6 +334,7 @@ pub struct State {
     pub sign_in: Option<SignIn>,
     /// Whether the page may not want to be closed.
     pub may_object: bool,
+    pub fullscreen: bool,
 }
 
 impl State {
@@ -753,6 +755,7 @@ impl Host {
             }
             Order::Reload(tab) => _ = self.with(tab, |tab| tab.page.reload()),
             Order::Stop(tab) => _ = self.with(tab, |tab| tab.page.stop()),
+            Order::ExitFullscreen(tab) => _ = self.with(tab, |tab| tab.page.exit_fullscreen()),
             Order::Go(tab, by) => {
                 self.with(tab, |tab| {
                     for _ in 0..by.unsigned_abs() {
@@ -1476,6 +1479,7 @@ fn replaces(next: &Order, order: &Order) -> bool {
 /// What to tell about a page, or nothing if that did not change.
 fn state(page: &mut Page, followed: u64, told: Option<&State>) -> Option<State> {
     let may_object = page.may_object();
+    let fullscreen = page.fullscreen_element().is_some();
     let page = &*page;
     let target = page.loading().map(|(url, _)| url);
     // The history only changes along with one of these.
@@ -1489,6 +1493,7 @@ fn state(page: &mut Page, followed: u64, told: Option<&State>) -> Option<State> 
         && told.failure.as_ref() == page.failure()
         && told.sign_in.as_ref() == page.sign_in()
         && told.may_object == may_object
+        && told.fullscreen == fullscreen
         && (told.can_go(-1), told.can_go(1)) == (page.can_go_back(), page.can_go_forward())
     {
         return None;
@@ -1506,6 +1511,7 @@ fn state(page: &mut Page, followed: u64, told: Option<&State>) -> Option<State> 
         current,
         sign_in: page.sign_in().cloned(),
         may_object,
+        fullscreen,
     })
 }
 

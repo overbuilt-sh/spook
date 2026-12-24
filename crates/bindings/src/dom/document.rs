@@ -556,7 +556,8 @@ pub const DOCUMENT: Interface = interface("Document")
         Method("caretRangeFromPoint", 0, crate::cssom::caret::range_from_point),
         Get("fullscreenElement", crate::html::overlays::fullscreen::element),
         Get("fullscreenEnabled", |cx| {
-            Ok(crate::html::overlays::fullscreen::enabled(cx, cx.this_node()?).into())
+            let document = cx.this_node()?;
+            Ok(crate::html::overlays::fullscreen::enabled(cx, document).into())
         }),
         Get("fullscreen", |cx| {
             let document = cx.this_node()?;
