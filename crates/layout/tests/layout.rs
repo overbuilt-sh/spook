@@ -1221,6 +1221,20 @@ fn boxes_stretch_when_told_to() {
 }
 
 #[test]
+fn lines_break_between_boxes_only_where_text_wraps() {
+    let top = |css: &str, html: &str| {
+        let css = format!("p{{white-space:nowrap}} b,#t{{display:inline-block;width:90px;height:20px}}{css}");
+        boxes(&css, &format!("<p>{html}"), "t")[0][1]
+    };
+    assert_eq!(top("", "<b></b><b></b><i id=t></i>"), 0.0);
+    assert_eq!(top("p{white-space:normal}", "<b></b><b></b><i id=t></i>"), 20.0);
+    // What is around both of them decides.
+    assert_eq!(top("p{white-space:normal} u{white-space:nowrap}", "<b></b><u><b></b></u><i id=t></i>"), 20.0);
+    assert_eq!(top("p{white-space:normal} u{white-space:nowrap}", "<b></b><u><b></b><i id=t></i></u>"), 20.0);
+    assert_eq!(top("u{white-space:normal}", "<b></b><u><b></b></u><i id=t></i>"), 0.0);
+}
+
+#[test]
 fn contained_boxes_are_sized_as_if_empty() {
     let html = "<div id=t><p style=width:90px;height:70px></p></div>";
     let size = |css: &str| {

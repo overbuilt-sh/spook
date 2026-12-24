@@ -294,6 +294,9 @@ impl Layout<'_> {
         // that the end of an inline box stays with the text it encloses.
         let mut broken = false;
         let mut open: Vec<Style> = Vec::new();
+        // After a box, the innermost box around it and what comes next says
+        // whether lines may break there. This is how many are open around that.
+        let mut around = None;
         for event in events {
             let stays = match event {
                 Event::Close { .. } => true,
@@ -301,11 +304,19 @@ impl Layout<'_> {
                 _ => false,
             };
             if broken && !stays {
-                chunks.push(std::mem::take(&mut chunk));
+                let wraps = match around.take() {
+                    Some(0) => block.white_space.wraps,
+                    Some(count) => open.get(count - 1).is_none_or(|style| style.white_space.wraps),
+                    None => true,
+                };
+                if wraps {
+                    chunks.push(std::mem::take(&mut chunk));
+                }
                 broken = false;
             }
             match event {
                 Event::Text { range, node, style, origin } => {
+                    around = None;
                     let from = |at: usize| origin.map(|node| Origin { node, at: steps.source(at) });
                     let mut start = range.start;
                     while start < range.end {
@@ -339,6 +350,7 @@ impl Layout<'_> {
                 Event::Close { end } => {
                     let level = edge_levels.next().flatten();
                     let Some(style) = open.pop() else { continue };
+                    around = around.map(|count: usize| count.min(open.len()));
                     let edge = end_edge(&style, basis, end);
                     if edge.margin != 0.0 || edge.inset != 0.0 {
                         chunk.trailing = 0.0;
@@ -358,6 +370,7 @@ impl Layout<'_> {
                     chunk.pieces.push(Piece::Atomic(atomic.into()));
                     while breaks.next_if(|(at, _)| *at < end).is_some() {}
                     broken = breaks.peek().is_some_and(|(at, _)| *at == end);
+                    around = Some(open.len());
                 }
                 Event::OutOfFlow(node) => {
                     chunk.pieces.push(Piece::OutOfFlow { node: node.clone(), after: false })
