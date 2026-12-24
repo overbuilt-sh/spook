@@ -7,8 +7,8 @@
 use serde_json::{Value, json};
 use spook_engine::{Key, Modifiers, Page, Services, parse_address};
 use spook_net::{
-    Done, Ended, Error as NetError, Event, EventStream, Limits, Loading, Loads, Place, Request, Socket, Tell,
-    TellSocket, TellStream, Url, policies::Space,
+    Done, Ended, Error as NetError, Event, EventStream, Limits, Loading, Loads, Place, Request, Response, Socket,
+    Tell, TellSocket, TellStream, Url, policies::Space,
 };
 use std::error::Error;
 use std::io::{BufRead, Write};
@@ -148,7 +148,7 @@ fn asked(request: &Request) -> (String, Url) {
 impl Loads for Watched {
     fn load(&self, request: Request, done: Done) -> Loading {
         let (failed, asked) = (self.failed.clone(), asked(&request));
-        let done = move |result| {
+        let done = move |result: Result<Response, NetError>| {
             match &result {
                 Ok(response) => failed.check(&asked, response.status),
                 Err(_) => failed.check_end(&asked, &result),
@@ -160,7 +160,7 @@ impl Loads for Watched {
 
     fn start(&self, request: Request, mut tell: Tell) -> Loading {
         let (failed, asked) = (self.failed.clone(), asked(&request));
-        let tell = move |event| {
+        let tell = move |event: Event| {
             match &event {
                 Event::Start(response) => failed.check(&asked, response.status),
                 Event::Data(_) => {}
