@@ -270,7 +270,7 @@ fn tabs_can_be_dragged() {
     // A little is not meant.
     browser.mouse_moved(x + 22.0, y, none);
     assert_eq!(browser.dragged(), None);
-    browser.mouse_moved(x + 2000.0, y, none);
+    browser.mouse_moved(890.0, y, none);
     draw(&mut browser);
     browser.mouse_released(0, none);
     let order: Vec<_> = browser.tabs.iter().map(|tab| tab.id).collect();
@@ -391,6 +391,77 @@ fn picture_columns() {
     browser.run(Command::Screen(Screen::Settings));
     browser.run(Command::ToggleIcons);
     save(&mut browser, "column-settings");
+}
+
+#[test]
+fn tabs_go_from_window_to_window() {
+    let shared = shared();
+    let (mut one, mut other) = (browser_with(shared.clone()), browser_with(shared.clone()));
+    go(&mut one, &page("moves.html", "<title>Moves</title><input>"), "Moves");
+    let id = one.tabs.active().id;
+    let none = Modifiers::default();
+    let place = find(&mut one, &format!("tab-{id}"));
+    let press = |browser: &mut Browser, (x, y): (f32, f32)| {
+        browser.mouse_moved(x + 20.0, y, none);
+        browser.mouse_pressed(0, none);
+        browser.effects.clear();
+    };
+    // The window goes along with its only tab.
+    press(&mut one, place);
+    one.mouse_moved(place.0 + 40.0, place.1, none);
+    assert!(matches!(one.effects[..], [Effect::PullTab(grip)] if grip.tab == id));
+    one.new_tab();
+    let left = one.tabs.active().id;
+    one.select(id);
+    let place = find(&mut one, &format!("tab-{id}"));
+    press(&mut one, place);
+    one.mouse_moved(place.0 + 20.0, 60.0, none);
+    assert!(one.effects.is_empty());
+    one.mouse_moved(place.0 + 20.0, 90.0, none);
+    let Some(Effect::PullTab(grip)) = one.effects.pop() else { panic!("it stays") };
+
+    let tab = one.take_tab(id).unwrap();
+    assert_eq!((one.tabs.len(), one.tabs.active().id), (1, left));
+    assert!(!one.space.closed.borrow().iter().any(|(tab, _)| tab.visits.iter().any(|v| v.title == "Moves")));
+    assert_eq!((other.place_at(500.0, 90.0), other.place_at(5.0, 20.0)), (None, None));
+    assert_eq!(other.place_at(400.0, 20.0), Some(1));
+    let empty = other.tabs.active().id;
+    other.put_tab(tab, 0);
+    // It is the same page, and still held.
+    assert_eq!((other.tabs.active().id, other.tabs.active().title()), (id, "Moves"));
+    other.hold(grip, 200.0, 20.0);
+    draw(&mut other);
+    other.mouse_moved(800.0, 20.0, none);
+    assert_eq!(other.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(), [empty, id]);
+    other.mouse_released(0, none);
+    assert_eq!(other.dragged(), None);
+    click_page(&mut other);
+    type_text(&mut other, "x");
+    until(&mut other, |browser| browser.frame.as_ref().is_some_and(|frame| frame.tab == id));
+
+    // A window always has a tab, and one for a tab has no other.
+    let tab = other.take_tab(id).unwrap();
+    other.take_tab(empty).unwrap();
+    assert_eq!(other.tabs.len(), 1);
+    other.have_only(tab);
+    assert_eq!((other.tabs.len(), other.tabs.active().id), (1, id));
+    // In a column, they leave it sideways.
+    shared.settings.borrow_mut().has_column = true;
+    let width = one.pane()[0];
+    assert_eq!((one.place_at(20.0, 300.0), one.place_at(width + 9.0, 100.0)), (Some(1), None));
+    assert_eq!((one.place_at(20.0, 88.0), one.place_at(20.0, 125.0)), (Some(0), Some(1)));
+    let place = find(&mut one, &format!("tab-{left}"));
+    one.new_tab();
+    press(&mut one, place);
+    one.mouse_moved(width + 10.0, place.1, none);
+    assert!(one.effects.is_empty());
+    one.mouse_moved(width + 40.0, place.1, none);
+    let Some(Effect::PullTab(grip)) = one.effects.pop() else { panic!("it stays") };
+    assert_eq!(one.point_of(grip), (place.0 + 20.0, place.1));
+    one.run(Command::CloseOtherTabs(left));
+    assert_eq!((one.tabs.len(), one.tabs.active().id), (1, left));
+    one.put_all(other.take_all());
+    assert_eq!((one.tabs.len(), one.tabs.active().id), (2, left));
 }
 
 #[test]
