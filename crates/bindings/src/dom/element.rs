@@ -192,6 +192,7 @@ pub const ELEMENT: Interface = interface("Element")
         crate::webidl::Member::Async("requestFullscreen", 0, crate::html::overlays::fullscreen::request),
         Handler("onfullscreenchange"),
         Handler("onfullscreenerror"),
+        crate::webidl::Member::Async("requestPointerLock", 0, crate::html::pointer_lock::request),
     ])
     .mixins(&[
         super::aria::ARIA,
