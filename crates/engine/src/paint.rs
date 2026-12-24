@@ -12,7 +12,7 @@ use crate::images::Image;
 use crate::scroll::Tree;
 use crate::shapes;
 use spook_css::background::{BackgroundStyle, BoxArea, MaskMode, Shadow};
-use spook_css::filter::{BlendMode, Filter};
+use spook_css::filter::{BlendMode, Filter, colored};
 use spook_css::image;
 use spook_css::scheme::{ColorScheme, canvas};
 use spook_css::{BorderStyle, Color, Display, Float, PointerEvents, Position, Viewport, WritingMode};
@@ -515,7 +515,7 @@ impl<'a> Painter<'a, '_> {
             // Those made of elements need more than a list.
             !filters.iter().any(|filter| matches!(filter, Filter::Reference(_)))
         };
-        if let Some(filters) = style.backdrop_filters.as_ref().filter(|filters| usable(filters))
+        if let Some(filters) = &style.backdrop_filters
             && style.visible
             && !std::ptr::eq(placed.fragment, self.root)
         {
@@ -523,11 +523,19 @@ impl<'a> Painter<'a, '_> {
             let radii = Areas { fragment: placed.fragment, border_box }.radii(BoxArea::Border);
             self.backdrops = true;
             let own = self.list.items.len() - start;
-            let (rect, filters) = (sides(border_box), filters.clone());
-            backdrop = Some(DisplayItem::Backdrop { rect, radii, filters, own });
+            let (rect, filters) = (sides(border_box), colored(filters, style.color));
+            let mut groups = Vec::new();
+            if !usable(&filters) {
+                spook_svg::push_filters(self.scene, &filters, rect, &mut groups);
+            }
+            if usable(&filters) || !groups.is_empty() {
+                let groups = groups.into();
+                backdrop = Some(DisplayItem::Backdrop { rect, radii, filters, groups, own });
+            }
         }
         let groups = self.list.items.len() - start;
         let filtered = style.filters.as_ref().map_or(0, |filters| {
+            let filters = &colored(filters, style.color);
             if usable(filters) {
                 self.list.items.push(DisplayItem::PushFilters(filters.clone()));
                 return 1;

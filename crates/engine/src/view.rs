@@ -414,6 +414,13 @@ impl View {
                     }
                     continue;
                 }
+                // For the reason in `draw_child`, which leaves these marks.
+                (DisplayItem::Backdrop { groups, .. }, _)
+                    if !groups.is_empty()
+                        && items.iter().any(|item| matches!(item, DisplayItem::Embedded(..))) =>
+                {
+                    continue;
+                }
                 // Only the page itself has a window that it could be fixed to.
                 (DisplayItem::PushFixed, Some([across, down])) => {
                     DisplayItem::PushTransform([1.0, 0.0, 0.0, 1.0, across, down])
@@ -463,6 +470,9 @@ impl View {
             items.extend(open.drain(first..).map(|_| DisplayItem::Pop));
             items.extend_from_slice(&filtered);
             open.extend(filtered);
+        }
+        if width > 0.0 && height > 0.0 && self.is_foreign(node, child) {
+            items.push(DisplayItem::Embedded(node.to_bits(), [x, y, width, height]));
         }
     }
 
@@ -1171,8 +1181,14 @@ impl View {
     /// <https://drafts.csswg.org/cssom-view/#scroll-a-target-into-view>
     fn bring_into_view(&self, node: NodeId, place: [Alignment; 2]) {
         let laid = self.laid();
-        let own = laid.place(&self.document.borrow(), node);
-        let Some(link) = own.map(|own| own.link) else { return };
+        let link = {
+            // What is in an `<svg>` moves with that.
+            let document = self.document.borrow();
+            let is_svg = |n: NodeId| document.element(n).is_some_and(|e| e.namespace == Namespace::Svg);
+            let around = std::iter::successors(Some(node), |n| document.parent(*n).filter(|_| is_svg(*n)));
+            { around }.find_map(|node| Some(laid.place(&document, node)?.link))
+        };
+        let Some(link) = link.filter(|_| !self.boxes(node).is_empty()) else { return };
         let margin = self.style_of(node).map(|style| style.scroll.margin.map(|m| m.resolve(0.0)));
         let margin = margin.unwrap_or(Edges::all(0.0)).map(|length| f64::from(*length));
         // A sticky box is wanted where it belongs, not where it sticks.

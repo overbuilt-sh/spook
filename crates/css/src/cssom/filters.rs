@@ -58,7 +58,7 @@ fn shadow(tokens: &[Token]) -> String {
 }
 
 /// The computed value.
-pub fn computed(filters: Option<&[Filter<f32>]>) -> String {
+pub fn computed(filters: Option<&[Filter<f32>]>, current: Color) -> String {
     let Some(filters) = filters else { return "none".to_owned() };
     let write = |filter: &Filter<f32>| match filter {
         Filter::Color(_, Effect { name: "hue-rotate", amount }) => {
@@ -67,7 +67,7 @@ pub fn computed(filters: Option<&[Filter<f32>]>) -> String {
         Filter::Color(_, Effect { name, amount }) => format!("{name}({})", number(*amount)),
         Filter::Blur(deviation) => format!("blur({})", px(deviation.max(0.0))),
         Filter::Shadow { offset: [x, y], deviation, color } => {
-            let color = color_text(color.unwrap_or(Color::BLACK));
+            let color = color_text(color.unwrap_or(current));
             format!("drop-shadow({color} {} {} {})", px(*x), px(*y), px(deviation.max(0.0)))
         }
         Filter::Reference(address) => format!("url({})", quoted(address)),

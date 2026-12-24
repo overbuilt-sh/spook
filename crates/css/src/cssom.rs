@@ -649,9 +649,9 @@ impl ComputedStyle {
                 self.shape.as_ref().map_or_else(|| px(0.0), |shape| layers::positive(&shape.margin))
             }
             "shape-image-threshold" => number(self.shape.as_ref().map_or(0.0, |shape| shape.threshold)),
-            "filter" | "-webkit-filter" => filters::computed(self.filters.as_deref()),
+            "filter" | "-webkit-filter" => filters::computed(self.filters.as_deref(), self.color),
             "backdrop-filter" | "-webkit-backdrop-filter" => {
-                filters::computed(self.backdrop_filters.as_deref())
+                filters::computed(self.backdrop_filters.as_deref(), self.color)
             }
             "color" => color_text(self.color),
             "background-color" => color_text(self.background_color),

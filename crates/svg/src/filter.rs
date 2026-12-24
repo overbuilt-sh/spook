@@ -316,7 +316,13 @@ impl Painter<'_, '_> {
             });
             return Some(items?.into());
         }
-        let [width, height] = self.scene.host.picture_size(node)?;
+        let mut size = self.scene.host.picture_size(node)?;
+        for (axis, fills) in self.scene.host.picture_fills(node).into_iter().enumerate() {
+            if fills {
+                size[axis] = region[axis + 2];
+            }
+        }
+        let [width, height] = size;
         if width <= 0.0 || height <= 0.0 || region[2] <= 0.0 || region[3] <= 0.0 {
             return None;
         }

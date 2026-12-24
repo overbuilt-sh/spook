@@ -50,18 +50,33 @@ impl<L> Filter<L> {
 }
 
 impl Filter<Length> {
-    pub fn map(&self, current: Color, pixels: impl Fn(&Length) -> f32) -> Filter<f32> {
+    pub fn map(&self, pixels: impl Fn(&Length) -> f32) -> Filter<f32> {
         match self {
             Self::Color(matrix, effect) => Filter::Color(*matrix, *effect),
             Self::Blur(deviation) => Filter::Blur(pixels(deviation)),
             Self::Shadow { offset, deviation, color } => Filter::Shadow {
                 offset: offset.each_ref().map(&pixels),
                 deviation: pixels(deviation),
-                color: Some(color.unwrap_or(current)),
+                color: *color,
             },
             Self::Reference(address) => Filter::Reference(address.clone()),
         }
     }
+}
+
+/// The same filters, with shadows that have the color of the text in `current`.
+pub fn colored(filters: &Arc<[Filter<f32>]>, current: Color) -> Arc<[Filter<f32>]> {
+    let is_open = |filter: &Filter<f32>| matches!(filter, Filter::Shadow { color: None, .. });
+    if !filters.iter().any(is_open) {
+        return filters.clone();
+    }
+    let color = |filter: &Filter<f32>| match filter {
+        Filter::Shadow { offset, deviation, color: None } => {
+            Filter::Shadow { offset: *offset, deviation: *deviation, color: Some(current) }
+        }
+        filter => filter.clone(),
+    };
+    filters.iter().map(color).collect()
 }
 
 pub fn filters(mut cursor: Cursor) -> Option<Vec<Filter<Length>>> {

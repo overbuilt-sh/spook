@@ -301,3 +301,25 @@ fn boxes_show_in_pictures_and_canvases() {
     assert_eq!([60, 100].map(|x| drawing.at(x, 30)), [red, lime]);
     assert_eq!([130, 150].map(|x| drawing.at(x, 10)), [white, blue]);
 }
+
+#[test]
+fn elements_filter_what_is_behind() {
+    let mut page = Page::new(WIDTH as f32, HEIGHT as f32);
+    page.load_html(
+        "<!DOCTYPE html><style>body{margin:0;background:red}div{position:absolute;top:0;width:40px;
+         height:40px;color:lime}</style><svg style='position:absolute' width=0 height=0>
+         <filter id=f color-interpolation-filters=sRGB>
+         <feColorMatrix values='0 0 1 0 0  0 1 0 0 0  1 0 0 0 0  0 0 0 1 0'/></filter></svg>
+         <div style='left:20px;backdrop-filter:url(#f)'></div>
+         <div style='left:80px;backdrop-filter:url(#none)'></div>
+         <svg style='position:absolute;left:140px;top:0;overflow:visible' width=40 height=40>
+         <rect x=10 y=10 width=20 height=20 fill=blue style='outline:4px solid lime'/></svg>",
+        None,
+    );
+    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    assert!(page.render(&mut pixels, WIDTH as u32, HEIGHT as u32, 1.0));
+    let drawing = Drawing(pixels);
+    let (red, lime, blue) = ([255, 0, 0], [0, 255, 0], [0, 0, 255]);
+    assert_eq!([10, 40, 70, 100].map(|x| drawing.at(x, 20)), [red, blue, red, red]);
+    assert_eq!([143, 148, 160, 172].map(|x| drawing.at(x, 20)), [red, lime, blue, lime]);
+}

@@ -202,6 +202,8 @@ pub enum DisplayItem {
         rect: [f32; 4],
         radii: Radii,
         filters: Arc<[Filter<f32>]>,
+        /// The pushes that filter it instead, if a list is not enough.
+        groups: Arc<[DisplayItem]>,
         own: usize,
     },
     /// The place of another document, by a number and its rectangle. Nothing is

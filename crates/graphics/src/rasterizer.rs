@@ -315,8 +315,8 @@ impl Rasterizer {
                     self.effects(canvas, &items[index..index + length], effects);
                     index += length + 1;
                 }
-                DisplayItem::Backdrop { rect, radii, filters, own } => {
-                    if let Some((picture, at)) = backdrop(canvas, *rect, filters, *own) {
+                DisplayItem::Backdrop { rect, radii, filters, groups, own } => {
+                    if let Some((picture, at)) = self.backdrop(canvas, *rect, (filters, groups), *own) {
                         canvas.push_clip(*rect, *radii);
                         canvas.draw_pixmap(&picture, at);
                         canvas.pop();
@@ -335,6 +335,38 @@ impl Rasterizer {
         }
     }
 
+    /// What is behind a rectangle, with filters, and where that is:
+    /// <https://drafts.fxtf.org/filter-effects-2/#BackdropFilterProperty>
+    fn backdrop(
+        &mut self,
+        canvas: &Canvas,
+        rect: [f32; 4],
+        (filters, groups): (&[Filter<f32>], &[DisplayItem]),
+        own: usize,
+    ) -> Option<(Pixmap, [i32; 2])> {
+        let b = canvas.outline(rect, Radii::default())?.bounds();
+        let (picture, at) = canvas.backdrop([b.left(), b.top(), b.right(), b.bottom()], own)?;
+        if groups.is_empty() {
+            return Some((filter::apply(picture, filters, canvas.transform, Edge::Mirror), at));
+        }
+        if canvas.depth >= MAX_DEPTH {
+            return None;
+        }
+        // The filters get it as a picture, which is where it was.
+        let t = canvas.transform.invert()?;
+        let (width, height) = (picture.width(), picture.height());
+        let place = [at[0] as f32, at[1] as f32, width as f32, height as f32];
+        let bitmap = Arc::new(Bitmap::of(picture));
+        let mut items = groups.to_vec();
+        items.push(DisplayItem::PushTransform([t.sx, t.ky, t.kx, t.sy, t.tx, t.ty]));
+        items.push(DisplayItem::Image { bitmap, rect: place, tiling: Tiling::once(place) });
+        items.extend((0..=groups.len()).map(|_| DisplayItem::Pop));
+        let mut result = Pixmap::new(width, height)?;
+        let mut inner = canvas.apart(result.as_mut(), [place[0], place[1]]);
+        self.items(&mut inner, &items, &[]);
+        Some((result, at))
+    }
+
     /// Draws a group by itself, applies filters, and adds the result.
     fn filtered(&mut self, canvas: &mut Canvas, items: &[DisplayItem], filters: &[Filter<f32>]) {
         if canvas.depth >= MAX_DEPTH {
@@ -346,9 +378,9 @@ impl Rasterizer {
         let Some(mut picture) = Pixmap::new((right - left) as u32, (bottom - top) as u32) else { return };
         let mut inner = canvas.apart(picture.as_mut(), [left, top]);
         let mut items = items;
-        if let [DisplayItem::Backdrop { rect, radii, filters, own }, rest @ ..] = items {
+        if let [DisplayItem::Backdrop { rect, radii, filters, groups, own }, rest @ ..] = items {
             // That is behind this group, but the filters apply to it as well.
-            if let Some((backdrop, [x, y])) = backdrop(canvas, *rect, filters, *own) {
+            if let Some((backdrop, [x, y])) = self.backdrop(canvas, *rect, (filters, groups), *own) {
                 let at = [x - left as i32, y - top as i32];
                 inner.push_clip(*rect, *radii);
                 inner.draw_pixmap(&backdrop, at);
@@ -718,19 +750,6 @@ fn group(items: &[DisplayItem]) -> usize {
         false
     });
     end.unwrap_or(items.len())
-}
-
-/// What is behind a rectangle, with filters, and where that is:
-/// <https://drafts.fxtf.org/filter-effects-2/#BackdropFilterProperty>
-fn backdrop(
-    canvas: &Canvas,
-    rect: [f32; 4],
-    filters: &[Filter<f32>],
-    own: usize,
-) -> Option<(Pixmap, [i32; 2])> {
-    let b = canvas.outline(rect, Radii::default())?.bounds();
-    let (picture, at) = canvas.backdrop([b.left(), b.top(), b.right(), b.bottom()], own)?;
-    Some((filter::apply(picture, filters, canvas.transform, Edge::Mirror), at))
 }
 
 /// Draws a glyph that starts at a point. `color` is that of the text, whose

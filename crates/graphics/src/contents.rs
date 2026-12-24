@@ -267,7 +267,8 @@ fn look(item: &DisplayItem, hasher: &mut DefaultHasher) {
                 step.linear.hash(hasher);
             }
         }
-        DisplayItem::Backdrop { rect, radii, filters, own } => {
+        DisplayItem::Backdrop { rect, radii, filters, groups, own } => {
+            within(groups, hasher);
             numbers(rect.iter().chain(radii.as_flattened()), hasher);
             details(filters, hasher);
             own.hash(hasher);

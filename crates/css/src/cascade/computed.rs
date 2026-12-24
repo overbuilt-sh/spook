@@ -1222,7 +1222,7 @@ impl ComputedStyle {
             }
             (Longhand::Filter | Longhand::BackdropFilter, Value::Filters(list)) => {
                 let pixels = |length: &Length| context.length(length, font_size).resolve(0.0);
-                let map = || list.iter().map(|filter| filter.map(self.color, pixels)).collect();
+                let map = || list.iter().map(|filter| filter.map(pixels)).collect();
                 let filters = (!list.is_empty()).then(map);
                 match property {
                     Longhand::Filter => self.filters = filters,

@@ -7,10 +7,10 @@ use crate::path::rounded;
 use crate::scene::{Scene, View, Viewport, diagonal, fit, href, is_wanted};
 use crate::shapes;
 use spook_css::background::{BoxArea, Layer, MaskMode};
-use spook_css::filter::BlendMode;
+use spook_css::filter::{BlendMode, colored};
 use spook_css::image::Image;
 use spook_css::svg::{SvgColor, SvgProperty as P, SvgValue};
-use spook_css::{Color, ComputedStyle, Display, Overflow, StyleMap};
+use spook_css::{BorderStyle, Color, ComputedStyle, Display, Outline, Overflow, StyleMap};
 use spook_dom::{Element, NodeId};
 use spook_graphics::{Brush, DisplayItem, LineCap, LineJoin, MaskLayer, Stroke, StrokeShape};
 use spook_text::OutlineCommand;
@@ -203,10 +203,36 @@ impl<'a, 's> Painter<'a, 's> {
             return;
         };
         self.content(node, element, style, view, paints, used);
+        if let Some(outline) = style.outline.as_deref()
+            && style.visible
+        {
+            self.outline(node, style, outline, view);
+        }
         if pushed == 1 && self.fold(start) {
             return;
         }
         self.out.extend((0..pushed).map(|_| DisplayItem::Pop));
+    }
+
+    /// Draws a line around the box of an element.
+    fn outline(&mut self, node: NodeId, style: &ComputedStyle, outline: &Outline, view: View) {
+        let Some([x, y, width, height]) = self.scene.bounds(node, view, true) else { return };
+        if outline.width <= 0.0 || outline.style == BorderStyle::None {
+            return;
+        }
+        // Not further in than the middle.
+        let reach = (outline.width + outline.offset).max(outline.width - width.min(height) / 2.0);
+        self.out.extend([
+            DisplayItem::PushTransform(view.matrix),
+            DisplayItem::Border {
+                rect: [x - reach, y - reach, width + 2.0 * reach, height + 2.0 * reach],
+                radii: Default::default(),
+                widths: [outline.width; 4],
+                colors: [outline.color.unwrap_or(style.color); 4],
+                styles: [outline.style; 4],
+            },
+            DisplayItem::Pop,
+        ]);
     }
 
     /// Turns the opacity of a group into that of the only thing in it.
@@ -296,7 +322,7 @@ impl<'a, 's> Painter<'a, 's> {
             if is_empty && (shapes::is_shape(name) || name == "image") {
                 return None;
             }
-            self.filters(filters, area, *view);
+            self.filters(&colored(filters, style.color), area, *view);
         }
         Some(pushes(self))
     }
