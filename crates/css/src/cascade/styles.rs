@@ -249,7 +249,7 @@ const CHECKED_STATES: [State; 8] = [
     State::Indeterminate,
 ];
 
-const OWN_STATES: [State; 14] = [
+const OWN_STATES: [State; 15] = [
     State::Checked,
     State::Indeterminate,
     State::Enabled,
