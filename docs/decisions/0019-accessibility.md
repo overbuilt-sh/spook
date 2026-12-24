@@ -9,6 +9,9 @@ states and values.
   are plain messages, so that they can come from another process (see [0015](0015-process-isolation.md)). A page that
   always changes tells about it now and then, in a small share of its time.
 - Each document has a tree of its own. The node of a frame names the document in it.
+- Places count from the corner of the document and there is one number for how far it is scrolled, so scrolling does not
+  change every node. Texts and fields have their lines, with how far along them each character goes, and the selection
+  is two places in the tree. The browser finds lines and words from that without asking the page.
 - The interface is made of documents too, which are written anew whenever something changes. `Steady` gives their
   nodes the same ids each time.
 - In the browser, `accessible/scene.rs` joins windows, interface and pages, and says what happened as events that every
@@ -19,5 +22,5 @@ states and values.
 - Pages are not told that a screen reader is used, and cannot tell its clicks from those of a keyboard.
 - Tests read the computed role and name from this same tree's rules.
 
-Known gaps: macOS is not connected yet, updates still look at the whole document to find what is different, and lines,
-the caret and selections are not passed on.
+Known gaps: macOS is not connected yet, updates still look at the whole document to find what is different, fonts and
+colors of texts are not passed on, and texts in SVG have no lines.

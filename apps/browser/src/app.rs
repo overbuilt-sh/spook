@@ -528,18 +528,15 @@ impl App {
     /// Tells screen readers what changed about a window.
     fn tell_readers(&mut self, index: usize) {
         let window = &mut self.windows[index];
-        let (mut now, updates) = window.browser.accessible();
+        let Some((mut now, updates)) = window.browser.accessible() else { return };
         let scale = window.window.scale_factor();
         let corner = window.window.inner_position().ok().map(|at| at.to_logical::<f32>(scale));
         now.corner = corner.map_or([0.0; 2], |at| [at.x, at.y]);
         now.title.clone_from(&window.title);
         now.has_focus = window.is_focused;
-        for (surface, update) in updates {
-            self.link.tell(Tell::Updates(surface, vec![update]));
-        }
-        if window.told.as_ref() != Some(&now) {
+        if window.told.as_ref() != Some(&now) || !updates.is_empty() {
             let told = window.told.replace(now.clone());
-            self.link.tell(Tell::Window(now.clone()));
+            self.link.tell(Tell::Window(now.clone(), updates));
             if let Some(told) = told {
                 self.close_surfaces(&told, Some(&now));
             }

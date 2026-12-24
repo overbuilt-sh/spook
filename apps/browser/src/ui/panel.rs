@@ -165,7 +165,7 @@ impl Panel {
 
     /// The middle of something that [`Self::read`] told about, in the window.
     pub fn center_of(&self, id: Id) -> Option<(f32, f32)> {
-        let [x, y, width, height] = self.steady.tree().get(id)?.area?;
+        let [x, y, width, height] = self.steady.tree().area(id)?;
         Some((self.rect[0] + x + width / 2.0, self.rect[1] + y + height / 2.0))
     }
 

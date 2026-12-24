@@ -1113,6 +1113,11 @@ impl View {
         (search, finds)
     }
 
+    /// Where the selection starts and ends, even if nothing is in it.
+    pub fn selected_range(&self) -> Option<Selection> {
+        self.selection.borrow().as_ref().map(|range| (range.start.get(), range.end.get()))
+    }
+
     /// Where the selection starts and ends, if anything is selected.
     pub fn selection(&self) -> Option<Selection> {
         let selection = self.selection.borrow();

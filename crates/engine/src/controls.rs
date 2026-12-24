@@ -4,6 +4,8 @@
 use crate::geometry;
 use crate::laid::around;
 use crate::scroll::Tree;
+use crate::selecting::ends;
+use spook_accessibility::{Shown, Way};
 use spook_css::{Color, ComputedStyle, LineHeight};
 use spook_dom::{Document, NodeId};
 use spook_graphics::{DisplayItem, LineCap, LineJoin, Stroke, StrokeShape};
@@ -173,6 +175,24 @@ pub fn editing(document: &Document, root: &Fragment, fonts: &Fonts) -> Option<Ed
     let [x, y, height] = control.caret(end);
     let caret = (start == end).then_some([x, y, 1.0, height]);
     Some(Editing { node, selection, caret, composing, shift: control.shift(end) })
+}
+
+/// The lines of a control, from the corner of its border box.
+pub fn lines(document: &Document, fragment: &Fragment, fonts: &Fonts) -> Option<Vec<Shown>> {
+    let node = fragment.node?;
+    let (value, _, end) = selection(document, node)?;
+    let control = Control::new(document, fonts, fragment, node)?;
+    let is_focused = document.interaction().focused == Some(node);
+    let shift = if is_focused { control.shift(shown_offset(document, node, &value, end)) } else { [0.0; 2] };
+    let line = |run: &Run| {
+        let text = control.text[run.start..run.end].to_owned();
+        let ends = ends(fonts, run.style, &text, run.reversed.is_some());
+        let width = ends.last().copied().unwrap_or(0.0);
+        let area = [run.x - shift[0], run.y - shift[1], width, run.height];
+        let way = if run.reversed.is_some() { Way::Left } else { Way::Right };
+        Shown { text, area, way, ends }
+    };
+    Some(control.runs.iter().map(line).collect())
 }
 
 /// The place in a control's value, in UTF-16 units, that is nearest to a point
