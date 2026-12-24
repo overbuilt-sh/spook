@@ -30,7 +30,7 @@ impl<'a> Chain<'a> {
                 break;
             }
             chain.0.push((node, element, style));
-            next = href(element).and_then(|address| scene.target(address));
+            next = href(element).and_then(|address| scene.target(node, address));
         }
         Some(chain)
     }
@@ -60,11 +60,12 @@ impl Painter<'_, '_> {
     /// is no such element, and nothing inside of that if it does not show.
     pub fn server(
         &mut self,
+        from: NodeId,
         address: &str,
         area: &dyn Fn() -> Option<Area>,
         viewport: [f32; 2],
     ) -> Option<Option<Brush>> {
-        let node = self.scene.target(address)?;
+        let node = self.scene.target(from, address)?;
         let name = self.scene.svg(node)?.name.as_str();
         if !matches!(name, "linearGradient" | "radialGradient" | "pattern") {
             return None;

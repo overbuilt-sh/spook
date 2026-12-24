@@ -6,7 +6,7 @@ use crate::paint::{Painter, Paints, moved, unit};
 use crate::scene::{View, Viewport, diagonal, view_box};
 use spook_css::ComputedStyle;
 use spook_css::svg::{SvgProperty as P, leading_number};
-use spook_dom::Element;
+use spook_dom::{Element, NodeId};
 use spook_text::OutlineCommand;
 
 type Point = [f32; 2];
@@ -84,6 +84,7 @@ fn vertices(path: &[OutlineCommand]) -> Vec<Vertex> {
 impl Painter<'_, '_> {
     pub fn markers(
         &mut self,
+        node: NodeId,
         element: &Element,
         style: &ComputedStyle,
         path: &[OutlineCommand],
@@ -98,7 +99,7 @@ impl Painter<'_, '_> {
         let last = vertices.len().saturating_sub(1);
         let mut show = |property: P, vertex: &Vertex, is_start: bool| {
             if let Some(address) = style.svg.url(property) {
-                self.marker(address, vertex, is_start, width, view, paints);
+                self.marker(node, address, vertex, is_start, width, view, paints);
             }
         };
         if let Some(first) = vertices.first() {
@@ -114,6 +115,7 @@ impl Painter<'_, '_> {
 
     fn marker(
         &mut self,
+        from: NodeId,
         address: &str,
         vertex: &Vertex,
         is_start: bool,
@@ -122,7 +124,7 @@ impl Painter<'_, '_> {
         paints: &Paints,
     ) {
         let scene = self.scene;
-        let Some((node, element)) = scene.refer(address, "marker") else { return };
+        let Some((node, element)) = scene.refer(from, address, "marker") else { return };
         let Some(style) = scene.styles.get(&node) else { return };
         let size = |name, basis| scene.length(element, style, name, basis).unwrap_or(3.0);
         let area = [size("markerWidth", view.viewport[0]), size("markerHeight", view.viewport[1])];

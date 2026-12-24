@@ -10,7 +10,7 @@ use spook_css::{ComputedStyle, Display, StyleMap};
 use spook_dom::{Attribute, Document, Element, Namespace, NodeId};
 use spook_graphics::DisplayItem;
 use spook_text::{FontUnit, Fonts, TextShaper};
-use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -51,7 +51,8 @@ pub struct Scene<'a> {
     pub styles: &'a StyleMap,
     pub fonts: &'a Fonts,
     pub host: &'a dyn Host,
-    ids: OnceCell<HashMap<&'a str, NodeId>>,
+    /// By the root of the tree.
+    ids: RefCell<HashMap<NodeId, HashMap<&'a str, NodeId>>>,
 }
 
 /// Where an element is drawn.
@@ -94,39 +95,49 @@ pub struct Viewport {
 
 impl<'a> Scene<'a> {
     pub fn new(document: &'a Document, styles: &'a StyleMap, fonts: &'a Fonts, host: &'a dyn Host) -> Self {
-        Self { document, styles, fonts, host, ids: OnceCell::new() }
+        Self { document, styles, fonts, host, ids: RefCell::default() }
     }
 
-    pub fn by_id(&self, id: &str) -> Option<NodeId> {
-        let ids = self.ids.get_or_init(|| {
-            let mut ids = HashMap::new();
-            for node in self.document.descendants(self.document.root()) {
-                if let Some(id) = self.document.element(node).and_then(|element| element.attr("id")) {
-                    // The first one counts.
-                    ids.entry(id).or_insert(node);
+    /// The element with an ID in the tree that `from` is in, or else in one
+    /// around that, which it can have the reference from.
+    fn by_id(&self, from: NodeId, id: &str) -> Option<NodeId> {
+        let mut trees = self.ids.borrow_mut();
+        let mut root = self.document.root_of(from);
+        loop {
+            let ids = trees.entry(root).or_insert_with(|| {
+                let mut ids = HashMap::new();
+                for node in self.document.descendants(root) {
+                    if let Some(id) = self.document.element(node).and_then(|element| element.attr("id")) {
+                        // The first one counts.
+                        ids.entry(id).or_insert(node);
+                    }
                 }
+                ids
+            });
+            if let Some(node) = ids.get(id) {
+                return Some(*node);
             }
-            ids
-        });
-        ids.get(id).copied()
+            root = self.document.root_of(self.document.host(root)?);
+        }
     }
 
-    /// The element that an address in the document refers to.
-    pub fn target(&self, address: &str) -> Option<NodeId> {
+    /// The element that an address refers to, if that is in the document of
+    /// `from`, where it is used.
+    pub fn target(&self, from: NodeId, address: &str) -> Option<NodeId> {
         let id = address.trim().strip_prefix('#')?;
-        self.by_id(id).or_else(|| self.by_id(&percent_decode(id)))
+        self.by_id(from, id).or_else(|| self.by_id(from, &percent_decode(id)))
     }
 
     /// The element of this name that an address in the document refers to.
-    pub fn refer(&self, address: &str, name: &str) -> Option<(NodeId, &'a Element)> {
-        let node = self.target(address)?;
+    pub fn refer(&self, from: NodeId, address: &str, name: &str) -> Option<(NodeId, &'a Element)> {
+        let node = self.target(from, address)?;
         Some((node, self.svg(node).filter(|element| element.name == name)?))
     }
 
     /// Whether an address is that of a mask that does not apply:
     /// <https://github.com/w3c/fxtf-drafts/issues/245>
-    pub fn is_mask_off(&self, address: &str) -> bool {
-        let mask = self.refer(address, "mask").and_then(|(mask, _)| self.styles.get(&mask));
+    pub fn is_mask_off(&self, from: NodeId, address: &str) -> bool {
+        let mask = self.refer(from, address, "mask").and_then(|(mask, _)| self.styles.get(&mask));
         mask.is_some_and(|style| style.display == Display::None)
     }
 
@@ -134,6 +145,7 @@ impl<'a> Scene<'a> {
     /// another document. With a name, only elements that have it count.
     pub fn with<T>(
         &self,
+        from: NodeId,
         address: &str,
         name: Option<&str>,
         run: impl FnOnce(&Scene, NodeId, &Element) -> T,
@@ -150,7 +162,7 @@ impl<'a> Scene<'a> {
             }
         };
         match address.trim().starts_with('#') {
-            true => found(self, self.target(address)?),
+            true => found(self, self.target(from, address)?),
             false => self.host.external(address, &mut found),
         }
         result

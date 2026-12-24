@@ -5,6 +5,7 @@ use crate::hits::Region;
 use spook_css::background::BoxArea;
 use spook_css::shape::{BasicShape, ClipPath, ShapeBox};
 use spook_css::{Edges, LengthPercentage};
+use spook_dom::NodeId;
 use spook_graphics::{DisplayItem, Radii};
 use spook_layout::Rect;
 use spook_layout::outlines::{flatten, of_shape};
@@ -15,13 +16,14 @@ use spook_text::OutlineCommand;
 /// up to something that is not supported.
 pub fn clip(
     scene: &Scene,
+    node: NodeId,
     clip: &ClipPath<LengthPercentage>,
     areas: &Areas,
 ) -> Option<(Vec<DisplayItem>, Region)> {
     let (area, area_radii) = reference(areas, clip.area);
     let Rect { x, y, width, height } = area;
     if let Some(url) = &clip.url {
-        let clip = spook_svg::clip_element(scene, url, [x, y, width, height])?;
+        let clip = spook_svg::clip_element(scene, node, url, [x, y, width, height])?;
         let mut items = Vec::new();
         clip.push(spook_svg::IDENTITY, &mut items);
         return Some((items, Region::Element(clip)));

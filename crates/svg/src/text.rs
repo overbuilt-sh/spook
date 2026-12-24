@@ -225,7 +225,7 @@ impl Reader<'_, '_> {
         let start = self.letters.len();
         let mut path = path;
         if element.name == "textPath" {
-            let Some(line) = self.line(element, style) else { return };
+            let Some(line) = self.line(node, element, style) else { return };
             self.lines.push(line);
             path = Some(self.lines.len() - 1);
         }
@@ -322,13 +322,13 @@ impl Reader<'_, '_> {
         }
     }
 
-    fn line(&self, element: &Element, style: &ComputedStyle) -> Option<Line> {
+    fn line(&self, node: NodeId, element: &Element, style: &ComputedStyle) -> Option<Line> {
         let scene = self.scene;
         let own = element.shown_attr("path").map(parse_path).filter(|path| !path.is_empty());
         let (path, stretch) = match own {
             Some(path) => (path, 1.0),
             None => {
-                let target = scene.target(href(element)?)?;
+                let target = scene.target(node, href(element)?)?;
                 let (shape, own) = (scene.svg(target)?, scene.styles.get(&target)?);
                 let mut path = shapes::outline(scene, shape, own, self.viewport)?;
                 let view = View { matrix: IDENTITY, viewport: self.viewport, styles: scene.styles };
@@ -796,8 +796,8 @@ impl Painter<'_, '_> {
         let area = || layout.bounds(node);
         for piece in layout.pieces.iter().filter(|piece| piece.style.visible) {
             let style = &piece.style;
-            let fill = self.brush(style, P::Fill, &area, view.viewport, paints);
-            let stroke = self.brush(style, P::Stroke, &area, view.viewport, paints);
+            let fill = self.brush(piece.node, style, P::Fill, &area, view.viewport, paints);
+            let stroke = self.brush(piece.node, style, P::Stroke, &area, view.viewport, paints);
             let element = scene.svg(piece.node);
             let shape = element.and_then(|e| stroke_shape(scene, e, style, view.viewport, || 1.0));
             let stroke = stroke.zip(shape);

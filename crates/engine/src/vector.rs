@@ -432,7 +432,7 @@ impl Vector {
         let index = self.style([300.0, 150.0]);
         self.with_scene(&self.styled.borrow()[index], Some(outer), |scene| {
             let node = match fragment {
-                Some(id) => scene.target(&format!("#{id}")),
+                Some(id) => scene.target(self.root, &format!("#{id}")),
                 None => Some(self.root),
             };
             if let Some(node) = node {
@@ -568,7 +568,8 @@ impl Vector {
         let style = styles.get(&self.root);
         let filters = style.and_then(|style| style.filters.as_ref());
         let pushed = self.with_scene(&all[index], None, |scene| {
-            let pushed = filters.map_or(0, |filters| spook_svg::push_filters(scene, filters, rect, out));
+            let pushed =
+                filters.map_or(0, |filters| spook_svg::push_filters(scene, self.root, filters, rect, out));
             spook_svg::draw(scene, self.root, [0.0, 0.0, across, down], [outer, inner], out);
             pushed
         });

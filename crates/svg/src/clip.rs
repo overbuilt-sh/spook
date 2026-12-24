@@ -107,7 +107,7 @@ pub fn shape_outline(
 pub fn of_shape(scene: &Scene, clip: &ClipPath<LengthPercentage>, node: NodeId, view: View) -> Option<Clip> {
     if let Some(address) = &clip.url {
         let area = || scene.bounds(node, view, false).unwrap_or_default();
-        return scene.with(address, Some("clipPath"), |scene, clip, element| {
+        return scene.with(node, address, Some("clipPath"), |scene, clip, element| {
             of_element(scene, clip, element, &area, view.viewport, &mut Vec::new())
         });
     }
@@ -122,9 +122,9 @@ pub fn of_shape(scene: &Scene, clip: &ClipPath<LengthPercentage>, node: NodeId, 
 
 /// The clip that a `<clipPath>` element is for something that is not from SVG,
 /// around whose box coordinates start. `None` if there is no such element.
-pub fn clip_element(scene: &Scene, address: &str, [x, y, width, height]: Area) -> Option<Clip> {
+pub fn clip_element(scene: &Scene, from: NodeId, address: &str, [x, y, width, height]: Area) -> Option<Clip> {
     let area = || [0.0, 0.0, width, height];
-    let mut clip = scene.with(address, Some("clipPath"), |scene, node, element| {
+    let mut clip = scene.with(from, address, Some("clipPath"), |scene, node, element| {
         of_element(scene, node, element, &area, [width, height], &mut Vec::new())
     })?;
     clip.transform(translation(x, y));
@@ -145,7 +145,7 @@ fn of_element(
     let Some(style) = scene.styles.get(&node) else { return Clip::default() };
     open.push(node);
     let around = style.clip_path.as_ref().and_then(|own| {
-        let (node, element) = scene.refer(own.url.as_deref()?, "clipPath")?;
+        let (node, element) = scene.refer(node, own.url.as_deref()?, "clipPath")?;
         Some(Box::new(of_element(scene, node, element, area, viewport, open)))
     });
     let boxed = by_box(element, "clipPathUnits", false);
@@ -224,7 +224,7 @@ fn own_clip(
     let mut clip = match &own.url {
         Some(address) => {
             let area = || scene.bounds(node, view, false).unwrap_or_default();
-            scene.with(address, Some("clipPath"), |scene, clip, element| {
+            scene.with(node, address, Some("clipPath"), |scene, clip, element| {
                 of_element(scene, clip, element, &area, view.viewport, open)
             })?
         }
@@ -253,13 +253,14 @@ impl Clip {
 /// there is no such element.
 pub fn mask_element(
     scene: &Scene,
+    from: NodeId,
     address: &str,
     [x, y, width, height]: Area,
     out: &mut Vec<DisplayItem>,
 ) -> Option<bool> {
     let matrix = translation(x, y);
     scene
-        .with(address, Some("mask"), |scene, node, _| {
+        .with(from, address, Some("mask"), |scene, node, _| {
             Painter::new(scene).mask_layer(node, [0.0, 0.0, width, height], [width, height], matrix)
         })?
         .map(|(mut items, brightness)| {
@@ -313,7 +314,7 @@ impl Painter<'_, '_> {
         let mut pushed = 1;
         if let Some(clip) = &style.clip_path
             && let Some(address) = &clip.url
-            && let Some((clip, element)) = scene.refer(address, "clipPath")
+            && let Some((clip, element)) = scene.refer(node, address, "clipPath")
         {
             let clip = of_element(scene, clip, element, &|| area, viewport, &mut Vec::new());
             pushed += clip.push(matrix, &mut self.out);

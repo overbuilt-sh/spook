@@ -502,15 +502,17 @@ impl<'a> Painter<'a, '_> {
                 self.list.items.push(DisplayItem::PushClip { rect, radii: Default::default() });
             }
         }
+        // Where references to other elements are from.
+        let origin = placed.fragment.node.unwrap_or(self.scene.document.root());
         if let Some(clip) = &style.clip_path {
             let areas = whole_box(&placed, pieces, false);
-            if let Some((items, region)) = shapes::clip(self.scene, clip, &areas) {
+            if let Some((items, region)) = shapes::clip(self.scene, origin, clip, &areas) {
                 self.enter(SpaceKind::Clipped { around: self.space, region }, placed.around.flow);
                 self.list.items.extend(items);
             }
         }
         if let Some(mask) = style.mask.as_ref().filter(|mask| mask.is_visible()) {
-            let layers = self.masks(mask, whole_box(&placed, pieces, true));
+            let layers = self.masks(origin, mask, whole_box(&placed, pieces, true));
             self.list.items.push(DisplayItem::PushMask(layers.into()));
         }
         let usable = |filters: &Arc<[Filter<f32>]>| {
@@ -528,7 +530,7 @@ impl<'a> Painter<'a, '_> {
             let (rect, filters) = (sides(border_box), colored(filters, style.color));
             let mut groups = Vec::new();
             if !usable(&filters) {
-                spook_svg::push_filters(self.scene, &filters, rect, &mut groups);
+                spook_svg::push_filters(self.scene, origin, &filters, rect, &mut groups);
             }
             if usable(&filters) || !groups.is_empty() {
                 let groups = groups.into();
@@ -543,7 +545,7 @@ impl<'a> Painter<'a, '_> {
                 return 1;
             }
             let border_box = placed.fragment.rect.translate(placed.x, placed.y);
-            spook_svg::push_filters(self.scene, filters, sides(border_box), &mut self.list.items)
+            spook_svg::push_filters(self.scene, origin, filters, sides(border_box), &mut self.list.items)
         });
         self.list.items.extend(backdrop);
         let groups = groups + filtered;
@@ -767,7 +769,7 @@ impl<'a> Painter<'a, '_> {
     }
 
     /// The masks of a box: <https://drafts.fxtf.org/css-masking/#masks>
-    fn masks(&mut self, mask: &BackgroundStyle, areas: Areas) -> Vec<MaskLayer> {
+    fn masks(&mut self, node: NodeId, mask: &BackgroundStyle, areas: Areas) -> Vec<MaskLayer> {
         let layers = (0..mask.images.len()).filter_map(|index| mask.layer(index));
         layers
             .map(|layer| {
@@ -778,16 +780,16 @@ impl<'a> Painter<'a, '_> {
                     _ => None,
                 };
                 let mut luminance = layer.mode == MaskMode::Luminance;
-                let is_off = address.is_some_and(|address| self.scene.is_mask_off(address));
+                let is_off = address.is_some_and(|address| self.scene.is_mask_off(node, address));
                 let brightness = address.filter(|_| !is_off).and_then(|address| {
-                    spook_svg::mask_element(self.scene, address, sides(origin), &mut items)
+                    spook_svg::mask_element(self.scene, node, address, sides(origin), &mut items)
                 });
                 if let Some(brightness) = brightness {
                     luminance |= brightness && layer.mode == MaskMode::MatchSource;
                 } else if let Some(address) = address.filter(|address| address.starts_with('#')) {
                     // One that is missing has no effect, but nothing is left
                     // with an element that is not a mask.
-                    if !is_off && self.scene.target(address).is_some() {
+                    if !is_off && self.scene.target(node, address).is_some() {
                         return MaskLayer { items, luminance, composite: layer.composite };
                     }
                     let (rect, radii) = (sides(EVERYTHING), Radii::default());

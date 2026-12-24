@@ -363,3 +363,30 @@ fn pages_pass_values_to_pictures() {
     let (red, lime, blue, white) = ([255, 0, 0], [0, 255, 0], [0, 0, 255], [255; 3]);
     assert_eq!([10, 50, 90, 130, 150].map(|x| drawing.at(x, 10)), [red, lime, blue, white, red]);
 }
+
+#[test]
+fn references_stay_in_their_shadow_tree() {
+    let mut page = Page::new(WIDTH as f32, HEIGHT as f32);
+    let icon = |color: &str| {
+        format!(
+            "<div><template shadowrootmode=open><style>#c{{clip-path:url(#k);width:40px;height:40px;\
+             background:{color}}}</style><svg width=40 height=40 style='display:block'>\
+             <linearGradient id=g><stop stop-color={color} /></linearGradient>\
+             <clipPath id=k><rect width=20 height=40 /></clipPath><rect id=r width=20 height=40 fill={color} />\
+             <rect width=20 height=40 fill='url(#g)'/><use href=#r x=20 /></svg><div id=c></div></template></div>"
+        )
+    };
+    let html = format!(
+        "<!DOCTYPE html><style>body{{margin:0}}div{{float:left;width:40px}}</style>{}{}",
+        icon("lime"),
+        icon("blue")
+    );
+    page.load_html(&html, None);
+    page.wait();
+    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    assert!(page.render(&mut pixels, WIDTH as u32, HEIGHT as u32, 1.0));
+    let drawing = Drawing(pixels);
+    let (lime, blue, white) = ([0, 255, 0], [0, 0, 255], [255; 3]);
+    assert_eq!([10, 30, 50, 70].map(|x| drawing.at(x, 20)), [lime, lime, blue, blue]);
+    assert_eq!([10, 30, 50, 70].map(|x| drawing.at(x, 60)), [lime, white, blue, white]);
+}

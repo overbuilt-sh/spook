@@ -86,7 +86,7 @@ impl<'a> Scene<'a> {
         if address.trim_ascii_start().get(..5).is_some_and(|start| start.eq_ignore_ascii_case("data:")) {
             return None;
         }
-        self.with(address, None, |scene, target, _| {
+        self.with(node, address, None, |scene, target, _| {
             let [x, y, ..] = shapes::area(style, viewport, [0.0; 2]);
             let size = [style.width.resolve(viewport[0]), style.height.resolve(viewport[1])];
             let styles = scene.host.instance(node, target, style);
@@ -274,10 +274,10 @@ impl<'a, 's> Painter<'a, 's> {
                 };
                 let area = self.scene.bounds(node, *view, false)?;
                 let mut luminance = layer.mode == MaskMode::Luminance;
-                if address.is_some_and(|address| self.scene.is_mask_off(address)) {
+                if address.is_some_and(|address| self.scene.is_mask_off(node, address)) {
                     continue;
                 }
-                let own = address.and_then(|address| self.scene.refer(address, "mask"));
+                let own = address.and_then(|address| self.scene.refer(node, address, "mask"));
                 let element = match (own, address) {
                     (Some((mask, _)), _) => match self.mask_layer(mask, area, view.viewport, view.matrix) {
                         Some(element) => Some(element),
@@ -286,7 +286,7 @@ impl<'a, 's> Painter<'a, 's> {
                     (None, Some(address)) if address.starts_with('#') => continue,
                     (None, Some(address)) => {
                         let (viewport, matrix) = (view.viewport, view.matrix);
-                        let drawn = self.scene.with(address, Some("mask"), |scene, mask, _| {
+                        let drawn = self.scene.with(node, address, Some("mask"), |scene, mask, _| {
                             Painter::new(scene).mask_layer(mask, area, viewport, matrix)
                         });
                         drawn.flatten()
@@ -325,7 +325,7 @@ impl<'a, 's> Painter<'a, 's> {
             if is_empty && (shapes::is_shape(name) || name == "image") {
                 return None;
             }
-            self.filters(&colored(filters, style.color), area, *view);
+            self.filters(node, &colored(filters, style.color), area, *view);
         }
         Some(pushes(self))
     }
@@ -406,7 +406,7 @@ impl<'a, 's> Painter<'a, 's> {
                 self.out.extend((0..1 + usize::from(style.clips_overflow())).map(|_| DisplayItem::Pop));
             }
             "text" => self.text(node, view, paints),
-            _ => self.shape(element, style, view, paints),
+            _ => self.shape(node, element, style, view, paints),
         }
     }
 
@@ -476,13 +476,20 @@ impl<'a, 's> Painter<'a, 's> {
         self.out.extend((0..pushed).map(|_| DisplayItem::Pop));
     }
 
-    fn shape(&mut self, element: &Element, style: &ComputedStyle, view: View, paints: Option<&Paints>) {
+    fn shape(
+        &mut self,
+        node: NodeId,
+        element: &Element,
+        style: &ComputedStyle,
+        view: View,
+        paints: Option<&Paints>,
+    ) {
         let Some(path) = shapes::outline(self.scene, element, style, view.viewport) else { return };
         let path: Arc<[OutlineCommand]> = path.into();
         let area = || crate::bounds(&path);
         let track = || Track::new(&path).length();
         let mut brush = |property| {
-            style.visible.then(|| self.brush(style, property, &area, view.viewport, paints)).flatten()
+            style.visible.then(|| self.brush(node, style, property, &area, view.viewport, paints)).flatten()
         };
         let (fill, stroke) = (brush(P::Fill), brush(P::Stroke));
         let stroke = stroke.zip(stroke_shape(self.scene, element, style, view.viewport, track));
@@ -498,7 +505,7 @@ impl<'a, 's> Painter<'a, 's> {
                     }
                 }
                 Part::Markers if has_markers && style.visible => {
-                    self.markers(element, style, &path, view, &own);
+                    self.markers(node, element, style, &path, view, &own);
                 }
                 Part::Markers => {}
             }
@@ -550,6 +557,7 @@ impl<'a, 's> Painter<'a, 's> {
     /// What an element is filled with, or its line. `area` is the box around it.
     pub fn brush(
         &mut self,
+        node: NodeId,
         style: &ComputedStyle,
         property: P,
         area: &dyn Fn() -> Option<Area>,
@@ -568,7 +576,7 @@ impl<'a, 's> Painter<'a, 's> {
             None => return None,
             Some(SvgValue::Color(color)) => plain(color)?,
             Some(SvgValue::Server(address, other)) => {
-                if let Some(brush) = self.server(address, area, viewport) {
+                if let Some(brush) = self.server(node, address, area, viewport) {
                     brush?
                 } else {
                     plain(other.as_ref()?)?

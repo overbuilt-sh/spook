@@ -24,25 +24,37 @@ const MAX_STEPS: usize = 200;
 /// Starts groups for filters of something in `area`, which is not from
 /// SVG, and around whose box coordinates start. Returns how many there are: none if a filter is missing,
 /// as that turns off all of them.
-pub fn push_filters(scene: &Scene, filters: &[Filter<f32>], area: Area, out: &mut Vec<DisplayItem>) -> usize {
+pub fn push_filters(
+    scene: &Scene,
+    from: NodeId,
+    filters: &[Filter<f32>],
+    area: Area,
+    out: &mut Vec<DisplayItem>,
+) -> usize {
     let [x, y, width, height] = area;
     let (own, viewport) = ([0.0, 0.0, width, height], [width, height]);
     let view = View { matrix: translation(x, y), viewport, styles: scene.styles };
     let mut painter = Painter::new(scene);
-    let pushed = painter.filters(filters, Some(own), view).unwrap_or(0);
+    let pushed = painter.filters(from, filters, Some(own), view).unwrap_or(0);
     out.append(&mut painter.out);
     pushed
 }
 
 impl Painter<'_, '_> {
-    pub fn filters(&mut self, filters: &[Filter<f32>], area: Option<Area>, view: View) -> Option<usize> {
+    pub fn filters(
+        &mut self,
+        from: NodeId,
+        filters: &[Filter<f32>],
+        area: Option<Area>,
+        view: View,
+    ) -> Option<usize> {
         let mut groups = Vec::new();
         for part in filters.chunk_by(|a, b| ![a, b].iter().any(|f| matches!(f, Filter::Reference(_)))) {
             groups.push(match part {
                 [Filter::Reference(address)] => {
-                    let steps = match self.scene.refer(address, "filter") {
+                    let steps = match self.scene.refer(from, address, "filter") {
                         Some((node, element)) => self.steps(node, element, area, view),
-                        None => self.scene.with(address, Some("filter"), |scene, node, element| {
+                        None => self.scene.with(from, address, Some("filter"), |scene, node, element| {
                             let view =
                                 View { matrix: view.matrix, viewport: view.viewport, styles: scene.styles };
                             Painter::new(scene).steps(node, element, area, view)
@@ -303,7 +315,7 @@ impl Painter<'_, '_> {
     ) -> Option<Arc<[DisplayItem]>> {
         let address = href(element)?;
         if address.trim().starts_with('#') {
-            let target = self.scene.target(address)?;
+            let target = self.scene.target(node, address)?;
             self.scene.svg(target)?;
             let styles = self.scene.host.instance(node, target, style);
             let matrix = match units.boxed {

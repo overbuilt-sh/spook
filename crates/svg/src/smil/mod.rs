@@ -26,7 +26,7 @@ use value::Value;
 /// The element that an animation is about.
 pub fn target(document: &Document, node: NodeId) -> Option<NodeId> {
     match href(document.element(node)?) {
-        Some(address) => target_of(document, address),
+        Some(address) => target_of(document, node, address),
         None => document.parent(node).filter(|parent| document.element(*parent).is_some()),
     }
 }
@@ -132,7 +132,9 @@ impl Timeline {
             let links = conditions.filter_map(|(ends, (place, condition))| {
                 let base = match &condition.base {
                     Base::Sync { id, .. } | Base::Repeat { id: Some(id), .. } => {
-                        let node = *ids.entry(id.clone()).or_insert_with(|| by_id(document, id));
+                        let node = *ids
+                            .entry((document.root_of(animation.node), id.clone()))
+                            .or_insert_with(|| by_id(document, animation.node, id));
                         node.and_then(|node| places.get(&node).copied())
                     }
                     Base::Repeat { id: None, .. } => Some(own),
@@ -295,7 +297,7 @@ impl Timeline {
                     let Base::Event { id, kind: wanted } = &condition.base else { continue };
                     let is_wanted = wanted == kind || is_other_name(wanted, kind);
                     let base = || match id {
-                        Some(id) => by_id(document, id),
+                        Some(id) => by_id(document, animation.node, id),
                         None => animation.target,
                     };
                     if is_wanted && base().is_some_and(|base| path.contains(&base)) {

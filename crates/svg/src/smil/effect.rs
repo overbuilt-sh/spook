@@ -307,7 +307,7 @@ impl<'a> Values<'a> {
             document.children(node).filter_map(|child| document.element(child)).find(|e| e.name == "mpath");
         let mut is_path = true;
         let path = if let Some(mpath) = mpath {
-            let shape = target_of(document, href(mpath)?)?;
+            let shape = target_of(document, node, href(mpath)?)?;
             around.outline(shape)
         } else if let Some(path) = self.element.attr("path") {
             parse_path(path)
@@ -473,14 +473,15 @@ fn base(node: NodeId, target: &Element, name: &str, kind: Kind, around: &dyn Aro
     parse(kind, usual)
 }
 
-/// The element that an address in the document refers to.
-pub fn target_of(document: &Document, address: &str) -> Option<NodeId> {
-    by_id(document, address.trim_ascii().strip_prefix('#')?)
+/// The element that an address refers to, which is used by `from`.
+pub fn target_of(document: &Document, from: NodeId, address: &str) -> Option<NodeId> {
+    by_id(document, from, address.trim_ascii().strip_prefix('#')?)
 }
 
-pub fn by_id(document: &Document, id: &str) -> Option<NodeId> {
+/// The element with an ID in the tree that `from` is in.
+pub fn by_id(document: &Document, from: NodeId, id: &str) -> Option<NodeId> {
     let is_it = |node: &NodeId| document.element(*node).is_some_and(|element| element.attr("id") == Some(id));
-    document.descendants(document.root()).find(is_it)
+    document.descendants(document.root_of(from)).find(is_it)
 }
 
 /// The attribute that `<animateTransform>` can change.
