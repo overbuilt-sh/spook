@@ -109,7 +109,9 @@ impl StyleEngine {
             let own: Vec<&[Declaration]> =
                 own.filter(|(other, _)| *other == place).map(|(_, declarations)| &**declarations).collect();
             if !own.is_empty() {
-                boxes.push((place, compute(sorted(own), &style)));
+                let usual = parse_declarations(place.usual_alignment());
+                let all = std::iter::once(&usual[..]).chain(own).collect();
+                boxes.push((place, compute(sorted(all), &style)));
             }
         }
         PageStyle { size, turns, style, boxes }

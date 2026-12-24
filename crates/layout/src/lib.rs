@@ -20,6 +20,7 @@ mod fragment;
 mod generated;
 mod grid;
 mod inline;
+pub mod margins;
 mod math;
 pub mod outlines;
 pub mod pages;
