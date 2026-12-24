@@ -18,6 +18,7 @@ mod message;
 mod policy;
 pub mod record;
 mod site;
+mod slots;
 mod socket;
 
 pub use cookies::{Access, Change, Cookie, Cookies, SameSite, default_path, registrable};

@@ -290,7 +290,8 @@ impl PartialEq for Alarm {
 
 impl Eq for Alarm {}
 
-const MAX_WORKERS: usize = 16;
+/// Most of them wait for a server, or for their turn at one.
+const MAX_WORKERS: usize = 64;
 
 type Job = Box<dyn FnOnce() + Send>;
 

@@ -1,6 +1,7 @@
 //! <https://fetch.spec.whatwg.org/#http-fetch>
 
 use crate::clear::clear;
+use crate::slots::{self, Slot};
 use crate::{
     Access, Cookies, Credentials, Error, Mode, Redirect, Request, Response, ResponseKind, cors, is_same_site,
     policy, read_bounded,
@@ -17,6 +18,7 @@ use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver
 use ureq::unversioned::transport::{ConnectionDetails, Connector, DefaultConnector, NextTimeout};
 use url::Url;
 
+/// How long a server can take, not counting the time until it is asked.
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 20;
 
@@ -227,6 +229,8 @@ fn send(
             .max_redirects_will_error(false)
             .allow_non_standard_methods(true)
             .user_agent(crate::USER_AGENT)
+            .max_idle_connections(256)
+            .max_idle_connections_per_host(slots::MAX)
             .tls_config(tls)
             .build();
         ureq::Agent::with_parts(config, Noticed::default(), Names::default())
@@ -263,6 +267,9 @@ fn send(
         }
     }
     let invalid = |e: http::Error| Error::Network(e.to_string());
+    let waiting = Instant::now();
+    let _slot = Slot::take(url);
+    let end = end + waiting.elapsed();
     let answer = match (&request.body, is_get) {
         (Some(body), false) => ask(agent, builder.body(body.as_slice()).map_err(invalid)?, is_get, end),
         // Without a body, these say that it is empty.
