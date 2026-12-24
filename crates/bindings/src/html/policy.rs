@@ -236,10 +236,6 @@ fn hide_nonce(cx: &mut Cx, node: NodeId) {
 
 /// An element was put into a document by a script.
 pub fn connected(cx: &mut Cx, node: NodeId) {
-    // So the parser does not take it for its own.
-    if let Some(window) = cx.world.window_for(node).filter(|window| window.scripts.is_parsing()) {
-        window.scripts.examined.borrow_mut().insert(node);
-    }
     match super::html_name(cx, node).as_str() {
         "meta" => {
             meta(cx, node);

@@ -2,11 +2,13 @@
 //! without going through the whole tree.
 
 use crate::{Document, Element, NodeId};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::PoisonError;
 
 /// How many elements may change before anything looks at them.
 const MANY: usize = 1024;
+/// How many elements are put in order by comparing them.
+const FEW: usize = 8;
 
 /// Elements by what they are or were called. Those that are found have to be
 /// checked, as this only learns of new names, and only once someone asks.
@@ -55,13 +57,24 @@ impl Document {
 
     /// The elements below a node with this `id` or `name`, in tree order.
     pub fn elements_named(&self, scope: NodeId, name: &str) -> Vec<NodeId> {
-        let mut found: Vec<NodeId> = self.with_names(|names| {
+        let found: Vec<NodeId> = self.with_names(|names| {
             let Some(elements) = names.known.get_mut(name) else { return Vec::new() };
             elements.retain(|id| self.element(*id).is_some_and(|element| has_name(element, name)));
             elements.iter().copied().filter(|id| self.ancestors(*id).any(|outer| outer == scope)).collect()
         });
-        found.sort_by(|a, b| self.compare(*a, *b));
-        found
+        self.in_order(scope, found)
+    }
+
+    /// Nodes below `scope` in tree order, each once.
+    pub fn in_order(&self, scope: NodeId, mut nodes: Vec<NodeId>) -> Vec<NodeId> {
+        if nodes.len() > FEW {
+            // To compare two of them can take as long as going through all.
+            let wanted: HashSet<NodeId> = nodes.into_iter().collect();
+            return self.descendants(scope).filter(|id| wanted.contains(id)).collect();
+        }
+        nodes.sort_by(|a, b| self.compare(*a, *b));
+        nodes.dedup();
+        nodes
     }
 
     /// What addresses in a document are relative to, as far as its markup says:
@@ -134,5 +147,13 @@ mod tests {
         assert_eq!(document.copy().element_by_id(root, "a"), Some(first));
         document.detach(second);
         assert_eq!(document.elements_named(root, "a"), [first]);
+        // Many with one name are in order too, without those elsewhere.
+        let mut same: Vec<NodeId> = (0..3 * FEW).map(|_| named(&mut document, "id", "same")).collect();
+        same.iter().rev().for_each(|id| _ = document.append(outer, *id));
+        same.reverse();
+        assert_eq!(document.elements_named(root, "same"), same);
+        assert_eq!(document.elements_named(first, "same"), []);
+        let twice = vec![same[1], same[0], same[1]];
+        assert_eq!(document.in_order(root, twice), same[..2]);
     }
 }

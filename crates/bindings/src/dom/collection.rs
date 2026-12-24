@@ -213,8 +213,9 @@ pub fn by_class_name(cx: &mut Cx, root: NodeId, names: &str) -> JsResult {
     let quirks = cx.world.document.borrow().kind(root).mode == spook_dom::Mode::Quirks;
     live(cx, "HTMLCollection", root, false, move |document, node| {
         let Some(element) = document.element(node) else { return false };
-        let has = |wanted: &String| {
-            element.classes().any(|c| if quirks { c.eq_ignore_ascii_case(wanted) } else { c == wanted })
+        let has = |wanted: &String| match quirks {
+            true => element.classes().any(|class| class.eq_ignore_ascii_case(wanted)),
+            false => element.has_class(wanted),
         };
         !classes.is_empty() && classes.iter().all(has)
     })
