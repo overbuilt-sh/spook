@@ -3,6 +3,7 @@
 use std::{cell::Cell, rc::Rc};
 mod arrays;
 mod buffer;
+mod clip;
 pub use arrays::{Component, Index, Layout, Primitive};
 mod pixels;
 mod shader;
