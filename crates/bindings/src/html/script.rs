@@ -15,7 +15,7 @@ use crate::world::World;
 use spook_dom::{Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_html::{Parser, Step, XmlParser};
-use spook_js::{ModuleSource, Place, Value};
+use spook_js::{ModuleId, ModuleSource, Place, Value};
 use spook_net::is_javascript;
 use spook_net::policies::Inline;
 use std::cell::{Cell, RefCell};
@@ -62,6 +62,7 @@ struct Script {
     source: RefCell<Source>,
     /// Whether a module is on its way or has run.
     imported: Cell<bool>,
+    module: Cell<Option<ModuleId>>,
     /// How many modules had failed to load before.
     failures: Cell<u32>,
     /// Whether it, or something it imports, could not be loaded.
@@ -96,7 +97,6 @@ pub struct Scripts {
 
     /// Modules that the runtime asked for.
     pub wanted: RefCell<Vec<(String, Option<String>)>>,
-    modules_loading: Cell<u32>,
     /// Modules that were loaded before anything imported them. `None` while
     /// they are on the way.
     preloaded: RefCell<HashMap<String, Option<Result<Fetched, String>>>>,
@@ -225,7 +225,6 @@ impl Scripts {
             }
             Some(None) => {
                 // It comes once the request that is on its way is done.
-                self.modules_loading.set(self.modules_loading.get() + 1);
                 self.preloaded.borrow_mut().insert(address.to_owned(), None);
                 self.wanted.borrow_mut().push((address.to_owned(), Some(PRELOADING.to_owned())));
                 ModuleSource::Pending
@@ -411,6 +410,7 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
             None => Source::Ready(text, base.to_string()),
         }),
         imported: Cell::new(false),
+        module: Cell::default(),
         failures: Cell::default(),
         has_failed: Cell::default(),
         options: options.clone(),
@@ -536,6 +536,8 @@ fn advance(cx: &mut Cx, script: &Rc<Script>) -> bool {
                 vm.import_source_at(&text, &address, script.place.borrow().clone())
             }
         });
+        // Inline ones all have the address of the document.
+        script.module.set(cx.vm.in_realm(window.realm, |vm| vm.module_at(&address)));
         match result {
             Ok(promise) => watch(cx, promise, script.clone()),
             Err(error) => _ = cx.check(Err(error)),
@@ -543,7 +545,8 @@ fn advance(cx: &mut Cx, script: &Rc<Script>) -> bool {
         cx.checkpoint_if_done();
     }
     fetch_modules(cx);
-    if cx.window().scripts.modules_loading.get() > 0 {
+    // Others that load, such as those of `import()`, do not matter here.
+    if script.module.get().is_some_and(|module| cx.vm.is_module_loading(module)) {
         return false;
     }
     let has_failed = script.has_failed.get();
@@ -641,9 +644,6 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
         request.referrer = Some(inside.creator.clone());
         true
     });
-    if !is_preload {
-        cx.window().scripts.modules_loading.set(cx.window().scripts.modules_loading.get() + 1);
-    }
     let url = request.url.clone();
     let kept = service_workers::kept_module(&cx.world, &url);
     if cx.world.inside().is_some_and(|inside| inside.service.is_some()) {
@@ -680,7 +680,6 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
             wanted.remove(waiting);
             scripts.preloaded.borrow_mut().remove(&address);
         }
-        scripts.modules_loading.set(scripts.modules_loading.get().saturating_sub(1));
         let source = match source {
             Ok(fetched) => {
                 if let Some(url) = &place
@@ -703,7 +702,9 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
     match kept {
         Some(result) => cx.queue(Vec::new(), move |cx, _| done(cx, result)),
         None => {
-            cx.request(request, Vec::new(), !is_preload, move |cx, _, result| {
+            // Scripts of the document that wait for it hold back its `load`
+            // event themselves.
+            cx.request(request, Vec::new(), false, move |cx, _, result| {
                 service_workers::keep_module(&cx.world, &url, &result);
                 done(cx, result);
             });
@@ -1013,8 +1014,7 @@ fn finish(cx: &mut Cx) {
         || !scripts.ordered.borrow().is_empty()
         || !scripts.unordered.borrow().is_empty()
         || window.loads.delay_load()
-        || world.has_loading_children(&window.navigable)
-        || scripts.modules_loading.get() > 0;
+        || world.has_loading_children(&window.navigable);
     if blocked || window.is_closed.get() {
         return;
     }

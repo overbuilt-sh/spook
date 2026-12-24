@@ -470,3 +470,43 @@ fn what_other_pages_need_is_only_kept_for_them() {
     wait_for(&mut page, |page| run(page, "log.sort().join()") == "blocked,default-src,there");
     assert!(server.has_seen("/next.js"));
 }
+
+#[test]
+fn modules_only_wait_for_what_they_import() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    let markup = "<!doctype html><script>const log = []; onload = () => log.push('page')</script>\
+                  <script type=module>import('/slow.js').then(() => log.push('slow'))</script>\
+                  <script type=module>import '/a.js'; log.push('a')</script>";
+    server.page.send(markup).unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "log.join()") == "a,page");
+    wait_for(&mut page, |page| run(page, "log.join()") == "a,page,slow");
+}
+
+#[test]
+fn a_page_is_complete_once_its_modules_ran() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    // These have the same address, that of the page.
+    let markup = "<!doctype html><script>const log = []; onload = () => log.push('page')</script>\
+                  <script type=module async>import '/slow.js'; log.push('slow')</script>\
+                  <script type=module async>import '/a.js'; log.push('a')</script>";
+    server.page.send(markup).unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "log.join()") == "a,slow,page");
+}
+
+#[test]
+fn idle_time_ends() {
+    let mut page = Page::new(100.0, 100.0);
+    let script = "requestIdleCallback(deadline => {
+        const start = performance.now(), first = deadline.timeRemaining();
+        while (deadline.timeRemaining() > 0);
+        document.title = first > 0 && first <= 50 && performance.now() - start < 1000 && !deadline.didTimeout;
+    })";
+    page.load_html(&format!("<script>{script}</script>"), None);
+    wait_for(&mut page, |page| page.title() == "true");
+}

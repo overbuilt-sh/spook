@@ -245,6 +245,16 @@ impl Vm {
         self.modules.by_address.contains_key(&(self.realm, (address.to_owned(), None)))
     }
 
+    /// The module that was last imported from an address.
+    pub fn module_at(&self, address: &str) -> Option<ModuleId> {
+        self.modules.by_address.get(&(self.realm, (address.to_owned(), None))).copied()
+    }
+
+    /// Whether a module, or one that it imports, is still on its way.
+    pub fn is_module_loading(&self, id: ModuleId) -> bool {
+        matches!(self.graph_state(id, Phase::Evaluation), Ok(false))
+    }
+
     /// Whether any module here has an `await` outside of functions.
     pub fn has_waited_for_modules(&self) -> bool {
         self.modules.list.iter().any(|module| module.has_await)
