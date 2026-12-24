@@ -501,10 +501,13 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
     }
 
     if scheme::has_two_sides(name, cursor.tokens()) {
-        // It has to be right in any case.
-        let mut all = Vec::new();
-        parse_property(name, Cursor::new(&scheme::one_side(cursor.tokens(), false)), important, &mut all);
-        if !all.is_empty() {
+        // Both sides have to be right.
+        let is_valid = |dark: bool| {
+            let mut all = Vec::new();
+            parse_property(name, Cursor::new(&scheme::one_side(cursor.tokens(), dark)), important, &mut all);
+            !all.is_empty()
+        };
+        if is_valid(false) && is_valid(true) {
             let unparsed = Rc::new(Unparsed::new(name, cursor));
             targets.into_iter().for_each(|t| push(t, Value::Unparsed(unparsed.clone())));
         }

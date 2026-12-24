@@ -115,7 +115,11 @@ fn write_side(mut cursor: Cursor, dark: bool, out: &mut Vec<Token>, depth: usize
                 if let [light, of_dark] = sides[..] {
                     let mut side = if dark { of_dark } else { light };
                     side.trim();
-                    write_side(side, dark, out, depth + 1);
+                    match side.peek() {
+                        // Neither a color nor a picture, although some places take the address of one.
+                        Some(Token::String(_)) => out.push(Token::BadString),
+                        _ => write_side(side, dark, out, depth + 1),
+                    }
                 }
             }
             token => out.push(match system(token) {

@@ -696,6 +696,11 @@ fn elements_are_light_or_dark() {
     assert_eq!(style.color, GREEN);
     assert_eq!(style.shadows.as_ref().unwrap()[0].color, Some(GREEN));
     assert_eq!(style_of("#t { color: red; color: light-dark(green) }", "<div id=t>").color, RED);
+    assert_eq!(style_of("#t { color: red; color: light-dark(green, no-color) }", "<div id=t>").color, RED);
+    for (image, is_valid) in [("url(a.png)", true), ("'a.png'", false)] {
+        let css = format!("#t {{ background-image: image-set(light-dark({image}, {image}) 1x) }}");
+        assert_eq!(style_of(&css, "<div id=t>").background.images.is_empty(), !is_valid, "{image}");
+    }
     // Names of other things stay what they are.
     let family = style_of("#t { font-family: Canvas, Field }", "<div id=t>").font_family.clone();
     assert_eq!(format!("{family:?}").matches("Canvas").count(), 1);
