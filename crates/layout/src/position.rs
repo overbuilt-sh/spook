@@ -252,7 +252,7 @@ impl Layout<'_> {
         if fragment.children.summary().is_open {
             let mut found = Vec::new();
             if !is_part {
-                find_split(&fragment.children, corner, &mut found);
+                find_split(&fragment.children, corner, fragment.style.rtl, &mut found);
             }
             let split = if is_part { split } else { &found };
             fragment.children.edit(|children| {
@@ -522,6 +522,8 @@ fn is_split(fragment: &Fragment) -> bool {
 /// An inline box in several pieces that contains absolutely positioned ones.
 struct Split {
     node: NodeId,
+    /// Whether the lines start on the right. The direction of the box itself
+    /// doesn't matter: <https://github.com/w3c/csswg-drafts/issues/8284>
     rtl: bool,
     /// Its parts of the first and the last line that it is on.
     first: Rect,
@@ -543,7 +545,7 @@ impl Split {
 }
 
 /// Finds the inline boxes in a block that `Split` is about.
-fn find_split(fragments: &[Fragment], [x, y]: [f32; 2], found: &mut Vec<Split>) {
+fn find_split(fragments: &[Fragment], [x, y]: [f32; 2], rtl: bool, found: &mut Vec<Split>) {
     for fragment in fragments.iter().filter(|fragment| is_split(fragment)) {
         let style = &fragment.style;
         if let Some(node) = fragment.node
@@ -568,9 +570,9 @@ fn find_split(fragments: &[Fragment], [x, y]: [f32; 2], found: &mut Vec<Split>) 
                         split.last = area;
                     }
                 }
-                None => found.push(Split { node, rtl: style.rtl, first: area, last: area }),
+                None => found.push(Split { node, rtl, first: area, last: area }),
             }
         }
-        find_split(&fragment.children, [x + fragment.rect.x, y + fragment.rect.y], found);
+        find_split(&fragment.children, [x + fragment.rect.x, y + fragment.rect.y], rtl, found);
     }
 }

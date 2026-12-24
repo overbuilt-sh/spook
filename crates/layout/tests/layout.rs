@@ -339,6 +339,9 @@ fn absolute_boxes_in_inline_boxes_that_are_split() {
         boxes(&format!("p{{direction:rtl}}{css}"), "<p>aa <s>bbbb<br>ddddd<i id=t></i></s>", "t")[0],
         [150.0, 0.0, 50.0, 40.0]
     );
+    // Only the direction of the lines counts for that.
+    let html = "<p>aa <s style=direction:rtl>bbbb<br>ddddd<i id=t></i></s>";
+    assert_eq!(place(html), [30.0, 0.0, 20.0, 40.0]);
     // It can be in another one that is split too.
     assert_eq!(place("<p>aa <b>b<s>b<br>ddddd<i id=t></i></s> e</b>"), [40.0, 0.0, 10.0, 40.0]);
     // A block splits it as well, and what is in that still belongs to it.

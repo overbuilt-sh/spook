@@ -205,6 +205,7 @@ fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], input: &Input<'a>) -> bloc
         basis: Default::default(),
         relied: Default::default(),
         quirks,
+        borrows: Default::default(),
     }
 }
 
