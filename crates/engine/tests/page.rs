@@ -1614,3 +1614,30 @@ fn pages_do_not_go_to_their_source() {
     assert_eq!(page.title(), "Page");
     _ = std::fs::remove_file(file);
 }
+
+#[test]
+fn headers_that_blur_do_not_make_side_bars_expensive() {
+    let mut page = Page::new(400.0, 400.0);
+    let rows = "<p>Some words that go on</p>".repeat(90);
+    let html = format!(
+        "<style>body {{ margin: 0; font: 13px/15px serif }} p {{ margin: 0 0 5px 90px }}
+        header, nav {{ position: fixed; left: 0; top: 0; width: 100%; height: 40px; background: #fffa }}
+        header {{ backdrop-filter: blur(4px) }} nav {{ top: 39px; width: 80px; height: 361px; background: #eef }}
+        </style>{rows}<nav>Side</nav><header>Top</header>"
+    );
+    page.load_html(&html, None);
+    page.wait();
+    let mut rasterizer = page.rasterizer();
+    let (mut pixels, mut whole) = (vec![0; 400 * 400 * 4], vec![0; 400 * 400 * 4]);
+    let mut old = page.scene(1.0);
+    rasterizer.draw(&old, &mut pixels, 400, 400, 1.0);
+    for to in [20.0, 65.0, 30.0] {
+        page.scroll_to(to);
+        let new = page.scene(1.0);
+        rasterizer.redraw(&old, &new, &mut pixels, 400, 400, 1.0);
+        assert!(rasterizer.drawn() < 400 * 400 / 2, "{} pixels are new", rasterizer.drawn());
+        page.rasterizer().draw(&new, &mut whole, 400, 400, 1.0);
+        assert_same_picture(&pixels, &whole, 400, &format!("at {to}"));
+        old = new;
+    }
+}

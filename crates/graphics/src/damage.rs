@@ -14,6 +14,9 @@ use tiny_skia::Transform;
 const BAND: u32 = 128;
 /// If there are more parts than this, some are drawn as one.
 const MAX_PARTS: usize = 8;
+/// How often parts are cut where a filter needs all of what is behind it. After
+/// that they grow instead, as filters that overlap would never be done.
+const MAX_SPLITS: usize = 16;
 /// If more of the picture than this changes, all of it is drawn.
 const MOST: f32 = 0.7;
 
@@ -332,6 +335,19 @@ fn moved(bounds: Bounds, [x, y]: [f32; 2]) -> Bounds {
     [bounds[0] + x, bounds[1] + y, bounds[2] + x, bounds[3] + y]
 }
 
+/// What is left of a part around a hole.
+fn without(part: Bounds, hole: Bounds) -> impl Iterator<Item = Bounds> {
+    let [left, top, right, bottom] = part;
+    let hole = intersect(part, hole);
+    let around = [
+        [left, top, right, hole[1]],
+        [left, hole[3], right, bottom],
+        [left, hole[1], hole[0], hole[3]],
+        [hole[2], hole[1], right, hole[3]],
+    ];
+    around.into_iter().filter(|part| !is_empty(*part))
+}
+
 /// Makes whole pixels of all parts that show, and joins those that are cheaper
 /// to draw at once. Others may overlap, as each is drawn on its own.
 fn merged(parts: Vec<Bounds>, backdrops: &[Bounds], whole: Bounds) -> Vec<Bounds> {
@@ -341,7 +357,8 @@ fn merged(parts: Vec<Bounds>, backdrops: &[Bounds], whole: Bounds) -> Vec<Bounds
     let mut waiting: Vec<Bounds> = parts.into_iter().map(round).filter(|part| !is_empty(*part)).collect();
     let backdrops: Vec<Bounds> = backdrops.iter().copied().map(round).collect();
     let mut done: Vec<Bounds> = Vec::new();
-    while let Some(mut part) = waiting.pop() {
+    let mut splits = 0;
+    while let Some(part) = waiting.pop() {
         if let Some(index) = done.iter().position(|other| {
             let both = union(part, *other);
             area(&both) <= area(&part) + area(other)
@@ -353,8 +370,13 @@ fn merged(parts: Vec<Bounds>, backdrops: &[Bounds], whole: Bounds) -> Vec<Bounds
         let is_cut =
             |backdrop: &&Bounds| !is_empty(intersect(part, **backdrop)) && !contains(part, **backdrop);
         if let Some(backdrop) = backdrops.iter().find(is_cut) {
-            part = union(part, *backdrop);
-            waiting.push(part);
+            if splits < MAX_SPLITS {
+                splits += 1;
+                waiting.extend(without(part, *backdrop));
+                waiting.push(*backdrop);
+            } else {
+                waiting.push(union(part, *backdrop));
+            }
             continue;
         }
         done.push(part);
@@ -498,8 +520,18 @@ mod tests {
         joined.sort_by(|a, b| a[0].total_cmp(&b[0]));
         assert_eq!(joined, [[0.0, 0.0, 21.0, 20.0], [50.0, 90.0, 60.0, 100.0]]);
         // What is behind a filter is drawn as a whole.
-        let joined = merged(parts, &[[18.0, 18.0, 40.0, 30.0], [70.0, 0.0, 80.0, 10.0]], whole);
-        assert!(joined.contains(&[0.0, 0.0, 40.0, 30.0]) && joined.len() == 2);
+        let filters = [[18.0, 18.0, 40.0, 30.0], [70.0, 0.0, 80.0, 10.0]];
+        let joined = merged(parts, &filters, whole);
+        assert!(joined.contains(&filters[0]) && !joined.contains(&filters[1]));
+        let is_drawn = |x, y| joined.iter().any(|part| contains(*part, [x, y, x + 1.0, y + 1.0]));
+        assert!(is_drawn(0.0, 19.0) && is_drawn(19.0, 0.0) && is_drawn(20.0, 5.0) && !is_drawn(5.0, 25.0));
+        // A side bar goes a bit below a header.
+        let parts = vec![[0.0, 0.0, 100.0, 10.0], [0.0, 9.0, 20.0, 100.0]];
+        let joined = merged(parts, &[[0.0, 0.0, 100.0, 10.0]], whole);
+        assert_eq!(joined.iter().map(area).sum::<f32>(), 2800.0);
+        // Filters that overlap are drawn together.
+        let filters = [[0.0, 0.0, 50.0, 50.0], [40.0, 40.0, 90.0, 90.0]];
+        assert_eq!(merged(vec![[0.0, 0.0, 5.0, 5.0]], &filters, whole), [[0.0, 0.0, 90.0, 90.0]]);
         // A side bar and what came into view only touch.
         let parts = vec![[0.0, 0.0, 20.0, 100.0], [0.0, 90.0, 100.0, 100.0]];
         assert_eq!(merged(parts, &[], whole).len(), 2);
