@@ -365,3 +365,28 @@ fn fields_suggest_what_their_list_has() {
     press(&mut page, "Backspace");
     assert_eq!(offers(&mut page), None);
 }
+
+#[test]
+fn clicks_choose_options_of_lists() {
+    let mut page = page(
+        "<select id=s size=3 style='display:block;width:100px;font-size:10px;line-height:10px'>\
+         <option>one<option>two<option>three</select>",
+    );
+    assert_eq!(page.evaluate("document.elementFromPoint(80, 16).value").unwrap(), "two");
+    page.click(80.0, 16.0);
+    assert_eq!(page.evaluate("s.value").unwrap(), "two");
+    page.click(80.0, 26.0);
+    assert_eq!(page.evaluate("s.value").unwrap(), "three");
+}
+
+#[test]
+fn bars_lie_on_the_background_that_pages_give_them() {
+    let mut page = page(
+        "<style>progress{display:block;width:100px;height:20px}</style>\
+         <progress value=.5></progress><progress value=.5 style='background:red;border:0'></progress>",
+    );
+    assert_eq!(pixel(&mut page, 80, 10), [222, 222, 222, 255]);
+    assert_eq!(pixel(&mut page, 80, 2), [255; 4]);
+    assert_eq!(pixel(&mut page, 80, 30), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 1, 21), [0, 117, 255, 255]);
+}
