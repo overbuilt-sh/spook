@@ -14,6 +14,7 @@ use crate::shapes::Outline;
 use crate::{Drawing, Foreign, Fragment, FragmentContent, Rect};
 use spook_css::align::{Alignment, Direction};
 use spook_css::clamp::LineClamp;
+use spook_css::container::ContainerType;
 use spook_css::{
     Align, Clear, ComputedStyle, Display, Edges, FlexWrap, Float, LengthPercentage, Size, TextAlign,
     transform,
@@ -1289,6 +1290,7 @@ fn establishes_context(node: &BoxNode) -> bool {
         || node.replaced.is_some()
         || style.contains_fixed() && (style.containment(false).layout || style.containment(false).paint)
         || style.clamp.is_some()
+        || style.container_type != ContainerType::Normal
         || !style.flex.align_content.is_normal()
         || style.breaks.spans
         || columns_of(node).is_some()

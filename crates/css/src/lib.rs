@@ -22,11 +22,11 @@ pub use cascade::{
 };
 pub use corners::{Radii, fit_corners, is_in_corners};
 pub use cssom::{
-    DeclarationText, ImportText, PAGED, RuleKind, RuleText, SCOPED, color_text, declaration_texts,
-    declarations_for, easing_text, find_sided, font_style, import_text, inner_rule_text, is_property,
-    join_sides, keyframe_selector_text, lone_style, media_matches, media_text, page_selector_text,
-    part_names, remove_declaration, rule_text, rule_texts, scope_text, selector_text, share, side_names,
-    value_text, write_declarations, write_rule,
+    DeclarationText, ImportText, PAGED, RuleKind, RuleText, SCOPED, color_text, container_text,
+    declaration_texts, declarations_for, easing_text, find_sided, font_style, import_text, inner_rule_text,
+    is_property, join_sides, keyframe_selector_text, lone_style, media_matches, media_text,
+    page_selector_text, part_names, remove_declaration, rule_text, rule_texts, scope_text, selector_text,
+    share, side_names, value_text, write_declarations, write_rule,
 };
 pub use selectors::{PseudoElement, SelectorList, Specificity, Tree as SelectorTree, parse_selector_list};
 pub use source_set::{SourceChoice, choose_source};
@@ -37,7 +37,7 @@ pub use values::{
     Align, AspectRatio, BorderStyle, Clear, Color, Declaration, Display, Distribute, FlexStyle, FlexWrap,
     Float, FontFamily, FontStyle, FontUnit, Language, LengthPercentage, LineHeight, ListStyle, Longhand,
     MouseCursor, Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, UserSelect,
-    VerticalAlign, WhiteSpace, WritingMode, align, background, clamp, color_space, columns, content,
-    decoration, easing, filter, font, grid, image, inline, link, longhands, math, mix, motion, names, page,
-    path, scheme, scroll, shape, svg, text, transform, writing,
+    VerticalAlign, WhiteSpace, WritingMode, align, background, clamp, color_space, columns, container,
+    content, decoration, easing, filter, font, grid, image, inline, link, longhands, math, mix, motion,
+    names, page, path, scheme, scroll, shape, svg, text, transform, writing,
 };

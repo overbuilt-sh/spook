@@ -17,11 +17,16 @@ pub enum Condition<T> {
 
 impl<T> Condition<T> {
     pub fn evaluate(&self, test: &impl Fn(&T) -> bool) -> Option<bool> {
+        self.decide(&|value| Some(test(value)))
+    }
+
+    /// The same for tests that may have no answer.
+    pub fn decide(&self, test: &dyn Fn(&T) -> Option<bool>) -> Option<bool> {
         // `decisive` settles the result whatever else is unknown.
         let combine = |list: &[Self], decisive: bool| {
             let mut unknown = false;
             for condition in list {
-                match condition.evaluate(test) {
+                match condition.decide(test) {
                     Some(value) if value == decisive => return Some(decisive),
                     Some(_) => {}
                     None => unknown = true,
@@ -30,11 +35,31 @@ impl<T> Condition<T> {
             (!unknown).then_some(!decisive)
         };
         match self {
-            Self::Test(value) => Some(test(value)),
-            Self::Not(inner) => inner.evaluate(test).map(|value| !value),
+            Self::Test(value) => test(value),
+            Self::Not(inner) => inner.decide(test).map(|value| !value),
             Self::All(list) => combine(list, false),
             Self::Any(list) => combine(list, true),
             Self::Unknown => None,
+        }
+    }
+
+    /// Whether something here has no meaning.
+    pub fn has_unknown(&self, is_unknown: &dyn Fn(&T) -> bool) -> bool {
+        match self {
+            Self::Test(value) => is_unknown(value),
+            Self::Not(inner) => inner.has_unknown(is_unknown),
+            Self::All(list) | Self::Any(list) => list.iter().any(|inner| inner.has_unknown(is_unknown)),
+            Self::Unknown => true,
+        }
+    }
+
+    /// Whether something is true for every test.
+    pub fn all(&self, is_so: &dyn Fn(&T) -> bool) -> bool {
+        match self {
+            Self::Test(value) => is_so(value),
+            Self::Not(inner) => inner.all(is_so),
+            Self::All(list) | Self::Any(list) => list.iter().all(|inner| inner.all(is_so)),
+            Self::Unknown => true,
         }
     }
 

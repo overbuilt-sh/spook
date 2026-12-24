@@ -15,14 +15,16 @@ mod transforms;
 pub use motion::easing as easing_text;
 pub use parts::{find_sided, join_sides, part_names, remove_declaration, side_names};
 pub use rules::{
-    ImportText, PAGED, RuleKind, RuleText, SCOPED, import_text, inner_rule_text, keyframe_selector_text,
-    page_selector_text, rule_text, rule_texts, scope_text, selector_text, write_declarations, write_rule,
+    ImportText, PAGED, RuleKind, RuleText, SCOPED, container_text, import_text, inner_rule_text,
+    keyframe_selector_text, page_selector_text, rule_text, rule_texts, scope_text, selector_text,
+    write_declarations, write_rule,
 };
 
 use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
 use crate::values::background::{BackgroundStyle, Shadow};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap, Rule};
+use crate::values::container::ContainerType;
 use crate::values::decoration::{LineStyle, Thickness};
 use crate::values::font::FeatureGroup;
 use crate::values::grid::{Breadth, GridLine, Template, Track};
@@ -39,6 +41,7 @@ use crate::values::{
     WritingMode, longhands, parse_property, placed,
 };
 use std::fmt::Write;
+use std::rc::Rc;
 
 /// Whether a media query is true. An empty one is.
 pub fn media_matches(query: &str, viewport: Viewport) -> bool {
@@ -286,10 +289,11 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
     }
     // Names that authors make up keep their capitals.
-    let has_names = ["font", "content", "counter", "grid", "list-style", "animation", "transition"]
-        .iter()
-        .any(|part| name.contains(part))
-        || name == "page";
+    let has_names =
+        ["font", "content", "counter", "grid", "list-style", "animation", "transition", "container"]
+            .iter()
+            .any(|part| name.contains(part))
+            || name == "page";
     let lower = |token: &Token| match token {
         Token::Ident(word) if !has_names => Token::Ident(word.to_ascii_lowercase()),
         other => other.clone(),
@@ -325,6 +329,13 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             if let [Token::String(tag)] = &tokens[..] {
                 return Some(quoted(tag.trim_end_matches(' ')));
             }
+        }
+        "container" => {
+            let parts: Vec<&str> = text.split('/').map(str::trim).collect();
+            return Some(match parts[..] {
+                [name, kind] if !kind.eq_ignore_ascii_case("normal") => format!("{name} / {kind}"),
+                _ => parts[0].to_owned(),
+            });
         }
         "stroke-dasharray" => {
             let mut words = layers::pieces(&text);
@@ -1151,6 +1162,21 @@ impl ComputedStyle {
                         let axis = String::from_utf8_lossy(axis);
                         format!("{} {}", quoted(&axis), number(f32::from_bits(*value)))
                     }),
+                }
+            }
+            "container-type" => word(self.container_type.word()),
+            "container-name" => self.container_name.as_ref().map_or_else(
+                || word("none"),
+                |names| {
+                    let ident = |name: &Rc<str>| write_tokens(&[Token::Ident(name.to_string())]);
+                    names.iter().map(ident).collect::<Vec<_>>().join(" ")
+                },
+            ),
+            "container" => {
+                let name = self.value_text("container-name")?;
+                match self.container_type {
+                    ContainerType::Normal => name,
+                    kind => format!("{name} / {}", kind.word()),
                 }
             }
             "contain-intrinsic-width" | "contain-intrinsic-height" => {
