@@ -1196,6 +1196,9 @@ impl View {
     pub fn put_away(&self) -> Option<Aside> {
         self.update_styles();
         let laid = self.laid.take()?;
+        // These boxes, not the others, have an older style.
+        let stale = std::mem::take(&mut self.turning.borrow_mut().stale);
+        self.pending.borrow_mut().add_turned(&self.document.borrow(), stale);
         let everything = Pending { all: true, moves: true, ..Pending::default() };
         Some(Aside {
             basis: self.basis.get()?,
