@@ -7,6 +7,7 @@ use crate::frames::{Frames, Next};
 use crate::pages::{LINE, News, Order, TabId};
 use crate::platform::{self, Request, title_bar};
 use crate::session::{Place, SavedWindow, Session};
+use crate::settings::Appearance;
 use crate::store::Store;
 use crate::ui::Theme;
 use crate::{bookmarks, files, history, keys, settings, tabs};
@@ -52,6 +53,8 @@ pub enum Purpose {
     ImportBookmarks,
     /// This is what goes into it.
     Write(String),
+    /// Where downloads go.
+    Directory,
 }
 
 pub struct App {
@@ -155,7 +158,8 @@ impl App {
         title_bar::install(&window);
         window.set_ime_allowed(true);
         let mut browser = Browser::new(self.shared.clone(), is_private);
-        browser.theme = theme(window.theme());
+        window.set_theme(chosen_theme(&self.shared));
+        browser.set_system_theme(theme(window.theme()));
         browser.reduces_motion = platform::reduces_motion();
         match saved {
             Some(SavedWindow { tabs, active, .. }) => {
@@ -258,7 +262,15 @@ impl App {
                 }
                 Effect::Maximize => window.set_maximized(!window.is_maximized()),
                 Effect::SettingsChanged => {
-                    self.windows.iter_mut().for_each(|window| window.browser.settings_changed());
+                    let chosen = chosen_theme(&self.shared);
+                    for Window { window, browser, .. } in &mut self.windows {
+                        // This also changes what belongs to the system.
+                        window.set_theme(chosen);
+                        if chosen.is_none() {
+                            browser.set_system_theme(theme(window.theme()));
+                        }
+                        browser.settings_changed();
+                    }
                 }
                 Effect::ImportBookmarks => {
                     let dialog = AsyncFileDialog::new()
@@ -269,6 +281,10 @@ impl App {
                 Effect::ChooseFiles(tab, request) => {
                     let dialog = AsyncFileDialog::new().set_parent(&**window);
                     self.choose_files(tab, &request, dialog);
+                }
+                Effect::ChooseDirectory => {
+                    let dialog = AsyncFileDialog::new().set_parent(&**window);
+                    self.choose(Purpose::Directory, dialog.pick_folder());
                 }
                 Effect::OpenFile(path) => {
                     if let Err(error) = platform::open(&path) {
@@ -353,6 +369,10 @@ impl App {
         let result = match purpose {
             Purpose::ImportBookmarks => {
                 std::fs::read(path).map(|bytes| browser.import_bookmarks(&String::from_utf8_lossy(&bytes)))
+            }
+            Purpose::Directory => {
+                browser.set_directory(path.to_owned());
+                Ok(())
             }
             Purpose::Write(text) => std::fs::write(path, text),
         };
@@ -486,6 +506,15 @@ fn is_on_screen(event_loop: &ActiveEventLoop, (x, y): (f64, f64)) -> bool {
             && x < corner.x + size.width - 100.0
             && y < corner.y + size.height - 60.0
     })
+}
+
+/// What the user wants all windows to look like, unless that is up to the system.
+fn chosen_theme(shared: &Shared) -> Option<window::Theme> {
+    match shared.settings.borrow().appearance {
+        Appearance::System => None,
+        Appearance::Light => Some(window::Theme::Light),
+        Appearance::Dark => Some(window::Theme::Dark),
+    }
 }
 
 fn theme(theme: Option<window::Theme>) -> Theme {
@@ -663,7 +692,7 @@ impl ApplicationHandler<Wake> for App {
                 }
             }
             WindowEvent::ThemeChanged(new) => {
-                browser.theme = theme(Some(new));
+                browser.set_system_theme(theme(Some(new)));
                 browser.go_on();
             }
             WindowEvent::RedrawRequested => {

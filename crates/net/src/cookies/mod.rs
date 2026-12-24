@@ -384,8 +384,11 @@ fn host(url: &Url) -> Option<String> {
     url.host_str().filter(|h| !h.is_empty()).map(str::to_ascii_lowercase)
 }
 
-/// The part of a name that someone registered.
+/// The part of a name that someone registered. Numbers are not names.
 pub fn registrable(domain: &str) -> &str {
+    if domain.starts_with('[') || domain.parse::<std::net::IpAddr>().is_ok() {
+        return domain;
+    }
     psl::domain_str(domain).unwrap_or(domain)
 }
 
@@ -412,6 +415,14 @@ fn path_matches(path: &str, allowed: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_belong_to_nobody_else() {
+        assert_eq!(registrable("a.b.example.co.uk"), "example.co.uk");
+        for name in ["127.0.0.1", "10.0.0.1", "[::1]", "localhost"] {
+            assert_eq!(registrable(name), name);
+        }
+    }
 
     fn url(address: &str) -> Url {
         Url::parse(address).unwrap()

@@ -8,7 +8,7 @@
 use crate::frames::{Frames, Next};
 use spook_engine::{
     ChosenFile, Context, Dialog, Download, Failure, FileRequest, Finding, Key, Modifiers, MouseCursor, Page,
-    Picture, Region, SignIn, Url, Visit, Wish,
+    Picture, Region, SignIn, SiteData, Url, Visit, Wish,
 };
 use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -89,6 +89,10 @@ pub enum Order {
     SignIn(TabId, String, String),
     /// Asks whether something is lost if the tab closes, see [`News::Objects`].
     AskToClose(TabId),
+    /// Asks what sites have stored, in private windows or others.
+    SiteData(PaneId, bool),
+    /// Removes what a site stored, or all of them.
+    ForgetSite(bool, Option<String>),
     /// Memory of a frame that is not needed anymore.
     Return(PaneId, Vec<u8>),
     /// Something happened in the background.
@@ -183,6 +187,7 @@ pub enum News {
     Download(TabId, Result<Download, String>),
     /// What a search has found, or nothing if the page is gone.
     Found(TabId, Option<Finding>),
+    SiteData(PaneId, Vec<SiteData>),
     /// Whether the page wants to keep its tab open.
     Objects(TabId, bool),
 }
@@ -611,6 +616,17 @@ impl Host {
                 let objects = self.with(tab, |tab| tab.page.objects()).unwrap_or(false);
                 self.send(News::Objects(tab, objects));
             }
+            Order::SiteData(pane, is_private) => {
+                let all = self.stored(is_private).map(Page::site_data).unwrap_or_default();
+                self.send(News::SiteData(pane, all));
+            }
+            Order::ForgetSite(is_private, site) => {
+                if let Some(page) = self.stored(is_private) {
+                    let every = || page.site_data().into_iter().map(|data| data.site).collect();
+                    let sites: Vec<String> = site.map_or_else(every, |site| vec![site]);
+                    sites.iter().for_each(|site| page.remove_site_data(site));
+                }
+            }
             Order::Return(pane, buffer) => {
                 if let Some(pane) = self.panes.get_mut(&pane) {
                     pane.buffers.push(buffer);
@@ -635,6 +651,11 @@ impl Host {
             }
             Order::Quit => {}
         }
+    }
+
+    /// A page with the data of private tabs or others, if there is any.
+    fn stored(&self, is_private: bool) -> Option<&Page> {
+        if is_private { self.private.as_ref() } else { Some(&self.first) }
     }
 
     fn tell_finding(&mut self, tab: TabId) {

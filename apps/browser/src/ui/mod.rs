@@ -13,6 +13,7 @@ pub mod library;
 pub mod menu;
 pub mod panel;
 pub mod screens;
+pub mod settings;
 pub mod sheet;
 pub mod start;
 pub mod strip;

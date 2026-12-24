@@ -1,5 +1,7 @@
 use super::*;
-use spook_engine::parse_address;
+use crate::search::Engine;
+use crate::settings::Appearance;
+use spook_engine::{SiteData, parse_address};
 use std::io::Read as _;
 use std::sync::Arc;
 
@@ -108,8 +110,8 @@ fn typed(browser: &Browser) -> &str {
 /// A page made up for a test, as a file with this name.
 fn page(name: &str, html: &str) -> String {
     let directory = std::env::temp_dir().join(format!("spook-browser-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, html).unwrap();
     path.to_string_lossy().into_owned()
 }
@@ -503,6 +505,14 @@ fn pictures() {
     browser.run(Command::Screen(Screen::History));
     browser.mouse_moved(500.0, 250.0, Modifiers::default());
     save(&mut browser, "history", &[(1100.0, 720.0, 2.0), (460.0, 420.0, 1.0)]);
+    browser.run(Command::Screen(Screen::Settings));
+    until(&mut browser, |b| b.library.stored.is_some());
+    browser.library.stored = Some(
+        [("example.com", 3, 0), ("news.example", 12, 48_200), ("wikipedia.org", 1, 2_310_000)]
+            .map(|(site, cookies, bytes)| SiteData { site: site.into(), cookies, bytes })
+            .into(),
+    );
+    save(&mut browser, "settings", &[(1100.0, 900.0, 2.0), (460.0, 420.0, 1.0)]);
     browser.run(Command::Screen(Screen::Bookmarks));
     browser.say("3 bookmarks were imported".into());
     save(&mut browser, "bookmarks", &usual);
@@ -786,29 +796,34 @@ fn files_are_downloaded_and_shown() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
-/// A server that shows its page only to "me" with the password "right".
-fn locked_server() -> Url {
+/// A server with a page.
+fn server(page: impl Fn(&[String]) -> String + Send + 'static) -> Url {
     use std::io::{BufRead, BufReader, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
             let lines = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok);
-            let is_known = lines.take_while(|l| !l.is_empty()).any(|l| l.ends_with("Basic bWU6cmlnaHQ="));
-            let (status, body) = if is_known {
-                ("200 OK", "<title>inside</title>")
-            } else {
-                ("401 No", "<title>closed</title>")
-            };
-            let _ = write!(
-                stream,
-                "HTTP/1.1 {status}\r\nWWW-Authenticate: Basic realm=\"Door\"\r\nContent-Type: text/html\r\n\
-                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
+            let lines: Vec<String> = lines.take_while(|line| !line.is_empty()).collect();
+            let _ = write!(stream, "HTTP/1.1 {}", page(&lines));
         }
     });
     url
+}
+
+fn answer(status: &str, body: &str) -> String {
+    let length = body.len();
+    format!(
+        "{status}\r\nContent-Type: text/html\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+    )
+}
+
+/// A server that shows its page only to "me" with the password "right".
+fn locked_server() -> Url {
+    server(|lines| match lines.iter().any(|line| line.ends_with("Basic bWU6cmlnaHQ=")) {
+        true => answer("200 OK", "<title>inside</title>"),
+        false => answer("401 No\r\nWWW-Authenticate: Basic realm=\"Door\"", "<title>closed</title>"),
+    })
 }
 
 #[test]
@@ -875,4 +890,111 @@ fn words_are_found_in_pages() {
     browser.run(Command::Screen(Screen::History));
     browser.run(Command::Find);
     assert_eq!(browser.typing.as_ref().map(|typing| typing.field), Some(Field::History));
+}
+
+#[test]
+fn settings_are_chosen_on_their_page() {
+    let mut browser = browser();
+    browser.set_system_theme(Theme::Dark);
+    browser.run(Command::Screen(Screen::Settings));
+    choose(&mut browser, &Command::Appearance(Appearance::Light));
+    browser.settings_changed();
+    assert_eq!(browser.theme, Theme::Light);
+    choose(&mut browser, &Command::Appearance(Appearance::System));
+    browser.settings_changed();
+    assert_eq!(browser.theme, Theme::Dark);
+    choose(&mut browser, &Command::EngineMenu);
+    click(&mut browser, "item-3");
+    assert_eq!(browser.shared.settings.borrow().engine, Engine::ALL[3]);
+    // Another page for new tabs, and the usual one again.
+    let home = page("home.html", "<title>Home</title>");
+    click(&mut browser, "home");
+    type_text(&mut browser, &home);
+    browser.key_pressed(&key("Enter"), None);
+    browser.new_tab();
+    until(&mut browser, |b| b.tabs.active().title() == "Home");
+    assert!(browser.typing.is_some());
+    browser.run(Command::Screen(Screen::Settings));
+    click(&mut browser, "home");
+    browser.run(Command::SelectAll);
+    browser.key_pressed(&key("Backspace"), None);
+    browser.new_tab();
+    assert_eq!(browser.tabs.active().screen, Some(Screen::Start));
+}
+
+#[test]
+fn data_of_sites_can_be_removed() {
+    let mut browser = browser();
+    const TEXT: &str = "<title>Keeps</title><script>localStorage.name = 'Ann'</script>";
+    let url = server(|_| answer("200 OK", TEXT));
+    go(&mut browser, url.as_str(), "Keeps");
+    browser.run(Command::Screen(Screen::Settings));
+    let count = |browser: &Browser| browser.library.stored.as_ref().map(Vec::len);
+    until(&mut browser, |b| count(b) == Some(1));
+    assert_eq!(browser.library.stored.as_ref().unwrap()[0].site, "127.0.0.1");
+    browser.resize(900.0, 900.0, 1.0, BAR);
+    choose(&mut browser, &Command::ForgetSite(Some("127.0.0.1".into())));
+    until(&mut browser, |b| count(b) == Some(0));
+    // Private windows have their own.
+    let mut private = Browser::new(browser.shared.clone(), true);
+    private.new_tab();
+    private.resize(900.0, 600.0, 1.0, BAR);
+    go(&mut private, url.as_str(), "Keeps");
+    browser.ask_for_sites();
+    browser.library.stored = None;
+    until(&mut browser, |b| count(b) == Some(0));
+    private.run(Command::Screen(Screen::Settings));
+    until(&mut private, |b| count(b) == Some(1));
+    private.run(Command::ForgetSite(None));
+    until(&mut private, |b| count(b) == Some(0));
+}
+
+/// Everything in a directory, as one text.
+fn contents(directory: &std::path::Path) -> String {
+    let mut all = String::new();
+    for entry in std::fs::read_dir(directory).unwrap().flatten() {
+        let path = entry.path();
+        all += &path.to_string_lossy();
+        if path.is_dir() {
+            all += &contents(&path);
+        } else {
+            all += &String::from_utf8_lossy(&std::fs::read(&path).unwrap());
+        }
+    }
+    all
+}
+
+#[test]
+fn private_windows_leave_nothing_on_disk() {
+    const TEXT: &str = "<title>wait</title><script>
+        const name = 'marker-' + location.pathname.slice(1);
+        localStorage.name = name; sessionStorage.name = name;
+        document.cookie = `name=${name}; max-age=9999`;
+        const open = indexedDB.open('db');
+        open.onupgradeneeded = () => open.result.createObjectStore('all').put(name, 1);
+        open.onsuccess = async () => {
+            const cache = await caches.open('some');
+            await cache.put('/' + name, new Response(name));
+            document.title = 'done';
+        };
+    </script>";
+    let directory = std::path::PathBuf::from(page("profile/file", "")).parent().unwrap().to_owned();
+    let pages = Pages::start(Arc::new(|| {}), Some(directory.clone())).unwrap();
+    let shared = Shared::new(pages, Settings::default(), History::default(), Bookmarks::default());
+    let url = server(|_| answer("200 OK", TEXT));
+    let mut usual = browser_with(shared.clone());
+    go(&mut usual, url.join("usual").unwrap().as_str(), "done");
+    let mut private = Browser::new(shared.clone(), true);
+    private.new_tab();
+    private.resize(900.0, 600.0, 1.0, BAR);
+    go(&mut private, url.join("private").unwrap().as_str(), "done");
+    private.run(Command::ZoomIn);
+    private.close();
+    shared.pages.save();
+    let kept =
+        contents(&directory) + &shared.history.borrow().to_text() + &shared.settings.borrow().to_text();
+    assert!(kept.contains("marker-usual") && kept.contains("/usual"));
+    assert!(!kept.contains("marker-private") && !kept.contains("/private\""), "{kept}");
+    assert_eq!(shared.settings.borrow().zooms.len(), 0);
+    std::fs::remove_dir_all(directory).unwrap();
 }

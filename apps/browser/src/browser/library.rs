@@ -7,7 +7,7 @@ use crate::edit::Edit;
 use crate::history::{self, Seen};
 use crate::ui::menu::{Item, Menu};
 use crate::ui::{Html, Screen, downloads, library, start};
-use spook_engine::Url;
+use spook_engine::{SiteData, Url};
 
 /// How many rows the history shows at first, and with each "Show more".
 const ROWS: usize = 150;
@@ -19,6 +19,9 @@ const HOUR: u64 = 60 * 60;
 pub struct Library {
     pub history_query: String,
     pub bookmarks_query: String,
+    pub sites_query: String,
+    /// What sites have stored, once that is known.
+    pub stored: Option<Vec<SiteData>>,
     rows: usize,
     /// What was found, and for what.
     found: Vec<Seen>,
@@ -72,6 +75,7 @@ impl Browser {
                 };
                 library::history(out, self.theme, &look);
             }
+            Screen::Settings => self.settings_html(out),
             Screen::Downloads => {
                 downloads::page(out, self.theme, &self.shared.downloads.borrow(), self.is_private);
             }
@@ -231,15 +235,9 @@ impl Browser {
                 self.effects.push(Effect::ExportBookmarks(self.shared.bookmarks.borrow().to_html()));
             }
             Command::ToggleBookmarks => {
-                let mut settings = self.shared.settings.borrow_mut();
-                settings.shows_bookmarks = !settings.shows_bookmarks;
-                drop(settings);
-                self.effects.push(Effect::SettingsChanged);
+                self.choose(|settings| settings.shows_bookmarks = !settings.shows_bookmarks);
             }
-            Command::KnowRisks => {
-                self.shared.settings.borrow_mut().knows_risks = true;
-                self.effects.push(Effect::SettingsChanged);
-            }
+            Command::KnowRisks => self.choose(|settings| settings.knows_risks = true),
             command => self.run_downloads(command),
         }
     }

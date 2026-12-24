@@ -31,6 +31,8 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
             vec![
                 S("About Spook", System::About),
                 Line,
+                command("Settings…", C::Screen(Screen::Settings)),
+                Line,
                 S("Hide Spook", System::Hide),
                 S("Hide Others", System::HideOthers),
                 S("Show All", System::ShowAll),

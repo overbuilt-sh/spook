@@ -24,6 +24,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 mod asking;
+mod choices;
 mod finding;
 mod library;
 mod menus;
@@ -142,6 +143,8 @@ pub enum Effect {
     /// Has the system open a file, or show where it is.
     OpenFile(PathBuf),
     ShowFile(PathBuf),
+    /// Has the user choose where downloads go.
+    ChooseDirectory,
 }
 
 /// What the main button of the mouse was pressed on.
@@ -178,6 +181,7 @@ pub struct Browser {
     pub is_private: bool,
     pub tabs: Tabs,
     pub theme: Theme,
+    system_theme: Theme,
     title_bar: TitleBar,
     size: (f32, f32),
     scale: f32,
@@ -246,6 +250,7 @@ impl Browser {
             is_private,
             tabs: Tabs::default(),
             theme: Theme::default(),
+            system_theme: Theme::default(),
             title_bar: TitleBar::default(),
             size: (800.0, 600.0),
             scale: 1.0,
@@ -296,6 +301,10 @@ impl Browser {
 
     /// Opens an empty tab, and starts typing its address.
     pub fn new_tab(&mut self) {
+        if let Some(home) = self.home() {
+            self.open(home, None, true);
+            return self.edit_address();
+        }
         let id = self.add_tab(Some(Screen::Start), None);
         self.select(id);
         self.typing = Some(Typing::new(Field::Address, Edit::default()));
@@ -359,6 +368,9 @@ impl Browser {
         }
         let shown = self.shows_page().then_some(id);
         self.send(Order::Show(self.id, shown));
+        if self.tabs.active().screen == Some(Screen::Settings) {
+            self.ask_for_sites();
+        }
         self.start_sign_in();
     }
 
@@ -471,6 +483,9 @@ impl Browser {
             News::Cursor(pane, cursor) if pane == self.id => self.page_cursor = cursor,
             News::Copied(pane, text) if pane == self.id => self.effects.push(Effect::Copy(text)),
             News::FreeKey(pane, key) if pane == self.id => self.free_key(&key),
+            News::SiteData(pane, all) if pane == self.id => {
+                (self.library.stored, self.is_stale) = (Some(all), true);
+            }
             News::Link(pane, link) if pane == self.id => (self.link, self.is_stale) = (link, true),
             News::Menu(pane, at, context) if pane == self.id => self.open_page_menu(at, *context),
             News::Opened { opener, tab, is_in_front } if self.tabs.get(opener).is_some() => {
@@ -671,6 +686,7 @@ impl Browser {
     /// Takes in that settings changed, maybe in another window.
     pub fn settings_changed(&mut self) {
         self.is_stale = true;
+        self.update_theme();
         self.send(Order::Area(self.id, self.area()));
     }
 
@@ -1462,7 +1478,7 @@ impl Browser {
                 self.shared.downloads.borrow_mut().clear(self.is_private);
                 self.shows_downloads = false;
             }
-            _ => {}
+            command => self.run_choices(command),
         }
     }
 

@@ -30,6 +30,7 @@ impl Browser {
             Item::new("Downloads", Command::Screen(Screen::Downloads)),
             Item::new(bar, Command::ToggleBookmarks),
             Item::Line,
+            Item::new("Settings", Command::Screen(Screen::Settings)),
             Item::new("Quit Spook", Command::Quit),
         ];
         let [x, y, width, height] = self.header.rect;

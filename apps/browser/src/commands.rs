@@ -3,6 +3,8 @@
 use crate::bookmarks::BookmarkId;
 use crate::downloads::DownloadId;
 use crate::pages::TabId;
+use crate::search::Engine;
+use crate::settings::Appearance;
 use crate::ui::Screen;
 use spook_engine::{Key, Url};
 use std::fmt;
@@ -78,6 +80,15 @@ pub enum Command {
     /// Shows or hides the bar.
     ToggleBookmarks,
     KnowRisks,
+    // Settings.
+    Appearance(Appearance),
+    EngineMenu,
+    Engine(Engine),
+    ChooseDirectory,
+    ResetDirectory,
+    ClearSitesMenu,
+    /// Removes what a site stored, or all of them.
+    ForgetSite(Option<String>),
     /// Answers the question that is in front of the page.
     Answer(bool),
     /// Has the page ask nothing anymore.
@@ -177,6 +188,7 @@ fn table() -> Vec<(Shortcut, Command)> {
         (Shortcut { control: true, ..plain("tab") }, Command::NextTab),
         (Shortcut { control: true, shift: true, ..plain("tab") }, Command::PreviousTab),
         (primary("q"), Command::Quit),
+        (primary(","), Command::Screen(Screen::Settings)),
         (primary("d"), Command::BookmarkPage),
         (shifted("b"), Command::ToggleBookmarks),
         (primary("9"), Command::SelectLastTab),

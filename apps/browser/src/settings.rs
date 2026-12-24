@@ -26,6 +26,14 @@ impl Appearance {
             Self::Dark => "dark",
         }
     }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "Like the system",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -34,7 +42,7 @@ pub struct Settings {
     pub appearance: Appearance,
     /// Whether the bookmarks have a bar of their own.
     pub shows_bookmarks: bool,
-    /// Where new windows and the Home command go, instead of the start page.
+    /// Where new tabs go, instead of the start page.
     pub home: Option<String>,
     /// Where downloads go, instead of the usual directory.
     pub downloads: Option<PathBuf>,

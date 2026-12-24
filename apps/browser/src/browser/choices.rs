@@ -1,0 +1,94 @@
+//! Changing the settings.
+
+use super::{Browser, Effect};
+use crate::commands::Command;
+use crate::pages::Order;
+use crate::search::{self, Engine};
+use crate::settings::{Appearance, Settings};
+use crate::store;
+use crate::ui::menu::{Item, Menu};
+use crate::ui::{Html, Theme, settings};
+use spook_engine::Url;
+use std::path::{Path, PathBuf};
+
+/// A path as people write it.
+fn shortened(path: &Path) -> String {
+    let home = std::env::home_dir().filter(|_| cfg!(not(windows)));
+    match home.and_then(|home| path.strip_prefix(home).ok().map(Path::to_owned)) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+impl Browser {
+    pub(super) fn settings_html(&self, out: &mut Html) {
+        let all = self.shared.settings.borrow();
+        let directory = all.downloads.clone().or_else(store::downloads).unwrap_or_default();
+        let look = settings::Look {
+            settings: &all,
+            is_private: self.is_private,
+            directory: &shortened(&directory),
+            query: &self.library.sites_query,
+            sites: self.library.stored.as_deref(),
+        };
+        settings::html(out, self.theme, &look);
+    }
+
+    /// Changes the settings for all windows.
+    pub(super) fn choose(&mut self, change: impl FnOnce(&mut Settings)) {
+        change(&mut self.shared.settings.borrow_mut());
+        self.effects.push(Effect::SettingsChanged);
+    }
+
+    /// What the system looks like, which the user can overrule.
+    pub fn set_system_theme(&mut self, theme: Theme) {
+        self.system_theme = theme;
+        self.update_theme();
+    }
+
+    pub(super) fn update_theme(&mut self) {
+        let theme = match self.shared.settings.borrow().appearance {
+            Appearance::System => self.system_theme,
+            Appearance::Light => Theme::Light,
+            Appearance::Dark => Theme::Dark,
+        };
+        if self.theme != theme {
+            (self.theme, self.is_stale) = (theme, true);
+        }
+    }
+
+    /// Where new tabs go, unless that is the start page.
+    pub(super) fn home(&self) -> Option<Url> {
+        search::address(self.shared.settings.borrow().home.as_deref()?)
+    }
+
+    pub fn set_directory(&mut self, directory: PathBuf) {
+        self.choose(|settings| settings.downloads = Some(directory));
+    }
+
+    pub(super) fn ask_for_sites(&self) {
+        self.send(Order::SiteData(self.id, self.is_private));
+    }
+
+    pub(super) fn run_choices(&mut self, command: Command) {
+        match command {
+            Command::Appearance(appearance) => self.choose(|settings| settings.appearance = appearance),
+            Command::EngineMenu => {
+                let item = |engine: Engine| Item::new(engine.name(), Command::Engine(engine));
+                self.show_menu(Menu::new(self.mouse, Engine::ALL.into_iter().map(item).collect()));
+            }
+            Command::Engine(engine) => self.choose(|settings| settings.engine = engine),
+            Command::ChooseDirectory => self.effects.push(Effect::ChooseDirectory),
+            Command::ResetDirectory => self.choose(|settings| settings.downloads = None),
+            Command::ClearSitesMenu => {
+                let items = vec![Item::new("Clear Data of All Sites", Command::ForgetSite(None))];
+                self.show_menu(Menu::new(self.mouse, items));
+            }
+            Command::ForgetSite(site) => {
+                self.send(Order::ForgetSite(self.is_private, site));
+                self.ask_for_sites();
+            }
+            _ => {}
+        }
+    }
+}

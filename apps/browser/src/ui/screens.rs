@@ -10,10 +10,11 @@ pub enum Screen {
     History,
     Bookmarks,
     Downloads,
+    Settings,
 }
 
 impl Screen {
-    const ALL: [Self; 4] = [Self::Start, Self::History, Self::Bookmarks, Self::Downloads];
+    const ALL: [Self; 5] = [Self::Start, Self::History, Self::Bookmarks, Self::Downloads, Self::Settings];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -21,6 +22,7 @@ impl Screen {
             Self::History => "History",
             Self::Bookmarks => "Bookmarks",
             Self::Downloads => "Downloads",
+            Self::Settings => "Settings",
         }
     }
 
@@ -30,6 +32,7 @@ impl Screen {
             Self::History => "history",
             Self::Bookmarks => "bookmarks",
             Self::Downloads => "downloads",
+            Self::Settings => "settings",
         }
     }
 

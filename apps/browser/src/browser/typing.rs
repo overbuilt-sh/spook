@@ -25,6 +25,9 @@ pub enum Field {
     History,
     Bookmarks,
     BookmarkName,
+    /// In the settings: where new tabs go, and which sites are listed.
+    Home,
+    Sites,
     /// The answer to a script.
     Answer,
     UserName,
@@ -32,12 +35,14 @@ pub enum Field {
 }
 
 impl Field {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::Address,
         Self::Find,
         Self::History,
         Self::Bookmarks,
         Self::BookmarkName,
+        Self::Home,
+        Self::Sites,
         Self::Answer,
         Self::UserName,
         Self::Password,
@@ -51,6 +56,8 @@ impl Field {
             Self::History => "history",
             Self::Bookmarks => "bookmarks",
             Self::BookmarkName => "bookmark-name",
+            Self::Home => "home",
+            Self::Sites => "sites",
             Self::Answer => "answer",
             Self::UserName => "user-name",
             Self::Password => "password",
@@ -120,6 +127,8 @@ impl Browser {
             Field::Find => self.find.as_ref().map(|find| find.query.clone()).unwrap_or_default(),
             Field::History => self.library.history_query.clone(),
             Field::Bookmarks => self.library.bookmarks_query.clone(),
+            Field::Home => self.shared.settings.borrow().home.clone().unwrap_or_default(),
+            Field::Sites => self.library.sites_query.clone(),
             Field::Answer => self.answer.clone(),
             Field::UserName => self.login.0.clone(),
             Field::Password => self.login.1.clone(),
@@ -181,6 +190,10 @@ impl Browser {
             Some(Field::Find) => self.change_find(text),
             Some(Field::History) => self.library.history_query = text,
             Some(Field::Bookmarks) => self.library.bookmarks_query = text,
+            Some(Field::Home) => {
+                self.choose(|settings| settings.home = Some(text).filter(|t| !t.trim().is_empty()))
+            }
+            Some(Field::Sites) => self.library.sites_query = text,
             Some(Field::Answer) => self.answer = text,
             Some(Field::UserName) => self.login.0 = text,
             Some(Field::Password) => self.login.1 = text,
@@ -302,8 +315,13 @@ impl Browser {
                 self.tabs.active_mut().is_typed = kind == Kind::Address;
             }
             Field::Find => self.run(Command::FindNext),
-            Field::BookmarkName => self.run(Command::Done),
-            Field::History | Field::Bookmarks | Field::Answer | Field::UserName | Field::Password => {}
+            Field::BookmarkName | Field::Home => self.run(Command::Done),
+            Field::History
+            | Field::Bookmarks
+            | Field::Sites
+            | Field::Answer
+            | Field::UserName
+            | Field::Password => {}
         }
     }
 
@@ -376,7 +394,7 @@ impl Browser {
 
     pub(super) fn key_typed(&mut self, key: &Key, text: Option<&str>, command: Option<Command>) {
         let Some(Typing { field, edit, suggestions, chosen, .. }) = &mut self.typing else { return };
-        let is_on_screen = matches!(field, Field::History | Field::Bookmarks);
+        let is_on_screen = matches!(field, Field::History | Field::Bookmarks | Field::Sites);
         let Modifiers { shift, control, alt, meta } = key.modifiers;
         let is_mac = cfg!(target_os = "macos");
         // On macOS, Alt goes by words and Cmd to the ends. Elsewhere, Ctrl goes
