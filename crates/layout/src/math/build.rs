@@ -35,7 +35,9 @@ pub fn formula(
         token(document, element, style, items)
     } else {
         let items = table::wrap_parts(document, items, style, false);
-        let (children, asides) = split(document, items, style);
+        // What is in a space has no boxes.
+        let (children, asides) =
+            if name == "mspace" { Default::default() } else { split(document, items, style) };
         let is_grouping = !matches!(
             name,
             "mfrac"

@@ -61,7 +61,7 @@ pub mod websocket_stream;
 use crate::dom::shadow;
 use crate::embedder::{ReferrerPolicy, credentials};
 use crate::webidl::Cx;
-use spook_dom::{NodeData, NodeId};
+use spook_dom::{Namespace, NodeData, NodeId};
 
 /// The name of an HTML element, or an empty string for other nodes.
 pub fn html_name(cx: &Cx, node: NodeId) -> String {
@@ -79,6 +79,10 @@ fn is_image(cx: &Cx, node: NodeId) -> bool {
     cx.world.document.borrow().element(node).is_some_and(loads::is_image)
 }
 
+fn is_use(cx: &Cx, node: NodeId) -> bool {
+    cx.world.document.borrow().element(node).is_some_and(|e| e.namespace == Namespace::Svg && e.name == "use")
+}
+
 /// Whether a node is in the document that a window shows.
 pub fn is_shown(cx: &Cx, node: NodeId) -> bool {
     let is_connected = cx.world.document.borrow().is_connected(node);
@@ -92,6 +96,9 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
     autofocus::connected(cx, node);
     match name_with_scripts(cx, node).as_str() {
         "" | "input" if is_image(cx, node) => loads::image_changed(cx, node),
+        "" if cx.world.document.borrow().element(node).is_some_and(loads::uses_document) => {
+            loads::image_changed(cx, node)
+        }
         "script" => script::prepare(cx, node),
         "link" => loads::link_changed(cx, node),
         "style" => loads::style_changed(cx, node),
@@ -184,6 +191,7 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
         ("style", "media") => cx.view_of(node).sheets_changed(),
         ("style", "type") => loads::style_changed(cx, node),
         ("", "href" | "crossorigin") if is_image(cx, node) => loads::image_changed(cx, node),
+        ("", "href") if is_use(cx, node) => loads::image_changed(cx, node),
         ("input", "src" | "type") if is_image(cx, node) => loads::image_changed(cx, node),
         ("img", "src" | "srcset") => loads::image_changed(cx, node),
         ("img", "crossorigin") if old.map(credentials) != new.map(credentials) => {

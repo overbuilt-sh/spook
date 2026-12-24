@@ -382,15 +382,9 @@ impl Fragment {
 
     pub fn corner_radii(&self) -> [[f32; 2]; 4] {
         let whole = self.cut.as_ref().map_or(self.rect, |cut| cut.whole.rect);
-        let mut radii = self.style.corner_radii(whole.width, whole.height);
         let Edges { top, right, bottom, left } = self.own_sides();
-        let kept = [top && left, top && right, bottom && right, bottom && left];
-        for (radius, kept) in radii.iter_mut().zip(kept) {
-            if !kept {
-                *radius = [0.0; 2];
-            }
-        }
-        radii
+        let corners = [top && left, top && right, bottom && right, bottom && left];
+        self.style.radii_of(corners, whole.width, whole.height)
     }
 
     /// How this box clips its content, if it does:

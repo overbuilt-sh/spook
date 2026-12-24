@@ -22,7 +22,7 @@ pub struct Fragment {
 }
 
 impl Fragment {
-    pub fn parse(fragment: &str, document: &Document) -> Self {
+    pub fn parse(fragment: &str, document: &Document, root: NodeId) -> Self {
         // Directives are for the browser, not for the document.
         let fragment = fragment.split(":~:").next().unwrap_or(fragment);
         let text = percent_decode(fragment);
@@ -33,7 +33,7 @@ impl Fragment {
         if region.is_some() || time.is_some() {
             return Self { region, time: time.unwrap_or(0.0), ..Self::default() };
         }
-        let Some(target) = document.element_by_id(document.root(), &text) else { return Self::default() };
+        let Some(target) = document.element_by_id(root, &text) else { return Self::default() };
         let element = document.element(target).filter(|element| element.name == "view");
         let own = |name: &str| element?.attr(name).map(str::to_owned);
         let is_valid = element.is_some_and(|element| view_box(element).is_some());
@@ -43,6 +43,25 @@ impl Fragment {
             ratio: own("preserveAspectRatio"),
             ..Self::default()
         }
+    }
+
+    /// The part of the user space that shows, if the `viewBox` or that of the
+    /// document is `all`, and it has a size of its own. `None` if that is
+    /// outside of the picture, or if it does not ask for a part.
+    pub fn part(&self, all: Option<Area>, natural: Option<[f32; 2]>) -> Option<Area> {
+        let ([mut x, mut y, mut width, mut height], percent) = self.region?;
+        let own = natural.or(all.map(|all| [all[2], all[3]])).unwrap_or([300.0, 150.0]);
+        let all = all.unwrap_or([0.0, 0.0, own[0], own[1]]);
+        if percent {
+            [x, width] = [x, width].map(|n| n * own[0] / 100.0);
+            [y, height] = [y, height].map(|n| n * own[1] / 100.0);
+        }
+        if x >= own[0] || y >= own[1] {
+            return None;
+        }
+        (width, height) = (width.min(own[0] - x), height.min(own[1] - y));
+        let units = [all[2] / own[0], all[3] / own[1]];
+        Some([all[0] + x * units[0], all[1] + y * units[1], width * units[0], height * units[1]])
     }
 
     /// Reads what is inside of an `svgView()`.

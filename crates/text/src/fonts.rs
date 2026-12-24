@@ -202,6 +202,21 @@ impl Fonts {
         }
     }
 
+    /// Lets text use these fonts instead of those of the page while `run` works.
+    pub fn with_web_faces<T>(&self, faces: &[Rc<WebFace>], run: impl FnOnce() -> T) -> T {
+        if faces.is_empty() {
+            return run();
+        }
+        let (before, palettes) = {
+            let cache = self.cache.borrow();
+            (cache.web.clone(), cache.palettes.clone())
+        };
+        self.use_web_faces(faces, &palettes);
+        let result = run();
+        self.use_web_faces(&before, &palettes);
+        result
+    }
+
     /// Frees fonts that no page uses anymore.
     pub fn forget(&self, faces: &[Rc<WebFace>]) {
         let mut cache = self.cache.borrow_mut();

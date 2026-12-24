@@ -1096,6 +1096,7 @@ fn watch_parsed(cx: &mut Cx, document: NodeId) {
         html.filter(|(_, e)| {
             let is_html = e.namespace == Namespace::Html;
             super::loads::is_image(e)
+                || super::loads::uses_document(e)
                 || is_html && matches!(e.name.as_str(), "link" | "style" | "body" | "frameset")
         })
         .filter(|(n, _)| watched.insert(*n))
@@ -1105,7 +1106,7 @@ fn watch_parsed(cx: &mut Cx, document: NodeId) {
     for (node, name) in found {
         match name.as_str() {
             "body" | "frameset" => _ = cx.wrap(node),
-            "img" | "image" | "feImage" | "input" => super::loads::image_changed(cx, node),
+            "img" | "image" | "feImage" | "use" | "input" => super::loads::image_changed(cx, node),
             "link" => super::loads::link_changed(cx, node),
             _ => super::loads::style_changed(cx, node),
         }

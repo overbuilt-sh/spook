@@ -1,13 +1,14 @@
 //! Drawing elements in order: <https://svgwg.org/svg2-draft/render.html>
 
 use crate::clip;
+use crate::filter::push_filters;
 use crate::matrix::{IDENTITY, Matrix, invert, multiply, scale_of, scaling, transform_path, translation};
 use crate::measure::{Area, Track};
 use crate::path::rounded;
 use crate::scene::{Scene, View, Viewport, diagonal, fit, href, is_wanted, zoomed_at};
 use crate::shapes;
 use spook_css::background::{BoxArea, Layer, MaskMode};
-use spook_css::filter::BlendMode;
+use spook_css::filter::{BlendMode, Filter, colored};
 use spook_css::image::Image;
 use spook_css::svg::{SvgColor, SvgProperty as P, SvgValue};
 use spook_css::{BorderStyle, Color, ComputedStyle, Display, Outline, Overflow, StyleMap};
@@ -221,7 +222,8 @@ impl<'a, 's> Painter<'a, 's> {
             || style.will_change.isolates
             || style.clip_path.is_some()
             || style.mask.is_some()
-            || style.filters.is_some();
+            || style.filters.is_some()
+            || style.backdrop_filters.is_some();
         let pushed = match has_effects {
             true => self.effects(node, style, &mut view),
             false => Some(0),
@@ -343,6 +345,7 @@ impl<'a, 's> Painter<'a, 's> {
         {
             clip.push(view.matrix, &mut self.out);
         }
+        let own = pushes(self);
         if let Some(filters) = &style.filters {
             let area = self.scene.bounds(node, *view, false);
             let name = self.scene.svg(node).map_or("", |element| &element.name);
@@ -355,7 +358,32 @@ impl<'a, 's> Painter<'a, 's> {
             }
             self.filters(node, filters, style.color, area, *view);
         }
-        Some(pushes(self))
+        let pushed = pushes(self);
+        if let Some(filters) = style.backdrop_filters.as_ref().filter(|_| style.visible) {
+            self.backdrop(node, filters, style.color, own, *view);
+        }
+        Some(pushed)
+    }
+
+    /// Filters what is behind an element with `own` groups for itself.
+    fn backdrop(&mut self, node: NodeId, filters: &Arc<[Filter<f32>]>, color: Color, own: usize, view: View) {
+        // The boxes in a `<foreignObject>` do this themselves.
+        let is_box = self.scene.svg(node).is_some_and(|element| element.name == "foreignObject");
+        let Some(rect) = self.scene.bounds(node, view, false).filter(|_| !is_box) else { return };
+        let mut groups = Vec::new();
+        if filters.iter().any(|filter| matches!(filter, Filter::Reference(_))) {
+            // Those made of elements need more than a list.
+            push_filters(self.scene, node, filters, color, rect, &mut groups);
+            if groups.is_empty() {
+                return;
+            }
+        }
+        let (radii, filters, groups) = (Default::default(), colored(filters, color), groups.into());
+        self.out.extend([
+            DisplayItem::PushTransform(view.matrix),
+            DisplayItem::Backdrop { rect, radii, filters, groups, own: own + 1 },
+            DisplayItem::Pop,
+        ]);
     }
 
     /// A layer of a mask that is a picture.
@@ -494,20 +522,14 @@ impl<'a, 's> Painter<'a, 's> {
         let ratio = element.shown_attr("preserveAspectRatio").unwrap_or("");
         let [sx, _, _, sy, x, y] = fit(ratio, [0.0, 0.0, natural[0], natural[1]], area);
         let placed = [x, y, natural[0] * sx, natural[1] * sy];
-        let stretches = (sx - sy).abs() > 1e-3 * sx;
         let covers = placed[2] > area[2] + 1e-3 || placed[3] > area[3] + 1e-3;
         let clips = covers && style.overflow_x != Overflow::Visible;
         self.out.push(DisplayItem::PushTransform(view.matrix));
         if clips {
             self.out.push(DisplayItem::PushClip { rect: area, radii: Default::default() });
         }
-        if stretches {
-            self.out.push(DisplayItem::PushTransform([sx, 0.0, 0.0, sy, x, y]));
-            self.scene.host.draw_picture(node, [0.0, 0.0, natural[0], natural[1]], &mut self.out);
-        } else {
-            self.scene.host.draw_picture(node, placed, &mut self.out);
-        }
-        let pushed = 1 + usize::from(clips) + usize::from(stretches);
+        self.scene.host.draw_picture(node, placed, &mut self.out);
+        let pushed = 1 + usize::from(clips);
         self.out.extend((0..pushed).map(|_| DisplayItem::Pop));
     }
 

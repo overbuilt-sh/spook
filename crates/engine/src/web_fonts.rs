@@ -233,6 +233,45 @@ impl WebFonts {
     }
 }
 
+/// The fonts that a picture brings with it, as it cannot load any.
+pub struct OwnFonts {
+    pub fonts: Rc<Fonts>,
+    faces: Vec<Rc<WebFace>>,
+}
+
+impl OwnFonts {
+    pub fn new(fonts: Rc<Fonts>, styles: &StyleEngine, viewport: Viewport) -> Self {
+        let read = |source: &FontSource| match source {
+            FontSource::Local(name) => Fonts::local(name),
+            FontSource::Url(address) => {
+                let url = Url::parse(address).ok().filter(|url| url.scheme() == "data")?;
+                FontData::unpack(spook_net::read_data(&url).ok()?.body)
+            }
+        };
+        let load = |rule: &Rc<FontFace>| {
+            let face = fonts.web_face(rule.clone());
+            let find = std::panic::AssertUnwindSafe(|| rule.sources.iter().find_map(read));
+            face.finish(std::panic::catch_unwind(find).unwrap_or(None));
+            face
+        };
+        let faces = styles.font_faces(viewport).take(MAX_FONTS).map(load).collect();
+        Self { fonts, faces }
+    }
+
+    /// Lets text use them while `run` works.
+    pub fn lend<T>(&self, run: impl FnOnce() -> T) -> T {
+        self.fonts.with_web_faces(&self.faces, run)
+    }
+}
+
+impl Drop for OwnFonts {
+    fn drop(&mut self) {
+        if !self.faces.is_empty() {
+            self.fonts.forget(&self.faces);
+        }
+    }
+}
+
 impl Drop for WebFonts {
     fn drop(&mut self) {
         self.workers.clear();

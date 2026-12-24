@@ -166,6 +166,18 @@ impl Image {
         }
     }
 
+    /// The same in an element that is shown larger. Drawings have lines of their
+    /// own width in it, which grow too.
+    pub fn draw_zoomed(&self, area: [f32; 4], zoom: f32, items: &mut Vec<DisplayItem>) {
+        if zoom == 1.0 || !matches!(self, Self::Vector(_)) {
+            return self.draw(area, items);
+        }
+        let [x, y, width, height] = area;
+        items.push(DisplayItem::PushTransform([zoom, 0.0, 0.0, zoom, x, y]));
+        self.draw([0.0, 0.0, width / zoom, height / zoom], items);
+        items.push(DisplayItem::Pop);
+    }
+
     /// Draws the whole picture into `area`.
     pub fn draw(&self, area: [f32; 4], items: &mut Vec<DisplayItem>) {
         match self {

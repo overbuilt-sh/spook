@@ -1034,10 +1034,18 @@ impl ComputedStyle {
     /// pairs clockwise from the top left corner. They get smaller together if
     /// there is no room: <https://drafts.csswg.org/css-backgrounds/#corner-overlap>
     pub fn corner_radii(&self, width: f32, height: f32) -> [[f32; 2]; 4] {
-        let radii = self
+        self.radii_of([true; 4], width, height)
+    }
+
+    /// The same if it only has some of its corners.
+    pub fn radii_of(&self, corners: [bool; 4], width: f32, height: f32) -> [[f32; 2]; 4] {
+        let mut radii = self
             .border_radius
             .each_ref()
             .map(|[x, y]| [x.resolve(width).clamp(0.0, 1e9), y.resolve(height).clamp(0.0, 1e9)]);
+        for (radius, _) in radii.iter_mut().zip(corners).filter(|(_, is_there)| !is_there) {
+            *radius = [0.0; 2];
+        }
         let [a, b, c, d] = radii;
         let sides =
             [(width, a[0] + b[0]), (height, b[1] + c[1]), (width, c[0] + d[0]), (height, d[1] + a[1])];
