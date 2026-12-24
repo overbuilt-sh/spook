@@ -17,6 +17,7 @@ pub mod font;
 pub mod grid;
 pub mod image;
 pub mod inline;
+mod language;
 pub mod link;
 pub mod math;
 pub mod mix;
@@ -35,6 +36,7 @@ pub mod writing;
 
 pub use color::Color;
 pub use inline::VerticalAlign;
+pub use language::Language;
 pub use property::{
     Declaration, Longhand, Unparsed, Value, longhands, parse_property, placed, placed_name, wide_keyword,
 };

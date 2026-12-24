@@ -3,12 +3,14 @@
 use super::decoration::UnderlinePosition;
 use super::inline::TextEdge;
 use super::writing::{Combine, Orientation};
-use super::{LengthPercentage, TextAlign};
+use super::{Language, LengthPercentage, TextAlign};
 use std::rc::Rc;
 
 /// Text properties that rarely change.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextStyle {
+    /// What the document says, not a property.
+    pub language: Language,
     /// Added after every letter and after every space. Percentages are of the
     /// font size.
     pub letter_spacing: LengthPercentage,
@@ -44,6 +46,7 @@ pub struct TextStyle {
 impl Default for TextStyle {
     fn default() -> Self {
         Self {
+            language: Language::default(),
             letter_spacing: LengthPercentage::ZERO,
             word_spacing: LengthPercentage::ZERO,
             transform: TextTransform::default(),

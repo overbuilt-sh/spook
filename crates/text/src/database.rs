@@ -1,5 +1,6 @@
 //! The process-wide font index and its loaded faces.
 
+use crate::fallback::PICTURES;
 use crate::files::{self, Characters, Pictures};
 use crate::installed;
 use crate::woff;
@@ -97,37 +98,6 @@ fn generic(family: &FontFamily) -> &'static [&'static str] {
     }
 }
 
-/// Families with broad coverage, tried for characters the page's own fonts
-/// lack.
-const FALLBACK: &[&str] = &[
-    "helvetica neue",
-    "geeza pro",
-    "arial hebrew",
-    "pingfang sc",
-    "hiragino sans",
-    "apple sd gothic neo",
-    "apple symbols",
-    "apple color emoji",
-    "noto color emoji",
-    "menlo",
-    "arial unicode ms",
-    "noto sans",
-    "noto sans arabic",
-    "noto sans hebrew",
-    "noto sans cjk sc",
-    "noto sans symbols",
-    "noto sans symbols 2",
-    "dejavu sans",
-    // These have the letters of formulas.
-    "noto sans math",
-    "stix two math",
-    "latin modern math",
-    "cambria math",
-    "dejavu serif",
-    "dejavu math tex gyre",
-    "freeserif",
-];
-
 impl FontDatabase {
     /// Scans the system's fonts the first time it is called.
     pub fn global() -> &'static Self {
@@ -158,7 +128,7 @@ impl FontDatabase {
             }
             _ => generic(family),
         };
-        names.iter().find_map(|name| self.best_in_family(name, look))
+        names.iter().find_map(|name| self.named(name, look))
     }
 
     /// Any face at all.
@@ -172,7 +142,7 @@ impl FontDatabase {
         let wanted = plain(name);
         let named = |face: &fontdb::FaceInfo| plain(&face.post_script_name) == wanted;
         let face = self.faces.iter().position(named);
-        self.data(face.or_else(|| self.best_in_family(&name.to_lowercase(), Look::default()))?)
+        self.data(face.or_else(|| self.named(&name.to_lowercase(), Look::default()))?)
     }
 
     /// The weight of a face, and whether it is slanted.
@@ -182,16 +152,12 @@ impl FontDatabase {
 
     /// The font for emoji.
     pub fn pictures(&self, look: Look) -> Option<usize> {
-        ["apple color emoji", "noto color emoji"].iter().find_map(|name| self.best_in_family(name, look))
-    }
-
-    pub fn fallbacks(&self, look: Look) -> impl Iterator<Item = usize> {
-        FALLBACK.iter().filter_map(move |name| self.best_in_family(name, look))
+        PICTURES.iter().find_map(|name| self.named(name, look))
     }
 
     /// <https://drafts.csswg.org/css-fonts/#font-style-matching>, by stretch,
     /// then style, then weight.
-    fn best_in_family(&self, name: &str, look: Look) -> Option<usize> {
+    pub fn named(&self, name: &str, look: Look) -> Option<usize> {
         let italic = look.style == FontStyle::Italic;
         self.families.get(name)?.iter().copied().min_by_key(|index| {
             let face = &self.faces[*index];
@@ -219,25 +185,48 @@ impl FontDatabase {
         Some(font)
     }
 
-    /// Files to test with: those of all fallbacks.
+    /// The name of a face's family, to test with.
+    #[cfg(test)]
+    pub fn family(&self, face: usize) -> String {
+        self.faces[face].families[0].0.clone()
+    }
+
+    /// Files to test with: those for some very different scripts.
     #[cfg(test)]
     pub fn some_files(&self) -> Vec<(std::path::PathBuf, u32)> {
+        use crate::fallback::{self, Kind};
+        use spook_css::Language;
         let place = |face: usize| match &self.faces[face].source {
             fontdb::Source::File(path) => Some((path.clone(), self.faces[face].index)),
             fontdb::Source::Binary(_) => None,
         };
-        self.fallbacks(Look::default()).filter_map(place).collect()
+        let families = "aعא直한"
+            .chars()
+            .flat_map(|c| fallback::families(fallback::script_of(c), Language::default(), Kind::Sans));
+        let mut faces: Vec<usize> = families.filter_map(|name| self.named(&name, Look::default())).collect();
+        faces.sort_unstable();
+        faces.dedup();
+        faces.into_iter().filter_map(place).collect()
     }
 
     /// Whether a face has a glyph for a character. This does not load it.
     pub fn covers(&self, face: usize, c: char) -> bool {
+        self.characters(face, |known| known.contains(c))
+    }
+
+    /// Whether it has the form of one that a selector asks for.
+    pub fn has_form(&self, face: usize, c: char, selector: char) -> bool {
+        self.characters(face, |known| known.has_form(c, selector))
+    }
+
+    fn characters(&self, face: usize, has: impl FnOnce(&Characters) -> bool) -> bool {
         let Some(info) = self.faces.get(face) else { return false };
         let read = || match &info.source {
             fontdb::Source::Binary(_) => None,
             fontdb::Source::File(path) => Characters::read(path, info.index),
         };
         let mut characters = self.characters.lock().unwrap_or_else(PoisonError::into_inner);
-        characters.entry(face).or_insert_with(read).as_ref().is_some_and(|known| known.contains(c))
+        characters.entry(face).or_insert_with(read).as_ref().is_some_and(has)
     }
 }
 

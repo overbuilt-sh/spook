@@ -21,7 +21,7 @@ use crate::syntax::{
     parse_declarations, parse_stylesheet,
 };
 use crate::values::font::{FontFace, FontPalette};
-use crate::values::{Color, Declaration, Longhand, Value};
+use crate::values::{Color, Declaration, Language, Longhand, Value};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -632,7 +632,10 @@ impl StyleEngine {
         };
         let effects =
             context.effects.get(&id).filter(|effects| !effects.is_empty() && context.instead.is_none());
+        let declared = element.attr("xml:lang").or_else(|| element.attr("lang")).map(Language::new);
+        let language = declared.filter(|language| *language != parent.text.language);
         let is_shared = animated.is_empty()
+            && language.is_none()
             && effects.is_none()
             && hints.is_empty()
             && element.style_attribute().is_none()
@@ -683,6 +686,9 @@ impl StyleEngine {
         let (mut style, mut base) = compute(&mut matched, around, root, own_effects);
         for style in std::iter::once(&mut style).chain(&mut base) {
             super::mathml::settle(style, element);
+            if let Some(language) = language {
+                style.text.language = language;
+            }
             if is_on_top {
                 style.lift();
             }
