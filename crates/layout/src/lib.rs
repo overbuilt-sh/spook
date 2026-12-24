@@ -200,6 +200,7 @@ fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], sources: Sources<'a>) -> b
         stretch: Default::default(),
         measuring: Default::default(),
         trims: Default::default(),
+        collapse: Default::default(),
     }
 }
 

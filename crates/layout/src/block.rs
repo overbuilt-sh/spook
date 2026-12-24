@@ -9,7 +9,7 @@ use crate::fragment::Scrolling;
 use crate::inline::Extent;
 use crate::math::{Metrics, Stretch};
 use crate::position::{placeholder, relative_offset};
-use crate::replaced::{Proportion, stretched, transferred};
+use crate::replaced::{Proportion, transferred};
 use crate::shapes::Outline;
 use crate::{Drawing, Foreign, Fragment, FragmentContent, Rect};
 use spook_css::align::{Alignment, Direction};
@@ -205,6 +205,12 @@ pub struct Layout<'a> {
     /// Whether to leave out what is above the text of the first line in the box
     /// that is laid out next, and below that of the last one.
     pub trims: Cell<[bool; 2]>,
+    /// For the block-level box about to be laid out in normal flow: whether
+    /// its block-start and block-end margins count as zero for `stretch`,
+    /// because its containing block has no border or padding there and is
+    /// not an independent formatting context.
+    /// <https://drafts.csswg.org/css-sizing-3/#stretch-fit-sizing>
+    pub collapse: Cell<[bool; 2]>,
 }
 
 /// Lays out one box's contents: fragments relative to its content box, plus
@@ -262,12 +268,13 @@ impl Layout<'_> {
     /// area horizontally, and at the top of this box vertically.
     fn block_in(&self, node: &BoxNode, space: Space, mut outer: Option<&mut Flow>) -> LaidOut {
         let trims = self.trims.take();
+        let collapse = self.collapse.replace([false; 2]);
         let is_term = self.measuring.get() || self.stretch.get() != Stretch::None;
         if self.cutting.get()
             || is_term
             || outer.as_ref().is_some_and(|flow| flow.clamp.is_some() || flow.span.is_some())
         {
-            return self.block_anew(node, space, trims, outer);
+            return self.block_anew(node, space, trims, outer, collapse);
         }
         if let Some(index) = self.kept(node, &space, trims, outer.as_deref()) {
             let kept = &node.cache.laid.borrow()[index];
@@ -277,7 +284,7 @@ impl Layout<'_> {
             return kept.laid.clone();
         }
         let before = outer.as_mut().map(|flow| flow.watch());
-        let laid = self.block_anew(node, space, trims, outer.as_deref_mut());
+        let laid = self.block_anew(node, space, trims, outer.as_deref_mut(), collapse);
         let asked = match outer.zip(before) {
             Some((flow, before)) => flow.finish(before),
             None => Some((f64::INFINITY, None)),
@@ -327,6 +334,7 @@ impl Layout<'_> {
         space: Space,
         trims: [bool; 2],
         outer: Option<&mut Flow>,
+        collapse: [bool; 2],
     ) -> LaidOut {
         if space.turned.is_none() && node.across().is_some() {
             return self.turned(node, space);
@@ -371,8 +379,15 @@ impl Layout<'_> {
         }
 
         let vertical = inset.top + inset.bottom;
+        // Margins that would collapse with the parent's edge count as zero
+        // for stretch. <https://drafts.csswg.org/css-sizing-3/#stretch-fit-sizing>
+        let stretched_height = |height: f32| {
+            let [top, bottom] = [margin.top, margin.bottom];
+            let (top, bottom) = (if collapse[0] { 0.0 } else { top }, if collapse[1] { 0.0 } else { bottom });
+            (height - top - bottom - inset.top - inset.bottom).max(0.0)
+        };
         let specified = |size: &Size| match (size, containing_height) {
-            (Size::Stretch, Some(height)) => Some(stretched(style, containing_width, height, &inset)),
+            (Size::Stretch, Some(height)) => Some(stretched_height(height)),
             _ => content_size(size, containing_height, vertical, style),
         };
         let proportion = Proportion::new(style, node.replaced.as_ref(), &inset);
@@ -451,7 +466,8 @@ impl Layout<'_> {
                 let open_top = !isolated && inset.top == 0.0;
                 let open_bottom = !isolated && inset.bottom == 0.0 && fixed_height.is_none();
                 let bottom = open_bottom.then_some(&mut bottom);
-                self.stack(blocks, style, (width, height_basis), open_top, bottom, flow)
+                let open = [open_top, !isolated && inset.bottom == 0.0];
+                self.stack(blocks, style, (width, height_basis), open, bottom, flow)
             }
             _ => self.table_contents(node, &space, width, fixed_height.unwrap_or(min_height)),
         };
@@ -657,7 +673,7 @@ impl Layout<'_> {
         match &node.content {
             BoxContent::Inlines(items) => _ = self.inline(items, basis.0, basis.1, &node.style, &mut flow),
             BoxContent::Blocks(blocks) => {
-                self.stack(blocks, &node.style, basis, false, None, &mut flow);
+                self.stack(blocks, &node.style, basis, [false; 2], None, &mut flow);
             }
             _ => {}
         }
@@ -837,10 +853,13 @@ impl Layout<'_> {
         blocks: &[Rc<BoxNode>],
         parent: &ComputedStyle,
         (width, height): (f32, Option<f32>),
-        open_top: bool,
+        // Whether the block-start and block-end margins of the children
+        // count as zero for `stretch`.
+        collapse: [bool; 2],
         outer_bottom: Option<&mut MarginStrut>,
         flow: &mut Flow,
     ) -> Contents {
+        let open_top = collapse[0];
         let trims = self.trims.take();
         let trimmed = [
             trims[0].then(|| blocks.iter().position(|block| is_in_flow(block))).flatten(),
@@ -900,17 +919,19 @@ impl Layout<'_> {
             if let Some(span) = flow.span.filter(|_| style.breaks.spans) {
                 let mut space = Space::new(span, height, Sizing::Stretch, true);
                 (space.rtl, space.align) = (parent.rtl, parent.text_align.of_blocks());
+                self.collapse.set(collapse);
                 laid = self.block(block, space);
                 laid.fragment.rect.x = laid.margin.left;
                 if let Some(breaking) = &mut laid.fragment.breaking {
                     breaking.spans = Some([laid.margin.top, laid.margin.bottom]);
                 }
             } else if establishes_context(block) {
-                laid = self.beside_floats(block, parent, &mut top, (width, height), flow);
+                laid = self.beside_floats(block, parent, &mut top, (width, height), flow, collapse);
             } else {
                 let before = flow.enter(0.0, top);
                 let mut space = Space::new(width, height, Sizing::Stretch, false);
                 (space.rtl, space.align) = (parent.rtl, parent.text_align.of_blocks());
+                self.collapse.set(collapse);
                 laid = self.block_in(block, space, Some(flow));
                 flow.leave(before);
                 laid.fragment.rect.x = laid.margin.left;
@@ -948,12 +969,14 @@ impl Layout<'_> {
         top: &mut f32,
         (width, height): (f32, Option<f32>),
         flow: &Flow,
+        collapse: [bool; 2],
     ) -> LaidOut {
         let mut space = Space::new(width, height, Sizing::Stretch, true);
         let (rtl, align) = (parent.rtl, parent.text_align.of_blocks());
         (space.rtl, space.align) = (rtl, align);
         let style = &block.style;
         if flow.ends(*top).iter().all(|end| *end <= 0.0) {
+            self.collapse.set(collapse);
             let mut laid = self.block(block, space);
             laid.fragment.rect.x = laid.margin.left;
             return laid;
@@ -1004,6 +1027,7 @@ impl Layout<'_> {
             space.available = available;
             tries -= 1;
             self.retries.set(depth + 1);
+            self.collapse.set(collapse);
             known = Some(self.block(block, space));
             self.retries.set(depth);
         }

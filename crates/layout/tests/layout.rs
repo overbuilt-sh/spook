@@ -1034,6 +1034,22 @@ fn boxes_stretch_when_told_to() {
 }
 
 #[test]
+fn stretched_blocks_treat_margins_collapsing_with_the_parent_as_zero() {
+    let html = "<div class=outer><p id=t></p></div>";
+    let height = |outer: &str| {
+        let css = format!("#t{{margin:10px;height:stretch}} .outer{{{outer}}}");
+        boxes(&css, html, "t")[0][3]
+    };
+    // No border or padding: both margins would collapse with the parent.
+    assert_eq!(height("height:100px"), 100.0);
+    assert_eq!(height("height:100px;border:3px solid"), 80.0);
+    assert_eq!(height("height:100px;border-bottom:5px solid"), 90.0);
+    assert_eq!(height("height:100px;padding-top:5px"), 90.0);
+    // A new formatting context keeps both margins inside.
+    assert_eq!(height("height:100px;display:flow-root"), 80.0);
+}
+
+#[test]
 fn contained_boxes_are_sized_as_if_empty() {
     let html = "<div id=t><p style=width:90px;height:70px></p></div>";
     let size = |css: &str| {
