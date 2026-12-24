@@ -1,0 +1,13 @@
+[package]
+name = "spook-compositor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Puts windows together, with the graphics card or without"
+
+[lints]
+workspace = true
+
+[dependencies]
+wgpu.workspace = true

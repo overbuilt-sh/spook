@@ -49,6 +49,8 @@ pub struct Settings {
     pub downloads: Option<PathBuf>,
     /// Whether the user knows that this is an experiment.
     pub knows_risks: bool,
+    /// Whether the graphics card puts windows together, if that was chosen.
+    pub uses_card: Option<bool>,
     /// What a later version wrote, to give it back.
     rest: Map<String, Value>,
 }
@@ -118,6 +120,7 @@ impl Settings {
             home: text(take("home")),
             downloads: text(take("downloads")).map(PathBuf::from),
             knows_risks: take("knows_risks").as_bool().unwrap_or(false),
+            uses_card: take("graphics_card").as_bool(),
             rest: all,
         };
         Some((settings, sites))
@@ -136,6 +139,7 @@ impl Settings {
         if let Value::Object(own) = own {
             all.extend(own);
         }
+        all.extend(self.uses_card.map(|uses| ("graphics_card".to_owned(), json!(uses))));
         sites.put(&mut all);
         Value::Object(all).to_string()
     }
@@ -159,6 +163,7 @@ mod tests {
             home: Some("https://example.org/".into()),
             downloads: Some("/tmp/somewhere".into()),
             knows_risks: true,
+            uses_card: Some(true),
             rest: [("later".to_owned(), json!([1]))].into_iter().collect(),
         };
         let mut sites = Sites {
