@@ -523,10 +523,7 @@ impl World {
         let (owner, base) = {
             let document = self.document.borrow();
             let owner = document.owner(node);
-            let base = document
-                .descendants(owner)
-                .find_map(|n| document.element(n).filter(|e| e.is_html("base")).and_then(|e| e.attr("href")));
-            (owner, base.map(str::to_owned))
+            (owner, document.base(owner).map(str::to_owned))
         };
         let base = base.and_then(|href| address.join(&href).ok());
         let is_allowed = |base: &Url| self.info(owner).policies().would_allow_base(base);

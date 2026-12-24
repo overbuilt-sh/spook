@@ -688,6 +688,7 @@ impl HostClass for Named {
         let root = window.document.get();
         let found: Vec<NodeId> = {
             let Ok(document) = world.document.try_borrow() else { return Ok(None) };
+            // Pages often ask for what is not there, so this has to be fast.
             let is_named = |n: &NodeId| {
                 document.element(*n).is_some_and(|e| {
                     let has_name = matches!(e.name.as_str(), "embed" | "form" | "img" | "object")
@@ -695,7 +696,7 @@ impl HostClass for Named {
                     e.attr("id") == Some(&name) || (has_name && e.attr("name") == Some(&name))
                 })
             };
-            document.descendants(root).filter(is_named).collect()
+            document.elements_named(root, &name).into_iter().filter(is_named).collect()
         };
         if name.is_empty() || found.is_empty() {
             return Ok(None);

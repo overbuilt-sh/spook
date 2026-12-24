@@ -1,9 +1,10 @@
 use crate::changes::{Journals, Seen};
 use crate::flat::Slots;
+use crate::names::Names;
 use crate::{Animated, Attribute, DocumentKind, Element, Mode, Namespace, NodeData, NodeId};
 use std::cmp::Ordering;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Debug)]
 struct Node {
@@ -54,6 +55,8 @@ pub struct Document {
     animated_before: u64,
     /// The elements that animate others, wherever they are.
     animations: Vec<NodeId>,
+    /// The `<base>` elements, wherever they are.
+    pub(crate) bases: Vec<NodeId>,
     interaction: Interaction,
     top_layer: Vec<NodeId>,
     pub(crate) shadow_roots: Vec<NodeId>,
@@ -62,6 +65,7 @@ pub struct Document {
     /// What was in slots in a version.
     pub(crate) slots_cache: Mutex<Option<(u64, Arc<Slots>)>>,
     pub(crate) journals: Journals,
+    pub(crate) names: Mutex<Names>,
 }
 
 impl Default for Document {
@@ -81,12 +85,14 @@ impl Document {
             animated: VecDeque::new(),
             animated_before: 0,
             animations: Vec::new(),
+            bases: Vec::new(),
             interaction: Interaction::default(),
             top_layer: Vec::new(),
             shadow_roots: Vec::new(),
             manual_slots: Vec::new(),
             slots_cache: Mutex::default(),
             journals: Journals::default(),
+            names: Mutex::default(),
         };
         document.root = document.create(NodeData::Document(DocumentKind::default()));
         document
@@ -118,6 +124,8 @@ impl Document {
             manual_slots: self.manual_slots.clone(),
             slots_cache: Mutex::default(),
             journals: Journals::default(),
+            bases: self.bases.clone(),
+            names: Mutex::new(self.names.lock().unwrap_or_else(PoisonError::into_inner).clone()),
             ..*self
         }
     }
@@ -256,10 +264,14 @@ impl Document {
             element.extra_mut().content = Some(self.add(NodeData::Fragment));
         }
         let is_animation = matches!(&data, NodeData::Element(element) if element.is_animation());
+        let is_base = matches!(&data, NodeData::Element(element) if element.is_html("base"));
         let is_shadow_root = matches!(data, NodeData::ShadowRoot { .. });
         let id = self.add(data);
         if is_animation {
             self.animations.push(id);
+        }
+        if is_base {
+            self.bases.push(id);
         }
         if is_shadow_root {
             self.shadow_roots.push(id);
@@ -282,11 +294,15 @@ impl Document {
         if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
             slot.node = Some(node);
-            return NodeId { index, generation: slot.generation };
+            let id = NodeId { index, generation: slot.generation };
+            self.note_names(id);
+            return id;
         }
         let index = u32::try_from(self.slots.len()).expect("more than u32::MAX nodes");
         self.slots.push(Slot { generation: 0, node: Some(node) });
-        NodeId { index, generation: 0 }
+        let id = NodeId { index, generation: 0 };
+        self.note_names(id);
+        id
     }
 
     pub fn create_element(&mut self, name: &str, attributes: Vec<Attribute>) -> NodeId {
@@ -322,6 +338,7 @@ impl Document {
     pub fn data_mut(&mut self, id: NodeId) -> Option<&mut NodeData> {
         self.version += 1;
         self.note_data(id);
+        self.note_names(id);
         self.node_mut(id).map(|n| &mut n.data)
     }
 
@@ -480,11 +497,6 @@ impl Document {
 
     pub fn next_in_tree(&self, id: NodeId) -> Option<NodeId> {
         self.first_child(id).or_else(|| self.next_outside(id))
-    }
-
-    /// The first element below a node with this id.
-    pub fn element_by_id(&self, scope: NodeId, name: &str) -> Option<NodeId> {
-        self.descendants(scope).find(|n| self.element(*n).is_some_and(|e| e.attr("id") == Some(name)))
     }
 
     /// The shadow root and template content that belong to an element.
