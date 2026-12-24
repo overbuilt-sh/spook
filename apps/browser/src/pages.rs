@@ -108,10 +108,11 @@ pub enum Order {
     Listen(bool),
     /// Does something for the user with an element.
     Assist(TabId, Id, Act),
-    Moved(PaneId, f32, f32, Modifiers),
+    /// These say when that was, as pages may only hear of it later.
+    Moved(PaneId, f32, f32, Modifiers, Instant),
     Left(PaneId),
-    Pressed(PaneId, f32, f32, u8, Modifiers),
-    Released(PaneId, f32, f32, u8, Modifiers),
+    Pressed(PaneId, f32, f32, u8, Modifiers, Instant),
+    Released(PaneId, f32, f32, u8, Modifiers, Instant),
     Wheel(PaneId, Turn, Modifiers),
     KeyPressed(PaneId, Key),
     KeyReleased(PaneId, Key),
@@ -756,25 +757,34 @@ impl Host {
                         Act::Reveal => return tab.page.reveal_accessible(id),
                     };
                     (tab.files, tab.has_printed) = (0, false);
+                    tab.page.catch_up();
                     tab.page.assist(id, &act);
                 });
             }
-            Order::Moved(pane, x, y, modifiers) => {
+            Order::Moved(pane, x, y, modifiers, at) => {
                 if let Some(pane) = self.panes.get_mut(&pane) {
                     (pane.mouse, pane.look) = (Some((x, y, modifiers)), None);
                 }
-                self.in_pane(pane, |page, zoom| page.mouse_moved(x / zoom, y / zoom, modifiers));
+                self.in_pane(pane, |page, zoom| {
+                    let [x, y] = [x / zoom, y / zoom];
+                    page.pointed_at(at, [x, y], |page| page.mouse_moved(x, y, modifiers));
+                });
                 self.point(pane);
             }
             Order::Left(pane) => self.leave(pane),
-            Order::Pressed(pane, x, y, button, modifiers) => {
+            Order::Pressed(pane, x, y, button, modifiers, at) => {
                 self.noticed(pane);
-                self.in_pane(pane, |page, zoom| page.mouse_pressed(x / zoom, y / zoom, button, modifiers));
+                self.in_pane(pane, |page, zoom| {
+                    let [x, y] = [x / zoom, y / zoom];
+                    page.pointed_at(at, [x, y], |page| page.mouse_pressed(x, y, button, modifiers));
+                });
             }
-            Order::Released(pane, x, y, button, modifiers) => {
+            Order::Released(pane, x, y, button, modifiers, at) => {
                 let context = self.in_pane(pane, |page, zoom| {
                     let (x, y) = (x / zoom, y / zoom);
-                    page.mouse_released(x, y, button, modifiers).then(|| page.context_at(x, y))
+                    page.pointed_at(at, [x, y], |page| {
+                        page.mouse_released(x, y, button, modifiers).then(|| page.context_at(x, y))
+                    })
                 });
                 if let Some(context) = context.flatten() {
                     self.send(News::Menu(pane, (x, y), context.into()));
@@ -789,8 +799,10 @@ impl Host {
                 self.in_pane(pane, |page, zoom| match turn.what {
                     Wheel::Started => page.wheel_started_at(turn.at),
                     Wheel::Turned(x, y, by) => {
-                        let by = by.map(|by| by / zoom);
-                        page.wheel_turned_at(x / zoom, y / zoom, by, modifiers, turn.at);
+                        let (x, y, by) = (x / zoom, y / zoom, by.map(|by| by / zoom));
+                        page.pointed_at(turn.at, [x, y], |page| {
+                            page.wheel_turned_at(x, y, by, modifiers, turn.at);
+                        });
                     }
                 });
                 if let Some(pane) = self.panes.get_mut(&pane) {
@@ -1459,7 +1471,7 @@ mod tests {
                     color = [pixels[0], pixels[1], pixels[2]];
                     pages.give_back(pane, pixels);
                     if is_first {
-                        pages.send(Order::Moved(pane, 9.0, 9.0, Modifiers::default()));
+                        pages.send(Order::Moved(pane, 9.0, 9.0, Modifiers::default(), Instant::now()));
                     }
                 }
                 Some(News::Cursor(_, cursor)) => cursors.push(cursor),
@@ -1554,8 +1566,8 @@ mod tests {
         pages.send(Order::Navigate(tab, field, 0));
         assert!(frame(&pages));
         rest(&pages);
-        pages.send(Order::Pressed(pane, 60.0, 40.0, 0, Modifiers::default()));
-        pages.send(Order::Released(pane, 60.0, 40.0, 0, Modifiers::default()));
+        pages.send(Order::Pressed(pane, 60.0, 40.0, 0, Modifiers::default(), Instant::now()));
+        pages.send(Order::Released(pane, 60.0, 40.0, 0, Modifiers::default(), Instant::now()));
         let mut letters = Vec::new();
         for _ in 0..100 {
             // The caret blinks as well.
