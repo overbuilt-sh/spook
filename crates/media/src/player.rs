@@ -277,6 +277,8 @@ impl Player {
             (state.seeking, state.has_picture, state.has_ended) = (Some(to), false, false);
             self.shared.clock.run(false, Instant::now());
             self.shared.clock.jump(to);
+            // Nothing from elsewhere shows until there is a picture for here.
+            lock(&self.shared.shown).later.clear();
         });
     }
 
@@ -774,12 +776,14 @@ impl Seeing {
         let mut newest: Option<Arc<Picture>> = None;
         let mut shown_at = 0;
         loop {
-            let now = Instant::now();
-            let time = self.shared.clock.now(now);
             let state = lock(&self.shared.state);
             if state.is_gone || state.has_failed {
                 return;
             }
+            // Jumps change the time together with the rest, so it has to be asked
+            // while nobody else can jump.
+            let now = Instant::now();
+            let time = self.shared.clock.now(now);
             let version = state.version;
             let Some(lane) = state.pictures.as_ref().filter(|_| state.is_watched) else {
                 // Where it goes on is not known yet.
@@ -849,6 +853,10 @@ impl Seeing {
                         newest = Some(picture);
                     }
                     continue;
+                }
+                let state = lock(&self.shared.state);
+                if jumps != Some(state.jumps) {
+                    break;
                 }
                 let now = self.shared.clock.now(Instant::now());
                 let mut shown = lock(&self.shared.shown);
@@ -973,13 +981,31 @@ mod tests {
         let (player, news) = player(VP9);
         wait_for(&news, &News::Ready(Ready::Enough));
         assert!(!is_white(&player, Instant::now()));
-        for (time, white) in
-            [(1100, true), (500, false), (1180, true), (1300, false), (9000, false), (1000, true)]
-        {
+        let places = [(1100, true), (500, false), (1180, true), (1300, false), (9000, false), (1000, true)];
+        // Threads meet at another moment each time.
+        for (time, white) in places.into_iter().cycle().take(120) {
             player.seek(time * SECOND / 1000);
             wait_for(&news, &News::Seeked);
             assert_eq!(player.position(), time * SECOND / 1000);
             assert_eq!(is_white(&player, Instant::now()), white, "at {time}");
+        }
+    }
+
+    #[test]
+    fn jumps_do_not_show_what_was_to_come() {
+        let (player, news) = player(VP9);
+        wait_for(&news, &News::Ready(Ready::Enough));
+        for _ in 0..50 {
+            // It turns white soon after that, but not on the way to elsewhere.
+            player.seek(950 * SECOND / 1000);
+            wait_for(&news, &News::Seeked);
+            while lock(&player.shared.shown).later.len() < PICTURES {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            player.seek(1500 * SECOND / 1000);
+            while news.try_recv() != Ok(News::Seeked) {
+                assert!(!is_white(&player, Instant::now()));
+            }
         }
     }
 
