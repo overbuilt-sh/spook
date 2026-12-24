@@ -1,0 +1,7 @@
+/* https://svgwg.org/svg2-draft/styling.html#UAStyleSheet
+   These only apply to SVG elements. */
+
+svg { display: inline-block }
+svg, image, marker, pattern, symbol, foreignObject { overflow: hidden }
+:focus-visible { outline: 2px solid #4c9ffe }
+[hidden] { display: none }

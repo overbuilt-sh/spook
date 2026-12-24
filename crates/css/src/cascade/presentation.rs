@@ -82,7 +82,20 @@ pub fn animated(element: &Element) -> Vec<Declaration> {
 /// Reads the value that an attribute has for the property with its name.
 pub fn property(name: &str, value: &str, out: &mut Vec<Declaration>) {
     let is_plain = takes_plain_numbers(name);
-    let tokens = if is_plain { with_units(tokenize(value)) } else { tokenize(value) };
+    let mut tokens = if is_plain { with_units(tokenize(value)) } else { tokenize(value) };
+    if name == "filter" {
+        // Lengths need no units in these, unlike in style sheets.
+        let mut in_length = false;
+        for token in &mut tokens {
+            match token {
+                Token::Function(name) => {
+                    in_length = ["blur", "drop-shadow"].iter().any(|own| name.eq_ignore_ascii_case(own));
+                }
+                Token::Number(n) if in_length => *token = Token::Dimension(*n, "px".to_owned()),
+                _ => {}
+            }
+        }
+    }
     let start = out.len();
     parse_property(name, Cursor::new(&tokens), false, out);
     if is_plain && let Some(Value::Unparsed(first)) = out.get(start).map(|first| &first.value) {
@@ -133,6 +146,9 @@ pub fn attributes(element: &Element) -> Vec<Declaration> {
             "d" if tag == "path" => push(Longhand::Svg(SvgProperty::D), Value::Svg(path_attribute(value))),
             "xml:space" if value == "preserve" => {
                 parse_property("white-space", Cursor::new(&tokenize("pre")), false, &mut parsed);
+            }
+            "xml:space" => {
+                parse_property("white-space", Cursor::new(&tokenize("nowrap")), false, &mut parsed);
             }
             // What a page passes to its pictures.
             _ if name.starts_with("env(--") => {

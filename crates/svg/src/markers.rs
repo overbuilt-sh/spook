@@ -2,7 +2,7 @@
 
 use crate::matrix::{Matrix, invert, multiply, rotation, translation};
 use crate::measure::raise;
-use crate::paint::{Painter, Paints, moved, unit};
+use crate::paint::{Painter, Paints, unit};
 use crate::scene::{View, Viewport, diagonal, view_box};
 use spook_css::ComputedStyle;
 use spook_css::svg::{SvgProperty as P, leading_number};
@@ -153,16 +153,14 @@ impl Painter<'_, '_> {
         // The reference point goes onto the corner.
         let [a, _, _, d, ..] = viewport.matrix;
         let content: Matrix = [a, 0.0, 0.0, d, -reference[0] * a, -reference[1] * d];
-        let Some(back) = invert(multiply(own, content)) else { return };
-        let paints = Paints {
-            fill: paints.fill.clone().map(|brush| moved(brush, back)),
-            stroke: paints.stroke.clone().map(|brush| moved(brush, back)),
-        };
+        if invert(multiply(own, content)).is_none() {
+            return;
+        }
         let view = View { styles: scene.styles, ..view.then(own) };
         let viewport = Viewport { matrix: content, ..viewport };
         self.within(node, |painter| {
             painter.within_viewport(style, view, &viewport, |painter, view| {
-                painter.children(node, view, Some(&paints));
+                painter.children(node, view, Some(paints));
             });
         });
     }

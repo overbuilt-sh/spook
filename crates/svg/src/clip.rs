@@ -149,11 +149,13 @@ fn of_element(
         Some(Box::new(of_element(scene, node, element, area, viewport, open)))
     });
     let boxed = by_box(element, "clipPathUnits", false);
-    let mut matrix = if boxed { of_box(area()) } else { IDENTITY };
-    let viewport = if boxed { [1.0; 2] } else { viewport };
     let view = View { matrix: IDENTITY, viewport, styles: scene.styles };
-    if let Some(own) = scene.transform(node, style, view) {
-        matrix = multiply(matrix, own);
+    // Its transform is in the units around it, whatever those of its content are.
+    let mut matrix = scene.transform(node, style, view).unwrap_or(IDENTITY);
+    let mut view = view;
+    if boxed {
+        matrix = multiply(matrix, of_box(area()));
+        view.viewport = [1.0; 2];
     }
     let mut clip = Clip { parts: Vec::new(), around };
     for child in scene.document.children(node) {

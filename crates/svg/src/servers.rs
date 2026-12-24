@@ -4,7 +4,7 @@ use crate::matrix::{IDENTITY, Matrix, invert, multiply, translation};
 use crate::measure::Area;
 use crate::paint::Painter;
 use crate::scene::{Scene, View, by_box, fit, href, of_box, view_box};
-use spook_css::svg::SvgProperty as P;
+use spook_css::svg::{SvgProperty as P, leading_number};
 use spook_css::{Color, ComputedStyle};
 use spook_dom::{Element, NodeId};
 use spook_graphics::{Brush, GradientShape, ShapeGradient, ShapePattern, Spread};
@@ -71,6 +71,17 @@ impl Painter<'_, '_> {
             return None;
         }
         let chain = Chain::new(self.scene, node)?;
+        // <https://svgwg.org/svg2-draft/coords.html#ObjectBoundingBoxUnits>
+        let of_box = |name: &str, usual: bool| {
+            chain.with(name).map_or(usual, |(element, _)| by_box(element, name, usual))
+        };
+        let is_boxed = match name {
+            "pattern" => of_box("patternUnits", true) || of_box("patternContentUnits", false),
+            _ => of_box("gradientUnits", true),
+        };
+        if is_boxed && area().is_none_or(|area| area[2] <= 0.0 || area[3] <= 0.0) {
+            return None;
+        }
         if name == "pattern" {
             return Some(self.pattern(node, &chain, area, viewport));
         }
@@ -103,7 +114,7 @@ impl Painter<'_, '_> {
             return None;
         }
         let framed = chain.with("viewBox").and_then(|(element, _)| view_box(element));
-        let (matrix, viewport) = match framed {
+        let (matrix, inside) = match framed {
             Some(own) => {
                 if own[2] <= 0.0 || own[3] <= 0.0 {
                     return None;
@@ -121,7 +132,7 @@ impl Painter<'_, '_> {
             self.scene.document.children(link.0).any(|child| self.scene.document.element(child).is_some())
         });
         let content = content?.0;
-        let view = View { matrix, viewport, styles: self.scene.styles };
+        let view = View { matrix, viewport: inside, styles: self.scene.styles };
         let transform = chain.transform(viewport);
         invert(transform)?;
         let items =
@@ -135,7 +146,10 @@ fn stops(scene: &Scene, gradient: NodeId) -> Vec<(f32, Color)> {
     for child in scene.document.children(gradient) {
         let Some(element) = scene.svg(child).filter(|element| element.name == "stop") else { continue };
         let Some(style) = scene.styles.get(&child) else { continue };
-        let offset = element.shown_attr("offset").and_then(|offset| scene.parse_length(offset, style, 1.0));
+        let offset = element.shown_attr("offset").filter(|offset| {
+            leading_number(offset.trim_ascii()).is_some_and(|(_, unit)| matches!(unit, "" | "%"))
+        });
+        let offset = offset.and_then(|offset| scene.parse_length(offset, style, 1.0));
         // They never go back.
         let last = stops.last().map_or(0.0, |stop| stop.0);
         let offset = offset.unwrap_or(0.0).clamp(0.0, 1.0).max(last);
@@ -173,10 +187,11 @@ fn gradient(
             chain.length(scene, "fx", width).unwrap_or(center[0]),
             chain.length(scene, "fy", height).unwrap_or(center[1]),
         ];
-        let [start, end] = [length("fr", 0.0, basis), length("r", 0.5, basis)];
-        if start < 0.0 || end < 0.0 {
-            return None;
-        }
+        // Negative ones are as good as none.
+        let radius = |name: &str, usual: f32| {
+            chain.length(scene, name, basis).filter(|radius| *radius >= 0.0).unwrap_or(usual * basis)
+        };
+        let [start, end] = [radius("fr", 0.0), radius("r", 0.5)];
         GradientShape::Radial(focus, start, center, end)
     };
     let own = chain.transform([width, height]);

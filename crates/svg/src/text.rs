@@ -4,10 +4,10 @@ use crate::matrix::{IDENTITY, Matrix, multiply, place, rotation, transform_path,
 use crate::measure::{Area, Track, transform_area};
 use crate::paint::{MAX_DEPTH, Painter, Paints, Part, order, stroke_shape};
 use crate::path::parse_path;
-use crate::scene::{Scene, View, href};
+use crate::scene::{Scene, View, href, is_wanted};
 use crate::shapes;
 use spook_css::inline::{Baseline, Shift};
-use spook_css::svg::SvgProperty as P;
+use spook_css::svg::{SvgProperty as P, numbers};
 use spook_css::writing::WritingMode;
 use spook_css::{ComputedStyle, Display, StyleMap, UnicodeBidi};
 use spook_dom::{Element, NodeId};
@@ -229,14 +229,23 @@ impl Reader<'_, '_> {
             self.lines.push(line);
             path = Some(self.lines.len() - 1);
         }
-        let shift = shift + raised(style);
+        // Lines and their direction are those of the whole text.
+        let first = self.sources.first().map(|first| first.style.writing);
+        let shift = if first.is_some() { shift + raised(style) } else { 0.0 };
+        let mut own = style.clone();
+        if let Some(writing) = first.filter(|writing| *writing != own.writing) {
+            Rc::make_mut(&mut own).writing = writing;
+        }
         let source = self.sources.len();
-        self.sources.push(Source { node, style: style.clone(), path, shift });
+        self.sources.push(Source { node, style: own, path, shift });
         for child in scene.document.children(node) {
             if let Some(text) = scene.document.text(child) {
                 self.text(child, text, style, source);
-            } else if scene.svg(child).is_some_and(|e| matches!(e.name.as_str(), "tspan" | "a" | "textPath"))
-                && self.depth < MAX_DEPTH
+            } else if scene.svg(child).is_some_and(|inner| match inner.name.as_str() {
+                "tspan" | "a" => is_wanted(inner),
+                "textPath" => path.is_none() && element.name != "tspan" && is_wanted(inner),
+                _ => false,
+            }) && self.depth < MAX_DEPTH
             {
                 self.depth += 1;
                 self.element(child, path, shift);
@@ -291,6 +300,7 @@ impl Reader<'_, '_> {
     /// Reads the lists of positions of an element. Those of elements inside
     /// of it are there already, and win.
     fn positions(&mut self, element: &Element, style: &ComputedStyle, start: usize) {
+        let vertical = self.sources.first().is_some_and(|first| turn(&first.style) != 0.0);
         if element.name == "a" || element.name == "textPath" {
             return;
         }
@@ -302,11 +312,17 @@ impl Reader<'_, '_> {
             parts.map_while(|part| scene.parse_length(part, style, basis)).collect()
         };
         let letters = &mut self.letters[start..];
+        // On a path only the place along the line counts.
+        let is_on_path = |letter: &Letter| self.sources[letter.source].path.is_some();
         for (letter, x) in letters.iter_mut().zip(list("x", width)) {
-            letter.x.get_or_insert(x);
+            if !is_on_path(letter) || !vertical {
+                letter.x.get_or_insert(x);
+            }
         }
         for (letter, y) in letters.iter_mut().zip(list("y", height)) {
-            letter.y.get_or_insert(y);
+            if !is_on_path(letter) || vertical {
+                letter.y.get_or_insert(y);
+            }
         }
         for (letter, dx) in letters.iter_mut().zip(list("dx", width)) {
             letter.dx = if letter.dx == 0.0 { dx } else { letter.dx };
@@ -314,7 +330,7 @@ impl Reader<'_, '_> {
         for (letter, dy) in letters.iter_mut().zip(list("dy", height)) {
             letter.dy = if letter.dy == 0.0 { dy } else { letter.dy };
         }
-        let turns = list("rotate", 0.0);
+        let turns = element.shown_attr("rotate").and_then(numbers).unwrap_or_default();
         if let Some(last) = turns.last() {
             for (index, letter) in letters.iter_mut().enumerate() {
                 letter.rotate.get_or_insert(*turns.get(index).unwrap_or(last));
@@ -665,21 +681,33 @@ impl Reader<'_, '_> {
 
     /// Applies `textLength`. `order` is that of the pieces from left to right.
     fn fit(&self, pieces: &mut [Piece], order: &[usize]) {
-        for Fitted { letters, length, stretches } in &self.fitted {
+        for (index, Fitted { letters, length, stretches }) in self.fitted.iter().enumerate() {
             let inside: Vec<usize> =
                 order.iter().copied().filter(|n| letters.contains(&pieces[*n].letters.start)).collect();
             let gaps: f32 = letters.clone().skip(1).map(|index| self.letters[index].dx).sum::<f32>()
                 + inside.iter().skip(1).map(|n| pieces[*n].gap).sum::<f32>();
             let width: f32 = inside.iter().map(|n| pieces[*n].length()).sum();
-            if inside.len() < 2 && !stretches || width <= 0.0 {
+            // What has a length of its own is moved as a whole.
+            let is_within = |other: &Fitted, n: usize| other.letters.contains(&pieces[n].letters.start);
+            let inner = &self.fitted[..index];
+            let units: Vec<usize> = (0..inside.len())
+                .filter(|at| {
+                    let is_joined = |other: &Fitted| {
+                        is_within(other, inside[*at]) && *at > 0 && is_within(other, inside[at - 1])
+                    };
+                    !inner.iter().any(|other| other.letters.start >= letters.start && is_joined(other))
+                })
+                .map(|at| inside[at])
+                .collect();
+            if units.len() < 2 && !stretches || width <= 0.0 {
                 continue;
             }
             if *stretches {
                 let scale = ((length - gaps) / width).max(0.0);
                 inside.iter().for_each(|n| pieces[*n].matrix[0] *= scale);
             } else {
-                let each = (length - width - gaps) / (inside.len() - 1) as f32;
-                inside.iter().skip(1).for_each(|n| pieces[*n].gap += each);
+                let each = (length - width - gaps) / (units.len() - 1) as f32;
+                units.iter().skip(1).for_each(|n| pieces[*n].gap += each);
             }
         }
     }
@@ -706,7 +734,11 @@ impl Reader<'_, '_> {
             at = [self.letters[start].x.unwrap_or(at[0]), self.letters[start].y.unwrap_or(at[1])];
             // Where each would be if nothing moved it.
             let line = pieces[chunk.start].line;
-            let mut along = 0.0;
+            let first = &self.letters[start];
+            let is_set = if line == 0.0 { first.x.is_some() } else { first.y.is_some() };
+            // What `textLength` adds before it does not move it then.
+            let mut along = if is_set { -pieces[order[chunk.start]].gap } else { 0.0 };
+            let from = place(rotation(-line), [first.dx, first.dy])[0];
             for index in &order[chunk.clone()] {
                 along += pieces[*index].gap;
                 pieces[*index].along = along;
@@ -738,7 +770,7 @@ impl Reader<'_, '_> {
             }
             let [x, y] = place(rotation(line), [along, 0.0]);
             at = [at[0] + moved[0] + x, at[1] + moved[1] + y];
-            anchor(&mut pieces[chunk.clone()], line);
+            anchor(&mut pieces[chunk.clone()], line, from);
         }
         for (index, piece) in pieces.iter_mut().enumerate() {
             let Some(line) = self.source(piece.letters.start).path else { continue };
@@ -771,17 +803,18 @@ fn part(shaped: &ShapedText, origins: &[Cluster], text: Range<usize>, [left, rig
     ShapedText { width: right - left, runs: runs.collect(), ..ShapedText::default() }
 }
 
-/// Moves text that starts together to the place it has around its start.
-fn anchor(pieces: &mut [Piece], line: f32) {
+/// Moves text that starts together to the place it has around its start, which
+/// is this far along the line.
+fn anchor(pieces: &mut [Piece], line: f32, from: f32) {
     let Some(style) = pieces.first().map(|first| first.style.clone()) else { return };
     let share = match (style.svg.word(P::TextAnchor), style.rtl) {
         ("middle", _) => 0.5,
         ("end", false) | ("start", true) => 1.0,
-        _ => return,
+        _ => 0.0,
     };
     let ends = pieces.iter().flat_map(|piece| [piece.along, piece.along + piece.length()]);
     let (min, max) = ends.fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), x| (min.min(x), max.max(x)));
-    let [x, y] = place(rotation(line), [(max - min) * share, 0.0]);
+    let [x, y] = place(rotation(line), [min + (max - min) * share - from, 0.0]);
     for piece in pieces {
         piece.matrix[4] -= x;
         piece.matrix[5] -= y;
@@ -796,12 +829,12 @@ impl Painter<'_, '_> {
         let area = || layout.bounds(node);
         for piece in layout.pieces.iter().filter(|piece| piece.style.visible) {
             let style = &piece.style;
-            let fill = self.brush(piece.node, style, P::Fill, &area, view.viewport, paints);
-            let stroke = self.brush(piece.node, style, P::Stroke, &area, view.viewport, paints);
+            let fill = self.brush(piece.node, style, P::Fill, &area, view, paints);
+            let stroke = self.brush(piece.node, style, P::Stroke, &area, view, paints);
             let element = scene.svg(piece.node);
             let shape = element.and_then(|e| stroke_shape(scene, e, style, view.viewport, || 1.0));
             let stroke = stroke.zip(shape);
-            let decorations = decorations(piece);
+            let decorations = decorations(scene, piece, view.styles);
             for shadow in style.text_shadows.iter().flat_map(|list| list.iter()).rev() {
                 let [x, y] = shadow.offset;
                 let matrix = multiply(multiply(view.matrix, translation(x, y)), piece.matrix);
@@ -815,8 +848,8 @@ impl Painter<'_, '_> {
                 });
                 self.out.push(DisplayItem::Pop);
             }
-            for (_, path) in decorations.iter().filter(|(through, _)| !through) {
-                self.fill(path, false, fill.clone(), view.matrix);
+            for line in decorations.iter().filter(|line| !line.goes_through) {
+                self.decoration(line, &area, view, paints);
             }
             let is_plain = matches!(fill, Some(Brush::Color(_)));
             let needs_path = stroke.is_some() || fill.is_some() && !is_plain;
@@ -846,23 +879,67 @@ impl Painter<'_, '_> {
                     _ => {}
                 }
             }
-            for (_, path) in decorations.iter().filter(|(through, _)| *through) {
-                self.fill(path, false, fill.clone(), view.matrix);
+            for line in decorations.iter().filter(|line| line.goes_through) {
+                self.decoration(line, &area, view, paints);
+            }
+        }
+    }
+
+    /// Draws a line at a piece of text with the paints of the element that has
+    /// it: <https://svgwg.org/svg2-draft/text.html#TextDecorationProperties>
+    fn decoration(
+        &mut self,
+        line: &Decoration,
+        area: &dyn Fn() -> Option<Area>,
+        view: View,
+        paints: Option<&Paints>,
+    ) {
+        let Decoration { node, style, path, .. } = line;
+        let fill = self.brush(*node, style, P::Fill, area, view, paints);
+        let stroke = self.brush(*node, style, P::Stroke, area, view, paints);
+        let element = self.scene.svg(*node);
+        let shape = element.and_then(|e| stroke_shape(self.scene, e, style, view.viewport, || 1.0));
+        for part in order(style) {
+            match part {
+                Part::Fill => self.fill(path, false, fill.clone(), view.matrix),
+                Part::Stroke => {
+                    if let Some((brush, shape)) = stroke.clone().zip(shape.clone()) {
+                        self.stroke(style, path, brush, shape, view.matrix);
+                    }
+                }
+                Part::Markers => {}
             }
         }
     }
 }
 
-/// The lines on a piece of text, and whether they go through it.
-fn decorations(piece: &Piece) -> Vec<(bool, Arc<[OutlineCommand]>)> {
+/// A line at a piece of text.
+struct Decoration {
+    /// The element that has it.
+    node: NodeId,
+    style: Rc<ComputedStyle>,
+    goes_through: bool,
+    path: Arc<[OutlineCommand]>,
+}
+
+fn decorations(scene: &Scene, piece: &Piece, styles: &StyleMap) -> Vec<Decoration> {
     let mut found = Vec::new();
     let [offset, thickness] = piece.metrics.underline;
-    let mut line = |through: bool, y: f32| {
-        let area = [0.0, y, piece.width, thickness.max(piece.style.font_size / 20.0)];
-        let path = crate::path::rounded(area, [[0.0; 2]; 4]);
-        found.push((through, transform_path(piece.matrix, &path).into()));
-    };
-    for decoration in piece.style.decorations.iter().flat_map(|list| list.iter()) {
+    let own = piece.style.decorations.iter().flat_map(|list| list.iter());
+    for (index, decoration) in own.enumerate() {
+        // The outermost element that already has this many.
+        let around = std::iter::once(piece.node).chain(scene.document.ancestors(piece.node));
+        let around = around.map_while(|node| {
+            let style = scene.svg(node).and_then(|_| styles.get(&node))?;
+            style.decorations.as_ref().is_some_and(|list| list.len() > index).then_some((node, style))
+        });
+        let (node, style) = around.last().unwrap_or((piece.node, &piece.style));
+        let mut line = |goes_through: bool, y: f32| {
+            let area = [0.0, y, piece.width, thickness.max(piece.style.font_size / 20.0)];
+            let path = crate::path::rounded(area, [[0.0; 2]; 4]);
+            let path = transform_path(piece.matrix, &path).into();
+            found.push(Decoration { node, style: style.clone(), goes_through, path });
+        };
         if decoration.lines.under {
             line(false, offset);
         }
@@ -870,7 +947,7 @@ fn decorations(piece: &Piece) -> Vec<(bool, Arc<[OutlineCommand]>)> {
             line(false, -piece.metrics.ascent);
         }
         if decoration.lines.through {
-            line(true, -piece.metrics.x_height / 2.0);
+            line(true, (-piece.metrics.x_height - thickness) / 2.0);
         }
     }
     found

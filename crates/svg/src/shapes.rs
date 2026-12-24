@@ -120,6 +120,7 @@ impl Scene<'_> {
     /// distances along it.
     pub fn stretch_of(&self, element: &Element, length: impl Fn() -> f32) -> f32 {
         let named = element.shown_attr("pathLength").and_then(|value| value.trim().parse::<f32>().ok());
-        named.filter(|named| *named > 0.0).map_or(1.0, |named| length() / named)
+        // Nothing is as long as all of a path without a length.
+        named.filter(|named| *named >= 0.0).map_or(1.0, |named| length() / named.max(1e-6))
     }
 }

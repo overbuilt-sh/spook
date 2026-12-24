@@ -45,16 +45,23 @@ fn between(from: Vector, to: Vector) -> Vector {
     unit([to[0] - from[0], to[1] - from[1], to[2] - from[2]])
 }
 
+/// How many pixels a unit towards the eye is.
+fn depth(t: Transform) -> f32 {
+    ((t.sx * t.sx + t.sy * t.sy) / 2.0).sqrt()
+}
+
 impl Surface {
     pub(super) fn apply(&self, input: &Picture, area: Area, transform: Transform, linear: bool) -> Picture {
         let mut out = Picture::empty([input.width, input.height], linear);
         let Some(light) = self.light else { return out };
         let light = light.transform(transform);
+        // The surface is as steep in any resolution.
+        let surface = Self { scale: self.scale * depth(transform), ..*self };
         let [red, green, blue, _] = color(Color { a: 255, ..self.color }, linear);
         for y in area.top..area.bottom {
             for x in area.left..area.right {
-                let normal = self.normal(input, area, x, y);
-                let height = self.scale * input.pixels[y * input.width + x][3];
+                let normal = surface.normal(input, area, x, y);
+                let height = surface.scale * input.pixels[y * input.width + x][3];
                 let (direction, share) = light.at([x as f32 + 0.5, y as f32 + 0.5, height]);
                 let strength = match self.shine {
                     None => self.constant * dot(normal, direction).max(0.0),
@@ -92,7 +99,8 @@ impl Surface {
         };
         let steps = |start: bool, end: bool| [if start { 0 } else { -1 }, if end { 0 } else { 1 }];
         let slope = |weights: [f32; 3], [from, to]: [isize; 2], value: &dyn Fn(isize, isize) -> f32| {
-            let total: f32 = weights.iter().sum::<f32>() * (to - from) as f32;
+            // The formulas have half of the distance between the two.
+            let total: f32 = weights.iter().sum::<f32>() * (to - from) as f32 / 2.0;
             let lines = weights.iter().zip(-1..);
             let sum: f32 = lines.map(|(weight, line)| weight * (value(to, line) - value(from, line))).sum();
             if total > 0.0 { sum / total } else { 0.0 }
@@ -106,7 +114,7 @@ impl Surface {
 impl Light {
     /// The same light among pixels.
     fn transform(self, t: Transform) -> Self {
-        let depth = ((t.sx * t.sx + t.sy * t.sy) / 2.0).sqrt();
+        let depth = depth(t);
         let place = |[x, y, z]: Vector| [x * t.sx + t.tx, y * t.sy + t.ty, z * depth];
         match self {
             Self::Distant(direction) => Self::Distant(direction),

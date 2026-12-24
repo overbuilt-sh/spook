@@ -170,6 +170,8 @@ pub fn ellipse([cx, cy]: Point, [rx, ry]: Point) -> Vec<OutlineCommand> {
 /// A rectangle with rounded corners, clockwise from the top left.
 pub fn rounded([x, y, width, height]: [f32; 4], radii: [Point; 4]) -> Vec<OutlineCommand> {
     let (right, bottom) = (x + width, y + height);
+    // A corner is square unless both of its radii are positive.
+    let radii = radii.map(|radii| if radii[0] > 0.0 && radii[1] > 0.0 { radii } else { [0.0; 2] });
     let [top_left, top_right, bottom_right, bottom_left] = radii;
     let mut out = vec![OutlineCommand::Move([x + top_left[0], y])];
     let corners = [
@@ -180,7 +182,7 @@ pub fn rounded([x, y, width, height]: [f32; 4], radii: [Point; 4]) -> Vec<Outlin
     ];
     for (from, to, radii) in corners {
         out.push(OutlineCommand::Line(from));
-        if radii[0] > 0.0 && radii[1] > 0.0 {
+        if radii[0] > 0.0 {
             arc(from, to, radii, 0.0, false, true, &mut out);
         }
     }

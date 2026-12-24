@@ -14,6 +14,7 @@ use spook_css::{BorderStyle, Color, ComputedStyle, Display, Outline, Overflow, S
 use spook_dom::{Element, NodeId};
 use spook_graphics::{Brush, DisplayItem, LineCap, LineJoin, MaskLayer, Stroke, StrokeShape};
 use spook_text::OutlineCommand;
+use std::cell::OnceCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -25,12 +26,17 @@ const MAX_OPEN: usize = 32;
 /// How deeply they can be nested, as each level needs some of the stack.
 pub const MAX_DEPTH: usize = 256;
 
-/// What `context-fill` and `context-stroke` stand for, in the units of the
-/// element that uses them.
-#[derive(Clone)]
-pub struct Paints {
-    pub fill: Option<Brush>,
-    pub stroke: Option<Brush>,
+/// The element that `context-fill` and `context-stroke` take their paints from:
+/// the shape that a marker is on, or the `<use>` element.
+pub struct Paints<'p> {
+    pub node: NodeId,
+    pub style: &'p ComputedStyle,
+    pub view: View<'p>,
+    /// Its box, for paints that go by it.
+    pub area: &'p dyn Fn() -> Option<Area>,
+    pub outer: Option<&'p Paints<'p>>,
+    /// Those that were needed so far, in the units of the element.
+    pub found: [OnceCell<Option<Brush>>; 2],
 }
 
 /// Draws what is in an `<svg>` element into `area`, which is in the units
@@ -372,15 +378,22 @@ impl<'a, 's> Painter<'a, 's> {
             "use" => {
                 let own = self.scene;
                 own.instance(node, element, style, view.viewport, |scene, shown| {
+                    let area = || own.bounds(node, view, false);
+                    let paints =
+                        Paints { node, style, view, area: &area, outer: paints, found: Default::default() };
                     let view = View { styles: &shown.styles, ..view.then(shown.matrix) };
                     if std::ptr::eq(scene.document, own.document) {
                         self.within(shown.node, |painter| {
-                            painter.element(shown.node, view, paints, Some(shown.size));
+                            painter.element(shown.node, view, Some(&paints), Some(shown.size));
                         });
                         return;
                     }
+                    // Addresses in them are from this document.
+                    paints.found.iter().zip([P::Fill, P::Stroke]).for_each(|(found, property)| {
+                        _ = found.set(self.paint(node, style, property, &area, paints.view, paints.outer));
+                    });
                     let mut painter = Painter { left: self.left, depth: self.depth, ..Painter::new(scene) };
-                    painter.element(shown.node, view, paints, Some(shown.size));
+                    painter.element(shown.node, view, Some(&paints), Some(shown.size));
                     self.left = painter.left;
                     self.out.append(&mut painter.out);
                 });
@@ -489,22 +502,23 @@ impl<'a, 's> Painter<'a, 's> {
         let area = || crate::bounds(&path);
         let track = || Track::new(&path).length();
         let mut brush = |property| {
-            style.visible.then(|| self.brush(node, style, property, &area, view.viewport, paints)).flatten()
+            style.visible.then(|| self.brush(node, style, property, &area, view, paints)).flatten()
         };
         let (fill, stroke) = (brush(P::Fill), brush(P::Stroke));
         let stroke = stroke.zip(stroke_shape(self.scene, element, style, view.viewport, track));
         let even_odd = style.svg.word(P::FillRule) == "evenodd";
         let has_markers = P::MARKERS.iter().any(|marker| style.svg.url(*marker).is_some());
-        let own = Paints { fill, stroke: stroke.as_ref().map(|(brush, _)| brush.clone()) };
         for part in order(style) {
             match part {
-                Part::Fill => self.fill(&path, even_odd, own.fill.clone(), view.matrix),
+                Part::Fill => self.fill(&path, even_odd, fill.clone(), view.matrix),
                 Part::Stroke => {
                     if let Some((brush, shape)) = stroke.clone() {
                         self.stroke(style, &path, brush, shape, view.matrix);
                     }
                 }
                 Part::Markers if has_markers && style.visible => {
+                    let found = Default::default();
+                    let own = Paints { node, style, view, area: &area, outer: paints, found };
                     self.markers(node, element, style, &path, view, &own);
                 }
                 Part::Markers => {}
@@ -561,30 +575,52 @@ impl<'a, 's> Painter<'a, 's> {
         style: &ComputedStyle,
         property: P,
         area: &dyn Fn() -> Option<Area>,
-        viewport: [f32; 2],
+        view: View,
         paints: Option<&Paints>,
     ) -> Option<Brush> {
         let opacity = if property == P::Fill { P::FillOpacity } else { P::StrokeOpacity };
         let opacity = style.svg.number(opacity).unwrap_or(1.0);
-        let plain = |color: &SvgColor| match color {
-            SvgColor::ContextFill => paints?.fill.clone(),
-            SvgColor::ContextStroke => paints?.stroke.clone(),
+        let brush = self.paint(node, style, property, area, view, paints)?;
+        (opacity > 0.0).then(|| faded(brush, opacity))
+    }
+
+    /// The same without `fill-opacity` or `stroke-opacity`.
+    fn paint(
+        &mut self,
+        node: NodeId,
+        style: &ComputedStyle,
+        property: P,
+        area: &dyn Fn() -> Option<Area>,
+        view: View,
+        paints: Option<&Paints>,
+    ) -> Option<Brush> {
+        let plain = |painter: &mut Self, color: &SvgColor| match color {
+            SvgColor::ContextFill => painter.context(paints?, P::Fill, view.matrix),
+            SvgColor::ContextStroke => painter.context(paints?, P::Stroke, view.matrix),
             color => color.resolve(style.color).map(Brush::Color),
         };
-        let brush = match style.svg.get(property) {
-            None if property == P::Fill => Brush::Color(Color::BLACK),
-            None => return None,
-            Some(SvgValue::Color(color)) => plain(color)?,
-            Some(SvgValue::Server(address, other)) => {
-                if let Some(brush) = self.server(node, address, area, viewport) {
-                    brush?
-                } else {
-                    plain(other.as_ref()?)?
-                }
-            }
-            Some(_) => return None,
-        };
-        (opacity > 0.0).then(|| faded(brush, opacity))
+        match style.svg.get(property) {
+            None => (property == P::Fill).then_some(Brush::Color(Color::BLACK)),
+            Some(SvgValue::Color(color)) => plain(self, color),
+            Some(SvgValue::Server(address, other)) => match self.server(node, address, area, view.viewport) {
+                Some(brush) => brush,
+                None => plain(self, other.as_ref()?),
+            },
+            Some(_) => None,
+        }
+    }
+
+    /// A paint of the element around, in the units of `matrix`.
+    fn context(&mut self, paints: &Paints, property: P, matrix: Matrix) -> Option<Brush> {
+        let Paints { node, style, view, area, outer, found } = paints;
+        let found = &found[usize::from(property == P::Stroke)];
+        if found.get().is_none() {
+            _ = found.set(self.paint(*node, style, property, area, *view, *outer));
+        }
+        Some(match found.get()?.clone()? {
+            Brush::Color(color) => Brush::Color(color),
+            brush => moved(brush, multiply(invert(matrix)?, view.matrix)),
+        })
     }
 }
 

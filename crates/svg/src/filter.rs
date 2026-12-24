@@ -473,7 +473,8 @@ fn convolution(element: &Element) -> Option<Convolution> {
     }
     let one = |name: &str| list(name).and_then(|list| list.first().copied());
     let sum: f32 = kernel.iter().sum();
-    let usual = if sum == 0.0 { 1.0 } else { sum };
+    // Numbers like 0.1 do not quite add up.
+    let usual = if sum.abs() < 1e-6 { 1.0 } else { sum };
     let target = |name: &str, size: usize| match one(name) {
         None => Some(size / 2),
         Some(at) => whole(at).filter(|at| *at < size),

@@ -390,3 +390,53 @@ fn references_stay_in_their_shadow_tree() {
     assert_eq!([10, 30, 50, 70].map(|x| drawing.at(x, 20)), [lime, lime, blue, blue]);
     assert_eq!([10, 30, 50, 70].map(|x| drawing.at(x, 60)), [lime, white, blue, white]);
 }
+
+#[test]
+fn used_elements_take_the_paints_of_their_user() {
+    let drawing = draw(
+        "",
+        "<defs><linearGradient id=g><stop offset=.5 stop-color=lime /><stop offset=.5 stop-color=blue />\
+         </linearGradient><g id=a fill=context-fill><rect width=40 height=40 />\
+         <rect width=40 height=40 transform='translate(40 0)'/></g>\
+         <use id=b href=#a fill=context-stroke /></defs>\
+         <use href=#a fill='url(#g)'/><use href=#b x=100 stroke=red />",
+    );
+    let (lime, blue, red) = ([0, 255, 0], [0, 0, 255], [255, 0, 0]);
+    assert_eq!([10, 30, 50, 70, 110, 170].map(|x| drawing.at(x, 20)), [lime, lime, blue, blue, red, red]);
+}
+
+#[test]
+fn text_follows_the_rules_of_its_elements() {
+    // Each of these makes one part lime.
+    let drawing = draw(
+        "",
+        "<g fill=red><rect width=40 height=100 /><rect x=40 width=40 height=100 /><rect x=80 width=40 height=100 />\
+         <rect x=120 width=40 height=100 /><rect x=160 width=40 height=100 /></g>\
+         <text id=a x=100 dx='0 -60' y=20>ABC</text>\
+         <text id=b x=50 y=50 rotate=5mm baseline-shift=super><tspan writing-mode=tb>AB</tspan></text>\
+         <text id=c textLength=500 y=50><tspan x=20 textLength=50>AB</tspan><tspan x=20>C</tspan></text>\
+         <text id=d x=9><tspan systemLanguage=xx>no</tspan></text>\
+         <text id=e xml:space=preserve>A<tspan xml:space=default>  B  C</tspan></text>\
+         <script>const get = id => document.getElementById(id), near = (a, b) => Math.abs(a - b) < .1;\
+         const start = (id, n) => get(id).getStartPositionOfChar(n);\
+         [near(start('a', 1).x, 100), near(start('b', 1).y, 50) && get('b').getRotationOfChar(0) == 0,\
+          near(start('c', 2).x, 20) && near(get('c').getEndPositionOfChar(1).x, 70),\
+          get('d').getNumberOfChars() == 0, get('e').getNumberOfChars() == 5].forEach((good, index) => {\
+            if (good) document.querySelectorAll('rect')[index].setAttribute('fill', 'lime');\
+         })</script>",
+    );
+    assert_eq!([20, 60, 100, 140, 180].map(|x| drawing.at(x, 90)), [[0, 255, 0]; 5]);
+}
+
+#[test]
+fn units_of_clips_and_shorthands_for_filters() {
+    let drawing = draw(
+        "",
+        "<clipPath id=c clipPathUnits=objectBoundingBox transform='translate(20)'>\
+         <rect width=.5 height=1 /></clipPath><rect width=80 height=40 clip-path='url(#c)'/>\
+         <rect x=100 width=20 height=20 filter='drop-shadow(40 0 lime)'/>",
+    );
+    let (black, white) = ([0; 3], [255; 3]);
+    assert_eq!([10, 30, 50, 70].map(|x| drawing.at(x, 20)), [white, black, black, white]);
+    assert_eq!(drawing.at(150, 10), [0, 255, 0]);
+}

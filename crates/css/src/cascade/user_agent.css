@@ -69,9 +69,9 @@ menu, ol, ul, li, input, select, button, optgroup, option, textarea, details, su
 }
 bdo, bdo[dir="ltr" i], bdo[dir="rtl" i] { unicode-bidi: isolate-override }
 input[dir="auto" i], textarea[dir="auto" i], pre[dir="auto" i] { unicode-bidi: plaintext }
-svg, img, iframe, object, embed, video, canvas { display: inline-block }
+img, iframe, object, embed, video, canvas { display: inline-block }
 iframe { border: 2px inset }
-video, svg, image, marker, pattern, symbol, foreignObject { overflow: hidden }
+video { overflow: hidden }
 nobr { white-space: nowrap }
 hr { border: 1px solid gray; margin-block: .5em; color: gray }
 

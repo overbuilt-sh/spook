@@ -139,6 +139,8 @@ pub struct StyleEngine {
     user_agent: Scope,
     /// Our own rules for MathML, which others need not look at.
     mathml: Scope,
+    /// The same for SVG.
+    svg: Scope,
     /// More of them for HTML in quirks mode.
     quirks: Scope,
     page: Scope,
@@ -291,6 +293,7 @@ impl StyleEngine {
             rules: Vec::new(),
             user_agent: Scope::default(),
             mathml: Scope::default(),
+            svg: Scope::default(),
             quirks: Scope::default(),
             page: Scope::default(),
             blocks: Vec::new(),
@@ -314,10 +317,12 @@ impl StyleEngine {
         thread_local! {
             static OWN: Rc<Stylesheet> = parse_stylesheet(include_str!("user_agent.css")).into();
             static MATHML: Rc<Stylesheet> = parse_stylesheet(include_str!("mathml.css")).into();
+            static SVG: Rc<Stylesheet> = parse_stylesheet(include_str!("svg.css")).into();
             static QUIRKS: Rc<Stylesheet> = parse_stylesheet(include_str!("quirks.css")).into();
         }
         engine.user_agent = engine.own(OWN.with(Rc::clone));
         engine.mathml = engine.own(MATHML.with(Rc::clone));
+        engine.svg = engine.own(SVG.with(Rc::clone));
         engine.quirks = engine.own(QUIRKS.with(Rc::clone));
         for rule in &engine.rules {
             engine.dependencies.add(&engine.names, &rule.selector);
@@ -467,10 +472,13 @@ impl StyleEngine {
                 }
             });
         };
-        let is_math = element.namespace == Namespace::MathMl;
-        let own = if is_math { &self.mathml } else { &self.user_agent };
+        let own = match element.namespace {
+            Namespace::MathMl => &self.mathml,
+            Namespace::Svg => &self.svg,
+            _ => &self.user_agent,
+        };
         look(Looks { scope: own, host: None, depth: 0 });
-        if !is_math && document.kind(id).mode == Mode::Quirks {
+        if std::ptr::eq(own, &self.user_agent) && document.kind(id).mode == Mode::Quirks {
             look(Looks { scope: &self.quirks, host: None, depth: 0 });
         }
         if self.trees.is_empty() && !document.has_shadow_roots() {
