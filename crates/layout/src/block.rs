@@ -4,7 +4,7 @@ use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
 use crate::breaks::{Breaking, Groups, LineSpan, room_for_repeats};
 use crate::clamp::Clamp;
 use crate::columns::{Strips, columns_of};
-use crate::floats::Flow;
+use crate::floats::{Flow, Seen};
 use crate::fragment::Scrolling;
 use crate::inline::Extent;
 use crate::math::{Metrics, Stretch};
@@ -158,8 +158,10 @@ struct Kept {
     room: f32,
     retries: u32,
     trims: [bool; 2],
-    /// How far up it looked for floats, from the top of the box. It found none.
-    asked: f32,
+    /// How far up it looked for floats, from the top of the box.
+    asked: f64,
+    /// Those that it found there, and its own.
+    floats: Option<Box<Seen>>,
     laid: LaidOut,
 }
 
@@ -268,16 +270,20 @@ impl Layout<'_> {
             return self.block_anew(node, space, trims, outer);
         }
         if let Some(index) = self.kept(node, &space, trims, outer.as_deref()) {
-            return node.cache.laid.borrow()[index].laid.clone();
+            let kept = &node.cache.laid.borrow()[index];
+            if let (Some(flow), Some(floats)) = (outer, &kept.floats) {
+                flow.add(floats);
+            }
+            return kept.laid.clone();
         }
-        let before = outer.as_ref().map(|flow| flow.watch());
+        let before = outer.as_mut().map(|flow| flow.watch());
         let laid = self.block_anew(node, space, trims, outer.as_deref_mut());
         let asked = match outer.zip(before) {
-            Some((flow, before)) => flow.found_none(before),
-            None => Some(f32::INFINITY),
+            Some((flow, before)) => flow.finish(before),
+            None => Some((f64::INFINITY, None)),
         };
-        if let Some(asked) = asked {
-            self.keep(node, &space, trims, asked, &laid);
+        if let Some(floats) = asked {
+            self.keep(node, &space, trims, floats, &laid);
         }
         laid
     }
@@ -290,18 +296,28 @@ impl Layout<'_> {
         kept.iter().position(|kept| {
             kept.space == *space
                 && (kept.room, kept.retries, kept.trims) == (room, retries, trims)
-                && flow.is_none_or(|flow| flow.is_clear(kept.asked))
+                && match flow {
+                    Some(flow) => flow.is_same(kept.asked, kept.floats.as_deref()),
+                    None => kept.floats.is_none(),
+                }
         })
     }
 
     #[inline(never)]
-    fn keep(&self, node: &BoxNode, space: &Space, trims: [bool; 2], asked: f32, laid: &LaidOut) {
+    fn keep(
+        &self,
+        node: &BoxNode,
+        space: &Space,
+        trims: [bool; 2],
+        (asked, floats): (f64, Option<Box<Seen>>),
+        laid: &LaidOut,
+    ) {
         let mut kept = node.cache.laid.borrow_mut();
         if kept.len() == MAX_KEPT {
             kept.remove(0);
         }
         let (room, retries) = (self.room.get(), self.retries.get());
-        kept.push(Kept { space: *space, room, retries, trims, asked, laid: laid.clone() });
+        kept.push(Kept { space: *space, room, retries, trims, asked, floats, laid: laid.clone() });
     }
 
     #[inline(never)]

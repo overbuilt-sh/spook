@@ -41,6 +41,8 @@ fn attribute(random: &mut Random) -> (&'static str, String) {
         "part",
         "type",
         "width",
+        "reversed",
+        "start",
         "exportparts",
         "value",
         "contenteditable",
@@ -62,7 +64,7 @@ fn attribute(random: &mut Random) -> (&'static str, String) {
         "lang" => random.pick(&["ar", "en"]).into(),
         "type" => random.pick(&["checkbox", "text", "tel"]).into(),
         "part" | "exportparts" => "p".into(),
-        "width" => "20".into(),
+        "width" | "start" => "20".into(),
         "stretchy" | "displaystyle" => random.pick(&["true", "false"]).into(),
         "viewBox" => random.pick(&["0 0 10 8", "0 0 50 10"]).into(),
         _ => random.pick(&["v", "w", ""]).into(),
@@ -96,7 +98,7 @@ fn term(document: &mut Document, random: &mut Random, depth: usize) -> NodeId {
 pub fn element(document: &mut Document, random: &mut Random) -> NodeId {
     let name = random.pick(&[
         "p", "div", "span", "input", "fieldset", "slot", "x-a", "x-a", "textarea", "bdi", "select", "option",
-        "option", "svg", "svg", "legend", "details", "summary", "br", "math", "math",
+        "option", "svg", "svg", "legend", "details", "summary", "br", "math", "math", "ol", "li", "li",
     ]);
     let attributes = (0..random.below(3)).map(|_| attribute(random));
     let mut attributes: Vec<Attribute> =

@@ -556,6 +556,10 @@ fn floats_stack_and_wrap() {
     assert_eq!(boxes(css, html, "t")[0], [0.0, 20.0, 80.0, 20.0]);
     assert_eq!(texts(css, html).last().unwrap()[..2], [150.0, 0.0]);
     assert_eq!(boxes("i{float:left} b{float:left}", "<b id=t>aa<i>bbb</i></b>", "t")[0][2], 50.0);
+    // Rows start where those above end, whatever that is rounded to.
+    let css = "div{width:8.7em;font-size:16px} i{float:left;width:.87em;height:.87em}";
+    let html = format!("<p>a</p><div>{}<i id=t></i></div>", "<i></i> ".repeat(99));
+    assert_eq!(boxes(css, &html, "t")[0], [125.28, 145.28, 13.92, 13.92]);
 }
 
 #[test]

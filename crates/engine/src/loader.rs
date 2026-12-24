@@ -372,9 +372,7 @@ fn finish(
 
 /// What addresses in a document are relative to.
 pub fn base(document: &Document, root: NodeId, url: Option<&Url>) -> Option<Url> {
-    let mut elements = document.descendants(root).filter_map(|n| document.element(n));
-    let href = elements.find_map(|e| e.attr("href").filter(|_| e.name == "base"));
-    href.and_then(|href| resolve(url, href)).or_else(|| url.cloned())
+    document.base(root).and_then(|href| resolve(url, href)).or_else(|| url.cloned())
 }
 
 pub fn resolve(base: Option<&Url>, href: &str) -> Option<Url> {
