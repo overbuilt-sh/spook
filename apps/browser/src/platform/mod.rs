@@ -89,6 +89,8 @@ pub use macos::{listen, mark_as_foreign, menu_bar, reduces_motion, set_up};
 pub use notices::{close as close_notice, show as show_notice};
 #[cfg(target_os = "macos")]
 pub use print::print;
+#[cfg(target_os = "macos")]
+pub use title_bar::{pointer, set_seen};
 
 /// Whether the system can show its own dialog for printing. Elsewhere, pages
 /// are saved instead, and another program can print them.
@@ -137,6 +139,15 @@ mod other {
         false
     }
 
+    /// Windows hear where the mouse is in them, which is enough.
+    pub fn pointer() -> Option<(f64, f64)> {
+        None
+    }
+
+    pub fn set_seen(window: &winit::window::Window, is_seen: bool) {
+        window.set_visible(is_seen);
+    }
+
     /// Windows asks before it runs a file with this next to it, see
     /// <https://learn.microsoft.com/openspecs/windows_protocols/ms-fscc/6e3f7352-d11c-4d76-8c39-2516a9df36e8>.
     /// Linux has nothing like it, but files cannot be run right away there.
@@ -152,5 +163,6 @@ mod other {
 
 #[cfg(not(target_os = "macos"))]
 pub use other::{
-    close_notice, listen, locate, mark_as_foreign, menu_bar, print, reduces_motion, set_up, show_notice,
+    close_notice, listen, locate, mark_as_foreign, menu_bar, pointer, print, reduces_motion, set_seen,
+    set_up, show_notice,
 };

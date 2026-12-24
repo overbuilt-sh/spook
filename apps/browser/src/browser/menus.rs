@@ -62,6 +62,8 @@ impl Browser {
             Item::new("Reload", Command::ReloadTab(id)).enabled(is_page),
             Item::new("Duplicate", Command::DuplicateTab(id)).enabled(is_page),
             Item::new(label, Command::PinTab(id, pin)),
+            Item::new("Move to New Window", Command::PartTab(Some(id))).enabled(self.tabs.len() > 1),
+            Item::new("Merge All Windows", Command::MergeWindows),
             Item::Line,
             Item::new("Close Tab", Command::CloseTab(Some(id))),
             Item::new("Close Other Tabs", Command::CloseOtherTabs(id)).enabled(has_others),

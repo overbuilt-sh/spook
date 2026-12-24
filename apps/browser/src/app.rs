@@ -1,7 +1,9 @@
 //! The event loop, and the system's windows.
 
+mod dragging;
+
 use crate::accessible::{self, Ask, Link, SurfaceId, Tell};
-use crate::browser::{Browser, Effect, Exit, Shared};
+use crate::browser::{Browser, Effect, Exit, Grip, Shared};
 use crate::commands::Command;
 use crate::downloads::Status;
 use crate::frames::{Frames, Next};
@@ -12,8 +14,10 @@ use crate::printing;
 use crate::session::{Place, SavedWindow};
 use crate::settings::Appearance;
 use crate::spaces::Space;
+use crate::tabs::Tab;
 use crate::ui::Theme;
 use crate::{files, keys, settings, tabs};
+use dragging::Drag;
 use rfd::{AsyncFileDialog, FileHandle};
 use spook_engine::{
     ChosenFile, Clip, FileRequest, Modifiers, MouseCursor, NoticeOrder, Noticed, parse_address,
@@ -80,7 +84,18 @@ pub struct App {
     /// The way to screen readers, and whether there are any.
     link: Link,
     is_heard: bool,
+    /// The tab that is dragged out of its window.
+    drag: Option<Drag>,
     pub error: Option<Box<dyn Error>>,
+}
+
+/// What a new window shows.
+enum Start {
+    /// Tabs that were put aside, or an empty one.
+    Usual,
+    Saved(SavedWindow),
+    /// A tab of another window, which has this place.
+    Tab(Box<Tab>, Place),
 }
 
 struct Window {
@@ -96,6 +111,8 @@ struct Window {
     /// Where it was before it filled the screen.
     place: Place,
     is_focused: bool,
+    /// When it had the focus last.
+    seen: Instant,
     /// The input method has no text any more, unless its final text comes next.
     gives_up: bool,
     /// What screen readers know of it.
@@ -128,6 +145,7 @@ impl App {
             save_at: None,
             link,
             is_heard: false,
+            drag: None,
             error: None,
         })
     }
@@ -145,11 +163,11 @@ impl App {
             let (resting, open): (Vec<_>, Vec<_>) = all.into_iter().partition(|window| window.is_resting);
             space.resting.replace(resting);
             for saved in open {
-                self.open(event_loop, space.id, false, Some(saved))?;
+                self.open(event_loop, space.id, false, Start::Saved(saved))?;
             }
         }
         if self.windows.is_empty() {
-            self.open(event_loop, current, false, None)?;
+            self.open(event_loop, current, false, Start::Usual)?;
         }
         self.open_waiting();
         Ok(())
@@ -160,16 +178,28 @@ impl App {
         event_loop: &ActiveEventLoop,
         space: SpaceId,
         is_private: bool,
-        saved: Option<SavedWindow>,
+        start: Start,
     ) -> Result<(), Box<dyn Error>> {
         let space = self.shared.space(space);
         // Whoever closed the last window wants to find it again.
-        let saved = saved.or_else(|| if is_private { None } else { space.take_resting() });
+        let start = match start {
+            Start::Usual if !is_private => space.take_resting().map_or(Start::Usual, Start::Saved),
+            start => start,
+        };
         let mut attributes = title_bar::attributes(window::Window::default_attributes())
             .with_title("Spook")
             .with_min_inner_size(LogicalSize::new(420.0, 320.0))
             .with_inner_size(LogicalSize::new(1180.0, 800.0));
-        if let Some(Place { position, size }) = saved.as_ref().and_then(|saved| saved.place) {
+        let place = match &start {
+            Start::Usual => None,
+            Start::Saved(saved) => saved.place,
+            // The mouse is still pressed in the other window, which goes on.
+            Start::Tab(_, place) => {
+                attributes = attributes.with_active(false);
+                Some(*place)
+            }
+        };
+        if let Some(Place { position, size }) = place {
             attributes = attributes.with_inner_size(LogicalSize::new(size.0.max(420.0), size.1.max(320.0)));
             if let Some((x, y)) = position.filter(|position| is_on_screen(event_loop, *position)) {
                 attributes = attributes.with_position(LogicalPosition::new(x, y));
@@ -182,8 +212,9 @@ impl App {
         window.set_theme(chosen_theme(&self.shared));
         browser.set_system_theme(theme(window.theme()));
         browser.set_reduces_motion(platform::reduces_motion());
-        match saved {
-            Some(SavedWindow { tabs, active, .. }) => {
+        match start {
+            Start::Tab(tab, _) => browser.have_only(*tab),
+            Start::Saved(SavedWindow { tabs, active, .. }) => {
                 let ids: Vec<_> = tabs.into_iter().map(|tab| browser.restore(tab, None)).collect();
                 if let Some(id) = ids.get(active).copied() {
                     if self.crashes > 1
@@ -194,7 +225,7 @@ impl App {
                     browser.select(id);
                 }
             }
-            None => browser.new_tab(),
+            Start::Usual => browser.new_tab(),
         }
         let surface = softbuffer::Surface::new(&self.context, window.clone())?;
         let mut window = Window {
@@ -208,6 +239,7 @@ impl App {
             next_frame: None,
             place: Place::default(),
             is_focused: true,
+            seen: Instant::now(),
             gives_up: false,
             told: None,
         };
@@ -270,7 +302,7 @@ impl App {
                 Effect::Close => return self.close(index, event_loop),
                 Effect::NewWindow { is_private } => {
                     let space = browser.space.id;
-                    if let Err(error) = self.open(event_loop, space, is_private, None) {
+                    if let Err(error) = self.open(event_loop, space, is_private, Start::Usual) {
                         eprintln!("could not open a window: {error}");
                     }
                 }
@@ -283,6 +315,9 @@ impl App {
                     self.windows[index].browser.open_spaces_menu(&counts);
                 }
                 Effect::DeleteSpace(id) => self.delete_space(id),
+                Effect::PullTab(grip) => self.pull(index, grip, event_loop),
+                Effect::PartTab(tab) => self.part_from_menu(index, Grip { tab, at: (0.0, 0.0) }, event_loop),
+                Effect::MergeWindows => return self.merge(index, event_loop),
                 Effect::Minimize => window.set_minimized(true),
                 Effect::FullScreen => {
                     let is_full = window.fullscreen().is_some();
@@ -561,8 +596,11 @@ impl App {
         self.save_at = None;
         let crashes = if self.started.elapsed() < SETTLED { self.crashes } else { 0 };
         let store = self.shared.store.borrow();
+        let ghost = self.ghost();
         for space in self.shared.spaces() {
-            let own = |window: &&Window| window.browser.whose() == Whose::Space(space.id);
+            let own = |window: &&Window| {
+                window.browser.whose() == Whose::Space(space.id) && Some(window.window.id()) != ghost
+            };
             let shown = self.windows.iter().filter(own).map(Window::saved);
             let away = self.windows.iter().filter_map(|window| window.browser.away_in(space.id));
             let windows = shown.chain(away).collect();
@@ -860,6 +898,9 @@ impl ApplicationHandler<Wake> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if self.dragging(id, &event, event_loop) {
+            return;
+        }
         let Some(index) = self.window(id) else { return };
         let modifiers = self.held_modifiers();
         let window = &mut self.windows[index];
@@ -874,6 +915,7 @@ impl ApplicationHandler<Wake> for App {
             WindowEvent::Focused(is_focused) => {
                 window.is_focused = is_focused;
                 if is_focused {
+                    window.seen = Instant::now();
                     // Nothing tells when this changes, but that happens elsewhere.
                     browser.set_reduces_motion(platform::reduces_motion());
                 } else {
