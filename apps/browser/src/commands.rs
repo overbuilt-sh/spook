@@ -92,7 +92,7 @@ pub enum Command {
     /// Answers the question that is in front of the page.
     Answer(bool),
     /// Never lets the site of the page read the clipboard.
-    NeverPaste,
+    NeverAllow,
     /// Forgets what the user said about a site, by its origin.
     ForgetPermissions(String),
     /// Has the page ask nothing anymore.

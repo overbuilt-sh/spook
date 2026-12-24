@@ -47,8 +47,11 @@ pub use html::choices::{Choice, ChoiceRequest, pick as pick_choice};
 pub use html::clipboard::Tell;
 pub use html::feed::{Feed, Input};
 pub use html::files::{ChosenFile, FileRequest, give as give_files};
+pub use html::geolocation::{NoPlace, Place, Seeker};
 pub use html::hints::{is_for_image, is_picture_type, preload_request};
 pub use html::markup::{Markup, encoding_so_far, escape, read as read_markup};
+pub use html::notifications::{Notice, Noticed, noticed};
+pub use html::permission_status::{Permission, Permit, TellPermit, permits_changed};
 pub use html::policy::{nonce_of, read_meta};
 pub use html::reporting::test as report_test;
 pub use html::script::ReadyState;
@@ -186,6 +189,11 @@ const MAIN: &[&Interface] = &[
     &html::user_activation::USER_ACTIVATION,
     &html::idle::IDLE_DEADLINE,
     &html::clipboard::CLIPBOARD,
+    &html::geolocation::GEOLOCATION,
+    &html::geolocation::POSITION,
+    &html::geolocation::COORDINATES,
+    &html::geolocation::POSITION_ERROR,
+    &html::notifications::NOTIFICATION,
     &html::permission_status::PERMISSIONS,
     &html::permission_status::PERMISSION_STATUS,
     &html::permissions::PERMISSIONS_POLICY,

@@ -98,8 +98,9 @@ impl Browser {
                 self.ask_for_sites();
             }
             Command::ForgetPermissions(site) => {
-                self.permits.remove(&site);
+                self.shared.private_permits.borrow_mut().remove(&site);
                 self.choose(|settings| _ = settings.permissions.remove(&site));
+                self.shared.tell_permits();
             }
             _ => {}
         }

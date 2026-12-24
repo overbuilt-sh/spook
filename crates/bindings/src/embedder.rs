@@ -4,6 +4,9 @@ use crate::dom::range::{LiveRange, Point};
 use crate::html::choices::ChoiceRequest;
 use crate::html::clipboard::Tell;
 use crate::html::files::FileRequest;
+use crate::html::geolocation::{NoPlace, Seeker};
+use crate::html::notifications::Notice;
+use crate::html::permission_status::{Permission, Permit, TellPermit};
 use crate::html::storage::{SessionAreas, StorageArea};
 use crate::html::tabs::Tab;
 use crate::post::Post;
@@ -453,6 +456,26 @@ pub trait Embedder {
     fn read_clipboard(&self, tell: Tell) {
         tell(None);
     }
+
+    /// What the user said about something that the page wants to do.
+    fn permit(&self, _: Permission) -> Permit {
+        Permit::Denied
+    }
+
+    /// Asks the user about it.
+    fn ask_permit(&self, _: Permission, tell: TellPermit) {
+        tell(Permit::Denied);
+    }
+
+    /// Finds out where the user is. The page may know.
+    fn locate(&self, seeker: Seeker) {
+        seeker.tell(Err(NoPlace::Unavailable));
+    }
+
+    /// Has the system show something. The page may do that.
+    fn notify(&self, _: Notice) {}
+
+    fn close_notice(&self, _id: u64) {}
 
     /// Shows the options of a `<select>`.
     fn show_choices(&self, _: ChoiceRequest) {}

@@ -1,8 +1,9 @@
 //! The page for what the user can choose.
 
 use super::{Html, Theme, icon, icons, library::LIST};
-use crate::browser::{CLIPBOARD, Field};
+use crate::browser::Field;
 use crate::commands::Command;
+use crate::powers::Power;
 use crate::settings::{Appearance, Settings};
 use spook_engine::SiteData;
 
@@ -145,7 +146,11 @@ fn write_permissions(out: &mut Html, settings: &Settings) {
     out.add("<h2>Permissions</h2><div class=list>");
     for (site, given) in &settings.permissions {
         let told = |(name, may): (&String, &bool)| {
-            let what = if name == CLIPBOARD { "read the clipboard" } else { name };
+            let power = Power::ALL.into_iter().find(|power| power.name() == name);
+            let what = match power {
+                Some(power) => power.verb(),
+                None => name,
+            };
             format!("{} {what}", if *may { "can" } else { "cannot" })
         };
         let told: Vec<String> = given.iter().map(told).collect();

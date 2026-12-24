@@ -1,7 +1,8 @@
 use super::*;
+use crate::powers::Power;
 use crate::search::Engine;
 use crate::settings::Appearance;
-use spook_engine::{FailureKind, SiteData, parse_address};
+use spook_engine::{FailureKind, Place, SiteData, parse_address};
 use std::io::Read as _;
 use std::sync::Arc;
 
@@ -636,7 +637,8 @@ fn pictures() {
             .into(),
     );
     let permissions = [("https://docs.example.com", true), ("https://news.example", false)];
-    let permissions = permissions.map(|(site, may)| (site.to_owned(), [(CLIPBOARD.to_owned(), may)].into()));
+    let permissions =
+        permissions.map(|(site, may)| (site.to_owned(), [(Power::Clipboard.name().to_owned(), may)].into()));
     browser.shared.settings.borrow_mut().permissions = permissions.into();
     save(&mut browser, "settings", &[(1100.0, 980.0, 2.0), (460.0, 420.0, 1.0)]);
     browser.run(Command::Screen(Screen::Bookmarks));
@@ -691,7 +693,7 @@ fn pictures() {
     click_page(&mut browser);
     until(&mut browser, is_asked);
     save(&mut browser, "clipboard", &[(1100.0, 720.0, 2.0), (460.0, 420.0, 1.0)]);
-    browser.run(Command::NeverPaste);
+    browser.run(Command::NeverAllow);
     browser.navigate(locked_server());
     until(&mut browser, is_asked);
     save(&mut browser, "sign-in", &usual);
@@ -1261,7 +1263,7 @@ fn sites_read_the_clipboard_only_if_the_user_agrees() {
     browser.run(Command::ForgetPermissions(site));
     click_page(&mut browser);
     until(&mut browser, is_asked);
-    choose(&mut browser, &Command::NeverPaste);
+    choose(&mut browser, &Command::NeverAllow);
     until(&mut browser, title("again0"));
     click_page(&mut browser);
     until(&mut browser, title("again00"));
@@ -1381,4 +1383,97 @@ fn pages_ask_to_be_printed_once() {
         }
     }
     assert!(!browser.effects.iter().any(|effect| matches!(effect, Effect::Paper(..))));
+}
+
+/// A page that wants to know where the user is, and to show something.
+fn curious_server() -> Url {
+    let script = "const say = text => document.title += ' ' + text;
+        const find = () => navigator.geolocation.getCurrentPosition(p => say(p.coords.latitude), e => say(e.code));
+        const show = () => Notification.requestPermission().then(word => {
+            say(word); const n = new Notification('News'); n.onclick = () => say('clicked'); n.onerror = () => say('error');
+        });
+        onmousedown = () => { find(); find(); setTimeout(show, 50) }";
+    server(move |_| answer("200 OK", &format!("<title>0</title><script>{script}</script>")))
+}
+
+#[test]
+fn sites_ask_one_thing_after_the_other() {
+    let mut browser = browser();
+    browser.navigate(curious_server());
+    until(&mut browser, |b| b.tabs.active().title() == "0");
+    let power = |b: &Browser| b.tabs.active().wants.front().map(|want| want.power);
+    let is_waiting = |count: usize| move |b: &Browser| b.tabs.active().wants.len() == count;
+    click_page(&mut browser);
+    until(&mut browser, is_waiting(2));
+    assert_eq!(power(&browser), Some(Power::Location));
+    std::thread::sleep(Duration::from_millis(600));
+    choose(&mut browser, &Command::Answer(true));
+    // Whoever clicks twice did not agree to the second one.
+    browser.run(Command::Answer(true));
+    assert_eq!(power(&browser), Some(Power::Notifications));
+    until(&mut browser, |b| b.seekers.len() == 2);
+    for seeker in std::mem::take(&mut browser.seekers) {
+        seeker.tell(Ok(Place { latitude: 7.5, ..Place::default() }));
+    }
+    until(&mut browser, |b| b.tabs.active().title() == "0 7.5 7.5");
+
+    std::thread::sleep(Duration::from_millis(600));
+    choose(&mut browser, &Command::Answer(true));
+    until(&mut browser, |b| b.effects.iter().any(|effect| matches!(effect, Effect::Notice(..))));
+    let shown = browser.effects.iter().find_map(|effect| match effect {
+        Effect::Notice(tab, _, NoticeOrder::Show(notice)) => Some((*tab, notice.clone())),
+        _ => None,
+    });
+    let (tab, notice) = shown.unwrap();
+    assert_eq!(notice.title, "News");
+    // A click on it leads to the page.
+    browser.new_tab();
+    assert_ne!(browser.tabs.active().id, tab);
+    assert!(browser.noticed(tab, notice.id, Noticed::Clicked));
+    assert_eq!(browser.tabs.active().id, tab);
+    until(&mut browser, |b| b.tabs.active().title() == "0 7.5 7.5 granted clicked");
+    let said = browser.shared.settings.borrow().permissions.clone();
+    let said: Vec<_> = said.into_values().flatten().collect();
+    assert_eq!(said, [("geolocation".into(), true), ("notifications".into(), true)]);
+}
+
+#[test]
+fn what_nobody_decided_is_not_asked_again_on_the_page() {
+    let mut browser = browser();
+    browser.navigate(curious_server());
+    until(&mut browser, |b| b.tabs.active().title() == "0");
+    click_page(&mut browser);
+    until(&mut browser, |b| b.tabs.active().wants.len() == 2);
+    browser.run(Command::Answer(false));
+    choose(&mut browser, &Command::NeverAllow);
+    until(&mut browser, |b| b.tabs.active().title() == "0 1 1 denied error");
+    click_page(&mut browser);
+    until(&mut browser, |b| b.tabs.active().title().matches('1').count() == 4);
+    assert!(!is_asked(&browser));
+    // Only what was decided is kept.
+    let said = browser.shared.settings.borrow().permissions.clone();
+    assert_eq!(said.into_values().flatten().collect::<Vec<_>>(), [("notifications".into(), false)]);
+    browser.run(Command::Reload);
+    until(&mut browser, |b| b.tabs.active().title() == "0");
+}
+
+#[test]
+fn what_private_windows_allow_ends_with_them() {
+    let browser = browser();
+    let url = curious_server();
+    for _ in 0..2 {
+        let mut private = Browser::new(browser.shared.clone(), true);
+        private.new_tab();
+        private.resize(900.0, 600.0, 1.0, BAR);
+        private.navigate(url.clone());
+        until(&mut private, |b| b.tabs.active().title() == "0");
+        click_page(&mut private);
+        until(&mut private, |b| b.tabs.active().wants.len() == 2);
+        std::thread::sleep(Duration::from_millis(600));
+        choose(&mut private, &Command::Answer(true));
+        until(&mut private, |b| b.seekers.len() == 2);
+        assert!(browser.shared.settings.borrow().permissions.is_empty());
+        private.close();
+        browser.shared.forget_private();
+    }
 }

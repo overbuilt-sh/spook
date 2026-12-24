@@ -15,6 +15,7 @@ mod keys;
 mod pages;
 mod painter;
 mod platform;
+mod powers;
 mod printing;
 mod search;
 mod session;

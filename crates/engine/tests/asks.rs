@@ -1,9 +1,10 @@
 //! What pages want from the user: dialogs, files, and names with passwords.
 
 use spook_engine::{
-    Choice, ChosenFile, Dialog, FileRequest, Key, Modifiers, NodeId, Page, Url, parse_address,
+    Choice, ChosenFile, Dialog, FileRequest, Key, Modifiers, NoPlace, NodeId, NoticeOrder, Noticed, Page,
+    Permission, Permit, Place, Url, parse_address,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::rc::Rc;
@@ -359,4 +360,167 @@ fn scripts_read_the_clipboard_if_the_host_lets_them() {
     )
     .unwrap();
     assert_eq!(page.evaluate("said").unwrap(), "prompt denied TypeError");
+}
+
+/// A page that notes what it hears, at an address that others cannot change.
+fn asking_page(permit: Permit) -> (Page, Rc<Cell<Permit>>) {
+    let mut page = Page::new(300.0, 200.0);
+    let said = Rc::new(Cell::new(permit));
+    let known = said.clone();
+    page.set_permits(Some(Rc::new(move |_, url| {
+        assert_eq!(url.as_str(), "http://localhost/");
+        known.get()
+    })));
+    let html = "<script>said = ''; say = text => said += text + ' ';
+        place = p => say(p.coords.latitude + ',' + p.coords.altitude); wrong = e => say('error' + e.code)</script>";
+    page.load_html(html, parse_address("http://localhost/"));
+    page.wait();
+    (page, said)
+}
+
+/// Goes on until the page said this. A page with a question is never at rest.
+#[track_caller]
+fn says(page: &mut Page, expected: &str) {
+    let mut said = String::new();
+    for _ in 0..2000 {
+        page.poll();
+        said = page.evaluate("said.trim()").unwrap();
+        if said == expected {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(said, expected);
+}
+
+/// Goes on until the page wants something of the host.
+fn next<T>(page: &mut Page, get: fn(&mut Page) -> Vec<T>) -> T {
+    for _ in 0..2000 {
+        page.poll();
+        if let Some(wish) = get(page).pop() {
+            return wish;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the page wants nothing")
+}
+
+fn place(latitude: f64, time: f64) -> Place {
+    Place { latitude, time, accuracy: 10.0, ..Place::default() }
+}
+
+#[test]
+fn scripts_find_the_user_with_permission() {
+    let (mut page, permit) = asking_page(Permit::Ask);
+    page.evaluate("navigator.geolocation.getCurrentPosition(place, wrong)").unwrap();
+    page.poll();
+    // Nobody looks before the user agreed.
+    assert!(page.seekers().is_empty());
+    let (permission, tell) = next(&mut page, Page::permission_requests);
+    assert_eq!(permission, Permission::Location);
+    permit.set(Permit::Granted);
+    tell(Permit::Granted);
+    let seeker = next(&mut page, Page::seekers);
+    assert!(seeker.is_wanted() && !seeker.is_exact);
+    seeker.tell(Ok(place(52.5, 1000.0)));
+    says(&mut page, "52.5,null");
+
+    // Whoever wants to know hears that it changed.
+    let watch = "said = ''; navigator.permissions.query({name: 'geolocation'}).then(s => {
+        say(s.state); s.onchange = () => say(s.state) })";
+    page.evaluate(watch).unwrap();
+    says(&mut page, "granted");
+    page.permits_changed();
+    permit.set(Permit::Ask);
+    page.permits_changed();
+    says(&mut page, "granted prompt");
+    permit.set(Permit::Granted);
+
+    // The next one is not asked about, and can fail.
+    page.evaluate("said = ''; navigator.geolocation.getCurrentPosition(place, wrong)").unwrap();
+    assert!(page.permission_requests().is_empty());
+    next(&mut page, Page::seekers).tell(Err(NoPlace::Unavailable));
+    says(&mut page, "error2");
+    page.evaluate("said = ''; navigator.geolocation.getCurrentPosition(place, wrong, {timeout: 1})").unwrap();
+    says(&mut page, "error3");
+    // The host can stop looking.
+    assert!(page.seekers().iter().all(|seeker| !seeker.is_wanted()));
+
+    permit.set(Permit::Denied);
+    page.evaluate("said = ''; navigator.geolocation.getCurrentPosition(place, wrong)").unwrap();
+    says(&mut page, "error1");
+    assert!(page.seekers().is_empty() && page.permission_requests().is_empty());
+}
+
+#[test]
+fn scripts_follow_the_user_until_they_stop() {
+    let (mut page, _) = asking_page(Permit::Granted);
+    page.evaluate("id = navigator.geolocation.watchPosition(place, wrong)").unwrap();
+    next(&mut page, Page::seekers).tell(Ok(place(1.0, 1000.0)));
+    says(&mut page, "1,null");
+    let later = next(&mut page, Page::seekers);
+    assert_eq!(later.after, 1000.0);
+    later.tell(Ok(place(2.0, 2000.0)));
+    says(&mut page, "1,null 2,null");
+    let later = next(&mut page, Page::seekers);
+    page.evaluate("navigator.geolocation.clearWatch(id)").unwrap();
+    assert!(!later.is_wanted());
+    later.tell(Ok(place(3.0, 3000.0)));
+    says(&mut page, "1,null 2,null");
+}
+
+#[test]
+fn scripts_show_notifications_with_permission() {
+    let (mut page, permit) = asking_page(Permit::Ask);
+    page.evaluate("ask = () => Notification.requestPermission().then(say)").unwrap();
+    // A page that nobody touched does not get to ask.
+    page.evaluate("ask()").unwrap();
+    says(&mut page, "default");
+    assert!(page.permission_requests().is_empty());
+    page.mouse_pressed(9.0, 9.0, 0, Modifiers::default());
+    page.evaluate("ask()").unwrap();
+    let (permission, tell) = next(&mut page, Page::permission_requests);
+    assert_eq!(permission, Permission::Notifications);
+    permit.set(Permit::Granted);
+    tell(Permit::Granted);
+    says(&mut page, "default granted");
+
+    let show = "said = Notification.permission + ' '; n = new Notification('Hi', {body: 'you', tag: 'a', data: [1]});
+        for (const kind of ['show', 'click', 'close', 'error']) n['on' + kind] = e => say(e.type)";
+    page.evaluate(show).unwrap();
+    let NoticeOrder::Show(notice) = next(&mut page, Page::notices) else { panic!("nothing is shown") };
+    assert_eq!((&*notice.title, &*notice.body), ("Hi", "you"));
+    page.noticed(notice.id, Noticed::Shown);
+    page.noticed(notice.id, Noticed::Clicked);
+    says(&mut page, "granted show click");
+    page.evaluate("n.close()").unwrap();
+    assert_eq!(page.notices(), [NoticeOrder::Close(notice.id)]);
+    says(&mut page, "granted show click close");
+    page.noticed(notice.id, Noticed::Clicked);
+    says(&mut page, "granted show click close");
+
+    // One that is closed at once is never shown.
+    page.evaluate(&format!("{show}; n.close()")).unwrap();
+    says(&mut page, "granted close");
+    assert!(page.notices().is_empty());
+
+    permit.set(Permit::Denied);
+    page.evaluate(show).unwrap();
+    says(&mut page, "denied error");
+    assert!(page.notices().is_empty());
+}
+
+#[test]
+fn frames_of_others_only_ask_if_the_page_lets_them() {
+    let (mut page, _) = asking_page(Permit::Granted);
+    let frame = |allow: &str| {
+        format!(
+            "said = ''; onmessage = e => say(e.data); document.body.innerHTML = `<iframe sandbox=allow-scripts {allow}
+            srcdoc=\"<script>navigator.geolocation.getCurrentPosition(() => parent.postMessage('found', '*'),
+            e => parent.postMessage(e.code + Notification.permission, '*'))</` + `script>\"></iframe>`"
+        )
+    };
+    page.evaluate(&frame("")).unwrap();
+    says(&mut page, "1denied");
+    assert!(page.seekers().is_empty());
 }

@@ -12,12 +12,15 @@ use crate::fetch::streaming::Streams;
 use crate::html::broadcast::Listening;
 use crate::html::canvas::Surfaces;
 use crate::html::custom_elements::Reactions;
+use crate::html::geolocation::Requests;
 use crate::html::idle::Idle;
 use crate::html::input::Input;
 use crate::html::location::is_same_document;
 use crate::html::messaging::Known;
 use crate::html::navigable::Navigable;
+use crate::html::notifications::Notices;
 use crate::html::overlays::Overlays;
+use crate::html::permission_status::Statuses;
 use crate::html::reflect::Linked;
 use crate::html::script::ReadyState;
 use crate::post::{self, Commons, Post, Rest};
@@ -123,6 +126,9 @@ pub struct World {
     /// The timer whose callback runs, or 0.
     pub running_timer: Cell<u32>,
     pub idle: Idle,
+    pub requests: Requests,
+    pub notices: Notices,
+    pub statuses: Statuses,
     pub frames: RefCell<Vec<(u32, Value)>>,
     /// Callbacks of the frame that is being made, the last first.
     pub running_frames: RefCell<Vec<(u32, Value)>>,
@@ -264,6 +270,9 @@ impl World {
             tasks: RefCell::default(),
             timers: RefCell::default(),
             idle: Idle::default(),
+            requests: Requests::default(),
+            notices: Notices::default(),
+            statuses: Statuses::default(),
             next_timer: Cell::new(1),
             timer_nesting: Cell::new(0),
             running_timer: Cell::new(0),
@@ -347,6 +356,9 @@ impl World {
         self.tasks.take();
         self.timers.take();
         self.idle.clear();
+        self.requests.close(None);
+        self.notices.close(None);
+        self.statuses.close(None);
         self.pending.take();
         self.streams.close(|_| true);
     }
@@ -484,6 +496,9 @@ impl World {
     pub fn close_realm(&self, vm: &mut Vm, window: &Window) {
         self.timers.borrow_mut().retain(|_, timer| timer.realm != window.realm);
         self.idle.close(window.realm);
+        self.requests.close(Some(window.realm));
+        self.notices.close(Some(window.realm));
+        self.statuses.close(Some(window.realm));
         self.frames.borrow_mut().retain(|(_, callback)| vm.realm_of(*callback) != Some(window.realm));
         // What these leave behind may send something.
         let ports: Vec<Known> = {
@@ -648,6 +663,9 @@ impl World {
             timer.arguments.iter().for_each(|v| tracer.value(*v));
         }
         self.idle.values().iter().for_each(|v| tracer.value(*v));
+        self.requests.trace(tracer);
+        self.notices.trace(tracer);
+        self.statuses.trace(tracer);
         self.frames.borrow().iter().for_each(|(_, v)| tracer.value(*v));
         self.running_frames.borrow().iter().for_each(|(_, v)| tracer.value(*v));
         self.pending.borrow().values().flat_map(|p| &p.values).for_each(|v| tracer.value(*v));

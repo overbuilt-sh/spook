@@ -1,0 +1,91 @@
+//! What sites may only do if the user agrees, and what waits for that.
+
+use spook_engine::{Permission, Permit, Tell, TellPermit, Url};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Power {
+    Clipboard,
+    Location,
+    Notifications,
+}
+
+/// What the user said, by site and then by name.
+pub type Said = BTreeMap<String, BTreeMap<String, bool>>;
+
+impl Power {
+    pub const ALL: [Self; 3] = [Self::Clipboard, Self::Location, Self::Notifications];
+
+    /// What the settings call it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Clipboard => "clipboard-read",
+            Self::Location => "geolocation",
+            Self::Notifications => "notifications",
+        }
+    }
+
+    /// What a site can do with it, after "can".
+    pub fn verb(self) -> &'static str {
+        match self {
+            Self::Clipboard => "read the clipboard",
+            Self::Location => "see where you are",
+            Self::Notifications => "show notifications",
+        }
+    }
+
+    /// What else to know before one agrees.
+    pub fn meaning(self) -> &'static str {
+        match self {
+            Self::Clipboard => "It gets what you copied last, now and whenever you click something there.",
+            Self::Location => "It learns your place now, and whenever you visit it.",
+            Self::Notifications => "They appear outside of the browser, while the page is open.",
+        }
+    }
+
+    /// What the user said about it to a site, if anything.
+    pub fn of(self, said: &Said, url: &Url) -> Option<bool> {
+        said.get(&url.origin().ascii_serialization())?.get(self.name()).copied()
+    }
+}
+
+impl From<Permission> for Power {
+    fn from(permission: Permission) -> Self {
+        match permission {
+            Permission::Location => Self::Location,
+            Permission::Notifications => Self::Notifications,
+        }
+    }
+}
+
+/// Who gets to hear what the user says.
+pub enum Reply {
+    Paste(Tell),
+    Permit(TellPermit),
+}
+
+impl Reply {
+    /// The user said no, or nothing.
+    pub fn refuse(self, power: Power, is_final: bool) {
+        match self {
+            Self::Paste(tell) => tell(None),
+            // One may ask again about notifications, but not get a place later.
+            Self::Permit(tell) if power == Power::Notifications && !is_final => tell(Permit::Ask),
+            Self::Permit(tell) => tell(Permit::Denied),
+        }
+    }
+}
+
+/// A question that a page waits for.
+pub struct Want {
+    pub power: Power,
+    /// The page that waits. Where the tab is going has nothing to do with it.
+    pub site: Url,
+    pub replies: Vec<Reply>,
+}
+
+impl Want {
+    pub fn refuse(self, is_final: bool) {
+        self.replies.into_iter().for_each(|reply| reply.refuse(self.power, is_final));
+    }
+}

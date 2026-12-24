@@ -7,10 +7,13 @@
 
 use crate::frames::{Frames, Next};
 use crate::painter::{self, Job, Shot};
+use crate::platform;
+use crate::powers::{Power, Reply, Said};
 use crate::printing::{self, Purpose};
 use spook_engine::{
     ChoiceRequest, ChosenFile, Clip, Context, Dialog, Download, Failure, FileRequest, Finding, Key,
-    Modifiers, MouseCursor, NodeId, Page, Picture, Region, SignIn, SiteData, Tell, Url, Visit, Wish,
+    Modifiers, MouseCursor, NodeId, NoticeOrder, Noticed, Page, Permission, Permit, Permits, Picture, Region,
+    Seeker, SignIn, SiteData, TellPermit, Url, Visit, Wish,
 };
 use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -82,6 +85,13 @@ pub enum Order {
     Area(PaneId, Area),
     /// How large sites are shown, by [`site_key`], in private tabs or others.
     Zooms(bool, BTreeMap<String, f32>),
+    /// What sites may do in private tabs or others, by origin and name. What
+    /// counts for others counts in private ones as well.
+    Permits(bool, Said),
+    /// The user agreed to something, which the last order said as well.
+    Grant(TellPermit),
+    /// What became of something that the page has shown.
+    Noticed(TabId, u64, Noticed),
     /// Whether the user prefers dark pages.
     PrefersDark(bool),
     LessMotion(bool),
@@ -146,6 +156,7 @@ impl Order {
             self,
             Self::Area(..)
                 | Self::Zooms(..)
+                | Self::Permits(..)
                 | Self::PrefersDark(_)
                 | Self::LessMotion(_)
                 | Self::Moved(..)
@@ -226,7 +237,11 @@ pub enum News {
     /// A script puts text into the clipboard.
     Copies(TabId, Clip),
     /// A script of this page wants to read the clipboard.
-    WantsClipboard(TabId, Url, Tell),
+    Wants(TabId, Power, Url, Reply),
+    /// The page may know where the user is.
+    Seeks(TabId, Seeker),
+    /// The page wants to have something shown, and may.
+    Notices(TabId, Url, NoticeOrder),
     /// A control of the page wants to show its options.
     WantsChoice(TabId, ChoiceRequest),
     /// A file to save, or why there is none.
@@ -342,6 +357,7 @@ impl Pages {
                 wake,
                 has_news: false,
                 zooms: Default::default(),
+                said: Rc::default(),
             };
             host.run(&inbox);
         };
@@ -437,6 +453,8 @@ struct Host {
     has_news: bool,
     /// For usual tabs, and private ones.
     zooms: [BTreeMap<String, f32>; 2],
+    /// What the user said that sites may do, in usual tabs and in private ones.
+    said: Rc<RefCell<[Said; 2]>>,
 }
 
 struct Tab {
@@ -636,6 +654,14 @@ impl Host {
                     self.fit(tab);
                 }
             }
+            Order::Permits(is_private, said) => {
+                self.said.borrow_mut()[usize::from(is_private)] = said;
+                for tab in self.tabs.values_mut() {
+                    tab.page.permits_changed();
+                }
+            }
+            Order::Grant(tell) => tell(Permit::Granted),
+            Order::Noticed(tab, id, what) => _ = self.with(tab, |tab| tab.page.noticed(id, what)),
             Order::Zooms(is_private, zooms) => {
                 self.zooms[usize::from(is_private)] = zooms;
                 self.tabs.values_mut().for_each(|tab| tab.is_touched = true);
@@ -833,6 +859,7 @@ impl Host {
         if let Some((visits, current)) = history {
             page.restore(visits, current);
         }
+        page.set_permits(Some(self.permits(is_private)));
         self.tabs.insert(id, Tab::new(page, is_private));
     }
 
@@ -850,6 +877,26 @@ impl Host {
         if let Err(error) = std::thread::Builder::new().name("print".into()).stack_size(STACK).spawn(write) {
             self.send(News::Printed(tab, purpose, Err(error.to_string())));
         }
+    }
+
+    /// Says what pages may do. What the system cannot do is not asked about.
+    fn permits(&self, is_private: bool) -> Permits {
+        let said = self.said.clone();
+        Rc::new(move |permission, url| {
+            let power = Power::from(permission);
+            // The answer is only kept for sites that can be told apart.
+            let is_known = url.origin().is_tuple() || permission != Permission::Notifications;
+            if !platform::can(permission) || !is_known {
+                return Permit::Denied;
+            }
+            let [usual, private] = &*said.borrow();
+            let own = is_private.then(|| power.of(private, url)).flatten();
+            match own.or_else(|| power.of(usual, url)) {
+                Some(true) => Permit::Granted,
+                Some(false) => Permit::Denied,
+                None => Permit::Ask,
+            }
+        })
     }
 
     fn links(&self) -> Links {
@@ -889,18 +936,32 @@ impl Host {
                     *area = area.map(|length| length * tab.zoom);
                 }
                 let site = tab.page.url().cloned();
-                let pastes = tab.page.clipboard_requests().into_iter().zip(std::iter::repeat(site));
-                let pastes: Vec<_> = pastes.filter_map(|(tell, site)| Some((site?, tell))).collect();
+                let mut wants: Vec<News> = Vec::new();
+                if let Some(site) = site {
+                    let pastes = tab.page.clipboard_requests().into_iter();
+                    wants.extend(
+                        pastes.map(|tell| {
+                            News::Wants(opener, Power::Clipboard, site.clone(), Reply::Paste(tell))
+                        }),
+                    );
+                    let asks = tab.page.permission_requests().into_iter();
+                    wants.extend(asks.map(|(permission, tell)| {
+                        News::Wants(opener, permission.into(), site.clone(), Reply::Permit(tell))
+                    }));
+                    wants.extend(tab.page.seekers().into_iter().map(|seeker| News::Seeks(opener, seeker)));
+                    let notices = tab.page.notices().into_iter();
+                    wants.extend(notices.map(|order| News::Notices(opener, site.clone(), order)));
+                }
                 let mut wishes = tab.page.wishes();
                 // Nobody can use a page that asks again and again.
                 wishes.retain(|wish| *wish != Wish::Print || !std::mem::replace(&mut tab.has_printed, true));
-                (opened, blocked, wishes, request, choices, (tab.page.copied(), pastes), files)
+                (opened, blocked, wishes, request, choices, (tab.page.copied(), wants), files)
             });
-            let Some((opened, blocked, wishes, request, choices, (copied, pastes), files)) = found else {
+            let Some((opened, blocked, wishes, request, choices, (copied, wants), files)) = found else {
                 continue;
             };
             news.extend(copied.map(|text| News::Copies(opener, text)));
-            news.extend(pastes.into_iter().map(|(site, tell)| News::WantsClipboard(opener, site, tell)));
+            news.extend(wants);
             news.extend(choices.map(|request| News::WantsChoice(opener, request)));
             news.extend(request.map(|request| News::WantsFiles(opener, request)));
             news.extend(files.into_iter().map(|file| News::Download(opener, file)));

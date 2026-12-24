@@ -14,7 +14,9 @@ use crate::store::Store;
 use crate::ui::Theme;
 use crate::{bookmarks, files, history, keys, settings, tabs};
 use rfd::{AsyncFileDialog, FileHandle};
-use spook_engine::{ChosenFile, Clip, FileRequest, Modifiers, MouseCursor, parse_address};
+use spook_engine::{
+    ChosenFile, Clip, FileRequest, Modifiers, MouseCursor, NoticeOrder, Noticed, parse_address,
+};
 use std::error::Error;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -332,6 +334,13 @@ impl App {
                     let dialog = AsyncFileDialog::new().set_parent(&**window).set_file_name("Bookmarks.html");
                     self.choose(Purpose::Write(html.into_bytes()), dialog.save_file());
                 }
+                Effect::Locate => {
+                    std::mem::take(&mut browser.seekers).into_iter().for_each(platform::locate);
+                }
+                Effect::Notice(tab, site, NoticeOrder::Show(notice)) => {
+                    platform::show_notice(tab, site, notice);
+                }
+                Effect::Notice(tab, _, NoticeOrder::Close(id)) => platform::close_notice(tab, id),
                 Effect::Paper(purpose, file, name) => {
                     if purpose == printing::Purpose::Print && platform::CAN_PRINT {
                         if !platform::print(window, &file) {
@@ -436,9 +445,10 @@ impl App {
             self.last = Some(self.session());
         }
         let mut window = self.windows.remove(index);
+        window.browser.notices().for_each(|(tab, id)| platform::close_notice(tab, id));
         window.browser.close();
         if self.windows.iter().all(|window| !window.browser.is_private) {
-            self.shared.downloads.borrow_mut().forget_private();
+            self.shared.forget_private();
         }
         if self.windows.is_empty() {
             event_loop.exit();
@@ -664,12 +674,23 @@ impl ApplicationHandler<Wake> for App {
                     self.windows[front].browser.say(error);
                 }
             }
+            Wake::Request(Request::Noticed(tab, id, what)) => {
+                let is_there = |window: &mut Window| window.browser.noticed(tab, id, what);
+                let Some(index) = self.windows.iter_mut().position(is_there) else { return };
+                if what == Noticed::Clicked {
+                    self.windows[index].window.set_minimized(false);
+                    self.windows[index].window.focus_window();
+                    self.act(index, event_loop);
+                }
+            }
             Wake::Request(request) => {
                 let Some(front) = self.front() else { return };
                 let Window { browser, window, .. } = &mut self.windows[front];
                 match request {
                     Request::Run(command) => browser.run(command),
                     Request::Key(key) => browser.key_pressed(&key, None),
+                    // These were taken above.
+                    Request::Noticed(..) => {}
                     Request::Open(_) => {
                         window.focus_window();
                         browser.run(Command::NewWindow { is_private: false });
@@ -696,6 +717,8 @@ impl ApplicationHandler<Wake> for App {
     /// Some systems end the process right after this.
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.shared.downloads.borrow().stop_all();
+        let notices = self.windows.iter().flat_map(|window| window.browser.notices());
+        notices.for_each(|(tab, id)| platform::close_notice(tab, id));
         self.shared.pages.save();
         self.take_news();
         self.save(false);

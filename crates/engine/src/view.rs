@@ -18,6 +18,7 @@ use crate::laid::Laid;
 use crate::loader;
 use crate::motion::Motion;
 use crate::network::{Network, Session, Signal};
+use crate::page::NoticeOrder;
 use crate::page::Tabs;
 use crate::paint::{self, Painting};
 use crate::prefetch::Prefetched;
@@ -33,9 +34,10 @@ use crate::web_fonts::WebFonts;
 use spook_animation::{Animations, Handle, Target};
 use spook_bindings::{
     Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, Connect, Dialog, Embedder, FileRequest, FontState,
-    LiveRange, Loader, Navigation, NewTab, Picture as PictureState, PictureChoice, PictureSource, Pixels,
-    Point, Post, Rect, Region, Request, Response, ScriptSheet, Scrolling, ServiceWorkers, SessionAreas,
-    SharedSurface, Side, StorageArea, SvgLetter, Tab, Tell, TextPlace, TextStep, TextUnit,
+    LiveRange, Loader, Navigation, NewTab, Notice, Permission, Permit, Picture as PictureState,
+    PictureChoice, PictureSource, Pixels, Point, Post, Rect, Region, Request, Response, ScriptSheet,
+    Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab, Tell,
+    TellPermit, TextPlace, TextStep, TextUnit,
 };
 use spook_css::font::FontFace;
 use spook_css::link;
@@ -2261,6 +2263,35 @@ impl Embedder for View {
 
     fn read_clipboard(&self, tell: Tell) {
         self.tabs.asks.pastes.borrow_mut().push(tell);
+        self.signal.wake();
+    }
+
+    fn permit(&self, permission: Permission) -> Permit {
+        let permits = self.tabs.asks.permits.borrow().clone();
+        // It is up to the page whether its frames may ask in its name.
+        match (permits, self.url.borrow().as_ref()) {
+            (Some(permits), Some(url)) => permits(permission, url),
+            _ => Permit::Denied,
+        }
+    }
+
+    fn ask_permit(&self, permission: Permission, tell: TellPermit) {
+        self.tabs.asks.questions.borrow_mut().push((permission, tell));
+        self.signal.wake();
+    }
+
+    fn locate(&self, seeker: Seeker) {
+        self.tabs.asks.seekers.borrow_mut().push(seeker);
+        self.signal.wake();
+    }
+
+    fn notify(&self, notice: Notice) {
+        self.tabs.asks.notices.borrow_mut().push(NoticeOrder::Show(notice));
+        self.signal.wake();
+    }
+
+    fn close_notice(&self, id: u64) {
+        self.tabs.asks.notices.borrow_mut().push(NoticeOrder::Close(id));
         self.signal.wake();
     }
 

@@ -4,7 +4,8 @@ use super::{NavigationKind, Page, navigation_to};
 use crate::downloads::Download;
 use crate::network::{Network, Signal, lock};
 use spook_bindings::{
-    ChoiceRequest, ChosenFile, Clip, Dialog, FileRequest, Tell, give_files, may_object, objects, pick_choice,
+    ChoiceRequest, ChosenFile, Clip, Dialog, FileRequest, Notice, Noticed, Permission, Permit, Seeker, Tell,
+    TellPermit, give_files, may_object, noticed, objects, permits_changed, pick_choice,
 };
 use spook_dom::NodeId;
 use spook_net::{Files, Request, Response, Url};
@@ -15,6 +16,17 @@ use std::sync::{Arc, Mutex};
 /// Shows a dialog and waits for the answer, which is `None` for a no.
 pub type Asker = Rc<dyn Fn(&Dialog, Option<&Url>) -> Option<String>>;
 
+/// Says what a page with this address may do.
+pub type Permits = Rc<dyn Fn(Permission, &Url) -> Permit>;
+
+/// What a page wants to have shown by the system, or not any more.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoticeOrder {
+    Show(Notice),
+    /// The one with this number.
+    Close(u64),
+}
+
 /// The part that views share with their page.
 #[derive(Default)]
 pub struct Asks {
@@ -24,6 +36,12 @@ pub struct Asks {
     pub choices: RefCell<Option<ChoiceRequest>>,
     /// Who wants to know what is in the clipboard.
     pub pastes: RefCell<Vec<Tell>>,
+    /// What the host knows of permissions, by which all pages of the tab go.
+    pub permits: RefCell<Option<Permits>>,
+    pub questions: RefCell<Vec<(Permission, TellPermit)>>,
+    /// Who wants to know where the user is.
+    pub seekers: RefCell<Vec<Seeker>>,
+    pub notices: RefCell<Vec<NoticeOrder>>,
     /// Text for the clipboard.
     pub copied: RefCell<Option<Clip>>,
     /// Whether a script wants the page to be printed.
@@ -35,7 +53,12 @@ pub struct Asks {
 impl Asks {
     /// The same host, for another page.
     pub fn inherit(&self) -> Self {
-        Self { asker: self.asker.clone(), saves_files: self.saves_files.clone(), ..Self::default() }
+        Self {
+            asker: self.asker.clone(),
+            saves_files: self.saves_files.clone(),
+            permits: self.permits.clone(),
+            ..Self::default()
+        }
     }
 
     pub fn download(
@@ -141,6 +164,46 @@ impl Page {
     /// or nothing if the user minds.
     pub fn clipboard_requests(&mut self) -> Vec<Tell> {
         self.tabs.asks.pastes.take()
+    }
+
+    /// Lets pages do what needs a permission, if this says so. Without it, they
+    /// may not even ask.
+    pub fn set_permits(&mut self, permits: Option<Permits>) {
+        self.tabs.asks.permits.replace(permits);
+    }
+
+    /// Says that what was given to [`Page::set_permits`] tells something else
+    /// now.
+    pub fn permits_changed(&mut self) {
+        if let Some(scripts) = &mut self.shown.scripts {
+            permits_changed(&mut scripts.vm, &scripts.world);
+            self.after_scripts();
+        }
+    }
+
+    /// What scripts want to be allowed since the last call. The question is
+    /// about the site of the page, also if it lets a frame of another one ask.
+    pub fn permission_requests(&mut self) -> Vec<(Permission, TellPermit)> {
+        self.tabs.asks.questions.take()
+    }
+
+    /// Scripts that want to know where the user is, and may, since the last
+    /// call.
+    pub fn seekers(&mut self) -> Vec<Seeker> {
+        self.tabs.asks.seekers.take()
+    }
+
+    /// What scripts want the system to show, and may, since the last call.
+    pub fn notices(&mut self) -> Vec<NoticeOrder> {
+        self.tabs.asks.notices.take()
+    }
+
+    /// Tells the page what became of something that it showed.
+    pub fn noticed(&mut self, id: u64, what: Noticed) {
+        if let Some(scripts) = &mut self.shown.scripts {
+            noticed(&mut scripts.vm, &scripts.world, id, what);
+            self.after_scripts();
+        }
     }
 
     /// What a script put into the clipboard since the last call.

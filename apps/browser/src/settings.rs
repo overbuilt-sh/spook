@@ -1,5 +1,6 @@
 //! What the user chose.
 
+use crate::powers::Said;
 use crate::search::Engine;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -51,7 +52,7 @@ pub struct Settings {
     /// How large sites are shown, by host.
     pub zooms: BTreeMap<String, f32>,
     /// What sites may do, by origin and then by name.
-    pub permissions: BTreeMap<String, BTreeMap<String, bool>>,
+    pub permissions: Said,
     /// What a later version wrote, to give it back.
     rest: Map<String, Value>,
 }

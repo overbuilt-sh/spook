@@ -3,7 +3,7 @@ mod find;
 mod host;
 mod tabs;
 
-pub use asks::{Asker, SignIn, realm};
+pub use asks::{Asker, NoticeOrder, Permits, SignIn, realm};
 pub use find::Finding;
 pub use host::{Context, Failure, FailureKind, Picture, Visit};
 pub use tabs::{Tabs, Wish};
