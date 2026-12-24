@@ -525,7 +525,7 @@ fn draw_shadow(pixels: &mut Pixmap, path: &Path, even_odd: bool, pen: &Pen, shad
     let region = [left, top, right - left, bottom - top];
     let Some(path) = trimmed(&path, pixels.width(), pixels.height()).map(Cow::into_owned) else { return };
     let mask = if deviation > 0.0 {
-        blurred(&[(path, Transform::identity())], deviation, region)
+        blurred(&[(path, Transform::identity())], deviation, region, None)
     } else {
         Mask::new(region[2], region[3]).map(|mut mask| {
             let shift = Transform::from_translate(-(left as f32), -(top as f32));
