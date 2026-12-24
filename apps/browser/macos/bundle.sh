@@ -17,6 +17,8 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$target/release/spook-browser" "$app/Contents/MacOS/Spook"
 sed "s/VERSION/$version/" apps/browser/macos/Info.plist > "$app/Contents/Info.plist"
+# Which version somebody runs.
+plutil -insert SpookCommit -string "$(git rev-parse HEAD)" "$app/Contents/Info.plist"
 iconutil -c icns -o "$app/Contents/Resources/Spook.icns" "$icons"
 rm -r "$icons"
 plutil -lint -s "$app/Contents/Info.plist"

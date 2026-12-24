@@ -1,7 +1,8 @@
 name: Mac app
 
-# Started by hand, for a commit whose CI run is green.
+# Part of CI on main, so that each commit that passed has an app. By hand for other branches.
 on:
+  workflow_call:
   workflow_dispatch:
     inputs:
       test:
@@ -10,10 +11,6 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: mac-app
-  cancel-in-progress: false
 
 jobs:
   app:

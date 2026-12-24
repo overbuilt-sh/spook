@@ -7,6 +7,12 @@ on:
 permissions:
   contents: read
 
+# On main a run finishes, and of the commits that come meanwhile only the
+# newest gets one. Elsewhere a newer push cancels the run before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   test:
     strategy:
@@ -14,11 +20,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    # One group for each system, so that waiting for a free Mac holds up nothing
-    # else. A newer push cancels the run before it, also on main.
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.os }}
-      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
@@ -41,3 +42,7 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check advisories bans licenses sources
+
+  app:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/mac-app.yml
