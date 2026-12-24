@@ -299,24 +299,6 @@ fn scoped_rules() {
 }
 
 #[test]
-fn hostile_scopes_finish() {
-    let (rules, ends) = ("@scope (*) to (.x) { ".repeat(30), "}".repeat(30));
-    let html = format!("{}<p id='t'>", "<div>".repeat(400));
-    let start = std::time::Instant::now();
-    style_of(&format!("{rules} :scope * {{ color: red }} {ends}"), &html);
-    assert!(start.elapsed().as_secs() < 20);
-}
-
-#[test]
-fn has_is_not_quadratic() {
-    let html = format!("<p id=t></p>{}{}", "<b><i>".repeat(3000), "</i><u>".repeat(3000));
-    let css = "b:has(i):has(~ b, u) i:has(b b ~ u):nth-child(odd of :has(b)){color:green}".repeat(20);
-    let start = std::time::Instant::now();
-    style_of(&css, &html);
-    assert!(start.elapsed().as_secs() < 20);
-}
-
-#[test]
 fn custom_properties() {
     let color = |css: &str| style_of(css, "<div id=p><div id=t>").color;
     assert_eq!(color("#p{--a:green} #t{color:var(--a)}"), GREEN);

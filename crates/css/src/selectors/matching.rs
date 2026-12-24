@@ -165,6 +165,7 @@ impl<'a> Tree<'a> {
         };
         let (mut next, mut count) = (Some(id), 0);
         while let Some(sibling) = next {
+            work::step();
             if counts(sibling) {
                 if let Some(known) = self.positions.borrow().get(&(sibling, from_end, counted)) {
                     count = *known;
@@ -247,6 +248,7 @@ impl<'a> Tree<'a> {
                 Combinator::Descendant | Combinator::Child => self.outer(current),
                 Combinator::NextSibling | Combinator::SubsequentSibling => self.before_it(current),
             } {
+                work::step();
                 // What is before a known one is known as well.
                 let is_new = found.insert(next);
                 if !is_new || matches!(combinator, Combinator::Child | Combinator::NextSibling) {
@@ -321,6 +323,7 @@ pub fn matches_states(states: &[PseudoClass], document: &Tree, id: NodeId) -> bo
 }
 
 fn matches_compound(compound: &Compound, document: &Tree, id: NodeId) -> bool {
+    work::step();
     if document.host.get() == Some(id) {
         return matches_host(compound, document, id);
     }
@@ -621,4 +624,57 @@ fn speaks(language: &str, range: &str) -> bool {
         wanted == "*"
             || tags.by_ref().take_while(|tag| *tag == wanted || tag.len() > 1).any(|tag| tag == wanted)
     })
+}
+
+/// Counts the steps that matching takes, in tests of this crate.
+mod work {
+    #[cfg(test)]
+    thread_local! {
+        pub static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    #[inline(always)]
+    pub fn step() {
+        #[cfg(test)]
+        STEPS.set(STEPS.get() + 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::work::STEPS;
+    use crate::{StyleEngine, Viewport, parse_stylesheet};
+
+    /// How many steps it takes to find the styles of a document.
+    fn steps(css: &str, html: &str) -> u64 {
+        let document = spook_html::parse(html);
+        let engine = StyleEngine::new([&parse_stylesheet(css)]);
+        STEPS.set(0);
+        engine
+            .style(&document, (document.root(), None), Viewport::screen(800.0, 600.0), &|font, _| font.size);
+        STEPS.get()
+    }
+
+    /// Whether twice as much takes about twice as many steps.
+    fn is_linear(steps: impl Fn(usize) -> u64, size: usize) {
+        let (once, twice) = (steps(size), steps(size * 2));
+        assert!(once >= size as u64 && twice < once * 5 / 2, "{once} steps, then {twice}");
+    }
+
+    #[test]
+    fn has_is_not_quadratic() {
+        let css = "b:has(i):has(~ b, u) i:has(b b ~ u):nth-child(odd of :has(b)){color:green}".repeat(3);
+        let html = |size| format!("<p></p>{}{}", "<b><i>".repeat(size), "</i><u>".repeat(size));
+        is_linear(|size| steps(&css, &html(size)), 1000);
+    }
+
+    #[test]
+    fn scopes_in_scopes_are_not_exponential() {
+        let html = format!("{}<p>", "<div>".repeat(100));
+        let css = |depth| {
+            let (rules, ends) = ("@scope (*) to (.x) { ".repeat(depth), "}".repeat(depth));
+            format!("{rules} :scope * {{ color: red }} {ends}")
+        };
+        is_linear(|depth| steps(&css(depth), &html), 10);
+    }
 }
