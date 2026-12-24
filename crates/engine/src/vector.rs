@@ -104,6 +104,10 @@ impl Host for Surroundings<'_> {
         self.instances.get(self, user, target, parent)
     }
 
+    fn window(&self) -> [f32; 2] {
+        self.styles.window()
+    }
+
     fn highlights(&self) -> Option<&Highlights> {
         self.highlights.as_deref()
     }
@@ -137,7 +141,7 @@ impl Host for Surroundings<'_> {
 
     fn draw_layer(&self, layer: &Layer, origin: Area, clip: Area, out: &mut Vec<DisplayItem>) -> bool {
         let [origin, clip] = [origin, clip].map(|[x, y, width, height]| Rect { x, y, width, height });
-        backgrounds::layer(layer, origin, clip, self.pictures, out);
+        backgrounds::layer(layer, 1.0, origin, clip, self.pictures, out);
         match layer.image {
             spook_css::image::Image::Url(address) => (self.pictures)(Picture::Address(address)).is_some(),
             _ => true,

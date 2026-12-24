@@ -754,3 +754,33 @@ fn rules_for_pages_have_layers() {
     engine.update(vec![(second, None)], Vec::new());
     assert_eq!(margins(&engine), [Some(1.0), Some(1.0)]);
 }
+
+#[test]
+fn zoom() {
+    let css = "#a { zoom: 2; font-size: 10px; width: 3em; line-height: 15px; padding: 1vw } \
+               #b { zoom: 150%; height: 1rem; margin-left: inherit; border: solid } \
+               #c { zoom: 0; transform: translate(5px, 50%) }";
+    let html = "<div id=a><p id=b><i id=c>";
+    let doc = spook_html::parse(html);
+    let engine = StyleEngine::new([Rc::new(parse_stylesheet(css))]);
+    let styles = engine.style(&doc, (doc.root(), None), VIEWPORT, &|_, _| 8.0);
+    let of = |id: &str| &styles[&find(&doc, id)];
+    let (a, b, c) = (of("a"), of("b"), of("c"));
+    assert_eq!([a, b, c].map(|style| style.whole_zoom()), [2.0, 3.0, 3.0]);
+    assert_eq!([a, b, c].map(|style| style.font_size), [20.0, 30.0, 30.0]);
+    assert_eq!(a.width, Size::Fixed(LengthPercentage::Px(60.0)));
+    assert_eq!(b.height, Size::Fixed(LengthPercentage::Px(48.0)));
+    assert_eq!(b.border_width.top, 9.0);
+    // Scripts do not see any of it.
+    let is = |style: &Rc<ComputedStyle>, name: &str, value: &str| {
+        assert_eq!(style.without_zoom().value_text(name).as_deref(), Some(value), "{name}");
+    };
+    is(a, "zoom", "2");
+    is(b, "zoom", "1.5");
+    is(c, "zoom", "1");
+    is(a, "width", "30px");
+    is(b, "font-size", "10px");
+    is(b, "line-height", "15px");
+    is(b, "border-top-width", "3px");
+    is(c, "transform", "matrix(1, 0, 0, 1, 5, 0)");
+}

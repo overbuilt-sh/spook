@@ -13,7 +13,7 @@ use spook_dom::NodeId;
 
 /// The topmost element at a point that is drawn as [`crate::draw`] does.
 pub fn hit(scene: &Scene, svg: NodeId, area: Area, matrix: Matrix, point: [f32; 2]) -> Option<NodeId> {
-    let viewport = scene.fitted(scene.svg(svg)?, area)?;
+    let viewport = scene.outer_viewport(svg, scene.svg(svg)?, area)?;
     let around = View { matrix, viewport: viewport.size, styles: scene.styles };
     let view = around.then(viewport.matrix);
     let point = clip::into(viewport.matrix, clip::into(matrix, point)?)?;

@@ -57,6 +57,14 @@ impl Calc {
         }
     }
 
+    /// The same for something this many times as large, once it is computed.
+    pub fn zoomed(&self, by: f32) -> Self {
+        self.map(&|leaf| match leaf {
+            Length::Px(px) => Length::Px(px * by),
+            other => other.clone(),
+        })
+    }
+
     pub fn has_percentage(&self) -> bool {
         !self.all(&|length| !matches!(length, Length::Percent(_)))
     }

@@ -43,6 +43,34 @@ pub struct Mixed<L> {
     how: How,
 }
 
+impl Transform<LengthPercentage> {
+    /// The same for something this many times as large.
+    pub fn zoomed(&self, by: f32) -> Self {
+        let mut transform = self.map(&|length| length.zoomed(by));
+        transform.zoom_matrices(by);
+        transform
+    }
+
+    /// Does this only for matrices, whose lengths are not told apart.
+    pub fn zoom_matrices(&mut self, by: f32) {
+        match self {
+            Self::Matrix(matrix) => {
+                for (index, column) in matrix.iter_mut().enumerate() {
+                    if index == 3 {
+                        column[..3].iter_mut().for_each(|cell| *cell *= by);
+                    } else {
+                        column[3] /= by;
+                    }
+                }
+            }
+            Self::Mixed(mixed) => {
+                mixed.from.iter_mut().chain(&mut mixed.to).for_each(|one| one.zoom_matrices(by));
+            }
+            _ => {}
+        }
+    }
+}
+
 impl<L> Transform<L> {
     pub fn map<M>(&self, length: &impl Fn(&L) -> M) -> Transform<M> {
         match self {

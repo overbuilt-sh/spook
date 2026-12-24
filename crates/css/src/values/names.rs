@@ -287,6 +287,7 @@ pub const LONGHANDS: &[&str] = &[
     "x",
     "y",
     "z-index",
+    "zoom",
 ];
 
 thread_local! {

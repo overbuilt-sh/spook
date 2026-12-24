@@ -377,7 +377,7 @@ impl Layout<'_> {
         };
         let proportion = Proportion::new(style, node.replaced.as_ref(), &inset);
         let natural_height = match &node.replaced {
-            Some(natural) => Some(natural.height_for(width, proportion)),
+            Some(natural) => Some(natural.height_for(style, width, proportion)),
             None => proportion.filter(|_| !space.ignore_height).map(|proportion| proportion.down(width)),
         };
         let min_height = specified(&style.min_height).unwrap_or(0.0);

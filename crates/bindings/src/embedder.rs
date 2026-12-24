@@ -598,6 +598,12 @@ pub trait Embedder {
     /// The border boxes of an element, relative to the viewport.
     fn boxes(&self, node: NodeId) -> Vec<Rect>;
 
+    /// How much larger than its own pixels say an element is, which is what
+    /// scripts count in. All else here is in pixels of the page.
+    fn zoom(&self, _node: NodeId) -> f64 {
+        1.0
+    }
+
     /// The boxes around part of a text, given in UTF-16 units.
     // Known gap: this is all of the text outside of SVG.
     fn text_boxes(&self, node: NodeId, _part: std::ops::Range<u32>) -> Vec<Rect> {
@@ -710,8 +716,8 @@ pub trait Embedder {
     /// Scrolls the content of an element as far as that goes.
     fn scroll_element(&self, _node: NodeId, _scrolling: Scrolling) {}
 
-    /// The first box of an element on the page as if nothing was scrolled. Only
-    /// sticky boxes are where scrolling puts them.
+    /// The first box of an element on the page as if nothing was scrolled or
+    /// transformed. Only sticky boxes are where scrolling puts them.
     fn unscrolled_box(&self, node: NodeId) -> Option<Rect> {
         let ([x, y], rect) = (self.scroll(), *self.boxes(node).first()?);
         Some(Rect { x: rect.x + x, y: rect.y + y, ..rect })

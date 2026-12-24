@@ -540,6 +540,7 @@ impl Builder<'_> {
             let containment = style.containment(true);
             let [width, height] = style.contain_intrinsic.map(|size| Some(size.unwrap_or(0.0)));
             let natural = if self.writing.is_vertical() { natural.turned() } else { natural };
+            let natural = natural.zoomed(style.scale);
             Natural {
                 width: if containment.width { width } else { natural.width },
                 height: if containment.height { height } else { natural.height },
@@ -800,7 +801,7 @@ impl Builder<'_> {
         let mut style = ComputedStyle::inheriting(parent);
         style.display = Display::InlineBlock;
         let mut node = BoxNode::new(Some(id), style.into(), BoxContent::Blocks(Vec::new()));
-        node.replaced = Some(natural);
+        node.replaced = Some(natural.zoomed(parent.scale));
         node.picture = Some(address.clone());
         Some(node)
     }

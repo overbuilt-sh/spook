@@ -469,6 +469,19 @@ impl SvgStyle {
         Self { inherited: self.inherited.clone(), own: None }
     }
 
+    /// Changes all lengths.
+    pub(crate) fn zoom(&mut self, length: &impl Fn(&LengthPercentage) -> LengthPercentage) {
+        for list in [&mut self.inherited, &mut self.own].into_iter().flatten() {
+            for (_, value) in Rc::make_mut(list) {
+                match value {
+                    SvgValue::Length(own) => *own = length(own),
+                    SvgValue::Lengths(all) => *all = all.iter().map(length).collect(),
+                    _ => {}
+                }
+            }
+        }
+    }
+
     pub fn get(&self, property: SvgProperty) -> Option<&SvgValue<LengthPercentage>> {
         let list = if property.is_inherited() { &self.inherited } else { &self.own };
         list.as_ref()?.iter().find(|entry| entry.0 == property).map(|entry| &entry.1)

@@ -202,7 +202,7 @@ impl Window {
         let now = self.view_state();
         let before = self.seen.replace(Some(now)).unwrap_or(now);
         let is_other = (before.0, before.2, before.3) != (now.0, now.2, now.3);
-        (before.0 != now.0, before.1 != now.1, is_other)
+        ((before.0, before.2) != (now.0, now.2), before.1 != now.1, is_other)
     }
 }
 

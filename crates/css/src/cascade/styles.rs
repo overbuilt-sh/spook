@@ -307,6 +307,11 @@ struct Events {
 }
 
 impl Styles {
+    /// The size that units like `vw` are parts of.
+    pub fn window(&self) -> [f32; 2] {
+        self.viewport.map_or([0.0; 2], |viewport| [viewport.width, viewport.height])
+    }
+
     pub fn map(&self) -> &StyleMap {
         &self.map
     }

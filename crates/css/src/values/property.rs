@@ -148,6 +148,7 @@ pub enum Longhand {
     Inset(u8),
     Position,
     ZIndex,
+    Zoom,
     Clip,
     Opacity,
     BoxShadow,
@@ -462,6 +463,24 @@ pub fn placed_name(name: &str, writing: WritingMode, rtl: bool) -> Cow<'_, str> 
     found.map_or(straight, Cow::Owned)
 }
 
+/// How the properties start that also have a name with `-webkit-`:
+/// <https://compat.spec.whatwg.org/#css-simple-aliases>
+const SAME_WITH_PREFIX: [&str; 13] = [
+    "mask",
+    "animation",
+    "transition",
+    "flex",
+    "border-",
+    "box-shadow",
+    "box-sizing",
+    "align-",
+    "justify-content",
+    "order",
+    "background-",
+    "perspective",
+    "transform",
+];
+
 const GRID_TEMPLATE: [Longhand; 3] =
     [Longhand::GridTemplateRows, Longhand::GridTemplateColumns, Longhand::GridTemplateAreas];
 const GRID_AUTO: [Longhand; 3] = [Longhand::GridAutoRows, Longhand::GridAutoColumns, Longhand::GridAutoFlow];
@@ -485,7 +504,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
     }
     let name = &*physical(&name.to_ascii_lowercase()).into_owned();
     let is_old = name == "-webkit-mask-composite";
-    let is_same = |name: &&str| ["mask", "animation", "transition"].iter().any(|own| name.starts_with(own));
+    let is_same = |name: &&str| SAME_WITH_PREFIX.iter().any(|own| name.starts_with(own));
     let name = name.strip_prefix("-webkit-").filter(is_same).unwrap_or(name);
     let Some(targets) = longhands(name) else { return };
     if has_references(cursor.tokens()) {
@@ -867,6 +886,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "position" => vec![Longhand::Position],
         "clip" => vec![Longhand::Clip],
         "z-index" => vec![Longhand::ZIndex],
+        "zoom" => vec![Longhand::Zoom],
         "opacity" => vec![Longhand::Opacity],
         "box-shadow" => vec![Longhand::BoxShadow],
         "text-shadow" => vec![Longhand::TextShadow],
@@ -1113,6 +1133,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::ZIndex => {
             keyword(&mut cursor, &[("auto", Value::Auto)]).or_else(|| integer(&mut cursor))?
         }
+        Longhand::Zoom => zoom(&mut cursor)?,
         Longhand::Clip => keyword(&mut cursor, &[("auto", Value::Auto)]).or_else(|| clip(&mut cursor))?,
         Longhand::Opacity => Value::Number(calc::share(&mut cursor)?),
         Longhand::ColorScheme => Value::ColorScheme(ColorScheme::parse(&mut cursor)?),
@@ -1657,6 +1678,20 @@ pub(super) fn number(cursor: &mut Cursor) -> Option<f32> {
         return Some(*n);
     }
     calc::parse_number(cursor)
+}
+
+/// <https://drafts.csswg.org/css-viewport/#zoom-property>
+fn zoom(cursor: &mut Cursor) -> Option<Value> {
+    if let Some(normal) = keyword(cursor, &[("normal", Value::Number(1.0))]) {
+        return Some(normal);
+    }
+    let is_plain = matches!(cursor.peek(), Some(Token::Number(_) | Token::Percentage(_)));
+    let zoom = calc::share(cursor)?;
+    if is_plain && zoom < 0.0 {
+        return None;
+    }
+    // Pages use zero for what they do not want to zoom.
+    Some(Value::Number(if zoom > 0.0 { zoom } else { 1.0 }))
 }
 
 fn flex_direction(cursor: &mut Cursor) -> Option<Value> {

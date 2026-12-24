@@ -49,7 +49,7 @@ pub fn draw(
     out: &mut Vec<DisplayItem>,
 ) {
     let Some(element) = scene.svg(svg) else { return };
-    let Some(viewport) = scene.fitted(element, area) else { return };
+    let Some(viewport) = scene.outer_viewport(svg, element, area) else { return };
     let view =
         View { matrix, viewport: viewport.size, styles: scene.styles }.then(viewport.matrix).then(inner);
     let mut painter = Painter::new(scene);

@@ -256,6 +256,11 @@ impl ComputedStyle {
                     _ => None,
                 },
             ),
+            L::Zoom => put(&mut self.zoom, &a.zoom, &b.zoom, how, |a, b| {
+                let zoom = how.number(*a, *b);
+                // Zero is as good as nothing.
+                Some(if zoom > 1e-4 { zoom } else { 1.0 })
+            }),
             L::ZIndex => put(&mut self.z_index, &a.z_index, &b.z_index, how, |a, b| {
                 both(*a, *b, |a, b| how.number(a as f32, b as f32).round() as i32)
             }),

@@ -6,7 +6,7 @@
 use crate::matrix::{invert, translation};
 use crate::measure::{Area, union};
 use crate::paint::Painter;
-use crate::scene::{Scene, View, by_box, diagonal, fit, href, of_box};
+use crate::scene::{Scene, View, by_box, diagonal, fit, href, of_box, zoomed_at};
 use spook_css::filter::{BlendMode, ColorMatrix, Filter, hue_rotation, saturation};
 use spook_css::svg::{SvgColor, SvgProperty as P, SvgValue, numbers};
 use spook_css::{Color, ComputedStyle};
@@ -31,9 +31,17 @@ pub fn push_filters(
     area: Area,
     out: &mut Vec<DisplayItem>,
 ) -> usize {
-    let [x, y, width, height] = area;
+    let zoom = scene.zoom(from);
+    let [x, y, width, height] = [area[0], area[1], area[2] / zoom, area[3] / zoom];
     let (own, viewport) = ([0.0, 0.0, width, height], [width, height]);
-    let view = View { matrix: translation(x, y), viewport, styles: scene.styles };
+    let view = View { matrix: zoomed_at([x, y], zoom), viewport, styles: scene.styles };
+    // These are in the units of what is filtered.
+    let smaller: Vec<_>;
+    let mut filters = filters;
+    if zoom != 1.0 {
+        smaller = filters.iter().map(|filter| filter.map(|length| length / zoom)).collect();
+        filters = &smaller;
+    }
     let mut painter = Painter::new(scene);
     let pushed = painter.filters(from, filters, Some(own), view).unwrap_or(0);
     out.append(&mut painter.out);

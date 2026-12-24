@@ -12,6 +12,8 @@ use std::collections::{HashMap, HashSet};
 pub struct Placed {
     /// The border box as it is drawn, relative to the page.
     pub rect: Rect,
+    /// The corner of the border box without any transforms.
+    pub corner: [f32; 2],
     pub border: Edges<f32>,
     /// The size of the border box before any transform.
     pub size: [f32; 2],
@@ -27,6 +29,8 @@ pub type Places = HashMap<NodeId, Vec<Placed>>;
 pub struct Around {
     /// The way from here to the page.
     matrix: [f32; 6],
+    /// The same without transforms.
+    corner: [f32; 2],
     links: Links,
     /// How long the lines are in the box around it, for what is in the flow,
     /// absolutely positioned and fixed.
@@ -38,7 +42,7 @@ pub struct Around {
 impl Default for Around {
     fn default() -> Self {
         let matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-        Self { matrix, links: Links::default(), width: 0.0, absolute: 0.0, fixed: 0.0 }
+        Self { matrix, corner: [0.0; 2], links: Links::default(), width: 0.0, absolute: 0.0, fixed: 0.0 }
     }
 }
 
@@ -51,6 +55,7 @@ impl Around {
     /// Makes the corner of a box in it the origin. Returns what moves the box.
     pub fn enter(&mut self, movers: &Tree, fragment: &Fragment) -> Link {
         let ([a, b, c, d, e, f], rect) = (self.matrix, fragment.rect);
+        self.corner = [self.corner[0] + rect.x, self.corner[1] + rect.y];
         self.matrix = [a, b, c, d, a * rect.x + c * rect.y + e, b * rect.x + d * rect.y + f];
         if let Some(transform) = fragment.transform() {
             self.matrix = then(transform, self.matrix);
@@ -76,7 +81,7 @@ impl Around {
             true => [size[0], to - from],
             false => [to - from, size[1]],
         };
-        Placed { rect, border: Edges::all(0.0), size, around: self.width, link }
+        Placed { rect, corner: self.corner, border: Edges::all(0.0), size, around: self.width, link }
     }
 
     /// The same for text of this size.
@@ -139,6 +144,7 @@ fn walk(
     if let Some(node) = fragment.node.filter(|_| is_own_box(fragment)) {
         let place = Placed {
             rect: bounds(around.matrix, rect.width, rect.height),
+            corner: around.corner,
             border: fragment.border,
             size: [rect.width, rect.height],
             around: match fragment.style.position {

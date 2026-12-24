@@ -3,7 +3,7 @@
 
 use crate::clip;
 use crate::hits;
-use crate::matrix::{IDENTITY, Matrix, multiply, place, transform_path, translation};
+use crate::matrix::{IDENTITY, Matrix, multiply, place, scaling, transform_path, translation};
 use crate::measure::{Area, Track, contains, touches};
 use crate::paint::{is_drawn, stroke_shape};
 use crate::scene::{Scene, View, Viewport, is_wanted, view_box};
@@ -97,13 +97,17 @@ impl Scene<'_> {
         // Around what comes next.
         let mut view = around;
         if element.name == "svg" {
-            let viewport = self.fitted(element, area).unwrap_or_else(|| empty(element, area));
+            let viewport = self.outer_viewport(outermost, element, area);
+            let viewport = viewport.unwrap_or_else(|| empty(element, area));
             view = View { viewport: viewport.size, ..view.then(viewport.matrix) };
         } else if let Some(own) = self.styles.get(&outermost).and_then(|s| self.transform(outermost, s, view))
         {
             view = view.then(own);
         }
-        (placed.inner, placed.nearest, placed.viewport) = (view.matrix, view.matrix, view.viewport);
+        // The element itself does not know that it is drawn larger.
+        let own = scaling(1.0 / self.zoom(outermost), 1.0 / self.zoom(outermost));
+        (placed.inner, placed.nearest, placed.viewport) =
+            (view.matrix, multiply(own, view.matrix), view.viewport);
         for node in chain.into_iter().rev() {
             let (element, style) = (self.svg(node)?, self.styles.get(&node)?);
             placed.view = view;

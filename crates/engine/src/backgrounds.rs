@@ -93,7 +93,7 @@ pub fn opacity(picture: &FlowPicture, pictures: Pictures, fonts: &Fonts) -> Opti
     let [width, height] = size.map(|side| side.ceil().max(1.0));
     let mut list = DisplayList::default();
     let area = Rect { x: 0.0, y: 0.0, width, height };
-    layer(&style.layer(0)?, *place, area, &shared, &mut list.items);
+    layer(&style.layer(0)?, 1.0, *place, area, &shared, &mut list.items);
     let bitmap = Rasterizer::new(fonts.glyphs()).picture(&list, width as u32, height as u32)?;
     let (width, _, pixels) = bitmap.pixels();
     let alphas = pixels.as_chunks::<4>().0.iter().map(|pixel| pixel[3]).collect();
@@ -164,8 +164,16 @@ impl FlowPictures {
     }
 }
 
-/// Draws one layer. Its pictures are placed in `origin` and fill `clip`.
-pub fn layer(layer: &Layer, origin: Rect, clip: Rect, pictures: Pictures, items: &mut Vec<DisplayItem>) {
+/// Draws one layer. Its pictures are `zoom` times their natural size, get
+/// placed in `origin` and fill `clip`.
+pub fn layer(
+    layer: &Layer,
+    zoom: f32,
+    origin: Rect,
+    clip: Rect,
+    pictures: Pictures,
+    items: &mut Vec<DisplayItem>,
+) {
     let picture = match layer.image {
         image::Image::None => return,
         image::Image::Url(address) => match pictures(Picture::Address(address)) {
@@ -174,7 +182,7 @@ pub fn layer(layer: &Layer, origin: Rect, clip: Rect, pictures: Pictures, items:
         },
         image::Image::Gradient(_) => None,
     };
-    let natural = picture.as_ref().map(Image::natural_size).unwrap_or_default();
+    let natural = picture.as_ref().map(Image::natural_size).unwrap_or_default().zoomed(zoom);
     let area = [origin.width, origin.height];
     let mut size = tile_size(layer.size, natural, area);
     // Fitting a whole number of copies on one axis can change the other.

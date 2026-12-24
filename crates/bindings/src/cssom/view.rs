@@ -73,6 +73,21 @@ fn boxes(cx: &Cx, node: NodeId) -> Vec<Rect> {
     if crate::html::is_shown(cx, node) { cx.view_of(node).boxes(node) } else { Vec::new() }
 }
 
+/// The same in an element's own pixels.
+pub fn unzoomed(cx: &Cx, node: NodeId, rect: Rect) -> Rect {
+    let zoom = cx.view_of(node).zoom(node);
+    let Rect { x, y, width, height } = rect;
+    if zoom == 1.0 {
+        return rect;
+    }
+    let [x, y, width, height] = [x, y, width, height].map(|side| {
+        // The zoom is not exact, and neither is what it did to whole numbers.
+        let side = side / zoom;
+        if (side - side.round()).abs() < 1e-4 { side.round() } else { side }
+    });
+    Rect { x, y, width, height }
+}
+
 pub fn style(cx: &Cx, node: NodeId, property: &str) -> String {
     cx.view_of(node).computed_value(node, None, property).unwrap_or_default()
 }
@@ -85,12 +100,8 @@ fn client_rect(cx: &Cx, node: NodeId) -> Rect {
         return Rect::default();
     }
     let [top, right, bottom, left] = cx.view_of(node).borders(node);
-    Rect {
-        x: left,
-        y: top,
-        width: (first.width - left - right).max(0.0),
-        height: (first.height - top - bottom).max(0.0),
-    }
+    let (width, height) = ((first.width - left - right).max(0.0), (first.height - top - bottom).max(0.0));
+    unzoomed(cx, node, Rect { x: left, y: top, width, height })
 }
 
 fn is_replaced(cx: &Cx, node: NodeId) -> bool {
@@ -128,7 +139,8 @@ fn scroll_size(cx: &mut Cx, axis: usize) -> JsResult {
         return Ok(0.0.into());
     }
     let client = client_rect(cx, node);
-    let size = cx.view_of(node).scroll_size(node)[axis].max([client.width, client.height][axis]);
+    let size = cx.view_of(node).scroll_size(node)[axis] / cx.view_of(node).zoom(node);
+    let size = size.max([client.width, client.height][axis]);
     Ok(size.round().into())
 }
 
@@ -138,7 +150,11 @@ fn scrolled_by(cx: &Cx, node: NodeId) -> Option<NodeId> {
 }
 
 fn position_of(cx: &Cx, target: Option<NodeId>) -> [f64; 2] {
-    target.map_or_else(|| cx.view().settled_scroll(), |node| cx.view_of(node).scroll_offset(node))
+    let of = |node: NodeId| {
+        let zoom = cx.view_of(node).zoom(node);
+        cx.view_of(node).scroll_offset(node).map(|by| by / zoom)
+    };
+    target.map_or_else(|| cx.view().settled_scroll(), of)
 }
 
 /// <https://drafts.csswg.org/cssom-view/#dictdef-scrolloptions>
@@ -153,7 +169,11 @@ fn behavior(cx: &mut Cx, options: Option<ObjectId>) -> JsResult<Behavior> {
 
 fn move_to(cx: &Cx, target: Option<NodeId>, scrolling: Scrolling) {
     match target {
-        Some(node) => cx.view_of(node).scroll_element(node, scrolling),
+        Some(node) => {
+            let zoom = cx.view_of(node).zoom(node);
+            let to = scrolling.to.map(|to| to * zoom);
+            cx.view_of(node).scroll_element(node, Scrolling { to, ..scrolling })
+        }
         None => cx.view().scroll_to(scrolling),
     };
 }
@@ -252,6 +272,16 @@ pub const ELEMENT_GEOMETRY: &[Member] = &[
         let rect = union(&boxes(cx, node));
         new_rect(cx, rect)
     }),
+    Get("currentCSSZoom", |cx| {
+        let node = cx.this_node()?;
+        let around: Vec<NodeId> = {
+            let document = cx.world.document.borrow();
+            document.flat_ancestors(node).filter(|n| document.element(*n).is_some()).collect()
+        };
+        let is_shown = crate::html::is_shown(cx, node)
+            && around.iter().all(|n| !matches!(style(cx, *n, "display").as_str(), "" | "none"));
+        Ok(if is_shown { cx.view_of(node).zoom(node) } else { 1.0 }.into())
+    }),
     Method("checkVisibility", 0, |cx| {
         let (node, options) = (cx.this_node()?, cx.dict(0)?);
         let checks_opacity =
@@ -304,6 +334,8 @@ fn offset_parent(cx: &Cx, node: NodeId) -> Option<NodeId> {
         let document = cx.world.document.borrow();
         document.element(n).is_some_and(|e| e.namespace == Namespace::Svg && e.name == "foreignObject")
     };
+    let zoom = |n: NodeId| cx.view_of(n).zoom(n);
+    let own_zoom = zoom(node);
     ancestors.into_iter().filter(|n| is_visible_from_here(*n)).find(|n| {
         if is_fixed {
             return is_foreign(*n);
@@ -312,6 +344,7 @@ fn offset_parent(cx: &Cx, node: NodeId) -> Option<NodeId> {
             || is(*n, &["body"])
             || is_foreign(*n)
             || (is_static && is(*n, &["td", "th", "table"]))
+            || zoom(*n) != own_zoom
     })
 }
 
@@ -333,12 +366,12 @@ fn offset(cx: &mut Cx, axis: usize) -> JsResult {
         let [top, _, _, left] = cx.view_of(parent).borders(parent);
         corner(rect) + [left, top][axis]
     });
-    Ok((corner(own) - origin).round().into())
+    Ok(((corner(own) - origin) / cx.view_of(node).zoom(node)).round().into())
 }
 
 fn offset_size(cx: &mut Cx, read: fn(Rect) -> f64) -> JsResult {
     let node = cx.this_node()?;
-    Ok(read(union(&boxes(cx, node))).round().into())
+    Ok(read(unzoomed(cx, node, union(&boxes(cx, node)))).round().into())
 }
 
 pub const HTML_GEOMETRY: &[Member] = &[

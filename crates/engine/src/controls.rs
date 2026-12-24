@@ -228,14 +228,15 @@ pub fn draw(
             }),
         }
     };
+    let zoom = style.scale;
     if element.is_html("select") {
         if control_text(document, node).is_some() {
-            let (x, y) = (rect.x + rect.width - 14.0, rect.y + rect.height / 2.0 - 2.0);
+            let (x, y) = (rect.x + rect.width - 14.0 * zoom, rect.y + rect.height / 2.0 - 2.0 * zoom);
             items.push(line(
                 [[0.0, 0.0], [4.0, 4.0], [8.0, 0.0]],
                 style.color,
                 1.5,
-                [1.0, 0.0, 0.0, 1.0, x, y],
+                [zoom, 0.0, 0.0, zoom, x, y],
             ));
         }
         return;
@@ -260,7 +261,7 @@ pub fn draw(
         items.push(DisplayItem::Border {
             rect: area,
             radii,
-            widths: [1.0; 4],
+            widths: [zoom; 4],
             colors: [color; 4],
             styles: [spook_css::BorderStyle::Solid; 4],
         });

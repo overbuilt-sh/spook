@@ -747,7 +747,7 @@ impl<'a> Painter<'a, '_> {
                     (Rect { x: 0.0, y: 0.0, width, height }, Rect { x: 0.0, y: 0.0, width, height });
                 items.push(DisplayItem::PushFixed);
             }
-            backgrounds::layer(&layer, origin, clip, self.pictures, items);
+            backgrounds::layer(&layer, source.fragment.style.scale, origin, clip, self.pictures, items);
             items.extend(
                 (0..usize::from(clipped)
                     + usize::from(layer.fixed)
@@ -788,7 +788,14 @@ impl<'a> Painter<'a, '_> {
                     let radii = areas.radii(layer.clip);
                     let clip = areas.rect(layer.clip);
                     items.push(DisplayItem::PushClip { rect: sides(clip), radii });
-                    backgrounds::layer(&layer, origin, clip, self.pictures, &mut items);
+                    backgrounds::layer(
+                        &layer,
+                        areas.fragment.style.scale,
+                        origin,
+                        clip,
+                        self.pictures,
+                        &mut items,
+                    );
                     items.push(DisplayItem::Pop);
                 }
                 MaskLayer { items, luminance, composite: layer.composite }
@@ -864,7 +871,10 @@ impl<'a> Painter<'a, '_> {
         self.use_link(around.flow);
         let items = &mut self.list.items;
         if let Some(image) = (self.pictures)(address.map_or(Picture::Element(node), Picture::Address)) {
-            let object = backgrounds::object_area(&fragment.style, image.natural_size(), content);
+            let object = {
+                let natural = image.natural_size().zoomed(fragment.style.scale);
+                backgrounds::object_area(&fragment.style, natural, content)
+            };
             let inside = object.x >= content.x
                 && object.y >= content.y
                 && object.x + object.width <= content.x + content.width

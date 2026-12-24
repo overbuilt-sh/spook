@@ -397,7 +397,13 @@ impl View {
         let outer = around.map(|around| around.styled_viewport());
         let paper = outer.and_then(|outer| outer.paper).map(|_| [width, height]);
         let less_motion = outer.is_some_and(|outer| outer.less_motion);
-        Viewport { width, height, dark, paper, less_motion }
+        let zoom = around.upgrade().map_or(1.0, |around| around.zoom_of(*container));
+        Viewport { width: width / zoom, height: height / zoom, dark, paper, less_motion }
+    }
+
+    /// How much larger than its own pixels say an element is.
+    fn zoom_of(&self, node: NodeId) -> f32 {
+        self.style_of(node).map_or(1.0, |style| style.whole_zoom())
     }
 
     /// The viewport that the styles are for, which is the current one right
@@ -442,7 +448,8 @@ impl View {
                 Some((child, [left, top, width, height]))
                     if x >= left && y >= top && x < left + width && y < top + height =>
                 {
-                    (view, x, y) = (child, x - left, y - top);
+                    let zoom = hit.map_or(1.0, |node| view.zoom_of(node));
+                    (view, x, y) = (child, (x - left) / zoom, (y - top) / zoom);
                 }
                 _ => return (view, x, y),
             }
@@ -562,7 +569,9 @@ impl View {
             let (rect, color) = ([x, y, width, height], frame.painting.background);
             items.push(DisplayItem::Rect { rect, radii: Default::default(), color });
         }
-        let moved = DisplayItem::PushTransform([1.0, 0.0, 0.0, 1.0, x - scroll[0], y - scroll[1]]);
+        let zoom = self.zoom_of(node);
+        let corner = [x - scroll[0] * zoom, y - scroll[1] * zoom];
+        let moved = DisplayItem::PushTransform([zoom, 0.0, 0.0, zoom, corner[0], corner[1]]);
         open.push(moved.clone());
         items.push(moved);
         child.draw(Some(scroll), items, open);
@@ -1840,6 +1849,13 @@ impl View {
 
     /// The used value of a property that depends on the layout.
     fn used_value(&self, node: NodeId, style: &ComputedStyle, property: &str) -> Option<String> {
+        if property == "transform" {
+            let transform = style.transform.as_ref()?;
+            let has_percentages = transform.list_matrix([0.0; 2]) != transform.list_matrix([100.0; 2]);
+            let size = self.reference_size(node, style).filter(|_| has_percentages)?;
+            let list = Rc::new(style.clone()).without_zoom();
+            return Some(list.transform_text(size.map(|side| side / style.scale)));
+        }
         let is_layout = matches!(property, "width" | "height" | "top" | "right" | "bottom" | "left")
             || property.starts_with("padding-")
             || property.starts_with("margin-");
@@ -1871,14 +1887,13 @@ impl View {
             "margin-left" => margin.left.resolve(place.around)?,
             _ => return None,
         };
-        Some(used_pixels(value))
+        Some(used_pixels(value / style.scale))
     }
 }
 
 impl View {
-    /// Where transforms start from, in pixels if there is a box.
-    fn origin(&self, node: NodeId, style: &ComputedStyle) -> String {
-        let origin = style.transform.as_ref().and_then(|transform| transform.origin.clone());
+    /// The size of the box that transforms refer to, if there is one.
+    fn reference_size(&self, node: NodeId, style: &ComputedStyle) -> Option<[f32; 2]> {
         let (is_svg, is_movable) = {
             let document = self.document.borrow();
             let element = document.element(node);
@@ -1886,7 +1901,7 @@ impl View {
             let is_movable = element.is_some_and(|e| spook_svg::is_transformable(&e.name));
             (is_svg, is_movable || !is_svg)
         };
-        let size = if !is_movable {
+        if !is_movable {
             Some([0.0; 2])
         } else if is_svg {
             let part = style.svg.word(SvgProperty::TransformBox);
@@ -1911,7 +1926,17 @@ impl View {
                 }
                 _ => laid.place(&document, node).map(|placed| placed.size),
             }
+        }
+    }
+
+    /// Where transforms start from, in pixels if there is a box.
+    fn origin(&self, node: NodeId, style: &ComputedStyle) -> String {
+        let origin = style.transform.as_ref().and_then(|transform| transform.origin.clone());
+        let is_svg = {
+            let document = self.document.borrow();
+            document.element(node).is_some_and(|e| e.namespace == Namespace::Svg && e.name != "svg")
         };
+        let size = self.reference_size(node, style);
         let usual = || {
             let share = if is_svg { 0.0 } else { 0.5 };
             [LengthPercentage::Percent(share), LengthPercentage::Percent(share), LengthPercentage::ZERO]
@@ -1920,9 +1945,9 @@ impl View {
         let [width, height] = size.unwrap_or_default();
         let sides = [(x, width), (y, height)].map(|(side, whole)| match side {
             LengthPercentage::Percent(share) if size.is_none() => format!("{}%", plain(share * 100.0)),
-            side => used_pixels(side.resolve(whole)),
+            side => used_pixels(side.resolve(whole) / style.scale),
         });
-        let z = z.resolve(0.0);
+        let z = z.resolve(0.0) / style.scale;
         if z == 0.0 { sides.join(" ") } else { format!("{} {}", sides.join(" "), used_pixels(z)) }
     }
 
@@ -2384,7 +2409,10 @@ impl Embedder for View {
     }
 
     fn device_pixel_ratio(&self) -> f64 {
-        self.scale.get().into()
+        match self.around.as_ref().and_then(|(around, node)| Some((around.upgrade()?, *node))) {
+            Some((around, node)) => around.device_pixel_ratio() * f64::from(around.zoom_of(node)),
+            None => self.scale.get().into(),
+        }
     }
 
     fn layout_number(&self) -> [u64; 2] {
@@ -2563,7 +2591,8 @@ impl Embedder for View {
         let laid = self.laid();
         let place = laid.place(&self.document.borrow(), node)?;
         let [x, y] = laid.movers.moved(place.link, true).map(f64::from);
-        Some(Rect { x: place.rect.x + x, y: place.rect.y + y, ..place.rect })
+        let ([left, top], [width, height]) = (place.corner.map(f64::from), place.size.map(f64::from));
+        Some(Rect { x: left + x, y: top + y, width, height })
     }
 
     fn has_scrolled(&self) -> bool {
@@ -2592,7 +2621,8 @@ impl Embedder for View {
         let inside = self.element_at(x, y)?;
         let Some(child) = self.child(inside) else { return Some(inside) };
         let Some([left, top, ..]) = self.content_area(inside) else { return Some(inside) };
-        child.target_at(x - f64::from(left), y - f64::from(top)).or(Some(inside))
+        let zoom = f64::from(self.zoom_of(inside));
+        child.target_at((x - f64::from(left)) / zoom, (y - f64::from(top)) / zoom).or(Some(inside))
     }
 
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
@@ -2614,14 +2644,18 @@ impl Embedder for View {
                 _ => None,
             };
             let part = part.unwrap_or_else(|| Rc::new(ComputedStyle::inheriting(style)));
-            return part.value_text(property);
+            return part.without_zoom().value_text(property);
         }
         if property == "transform-origin" {
             return Some(self.origin(node, style));
         }
         let used = self.used_value(node, style, property).or_else(|| self.svg_size(node, style, property));
-        let value = used.or_else(|| style.value_text(property))?;
+        let value = used.or_else(|| style.without_zoom().value_text(property))?;
         Some(if value.contains("url(") { self.with_whole_addresses(&value) } else { value })
+    }
+
+    fn zoom(&self, node: NodeId) -> f64 {
+        self.zoom_of(node).into()
     }
 
     fn settle_styles(&self) {
@@ -2635,14 +2669,22 @@ impl Embedder for View {
     fn style_with(&self, target: Target, more: &[spook_css::Declaration]) -> Option<Rc<ComputedStyle>> {
         self.update_styles();
         let units = |font: &_, unit| self.fonts.unit(font, unit);
-        self.styles.borrow().with_declarations(&self.document.borrow(), target, more, &units)
+        self.styles
+            .borrow()
+            .with_declarations(&self.document.borrow(), target, more, &units)
+            .as_ref()
+            .map(ComputedStyle::without_zoom)
     }
 
     fn style_up_to(&self, node: NodeId, animation: &Handle) -> Option<Rc<ComputedStyle>> {
         self.update_styles();
         let units = |font: &_, unit| self.fonts.unit(font, unit);
         let effects = self.motion.animations.borrow().effects_up_to(animation, node);
-        self.styles.borrow().with_effects(&self.document.borrow(), node, effects, &units)
+        self.styles
+            .borrow()
+            .with_effects(&self.document.borrow(), node, effects, &units)
+            .as_ref()
+            .map(ComputedStyle::without_zoom)
     }
 
     fn animate(&self, now: f64) -> Vec<spook_animation::Event> {
@@ -2658,7 +2700,7 @@ impl Embedder for View {
         let document = self.document.borrow();
         let units = |font: &_, unit| self.fonts.unit(font, unit);
         let value = value.map(|value| (property, value));
-        self.styles.borrow().unanimated(&document, node, value, &units)?.value_text(property)
+        self.styles.borrow().unanimated(&document, node, value, &units)?.without_zoom().value_text(property)
     }
 
     fn custom_properties(&self, node: NodeId) -> Vec<String> {
