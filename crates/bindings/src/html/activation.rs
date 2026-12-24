@@ -2,7 +2,7 @@
 //! <https://dom.spec.whatwg.org/#eventtarget-activation-behavior>
 
 use super::overlays::{command, popover};
-use super::{files, focus, forms, html_name, navigable};
+use super::{files, focus, forms, html_name, navigable, pickers};
 use crate::dom::{events, mutation};
 use crate::embedder::{ReferrerPolicy, Request};
 use crate::webidl::Cx;
@@ -177,6 +177,7 @@ pub fn run(cx: &mut Cx, node: NodeId, event: Value) {
                 popover::activate(cx, node, clicked);
             }
             "file" => files::choose(cx, node),
+            "color" => _ = pickers::open(cx, node),
             "checkbox" | "radio" => {
                 let is_connected = cx.world.document.borrow().is_connected(node);
                 if is_connected {
