@@ -246,7 +246,7 @@ fn windows_stop_going_elsewhere() {
             document.body.append(f); return f.contentWindow }; onload = () => {
             const [stopped, written] = [add(), add()];
             stopped.stop(); written.document.open(); written.document.write('<p>own'); written.document.close();
-            setTimeout(() => console.log(stopped.location.href, written.document.body.textContent), 100) }</script>";
+            setTimeout(() => console.log(stopped.location.href, written.document.body.textContent), 50) }</script>";
     assert_eq!(output(markup, &[("child.html", "other")]), "about:blank own");
 }
 
