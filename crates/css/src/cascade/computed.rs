@@ -489,7 +489,7 @@ impl Context<'_> {
         let result = |length: &Length| self.length(length, font_size).resolve(basis);
         let mut longhands = Vec::new();
         let hint = calc::math_hint(&unparsed.property);
-        if let Some(tokens) = calc::resolve_math_tokens(&unparsed.tokens, hint, &result) {
+        if let Some(tokens) = calc::resolve_math_tokens(&unparsed.tokens, hint, &result, false) {
             parse_property(&unparsed.property, Cursor::new(&tokens), false, &mut longhands);
         }
         let is_known = |d: &Declaration| d.property == property && !matches!(d.value, Value::Unparsed(_));
@@ -537,18 +537,26 @@ impl Context<'_> {
                 return LengthPercentage::Percent(if n.is_finite() { n } else { calc::finite(n) });
             }
             Length::Calc(ref calc) => {
-                let calc = calc.map(&|leaf| match self.length(leaf, font_size) {
-                    LengthPercentage::Px(n) => Length::Px(calc::finite(n)),
-                    LengthPercentage::Percent(n) => Length::Percent(n),
-                    LengthPercentage::Calc(calc) => Length::Calc(calc),
+                let calc = calc.map(&|leaf| match leaf {
+                    Length::Px(n) => Length::Px(*n * self.zoom),
+                    Length::Percent(n) => Length::Percent(*n),
+                    other => match self.length(other, font_size) {
+                        LengthPercentage::Px(n) => Length::Px(n),
+                        LengthPercentage::Percent(n) => Length::Percent(n),
+                        LengthPercentage::Calc(calc) => Length::Calc(calc),
+                    },
                 });
-                let calc = calc::simplify(calc);
+                let calc = calc::simplify(calc, calc::Hint::Length);
                 if calc.is_nan() {
                     return LengthPercentage::ZERO;
                 }
                 match calc {
-                    Calc::Length(Length::Px(n)) => return LengthPercentage::Px(calc::finite(n)),
-                    Calc::Length(Length::Percent(n)) => return LengthPercentage::Percent(n),
+                    Calc::Length(Length::Px(n)) => {
+                        return LengthPercentage::Px(if n.is_finite() { n } else { calc::finite(n) });
+                    }
+                    Calc::Length(Length::Percent(n)) => {
+                        return LengthPercentage::Percent(if n.is_finite() { n } else { calc::finite(n) });
+                    }
                     other => {
                         let calc = LengthPercentage::Calc(other.into());
                         return if calc.has_percentage() {

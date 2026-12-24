@@ -5,7 +5,7 @@ use crate::values::calc;
 
 /// Simplifies every math function in a list of tokens. Functions that cannot
 /// be simplified stay as they were.
-pub fn simplify(tokens: &[Token]) -> Vec<Token> {
+pub fn simplify(tokens: &[Token], property: &str) -> Vec<Token> {
     let mut out = Vec::with_capacity(tokens.len());
     let mut cursor = Cursor::new(tokens);
     while let Some(token) = cursor.next() {
@@ -15,7 +15,7 @@ pub fn simplify(tokens: &[Token]) -> Vec<Token> {
         };
         let body = cursor.block(&Token::CloseParen);
         if calc::is_math_function(name) {
-            match calc::simplify_function(name, body.tokens()) {
+            match calc::simplify_function(name, body.tokens(), calc::property_hint(property)) {
                 Some(tokens) => out.extend(tokens),
                 None => {
                     out.push(token.clone());
@@ -25,7 +25,7 @@ pub fn simplify(tokens: &[Token]) -> Vec<Token> {
             }
         } else {
             out.push(token.clone());
-            out.extend(simplify(body.tokens()));
+            out.extend(simplify(body.tokens(), property));
             out.push(Token::CloseParen);
         }
     }
@@ -40,7 +40,7 @@ mod tests {
 
     #[test]
     fn sums_are_worked_out() {
-        let is = |from: &str, to: &str| assert_eq!(write_tokens(&simplify(&tokenize(from))), to);
+        let is = |from: &str, to: &str| assert_eq!(write_tokens(&simplify(&tokenize(from), "width")), to);
         is("calc(1px + 2em)", "calc(2em + 1px)");
         is("calc((12.5%*6 + 10in) / 4) 1px", "calc(18.75% + 240px) 1px");
         is("calc(2 + (7 - 5))", "calc(4)");

@@ -193,7 +193,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     let mut tokens: Vec<Token> = value.tokens().iter().map(lower).collect();
     close(&mut tokens);
     if !has_references {
-        tokens = sums::simplify(&tokens);
+        tokens = sums::simplify(&tokens, name);
     }
     simplify_alignment(name, &mut tokens);
     let is_list = ["margin", "padding", "inset", "gap", "border-radius", "border-width"].contains(&name);

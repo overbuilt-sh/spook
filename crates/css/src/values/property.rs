@@ -604,7 +604,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         && cursor.tokens().iter().any(|t| matches!(t, Token::Function(name) if calc::is_math_function(name)))
     {
         let hint = calc::math_hint(name);
-        if let Some(tokens) = calc::resolve_math_tokens(cursor.tokens(), hint, &|_| 1.0)
+        if let Some(tokens) = calc::resolve_math_tokens(cursor.tokens(), hint, &|_| 1.0, true)
             && tokens != cursor.tokens()
         {
             let mut all = Vec::new();
@@ -1236,9 +1236,24 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         },
         Longhand::AspectRatio => return aspect_ratio(cursor),
         Longhand::TextTransform => return text_transform(cursor),
-        Longhand::TabSize => match number(&mut cursor) {
-            Some(number) => (number >= 0.0).then_some(Value::Number(number))?,
-            None => non_negative(&mut cursor)?,
+        Longhand::TabSize => match cursor.peek() {
+            Some(Token::Number(n)) => {
+                let n = *n;
+                cursor.next();
+                (n >= 0.0).then_some(Value::Number(n))?
+            }
+            Some(Token::Function(name)) if calc::is_math_function(name) => {
+                let mut ahead = cursor;
+                if let Some(number) = calc::parse_number(&mut ahead) {
+                    cursor = ahead;
+                    // A negative result is clamped to zero.
+                    Value::Number(number.max(0.0))
+                } else {
+                    Value::Length(calc::parse_length_strict(&mut cursor)?)
+                }
+            }
+            Some(Token::Percentage(_)) => return None,
+            _ => non_negative(&mut cursor)?,
         },
         Longhand::OverflowWrap => {
             let wrap = Value::OverflowWrap;
@@ -1580,6 +1595,10 @@ pub(super) fn simple_length(cursor: &mut Cursor) -> Option<Length> {
         Token::Number(n) if *n == 0.0 => Length::Px(0.0),
         Token::Percentage(p) => Length::Percent(*p),
         Token::Dimension(n, unit) => match unit.as_str() {
+            name if crate::values::ViewportUnit::from_name(name).is_some() => {
+                let unit = crate::values::ViewportUnit::from_name(name)?;
+                Length::Viewport(*n, unit)
+            }
             "px" => Length::Px(*n),
             "em" => Length::Em(*n),
             "rem" => Length::Rem(*n),
@@ -1599,30 +1618,6 @@ pub(super) fn simple_length(cursor: &mut Cursor) -> Option<Length> {
             "vb" => Length::Vb(*n),
             "vmin" => Length::Vmin(*n),
             "vmax" => Length::Vmax(*n),
-            "svw" => Length::Viewport(*n, crate::values::ViewportUnit::Svw),
-            "lvw" => Length::Viewport(*n, crate::values::ViewportUnit::Lvw),
-            "dvw" => Length::Viewport(*n, crate::values::ViewportUnit::Dvw),
-            "svh" => Length::Viewport(*n, crate::values::ViewportUnit::Svh),
-            "lvh" => Length::Viewport(*n, crate::values::ViewportUnit::Lvh),
-            "dvh" => Length::Viewport(*n, crate::values::ViewportUnit::Dvh),
-            "svi" => Length::Viewport(*n, crate::values::ViewportUnit::Svi),
-            "lvi" => Length::Viewport(*n, crate::values::ViewportUnit::Lvi),
-            "dvi" => Length::Viewport(*n, crate::values::ViewportUnit::Dvi),
-            "svb" => Length::Viewport(*n, crate::values::ViewportUnit::Svb),
-            "lvb" => Length::Viewport(*n, crate::values::ViewportUnit::Lvb),
-            "dvb" => Length::Viewport(*n, crate::values::ViewportUnit::Dvb),
-            "svmin" => Length::Viewport(*n, crate::values::ViewportUnit::Svmin),
-            "lvmin" => Length::Viewport(*n, crate::values::ViewportUnit::Lvmin),
-            "dvmin" => Length::Viewport(*n, crate::values::ViewportUnit::Dvmin),
-            "svmax" => Length::Viewport(*n, crate::values::ViewportUnit::Svmax),
-            "lvmax" => Length::Viewport(*n, crate::values::ViewportUnit::Lvmax),
-            "dvmax" => Length::Viewport(*n, crate::values::ViewportUnit::Dvmax),
-            "cqw" => Length::Viewport(*n, crate::values::ViewportUnit::Cqw),
-            "cqh" => Length::Viewport(*n, crate::values::ViewportUnit::Cqh),
-            "cqi" => Length::Viewport(*n, crate::values::ViewportUnit::Cqi),
-            "cqb" => Length::Viewport(*n, crate::values::ViewportUnit::Cqb),
-            "cqmin" => Length::Viewport(*n, crate::values::ViewportUnit::Cqmin),
-            "cqmax" => Length::Viewport(*n, crate::values::ViewportUnit::Cqmax),
             "in" => Length::Px(n * 96.0),
             "q" => Length::Px(n * 96.0 / 101.6),
             "cm" => Length::Px(n * 96.0 / 2.54),
@@ -2072,6 +2067,9 @@ pub(super) fn border_width(cursor: &mut Cursor) -> Option<Value> {
     let px = |n| Value::Length(Length::Px(n));
     if matches!(cursor.peek(), Some(Token::Percentage(_))) {
         return None;
+    }
+    if matches!(cursor.peek(), Some(Token::Function(name)) if calc::is_math_function(name)) {
+        return calc::parse_length_strict(cursor).map(Value::Length);
     }
     non_negative(cursor)
         .or_else(|| keyword(cursor, &[("thin", px(1.0)), ("medium", px(3.0)), ("thick", px(5.0))]))

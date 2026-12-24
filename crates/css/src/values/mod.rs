@@ -64,7 +64,7 @@ pub enum Length {
     Vi(f32),
     /// Across them.
     Vb(f32),
-    /// The small, large and dynamic viewport units, and container query units.
+    /// The small, large and dynamic viewport units.
     Viewport(f32, ViewportUnit),
     Percent(f32),
     Calc(Rc<Calc>),
@@ -111,56 +111,49 @@ pub enum ViewportUnit {
     Svmax,
     Lvmax,
     Dvmax,
-    Cqw,
-    Cqh,
-    Cqi,
-    Cqb,
-    Cqmin,
-    Cqmax,
 }
 
+const VIEWPORT_UNITS: [(&str, ViewportUnit); 18] = [
+    ("svw", ViewportUnit::Svw),
+    ("lvw", ViewportUnit::Lvw),
+    ("dvw", ViewportUnit::Dvw),
+    ("svh", ViewportUnit::Svh),
+    ("lvh", ViewportUnit::Lvh),
+    ("dvh", ViewportUnit::Dvh),
+    ("svi", ViewportUnit::Svi),
+    ("lvi", ViewportUnit::Lvi),
+    ("dvi", ViewportUnit::Dvi),
+    ("svb", ViewportUnit::Svb),
+    ("lvb", ViewportUnit::Lvb),
+    ("dvb", ViewportUnit::Dvb),
+    ("svmin", ViewportUnit::Svmin),
+    ("lvmin", ViewportUnit::Lvmin),
+    ("dvmin", ViewportUnit::Dvmin),
+    ("svmax", ViewportUnit::Svmax),
+    ("lvmax", ViewportUnit::Lvmax),
+    ("dvmax", ViewportUnit::Dvmax),
+];
+
 impl ViewportUnit {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Svw => "svw",
-            Self::Lvw => "lvw",
-            Self::Dvw => "dvw",
-            Self::Svh => "svh",
-            Self::Lvh => "lvh",
-            Self::Dvh => "dvh",
-            Self::Svi => "svi",
-            Self::Lvi => "lvi",
-            Self::Dvi => "dvi",
-            Self::Svb => "svb",
-            Self::Lvb => "lvb",
-            Self::Dvb => "dvb",
-            Self::Svmin => "svmin",
-            Self::Lvmin => "lvmin",
-            Self::Dvmin => "dvmin",
-            Self::Svmax => "svmax",
-            Self::Lvmax => "lvmax",
-            Self::Dvmax => "dvmax",
-            Self::Cqw => "cqw",
-            Self::Cqh => "cqh",
-            Self::Cqi => "cqi",
-            Self::Cqb => "cqb",
-            Self::Cqmin => "cqmin",
-            Self::Cqmax => "cqmax",
-        }
+    pub fn from_name(name: &str) -> Option<Self> {
+        VIEWPORT_UNITS.iter().find(|(known, _)| *known == name).map(|(_, unit)| *unit)
     }
 
-    /// How large the viewport side this unit measures is. Container query
-    /// units use the viewport until there are query containers.
+    pub fn name(self) -> &'static str {
+        VIEWPORT_UNITS.iter().find(|(_, unit)| *unit == self).map_or("", |(name, _)| name)
+    }
+
+    /// How large the viewport side this unit measures is.
     pub fn size(self, width: f32, height: f32, is_vertical: bool) -> f32 {
         let inline = if is_vertical { height } else { width };
         let block = if is_vertical { width } else { height };
         match self {
-            Self::Svw | Self::Lvw | Self::Dvw | Self::Cqw => width,
-            Self::Svh | Self::Lvh | Self::Dvh | Self::Cqh => height,
-            Self::Svi | Self::Lvi | Self::Dvi | Self::Cqi => inline,
-            Self::Svb | Self::Lvb | Self::Dvb | Self::Cqb => block,
-            Self::Svmin | Self::Lvmin | Self::Dvmin | Self::Cqmin => width.min(height),
-            Self::Svmax | Self::Lvmax | Self::Dvmax | Self::Cqmax => width.max(height),
+            Self::Svw | Self::Lvw | Self::Dvw => width,
+            Self::Svh | Self::Lvh | Self::Dvh => height,
+            Self::Svi | Self::Lvi | Self::Dvi => inline,
+            Self::Svb | Self::Lvb | Self::Dvb => block,
+            Self::Svmin | Self::Lvmin | Self::Dvmin => width.min(height),
+            Self::Svmax | Self::Lvmax | Self::Dvmax => width.max(height),
         }
     }
 }
