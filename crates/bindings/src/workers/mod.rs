@@ -36,6 +36,8 @@ const MAX_WORKERS: usize = 200;
 /// How much native stack the thread of a worker has, which is what the main
 /// thread has elsewhere.
 const STACK: usize = 8 << 20;
+/// How much of that nested calls between scripts and what is built in may use.
+const FOR_SCRIPTS: usize = 1 << 20;
 
 /// Everything a worker is started with.
 struct Plan {
@@ -236,7 +238,7 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
         commons: world.commons.clone(),
         loader: window.view.loader(),
         region: window.view.region(),
-        limits: Limits { can_block: true, ..world.limits },
+        limits: Limits { can_block: true, native_stack_bytes: FOR_SCRIPTS, ..world.limits },
     };
     if !is_own {
         return cx.queue(Vec::new(), move |cx, _| fail(cx, &post));
@@ -347,7 +349,12 @@ pub fn launch_service(
         commons: setting.commons,
         loader: setting.home.loader,
         region: setting.home.region,
-        limits: Limits { can_block: false, can_import: false, ..setting.home.limits },
+        limits: Limits {
+            can_block: false,
+            can_import: false,
+            native_stack_bytes: FOR_SCRIPTS,
+            ..setting.home.limits
+        },
     };
     plan.commons.workers.fetch_add(1, Ordering::Relaxed);
     // Whatever happens, there is no worker without a thread.
