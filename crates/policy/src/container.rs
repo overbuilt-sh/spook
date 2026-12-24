@@ -7,6 +7,7 @@ use crate::permissions::{Container, Feature, Permissions};
 use crate::{
     Destination, Entry, Inline, Load, ReferrerPolicy, Report, Sandbox, Space, Violation, is_trustworthy,
 };
+use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 use url::{Origin, Position, Url};
@@ -20,10 +21,11 @@ pub struct Policies {
     reports: Arc<Mutex<Vec<Report>>>,
 }
 
-#[derive(Clone, Debug, Default)]
-struct State {
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct State {
     csp: Vec<Policy>,
     /// What `'self'` means, if it is not what the address says.
+    #[serde(with = "crate::wire::origin_or_none")]
     own: Option<Origin>,
     integrity: Vec<IntegrityPolicy>,
     referrer: ReferrerPolicy,
@@ -31,7 +33,10 @@ struct State {
     /// What it would like to be told about.
     embedder_reported: Asked,
     opener: Opener,
+    /// These only count where the document is, and do not go elsewhere.
+    #[serde(skip)]
     permissions: Permissions,
+    #[serde(skip)]
     permissions_reported: Permissions,
     /// Whether what it loads must not be changed on the way, as it or
     /// something around it came encrypted.
@@ -145,6 +150,10 @@ impl Policies {
         Self { state: Mutex::new(state), ..Self::default() }
     }
 
+    pub(crate) fn with(state: State) -> Self {
+        Self { state: Mutex::new(state), ..Self::default() }
+    }
+
     /// Those of a document without an address of its own, which starts with
     /// what its creator has now.
     pub fn inherit(&self) -> Self {
@@ -196,7 +205,7 @@ impl Policies {
         self.state().is_nameless
     }
 
-    fn state(&self) -> MutexGuard<'_, State> {
+    pub(crate) fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
     }
 
@@ -467,7 +476,7 @@ impl Policies {
                 ("disposition", Entry::Text(disposition.to_owned())),
             ];
             entries.extend_from_slice(more);
-            self.report([Report { kind: "coep", endpoints: endpoint.into_iter().collect(), entries }]);
+            self.report([Report::new("coep", endpoint.into_iter().collect(), entries)]);
         };
         if !allows(reported.0) {
             report(reported.1, "reporting");
@@ -535,7 +544,7 @@ impl Policies {
                     ("columnNumber", Entry::Number(cause.column.into())),
                     ("disposition", Entry::Text(disposition.to_owned())),
                 ];
-                self.report([Report { kind: "permissions-policy-violation", endpoints, entries }]);
+                self.report([Report::new("permissions-policy-violation", endpoints, entries)]);
             }
             is_allowed
         };

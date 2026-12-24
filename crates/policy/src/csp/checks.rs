@@ -316,7 +316,7 @@ mod tests {
         assert!(blocks(&format!("style-src {hash}"), Inline::StyleAttribute, ""));
         assert!(!blocks(&format!("style-src {hash} 'unsafe-hashes'"), Inline::StyleAttribute, ""));
         let violation = policy("script-src 'report-sample'").check_inline(Inline::Script, "", "abc").unwrap();
-        assert_eq!((violation.sample.as_str(), violation.directive), ("abc", "script-src-elem"));
+        assert_eq!((violation.sample.as_str(), &*violation.directive), ("abc", "script-src-elem"));
     }
 
     #[test]

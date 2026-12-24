@@ -1,7 +1,9 @@
 //! <https://fetch.spec.whatwg.org/#concept-request-destination>
 
+use serde::{Deserialize, Serialize};
+
 /// What a response is for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Destination {
     /// Of scripts that fetch, and others without a place of their own.
     #[default]

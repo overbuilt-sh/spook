@@ -2,12 +2,13 @@
 //! internet, but not everyone can reach what is behind a router or on this
 //! machine, and what is there often trusts whoever can.
 
+use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 
 /// <https://wicg.github.io/local-network-access/#ip-address-space>
 ///
 /// Those further down may use those above, but not the other way around.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Space {
     /// The internet.
     Public,

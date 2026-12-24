@@ -1,7 +1,7 @@
 //! Holds documents to the policies they come with, and tells them what those
 //! did not allow: <https://w3c.github.io/webappsec-csp/#report-violation>
 
-use super::reporting;
+use super::reporting::{self, Entries};
 use super::trusted_types::{self, Kind};
 use crate::dom::{events, mutation};
 use crate::embedder::{Policies, ReferrerPolicy, Request};
@@ -350,8 +350,6 @@ fn tell(cx: &mut Cx, window: &Rc<Window>, violation: &Violation) {
     send(cx, &info.policies(), &client, Some(&client), violation, entries);
 }
 
-type Entries = Vec<(&'static str, Entry)>;
-
 fn describe_violation(cx: &Cx, window: &Window, violation: &Violation) -> Entries {
     let info = cx.world.info(window.document.get());
     let referrer = info.referrer.borrow().clone();
@@ -369,11 +367,11 @@ fn entries(url: &Url, referrer: &str, status: u16, violation: &Violation) -> Ent
         spook_net::policies::without_secrets(&file)
     });
     let number = |number: u32| if file.is_some() { Entry::Number(number.into()) } else { Entry::Nothing };
-    vec![
+    let entries = [
         ("documentURL", Entry::Text(reported(url))),
         ("referrer", Entry::Text(Url::parse(referrer).map(|url| reported(&url)).unwrap_or_default())),
         ("blockedURL", text(&violation.blocked)),
-        ("effectiveDirective", text(violation.directive)),
+        ("effectiveDirective", text(&violation.directive)),
         ("originalPolicy", text(&violation.policy)),
         ("sourceFile", file.clone().map_or(Entry::Nothing, Entry::Text)),
         ("sample", text(&violation.sample)),
@@ -381,7 +379,8 @@ fn entries(url: &Url, referrer: &str, status: u16, violation: &Violation) -> Ent
         ("statusCode", Entry::Number(status.into())),
         ("lineNumber", number(cause.line)),
         ("columnNumber", number(cause.column)),
-    ]
+    ];
+    entries.map(|(name, entry)| (name.into(), entry)).into()
 }
 
 /// Reports for a document that is not shown because of its own policy.
@@ -424,7 +423,7 @@ fn send(
         let old: Entries = names
             .iter()
             .filter_map(|(name, key)| {
-                Some((*name, entries.iter().find(|(known, _)| known == key)?.1.clone()))
+                Some(((*name).into(), entries.iter().find(|(known, _)| *known == *key)?.1.clone()))
             })
             .filter(|(_, entry)| *entry != Entry::Nothing)
             .collect();

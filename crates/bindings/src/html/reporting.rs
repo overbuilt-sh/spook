@@ -7,12 +7,14 @@ use crate::window::DocumentInfo;
 use crate::world::World;
 use spook_js::{JsResult, ObjectId, Tracer, Value, Vm};
 use spook_net::policies::Entry;
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 use url::Url;
 
-type Entries = Vec<(&'static str, Entry)>;
+type Name = Cow<'static, str>;
+pub type Entries = Vec<(Name, Entry)>;
 
 /// Reports that observers can still get which come later.
 const MAX_KEPT: usize = 100;
@@ -22,7 +24,7 @@ const MAX_SENT: usize = 1000;
 
 #[derive(Clone)]
 struct Report {
-    kind: &'static str,
+    kind: Name,
     url: String,
     entries: Rc<Entries>,
 }
@@ -76,8 +78,8 @@ fn quote(text: &str) -> String {
     out
 }
 
-pub fn to_json(entries: &[(&'static str, Entry)]) -> String {
-    let member = |(name, entry): &(&'static str, Entry)| {
+pub fn to_json(entries: &[(Name, Entry)]) -> String {
+    let member = |(name, entry): &(Name, Entry)| {
         let value = match entry {
             Entry::Text(text) => quote(text),
             Entry::Number(number) => number.to_string(),
@@ -126,13 +128,7 @@ pub struct Subject<'a> {
 
 /// Lets the server know of something, if it named an endpoint:
 /// <https://w3c.github.io/reporting/#queue-report>
-pub fn send(
-    cx: &mut Cx,
-    subject: Subject<'_>,
-    kind: &'static str,
-    endpoint: Option<&str>,
-    entries: &Entries,
-) {
+pub fn send(cx: &mut Cx, subject: Subject<'_>, kind: &str, endpoint: Option<&str>, entries: &Entries) {
     let Subject { policies, url, client, referrer } = subject;
     let endpoint = endpoint.and_then(|name| policies.endpoint(name)).and_then(|path| client.join(&path).ok());
     if let Some(target) = endpoint {
@@ -156,7 +152,7 @@ pub fn publish(cx: &mut Cx, info: &DocumentInfo, report: spook_net::policies::Re
     }
     let subject = Subject { policies: &policies, url: &url, client: &client, referrer: Some(&client) };
     for endpoint in &report.endpoints {
-        send(cx, subject, report.kind, Some(endpoint), &entries);
+        send(cx, subject, &report.kind, Some(endpoint), &entries);
     }
     tell(cx, &url, report.kind, entries);
 }
@@ -167,16 +163,15 @@ pub fn test(world: &Rc<World>, vm: &mut Vm, message: &str) {
     world.clone().task(vm, |cx| {
         let info = cx.world.info(cx.window().document.get());
         let entries = vec![("message", Entry::Text(message.to_owned()))];
-        let report =
-            spook_net::policies::Report { kind: "test", endpoints: vec!["default".to_owned()], entries };
+        let report = spook_net::policies::Report::new("test", vec!["default".to_owned()], entries);
         publish(cx, &info, report);
     });
 }
 
 /// Lets observers know of something.
-pub fn tell(cx: &mut Cx, url: &Url, kind: &'static str, entries: Entries) {
+pub fn tell(cx: &mut Cx, url: &Url, kind: impl Into<Name>, entries: Entries) {
     let window = cx.window();
-    let report = Report { kind, url: place(url), entries: Rc::new(entries) };
+    let report = Report { kind: kind.into(), url: place(url), entries: Rc::new(entries) };
     {
         let mut kept = window.reports.kept.borrow_mut();
         if kept.len() == MAX_KEPT {
@@ -192,7 +187,7 @@ pub fn tell(cx: &mut Cx, url: &Url, kind: &'static str, entries: Entries) {
 
 fn add(cx: &mut Cx, object: ObjectId, report: &Report) {
     let Some(observer) = cx.state_of::<Observer>(object.into()) else { return };
-    if observer.types.as_ref().is_some_and(|types| !types.iter().any(|kind| kind == report.kind)) {
+    if observer.types.as_ref().is_some_and(|types| !types.iter().any(|kind| *kind == report.kind)) {
         return;
     }
     observer.records.borrow_mut().push(report.clone());
@@ -218,7 +213,7 @@ fn objects(cx: &mut Cx, records: Vec<Report>) -> JsResult {
         let body = cx.vm.new_object();
         // Dictionaries have their members in this order.
         let mut entries: Vec<_> = report.entries.iter().collect();
-        entries.sort_by_key(|(name, _)| *name);
+        entries.sort_by(|(a, _), (b, _)| a.cmp(b));
         for (name, entry) in entries {
             let value = match entry {
                 Entry::Text(text) => cx.vm.new_string(text),
@@ -229,7 +224,7 @@ fn objects(cx: &mut Cx, records: Vec<Report>) -> JsResult {
             cx.put(body, name, value);
         }
         let object = cx.vm.new_object();
-        let (kind, url) = (cx.vm.new_string(report.kind), cx.vm.new_string(&report.url));
+        let (kind, url) = (cx.vm.new_string(&report.kind), cx.vm.new_string(&report.url));
         cx.put(object, "body", body.into());
         cx.put(object, "type", kind);
         cx.put(object, "url", url);

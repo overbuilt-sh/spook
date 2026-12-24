@@ -2,10 +2,11 @@
 
 use crate::Destination;
 use crate::fields::{self, Item};
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 /// <https://html.spec.whatwg.org/multipage/browsers.html#embedder-policy-value>
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Embedder {
     #[default]
     UnsafeNone,
@@ -40,7 +41,7 @@ pub fn embedder(header: Option<&str>) -> (Embedder, Option<String>) {
 }
 
 /// <https://html.spec.whatwg.org/multipage/browsers.html#cross-origin-opener-policy-value>
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Opener {
     #[default]
     UnsafeNone,

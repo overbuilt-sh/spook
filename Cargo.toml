@@ -101,7 +101,7 @@ redb = "5"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-url = "2.5"
+url = { version = "2.5", features = ["serde"] }
 wast = "264"
 winit = "0.30"
 
