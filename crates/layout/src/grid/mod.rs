@@ -282,7 +282,7 @@ impl Layout<'_> {
         let total = |(sizes, gap): &(Vec<f32>, f32)| {
             sizes.iter().sum::<f32>() + gap * hidden.iter().filter(|h| !**h).count().saturating_sub(1) as f32
         };
-        let mut rows = rows_in(height.map_or(Room::Max, Room::Exactly));
+        let mut rows = rows_in(height.map_or(Room::Open, Room::Exactly));
         let used_height = height.unwrap_or_else(|| {
             let natural = total(&rows);
             let used = natural.min(limits.1).max(limits.0);
