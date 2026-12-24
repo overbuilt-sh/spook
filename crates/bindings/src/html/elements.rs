@@ -573,6 +573,7 @@ pub const TRACK: Interface = html(
         Reflect("label", "label", Str),
         Reflect("default", "default", Bool),
         Get("readyState", |_| Ok(0.0.into())),
+        Get("track", super::media::track_of),
     ],
 );
 

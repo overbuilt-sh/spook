@@ -131,6 +131,7 @@ fn colors() {
     assert_eq!(color("rgb(255 0 0 / 50%)"), Color { r: 255, g: 0, b: 0, a: 128 });
     assert_eq!(color("rgba(0,128,0,1)"), GREEN);
     assert_eq!(color("hsl(120, 100%, 25%)"), GREEN);
+    assert_eq!(color("hsl(120 calc(1*100%) 25%/1)"), GREEN);
     assert_eq!(color("light-dark(green, red)"), GREEN);
     assert_eq!(color("RebeccaPurple"), Color::rgb(0x66, 0x33, 0x99));
 }

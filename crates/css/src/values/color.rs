@@ -1,7 +1,7 @@
 //! <https://drafts.csswg.org/css-color/>
 
 use super::color_space::{AnyColor, HueMethod, Space};
-use super::{Length, calc};
+use super::calc;
 use crate::syntax::{Cursor, Token, tokenize};
 
 /// A non-premultiplied sRGB color.
@@ -209,11 +209,12 @@ fn component(cursor: &mut Cursor) -> Option<Component> {
         Token::Percentage(n) => Component::Percent(f64::from(*n)),
         Token::Dimension(n, unit) => Component::Angle(f64::from(calc::angle(*n, unit)?).to_degrees()),
         _ => {
+            let start = *cursor;
             if let Some(number) = calc::parse_number(cursor) {
                 return Some(Component::Number(f64::from(number)));
             }
-            let Length::Percent(n) = calc::parse_length(cursor)? else { return None };
-            return Some(Component::Percent(f64::from(n)));
+            *cursor = start;
+            return Some(Component::Percent(f64::from(calc::share(cursor)? * 100.0)));
         }
     };
     cursor.next();

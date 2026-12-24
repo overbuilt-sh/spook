@@ -265,7 +265,7 @@ impl NumberFormat {
             .as_ref()
             .filter(|_| is_compact && exponent > 0)
             .and_then(|rounded| self.compact_pattern(rounded, exponent, category));
-        let rounded_text = rounded.as_ref().filter(|_| is_compact && exponent > 0).map(Rounded::text);
+        let rounded_text = rounded.as_ref().filter(|_| exponent > 0).map(Rounded::text);
         let base = self.base_pattern(rounded.is_some());
         let pattern = compact.as_deref().unwrap_or(base);
         let has_number = split_pattern(positive(pattern)).1;
@@ -277,7 +277,7 @@ impl NumberFormat {
             (_, None) => vec![Part::new("infinity", self.symbols.get("infinity"))],
         };
         let inner = self.around(pattern, compact.is_some(), sign, is_approximate);
-        // Names see all of a compact number, as in "1M euros".
+        // Names see all of a number, as in "1M euros" and "1E4 bits".
         let category = rounded_text.map_or(category, |text| self.plurals.category(&text, exponent));
         Formatted { outer: self.names(category), inner, number, category }
     }

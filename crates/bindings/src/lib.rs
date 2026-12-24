@@ -165,6 +165,7 @@ const MAIN: &[&Interface] = &[
     &html::media::TIME_RANGES,
     &html::media::TRACKS,
     &html::media::TRACK,
+    &html::media::CUES,
     &html::elements::BASE,
     &html::elements::BODY,
     &html::elements::BR,

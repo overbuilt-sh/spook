@@ -48,6 +48,8 @@ fn numbers_have_currencies_and_units() {
         "3,00 złotego polskiego"
     );
     assert_eq!(format("en", "style: 'unit', unit: 'liter', unitDisplay: 'long'", "1"), "1 liter");
+    let scientific = "notation: 'scientific', style: 'unit', unit: 'bit', unitDisplay: 'long'";
+    assert_eq!(format("en", scientific, "10000"), "1E4 bits");
     assert_eq!(format("fr", "style: 'unit', unit: 'kilobyte-per-second'", "1.5"), "1,5\u{202f}ko/s");
     assert_eq!(format("ja", "notation: 'compact'", "123456789"), "1.2億");
     assert_eq!(format("de", "notation: 'compact', compactDisplay: 'long'", "1e6"), "1 Million");

@@ -310,3 +310,20 @@ fn media_keep_what_is_set() {
         "1 undefined showing 0 IndexSizeError\nvolume 0.5 false\ntrack a true"
     );
 }
+
+#[test]
+fn track_elements_have_tracks() {
+    let html = "<video><track kind=captions srclang=en label=English src=a.vtt></video>";
+    let script = "const v = document.querySelector('video'), t = document.querySelector('track').track;
+        const list = v.textTracks;
+        console.log(list.length, list[0] === t, t.kind, t.language, t.label, t.mode, t.cues);
+        t.mode = 'hidden';
+        console.log(t.cues.length, list[1]);
+        v.addTextTrack('chapters');
+        v.append(document.createElement('track'));
+        console.log([...list].map(t => t.kind).join(' '));";
+    assert_eq!(
+        Page::new(html, &[]).run(script),
+        "1 true captions en English disabled null\n0 undefined\ncaptions subtitles chapters"
+    );
+}
