@@ -27,3 +27,15 @@ bbc https://www.bbc.com
 cnn https://edition.cnn.com
 booking https://www.booking.com
 apple https://www.apple.com
+duckduckgo https://duckduckgo.com
+bing https://www.bing.com
+mdn https://developer.mozilla.org/en-US/docs/Web/CSS/grid
+python-docs https://docs.python.org/3/library/asyncio.html
+hackernews https://news.ycombinator.com
+guardian https://www.theguardian.com/international
+nytimes https://www.nytimes.com
+ebay https://www.ebay.com
+ikea https://www.ikea.com/us/en/
+govuk https://www.gov.uk
+archive https://archive.org
+vimeo https://vimeo.com
