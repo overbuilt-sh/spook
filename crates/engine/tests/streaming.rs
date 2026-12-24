@@ -53,9 +53,16 @@ fn serve(headers: &'static str) -> Server {
                         }
                     }
                     path if path.ends_with(".css") => {
+                        if path.starts_with("/slow") {
+                            std::thread::sleep(Duration::from_millis(1500));
+                        }
                         send(&format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\n{end}body{{background:#0f0}}"
                         ));
+                    }
+                    path if path.starts_with("/slow") => {
+                        std::thread::sleep(Duration::from_millis(1500));
+                        send(&format!("HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\n{end}"));
                     }
                     _ => send(&format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\n{end}window.ran = (window.ran || 0) + 1"
@@ -286,4 +293,62 @@ fn a_style_in_the_markup_does_not_delay_loading() {
     let start = std::time::Instant::now();
     page.run_until(Duration::from_secs(10), &mut |page| page.title() == "done");
     assert!(start.elapsed() < Duration::from_secs(5), "it only went on once something else happened");
+}
+
+#[test]
+fn preloads_do_not_delay_the_page() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    let markup = "<!doctype html><script>const log = []; onload = () => log.push('page')</script>\
+                  <link rel=preload as=script href=slow.js onload=\"log.push('preload')\">";
+    server.page.send(markup).unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "log.join()") == "page");
+    wait_for(&mut page, |page| run(page, "log.join()") == "page,preload");
+}
+
+/// Loads a page whose style sheet must not hold up what it shows, and applies
+/// once its `load` event fires, which has to happen this many times.
+fn load_style_later(link: &'static str, loads: &str) {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server.page.send("<!doctype html><script>let loads = 0</script>").unwrap();
+    server.page.send(link).unwrap();
+    server.page.send("<p>text</p><script>const ran = true</script>").unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| {
+        let mut pixels = vec![0; 100 * 100 * 4];
+        page.render(&mut pixels, 100, 100, 1.0) && pixels.chunks(4).any(|pixel| pixel[..3] == [0; 3])
+    });
+    let color = "getComputedStyle(document.body).backgroundColor";
+    assert_eq!(run(&mut page, &format!("{color} + loads + ran")), "rgba(0, 0, 0, 0)0true", "{link}");
+    wait_for(&mut page, |page| run(page, color) == "rgb(0, 255, 0)");
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+    // Nor does it start all over again.
+    page.run_until(Duration::from_millis(300), &mut |_| false);
+    assert_eq!(run(&mut page, "loads"), loads, "{link}");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/", "/slow.css"], "{link}");
+}
+
+#[test]
+fn preloaded_styles_apply_once_they_are_style_sheets() {
+    load_style_later(
+        "<link rel=preload as=style href=slow.css onload=\"loads++; this.onload=null; this.rel='stylesheet'\">",
+        "1",
+    );
+    // The style sheet has an event of its own.
+    load_style_later(
+        "<link rel=preload as=style href=slow.css onload=\"loads++; this.rel='stylesheet'\">",
+        "2",
+    );
+}
+
+#[test]
+fn styles_for_print_apply_once_they_are_for_all() {
+    load_style_later(
+        "<link rel=stylesheet href=slow.css media=print onload=\"loads++; this.media='all'\">",
+        "1",
+    );
 }

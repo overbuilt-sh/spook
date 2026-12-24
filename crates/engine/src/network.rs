@@ -114,7 +114,7 @@ impl Network {
     }
 
     pub fn client(&self) -> Option<Url> {
-        lock(&self.client).clone()
+        lock(&self.url).clone()
     }
 
     /// Remembers that an external style sheet mentions `address`.

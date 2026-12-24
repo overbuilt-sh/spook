@@ -32,6 +32,11 @@ impl Loads {
         self.0.borrow().is_empty()
     }
 
+    /// Whether the page is not complete without one of them.
+    pub fn delay_load(&self) -> bool {
+        self.0.borrow().iter().any(|(_, what)| !matches!(what, What::Preload(_)))
+    }
+
     /// Whether a picture will be asked for soon.
     pub fn is_planned(&self, node: NodeId) -> bool {
         self.0.borrow().iter().any(|(known, what)| *known == node && matches!(what, What::Planned(_)))

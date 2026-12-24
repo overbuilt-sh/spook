@@ -22,6 +22,7 @@ use std::thread;
 const MAX_STYLESHEETS: isize = 64;
 const MAX_IMPORT_DEPTH: usize = 8;
 
+#[derive(Clone)]
 pub struct StyleText {
     pub css: String,
     /// What addresses in there are relative to.
@@ -71,6 +72,9 @@ struct Main {
     css: Arc<str>,
     base: Option<Url>,
     is_readable: bool,
+    /// All texts, if the sheet is for certain media only. Pages change those to
+    /// apply a sheet later than it loads.
+    texts: Option<Arc<[StyleText]>>,
 }
 
 /// What loading a sheet and those it imports needs.
@@ -108,7 +112,8 @@ impl Source {
                 main = texts.last().map(|StyleText { css, base, .. }| {
                     let is_own = |url: &Url| loading.network.is_own(url);
                     let is_readable = self.cors.is_some() || is_own(url) && base.as_ref().is_none_or(is_own);
-                    Main { css: css.as_str().into(), base: base.clone(), is_readable }
+                    let texts = (!self.media.is_empty()).then(|| texts.as_slice().into());
+                    Main { css: css.as_str().into(), base: base.clone(), is_readable, texts }
                 });
                 texts
             }
@@ -322,6 +327,23 @@ impl Sheets {
             });
             if let Some(state) = twin {
                 changed = true;
+                self.sheets.push(Sheet { node, around, shadow, source, state, script: None });
+                continue;
+            }
+            // Nor does it load again if it is only for other media now.
+            let known = old.iter().find_map(|sheet| match &sheet.state {
+                State::Ready(_, Some(main))
+                    if sheet.node == node
+                        && source == (Source { media: source.media.clone(), ..sheet.source.clone() }) =>
+                {
+                    let texts = wrap(main.texts.as_ref()?.to_vec(), &[media_rule(&source.media)]);
+                    Some(Loaded { texts, main: Some(main.clone()) })
+                }
+                _ => None,
+            });
+            if let Some(loaded) = known {
+                changed = true;
+                let state = ready(Some(loaded), &self.loading.network);
                 self.sheets.push(Sheet { node, around, shadow, source, state, script: None });
                 continue;
             }

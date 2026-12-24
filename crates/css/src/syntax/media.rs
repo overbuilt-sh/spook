@@ -147,7 +147,7 @@ fn bare(name: &str) -> Option<Feature> {
         | "prefers-color-scheme"
         | "overflow-block"
         | "overflow-inline"
-        | "scripting" => name != "scripting",
+        | "scripting" => true,
         "monochrome"
         | "grid"
         | "color-index"
@@ -177,7 +177,8 @@ fn plain(name: &str, mut value: Cursor) -> Option<Feature> {
         _ => return None,
     };
     let word = word.as_str();
-    // Pages are always shown in the light scheme, on a screen, with a mouse.
+    // Pages are always shown in the light scheme, on a screen, with a mouse
+    // and with scripts.
     let actual = match name {
         "orientation" => return Some(Feature::Landscape(word == "landscape")),
         "prefers-color-scheme" => word == "light",
@@ -186,7 +187,8 @@ fn plain(name: &str, mut value: Cursor) -> Option<Feature> {
         }
         "hover" | "any-hover" => word == "hover",
         "pointer" | "any-pointer" => word == "fine",
-        "forced-colors" | "inverted-colors" | "scripting" => word == "none",
+        "scripting" => word == "enabled",
+        "forced-colors" | "inverted-colors" => word == "none",
         "grid" | "monochrome" => word == "0",
         "color-gamut" => word == "srgb",
         "update" => word == "fast",

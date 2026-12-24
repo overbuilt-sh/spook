@@ -996,7 +996,7 @@ fn finish(cx: &mut Cx) {
     let blocked = world.blocks_load(&window)
         || !scripts.ordered.borrow().is_empty()
         || !scripts.unordered.borrow().is_empty()
-        || !window.loads.is_empty()
+        || window.loads.delay_load()
         || world.has_loading_children(&window.navigable)
         || scripts.modules_loading.get() > 0;
     if blocked || window.is_closed.get() {

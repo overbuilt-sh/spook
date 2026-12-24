@@ -148,8 +148,14 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
                 script::prepare(cx, node);
             }
         }
+        // Neither loads anything anew, so there is no event, which could do this again.
+        ("link", "rel") if old == new => {}
+        ("link", "media") if old == new || loads::is_stylesheet(cx, node) => {
+            cx.view_of(node).sheets_changed()
+        }
         ("link", "as" | "href" | "rel" | "media" | "disabled" | "type") => loads::link_changed(cx, node),
-        ("style", "media" | "type") => loads::style_changed(cx, node),
+        ("style", "media") => cx.view_of(node).sheets_changed(),
+        ("style", "type") => loads::style_changed(cx, node),
         ("img", "src" | "srcset" | "crossorigin" | "referrerpolicy") => loads::image_changed(cx, node),
         ("iframe", "src" | "srcdoc") | ("frame", "src") => navigable::source_changed(cx, node, name),
         ("iframe" | "frame", "name") => {
