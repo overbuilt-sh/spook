@@ -2,7 +2,7 @@
 //! <https://w3c.github.io/media-source/#track-buffers>
 
 use crate::{Coded, Nanos, SECOND};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
 
 /// From when until when.
@@ -10,12 +10,18 @@ pub type Range = [Nanos; 2];
 
 /// Frames are not further apart than this if something is just rounded.
 const ROUNDING: Nanos = SECOND / 100;
+/// About what a frame takes besides its data.
+const OVERHEAD: usize = 200;
 
 #[derive(Default)]
 pub struct Buffer {
     /// By when they are decoded.
     frames: BTreeMap<Nanos, Coded>,
+    /// The time and the order of each.
+    times: BTreeSet<(Nanos, Nanos)>,
     ranges: Vec<Range>,
+    /// Whether the ranges have to be found again, see [`Self::settle`].
+    is_unsettled: bool,
     bytes: usize,
     /// The longest frame.
     longest: Nanos,
@@ -34,6 +40,7 @@ struct Group {
 
 impl Buffer {
     pub fn ranges(&self) -> &[Range] {
+        debug_assert!(!self.is_unsettled);
         &self.ranges
     }
 
@@ -52,6 +59,7 @@ impl Buffer {
 
     /// The range with this time in it, or one that starts right after.
     pub fn range_at(&self, time: Nanos) -> Option<Range> {
+        debug_assert!(!self.is_unsettled);
         let next = self.ranges.partition_point(|[_, end]| *end <= time);
         // Files often start a little later than at zero.
         self.ranges.get(next).copied().filter(|[start, _]| *start <= time.saturating_add(self.gap()))
@@ -65,6 +73,8 @@ impl Buffer {
 
     /// Adds a frame, in place of those at the same time:
     /// <https://w3c.github.io/media-source/#sourcebuffer-coded-frame-processing>
+    ///
+    /// Call [`Self::settle`] after the last of them.
     pub fn add(&mut self, mut frame: Coded) {
         let is_apart = |group: &Group| {
             frame.order < group.order || frame.order - group.order > (2 * group.duration).max(SECOND / 5)
@@ -82,8 +92,10 @@ impl Buffer {
             Some(group) => Some(group.end),
             None => Some(frame.time),
         };
-        if let Some(from) = from.filter(|_| self.ranges.last().is_some_and(|[_, last]| *last > frame.time)) {
-            self.remove(from, end);
+        if let Some(from) = from
+            .filter(|_| self.is_unsettled || self.ranges.last().is_some_and(|[_, last]| *last > frame.time))
+        {
+            self.take_out(from, end);
         }
         if let Some(group) = &self.group {
             // Frames that are not shown can have the time of the next one.
@@ -92,11 +104,32 @@ impl Buffer {
         let last = self.group.as_ref().map_or(end, |group| group.end);
         self.group = Some(Group { order: frame.order, duration: frame.duration, end: last.max(end) });
         self.longest = self.longest.max(frame.duration.min(SECOND));
-        self.widen([frame.time, end]);
-        self.bytes += frame.data.len();
-        if let Some(old) = self.frames.insert(frame.order, frame) {
-            self.bytes -= old.data.len();
+        if !self.is_unsettled {
+            self.widen([frame.time, end]);
         }
+        self.take(frame.order);
+        self.bytes += frame.data.len() + OVERHEAD;
+        self.times.insert((frame.time, frame.order));
+        self.frames.insert(frame.order, frame);
+    }
+
+    fn take(&mut self, order: Nanos) {
+        if let Some(frame) = self.frames.remove(&order) {
+            self.bytes -= frame.data.len() + OVERHEAD;
+            self.times.remove(&(frame.time, order));
+        }
+    }
+
+    /// Finds the ranges again if frames were taken out. That looks at all of
+    /// them, so it is not done for each.
+    pub fn settle(&mut self) {
+        if !std::mem::take(&mut self.is_unsettled) {
+            return;
+        }
+        self.ranges.clear();
+        let mut times: Vec<_> = self.frames.values().map(|frame| [frame.time, frame.duration]).collect();
+        times.sort_unstable();
+        times.into_iter().for_each(|[time, duration]| self.widen([time, time.saturating_add(duration)]));
     }
 
     fn widen(&mut self, [start, end]: Range) {
@@ -114,25 +147,21 @@ impl Buffer {
     /// Takes frames out, and those that cannot be decoded without them:
     /// <https://w3c.github.io/media-source/#sourcebuffer-coded-frame-removal>
     pub fn remove(&mut self, from: Nanos, until: Nanos) {
-        // Pictures can be shown in another order than that of decoding, but not
-        // far from it.
-        let near = self.gap() + SECOND;
-        let around = from.saturating_sub(near)..until.saturating_add(near);
-        let is_in = |frame: &Coded| (from..until).contains(&frame.time);
-        let mut gone: Vec<Nanos> =
-            self.frames.range(around).filter(|(_, frame)| is_in(frame)).map(|(order, _)| *order).collect();
-        let Some(last) = gone.last().copied() else { return };
+        self.take_out(from, until);
+        self.settle();
+    }
+
+    fn take_out(&mut self, from: Nanos, until: Nanos) {
+        if from >= until {
+            return;
+        }
+        let due = self.times.range((from, Nanos::MIN)..(until, Nanos::MIN));
+        let mut gone: Vec<Nanos> = due.map(|(_, order)| *order).collect();
+        let Some(last) = gone.iter().max().copied() else { return };
         let after = self.frames.range((Excluded(last), Unbounded));
         gone.extend(after.take_while(|(_, frame)| !frame.is_key).map(|(order, _)| *order));
-        for order in gone {
-            if let Some(frame) = self.frames.remove(&order) {
-                self.bytes -= frame.data.len();
-            }
-        }
-        self.ranges.clear();
-        let mut times: Vec<_> = self.frames.values().map(|frame| [frame.time, frame.duration]).collect();
-        times.sort_unstable();
-        times.into_iter().for_each(|[time, duration]| self.widen([time, time.saturating_add(duration)]));
+        gone.into_iter().for_each(|order| self.take(order));
+        self.is_unsettled = true;
     }
 
     /// The frame to start decoding with, to be right at some time.
@@ -192,6 +221,7 @@ mod tests {
     fn filled(times: impl IntoIterator<Item = i64>, name: u8) -> Buffer {
         let mut buffer = Buffer::default();
         times.into_iter().for_each(|at| buffer.add(frame(at, at % 160 == 0, name)));
+        buffer.settle();
         buffer
     }
 
@@ -200,7 +230,7 @@ mod tests {
         // Rounded to thirds of what they should be.
         let buffer = filled([0, 40, 81, 120, 159], b'a');
         assert_eq!(buffer.ranges(), [[0, 199 * MS]]);
-        assert_eq!(buffer.bytes(), 5);
+        assert_eq!(buffer.bytes(), 5 * (1 + OVERHEAD));
         let buffer = filled([0, 40, 80, 800, 840, 880], b'a');
         assert_eq!(buffer.ranges(), [[0, 120 * MS], [800 * MS, 920 * MS]]);
         assert_eq!(buffer.range_at(300 * MS), None);
@@ -218,9 +248,10 @@ mod tests {
         for time in [160, 200] {
             buffer.add(frame(time, time == 160, b'b'));
         }
+        buffer.settle();
         assert_eq!(names(&buffer), "aaaabbaaaa");
         assert_eq!(buffer.ranges(), [[0, 240 * MS], [320 * MS, 480 * MS]]);
-        assert_eq!(buffer.bytes(), 10);
+        assert_eq!(buffer.bytes(), 10 * (1 + OVERHEAD));
         buffer.remove(0, 100 * MS);
         assert_eq!(names(&buffer), "bbaaaa");
     }
@@ -233,5 +264,19 @@ mod tests {
             buffer.add(frame(40, false, name));
         }
         assert_eq!(names(&buffer), "abc");
+    }
+
+    #[test]
+    fn frames_in_any_order_take_little_time() {
+        let mut buffer = Buffer::default();
+        let start = std::time::Instant::now();
+        for index in 0..40_000 {
+            // Each comes before the last one, and all are close to each other.
+            let time = SECOND - index * 20_000;
+            buffer.add(Coded { time, order: time, duration: 20_000, ..frame(0, true, b'a') });
+        }
+        buffer.settle();
+        assert_eq!(buffer.ranges(), [[SECOND - 39_999 * 20_000, SECOND + 20_000]]);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
     }
 }
