@@ -1491,7 +1491,7 @@ impl View {
                 (None, _) => url.into(),
             };
             if is_shared {
-                source.cors = Some(Default::default());
+                source.cors = Some(Credentials::SameOrigin);
             }
             source.is_document = is_document;
             // Scripts ask for it once the user is near.
