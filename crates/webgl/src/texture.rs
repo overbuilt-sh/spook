@@ -90,7 +90,7 @@ pub(super) struct Image {
     pub width: usize,
     pub height: usize,
     pub color: Storage,
-    format: Format,
+    pub(super) format: Format,
 }
 impl Image {
     fn empty(budget: &Budget, width: usize, height: usize, format: Format) -> Result<Self, Error> {
@@ -191,10 +191,10 @@ fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 pub struct Texture {
-    owner: Rc<()>,
+    pub(super) owner: Rc<()>,
     budget: Budget,
     cube: bool,
-    images: BTreeMap<(usize, usize), Image>,
+    pub(super) images: BTreeMap<(usize, usize), Image>,
     pub wrap: [Wrap; 2],
     pub mag: Filter,
     pub min: Filter,

@@ -4,7 +4,9 @@ use std::{cell::Cell, rc::Rc};
 mod arrays;
 mod buffer;
 mod clip;
+mod framebuffer;
 pub use arrays::{Component, Index, Layout, Primitive};
+pub use framebuffer::{Framebuffer, RenderFormat, Renderbuffer, Status};
 mod pixels;
 mod shader;
 mod state;
@@ -83,6 +85,7 @@ impl Drop for Storage {
 }
 
 pub struct Context {
+    framebuffer: Option<Rc<core::cell::RefCell<Framebuffer>>>,
     owner: Rc<()>,
     units: texture::Units,
     errors: Vec<Error>,
@@ -110,6 +113,7 @@ impl Context {
         let width = width.max(1);
         let height = height.max(1);
         let mut context = Self {
+            framebuffer: None,
             owner: Rc::new(()),
             units: Default::default(),
             errors: Vec::new(),
