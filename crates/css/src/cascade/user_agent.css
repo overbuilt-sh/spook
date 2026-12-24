@@ -56,7 +56,8 @@ sup { vertical-align: super }
 q::before { content: open-quote }
 q::after { content: close-quote }
 mark { background-color: yellow; color: black }
-center, caption, th { text-align: center }
+center { text-align: -webkit-center }
+caption, th { text-align: center }
 
 [dir]:dir(ltr), bdi:dir(ltr), input[type="tel" i]:dir(ltr) { direction: ltr }
 [dir]:dir(rtl), bdi:dir(rtl) { direction: rtl }

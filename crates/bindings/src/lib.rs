@@ -281,6 +281,7 @@ const MAIN: &[&Interface] = &[
     &cssom::sheets::RULE,
     &cssom::sheets::STYLE_RULE,
     &cssom::sheets::GROUPING_RULE,
+    &cssom::sheets::SCOPE_RULE,
     &cssom::sheets::CONDITION_RULE,
     &cssom::sheets::MEDIA_RULE,
     &cssom::sheets::SUPPORTS_RULE,

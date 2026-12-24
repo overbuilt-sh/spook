@@ -130,14 +130,7 @@ pub fn insert(
 ) -> JsResult {
     let found = match group {
         None => rule_text(text),
-        Some(group) => {
-            let mut around = Some(group.clone());
-            while let Some(rule) = around.take_if(|rule| rule.kind != RuleKind::Style) {
-                around = rule.parent();
-            }
-            let selectors = around.map(|rule| rule.prelude.borrow().clone());
-            inner_rule_text(text, selectors.as_deref())
-        }
+        Some(group) => inner_rule_text(text, group.clone().selectors().as_deref()),
     };
     let Some(found) = found else { return cx.throw("SyntaxError", "The rule is not valid") };
     let index = index as usize;

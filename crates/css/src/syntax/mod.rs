@@ -9,6 +9,6 @@ pub use media::MediaQueryList;
 pub(crate) use parser::{CounterStyleRule, FontFaceRule, FontPaletteRule};
 pub use parser::{
     Stylesheet, parse_counter_styles, parse_declarations, parse_font_face, parse_stylesheet,
-    parse_stylesheet_at, supports,
+    parse_stylesheet_at, scope_parts, scope_selectors, supports,
 };
 pub use tokenizer::{Cursor, Token, tokenize, tokenize_with_starts};

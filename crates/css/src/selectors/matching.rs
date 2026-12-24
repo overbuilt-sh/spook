@@ -1,5 +1,6 @@
 use super::marks::{Marks, Relative, Subject, mark};
 use super::names::{Filter, Name};
+use super::scope::{InScopes, ScopeRule};
 use super::{
     AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, Selector, SelectorList, State,
 };
@@ -15,18 +16,20 @@ use std::rc::Rc;
 pub struct Tree<'a> {
     document: &'a Document,
     positions: RefCell<FastMap<(NodeId, bool, Counted), i64>>,
-    /// By selector, and the top of the tree.
-    having: RefCell<FastMap<(*const Selector, NodeId), Found>>,
+    /// By selector, the top of the tree and what `:scope` is.
+    having: RefCell<FastMap<(*const Selector, NodeId, Option<NodeId>), Found>>,
     /// What `&` is true for. Rules can be nested in each other so deeply that
     /// finding out again would take forever.
     nesting: RefCell<FastMap<Nested, bool>>,
     /// The element whose shadow tree has the style sheet that a selector is
     /// from. From in there it is not like other elements.
-    host: Cell<Option<NodeId>>,
+    pub(super) host: Cell<Option<NodeId>>,
     /// What `:scope` stands for, if not the root element.
-    scope: Option<NodeId>,
+    pub(super) scope: Cell<Option<NodeId>>,
+    /// The scopes that elements are in.
+    pub(super) scopes: RefCell<FastMap<Scoped, InScopes>>,
     /// What the styles of the document know about elements, by index.
-    known: Option<Known<'a>>,
+    pub(super) known: Option<Known<'a>>,
 }
 
 #[derive(Clone, Copy)]
@@ -50,8 +53,11 @@ pub struct Facts {
     pub slot_of: Option<NodeId>,
 }
 
-/// The selectors, the element, and the host that they are seen from.
-type Nested = (*const SelectorList, NodeId, Option<NodeId>);
+/// The selectors, the element, the host that they are seen from and what
+/// `:scope` is.
+type Nested = (*const SelectorList, NodeId, Option<NodeId>, Option<NodeId>);
+/// The rule, what its style sheet is from, the element and the host.
+type Scoped = (*const ScopeRule, Option<NodeId>, NodeId, Option<NodeId>);
 type Found = Rc<FastSet<NodeId>>;
 
 /// Which siblings a position counts.
@@ -78,7 +84,8 @@ impl<'a> Tree<'a> {
             having: RefCell::default(),
             nesting: RefCell::default(),
             host: Cell::new(None),
-            scope: None,
+            scope: Cell::new(None),
+            scopes: RefCell::default(),
             known: None,
         }
     }
@@ -110,7 +117,8 @@ impl<'a> Tree<'a> {
 
     /// For looking up elements from a node.
     pub fn scoped(document: &'a Document, node: NodeId) -> Self {
-        Self { scope: document.element(node).map(|_| node), ..Self::new(document) }
+        let scope = Cell::new(document.element(node).map(|_| node));
+        Self { scope, ..Self::new(document) }
     }
 
     /// Matches selectors from the style sheets of an element's shadow tree.
@@ -122,13 +130,17 @@ impl<'a> Tree<'a> {
     }
 
     /// The element around one. The top of a shadow tree is in its host.
-    fn outer(&self, id: NodeId) -> Option<NodeId> {
+    pub(super) fn outer(&self, id: NodeId) -> Option<NodeId> {
         let host = self.host.get();
         if host == Some(id) {
             return None;
         }
         let parent = self.parent(id)?;
-        if self.element(parent).is_some() { Some(parent) } else { host.filter(|_| self.host(parent) == host) }
+        // A scope can start at the document.
+        if self.element(parent).is_some() || self.scope.get() == Some(parent) {
+            return Some(parent);
+        }
+        host.filter(|_| self.host(parent) == host)
     }
 
     /// The element before one. A host has nothing next to it.
@@ -199,7 +211,7 @@ impl<'a> Tree<'a> {
     fn has_any(&self, id: NodeId, (first, selector): &Relative) -> bool {
         let is_host = self.host.get() == Some(id);
         let top = self.shadow_root(id).filter(|_| is_host).unwrap_or_else(|| self.root_of(id));
-        let key = (std::ptr::from_ref(selector), top);
+        let key = (std::ptr::from_ref(selector), top, self.scope.get());
         if let Some(known) = self.having.borrow().get(&key) {
             return known.contains(&id);
         }
@@ -311,7 +323,9 @@ fn matches_compound(compound: &Compound, document: &Tree, id: NodeId) -> bool {
     if document.host.get() == Some(id) {
         return matches_host(compound, document, id);
     }
-    let Some(element) = document.element(id) else { return false };
+    let Some(element) = document.element(id) else {
+        return document.scope.get() == Some(id) && is_only_scope(compound, document, id);
+    };
     // The numbers are the same for names that only differ in case.
     let is_tag = || compound.tag.as_ref().is_none_or(|tag| *named(tag, element) == element.name);
     let has_names = match (&compound.names, document.facts(id)) {
@@ -336,18 +350,37 @@ fn named<'a>(name: &'a str, element: &Element) -> Cow<'a, str> {
     name.into()
 }
 
+/// The document has no features either.
+fn is_only_scope(compound: &Compound, document: &Tree, id: NodeId) -> bool {
+    has_no_features(compound)
+        && !compound.pseudo_classes.is_empty()
+        && compound.pseudo_classes.iter().all(|pseudo| match pseudo {
+            PseudoClass::Nesting(None) | PseudoClass::State(State::Scope) => true,
+            PseudoClass::Is(list) | PseudoClass::Where(list) => list.matches(document, id),
+            PseudoClass::Nesting(Some(list)) => list.matches(document, id),
+            PseudoClass::Not(list) => !list.matches(document, id),
+            _ => false,
+        })
+}
+
+fn has_no_features(compound: &Compound) -> bool {
+    compound.tag.is_none()
+        && compound.ids.is_empty()
+        && compound.classes.is_empty()
+        && compound.attributes.is_empty()
+}
+
 /// From inside its shadow tree, an element has no features of its own:
 /// <https://drafts.csswg.org/css-scoping/#host-element-in-tree>
 fn matches_host(compound: &Compound, document: &Tree, id: NodeId) -> bool {
-    let is_bare = compound.tag.is_none()
-        && compound.ids.is_empty()
-        && compound.classes.is_empty()
-        && compound.attributes.is_empty();
     let outside = |list: &SelectorList, id| document.seen_from(None, || list.matches(document, id));
-    is_bare
+    has_no_features(compound)
         && compound.names_host()
         && compound.pseudo_classes.iter().all(|pseudo| match pseudo {
-            PseudoClass::Host(None) | PseudoClass::Nesting(None) | PseudoClass::State(State::Scope) => true,
+            PseudoClass::Host(None) => true,
+            PseudoClass::Nesting(None) | PseudoClass::State(State::Scope) => {
+                document.scope.get().is_none_or(|scope| scope == id)
+            }
             PseudoClass::Host(Some(list)) => outside(list, id),
             PseudoClass::HostContext(list) => {
                 document.flat_ancestors(id).any(|n| document.element(n).is_some() && outside(list, n))
@@ -444,7 +477,7 @@ fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &E
         PseudoClass::Not(list) => !list.0.iter().any(|s| matches(s, document, id)),
         PseudoClass::Nesting(None) => matches_state(State::Scope, document, id, element),
         PseudoClass::Nesting(Some(list)) => {
-            let key = (Rc::as_ptr(list), id, document.host.get());
+            let key = (Rc::as_ptr(list), id, document.host.get(), document.scope.get());
             let known = document.nesting.borrow().get(&key).copied();
             known.unwrap_or_else(|| {
                 let marks = document.known.map(|known| known.marks);
@@ -556,7 +589,7 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
         State::PopoverOpen => element.extra.as_ref().is_some_and(|e| e.popover_open),
         State::Modal => element.extra.as_ref().is_some_and(|e| e.modal),
         State::Open => is_one(&["details", "dialog"]) && element.attr("open").is_some(),
-        State::Scope => document.scope.map_or_else(|| is_root(document, id), |scope| scope == id),
+        State::Scope => document.scope.get().map_or_else(|| is_root(document, id), |scope| scope == id),
     }
 }
 

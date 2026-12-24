@@ -2,7 +2,11 @@
 
 use super::condition::Condition;
 use super::{Cursor, MediaQueryList, Token, tokenize};
-use crate::selectors::{SelectorList, parse_nested_selectors, parse_selectors, supports_selector, uses_has};
+use crate::selectors::scope::ScopeRule;
+use crate::selectors::{
+    SelectorList, parse_nested_selectors, parse_scoped_selectors, parse_selectors, supports_selector,
+    uses_has,
+};
 use crate::values::counter_style::{CounterStyle, counter_style};
 use crate::values::font::{self, FontFace, FontPalette};
 use crate::values::{Declaration, parse_property};
@@ -10,7 +14,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 /// How deeply rules may nest before their contents are ignored.
-const MAX_RULE_DEPTH: usize = 32;
+const MAX_RULE_DEPTH: usize = 128;
 
 #[derive(Clone, Debug)]
 pub struct StyleRule {
@@ -20,6 +24,8 @@ pub struct StyleRule {
     pub media: Vec<Rc<MediaQueryList>>,
     /// Index into [`Stylesheet::layers`].
     pub layer: Option<usize>,
+    /// The innermost `@scope` around it.
+    pub scope: Option<Rc<ScopeRule>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -75,7 +81,15 @@ struct Surroundings {
     parent: Option<Rc<SelectorList>>,
     /// Whether there is a `:has()` in any of them.
     has: bool,
+    scope: Option<Rc<ScopeRule>>,
     depth: usize,
+}
+
+impl Surroundings {
+    /// Whether declarations can be here without a rule of their own.
+    fn is_nested(&self) -> bool {
+        self.parent.is_some() || self.scope.is_some()
+    }
 }
 
 pub fn parse_stylesheet(css: &str) -> Stylesheet {
@@ -115,10 +129,13 @@ pub fn parse_stylesheet_at(css: &str, absolute: &dyn Fn(&str) -> Option<String>)
 impl Stylesheet {
     /// Adds a rule with the selectors that it is in.
     fn declare(&mut self, declarations: Vec<Declaration>, around: &Surroundings) {
-        let Some(selectors) = around.parent.clone().filter(|_| !declarations.is_empty()) else { return };
+        if declarations.is_empty() {
+            return;
+        }
+        let selectors = around.parent.clone().unwrap_or_else(|| SelectorList::root().into());
         let layer = (!around.layer.is_empty()).then(|| self.layer(&around.layer));
-        let (declarations, media) = (declarations.into(), around.media.clone());
-        self.rules.push(StyleRule { selectors, declarations, media, layer });
+        let (declarations, media, scope) = (declarations.into(), around.media.clone(), around.scope.clone());
+        self.rules.push(StyleRule { selectors, declarations, media, layer, scope });
     }
 
     fn layer(&mut self, path: &[String]) -> usize {
@@ -175,7 +192,7 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
     let mut declarations = Vec::new();
     loop {
         cursor.skip_whitespace();
-        if around.parent.is_some() {
+        if around.is_nested() {
             if cursor.eat(&Token::Semicolon) || parse_declaration(&mut cursor, &mut declarations) {
                 continue;
             }
@@ -209,6 +226,11 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                     "counter-style" | "font-palette-values" | "font-face" if is_nested => continue,
                     "media" => inner.media.push(Rc::new(MediaQueryList::parse(prelude))),
                     "supports" if is_supported(prelude) => {}
+                    "scope" => {
+                        let Some(scope) = scope_rule(prelude, around) else { continue };
+                        // `&` is its root now.
+                        (inner.parent, inner.has, inner.scope) = (None, false, Some(scope.into()));
+                    }
                     "counter-style" => {
                         if let Some((name, style)) = counter_style(prelude, block, false) {
                             let (media, style) = (inner.media, style.into());
@@ -246,7 +268,7 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                 parse_rules(block, &inner, sheet);
             }
             Some(_) => {
-                let is_nested = around.parent.is_some();
+                let is_nested = around.is_nested();
                 let prelude =
                     cursor.take_until(|t| *t == Token::OpenCurly || is_nested && *t == Token::Semicolon);
                 match cursor.next() {
@@ -257,6 +279,7 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                 let block = cursor.block(&Token::CloseCurly);
                 let selectors = match &around.parent {
                     Some(parent) => parse_nested_selectors(prelude, parent, around.has),
+                    None if is_nested => parse_scoped_selectors(prelude),
                     None => parse_selectors(prelude),
                 };
                 if let Some(selectors) = selectors
@@ -270,6 +293,53 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
             }
         }
     }
+}
+
+/// Reads `(.start) to (.end)`, which may each be missing.
+fn scope_rule(prelude: Cursor, around: &Surroundings) -> Option<ScopeRule> {
+    let parent = around.parent.as_ref().map(|parent| (parent, around.has));
+    let [start, end] = scope_selectors(prelude, parent, around.scope.is_some())?;
+    Some(ScopeRule { start, end, outer: around.scope.clone() })
+}
+
+/// The selectors in the prelude of an `@scope`, which may be in a rule with
+/// selectors, or in another scope.
+pub fn scope_selectors(
+    prelude: Cursor,
+    parent: Option<(&Rc<SelectorList>, bool)>,
+    is_scoped: bool,
+) -> Option<[Option<SelectorList>; 2]> {
+    let [start, end] = scope_parts(prelude)?;
+    let start = start.map(|start| match parent {
+        Some((parent, has)) => parse_nested_selectors(start, parent, has),
+        None if is_scoped => parse_scoped_selectors(start),
+        None => parse_selectors(start),
+    });
+    let plain = |list: Option<Option<SelectorList>>| match list {
+        Some(list) => list.filter(SelectorList::is_plain).map(Some),
+        None => Some(None),
+    };
+    Some([plain(start)?, plain(end.map(parse_scoped_selectors))?])
+}
+
+/// What is in the parentheses of `(.start) to (.end)`.
+pub fn scope_parts(mut prelude: Cursor) -> Option<[Option<Cursor>; 2]> {
+    prelude.trim();
+    let start = prelude.eat(&Token::OpenParen).then(|| prelude.block(&Token::CloseParen));
+    prelude.skip_whitespace();
+    let mut end = None;
+    if let Some(Token::Ident(word)) = prelude.peek()
+        && word.eq_ignore_ascii_case("to")
+    {
+        prelude.next();
+        prelude.skip_whitespace();
+        if !prelude.eat(&Token::OpenParen) {
+            return None;
+        }
+        end = Some(prelude.block(&Token::CloseParen));
+        prelude.skip_whitespace();
+    }
+    prelude.is_empty().then_some([start, end])
 }
 
 /// What `CSS.supports` says about a condition, which may be a declaration

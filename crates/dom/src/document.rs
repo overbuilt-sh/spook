@@ -401,6 +401,10 @@ impl Document {
         found
     }
 
+    pub fn has_shadow_roots(&self) -> bool {
+        !self.shadow_roots.is_empty()
+    }
+
     pub fn shadow_root(&self, id: NodeId) -> Option<NodeId> {
         self.element(id)?.extra.as_ref()?.shadow_root
     }

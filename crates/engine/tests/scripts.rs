@@ -629,3 +629,14 @@ fn local_files_do_not_read_each_other() {
     std::fs::remove_dir_all(&directory).unwrap();
     assert_eq!(page.title(), "TypeError,0,1,SecurityError,SecurityError,SecurityError");
 }
+
+#[test]
+fn rules_of_the_page_stay_out_of_shadow_trees() {
+    let page = "<style>.a { z-index: 1 }</style><div id=h></div><p class=a id=p></p><script>
+        h.attachShadow({ mode: 'open' }).innerHTML = '<p class=a></p>';
+        const z = e => getComputedStyle(e).zIndex;
+        document.title = [z(p), z(h.shadowRoot.firstChild)].join();
+        </script>";
+    let page = load(serve(Box::leak(Box::new([("/", HTML, page)]))));
+    assert_eq!(page.title(), "1,auto");
+}

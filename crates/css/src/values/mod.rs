@@ -446,6 +446,33 @@ pub enum TextAlign {
     Justify,
     /// The last line as well.
     JustifyAll,
+    /// What `<center>` and `align` do, which moves blocks as well:
+    /// <https://html.spec.whatwg.org/multipage/rendering.html#align-descendants>
+    BlocksLeft,
+    BlocksCenter,
+    BlocksRight,
+}
+
+impl TextAlign {
+    /// What this does to lines.
+    pub fn of_lines(self) -> Self {
+        match self {
+            Self::BlocksLeft => Self::Left,
+            Self::BlocksCenter => Self::Center,
+            Self::BlocksRight => Self::Right,
+            other => other,
+        }
+    }
+
+    /// How much of the free space goes to the left of blocks, if this moves them.
+    pub fn of_blocks(self) -> Option<f32> {
+        match self {
+            Self::BlocksLeft => Some(0.0),
+            Self::BlocksCenter => Some(0.5),
+            Self::BlocksRight => Some(1.0),
+            _ => None,
+        }
+    }
 }
 
 /// How a box takes part in ordering text that runs in both directions:

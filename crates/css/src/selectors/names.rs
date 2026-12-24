@@ -1,6 +1,7 @@
 //! Names as numbers. Style sheets only ever ask about so many of them, and
 //! numbers are quick to compare.
 
+use super::scope::ScopeRule;
 use super::{Combinator, Compound, PseudoClass, Reach, Selector, SelectorList};
 use crate::hash::{FastMap, FastSet};
 use spook_dom::Element;
@@ -58,6 +59,11 @@ impl Names {
 
     fn list(&mut self, list: &mut SelectorList) {
         list.0.iter_mut().for_each(|selector| self.number(selector));
+    }
+
+    /// These selectors are shared as well.
+    pub fn scope(&mut self, scope: &ScopeRule) {
+        scope.start.iter().chain(&scope.end).for_each(|list| self.list(&mut list.clone()));
     }
 
     fn compound(&mut self, compound: &mut Compound) {

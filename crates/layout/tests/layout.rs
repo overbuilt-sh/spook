@@ -31,7 +31,7 @@ impl TextShaper for FixedFont {
 const RESET: &str = "body,p,ul,div{margin:0;padding:0} body{font-size:20px}";
 
 fn run(css: &str, body: &str) -> (Document, LayoutTree) {
-    let doc = spook_html::parse(body);
+    let doc = spook_html::parse(&format!("<!doctype html>{body}"));
     let viewport = Viewport { width: 200.0, height: 100.0 };
     let sheets = [parse_stylesheet(RESET), parse_stylesheet(css)];
     let styles = StyleEngine::new(&sheets)
@@ -87,6 +87,17 @@ fn widths_and_auto_margins() {
     assert_eq!(boxes(css, "<div id=t>a", "t"), [[100.0, 0.0, 100.0, 30.0]]);
     let css = "#t{max-width:50px;min-height:40px}";
     assert_eq!(boxes(css, "<div id=t>a", "t"), [[0.0, 0.0, 50.0, 40.0]]);
+}
+
+#[test]
+fn centers_move_blocks() {
+    let place = |css: &str, body: &str| boxes(css, body, "a")[0][0];
+    let css = "#o { width: 200px } #a { width: 100px }";
+    assert_eq!(place(css, "<center id=o><div id=a>x</div></center>"), 50.0);
+    assert_eq!(place(css, "<center id=o><table id=a><td>x</table></center>"), 50.0);
+    assert_eq!(place(css, "<div id=o align=right><div id=a>x</div></div>"), 100.0);
+    assert_eq!(place(css, "<div id=o align=right><div id=a style='margin: 0 auto 0 5px'>x</div></div>"), 5.0);
+    assert_eq!(place(css, "<div id=o style='text-align: center'><div id=a>x</div></div>"), 0.0);
 }
 
 #[test]

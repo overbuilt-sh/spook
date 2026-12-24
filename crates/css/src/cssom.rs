@@ -11,8 +11,8 @@ mod sums;
 
 pub use parts::{find_sided, join_sides, part_names, side_names};
 pub use rules::{
-    ImportText, RuleKind, RuleText, import_text, inner_rule_text, keyframe_selector_text, rule_text,
-    rule_texts, selector_text, write_declarations, write_rule,
+    ImportText, RuleKind, RuleText, SCOPED, import_text, inner_rule_text, keyframe_selector_text, rule_text,
+    rule_texts, scope_text, selector_text, write_declarations, write_rule,
 };
 
 use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
@@ -474,6 +474,9 @@ fn text_align(align: TextAlign) -> &'static str {
         TextAlign::Right => "right",
         TextAlign::Justify => "justify",
         TextAlign::JustifyAll => "justify-all",
+        TextAlign::BlocksLeft => "-webkit-left",
+        TextAlign::BlocksCenter => "-webkit-center",
+        TextAlign::BlocksRight => "-webkit-right",
     }
 }
 

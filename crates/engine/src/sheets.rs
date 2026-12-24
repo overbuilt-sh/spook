@@ -4,7 +4,7 @@ use crate::loader::resolve;
 use crate::network::{Network, Signal};
 use spook_bindings::ScriptSheet;
 use spook_css::{
-    StyleEngine, Stylesheet, Viewport, imports, media_matches, parse_stylesheet, parse_stylesheet_at,
+    Owned, StyleEngine, Stylesheet, Viewport, imports, media_matches, parse_stylesheet, parse_stylesheet_at,
 };
 use spook_dom::{Document, NodeData, NodeId};
 use spook_encoding::Encoding;
@@ -51,6 +51,7 @@ enum Content {
 /// A sheet whose text is there, or could not be loaded.
 pub struct LoadedSheet {
     node: NodeId,
+    around: Option<NodeId>,
     /// The shadow root that it is in, if any.
     shadow: Option<NodeId>,
     source: Source,
@@ -214,7 +215,7 @@ pub fn gather(
             .map(|(node, source, loaded)| {
                 let loaded = loaded.unwrap_or_else(|task| task?.join().ok()?);
                 let shadow = shadow_of(document, node);
-                LoadedSheet { node, shadow, source, loaded }
+                LoadedSheet { node, around: around(document, node), shadow, source, loaded }
             })
             .collect()
     })
@@ -240,6 +241,8 @@ enum State {
 
 struct Sheet {
     node: NodeId,
+    /// The element that it is in.
+    around: Option<NodeId>,
     shadow: Option<NodeId>,
     source: Source,
     state: State,
@@ -258,6 +261,11 @@ impl Sheet {
     }
 }
 
+/// The element that one is in.
+fn around(document: &Document, node: NodeId) -> Option<NodeId> {
+    document.parent(node).filter(|around| document.element(*around).is_some())
+}
+
 /// The sheets of a document that is shown, which scripts may change.
 pub struct Sheets {
     sheets: Vec<Sheet>,
@@ -274,8 +282,9 @@ impl Sheets {
     pub fn new(loaded: Vec<LoadedSheet>, encoding: Encoding, network: Network, signal: Arc<Signal>) -> Self {
         let sheets = loaded
             .into_iter()
-            .map(|LoadedSheet { node, shadow, source, loaded }| Sheet {
+            .map(|LoadedSheet { node, around, shadow, source, loaded }| Sheet {
                 node,
+                around,
                 shadow,
                 source,
                 state: ready(loaded, &network),
@@ -301,9 +310,11 @@ impl Sheets {
             let shadow = shadow_of(document, node);
             let is_same =
                 |sheet: &Sheet| (sheet.node, sheet.shadow) == (node, shadow) && sheet.source == source;
+            let around = around(document, node);
             if let Some(known) = old.iter().position(is_same) {
-                changed |= known != 0;
-                self.sheets.push(old.remove(known));
+                let sheet = old.remove(known);
+                changed |= known != 0 || sheet.around != around;
+                self.sheets.push(Sheet { around, ..sheet });
                 continue;
             }
             // Many shadow trees have the same style sheet.
@@ -315,7 +326,7 @@ impl Sheets {
             });
             if let Some(state) = twin {
                 changed = true;
-                self.sheets.push(Sheet { node, shadow, source, state, script: None });
+                self.sheets.push(Sheet { node, around, shadow, source, state, script: None });
                 continue;
             }
             let is_quick = matches!(&source.content, Content::Inline(css) if imports(css).is_empty());
@@ -335,7 +346,7 @@ impl Sheets {
                     Err(_) => State::Failed,
                 }
             };
-            self.sheets.push(Sheet { node, shadow, source, state, script: None });
+            self.sheets.push(Sheet { node, around, shadow, source, state, script: None });
         }
         self.adopted.retain(|(root, _)| document.contains(*root));
         if changed || !old.is_empty() {
@@ -441,22 +452,25 @@ impl Sheets {
         if let Some(engine) = &self.engine {
             return engine.clone();
         }
-        let own = self.sheets.iter().filter_map(|sheet| Some((sheet.shadow, sheet.rules()?)));
+        let own = self.sheets.iter().filter_map(|sheet| Some((sheet.shadow, sheet.around, sheet.rules()?)));
         // Those come after the ones of elements, in each tree.
         let adopted = self.adopted.iter().flat_map(|(tree, sheets)| {
             let shadow = Some(*tree).filter(|tree| *tree != root);
-            sheets.iter().map(move |sheet| (shadow, sheet.parsed()))
+            sheets.iter().map(move |sheet| (shadow, None, sheet.parsed()))
         });
-        let all: Vec<(Option<NodeId>, Rc<[Stylesheet]>)> = own.chain(adopted).collect();
-        let page = all.iter().filter(|(shadow, _)| shadow.is_none()).flat_map(|(_, rules)| rules.iter());
-        let mut shadows: Vec<(NodeId, Vec<&Stylesheet>)> = Vec::new();
+        let all: Vec<(Option<NodeId>, Option<NodeId>, Rc<[Stylesheet]>)> = own.chain(adopted).collect();
+        let page = all.iter().filter(|(shadow, ..)| shadow.is_none());
+        let page = page.flat_map(|(_, owner, rules)| rules.iter().map(|rules| (rules, *owner)));
+        let mut shadows: Vec<(NodeId, Vec<Owned>)> = Vec::new();
         let mut places: HashMap<NodeId, usize> = HashMap::new();
-        for (shadow, rules) in all.iter().filter_map(|(shadow, rules)| Some(((*shadow)?, rules))) {
+        for (shadow, owner, rules) in
+            all.iter().filter_map(|(shadow, own, rules)| Some(((*shadow)?, own, rules)))
+        {
             let place = *places.entry(shadow).or_insert_with(|| {
                 shadows.push((shadow, Vec::new()));
                 shadows.len() - 1
             });
-            shadows[place].1.extend(rules.iter());
+            shadows[place].1.extend(rules.iter().map(|rules| (rules, *owner)));
         }
         let engine = Rc::new(StyleEngine::with_shadows(page, shadows));
         self.engine = Some(engine.clone());

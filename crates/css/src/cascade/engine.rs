@@ -4,9 +4,10 @@ use super::{ComputedStyle, FontUnits, StyleInput, StyleMap, Styles};
 
 use super::CounterStyles;
 use super::computed::Parts;
-use crate::hash::FastMap;
+use crate::hash::{FastMap, FastSet};
 use crate::selectors::dependencies::Dependencies;
 use crate::selectors::names::{Filter, Name, Names};
+use crate::selectors::scope::ScopeRule;
 use crate::selectors::{
     Compound, Facts, PseudoElement, Reach, Selector, Specificity, Tree, matches, matches_around,
     matches_states,
@@ -17,7 +18,7 @@ use crate::syntax::{
 };
 use crate::values::font::{FontFace, FontPalette};
 use crate::values::{Declaration, Longhand, Value};
-use spook_dom::{Document, Element, Namespace, NodeId};
+use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -83,8 +84,23 @@ pub(super) struct Matches {
     parts: Vec<Match>,
 }
 
-/// A rule that matches, and how deep in shadow trees its style sheet is.
-type Match = (u32, u32);
+/// A rule that matches, how deep in shadow trees its style sheet is, and how far
+/// away the root of its scope is.
+type Match = (u32, u32, u32);
+
+/// How far away it is for rules that are not in any.
+const UNSCOPED: u32 = u32::MAX;
+
+impl IndexedRule {
+    /// How far away the nearest root is with which an element matches, if this
+    /// matches at all.
+    fn proximity(&self, document: &Tree, id: NodeId, matches: impl Fn() -> bool) -> Option<u32> {
+        let Some(scope) = &self.scope else { return matches().then_some(UNSCOPED) };
+        let scopes = document.scopes(scope, self.owner, id);
+        let found = scopes.iter().find(|(root, _)| document.scoped_to(Some(*root), &matches));
+        found.map(|(_, distance)| distance)
+    }
+}
 
 struct IndexedRule {
     selector: Selector,
@@ -92,6 +108,9 @@ struct IndexedRule {
     around: Filter,
     declarations: Rc<[Declaration]>,
     media: Vec<Rc<MediaQueryList>>,
+    scope: Option<Rc<ScopeRule>>,
+    /// The element that its style sheet is in, if that has scopes.
+    owner: Option<NodeId>,
     origin: Origin,
     /// How strong its layer is.
     layer: u32,
@@ -104,12 +123,16 @@ pub struct StyleEngine {
     user_agent: Scope,
     /// Our own rules for MathML, which others need not look at.
     mathml: Scope,
+    /// More of them for HTML in quirks mode.
+    quirks: Scope,
     page: Scope,
     /// Shadow trees with the same style sheets share a scope.
     shadows: Vec<Scope>,
     /// The scope of each shadow root.
     trees: FastMap<NodeId, usize>,
     pub(super) names: Names,
+    /// The `@scope` rules whose names are known.
+    scopes: FastSet<*const ScopeRule>,
     pub(super) dependencies: Dependencies,
     counter_styles: Vec<CounterStyleRule>,
     font_faces: Vec<FontFaceRule>,
@@ -166,8 +189,9 @@ impl Buckets {
 }
 
 /// How strong a declaration is: its origin, its tree, whether it is from an
-/// attribute, its layer, its selector and its place.
-type Key = (u8, u32, bool, u32, Specificity, usize);
+/// attribute, its layer, its selector, how near the root of its scope is and its
+/// place.
+type Key = (u8, u32, bool, u32, Specificity, u32, usize);
 
 const UNLAYERED: u32 = u32::MAX / 2;
 
@@ -189,7 +213,7 @@ fn key(
     };
     // So it does with trees: the outer ones are stronger if it is not set.
     let tree = if important { depth } else { u32::MAX - depth };
-    (origin, tree, inline, if important { u32::MAX - layer } else { layer }, specificity, order)
+    (origin, tree, inline, if important { u32::MAX - layer } else { layer }, specificity, 0, order)
 }
 
 impl Scope {
@@ -208,24 +232,34 @@ impl Scope {
     }
 }
 
+/// A style sheet, and the element that it is in, if it is in one.
+pub type Owned<'a> = (&'a Stylesheet, Option<NodeId>);
+
+/// That element, if it matters for the rules.
+fn owner((sheet, owner): &Owned) -> Option<NodeId> {
+    owner.filter(|_| sheet.rules.iter().any(|rule| rule.scope.is_some()))
+}
+
 impl StyleEngine {
     pub fn new<'a>(author: impl IntoIterator<Item = &'a Stylesheet>) -> Self {
-        Self::with_shadows(author, std::iter::empty())
+        Self::with_shadows(author.into_iter().map(|sheet| (sheet, None)), std::iter::empty())
     }
 
     /// For a document in which some shadow roots have style sheets of their own.
     pub fn with_shadows<'a>(
-        author: impl IntoIterator<Item = &'a Stylesheet>,
-        shadows: impl IntoIterator<Item = (NodeId, Vec<&'a Stylesheet>)>,
+        author: impl IntoIterator<Item = Owned<'a>>,
+        shadows: impl IntoIterator<Item = (NodeId, Vec<Owned<'a>>)>,
     ) -> Self {
         let mut engine = Self {
             rules: Vec::new(),
             user_agent: Scope::default(),
             mathml: Scope::default(),
+            quirks: Scope::default(),
             page: Scope::default(),
             shadows: Vec::new(),
             trees: FastMap::default(),
             names: Names::default(),
+            scopes: FastSet::default(),
             dependencies: Dependencies::default(),
             counter_styles: Vec::new(),
             font_faces: Vec::new(),
@@ -234,19 +268,21 @@ impl StyleEngine {
         thread_local! {
             static OWN: Stylesheet = parse_stylesheet(include_str!("user_agent.css"));
             static MATHML: Stylesheet = parse_stylesheet(include_str!("mathml.css"));
+            static QUIRKS: Stylesheet = parse_stylesheet(include_str!("quirks.css"));
         }
-        engine.user_agent = OWN.with(|own| engine.scope([own], Origin::UserAgent));
-        engine.mathml = MATHML.with(|own| engine.scope([own], Origin::UserAgent));
-        let author: Vec<&Stylesheet> = author.into_iter().collect();
-        for sheet in &author {
+        engine.user_agent = OWN.with(|own| engine.scope([(own, None)], Origin::UserAgent));
+        engine.mathml = MATHML.with(|own| engine.scope([(own, None)], Origin::UserAgent));
+        engine.quirks = QUIRKS.with(|own| engine.scope([(own, None)], Origin::UserAgent));
+        let author: Vec<Owned> = author.into_iter().collect();
+        for (sheet, _) in &author {
             engine.counter_styles.extend(sheet.counter_styles.iter().cloned());
             engine.font_faces.extend(sheet.font_faces.iter().cloned());
             engine.font_palettes.extend(sheet.font_palettes.iter().cloned());
         }
         engine.page = engine.scope(author, Origin::Author);
-        let mut known: HashMap<Vec<*const Stylesheet>, usize> = HashMap::new();
+        let mut known: HashMap<Vec<(*const Stylesheet, Option<NodeId>)>, usize> = HashMap::new();
         for (root, sheets) in shadows {
-            let key = sheets.iter().map(|sheet| std::ptr::from_ref(*sheet)).collect();
+            let key = sheets.iter().map(|sheet| (std::ptr::from_ref(sheet.0), owner(sheet))).collect();
             let index = *known.entry(key).or_insert_with(|| {
                 let scope = engine.scope(sheets, Origin::Author);
                 engine.shadows.push(scope);
@@ -254,15 +290,21 @@ impl StyleEngine {
             });
             engine.trees.insert(root, index);
         }
+        let mut scopes = FastSet::default();
         // From here on the rules stay where they are.
         for rule in &engine.rules {
             engine.dependencies.add(&engine.names, &rule.selector);
+            let mut scope = rule.scope.as_ref();
+            while let Some(rule) = scope.filter(|rule| scopes.insert(Rc::as_ptr(rule))) {
+                engine.dependencies.scope(&engine.names, rule);
+                scope = rule.outer.as_ref();
+            }
         }
         engine
     }
 
     /// Takes in the style sheets of one tree.
-    fn scope<'a>(&mut self, sheets: impl IntoIterator<Item = &'a Stylesheet>, origin: Origin) -> Scope {
+    fn scope<'a>(&mut self, sheets: impl IntoIterator<Item = Owned<'a>>, origin: Origin) -> Scope {
         let (mut scope, mut names) = (Scope::default(), Vec::new());
         let first = self.rules.len();
         let mut layers = Vec::new();
@@ -278,12 +320,13 @@ impl StyleEngine {
 
     fn add(
         &mut self,
-        sheet: &Stylesheet,
+        own: Owned,
         origin: Origin,
         scope: &mut Scope,
         names: &mut Vec<LayerName>,
         layers: &mut Vec<Option<usize>>,
     ) {
+        let (sheet, owner) = (own.0, owner(&own));
         let own: Vec<usize> = sheet
             .layers
             .iter()
@@ -297,6 +340,11 @@ impl StyleEngine {
             })
             .collect();
         for rule in &sheet.rules {
+            let mut around = rule.scope.as_ref();
+            while let Some(rule) = around.filter(|rule| self.scopes.insert(Rc::as_ptr(rule))) {
+                self.names.scope(rule);
+                around = rule.outer.as_ref();
+            }
             for selector in &rule.selectors.0 {
                 if selector.subject.pseudo_element == Some(PseudoElement::Other) {
                     continue;
@@ -311,6 +359,8 @@ impl StyleEngine {
                     selector,
                     declarations: rule.declarations.clone(),
                     media: rule.media.clone(),
+                    scope: rule.scope.clone(),
+                    owner: owner.filter(|_| rule.scope.is_some()),
                     origin,
                     layer: UNLAYERED,
                     order: index,
@@ -373,10 +423,10 @@ impl StyleEngine {
     pub(super) fn find(&self, context: &Context, id: NodeId, element: &Element, facts: &Facts) -> Matches {
         let Context { document, active, .. } = *context;
         let mut found = Matches::default();
-        let mut add = |index: u32, depth: u32| {
+        let mut add = |index: u32, depth: u32, proximity: u32| {
             let is_part = self.rules[index as usize].selector.subject.pseudo_element.is_some();
             let list = if is_part { &mut found.parts } else { &mut found.own };
-            list.push((index, depth));
+            list.push((index, depth, proximity));
         };
         let mut look = |looks: Looks| {
             let Looks { scope, host, depth } = looks;
@@ -386,9 +436,10 @@ impl StyleEngine {
                         let rule = &self.rules[index as usize];
                         if active[index as usize]
                             && facts.around.may_contain(&rule.around)
-                            && matches(&rule.selector, document, id)
+                            && let Some(near) =
+                                rule.proximity(document, id, || matches(&rule.selector, document, id))
                         {
-                            add(index, depth);
+                            add(index, depth, near);
                         }
                     }
                 }
@@ -397,7 +448,10 @@ impl StyleEngine {
         let is_math = element.namespace == Namespace::MathMl;
         let own = if is_math { &self.mathml } else { &self.user_agent };
         look(Looks { scope: own, host: None, depth: 0 });
-        if self.trees.is_empty() {
+        if !is_math && document.kind(id).mode == Mode::Quirks {
+            look(Looks { scope: &self.quirks, host: None, depth: 0 });
+        }
+        if self.trees.is_empty() && !document.has_shadow_roots() {
             look(Looks { scope: &self.page, host: None, depth: 0 });
             return found;
         }
@@ -412,8 +466,10 @@ impl StyleEngine {
             let depth = depth(document, root);
             document.seen_from(Some(id), || {
                 for index in scope.host.iter().filter(is_active) {
-                    if matches(&self.rules[*index as usize].selector, document, id) {
-                        add(*index, depth);
+                    let rule = &self.rules[*index as usize];
+                    let is_match = || matches(&rule.selector, document, id);
+                    if let Some(near) = rule.proximity(document, id, is_match) {
+                        add(*index, depth, near);
                     }
                 }
             });
@@ -422,12 +478,15 @@ impl StyleEngine {
         while let Some(around) = slot {
             if let Some(Looks { scope, host, depth }) = self.looks(document, around) {
                 for index in scope.slotted.iter().filter(is_active) {
-                    let selector = &self.rules[*index as usize].selector;
+                    let rule = &self.rules[*index as usize];
+                    let selector = &rule.selector;
                     let Some(Reach::Slotted(inside)) = selector.subject.reach.as_deref() else { continue };
                     if document.seen_from(None, || inside.matches(document, id))
-                        && document.seen_from(host, || matches_around(selector, document, around))
+                        && let Some(near) = document.seen_from(host, || {
+                            rule.proximity(document, around, || matches_around(selector, document, around))
+                        })
                     {
-                        add(*index, depth);
+                        add(*index, depth, near);
                     }
                 }
             }
@@ -444,15 +503,18 @@ impl StyleEngine {
                 .and_then(|root| self.looks_in(document, root));
             for Looks { scope, host, depth } in within.into_iter().chain(self.looks(document, around)) {
                 for index in scope.parts.iter().filter(is_active) {
-                    let selector = &self.rules[*index as usize].selector;
+                    let rule = &self.rules[*index as usize];
+                    let selector = &rule.selector;
                     let Some(Reach::Part { names: wanted, state }) = selector.subject.reach.as_deref() else {
                         continue;
                     };
                     if wanted.iter().all(|name| names.contains(&name.as_str()))
                         && document.seen_from(None, || matches_states(state, document, id))
-                        && document.seen_from(host, || matches_around(selector, document, around))
+                        && let Some(near) = document.seen_from(host, || {
+                            rule.proximity(document, around, || matches_around(selector, document, around))
+                        })
                     {
-                        add(*index, depth);
+                        add(*index, depth, near);
                     }
                 }
             }
@@ -526,7 +588,7 @@ impl StyleEngine {
         let own = |d| key(Origin::Author, d, depth, true, UNLAYERED, Specificity::default(), 0);
         matched.extend(inline.iter().map(|d| (own(d.important), d)));
         // Animations come after everything but what is important.
-        let last = (1, u32::MAX, true, u32::MAX, Specificity::default(), usize::MAX);
+        let last = (1, u32::MAX, true, u32::MAX, Specificity::default(), 0, usize::MAX);
         matched.extend(animated.iter().map(|d| (last, d)));
         let compute =
             |matched: &mut Vec<(Key, &Declaration)>, parent: &ComputedStyle, root: Option<&ComputedStyle>| {
@@ -577,11 +639,13 @@ impl StyleEngine {
         style
     }
 
-    fn declarations<'a>(&'a self, (index, depth): Match, out: &mut Vec<(Key, &'a Declaration)>) {
+    fn declarations<'a>(&'a self, (index, depth, near): Match, out: &mut Vec<(Key, &'a Declaration)>) {
         let rule = &self.rules[index as usize];
         out.extend(rule.declarations.iter().map(|d| {
             let specificity = rule.selector.specificity;
-            (key(rule.origin, d.important, depth, false, rule.layer, specificity, rule.order), d)
+            let mut key = key(rule.origin, d.important, depth, false, rule.layer, specificity, rule.order);
+            key.5 = UNSCOPED - near;
+            (key, d)
         }));
     }
 }

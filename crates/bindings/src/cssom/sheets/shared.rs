@@ -1,7 +1,7 @@
 //! What scripts and the engine share.
 
 use spook_css::{
-    DeclarationText, RuleKind, RuleText, Stylesheet, parse_stylesheet_at, rule_texts, write_rule,
+    DeclarationText, RuleKind, RuleText, SCOPED, Stylesheet, parse_stylesheet_at, rule_texts, write_rule,
 };
 use spook_dom::NodeId;
 use std::cell::{Cell, Ref, RefCell, RefMut};
@@ -43,13 +43,28 @@ impl Rule {
         self.parent.borrow().upgrade()
     }
 
+    /// The selectors that rules in this one are relative to, if they are.
+    pub fn selectors(self: Rc<Self>) -> Option<String> {
+        let mut around = Some(self);
+        while let Some(rule) = around {
+            match rule.kind {
+                RuleKind::Style => return Some(rule.prelude.borrow().clone()),
+                RuleKind::Scope => return Some(SCOPED.to_owned()),
+                _ => around = rule.parent(),
+            }
+        }
+        None
+    }
+
     pub fn set_parent(&self, parent: Option<&Rc<Self>>) {
         *self.parent.borrow_mut() = parent.map(Rc::downgrade).unwrap_or_default();
     }
 
     /// Whether a style rule is around it.
     pub fn is_nested(&self) -> bool {
-        self.parent().is_some_and(|parent| parent.kind == RuleKind::Style || parent.is_nested())
+        self.parent().is_some_and(|parent| {
+            matches!(parent.kind, RuleKind::Style | RuleKind::Scope) || parent.is_nested()
+        })
     }
 
     /// Forgets the text of the rule and of those around it.

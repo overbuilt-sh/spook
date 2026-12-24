@@ -263,6 +263,47 @@ fn nested_rules() {
 }
 
 #[test]
+fn scoped_rules() {
+    let html = "<div class='a'><p id='1'></p><div class='b'><p id='2'></p><div class='a'><p id='t'></p></div></div></div>
+        <p id='4'></p>";
+    let color = |css: &str| style_of(css, html).color;
+    let (red, none) = (color("#t { color: red }"), color(""));
+    assert_ne!(red, none);
+    for (css, applies) in [
+        ("@scope (.a) { p { color: red } }", true),
+        ("@scope (.b) to (.a) { p { color: red } }", false),
+        // The inner root is below the end of the outer one.
+        ("@scope (.a) to (.b) { p { color: red } }", true),
+        ("@scope (.b) { > p { color: red } }", false),
+        ("@scope (.b .a) { > p { color: red } }", true),
+        ("@scope (.b) { :scope > .a > p { color: red } }", true),
+        ("@scope (.b) { @scope (.a) { & > p { color: red } } }", true),
+        ("@scope (.a) to (.b) { @scope (.b) { p { color: red } } }", false),
+        (".b { @scope (& > .a) { p { color: red } } }", true),
+        ("@scope (p) { color: red }", true),
+        ("@scope (.missing) { p { color: red } }", false),
+        ("@scope { p { color: red } }", true),
+        ("@scope (.a { p { color: red } }", false),
+        ("@scope (p::before) { :scope { color: red } }", false),
+        // The nearer root wins, but not over a stronger selector.
+        ("@scope (.a) { p { color: red } } @scope (.b) { p { color: blue } }", true),
+        ("@scope (.a) { p { color: red } } @scope (.b) { p:first-child { color: blue } }", false),
+        ("@scope (.b) { p { color: red } } p { color: blue }", true),
+    ] {
+        assert_eq!(color(css) == red, applies, "{css}");
+    }
+}
+
+#[test]
+fn hostile_scopes_finish() {
+    let (rules, ends) = ("@scope (*) to (.x) { ".repeat(30), "}".repeat(30));
+    let html = format!("{}<p id='t'>", "<div>".repeat(400));
+    let start = std::time::Instant::now();
+    style_of(&format!("{rules} :scope * {{ color: red }} {ends}"), &html);
+    assert!(start.elapsed().as_secs() < 20);
+}
+
+#[test]
 fn has_is_not_quadratic() {
     let html = format!("<p id=t></p>{}{}", "<b><i>".repeat(3000), "</i><u>".repeat(3000));
     let css = "b:has(i):has(~ b, u) i:has(b b ~ u):nth-child(odd of :has(b)){color:green}".repeat(20);
@@ -616,7 +657,7 @@ fn shadow_trees_have_their_own_rules() {
          .on { left: 9px } :host > p { top: 6px } ::slotted(p) { top: 8px; left: 9px } :host p::slotted(p) { width: 9px }
          p[part=one] { left: 9px } :host-context(body) i { width: 9px }",
     );
-    let engine = StyleEngine::with_shadows([&page], [(outer_root, vec![&shadow])]);
+    let engine = StyleEngine::with_shadows([(&page, None)], [(outer_root, vec![(&shadow, None)])]);
     let styles = engine.style(&document, (document.root(), None), VIEWPORT, &|font, _| font.size);
     let of =
         |id: NodeId| ["width", "height", "left", "top"].map(|name| styles[&id].value_text(name).unwrap());

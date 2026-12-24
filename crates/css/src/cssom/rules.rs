@@ -2,13 +2,15 @@
 //! <https://drafts.csswg.org/cssom/#css-rules>
 
 use super::{DeclarationText, checked, declarations_in, media_text, write_string, write_tokens};
-use crate::selectors::{SelectorList, parse_nested_selectors, parse_selectors, uses_has};
-use crate::syntax::{Cursor, Token, tokenize, tokenize_with_starts};
+use crate::selectors::{
+    SelectorList, parse_nested_selectors, parse_scoped_selectors, parse_selectors, uses_has,
+};
+use crate::syntax::{Cursor, Token, scope_parts, scope_selectors, tokenize, tokenize_with_starts};
 use std::fmt::Write;
 use std::rc::Rc;
 
 /// How deeply rules may nest before their contents are ignored.
-const MAX_DEPTH: usize = 32;
+const MAX_DEPTH: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuleKind {
@@ -19,6 +21,7 @@ pub enum RuleKind {
     Layer,
     /// `@layer a, b;`
     LayerStatement,
+    Scope,
     FontFace,
     CounterStyle,
     FontPaletteValues,
@@ -54,8 +57,27 @@ pub struct ImportText {
 struct Around {
     parent: Option<Rc<SelectorList>>,
     has: bool,
+    /// Whether it is directly in an `@scope`, and in no style rule in that.
+    is_scoped: bool,
     depth: usize,
 }
+
+impl Around {
+    fn is_nested(&self) -> bool {
+        self.parent.is_some() || self.is_scoped
+    }
+
+    fn selectors(&self, prelude: Cursor) -> Option<SelectorList> {
+        match &self.parent {
+            Some(parent) => parse_nested_selectors(prelude, parent, self.has),
+            None if self.is_scoped => parse_scoped_selectors(prelude),
+            None => parse_selectors(prelude),
+        }
+    }
+}
+
+/// What [`inner_rule_text`] gets for a rule that is in an `@scope`.
+pub const SCOPED: &str = "@scope";
 
 /// The rules of a style sheet that are valid.
 pub fn rule_texts(css: &str) -> Vec<RuleText> {
@@ -101,9 +123,12 @@ pub fn inner_rule_text(css: &str, parent: Option<&str>) -> Option<RuleText> {
 }
 
 fn inside(parent: &str) -> Option<Around> {
+    if parent == SCOPED {
+        return Some(Around { is_scoped: true, ..Around::default() });
+    }
     let tokens = tokenize(parent);
     let parent = parse_selectors(Cursor::new(&tokens))?;
-    Some(Around { parent: Some(parent.into()), has: uses_has(Cursor::new(&tokens)), depth: 0 })
+    Some(Around { parent: Some(parent.into()), has: uses_has(Cursor::new(&tokens)), ..Around::default() })
 }
 
 fn whole_rule(css: &str, around: &Around) -> Option<RuleText> {
@@ -122,14 +147,9 @@ fn whole_rule(css: &str, around: &Around) -> Option<RuleText> {
 pub fn selector_text(selectors: &str, parent: Option<&str>) -> Option<String> {
     let tokens = tokenize(selectors);
     let cursor = Cursor::new(&tokens);
-    match parent {
-        Some(parent) => {
-            let around = inside(parent)?;
-            parse_nested_selectors(cursor, &around.parent?, around.has)?;
-        }
-        None => _ = parse_selectors(cursor)?,
-    }
-    Some(write_selectors(cursor, parent.is_some()))
+    let around = parent.map_or_else(|| Some(Around::default()), inside)?;
+    around.selectors(cursor)?;
+    Some(write_selectors(cursor, around.parent.is_some()))
 }
 
 /// A selector of a rule in `@keyframes`, such as `from, 50%`.
@@ -139,7 +159,7 @@ pub fn keyframe_selector_text(selector: &str) -> Option<String> {
 
 /// Reads a rule, and nothing else of the text around it.
 fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
-    let is_nested = around.parent.is_some();
+    let is_nested = around.is_nested();
     let depth = around.depth + 1;
     if let Some(Token::AtKeyword(name)) = cursor.peek() {
         cursor.next();
@@ -164,6 +184,7 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
             "media" => (RuleKind::Media, media_text(&text)),
             "supports" => (RuleKind::Supports, text),
             "layer" => (RuleKind::Layer, text),
+            "scope" => (RuleKind::Scope, write_scope(prelude, around)?),
             "font-face" | "counter-style" | "font-palette-values" | "keyframes" | "-webkit-keyframes"
                 if is_nested =>
             {
@@ -188,6 +209,14 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
                 }
                 found.rules.extend(rules);
             }
+            RuleKind::Scope => {
+                let inner = Around { is_scoped: true, depth, ..Around::default() };
+                let (declarations, rules) = read_block(block, &inner);
+                if !declarations.is_empty() {
+                    found.rules.push(nested(declarations));
+                }
+                found.rules.extend(rules);
+            }
             _ => found.declarations = read_descriptors(block),
         }
         return Some(found);
@@ -200,15 +229,26 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
     if depth > MAX_DEPTH {
         return None;
     }
-    let selectors = match &around.parent {
-        Some(parent) => parse_nested_selectors(prelude, parent, around.has),
-        None => parse_selectors(prelude),
-    }?;
+    let selectors = around.selectors(prelude)?;
     let has = around.has || uses_has(prelude);
-    let mut found = rule(RuleKind::Style, write_selectors(prelude, is_nested));
+    let mut found = rule(RuleKind::Style, write_selectors(prelude, around.parent.is_some()));
     (found.declarations, found.rules) =
-        read_block(block, &Around { parent: Some(selectors.into()), has, depth });
+        read_block(block, &Around { parent: Some(selectors.into()), has, is_scoped: false, depth });
     Some(found)
+}
+
+fn write_scope(prelude: Cursor, around: &Around) -> Option<String> {
+    let parent = around.parent.as_ref().map(|parent| (parent, around.has));
+    scope_selectors(prelude, parent, around.is_scoped)?;
+    let [start, end] = scope_parts(prelude)?.map(|part| Some(format!("({})", write_selectors(part?, false))));
+    Some(start.into_iter().chain(end.map(|end| format!("to {end}"))).collect::<Vec<_>>().join(" "))
+}
+
+/// The selectors of an `@scope`, from what [`RuleText::prelude`] has.
+pub fn scope_text(prelude: &str) -> [Option<String>; 2] {
+    let tokens = tokenize(prelude);
+    let parts = scope_parts(Cursor::new(&tokens)).unwrap_or_default();
+    parts.map(|part| part.map(|part| write_selectors(part, false)))
 }
 
 fn rule(kind: RuleKind, prelude: String) -> RuleText {
@@ -227,7 +267,7 @@ fn read_block(mut cursor: Cursor, around: &Around) -> (Vec<DeclarationText>, Vec
     let mut has_rules = false;
     loop {
         cursor.skip_whitespace();
-        if around.parent.is_some() && (cursor.eat(&Token::Semicolon) || skip_declaration(&mut cursor)) {
+        if around.is_nested() && (cursor.eat(&Token::Semicolon) || skip_declaration(&mut cursor)) {
             continue;
         }
         let length = declarations.tokens().len() - cursor.tokens().len();
@@ -485,6 +525,7 @@ pub fn write_rule(
         RuleKind::Media => "@media",
         RuleKind::Supports => "@supports",
         RuleKind::Layer => "@layer",
+        RuleKind::Scope => "@scope",
         RuleKind::FontFace => "@font-face",
         RuleKind::CounterStyle => "@counter-style",
         RuleKind::FontPaletteValues => "@font-palette-values",
@@ -499,8 +540,10 @@ pub fn write_rule(
             _ => out.push_str(prelude),
         }
     }
-    let is_group =
-        matches!(kind, RuleKind::Media | RuleKind::Supports | RuleKind::Layer | RuleKind::Keyframes);
+    let is_group = matches!(
+        kind,
+        RuleKind::Media | RuleKind::Supports | RuleKind::Layer | RuleKind::Scope | RuleKind::Keyframes
+    );
     if !is_group && rules.is_empty() {
         out.push_str(" { ");
         out.push_str(&declarations);
@@ -539,6 +582,10 @@ mod tests {
             (
                 "@keyframes k{from{top:0}50%,to{top:1px}}",
                 "@keyframes k {\n  0% { top: 0px; }\n  50%, 100% { top: 1px; }\n}",
+            ),
+            (
+                "@scope (.a>b)to ( .c ){top:0;:scope{}}",
+                "@scope (.a > b) to (.c) {\n  top: 0px;\n  :scope { }\n}",
             ),
             ("a{top:0;> b{left:0}right:0}", "a {\n  top: 0px;\n  & > b { left: 0px; }\n  right: 0px;\n}"),
         ] {

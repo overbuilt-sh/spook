@@ -30,11 +30,16 @@ const CSS: &str = "
     .c { & .a { margin-left: 1px } &.b { margin-left: 2px } + & { margin-left: 3px } &:hover { margin-left: 4px } }
     .d { width: inherit; display: flex } .e { display: contents } .a .d { display: none }
     p { .a &:first-child { margin-top: 1px } } * { --z: 0 } .c * { --z: var(--a) }
+    @scope (.a) to (.b) { .c { min-width: 1px } :scope { min-width: 2px } & > .d { min-width: 3px } }
+    @scope (.b) { p { min-width: 4px } @scope (:scope > .c + p) to (:scope .a) { .d { min-width: 5px } } }
+    .c { @scope (& > .a:hover) to (:nth-child(3)) { p { min-width: 6px } min-height: 1px } }
+    @scope (.d:has(.a)) { .c { min-height: 2px } } @scope (.d) { .c { min-height: 3px } }
     x-a::part(p) { color: teal } .a x-a::part(p):hover { color: navy }
 ";
 const SHADOW: &str = "
     :host { color: purple } :host(.a) .b { width: 10px } :host-context(.c) p { width: 11px } .a { height: 12px }
     ::slotted(.b) { height: 13px } .c ::slotted(*) { height: 14px } p + p { height: 15px } :host(:hover) p { top: 1px }
+    @scope (.a) to (.b) { p { min-width: 7px } } @scope (:host(.c)) { .a { min-width: 8px } }
     :host:has(.d) { top: 2px } ::slotted(p:first-child) { top: 3px }
 ";
 const VIEWPORT: Viewport = Viewport { width: 800.0, height: 600.0 };
@@ -220,8 +225,11 @@ fn run(seed: u64) -> Result<(), (usize, String)> {
         let now: Vec<NodeId> = now.into_iter().filter(|id| document.host(*id).is_some()).collect();
         // Trees that come and go bring their style sheets, sometimes.
         if now != roots && random.below(3) == 0 {
-            engine =
-                StyleEngine::with_shadows([&sheet], now.iter().map(|root| (*root, vec![&shadow]))).into();
+            engine = StyleEngine::with_shadows(
+                [(&sheet, None)],
+                now.iter().map(|root| (*root, vec![(&shadow, None)])),
+            )
+            .into();
             roots = now;
         }
         let input = StyleInput {

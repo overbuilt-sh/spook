@@ -1155,7 +1155,7 @@ impl Lines<'_> {
         let spare = (right - left - indent - content).max(0.0);
         let mut offset = 0.0;
         let mut gap = 0.0;
-        let align = match (self.block.text_align, self.block.text.align_last) {
+        let align = match (self.block.text_align.of_lines(), self.block.text.align_last) {
             (_, Some(align)) if last => align,
             (TextAlign::Justify, _) if last => TextAlign::Start,
             (align, _) => align,

@@ -3,6 +3,7 @@
 
 use super::marks::Relative;
 use super::names::{Name, Names};
+use super::scope::ScopeRule;
 use super::{Combinator, Compound, PseudoClass, Reach, Selector, SelectorList, State};
 use crate::hash::{FastMap, FastSet};
 use std::rc::Rc;
@@ -97,6 +98,15 @@ impl Dependencies {
         let is_plain = subject.reach.is_none() && !subject.names_host();
         let key = names.key(subject).filter(|_| is_plain);
         self.selector(names, selector, Goal { place: Place::Same, key, having: None });
+    }
+
+    /// What makes a scope start or end somewhere is about all that is inside.
+    pub fn scope(&mut self, names: &Names, scope: &ScopeRule) {
+        for list in scope.start.iter().chain(&scope.end) {
+            for place in [Place::Same, Place::Inside] {
+                self.list(names, list, Goal { place, key: None, having: None });
+            }
+        }
     }
 
     fn note(&mut self, feature: Feature, goal: Goal) {

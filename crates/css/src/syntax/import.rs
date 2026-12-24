@@ -63,6 +63,16 @@ fn import(mut cursor: Cursor) -> Option<Import> {
         _ => {}
     }
     cursor.skip_whitespace();
+    if matches!(cursor.peek(), Some(Token::Function(name)) if name.eq_ignore_ascii_case("scope")) {
+        cursor.next();
+        let mut inside = cursor.block(&Token::CloseParen);
+        inside.trim();
+        // Without parentheses, all of it is where the scope starts.
+        let is_prelude = inside.is_empty() || inside.peek() == Some(&Token::OpenParen);
+        let inside = write(inside);
+        wrappers.push(if is_prelude { format!("scope {inside}") } else { format!("scope ({inside})") });
+        cursor.skip_whitespace();
+    }
     if matches!(cursor.peek(), Some(Token::Function(name)) if name.eq_ignore_ascii_case("supports")) {
         cursor.next();
         wrappers.push(format!("supports ({})", write(cursor.block(&Token::CloseParen))));

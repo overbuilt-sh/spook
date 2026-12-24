@@ -5,9 +5,13 @@ pub mod marks;
 mod matching;
 pub mod names;
 mod parser;
+pub mod scope;
 
 pub use matching::{Facts, Known, Tree, having_state, matches, matches_around, matches_states};
-pub use parser::{parse_nested_selectors, parse_selector_list, parse_selectors, supports_selector, uses_has};
+pub use parser::{
+    parse_nested_selectors, parse_scoped_selectors, parse_selector_list, parse_selectors, supports_selector,
+    uses_has,
+};
 use spook_dom::NodeId;
 use std::rc::Rc;
 
@@ -124,7 +128,7 @@ pub enum State {
     PopoverOpen,
     Modal,
     Open,
-    /// The element that a query started from.
+    /// The element that a query started from, or the root of an `@scope`.
     Scope,
 }
 
@@ -188,12 +192,27 @@ impl SelectorList {
         self.0.iter().filter(|s| s.subject.pseudo_element.is_none() && s.subject.reach.is_none())
     }
 
+    /// `&` where no rule is around: the root of what is styled.
+    pub fn root() -> Self {
+        let subject = Compound::root();
+        Self(vec![Selector { subject, ancestry: Vec::new(), specificity: Specificity::default() }])
+    }
+
+    /// Whether this is only about elements of its own tree.
+    pub fn is_plain(&self) -> bool {
+        self.elements().count() == self.0.len()
+    }
+
     fn max_specificity(&self) -> Specificity {
         self.0.iter().map(|s| s.specificity).max().unwrap_or_default()
     }
 }
 
 impl Compound {
+    fn root() -> Self {
+        Self { pseudo_classes: vec![PseudoClass::Nesting(None)], ..Self::default() }
+    }
+
     fn specificity(&self) -> Specificity {
         let simple = Specificity(
             self.ids.len() as u32,

@@ -42,6 +42,30 @@ pub fn parse_nested_selectors(
     cursor.split_commas().into_iter().map(parse).collect::<Option<Vec<_>>>().map(SelectorList)
 }
 
+/// Parses the selectors of a rule in an `@scope`, or those that say where one
+/// ends. They are about what is in its root unless they name that:
+/// <https://drafts.csswg.org/css-cascade-6/#scoped-rules>
+pub fn parse_scoped_selectors(cursor: Cursor) -> Option<SelectorList> {
+    let parse = |part: Cursor| {
+        let mut start = part;
+        start.skip_whitespace();
+        let has_combinator = matches!(start.peek(), Some(Token::Delim('>' | '+' | '~')));
+        if !has_combinator && names_scope(part) {
+            return parse_selector(part, Place::default());
+        }
+        let (combinator, mut selector) = parse_relative(part, Place::default())?;
+        selector.ancestry.push((combinator, Compound::root()));
+        Some(selector)
+    };
+    cursor.split_commas().into_iter().map(parse).collect::<Option<Vec<_>>>().map(SelectorList)
+}
+
+fn names_scope(cursor: Cursor) -> bool {
+    let tokens = cursor.tokens();
+    let is_scope = |pair: &[Token]| matches!(pair, [Token::Colon, Token::Ident(name)] if name.eq_ignore_ascii_case("scope"));
+    tokens.contains(&Token::Delim('&')) || tokens.windows(2).any(is_scope)
+}
+
 /// Whether `:has()` is anywhere in selectors.
 pub fn uses_has(cursor: Cursor) -> bool {
     cursor.tokens().iter().any(|t| matches!(t, Token::Function(name) if name.eq_ignore_ascii_case("has")))

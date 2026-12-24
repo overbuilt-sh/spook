@@ -79,6 +79,9 @@ pub struct Space {
     pub ignore_height: bool,
     /// Whether what is around the box starts on the right.
     pub rtl: bool,
+    /// How much of the free space goes to the left, if what is around the box
+    /// aligns it.
+    pub align: Option<f32>,
     /// For a box whose content is turned: whether its width and height
     /// are given.
     pub turned: Option<[bool; 2]>,
@@ -96,6 +99,7 @@ impl Space {
             available: None,
             ignore_height: false,
             rtl: false,
+            align: None,
             turned: None,
         }
     }
@@ -268,7 +272,12 @@ impl Layout<'_> {
                 (_, Size::Auto) => margin.right = spare,
                 _ => {}
             }
-            if space.rtl {
+            if let (Some(align), true) =
+                (space.align, style.margin.left != Size::Auto && style.margin.right != Size::Auto)
+            {
+                margin.left += spare * align;
+                margin.right += spare * (1.0 - align);
+            } else if space.rtl {
                 // The margin at the end gives way.
                 margin.left = given - width - horizontal - margin.right;
             }
@@ -759,9 +768,9 @@ impl Layout<'_> {
                     // It goes where an empty line would start.
                     let (left, right) = flow.free(here, 0.0, width);
                     let part = match parent.text_align {
-                        TextAlign::Center => 0.5,
-                        TextAlign::Right => 1.0,
-                        TextAlign::Left => 0.0,
+                        TextAlign::Center | TextAlign::BlocksCenter => 0.5,
+                        TextAlign::Right | TextAlign::BlocksRight => 1.0,
+                        TextAlign::Left | TextAlign::BlocksLeft => 0.0,
                         TextAlign::End => f32::from(!parent.rtl),
                         TextAlign::Start | TextAlign::Justify | TextAlign::JustifyAll => {
                             f32::from(parent.rtl)
@@ -788,18 +797,18 @@ impl Layout<'_> {
             self.trims.set(trimmed.map(|which| which == Some(index)));
             if let Some(span) = flow.span.filter(|_| style.breaks.spans) {
                 let mut space = Space::new(span, height, Sizing::Stretch, true);
-                space.rtl = parent.rtl;
+                (space.rtl, space.align) = (parent.rtl, parent.text_align.of_blocks());
                 laid = self.block(block, space);
                 laid.fragment.rect.x = laid.margin.left;
                 if let Some(breaking) = &mut laid.fragment.breaking {
                     breaking.spans = Some([laid.margin.top, laid.margin.bottom]);
                 }
             } else if establishes_context(block) {
-                laid = self.beside_floats(block, parent.rtl, &mut top, (width, height), flow);
+                laid = self.beside_floats(block, parent, &mut top, (width, height), flow);
             } else {
                 let before = flow.enter(0.0, top);
                 let mut space = Space::new(width, height, Sizing::Stretch, false);
-                space.rtl = parent.rtl;
+                (space.rtl, space.align) = (parent.rtl, parent.text_align.of_blocks());
                 laid = self.block_in(block, space, Some(flow));
                 flow.leave(before);
                 laid.fragment.rect.x = laid.margin.left;
@@ -833,13 +842,14 @@ impl Layout<'_> {
     fn beside_floats(
         &self,
         block: &BoxNode,
-        rtl: bool,
+        parent: &ComputedStyle,
         top: &mut f32,
         (width, height): (f32, Option<f32>),
         flow: &Flow,
     ) -> LaidOut {
         let mut space = Space::new(width, height, Sizing::Stretch, true);
-        space.rtl = rtl;
+        let (rtl, align) = (parent.rtl, parent.text_align.of_blocks());
+        (space.rtl, space.align) = (rtl, align);
         let style = &block.style;
         if flow.ends(*top).iter().all(|end| *end <= 0.0) {
             let mut laid = self.block(block, space);
@@ -883,6 +893,7 @@ impl Layout<'_> {
                 *top = y;
                 laid.fragment.rect.x = match (&style.margin.left, &style.margin.right) {
                     (Size::Auto, _) => left + laid.margin.left,
+                    _ if align.is_some() => start + laid.margin.left - margin[0],
                     (_, right) if rtl && *right != Size::Auto => end - laid.fragment.rect.width,
                     _ => start,
                 };

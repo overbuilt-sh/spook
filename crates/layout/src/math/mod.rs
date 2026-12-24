@@ -312,7 +312,7 @@ impl Layout<'_> {
             Kind::Row { is_root: true } if is_block && node.node.is_some() && own_width <= width => {
                 (width - own_width) / 2.0
             }
-            Kind::Row { .. } if node.node.is_none() => match style.text_align {
+            Kind::Row { .. } if node.node.is_none() => match style.text_align.of_lines() {
                 TextAlign::Center => (width - own_width) / 2.0,
                 TextAlign::Right => width - own_width,
                 TextAlign::End if !style.rtl => width - own_width,

@@ -5,7 +5,7 @@ use super::shared::Rule;
 use super::sheet::{SheetObject, delete, insert};
 use crate::webidl::Member::{ArrayLike, Attr, Const, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_css::{RuleKind, import_text, keyframe_selector_text, media_text, selector_text};
+use spook_css::{RuleKind, import_text, keyframe_selector_text, media_text, scope_text, selector_text};
 use spook_js::{JsResult, Tracer, Value};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -30,6 +30,7 @@ pub fn interface_name(kind: RuleKind) -> &'static str {
         RuleKind::Media => "CSSMediaRule",
         RuleKind::Supports => "CSSSupportsRule",
         RuleKind::Layer => "CSSLayerBlockRule",
+        RuleKind::Scope => "CSSScopeRule",
         RuleKind::LayerStatement => "CSSLayerStatementRule",
         RuleKind::FontFace => "CSSFontFaceRule",
         RuleKind::CounterStyle => "CSSCounterStyleRule",
@@ -163,11 +164,7 @@ pub const STYLE_RULE: Interface = interface("CSSStyleRule").extends("CSSRule").m
     Attr("selectorText", prelude, |cx| {
         let text = cx.string(0)?;
         let state = cx.state::<RuleObject>()?;
-        let mut around = state.rule.parent();
-        while let Some(rule) = around.take_if(|rule| rule.kind != RuleKind::Style) {
-            around = rule.parent();
-        }
-        let parent = around.map(|rule| rule.prelude.borrow().clone());
+        let parent = state.rule.parent().and_then(|rule| rule.selectors());
         match selector_text(&text, parent.as_deref()) {
             Some(text) => set_prelude(cx, text),
             None => Ok(Value::Undefined),
@@ -178,6 +175,16 @@ pub const STYLE_RULE: Interface = interface("CSSStyleRule").extends("CSSRule").m
     INSERT,
     DELETE,
 ]);
+
+pub const SCOPE_RULE: Interface = interface("CSSScopeRule")
+    .extends("CSSGroupingRule")
+    .members(&[Get("start", |cx| scope_part(cx, 0)), Get("end", |cx| scope_part(cx, 1))]);
+
+fn scope_part(cx: &mut Cx, index: usize) -> JsResult {
+    let state = cx.state::<RuleObject>()?;
+    let parts = scope_text(&state.rule.prelude.borrow());
+    cx.nullable(parts[index].as_deref())
+}
 
 pub const GROUPING_RULE: Interface =
     interface("CSSGroupingRule").extends("CSSRule").members(&[Get("cssRules", rules), INSERT, DELETE]);

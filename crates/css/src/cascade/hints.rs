@@ -41,6 +41,7 @@ pub fn hints(
     let embedded = matches!(tag, "img" | "iframe" | "embed" | "object" | "video");
     let is_image = embedded || (tag == "input" && element.attr("type") == Some("image"));
     let is_cell = matches!(tag, "td" | "th");
+    let aligns_blocks = is_cell || matches!(tag, "div" | "thead" | "tbody" | "tfoot" | "tr");
     if is_cell {
         // The table decides how much room there is around the content.
         let around = std::iter::successors(document.parent(id), |id| document.parent(*id)).take(3);
@@ -113,6 +114,10 @@ pub fn hints(
                     ("left" | "right", _) if is_image || tag == "table" => write!(css, "float:{value};"),
                     ("center", "table") => write!(css, "margin-left:auto;margin-right:auto;"),
                     ("top" | "middle" | "bottom", _) if is_image => write!(css, "vertical-align:{value};"),
+                    ("middle", _) if aligns_blocks => write!(css, "text-align:-webkit-center;"),
+                    ("left" | "right" | "center", _) if aligns_blocks => {
+                        write!(css, "text-align:-webkit-{value};")
+                    }
                     ("left" | "right" | "center" | "justify", _) if !is_image && tag != "table" => {
                         write!(css, "text-align:{value};")
                     }
