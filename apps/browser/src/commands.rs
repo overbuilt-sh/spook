@@ -2,9 +2,10 @@
 
 use crate::bookmarks::BookmarkId;
 use crate::downloads::DownloadId;
-use crate::pages::TabId;
+use crate::pages::{SpaceId, TabId};
 use crate::search::Engine;
 use crate::settings::Appearance;
+use crate::spaces::Color;
 use crate::ui::Screen;
 use spook_engine::{Key, NodeId, Url};
 use std::fmt;
@@ -80,6 +81,19 @@ pub enum Command {
     /// Shows or hides the bar.
     ToggleBookmarks,
     KnowRisks,
+    /// Opens the menu of all spaces.
+    SpacesMenu,
+    SelectSpace(SpaceId),
+    NextSpace,
+    PreviousSpace,
+    /// Asks for the name of a new one.
+    NewSpace,
+    /// Changes the name and color of the one that is shown.
+    EditSpace,
+    SpaceColor(Color),
+    /// Takes the name and the color that the user chose.
+    KeepSpace,
+    AskToDeleteSpace,
     // Settings.
     Appearance(Appearance),
     EngineMenu,
@@ -137,6 +151,9 @@ impl Command {
                 | Self::EditAddress
                 | Self::FullScreen
                 | Self::Minimize
+                | Self::SpacesMenu
+                | Self::NextSpace
+                | Self::PreviousSpace
                 | Self::Quit
         )
     }
@@ -217,6 +234,9 @@ fn table() -> Vec<(Shortcut, Command)> {
             (shifted("["), Command::PreviousTab),
             (Shortcut { control: true, ..primary("f") }, Command::FullScreen),
             (primary("m"), Command::Minimize),
+            (Shortcut { alt: true, ..primary("s") }, Command::SpacesMenu),
+            (Shortcut { alt: true, ..primary("arrowright") }, Command::NextSpace),
+            (Shortcut { alt: true, ..primary("arrowleft") }, Command::PreviousSpace),
             (primary("y"), Command::Screen(Screen::History)),
             (Shortcut { alt: true, ..primary("l") }, Command::Screen(Screen::Downloads)),
             (Shortcut { alt: true, ..primary("b") }, Command::Screen(Screen::Bookmarks)),
@@ -228,6 +248,8 @@ fn table() -> Vec<(Shortcut, Command)> {
             (Shortcut { alt: true, ..plain("arrowright") }, Command::Forward),
             (primary("pagedown"), Command::NextTab),
             (primary("pageup"), Command::PreviousTab),
+            (Shortcut { alt: true, ..primary("pagedown") }, Command::NextSpace),
+            (Shortcut { alt: true, ..primary("pageup") }, Command::PreviousSpace),
             (primary("h"), Command::Screen(Screen::History)),
             (primary("u"), Command::ViewSource),
             (primary("j"), Command::Screen(Screen::Downloads)),

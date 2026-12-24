@@ -214,7 +214,8 @@ fn the_network_does_not_tell_them_apart_by_what_it_remembers() {
     // Who the user is for a server.
     let door = url.join("door").unwrap();
     let mut inside = open(&base, &door);
-    inside.sign_in_as("me", "right");
+    let asked = inside.sign_in().unwrap().clone();
+    inside.sign_in_as(&asked, "me", "right");
     inside.wait();
     assert!(open(&base, &door).sign_in().is_none());
     assert!(open(&other, &door).sign_in().is_some());

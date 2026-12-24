@@ -4,6 +4,8 @@ use crate::tabs::Saved;
 use serde_json::{Value, json};
 use spook_engine::{Url, Visit};
 
+pub const FILE: &str = "session.json";
+
 /// Entries of the history of a tab that are kept, around the current one.
 const MAX_VISITS: usize = 25;
 
@@ -12,6 +14,8 @@ pub struct SavedWindow {
     pub tabs: Vec<Saved>,
     pub active: usize,
     pub place: Option<Place>,
+    /// Whether the tabs are in no window, until the user comes back to them.
+    pub is_resting: bool,
 }
 
 /// Where a window is on the screen, in logical pixels.
@@ -58,6 +62,9 @@ fn window_to_json(window: &SavedWindow) -> Value {
             value["position"] = json!([x, y]);
         }
     }
+    if window.is_resting {
+        value["resting"] = true.into();
+    }
     value
 }
 
@@ -76,6 +83,7 @@ fn window_from_json(value: &Value) -> Option<SavedWindow> {
         active: index(&value["active"]).min(tabs.len() - 1),
         tabs,
         place,
+        is_resting: value["resting"].as_bool().unwrap_or(false),
     })
 }
 
@@ -125,7 +133,7 @@ mod tests {
         let tab = Saved { visits: vec![visit(1), visit(2)], current: 1, is_pinned: true, screen: None };
         let empty = Saved { screen: Some("start".into()), ..Saved::default() };
         let place = Some(Place { position: Some((10.0, -20.0)), size: (900.0, 700.0) });
-        let window = SavedWindow { tabs: vec![tab, empty], active: 1, place };
+        let window = SavedWindow { tabs: vec![tab, empty], active: 1, place, is_resting: true };
         let session = Session { windows: vec![window], is_running: true, crashes: 1 };
         assert_eq!(Session::from_text(&session.to_text()), Some(session));
     }

@@ -45,6 +45,7 @@ pub fn downloads() -> Option<PathBuf> {
 
 enum Job {
     Write(PathBuf, String),
+    Run(Box<dyn FnOnce() + Send>),
     /// Says that everything before this is done.
     Tell(Sender<()>),
 }
@@ -71,6 +72,7 @@ impl Store {
                             eprintln!("could not save {}: {error}", path.display());
                         }
                     }
+                    Job::Run(work) => work(),
                     // Nobody has to wait for this.
                     Job::Tell(who) => _ = who.send(()),
                 }
@@ -78,6 +80,19 @@ impl Store {
         };
         let thread = std::thread::Builder::new().name("store".into()).spawn(work).ok();
         Self { directory: Some(directory), jobs: Some(jobs), thread }
+    }
+
+    /// Where the files are, if they are kept.
+    pub fn directory(&self) -> Option<&Path> {
+        self.directory.as_deref()
+    }
+
+    /// Does something to the files, after everything that was written before.
+    pub fn run(&self, work: impl FnOnce() + Send + 'static) {
+        if let Some(jobs) = &self.jobs {
+            // This only fails once the thread is gone.
+            let _ = jobs.send(Job::Run(Box::new(work)));
+        }
     }
 
     /// What a file has, or `None` if there is none.

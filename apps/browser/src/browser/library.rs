@@ -32,7 +32,7 @@ pub struct Library {
 
 impl Browser {
     pub(super) fn prepare_library(&mut self) {
-        let history = self.shared.history.borrow();
+        let history = self.space.history.borrow();
         let library = &mut self.library;
         match self.tabs.active().screen {
             Some(Screen::History) => {
@@ -77,11 +77,11 @@ impl Browser {
             }
             Screen::Settings => self.settings_html(out),
             Screen::Downloads => {
-                downloads::page(out, self.theme, &self.shared.downloads.borrow(), self.is_private);
+                downloads::page(out, self.theme, &self.shared.downloads.borrow(), self.whose());
             }
             Screen::Bookmarks => {
                 let words = history::words(&library.bookmarks_query);
-                let all = self.shared.bookmarks.borrow();
+                let all = self.space.bookmarks.borrow();
                 library::bookmarks(out, self.theme, &all, &library.bookmarks_query, &words);
             }
         }
@@ -129,14 +129,14 @@ impl Browser {
         let tab = self.tabs.active();
         let Some(url) = tab.url().cloned() else { return };
         let title = tab.title().to_owned();
-        let known = self.shared.bookmarks.borrow().of(&url).map(|one| one.id);
-        let id = known.unwrap_or_else(|| self.shared.bookmarks.borrow_mut().add(&title, Kind::Page(url)));
+        let known = self.space.bookmarks.borrow().of(&url).map(|one| one.id);
+        let id = known.unwrap_or_else(|| self.space.bookmarks.borrow_mut().add(&title, Kind::Page(url)));
         self.edit_bookmark(id);
         self.is_new_bookmark = known.is_none();
     }
 
     pub(super) fn edit_bookmark(&mut self, id: BookmarkId) {
-        let title = self.shared.bookmarks.borrow().get(id).map(|one| one.title.clone());
+        let title = self.space.bookmarks.borrow().get(id).map(|one| one.title.clone());
         if let Some(title) = title {
             (self.editing, self.is_new_bookmark) = (Some(id), false);
             self.typing = Some(Typing::new(Field::BookmarkName, Edit::selected(&title)));
@@ -144,12 +144,12 @@ impl Browser {
     }
 
     pub(super) fn new_folder(&mut self) {
-        let id = self.shared.bookmarks.borrow_mut().add("New folder", Kind::Folder(Vec::new()));
+        let id = self.space.bookmarks.borrow_mut().add("New folder", Kind::Folder(Vec::new()));
         self.edit_bookmark(id);
     }
 
     pub(super) fn open_bookmark_menu(&mut self, id: BookmarkId) {
-        let bookmarks = self.shared.bookmarks.borrow();
+        let bookmarks = self.space.bookmarks.borrow();
         let Some(one) = bookmarks.get(id) else { return };
         let mut items = Vec::new();
         if let Some(url) = one.url() {
@@ -171,7 +171,7 @@ impl Browser {
 
     /// The folders that a bookmark can be in.
     pub(super) fn open_folders_menu(&mut self, id: BookmarkId) {
-        let bookmarks = self.shared.bookmarks.borrow();
+        let bookmarks = self.space.bookmarks.borrow();
         let mut items = vec![Item::new("No Folder", Command::PutBookmark(id, None))];
         for (depth, one) in bookmarks.walk() {
             if one.url().is_none() && bookmarks.can_be_in(id, one.id) {
@@ -185,7 +185,7 @@ impl Browser {
 
     /// What is in a folder of the bar.
     pub(super) fn open_folder_menu(&mut self, id: BookmarkId) {
-        let bookmarks = self.shared.bookmarks.borrow();
+        let bookmarks = self.space.bookmarks.borrow();
         let Some(Kind::Folder(inside)) = bookmarks.get(id).map(|one| &one.kind) else { return };
         let item = |one: &crate::bookmarks::Bookmark| match one.url() {
             Some(url) => Item::new(one.name(), Command::Go(url.clone())),
@@ -201,7 +201,7 @@ impl Browser {
 
     /// Takes in a file with bookmarks from another browser.
     pub fn import_bookmarks(&mut self, html: &str) {
-        let count = self.shared.bookmarks.borrow_mut().import(html);
+        let count = self.space.bookmarks.borrow_mut().import(html);
         self.say(match count {
             0 => "There are no bookmarks in this file".to_owned(),
             1 => "One bookmark was imported".to_owned(),
@@ -212,19 +212,19 @@ impl Browser {
     pub(super) fn run_library(&mut self, command: Command) {
         match command {
             Command::Screen(screen) => self.show_screen(screen),
-            Command::Forget(address) => self.shared.history.borrow_mut().remove(&address),
+            Command::Forget(address) => self.space.history.borrow_mut().remove(&address),
             Command::ClearMenu => self.open_clear_menu(),
-            Command::ClearHistory(since) => self.shared.history.borrow_mut().clear_since(since),
+            Command::ClearHistory(since) => self.space.history.borrow_mut().clear_since(since),
             Command::MoreHistory => self.show_more_history(),
             Command::BookmarkPage => self.bookmark_page(),
             Command::EditBookmark(id) => self.edit_bookmark(id),
             Command::BookmarkMenu(id) => self.open_bookmark_menu(id),
             Command::FolderMenu(id) => self.open_folder_menu(id),
             Command::FoldersMenu(id) => self.open_folders_menu(id),
-            Command::MoveBookmark(id, by) => self.shared.bookmarks.borrow_mut().shift(id, by),
-            Command::PutBookmark(id, folder) => self.shared.bookmarks.borrow_mut().put_in(id, folder),
+            Command::MoveBookmark(id, by) => self.space.bookmarks.borrow_mut().shift(id, by),
+            Command::PutBookmark(id, folder) => self.space.bookmarks.borrow_mut().put_in(id, folder),
             Command::DeleteBookmark(id) => {
-                self.shared.bookmarks.borrow_mut().remove(id);
+                self.space.bookmarks.borrow_mut().remove(id);
                 if self.editing == Some(id) {
                     (self.editing, self.typing) = (None, None);
                 }
@@ -232,7 +232,7 @@ impl Browser {
             Command::NewFolder => self.new_folder(),
             Command::ImportBookmarks => self.effects.push(Effect::ImportBookmarks),
             Command::ExportBookmarks => {
-                self.effects.push(Effect::ExportBookmarks(self.shared.bookmarks.borrow().to_html()));
+                self.effects.push(Effect::ExportBookmarks(self.space.bookmarks.borrow().to_html()));
             }
             Command::ToggleBookmarks => {
                 self.choose(|settings| settings.shows_bookmarks = !settings.shows_bookmarks);
