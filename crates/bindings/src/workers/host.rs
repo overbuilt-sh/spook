@@ -1,7 +1,7 @@
 //! A world without a page around it.
 
 use crate::embedder::{
-    Behavior, Embedder, Loader, Navigation, Picture, PictureSource, Policies, Rect, Request, Response,
+    Embedder, Loader, Navigation, Picture, PictureSource, Policies, Rect, Request, Response, Scrolling,
 };
 use crate::html::storage::{SessionAreas, StorageArea};
 use crate::post::Post;
@@ -164,7 +164,7 @@ impl Embedder for Host {
         [0.0; 2]
     }
 
-    fn scroll_to(&self, _: [f64; 2], _: Behavior) {}
+    fn scroll_to(&self, _: Scrolling) {}
 
     fn element_at(&self, _: f64, _: f64) -> Option<NodeId> {
         None

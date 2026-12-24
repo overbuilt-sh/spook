@@ -8,6 +8,7 @@
 //! any scrolling. Drawing, hit testing and geometry look up the shifts here, so
 //! that scrolling needs none of the work before.
 
+use crate::snaps::{Area, Snaps};
 use spook_css::scroll::Overscroll;
 use spook_css::{ComputedStyle, Display, Edges, LengthPercentage, Overflow, Position, Viewport, WritingMode};
 use spook_dom::{Document, NodeId};
@@ -21,11 +22,11 @@ use std::time::{Duration, Instant};
 pub type Offsets = HashMap<NodeId, [f32; 2]>;
 
 /// `[left, top, right, bottom]`
-type Bounds = [f32; 4];
+pub type Bounds = [f32; 4];
 
 const NOTHING: Bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
 
-fn join(a: Bounds, b: Bounds) -> Bounds {
+pub fn join(a: Bounds, b: Bounds) -> Bounds {
     [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
 }
 
@@ -147,6 +148,15 @@ pub struct Mover {
     pub kind: Kind,
 }
 
+impl Mover {
+    pub fn scroller(&self) -> Option<&Scroller> {
+        match &self.kind {
+            Kind::Scroller(scroller) => Some(scroller),
+            Kind::Sticky(_) => None,
+        }
+    }
+}
+
 pub enum Kind {
     Scroller(Scroller),
     Sticky(Sticky),
@@ -159,6 +169,7 @@ pub struct Scroller {
     pub range: [[f32; 2]; 2],
     pub overflow: [Overflow; 2],
     pub overscroll: [Overscroll; 2],
+    pub snaps: Option<Snaps>,
 }
 
 pub struct Sticky {
@@ -181,6 +192,7 @@ pub struct Tree {
     /// The size of the window and how far the page scrolls in it.
     window: [f32; 2],
     pub range: [[f32; 2]; 2],
+    pub snaps: Option<Snaps>,
 }
 
 fn address(fragment: &Fragment) -> usize {
@@ -192,6 +204,8 @@ struct Reach {
     flow: Bounds,
     absolute: Bounds,
     fixed: Bounds,
+    /// Where scrolling should end, in the same order.
+    snaps: [Vec<Area>; 3],
 }
 
 /// The containing block, and how transforms change directions.
@@ -214,9 +228,12 @@ impl Tree {
         let content = Rect { x: 0.0, y: 0.0, width, height: layout.height };
         let around = Around { content, fills: None, table: None, linear: [1.0, 0.0, 0.0, 1.0] };
         let reach = tree.walk(document, root, [0.0; 2], Links::default(), around);
+        let [flow, absolute, _] = reach.snaps;
         let [left, _, right, _] = join(reach.flow, reach.absolute);
         let across = if root.style.rtl { [left.min(0.0), 0.0] } else { [0.0, (right - width).max(0.0)] };
         tree.range = [whole(across), whole([0.0, (layout.height - height).max(0.0)])];
+        let areas = flow.into_iter().chain(absolute).collect();
+        tree.snaps = Snaps::new(&root.style, tree.port(None), tree.range, areas);
         for index in 0..tree.movers.len() {
             let Kind::Sticky(Sticky { fills: Some(fills), .. }) = tree.movers[index].kind else { continue };
             let range = tree.range_of(Some(fills));
@@ -265,7 +282,7 @@ impl Tree {
             self.scrollers.insert(address(fragment), index);
             let overflow = [style.overflow_x, style.overflow_y];
             let overscroll = style.scroll.overscroll;
-            let scroller = Scroller { port, range: [[0.0; 2]; 2], overflow, overscroll };
+            let scroller = Scroller { port, range: [[0.0; 2]; 2], overflow, overscroll, snaps: None };
             self.add(fragment, own, around.linear, Kind::Scroller(scroller));
             index
         });
@@ -286,7 +303,8 @@ impl Tree {
 
         let inside = links.inside(self, fragment, own);
         let mut content = NOTHING;
-        let mut reach = Reach { flow: NOTHING, absolute: NOTHING, fixed: NOTHING };
+        let mut reach = Reach { flow: NOTHING, absolute: NOTHING, fixed: NOTHING, snaps: Default::default() };
+        let mut areas = Vec::new();
         let (absolute, fixed) = (style.contains_absolute(), style.contains_fixed());
         let is_box = fragment.is_box();
         let ends = scroller.map(|_| ends(style));
@@ -307,6 +325,10 @@ impl Tree {
         for child in fragment.children.iter().filter(|_| !is_simple) {
             let inner = self.walk(document, child, [rect.x, rect.y], inside, around);
             content = join(content, reachable(inner.flow));
+            let [flow, absolutes, fixeds] = inner.snaps;
+            areas.extend(flow);
+            if is_box && absolute { &mut areas } else { &mut reach.snaps[1] }.extend(absolutes);
+            if is_box && fixed { &mut areas } else { &mut reach.snaps[2] }.extend(fixeds);
             for (inner, outer, stays) in [
                 (inner.absolute, &mut reach.absolute, is_box && absolute),
                 (inner.fixed, &mut reach.fixed, is_box && fixed),
@@ -321,6 +343,7 @@ impl Tree {
             let range = range(fragment, port, rect, content);
             if let Kind::Scroller(scroller) = &mut self.movers[index as usize].kind {
                 scroller.range = range;
+                scroller.snaps = Snaps::new(style, port, range, std::mem::take(&mut areas));
             }
         } else if let Some(clip) = fragment.clip() {
             let [left, top, right, bottom] = bounds(clip.rect.translate(x, y));
@@ -332,21 +355,26 @@ impl Tree {
         } else if !style.is_layout_contained() {
             shown = join(shown, content);
         }
+        areas.extend(Area::new(fragment.node, &style.scroll, bounds(rect)));
         if let Some([a, b, c, d, e, f]) = transform {
-            let [left, top, right, bottom] = shown;
-            let corners = [[left, top], [right, top], [left, bottom], [right, bottom]];
-            shown = corners.into_iter().fold(NOTHING, |all, [px, py]| {
-                let (px, py) = (px - rect.x, py - rect.y);
-                let (px, py) = (a * px + c * py + e + rect.x, b * px + d * py + f + rect.y);
-                join(all, [px, py, px, py])
-            });
+            let turned = |[left, top, right, bottom]: Bounds| {
+                let corners = [[left, top], [right, top], [left, bottom], [right, bottom]];
+                corners.into_iter().fold(NOTHING, |all, [px, py]| {
+                    let (px, py) = (px - rect.x, py - rect.y);
+                    let (px, py) = (a * px + c * py + e + rect.x, b * px + d * py + f + rect.y);
+                    join(all, [px, py, px, py])
+                })
+            };
+            shown = turned(shown);
+            areas.iter_mut().for_each(|area| area.bounds = turned(area.bounds));
         }
-        let target = match style.position {
-            Position::Absolute => &mut reach.absolute,
-            Position::Fixed => &mut reach.fixed,
-            _ => &mut reach.flow,
+        let (target, kind) = match style.position {
+            Position::Absolute => (&mut reach.absolute, 1),
+            Position::Fixed => (&mut reach.fixed, 2),
+            _ => (&mut reach.flow, 0),
         };
         *target = join(*target, shown);
+        reach.snaps[kind].append(&mut areas);
         reach
     }
 
@@ -421,10 +449,7 @@ impl Tree {
     }
 
     pub fn scroller_at(&self, index: u32) -> Option<&Scroller> {
-        match &self.movers.get(index as usize)?.kind {
-            Kind::Scroller(scroller) => Some(scroller),
-            Kind::Sticky(_) => None,
-        }
+        self.movers.get(index as usize)?.scroller()
     }
 
     /// Puts everything where it belongs after something scrolled.

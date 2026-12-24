@@ -126,8 +126,7 @@ const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 
 /// Finds the properties that a name stands for. Names are physical ones.
 ///
-/// Known gap: snapping and anchoring, whose properties have no names until they
-/// do something.
+/// Known gap: anchoring, whose property has no name until it does something.
 pub(crate) fn longhands(name: &str) -> Option<Vec<ScrollPart>> {
     let sides = |rest: &str, part: fn(u8) -> ScrollPart| match rest {
         "" => Some((0..4).map(part).collect()),
@@ -143,6 +142,9 @@ pub(crate) fn longhands(name: &str) -> Option<Vec<ScrollPart>> {
         "overscroll-behavior-x" | "overscroll-behavior-inline" => vec![ScrollPart::Overscroll(0)],
         "overscroll-behavior-y" | "overscroll-behavior-block" => vec![ScrollPart::Overscroll(1)],
         "scroll-behavior" => vec![ScrollPart::Behavior],
+        "scroll-snap-type" => vec![ScrollPart::SnapType],
+        "scroll-snap-align" => vec![ScrollPart::SnapAlign],
+        "scroll-snap-stop" => vec![ScrollPart::SnapStop],
         "scrollbar-width" => vec![ScrollPart::BarWidth],
         "scrollbar-color" => vec![ScrollPart::BarColor],
         "scrollbar-gutter" => vec![ScrollPart::Gutter],

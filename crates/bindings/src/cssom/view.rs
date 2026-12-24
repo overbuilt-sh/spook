@@ -2,7 +2,7 @@
 
 use super::geometry::new_rect;
 use crate::dom::events;
-use crate::embedder::{Alignment, Behavior, Rect};
+use crate::embedder::{Alignment, Behavior, Rect, Scrolling};
 use crate::webidl::Member::{self, ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use crate::window::scrolls_page;
@@ -138,7 +138,7 @@ fn scrolled_by(cx: &Cx, node: NodeId) -> Option<NodeId> {
 }
 
 fn position_of(cx: &Cx, target: Option<NodeId>) -> [f64; 2] {
-    target.map_or_else(|| cx.view().scroll(), |node| cx.view_of(node).scroll_offset(node))
+    target.map_or_else(|| cx.view().settled_scroll(), |node| cx.view_of(node).scroll_offset(node))
 }
 
 /// <https://drafts.csswg.org/cssom-view/#dictdef-scrolloptions>
@@ -151,10 +151,10 @@ fn behavior(cx: &mut Cx, options: Option<ObjectId>) -> JsResult<Behavior> {
     })
 }
 
-fn move_to(cx: &Cx, target: Option<NodeId>, to: [f64; 2], behavior: Behavior) {
+fn move_to(cx: &Cx, target: Option<NodeId>, scrolling: Scrolling) {
     match target {
-        Some(node) => cx.view_of(node).scroll_element(node, to, behavior),
-        None => cx.view().scroll_to(to, behavior),
+        Some(node) => cx.view_of(node).scroll_element(node, scrolling),
+        None => cx.view().scroll_to(scrolling),
     };
 }
 
@@ -169,7 +169,7 @@ fn set_scroll_position(cx: &mut Cx, axis: usize) -> JsResult {
     let target = scrolled_by(cx, node);
     let mut to = position_of(cx, target);
     to[axis] = if value.is_finite() { value } else { 0.0 };
-    move_to(cx, target, to, Behavior::Auto);
+    move_to(cx, target, Scrolling { to, ..Scrolling::default() });
     Ok(Value::Undefined)
 }
 
@@ -198,7 +198,7 @@ fn scroll(cx: &mut Cx, target: Option<NodeId>, relative: bool) -> JsResult {
         Some(number) => number,
         None => now[axis],
     });
-    move_to(cx, target, to, behavior);
+    move_to(cx, target, Scrolling { to, behavior, is_relative: relative });
     Ok(Value::Undefined)
 }
 

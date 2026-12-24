@@ -733,7 +733,7 @@ fn document(cx: &Cx) -> NodeId {
 }
 
 fn page_offset(cx: &mut Cx, axis: usize) -> JsResult {
-    Ok(cx.view().scroll()[axis].into())
+    Ok(cx.view().settled_scroll()[axis].into())
 }
 
 fn view_size(cx: &mut Cx, axis: usize) -> JsResult {

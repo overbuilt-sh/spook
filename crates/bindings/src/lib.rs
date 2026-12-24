@@ -34,8 +34,8 @@ pub use dom::range::{LiveRange, Point, compare_composed as compare_points};
 pub use embedder::FontState;
 pub use embedder::{
     Alignment, Behavior, BlobLoader, Connect, Credentials, Embedder, Loader, Mode, Navigation, Picture,
-    PictureSource, Pixels, Policies, Rect, Redirect, Request, Response, ResponseKind, Side, State, SvgLetter,
-    credentials,
+    PictureSource, Pixels, Policies, Rect, Redirect, Request, Response, ResponseKind, Scrolling, Side, State,
+    SvgLetter, credentials,
 };
 pub use embedder::{Dialog, NewTab, TextPlace, TextStep, TextUnit};
 pub use html::canvas::SharedSurface;

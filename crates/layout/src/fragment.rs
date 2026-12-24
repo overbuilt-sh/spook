@@ -114,7 +114,7 @@ pub struct Fragments {
     /// Whether there are placeholders anywhere inside.
     pub(crate) is_open: bool,
     /// Whether everything inside is where it seems, without any clips,
-    /// transforms or positioned boxes.
+    /// transforms, positioned boxes or places where scrolling should end.
     pub is_simple: bool,
     /// The left, upper, right and lower edges of all inside, if that is simple.
     pub reach: [f32; 4],
@@ -265,6 +265,7 @@ impl Fragment {
             && !style.clips_overflow()
             && !style.containment(self.is_replaced()).paint
             && !style.is_layout_contained()
+            && style.scroll.snap_align == [None; 2]
     }
 
     /// Whether this is a whole box, which others can be positioned in.

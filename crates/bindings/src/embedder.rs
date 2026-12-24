@@ -305,6 +305,16 @@ pub enum Behavior {
     Smooth,
 }
 
+/// How a script scrolls something.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Scrolling {
+    /// Where to, across and down.
+    pub to: [f64; 2],
+    pub behavior: Behavior,
+    /// Whether that is some way from where it is, and not just a place.
+    pub is_relative: bool,
+}
+
 /// The engine around a document. Implementations must not call back into
 /// scripts from any of these.
 pub trait Embedder {
@@ -599,9 +609,15 @@ pub trait Embedder {
         Vec::new()
     }
 
+    /// How far the page was scrolled when that last mattered.
     fn scroll(&self) -> [f64; 2];
 
-    fn scroll_to(&self, to: [f64; 2], behavior: Behavior);
+    /// The same now that everything has its place.
+    fn settled_scroll(&self) -> [f64; 2] {
+        self.scroll()
+    }
+
+    fn scroll_to(&self, scrolling: Scrolling);
 
     /// How far the content of an element is scrolled.
     fn scroll_offset(&self, _node: NodeId) -> [f64; 2] {
@@ -609,7 +625,7 @@ pub trait Embedder {
     }
 
     /// Scrolls the content of an element as far as that goes.
-    fn scroll_element(&self, _node: NodeId, _to: [f64; 2], _behavior: Behavior) {}
+    fn scroll_element(&self, _node: NodeId, _scrolling: Scrolling) {}
 
     /// The first box of an element on the page as if nothing was scrolled. Only
     /// sticky boxes are where scrolling puts them.

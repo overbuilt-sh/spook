@@ -1110,7 +1110,7 @@ impl ComputedStyle {
             match name {
                 "perspective" | "resize" | "contain" | "grid-template-areas" | "float-reference" => "none",
                 "mix-blend-mode" => "normal",
-                "will-change" | "scroll-behavior" | "touch-action" | "caret-color" | "accent-color"
+                "will-change" | "touch-action" | "caret-color" | "accent-color"
                 | "columns" | "column-count" | "column-width" => "auto",
                 "content" => "normal",
                 _ => return None,

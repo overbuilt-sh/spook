@@ -45,6 +45,7 @@ mod selecting;
 mod shapes;
 mod sheets;
 mod site_data;
+mod snaps;
 mod source;
 mod svg_queries;
 pub mod timing;

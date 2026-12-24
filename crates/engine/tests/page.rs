@@ -1176,6 +1176,34 @@ fn keys_scroll_smoothly() {
 }
 
 #[test]
+fn scrolling_ends_where_boxes_want_to_be() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<style>html { scroll-snap-type: y mandatory } body { margin: 0 }
+        section { height: 150px; scroll-snap-align: start } #tall { height: 900px }</style>
+        <section id=a></section><section id=b></section><section id=tall></section><section></section>
+        <script>let rests = 0; addEventListener('scrollend', () => rests++)</script>",
+        None,
+    );
+    page.wait();
+    // The wheel can go anywhere, but it does not stay there.
+    assert!(wheel(&mut page, 5.0, 5.0, 90.0));
+    assert_eq!(page.scroll(), 90.0);
+    let places = places(&mut page);
+    assert_eq!((places[0], places[places.len() - 1]), (90.0, 150.0));
+    // Keys always get somewhere, and tall boxes can be read.
+    page.scroll_by_key([0.0, 40.0], false);
+    assert_eq!(page.scroll(), 300.0);
+    page.scroll_by_key([0.0, 40.0], false);
+    assert_eq!(page.scroll(), 340.0);
+    page.scroll_by_key([0.0, -400.0], false);
+    assert_eq!(page.scroll(), 0.0);
+    // Places move, and the page goes along.
+    assert_eq!(page.evaluate("scrollTo(0, 140); scrollY").unwrap(), "150");
+    assert_eq!(page.evaluate("a.style.height = '70px'; scrollY").unwrap(), "70");
+}
+
+#[test]
 fn sticky_boxes_scroll_to_where_they_belong() {
     let mut page = Page::new(200.0, 200.0);
     page.load_html(

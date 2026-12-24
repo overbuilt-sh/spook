@@ -21,12 +21,13 @@ use crate::paint::{self, Painting};
 use crate::prefetch::Prefetched;
 use crate::scroll::{Gesture, Link, Offsets, Tree, clamp};
 use crate::sheets::{LoadedSheet, Sheets};
+use crate::snaps::{Aim, Snaps};
 use crate::svg_queries;
 use crate::timing::{Stage, measure};
 use crate::vector::{Instances, Kind, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
-    Alignment, Behavior, BlobLoader, ChoiceRequest, Connect, Dialog, Embedder, FileRequest, FontState, LiveRange, Loader, Navigation, NewTab, Picture as PictureState, PictureSource, Pixels, Point, Post, Rect, Region, Request, Response, ScriptSheet, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab, Tell, TextPlace, TextStep, TextUnit,
+    Alignment, Behavior, BlobLoader, ChoiceRequest, Connect, Dialog, Embedder, FileRequest, FontState, LiveRange, Loader, Navigation, NewTab, Picture as PictureState, PictureSource, Pixels, Point, Post, Rect, Region, Request, Response, ScriptSheet, Scrolling, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab, Tell, TextPlace, TextStep, TextUnit,
 };
 use spook_css::font::FontFace;
 use spook_css::link;
@@ -582,8 +583,13 @@ impl View {
         if self.due.get().is_some_and(|due| due <= Instant::now()) {
             self.due.set(None);
         }
-        if let Some(rests_at) = self.rests_at.get().filter(|_| !self.is_at_rest()) {
-            self.wake_at(rests_at);
+        if let Some(rests_at) = self.rests_at.get() {
+            if rests_at <= Instant::now() {
+                self.rests_at.set(None);
+                self.settle();
+            } else {
+                self.wake_at(rests_at);
+            }
         }
         self.follow_bars();
         self.children().iter().for_each(|child| child.woken());
@@ -799,6 +805,9 @@ impl View {
         self.web_fonts.borrow_mut().start();
         let laid = Laid::new(document, tree, self.current_viewport());
         self.scroll.set(clamp(self.scroll.get(), laid.movers.range));
+        if self.is_at_rest() {
+            self.snap_again(&laid.movers);
+        }
         laid.movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
         let laid = Rc::new(laid);
         *self.laid.borrow_mut() = Some(laid.clone());
@@ -1092,7 +1101,10 @@ impl View {
 
     /// Scrolls something, if it should take a moment then not at once. Returns
     /// whether it has to go anywhere.
-    fn scroll_with(&self, node: Option<NodeId>, to: [f32; 2], behavior: Behavior) -> bool {
+    fn scroll_with(&self, node: Option<NodeId>, scrolling: Scrolling) -> bool {
+        let Scrolling { to, behavior, is_relative } = scrolling;
+        let to = to.map(|along| along as f32);
+        let to = self.aim(node, Aim { from: self.offset(node), to, is_directed: is_relative });
         let is_smooth = match behavior {
             Behavior::Auto => {
                 let laid = self.laid();
@@ -1127,6 +1139,48 @@ impl View {
         true
     }
 
+    /// Has everything that scrolls stay with what it snapped to in the layout
+    /// before: <https://drafts.csswg.org/css-scroll-snap-1/#re-snap>
+    fn snap_again(&self, movers: &Tree) {
+        let old = self.laid.borrow();
+        let document = self.document.borrow();
+        let Interaction { focused, target, .. } = document.interaction();
+        let holds = |node: NodeId, inner: Option<NodeId>| {
+            inner.is_some_and(|inner| document.is_inclusive_descendant(inner, node))
+        };
+        // What the user is at matters more than other things in the same place.
+        let rank = |node: NodeId| match () {
+            () if holds(node, focused) => 2,
+            () if holds(node, target) => 1,
+            () => 0,
+        };
+        let again = |snaps: &Snaps, before: Option<&Snaps>, at, range, node: Option<NodeId>| {
+            let to = snaps.again(before, at, range, &rank);
+            if to != at {
+                self.scrolls.set(self.scrolls.get() + 1);
+                for list in self.scrolled.borrow_mut().iter_mut().filter(|list| !list.contains(&node)) {
+                    list.push(node);
+                }
+                self.signal.wake();
+            }
+            to
+        };
+        if let Some(snaps) = &movers.snaps {
+            let before = old.as_ref().and_then(|old| old.movers.snaps.as_ref());
+            self.scroll.set(again(snaps, before, self.scroll.get(), movers.range, None));
+        }
+        for mover in &movers.movers {
+            let Some(scroller) = mover.scroller() else { continue };
+            let (Some(node), Some(snaps)) = (mover.node, &scroller.snaps) else { continue };
+            let before = old.as_ref().and_then(|old| old.movers.of_node(node)?.1.snaps.as_ref());
+            let at = self.offset(Some(node));
+            let to = again(snaps, before, at, scroller.range, Some(node));
+            if to != at {
+                self.offsets.borrow_mut().insert(node, to);
+            }
+        }
+    }
+
     /// Where something will be once it rests.
     fn destination(&self, node: Option<NodeId>) -> [f32; 2] {
         let glides = self.glides.borrow();
@@ -1147,6 +1201,9 @@ impl View {
             // Boxes can go away, or stop to scroll.
             if is_there || self.range_of(node).is_none() {
                 self.glides.borrow_mut().retain(|glide| glide.node != node);
+                // Everything may be elsewhere by now.
+                let at = self.offset(node);
+                self.put_at(node, self.aim(node, Aim { from: at, to: at, is_directed: false }), false);
             }
         }
         // At the end, scripts still have to hear about it.
@@ -1261,7 +1318,7 @@ impl View {
     }
 
     fn is_at_rest(&self) -> bool {
-        self.glides.borrow().is_empty() && self.rests_at.get().is_none_or(|time| time <= Instant::now())
+        self.glides.borrow().is_empty() && self.rests_at.get().is_none()
     }
 
     /// What scrolls a picture of this document without the document.
@@ -1320,9 +1377,52 @@ impl View {
 
     /// The same for a key, which takes a moment.
     pub fn glide_axis(&self, node: Option<NodeId>, axis: usize, by: f32) -> bool {
-        let mut to = self.destination(node);
+        self.glide_to(node, self.after_key(node, axis, by))
+    }
+
+    /// The same at once.
+    pub fn jump_axis(&self, node: Option<NodeId>, axis: usize, by: f32) -> bool {
+        self.scroll_target(node, self.after_key(node, axis, by), true)
+    }
+
+    fn after_key(&self, node: Option<NodeId>, axis: usize, by: f32) -> [f32; 2] {
+        let from = self.destination(node);
+        let mut to = from;
         to[axis] += by;
-        self.glide_to(node, to)
+        self.aim(node, Aim { from, to, is_directed: true })
+    }
+
+    /// Where scrolling should end.
+    fn aim(&self, node: Option<NodeId>, aim: Aim) -> [f32; 2] {
+        let laid = self.laid();
+        let (range, snaps) = match node.map(|node| laid.movers.of_node(node)) {
+            Some(Some((_, scroller))) => (scroller.range, &scroller.snaps),
+            Some(None) => return aim.to,
+            None => (laid.movers.range, &laid.movers.snaps),
+        };
+        let to = clamp(aim.to, range);
+        snaps.as_ref().map_or(to, |snaps| snaps.place(Aim { to, ..aim }))
+    }
+
+    /// Goes to a better place close to where scrolling ended.
+    fn settle(&self) {
+        let ended = self.scrolled.borrow()[1].clone();
+        for node in ended {
+            let at = self.offset(node);
+            let to = self.aim(node, Aim { from: at, to: at, is_directed: false });
+            if to != at {
+                self.glide_to(node, to);
+            }
+        }
+    }
+
+    /// Keeps scrolling from ending, as something still holds on to it.
+    pub fn hold(&self) {
+        if self.rests_at.get().is_some() {
+            let rests_at = Instant::now() + REST;
+            self.rests_at.set(Some(rests_at));
+            self.wake_at(rests_at);
+        }
     }
 
     /// Scrolls one axis for the user.
@@ -1448,7 +1548,13 @@ impl View {
                 along(1, rect.y, rect.height, port.y, port.height, [margin.top, margin.bottom]),
             ];
             let [x, y] = self.offset(target);
-            self.scroll_with(target, [x + by[0], y + by[1]], behavior);
+            // What is fine where it is does not need to go to a better place.
+            if by != [0.0; 2] || self.destination(target) != [x, y] {
+                // Text is only sharp on whole pixels.
+                let scale = f64::from(self.scale.get());
+                let to = [x + by[0], y + by[1]].map(|to| (f64::from(to) * scale).round() / scale);
+                self.scroll_with(target, Scrolling { to, behavior, is_relative: false });
+            }
             let (now, then) = (self.offset(target), self.destination(target));
             (0..2).for_each(|axis| ahead[axis] += f64::from(then[axis] - now[axis]));
             let Some(index) = scroller else { return };
@@ -1471,7 +1577,7 @@ impl View {
             return true;
         }
         if name.is_empty() || name.eq_ignore_ascii_case("top") {
-            self.scroll_with(None, [0.0; 2], behavior);
+            self.scroll_with(None, Scrolling { behavior, ..Scrolling::default() });
             return true;
         }
         false
@@ -2136,8 +2242,14 @@ impl Embedder for View {
         self.scroll.get().map(f64::from)
     }
 
-    fn scroll_to(&self, to: [f64; 2], behavior: Behavior) {
-        self.scroll_with(None, to.map(|along| along as f32), behavior);
+    fn settled_scroll(&self) -> [f64; 2] {
+        // Content may be gone, or snap to another place.
+        self.laid();
+        self.scroll()
+    }
+
+    fn scroll_to(&self, scrolling: Scrolling) {
+        self.scroll_with(None, scrolling);
     }
 
     fn scroll_offset(&self, node: NodeId) -> [f64; 2] {
@@ -2148,8 +2260,8 @@ impl Embedder for View {
         }
     }
 
-    fn scroll_element(&self, node: NodeId, to: [f64; 2], behavior: Behavior) {
-        self.scroll_with(Some(node), to.map(|along| along as f32), behavior);
+    fn scroll_element(&self, node: NodeId, scrolling: Scrolling) {
+        self.scroll_with(Some(node), scrolling);
     }
 
     fn unscrolled_box(&self, node: NodeId) -> Option<Rect> {

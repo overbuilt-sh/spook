@@ -17,7 +17,11 @@ pub fn side_names(shorthand: &str) -> Option<Vec<String>> {
         ("inset", "") => with(&SIDES, "", ""),
         ("margin" | "padding", "") => with(&SIDES, &format!("{group}-"), ""),
         ("border", _) if is_line => with(&SIDES, "border-", &format!("-{rest}")),
-        ("inset" | "margin" | "padding", "block" | "inline") => with(&ends, &format!("{shorthand}-"), ""),
+        ("inset" | "margin" | "padding", "block" | "inline")
+        | ("scroll", "margin-block" | "margin-inline" | "padding-block" | "padding-inline") => {
+            with(&ends, &format!("{shorthand}-"), "")
+        }
+        ("scroll", "margin" | "padding") => with(&SIDES, &format!("{shorthand}-"), ""),
         ("border", _) => {
             let (axis, part) = rest.split_once('-')?;
             if !matches!(axis, "block" | "inline") || !matches!(part, "width" | "style" | "color") {
@@ -297,6 +301,8 @@ mod tests {
         is("margin-block: 1px 2px", "margin-block-end", "2px");
         is("margin-inline-start: 1px; margin-inline-end: 1px", "margin-inline", "1px");
         is("inset: 1px 2px 3px", "left", "2px");
+        is("scroll-margin: 1px 2px 3px", "scroll-margin-left", "2px");
+        is("scroll-padding-block: auto 3px", "scroll-padding-block-end", "3px");
         is("border: 2px solid red", "border-left-style", "solid");
         is("border-block: 2px solid rgb(1, 2, 3)", "border-block-end-color", "rgb(1, 2, 3)");
         is("border-inline-start: solid", "border-inline-start-width", "medium");

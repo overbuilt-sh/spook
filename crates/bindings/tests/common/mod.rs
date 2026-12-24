@@ -122,7 +122,7 @@ impl Embedder for Host {
     fn scroll(&self) -> [f64; 2] {
         self.scroll.get()
     }
-    fn scroll_to(&self, to: [f64; 2], _: spook_bindings::Behavior) {
+    fn scroll_to(&self, spook_bindings::Scrolling { to, .. }: spook_bindings::Scrolling) {
         self.scroll.set(to);
     }
     fn element_at(&self, _: f64, _: f64) -> Option<NodeId> {

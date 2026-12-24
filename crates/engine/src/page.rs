@@ -510,6 +510,9 @@ impl Page {
     /// scripts. Returns true if the page should be drawn again.
     pub fn poll(&mut self) -> bool {
         self.signal.clear();
+        if let Some(Dragged { view, .. }) = &self.dragged {
+            view.hold();
+        }
         self.shown.view.woken();
         self.shown.view.glide();
         self.session.clear_as_asked();
@@ -1313,7 +1316,7 @@ impl Page {
             let page = if in_pages { view.page_length(target, axis) } else { 1.0 };
             moved |= match self.keys_glide {
                 true => view.glide_axis(target, axis, by * page),
-                false => view.scroll_axis(target, axis, by * page),
+                false => view.jump_axis(target, axis, by * page),
             };
         }
         moved
