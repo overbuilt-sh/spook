@@ -21,8 +21,8 @@ use crate::html::trusted_types::{self, Types};
 use crate::html::user_activation::User;
 use crate::html::{canvas, event_source};
 use crate::html::{
-    console, cross_origin, custom_elements, encoding, handlers, history, location, messaging, storage, tabs,
-    timers,
+    console, cross_origin, custom_elements, encoding, handlers, history, idle, location, messaging, storage,
+    tabs, timers,
 };
 use crate::html::{permissions, policy};
 use crate::performance::Timeline;
@@ -926,8 +926,8 @@ pub const WINDOW: Interface = interface("Window")
         // Timers
         Method("requestAnimationFrame", 1, timers::request_frame),
         Method("cancelAnimationFrame", 1, timers::cancel_frame),
-        Method("requestIdleCallback", 1, timers::request_idle),
-        Method("cancelIdleCallback", 1, timers::clear),
+        Method("requestIdleCallback", 1, idle::request),
+        Method("cancelIdleCallback", 1, idle::cancel),
         Method("postMessage", 1, messaging::post_to_window),
         // Prompts and the window itself
         Method("alert", 0, |cx| {

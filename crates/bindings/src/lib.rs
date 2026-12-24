@@ -182,6 +182,7 @@ const MAIN: &[&Interface] = &[
     &html::overlays::dialog::DIALOG,
     &html::overlays::close_watcher::CLOSE_WATCHER,
     &html::user_activation::USER_ACTIVATION,
+    &html::idle::IDLE_DEADLINE,
     &html::clipboard::CLIPBOARD,
     &html::permission_status::PERMISSIONS,
     &html::permission_status::PERMISSION_STATUS,

@@ -44,8 +44,7 @@ pub fn start(cx: &mut Cx, callback: Value, arguments: Vec<Value>, delay: f64, re
     let delay = delay.max(0.0);
     let nesting = cx.world.timer_nesting.get() + 1;
     let realm = cx.vm.current_realm();
-    let timer =
-        Timer { callback, arguments, interval: repeat.then_some(delay), is_idle: false, nesting, realm };
+    let timer = Timer { callback, arguments, interval: repeat.then_some(delay), nesting, realm };
     schedule(&cx.world, id, timer, delay);
     id
 }
@@ -75,10 +74,6 @@ pub fn run_due(world: &Rc<World>, vm: &mut Vm, before: Option<f64>) -> bool {
     let first = world.timers.borrow().keys().next().copied().filter(|(due, _)| *due as f64 <= now);
     let Some(timer) = first.and_then(|key| world.timers.borrow_mut().remove(&key)) else { return false };
     let id = first.map_or(0, |(_, id)| id);
-    if timer.is_idle && !world.tasks.borrow().is_empty() {
-        schedule(world, id, timer, 1.0);
-        return true;
-    }
     world.task(vm, |cx| {
         cx.hold(&timer.arguments);
         cx.hold(&[timer.callback]);
@@ -102,26 +97,6 @@ pub fn run_due(world: &Rc<World>, vm: &mut Vm, before: Option<f64>) -> bool {
         world.running_timer.set(0);
     });
     true
-}
-
-/// <https://w3c.github.io/requestidlecallback/>
-pub fn request_idle(cx: &mut Cx) -> JsResult {
-    let callback = cx.function(0)?;
-    let run = cx.vm.new_function_from("", 1, |vm, call| {
-        let callback = call.arg(vm, 0);
-        let Some(world) = crate::webidl::world_of(vm) else { return Ok(Value::Undefined) };
-        let mut cx = Cx::new(vm, &world);
-        let deadline = cx.vm.new_object();
-        cx.put(deadline, "didTimeout", Value::FALSE);
-        let remaining = cx.vm.new_function_from("timeRemaining", 0, |_, _| Ok(10.0.into()));
-        cx.put(deadline, "timeRemaining", remaining.into());
-        cx.vm.call(callback, Value::Undefined, &[deadline.into()])
-    });
-    let id = start(cx, run.into(), vec![callback], 1.0, false);
-    if let Some(timer) = cx.world.timers.borrow_mut().values_mut().find(|t| t.callback == run.into()) {
-        timer.is_idle = true;
-    }
-    Ok(id.into())
 }
 
 // Animation frames.

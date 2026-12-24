@@ -23,6 +23,7 @@ pub mod forms;
 pub mod handlers;
 pub mod hints;
 pub mod history;
+pub mod idle;
 pub mod input;
 pub mod loads;
 pub mod location;

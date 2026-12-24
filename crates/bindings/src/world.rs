@@ -12,6 +12,7 @@ use crate::fetch::streaming::Streams;
 use crate::html::broadcast::Listening;
 use crate::html::canvas::Surfaces;
 use crate::html::custom_elements::Reactions;
+use crate::html::idle::Idle;
 use crate::html::input::Input;
 use crate::html::location::is_same_document;
 use crate::html::messaging::Known;
@@ -67,8 +68,6 @@ pub struct Timer {
     pub callback: Value,
     pub arguments: Vec<Value>,
     pub interval: Option<f64>,
-    /// Whether it lets everything else go first.
-    pub is_idle: bool,
     pub nesting: u32,
     pub realm: u32,
 }
@@ -123,6 +122,7 @@ pub struct World {
     pub timer_nesting: Cell<u32>,
     /// The timer whose callback runs, or 0.
     pub running_timer: Cell<u32>,
+    pub idle: Idle,
     pub frames: RefCell<Vec<(u32, Value)>>,
     /// Callbacks of the frame that is being made, the last first.
     pub running_frames: RefCell<Vec<(u32, Value)>>,
@@ -263,6 +263,7 @@ impl World {
             tabs: RefCell::default(),
             tasks: RefCell::default(),
             timers: RefCell::default(),
+            idle: Idle::default(),
             next_timer: Cell::new(1),
             timer_nesting: Cell::new(0),
             running_timer: Cell::new(0),
@@ -341,6 +342,7 @@ impl World {
         self.tabs.take();
         self.tasks.take();
         self.timers.take();
+        self.idle.clear();
         self.pending.take();
         self.streams.close(|_| true);
     }
@@ -477,6 +479,7 @@ impl World {
     /// Functions of its scripts still work if anyone has them.
     pub fn close_realm(&self, vm: &mut Vm, window: &Window) {
         self.timers.borrow_mut().retain(|_, timer| timer.realm != window.realm);
+        self.idle.close(window.realm);
         self.frames.borrow_mut().retain(|(_, callback)| vm.realm_of(*callback) != Some(window.realm));
         // What these leave behind may send something.
         let ports: Vec<Known> = {
@@ -640,6 +643,7 @@ impl World {
             tracer.value(timer.callback);
             timer.arguments.iter().for_each(|v| tracer.value(*v));
         }
+        self.idle.values().iter().for_each(|v| tracer.value(*v));
         self.frames.borrow().iter().for_each(|(_, v)| tracer.value(*v));
         self.running_frames.borrow().iter().for_each(|(_, v)| tracer.value(*v));
         self.pending.borrow().values().flat_map(|p| &p.values).for_each(|v| tracer.value(*v));
@@ -949,7 +953,8 @@ impl World {
             let next = self.tasks.borrow().front().map(|task| task.since);
             let ran_timer = crate::html::timers::run_due(self, vm, next);
             let task = if ran_timer { None } else { self.tasks.borrow_mut().pop_front() };
-            let is_idle = !ran_timer && task.is_none();
+            let is_idle =
+                !ran_timer && task.is_none() && self.tasks.borrow().is_empty() && self.post.is_empty();
             if let Some(Task { run, values, window, .. }) = task {
                 self.run_for(vm, window.as_ref(), &values, |cx| run(cx, &values));
             }
@@ -957,13 +962,15 @@ impl World {
                 return None;
             }
             self.scripts_progress(vm);
+            let ran_idle = crate::html::idle::run(self, vm, is_idle && self.tasks.borrow().is_empty());
             crate::html::policy::collect(self);
-            if is_idle && self.tasks.borrow().is_empty() && self.post.is_empty() {
+            if is_idle && !ran_idle && self.tasks.borrow().is_empty() && self.post.is_empty() {
                 let next = self.timers.borrow().keys().next().map(|(due, _)| *due as f64);
                 let timer =
                     next.map(|due| Duration::from_secs_f64((due - self.precise_now()).max(0.0) / 1000.0));
                 let timeout = vm.next_timeout().map(|end| end.saturating_duration_since(Instant::now()));
-                return timer.into_iter().chain(timeout).min();
+                let idle = self.idle.next(self).map(|wait| Duration::from_secs_f64(wait / 1000.0));
+                return timer.into_iter().chain(timeout).chain(idle).min();
             }
             if Instant::now() > end {
                 return Some(Duration::ZERO);
@@ -995,6 +1002,7 @@ impl World {
         }
         let frame = Instant::now();
         self.frame_time.set(frame);
+        self.idle.last_frame.set(self.precise_now());
         for window in self.open_windows() {
             if window.has_view_changed() {
                 self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::cssom::media::view_changed);
