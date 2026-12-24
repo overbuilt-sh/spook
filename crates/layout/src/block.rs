@@ -11,7 +11,7 @@ use crate::math::{Metrics, Stretch};
 use crate::position::{placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched, transferred};
 use crate::shapes::Outline;
-use crate::{Foreign, Fragment, FragmentContent, Rect};
+use crate::{Drawing, Foreign, Fragment, FragmentContent, Rect};
 use spook_css::align::{Alignment, Direction};
 use spook_css::clamp::LineClamp;
 use spook_css::{
@@ -179,6 +179,7 @@ pub struct Layout<'a> {
     pub placed: Cell<usize>,
     pub root_font_size: f32,
     pub foreign: Foreign<'a>,
+    pub draw: Drawing<'a>,
     /// How large the next box should get, if it is an operator.
     pub stretch: Cell<Stretch>,
     /// Whether only the size of a formula matters.
@@ -783,7 +784,7 @@ impl Layout<'_> {
                 continue;
             }
             if style.float != Float::None {
-                contents.fragments.push(self.float(block, here, (width, height), parent.rtl, flow));
+                contents.fragments.push(self.float(block, here, (width, height), parent, flow));
                 continue;
             }
             let before = if at_top { MarginStrut::default() } else { pending };
@@ -913,7 +914,7 @@ impl Layout<'_> {
         node: &BoxNode,
         y: f32,
         (width, height): (f32, Option<f32>),
-        rtl: bool,
+        parent: &ComputedStyle,
         flow: &mut Flow,
     ) -> Fragment {
         let LaidOut { mut fragment, margin, .. } =
@@ -923,10 +924,10 @@ impl Layout<'_> {
             margin.top + fragment.rect.height + margin.bottom,
         ];
         let y = flow.end(node.style.clear).map_or(y, |end| end.max(y));
-        let outline = Outline::new(&node.style, &fragment, margin, width).map(Rc::new);
+        let outline = Outline::new(self.draw, parent.writing, &fragment, margin, width).map(Rc::new);
         let [x, y] = flow.place(y, size, width, node.style.float == Float::Left, outline);
         (fragment.rect.x, fragment.rect.y) = (x + margin.left, y + margin.top);
-        fragment.relate(relative_offset(&node.style, width, height, rtl));
+        fragment.relate(relative_offset(&node.style, width, height, parent.rtl));
         fragment
     }
 

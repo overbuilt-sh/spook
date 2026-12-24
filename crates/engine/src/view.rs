@@ -2,6 +2,7 @@
 //! engine through this.
 
 use crate::ahead::Ahead;
+use crate::backgrounds::{self, FlowPictures};
 use crate::bars::{Recent, intersect};
 use crate::controls;
 use crate::find::{self, Finds, Search};
@@ -32,7 +33,7 @@ use spook_css::{
 use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Shift, Surface, surface};
-use spook_layout::{FragmentContent, LayoutTree, Picture, Sources, layout};
+use spook_layout::{FlowPicture, FragmentContent, LayoutTree, Picture, Sources, layout};
 use spook_net::policies::{Cause, Policies};
 use spook_net::{Cookies, Load, Loading, Place, Url};
 use spook_storage::Stores;
@@ -126,6 +127,8 @@ pub struct View {
     sheets_seen: Cell<u64>,
     /// Whether the parser may still add style sheets without saying so.
     pub is_parsing: Cell<bool>,
+    /// Those that text flows around.
+    flow_pictures: RefCell<FlowPictures>,
     images: RefCell<Images>,
     web_fonts: RefCell<WebFonts>,
     surfaces: RefCell<HashMap<NodeId, Weak<Mutex<Surface>>>>,
@@ -258,6 +261,7 @@ impl View {
             sheets_changed: Cell::new(false),
             sheets_seen: Cell::new(0),
             is_parsing: Cell::new(false),
+            flow_pictures: RefCell::default(),
             images: RefCell::new(Images::new(network.clone(), given, signal.clone(), fonts.clone())),
             signal,
             network,
@@ -741,7 +745,15 @@ impl View {
             let sizes = |picture: Picture| find(picture).as_ref().map(Image::natural_size);
             let (styles, counters) = (self.styles.borrow(), self.counter_styles.borrow());
             let foreign = |node, size| scene.foreign(node, size);
-            let sources = Sources { shaper: &*self.fonts, pictures: &sizes, foreign: &foreign };
+            let draw = |picture: &FlowPicture| {
+                let known = self.flow_pictures.borrow().get(picture, generation);
+                known.or_else(|| {
+                    let drawn = backgrounds::opacity(picture, find, &self.fonts)?;
+                    self.flow_pictures.borrow_mut().add(picture, generation, drawn.clone());
+                    Some(drawn)
+                })
+            };
+            let sources = Sources { shaper: &*self.fonts, pictures: &sizes, foreign: &foreign, draw: &draw };
             let tree = measure(Stage::Layout, || {
                 layout(document, self.root, styles.map(), &counters, viewport, sources)
             });
@@ -841,9 +853,13 @@ impl View {
     ) -> T {
         let base = loader::base(document, self.root, self.url.borrow().as_ref());
         let mut images = self.images.borrow_mut();
-        let pictures = Pictures::new(document, &mut images, |images, address, element| {
+        let pictures = Pictures::new(document, &mut images, |images, address, element, is_shared| {
             let url = loader::resolve(base.as_ref(), address)?;
-            let source = element.map_or_else(|| url.clone().into(), |e| PictureSource::of(e, url.clone()));
+            let mut source =
+                element.map_or_else(|| url.clone().into(), |e| PictureSource::of(e, url.clone()));
+            if is_shared {
+                source.cors = Some(Default::default());
+            }
             match images.get(&source) {
                 Status::Loaded(image, _) => Some(image),
                 _ => None,
@@ -1685,6 +1701,21 @@ impl Embedder for View {
     fn has_fonts_for_text(&self) -> bool {
         self.frame();
         !self.web_fonts.borrow().is_pending()
+    }
+
+    fn has_pictures_for_text(&self) -> bool {
+        self.update_styles();
+        let is_wanted = |style: &Rc<ComputedStyle>| {
+            style
+                .shape
+                .as_ref()
+                .is_some_and(|shape| matches!(shape.picture, Some(spook_css::image::Image::Url(_))))
+        };
+        if !self.styles.borrow().map().all().any(is_wanted) {
+            return true;
+        }
+        self.frame();
+        !self.images.borrow().is_pending()
     }
 
     fn sheet(&self, node: NodeId) -> Option<Rc<ScriptSheet>> {

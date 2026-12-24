@@ -39,12 +39,12 @@ fn run(css: &str, body: &str) -> (Document, LayoutTree) {
     // Every image is 40 by 20.
     let picture = |picture: Picture| match picture {
         Picture::Element(n) => doc.element(n).filter(|e| e.name == "img").map(|_| Natural::exact(40.0, 20.0)),
-        Picture::Address(_) => Some(Natural::exact(40.0, 20.0)),
+        Picture::Address(_) | Picture::Shared(_) => Some(Natural::exact(40.0, 20.0)),
     };
     // What is in an `<svg>` has half its size, and is ten pixels into it.
     let foreign =
         |_, [width, height]: [f32; 2]| Some(([width / 2.0, height / 2.0], [1.0, 0.0, 0.0, 1.0, 10.0, 10.0]));
-    let sources = Sources { shaper: &FixedFont, pictures: &picture, foreign: &foreign };
+    let sources = Sources { shaper: &FixedFont, pictures: &picture, foreign: &foreign, draw: &|_| None };
     let tree = layout(&doc, doc.root(), &styles, &Default::default(), viewport, sources);
     (doc, tree)
 }

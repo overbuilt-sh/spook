@@ -2,7 +2,7 @@
 //! <https://drafts.fxtf.org/css-masking/#the-clip-path>
 
 use super::calc::Calc;
-use super::image::{from_end, offset, position};
+use super::image::{Image, from_end, offset, position};
 use super::path::{Pen, Segment};
 use super::property::{corner_radii, keyword, length, non_negative_length};
 use super::{Length, LengthPercentage};
@@ -25,6 +25,8 @@ pub struct ClipPath<L> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlowShape {
     pub shape: Option<ClipPath<LengthPercentage>>,
+    /// The picture that is the shape instead.
+    pub picture: Option<Image<LengthPercentage>>,
     pub margin: LengthPercentage,
     /// How opaque the parts of a picture are that count.
     pub threshold: f32,
@@ -32,7 +34,7 @@ pub struct FlowShape {
 
 impl Default for FlowShape {
     fn default() -> Self {
-        Self { shape: None, margin: LengthPercentage::ZERO, threshold: 0.0 }
+        Self { shape: None, picture: None, margin: LengthPercentage::ZERO, threshold: 0.0 }
     }
 }
 
@@ -324,9 +326,8 @@ pub fn clip_path(mut cursor: Cursor) -> Option<Option<ClipPath<Length>>> {
     shape_in_box(cursor, &boxes, ShapeBox::Border).map(Some)
 }
 
-/// Reads `shape-outside`: <https://drafts.csswg.org/css-shapes/#shape-outside-property>
-///
-/// Known gap: pictures. The place of text would tell a page what is in them.
+/// Reads `shape-outside`, except for pictures:
+/// <https://drafts.csswg.org/css-shapes/#shape-outside-property>
 pub fn shape_outside(mut cursor: Cursor) -> Option<Option<ClipPath<Length>>> {
     if keyword(&mut cursor, &[("none", ())]).is_some() {
         return cursor.is_empty().then_some(None);

@@ -224,7 +224,7 @@ impl Vector {
         let Styled { styles, instances, .. } = styled;
         let pictures = |picture: Picture| match picture {
             Picture::Element(node) => self.pictures.get(source(document.element(node)?)?).cloned(),
-            Picture::Address(_) => None,
+            Picture::Address(_) | Picture::Shared(_) => None,
         };
         let host = Surroundings { document, styles, instances, fonts: &self.fonts, pictures: &pictures };
         run(&Scene::new(document, styles.map(), &self.fonts, &host))

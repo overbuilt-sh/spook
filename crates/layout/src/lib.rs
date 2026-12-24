@@ -35,10 +35,13 @@ pub use inline::transform::push as push_transformed;
 pub use replaced::{Natural, svg_size};
 pub use table::Segment;
 
+use spook_css::LengthPercentage;
+use spook_css::image::Image;
 use spook_css::{CounterStyles, Overflow, StyleMap, Viewport, WritingMode};
 use spook_dom::{Document, NodeId};
 use spook_text::TextShaper;
 use std::cell::Cell;
+use std::rc::Rc;
 
 /// Which picture something shows.
 #[derive(Clone, Copy, Debug)]
@@ -47,6 +50,9 @@ pub enum Picture<'a> {
     Element(NodeId),
     /// One from a style sheet.
     Address(&'a str),
+    /// The same if it changes where things are, which tells the page what is in
+    /// it: <https://drafts.csswg.org/css-shapes/#valdef-shape-outside-image>
+    Shared(&'a str),
 }
 
 /// The natural size of a picture, if it has loaded.
@@ -68,12 +74,33 @@ pub struct LayoutTree {
 /// show.
 pub type Foreign<'a> = &'a dyn Fn(NodeId, [f32; 2]) -> Option<([f32; 2], [f32; 6])>;
 
+/// How opaque each pixel of an area is.
+pub struct Opacity {
+    pub width: usize,
+    pub alphas: Vec<u8>,
+}
+
+/// A picture that text flows around.
+pub struct FlowPicture<'a> {
+    pub image: &'a Image<LengthPercentage>,
+    /// The size of the area to draw.
+    pub size: [f32; 2],
+    /// Where the picture goes in it.
+    pub place: Rect,
+    /// Whether it fills all of that place.
+    pub fills: bool,
+}
+
+/// Draws a picture, if it has loaded.
+pub type Drawing<'a> = &'a dyn Fn(&FlowPicture) -> Option<Rc<Opacity>>;
+
 /// What layout asks others for.
 #[derive(Clone, Copy)]
 pub struct Sources<'a> {
     pub shaper: &'a dyn TextShaper,
     pub pictures: Pictures<'a>,
     pub foreign: Foreign<'a>,
+    pub draw: Drawing<'a>,
 }
 
 pub fn layout(
@@ -84,7 +111,7 @@ pub fn layout(
     viewport: Viewport,
     sources: Sources,
 ) -> LayoutTree {
-    let Sources { shaper, pictures, foreign } = sources;
+    let Sources { shaper, pictures, foreign, draw } = sources;
     let Some((mut root, has_vertical, has_foreign, overflow)) =
         boxes::build(document, root, styles, counter_styles, pictures)
     else {
@@ -104,6 +131,7 @@ pub fn layout(
     let layout = block::Layout {
         shaper,
         foreign,
+        draw,
         window,
         room: Cell::new(f32::INFINITY),
         retries: Default::default(),

@@ -5,8 +5,6 @@
 //! A box whose writing mode differs from the one around it holds another box
 //! with its content, `BoxContent::Turned`. What comes out only becomes as it
 //! is on the page at the very end.
-//!
-//! Known gap: `shape-outside` in vertical text.
 
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, Space, content_size, inset};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Item};
@@ -57,7 +55,7 @@ fn turn_ends_block(from: WritingMode, to: WritingMode) -> bool {
     from.side(0) == to.side(2)
 }
 
-fn turn_size([width, height]: [f32; 2], from: WritingMode, to: WritingMode) -> [f32; 2] {
+pub fn turn_size([width, height]: [f32; 2], from: WritingMode, to: WritingMode) -> [f32; 2] {
     if from.is_vertical() != to.is_vertical() { [height, width] } else { [width, height] }
 }
 

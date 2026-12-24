@@ -368,6 +368,12 @@ pub trait Embedder {
         true
     }
 
+    /// Whether all pictures that text flows around are there. Those only start
+    /// to load once the page is laid out.
+    fn has_pictures_for_text(&self) -> bool {
+        true
+    }
+
     fn has_loads(&self) -> bool {
         false
     }

@@ -1014,6 +1014,9 @@ fn finish(cx: &mut Cx) {
     if !window.view.font_faces().is_empty() && !window.view.has_fonts_for_text() {
         return;
     }
+    if !window.view.has_pictures_for_text() {
+        return;
+    }
     svg_loaded(cx, document);
     window.timeline.reached(performance::Step::Complete, world.now());
     set_ready(cx, document, ReadyState::Complete);

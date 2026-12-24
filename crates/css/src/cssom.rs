@@ -129,7 +129,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         return Some(write_tokens(value.tokens()));
     }
     let has_references = crate::cascade::has_references(value.tokens());
-    if name.ends_with("opacity")
+    if (name.ends_with("opacity") || name.ends_with("shape-image-threshold"))
         && !has_references
         && let [Token::Percentage(percent)] = value.tokens()
     {
@@ -155,6 +155,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         other => other.clone(),
     };
     let mut tokens: Vec<Token> = value.tokens().iter().map(lower).collect();
+    close(&mut tokens);
     if !has_references {
         tokens = sums::simplify(&tokens);
     }
@@ -174,6 +175,11 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     }
     let own = name.strip_prefix("-webkit-").unwrap_or(name);
     match own {
+        "shape-outside"
+            if matches!(declarations.first(), Some(Declaration { value: Value::FlowPicture(_), .. })) =>
+        {
+            return Some(layers::longhand("mask-image", &text).unwrap_or(text));
+        }
         "clip-path" | "shape-outside" => {
             shapes::with_units(&mut tokens);
             let usual = if own == "clip-path" { "border-box" } else { "margin-box" };
@@ -239,6 +245,21 @@ fn simplify_alignment(name: &str, tokens: &mut Vec<Token>) {
     while let Some(at) = tokens.iter().position(|t| matches!(t, Token::Ident(word) if word == "first")) {
         tokens.drain(at..(at + 2).min(tokens.len()));
     }
+}
+
+/// Ends the blocks that the end of a style sheet left open.
+fn close(tokens: &mut Vec<Token>) {
+    let mut open = Vec::new();
+    for token in &*tokens {
+        match token {
+            Token::Function(_) | Token::OpenParen => open.push(Token::CloseParen),
+            Token::OpenSquare => open.push(Token::CloseSquare),
+            Token::OpenCurly => open.push(Token::CloseCurly),
+            token if open.last() == Some(token) => _ = open.pop(),
+            _ => {}
+        }
+    }
+    tokens.extend(open.into_iter().rev());
 }
 
 /// Whether a bare zero for a property is a length.
@@ -611,6 +632,9 @@ impl ComputedStyle {
                 .as_ref()
                 .map_or_else(|| word("none"), |clip| shapes::text(clip, ShapeBox::Border)),
             "shape-outside" => {
+                if let Some(picture) = self.shape.as_ref().and_then(|shape| shape.picture.as_ref()) {
+                    return Some(image(picture));
+                }
                 let shape = self.shape.as_ref().and_then(|shape| shape.shape.as_ref());
                 shape.map_or_else(|| word("none"), |shape| shapes::text(shape, ShapeBox::Margin))
             }

@@ -133,14 +133,14 @@ pub struct Pictures<'a> {
 }
 
 /// Looks up an address, maybe of an element, and starts to load it if it is
-/// new.
-type Lookup<'a> = Box<dyn Fn(&mut Images, &str, Option<&Element>) -> Option<Image> + 'a>;
+/// new. With `true`, only those that the page may know everything about are found.
+type Lookup<'a> = Box<dyn Fn(&mut Images, &str, Option<&Element>, bool) -> Option<Image> + 'a>;
 
 impl<'a> Pictures<'a> {
     pub fn new(
         document: &'a Document,
         images: &'a mut Images,
-        request: impl Fn(&mut Images, &str, Option<&Element>) -> Option<Image> + 'a,
+        request: impl Fn(&mut Images, &str, Option<&Element>, bool) -> Option<Image> + 'a,
     ) -> Self {
         Self {
             document,
@@ -152,12 +152,14 @@ impl<'a> Pictures<'a> {
 
     /// The picture, if it has loaded.
     pub fn get(&self, picture: Picture) -> Option<Image> {
-        let load = |address: &str, element| (self.request)(&mut self.images.borrow_mut(), address, element);
+        let load =
+            |address: &str, element| (self.request)(&mut self.images.borrow_mut(), address, element, false);
         match picture {
             Picture::Element(node) => {
                 let element = self.document.element(node)?;
                 load(source(element)?, Some(element))
             }
+            Picture::Shared(address) => (self.request)(&mut self.images.borrow_mut(), address, None, true),
             Picture::Address(address) => {
                 if let Some(image) = self.addresses.borrow().get(address) {
                     return image.clone();

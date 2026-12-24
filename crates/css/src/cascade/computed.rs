@@ -1276,7 +1276,11 @@ impl ComputedStyle {
             (Longhand::Isolation, Value::Flag(on)) => self.isolated = *on,
             (Longhand::ShapeOutside, Value::ClipPath(shape)) => {
                 let shape = shape.as_ref().map(|shape| shape.map(&|l| context.length(l, font_size)));
-                self.shape_mut().shape = shape;
+                (self.shape_mut().shape, self.shape_mut().picture) = (shape, None);
+            }
+            (Longhand::ShapeOutside, Value::FlowPicture(picture)) => {
+                let picture = picture.map(self.color, &|l| context.length(l, font_size));
+                (self.shape_mut().shape, self.shape_mut().picture) = (None, Some(picture));
             }
             (Longhand::ShapeMargin, Value::Length(margin)) => {
                 self.shape_mut().margin = context.length(margin, font_size);
@@ -1650,6 +1654,7 @@ impl ComputedStyle {
             Longhand::ClipPath => self.clip_path.clone_from(&from.clip_path),
             Longhand::ShapeOutside => {
                 self.shape_mut().shape = from.shape.as_ref().and_then(|shape| shape.shape.clone());
+                self.shape_mut().picture = from.shape.as_ref().and_then(|shape| shape.picture.clone());
             }
             Longhand::ShapeMargin => {
                 self.shape_mut().margin =

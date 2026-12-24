@@ -729,7 +729,7 @@ impl Layout<'_> {
                     continue;
                 }
                 let top = lines.contents.height;
-                lines.contents.fragments.push(self.float(&float, top, (width, height), block.rtl, flow));
+                lines.contents.fragments.push(self.float(&float, top, (width, height), block, flow));
                 lines.edges = flow.free(top, tall, width);
             }
             left -= usize::from(chunk.solid && !std::mem::take(&mut is_rest));
@@ -1106,7 +1106,7 @@ impl Lines<'_> {
         let top = self.contents.height;
         for float in waiting.drain(..) {
             let size = (self.width, self.height);
-            let fragment = self.layout.float(&float, top, size, self.block.rtl, flow);
+            let fragment = self.layout.float(&float, top, size, self.block, flow);
             self.contents.fragments.push(fragment);
         }
         self.edges = flow.free(top, line_height, self.width);

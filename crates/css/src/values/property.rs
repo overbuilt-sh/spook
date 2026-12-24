@@ -14,7 +14,7 @@ use super::decoration::{self, LineStyle, Lines, UnderlinePosition};
 use super::filter::{self, BlendMode, Filter};
 use super::font::{self, FeatureGroup, Palette, Setting, Synthesis};
 use super::grid::{self, Areas, GridLine, Template, Track};
-use super::image::{self, ObjectFit};
+use super::image::{self, Image, ObjectFit};
 use super::inline::{self, Baseline, BaselineSource, Shift, TextEdge};
 use super::math::{self, MathDepth};
 use super::scheme::{self, ColorScheme};
@@ -317,6 +317,8 @@ pub enum Value {
     ObjectPosition(Rc<[Length; 2]>),
     /// `None` for `none`.
     ClipPath(Option<Rc<ClipPath<Length>>>),
+    /// A picture that text flows around.
+    FlowPicture(Image<Length>),
     Filters(Rc<[Filter<Length>]>),
     BlendMode(BlendMode),
     MaxLines(Option<u32>),
@@ -1027,7 +1029,11 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::Scroll(part) => scroll::single(&mut cursor, part)?,
         Longhand::ClipPath => return shape::clip_path(cursor).map(|clip| Value::ClipPath(clip.map(Rc::new))),
         Longhand::ShapeOutside => {
-            return shape::shape_outside(cursor).map(|shape| Value::ClipPath(shape.map(Rc::new)));
+            let mut ahead = cursor;
+            return match image::image(&mut ahead).filter(|image| *image != Image::None) {
+                Some(image) => ahead.is_empty().then_some(Value::FlowPicture(image)),
+                None => shape::shape_outside(cursor).map(|shape| Value::ClipPath(shape.map(Rc::new))),
+            };
         }
         Longhand::ShapeImageThreshold => Value::Number(calc::share(&mut cursor)?),
         Longhand::ShapeMargin => non_negative_length(&mut cursor).map(Value::Length)?,

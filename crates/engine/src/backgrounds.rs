@@ -7,12 +7,14 @@
 
 use crate::images::Image;
 use crate::paint::Pictures;
-use spook_css::background::{BackgroundSize, BoxArea, Layer, Repeat};
+use spook_css::background::{BackgroundSize, BackgroundStyle, BoxArea, Layer, Repeat};
 use spook_css::color_space::{HueMethod, Space};
 use spook_css::image::{self, Extent, ObjectFit, Shape, StopColor};
 use spook_css::{Color, ComputedStyle, Edges, LengthPercentage};
-use spook_graphics::{DisplayItem, Gradient, GradientLine, Radii, Tiling};
-use spook_layout::{Fragment, Natural, Picture, Rect};
+use spook_graphics::{DisplayItem, DisplayList, Gradient, GradientLine, Radii, Rasterizer, Tiling};
+use spook_layout::{FlowPicture, Fragment, Natural, Opacity, Picture, Rect};
+use spook_text::Fonts;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The areas of a box on the page.
@@ -61,6 +63,102 @@ impl Areas<'_> {
             *radius = [(radius[0] - inset[0]).max(0.0), (radius[1] - inset[1]).max(0.0)];
         }
         radii
+    }
+}
+
+/// How opaque the parts of a picture are that text flows around.
+pub fn opacity(picture: &FlowPicture, pictures: Pictures, fonts: &Fonts) -> Option<Rc<Opacity>> {
+    let FlowPicture { image, size, place, fills } = picture;
+    // Those that may not be known are not even drawn.
+    let shared = |picture: Picture| match picture {
+        Picture::Address(address) => pictures(Picture::Shared(address)),
+        picture => pictures(picture),
+    };
+    if let image::Image::Url(address) = image
+        && let Image::Bitmap(bitmap) = shared(Picture::Address(address))?
+    {
+        return Some(sampled(&bitmap.pixels(), picture).into());
+    }
+    let whole = LengthPercentage::Percent(100.0);
+    let style = BackgroundStyle {
+        images: vec![(*image).clone()],
+        sizes: vec![BackgroundSize::Sizes(if *fills {
+            [Some(whole.clone()), Some(whole)]
+        } else {
+            [None, None]
+        })],
+        repeats: vec![[Repeat::No; 2]],
+        ..BackgroundStyle::default()
+    };
+    let [width, height] = size.map(|side| side.ceil().max(1.0));
+    let mut list = DisplayList::default();
+    let area = Rect { x: 0.0, y: 0.0, width, height };
+    layer(&style.layer(0)?, *place, area, &shared, &mut list.items);
+    let bitmap = Rasterizer::new(fonts.glyphs()).picture(&list, width as u32, height as u32)?;
+    let (width, _, pixels) = bitmap.pixels();
+    let alphas = pixels.as_chunks::<4>().0.iter().map(|pixel| pixel[3]).collect();
+    Some(Opacity { width: width as usize, alphas }.into())
+}
+
+/// The same for one with pixels. Its edges do not get blurred if it is drawn
+/// larger, as text would stay away from that.
+fn sampled((across, down, pixels): &(u32, u32, Vec<u8>), picture: &FlowPicture) -> Opacity {
+    let FlowPicture { size, place, fills, .. } = picture;
+    let [width, height] = size.map(|side| side.ceil().max(1.0) as usize);
+    let natural = [*across as f32, *down as f32];
+    let shown = if *fills { [place.width, place.height] } else { natural };
+    // Which pixel of the picture is at a place, on one axis.
+    let source = |at: usize, axis: usize, start: f32| {
+        let share = (at as f32 + 0.5 - start) / shown[axis];
+        (0.0..1.0).contains(&share).then_some((share * natural[axis]) as usize)
+    };
+    let columns: Vec<Option<usize>> = (0..width).map(|x| source(x, 0, place.x)).collect();
+    let mut alphas = Vec::with_capacity(width * height);
+    for y in 0..height {
+        let row = source(y, 1, place.y);
+        alphas.extend(columns.iter().map(|x| {
+            let pixel = row.zip(*x).and_then(|(y, x)| pixels.get((y * *across as usize + x) * 4 + 3));
+            pixel.copied().unwrap_or(0)
+        }));
+    }
+    Opacity { width, alphas }
+}
+
+/// What was drawn, how large and where, and whether it fills that place.
+type Drawn = (image::Image<LengthPercentage>, [f32; 6], bool);
+
+/// The last pictures that text flowed around, as they are drawn again whenever
+/// the page is laid out.
+#[derive(Default)]
+pub struct FlowPictures {
+    known: Vec<(Drawn, Rc<Opacity>)>,
+    /// Which pictures had loaded.
+    generation: u64,
+}
+
+impl FlowPictures {
+    const MAX: usize = 32;
+
+    fn measures(picture: &FlowPicture) -> [f32; 6] {
+        let Rect { x, y, width, height } = picture.place;
+        [picture.size[0], picture.size[1], x, y, width, height]
+    }
+
+    pub fn get(&self, picture: &FlowPicture, generation: u64) -> Option<Rc<Opacity>> {
+        let known = self.known.iter().filter(|_| self.generation == generation);
+        let measures = Self::measures(picture);
+        let mut same = known.filter(|((image, sizes, fills), _)| {
+            *sizes == measures && *fills == picture.fills && image == picture.image
+        });
+        same.next().map(|(_, drawn)| drawn.clone())
+    }
+
+    pub fn add(&mut self, picture: &FlowPicture, generation: u64, drawn: Rc<Opacity>) {
+        if self.generation != generation || self.known.len() >= Self::MAX {
+            self.known.clear();
+        }
+        self.generation = generation;
+        self.known.push(((picture.image.clone(), Self::measures(picture), picture.fills), drawn));
     }
 }
 

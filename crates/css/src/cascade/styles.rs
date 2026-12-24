@@ -30,6 +30,11 @@ struct Entry {
 }
 
 impl StyleMap {
+    /// Those of all elements, in no particular order.
+    pub fn all(&self) -> impl Iterator<Item = &Rc<ComputedStyle>> {
+        self.entries.iter().flatten().map(|entry| &entry.style)
+    }
+
     pub fn get(&self, id: &NodeId) -> Option<&Rc<ComputedStyle>> {
         self.entry(*id).map(|entry| &entry.style)
     }
