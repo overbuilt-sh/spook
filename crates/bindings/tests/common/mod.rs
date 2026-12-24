@@ -18,12 +18,15 @@ use url::Url;
 /// What there is on the network, by address, with its type, and what scripts
 /// asked for. Only sockets lead to real servers, with these cookies.
 #[derive(Clone, Default)]
-pub struct Resources(Arc<Mutex<HashMap<String, (String, String)>>>, pub Arc<Mutex<Vec<Request>>>, Client);
+pub struct Resources(Arc<Mutex<HashMap<String, (String, String)>>>, pub Arc<Mutex<Vec<Request>>>, pub Client);
 
 impl Loader for Resources {
     fn load(&self, request: Request, done: Box<dyn FnOnce(Result<Response, String>) + Send>) {
         self.1.lock().unwrap().push(request.clone());
         done(Ok(self.answer(&request)));
+    }
+    fn cookies(&self) -> Arc<dyn ScriptCookies> {
+        self.2.cookies.clone()
     }
     fn open_socket(
         &self,

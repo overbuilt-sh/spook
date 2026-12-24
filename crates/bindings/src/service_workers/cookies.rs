@@ -235,3 +235,115 @@ pub const MANAGER: Interface = interface("CookieStoreManager").with_service_work
 pub const EVENT: Interface = Interface { name: "ExtendableCookieChangeEvent", ..CHANGE_EVENT }
     .within("ServiceWorkerGlobalScope")
     .extends("ExtendableEvent");
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Home, lifecycle};
+    use super::*;
+    use crate::embedder::{Loader, Request, Response};
+    use crate::post::Commons;
+    use spook_net::policies::Space;
+    use spook_net::{Access, Cookies, Limits, Socket, TellSocket};
+
+    struct Nothing;
+
+    impl Loader for Nothing {
+        fn load(&self, _: Request, _: Box<dyn FnOnce(Result<Response, String>) + Send>) {}
+        fn open_socket(&self, _: Request, _: String, _: Vec<String>, _: Limits, _: TellSocket) -> Socket {
+            Socket::new(|_| ())
+        }
+        fn wake(&self) {}
+    }
+
+    fn url(text: &str) -> Url {
+        Url::parse(text).unwrap()
+    }
+
+    /// Adds a registration, whose worker has the same number, in a document at a
+    /// place that wants to hear of a name, or any, at an address.
+    fn add(inside: &mut Inside, id: u64, scope: &str, place: Place, name: Option<&str>, wanted: &str) {
+        let (key, scope) = (id.to_string(), url(scope));
+        let mut own = lifecycle::Registration::new(key.clone(), scope.clone(), Default::default());
+        own.cookies.push(Subscription { name: name.map(str::to_owned), url: url(wanted) });
+        own.active = Some(id);
+        inside.life.registrations.insert(id, own);
+        let home = Home {
+            loader: Arc::new(Nothing),
+            region: Default::default(),
+            limits: Default::default(),
+            stores: Default::default(),
+        };
+        let (space, origin) = (Space::Public, scope.origin());
+        inside
+            .settings
+            .insert(key, Setting { home, place, space, origin, commons: Commons::new(Default::default()) });
+    }
+
+    #[test]
+    fn workers_hear_only_of_cookies_that_they_see() {
+        const APP: &str = "https://a.example.org/app/";
+        let within = |top: &str| Place::top(&url(top)).inside(&url(APP));
+        let mut inside = Inside::default();
+        add(&mut inside, 1, APP, Place::top(&url(APP)), None, APP);
+        add(&mut inside, 2, APP, within("https://other.org/"), None, APP);
+        let (sibling, insecure) = ("https://b.example.org/", "http://a.example.org/");
+        add(&mut inside, 3, sibling, Place::top(&url(sibling)), None, sibling);
+        add(&mut inside, 4, insecure, Place::top(&url(insecure)), None, insecure);
+        add(&mut inside, 5, APP, Place::top(&url(APP)), Some("named"), "https://a.example.org/app/deep/");
+
+        let (jar, mut seen) = (Cookies::default(), 0);
+        let mut set = |from: &str, access: Access, cookie: &str| {
+            assert!(jar.set(&url(from), cookie, &access), "{cookie}");
+            let wanted = inside.wanted_cookies();
+            let whose: Vec<_> = wanted.iter().map(|wanted| wanted.whose.clone()).collect();
+            let changes = ScriptCookies::changes(&jar, &whose, &mut seen);
+            // What nobody sees does not even get here.
+            assert!(changes.iter().all(|change| !change.seen_by.is_empty()));
+            let name = cookie.split('=').next().unwrap();
+            assert!(changes.iter().all(|change| change.cookie.name == name), "{cookie}");
+            let heard =
+                changes.iter().flat_map(|change| inside.listeners(&wanted, change)).collect::<Vec<_>>();
+            (heard, changes.len())
+        };
+        let server = |from: &str| Access::user(&url(from));
+        for (from, cookie, expected) in [
+            // Servers keep these from scripts, also when they go.
+            (APP, "h1=1; Path=/; HttpOnly", vec![]),
+            (APP, "h1=2; Path=/; HttpOnly", vec![]),
+            (APP, "h1=; Path=/; HttpOnly; Max-Age=0", vec![]),
+            (APP, "h2=1; Path=/; Domain=example.org; HttpOnly", vec![]),
+            (APP, "named=1; Path=/app/deep; HttpOnly", vec![]),
+            // Hosts, and all below a domain.
+            (APP, "a1=1; Path=/", vec![1, 4]),
+            (APP, "a2=1; Path=/; Domain=example.org", vec![1, 3, 4]),
+            (sibling, "a3=1; Path=/", vec![3]),
+            ("https://example.org/", "a4=1; Path=/", vec![]),
+            ("https://deep.a.example.org/", "a5=1; Path=/", vec![]),
+            ("https://other.org/", "a6=1; Path=/", vec![]),
+            // Paths: that of the scope counts as well as the one that is wanted.
+            (APP, "b1=1; Path=/app", vec![1]),
+            (APP, "b2=1; Path=/ap", vec![]),
+            (APP, "b3=1; Path=/app/deep", vec![]),
+            (APP, "named=1; Path=/app", vec![1, 5]),
+            (APP, "named=1; Path=/app/deep/", vec![]),
+            (APP, "c1=1; Path=/; Secure", vec![1]),
+            // Only these get to other sites.
+            (APP, "d1=1; Path=/; Secure; SameSite=Strict", vec![1]),
+            (APP, "d2=1; Path=/; Secure; SameSite=None", vec![1, 2]),
+        ] {
+            let (heard, count) = set(from, server(from), cookie);
+            assert_eq!(heard, expected, "{cookie} from {from}");
+            assert!(count == 0 || !cookie.contains("HttpOnly"), "{cookie}");
+        }
+        let split = "Path=/; Secure; SameSite=None; Partitioned";
+        for (place, expected) in [
+            (Place::top(&url(APP)), vec![1]),
+            (within("https://other.org/"), vec![2]),
+            (within("https://third.org/"), vec![]),
+        ] {
+            let access = Access::script(&url(APP), &place);
+            assert_eq!(set(APP, access, &format!("e1=1; {split}")).0, expected, "{place:?}");
+        }
+        assert_eq!(set(APP, server(APP), &format!("e2=1; {split}; HttpOnly")), (vec![], 0));
+    }
+}

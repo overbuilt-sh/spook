@@ -3,6 +3,7 @@
 mod common;
 
 use common::Page;
+use spook_net::{Access, Url};
 
 /// What pages use here: it waits until a worker has a state, and for messages.
 const HELP: &str = "const sw = navigator.serviceWorker,
@@ -217,4 +218,37 @@ fn the_console_shows_what_workers_write() {
          worker.postMessage(''); await until(worker, 'activated');",
     );
     assert!(log.starts_with("from the worker") && log.contains("Error: wrong"), "{log}");
+}
+
+#[test]
+fn workers_hear_of_cookies_but_not_of_secret_ones() {
+    let worker = "const seen = [];
+        oncookiechange = async e => {
+            seen.push(...e.changed.map(c => c.name + '=' + c.value), ...e.deleted.map(c => '-' + c.name + c.value));
+            if (e.deleted.some(c => c.name === 'last'))
+                for (const client of await clients.matchAll({ includeUncontrolled: true }))
+                    client.postMessage(seen.join(' '));
+        }";
+    let mut page = page(&[("sw.js", worker)]);
+    let log = run(
+        &mut page,
+        "const own = await sw.register('sw.js'); await until(own.installing, 'activated');
+         await own.cookies.subscribe([{}]); globalThis.heard = heard();
+         console.log((await own.cookies.getSubscriptions()).length);",
+    );
+    assert_eq!(log, "1");
+    let url = Url::parse("https://example.org/dir/").unwrap();
+    let (cookies, server) = (page.host.resources.2.cookies.clone(), Access::user(&url));
+    for cookie in [
+        "secret=1; HttpOnly",
+        "shown=1",
+        "secret=2; HttpOnly",
+        "elsewhere=1; Path=/other",
+        "secret=; HttpOnly; Max-Age=0",
+        "last=1",
+        "last=; Max-Age=0",
+    ] {
+        assert!(cookies.set(&url, cookie, &server), "{cookie}");
+    }
+    assert_eq!(run(&mut page, "console.log((await globalThis.heard).data)"), "shown=1 last=1 -lastundefined");
 }
