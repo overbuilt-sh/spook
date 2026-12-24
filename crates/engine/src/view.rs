@@ -1013,14 +1013,6 @@ impl View {
         laid
     }
 
-    /// Gives the memory of the boxes back while nobody sees them. They are made
-    /// again when something asks for them.
-    pub fn forget_boxes(&self) {
-        self.children().iter().for_each(|child| child.forget_boxes());
-        drop((self.frame.take(), self.drawing.take(), self.laid.take(), self.boxes.take()));
-        self.pending.replace(Pending { all: true, moves: true, ..Pending::default() });
-    }
-
     /// The boxes in the page that are scrolled, and how far.
     pub fn scrolled_boxes(&self) -> Vec<(NodeId, [f32; 2])> {
         let offsets = self.offsets.borrow();
