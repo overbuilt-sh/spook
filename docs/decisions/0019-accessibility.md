@@ -25,5 +25,13 @@ states and values.
 - Pages are not told that a screen reader is used, and cannot tell its clicks from those of a keyboard.
 - Tests read the computed role and name from this same tree's rules.
 
-Known gaps: macOS is not connected yet, updates still look at the whole document to find what is different, fonts and
+On macOS, `accessible/voiceover` answers AppKit. What it answers is worked out by code that is the same on every system
+and has its tests there; only `element.rs` knows Objective-C, and has unsafe code, as there is no other way to declare a
+class. The view of a window gets a class of its own that only says what is in it. Nothing is read from pages before the
+first question. Web pages are gone through by searches and by places in their text, which is what VoiceOver uses.
+
+Pages and the interface hear when the system asks for less movement or more contrast. On Linux that comes from the
+desktop portal.
+
+Known gaps: updates still look at the whole document to find what is different, fonts and
 colors of texts are not passed on, and texts in SVG have no lines.

@@ -1400,8 +1400,20 @@ fn pages_hear_whether_the_user_wants_less_movement() {
         const say = () => document.title = query.matches ? 'Less' : 'All';
         query.onchange = say; say()</script>";
     go(&mut browser, &page("motion.html", script), "All");
-    browser.set_reduces_motion(true);
+    browser.set_needs(Needs { less_motion: true, ..Needs::default() });
     until(&mut browser, |b| b.tabs.active().title() == "Less");
+}
+
+#[test]
+fn all_of_the_window_gets_more_contrast() {
+    let mut browser = browser();
+    let script = "<script>const query = matchMedia('(prefers-contrast: more)');
+        const say = () => document.title = query.matches ? 'More' : 'Usual';
+        query.onchange = say; say()</script>";
+    go(&mut browser, &page("contrast.html", script), "Usual");
+    browser.set_needs(Needs { more_contrast: true, ..Needs::default() });
+    assert_eq!(browser.theme, Theme::SharpLight);
+    until(&mut browser, |b| b.tabs.active().title() == "More");
 }
 
 #[test]
