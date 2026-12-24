@@ -324,3 +324,44 @@ fn buttons_turn_gray_when_scripts_disable_them() {
     let after = page.evaluate(COLORS).unwrap();
     assert!(after.starts_with("rgba(0, 0, 0, 0.38),rgba(0, 0, 0, 0.38),rgba(0, 0, 0, 0.38)"), "{after}");
 }
+
+#[test]
+fn fields_suggest_what_their_list_has() {
+    let mut page = page(
+        "<input id=i list=l style='width:150px;height:30px'><datalist id=l><option value=Paris><option value=London>\
+         <option value=par label='A stroke'><option value=Rome disabled><option></datalist>",
+    );
+    let offers = |page: &mut Page| {
+        let picker = page.picker_request()?.picker;
+        assert_eq!(picker.kind, PickerKind::Text);
+        Some(picker.offers.into_iter().map(|offer| offer.value).collect::<Vec<_>>().join())
+    };
+    page.click(20.0, 15.0);
+    assert_eq!(offers(&mut page).as_deref(), Some("Paris,London,par"));
+    let press = |page: &mut Page, key: &str| {
+        page.key_pressed(&Key { key: key.into(), modifiers: NONE, ..Key::default() });
+    };
+    press(&mut page, "p");
+    assert_eq!(offers(&mut page).as_deref(), Some("Paris,par"));
+    press(&mut page, "a");
+    assert_eq!(offers(&mut page), None);
+    // What the page adds later.
+    page.evaluate("l.append(new Option('Panama'))").unwrap();
+    page.render(&mut vec![0; 200 * 100 * 4], 200, 100, 1.0);
+    assert_eq!(offers(&mut page).as_deref(), Some("Paris,par,Panama"));
+    page.evaluate("said = []").unwrap();
+    page.give_value("Paris", true);
+    assert_eq!(page.evaluate("i.value + said.join('')").unwrap(), "Parisic");
+    page.evaluate("i.blur()").unwrap();
+    assert_eq!(page.evaluate("said.join('')").unwrap(), "ic");
+    // Nothing fits, so the list goes.
+    page.evaluate("i.value = ''; i.focus()").unwrap();
+    press(&mut page, "p");
+    assert_eq!(offers(&mut page).as_deref(), Some("Paris,par,Panama"));
+    press(&mut page, "x");
+    assert_eq!(offers(&mut page).as_deref(), Some(""));
+    // Without a list nothing is asked.
+    page.evaluate("i.removeAttribute('list')").unwrap();
+    press(&mut page, "Backspace");
+    assert_eq!(offers(&mut page), None);
+}

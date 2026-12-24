@@ -1442,6 +1442,9 @@ impl Browser {
             self.is_stale = true;
             return self.mouse_moved(x, y, modifiers);
         }
+        if self.scroll_popup(by[1]) {
+            return self.mouse_moved(x, y, modifiers);
+        }
         // The page would move away from under it.
         self.close_popup();
         if self.strip.contains(x, y) {

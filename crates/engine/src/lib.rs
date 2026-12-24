@@ -74,7 +74,7 @@ pub use spook_accessibility as accessibility;
 pub use spook_bindings::Assist;
 pub use spook_bindings::input::{Key, Modifiers};
 pub use spook_bindings::{
-    Choice, ChoiceRequest, ChosenFile, Clip, Dialog, FileRequest, NewTab, NoPlace, Notice, Noticed,
+    Choice, ChoiceRequest, ChosenFile, Clip, Dialog, FileRequest, NewTab, NoPlace, Notice, Noticed, Offer,
     Permission, Permit, Picker, PickerKind, PickerRequest, Place, Problem, Region, Seeker, Tell, TellPermit,
 };
 pub use spook_css::MouseCursor;

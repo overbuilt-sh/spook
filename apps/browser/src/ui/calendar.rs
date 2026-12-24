@@ -47,7 +47,7 @@ fn name(kind: PickerKind) -> &'static str {
         PickerKind::Week => "week",
         PickerKind::Time => "time",
         PickerKind::DateAndTime => "datetime-local",
-        PickerKind::Date | PickerKind::Color => "date",
+        PickerKind::Date | PickerKind::Color | PickerKind::Text => "date",
     }
 }
 
@@ -507,6 +507,7 @@ mod tests {
             can_clear: true,
             has_half_days: false,
             week_start: 0,
+            offers: Vec::new(),
         };
         // 24 December 2026, 10:30
         Calendar::new(&picker, days(2026, 12, 24) * 86_400 + 37_800)
