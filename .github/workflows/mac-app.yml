@@ -3,6 +3,10 @@ name: Mac app
 # Started by hand, for a commit whose CI run is green.
 on:
   workflow_dispatch:
+    inputs:
+      test:
+        description: Packages to test first, such as "-p spook-text"
+        default: ""
 
 permissions:
   contents: read
@@ -19,6 +23,15 @@ jobs:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@v2
+      # The app is there to look at even if these fail.
+      - if: inputs.test != ''
+        continue-on-error: true
+        env:
+          PACKAGES: ${{ inputs.test }}
+        run: |
+          mkdir -p out
+          set -o pipefail
+          cargo test --locked --no-fail-fast $PACKAGES 2>&1 | tee out/test.log
       - run: sh apps/browser/macos/bundle.sh
       - run: cargo build --release --locked -p spook-headless
       - name: Open a page in both
