@@ -197,6 +197,48 @@ fn the_user_clicks_and_types() {
 }
 
 #[test]
+fn elements_capture_the_mouse() {
+    let mut page = Page::new("<body><p id=a>x</p><p id=b>y</p>", &[]);
+    page.run(
+        "for (const type of ['down', 'move', 'up'].flatMap(k => ['pointer' + k, 'mouse' + k])
+                .concat('gotpointercapture', 'lostpointercapture', 'click'))
+            document.addEventListener(type, e => log.push(type + ':' + (e.target.id || e.target.localName)), true);
+        const log = [], told = () => log.splice(0).join(' ');
+        const name = f => { try { f(); return 'none' } catch (e) { return e.name } };",
+    );
+    let world = page.world.clone();
+    let point = |page: &Page, id: &str| {
+        let document = page.world.document.borrow();
+        page.host.under_mouse.set(document.element_by_id(document.root(), id));
+    };
+    let at = |x: f64| Mouse { x, ..Mouse::default() };
+    assert_eq!(
+        page.eval("name(() => a.setPointerCapture(7)) + name(() => a.setPointerCapture(1))"),
+        "NotFoundErrornone"
+    );
+    assert_eq!(page.eval("a.hasPointerCapture(1)"), "false");
+    page.run("a.onpointerdown = e => { a.setPointerCapture(e.pointerId); log.push(a.hasPointerCapture(1)) }");
+    point(&page, "a");
+    input::mouse_pressed(&mut page.vm, &world, at(1.0), None);
+    assert_eq!(page.eval("told()"), "pointerdown:a true mousedown:a");
+    point(&page, "b");
+    input::mouse_moved(&mut page.vm, &world, at(2.0));
+    assert_eq!(page.eval("told()"), "gotpointercapture:a pointermove:a mousemove:a");
+    input::mouse_released(&mut page.vm, &world, at(2.0));
+    assert_eq!(page.eval("told()"), "pointerup:a lostpointercapture:a mouseup:a click:a");
+    assert_eq!(page.eval("a.hasPointerCapture(1)"), "false");
+
+    // Without that, a page still hears of a pressed mouse that leaves it, and
+    // of no mouse events if it takes those of the pointer.
+    page.run("b.onpointerdown = e => e.preventDefault()");
+    input::mouse_pressed(&mut page.vm, &world, at(2.0), None);
+    page.host.under_mouse.set(None);
+    input::mouse_moved(&mut page.vm, &world, at(-5.0));
+    input::mouse_released(&mut page.vm, &world, at(-5.0));
+    assert_eq!(page.eval("told()"), "pointerdown:b pointermove:html pointerup:html");
+}
+
+#[test]
 fn files_are_read() {
     let source =
         "const said = [], blob = new Blob(['h\\u00e9'], { type: 'text/plain' }), r = new FileReader();
