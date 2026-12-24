@@ -27,6 +27,7 @@ mod bars;
 mod controls;
 mod downloads;
 mod find;
+mod first_paint;
 mod geometry;
 mod glide;
 mod hits;

@@ -7,6 +7,7 @@
 use crate::backgrounds::{self, Areas};
 use crate::controls::{self, Editing};
 use crate::find::{self, Finds};
+use crate::first_paint::{self, Seen};
 use crate::geometry::invert;
 use crate::hits::{HitMap, Link, LinkKind, Space, SpaceKind};
 use crate::images::Image;
@@ -54,6 +55,13 @@ fn blends(items: &[DisplayItem]) -> bool {
 }
 
 impl Painting {
+    /// What a user sees of this.
+    pub fn seen(&self) -> Seen {
+        let drawings: Vec<_> = self.drawings.iter().map(|drawing| drawing.items.clone()).collect();
+        let seen = first_paint::seen(&self.list.items, &drawings);
+        if self.is_clear { seen } else { seen.max(Seen::Something) }
+    }
+
     /// Draws some `<svg>` elements again, or all. Returns whether that could be
     /// done without the rest of the page.
     pub fn redraw(&mut self, scene: &Scene, nodes: Option<&[NodeId]>) -> bool {

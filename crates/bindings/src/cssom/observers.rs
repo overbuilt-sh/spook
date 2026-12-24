@@ -517,6 +517,12 @@ pub fn is_near(cx: &Cx, node: NodeId, margin: f64) -> bool {
         width: rect.width + 2.0 * margin,
         height: rect.height + 2.0 * margin,
     };
+    let [width, height] = cx.view_of(node).viewport();
+    let view = wider(Rect { x: 0.0, y: 0.0, width, height });
+    // What is around it can only hide more, and takes longer to look at.
+    if shared(union(&boxes), view).is_none() {
+        return false;
+    }
     let around: Vec<NodeId> = {
         let document = cx.world.document.borrow();
         document.ancestors(node).filter(|n| document.element(*n).is_some()).collect()
@@ -533,9 +539,7 @@ pub fn is_near(cx: &Cx, node: NodeId, margin: f64) -> bool {
         let scrolls = matches!(overflow.as_str(), "auto" | "scroll" | "hidden");
         seen = shared(rect, if scrolls { wider(area) } else { area });
     }
-    let [width, height] = cx.view_of(node).viewport();
-    let view = Rect { x: 0.0, y: 0.0, width, height };
-    if seen.and_then(|rect| shared(rect, wider(view))).is_none() {
+    if seen.and_then(|rect| shared(rect, view)).is_none() {
         return false;
     }
     // The frame that it is in has to be there, too.

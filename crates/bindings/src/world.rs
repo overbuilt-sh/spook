@@ -1035,6 +1035,9 @@ impl World {
             self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::html::autofocus::flush);
         }
         for window in self.open_windows() {
+            if window.timeline.has_new_paint(&window) {
+                self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::performance::painted);
+            }
             if window.has_view_changed() {
                 self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::cssom::media::view_changed);
             }

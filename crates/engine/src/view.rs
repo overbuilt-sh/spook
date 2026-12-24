@@ -11,6 +11,7 @@ use crate::backgrounds::{self, FlowPictures};
 use crate::bars::{Recent, intersect};
 use crate::controls;
 use crate::find::{self, Finds, Search};
+use crate::first_paint::Seen;
 use crate::geometry::{self, Placed};
 use crate::glide::{Glide, STEP};
 use crate::images::{Image, Images, Pictures, Status};
@@ -196,6 +197,8 @@ pub struct View {
     seen_images: Cell<u64>,
     /// Counts how often pictures came that only changed how the boxes look.
     shown_images: Cell<u64>,
+    /// When something was painted at first, and when text or a picture was.
+    painted: Cell<[Option<Instant>; 2]>,
     frame: RefCell<Option<Rc<Frame>>>,
 
     /// Those of scripts that are on their way. Dropping them stops them.
@@ -352,6 +355,7 @@ impl View {
             laid: RefCell::default(),
             seen_images: Cell::new(0),
             shown_images: Cell::new(0),
+            painted: Cell::default(),
             frame: RefCell::default(),
             requests: RefCell::default(),
             sender,
@@ -1068,6 +1072,7 @@ impl View {
             && let Some(frame) = self.redrawn(old)
         {
             *self.frame.borrow_mut() = Some(frame.clone());
+            self.note_painting(&frame.painting);
             return frame;
         }
         self.images.borrow_mut().forget_shown();
@@ -1101,7 +1106,25 @@ impl View {
             painting,
         });
         *self.frame.borrow_mut() = Some(frame.clone());
+        self.note_painting(&frame.painting);
         frame
+    }
+
+    /// Remembers when there was something to see for the first time.
+    fn note_painting(&self, painting: &Painting) {
+        let known = self.painted.get();
+        if known[1].is_some() {
+            return;
+        }
+        let (now, seen) = (Some(Instant::now()), painting.seen());
+        let first = known[0].or(now.filter(|_| seen >= Seen::Something));
+        let next = [first, now.filter(|_| seen == Seen::Content)];
+        if next != known {
+            self.painted.set(next);
+            // Scripts hear of it.
+            self.wants_frame.set(true);
+            self.signal.wake();
+        }
     }
 
     /// What is searched for, and where that is.
@@ -2471,6 +2494,10 @@ impl Embedder for View {
     fn sheet_state(&self, node: NodeId) -> Option<bool> {
         self.update_sheets();
         self.sheets.borrow().state(node)
+    }
+
+    fn painted(&self) -> [Option<Instant>; 2] {
+        self.painted.get()
     }
 
     fn has_loads(&self) -> bool {

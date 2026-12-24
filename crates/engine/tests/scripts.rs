@@ -1278,3 +1278,26 @@ fn every_window_defines_its_own_elements() {
     );
     assert_eq!(all.unwrap(), "outer||inner||false|inner");
 }
+
+#[test]
+fn pages_know_when_they_were_first_seen() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>p { opacity: 0 } i { position: absolute; left: -500px }</style><p>a</p><i>b</i><b> </b>
+        <script>log = []; new PerformanceObserver(list => log.push(...list.getEntries().map(e => e.name)))
+            .observe({ type: 'paint', buffered: true })</script>",
+        None,
+    );
+    let mut then = |script: &str| {
+        page.evaluate(script).unwrap();
+        for _ in 0..3 {
+            page.wait();
+            page.render(&mut [0; 200 * 200 * 4], 200, 200, 1.0);
+        }
+        page.evaluate("log.join()").unwrap()
+    };
+    assert_eq!(then(""), "");
+    assert_eq!(then("document.body.style.background = 'red'"), "first-paint");
+    assert_eq!(then("document.querySelector('p').style.opacity = .5"), "first-paint,first-contentful-paint");
+    assert_eq!(then("document.body.append('more')"), "first-paint,first-contentful-paint");
+}
