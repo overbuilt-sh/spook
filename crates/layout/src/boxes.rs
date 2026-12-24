@@ -252,6 +252,8 @@ pub fn build_margin(
         body: None,
         collapses: false,
         rtl: false,
+        legend: None,
+        in_border: None,
     };
     let mut node = builder.container(Source::Generated(root), style);
     // It is no part of the element.
