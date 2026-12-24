@@ -130,11 +130,13 @@ impl HitMap {
     /// The topmost thing at a point in the window. `shifts` says how far a
     /// mover moves things. `resolve` gets the node of an area, the point as
     /// seen from its corner and the link around it, and says what is there.
+    /// `turn` is the transform of a group.
     pub fn find<T>(
         &self,
         window: [f32; 2],
         scroll: [f32; 2],
         shifts: impl Fn(u32, &Shift) -> [f32; 2],
+        turn: impl Fn(&Live) -> [f32; 6],
         resolve: impl Fn(NodeId, [f32; 2], Option<u32>) -> Option<T>,
     ) -> Option<T> {
         // How far each link and those around it move things.
@@ -168,7 +170,7 @@ impl HitMap {
                 }
                 SpaceKind::Live { around, live } => {
                     // Nothing contains a point that is not a number.
-                    let inverse = invert(live.get().transform).unwrap_or([f32::NAN; 6]);
+                    let inverse = invert(turn(live)).unwrap_or([f32::NAN; 6]);
                     turned(inverse, point(&points, *around, space.link))
                 }
                 SpaceKind::Clipped { around, region } => {

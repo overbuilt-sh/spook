@@ -1222,7 +1222,7 @@ impl Browser {
         // A page keeps the mouse for as long as a button is pressed.
         if is_over_page || self.pressed != 0 {
             let (x, y) = self.to_page(x, y);
-            self.send(Order::Moved(self.id, x, y, modifiers));
+            self.send(Order::Moved(self.id, x, y, modifiers, Instant::now()));
         } else if self.is_over_page {
             self.send(Order::Left(self.id));
         }
@@ -1321,7 +1321,7 @@ impl Browser {
             self.typing = None;
             self.pressed |= 1 << button;
             let (x, y) = self.to_page(x, y);
-            return self.send(Order::Pressed(self.id, x, y, button, modifiers));
+            return self.send(Order::Pressed(self.id, x, y, button, modifiers, Instant::now()));
         }
         if self.is_in_page(x, y) {
             let field = self.screen.id_at(x, y).and_then(|id| Field::from_id(&id));
@@ -1405,7 +1405,7 @@ impl Browser {
         if self.pressed & (1 << button) != 0 {
             self.pressed &= !(1 << button);
             let (x, y) = self.to_page(x, y);
-            return self.send(Order::Released(self.id, x, y, button, modifiers));
+            return self.send(Order::Released(self.id, x, y, button, modifiers, Instant::now()));
         }
         if button != 0 {
             return;

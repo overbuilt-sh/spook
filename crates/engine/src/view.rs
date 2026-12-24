@@ -54,7 +54,7 @@ use spook_css::{
 };
 use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
-use spook_graphics::{DisplayItem, DisplayList, Shift, Surface, surface};
+use spook_graphics::{DisplayItem, DisplayList, Live, Shift, Surface, surface};
 use spook_layout::{
     Boxes, FlowPicture, FragmentContent, Input as LayoutInput, LayoutTree, Pending, Picture, Sources, layout,
     layout_again,
@@ -207,6 +207,8 @@ pub struct View {
     pub turning: RefCell<Turning>,
     pub unseen: RefCell<Unseen>,
     pub playing: RefCell<Playing>,
+    /// When the user pointed at something, and where, while that is handled.
+    seen: Cell<Option<(Instant, [f32; 2])>>,
     pub laid: RefCell<Option<Rc<Laid>>>,
     /// The generation of the pictures that the layout knows.
     seen_images: Cell<u64>,
@@ -388,6 +390,7 @@ impl View {
             turning: RefCell::default(),
             unseen: RefCell::default(),
             playing: RefCell::default(),
+            seen: Cell::default(),
             laid: RefCell::default(),
             seen_images: Cell::new(0),
             shown_images: Cell::new(0),
@@ -1571,6 +1574,18 @@ impl View {
         self.choices.borrow_mut().of(document, node, self.screen(), images, source)
     }
 
+    /// Has the user point somewhere at some time, or ends that. What is there
+    /// is what showed then.
+    pub fn see(&self, seen: Option<(Instant, [f32; 2])>) {
+        self.seen.set(seen);
+        let Some((at, [x, y])) = seen else {
+            return self.children().iter().for_each(|child| child.see(None));
+        };
+        if let Some((child, point)) = self.child_at(x, y) {
+            child.see(Some((at, point)));
+        }
+    }
+
     /// The topmost element at a point of the viewport that has a box there.
     pub fn hit(&self, x: f32, y: f32) -> Option<NodeId> {
         self.hit_in(x, y).map(|(node, _)| node)
@@ -1581,7 +1596,12 @@ impl View {
         let frame = self.frame();
         let document = self.document.borrow();
         let now = |_, shift: &Shift| shift.get();
-        frame.painting.hits.find([x, y], self.scroll.get(), now, |node, point, _| {
+        let seen = self.seen.get().filter(|(_, point)| *point == [x, y]);
+        let turn = |live: &Live| {
+            let then = seen.and_then(|(at, _)| self.playing.borrow().transform(live.id, at));
+            then.unwrap_or_else(|| live.get().transform)
+        };
+        frame.painting.hits.find([x, y], self.scroll.get(), now, turn, |node, point, _| {
             if document.is_inert(node) {
                 return None;
             }
