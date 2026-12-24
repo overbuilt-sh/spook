@@ -1,6 +1,7 @@
 //! The bytecode loop.
 
 use super::*;
+use super::sites::SharedSites;
 use crate::compiler::{Cache, Op, RESUME_NEXT, RESUME_THROW, Site, Switch};
 use crate::heap::{ArrayIterator, Elements, IterationKind, PropertyKey, Slots};
 use crate::numeric::to_int32;
@@ -809,6 +810,7 @@ impl Vm {
             cache = self.loads.find(object.shape, site.key)?;
         }
         let found = match cache.holder {
+            _ if cache.slot >= Cache::ACCESSOR && cache.slot != Cache::MISSING => return None,
             None if cache.slot != Cache::MISSING => object.slots[cache.slot as usize],
             _ if cache.epoch != self.heap.prototype_epoch => return None,
             None => Packed::UNDEFINED,
@@ -825,15 +827,21 @@ impl Vm {
             return Ok(Value::from(self.heap.string_len(string)));
         }
         let Some(start) = self.lookup_start(value) else { return self.get_value(value, key) };
+        if let Some((get, _)) = self.known_accessor(start, site, |vm| &vm.loads) {
+            return if get.is_undefined() { Ok(Value::Undefined) } else { self.call(get, value, &[]) };
+        }
         let mut next = Some(start);
         while let Some(object) = next {
             let data = &self.heap[object];
-            if data.is_exotic() || (key == self.names.length && !matches!(data.kind, Kind::Ordinary)) {
+            let has_length = !matches!(data.kind, Kind::Ordinary | Kind::Host(_));
+            if !data.has_usual_names() || (key == self.names.length && has_length) {
                 return self.get_with(start, key.into(), value);
             }
             if let Some((slot, flags)) = self.heap.find_property(object, key) {
                 let mut found = self.heap[object].slots[slot].get();
-                if flags.is_accessor() {
+                let is_accessor = flags.is_accessor();
+                // Functions decide about these themselves.
+                if is_accessor && (key == self.names.caller || key == self.names.arguments) {
                     return self.get_with(start, key.into(), value);
                 }
                 if found.is_empty() {
@@ -842,12 +850,15 @@ impl Vm {
                 let cache = Cache {
                     shape: self.heap[start].shape,
                     holder: (object != start).then_some(object),
-                    slot: slot as u32,
+                    slot: slot as u32 | if is_accessor { Cache::ACCESSOR } else { 0 },
                     epoch: self.heap.prototype_epoch,
                     ..Cache::EMPTY
                 };
                 site.cache.set(cache);
                 self.loads.insert(key, cache);
+                if is_accessor {
+                    return self.get_with(object, key.into(), value);
+                }
                 return Ok(found);
             }
             next = self.heap.prototype(object);
@@ -863,6 +874,58 @@ impl Vm {
         Ok(Value::Undefined)
     }
 
+    /// The getter and setter that were found for objects of this shape before.
+    fn known_accessor(
+        &self,
+        start: ObjectId,
+        site: &Site,
+        shared: fn(&Self) -> &SharedSites,
+    ) -> Option<(Value, Value)> {
+        let object = &self.heap[start];
+        let mut cache = site.cache.get();
+        if object.shape != cache.shape {
+            cache = shared(self).find(object.shape, site.key)?;
+        }
+        if cache.slot < Cache::ACCESSOR || cache.slot == Cache::MISSING {
+            return None;
+        }
+        let holder = match cache.holder {
+            None => object,
+            Some(_) if cache.epoch != self.heap.prototype_epoch => return None,
+            Some(holder) => &self.heap[holder],
+        };
+        let pair = holder.slots[(cache.slot - Cache::ACCESSOR) as usize].as_object()?;
+        match self.heap[pair].kind {
+            Kind::Accessor { get, set } => Some((get.get(), set.get())),
+            _ => None,
+        }
+    }
+
+    /// Remembers the setter that writing a property calls, if it does.
+    fn remember_setter(&mut self, start: ObjectId, site: &Site) {
+        let mut next = Some(start);
+        while let Some(object) = next {
+            if !self.heap[object].has_usual_names() {
+                return;
+            }
+            if let Some((slot, flags)) = self.heap.find_property(object, site.key) {
+                if flags.is_accessor() {
+                    let cache = Cache {
+                        shape: self.heap[start].shape,
+                        holder: (object != start).then_some(object),
+                        slot: slot as u32 | Cache::ACCESSOR,
+                        epoch: self.heap.prototype_epoch,
+                        ..Cache::EMPTY
+                    };
+                    site.cache.set(cache);
+                    self.stores.insert(site.key, cache);
+                }
+                return;
+            }
+            next = self.heap.prototype(object);
+        }
+    }
+
     #[inline(always)]
     pub(super) fn cached_set(&mut self, target: Packed, site: &Site, value: Packed) -> bool {
         let Some(id) = target.as_object() else { return false };
@@ -873,6 +936,9 @@ impl Vm {
                 Some(found) => cache = found,
                 None => return false,
             }
+        }
+        if cache.slot >= Cache::ACCESSOR {
+            return false;
         }
         if cache.next == crate::heap::ShapeId::DANGLING {
             object.slots[cache.slot as usize] = value;
@@ -901,6 +967,13 @@ impl Vm {
     ) -> JsResult<()> {
         let key = PropertyKey::Atom(site.key);
         let Value::Object(object) = target else { return self.set_on_value(target, key, value, strict) };
+        if let Some((_, set)) = self.known_accessor(object, site, |vm| &vm.stores)
+            && !set.is_undefined()
+        {
+            self.call(set, target, &[value])?;
+            return Ok(());
+        }
+        self.remember_setter(object, site);
         let before = self.heap[object].shape;
         if !self.set_with(object, key, value, target)? {
             if strict {
