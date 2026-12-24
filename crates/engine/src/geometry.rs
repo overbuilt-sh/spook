@@ -2,10 +2,11 @@
 
 use crate::scroll::{Link, Links, Tree};
 use spook_bindings::Rect;
-use spook_css::{Display, Edges, Position, WritingMode};
+use spook_css::{ComputedStyle, Display, Edges, Position, WritingMode};
 use spook_dom::NodeId;
-use spook_layout::{Fragment, FragmentContent};
+use spook_layout::{Anchored, Fragment, FragmentContent};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// A piece of an element's box.
 #[derive(Clone, Copy, Debug)]
@@ -104,6 +105,21 @@ impl Around {
 /// Whether a fragment is part of the box of its element.
 fn is_own_box(fragment: &Fragment) -> bool {
     !matches!(fragment.content, FragmentContent::Text { .. }) && !fragment.style.is_backdrop
+}
+
+/// How the box of an element or of a part of it was placed next to another.
+pub fn anchored<'a>(
+    fragment: &'a Fragment,
+    around: &HashSet<NodeId>,
+    node: NodeId,
+    style: &Rc<ComputedStyle>,
+) -> Option<&'a Anchored> {
+    let own = fragment.style.upright.as_ref().unwrap_or(&fragment.style);
+    if fragment.node == Some(node) && Rc::ptr_eq(own, style) {
+        return fragment.anchored();
+    }
+    let mut inside = fragment.children.iter().filter(|child| leads(child, around));
+    inside.find_map(|child| anchored(child, around, node, style))
 }
 
 /// Finds the boxes of all elements.

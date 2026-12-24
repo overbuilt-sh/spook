@@ -8,12 +8,14 @@
 //! scrolling, so that is up to those who draw.
 
 use crate::align::{Ends, own_ends, part, turn_ends};
+use crate::anchors::Frame;
 use crate::block::{Intrinsic, Layout, Sizing, Space, content_size, inset, is_by_content};
 use crate::boxes::BoxNode;
 use crate::fragment::OutOfFlow;
 use crate::replaced::Proportion;
 use crate::{Fragment, FragmentContent, Fragments, Rect};
 use spook_css::align::{Alignment, Place};
+use spook_css::anchor::Flow;
 use spook_css::{ComputedStyle, Display, Edges, Position, Size, WritingMode};
 use spook_dom::NodeId;
 use std::rc::Rc;
@@ -55,11 +57,17 @@ pub fn placeholder(node: &Rc<BoxNode>, area: Rect, align: [f32; 2]) -> Fragment 
 /// A containing block. Rectangles are in page coordinates.
 #[derive(Clone, Copy)]
 pub struct Containing {
-    area: Rect,
+    /// The element that makes it, unless it is the window.
+    pub node: Option<NodeId>,
+    pub area: Rect,
+    /// How text runs in it, on the page.
+    pub flow: Flow,
+    /// Where the content ends that it scrolls to.
+    pub reach: [f32; 2],
     /// Whether lines in it start on the right, and blocks at the bottom.
     ends: [bool; 2],
     /// Whether it scrolls to what is after its end.
-    scrolls: [bool; 2],
+    pub scrolls: [bool; 2],
     writing: WritingMode,
     /// Whether all this is known yet.
     is_known: bool,
@@ -73,40 +81,64 @@ pub struct Surroundings {
     fixed: Containing,
     /// How the boxes here see the page.
     writing: WritingMode,
+    /// The whole page, if it is known where that is.
+    page: Option<Rect>,
 }
 
 impl Surroundings {
-    pub fn new(window: Rect, writing: WritingMode) -> Self {
-        let window =
-            Containing { area: window, ends: [false; 2], scrolls: [false; 2], writing, is_known: true };
-        Self { absolute: window, fixed: window, writing }
+    pub fn new(window: Rect, flow: Flow) -> Self {
+        let writing = flow.writing;
+        let block = Containing {
+            node: None,
+            area: window,
+            flow,
+            reach: [0.0; 2],
+            ends: [false; 2],
+            scrolls: [false; 2],
+            writing,
+            is_known: true,
+        };
+        Self { absolute: block, fixed: block, writing, page: Some(window) }
     }
 
     /// For content whose place on the page is not known yet. What is not
     /// positioned in one of its own boxes stays a placeholder.
     pub fn unknown(writing: WritingMode) -> Self {
-        let mut around = Self::new(Rect::default(), writing);
+        let mut around = Self::new(Rect::default(), Flow { writing, rtl: false });
+        around.page = None;
         (around.absolute.is_known, around.fixed.is_known) = (false, false);
         around
     }
 
     /// For content that is yet to be cut into pages, the first of which is
     /// `page`. Fixed boxes stay placeholders, as they are on all pages.
-    pub fn first_page(page: Rect, writing: WritingMode) -> Self {
-        let mut around = Self::new(page, writing);
+    pub fn first_page(page: Rect, flow: Flow) -> Self {
+        let mut around = Self::new(page, flow);
         around.fixed.is_known = false;
         around
     }
 
+    /// Notes how far the page goes for boxes that are not in any other.
+    pub fn reach(&mut self, end: [f32; 2]) {
+        self.absolute.reach = end;
+    }
+
+    pub fn frame(&self) -> Option<Frame> {
+        self.page.map(|page| Frame { page, writing: self.writing })
+    }
+
     /// Makes a box the containing block. `is_same` is whether its own writing
     /// mode is the one here.
-    fn contain(&mut self, area: Rect, style: &ComputedStyle, is_same: bool) {
+    fn contain(&mut self, (area, reach): (Rect, [f32; 2]), fragment: &Fragment, is_same: bool) {
+        let style = &fragment.style;
         let (ends, writing) = match is_same {
             true => ([style.rtl, false], self.writing),
             false => (own_ends(style, self.writing), style.writing),
         };
         let scrolls = [style.overflow_x.scrolls(), style.overflow_y.scrolls()];
-        self.absolute = Containing { area, ends, scrolls, writing, is_known: true };
+        let flow = Flow { writing: style.writing, rtl: style.rtl };
+        let node = fragment.node;
+        self.absolute = Containing { node, area, flow, reach, ends, scrolls, writing, is_known: true };
         if style.contains_fixed() {
             self.fixed = Containing { scrolls: [false; 2], ..self.absolute };
         }
@@ -126,7 +158,8 @@ impl Surroundings {
             }
             containing
         };
-        Self { absolute: turned(self.absolute), fixed: turned(self.fixed), writing }
+        let page = self.frame().map(|frame| frame.turned(corner, writing).page);
+        Self { absolute: turned(self.absolute), fixed: turned(self.fixed), writing, page }
     }
 }
 
@@ -222,7 +255,15 @@ impl Layout<'_> {
                 (area.y, area.height) = edges(place.y, *down, area.y, area.height);
                 place = *area;
             }
-            let mut laid = self.absolute(node, (&containing, around.writing), place, *align);
+            let is_placed = node.style.anchor.as_ref().is_some_and(|anchor| anchor.is_placed());
+            let mut laid = match around.frame() {
+                Some(frame) if is_placed => {
+                    let Some(laid) = self.anchored(node, (&containing, frame), place, *align) else { return };
+                    laid
+                }
+                None if is_placed => return self.anchors.wait(),
+                _ => self.absolute(node, (&containing, around.writing), place, *align, &Hold::default()),
+            };
             laid.shift([-x, -y]);
             if let Some(breaking) = &mut laid.breaking {
                 breaking.is_fresh = true;
@@ -242,7 +283,9 @@ impl Layout<'_> {
         }
         if fragment.is_box() && fragment.style.contains_absolute() {
             let area = whole.unwrap_or_else(|| padding_box(fragment).translate(x, y));
-            around.contain(area, &fragment.style, fragment.style.writing == around.writing);
+            let end = fragment.scrolling.as_ref().map_or([0.0; 2], |scrolling| scrolling.end);
+            let reach = [rect.x + end[0], rect.y + end[1]];
+            around.contain((area, reach), fragment, fragment.style.writing == around.writing);
         }
         let mut corner = [rect.x, rect.y];
         if fragment.style.writing != around.writing && !fragment.children.is_empty() {
@@ -264,12 +307,13 @@ impl Layout<'_> {
     /// Lays out an absolutely positioned box and places its border box, in the
     /// same coordinates as `containing` and `place`:
     /// <https://drafts.csswg.org/css-position/#abspos-layout>
-    fn absolute(
+    pub fn absolute(
         &self,
         node: &BoxNode,
         (containing_block, writing): (&Containing, WritingMode),
         place: Rect,
         align: [f32; 2],
+        hold: &Hold,
     ) -> Fragment {
         let style = &node.style;
         let Containing { area: containing, ends, .. } = *containing_block;
@@ -296,8 +340,11 @@ impl Layout<'_> {
         };
         let given = width - taken - margin.left - margin.right - horizontal;
         let [across, down] = containing_block.alignment(style, writing);
+        let is_usual = |place: Place| matches!(place, Place::Auto | Place::Normal);
+        let is_held = |axis: usize| hold.parts[axis].is_some() || hold.is_centered[axis];
         let sizing = match across.how.place {
             _ if left.is_none() || right.is_none() => Sizing::ShrinkToFit,
+            place if is_usual(place) && is_held(0) => Sizing::ShrinkToFit,
             Place::Auto | Place::Normal => Sizing::Stretch,
             Place::Stretch => Sizing::Fill,
             _ => Sizing::ShrinkToFit,
@@ -316,6 +363,7 @@ impl Layout<'_> {
         let proportion = Proportion::new(style, node.replaced.as_ref(), &inset);
         let is_told = down.how.place == Place::Stretch;
         let stretches = match down.how.place {
+            place if is_usual(place) && is_held(1) => false,
             Place::Auto | Place::Normal => node.replaced.is_none() && !style.display.is_table(),
             _ => is_told,
         };
@@ -359,6 +407,20 @@ impl Layout<'_> {
         space.exact_height = filled.map(|filled| filled + vertical);
         let mut fragment = self.block(node, space).fragment;
 
+        // Without anything else an area decides where a box goes in it.
+        let held = |axis: usize, aligned: &Aligned| {
+            let is_usual = is_usual(aligned.how.place);
+            let part = hold.parts[axis].filter(|_| is_usual);
+            let is_centered = aligned.how.place == Place::AnchorCenter || is_usual && hold.is_centered[axis];
+            let center = hold.centers.filter(|_| is_centered).map(|centers| centers[axis]);
+            let is_unsafe = part.map_or(aligned.how.safe == Some(false), |(_, is_unsafe)| is_unsafe);
+            (part.map(|(part, _)| part).or_else(|| aligned.part()), is_unsafe, center)
+        };
+        let limits = |axis: usize| {
+            let limits = hold.limits.unwrap_or(containing);
+            if axis == 0 { [limits.x, limits.x + limits.width] } else { [limits.y, limits.y + limits.height] }
+        };
+        let (part, is_unsafe, center) = held(0, &across);
         let x = Line {
             start: left,
             end: right,
@@ -370,10 +432,14 @@ impl Layout<'_> {
             basis: width,
             keep_start: true,
             reverse: ends[0],
-            part: across.part(),
-            is_unsafe: across.how.safe == Some(false),
+            part,
+            is_unsafe,
+            is_safe: across.how.safe == Some(true),
+            center,
+            limits: limits(0),
             scrolls: containing_block.scrolls[0],
         };
+        let (part, is_unsafe, center) = held(1, &down);
         let y = Line {
             start: top,
             end: bottom,
@@ -385,13 +451,30 @@ impl Layout<'_> {
             basis: width,
             keep_start: false,
             reverse: ends[1],
-            part: down.part(),
-            is_unsafe: down.how.safe == Some(false),
+            part,
+            is_unsafe,
+            is_safe: down.how.safe == Some(true),
+            center,
+            limits: limits(1),
             scrolls: containing_block.scrolls[1],
         };
         (fragment.rect.x, fragment.rect.y) = (x.position(), y.position());
         fragment
     }
+}
+
+/// What an anchor says about where a box goes, from left to right and from top
+/// to bottom.
+#[derive(Clone, Copy, Default)]
+pub struct Hold {
+    /// How much of the free room goes before the box if its style does not
+    /// say so, and whether it stays there even if it ends up outside.
+    pub parts: [Option<(f32, bool)>; 2],
+    /// Whether it goes to the middle of the anchor instead.
+    pub is_centered: [bool; 2],
+    pub centers: Option<[f32; 2]>,
+    /// The containing block without an area.
+    pub limits: Option<Rect>,
 }
 
 /// How an absolutely positioned box is aligned in one axis.
@@ -444,6 +527,12 @@ struct Line<'a> {
     part: Option<f32>,
     /// Whether it does so even if the box ends up outside.
     is_unsafe: bool,
+    /// Whether it never leaves the room between its start and end.
+    is_safe: bool,
+    /// Where its middle goes if there is an anchor there.
+    center: Option<f32>,
+    /// What it stays in, as a start and an end.
+    limits: [f32; 2],
     /// Whether the containing block scrolls to what is after its end.
     scrolls: bool,
 }
@@ -455,14 +544,22 @@ impl Line<'_> {
         let [origin, length] = self.containing;
         let (first, last) = (before.unwrap_or(0.0), after.unwrap_or(0.0));
         match (self.start, self.end) {
-            (Some(start), Some(end)) if self.part.is_some() && before.is_some() && after.is_some() => {
+            (Some(start), Some(end))
+                if (self.part.is_some() || self.center.is_some()) && before.is_some() && after.is_some() =>
+            {
                 let outer = self.size + first + last;
                 let spare = length - start - end - outer;
-                let mut at = start + spare * self.part.unwrap_or(0.0);
-                if spare < 0.0 && !self.is_unsafe {
+                let mut at = match self.center {
+                    Some(center) => center - origin - outer / 2.0,
+                    None => start + spare * self.part.unwrap_or(0.0),
+                };
+                if (spare < 0.0 || self.center.is_some()) && !self.is_unsafe {
                     // <https://drafts.csswg.org/css-align/#auto-safety-position>
-                    let mut least = start.min(0.0);
-                    let mut most = length.max(length - end);
+                    let [mut least, mut most] = [start, length - end];
+                    if !self.is_safe {
+                        least = least.min(self.limits[0] - origin);
+                        most = most.max(self.limits[1] - origin);
+                    }
                     if self.scrolls {
                         *(if self.reverse { &mut least } else { &mut most }) =
                             if self.reverse { f32::NEG_INFINITY } else { f32::INFINITY };

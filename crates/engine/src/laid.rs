@@ -5,11 +5,12 @@ use crate::scroll::{Link, Tree};
 use crate::selecting::Texts;
 use crate::view::is_checking;
 use spook_bindings::Rect;
-use spook_css::Viewport;
+use spook_css::{ComputedStyle, Viewport};
 use spook_dom::{Document, NodeId};
-use spook_layout::{Fragment, LayoutTree};
+use spook_layout::{Anchored, Fragment, LayoutTree};
 use std::cell::{Cell, OnceCell};
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -75,6 +76,16 @@ impl Laid {
         let Some(root) = &self.tree.root else { return Vec::new() };
         let around = nodes.iter().flat_map(|node| document.flat_ancestors(*node)).collect();
         geometry::first_places(root, &self.movers, &around, nodes)
+    }
+
+    /// How the box with this style was placed next to another one.
+    pub fn anchored(
+        &self,
+        document: &Document,
+        node: NodeId,
+        style: &Rc<ComputedStyle>,
+    ) -> Option<&Anchored> {
+        geometry::anchored(self.tree.root.as_ref()?, &around(document, node), node, style)
     }
 
     pub fn find(&self, document: &Document, node: NodeId) -> Option<&Fragment> {

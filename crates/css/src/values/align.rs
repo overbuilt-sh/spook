@@ -35,6 +35,8 @@ pub enum Place {
     FlexEnd,
     Left,
     Right,
+    /// In the middle of the default anchor.
+    AnchorCenter,
     SpaceBetween,
     SpaceAround,
     SpaceEvenly,
@@ -94,11 +96,16 @@ impl Alignment {
                 return None;
             }
         }
+        let anchor = [("anchor-center", Place::AnchorCenter)];
         let safe = keyword(cursor, &[("safe", true), ("unsafe", false)]);
         cursor.skip_whitespace();
         let positions = if kind.content { &POSITIONS[..7] } else { &POSITIONS[..] };
         let side = |cursor: &mut Cursor| keyword(cursor, &SIDES).filter(|_| kind.inline);
-        let place = keyword(cursor, positions).or_else(|| side(cursor))?;
+        let mut place = keyword(cursor, positions).or_else(|| side(cursor));
+        if !kind.content {
+            place = place.or_else(|| keyword(cursor, &anchor));
+        }
+        let place = place?;
         Some(Self { place, safe, legacy: false })
     }
 
@@ -143,6 +150,7 @@ impl Alignment {
             Place::Baseline => "baseline",
             Place::LastBaseline => "last baseline",
             Place::Center => "center",
+            Place::AnchorCenter => "anchor-center",
             Place::Start => "start",
             Place::End => "end",
             Place::SelfStart => "self-start",
@@ -173,7 +181,7 @@ impl Alignment {
             Place::Auto | Place::Normal => Align::Normal,
             Place::Stretch => Align::Stretch,
             Place::Baseline => Align::Baseline,
-            Place::Center | Place::SpaceAround | Place::SpaceEvenly => Align::Center,
+            Place::Center | Place::AnchorCenter | Place::SpaceAround | Place::SpaceEvenly => Align::Center,
             Place::FlexStart | Place::SpaceBetween => Align::Start,
             Place::FlexEnd => Align::End,
             Place::Start => end(reversed),

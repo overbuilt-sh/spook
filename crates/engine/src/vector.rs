@@ -208,6 +208,7 @@ impl Surroundings<'_> {
         };
         let counters = CounterStyles::default();
         let tree = layout(&Input {
+            scrolls: None,
             document: self.document,
             root: node,
             styles: scene.styles,

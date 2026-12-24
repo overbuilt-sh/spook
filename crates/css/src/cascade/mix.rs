@@ -306,6 +306,10 @@ impl ComputedStyle {
                 Some(Some(how.clip_path(a.as_ref()?, b.as_ref()?)?.into()))
             }),
             L::ShapeOutside | L::ShapeMargin | L::ShapeImageThreshold => self.mix_shape(property, a, b, how),
+            L::Anchor(_) => {
+                self.copy(property, how.either(a, b));
+                Mixed::Discrete
+            }
             L::BorderImage(part) => mix_border_image(self, a, b, part, how),
             L::ObjectPosition => {
                 put(&mut self.object_position, &a.object_position, &b.object_position, how, |a, b| {
