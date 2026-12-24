@@ -13,6 +13,22 @@ fn run(source: &str) -> String {
 }
 
 #[test]
+fn view_transition_wait_until() {
+    let result = run("const t = document.startViewTransition();
+        let release;
+        t.waitUntil(new Promise(resolve => release = resolve));
+        t.ready.then(() => {
+            document.getAnimations().forEach(a => a.finish());
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+                log.push(document.activeViewTransition === t);
+                release();
+            }));
+        });
+        t.finished.then(() => log.push('done'))");
+    assert_eq!(result, "true,done");
+}
+
+#[test]
 fn duplicate_view_transition_names() {
     let result = run("const t = document.startViewTransition(() => {
         document.body.innerHTML = '<div></div><div></div>';
