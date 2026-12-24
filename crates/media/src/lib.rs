@@ -9,8 +9,10 @@ mod clock;
 mod codec;
 mod kinds;
 mod mixer;
+mod mp4;
 mod picture;
 mod player;
+mod reader;
 mod resample;
 mod webm;
 
@@ -20,8 +22,9 @@ pub use kinds::{Answer, can_play};
 pub use mixer::{Mixer, Output, Sound, Source};
 pub use picture::{Colors, Picture, Plane};
 pub use player::{Append, Done, Failure, Limits, News, Player, Ready, Screen, Tell};
+pub use reader::Reader;
 pub use resample::Moment;
-pub use webm::{Event, Reader, Start};
+pub use webm::{Event, Start};
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -48,8 +51,10 @@ pub enum Codec {
     Vp8,
     Vp9,
     Av1,
+    H264,
     Opus,
     Vorbis,
+    Aac,
     /// Nothing that we decode.
     #[default]
     Unknown,

@@ -187,7 +187,9 @@ impl Buffer {
     /// The frame to start decoding with, to be right at some time.
     pub fn key_before(&self, time: Nanos) -> Option<&Coded> {
         let range = self.range_at(time)?;
-        let key = self.frames.range(..=time).rev().map(|(_, frame)| frame).find(|frame| frame.is_key);
+        // Some are decoded long before they are shown.
+        let mut before = self.frames.range(..=time).rev().map(|(_, frame)| frame);
+        let key = before.find(|frame| frame.is_key && frame.time <= time);
         key.filter(|key| key.time >= range[0])
             .or_else(|| self.frames.range(range[0]..).next().map(|(_, f)| f))
     }

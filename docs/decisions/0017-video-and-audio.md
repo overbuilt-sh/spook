@@ -1,6 +1,6 @@
 # 17. Video and audio
 
-`<video>` and `<audio>` play WebM, from files and piece by piece from scripts. This says with what, in which order we build
+`<video>` and `<audio>` play WebM, and MP4 with VP9 and Opus, from files and piece by piece from scripts. This says with what, in which order we build
 the rest, and what stays out.
 
 ## What we play
@@ -130,7 +130,7 @@ allocated.
 
 1. `spook-media` with WebM, VP9, Opus, VP8 and Vorbis, and `<video>` and `<audio>` with files. Done.
 2. Media Source Extensions for WebM, with throwing away from the start. Done, except in workers. Then YouTube.
-3. MP4, then H.264 and AAC on macOS.
+3. MP4, which is done for VP9 and Opus. Then H.264 and AAC on macOS.
 4. Simple controls.
 5. AV1 in MP4, then loading long files in parts, MP3, Ogg, FLAC and WAV.
 6. Sound and muting for tabs, media keys, full screen.

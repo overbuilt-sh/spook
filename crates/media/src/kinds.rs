@@ -14,17 +14,23 @@ pub enum Answer {
 pub fn can_play(kind: &str) -> Answer {
     let mut parts = kind.split(';');
     let name = parts.next().unwrap_or("").trim().to_ascii_lowercase();
-    let has_pictures = match &*name {
-        "video/webm" => true,
-        "audio/webm" => false,
+    let (has_pictures, is_mp4) = match &*name {
+        "video/webm" => (true, false),
+        "audio/webm" => (false, false),
+        "video/mp4" => (true, true),
+        "audio/mp4" => (false, true),
         _ => return Answer::No,
     };
     let codecs = parts.find_map(|part| {
         let (name, value) = part.split_once('=')?;
         name.trim().eq_ignore_ascii_case("codecs").then(|| value.trim().trim_matches('"'))
     });
-    let Some(codecs) = codecs else { return Answer::Maybe };
-    let is_known = |codec: &str| is_sound(codec) || has_pictures && is_film(codec);
+    // Without a word about it, MP4 has H.264 or AAC in it.
+    let Some(codecs) = codecs else { return if is_mp4 { Answer::No } else { Answer::Maybe } };
+    let is_known = |codec: &str| match is_mp4 {
+        true => matches!(codec, "opus" | "Opus") || has_pictures && is_vp9(codec).unwrap_or(false),
+        false => is_sound(codec) || has_pictures && is_film(codec),
+    };
     match codecs.split(',').map(str::trim).all(is_known) {
         true => Answer::Probably,
         false => Answer::No,
@@ -70,6 +76,10 @@ mod tests {
             ("audio/webm; codecs=opus", Answer::Probably),
             ("audio/webm; codecs=vp9", Answer::No),
             ("video/mp4; codecs=\"avc1.42E01E\"", Answer::No),
+            ("video/mp4", Answer::No),
+            ("video/mp4; codecs=\"vp09.00.41.08, opus\"", Answer::Probably),
+            ("video/mp4; codecs=\"vp9\"", Answer::No),
+            ("audio/mp4; codecs=\"vp09.00.41.08\"", Answer::No),
             ("", Answer::No),
         ] {
             assert_eq!(can_play(kind), answer, "{kind}");
