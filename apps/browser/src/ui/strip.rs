@@ -86,6 +86,7 @@ pub struct Look<'a> {
     pub turn: u32,
     /// Nothing for private windows.
     pub space: Option<&'a spaces::Look>,
+    pub tint: Option<spaces::Color>,
 }
 
 const STYLE: &str = "\
@@ -123,6 +124,7 @@ const STYLE: &str = "\
 pub fn html(look: &Look) -> String {
     let Look { theme, tabs, places, width, bar, scroll, .. } = look;
     let mut html = theme.head(STYLE);
+    html += &super::spaces::strip(*theme, look.tint);
     let _ = write!(html, "<div class=bar style='width:{width}px;height:{}px'>", bar.height);
     let _ = write!(html, "<div class='row brand' style='left:{}px'>", bar.inset);
     let count = super::spaces::count(tabs.len());

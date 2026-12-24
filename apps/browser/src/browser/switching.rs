@@ -291,7 +291,11 @@ impl Browser {
             None => {
                 let name = named.unwrap_or_else(|| format!("Space {}", self.shared.spaces().len() + 1));
                 match self.shared.new_space(Look::new(&name, color)) {
-                    Ok(space) => self.switch_to(space.id),
+                    Ok(space) => {
+                        self.switch_to(space.id);
+                        // Others show which space they are in from now on.
+                        self.effects.push(Effect::SettingsChanged);
+                    }
                     Err(error) => self.say(format!("The space could not be made: {error}")),
                 }
             }

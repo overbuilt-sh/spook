@@ -440,7 +440,9 @@ impl App {
         // The one before it, or the one after the first.
         let Some(next) = spaces.get(if at == 0 { 1 } else { at - 1 }) else { return };
         self.windows.iter_mut().for_each(|window| window.browser.leave(id, next.id));
-        if let Err(error) = self.shared.delete_space(id)
+        let result = self.shared.delete_space(id);
+        self.windows.iter_mut().for_each(|window| window.browser.settings_changed());
+        if let Err(error) = result
             && let Some(front) = self.front()
         {
             self.windows[front].browser.say(format!("The space could not be deleted: {error}"));

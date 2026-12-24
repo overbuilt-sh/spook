@@ -10,6 +10,8 @@ know the user as someone else in each.
 - The history, bookmarks, closed tabs, downloads, zoom and permissions belong to a space as well, as they tell what the
   user did there. Settings are for all of them, and files go to the same directory. The list of downloads keeps the
   last 200 of each space, without passwords in addresses, and goes along with the history when that is cleared.
+- Once there are several, the window around the page has a little of the color of its space. Its small letters stay as
+  easy to read as before, which a test calculates for every color. A single space looks as it always did.
 - The first space is the profile as it was before there were others, with its files where they were. Nothing had to be
   moved, so nothing can be lost on the way, and earlier versions still find it. They do not see the others, and leave
   them alone.
