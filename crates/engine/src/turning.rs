@@ -29,6 +29,9 @@ pub struct Group {
     address: usize,
     /// Where the piece is on the page, without any transforms.
     corner: [f32; 2],
+    /// The left, upper, right and lower edges of all in it there, if that is
+    /// simple.
+    reach: Option<[f32; 4]>,
 }
 
 /// By elements and pseudo-elements.
@@ -38,7 +41,18 @@ impl Group {
     pub fn new(fragment: &Fragment, rect: Rect, transform: Option<[f32; 6]>) -> Self {
         let corner = [rect.x, rect.y];
         let live = Arc::new(Live::new(look(&fragment.style, corner, transform)));
-        Self { live, shell: fragment.shell(), address: std::ptr::from_ref(fragment).addr(), corner }
+        let inside = fragment.children.summary();
+        let [left, top, right, bottom] = inside.reach;
+        let reach = inside.is_simple.then(|| {
+            [
+                rect.x + left.min(0.0),
+                rect.y + top.min(0.0),
+                rect.x + right.max(rect.width),
+                rect.y + bottom.max(rect.height),
+            ]
+        });
+        let address = std::ptr::from_ref(fragment).addr();
+        Self { live, shell: fragment.shell(), address, corner, reach }
     }
 
     /// Whether another style points what is inside in other directions, or makes
@@ -49,6 +63,25 @@ impl Group {
         new.style = style.clone();
         let directions = |transform: Option<[f32; 6]>| transform.map(|[a, b, c, d, ..]| [a, b, c, d]);
         directions(old) != directions(new.transform())
+    }
+
+    /// Whether another style has the same transform.
+    pub fn is_still(&self, style: &ComputedStyle) -> bool {
+        self.shell.style.transform == style.transform
+    }
+
+    /// Whether all of this is surely in one of these areas of the page, if only
+    /// its own transform moves it.
+    pub fn is_in(&self, areas: &[Rect]) -> bool {
+        let Some([left, top, right, bottom]) = self.reach else { return false };
+        let [a, b, c, d, e, f] = self.live.get().transform;
+        let corners = [[left, top], [right, top], [left, bottom], [right, bottom]]
+            .map(|[x, y]| [a * x + c * y + e, b * x + d * y + f]);
+        areas.iter().any(|area| {
+            corners.iter().all(|[x, y]| {
+                (area.x..=area.x + area.width).contains(x) && (area.y..=area.y + area.height).contains(y)
+            })
+        })
     }
 
     /// How this looks with some other styles.
@@ -92,6 +125,8 @@ pub struct Turning {
     recent: HashMap<Target, Instant>,
     /// Those whose fragments have an older style.
     pub stale: HashSet<NodeId>,
+    /// Whether any of these may change how far something scrolls.
+    pub spreads: bool,
     last: Option<Instant>,
     /// Whether boxes changed that have no animation of their own, as they get
     /// their look from others or from scripts.
@@ -101,6 +136,12 @@ pub struct Turning {
 }
 
 impl Turning {
+    /// Those whose fragments have an older style, for another layout.
+    pub fn take_stale(&mut self) -> HashSet<NodeId> {
+        self.spreads = false;
+        std::mem::take(&mut self.stale)
+    }
+
     /// Notes a change of a box that may come again.
     pub fn note(&mut self, target: Target) {
         let now = Instant::now();
@@ -226,6 +267,29 @@ mod tests {
         let [height, expected] = [&mut page, &mut fresh]
             .map(|page| page.evaluate("document.documentElement.scrollHeight").unwrap());
         assert_eq!((height.as_str(), expected.as_str()), ("190", "190"));
+    }
+
+    #[test]
+    fn boxes_that_turn_inside_the_page_let_it_scroll_at_once() {
+        let mut page = open("transform: translate(1px)");
+        page.evaluate("document.body.style.cssText = 'overflow: visible; height: 900px'").unwrap();
+        draw(&mut page);
+        for (by, height) in [(5, 900), (9, 900), (700, 900), (950, 991), (990, 1031), (20, 900)] {
+            // Two of each, as the first one can have another layout.
+            for by in [by, by + 1] {
+                take();
+                set(&mut page, &format!("transform: translateY({by}px)"));
+                draw(&mut page);
+            }
+            // Long enough for it to rest.
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            page.wheel_turned(40.0, 40.0, [0.0, 3.0], Default::default());
+            if by < 20 || by == 700 {
+                assert_eq!(take().count[Stage::Layout as usize], 0, "at {by}");
+            }
+            let found = page.evaluate("document.documentElement.scrollHeight").unwrap();
+            assert_eq!(found, height.to_string(), "at {by}");
+        }
     }
 
     #[test]
