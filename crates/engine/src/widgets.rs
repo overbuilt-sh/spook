@@ -2,6 +2,7 @@
 
 use spook_bindings::gauges::{self, HANDLE, Level, Meter};
 use spook_css::{BorderStyle, Color, ComputedStyle};
+use spook_dom::moments::ICON;
 use spook_dom::{Document, NodeId};
 use spook_graphics::{DisplayItem, LineCap, LineJoin, Stroke, StrokeShape};
 use spook_layout::{Fragment, Rect, control_text};
@@ -122,6 +123,53 @@ fn swatch(document: &Document, node: NodeId, fragment: &Fragment, rect: Rect, it
     }
 }
 
+/// The sign that opens the picker of a date or time: a clock, or a calendar.
+fn picker_icon(is_clock: bool, fragment: &Fragment, rect: Rect, items: &mut Vec<DisplayItem>) {
+    use OutlineCommand::{Close, Cubic, Line, Move};
+    let style = &*fragment.style;
+    let [left, top, width, height] = fragment.content_area();
+    let side = ICON * style.scale;
+    let x = rect.x + if style.rtl { left } else { left + width - side };
+    let y = rect.y + top + (height - side) / 2.0;
+    let path = if is_clock {
+        // How far the points between are, for something round.
+        const BEND: f32 = 3.6;
+        vec![
+            Move([8.0, 1.5]),
+            Cubic([8.0 + BEND, 1.5], [14.5, 8.0 - BEND], [14.5, 8.0]),
+            Cubic([14.5, 8.0 + BEND], [8.0 + BEND, 14.5], [8.0, 14.5]),
+            Cubic([8.0 - BEND, 14.5], [1.5, 8.0 + BEND], [1.5, 8.0]),
+            Cubic([1.5, 8.0 - BEND], [8.0 - BEND, 1.5], [8.0, 1.5]),
+            Close,
+            Move([8.0, 4.5]),
+            Line([8.0, 8.0]),
+            Line([10.5, 9.5]),
+        ]
+    } else {
+        vec![
+            Move([2.0, 3.0]),
+            Line([14.0, 3.0]),
+            Line([14.0, 14.0]),
+            Line([2.0, 14.0]),
+            Close,
+            Move([2.0, 6.5]),
+            Line([14.0, 6.5]),
+            Move([5.0, 1.5]),
+            Line([5.0, 4.0]),
+            Move([11.0, 1.5]),
+            Line([11.0, 4.0]),
+        ]
+    };
+    let shape = StrokeShape { cap: LineCap::Round, join: LineJoin::Round, ..StrokeShape::plain(1.3) };
+    items.push(DisplayItem::Path {
+        path: path.into(),
+        transform: [style.scale, 0.0, 0.0, style.scale, x, y],
+        fill: None,
+        even_odd: false,
+        stroke: Some(Stroke { brush: style.color.into(), shape }),
+    });
+}
+
 /// Draws a control, whose border box is at `rect`.
 pub fn draw(
     document: &Document,
@@ -152,6 +200,9 @@ pub fn draw(
         "range" => return slider(document, node, style, rect, items),
         "color" => return swatch(document, node, fragment, rect, items),
         _ => {}
+    }
+    if element.is_dated() {
+        return picker_icon(kind == "time", fragment, rect, items);
     }
     // The rest looks like the page wants it to.
     if !style.appearance {

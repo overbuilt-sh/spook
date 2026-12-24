@@ -4,8 +4,9 @@ use super::{NavigationKind, Page, navigation_to};
 use crate::downloads::Download;
 use crate::network::{Network, Signal, lock};
 use spook_bindings::{
-    ChoiceRequest, ChosenFile, Clip, Dialog, FileRequest, Notice, Noticed, Permission, Permit, Seeker, Tell,
-    TellPermit, give_files, may_object, noticed, objects, permits_changed, pick_choice,
+    ChoiceRequest, ChosenFile, Clip, Dialog, FileRequest, Notice, Noticed, Permission, Permit, PickerRequest,
+    Seeker, Tell, TellPermit, give_files, give_value, may_object, noticed, objects, permits_changed,
+    pick_choice,
 };
 use spook_dom::NodeId;
 use spook_net::{Files, Request, Response, Url};
@@ -34,6 +35,7 @@ pub struct Asks {
     pub saves_files: Cell<bool>,
     pub files: RefCell<Option<FileRequest>>,
     pub choices: RefCell<Option<ChoiceRequest>>,
+    pub pickers: RefCell<Option<PickerRequest>>,
     /// Who wants to know what is in the clipboard.
     pub pastes: RefCell<Vec<Tell>>,
     /// What the host knows of permissions, by which all pages of the tab go.
@@ -224,6 +226,27 @@ impl Page {
         if let Some((_, select)) = self.wants_choice.take().filter(|(id, _)| *id == self.shown.id) {
             let scripts = self.shown.scripts();
             pick_choice(&mut scripts.vm, &scripts.world, select, option);
+            self.after_scripts();
+        }
+    }
+
+    /// The control that wants a date, a time or a color, once. The answer goes to
+    /// [`Page::give_value`].
+    pub fn picker_request(&mut self) -> Option<PickerRequest> {
+        let request = self.tabs.asks.pickers.take()?;
+        self.wants_value = Some((self.shown.id, request.node));
+        Some(request)
+    }
+
+    /// Gives a value to the control that asked last. More can follow until one is
+    /// final.
+    pub fn give_value(&mut self, value: &str, is_final: bool) {
+        if let Some((_, node)) = self.wants_value.filter(|(id, _)| *id == self.shown.id) {
+            if is_final {
+                self.wants_value = None;
+            }
+            let scripts = self.shown.scripts();
+            give_value(&mut scripts.vm, &scripts.world, node, value, is_final);
             self.after_scripts();
         }
     }

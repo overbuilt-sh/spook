@@ -1,6 +1,6 @@
 //! Form controls that are used with the mouse and the keyboard.
 
-use spook_engine::{Key, Modifiers, Page};
+use spook_engine::{Key, Modifiers, Page, PickerKind};
 
 const NONE: Modifiers = Modifiers { shift: false, control: false, alt: false, meta: false };
 
@@ -166,4 +166,62 @@ fn legends_are_in_the_border() {
     assert_eq!(page.evaluate(place).unwrap(), "4,0,20,20 4,20,100,34 0,0,108,58");
     page.evaluate("l.remove()").unwrap();
     assert_eq!(page.evaluate("p.offsetTop + ' ' + p.offsetHeight").unwrap(), "4 50");
+}
+
+#[test]
+fn dates_are_typed_field_by_field() {
+    let mut page = page("<input id=d type=date><input id=t type=time value=09:05>");
+    page.evaluate("d.focus()").unwrap();
+    for digit in ["1", "2", "2", "4"] {
+        press(&mut page, digit);
+    }
+    // Not a date yet, which the page can tell.
+    assert_eq!(page.evaluate("d.value + d.validity.badInput + said.length").unwrap(), "true0");
+    for digit in ["2", "0", "2", "6"] {
+        press(&mut page, digit);
+    }
+    assert_eq!(page.evaluate("d.value + d.validity.badInput").unwrap(), "2026-12-24false");
+    press(&mut page, "ArrowUp");
+    press(&mut page, "ArrowLeft");
+    press(&mut page, "ArrowDown");
+    assert_eq!(page.evaluate("d.value").unwrap(), "2027-12-23");
+    // Tab goes through the fields, and then to the next control.
+    press(&mut page, "Tab");
+    assert_eq!(page.evaluate("document.activeElement.id").unwrap(), "d");
+    press(&mut page, "Tab");
+    assert_eq!(page.evaluate("document.activeElement.id").unwrap(), "t");
+    press(&mut page, "Tab");
+    press(&mut page, "Tab");
+    press(&mut page, "p");
+    assert_eq!(page.evaluate("t.value").unwrap(), "21:05");
+    press(&mut page, "Backspace");
+    assert_eq!(page.evaluate("t.value + t.validity.badInput").unwrap(), "true");
+    page.evaluate("t.value = '10:30'").unwrap();
+    assert_eq!(page.evaluate("t.value + t.validity.badInput").unwrap(), "10:30false");
+}
+
+#[test]
+fn hosts_choose_dates_and_colors() {
+    let mut page = page(
+        "<input id=d type=date min=2026-01-01 max=nonsense required style='display:block;width:150px;height:20px'>\
+         <input id=c type=color value=#00ff00 style='display:block;width:40px;height:20px'>",
+    );
+    page.mouse_pressed(140.0, 10.0, 0, NONE);
+    page.mouse_released(140.0, 10.0, 0, NONE);
+    let request = page.picker_request().unwrap();
+    assert_eq!((request.kind, request.value.as_str()), (PickerKind::Date, ""));
+    assert_eq!((request.limits, request.can_clear), ([Some("2026-01-01".into()), None], false));
+    page.give_value("2026-05-01", true);
+    assert_eq!(page.evaluate("d.value + said").unwrap(), "2026-05-01i,c");
+    page.give_value("2026-05-02", true);
+    assert_eq!(page.evaluate("said = [], d.value").unwrap(), "2026-05-01");
+    let y = page.evaluate("c.offsetTop + 10").unwrap().parse().unwrap();
+    page.mouse_pressed(20.0, y, 0, NONE);
+    page.mouse_released(20.0, y, 0, NONE);
+    assert_eq!(page.picker_request().unwrap().value, "#00ff00");
+    page.give_value("#0000ff", false);
+    page.give_value("#ff0000", false);
+    page.give_value("#ff0000", true);
+    assert_eq!(page.evaluate("c.value + said").unwrap(), "#ff0000i,i,c");
+    assert!(page.picker_request().is_none());
 }
