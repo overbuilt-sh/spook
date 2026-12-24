@@ -792,7 +792,10 @@ impl World {
         if outermost {
             if self.is_late() {
                 self.stops.set(self.stops.get() + 1);
-                self.embedder.console("error", "A script was stopped because it took too long");
+                let place = vm.take_stopped_at().filter(|place| !place.is_empty());
+                let place = place.map(|place| format!("\n{place}")).unwrap_or_default();
+                self.embedder
+                    .console("error", &format!("A script was stopped because it took too long{place}"));
             }
             self.deadline.set(None);
         }
