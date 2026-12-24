@@ -13,6 +13,8 @@ pub struct Timer {
     interval: Option<f64>,
     nesting: u32,
     realm: u32,
+    /// Whether scripts did not start it, and cannot stop it either.
+    internal: bool,
 }
 
 /// All that were started and did not run yet.
@@ -37,6 +39,10 @@ impl Timers {
     fn insert(&mut self, due: u64, id: u32, timer: Timer) {
         self.due.insert(id, due);
         self.waiting.insert((due, id), timer);
+    }
+
+    fn get(&self, id: u32) -> Option<&Timer> {
+        self.waiting.get(&(*self.due.get(&id)?, id))
     }
 
     pub fn remove(&mut self, id: u32) -> Option<Timer> {
@@ -80,16 +86,20 @@ fn set_here(cx: &mut Cx, repeat: bool) -> JsResult {
     }
     let delay = f64::from(cx.long(1)?);
     let arguments = cx.args().into_iter().skip(2).collect();
-    Ok(f64::from(start(cx, callback, arguments, delay, repeat)).into())
+    Ok(f64::from(add(cx, callback, arguments, delay, repeat, false)).into())
 }
 
 pub fn start(cx: &mut Cx, callback: Value, arguments: Vec<Value>, delay: f64, repeat: bool) -> u32 {
+    add(cx, callback, arguments, delay, repeat, true)
+}
+
+fn add(cx: &mut Cx, callback: Value, arguments: Vec<Value>, delay: f64, repeat: bool, internal: bool) -> u32 {
     let id = cx.world.next_timer.get();
     cx.world.next_timer.set(id + 1);
     let delay = delay.max(0.0);
     let nesting = cx.world.timer_nesting.get() + 1;
     let realm = cx.vm.current_realm();
-    let timer = Timer { callback, arguments, interval: repeat.then_some(delay), nesting, realm };
+    let timer = Timer { callback, arguments, interval: repeat.then_some(delay), nesting, realm, internal };
     schedule(&cx.world, id, timer, delay);
     id
 }
@@ -104,7 +114,10 @@ fn schedule(world: &World, id: u32, timer: Timer, delay: f64) {
 
 pub fn clear(cx: &mut Cx) -> JsResult {
     let id = cx.long(0)? as u32;
-    cx.world.timers.borrow_mut().remove(id);
+    let is_internal = |timer: &Timer| timer.internal;
+    if !cx.world.timers.borrow().get(id).is_some_and(is_internal) {
+        cx.world.timers.borrow_mut().remove(id);
+    }
     // One that is running must not start again.
     if cx.world.running_timer.get() == id {
         cx.world.running_timer.set(0);

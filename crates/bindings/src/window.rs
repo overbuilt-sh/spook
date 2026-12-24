@@ -547,7 +547,10 @@ struct Inside {
 fn replace(vm: &mut Vm, world: &Rc<World>, parts: Parts, old: &Window) -> Rc<Window> {
     // These are about the document.
     old.platform.cache.borrow_mut().retain(|(name, _)| {
-        !matches!(*name, "activation" | "customElements" | "history" | "navigation" | "status")
+        !matches!(
+            *name,
+            "activation" | "activeViewTransition" | "customElements" | "history" | "navigation" | "status"
+        )
     });
     let inside = Inside {
         global: old.global,

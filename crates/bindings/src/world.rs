@@ -1059,6 +1059,7 @@ impl World {
         for window in self.open_windows() {
             let document = window.document.get();
             self.queue_for(Some(&window), Vec::new(), move |cx, _| {
+                crate::animations::transition::visibility_changed(cx);
                 crate::dom::events::fire_at(cx, document, "visibilitychange", true, false);
             });
         }

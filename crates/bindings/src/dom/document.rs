@@ -579,6 +579,7 @@ pub const DOCUMENT: Interface = interface("Document")
         parent_node::BY_ID,
         handlers::GLOBAL_HANDLERS,
         crate::html::storage_access::MEMBERS,
+        crate::animations::transition::MEMBERS,
     ])
     .unscopable(&["append", "fullscreen", "prepend", "replaceChildren"]);
 

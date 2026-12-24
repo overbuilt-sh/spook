@@ -1,0 +1,190 @@
+//! Same-document view transitions: https://drafts.csswg.org/css-view-transitions-1/
+
+use crate::streams::{is_pending, new_promise, promise_of, react, reject, resolve};
+use crate::webidl::Member::{Get, Method};
+use crate::webidl::{Cx, Interface, Member, State, interface, world_of};
+use crate::window::Window;
+use spook_js::{JsResult, Tracer, Value};
+use std::cell::Cell;
+use std::rc::Weak;
+
+const ACTIVE: &str = "activeViewTransition";
+
+struct Transition {
+    window: Weak<Window>,
+    ready: Value,
+    updated: Value,
+    finished: Value,
+    timeout: Cell<Option<u32>>,
+}
+
+impl State for Transition {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.value(self.ready);
+        tracer.value(self.updated);
+        tracer.value(self.finished);
+    }
+}
+
+fn active(window: &Window) -> Option<Value> {
+    window.platform.cache.borrow().iter().find(|(name, _)| *name == ACTIVE).map(|(_, value)| *value)
+}
+
+impl Transition {
+    fn cancel_timeout(&self, cx: &Cx) {
+        if let Some(id) = self.timeout.take() {
+            cx.world.timers.borrow_mut().remove(id);
+        }
+    }
+
+    fn end(&self, cx: &mut Cx, object: Value) {
+        self.cancel_timeout(cx);
+        if let Some(window) = self.window.upgrade()
+            && active(&window) == Some(object)
+        {
+            window.platform.cache.borrow_mut().retain(|(name, _)| *name != ACTIVE);
+            window.view.end_transition();
+        }
+    }
+
+    fn skip(&self, cx: &mut Cx, object: Value, name: &str) {
+        self.end(cx, object);
+        if is_pending(cx, self.ready) {
+            let error = cx.new_exception(name, "The view transition was skipped");
+            reject(cx, self.ready, error);
+        }
+        if !is_pending(cx, self.updated) {
+            resolve(cx, self.finished, Value::Undefined);
+        }
+    }
+
+    fn update(&self, cx: &mut Cx, object: Value, result: Result<Value, Value>) {
+        self.cancel_timeout(cx);
+        if let Err(reason) = result {
+            self.end(cx, object);
+            reject(cx, self.updated, reason);
+            reject(cx, self.ready, reason);
+            reject(cx, self.finished, reason);
+            return;
+        }
+        resolve(cx, self.updated, Value::Undefined);
+        let Some(window) = self.window.upgrade().filter(|w| active(w) == Some(object)) else {
+            resolve(cx, self.finished, Value::Undefined);
+            return;
+        };
+        if !window.view.activate_transition() {
+            self.skip(cx, object, "InvalidStateError");
+            return;
+        }
+        resolve(cx, self.ready, Value::Undefined);
+        if !window.view.transition_running() {
+            self.end(cx, object);
+            resolve(cx, self.finished, Value::Undefined);
+        }
+    }
+}
+
+pub fn finish_frame(cx: &mut Cx, window: &Window) {
+    if let Some(object) = active(window)
+        && let Some(state) = cx.state_of::<Transition>(object)
+        && !is_pending(cx, state.ready)
+        && !window.view.transition_running()
+    {
+        state.end(cx, object);
+        resolve(cx, state.finished, Value::Undefined);
+    }
+}
+
+pub fn visibility_changed(cx: &mut Cx) {
+    let window = cx.window();
+    if window.view.is_hidden()
+        && let Some(object) = active(&window)
+        && let Some(state) = cx.state_of::<Transition>(object)
+    {
+        state.skip(cx, object, "AbortError");
+    }
+}
+
+fn start(cx: &mut Cx) -> JsResult {
+    let document = cx.this_node()?;
+    let callback = if cx.vm.is_function(cx.arg(0)) {
+        cx.arg(0)
+    } else {
+        let options = cx.dict(0)?;
+        cx.member(options, "update")?.unwrap_or(Value::Undefined)
+    };
+    if callback != Value::Undefined && !cx.vm.is_function(callback) {
+        return cx.type_error("The update callback must be a function");
+    }
+    let Some(window) = cx.world.window_for(document).filter(|w| w.document.get() == document) else {
+        return cx.throw("InvalidStateError", "This document has no window");
+    };
+    if let Some(old) = active(&window)
+        && let Some(state) = cx.state_of::<Transition>(old)
+    {
+        state.skip(cx, old, "AbortError");
+    }
+    let transition = Transition {
+        window: std::rc::Rc::downgrade(&window),
+        ready: new_promise(cx),
+        updated: new_promise(cx),
+        finished: new_promise(cx),
+        timeout: Cell::default(),
+    };
+    let object = cx.create("ViewTransition", transition)?;
+    window.platform.cache.borrow_mut().push((ACTIVE, object));
+    cx.world.queue_for(Some(&window), vec![object, callback], |cx, values| {
+        let (object, callback) = (values[0], values[1]);
+        let Some(state) = cx.state_of::<Transition>(object) else { return };
+        let window = cx.window();
+        if active(&window) == Some(object) {
+            if window.view.is_hidden() || !window.view.capture_transition() {
+                state.skip(cx, object, "InvalidStateError");
+            } else {
+                let expire = cx.vm.new_function_from("", 0, |vm, call| {
+                    let object = call.arg(vm, 0);
+                    if let Some(world) = world_of(vm) {
+                        let mut cx = Cx::new(vm, &world);
+                        if let Some(state) = cx.state_of::<Transition>(object) {
+                            state.skip(&mut cx, object, "TimeoutError");
+                        }
+                    }
+                    Ok(Value::Undefined)
+                });
+                let id = crate::html::timers::start(cx, expire.into(), vec![object], 4000.0, false);
+                state.timeout.set(Some(id));
+            }
+        }
+        let result = if callback == Value::Undefined {
+            Ok(Value::Undefined)
+        } else {
+            cx.vm.call(callback, Value::Undefined, &[])
+        };
+        let promise = promise_of(cx, result);
+        react(cx, promise, &[object], |cx, values, result| {
+            if let Some(state) = cx.state_of::<Transition>(values[0]) {
+                state.update(cx, values[0], result);
+            }
+            Ok(Value::Undefined)
+        });
+    });
+    Ok(object)
+}
+
+pub const MEMBERS: &[Member] = &[
+    Method("startViewTransition", 0, start),
+    Get(ACTIVE, |cx| {
+        let node = cx.this_node()?;
+        Ok(cx.world.window_for(node).and_then(|w| active(&w)).unwrap_or(Value::Null))
+    }),
+];
+
+pub const VIEW_TRANSITION: Interface = interface("ViewTransition").members(&[
+    Get("ready", |cx| Ok(cx.state::<Transition>()?.ready)),
+    Get("updateCallbackDone", |cx| Ok(cx.state::<Transition>()?.updated)),
+    Get("finished", |cx| Ok(cx.state::<Transition>()?.finished)),
+    Method("skipTransition", 0, |cx| {
+        cx.state::<Transition>()?.skip(cx, cx.this, "AbortError");
+        Ok(Value::Undefined)
+    }),
+]);

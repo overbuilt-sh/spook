@@ -344,6 +344,7 @@ const MAIN: &[&Interface] = &[
     &workers::WORKER_NAVIGATOR,
     &cssom::declaration::STYLE_DECLARATION,
     &animations::TIMELINE,
+    &animations::transition::VIEW_TRANSITION,
     &animations::DOCUMENT_TIMELINE,
     &animations::effect::EFFECT,
     &animations::effect::KEYFRAME_EFFECT,
