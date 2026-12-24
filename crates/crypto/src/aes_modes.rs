@@ -1,8 +1,8 @@
 //! AES in the modes CBC, CTR, GCM and KW.
 
-use crate::{Name, Params, Request, Result, WRONG_KEY, WRONG_PARAMS, operation};
+use crate::{Name, Params, Request, Result, WRONG_KEY, WRONG_PARAMS, operation, sealing};
+use aes::Aes192;
 use aes::cipher::{BlockCipherEncrypt, BlockSizeUser};
-use aes::{Aes128, Aes192, Aes256};
 use aes_gcm::AesGcm;
 use aes_gcm::aead::consts::{
     U1, U2, U3, U4, U5, U6, U7, U8, U9, U10, U11, U12, U13, U14, U15, U16, U20, U24, U32, U64, U128,
@@ -22,21 +22,23 @@ macro_rules! with_aes {
     ($key:expr, $kind:ident => $body:expr) => {
         match $key.len() {
             16 => {
-                type $kind = Aes128;
+                type $kind = aes::Aes128;
                 $body
             }
             24 => {
-                type $kind = Aes192;
+                type $kind = aes::Aes192;
                 $body
             }
             32 => {
-                type $kind = Aes256;
+                type $kind = aes::Aes256;
                 $body
             }
             _ => Err(WRONG_KEY),
         }
     };
 }
+
+pub(crate) use with_aes;
 
 pub fn encrypt(key: &[u8], request: &Request, data: &[u8]) -> Result<Vec<u8>> {
     match (request.name, &request.params) {
@@ -48,6 +50,9 @@ pub fn encrypt(key: &[u8], request: &Request, data: &[u8]) -> Result<Vec<u8>> {
             Ok(out)
         }
         (_, Params::Ctr { counter, length }) => count(key, counter, *length, data),
+        (Name::AesOcb | Name::ChaCha20, Params::Gcm { iv, data: more, tag }) => {
+            sealing::seal(request.name, key, iv, more, *tag, data)
+        }
         (_, Params::Gcm { iv, data: more, tag }) => {
             let size = tag_size(*tag)?;
             let mut out = data.to_vec();
@@ -89,6 +94,9 @@ pub fn decrypt(key: &[u8], request: &Request, data: &[u8]) -> Result<Vec<u8>> {
             Ok(out)
         }
         (_, Params::Ctr { counter, length }) => count(key, counter, *length, data),
+        (Name::AesOcb | Name::ChaCha20, Params::Gcm { iv, data: more, tag }) => {
+            sealing::open(request.name, key, iv, more, *tag, data)
+        }
         (_, Params::Gcm { iv, data: more, tag }) => {
             let size = tag_size(*tag)?;
             let (content, tag) = data.split_at_checked(data.len().wrapping_sub(size)).ok_or(FAILED)?;
@@ -125,13 +133,18 @@ pub fn decrypt(key: &[u8], request: &Request, data: &[u8]) -> Result<Vec<u8>> {
     }
 }
 
-/// Encrypts or decrypts with a counter in the last `length` bits of the block,
-/// which starts over when it is full, without changing the bits before it.
-fn count(key: &[u8], counter: &[u8], length: u8, data: &[u8]) -> Result<Vec<u8>> {
+fn check_counter(counter: &[u8], length: u8) -> Result<u128> {
     let start = u128::from_be_bytes(block(counter)?);
     if !(1..=128).contains(&length) {
         return Err(operation("The counter must have 1 to 128 bits"));
     }
+    Ok(start)
+}
+
+/// Encrypts or decrypts with a counter in the last `length` bits of the block,
+/// which starts over when it is full, without changing the bits before it.
+fn count(key: &[u8], counter: &[u8], length: u8, data: &[u8]) -> Result<Vec<u8>> {
+    let start = check_counter(counter, length)?;
     let mask = u128::MAX >> (128 - length);
     let blocks = data.len().div_ceil(16) as u128;
     if blocks > 0 && blocks - 1 > mask {
@@ -253,6 +266,23 @@ where
         let iv = iv.try_into().map_err(|_| WRONG_PARAMS)?;
         cipher.decrypt_inout_detached(iv, more, text.into(), tag.into()).map_err(|_| FAILED)
     })
+}
+
+/// Whether an operation could begin with these parameters, with the right key.
+pub fn check(request: &Request) -> Result<()> {
+    match &request.params {
+        Params::Cbc { iv } => block(iv).map(drop),
+        Params::Ctr { counter, length } => check_counter(counter, *length).map(drop),
+        Params::Gcm { iv, tag, .. } if request.name == Name::AesGcm => {
+            tag_size(*tag)?;
+            with_length!(iv, Size => {
+                let _: Option<Size> = None;
+                Ok(())
+            })
+        }
+        Params::Gcm { iv, tag, .. } => sealing::check(request.name, iv, *tag),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]

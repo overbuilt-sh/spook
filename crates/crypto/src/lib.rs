@@ -2,23 +2,31 @@
 //! come from AWS-LC, and from RustCrypto where that lacks something;
 //! this only puts them together as the specification asks. See `docs/decisions/0011-web-crypto.md`.
 //!
-//! <https://w3c.github.io/webcrypto/>
+//! <https://w3c.github.io/webcrypto/> and <https://wicg.github.io/webcrypto-modern-algos/>
 
 #[macro_use]
 mod algorithm;
 mod aes_modes;
 mod curves;
+mod hashes;
 mod jwk;
 mod key;
+mod lattices;
 mod rsa_keys;
 mod saved;
+mod sealing;
 mod secrets;
+mod support;
 
-pub use algorithm::{Curve, Hash, Name, Operation, Params, Request, Shape};
+pub use algorithm::{Argon2, Curve, Hash, Name, Operation, Params, Request, Shape};
+pub use hashes::{Digest, DigestName};
 pub use jwk::{Jwk, Member};
 use key::Material;
-pub use key::{Algorithm, Generated, Key, KeyData, KeyFormat, KeyKind, Usages, export, generate, import};
-use secrets::key_length;
+pub use key::{
+    Algorithm, Generated, Key, KeyData, KeyFormat, KeyKind, Usages, export, generate, import, public_of,
+};
+pub use secrets::key_length;
+pub use support::{can, can_import_shared, has_public_keys};
 
 /// Why something could not be done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +142,15 @@ pub fn sign(request: &Request, key: &Key, data: &[u8]) -> Result<Vec<u8>> {
         }
         (Material::Private { secret, .. }, Algorithm::Ed25519, _) => curves::sign_ed25519(secret, data),
         (Material::Secret(secret), Algorithm::Hmac { hash, .. }, _) => Ok(secrets::sign(*hash, secret, data)),
+        (
+            Material::Secret(secret),
+            Algorithm::Kmac { name, bits },
+            Params::Kmac { length, customization },
+        ) => Ok(hashes::kmac(*name == Name::Kmac256, secret, *bits, customization, *length, data)),
+        (Material::Private { secret, .. }, Algorithm::Named(name), Params::Context(context)) => {
+            support::check_context(context)?;
+            lattices::sign(*name, secret, context, data)
+        }
         _ => Err(WRONG_KEY),
     }
 }
@@ -156,6 +173,18 @@ pub fn verify(request: &Request, key: &Key, signature: &[u8], data: &[u8]) -> Re
         (Material::Secret(secret), Algorithm::Hmac { hash, .. }, _) => {
             Ok(secrets::verify(*hash, secret, signature, data))
         }
+        (
+            Material::Secret(secret),
+            Algorithm::Kmac { name, bits },
+            Params::Kmac { length, customization },
+        ) => {
+            let made = hashes::kmac(*name == Name::Kmac256, secret, *bits, customization, *length, data);
+            Ok(hashes::is_same(&made, signature))
+        }
+        (Material::Public(point), Algorithm::Named(name), Params::Context(context)) => {
+            support::check_context(context)?;
+            lattices::verify(*name, point, context, signature, data)
+        }
         _ => Err(WRONG_KEY),
     }
 }
@@ -171,6 +200,9 @@ pub fn derive(request: &Request, key: &Key, length: Option<u32>, for_key: bool) 
         }
         (Material::Secret(secret), Params::Pbkdf2 { hash, salt, iterations }) => {
             secrets::pbkdf2(*hash, secret, salt, *iterations, whole_bytes(length)?)
+        }
+        (Material::Secret(secret), Params::Argon2(asked)) => {
+            secrets::argon2(request.name, asked, secret, whole_bytes(length)?)
         }
         (_, Params::Public(other)) => {
             let shared = curves::agree(key, other)?;
@@ -194,6 +226,26 @@ pub fn derive(request: &Request, key: &Key, length: Option<u32>, for_key: bool) 
 pub fn derive_for(request: &Request, key: &Key, target: &Request) -> Result<Vec<u8>> {
     check(request, key, Usages::DERIVE_KEY)?;
     derive(request, key, key_length(target)?, true)
+}
+
+/// A new secret of 32 bytes, and what the owner of the key needs to get the same.
+/// `for_key` tells whether it is to become another key.
+/// <https://wicg.github.io/webcrypto-modern-algos/#SubtleCrypto-method-encapsulateBits>
+pub fn encapsulate(request: &Request, key: &Key, for_key: bool) -> Result<(Vec<u8>, Vec<u8>)> {
+    check(request, key, if for_key { Usages::ENCAPSULATE_KEY } else { Usages::ENCAPSULATE_BITS })?;
+    match &key.material {
+        Material::Public(point) => lattices::encapsulate(request.name, point),
+        _ => Err(WRONG_KEY),
+    }
+}
+
+/// <https://wicg.github.io/webcrypto-modern-algos/#SubtleCrypto-method-decapsulateBits>
+pub fn decapsulate(request: &Request, key: &Key, sent: &[u8], for_key: bool) -> Result<Vec<u8>> {
+    check(request, key, if for_key { Usages::DECAPSULATE_KEY } else { Usages::DECAPSULATE_BITS })?;
+    match &key.material {
+        Material::Private { secret, .. } => lattices::decapsulate(request.name, secret, sent),
+        _ => Err(WRONG_KEY),
+    }
 }
 
 fn whole_bytes(length: Option<u32>) -> Result<usize> {

@@ -1,8 +1,11 @@
-//! What is made from secrets alone: HMAC, HKDF and PBKDF2.
+//! What is made from secrets alone: HMAC, HKDF, PBKDF2 and Argon2.
 
-use crate::{Hash, Name, Params, Request, Result, WRONG_PARAMS, operation};
+use crate::key::kmac_bits;
+use crate::{Argon2, Hash, Name, Params, Request, Result, WRONG_PARAMS, operation};
+use argon2::{AssociatedData, ParamsBuilder, Version};
 use aws_lc_rs::{hkdf, hmac, pbkdf2};
 use std::num::NonZeroU32;
+use std::sync::{Mutex, PoisonError};
 
 fn code(hash: Hash) -> hmac::Algorithm {
     match hash {
@@ -63,6 +66,50 @@ pub fn pbkdf2(hash: Hash, secret: &[u8], salt: &[u8], iterations: u32, length: u
     Ok(out)
 }
 
+/// Pages must not take all memory of the system. This is what the standard
+/// recommends first: <https://www.rfc-editor.org/rfc/rfc9106#section-4>
+const MAX_MEMORY: u32 = 1 << 21;
+
+/// `length` is in bytes.
+fn argon2_params(asked: &Argon2, length: usize) -> Result<argon2::Params> {
+    if asked.version.is_some_and(|version| version != 0x13) {
+        return Err(operation("Argon2 has no such version"));
+    }
+    if asked.memory > MAX_MEMORY {
+        return Err(operation("This is more memory than pages may use"));
+    }
+    let wrong = |_| operation("Argon2 cannot use these parameters");
+    if asked.nonce.len() < argon2::MIN_SALT_LEN {
+        return Err(operation("The nonce must have at least 8 bytes"));
+    }
+    let data = AssociatedData::new(&asked.data).map_err(wrong)?;
+    let mut builder = ParamsBuilder::new();
+    builder.m_cost(asked.memory).t_cost(asked.passes).p_cost(asked.parallelism);
+    builder.output_len(length).data(data).build().map_err(wrong)
+}
+
+pub fn check_argon2(asked: &Argon2, length: usize) -> Result<()> {
+    argon2_params(asked, length).map(drop)
+}
+
+pub fn argon2(name: Name, asked: &Argon2, secret: &[u8], length: usize) -> Result<Vec<u8>> {
+    let params = argon2_params(asked, length)?;
+    let kind = match name {
+        Name::Argon2d => argon2::Algorithm::Argon2d,
+        Name::Argon2i => argon2::Algorithm::Argon2i,
+        Name::Argon2id => argon2::Algorithm::Argon2id,
+        _ => return Err(WRONG_PARAMS),
+    };
+    // Nor may many at once.
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let failed = |_| operation("Argon2 failed");
+    let hasher = argon2::Argon2::new_with_secret(&asked.secret, kind, Version::V0x13, params);
+    let mut out = vec![0; length];
+    hasher.map_err(failed)?.hash_password_into(secret, &asked.nonce, &mut out).map_err(failed)?;
+    Ok(out)
+}
+
 /// How many bits a derived key of this kind takes. `None` for as many as there
 /// are: <https://w3c.github.io/webcrypto/#dfn-get-key-length>
 pub fn key_length(request: &Request) -> Result<Option<u32>> {
@@ -73,7 +120,9 @@ pub fn key_length(request: &Request) -> Result<Option<u32>> {
             Err(crate::Fault { name: "TypeError", message: "The key would have no bits" })
         }
         (_, Params::Hmac { hash, length }) => Ok(Some(length.unwrap_or(hash.block_bits()))),
-        (Name::Hkdf | Name::Pbkdf2, _) => Ok(None),
+        (name, Params::KmacKey(length)) => Ok(Some(kmac_bits(name, *length))),
+        (Name::ChaCha20, _) => Ok(Some(256)),
+        (name, _) if name.is_deriving() => Ok(None),
         _ => Err(WRONG_PARAMS),
     }
 }

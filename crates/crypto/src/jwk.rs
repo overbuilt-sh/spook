@@ -25,6 +25,10 @@ pub struct Jwk {
     pub dq: Option<String>,
     pub qi: Option<String>,
     pub k: Option<String>,
+    /// `pub`, of the algorithms that need only one text for each key.
+    pub public: Option<String>,
+    /// `priv`.
+    pub private: Option<String>,
     /// Whether there is `oth`.
     pub has_other_primes: bool,
 }
@@ -46,8 +50,8 @@ pub enum Member {
 
 impl Jwk {
     /// The names of members with text, in alphabetical order.
-    const TEXTS: [&'static str; 15] =
-        ["alg", "crv", "d", "dp", "dq", "e", "k", "kty", "n", "p", "q", "qi", "use", "x", "y"];
+    pub const TEXTS: [&'static str; 17] =
+        ["alg", "crv", "d", "dp", "dq", "e", "k", "kty", "n", "p", "priv", "pub", "q", "qi", "use", "x", "y"];
 
     /// A member with text.
     pub fn text(&mut self, name: &str) -> Option<&mut Option<String>> {
@@ -62,6 +66,8 @@ impl Jwk {
             "kty" => &mut self.kty,
             "n" => &mut self.n,
             "p" => &mut self.p,
+            "priv" => &mut self.private,
+            "pub" => &mut self.public,
             "q" => &mut self.q,
             "qi" => &mut self.qi,
             "use" => &mut self.purpose,

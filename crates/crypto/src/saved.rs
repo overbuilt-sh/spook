@@ -15,6 +15,7 @@ impl Key {
         let (hash, detail) = match &self.algorithm {
             Algorithm::Rsa { hash, .. } => (Some(*hash), 0),
             Algorithm::Hmac { hash, bits } => (Some(*hash), *bits),
+            Algorithm::Kmac { bits, .. } => (None, *bits),
             Algorithm::Ec { curve, .. } => (None, Curve::ALL.iter().position(|known| known == curve)? as u32),
             _ => (None, 0),
         };
@@ -29,6 +30,8 @@ impl Key {
         bytes.extend(detail.to_le_bytes());
         match &self.material {
             Material::Secret(secret) => bytes.extend(secret.iter()),
+            Material::Public(point) if name.is_modern() => bytes.extend(point),
+            Material::Private { secret, .. } if name.is_modern() => bytes.extend(secret.iter()),
             _ => {
                 let format = if self.kind == KeyKind::Public { KeyFormat::Spki } else { KeyFormat::Pkcs8 };
                 match export(format, &Self { is_extractable: true, ..self.clone() }).ok()? {
@@ -50,14 +53,17 @@ impl Key {
         let hash = *Hash::ALL.get(usize::from(*hash))?;
         let params = match name {
             Name::Hmac => Params::Hmac { hash, length: Some(detail) },
+            Name::Kmac128 | Name::Kmac256 => Params::KmacKey(Some(detail)),
             Name::RsaPkcs1 | Name::RsaPss | Name::RsaOaep => Params::Hash(hash),
             Name::Ecdsa | Name::Ecdh => Params::Curve(Curve::ALL.get(detail as usize)?.name().to_owned()),
             _ => Params::Plain,
         };
         let format = match *kind {
+            0 if name.is_modern() => KeyFormat::RawPublic,
+            1 if name.is_modern() => KeyFormat::RawSeed,
             0 => KeyFormat::Spki,
             1 => KeyFormat::Pkcs8,
-            _ => KeyFormat::Raw,
+            _ => KeyFormat::RawSecret,
         };
         let content = KeyData::Bytes(content.to_vec());
         import(

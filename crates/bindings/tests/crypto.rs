@@ -111,3 +111,49 @@ fn hidden_keys_stay_hidden() {
     );
     assert_eq!(log, "0\nfalse 4 false true\nfalse 4 false true\nfalse 4 false true");
 }
+
+#[test]
+fn newer_algorithms() {
+    let mut page = Page::new("", &[]);
+    let log = run(
+        &mut page,
+        "const kem = 'ML-KEM-768', aes = { name: 'AES-GCM', length: 256 };
+         const pair = await subtle.generateKey(kem, false, ['encapsulateKey', 'decapsulateKey']);
+         const { sharedKey, ciphertext } = await subtle.encapsulateKey(kem, pair.publicKey, aes, true, ['encrypt']);
+         const again = await subtle.decapsulateKey(kem, pair.privateKey, ciphertext, aes, true, ['decrypt']);
+         console.log(hex(await subtle.exportKey('raw', sharedKey)) === hex(await subtle.exportKey('raw-secret', again)),
+             ciphertext.byteLength, again.usages, await fails(subtle.exportKey('raw-seed', pair.privateKey)));
+         const copy = structuredClone(pair.privateKey), found = await subtle.getPublicKey(copy, ['encapsulateBits']);
+         console.log(copy.extractable, found.type, Object.keys(await subtle.exportKey('jwk', found)).join());
+         console.log(hex(await subtle.digest({ name: 'cSHAKE128', outputLength: 32 }, text(''))),
+             await fails(subtle.digest('cSHAKE128', text(''))), await fails(subtle.importKey('raw', new Uint8Array(32), 'KMAC256', true, ['sign'])));
+         const argon = await subtle.importKey('raw-secret', text('password'), 'Argon2id', false, ['deriveKey']);
+         const how = { name: 'Argon2id', nonce: new Uint8Array(16), parallelism: 1, memory: 64, passes: 1 };
+         const made = await subtle.deriveKey(how, argon, 'ChaCha20-Poly1305', true, ['encrypt']);
+         console.log(JSON.stringify(made.algorithm), (await subtle.exportKey('jwk', made)).alg);",
+    );
+    assert_eq!(
+        log,
+        "true 1088 [\"decrypt\"] InvalidAccessError\nfalse public alg,ext,key_ops,kty,pub\n\
+         7f9c2ba4 TypeError NotSupportedError\n{\"name\":\"ChaCha20-Poly1305\"} C20P"
+    );
+}
+
+#[test]
+fn pages_can_ask_what_works() {
+    let mut page = Page::new("", &[]);
+    let log = run(
+        &mut page,
+        "const can = (...all) => SubtleCrypto.supports(...all) ? 1 : 0, hkdf = more =>
+             ({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array, info: new Uint8Array, ...more });
+         console.log(can('digest', 'SHA3-512'), can('digest', 'cSHAKE128'), can('digest', { name: 'KT128', outputLength: 256 }),
+             can('digest', { name: 'SHA-256', future: 1 }), can('fly', 'HMAC'), can('sign', 'HMAC'));
+         console.log(can('deriveKey', hkdf(), { name: 'HMAC', hash: 'SHA-256' }), can('deriveBits', hkdf(), 256),
+             can('deriveBits', hkdf()), can('deriveBits', hkdf({ hash: { name: 'SHA-256', future: 1 } }), 256));
+         console.log(can('wrapKey', 'AES-KW', 'HKDF'), can('unwrapKey', 'AES-KW', 'ML-DSA-44'),
+             can('decapsulateKey', 'ML-KEM-512', 'AES-GCM'), can('decapsulateKey', 'ML-KEM-512', 'Ed25519'),
+             can('getPublicKey', 'ECDSA'), can('getPublicKey', 'HMAC'));
+         console.log(can('sign', { get name() { throw new Error } }), can('encrypt', { name: 'AES-GCM', iv: new Uint8Array(12), tagLength: 8 }));",
+    );
+    assert_eq!(log, "1 0 1 0 0 1\n1 1 0 0\n0 1 1 0 1 0\n0 0");
+}

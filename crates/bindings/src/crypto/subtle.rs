@@ -2,9 +2,10 @@
 
 use super::key::CryptoKey;
 use super::request;
+use super::supports::supports;
 use crate::html::structured_clone::new_buffer;
 use crate::jobs;
-use crate::webidl::Member::Async;
+use crate::webidl::Member::{Async, Static};
 use crate::webidl::{Cx, Interface, interface};
 use spook_crypto::{self as crypto, Fault, Generated, Jwk, Key, KeyData, KeyFormat, Operation};
 use spook_js::{Error, JsResult, Value};
@@ -80,9 +81,9 @@ fn verify(cx: &mut Cx) -> JsResult {
 fn digest(cx: &mut Cx) -> JsResult {
     let data = cx.arg(1);
     request::check_bytes(cx, data)?;
-    let hash = request::hash(cx, cx.arg(0))?;
+    let asked = request::digest(cx, cx.arg(0))?;
     let data = request::bytes(cx, data)?;
-    promise(cx, move || Ok(crypto::digest(hash, &data)), new_buffer)
+    promise(cx, move || asked.make(&data), new_buffer)
 }
 
 fn generate(cx: &mut Cx) -> JsResult {
@@ -118,7 +119,7 @@ fn derive_key(cx: &mut Cx) -> JsResult {
     let length = request::normalize(cx, cx.arg(2), Operation::KeyLength)?;
     let work = move || {
         let bits = crypto::derive_for(&asked, &key, &length)?;
-        crypto::import(KeyFormat::Raw, &KeyData::Bytes(bits), &import, is_extractable, usages)
+        crypto::import(KeyFormat::RawSecret, &KeyData::Bytes(bits), &import, is_extractable, usages)
     };
     promise(cx, work, key_object)
 }
@@ -213,6 +214,69 @@ fn unwrap(cx: &mut Cx) -> JsResult {
     promise(cx, work, key_object)
 }
 
+/// `EncapsulatedKey` or `EncapsulatedBits`
+fn encapsulated(cx: &mut Cx, key: Value, sent: Vec<u8>) -> JsResult {
+    let (object, sent) = (cx.vm.new_object(), new_buffer(cx, sent)?);
+    cx.put(object, "ciphertext", sent);
+    cx.put(object, "sharedKey", key);
+    Ok(object.into())
+}
+
+fn encapsulate_bits(cx: &mut Cx) -> JsResult {
+    let key = key(cx, 1)?;
+    let asked = request::normalize(cx, cx.arg(0), Operation::Encapsulate)?;
+    promise(
+        cx,
+        move || crypto::encapsulate(&asked, &key, false),
+        |cx, (secret, sent)| {
+            let secret = new_buffer(cx, secret)?;
+            encapsulated(cx, secret, sent)
+        },
+    )
+}
+
+fn encapsulate_key(cx: &mut Cx) -> JsResult {
+    let (key, is_extractable, usages) = (key(cx, 1)?, cx.bool(3), request::usages(cx, 4)?);
+    let asked = request::normalize(cx, cx.arg(0), Operation::Encapsulate)?;
+    let import = request::normalize(cx, cx.arg(2), Operation::Import)?;
+    let work = move || {
+        let (secret, sent) = crypto::encapsulate(&asked, &key, true)?;
+        let secret = KeyData::Bytes(secret);
+        Ok((crypto::import(KeyFormat::RawSecret, &secret, &import, is_extractable, usages)?, sent))
+    };
+    promise(cx, work, |cx, (key, sent)| {
+        let key = key_object(cx, key)?;
+        encapsulated(cx, key, sent)
+    })
+}
+
+fn decapsulate_bits(cx: &mut Cx) -> JsResult {
+    let (key, sent) = (key(cx, 1)?, cx.arg(2));
+    request::check_bytes(cx, sent)?;
+    let asked = request::normalize(cx, cx.arg(0), Operation::Decapsulate)?;
+    let sent = request::bytes(cx, sent)?;
+    promise(cx, move || crypto::decapsulate(&asked, &key, &sent, false), new_buffer)
+}
+
+fn decapsulate_key(cx: &mut Cx) -> JsResult {
+    let (key, sent) = (key(cx, 1)?, cx.arg(2));
+    request::check_bytes(cx, sent)?;
+    let (is_extractable, usages) = (cx.bool(4), request::usages(cx, 5)?);
+    let asked = request::normalize(cx, cx.arg(0), Operation::Decapsulate)?;
+    let import = request::normalize(cx, cx.arg(3), Operation::Import)?;
+    let sent = request::bytes(cx, sent)?;
+    let work = move || {
+        let secret = KeyData::Bytes(crypto::decapsulate(&asked, &key, &sent, true)?);
+        crypto::import(KeyFormat::RawSecret, &secret, &import, is_extractable, usages)
+    };
+    promise(cx, work, key_object)
+}
+
+fn public_key(cx: &mut Cx) -> JsResult {
+    let (key, usages) = (key(cx, 0)?, request::usages(cx, 1)?);
+    promise(cx, move || crypto::public_of(&key, usages), key_object)
+}
+
 pub const SUBTLE_CRYPTO: Interface = interface("SubtleCrypto").everywhere().secure().members(&[
     Async("encrypt", 3, |cx| apply(cx, Operation::Encrypt, crypto::encrypt)),
     Async("decrypt", 3, |cx| apply(cx, Operation::Decrypt, crypto::decrypt)),
@@ -226,4 +290,10 @@ pub const SUBTLE_CRYPTO: Interface = interface("SubtleCrypto").everywhere().secu
     Async("exportKey", 2, export),
     Async("wrapKey", 4, wrap),
     Async("unwrapKey", 7, unwrap),
+    Async("encapsulateKey", 5, encapsulate_key),
+    Async("encapsulateBits", 2, encapsulate_bits),
+    Async("decapsulateKey", 6, decapsulate_key),
+    Async("decapsulateBits", 3, decapsulate_bits),
+    Async("getPublicKey", 2, public_key),
+    Static("supports", 2, supports),
 ]);

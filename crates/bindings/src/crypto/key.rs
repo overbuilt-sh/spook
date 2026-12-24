@@ -24,6 +24,7 @@ fn algorithm(cx: &mut Cx) -> JsResult {
     cx.put(object, "name", name);
     match &key.0.algorithm {
         Algorithm::Aes { bits, .. } => cx.put(object, "length", u32::from(*bits).into()),
+        Algorithm::Kmac { bits, .. } => cx.put(object, "length", (*bits).into()),
         Algorithm::Hmac { hash, bits } => {
             let hash = hash_object(cx, *hash)?;
             cx.put(object, "hash", hash);
@@ -42,7 +43,7 @@ fn algorithm(cx: &mut Cx) -> JsResult {
             let curve = cx.vm.new_string(curve.name());
             cx.put(object, "namedCurve", curve);
         }
-        Algorithm::Derive(_) | Algorithm::Ed25519 | Algorithm::X25519 => {}
+        Algorithm::Derive(_) | Algorithm::Named(_) | Algorithm::Ed25519 | Algorithm::X25519 => {}
     }
     Ok(object.into())
 }

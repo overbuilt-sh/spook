@@ -12,12 +12,17 @@ of it. Another library only does what it cannot:
 
 | Algorithm | AWS-LC | Something else |
 |---|---|---|
-| SHA-1, SHA-2, HMAC, HKDF, PBKDF2 | all | |
+| SHA-1, SHA-2, SHA-3, HMAC, HKDF, PBKDF2 | all | |
 | AES-CBC, AES-CTR | all | |
 | ECDSA, ECDH, Ed25519, X25519 | all | |
+| ChaCha20-Poly1305, ML-DSA | all | |
 | AES-GCM | initial vectors of 12 bytes, which nearly everyone uses | `aes-gcm` for other lengths |
 | AES-KW | keys of 128 and 256 bits | `aes-kw` for 192 bits |
 | RSA | keys of 2048 to 8192 bits | `rsa` for shorter keys, exponents above 33 bits, signatures of SHA-1, and to make keys of unusual lengths or with the exponent 3 |
+| ML-KEM | all but making keys | `ml-kem` to make both keys from a seed, which `aws-lc-rs` does not offer |
+| AES-OCB | | `ocb3` |
+| Argon2 | | `argon2` |
+| cSHAKE, TurboSHAKE, KT128, KT256 | | `cshake`, `keccak` with `sponge-cursor`, `k12` |
 
 What is known about the others:
 
@@ -25,6 +30,10 @@ What is known about the others:
 - `aes-kw` names no audit. It is a short loop around `aes`.
 - `rsa` was audited in 2019, but says itself that much has changed since. Before version 0.10 it was open to timing
   attacks (RUSTSEC-2023-0071). We use 0.10, which fixed that, and blind every operation with a private key.
+
+- `ml-kem`, `ocb3`, `argon2` and the hashes were not audited, as far as they say. They are of the same authors as the
+  others, and tests compare them with the vectors of the standards. `ml-kem` only turns seeds into keys. What is
+  encapsulated is made and opened by AWS-LC.
 
 We do without `p256`, `p384`, `p521` and `ecdsa`, which say that they were never audited, and without the dalek crates,
 as AWS-LC has their curves too. One of them only checks our tests.
@@ -50,6 +59,13 @@ These are made of whole operations of the libraries:
 - Signatures of Ed25519 with points of small order are refused, as the specification asks, by comparing with the list of
   all of them.
 
+- KMAC is cSHAKE of the key, the text and lengths, as NIST defines it.
+- TurboSHAKE is the permutation of `keccak` with the padding of its RFC. The crate for it wants to know a parameter when
+  it is compiled that pages can choose.
+- ML-KEM together with a curve is what the draft
+  [Concrete Hybrid PQ/T KEMs](https://datatracker.ietf.org/doc/draft-irtf-cfrg-concrete-hybrid-kems/) says: both secrets,
+  what was sent for the curve, its public key and a label in one SHA3-256. The draft can still change.
+
 ## Keys that scripts may not extract
 
 - They stay in Rust. Scripts hold an object that refers to them, and errors have fixed messages.
@@ -64,7 +80,7 @@ These are made of whole operations of the libraries:
 ## How it is made
 
 - `crates/crypto` knows nothing of JavaScript. It has the parameters, the rules for keys and uses, and the formats:
-  raw, SPKI, PKCS#8 and JWK.
+  raw ones, SPKI, PKCS#8 and JWK.
 - Everything runs on up to four threads of the page or worker that asked. Making an RSA key or stretching a
   password takes long, and must hold up neither the page nor other pages.
 
@@ -73,4 +89,11 @@ These are made of whole operations of the libraries:
 - Initial vectors for AES-GCM can have 1 to 16, 20, 24, 32, 64 or 128 bytes. `aes-gcm` needs to know the length when it
   is compiled.
 - RSA keys have 1024 to 8192 bits. New ones have the exponent 3 or 65537.
-- Ed448, X448 and the newer algorithms, such as ML-KEM, are missing.
+- Those of AES-OCB can have 6 to 15 bytes. Its standard allows shorter ones, but `ocb3` refuses them because of
+  [an attack](https://eprint.iacr.org/2023/326).
+- Argon2 can use 2 GiB of memory, and only one key is made at a time, so that no page can take all there is. Its nonce
+  needs at least 8 bytes, and associated data can have at most 32.
+- Private keys of ML-DSA and ML-KEM need their seed. Files that only have the long form are refused, as the specification
+  asks.
+- SHA-3 is only for `digest`, not for other algorithms that take a hash.
+- Ed448 and X448 are missing, as their crates are not finished, and so is SLH-DSA.

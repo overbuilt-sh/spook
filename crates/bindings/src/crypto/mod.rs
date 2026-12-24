@@ -3,6 +3,7 @@
 mod key;
 mod request;
 mod subtle;
+mod supports;
 
 pub use key::{CRYPTO_KEY, CryptoKey};
 pub use subtle::SUBTLE_CRYPTO;

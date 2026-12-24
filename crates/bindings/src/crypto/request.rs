@@ -2,7 +2,8 @@
 
 use super::CryptoKey;
 use crate::webidl::Cx;
-use spook_crypto::{Hash, Jwk, KeyFormat, Name, Operation, Params, Request, Shape, Usages};
+use spook_crypto::{Argon2, Digest, DigestName, Hash, Jwk, KeyFormat, Name, Operation};
+use spook_crypto::{Params, Request, Shape, Usages};
 use spook_js::{JsResult, ObjectId, Value};
 
 /// A required member of a dictionary.
@@ -53,6 +54,22 @@ fn required_bytes(cx: &mut Cx, object: Option<ObjectId>, name: &str) -> JsResult
     bytes(cx, value)
 }
 
+fn optional_bytes(cx: &mut Cx, object: Option<ObjectId>, name: &str) -> JsResult<Vec<u8>> {
+    let value = cx.member(object, name)?;
+    Ok(value.map(|value| bytes(cx, value)).transpose()?.unwrap_or_default())
+}
+
+fn required_whole(cx: &mut Cx, object: Option<ObjectId>, name: &str) -> JsResult<u32> {
+    let value = required(cx, object, name)?;
+    whole(cx, value, LONG)
+}
+
+/// `[EnforceRange] octet`
+fn optional_byte(cx: &mut Cx, object: Option<ObjectId>, name: &str) -> JsResult<Option<u8>> {
+    let value = cx.member(object, name)?;
+    Ok(value.map(|value| whole(cx, value, 255)).transpose()?.map(|number| number as u8))
+}
+
 /// The name in an `AlgorithmIdentifier`, and the dictionary if it is one.
 fn identify(cx: &mut Cx, value: Value) -> JsResult<(String, Option<ObjectId>)> {
     if let Value::Object(object) = value {
@@ -66,13 +83,29 @@ fn unknown<T>(cx: &mut Cx) -> JsResult<T> {
     cx.throw("NotSupportedError", "This algorithm is not known for this operation")
 }
 
-/// The algorithm of a digest.
+/// The hash that another algorithm uses.
 pub fn hash(cx: &mut Cx, value: Value) -> JsResult<Hash> {
     let (name, _) = identify(cx, value)?;
     match Hash::from_name(&name) {
         Some(hash) => Ok(hash),
         None => unknown(cx),
     }
+}
+
+/// The same for making a digest, which can have parameters of its own.
+pub fn digest(cx: &mut Cx, value: Value) -> JsResult<Digest> {
+    let (name, from) = identify(cx, value)?;
+    let Some(name) = DigestName::from_name(&name) else { return unknown(cx) };
+    let mut digest = Digest::plain(name);
+    for member in name.members() {
+        match *member {
+            "customization" => digest.customization = optional_bytes(cx, from, member)?,
+            "functionName" => digest.function = optional_bytes(cx, from, member)?,
+            "domainSeparation" => digest.separation = optional_byte(cx, from, member)?,
+            _ => digest.length = required_whole(cx, from, member)?,
+        }
+    }
+    Ok(digest)
 }
 
 /// <https://w3c.github.io/webcrypto/#dfn-normalize-an-algorithm>
@@ -90,8 +123,7 @@ pub fn normalize(cx: &mut Cx, value: Value, operation: Operation) -> JsResult<Re
         Shape::Hash => Params::Hash(hash_of(cx)?),
         Shape::RsaGenerate => {
             let hash = hash_of(cx)?;
-            let bits = required(cx, from, "modulusLength")?;
-            let bits = whole(cx, bits, LONG)?;
+            let bits = required_whole(cx, from, "modulusLength")?;
             let exponent = required(cx, from, "publicExponent")?;
             let is_array = exponent
                 .as_object()
@@ -121,24 +153,12 @@ pub fn normalize(cx: &mut Cx, value: Value, operation: Operation) -> JsResult<Re
         }
         Shape::Cbc => Params::Cbc { iv: required_bytes(cx, from, "iv")? },
         Shape::Gcm => {
-            let data = cx.member(from, "additionalData")?;
-            let data = data.map(|data| bytes(cx, data)).transpose()?.unwrap_or_default();
+            let data = optional_bytes(cx, from, "additionalData")?;
             let iv = required_bytes(cx, from, "iv")?;
-            let tag = cx.member(from, "tagLength")?;
-            Params::Gcm {
-                iv,
-                data,
-                tag: tag.map(|tag| whole(cx, tag, 255)).transpose()?.map(|tag| tag as u8),
-            }
+            Params::Gcm { iv, data, tag: optional_byte(cx, from, "tagLength")? }
         }
-        Shape::Oaep => {
-            let label = cx.member(from, "label")?;
-            Params::Oaep { label: label.map(|label| bytes(cx, label)).transpose()?.unwrap_or_default() }
-        }
-        Shape::Pss => {
-            let salt = required(cx, from, "saltLength")?;
-            Params::Pss { salt: whole(cx, salt, LONG)? }
-        }
+        Shape::Oaep => Params::Oaep { label: optional_bytes(cx, from, "label")? },
+        Shape::Pss => Params::Pss { salt: required_whole(cx, from, "saltLength")? },
         Shape::Public => {
             let public = required(cx, from, "public")?;
             match cx.state_of::<CryptoKey>(public) {
@@ -152,10 +172,27 @@ pub fn normalize(cx: &mut Cx, value: Value, operation: Operation) -> JsResult<Re
         }
         Shape::Pbkdf2 => {
             let hash = hash_of(cx)?;
-            let iterations = required(cx, from, "iterations")?;
-            let iterations = whole(cx, iterations, LONG)?;
+            let iterations = required_whole(cx, from, "iterations")?;
             Params::Pbkdf2 { hash, salt: required_bytes(cx, from, "salt")?, iterations }
         }
+        Shape::Context => Params::Context(optional_bytes(cx, from, "context")?),
+        Shape::KmacKey => {
+            let length = cx.member(from, "length")?;
+            Params::KmacKey(length.map(|length| whole(cx, length, LONG)).transpose()?)
+        }
+        Shape::Kmac => {
+            let customization = optional_bytes(cx, from, "customization")?;
+            Params::Kmac { length: required_whole(cx, from, "outputLength")?, customization }
+        }
+        Shape::Argon2 => Params::Argon2(Argon2 {
+            data: optional_bytes(cx, from, "associatedData")?,
+            memory: required_whole(cx, from, "memory")?,
+            nonce: required_bytes(cx, from, "nonce")?,
+            parallelism: required_whole(cx, from, "parallelism")?,
+            passes: required_whole(cx, from, "passes")?,
+            secret: optional_bytes(cx, from, "secretValue")?,
+            version: optional_byte(cx, from, "version")?,
+        }),
     };
     Ok(Request { name, params })
 }
@@ -163,6 +200,10 @@ pub fn normalize(cx: &mut Cx, value: Value, operation: Operation) -> JsResult<Re
 pub fn format(cx: &mut Cx, index: usize) -> JsResult<KeyFormat> {
     match cx.string(index)?.as_str() {
         "raw" => Ok(KeyFormat::Raw),
+        "raw-public" => Ok(KeyFormat::RawPublic),
+        "raw-private" => Ok(KeyFormat::RawPrivate),
+        "raw-seed" => Ok(KeyFormat::RawSeed),
+        "raw-secret" => Ok(KeyFormat::RawSecret),
         "spki" => Ok(KeyFormat::Spki),
         "pkcs8" => Ok(KeyFormat::Pkcs8),
         "jwk" => Ok(KeyFormat::Jwk),
@@ -191,9 +232,9 @@ pub fn usages(cx: &mut Cx, index: usize) -> JsResult<Usages> {
 
 /// <https://w3c.github.io/webcrypto/#dfn-JsonWebKey>
 pub fn jwk(cx: &mut Cx, object: ObjectId) -> JsResult<Jwk> {
-    const NAMES: [&str; 18] = [
-        "alg", "crv", "d", "dp", "dq", "e", "ext", "k", "key_ops", "kty", "n", "oth", "p", "q", "qi", "use",
-        "x", "y",
+    const NAMES: [&str; 20] = [
+        "alg", "crv", "d", "dp", "dq", "e", "ext", "k", "key_ops", "kty", "n", "oth", "p", "priv", "pub",
+        "q", "qi", "use", "x", "y",
     ];
     let mut jwk = Jwk::default();
     for name in NAMES {
