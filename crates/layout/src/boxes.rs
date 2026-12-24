@@ -20,6 +20,7 @@ use spook_css::{
     Color, ComputedStyle, CounterStyles, Display, Edges, Float, LengthPercentage, Overflow, Parts, Position,
     Size, StyleMap, TextAlign, UnicodeBidi, WhiteSpace, WritingMode,
 };
+use spook_dom::moments::ICON;
 use spook_dom::{Document, Element, Namespace, NodeId};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -382,6 +383,19 @@ impl Builder<'_> {
         Some(Item::Inline(InlineItem::Text { text, node: Some(id), style, origin: None }))
     }
 
+    /// Room for the sign that opens the picker of a date or time, which is drawn at
+    /// the end of the control.
+    #[inline(never)]
+    fn picker_icon(&self, id: NodeId, style: &ComputedStyle) -> Option<Item> {
+        self.document.element(id).filter(|element| element.is_dated())?;
+        let mut room = ComputedStyle::inheriting(style);
+        room.display = Display::InlineBlock;
+        // Some space between them, too.
+        room.width = Size::Fixed(LengthPercentage::Px((ICON + 6.0) * style.scale));
+        let node = BoxNode::new(None, room.into(), BoxContent::Blocks(Vec::new()));
+        Some(Item::Inline(InlineItem::Atomic(node.into())))
+    }
+
     /// The button in a control for files.
     #[inline(never)]
     fn file_button(&self, id: NodeId, style: &ComputedStyle) -> Option<Item> {
@@ -512,6 +526,7 @@ impl Builder<'_> {
         } else if let (Source::Element(_), Some(text)) = (source, self.stand_in(id, style)) {
             items.extend(self.file_button(id, style));
             items.push(text);
+            items.extend(self.picker_icon(id, style));
             flex = false;
         } else if !style.skips_content() {
             let around = (self.collapses, self.rtl);

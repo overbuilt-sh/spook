@@ -19,6 +19,7 @@ pub mod pattern;
 pub mod plural;
 pub mod relative;
 pub mod segment;
+pub mod written;
 pub mod zone;
 pub mod zone_name;
 pub mod zone_rules;

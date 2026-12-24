@@ -1,3 +1,4 @@
+use crate::moments::{Draft, Unit};
 use std::sync::Arc;
 
 /// A generational handle to a node in one [`Document`](crate::Document).
@@ -158,6 +159,10 @@ pub struct Extra {
     /// Whether a checkbox or radio button is checked, or an option selected,
     /// once that was changed.
     pub checked: Option<bool>,
+    /// What there is of a date or time, as long as that is no value.
+    pub draft: Option<Box<Draft>>,
+    /// The field of a control for a date or time that the user is in.
+    pub unit: Option<Unit>,
     pub indeterminate: bool,
     /// The names of the files that were chosen.
     pub files: Box<[String]>,
@@ -362,6 +367,11 @@ impl Element {
                         | "image"
                         | "reset"
                         | "button"
+                        | "date"
+                        | "month"
+                        | "week"
+                        | "time"
+                        | "datetime-local"
                 ))
     }
 

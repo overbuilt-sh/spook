@@ -7,6 +7,7 @@ use crate::html::files::FileRequest;
 use crate::html::geolocation::{NoPlace, Seeker};
 use crate::html::notifications::Notice;
 use crate::html::permission_status::{Permission, Permit, TellPermit};
+use crate::html::pickers::PickerRequest;
 use crate::html::storage::{SessionAreas, StorageArea};
 use crate::html::tabs::Tab;
 use crate::post::Post;
@@ -563,6 +564,9 @@ pub trait Embedder {
 
     /// Shows the options of a `<select>`.
     fn show_choices(&self, _: ChoiceRequest) {}
+
+    /// Has the user choose a date, a time or a color for a control.
+    fn show_picker(&self, _: PickerRequest) {}
 
     /// Has the user choose files for a control.
     fn choose_files(&self, _: FileRequest) {}

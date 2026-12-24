@@ -79,6 +79,7 @@ pub struct Page {
     wants_files: Option<(u64, NodeId)>,
     /// The same for its options.
     wants_choice: Option<(u64, NodeId)>,
+    wants_value: Option<(u64, NodeId)>,
 
     shown: Shown,
     /// What to draw until the new document has something to show.
@@ -298,6 +299,7 @@ impl Page {
             wants_icons: false,
             wants_files: None,
             wants_choice: None,
+            wants_value: None,
             shown: Shown::new(next_serial(), view, None, Coming::default()),
             previous: None,
             drawn: None,
@@ -1276,7 +1278,10 @@ impl Page {
     fn text_at(&self, x: f32, y: f32) -> Option<u32> {
         let (view, x, y) = self.shown.view.view_at(x, y);
         let node = view.hit(x, y)?;
-        view.document.borrow().element(node).filter(|element| element.is_text_control())?;
+        view.document
+            .borrow()
+            .element(node)
+            .filter(|element| element.is_text_control() || element.is_dated())?;
         view.text_offset(node, x, y)
     }
 

@@ -59,6 +59,9 @@ pub fn control_text(document: &Document, node: NodeId) -> Option<ControlText> {
         }
         return plain(text);
     }
+    if let Some((text, _)) = document.dated_text(node) {
+        return plain(text);
+    }
     // What is in these is for browsers that do not know them.
     if element.is_html("progress") || element.is_html("meter") {
         return plain(String::new());

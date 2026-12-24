@@ -1,10 +1,11 @@
 use crate::changes::{Journals, Seen};
 use crate::flat::Slots;
+use crate::moments::{self, Field, Formats};
 use crate::names::Names;
 use crate::{Animated, Attribute, DocumentKind, Element, Mode, Namespace, NodeData, NodeId};
 use std::cmp::Ordering;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 #[derive(Debug)]
 struct Node {
@@ -68,7 +69,12 @@ pub struct Document {
     /// The elements that were made since someone wanted to know.
     created: Option<Vec<NodeId>>,
     pub(crate) names: Mutex<Names>,
+    /// The user's language, and what makes the formats of it.
+    language: Option<(String, MakeFormats)>,
+    formats: OnceLock<Arc<Formats>>,
 }
+
+pub type MakeFormats = fn(&str) -> Arc<Formats>;
 
 impl Default for Document {
     fn default() -> Self {
@@ -96,6 +102,8 @@ impl Document {
             journals: Journals::default(),
             created: None,
             names: Mutex::default(),
+            language: None,
+            formats: OnceLock::new(),
         };
         document.root = document.create(NodeData::Document(DocumentKind::default()));
         document
@@ -130,6 +138,8 @@ impl Document {
             bases: self.bases.clone(),
             names: Mutex::new(self.names.lock().unwrap_or_else(PoisonError::into_inner).clone()),
             created: None,
+            language: self.language.clone(),
+            formats: self.formats.clone(),
             ..*self
         }
     }
@@ -674,6 +684,27 @@ impl Document {
             }
         }
         self.selected_options(select).contains(&option)
+    }
+
+    /// Has controls for dates and times show them as this language does. The
+    /// formats are only made once a control needs them.
+    pub fn set_language(&mut self, language: &str, make: MakeFormats) {
+        self.language = Some((language.to_owned(), make));
+        self.formats = OnceLock::new();
+    }
+
+    pub fn formats(&self) -> &Formats {
+        self.formats.get_or_init(|| match &self.language {
+            Some((language, make)) => make(language),
+            None => Arc::default(),
+        })
+    }
+
+    /// What a control for a date or time shows, and where its fields are in that.
+    pub fn dated_text(&self, id: NodeId) -> Option<(String, Vec<Field>)> {
+        let element = self.element(id).filter(|element| element.is_dated())?;
+        let draft = element.extra.as_ref().and_then(|extra| extra.draft.as_deref());
+        Some(moments::shown(element, &self.control_value(id), draft, self.formats()))
     }
 
     /// The text a form control holds:

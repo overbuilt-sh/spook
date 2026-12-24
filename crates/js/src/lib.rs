@@ -50,6 +50,7 @@ pub use heap::{Atom, Flags, Memory, ObjectId, PropertyKey, SharedBytes, SharedMe
 pub use host::{
     CodeFrom, CodeGuard, Hooks, HostClass, HostData, HostImport, HostModule, ModuleSource, NoHooks, Tracer,
 };
+pub use intl::written::{Piece, written};
 pub use string::{JsString, StringBuilder};
 pub use syntax::lexer::{is_id_continue, is_id_start};
 pub use value::Value;

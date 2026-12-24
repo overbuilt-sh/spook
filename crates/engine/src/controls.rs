@@ -172,6 +172,14 @@ fn selection(document: &Document, node: NodeId) -> Option<(String, usize, usize)
     Some((value, start, end))
 }
 
+/// What a control for a date or time shows, and the field that the user is in.
+fn field(document: &Document, node: NodeId) -> Option<(String, usize, usize)> {
+    let (text, fields) = document.dated_text(node)?;
+    let own = document.element(node)?.extra.as_ref().and_then(|extra| extra.unit);
+    let field = fields.iter().find(|(unit, _)| Some(*unit) == own).or(fields.first())?;
+    Some((text, field.1.start, field.1.end))
+}
+
 /// The byte of a text that a UTF-16 unit is at.
 fn byte(value: &str, offset: u32) -> usize {
     let mut left = offset as usize;
@@ -185,7 +193,7 @@ fn byte(value: &str, offset: u32) -> usize {
 
 pub fn editing(document: &Document, root: &Fragment, fonts: &Fonts) -> Option<Editing> {
     let node = document.interaction().focused?;
-    let (value, start, end) = selection(document, node)?;
+    let (value, start, end) = field(document, node).or_else(|| selection(document, node))?;
     let (fragment, ..) = geometry::locate(root, &Tree::default(), &around(document, node), node)?;
     let control = Control::new(document, fonts, fragment, node)?;
     let limit = control.text.len();
@@ -231,7 +239,7 @@ pub fn lines(document: &Document, fragment: &Fragment, fonts: &Fonts) -> Option<
 /// given from the corner of its border box.
 pub fn offset_at(document: &Document, fragment: &Fragment, fonts: &Fonts, [x, y]: [f32; 2]) -> Option<u32> {
     let node = fragment.node?;
-    let (value, _, end) = selection(document, node)?;
+    let (value, _, end) = field(document, node).or_else(|| selection(document, node))?;
     let control = Control::new(document, fonts, fragment, node)?;
     let is_focused = document.interaction().focused == Some(node);
     let shift = if is_focused { control.shift(shown_offset(document, node, &value, end)) } else { [0.0; 2] };

@@ -582,7 +582,7 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
         || is_one(&["button", "input", "select", "textarea", "optgroup", "option", "fieldset"]);
     let is_button = |kind: &str| is_one(&["input"]) && element.input_type() == kind;
     let is_read_write = || {
-        if element.is_text_control() {
+        if element.is_text_control() || element.is_dated() {
             return element.attr("readonly").is_none() && !document.is_disabled(id);
         }
         let is_fixed = |n: NodeId| {

@@ -6,7 +6,7 @@
 
 use super::capture::{self, Capture};
 use super::overlays::{self, close_watcher};
-use super::{access_keys, activation, choices, focus, forms, gauges, user_activation};
+use super::{access_keys, activation, choices, dates, focus, forms, gauges, pickers, user_activation};
 use crate::dom::range::{self, Point};
 use crate::dom::text::length;
 use crate::dom::{events, mutation};
@@ -84,6 +84,11 @@ pub struct Input {
     selecting: Cell<Option<Selecting>>,
     /// The document that the user selected something in.
     selected_in: Cell<Option<NodeId>>,
+    /// What the user typed so far in the field of a date: the number and how many
+    /// digits that has.
+    pub digits: Cell<Option<(NodeId, u32, u32)>>,
+    /// The control that got another value from a picker, which goes on.
+    pub gave: Cell<Option<NodeId>>,
     /// What the user types to find an option of a `<select>`, and when.
     pub searched: RefCell<Option<(Instant, NodeId, String)>>,
     /// The slider that the mouse moves.
@@ -425,6 +430,13 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
         return choices::press(cx, select, target, control || meta);
     }
     if new.is_some_and(|node| gauges::press(cx, node, mouse)) {
+        return;
+    }
+    if let Some(node) = new.filter(|node| dates::is_dated(cx, *node)) {
+        dates::press(cx, node, offset);
+        if pickers::is_on_icon(cx, node, mouse) {
+            pickers::open(cx, node);
+        }
         return;
     }
     let (Some(node), true) = (new, is_text) else { return };
@@ -925,11 +937,18 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
     }
     let is_shortcut = key.modifiers.control || key.modifiers.meta;
     if key.key == "Tab" && !is_shortcut && !key.modifiers.alt {
+        let focused = cx.world.document.borrow().interaction().focused;
+        if focused.is_some_and(|node| dates::advance(cx, node, key.modifiers.shift)) {
+            return true;
+        }
         let next = focus::next(cx, key.modifiers.shift);
         focus::set(cx, next, true);
         if let Some(next) = next {
             if is_text(cx, next) {
                 forms::select(cx, next, 0, u32::MAX);
+            }
+            if dates::is_dated(cx, next) {
+                dates::start(cx, next, key.modifiers.shift);
             }
             cx.view_of(next).reveal(next);
             if cx.view_of(next).has_caret() && !is_text(cx, next) {
@@ -956,16 +975,19 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         return true;
     }
     let Some(node) = focused else { return false };
-    if !is_shortcut && !key.modifiers.alt && gauges::key(cx, node, &key.key) {
+    if !is_shortcut
+        && !key.modifiers.alt
+        && (gauges::key(cx, node, &key.key) || dates::key(cx, node, &key.key))
+    {
         return true;
     }
     match key.key.as_str() {
         "Enter" => {
             let is_field = {
                 let document = cx.world.document.borrow();
-                document
-                    .element(node)
-                    .is_some_and(|e| e.is_html("input") && matches!(e.input_type(), "checkbox" | "radio"))
+                document.element(node).is_some_and(|e| {
+                    e.is_dated() || e.is_html("input") && matches!(e.input_type(), "checkbox" | "radio")
+                })
             };
             if is_field {
                 submit_implicitly(cx, node);
@@ -988,7 +1010,11 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
             true
         }
         " " => choices::open(cx, node),
-        "ArrowDown" | "ArrowUp" if key.modifiers.alt && choices::open(cx, node) => true,
+        "ArrowDown" | "ArrowUp"
+            if key.modifiers.alt && (choices::open(cx, node) || pickers::open(cx, node)) =>
+        {
+            true
+        }
         "ArrowDown" | "ArrowRight" => move_choice(cx, node, 1),
         "ArrowUp" | "ArrowLeft" => move_choice(cx, node, -1),
         "PageDown" if is_list => move_choice(cx, node, 10),

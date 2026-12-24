@@ -4,7 +4,7 @@
 use super::gauges::{self, Meter};
 use super::overlays::{self, popover};
 use super::trusted_types::{self, Kind};
-use super::{activation, custom_elements, factories, files, focus, forms, handlers, navigable};
+use super::{activation, custom_elements, factories, files, focus, forms, handlers, navigable, pickers};
 use crate::cssom::{declaration, sheets, view};
 use crate::dom::{collection, element, mutation, node, shadow, token_list};
 use crate::embedder::Rect;
@@ -1640,11 +1640,23 @@ pub const INPUT: Interface = html(
         LABELS,
         Method("showPicker", 0, |cx| {
             let node = cx.this_node()?;
+            let is_fixed = {
+                let document = cx.world.document.borrow();
+                document.is_disabled(node)
+                    || document.element(node).is_some_and(|e| {
+                        (e.is_text_control() || e.is_dated()) && e.attr("readonly").is_some()
+                    })
+            };
+            if is_fixed {
+                return cx.throw("InvalidStateError", "This control cannot be changed");
+            }
+            if !cx.window().user.is_active() {
+                return cx.throw("NotAllowedError", "The user did nothing to ask for this");
+            }
             if element::with(cx, Element::input_type)? == "file" {
-                if !cx.window().user.is_active() {
-                    return cx.throw("NotAllowedError", "The user did nothing to ask for this");
-                }
                 files::choose(cx, node);
+            } else {
+                pickers::open(cx, node);
             }
             Ok(Value::Undefined)
         }),
