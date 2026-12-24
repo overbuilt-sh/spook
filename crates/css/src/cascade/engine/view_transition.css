@@ -1,0 +1,37 @@
+/* https://drafts.csswg.org/css-view-transitions-1/#ua-styles */
+::view-transition {
+    position: fixed;
+    inset: 0;
+}
+::view-transition-group(*) {
+    position: absolute;
+    top: 0;
+    left: 0;
+    animation-duration: 0.25s;
+    animation-fill-mode: both;
+}
+::view-transition-image-pair(*) {
+    position: absolute;
+    inset: 0;
+    isolation: isolate;
+}
+::view-transition-old(*), ::view-transition-new(*) {
+    position: absolute;
+    inset-block-start: 0;
+    inline-size: 100%;
+    block-size: auto;
+    mix-blend-mode: plus-lighter;
+}
+::view-transition-image-pair(*), ::view-transition-old(*), ::view-transition-new(*) {
+    animation-duration: inherit;
+    animation-fill-mode: inherit;
+    animation-delay: inherit;
+    animation-timing-function: inherit;
+}
+::view-transition-old(*) { animation-name: -ua-view-transition-fade-out }
+::view-transition-new(*) { animation-name: -ua-view-transition-fade-in }
+@keyframes -ua-view-transition-fade-out { to { opacity: 0 } }
+@keyframes -ua-view-transition-fade-in { from { opacity: 0 } }
+@media (prefers-reduced-motion: reduce) {
+    ::view-transition-group(*) { animation-duration: 0s }
+}

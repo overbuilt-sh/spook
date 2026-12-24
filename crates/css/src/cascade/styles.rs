@@ -698,6 +698,62 @@ impl Styles {
         }
     }
 
+    /// The tree above the document, in parent-before-child order. It exists
+    /// only between capture and the end of the last animation.
+    pub fn view_group(
+        &self,
+        document: &Document,
+        name: &str,
+        classes: &[Rc<str>],
+        units: FontUnits,
+        animated: bool,
+    ) -> Option<Vec<(PseudoElement, Rc<ComputedStyle>)>> {
+        use super::effects::Overlay;
+        use PseudoElement::*;
+        let (engine, viewport, root) = (self.engine.as_ref()?, self.viewport?, self.top?);
+        let style = self.map.get(&root)?;
+        let mut group = Vec::new();
+        let mut parent = style.clone();
+        for (part, kind) in [
+            (ViewTransition, "view-transition"),
+            (ViewGroup, "view-transition-group"),
+            (ViewPair, "view-transition-image-pair"),
+            (ViewOld, "view-transition-old"),
+            (ViewNew, "view-transition-new"),
+        ] {
+            let rules = engine.view_rules(document, root, (&self.active, viewport), kind, name, classes);
+            let declarations: Vec<_> = rules.iter().collect();
+            let compute = |list: &[&Declaration], overlay: Option<&Overlay>| {
+                ComputedStyle::compute(
+                    list.into(),
+                    &parent,
+                    Some(style),
+                    viewport,
+                    &self.substitutions,
+                    units,
+                    overlay,
+                )
+            };
+            let mut own = compute(&declarations, None);
+            if animated && let Some(effects) = self.effects.get(&root) {
+                let effects = effects.of(part);
+                if !effects.is_empty() {
+                    let overlay = Overlay::new(effects, &own, &declarations, &|more| {
+                        let all: Vec<_> = declarations.iter().copied().chain(more).collect();
+                        compute(&all, None)
+                    });
+                    own = compute(&declarations, Some(&overlay));
+                }
+            }
+            let own = Rc::new(own);
+            if !matches!(part, ViewOld | ViewNew) {
+                parent = own.clone();
+            }
+            group.push((part, own));
+        }
+        Some(group)
+    }
+
     /// Sets what animates an element. The next update takes that in.
     pub fn set_effects(&mut self, node: NodeId, effects: Effects) {
         let is_same = match self.effects.get(&node) {

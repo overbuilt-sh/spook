@@ -147,6 +147,11 @@ pub enum PseudoElement {
     Backdrop,
     /// This is not among the parts of a style, but made for what is selected.
     Selection,
+    ViewTransition,
+    ViewGroup,
+    ViewPair,
+    ViewOld,
+    ViewNew,
     /// Valid, but not supported yet: `::cue` and so on.
     Other,
 }

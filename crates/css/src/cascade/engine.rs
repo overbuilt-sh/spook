@@ -1,4 +1,5 @@
 mod blocks;
+mod view_transition;
 
 use self::blocks::{Block, Forms, News, Shadow};
 use super::custom::Substitutions;
@@ -955,7 +956,7 @@ impl Parts {
             PseudoElement::FirstLetter => self.first_letter.as_ref(),
             PseudoElement::Placeholder => self.placeholder.as_ref(),
             PseudoElement::Backdrop => self.backdrop.as_ref(),
-            PseudoElement::Selection | PseudoElement::Other => None,
+            _ => None,
         }
     }
 }
