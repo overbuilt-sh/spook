@@ -15,6 +15,7 @@ use crate::fragment::FragmentContent;
 use crate::position::{self, Surroundings};
 use crate::turn::{turn_size, upright};
 use crate::{Boxes, Fragment, Input, LayoutTree, Pending, Rect, fill_window, start};
+use spook_css::anchor::Flow;
 use spook_css::page::PageFacts;
 use spook_css::{ComputedStyle, Overflow, Position, WritingMode};
 use std::rc::Rc;
@@ -36,7 +37,7 @@ pub struct PrintedPage {
 /// Lays out a document in pages. The viewport is as large as the first one, and
 /// `size` tells how large each of them is, without margins.
 pub fn layout_pages(input: &Input, size: &dyn Fn(PageFacts) -> [f32; 2]) -> Vec<PrintedPage> {
-    let Input { document, root, styles, counter_styles, viewport, sources } = *input;
+    let Input { document, root, styles, counter_styles, viewport, sources, .. } = *input;
     let mut known = Boxes::default();
     let pending = Pending { all: true, ..Pending::default() };
     known.begin(document, styles, &pending, sources.pictures, [viewport.width, viewport.height]);
@@ -46,6 +47,7 @@ pub fn layout_pages(input: &Input, size: &dyn Fn(PageFacts) -> [f32; 2]) -> Vec<
             root: None,
             height: viewport.height,
             overflow: [Overflow::Hidden; 2],
+            anchors: Vec::new(),
             has_foreign: false,
         };
         return vec![PrintedPage { tree, name: None, is_blank: false }];
@@ -68,8 +70,9 @@ pub fn layout_pages(input: &Input, size: &dyn Fn(PageFacts) -> [f32; 2]) -> Vec<
         children: vec![content].into(),
         ..Fragment::plain(anonymous(&style).into(), whole)
     };
-    let around = Surroundings::first_page(area(window), writing);
-    strip.children.edit(|children| layout.settle(&mut children[0], 0.0, 0.0, around));
+    let flow = Flow { writing, rtl: style.rtl };
+    let around = Surroundings::first_page(area(window), flow);
+    strip.children.edit(|children| layout.settle_all(&mut children[0], around));
     hoist(&mut strip, false, false);
 
     let first_name = page_name(&strip, false).clone();
@@ -96,7 +99,7 @@ pub fn layout_pages(input: &Input, size: &dyn Fn(PageFacts) -> [f32; 2]) -> Vec<
     let (mut planner, first, mut pages) = plan(&strip, fresh.clone());
     apply(&mut strip, first);
     let placed = layout.placed.get();
-    strip.children.edit(|children| layout.settle(&mut children[0], 0.0, 0.0, around));
+    strip.children.edit(|children| layout.settle_all(&mut children[0], around));
     if layout.placed.get() != placed {
         // Boxes in columns have their place only now.
         hoist(&mut strip, false, false);
@@ -152,7 +155,7 @@ pub fn layout_pages(input: &Input, size: &dyn Fn(PageFacts) -> [f32; 2]) -> Vec<
         });
         root.children.edit(|children| children.extend(own_fixed));
         layout.fills.set(MAX_FILLS);
-        layout.settle(&mut root, 0.0, 0.0, Surroundings::new(area([window[0], own[1]]), writing));
+        layout.settle_all(&mut root, Surroundings::new(area([window[0], own[1]]), flow));
         if has_vertical {
             upright(&mut root, writing, own);
         }
@@ -161,6 +164,7 @@ pub fn layout_pages(input: &Input, size: &dyn Fn(PageFacts) -> [f32; 2]) -> Vec<
             root: Some(root),
             height: end.max(size[1]),
             overflow: [Overflow::Hidden; 2],
+            anchors: Vec::new(),
             has_foreign,
         };
         PrintedPage { tree, name: facts.name.map(Into::into), is_blank: facts.is_blank }
@@ -172,7 +176,13 @@ pub fn layout_pages(input: &Input, size: &dyn Fn(PageFacts) -> [f32; 2]) -> Vec<
 pub fn page_box(style: &Rc<ComputedStyle>, rect: Rect) -> LayoutTree {
     let root = Fragment { border: style.border_width, ..Fragment::plain(style.clone(), rect) };
     let height = rect.y + rect.height;
-    LayoutTree { root: Some(root), height, overflow: [Overflow::Hidden; 2], has_foreign: false }
+    LayoutTree {
+        root: Some(root),
+        height,
+        overflow: [Overflow::Hidden; 2],
+        has_foreign: false,
+        anchors: Vec::new(),
+    }
 }
 
 /// Takes out the placeholders of boxes that are on every page, each once, and

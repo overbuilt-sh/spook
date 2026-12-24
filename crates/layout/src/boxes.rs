@@ -51,6 +51,7 @@ pub struct BoxNode {
 }
 
 /// What hangs beside a list item.
+#[derive(Clone)]
 pub struct Marker {
     pub style: Rc<ComputedStyle>,
     pub content: Vec<InlineItem>,
@@ -58,6 +59,7 @@ pub struct Marker {
 
 /// A block container holds either blocks or inline content, never both. A flex or
 /// grid container only holds items.
+#[derive(Clone)]
 pub enum BoxContent {
     Blocks(Vec<Rc<BoxNode>>),
     Inlines(Vec<InlineItem>),
@@ -67,7 +69,7 @@ pub enum BoxContent {
     Captioned(Box<Captioned>),
     /// The content of a box whose writing mode is not the one around it, which
     /// comes second.
-    Turned(Box<BoxNode>, WritingMode),
+    Turned(Rc<BoxNode>, WritingMode),
     /// What is in a part of a table, until it moves to the table itself.
     Parts(Vec<Rc<BoxNode>>),
     Math(Box<Formula>),
@@ -75,6 +77,7 @@ pub enum BoxContent {
     Foreign(Vec<Rc<BoxNode>>),
 }
 
+#[derive(Clone)]
 pub enum InlineItem {
     Text {
         text: String,
@@ -100,6 +103,13 @@ pub enum InlineItem {
     /// Absolutely positioned. Its place here only matters if it has no other.
     OutOfFlow(Rc<BoxNode>),
     Float(Rc<BoxNode>),
+}
+
+impl Clone for BoxNode {
+    /// The copy knows nothing about earlier layouts.
+    fn clone(&self) -> Self {
+        self.with_style(self.style.clone())
+    }
 }
 
 impl BoxNode {
@@ -275,6 +285,24 @@ impl BoxNode {
     /// Whether no element asked for this block.
     pub fn is_anonymous(&self) -> bool {
         self.is_piece || self.node.is_none() && self.style.display == Display::Block
+    }
+
+    /// The same box with another style.
+    pub fn with_style(&self, style: Rc<ComputedStyle>) -> Self {
+        Self {
+            node: self.node,
+            style,
+            content: self.content.clone(),
+            replaced: self.replaced,
+            picture: self.picture.clone(),
+            marker: self.marker.clone(),
+            columns: self.columns,
+            is_centered: self.is_centered,
+            is_combined: self.is_combined,
+            is_piece: self.is_piece,
+            is_in_inline: self.is_in_inline,
+            cache: Cache::default(),
+        }
     }
 }
 

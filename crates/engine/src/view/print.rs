@@ -166,6 +166,7 @@ impl View {
             };
             let (styles, counters) = (self.styles.borrow(), self.counter_styles.borrow());
             let input = Input {
+                scrolls: None,
                 document,
                 root: self.root,
                 styles: styles.map(),

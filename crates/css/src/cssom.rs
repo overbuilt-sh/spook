@@ -23,6 +23,7 @@ pub use rules::{
 
 use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
+use crate::values::anchor;
 use crate::values::background::{BackgroundStyle, Shadow};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap, Rule};
 use crate::values::container::ContainerType;
@@ -32,6 +33,7 @@ use crate::values::grid::{Breadth, GridLine, Template, Track};
 use crate::values::image::{Image, ObjectFit};
 use crate::values::inline::write as inline;
 use crate::values::link;
+use crate::values::position_try;
 use crate::values::shape::ShapeBox;
 use crate::values::svg::{self, SvgProperty, SvgValue};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, WordBreak};
@@ -201,7 +203,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             .any(|part| name.contains(part))
             || name == "page";
     let lower = |token: &Token| match token {
-        Token::Ident(word) if !has_names => Token::Ident(word.to_ascii_lowercase()),
+        Token::Ident(word) if !has_names && !word.starts_with("--") => {
+            Token::Ident(word.to_ascii_lowercase())
+        }
         other => other.clone(),
     };
     let mut tokens: Vec<Token> = value.tokens().iter().map(lower).collect();
@@ -210,6 +214,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         tokens = sums::simplify(&tokens);
     }
     simplify_alignment(name, &mut tokens);
+    if !has_references {
+        anchor::order_functions(&mut tokens);
+    }
     let is_list = ["margin", "padding", "inset", "gap", "border-radius", "border-width"].contains(&name);
     if takes_length(name)
         && (tokens.len() == 1 || is_list)
@@ -236,6 +243,10 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             return Some(shapes::specified(&tokens, usual));
         }
         "border-radius" => return Some(parts::order_corners(&text)),
+        "position-area" => return Some(anchor::area_text(&text).unwrap_or(text)),
+        "position-try" | "position-try-fallbacks" | "position-try-order" | "position-visibility" => {
+            return Some(position_try::specified(own, &text).unwrap_or(text));
+        }
         _ if own.starts_with("border-image") => return Some(border_image::specified(own, &text)),
         "filter" | "backdrop-filter" => return Some(filters::specified(&tokens)),
         "container" => {
@@ -761,6 +772,14 @@ impl ComputedStyle {
                 && own.starts_with("border-image") =>
             {
                 return border_image::computed(&self.border_image.clone().unwrap_or_default(), own);
+            }
+            _ if let Some((_, part)) = anchor::PROPERTIES.iter().find(|(own, _)| *own == name) => {
+                return Some(self.anchor.clone().unwrap_or_default().text(*part));
+            }
+            "position-try" => {
+                let anchor = self.anchor.clone().unwrap_or_default();
+                let order = anchor.order.map(|_| anchor.text(anchor::AnchorPart::Order) + " ");
+                return Some(order.unwrap_or_default() + &anchor.text(anchor::AnchorPart::Tries));
             }
             "object-position" => match &self.object_position {
                 Some(at) => format!("{} {}", length(&at[0]), length(&at[1])),

@@ -7,6 +7,7 @@
 //! Known gaps: hyphenation without soft hyphens, and `line-break` other than `anywhere`.
 
 mod align;
+mod anchors;
 mod bidi;
 mod block;
 mod boxes;
@@ -32,10 +33,11 @@ mod shapes;
 mod table;
 mod turn;
 
+pub use anchors::{Known, Remembered, Scrolls, has_room};
 pub use bidi::{is_mixed, letter_levels, visual_order};
 pub use controls::{ControlText, control_text, shown_offset, value_offset};
 pub use fragment::{
-    Clip, Cut, Fragment, FragmentContent, Fragments, Origin, Painted, Rect, TextLine, TextLines,
+    Anchored, Clip, Cut, Fragment, FragmentContent, Fragments, Origin, Painted, Rect, TextLine, TextLines,
 };
 pub use generated::{Part, Spoken, spoken};
 pub use inline::transform::push as push_transformed;
@@ -43,6 +45,7 @@ pub use replaced::{Natural, svg_size};
 pub use reuse::{Boxes, Pending};
 pub use table::Segment;
 
+use spook_css::anchor::Flow;
 use spook_css::image::Image;
 use spook_css::{CounterStyles, Overflow, StyleMap, Viewport, WritingMode};
 use spook_css::{LengthPercentage, Size};
@@ -87,6 +90,8 @@ pub struct LayoutTree {
     pub overflow: [Overflow; 2],
     /// Whether some boxes are inside of an `<svg>`.
     pub has_foreign: bool,
+    /// The elements that others move along with.
+    pub anchors: Vec<NodeId>,
 }
 
 /// Where the boxes in a `<foreignObject>` go: their size, and the way to the
@@ -134,6 +139,8 @@ pub struct Input<'a> {
     pub counter_styles: &'a CounterStyles,
     pub viewport: Viewport,
     pub sources: Sources<'a>,
+    /// `None` if nobody can scroll.
+    pub scrolls: Option<Scrolls<'a>>,
 }
 
 /// Lays out a document once.
@@ -188,6 +195,10 @@ fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], input: &Input<'a>) -> bloc
     let Sources { shaper, foreign, draw, .. } = input.sources;
     let quirks = input.document.kind(input.root).mode == Mode::Quirks;
     block::Layout {
+        document: input.document,
+        styles: input.styles,
+        anchors: Default::default(),
+        scrolls: input.scrolls,
         shaper,
         foreign,
         draw,
@@ -211,13 +222,19 @@ fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], input: &Input<'a>) -> bloc
 
 /// Lays out a document, given what is known from the last time.
 pub fn layout_again(input: &Input, boxes: &mut Boxes, pending: &Pending) -> LayoutTree {
-    let Input { document, root: node, styles, counter_styles, viewport, sources } = *input;
+    let Input { document, root: node, styles, counter_styles, viewport, sources, .. } = *input;
     let pictures = sources.pictures;
     boxes.begin(document, styles, pending, pictures, [viewport.width, viewport.height]);
     let built = boxes::build(document, node, styles, counter_styles, pictures, boxes);
     let Some((mut root, has_vertical, has_foreign, overflow)) = built else {
         let overflow = [Overflow::Auto; 2];
-        return LayoutTree { root: None, height: viewport.height, overflow, has_foreign: false };
+        return LayoutTree {
+            root: None,
+            height: viewport.height,
+            overflow,
+            has_foreign: false,
+            anchors: Vec::new(),
+        };
     };
     if boxes::is_foreign(document, node) {
         let style = Rc::make_mut(&mut root.style);
@@ -228,17 +245,19 @@ pub fn layout_again(input: &Input, boxes: &mut Boxes, pending: &Pending) -> Layo
     }
     fill_window(&mut root, viewport);
     let writing = root.style.writing;
+    let flow = Flow { writing, rtl: root.style.rtl };
     let window = [viewport.width, viewport.height];
     let layout = start(&root, window, input);
     let page = Rect { x: 0.0, y: 0.0, width: viewport.width, height: viewport.height };
     let page = page.turned(window, WritingMode::HorizontalTb, writing);
     let (mut root, bottom) = layout.root(&root, [page.width, page.height]);
-    layout.settle(&mut root, 0.0, 0.0, position::Surroundings::new(page, writing));
+    layout.settle_all(&mut root, position::Surroundings::new(page, flow));
     if has_vertical {
         turn::upright(&mut root, writing, [page.width, page.height]);
     }
     let bottom = if writing.is_vertical() { 0.0 } else { bottom };
     let end = position::end(&root, 0.0, 0.0, position::Reach::default());
     let height = bottom.max(end).max(viewport.height);
-    LayoutTree { root: Some(root), height, overflow, has_foreign }
+    let anchors = layout.anchors.used.take();
+    LayoutTree { root: Some(root), height, overflow, has_foreign, anchors }
 }

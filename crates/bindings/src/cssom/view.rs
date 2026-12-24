@@ -319,7 +319,9 @@ fn offset_parent(cx: &Cx, node: NodeId) -> Option<NodeId> {
     if boxes(cx, node).is_empty() || is(node, &["html", "body"]) {
         return None;
     }
-    let is_fixed = style(cx, node, "position") == "fixed";
+    // Only the window is around what is on top of the page.
+    let is_on_top = cx.world.document.borrow().top_layer().contains(&node);
+    let is_fixed = is_on_top || style(cx, node, "position") == "fixed";
     let is_static = style(cx, node, "position") == "static";
     let ancestors: Vec<NodeId> = {
         let document = cx.world.document.borrow();
@@ -341,6 +343,7 @@ fn offset_parent(cx: &Cx, node: NodeId) -> Option<NodeId> {
             return is_foreign(*n);
         }
         style(cx, *n, "position") != "static"
+            || cx.view_of(*n).holds_absolute(*n)
             || is(*n, &["body"])
             || is_foreign(*n)
             || (is_static && is(*n, &["td", "th", "table"]))

@@ -2,10 +2,11 @@
 
 use crate::scroll::{Link, Links, Tree};
 use spook_bindings::Rect;
-use spook_css::{Display, Edges, Position, WritingMode};
+use spook_css::{ComputedStyle, Display, Edges, Position, WritingMode};
 use spook_dom::NodeId;
-use spook_layout::{Fragment, FragmentContent};
+use spook_layout::{Anchored, Fragment, FragmentContent};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// A piece of an element's box.
 #[derive(Clone, Copy, Debug)]
@@ -37,19 +38,28 @@ pub struct Around {
     width: f32,
     absolute: f32,
     fixed: f32,
+    window: f32,
 }
 
 impl Default for Around {
     fn default() -> Self {
         let matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-        Self { matrix, corner: [0.0; 2], links: Links::default(), width: 0.0, absolute: 0.0, fixed: 0.0 }
+        Self {
+            matrix,
+            corner: [0.0; 2],
+            links: Links::default(),
+            width: 0.0,
+            absolute: 0.0,
+            fixed: 0.0,
+            window: 0.0,
+        }
     }
 }
 
 impl Around {
     fn of(root: &Fragment) -> Self {
         let width = root.rect.width;
-        Self { width, absolute: width, fixed: width, ..Self::default() }
+        Self { width, absolute: width, fixed: width, window: width, ..Self::default() }
     }
 
     /// Makes the corner of a box in it the origin. Returns what moves the box.
@@ -57,6 +67,11 @@ impl Around {
         let ([a, b, c, d, e, f], rect) = (self.matrix, fragment.rect);
         self.corner = [self.corner[0] + rect.x, self.corner[1] + rect.y];
         self.matrix = [a, b, c, d, a * rect.x + c * rect.y + e, b * rect.x + d * rect.y + f];
+        if fragment.style.is_on_top {
+            let [x, y] = self.corner;
+            self.matrix = [1.0, 0.0, 0.0, 1.0, x, y];
+            (self.absolute, self.fixed) = (self.window, self.window);
+        }
         if let Some(transform) = fragment.transform() {
             self.matrix = then(transform, self.matrix);
         }
@@ -104,6 +119,21 @@ impl Around {
 /// Whether a fragment is part of the box of its element.
 fn is_own_box(fragment: &Fragment) -> bool {
     !matches!(fragment.content, FragmentContent::Text { .. }) && !fragment.style.is_backdrop
+}
+
+/// How the box of an element or of a part of it was placed next to another.
+pub fn anchored<'a>(
+    fragment: &'a Fragment,
+    around: &HashSet<NodeId>,
+    node: NodeId,
+    style: &Rc<ComputedStyle>,
+) -> Option<&'a Anchored> {
+    let own = fragment.style.upright.as_ref().unwrap_or(&fragment.style);
+    if fragment.node == Some(node) && Rc::ptr_eq(own, style) {
+        return fragment.anchored();
+    }
+    let mut inside = fragment.children.iter().filter(|child| leads(child, around));
+    inside.find_map(|child| anchored(child, around, node, style))
 }
 
 /// Finds the boxes of all elements.
@@ -156,8 +186,8 @@ fn walk(
     found: &mut dyn FnMut(NodeId, Placed),
 ) {
     let rect = fragment.rect;
-    let before = around;
     let link = around.enter(movers, fragment);
+    let before = around;
     if let Some(node) = fragment.node.filter(|_| is_own_box(fragment)) {
         let place = Placed {
             rect: bounds(around.matrix, rect.width, rect.height),
@@ -284,7 +314,7 @@ pub fn scroll_size(fragment: &Fragment) -> [f32; 2] {
 }
 
 fn reach(fragment: &Fragment, x: f32, y: f32, size: &mut [f32; 2]) {
-    if fragment.style.position == Position::Fixed {
+    if fragment.style.position == Position::Fixed || fragment.style.is_on_top {
         return;
     }
     let (x, y) = (x + fragment.rect.x, y + fragment.rect.y);

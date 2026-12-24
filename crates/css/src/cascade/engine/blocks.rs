@@ -55,6 +55,8 @@ pub struct News {
     /// Whether selectors ask for names that they did not ask for.
     pub has_names: bool,
     pub has_keyframes: bool,
+    /// Whether boxes may have other options for where to go.
+    pub has_tries: bool,
     /// The shadow roots with other style sheets than before.
     pub trees: Vec<NodeId>,
 }
@@ -188,6 +190,8 @@ impl StyleEngine {
         self.counter_styles = layered(sheets(), |sheet| &sheet.counter_styles, |rule| rule.layer);
         self.font_faces = layered(sheets(), |sheet| &sheet.font_faces, |rule| rule.layer);
         self.font_palettes = layered(sheets(), |sheet| &sheet.font_palettes, |rule| rule.layer);
+        let tries = layered(sheets(), |sheet| &sheet.position_tries, |rule| rule.layer);
+        let mut tries: Vec<_> = tries.into_iter().map(|rule| (None, rule)).collect();
         // Shadow trees have no pages.
         let rank = |page: &PageRule, ranks: &[u32]| page.layer.map_or(UNLAYERED, |layer| ranks[layer]);
         let pages = sheets()
@@ -195,8 +199,12 @@ impl StyleEngine {
         self.pages = pages.collect();
         let keyframes = layered(sheets(), |sheet| &sheet.keyframes, |rule| rule.layer);
         let mut keyframes: Vec<_> = keyframes.into_iter().map(|rule| (None, rule)).collect();
-        let has_some =
-            |index: usize| self.shadows[index].blocks.iter().any(|block| !block.sheet.keyframes.is_empty());
+        let has_some = |index: usize| {
+            self.shadows[index]
+                .blocks
+                .iter()
+                .any(|block| !block.sheet.keyframes.is_empty() || !block.sheet.position_tries.is_empty())
+        };
         let trees = self.trees.iter().filter(|(_, index)| has_some(**index));
         let mut trees: Vec<_> = trees.map(|(root, index)| (*root, *index)).collect();
         // The same order each time.
@@ -205,9 +213,16 @@ impl StyleEngine {
             let blocks = &self.shadows[index].blocks;
             let ranks = layer_ranks(blocks);
             let sheets = blocks.iter().map(|block| &*block.sheet).zip(&ranks);
-            let own = layered(sheets, |sheet| &sheet.keyframes, |rule| rule.layer);
+            let own = layered(sheets.clone(), |sheet| &sheet.keyframes, |rule| rule.layer);
             keyframes.extend(own.into_iter().map(|rule| (Some(root), rule)));
+            let own = layered(sheets, |sheet| &sheet.position_tries, |rule| rule.layer);
+            tries.extend(own.into_iter().map(|rule| (Some(root), rule)));
         }
+        let old = std::mem::replace(&mut self.position_tries, tries);
+        news.has_tries = old.len() != self.position_tries.len()
+            || old.iter().zip(&self.position_tries).any(|((from, a), (to, b))| {
+                from != to || a.name != b.name || !Rc::ptr_eq(&a.declarations, &b.declarations)
+            });
         let old = std::mem::replace(&mut self.keyframes, keyframes);
         news.has_keyframes = old.len() != self.keyframes.len()
             || old.iter().zip(&self.keyframes).any(|((from, a), (to, b))| {

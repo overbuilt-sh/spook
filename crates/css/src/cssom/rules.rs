@@ -10,6 +10,7 @@ use crate::syntax::{
 };
 use crate::values::container::is_container_name;
 use crate::values::page::{MarginBox, PageSelector, page_orientation, page_selectors, page_size};
+use crate::values::position_try;
 use std::fmt::Write;
 use std::rc::Rc;
 
@@ -30,6 +31,7 @@ pub enum RuleKind {
     FontFace,
     CounterStyle,
     FontPaletteValues,
+    PositionTry,
     Keyframes,
     Keyframe,
     Page,
@@ -218,6 +220,7 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
             | "counter-style"
             | "font-palette-values"
             | "page"
+            | "position-try"
             | "keyframes"
             | "-webkit-keyframes"
                 if is_nested =>
@@ -228,6 +231,10 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
             "counter-style" => (RuleKind::CounterStyle, text),
             "page" => (RuleKind::Page, write_page_selectors(prelude)?),
             "font-palette-values" => (RuleKind::FontPaletteValues, text),
+            "position-try" => {
+                position_try::rule_name(prelude)?;
+                (RuleKind::PositionTry, text)
+            }
             "keyframes" | "-webkit-keyframes" => match prelude.tokens() {
                 [Token::Ident(name) | Token::String(name)] => (RuleKind::Keyframes, name.clone()),
                 _ => return None,
@@ -253,6 +260,10 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
                 found.rules.extend(rules);
             }
             RuleKind::Page => (found.declarations, found.rules) = read_page(block),
+            RuleKind::PositionTry => {
+                found.declarations = declarations_in(block);
+                found.declarations.retain(|d| !d.important && position_try::is_allowed_name(&d.name));
+            }
             _ => found.declarations = read_descriptors(block),
         }
         return Some(found);
@@ -741,6 +752,7 @@ pub fn write_rule(
         RuleKind::FontFace => "@font-face",
         RuleKind::CounterStyle => "@counter-style",
         RuleKind::FontPaletteValues => "@font-palette-values",
+        RuleKind::PositionTry => "@position-try",
         RuleKind::Keyframes => "@keyframes",
         RuleKind::Page => "@page",
         RuleKind::Margin => "@",

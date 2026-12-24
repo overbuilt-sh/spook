@@ -1,0 +1,169 @@
+//! Boxes that are placed next to others.
+
+use spook_engine::Page;
+
+fn open(css: &str, body: &str) -> Page {
+    let mut page = Page::new(200.0, 200.0);
+    let html = format!(
+        "<!doctype html><style>body {{ margin: 0 }} #a {{ anchor-name: --a; width: 40px; height: 20px }}
+        #t {{ position: absolute; position-anchor: --a; width: 10px; height: 10px; background: #0f0 }}
+        {css}</style>{body}
+        <script>const at = (e = t) => {{ const r = e.getBoundingClientRect(); return `${{r.x}},${{r.y}}` }}</script>"
+    );
+    page.load_html(&html, None);
+    page.wait();
+    page
+}
+
+fn color(page: &mut Page, x: usize, y: usize) -> [u8; 4] {
+    let mut pixels = vec![0; 200 * 200 * 4];
+    assert!(page.render(&mut pixels, 200, 200, 1.0));
+    let at = (y * 200 + x) * 4;
+    [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
+}
+
+#[test]
+fn boxes_go_next_to_their_anchor() {
+    let mut page = open("#a { margin: 50px 0 0 60px }", "<div id=t></div><div id=a></div>");
+    for (style, place) in [
+        ("top: anchor(bottom); left: anchor(right)", "100,70"),
+        ("bottom: anchor(top); right: anchor(--a left)", "50,40"),
+        ("top: anchor(--b top, 7px); left: calc(anchor(center) - 5px)", "75,7"),
+        ("top: anchor(--b top, calc(10% + 3px)); left: 0", "0,23"),
+        ("position-area: bottom", "75,70"),
+        ("position-area: top left", "50,40"),
+        ("position-area: right span-bottom", "100,50"),
+        ("position-area: left; align-self: start", "50,0"),
+        ("top: 0; left: 0; margin-left: anchor-size(width)", "40,0"),
+        ("top: 0; justify-self: anchor-center", "75,0"),
+    ] {
+        let script = format!("t.style.cssText = '{style}'; at()");
+        assert_eq!(page.evaluate(&script).unwrap(), place, "{style}");
+    }
+    let used = "t.style.cssText = 'top: anchor(bottom); left: anchor(--b left)';
+        const s = getComputedStyle(t); [s.top, s.left, s.bottom].join()";
+    assert_eq!(page.evaluate(used).unwrap(), "70px,0px,120px");
+}
+
+#[test]
+fn boxes_follow_an_anchor_that_scrolls() {
+    let mut page = open(
+        "#t { position: fixed; top: anchor(bottom); left: anchor(left) } #a { margin-top: 100px }
+        #box { height: 150px; overflow: auto } #box p { height: 400px } body { height: 900px }",
+        "<div id=box><div id=a></div><p></p></div><div id=t></div>",
+    );
+    assert_eq!(page.evaluate("at()").unwrap(), "0,120");
+    assert_eq!(color(&mut page, 5, 125), [0, 255, 0, 255]);
+    assert_eq!(page.evaluate("scrollTo(0, 30); at()").unwrap(), "0,90");
+    assert_eq!(color(&mut page, 5, 95), [0, 255, 0, 255]);
+    assert_eq!(page.evaluate("box.scrollTop = 40; at()").unwrap(), "0,50");
+    assert_eq!(color(&mut page, 5, 55), [0, 255, 0, 255]);
+    assert_eq!(page.element_id_at(5.0, 55.0).as_deref(), Some("t"));
+}
+
+#[test]
+fn names_have_scopes() {
+    let mut page = open(
+        "li { anchor-scope: --i; height: 30px; display: block } i { anchor-name: --i; display: block }
+        b { position: absolute; top: anchor(--i bottom); height: 1px; width: 1px }",
+        "<li><i>&nbsp;</i><b id=t></b></li><li><i>&nbsp;</i><b id=u></b></li>",
+    );
+    assert_eq!(page.evaluate("u.getBoundingClientRect().y - t.getBoundingClientRect().y").unwrap(), "30");
+}
+
+#[test]
+fn rules_in_shadow_trees_see_names_from_outside() {
+    let mut page = open("#a { margin-left: 30px }", "<div id=a></div><div id=host></div>");
+    let script = "const root = host.attachShadow({ mode: 'open' });
+        root.innerHTML = `<style>b, i { position: absolute; left: anchor(--a left); top: 0 }
+        i { anchor-name: --in }</style><b></b><i></i>`;
+        const u = document.body.appendChild(document.createElement('div'));
+        u.style.cssText = 'position: absolute; top: 0; left: anchor(--in left, 7px)';
+        [at(root.querySelector('b')), at(u)].join(' ')";
+    assert_eq!(page.evaluate(script).unwrap(), "30,0 7,0");
+}
+
+#[test]
+fn popovers_belong_to_their_buttons() {
+    let mut page = open(
+        "button { margin: 50px 0 0 40px; width: 60px; height: 20px; display: block }
+        #p { margin: 0; border: 0; padding: 0; width: 10px; height: 10px; position-area: bottom span-right }",
+        "<button id=b popovertarget=p></button><div id=p popover></div>",
+    );
+    assert_eq!(page.evaluate("b.click(); at(p)").unwrap(), "40,70");
+}
+
+#[test]
+fn boxes_that_open_after_scrolling_know_where_their_anchor_is() {
+    let mut page = open(
+        "#a { margin-top: 900px } body { height: 2000px }
+        #t { position: fixed; position-area: bottom; display: none }",
+        "<div id=a></div><div id=t></div>",
+    );
+    page.evaluate("scrollTo(0, 850); t.style.display = 'block'; ''").unwrap();
+    assert_eq!(page.evaluate("at()").unwrap(), "15,70");
+    assert_eq!(color(&mut page, 20, 75), [0, 255, 0, 255]);
+    // From then on it only moves along.
+    assert_eq!(page.evaluate("scrollTo(0, 750); at()").unwrap(), "15,170");
+    assert_eq!(page.evaluate("t.style.color = 'red'; t.style.width = '20px'; at()").unwrap(), "10,170");
+}
+
+#[test]
+fn only_the_window_is_around_what_is_on_top() {
+    let mut page = open(
+        "#b { position: relative; left: 50px; transform: translateX(30px); overflow: hidden; width: 9px; height: 9px }
+        #a { margin-left: 20px }
+        [popover] { margin: 0; border: 0; padding: 0; inset: auto; width: 10px; height: 10px; background: lime }
+        #p { position: absolute; position-anchor: --a; position-area: bottom right }
+        #q { position: fixed; left: 7px; top: 70px }",
+        "<div id=a></div><div id=b><div id=p popover><i id=i></i></div><div id=q popover=manual></div></div>",
+    );
+    let place = |id: &str| format!("(r => r.x + ',' + r.y)({id}.getBoundingClientRect())");
+    page.evaluate("p.showPopover(); q.showPopover(); ''").unwrap();
+    assert_eq!(page.evaluate(&place("q")).unwrap(), "7,70");
+    assert_eq!(color(&mut page, 9, 75), [0, 255, 0, 255]);
+    let next = "(r => p.offsetLeft - r.right + ',' + (p.offsetTop - r.bottom))(a.getBoundingClientRect())";
+    assert_eq!(page.evaluate(next).unwrap(), "0,0");
+    assert_eq!(page.evaluate("String(p.offsetParent)").unwrap(), "null");
+}
+
+#[test]
+fn boxes_go_somewhere_else_when_they_do_not_fit() {
+    let mut page = open(
+        "#a { margin-left: 100px }
+        #t { position: fixed; position-area: top; width: 20px }
+        @position-try --side { position-area: right center; height: 15px }",
+        "<div id=a></div><div style='height: 1000px'></div><div id=t></div>",
+    );
+    for (tries, place) in [
+        ("", "110,0"),
+        ("flip-block", "110,20"),
+        ("flip-y", "110,20"),
+        ("--none, left", "80,5"),
+        ("--side", "140,2.5"),
+        ("--side flip-x, bottom", "80,2.5"),
+        ("flip-start", "90,0"),
+        ("flip-x, top left", "110,0"),
+        ("most-height top right, bottom right, left", "80,5"),
+    ] {
+        let script =
+            format!("t.style.display = 'none'; at(); t.style.cssText = 'position-try: {tries}'; at()");
+        assert_eq!(page.evaluate(&script).unwrap(), place, "{tries}");
+    }
+}
+
+#[test]
+fn scrolling_moves_boxes_to_where_they_fit() {
+    let mut page = open(
+        "body { height: 2000px } #a { margin-top: 300px }
+        #t { position: fixed; position-area: top; position-try-fallbacks: flip-block }",
+        "<div id=a></div><div id=t></div>",
+    );
+    assert_eq!(page.evaluate("scrollTo(0, 200); at()").unwrap(), "15,90");
+    assert_eq!(page.evaluate("scrollTo(0, 295); at()").unwrap(), "15,25");
+    // It stays there once that was seen, as long as it fits.
+    color(&mut page, 0, 0);
+    assert_eq!(page.evaluate("scrollTo(0, 260); at()").unwrap(), "15,60");
+    assert_eq!(page.evaluate("scrollTo(0, 115); at()").unwrap(), "15,175");
+    assert_eq!(color(&mut page, 20, 180), [0, 255, 0, 255]);
+}
