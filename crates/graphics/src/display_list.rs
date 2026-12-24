@@ -50,7 +50,7 @@ impl StrokeShape {
 }
 
 /// `[horizontal, vertical]` corner radii, clockwise from the top left.
-pub type Radii = [[f32; 2]; 4];
+pub use spook_css::Radii;
 
 /// Some text on one line. `origin` is the start of the baseline.
 #[derive(Clone, Debug)]
