@@ -310,6 +310,7 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
     fn for_loop(&mut self) -> Result<()> {
+        let header = self.pos;
         self.expect("for")?;
         self.expect("(")?;
         self.expect("int")?;
@@ -355,6 +356,7 @@ impl<'a> Compiler<'a> {
                 break;
             }
             if iteration == 256 {
+                self.pos = header;
                 return self.fail("loop limit");
             }
             if !run {

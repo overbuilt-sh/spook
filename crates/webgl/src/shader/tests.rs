@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn optics() {
+    let shader = Shader::compile(
+        Stage::Fragment,
+        "precision mediump float;
+        void main(){
+            vec3 i=vec3(0.,0.,-1.);
+            vec3 n=faceforward(-i,i,-i);
+            gl_FragColor=vec4(refract(i,n,0.75),1.);
+        }",
+    )
+    .unwrap();
+    let mut m = machine::Machine::new(&shader);
+    m.run(&mut 1000).unwrap();
+    assert_eq!(m.output(0), [0., 0., -1., 1.]);
+}
+
+#[test]
 fn branches_and_calls() {
     let src = "precision highp float;
         float choose(float x) {
