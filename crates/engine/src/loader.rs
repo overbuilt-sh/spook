@@ -10,7 +10,7 @@ use crate::source::{self, page_of};
 use spook_bindings::{Feed, Markup, encoding_so_far, escape, read_markup};
 use spook_dom::{Document, NodeId};
 use spook_encoding::{Decoder, Encoding};
-use spook_net::{Error, Event, Place, Request, Response, Url};
+use spook_net::{Error, Event, Navigated, Place, Request, Response, Url};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -35,6 +35,8 @@ pub struct Loaded {
     pub failure: Option<Failure>,
     /// What the server wants a name and a password for.
     pub realm: Option<String>,
+    /// How it was loaded, if a server had it.
+    pub navigated: Option<Navigated>,
 }
 
 /// Where a navigation led.
@@ -67,6 +69,7 @@ pub fn load(
     let find = show;
     let show = |loaded: Loaded| find(Found::Page(loaded.into()));
     let url = &request.url;
+    let began = Instant::now();
     if url.scheme() == "about" {
         show(parse(String::new(), Some(url.clone()), Encoding::Utf8, network));
         return;
@@ -102,6 +105,7 @@ pub fn load(
         }
         _ => None,
     });
+    let was_ahead = ahead.is_some();
     // Dropping the latter at the end stops what nobody wants.
     let (first, Arriving { events, loading: _loading }) = ahead.unwrap_or_else(|| {
         let arriving = Arriving::start(request, &network);
@@ -118,7 +122,8 @@ pub fn load(
             return;
         }
         Ok(Event::Start(response)) if is_html(&response) => {
-            return stream(*response, &events, &network, show, wake);
+            let navigated = Navigated { was_ahead, ..Navigated::new(request, began, &response) };
+            return stream(*response, navigated, &events, &network, show, wake);
         }
         Ok(Event::Start(response)) => complete(*response, &events),
         Ok(Event::End(Err(error))) => Err(error),
@@ -132,7 +137,9 @@ pub fn load(
             let url = Some(response.url.clone());
             let failure = says_nothing(&response, response.body.is_empty());
             let loaded = parse_as(text, url, content_type, encoding, network, refresh);
-            show(describe(Loaded { failure, ..loaded }, &response));
+            let navigated = Navigated { was_ahead, ..Navigated::new(request, began, &response) };
+            navigated.ended(response.body.len());
+            show(describe(Loaded { failure, ..loaded }, &response, navigated));
         }
         Err(error) => _ = show(failed(url, &error, network)),
     }
@@ -168,8 +175,10 @@ fn says_nothing(response: &Response, is_empty: bool) -> Option<Failure> {
 }
 
 /// Adds what the response says about the document.
-fn describe(loaded: Loaded, response: &Response) -> Loaded {
+fn describe(loaded: Loaded, response: &Response, navigated: Navigated) -> Loaded {
+    let has_server = matches!(response.url.scheme(), "http" | "https");
     Loaded {
+        navigated: has_server.then_some(navigated),
         referrer: response.referrer.as_ref().map(ToString::to_string).unwrap_or_default(),
         last_modified: response.header("last-modified").map(str::to_owned),
         before: response.before.clone(),
@@ -181,6 +190,7 @@ fn describe(loaded: Loaded, response: &Response) -> Loaded {
 /// Reads a document while it arrives.
 fn stream(
     mut response: Response,
+    navigated: Navigated,
     events: &Receiver<Event>,
     network: &Network,
     show: impl Fn(Loaded) -> bool,
@@ -197,6 +207,7 @@ fn stream(
     let mut feed: Option<Feed> = None;
     let mut started = None;
     let mut end = None;
+    let mut size = 0;
     while end.is_none() {
         let mut next = match started.filter(|_| feed.is_none()) {
             Some(started) => events.recv_timeout(PATIENCE.saturating_sub(Instant::elapsed(&started))),
@@ -206,7 +217,10 @@ fn stream(
         // Everything that is there already.
         loop {
             match next {
-                Ok(Event::Data(bytes)) => response.body.extend_from_slice(&bytes),
+                Ok(Event::Data(bytes)) => {
+                    size += bytes.len();
+                    response.body.extend_from_slice(&bytes);
+                }
                 Ok(Event::End(result)) => end = Some(result),
                 Ok(Event::Start(_)) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
@@ -217,6 +231,9 @@ fn stream(
                 Ok(event) if end.is_none() => next = Ok(event),
                 _ => break,
             }
+        }
+        if end.is_some() {
+            navigated.ended(size);
         }
         // Without any of it, there is nothing to show but the error.
         if let (Some(Err(error)), None) = (&end, &feed) {
@@ -258,8 +275,9 @@ fn stream(
                 before: Vec::new(),
                 failure: None,
                 realm: None,
+                navigated: None,
             };
-            if !show(describe(loaded, &response)) {
+            if !show(describe(loaded, &response, navigated.clone())) {
                 return;
             }
             feed = Some(new);
@@ -276,7 +294,7 @@ fn stream(
             let url = Some(response.url.clone());
             let failure = says_nothing(&response, markup.is_empty());
             let loaded = finish(ahead, markup, url, "text/html".to_owned(), encoding, network, refresh);
-            show(describe(Loaded { failure, ..loaded }, &response));
+            show(describe(Loaded { failure, ..loaded }, &response, navigated));
         }
     }
 }
@@ -352,6 +370,7 @@ fn finish(
         before,
         failure,
         realm: None,
+        navigated: None,
     }
 }
 

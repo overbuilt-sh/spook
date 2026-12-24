@@ -26,6 +26,7 @@ spook-text.workspace = true
 unicode-segmentation.workspace = true
 
 [dev-dependencies]
+flate2.workspace = true
 png.workspace = true
 rcgen.workspace = true
 rustls.workspace = true

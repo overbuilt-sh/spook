@@ -34,7 +34,7 @@ impl Loads {
 
     /// Whether the page is not complete without one of them.
     pub fn delay_load(&self) -> bool {
-        self.0.borrow().iter().any(|(_, what)| !matches!(what, What::Preload(_)))
+        self.0.borrow().iter().any(|(_, what)| !matches!(what, What::Preload(_) | What::Module(_)))
     }
 
     /// Whether a picture will be asked for soon.

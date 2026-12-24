@@ -1,5 +1,6 @@
 //! Types of data: <https://mimesniff.spec.whatwg.org/#mime-types>
 
+use crate::types::is_javascript;
 use std::fmt;
 
 /// A valid type with its parameters.
@@ -11,7 +12,7 @@ pub struct MimeType {
     parameters: Vec<(String, String)>,
 }
 
-fn is_token(text: &str) -> bool {
+pub(crate) fn is_token(text: &str) -> bool {
     let is_part = |byte: u8| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte);
     !text.is_empty() && text.bytes().all(is_part)
 }
@@ -43,7 +44,7 @@ impl MimeType {
             let value = if let Some(quoted) = after.strip_prefix('"') {
                 let (value, after) = unquote(quoted);
                 // Whatever else comes before the next one does not count.
-                rest = after.split_once(';').map_or("", |(_, rest)| rest);
+                rest = after.and_then(|after| after.split_once(';')).map_or("", |(_, rest)| rest);
                 value
             } else {
                 let (value, after) = after.split_once(';').unwrap_or((after, ""));
@@ -81,26 +82,53 @@ impl MimeType {
         found
     }
 
+    /// What pages may know of a response of others, with one name for all scripts and
+    /// so on, and none for what is of no use here:
+    /// <https://mimesniff.spec.whatwg.org/#minimize-a-supported-mime-type>
+    pub fn minimized(&self) -> &str {
+        let essence = self.essence.as_str();
+        match essence {
+            _ if is_javascript(essence) => "text/javascript",
+            "text/json" | "application/json" => "application/json",
+            "text/xml" | "application/xml" => "application/xml",
+            "text/css" | "text/html" | "text/plain" | "text/vtt" | "image/svg+xml" => essence,
+            "font/collection" | "font/otf" | "font/ttf" | "font/woff" | "font/woff2" => essence,
+            "image/apng"
+            | "image/avif"
+            | "image/bmp"
+            | "image/gif"
+            | "image/jpeg"
+            | "image/jpg"
+            | "image/png"
+            | "image/vnd.microsoft.icon"
+            | "image/webp"
+            | "image/x-icon" => essence,
+            _ if essence.ends_with("+json") => "application/json",
+            _ if essence.ends_with("+xml") => "application/xml",
+            _ => "",
+        }
+    }
+
     pub fn parameter(&self, name: &str) -> Option<&str> {
         self.parameters.iter().find(|(own, _)| own == name).map(|(_, value)| value.as_str())
     }
 }
 
-/// The text until the next quote, and what is after that.
-fn unquote(text: &str) -> (String, &str) {
+/// The text until the next quote, and what is after that if there is one.
+pub(crate) fn unquote(text: &str) -> (String, Option<&str>) {
     let (mut value, mut chars) = (String::new(), text.chars());
     while let Some(c) = chars.next() {
         match c {
-            '"' => break,
+            '"' => return (value, Some(chars.as_str())),
             '\\' => value.push(chars.next().unwrap_or('\\')),
             _ => value.push(c),
         }
     }
-    (value, chars.as_str())
+    (value, None)
 }
 
 /// The parts between commas that are not in quotes.
-fn split_unquoted(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn split_unquoted(text: &str) -> impl Iterator<Item = &str> {
     let (mut is_quoted, mut is_escaped) = (false, false);
     text.split(move |c| {
         if std::mem::take(&mut is_escaped) {

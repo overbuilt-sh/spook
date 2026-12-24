@@ -378,6 +378,7 @@ const MAIN: &[&Interface] = &[
     &performance::entries::MEASURE,
     &performance::entries::RESOURCE,
     &performance::entries::NAVIGATION,
+    &performance::entries::SERVER_TIMING,
     &performance::entries::TIMING,
     &performance::observer::OBSERVER,
     &performance::observer::LIST,

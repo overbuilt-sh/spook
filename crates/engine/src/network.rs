@@ -150,6 +150,8 @@ impl Network {
 
     /// Remembers that an external style sheet mentions `address`.
     pub fn mentioned(&self, address: &str, sheet: &Url, policy: ReferrerPolicy) {
+        // Which part of it is meant makes no difference for the request.
+        let address = address.split('#').next().unwrap_or_default();
         lock(&self.sheets).entry(address.to_owned()).or_insert_with(|| (sheet.clone(), policy));
     }
 
@@ -162,7 +164,8 @@ impl Network {
     /// comes from the style sheet, if that is not part of the document:
     /// <https://drafts.csswg.org/css-values/#fetch-a-style-resource>
     pub fn request_of_style(&self, url: Url) -> Request {
-        let sheet = lock(&self.sheets).get(url.as_str()).cloned();
+        let address = url.as_str().split('#').next().unwrap_or_default();
+        let sheet = lock(&self.sheets).get(address).cloned();
         let mut request = self.request(url);
         request.initiator = "css";
         if let Some((sheet, policy)) = sheet {

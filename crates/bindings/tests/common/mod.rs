@@ -248,6 +248,7 @@ impl Page {
             refresh: None,
             state: None,
             client: None,
+            load: None,
             policies: Arc::default(),
         };
         open(&mut vm, &world, origin, Input::Whole(markup.to_owned()));

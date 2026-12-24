@@ -698,7 +698,7 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
     match kept {
         Some(result) => cx.queue(Vec::new(), move |cx, _| done(cx, result)),
         None => {
-            cx.request(request, Vec::new(), true, move |cx, _, result| {
+            cx.request(request, Vec::new(), !is_preload, move |cx, _, result| {
                 service_workers::keep_module(&cx.world, &url, &result);
                 done(cx, result);
             });
@@ -986,7 +986,7 @@ fn finish(cx: &mut Cx) {
     if info.ready.get() == ReadyState::Loading {
         find_new(cx, document);
         watch_parsed(cx, document);
-        window.timeline.reached(performance::Step::Interactive, world.now());
+        window.timeline.reached(performance::Step::Interactive, window.now());
         set_ready(cx, document, ReadyState::Interactive);
     }
     if !scripts.content_loaded.get() {
@@ -999,10 +999,10 @@ fn finish(cx: &mut Cx) {
             scripts.deferred.borrow_mut().pop_front();
         }
         scripts.content_loaded.set(true);
-        window.timeline.reached(performance::Step::ContentLoadedStart, world.now());
+        window.timeline.reached(performance::Step::ContentLoadedStart, window.now());
         events::fire_at(cx, document, "DOMContentLoaded", true, false);
         service_workers::start(&cx.world, &window);
-        window.timeline.reached(performance::Step::ContentLoadedEnd, world.now());
+        window.timeline.reached(performance::Step::ContentLoadedEnd, window.now());
     }
     let blocked = world.blocks_load(&window)
         || !scripts.ordered.borrow().is_empty()
@@ -1021,14 +1021,14 @@ fn finish(cx: &mut Cx) {
         return;
     }
     svg_loaded(cx, document);
-    window.timeline.reached(performance::Step::Complete, world.now());
+    window.timeline.reached(performance::Step::Complete, window.now());
     set_ready(cx, document, ReadyState::Complete);
     crate::svg::smil::start(&cx.world, document);
-    window.timeline.reached(performance::Step::LoadStart, world.now());
+    window.timeline.reached(performance::Step::LoadStart, window.now());
     let is_leaving = window.navigable.is_leaving();
     let load = events::create(cx, "Event", "load", [false; 3], &[]);
     events::dispatch_as(cx, window.this.into(), load, true);
-    window.timeline.reached(performance::Step::LoadEnd, world.now());
+    window.timeline.reached(performance::Step::LoadEnd, window.now());
     performance::loaded(cx);
     let values = [("persisted", Value::FALSE)];
     let show = events::create(cx, "PageTransitionEvent", "pageshow", [false; 3], &values);

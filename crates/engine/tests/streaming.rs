@@ -284,6 +284,35 @@ fn pages_hear_once_of_what_they_preload() {
 }
 
 #[test]
+fn pages_know_how_they_were_loaded() {
+    let server = serve("Server-Timing: db;dur=5.5;desc=\"a, b\"\r\n");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server
+        .page
+        .send("<!doctype html><script>const [entry] = performance.getEntriesByType('navigation')")
+        .unwrap();
+    server.page.send("; const early = [entry.responseEnd, entry.duration].join()</script>").unwrap();
+    wait_for(&mut page, |page| run(page, "document.readyState") == "loading");
+    page.run_until(Duration::from_millis(100), &mut |_| false);
+    server.page.send("text").unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+    assert_eq!(run(&mut page, "early"), "0,0");
+    let steps = "const steps = ['startTime', 'fetchStart', 'requestStart', 'responseStart', 'responseEnd',
+        'domInteractive', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd', 'duration'];
+        const times = steps.map(step => entry[step]);
+        const timing = steps.slice(1, -1).map(step => performance.timing[step] - performance.timing.navigationStart);
+        [times.every((time, i) => !i || time > 0 && time >= times[i - 1]),
+         timing.every((time, i) => Math.abs(time - times[i + 1]) <= 1),
+         performance.now() >= entry.duration && entry.responseEnd - entry.responseStart > 90].join()";
+    assert_eq!(run(&mut page, steps), "true,true,true");
+    let rest = "[entry.type, entry.redirectCount, performance.navigation.type, entry.transferSize > 100,
+        entry.serverTiming.map(metric => [metric.name, metric.duration, metric.description].join('|'))].join()";
+    assert_eq!(run(&mut page, rest), "navigate,0,0,true,db|5.5|a, b");
+}
+
+#[test]
 fn a_style_in_the_markup_does_not_delay_loading() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(

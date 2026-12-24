@@ -428,6 +428,15 @@ impl Site {
                 let (from, to) = (place(argument(0), 0), place(argument(1), response.body.len()));
                 response.body = response.body.get(from..to).unwrap_or_default().to_vec();
             }
+            "gzip" => {
+                let level = flate2::Compression::default();
+                let mut body = Vec::new();
+                let mut encoder = flate2::read::GzEncoder::new(response.body.as_slice(), level);
+                if std::io::Read::read_to_end(&mut encoder, &mut body).is_ok() {
+                    response.set("Content-Encoding", "gzip");
+                    response.body = body;
+                }
+            }
             // Everything arrives at once, but as late as it would have.
             "trickle" => {
                 let waits =

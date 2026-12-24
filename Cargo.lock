@@ -3136,6 +3136,7 @@ version = "0.1.0"
 name = "spook-engine"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "png",
  "rcgen",
  "rustls",

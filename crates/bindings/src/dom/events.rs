@@ -240,7 +240,7 @@ pub fn create(
     [bubbles, cancelable, composed]: [bool; 3],
     values: &[(&'static str, Value)],
 ) -> Value {
-    let event = Event::new(kind, cx.world.now());
+    let event = Event::new(kind, cx.window().now());
     event.bubbles.set(bubbles);
     event.cancelable.set(cancelable);
     event.composed.set(composed);
@@ -280,7 +280,7 @@ fn add_is_trusted(cx: &mut Cx, object: Value) {
 pub fn construct(cx: &mut Cx) -> JsResult {
     let kind = cx.string(0)?;
     let options = cx.dict(1)?;
-    let event = Event::new(&kind, cx.world.now());
+    let event = Event::new(&kind, cx.window().now());
     event.bubbles.set(cx.member_bool(options, "bubbles")?);
     event.cancelable.set(cx.member_bool(options, "cancelable")?);
     event.composed.set(cx.member_bool(options, "composed")?);

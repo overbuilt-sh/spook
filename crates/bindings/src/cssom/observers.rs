@@ -562,7 +562,7 @@ fn intersect(cx: &mut Cx, observer: Value) {
         if last == Some((at, is_inside)) {
             continue;
         }
-        let time = cx.world.now();
+        let time = cx.window().now();
         let made = (|| {
             let rects = [new_rect(cx, bounds)?, new_rect(cx, target)?, new_rect(cx, seen)?];
             let target = cx.wrap(node)?;

@@ -17,13 +17,13 @@ use crate::world::World;
 use spook_dom::{Document, DocumentKind, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_js::{JsResult, ObjectId, Value, Vm};
-use spook_net::Control;
-use spook_net::Load;
 use spook_net::policies::isolation::{self, Opener};
 use spook_net::policies::{Cause, Inline, Sandbox};
+use spook_net::{Control, Load, Navigated};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::time::Instant;
 use url::Url;
 
 /// How many windows a page may have at once.
@@ -434,9 +434,12 @@ pub fn forget_plans(cx: &Cx, form: NodeId) {
 
 /// The document of a window goes away:
 /// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#unload-a-document>
-fn leave(cx: &mut Cx, window: &Rc<Window>) {
+///
+/// Returns when its scripts were told, and when they were done with that.
+fn leave(cx: &mut Cx, window: &Rc<Window>) -> (Instant, Instant) {
     // Nobody has seen the first document of a window.
     let is_initial = window.navigable.is_initial.get();
+    let mut before = Instant::now();
     cx.in_realm(window.realm, |cx| {
         if is_initial {
             return;
@@ -444,9 +447,11 @@ fn leave(cx: &mut Cx, window: &Rc<Window>) {
         let fields = [("persisted", Value::FALSE)];
         let hide = events::create(cx, "PageTransitionEvent", "pagehide", [false; 3], &fields);
         events::dispatch_as(cx, window.this.into(), hide, true);
+        before = Instant::now();
         let unload = events::create(cx, "Event", "unload", [false; 3], &[]);
         events::dispatch_as(cx, window.this.into(), unload, true);
     });
+    let after = Instant::now();
     let children: Vec<_> = {
         let tree = cx.world.document.borrow();
         let is_inside =
@@ -457,6 +462,7 @@ fn leave(cx: &mut Cx, window: &Rc<Window>) {
         close(cx, &child);
     }
     cx.world.close_window(window);
+    (before, after)
 }
 
 /// Where a new document comes from.
@@ -477,6 +483,7 @@ impl Source {
             state: None,
             policies: Arc::new(policies),
             client: None,
+            load: None,
         };
         Self { origin, markup }
     }
@@ -489,8 +496,10 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
     let is_xml = markup::is_xml(&origin.content_type);
     let old = navigable.window();
     let is_first = old.is_none();
+    let mut left = None;
     if let Some(old) = &old {
-        leave(cx, old);
+        let (before, after) = leave(cx, old);
+        left = (!navigable.is_initial.get()).then(|| (before, after, old.origin.clone()));
         if navigable.is_closed.get() {
             cx.world.clone().close_realm(cx.vm, old);
             return;
@@ -528,7 +537,12 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
         fill_blank(&mut cx.world.document.borrow_mut(), document);
     }
     let place = window::Slot { navigable, document, creator, sandbox, old: old.map(|old| (old, is_initial)) };
+    // Others must not find out that something was here.
+    let left = left.filter(|_| origin.load.as_ref().is_none_or(|load| load.is_direct));
     let window = window::create(cx, place, origin);
+    if let Some((before, after, _)) = left.filter(|(_, _, old)| *old == window.origin) {
+        window.timeline.was_left(before, after);
+    }
     let options = spook_html::Options { shadow_roots: true, scripting: window.scripts_run() };
     let parser = if is_blank {
         None
@@ -719,6 +733,8 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
     let answered = navigable.clone();
     // Where a document goes by itself is not for the one around it to know.
     let around = navigable.parent.as_ref().and_then(|parent| parent.window());
+    let started = Instant::now();
+    let asked = Request { body: None, ..request.clone() };
     let asks =
         around.filter(|window| Rc::ptr_eq(window, &source)).map(|window| (window, Load::start(&request)));
     // What is in a sandbox has nobody.
@@ -735,7 +751,10 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
     let expected = known.clone();
     let arrived = move |cx: &mut Cx, result: Result<Response, String>| {
         let mut navigable = answered;
-        if let Some((window, load)) = asks {
+        // Files that cannot be shown are not a part of the page.
+        let is_shown = |response: &Response| !response.is_ok() || markup::is_shown(&response.mime_type());
+        if let Some((window, load)) = asks.filter(|_| result.as_ref().is_ok_and(is_shown) || result.is_err())
+        {
             window.timeline.heard(load.end(&result));
         }
         // It may have been stopped by now.
@@ -782,6 +801,11 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
         new.origin.client = reserved;
         new.origin.last_modified = response.header("last-modified").map(str::to_owned);
         new.origin.refresh = response.header("refresh").map(str::to_owned);
+        if matches!(response.url.scheme(), "http" | "https") {
+            let load = Navigated::new(&asked, started, &response);
+            load.ended(response.body.len());
+            new.origin.load = Some(load.into());
+        }
         show(cx, &navigable, new, None);
     };
     let id = cx.world.request_for(None, request, Vec::new(), false, move |cx, _, result| {

@@ -11,16 +11,24 @@ use crate::webidl::{Cx, Interface, interface};
 use crate::window::Window;
 use entries::{Entry, Kind};
 use spook_js::{JsResult, Tracer, Value};
-use spook_net::Load;
+use spook_net::{Load, Navigated, Revisit};
 use std::cell::{Cell, RefCell};
+use std::time::Instant;
 
 /// How many loads are kept at first, and how much of anything at most.
 const LOADS: usize = 250;
 const MOST: usize = 100_000;
 
+/// When something was that happened right after the start. It is not 0, as that
+/// stands for never.
+const SOON: f64 = 0.1;
+
 /// Steps of loading a document.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Step {
+    UnloadStart,
+    UnloadEnd,
+    Loading,
     Interactive,
     ContentLoadedStart,
     ContentLoadedEnd,
@@ -35,7 +43,11 @@ pub struct Timeline {
     observers: RefCell<Vec<Value>>,
     /// Whether observers will be told soon.
     is_queued: Cell<bool>,
-    steps: Cell<[f64; 6]>,
+    steps: Cell<[f64; 9]>,
+    /// When its time was 0.
+    started: Cell<Instant>,
+    /// The address that the document had at first, and how it was loaded.
+    document: RefCell<(String, Option<Box<Navigated>>)>,
     /// How many loads it keeps, and how many it did not.
     limit: Cell<usize>,
     dropped: Cell<usize>,
@@ -53,6 +65,8 @@ impl Default for Timeline {
             observers: RefCell::default(),
             is_queued: Cell::default(),
             steps: Cell::default(),
+            started: Cell::new(Instant::now()),
+            document: RefCell::default(),
             limit: Cell::new(LOADS),
             dropped: Cell::default(),
             loads: RefCell::default(),
@@ -69,10 +83,34 @@ impl Timeline {
         }
     }
 
+    /// A document is in the window now.
+    pub fn began(&self, address: String, load: Option<Box<Navigated>>) {
+        if let Some(load) = &load {
+            self.started.set(load.load.started);
+        }
+        *self.document.borrow_mut() = (address, load);
+        self.reached(Step::Loading, self.time_of(Instant::now()));
+    }
+
+    /// The document before this one had this long to say goodbye.
+    pub fn was_left(&self, before: Instant, after: Instant) {
+        self.reached(Step::UnloadStart, self.time_of(before));
+        self.reached(Step::UnloadEnd, self.time_of(after));
+    }
+
+    /// A moment as `performance.now()` had it.
+    pub fn time_of(&self, at: Instant) -> f64 {
+        // Coarse enough that it does not tell much about other pages.
+        (at.saturating_duration_since(self.started.get()).as_micros() / 100) as f64 / 10.0
+    }
+
+    /// Only the first time counts, as documents can be opened again.
     pub fn reached(&self, step: Step, now: f64) {
         let mut steps = self.steps.get();
-        steps[step as usize] = now;
-        self.steps.set(steps);
+        if steps[step as usize] == 0.0 {
+            steps[step as usize] = now.max(SOON);
+            self.steps.set(steps);
+        }
     }
 
     fn at(&self, step: Step) -> f64 {
@@ -185,7 +223,7 @@ fn once(cx: &mut Cx, name: &'static str, make: impl FnOnce(&mut Cx) -> JsResult)
 /// The entry of the document, which there is from the start.
 fn navigation(cx: &mut Cx) -> JsResult {
     once(cx, "document entry", |cx| {
-        let name = cx.window().address.to_string();
+        let name = cx.window().timeline.document.borrow().0.clone();
         cx.create("PerformanceNavigationTiming", Entry::of_document(name))
     })
 }
@@ -252,7 +290,8 @@ fn origin(cx: &mut Cx) -> f64 {
     let made = |cx: &mut Cx| {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         let now = now.map_or(0.0, |d| d.as_secs_f64() * 1000.0);
-        Ok((((now - cx.world.precise_now()) * 10.0).floor() / 10.0).into())
+        let elapsed = cx.window().timeline.started.get().elapsed().as_secs_f64() * 1000.0;
+        Ok((((now - elapsed) * 10.0).floor() / 10.0).into())
     };
     once(cx, "timeOrigin", made).ok().and_then(|origin| origin.as_number()).unwrap_or(0.0)
 }
@@ -270,7 +309,7 @@ fn clear(cx: &mut Cx, kind: Kind) -> JsResult {
 }
 
 pub const PERFORMANCE: Interface = interface("Performance").everywhere().extends("EventTarget").members(&[
-    Method("now", 0, |cx| Ok(cx.world.now().into())),
+    Method("now", 0, |cx| Ok(cx.window().now().into())),
     Get("timeOrigin", |cx| Ok(origin(cx).into())),
     InWindows(&Get("timing", |cx| {
         let start = origin(cx);
@@ -335,17 +374,27 @@ pub const PERFORMANCE: Interface = interface("Performance").everywhere().extends
     Handler("onresourcetimingbufferfull"),
 ]);
 
+/// `performance.navigation.type`
+fn kind(cx: &Cx) -> f64 {
+    match entries::revisit(cx) {
+        Revisit::No => 0.0,
+        Revisit::Reload => 1.0,
+        Revisit::History => 2.0,
+    }
+}
+
 pub const PERFORMANCE_NAVIGATION: Interface = interface("PerformanceNavigation").members(&[
     Const("TYPE_NAVIGATE", 0.0),
     Const("TYPE_RELOAD", 1.0),
     Const("TYPE_BACK_FORWARD", 2.0),
     Const("TYPE_RESERVED", 255.0),
-    Get("type", |_| Ok(0.0.into())),
-    Get("redirectCount", |_| Ok(0.0.into())),
+    Get("type", |cx| Ok(kind(cx).into())),
+    Get("redirectCount", |cx| Ok(entries::redirects(cx).into())),
     Method("toJSON", 0, |cx| {
         let object = cx.vm.new_object();
-        cx.put(object, "type", 0.0.into());
-        cx.put(object, "redirectCount", 0.0.into());
+        let (kind, redirects) = (kind(cx), entries::redirects(cx));
+        cx.put(object, "type", kind.into());
+        cx.put(object, "redirectCount", redirects.into());
         Ok(object.into())
     }),
 ]);

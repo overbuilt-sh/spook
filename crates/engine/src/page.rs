@@ -762,6 +762,7 @@ impl Page {
             before,
             failure,
             realm,
+            navigated,
         } = loaded;
         for (url, headers) in &before {
             self.tabs.enter(&Policies::from_response(url, 0, headers), Some(url));
@@ -795,6 +796,7 @@ impl Page {
                     last_modified,
                     refresh,
                     state,
+                    load: navigated.map(Box::new),
                     ..origin(url.as_ref(), policies)
                 };
                 let view = View::new(setup, Document::new(), Vec::new(), url, network);
@@ -1481,6 +1483,7 @@ fn origin(url: Option<&Url>, policies: Arc<Policies>) -> Origin {
         state: None,
         policies,
         client: None,
+        load: None,
     }
 }
 

@@ -34,11 +34,12 @@ use spook_encoding::Encoding;
 use spook_js::{Flags, HostClass, HostData, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use spook_net::policies::isolation::Opener;
 use spook_net::policies::{Feature, Sandbox};
-use spook_net::{Mode, Place};
+use spook_net::{Mode, Navigated, Place};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 use url::Url;
 
 /// A realm and the document it shows.
@@ -107,6 +108,11 @@ impl HostData for Kept {
 }
 
 impl Window {
+    /// The time that its scripts have: `performance.now()`.
+    pub fn now(&self) -> f64 {
+        self.timeline.time_of(Instant::now())
+    }
+
     pub fn prototype(&self, interface: u16) -> ObjectId {
         self.prototypes[interface as usize]
     }
@@ -264,6 +270,8 @@ pub struct Origin {
     pub policies: Arc<Policies>,
     /// What service workers know it as already.
     pub client: Option<Arc<Reserved>>,
+    /// How it was loaded, if it was.
+    pub load: Option<Box<Navigated>>,
 }
 
 /// Makes the window for the world's main document. With markup, it is parsed
@@ -390,6 +398,7 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
         Some(creator) => world.info(creator.document.get()).client(),
         None => origin.url.clone(),
     };
+    let name = origin.url.to_string();
     *info.url.borrow_mut() = origin.url;
     let is_first = world.windows.borrow().is_empty();
     let view = if is_first {
@@ -454,6 +463,7 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
         cx.in_realm(realm, hide_memory);
         window
     };
+    window.timeline.began(name, origin.load);
     *navigable.window.borrow_mut() = Rc::downgrade(&window);
     if let Some(refresh) = origin.refresh {
         refresh::plan(cx, document, &refresh);

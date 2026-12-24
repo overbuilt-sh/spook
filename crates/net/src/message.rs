@@ -2,6 +2,7 @@
 
 use crate::MimeType;
 use crate::metadata::Distance;
+use crate::server_timing::{self, Metric};
 use crate::{Control, Place};
 use spook_policy::{Cause, Destination, Policies, ReferrerPolicy, Space};
 use std::fmt;
@@ -268,6 +269,8 @@ pub struct Load {
     pub initiator: &'static str,
     pub started: Instant,
     pub ended: Instant,
+    /// Whether it is for something that does not belong to the page.
+    pub is_shared: bool,
     pub response: Option<Loaded>,
 }
 
@@ -277,6 +280,9 @@ pub struct Loaded {
     pub kind: ResponseKind,
     pub content_type: String,
     pub size: usize,
+    /// How it was compressed, by name.
+    pub encoding: String,
+    pub metrics: Vec<Metric>,
     pub times: Times,
 }
 
@@ -295,33 +301,54 @@ impl Load {
         let mut url = request.url.clone();
         url.set_fragment(None);
         let started = Instant::now();
-        Self { url, initiator, started, ended: started, response: None }
+        let is_shared = request.destination == Destination::SharedWorker;
+        Self { url, initiator, started, ended: started, is_shared, response: None }
     }
 
     /// The same, once it is over.
     pub fn end<E>(self, result: &Result<Response, E>) -> Self {
-        let response = result.as_ref().ok().map(|response| {
-            let kind = response.header("content-type").unwrap_or_default();
-            // What is in a frame is not for the page around it.
-            let is_hidden = matches!(self.initiator, "iframe" | "frame") && !response.times.is_open;
-            Loaded {
-                status: response.status,
-                kind: if is_hidden { ResponseKind::Opaque } else { response.kind },
-                content_type: kind.split(';').next().unwrap_or_default().trim().to_ascii_lowercase(),
-                size: response.body.len(),
-                times: response.times.clone(),
-            }
-        });
+        match result {
+            Ok(response) => self.answered(response),
+            Err(_) => Self { ended: Instant::now(), ..self },
+        }
+    }
+
+    pub fn answered(self, response: &Response) -> Self {
+        let kind = MimeType::of(&response.headers);
+        // What is in a frame is not for the page around it.
+        let is_hidden = matches!(self.initiator, "iframe" | "frame") && !response.times.is_open;
+        let loaded = Loaded {
+            status: response.status,
+            kind: if is_hidden { ResponseKind::Opaque } else { response.kind },
+            content_type: kind.map(|kind| kind.minimized().to_owned()).unwrap_or_default(),
+            size: response.body.len(),
+            encoding: encoding_of(response),
+            metrics: server_timing::read(&response.headers),
+            times: response.times.clone(),
+        };
         // Some things are on their way before anyone asks for them.
-        let first = response.as_ref().and_then(|response| response.times.redirected.or(response.times.asked));
+        let first = loaded.times.redirected.or(loaded.times.asked);
         let started = first.map_or(self.started, |first| first.min(self.started));
-        Self { started, ended: Instant::now(), response, ..self }
+        Self { started, ended: Instant::now(), response: Some(loaded), ..self }
     }
 
     /// Whether pages are told of it. What needs no server is not a load.
     pub fn is_told(&self) -> bool {
         matches!(self.url.scheme(), "http" | "https" | "file")
+            && !self.is_shared
             && !self.response.as_ref().is_some_and(|response| response.times.is_told)
+    }
+}
+
+/// <https://w3c.github.io/resource-timing/#dom-performanceresourcetiming-contentencoding>
+fn encoding_of(response: &Response) -> String {
+    let is_own = |(name, _): &&(String, String)| name.eq_ignore_ascii_case("content-encoding");
+    let mut values = response.headers.iter().filter(is_own).map(|(_, value)| value.trim());
+    let first = values.next().unwrap_or_default().to_ascii_lowercase();
+    match first.as_str() {
+        _ if values.next().is_some() || first.contains(',') => "multiple".to_owned(),
+        "" | "br" | "dcb" | "dcz" | "deflate" | "gzip" | "zstd" => first,
+        _ => "@unknown".to_owned(),
     }
 }
 

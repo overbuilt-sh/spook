@@ -1,11 +1,12 @@
 //! The entries of a timeline, and marks that others are measured from.
 
-use super::{Step, all};
+use super::{SOON, Step, Timeline, all};
+use crate::html::reflect::parse_float;
 use crate::html::structured_clone;
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, Op, State, interface};
 use spook_js::{JsResult, ObjectId, Tracer, Value};
-use spook_net::{Load, ResponseKind, Routed};
+use spook_net::{Load, Metric, ResponseKind, Revisit, Routed};
 
 /// What there are entries of, in the order of the alphabet.
 pub const SUPPORTED: &[&str] = &["mark", "measure", "navigation", "resource"];
@@ -37,6 +38,9 @@ pub struct Entry {
 /// What is known of a load, in the time of the page.
 struct Loaded {
     load: Load,
+    /// Whether it was on its way before the user went there.
+    was_ahead: bool,
+    start: f64,
     /// Those that never happened are 0.
     redirected: f64,
     worker: f64,
@@ -50,6 +54,48 @@ struct Loaded {
 }
 
 impl Loaded {
+    fn new(timeline: &Timeline, load: Load) -> Self {
+        let time = |at| timeline.time_of(at);
+        let (start, end) = (time(load.started), time(load.ended));
+        let times = load.response.as_ref().map(|response| response.times.clone()).unwrap_or_default();
+        let is_open = times.is_open;
+        let known = |at: Option<_>| at.filter(|_| is_open).map_or(0.0, |at| time(at).max(SOON));
+        // It starts once there is a worker.
+        let fetch = times.worker.or(times.redirected).filter(|_| is_open).map_or(start, time).max(SOON);
+        Self {
+            was_ahead: false,
+            start,
+            redirected: known(times.redirected),
+            worker: known(times.worker),
+            routed: known(times.routed.as_ref().map(|routed| routed.began)),
+            looked_up: known(times.routed.as_ref().and_then(|routed| routed.looked_up)),
+            fetch,
+            asked: known(times.asked),
+            answered: known(times.answered),
+            end,
+            load,
+        }
+    }
+
+    /// When it was sent somewhere else the first time.
+    fn redirect(&self) -> f64 {
+        if self.redirected > 0.0 { self.start.max(SOON) } else { 0.0 }
+    }
+
+    /// Where it came from, if not from a server just now:
+    /// <https://w3c.github.io/resource-timing/#dom-performanceresourcetiming-deliverytype>
+    fn delivery(&self) -> &'static str {
+        let times = self.load.response.as_ref().map(|response| &response.times);
+        match times {
+            _ if self.was_ahead => "navigational-prefetch",
+            Some(times) if times.routed.as_ref().is_some_and(|routed| routed.used == "cache") => {
+                "cache-storage"
+            }
+            Some(times) if times.is_cached => "cache",
+            _ => "",
+        }
+    }
+
     fn is_open(&self) -> bool {
         self.load.response.as_ref().is_some_and(|response| response.times.is_open)
     }
@@ -61,36 +107,88 @@ impl State for Entry {
     }
 }
 
-/// An event of `performance.timing`: none yet has the time 0.
-type Event = (&'static str, Option<Step>);
-
 /// <https://w3c.github.io/navigation-timing/#the-performancetiming-interface>
-const EVENTS: [Event; 21] = [
-    ("navigationStart", None),
-    ("unloadEventStart", None),
-    ("unloadEventEnd", None),
-    ("redirectStart", None),
-    ("redirectEnd", None),
-    ("fetchStart", None),
-    ("domainLookupStart", None),
-    ("domainLookupEnd", None),
-    ("connectStart", None),
-    ("connectEnd", None),
-    ("secureConnectionStart", None),
-    ("requestStart", None),
-    ("responseStart", None),
-    ("responseEnd", None),
-    ("domLoading", None),
-    ("domInteractive", Some(Step::Interactive)),
-    ("domContentLoadedEventStart", Some(Step::ContentLoadedStart)),
-    ("domContentLoadedEventEnd", Some(Step::ContentLoadedEnd)),
-    ("domComplete", Some(Step::Complete)),
-    ("loadEventStart", Some(Step::LoadStart)),
-    ("loadEventEnd", Some(Step::LoadEnd)),
+const EVENTS: [&str; 21] = [
+    "navigationStart",
+    "unloadEventStart",
+    "unloadEventEnd",
+    "redirectStart",
+    "redirectEnd",
+    "fetchStart",
+    "domainLookupStart",
+    "domainLookupEnd",
+    "connectStart",
+    "connectEnd",
+    "secureConnectionStart",
+    "requestStart",
+    "responseStart",
+    "responseEnd",
+    "domLoading",
+    "domInteractive",
+    "domContentLoadedEventStart",
+    "domContentLoadedEventEnd",
+    "domComplete",
+    "loadEventStart",
+    "loadEventEnd",
 ];
 
-/// Those that never happened, as opposed to those of the start.
-const NEVER: [&str; 4] = ["unloadEventStart", "unloadEventEnd", "redirectStart", "redirectEnd"];
+/// When an event of `performance.timing` was, unless it never happened.
+fn event(cx: &Cx, name: &str) -> Option<f64> {
+    let load = document_load(cx);
+    let load = |get: fn(&Loaded) -> f64| load.as_ref().map(get);
+    let happened = |time: f64| Some(time).filter(|time| *time > 0.0);
+    match name {
+        "unloadEventStart" => happened(step(cx, Step::UnloadStart)),
+        "unloadEventEnd" => happened(step(cx, Step::UnloadEnd)),
+        "redirectStart" => load(Loaded::redirect).and_then(happened),
+        "redirectEnd" => load(|l| l.redirected).and_then(happened),
+        "secureConnectionStart" if cx.window().address.scheme() != "https" => None,
+        "requestStart" => load(|l| l.asked).or(Some(0.0)),
+        "responseStart" => load(|l| l.answered).or(Some(0.0)),
+        "responseEnd" => match load(|l| l.end) {
+            Some(end) => happened(end),
+            None => Some(0.0),
+        },
+        "domLoading" => Some(step(cx, Step::Loading)),
+        "domInteractive" => happened(step(cx, Step::Interactive)),
+        "domContentLoadedEventStart" => happened(step(cx, Step::ContentLoadedStart)),
+        "domContentLoadedEventEnd" => happened(step(cx, Step::ContentLoadedEnd)),
+        "domComplete" => happened(step(cx, Step::Complete)),
+        "loadEventStart" => happened(step(cx, Step::LoadStart)),
+        "loadEventEnd" => happened(step(cx, Step::LoadEnd)),
+        "navigationStart" => Some(0.0),
+        // Those of the connection are not known, so they are when the fetch began.
+        _ => load(|loaded| loaded.fetch).or(Some(0.0)),
+    }
+}
+
+/// What is known of how the document was loaded by now.
+fn document_load(cx: &Cx) -> Option<Loaded> {
+    let window = cx.window();
+    let document = window.timeline.document.borrow();
+    let navigated = document.1.as_ref()?;
+    let mut load = navigated.load.clone();
+    let end = navigated.end.get();
+    if let (Some(response), Some((_, size))) = (&mut load.response, end) {
+        response.size = *size;
+    }
+    let mut loaded = Loaded::new(&window.timeline, load);
+    loaded.was_ahead = navigated.was_ahead;
+    loaded.end = end.map_or(0.0, |(at, _)| window.timeline.time_of(*at));
+    Some(loaded)
+}
+
+pub fn redirects(cx: &Cx) -> f64 {
+    let window = cx.window();
+    let document = window.timeline.document.borrow();
+    document.1.as_ref().map_or(0.0, |navigated| navigated.redirects as f64)
+}
+
+pub fn revisit(cx: &Cx) -> Revisit {
+    let window = cx.window();
+    let document = window.timeline.document.borrow();
+    document.1.as_ref().map(|navigated| navigated.revisit).unwrap_or_default()
+}
 
 fn step(cx: &Cx, step: Step) -> f64 {
     cx.window().timeline.at(step)
@@ -115,26 +213,11 @@ impl Entry {
     }
 
     pub fn of_load(cx: &Cx, load: Load) -> Self {
-        let time = |at| cx.world.time_of(at);
-        let (start, end) = (time(load.started), time(load.ended));
-        let times = load.response.as_ref().map(|response| response.times.clone()).unwrap_or_default();
-        let is_open = times.is_open;
-        let known = |at: Option<_>| at.filter(|_| is_open).map_or(0.0, time);
-        // It starts once there is a worker.
-        let fetch = times.worker.or(times.redirected).filter(|_| is_open).map_or(start, time);
-        let loaded = Loaded {
-            redirected: known(times.redirected),
-            worker: known(times.worker),
-            routed: known(times.routed.as_ref().map(|routed| routed.began)),
-            looked_up: known(times.routed.as_ref().and_then(|routed| routed.looked_up)),
-            fetch,
-            asked: known(times.asked),
-            answered: known(times.answered),
-            end,
-            load,
-        };
-        let name = loaded.load.url.to_string();
-        let entry = Self::new(Kind::Resource, name, start, end - start, Value::Null);
+        let window = cx.window();
+        let start = window.timeline.time_of(load.started);
+        let loaded = Loaded::new(&window.timeline, load);
+        let (name, duration) = (loaded.load.url.to_string(), loaded.end - start);
+        let entry = Self::new(Kind::Resource, name, start, duration, Value::Null);
         Self { load: Some(Box::new(loaded)), ..entry }
     }
 
@@ -144,9 +227,9 @@ impl Entry {
         let detail = cx.member(options, "detail")?;
         let start = match cx.member(options, "startTime")? {
             Some(start) => cx.finite(start)?,
-            None => cx.world.now(),
+            None => cx.window().now(),
         };
-        if !cx.world.is_worker() && EVENTS.iter().any(|(event, _)| *event == name) {
+        if !cx.world.is_worker() && EVENTS.contains(&name.as_str()) {
             return cx.throw("SyntaxError", "That is the name of an event of the document");
         }
         if start < 0.0 {
@@ -184,7 +267,7 @@ impl Entry {
         let end = match (end_mark.map(Moment::Mark).or(end), &start, duration) {
             (Some(end), ..) => end.time(cx)?,
             (None, Some(start), Some(duration)) => start.time(cx)? + duration,
-            _ => cx.world.now(),
+            _ => cx.window().now(),
         };
         let start = match (start, duration) {
             (Some(start), _) => start.time(cx)?,
@@ -226,13 +309,11 @@ impl Moment {
             Self::At(time) => return Ok(*time),
             Self::Mark(name) => name,
         };
-        let event = EVENTS.iter().find(|(event, _)| event == name).filter(|_| !cx.world.is_worker());
-        if let Some((event, known)) = event {
-            let time = known.map_or(0.0, |known| step(cx, known));
-            if NEVER.contains(event) || known.is_some() && time == 0.0 {
-                return cx.throw("InvalidAccessError", "That has not happened");
-            }
-            return Ok(time);
+        if !cx.world.is_worker() && EVENTS.contains(&name.as_str()) {
+            return match event(cx, name) {
+                Some(time) => Ok(time),
+                None => cx.throw("InvalidAccessError", "That has not happened"),
+            };
         }
         let all = all(cx)?;
         let marks = all.iter().rev().filter_map(|object| cx.state_of::<Entry>(*object));
@@ -248,10 +329,7 @@ fn to_json(cx: &mut Cx, names: &[&[&str]]) -> JsResult {
     let (object, this) = (cx.vm.new_object(), cx.this);
     for name in names.iter().copied().flatten() {
         let key = cx.vm.key(name);
-        let mut value = cx.vm.get_value(this, key)?;
-        if *name == "serverTiming" {
-            value = cx.vm.new_array(Vec::new()).into();
-        }
+        let value = cx.vm.get_value(this, key)?;
         cx.put(object, name, value);
     }
     Ok(object.into())
@@ -295,23 +373,31 @@ pub const MEASURE: Interface =
         Method("toJSON", 0, |cx| to_json(cx, &[OWN, &["detail"]])),
     ]);
 
-/// Something about a load. Documents do not tell any of it yet.
+/// Something about a load, which goes on if it is that of the document.
+fn about<T>(cx: &mut Cx, get: impl FnOnce(Option<&Loaded>) -> T) -> JsResult<T> {
+    let entry = cx.state::<Entry>()?;
+    Ok(match entry.kind {
+        Kind::Navigation => get(document_load(cx).as_ref()),
+        _ => get(entry.load.as_deref()),
+    })
+}
+
 fn of_load(cx: &mut Cx, get: fn(&Loaded) -> f64) -> JsResult {
-    Ok(cx.state::<Entry>()?.load.as_ref().map_or(0.0, |loaded| get(loaded)).into())
+    Ok(about(cx, |loaded| loaded.map_or(0.0, get))?.into())
 }
 
 /// The same, if the server lets the page know.
 fn if_open(cx: &mut Cx, get: fn(&Loaded) -> f64) -> JsResult {
-    let entry = cx.state::<Entry>()?;
-    Ok(entry.load.as_ref().filter(|loaded| loaded.is_open()).map_or(0.0, |loaded| get(loaded)).into())
+    Ok(about(cx, |loaded| loaded.filter(|loaded| loaded.is_open()).map_or(0.0, get))?.into())
 }
 
 /// Who answered, if a service worker has routes and the page may know.
 fn source(cx: &mut Cx, get: fn(&Routed) -> &'static str) -> JsResult {
-    let entry = cx.state::<Entry>()?;
-    let load = entry.load.as_ref().filter(|loaded| loaded.is_open());
-    let routed = load.and_then(|loaded| loaded.load.response.as_ref()?.times.routed.as_ref());
-    cx.new_string(routed.map_or("", get))
+    let name = about(cx, |loaded| {
+        let load = loaded.filter(|loaded| loaded.is_open());
+        load.and_then(|loaded| loaded.load.response.as_ref()?.times.routed.as_ref()).map_or("", get)
+    })?;
+    cx.new_string(name)
 }
 
 fn size(loaded: &Loaded) -> f64 {
@@ -319,9 +405,9 @@ fn size(loaded: &Loaded) -> f64 {
 }
 
 const FETCH: Op = |cx| of_load(cx, |loaded| loaded.fetch);
-/// No connection of its own: these are when the fetch began, as far as known.
+/// No connection has a time of its own: these are when the fetch began, as far as
+/// known.
 const CONNECT: Op = |cx| if_open(cx, |loaded| loaded.fetch);
-const NOTHING: Op = |cx| of_load(cx, |_| 0.0);
 
 const LOAD: &[&str] = &[
     "initiatorType",
@@ -348,6 +434,8 @@ const LOAD: &[&str] = &[
     "responseStatus",
     "renderBlockingStatus",
     "contentType",
+    "contentEncoding",
+    "deliveryType",
     "serverTiming",
 ];
 
@@ -358,21 +446,18 @@ pub const RESOURCE: Interface =
             cx.new_string(entry.load.as_ref().map_or("navigation", |loaded| loaded.load.initiator))
         }),
         Get("nextHopProtocol", |cx| {
-            let entry = cx.state::<Entry>()?;
-            let load = entry.load.as_ref().filter(|loaded| loaded.is_open());
-            let response = load.and_then(|loaded| loaded.load.response.as_ref());
-            cx.new_string(response.map_or("", |response| response.times.protocol))
+            let name = about(cx, |loaded| {
+                let response = loaded.filter(|loaded| loaded.is_open())?.load.response.as_ref()?;
+                Some(response.times.protocol)
+            })?;
+            cx.new_string(name.unwrap_or_default())
         }),
         Get("workerStart", |cx| of_load(cx, |l| l.worker)),
         Get("workerRouterEvaluationStart", |cx| of_load(cx, |l| l.routed)),
         Get("workerCacheLookupStart", |cx| of_load(cx, |l| l.looked_up)),
         Get("workerMatchedSourceType", |cx| source(cx, |routed| routed.matched)),
         Get("workerFinalSourceType", |cx| source(cx, |routed| routed.used)),
-        Get("redirectStart", |cx| {
-            let start = cx.state::<Entry>()?.start;
-            let redirected = of_load(cx, |l| l.redirected)?;
-            Ok(if redirected.as_number() > Some(0.0) { start } else { 0.0 }.into())
-        }),
+        Get("redirectStart", |cx| of_load(cx, Loaded::redirect)),
         Get("redirectEnd", |cx| of_load(cx, |l| l.redirected)),
         Get("fetchStart", FETCH),
         Get("domainLookupStart", CONNECT),
@@ -387,10 +472,7 @@ pub const RESOURCE: Interface =
         Get("responseEnd", |cx| of_load(cx, |l| l.end)),
         // As the specification has it, 300 stands for the headers.
         Get("transferSize", |cx| {
-            if_open(cx, |l| {
-                let is_cached = l.load.response.as_ref().is_some_and(|response| response.times.is_cached);
-                if is_cached { 0.0 } else { size(l) + 300.0 }
-            })
+            if_open(cx, |l| if l.delivery().is_empty() { size(l) + 300.0 } else { 0.0 })
         }),
         Get("encodedBodySize", |cx| if_open(cx, size)),
         Get("decodedBodySize", |cx| if_open(cx, size)),
@@ -401,21 +483,65 @@ pub const RESOURCE: Interface =
             })
         }),
         Get("contentType", |cx| {
-            let entry = cx.state::<Entry>()?;
-            let response = entry.load.as_ref().and_then(|loaded| loaded.load.response.as_ref());
-            let kind = response.filter(|r| r.kind != ResponseKind::Opaque).map(|r| r.content_type.as_str());
-            cx.new_string(kind.unwrap_or_default())
+            let kind = about(cx, |loaded| {
+                let response = loaded?.load.response.as_ref()?;
+                (response.kind != ResponseKind::Opaque).then(|| response.content_type.clone())
+            })?;
+            cx.new_string(&kind.unwrap_or_default())
         }),
         Get("renderBlockingStatus", |cx| cx.new_string("non-blocking")),
+        Get("deliveryType", |cx| {
+            let name =
+                about(cx, |loaded| loaded.filter(|loaded| loaded.is_open()).map_or("", Loaded::delivery))?;
+            cx.new_string(name)
+        }),
+        Get("contentEncoding", |cx| {
+            let name = about(cx, |loaded| {
+                let response = loaded?.load.response.as_ref()?;
+                (response.kind != ResponseKind::Opaque).then(|| response.encoding.clone())
+            })?;
+            cx.new_string(&name.unwrap_or_default())
+        }),
         Get("serverTiming", |cx| {
             cx.cached("serverTiming", |cx| {
-                let list = cx.vm.new_array(Vec::new());
+                let metrics = about(cx, |loaded| {
+                    let response = loaded.filter(|loaded| loaded.is_open())?.load.response.as_ref()?;
+                    Some(response.metrics.clone())
+                })?;
+                let mut list = Vec::new();
+                for metric in metrics.unwrap_or_default() {
+                    let metric = cx.create("PerformanceServerTiming", ServerTiming(metric))?;
+                    cx.hold(&[metric]);
+                    list.push(metric);
+                }
+                let list = cx.vm.new_array(list);
                 cx.freeze(list)?;
                 Ok(list.into())
             })
         }),
         Method("toJSON", 0, |cx| to_json(cx, &[OWN, LOAD])),
     ]);
+
+/// Something that a server measured.
+struct ServerTiming(Metric);
+
+impl State for ServerTiming {}
+
+pub const SERVER_TIMING: Interface = interface("PerformanceServerTiming").everywhere().members(&[
+    Get("name", |cx| {
+        let metric = cx.state::<ServerTiming>()?;
+        cx.new_string(&metric.0.name)
+    }),
+    Get("duration", |cx| {
+        let metric = cx.state::<ServerTiming>()?;
+        Ok(parse_float(&metric.0.duration).unwrap_or(0.0).into())
+    }),
+    Get("description", |cx| {
+        let metric = cx.state::<ServerTiming>()?;
+        cx.new_string(&metric.0.description)
+    }),
+    Method("toJSON", 0, |cx| to_json(cx, &[&["name", "duration", "description"]])),
+]);
 
 const DOCUMENT: &[&str] = &[
     "unloadEventStart",
@@ -432,16 +558,22 @@ const DOCUMENT: &[&str] = &[
 
 pub const NAVIGATION: Interface =
     interface("PerformanceNavigationTiming").extends("PerformanceResourceTiming").members(&[
-        Get("unloadEventStart", NOTHING),
-        Get("unloadEventEnd", NOTHING),
+        Get("unloadEventStart", |cx| Ok(step(cx, Step::UnloadStart).into())),
+        Get("unloadEventEnd", |cx| Ok(step(cx, Step::UnloadEnd).into())),
         Get("domInteractive", |cx| Ok(step(cx, Step::Interactive).into())),
         Get("domContentLoadedEventStart", |cx| Ok(step(cx, Step::ContentLoadedStart).into())),
         Get("domContentLoadedEventEnd", |cx| Ok(step(cx, Step::ContentLoadedEnd).into())),
         Get("domComplete", |cx| Ok(step(cx, Step::Complete).into())),
         Get("loadEventStart", |cx| Ok(step(cx, Step::LoadStart).into())),
         Get("loadEventEnd", |cx| Ok(step(cx, Step::LoadEnd).into())),
-        Get("type", |cx| cx.new_string("navigate")),
-        Get("redirectCount", NOTHING),
+        Get("type", |cx| {
+            cx.new_string(match revisit(cx) {
+                Revisit::No => "navigate",
+                Revisit::Reload => "reload",
+                Revisit::History => "back_forward",
+            })
+        }),
+        Get("redirectCount", |cx| Ok(redirects(cx).into())),
         Method("toJSON", 0, |cx| to_json(cx, &[OWN, LOAD, DOCUMENT])),
     ]);
 
@@ -454,11 +586,7 @@ macro_rules! events {
         &[
             $(Get($name, |cx| {
                 let start = cx.state::<Timing>()?.0;
-                let known = EVENTS.iter().find(|(name, _)| *name == $name).and_then(|(_, known)| *known);
-                let time = known.map_or(0.0, |known| step(cx, known));
-                let is_insecure = $name == "secureConnectionStart" && cx.window().address.scheme() != "https";
-                let is_past = !NEVER.contains(&$name) && !is_insecure && (known.is_none() || time > 0.0);
-                Ok(if is_past { (start + time).round() } else { 0.0 }.into())
+                Ok(event(cx, $name).map_or(0.0, |time| (start + time).round()).into())
             }),)*
             Method("toJSON", 0, |cx| to_json(cx, &[&[$($name),*]])),
         ]

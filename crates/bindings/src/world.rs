@@ -718,16 +718,6 @@ impl World {
 
     // Running scripts.
 
-    pub fn now(&self) -> f64 {
-        // Coarse enough that it does not tell much about other pages.
-        (self.started.elapsed().as_micros() / 100) as f64 / 10.0
-    }
-
-    /// A moment as `performance.now()` had it.
-    pub fn time_of(&self, at: Instant) -> f64 {
-        (at.saturating_duration_since(self.started).as_micros() / 100) as f64 / 10.0
-    }
-
     /// Whether the page had to be stopped too often.
     pub fn is_stopped(&self) -> bool {
         self.stops.get() >= MAX_STOPS

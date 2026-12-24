@@ -56,7 +56,8 @@ fn modules_resolve_and_preload() {
                 console.log(names.join());
             });
         </script>";
-    assert_eq!(output(markup, &[("b.js", "")]), "loaded\nfailed\nb.js,x.js?a,TypeError");
+    // The page does not wait for what is only loaded ahead.
+    assert_eq!(output(markup, &[("b.js", "")]), "b.js,x.js?a,TypeError\nloaded\nfailed");
 }
 
 #[test]

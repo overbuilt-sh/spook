@@ -19,9 +19,11 @@ mod http;
 mod message;
 mod metadata;
 mod mime;
+mod navigated;
 mod policy;
 pub mod private;
 pub mod record;
+mod server_timing;
 mod site;
 mod socket;
 mod strict;
@@ -40,7 +42,9 @@ pub use message::{
     Routed, Times, Way,
 };
 pub use mime::MimeType;
+pub use navigated::Navigated;
 pub use policy::may_use;
+pub use server_timing::Metric;
 pub use site::{Place, is_same_site, site, site_of};
 pub use socket::{End, Message, News, Received, Socket};
 pub use spook_policy as policies;
