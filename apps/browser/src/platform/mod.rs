@@ -32,14 +32,14 @@ pub fn block_on<T>(future: impl Future<Output = T>) -> T {
 
 /// What the system wants from the browser.
 #[derive(Clone, Debug)]
-#[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "only macOS asks"))]
+#[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "only macOS has a menu bar"))]
 pub enum Request {
     /// Something was chosen in the menu bar.
     Run(Command),
     /// The keys of an entry in the menu bar were pressed. The page may still
     /// want them for itself.
     Key(Key),
-    /// Open these addresses or files.
+    /// Open these addresses or files, or a window if there are none.
     Open(Vec<String>),
 }
 

@@ -597,7 +597,7 @@ impl ApplicationHandler<Wake> for App {
         match wake {
             Wake::News => {}
             Wake::Chosen(purpose, path) => self.chosen(purpose, &path),
-            Wake::Request(Request::Open(addresses)) => {
+            Wake::Request(Request::Open(addresses)) if !addresses.is_empty() => {
                 self.waiting.extend(addresses);
                 self.open_waiting();
             }
@@ -609,11 +609,14 @@ impl ApplicationHandler<Wake> for App {
             }
             Wake::Request(request) => {
                 let Some(front) = self.front() else { return };
-                let browser = &mut self.windows[front].browser;
+                let Window { browser, window, .. } = &mut self.windows[front];
                 match request {
                     Request::Run(command) => browser.run(command),
                     Request::Key(key) => browser.key_pressed(&key, None),
-                    Request::Open(_) => {}
+                    Request::Open(_) => {
+                        window.focus_window();
+                        browser.run(Command::NewWindow { is_private: false });
+                    }
                 }
                 self.act(front, event_loop);
             }

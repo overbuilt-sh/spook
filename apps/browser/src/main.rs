@@ -10,6 +10,7 @@ mod edit;
 mod files;
 mod frames;
 mod history;
+mod instance;
 mod keys;
 mod pages;
 mod painter;
@@ -26,6 +27,7 @@ use bookmarks::Bookmarks;
 use browser::Shared;
 use history::History;
 use pages::Pages;
+use platform::Request;
 use settings::Settings;
 use std::error::Error;
 use std::sync::Arc;
@@ -52,15 +54,26 @@ fn main() -> Result<(), Box<dyn Error>> {
             let _ = proxy.send_event(Wake::News);
         }
     });
+    let addresses = std::env::args().skip(1).filter(|argument| !argument.starts_with('-'));
+    let addresses: Vec<String> = addresses.map(instance::complete).collect();
     let pages = Pages::start(wake, profile.clone())?;
-    if !pages.keeps_data {
-        eprintln!("the profile is in use, so this window will be forgotten");
+    if let Some(profile) = &profile {
+        let proxy = event_loop.create_proxy();
+        // This only fails once the event loop is gone.
+        let open = move |addresses| _ = proxy.send_event(Wake::Request(Request::Open(addresses)));
+        if !pages.keeps_data {
+            if instance::hand_over(profile, &addresses) {
+                return Ok(());
+            }
+            eprintln!("the profile is in use, so this window will be forgotten");
+        } else if let Err(error) = instance::listen(profile, open) {
+            eprintln!("links will not open in this browser: {error}");
+        }
     }
     let store = Store::new(profile.filter(|_| pages.keeps_data));
     let settings = store.load(settings::FILE, Settings::from_text);
     let history = store.load(history::FILE, History::from_text);
     let bookmarks = store.load(bookmarks::FILE, Bookmarks::from_text);
-    let addresses = std::env::args().skip(1).filter(|argument| !argument.starts_with('-')).collect();
     let display = event_loop.owned_display_handle();
     let proxy = event_loop.create_proxy();
     let own = proxy.clone();

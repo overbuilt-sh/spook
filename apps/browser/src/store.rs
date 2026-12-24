@@ -118,7 +118,7 @@ impl Drop for Store {
 
 /// Replaces a file at once, so that it is never half written. Only the user can
 /// read it.
-fn replace(path: &Path, text: &str) -> io::Result<()> {
+pub fn replace(path: &Path, text: &str) -> io::Result<()> {
     let temporary = path.with_extension("new");
     let _ = fs::remove_file(&temporary);
     let mut options = OpenOptions::new();
