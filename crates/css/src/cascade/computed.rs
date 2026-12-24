@@ -3,6 +3,7 @@ use super::Viewport;
 use super::custom::{self, CustomProperties, Substitutions};
 use super::effects::Overlay;
 use crate::corners::fit_corners;
+use super::rollback::{self, Cascaded, Whole};
 use crate::selectors::PseudoElement;
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
@@ -35,6 +36,7 @@ use crate::values::{
     VerticalAlign, WhiteSpace, WhiteSpaceTrim, WritingMode, parse_property, placed_name,
 };
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -563,6 +565,71 @@ fn initial_columns(zoom: f32) -> ColumnStyle {
     columns
 }
 
+impl Longhand {
+    /// Whether elements take this from the one around them.
+    pub(super) fn is_inherited(self) -> bool {
+        matches!(
+            self,
+            Self::Color
+                | Self::Direction
+                | Self::FontSize
+                | Self::FontWeight
+                | Self::FontStyle
+                | Self::FontFamily
+                | Self::FontStretch
+                | Self::FontFeatures(_)
+                | Self::FontVariations
+                | Self::FontPalette
+                | Self::FontLanguage
+                | Self::FontSynthesis(_)
+                | Self::FontOpticalSizing
+                | Self::FontSmoothing
+                | Self::LineHeight
+                | Self::TextAlign
+                | Self::WhiteSpaceCollapse
+                | Self::TextWrapMode
+                | Self::TextWrapStyle
+                | Self::LetterSpacing
+                | Self::WordSpacing
+                | Self::TextTransform
+                | Self::MathStyle
+                | Self::MathShift
+                | Self::MathDepth
+                | Self::TabSize
+                | Self::OverflowWrap
+                | Self::WordBreak
+                | Self::LineBreak
+                | Self::Hyphens
+                | Self::HyphenateCharacter
+                | Self::TextJustify
+                | Self::TextAlignLast
+                | Self::ListStyle
+                | Self::ListInside
+                | Self::BorderCollapse
+                | Self::BorderSpacing
+                | Self::CaptionSide
+                | Self::EmptyCells
+                | Self::ListImage
+                | Self::Quotes
+                | Self::Visibility
+                | Self::TextIndent
+                | Self::PointerEvents
+                | Self::UserSelect
+                | Self::ColorScheme
+                | Self::Cursor
+                | Self::TextShadow
+                | Self::UnderlineOffset
+                | Self::UnderlinePosition
+                | Self::SkipInk
+                | Self::WritingMode
+                | Self::TextOrientation
+                | Self::TextCombine
+                | Self::TextBoxEdge
+                | Self::Scroll(ScrollPart::BarColor)
+        ) || matches!(self, Self::Svg(property) if property.is_inherited())
+    }
+}
+
 impl ComputedStyle {
     /// Whether macOS is not to draw letters thicker than the font has them.
     pub fn set_thin(&mut self, is_thin: bool) {
@@ -718,10 +785,9 @@ impl ComputedStyle {
             && Self::inheriting(self) == Self::inheriting(other)
     }
 
-    /// `declarations` must be in ascending order of precedence.
     /// `root` is `None` when computing the root element itself.
     pub(crate) fn compute(
-        declarations: &[&Declaration],
+        cascaded: Cascaded,
         parent: &Self,
         root: Option<&Self>,
         viewport: Viewport,
@@ -729,6 +795,18 @@ impl ComputedStyle {
         units: FontUnits,
         overlay: Option<&Overlay>,
     ) -> Self {
+        let Cascaded { mut declarations, keys } = cascaded;
+        let whole = OnceCell::new();
+        // Where the declarations were, if some are gone.
+        let settled: Vec<(usize, &Declaration)>;
+        let settled_refs: Vec<&Declaration>;
+        let mut places: Option<&[(usize, &Declaration)]> = None;
+        if declarations.iter().any(|d| rollback::is_special(d)) {
+            let all: Vec<_> = declarations.iter().copied().enumerate().collect();
+            settled = rollback::settle(&all, keys, whole.get_or_init(Whole::get));
+            settled_refs = settled.iter().map(|(_, d)| *d).collect();
+            (declarations, places) = (&settled_refs, Some(&settled[..]));
+        }
         let mut style = Self::inheriting(parent);
         style.flex.justify_items = legacy(parent);
         style.custom = custom::compute(declarations, &parent.custom);
@@ -798,11 +876,18 @@ impl ComputedStyle {
         }
         let resolved: Vec<_>;
         let substituted: Vec<_>;
-        let mut declarations = declarations;
         if declarations.iter().any(|d| matches!(d.value, Value::Unparsed(_))) {
             resolved =
                 declarations.iter().map(|d| substitutions.resolve(d, &style.custom, style.dark)).collect();
-            substituted = resolved.iter().map(|d| &**d).collect();
+            // Only now some may turn out to go back.
+            substituted = if resolved.iter().any(|d| rollback::is_special(d)) {
+                let place = |at: usize| places.map_or(at, |places| places[at].0);
+                let all: Vec<_> = resolved.iter().enumerate().map(|(at, d)| (place(at), &**d)).collect();
+                let settled = rollback::settle(&all, keys, whole.get_or_init(Whole::get));
+                settled.into_iter().map(|(_, d)| d).collect()
+            } else {
+                resolved.iter().map(|d| &**d).collect()
+            };
             declarations = &substituted;
         }
         let mut context = Context {
@@ -1231,7 +1316,7 @@ impl ComputedStyle {
 
     fn apply(&mut self, declaration: &Declaration, context: &Context) {
         let property = declaration.property;
-        if property == Longhand::Custom {
+        if matches!(property, Longhand::Custom | Longhand::All) {
             return;
         }
         // What is left of these waits for the size of units.
@@ -1240,72 +1325,14 @@ impl ComputedStyle {
             let value = context.signed(unparsed, property, size);
             return self.apply(&Declaration { value, ..*declaration }, context);
         }
-        let inherited = matches!(
-            property,
-            Longhand::Color
-                | Longhand::Direction
-                | Longhand::FontSize
-                | Longhand::FontWeight
-                | Longhand::FontStyle
-                | Longhand::FontFamily
-                | Longhand::FontStretch
-                | Longhand::FontFeatures(_)
-                | Longhand::FontVariations
-                | Longhand::FontPalette
-                | Longhand::FontLanguage
-                | Longhand::FontSynthesis(_)
-                | Longhand::FontOpticalSizing
-                | Longhand::FontSmoothing
-                | Longhand::LineHeight
-                | Longhand::TextAlign
-                | Longhand::WhiteSpaceCollapse
-                | Longhand::TextWrapMode
-                | Longhand::TextWrapStyle
-                | Longhand::LetterSpacing
-                | Longhand::WordSpacing
-                | Longhand::TextTransform
-                | Longhand::MathStyle
-                | Longhand::MathShift
-                | Longhand::MathDepth
-                | Longhand::TabSize
-                | Longhand::OverflowWrap
-                | Longhand::WordBreak
-                | Longhand::LineBreak
-                | Longhand::Hyphens
-                | Longhand::HyphenateCharacter
-                | Longhand::TextJustify
-                | Longhand::TextAlignLast
-                | Longhand::ListStyle
-                | Longhand::ListInside
-                | Longhand::BorderCollapse
-                | Longhand::BorderSpacing
-                | Longhand::CaptionSide
-                | Longhand::EmptyCells
-                | Longhand::ListImage
-                | Longhand::Quotes
-                | Longhand::Visibility
-                | Longhand::TextIndent
-                | Longhand::PointerEvents
-                | Longhand::UserSelect
-                | Longhand::ColorScheme
-                | Longhand::Cursor
-                | Longhand::TextShadow
-                | Longhand::UnderlineOffset
-                | Longhand::UnderlinePosition
-                | Longhand::SkipInk
-                | Longhand::WritingMode
-                | Longhand::TextOrientation
-                | Longhand::TextCombine
-                | Longhand::TextBoxEdge
-                | Longhand::Scroll(ScrollPart::BarColor)
-        ) || matches!(property, Longhand::Svg(property) if property.is_inherited());
+        let inherited = property.is_inherited();
         match &declaration.value {
             Value::Inherit => {
                 self.copies_parent |= !inherited;
                 self.copy(property, context.parent);
             }
-            Value::Unset | Value::Revert if inherited => self.copy(property, context.parent),
-            Value::Initial | Value::Unset | Value::Revert => {
+            Value::Unset if inherited => self.copy(property, context.parent),
+            Value::Initial | Value::Unset => {
                 let mut initial = Self {
                     color: canvas(self.dark)[1],
                     border_color: Edges::all(self.color),
@@ -1999,7 +2026,7 @@ impl ComputedStyle {
             Longhand::CounterSet => self.generated_mut().set = from.generated.set.clone(),
             Longhand::Margin(side) => *self.margin.side(side) = from.margin.get(side).clone(),
             Longhand::Inset(side) => *self.inset.side(side) = from.inset.get(side).clone(),
-            Longhand::Custom => {}
+            Longhand::Custom | Longhand::All => {}
             Longhand::Svg(property) => self.svg.set(property, from.svg.get(property).cloned()),
             Longhand::Scroll(ScrollPart::BarColor) => {
                 self.scrollbar_color.clone_from(&from.scrollbar_color);

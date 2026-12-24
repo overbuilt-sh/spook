@@ -8,6 +8,7 @@ use super::{ComputedStyle, FontUnits, StyleInput, StyleMap, Styles};
 use super::CounterStyles;
 use super::computed::Parts;
 use super::effects::{Effect, Effects, Keyframe, Overlay};
+use super::rollback::{self, Cascaded};
 use crate::hash::{FastMap, FastSet};
 use crate::selectors::dependencies::Dependencies;
 use crate::selectors::names::{Filter, Name, Names};
@@ -21,7 +22,7 @@ use crate::syntax::{
     parse_declarations, parse_stylesheet,
 };
 use crate::values::font::{FontFace, FontPalette};
-use crate::values::{Color, Declaration, Language, Longhand, Value};
+use crate::values::{Color, Declaration, Language, Longhand};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -249,7 +250,7 @@ impl Buckets {
 /// How strong a declaration is: its origin, its tree, whether it is from an
 /// attribute, its layer, its selector, how near the root of its scope is and its
 /// place.
-type Key = (u8, u32, bool, u32, Specificity, u32, usize);
+pub(super) type Key = (u8, u32, bool, u32, Specificity, u32, usize);
 
 const UNLAYERED: u32 = u32::MAX / 2;
 
@@ -690,25 +691,26 @@ impl StyleEngine {
                        root: Option<&ComputedStyle>,
                        effects: &[Effect],
                        part: Option<PseudoElement>| {
-            let mut declarations = cascade(matched);
             if is_in_svg {
-                declarations.retain(|d| d.property != Longhand::Zoom);
+                matched.retain(|(_, d)| d.property != Longhand::Zoom);
             }
-            let style = |declarations: &[&Declaration], overlay: Option<&Overlay>| {
-                ComputedStyle::compute(declarations, parent, root, viewport, substitutions, units, overlay)
+            let mut declarations = cascade(matched);
+            let style = |cascaded: Cascaded, overlay: Option<&Overlay>| {
+                ComputedStyle::compute(cascaded, parent, root, viewport, substitutions, units, overlay)
             };
-            let mut base = style(&declarations, None);
+            let mut base = style(Cascaded { declarations: &declarations, keys: matched }, None);
             // The default textarea height and rows hint size a fixed field only.
             if base.field_sizing_content && element.is_html("textarea") {
-                declarations = matched
-                    .iter()
-                    .filter_map(|(key, d)| {
-                        let rows = d.property == Longhand::Height && (key.0 == 0 || *key == weakest);
-                        (!rows).then_some(*d)
-                    })
-                    .collect();
-                base = style(&declarations, None);
+                matched.retain(|(key, d)| {
+                    d.property != Longhand::Height || (key.0 != 0 && *key != weakest)
+                });
+                declarations = cascade(matched);
+                base = style(Cascaded { declarations: &declarations, keys: matched }, None);
             }
+            let keys = &matched[..];
+            let style = |declarations: &[&Declaration], overlay: Option<&Overlay>| {
+                style(Cascaded { declarations, keys }, overlay)
+            };
             if let Some(samples) = context.samples.filter(|samples| samples.part == part) {
                 // Styles of keyframes stay the same all the time.
                 let known: RefCell<FastMap<*const Declaration, ComputedStyle>> = RefCell::default();
@@ -813,14 +815,15 @@ impl StyleEngine {
         let declarations = cascade(&mut matched);
         let is_set = |property: Longhand| {
             let last = declarations.iter().rev().find(|d| d.property == property);
-            last.is_some_and(|d| d.value != Value::Revert)
+            last.is_some_and(|d| !rollback::is_special(d))
         };
         let (has_ink, has_background) = (is_set(Longhand::Color), is_set(Longhand::BackgroundColor));
         if !has_ink && !has_background {
             return [None; 2];
         }
         let root = Some(root.unwrap_or(style));
-        let own = ComputedStyle::compute(&declarations, style, root, viewport, substitutions, units, None);
+        let cascaded = Cascaded { declarations: &declarations, keys: &matched };
+        let own = ComputedStyle::compute(cascaded, style, root, viewport, substitutions, units, None);
         [has_background.then_some(own.background_color), has_ink.then_some(own.color)]
     }
 
@@ -892,19 +895,10 @@ impl Parts {
 }
 
 /// Puts declarations in order, the strongest last.
-fn cascade<'a>(matched: &mut Vec<(Key, &'a Declaration)>) -> Vec<&'a Declaration> {
+fn cascade<'a>(matched: &mut [(Key, &'a Declaration)]) -> Vec<&'a Declaration> {
     // The sort is stable, so declarations keep their order within a rule.
     matched.sort_by_key(|(key, _)| *key);
-    let ordered = matched.iter().enumerate().map(|(index, ((origin, ..), declaration))| {
-        if declaration.value != Value::Revert || *origin == 0 {
-            return *declaration;
-        }
-        // Go back to what the user agent's style sheet says, if anything.
-        let mut earlier = matched[..index].iter().rev();
-        let reverted = earlier.find(|((origin, ..), d)| *origin == 0 && d.property == declaration.property);
-        reverted.map_or(*declaration, |(_, d)| *d)
-    });
-    ordered.collect()
+    matched.iter().map(|(_, declaration)| *declaration).collect()
 }
 
 /// Orders layers: by when they were first named, with inner ones before what

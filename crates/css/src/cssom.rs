@@ -37,8 +37,8 @@ use crate::values::transform::{Transform, TransformStyle, is_only_a_look, larges
 use crate::values::writing::{Combine, Orientation};
 use crate::values::{
     BorderStyle, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage,
-    LineHeight, Longhand, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, WritingMode, longhands,
-    parse_property, placed,
+    LineHeight, Longhand, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, WIDE_KEYWORDS, WritingMode,
+    longhands, parse_property, placed,
 };
 use std::fmt::Write;
 
@@ -92,8 +92,9 @@ fn declarations_in(mut cursor: Cursor) -> Vec<DeclarationText> {
         }
         let name = if name.starts_with("--") { name.clone() } else { name.to_ascii_lowercase() };
         if let Some(value) = checked(&name, value) {
-            found.retain(|d| d.name != name);
-            found.push(DeclarationText { name, value, important });
+            let new = DeclarationText { name, value, important };
+            found.retain(|d| d.name != new.name && !new.is_whole_of(&d.name));
+            found.push(new);
         }
     }
     found
@@ -131,7 +132,7 @@ pub fn declarations_for(name: &str, value: &str) -> Vec<Declaration> {
 /// valid: <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-font>
 pub fn font_style(font: &str, units: FontUnits) -> Option<ComputedStyle> {
     value_text("font", font)?;
-    let is_keyword = ["inherit", "initial", "unset", "revert", "revert-layer"].contains(&font.trim());
+    let is_keyword = WIDE_KEYWORDS.contains(&font.trim());
     if is_keyword || crate::cascade::has_references(&tokenize(font)) {
         return None;
     }
@@ -141,7 +142,7 @@ pub fn font_style(font: &str, units: FontUnits) -> Option<ComputedStyle> {
     let viewport = Viewport::screen(0.0, 0.0);
     let all: Vec<_> = declarations.iter().collect();
     let none = Substitutions::default();
-    Some(ComputedStyle::compute(&all, &parent, Some(&parent), viewport, &none, units, None))
+    Some(ComputedStyle::compute(all[..].into(), &parent, Some(&parent), viewport, &none, units, None))
 }
 
 /// What declarations make of an element that is nowhere.
@@ -151,7 +152,15 @@ pub fn lone_style(declarations: &[Declaration]) -> ComputedStyle {
     let none = Substitutions::default();
     // Without a font this is what characters measure.
     let units = |font: &crate::cascade::FontRequest, _| font.size / 2.0;
-    ComputedStyle::compute(&all, &parent, Some(&parent), Viewport::screen(0.0, 0.0), &none, &units, None)
+    ComputedStyle::compute(
+        all[..].into(),
+        &parent,
+        Some(&parent),
+        Viewport::screen(0.0, 0.0),
+        &none,
+        &units,
+        None,
+    )
 }
 
 /// The canonical value of a white-space shorthand.
