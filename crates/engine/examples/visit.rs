@@ -7,8 +7,8 @@
 use serde_json::{Value, json};
 use spook_engine::{Key, Modifiers, Page, Services, parse_address};
 use spook_net::{
-    Done, Ended, Error as NetError, Event, EventStream, Limits, Loading, Loads, Place, Request, Response, Socket,
-    Tell, TellSocket, TellStream, Url, policies::Space,
+    Done, Ended, Error as NetError, Event, EventStream, Limits, Loading, Loads, Place, Request, Response,
+    Socket, Tell, TellSocket, TellStream, Url, policies::Space,
 };
 use std::error::Error;
 use std::io::{BufRead, Write};
