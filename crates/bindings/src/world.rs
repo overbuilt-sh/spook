@@ -707,6 +707,7 @@ impl World {
             for id in std::iter::once(root).chain(document.descendants(root)) {
                 if let Some(object) = wrappers.get(&id) {
                     tracer.object(*object);
+                    self.reactions.trace_node(id, tracer);
                 }
                 self.observers.trace_node(id, tracer);
                 self.watchers.trace_node(id, tracer);
