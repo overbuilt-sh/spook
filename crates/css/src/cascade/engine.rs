@@ -13,8 +13,8 @@ use crate::selectors::{
     matches_states,
 };
 use crate::syntax::{
-    CounterStyleRule, FontFaceRule, FontPaletteRule, MediaQueryList, Stylesheet, parse_declarations,
-    parse_stylesheet,
+    CounterStyleRule, FontFaceRule, FontPaletteRule, MediaQueryList, PageRule, Stylesheet,
+    parse_declarations, parse_stylesheet,
 };
 use crate::values::font::{FontFace, FontPalette};
 use crate::values::{Declaration, Longhand, Value};
@@ -31,6 +31,9 @@ pub struct Viewport {
     pub height: f32,
     /// Whether the user prefers dark pages.
     pub dark: bool,
+    /// Whether this is about printed pages. The size is that of the first
+    /// one, without its margins.
+    pub is_print: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -140,6 +143,7 @@ pub struct StyleEngine {
     counter_styles: Vec<CounterStyleRule>,
     font_faces: Vec<FontFaceRule>,
     font_palettes: Vec<FontPaletteRule>,
+    pub(super) pages: Vec<PageRule>,
 }
 
 /// The rules of the style sheets of one tree. They are bucketed by the most
@@ -243,6 +247,12 @@ fn owner((sheet, owner): &Owned) -> Option<NodeId> {
     owner.filter(|_| sheet.rules.iter().any(|rule| rule.scope.is_some()))
 }
 
+impl Viewport {
+    pub const fn screen(width: f32, height: f32) -> Self {
+        Self { width, height, dark: false, is_print: false }
+    }
+}
+
 impl StyleEngine {
     pub fn new<'a>(author: impl IntoIterator<Item = &'a Stylesheet>) -> Self {
         Self::with_shadows(author.into_iter().map(|sheet| (sheet, None)), std::iter::empty())
@@ -267,6 +277,7 @@ impl StyleEngine {
             counter_styles: Vec::new(),
             font_faces: Vec::new(),
             font_palettes: Vec::new(),
+            pages: Vec::new(),
         };
         thread_local! {
             static OWN: Stylesheet = parse_stylesheet(include_str!("user_agent.css"));
@@ -281,6 +292,7 @@ impl StyleEngine {
             engine.counter_styles.extend(sheet.counter_styles.iter().cloned());
             engine.font_faces.extend(sheet.font_faces.iter().cloned());
             engine.font_palettes.extend(sheet.font_palettes.iter().cloned());
+            engine.pages.extend(sheet.pages.iter().cloned());
         }
         engine.page = engine.scope(author, Origin::Author);
         let mut known: HashMap<Vec<(*const Stylesheet, Option<NodeId>)>, usize> = HashMap::new();

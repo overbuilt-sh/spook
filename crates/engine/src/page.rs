@@ -202,7 +202,7 @@ impl Page {
     }
 
     fn with(width: f32, height: f32, fonts: Rc<Fonts>, session: Rc<Session>) -> Self {
-        Self::for_tab(Viewport { width, height, dark: false }, fonts, session, Rc::default(), Rc::default())
+        Self::for_tab(Viewport::screen(width, height), fonts, session, Rc::default(), Rc::default())
     }
 
     fn for_tab(

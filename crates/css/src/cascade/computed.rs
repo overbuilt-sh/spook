@@ -179,6 +179,9 @@ pub struct ComputedStyle {
     pub clamp: Option<Rc<LineClamp>>,
     pub columns: Option<Rc<ColumnStyle>>,
     pub breaks: Breaks,
+    /// The name of the pages that this is on, from an element around it if it
+    /// has none itself.
+    pub page: Option<Rc<str>>,
     /// Whether `display` is `-webkit-box`, and whether that is vertical.
     legacy_box: bool,
     vertical_box: bool,
@@ -373,6 +376,7 @@ impl Default for ComputedStyle {
             clamp: None,
             columns: None,
             breaks: Breaks::default(),
+            page: None,
             legacy_box: false,
             vertical_box: false,
             contain: Containment::default(),
@@ -531,6 +535,7 @@ impl ComputedStyle {
             color_scheme: parent.color_scheme.clone(),
             dark: parent.dark,
             cursor: parent.cursor,
+            page: parent.page.clone(),
             decorations: parent.decorations.clone(),
             text_shadows: parent.text_shadows.clone(),
             scrollbar_color: parent.scrollbar_color.clone(),
@@ -756,6 +761,27 @@ impl ComputedStyle {
             is_vertical: self.writing.is_vertical(),
         };
         Some(context.length(length, self.font_size))
+    }
+
+    /// The pixels of a length in the rules for a page, whose style this is.
+    pub(super) fn length_in_page(
+        &self,
+        length: &Length,
+        root_font_size: f32,
+        viewport: Viewport,
+        units: FontUnits,
+    ) -> f32 {
+        let context = Context {
+            parent: self,
+            font: self.font(),
+            line_height: self.line_height,
+            units,
+            root_font_size,
+            root: None,
+            viewport,
+            is_vertical: self.writing.is_vertical(),
+        };
+        context.length(length, self.font_size).resolve(0.0)
     }
 
     pub fn font(&self) -> FontRequest {
@@ -1248,6 +1274,10 @@ impl ComputedStyle {
             (Longhand::BreakBefore, Value::Break(at)) => self.breaks.before = *at,
             (Longhand::BreakAfter, Value::Break(at)) => self.breaks.after = *at,
             (Longhand::BreakInside, Value::Break(at)) => self.breaks.inside = *at,
+            (Longhand::Page, Value::PageName(name)) => {
+                self.page = name.clone().or_else(|| context.parent.page.clone());
+                self.breaks.names_page = name.is_some();
+            }
             (Longhand::Orphans, Value::Number(n)) => self.together.orphans = *n as u32,
             (Longhand::Widows, Value::Number(n)) => self.together.widows = *n as u32,
             (Longhand::OutlineWidth, _) => self.outline_mut().width = length().resolve(0.0).max(0.0),
@@ -1627,6 +1657,12 @@ impl ComputedStyle {
             Longhand::BreakBefore => self.breaks.before = from.breaks.before,
             Longhand::BreakAfter => self.breaks.after = from.breaks.after,
             Longhand::BreakInside => self.breaks.inside = from.breaks.inside,
+            Longhand::Page => {
+                if from.breaks.names_page {
+                    self.page = from.page.clone();
+                }
+                self.breaks.names_page = from.breaks.names_page;
+            }
             Longhand::Orphans => self.together.orphans = from.together.orphans,
             Longhand::Widows => self.together.widows = from.together.widows,
             Longhand::OutlineWidth => self.outline_mut().width = from.outline().width,

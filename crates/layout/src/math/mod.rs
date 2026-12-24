@@ -243,7 +243,7 @@ impl Layout<'_> {
         let units = |font: &_, unit| self.shaper.unit(font, unit);
         // There is no `calc()` in attributes.
         let value = value.as_deref().filter(|value| !value.contains('('))?;
-        style.read_length(value, self.root_font_size, Viewport { width, height, dark: false }, &units)
+        style.read_length(value, self.root_font_size, Viewport::screen(width, height), &units)
     }
 
     fn pixels(&self, style: &ComputedStyle, value: &Written) -> Option<f32> {

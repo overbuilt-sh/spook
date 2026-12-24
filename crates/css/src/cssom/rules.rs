@@ -6,6 +6,7 @@ use crate::selectors::{
     SelectorList, parse_nested_selectors, parse_scoped_selectors, parse_selectors, uses_has,
 };
 use crate::syntax::{Cursor, Token, scope_parts, scope_selectors, tokenize, tokenize_with_starts};
+use crate::values::page::{MarginBox, PageSelector, page_orientation, page_selectors, page_size};
 use std::fmt::Write;
 use std::rc::Rc;
 
@@ -27,6 +28,9 @@ pub enum RuleKind {
     FontPaletteValues,
     Keyframes,
     Keyframe,
+    Page,
+    /// A box in the margin of a page.
+    Margin,
     /// Declarations of a style rule that come after a rule in it.
     NestedDeclarations,
 }
@@ -59,6 +63,8 @@ struct Around {
     has: bool,
     /// Whether it is directly in an `@scope`, and in no style rule in that.
     is_scoped: bool,
+    /// Whether it is in an `@page`.
+    is_paged: bool,
     depth: usize,
 }
 
@@ -78,6 +84,9 @@ impl Around {
 
 /// What [`inner_rule_text`] gets for a rule that is in an `@scope`.
 pub const SCOPED: &str = "@scope";
+
+/// The same for a rule that is in an `@page`.
+pub const PAGED: &str = "@page";
 
 /// The rules of a style sheet that are valid.
 pub fn rule_texts(css: &str) -> Vec<RuleText> {
@@ -115,6 +124,9 @@ pub fn rule_text(css: &str) -> Option<RuleText> {
 pub fn inner_rule_text(css: &str, parent: Option<&str>) -> Option<RuleText> {
     let Some(parent) = parent else { return whole_rule(css, &Around { depth: 1, ..Around::default() }) };
     let around = Around { depth: 1, ..inside(parent)? };
+    if around.is_paged {
+        return whole_rule(css, &around);
+    }
     whole_rule(css, &around).or_else(|| {
         let tokens = tokenize(css);
         let (declarations, rules) = read_block(Cursor::new(&tokens), &around);
@@ -125,6 +137,9 @@ pub fn inner_rule_text(css: &str, parent: Option<&str>) -> Option<RuleText> {
 fn inside(parent: &str) -> Option<Around> {
     if parent == SCOPED {
         return Some(Around { is_scoped: true, ..Around::default() });
+    }
+    if parent == PAGED {
+        return Some(Around { is_paged: true, ..Around::default() });
     }
     let tokens = tokenize(parent);
     let parent = parse_selectors(Cursor::new(&tokens))?;
@@ -179,19 +194,31 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
         if depth > MAX_DEPTH {
             return None;
         }
+        if around.is_paged {
+            let is_box = prelude.is_empty() && MarginBox::named(name).is_some();
+            let declarations = declarations_in(block);
+            let found = RuleText { declarations, ..rule(RuleKind::Margin, name.to_ascii_lowercase()) };
+            return is_box.then_some(found);
+        }
         let text = write_tokens(prelude.tokens());
         let (kind, prelude) = match name.as_str() {
             "media" => (RuleKind::Media, media_text(&text)),
             "supports" => (RuleKind::Supports, text),
             "layer" => (RuleKind::Layer, text),
             "scope" => (RuleKind::Scope, write_scope(prelude, around)?),
-            "font-face" | "counter-style" | "font-palette-values" | "keyframes" | "-webkit-keyframes"
+            "font-face"
+            | "counter-style"
+            | "font-palette-values"
+            | "page"
+            | "keyframes"
+            | "-webkit-keyframes"
                 if is_nested =>
             {
                 return None;
             }
             "font-face" => (RuleKind::FontFace, String::new()),
             "counter-style" => (RuleKind::CounterStyle, text),
+            "page" => (RuleKind::Page, write_page_selectors(prelude)?),
             "font-palette-values" => (RuleKind::FontPaletteValues, text),
             "keyframes" | "-webkit-keyframes" => match prelude.tokens() {
                 [Token::Ident(name) | Token::String(name)] => (RuleKind::Keyframes, name.clone()),
@@ -217,6 +244,7 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
                 }
                 found.rules.extend(rules);
             }
+            RuleKind::Page => (found.declarations, found.rules) = read_page(block),
             _ => found.declarations = read_descriptors(block),
         }
         return Some(found);
@@ -226,14 +254,16 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
         return None;
     }
     let block = cursor.block(&Token::CloseCurly);
-    if depth > MAX_DEPTH {
+    if depth > MAX_DEPTH || around.is_paged {
         return None;
     }
     let selectors = around.selectors(prelude)?;
     let has = around.has || uses_has(prelude);
     let mut found = rule(RuleKind::Style, write_selectors(prelude, around.parent.is_some()));
-    (found.declarations, found.rules) =
-        read_block(block, &Around { parent: Some(selectors.into()), has, is_scoped: false, depth });
+    (found.declarations, found.rules) = read_block(
+        block,
+        &Around { parent: Some(selectors.into()), has, is_scoped: false, is_paged: false, depth },
+    );
     Some(found)
 }
 
@@ -301,6 +331,78 @@ fn skip_declaration(cursor: &mut Cursor) -> bool {
     }
     *cursor = ahead;
     true
+}
+
+fn write_page_selectors(prelude: Cursor) -> Option<String> {
+    let one = |selector: PageSelector| {
+        let name = selector.name.map(|name| write_tokens(&[Token::Ident(name.to_string())]));
+        let words = [
+            (selector.first, ":first"),
+            (selector.blank, ":blank"),
+            (selector.left, ":left"),
+            (selector.right, ":right"),
+        ];
+        let words = words.into_iter().filter(|(is_there, _)| *is_there).map(|(_, word)| word);
+        name.unwrap_or_default() + &words.collect::<String>()
+    };
+    Some(page_selectors(prelude)?.into_iter().map(one).collect::<Vec<_>>().join(", "))
+}
+
+/// The pages that an `@page` is about as scripts see them, or `None` if that is
+/// not valid.
+pub fn page_selector_text(selectors: &str) -> Option<String> {
+    write_page_selectors(Cursor::new(&tokenize(selectors)))
+}
+
+/// The declarations and the boxes in an `@page`.
+fn read_page(mut cursor: Cursor) -> (Vec<DeclarationText>, Vec<RuleText>) {
+    let around = Around { is_paged: true, depth: 1, ..Around::default() };
+    let (mut own, mut rules) = (Vec::new(), Vec::new());
+    while !cursor.is_empty() {
+        cursor.skip_whitespace();
+        if matches!(cursor.peek(), Some(Token::AtKeyword(_))) {
+            rules.extend(read_rule(&mut cursor, &around));
+            continue;
+        }
+        let item = cursor.take_until(|t| *t == Token::Semicolon);
+        cursor.next();
+        own.extend_from_slice(item.tokens());
+        own.push(Token::Semicolon);
+    }
+    (page_declarations_in(Cursor::new(&own)), rules)
+}
+
+/// Those that only pages have are descriptors, and not properties.
+fn page_declarations_in(mut cursor: Cursor) -> Vec<DeclarationText> {
+    let mut found: Vec<DeclarationText> = Vec::new();
+    while !cursor.is_empty() {
+        let item = cursor.take_until(|t| *t == Token::Semicolon);
+        cursor.next();
+        let mut ahead = item;
+        ahead.skip_whitespace();
+        let Some(Token::Ident(name)) = ahead.next() else { continue };
+        ahead.skip_whitespace();
+        ahead.eat(&Token::Colon);
+        let value = ahead.take_until(|t| *t == Token::Delim('!'));
+        let important = !ahead.is_empty();
+        let name = name.to_ascii_lowercase();
+        let own = match name.as_str() {
+            "size" => page_size(value).map(|(_, text)| text),
+            "page-orientation" => page_orientation(value).map(|(_, text)| text),
+            _ => {
+                for one in declarations_in(item) {
+                    found.retain(|d| d.name != one.name);
+                    found.push(one);
+                }
+                continue;
+            }
+        };
+        if let Some(value) = own {
+            found.retain(|d| d.name != name);
+            found.push(DeclarationText { name, value, important });
+        }
+    }
+    found
 }
 
 fn read_keyframes(mut cursor: Cursor) -> Vec<RuleText> {
@@ -530,15 +632,23 @@ pub fn write_rule(
         RuleKind::CounterStyle => "@counter-style",
         RuleKind::FontPaletteValues => "@font-palette-values",
         RuleKind::Keyframes => "@keyframes",
+        RuleKind::Page => "@page",
+        RuleKind::Margin => "@",
     };
     let mut out = name.to_owned();
     if !prelude.is_empty() {
-        let space = if name.is_empty() { "" } else { " " };
+        let space = if matches!(name, "" | "@") { "" } else { " " };
         out.push_str(space);
         match kind {
             RuleKind::Keyframes => out.push_str(&write_tokens(&[Token::Ident(prelude.to_owned())])),
             _ => out.push_str(prelude),
         }
+    }
+    if kind == RuleKind::Page {
+        let own = (!declarations.is_empty()).then_some(&declarations);
+        let parts: Vec<&str> = own.into_iter().chain(rules).map(String::as_str).collect();
+        _ = write!(out, " {{ {}{}}}", parts.join(" "), if parts.is_empty() { "" } else { " " });
+        return out;
     }
     let is_group = matches!(
         kind,
@@ -568,6 +678,27 @@ mod tests {
     fn write(rule: &RuleText) -> String {
         let rules: Vec<String> = rule.rules.iter().map(write).collect();
         write_rule(rule.kind, &rule.prelude, &rule.declarations, &rules)
+    }
+
+    #[test]
+    fn rules_in_pages() {
+        for (css, text) in [
+            (
+                "@page A:First,b{Size:A4 portrait;@Top-Left{color:red}}",
+                "@page A:first, b { size: a4; @top-left { color: red; } }",
+            ),
+            ("@page{color:red;div{color:blue};@page{};size:1px 2%}", "@page { color: red; }"),
+        ] {
+            assert_eq!(write(&rule_text(css).unwrap()), text);
+        }
+        for css in ["@page --a{}", "@page a,{}", "@page a :first{}", "@page :hover{}", "@top-left{}"] {
+            assert!(rule_text(css).is_none(), "{css}");
+        }
+        assert!(inner_rule_text("@top-left {}", Some(PAGED)).is_some());
+        // These once took forever.
+        for css in ["div {}", "@page {}", "@media print {}", "color: red", "}", "{"] {
+            assert!(inner_rule_text(css, Some(PAGED)).is_none(), "{css}");
+        }
     }
 
     #[test]

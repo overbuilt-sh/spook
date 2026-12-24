@@ -11,8 +11,8 @@ mod sums;
 
 pub use parts::{find_sided, join_sides, part_names, remove_declaration, side_names};
 pub use rules::{
-    ImportText, RuleKind, RuleText, SCOPED, import_text, inner_rule_text, keyframe_selector_text, rule_text,
-    rule_texts, scope_text, selector_text, write_declarations, write_rule,
+    ImportText, PAGED, RuleKind, RuleText, SCOPED, import_text, inner_rule_text, keyframe_selector_text,
+    page_selector_text, rule_text, rule_texts, scope_text, selector_text, write_declarations, write_rule,
 };
 
 use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
@@ -112,7 +112,7 @@ pub fn font_style(font: &str, units: FontUnits) -> Option<ComputedStyle> {
     let declarations = parse_declarations(&format!("font: {font}"));
     let mut parent = ComputedStyle::default();
     parent.font_size = 10.0;
-    let viewport = Viewport { width: 0.0, height: 0.0, dark: false };
+    let viewport = Viewport::screen(0.0, 0.0);
     let all: Vec<_> = declarations.iter().collect();
     let none = Substitutions::default();
     Some(ComputedStyle::compute(&all, &parent, Some(&parent), viewport, &none, units))
@@ -149,7 +149,8 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     }
     // Names that authors make up keep their capitals.
     let has_names =
-        ["font", "content", "counter", "grid", "list-style"].iter().any(|part| name.contains(part));
+        ["font", "content", "counter", "grid", "list-style"].iter().any(|part| name.contains(part))
+            || name == "page";
     let lower = |token: &Token| match token {
         Token::Ident(word) if !has_names => Token::Ident(word.to_ascii_lowercase()),
         other => other.clone(),
@@ -914,6 +915,10 @@ impl ComputedStyle {
             "break-before" | "page-break-before" => break_text(self.breaks.before),
             "break-after" | "page-break-after" => break_text(self.breaks.after),
             "break-inside" | "page-break-inside" => break_text(self.breaks.inside),
+            "page" => match self.page.as_deref().filter(|_| self.breaks.names_page) {
+                Some(name) => write_tokens(&[Token::Ident(name.to_owned())]),
+                None => word("auto"),
+            },
             "orphans" => self.together.orphans.to_string(),
             "widows" => self.together.widows.to_string(),
             "outline-width" => px(self.outline.as_ref().map_or(3.0, |o| o.width)),

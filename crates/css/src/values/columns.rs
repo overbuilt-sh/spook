@@ -1,6 +1,7 @@
 //! Columns, and where content may be cut in pieces:
 //! <https://drafts.csswg.org/css-multicol-2/>, <https://drafts.csswg.org/css-break/>
 
+use super::counter_style::custom_ident;
 use super::property::{Longhand, Value, integer, keyword, non_negative_length};
 use super::{BorderStyle, Color, Length};
 use crate::syntax::{Cursor, Token};
@@ -120,6 +121,8 @@ pub struct Breaks {
     pub before: Break,
     pub after: Break,
     pub inside: Break,
+    /// Whether it names its page, and does not only follow its parent.
+    pub names_page: bool,
     /// Whether it goes across all columns.
     pub spans: bool,
     /// Whether every piece gets borders and padding of its own.
@@ -173,6 +176,12 @@ pub(super) fn parse(cursor: &mut Cursor, property: Longhand) -> Option<Value> {
         Longhand::ColumnSpan => keyword(cursor, &[("none", Value::Flag(false)), ("all", Value::Flag(true))]),
         Longhand::DecorationBreak => {
             keyword(cursor, &[("slice", Value::Flag(false)), ("clone", Value::Flag(true))])
+        }
+        Longhand::Page => {
+            if keyword(cursor, &[("auto", ())]).is_some() {
+                return Some(Value::PageName(None));
+            }
+            custom_ident(cursor).map(|name| Value::PageName(Some(name)))
         }
         Longhand::BreakInside => keyword(cursor, &BREAKS[..5]).map(Value::Break),
         _ => keyword(cursor, &BREAKS).map(Value::Break),

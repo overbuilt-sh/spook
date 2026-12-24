@@ -21,11 +21,20 @@ enum Feature {
     Dark(bool),
 }
 
+/// A media type.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    All,
+    Screen,
+    Print,
+    /// One that is not known.
+    Other,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct MediaQuery {
     negated: bool,
-    /// Whether the media type is this one.
-    kind: bool,
+    kind: Kind,
     condition: Option<Condition<Feature>>,
 }
 
@@ -40,7 +49,7 @@ impl MediaQueryList {
             return Self(Vec::new());
         }
         // An invalid query never matches, but the others still count.
-        let never = MediaQuery { negated: false, kind: false, condition: None };
+        let never = MediaQuery { negated: false, kind: Kind::Other, condition: None };
         Self(cursor.split_commas().into_iter().map(|c| parse_query(c).unwrap_or(never.clone())).collect())
     }
 
@@ -55,13 +64,19 @@ impl MediaQuery {
         let Some(condition) = condition.map_or(Some(true), |c| c.evaluate(&|f| f.matches(viewport))) else {
             return false;
         };
-        (self.kind && condition) != self.negated
+        let is_right = match self.kind {
+            Kind::All => true,
+            Kind::Screen => !viewport.is_print,
+            Kind::Print => viewport.is_print,
+            Kind::Other => false,
+        };
+        (is_right && condition) != self.negated
     }
 }
 
 impl Feature {
     fn matches(&self, viewport: Viewport) -> bool {
-        let Viewport { width, height, dark } = viewport;
+        let Viewport { width, height, dark, .. } = viewport;
         match self {
             Self::Fixed(value) => *value,
             Self::Dark(wanted) => dark == *wanted,
@@ -89,7 +104,7 @@ fn parse_query(mut cursor: Cursor) -> Option<MediaQuery> {
     }
     let Some(Token::Ident(kind)) = ahead.next() else {
         let condition = Condition::parse(cursor, &parse_feature)?;
-        return Some(MediaQuery { negated: false, kind: true, condition: Some(condition) });
+        return Some(MediaQuery { negated: false, kind: Kind::All, condition: Some(condition) });
     };
     let kind = kind.to_ascii_lowercase();
     if matches!(kind.as_str(), "and" | "or" | "not" | "only" | "layer") {
@@ -103,7 +118,13 @@ fn parse_query(mut cursor: Cursor) -> Option<MediaQuery> {
     } else {
         return None;
     };
-    Some(MediaQuery { negated, kind: matches!(kind.as_str(), "all" | "screen"), condition })
+    let kind = match kind.as_str() {
+        "all" => Kind::All,
+        "screen" => Kind::Screen,
+        "print" => Kind::Print,
+        _ => Kind::Other,
+    };
+    Some(MediaQuery { negated, kind, condition })
 }
 
 const LESS: &[Ordering] = &[Ordering::Less];

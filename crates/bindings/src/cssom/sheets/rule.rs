@@ -5,7 +5,9 @@ use super::shared::Rule;
 use super::sheet::{SheetObject, delete, insert};
 use crate::webidl::Member::{ArrayLike, Attr, Const, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_css::{RuleKind, import_text, keyframe_selector_text, media_text, scope_text, selector_text};
+use spook_css::{
+    RuleKind, import_text, keyframe_selector_text, media_text, page_selector_text, scope_text, selector_text,
+};
 use spook_js::{JsResult, Tracer, Value};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -38,6 +40,8 @@ pub fn interface_name(kind: RuleKind) -> &'static str {
         RuleKind::Keyframes => "CSSKeyframesRule",
         RuleKind::Keyframe => "CSSKeyframeRule",
         RuleKind::NestedDeclarations => "CSSNestedDeclarations",
+        RuleKind::Page => "CSSPageRule",
+        RuleKind::Margin => "CSSMarginRule",
     }
 }
 
@@ -47,8 +51,10 @@ fn type_number(kind: RuleKind) -> i32 {
         RuleKind::Import => 3,
         RuleKind::Media => 4,
         RuleKind::FontFace => 5,
+        RuleKind::Page => 6,
         RuleKind::Keyframes => 7,
         RuleKind::Keyframe => 8,
+        RuleKind::Margin => 9,
         RuleKind::CounterStyle => 11,
         RuleKind::Supports => 12,
         _ => 0,
@@ -241,6 +247,22 @@ pub const IMPORT_RULE: Interface = interface("CSSImportRule").extends("CSSRule")
 ]);
 
 pub const FONT_FACE_RULE: Interface = interface("CSSFontFaceRule").extends("CSSRule").members(&[STYLE]);
+
+/// <https://drafts.csswg.org/cssom/#the-csspagerule-interface>
+pub const PAGE_RULE: Interface = interface("CSSPageRule").extends("CSSGroupingRule").members(&[
+    Attr("selectorText", prelude, |cx| {
+        let text = cx.string(0)?;
+        match page_selector_text(&text) {
+            Some(text) => set_prelude(cx, text),
+            None => Ok(Value::Undefined),
+        }
+    }),
+    STYLE,
+]);
+
+/// <https://drafts.csswg.org/cssom/#the-cssmarginrule-interface>
+pub const MARGIN_RULE: Interface =
+    interface("CSSMarginRule").extends("CSSRule").members(&[Get("name", prelude), STYLE]);
 
 pub const NESTED_DECLARATIONS: Interface =
     interface("CSSNestedDeclarations").extends("CSSRule").members(&[STYLE]);

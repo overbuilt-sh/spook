@@ -17,6 +17,7 @@ pub mod grid;
 pub mod image;
 pub mod inline;
 pub mod math;
+pub mod page;
 pub mod path;
 mod property;
 pub mod scheme;

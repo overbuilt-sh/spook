@@ -2,7 +2,7 @@ use spook_css::*;
 use spook_dom::{Document, NodeId};
 use std::rc::Rc;
 
-const VIEWPORT: Viewport = Viewport { width: 800.0, height: 600.0, dark: false };
+const VIEWPORT: Viewport = Viewport::screen(800.0, 600.0);
 
 fn find(doc: &Document, id: &str) -> NodeId {
     doc.descendants(doc.root())
@@ -587,7 +587,7 @@ fn font_faces_read_their_descriptors() {
          @media (min-width: 5000px) { @font-face { font-family: b; src: url(b) } }",
     );
     let engine = StyleEngine::new([&sheet]);
-    let faces: Vec<_> = engine.font_faces(Viewport { width: 800.0, height: 600.0, dark: false }).collect();
+    let faces: Vec<_> = engine.font_faces(Viewport::screen(800.0, 600.0)).collect();
     let [face] = faces[..] else { panic!("{faces:?}") };
     assert_eq!(face.family, "my font");
     assert_eq!(face.weight, Some([300, 700]));
@@ -680,7 +680,7 @@ fn shadow_trees_have_their_own_rules() {
 #[test]
 fn elements_are_light_or_dark() {
     let look = |css: &str, dark: bool| {
-        let viewport = Viewport { dark, width: 800.0, height: 600.0 };
+        let viewport = Viewport { dark, ..VIEWPORT };
         let style = style_in(css, "<div id=t>", viewport);
         (style.dark, style.color)
     };
@@ -688,7 +688,7 @@ fn elements_are_light_or_dark() {
     let css = "@media (prefers-color-scheme: dark) { #t { width: 1px } }";
     assert_eq!(look(css, true), (false, Color::BLACK));
     assert_eq!(
-        style_in(css, "<div id=t>", Viewport { dark: true, width: 9.0, height: 9.0 }).width,
+        style_in(css, "<div id=t>", Viewport { dark: true, ..VIEWPORT }).width,
         Size::Fixed(LengthPercentage::Px(1.0))
     );
     for (scheme, light, dark) in [
@@ -713,4 +713,33 @@ fn elements_are_light_or_dark() {
     // Names of other things stay what they are.
     let family = style_of("#t { font-family: Canvas, Field }", "<div id=t>").font_family.clone();
     assert_eq!(format!("{family:?}").matches("Canvas").count(), 1);
+}
+
+#[test]
+fn pages_have_styles() {
+    let css = "p{color:red} @media print{p{color:green}} @media screen{@page{size:1px}} @page{size:landscape;margin:1in}
+        @page :first{margin-top:0} @page a{size:4in;width:1in!important} @page{width:2in;@top-left{color:green}}
+        @page a:left{page-orientation:rotate-left}";
+    let doc = spook_html::parse("<p id=t style='page:a'><b id=b>");
+    let engine = StyleEngine::new([&parse_stylesheet(css)]);
+    let viewport = Viewport { is_print: true, ..VIEWPORT };
+    let page = |index: usize, name: Option<&str>| {
+        let page = page::PageFacts { index, name, ..Default::default() };
+        engine.page_style(page, &ComputedStyle::default(), [300.0, 500.0], viewport, &|_, _| 8.0)
+    };
+    let first = page(0, None);
+    assert_eq!((first.size, first.turns), ([500.0, 300.0], 0));
+    assert_eq!(first.style.margin.top, Size::Fixed(LengthPercentage::Px(0.0)));
+    assert_eq!(first.style.margin.left, Size::Fixed(LengthPercentage::Px(96.0)));
+    assert_eq!(first.boxes.len(), 1);
+    // The first page is on the right.
+    let second = page(1, Some("a"));
+    assert_eq!((second.size, second.turns), ([384.0, 384.0], -1));
+    assert_eq!(second.style.width, Size::Fixed(LengthPercentage::Px(96.0)));
+    let styles = engine.style(&doc, (doc.root(), None), viewport, &|_, _| 8.0);
+    assert_eq!(styles[&find(&doc, "t")].color, GREEN);
+    // Children are on the same page, but do not say so themselves.
+    let child = &styles[&find(&doc, "b")];
+    assert_eq!(child.page.as_deref(), Some("a"));
+    assert_eq!(child.value_text("page").as_deref(), Some("auto"));
 }

@@ -14,14 +14,14 @@ mod syntax;
 mod values;
 
 pub use cascade::{
-    Changes, ComputedStyle, CounterStyles, Edges, FontRequest, FontUnits, Outline, Owned, Parts, StyleEngine,
-    StyleInput, StyleMap, Styles, TableStyle, Viewport,
+    Changes, ComputedStyle, CounterStyles, Edges, FontRequest, FontUnits, Outline, Owned, PageStyle, Parts,
+    StyleEngine, StyleInput, StyleMap, Styles, TableStyle, Viewport,
 };
 pub use cssom::{
-    DeclarationText, ImportText, RuleKind, RuleText, SCOPED, declaration_texts, find_sided, font_style,
-    import_text, inner_rule_text, is_property, join_sides, keyframe_selector_text, media_matches, media_text,
-    part_names, remove_declaration, rule_text, rule_texts, scope_text, selector_text, side_names, value_text,
-    write_declarations, write_rule,
+    DeclarationText, ImportText, PAGED, RuleKind, RuleText, SCOPED, declaration_texts, find_sided,
+    font_style, import_text, inner_rule_text, is_property, join_sides, keyframe_selector_text, media_matches,
+    media_text, page_selector_text, part_names, remove_declaration, rule_text, rule_texts, scope_text,
+    selector_text, side_names, value_text, write_declarations, write_rule,
 };
 pub use selectors::{SelectorList, Specificity, Tree as SelectorTree, parse_selector_list};
 pub use syntax::{
@@ -32,5 +32,5 @@ pub use values::{
     FontFamily, FontStyle, FontUnit, LengthPercentage, LineHeight, ListStyle, MouseCursor, Overflow,
     PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, VerticalAlign, WhiteSpace, WritingMode,
     align, background, clamp, color_space, columns, content, decoration, filter, font, grid, image, inline,
-    math, path, scheme, scroll, shape, svg, text, transform, writing,
+    math, page, path, scheme, scroll, shape, svg, text, transform, writing,
 };

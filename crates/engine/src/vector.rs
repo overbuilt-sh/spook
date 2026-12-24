@@ -240,7 +240,7 @@ impl Vector {
             document,
             root: document.root(),
             container: None,
-            viewport: Viewport { width, height, dark: false },
+            viewport: Viewport::screen(width, height),
             units: &|font, unit| self.fonts.unit(font, unit),
             fonts: 0,
         });

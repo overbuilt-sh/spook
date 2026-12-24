@@ -332,7 +332,8 @@ impl View {
         let [_, _, width, height] = area.unwrap_or_default();
         // Frames follow what is around them, not the user.
         let around = around.upgrade().and_then(|around| around.style_of(*container));
-        Viewport { width, height, dark: around.is_some_and(|style| style.dark) }
+        let dark = around.is_some_and(|style| style.dark);
+        Viewport { dark, ..Viewport::screen(width, height) }
     }
 
     /// The element of another document that shows this one.

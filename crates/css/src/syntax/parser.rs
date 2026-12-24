@@ -9,6 +9,7 @@ use crate::selectors::{
 };
 use crate::values::counter_style::{CounterStyle, counter_style};
 use crate::values::font::{self, FontFace, FontPalette};
+use crate::values::page::{MarginBox, PageSelector, PageSize, page_orientation, page_selectors, page_size};
 use crate::values::{Declaration, parse_property};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -37,6 +38,24 @@ pub struct Stylesheet {
     pub(crate) counter_styles: Vec<CounterStyleRule>,
     pub(crate) font_faces: Vec<FontFaceRule>,
     pub(crate) font_palettes: Vec<FontPaletteRule>,
+    pub(crate) pages: Vec<PageRule>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PageRule {
+    pub media: Vec<Rc<MediaQueryList>>,
+    pub selectors: Vec<PageSelector>,
+    pub page: Rc<PageDeclarations>,
+}
+
+/// What is in an `@page`. Flags tell what is important.
+#[derive(Debug, Default)]
+pub(crate) struct PageDeclarations {
+    pub declarations: Vec<Declaration>,
+    pub size: Option<(PageSize, bool)>,
+    /// `page-orientation`, as quarters of a turn to the right.
+    pub turns: Option<(i8, bool)>,
+    pub boxes: Vec<(MarginBox, Vec<Declaration>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -223,7 +242,7 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                 let mut inner = Surroundings { depth: around.depth + 1, ..around.clone() };
                 let is_nested = around.parent.is_some();
                 match name.as_str() {
-                    "counter-style" | "font-palette-values" | "font-face" if is_nested => continue,
+                    "counter-style" | "font-palette-values" | "font-face" | "page" if is_nested => continue,
                     "media" => inner.media.push(Rc::new(MediaQueryList::parse(prelude))),
                     "supports" if is_supported(prelude) => {}
                     "scope" => {
@@ -248,6 +267,13 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                     "font-face" => {
                         if let Some(face) = font::font_face(block) {
                             sheet.font_faces.push(FontFaceRule { media: inner.media, face: face.into() });
+                        }
+                        continue;
+                    }
+                    "page" => {
+                        if let Some(selectors) = page_selectors(prelude) {
+                            let page = page_declarations(block).into();
+                            sheet.pages.push(PageRule { media: inner.media, selectors, page });
                         }
                         continue;
                     }
@@ -293,6 +319,51 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
             }
         }
     }
+}
+
+/// Reads what is in an `@page`.
+fn page_declarations(mut cursor: Cursor) -> PageDeclarations {
+    let mut page = PageDeclarations::default();
+    while !cursor.is_empty() {
+        cursor.skip_whitespace();
+        if let Some(Token::AtKeyword(name)) = cursor.peek() {
+            cursor.next();
+            cursor.take_until(|t| matches!(t, Token::Semicolon | Token::OpenCurly));
+            if cursor.next() == Some(&Token::OpenCurly) {
+                let block = cursor.block(&Token::CloseCurly);
+                if let Some(place) = MarginBox::named(name) {
+                    page.boxes.push((place, parse_declaration_block(block)));
+                }
+            }
+            continue;
+        }
+        let mut item = cursor.take_until(|t| *t == Token::Semicolon);
+        cursor.next();
+        let mut ahead = item;
+        let name = ahead.next();
+        ahead.skip_whitespace();
+        ahead.eat(&Token::Colon);
+        let value = ahead.take_until(|t| *t == Token::Delim('!'));
+        let important = !ahead.is_empty();
+        let is = |other: &str| matches!(name, Some(Token::Ident(name)) if name.eq_ignore_ascii_case(other));
+        let beats = |old: Option<bool>| important || old != Some(true);
+        if is("size") {
+            if let Some((size, _)) = page_size(value)
+                && beats(page.size.as_ref().map(|(_, important)| *important))
+            {
+                page.size = Some((size, important));
+            }
+        } else if is("page-orientation") {
+            if let Some((turns, _)) = page_orientation(value)
+                && beats(page.turns.map(|(_, important)| important))
+            {
+                page.turns = Some((turns, important));
+            }
+        } else {
+            read_declaration(&mut item, &mut page.declarations);
+        }
+    }
+    page
 }
 
 /// Reads `(.start) to (.end)`, which may each be missing.

@@ -42,7 +42,7 @@ const SHADOW: &str = "
     @scope (.a) to (.b) { p { min-width: 7px } } @scope (:host(.c)) { .a { min-width: 8px } }
     :host:has(.d) { top: 2px } ::slotted(p:first-child) { top: 3px }
 ";
-const VIEWPORT: Viewport = Viewport { width: 800.0, height: 600.0, dark: false };
+const VIEWPORT: Viewport = Viewport::screen(800.0, 600.0);
 
 struct Random(u64);
 

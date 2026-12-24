@@ -160,6 +160,7 @@ pub enum Longhand {
     BreakBefore,
     BreakAfter,
     BreakInside,
+    Page,
     Orphans,
     Widows,
     OutlineWidth,
@@ -323,6 +324,8 @@ pub enum Value {
     BlendMode(BlendMode),
     MaxLines(Option<u32>),
     BlockEllipsis(Option<Rc<str>>),
+    /// What `page` says, unless that is `auto`.
+    PageName(Option<Rc<str>>),
     Continue(Continue),
     /// `-webkit-box`, or `-webkit-inline-box`.
     LegacyBox {
@@ -852,6 +855,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "break-before" | "page-break-before" => vec![Longhand::BreakBefore],
         "break-after" | "page-break-after" => vec![Longhand::BreakAfter],
         "break-inside" | "page-break-inside" => vec![Longhand::BreakInside],
+        "page" => vec![Longhand::Page],
         "orphans" => vec![Longhand::Orphans],
         "widows" => vec![Longhand::Widows],
         "outline" => vec![Longhand::OutlineWidth, Longhand::OutlineStyle, Longhand::OutlineColor],
@@ -1004,6 +1008,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         | Longhand::BreakBefore
         | Longhand::BreakAfter
         | Longhand::BreakInside
+        | Longhand::Page
         | Longhand::Orphans
         | Longhand::Widows => columns::parse(&mut cursor, property)?,
         Longhand::OutlineStyle => outline_style(&mut cursor)?,
