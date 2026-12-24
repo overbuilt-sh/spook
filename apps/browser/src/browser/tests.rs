@@ -1912,7 +1912,8 @@ fn private_windows_do_not_tell_what_a_space_allows() {
     until(&mut private, |b| b.tabs.active().title() == "0");
     click_page(&mut private);
     // The system would write down what notifications say.
-    until(&mut private, |b| b.tabs.active().title() == "0 denied error");
+    // The question may come after that on a busy machine.
+    until(&mut private, |b| b.tabs.active().title() == "0 denied error" && !b.tabs.active().wants.is_empty());
     assert!(private.seekers.is_empty());
     let wants: Vec<_> = private.tabs.active().wants.iter().map(|want| want.power).collect();
     assert_eq!(wants, [Power::Location]);
