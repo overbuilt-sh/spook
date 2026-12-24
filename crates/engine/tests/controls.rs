@@ -334,7 +334,7 @@ fn fields_suggest_what_their_list_has() {
     let offers = |page: &mut Page| {
         let picker = page.picker_request()?.picker;
         assert_eq!(picker.kind, PickerKind::Text);
-        Some(picker.offers.into_iter().map(|offer| offer.value).collect::<Vec<_>>().join())
+        Some(picker.offers.into_iter().map(|offer| offer.value).collect::<Vec<_>>().join(","))
     };
     page.click(20.0, 15.0);
     assert_eq!(offers(&mut page).as_deref(), Some("Paris,London,par"));
