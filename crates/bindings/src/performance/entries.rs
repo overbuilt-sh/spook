@@ -330,8 +330,9 @@ pub const RESOURCE: Interface =
         }),
         Get("nextHopProtocol", |cx| {
             let entry = cx.state::<Entry>()?;
-            let is_known = entry.load.as_ref().is_some_and(|loaded| loaded.is_open() && loaded.asked > 0.0);
-            cx.new_string(if is_known { "http/1.1" } else { "" })
+            let load = entry.load.as_ref().filter(|loaded| loaded.is_open());
+            let response = load.and_then(|loaded| loaded.load.response.as_ref());
+            cx.new_string(response.map_or("", |response| response.times.protocol))
         }),
         Get("workerStart", NOTHING),
         Get("redirectStart", |cx| {
@@ -357,7 +358,12 @@ pub const RESOURCE: Interface =
         Get("responseStart", |cx| of_load(cx, |l| l.answered)),
         Get("responseEnd", |cx| of_load(cx, |l| l.end)),
         // As the specification has it, 300 stands for the headers.
-        Get("transferSize", |cx| if_open(cx, |l| size(l) + 300.0)),
+        Get("transferSize", |cx| {
+            if_open(cx, |l| {
+                let is_cached = l.load.response.as_ref().is_some_and(|response| response.times.is_cached);
+                if is_cached { 0.0 } else { size(l) + 300.0 }
+            })
+        }),
         Get("encodedBodySize", |cx| if_open(cx, size)),
         Get("decodedBodySize", |cx| if_open(cx, size)),
         Get("responseStatus", |cx| {

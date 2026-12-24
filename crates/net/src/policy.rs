@@ -83,7 +83,10 @@ pub fn prepare(request: &mut Request, first_url: &Url, was_redirected: bool) -> 
 /// is from, or further out.
 /// <https://wicg.github.io/local-network-access/#integration-with-fetch>
 pub fn reach(request: &Request) -> Space {
-    let judge = if request.mode == Mode::Navigate { &request.around } else { &request.policies };
+    // The user did not go anywhere yet if a page only prepares for that.
+    let is_early = request.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("sec-purpose"));
+    let is_led = request.mode == Mode::Navigate && !is_early;
+    let judge = if is_led { &request.around } else { &request.policies };
     judge.as_ref().map_or(Space::Loopback, |policies| policies.space())
 }
 
@@ -211,9 +214,14 @@ pub fn tells_origin(request: &Request, origin: &str) -> bool {
     }
 }
 
+/// Whether only one certain answer will do.
+pub fn expects_content(request: &Request) -> bool {
+    !integrity::parse(&request.integrity).is_empty()
+}
+
 /// Whether an answer has the content that was asked for.
 pub fn check(request: &Request, response: &Response) -> Result<(), Error> {
-    if integrity::parse(&request.integrity).is_empty() {
+    if !expects_content(request) {
         return Ok(());
     }
     // Whether it fits would tell something about what is hidden.
@@ -230,7 +238,7 @@ pub fn check(request: &Request, response: &Response) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Cookies, fetch};
+    use crate::{Client, Event};
     use spook_policy::Policies;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
@@ -275,7 +283,7 @@ mod tests {
             let mut request = Request::get(page.join(path).unwrap(), page.clone());
             request.policies = Some(policies);
             change(&mut request);
-            fetch(&request, &Cookies::default()).map(|r| String::from_utf8(r.body).unwrap()).ok()
+            Client::default().fetch(&request).map(|r| String::from_utf8(r.body).unwrap()).ok()
         };
         let own = format!("http://localhost:{port}/page?q");
         assert_eq!(get("/", &[], |_| {}).as_deref(), Some(own.as_str()));
@@ -298,7 +306,7 @@ mod tests {
     #[test]
     fn pages_from_the_internet_do_not_reach_this_machine() {
         let port = serve();
-        let policies = Arc::new(Policies::default());
+        let (policies, client) = (Arc::new(Policies::default()), Client::default());
         let get = |space, change: fn(&mut Request)| {
             policies.set_space(space);
             let own = Url::parse("http://public.example/").unwrap();
@@ -306,7 +314,7 @@ mod tests {
             let mut request = Request { policies: Some(policies.clone()), ..Request::get(url, own) };
             request.mode = Mode::NoCors;
             change(&mut request);
-            fetch(&request, &Cookies::default())
+            client.fetch(&request)
         };
         // Also once there are connections to use again.
         for _ in 0..2 {
@@ -321,5 +329,16 @@ mod tests {
         };
         assert!(get(Space::Public, frame).is_err());
         assert!(get(Space::Loopback, frame).is_ok());
+    }
+
+    #[test]
+    fn nothing_is_seen_before_it_was_checked() {
+        let url = Url::parse(&format!("http://localhost:{}/", serve())).unwrap();
+        let mut request = Request::get(url.clone(), url);
+        request.integrity = "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=".to_owned();
+        let (tell, events) = std::sync::mpsc::channel();
+        let loading = Client::default().start(request, move |event| _ = tell.send(event));
+        assert!(matches!(events.recv(), Ok(Event::End(Err(Error::Blocked(_))))));
+        drop(loading);
     }
 }

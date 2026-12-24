@@ -181,15 +181,39 @@ struct Request {
 
 struct Response {
     status: u16,
-    reason: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+}
+
+/// What WPT's own server says with a status.
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        206 => "Partial Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        410 => "Gone",
+        500 => "Internal Server Error",
+        503 => "Service Unavailable",
+        _ => "",
+    }
 }
 
 impl Response {
     fn new(status: u16, kind: &str, body: Vec<u8>) -> Self {
         let headers = vec![("Content-Type".to_owned(), kind.to_owned())];
-        Self { status, reason: String::new(), headers, body }
+        Self { status, headers, body }
     }
 
     fn set(&mut self, name: &str, value: &str) {
@@ -245,7 +269,7 @@ impl Site {
             }
             let response =
                 self.respond(&request).unwrap_or_else(|| Response::new(404, "text/plain", Vec::new()));
-            let mut head = format!("HTTP/1.1 {} {}\r\n", response.status, response.reason);
+            let mut head = format!("HTTP/1.1 {} {}\r\n", response.status, reason(response.status));
             for (name, value) in &response.headers {
                 let _ = write!(head, "{name}: {value}\r\n");
             }

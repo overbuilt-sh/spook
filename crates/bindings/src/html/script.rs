@@ -1,7 +1,9 @@
 //! Running the scripts of a document while it is parsed:
 //! <https://html.spec.whatwg.org/multipage/scripting.html#script-processing-model>
 
-use super::{policy, trusted_types};
+use super::feed::Feed;
+use super::policy;
+use super::trusted_types;
 use crate::dom::{events, mutation};
 use crate::embedder::{Credentials, Destination, Mode, ReferrerPolicy, Request, Response, credentials};
 use crate::performance;
@@ -73,6 +75,10 @@ struct Script {
 #[derive(Default)]
 pub struct Scripts {
     parser: RefCell<Option<AnyParser>>,
+    /// Where the rest of the document comes from, if it is not all there.
+    pub feed: RefCell<Option<Feed>>,
+    /// The version of the document at the last time that the parser waited.
+    noticed: Cell<u64>,
     /// Set while the document is parsed, also while scripts run in between.
     pub parsing: Cell<bool>,
     /// Where the text of the last script starts.
@@ -267,6 +273,7 @@ impl Scripts {
         if let Ok(mut parser) = self.parser.try_borrow_mut() {
             *parser = None;
         }
+        self.feed.take();
         self.parsing.set(false);
         self.opened.set(false);
         self.blocking.take();
@@ -353,7 +360,8 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
     };
     let is_module = kind.trim().eq_ignore_ascii_case("module");
     let is_map = kind.trim().eq_ignore_ascii_case("importmap");
-    if !is_module && !is_map && !is_javascript(&kind) {
+    let is_speculation = kind.trim().eq_ignore_ascii_case("speculationrules");
+    if !is_module && !is_map && !is_speculation && !is_javascript(&kind) {
         return;
     }
     let is_async = attr("async").is_some();
@@ -369,7 +377,7 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
         extra.already_started = true;
         extra.trusted_text = None;
     }
-    if no_module && !is_module && !is_map {
+    if no_module && !is_module && !is_map && !is_speculation {
         return;
     }
     let start = if parser_inserted { scripts.parsed_at.get() } else { (0, 0) };
@@ -378,6 +386,12 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
         return;
     }
     if for_other_event && !is_module && !is_map {
+        return;
+    }
+    if is_speculation {
+        if source.is_none() {
+            super::speculation::add(cx, node, &text);
+        }
         return;
     }
     let base = cx.world.base_url(node);
@@ -855,17 +869,18 @@ fn parse(cx: &mut Cx) {
         match step(cx) {
             Some(Step::Script(node)) => {
                 let document = cx.world.info_document(node);
-                policy::find_new(cx, document);
-                super::custom_elements::upgrade_all(cx, document);
-                super::navigable::find_containers(cx, document);
-                super::handlers::find_body(cx, document);
-                super::custom_elements::run_reactions(cx);
+                find_new(cx, document);
                 cx.checkpoint_if_done();
                 enter(cx, true);
                 prepare(cx, node);
                 enter(cx, false);
             }
-            Some(Step::Starved) | None => return,
+            Some(Step::Starved) => {
+                if !read_more(cx) {
+                    return;
+                }
+            }
+            None => return,
             Some(Step::Done) => {
                 *scripts.parser.borrow_mut() = None;
                 scripts.parsing.set(false);
@@ -873,6 +888,53 @@ fn parse(cx: &mut Cx) {
             }
         }
     }
+}
+
+/// Notices what the parser added.
+fn find_new(cx: &mut Cx, document: NodeId) {
+    policy::find_new(cx, document);
+    super::custom_elements::upgrade_all(cx, document);
+    super::navigable::find_containers(cx, document);
+    super::handlers::find_body(cx, document);
+    super::custom_elements::run_reactions(cx);
+}
+
+/// Gives the parser what arrived since it had nothing left. Returns whether it
+/// can go on.
+fn read_more(cx: &mut Cx) -> bool {
+    let window = cx.window();
+    let scripts = &window.scripts;
+    let Some(feed) = scripts.feed.borrow().clone() else { return false };
+    let (text, is_complete) = {
+        let mut parser = scripts.parser.borrow_mut();
+        // What a script writes now comes before the rest.
+        let Some(AnyParser::Html(parser)) = parser.as_mut().filter(|_| scripts.current.get().is_none())
+        else {
+            return false;
+        };
+        if parser.has_insertion_point() {
+            return false;
+        }
+        let (text, is_complete) = feed.take();
+        parser.append(&text);
+        if is_complete {
+            parser.close();
+        }
+        (text, is_complete)
+    };
+    if is_complete {
+        scripts.feed.take();
+    }
+    if text.is_empty() && !is_complete {
+        // This is shown until more comes, so its policies have to count.
+        let version = cx.world.document.borrow().version();
+        if scripts.noticed.replace(version) != version {
+            find_new(cx, window.document.get());
+            cx.checkpoint_if_done();
+        }
+        return false;
+    }
+    true
 }
 
 /// Tells the parser that a script starts or ends.
@@ -911,11 +973,7 @@ fn finish(cx: &mut Cx) {
         return;
     }
     if info.ready.get() == ReadyState::Loading {
-        policy::find_new(cx, document);
-        super::custom_elements::upgrade_all(cx, document);
-        super::navigable::find_containers(cx, document);
-        super::handlers::find_body(cx, document);
-        super::custom_elements::run_reactions(cx);
+        find_new(cx, document);
         watch_parsed(cx, document);
         window.timeline.reached(performance::Step::Interactive, world.now());
         set_ready(cx, document, ReadyState::Interactive);

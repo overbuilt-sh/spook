@@ -47,6 +47,46 @@ pub enum Redirect {
     Manual,
 }
 
+/// What to do with answers from before:
+/// <https://fetch.spec.whatwg.org/#concept-request-cache-mode>
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CacheMode {
+    /// Use them as long as they are fresh.
+    #[default]
+    Default,
+    /// Neither use nor change them.
+    NoStore,
+    /// Replace them.
+    Reload,
+    /// Ask whether they are still right.
+    NoCache,
+    /// Use them however old they are.
+    ForceCache,
+    /// The same, but do without if there are none.
+    OnlyIfCached,
+}
+
+/// What a page says about how much it needs something:
+/// <https://fetch.spec.whatwg.org/#request-priority>
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Priority {
+    High,
+    Low,
+    #[default]
+    Auto,
+}
+
+impl Priority {
+    /// What a `fetchpriority` attribute says.
+    pub fn from_name(name: &str) -> Self {
+        match name.to_ascii_lowercase().as_str() {
+            "high" => Self::High,
+            "low" => Self::Low,
+            _ => Self::Auto,
+        }
+    }
+}
+
 /// <https://fetch.spec.whatwg.org/#concept-request>
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -57,6 +97,10 @@ pub struct Request {
     pub mode: Mode,
     pub credentials: Credentials,
     pub redirect: Redirect,
+    pub cache: CacheMode,
+    pub priority: Priority,
+    /// Whether this goes on after the page is gone.
+    pub keepalive: bool,
     /// The document that asks, or `None` if it is the user.
     pub client: Option<Url>,
     /// Where that document is or, for one that will be inside of others, where
@@ -103,6 +147,9 @@ impl Request {
             credentials: Credentials::Include,
             redirect: Redirect::Follow,
             place: None,
+            cache: CacheMode::Default,
+            priority: Priority::Auto,
+            keepalive: false,
             referrer: client.clone(),
             referrer_policy: ReferrerPolicy::Unset,
             destination: Destination::Empty,
@@ -143,6 +190,12 @@ pub struct Times {
     /// Whether the page may know any of this:
     /// <https://fetch.spec.whatwg.org/#concept-tao-check>
     pub is_open: bool,
+    /// Which protocol the server spoke, by its name in ALPN.
+    pub protocol: &'static str,
+    /// Whether this was known from before.
+    pub is_cached: bool,
+    /// Whether the page knows of this already, as it asked for it ahead.
+    pub is_told: bool,
 }
 
 /// Something that was loaded for a page, whether it worked or not.
@@ -196,12 +249,16 @@ impl Load {
                 times: response.times.clone(),
             }
         });
-        Self { ended: Instant::now(), response, ..self }
+        // Some things are on their way before anyone asks for them.
+        let first = response.as_ref().and_then(|response| response.times.redirected.or(response.times.asked));
+        let started = first.map_or(self.started, |first| first.min(self.started));
+        Self { started, ended: Instant::now(), response, ..self }
     }
 
     /// Whether pages are told of it. What needs no server is not a load.
     pub fn is_told(&self) -> bool {
         matches!(self.url.scheme(), "http" | "https" | "file")
+            && !self.response.as_ref().is_some_and(|response| response.times.is_told)
     }
 }
 

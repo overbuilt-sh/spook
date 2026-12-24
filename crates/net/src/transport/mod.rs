@@ -1,0 +1,227 @@
+//! Getting messages to servers and back.
+//!
+//! One thread does all of this, however many requests there are. Everything
+//! here is shared only by requests that may know about each other: see
+//! [`Group`].
+
+mod body;
+mod connect;
+mod decode;
+mod names;
+mod pool;
+mod quic;
+
+pub use body::Body;
+pub use connect::{is_here, trust_only, trusted};
+pub use pool::{Group, Key};
+
+use crate::Error;
+use body::Once;
+use hyper::body::Bytes;
+use hyper::header::{
+    ALT_SVC, CONTENT_LENGTH, HOST, HeaderMap, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH,
+    TRANSFER_ENCODING,
+};
+use hyper::{Method, StatusCode, Uri, Version};
+use pool::{Arriving, Connection, Pool};
+use spook_policy::Space;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+use tokio::runtime::Runtime;
+use url::Url;
+
+/// How long a server may take to begin its answer. Some wait on purpose.
+const PATIENCE: Duration = Duration::from_secs(120);
+/// How often a request is sent again if the connection was gone.
+const ATTEMPTS: usize = 3;
+
+/// Where everything here runs.
+pub fn runtime() -> &'static Runtime {
+    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        builder.worker_threads(1).thread_name("network").enable_all();
+        builder.build().expect("a program without threads or sockets cannot load anything")
+    })
+}
+
+/// What is sent.
+pub struct Message {
+    pub method: Method,
+    pub url: Url,
+    pub headers: HeaderMap,
+    pub body: Option<Bytes>,
+    /// From 0 for what is needed first to 7.
+    pub urgency: u8,
+}
+
+/// The start of an answer. The body follows.
+pub struct Answer {
+    pub status: StatusCode,
+    /// What came with the status, which only old servers say.
+    pub reason: String,
+    pub headers: HeaderMap,
+    /// By its name in ALPN.
+    pub protocol: &'static str,
+    /// Where the server is.
+    pub space: Space,
+    pub body: Body,
+}
+
+#[derive(Clone, Default)]
+pub struct Transport {
+    pool: Arc<Pool>,
+}
+
+impl Transport {
+    /// Opens a connection that a request will likely need, within `reach`.
+    pub fn preconnect(&self, mut key: Key, reach: Space) {
+        let pool = self.pool.clone();
+        runtime().spawn(async move {
+            if pool.names.locate(&mut key, reach).await.is_ok() {
+                pool.open_early(key);
+            }
+        });
+    }
+
+    /// Finds out where a server is that a request will likely need.
+    pub fn prepare_name(&self, key: Key) {
+        let pool = self.pool.clone();
+        runtime().spawn(async move { drop(pool.names.look_up(&key, names::LIFETIME).await) });
+    }
+
+    /// Sends a message, and returns once the answer begins. The server must not
+    /// be further into the network than `reach`.
+    pub async fn send(&self, message: &Message, group: &Group, reach: Space) -> Result<Answer, Error> {
+        let mut key = Key::new(&message.url, group.clone())?;
+        self.pool.names.locate(&mut key, reach).await?;
+        // Sending twice what was meant once could do harm.
+        let is_repeatable = matches!(message.method, Method::GET | Method::HEAD | Method::OPTIONS);
+        // Servers that close one connection without a word do that with others.
+        let mut wants_new = false;
+        for attempt in 1.. {
+            let mut connection = match self.pool.acquire(&key, message.urgency, wants_new).await {
+                Ok(connection) => connection,
+                Err(error) => {
+                    // It may have moved to another part of the network.
+                    let before = key.space;
+                    self.pool.names.locate(&mut key, reach).await?;
+                    if key.space == before || attempt == ATTEMPTS {
+                        return Err(error);
+                    }
+                    continue;
+                }
+            };
+            let is_reused = connection.is_reused;
+            let request = message.build(connection.is_multiplexed())?;
+            let sent = tokio::time::timeout(PATIENCE, connection.send(request)).await;
+            let failure = match sent.map_err(|_| Error::Network("the server does not answer".into()))? {
+                Ok(answer) if answer.status() == StatusCode::MISDIRECTED_REQUEST && connection.is_shared => {
+                    // <https://www.rfc-editor.org/rfc/rfc9110#section-15.5.20>
+                    self.pool.keep_apart(&key);
+                    continue;
+                }
+                Ok(answer) => {
+                    // Some send a body with these, which nobody expects.
+                    let is_conditional = [IF_NONE_MATCH, IF_MODIFIED_SINCE];
+                    let is_conditional = is_conditional.iter().any(|name| message.headers.contains_key(name));
+                    connection.is_spoiled = answer.status() == StatusCode::NOT_MODIFIED && !is_conditional;
+                    let offer = answer.headers().get(ALT_SVC).and_then(|offer| offer.to_str().ok());
+                    if let Some(offer) = offer.filter(|_| key.is_secure) {
+                        self.pool.offered(&key, offer);
+                    }
+                    return Ok(Answer::new(answer, connection));
+                }
+                Err(failure) => failure,
+            };
+            // The server may have closed the connection while this was on its
+            // way. Others also repeat what is not harmless then, as nothing
+            // works with servers that close without a word otherwise.
+            let can_repeat = failure.was_not_sent || failure.was_closed || (is_repeatable && is_reused);
+            connection.discard();
+            if can_repeat && is_reused {
+                self.pool.renew(&key);
+                wants_new = true;
+            }
+            if !can_repeat || attempt == ATTEMPTS {
+                return Err(failure.error);
+            }
+        }
+        unreachable!("the last attempt returns")
+    }
+}
+
+impl Message {
+    fn build(&self, is_multiplexed: bool) -> Result<hyper::Request<Once>, Error> {
+        let invalid = |e: hyper::http::Error| Error::Network(e.to_string());
+        let target = match self.url.query() {
+            Some(query) => format!("{}?{}", self.url.path(), query.replace('`', "%60")),
+            None => self.url.path().to_owned(),
+        };
+        let authority = match self.url.port() {
+            Some(port) => format!("{}:{port}", self.url.host_str().unwrap_or("")),
+            None => self.url.host_str().unwrap_or("").to_owned(),
+        };
+        let mut request = hyper::Request::new(Once::new(self.body.clone()));
+        *request.method_mut() = self.method.clone();
+        *request.headers_mut() = self.headers.clone();
+        if is_multiplexed {
+            let uri = Uri::builder().scheme(self.url.scheme()).authority(authority).path_and_query(target);
+            *request.uri_mut() = uri.build().map_err(invalid)?;
+            *request.version_mut() = Version::HTTP_2;
+            // Who shares a connection has to agree on an order. Pictures show
+            // before they are complete, so they may take turns.
+            let order = format!("u={}{}", self.urgency, if self.urgency > 3 { ", i" } else { "" });
+            let order = HeaderValue::try_from(order).map_err(|e| invalid(e.into()))?;
+            request.headers_mut().entry("priority").or_insert(order);
+        } else {
+            *request.uri_mut() = Uri::builder().path_and_query(target).build().map_err(invalid)?;
+            let host = HeaderValue::try_from(authority).map_err(|e| invalid(e.into()))?;
+            request.headers_mut().insert(HOST, host);
+        }
+        // Without a body, these say that it is empty.
+        let is_expected = matches!(self.method, Method::POST | Method::PUT);
+        let length = self.body.as_ref().map(Bytes::len).or(is_expected.then_some(0));
+        if let Some(length) = length {
+            request.headers_mut().insert(CONTENT_LENGTH, length.into());
+        }
+        Ok(request)
+    }
+}
+
+impl Answer {
+    fn new(answer: hyper::Response<Arriving>, connection: Connection) -> Self {
+        let (parts, incoming) = answer.into_parts();
+        let reason = match parts.extensions.get::<hyper::ext::ReasonPhrase>() {
+            Some(reason) => reason.as_bytes().iter().map(|b| char::from(*b)).collect(),
+            None if parts.version >= Version::HTTP_2 => String::new(),
+            None => parts.status.canonical_reason().unwrap_or("").to_owned(),
+        };
+        let has = |name| parts.headers.contains_key(name);
+        let ends_with_connection =
+            parts.version < Version::HTTP_2 && !has(CONTENT_LENGTH) && !has(TRANSFER_ENCODING);
+        let space = connection.key.space;
+        let body = Body::new(incoming, connection, ends_with_connection);
+        let protocol = match parts.version {
+            Version::HTTP_3 => "h3",
+            Version::HTTP_2 => "h2",
+            Version::HTTP_10 => "http/1.0",
+            _ => "http/1.1",
+        };
+        Self { status: parts.status, reason, headers: parts.headers, protocol, space, body }
+    }
+}
+
+/// The whole story, as the outermost error says little.
+fn network(error: impl std::error::Error) -> Error {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(error) = source {
+        let inner = error.to_string();
+        if !text.contains(&inner) {
+            text = format!("{text}: {inner}");
+        }
+        source = error.source();
+    }
+    Error::Network(text)
+}

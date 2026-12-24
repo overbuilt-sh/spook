@@ -7,12 +7,14 @@ use crate::embedder::{Dialog, Embedder, Policies, Request, State};
 use crate::fetch;
 use crate::fetch::blob::Owner;
 use crate::html::canvas;
+use crate::html::feed::Input;
 use crate::html::loads::Loads;
 use crate::html::navigable::{self, Navigable};
 use crate::html::overlays::close_watcher::Manager;
 use crate::html::refresh::{self, Refresh};
 use crate::html::reporting::Reports;
 use crate::html::script::{self, AnyParser, ReadyState, Scripts};
+use crate::html::speculation::Rule;
 use crate::html::trusted_types::{self, Types};
 use crate::html::user_activation::User;
 use crate::html::{
@@ -70,6 +72,8 @@ pub struct Window {
     pub scripts: Scripts,
     /// Whether a script has asked for `document.fonts`.
     pub watches_fonts: Cell<bool>,
+    /// Where the user may go next.
+    pub speculation: RefCell<Vec<Rule>>,
     pub loads: Loads,
     pub reports: Reports,
     pub timeline: Timeline,
@@ -253,7 +257,7 @@ pub struct Origin {
 /// Makes the window for the world's main document. With markup, it is parsed
 /// into the document as `World::run` is called; without, the document is
 /// complete already.
-pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, markup: Option<&str>) {
+pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, input: Input) {
     let document = world.document.borrow().root();
     let is_xml = origin.content_type != "text/html";
     vm.task(|vm| {
@@ -262,19 +266,24 @@ pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, markup: Option<&str>
         let navigable = Navigable::new(vm, None, None, opener, name);
         world.navigables.borrow_mut().push(navigable.clone());
         let window = create(&mut Cx::new(vm, world), &navigable, document, origin, None, Sandbox::OPEN);
-        match markup {
-            Some(markup) => {
-                let parser = if is_xml {
-                    AnyParser::Xml(spook_html::XmlParser::new(markup, document))
-                } else {
-                    let scripting = window.scripts_run();
-                    let options = spook_html::Options { shadow_roots: true, scripting };
-                    AnyParser::Html(Box::new(spook_html::Parser::new(markup, document, options)))
-                };
-                script::start(&window, parser);
+        let (text, feed) = match input {
+            Input::None => return world.info(document).ready.set(ReadyState::Complete),
+            Input::Whole(text) => (text, None),
+            Input::Arriving(feed) => (String::new(), Some(feed)),
+        };
+        let parser = if is_xml {
+            AnyParser::Xml(spook_html::XmlParser::new(&text, document))
+        } else {
+            let scripting = window.scripts_run();
+            let options = spook_html::Options { shadow_roots: true, scripting };
+            let mut parser = spook_html::Parser::new(&text, document, options);
+            if feed.is_some() {
+                parser.keep_open();
             }
-            None => world.info(document).ready.set(ReadyState::Complete),
-        }
+            AnyParser::Html(Box::new(parser))
+        };
+        window.scripts.feed.replace(feed);
+        script::start(&window, parser);
     });
 }
 
@@ -467,6 +476,7 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
         reporting: Cell::new(false),
         scripts: Scripts::default(),
         watches_fonts: Cell::new(false),
+        speculation: RefCell::default(),
         loads: Loads::default(),
         timeline: Timeline::default(),
         reports: Reports::default(),

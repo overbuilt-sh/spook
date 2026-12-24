@@ -5,10 +5,10 @@
 //! may know about other origins is decided here.
 //!
 //! Reference: <https://fetch.spec.whatwg.org/>
-//!
-//! Not supported yet: caching, and streaming of anything but files.
 
+mod cache;
 mod clear;
+mod client;
 mod cookies;
 mod cors;
 mod data;
@@ -17,24 +17,29 @@ mod http;
 mod message;
 mod metadata;
 mod policy;
+pub mod private;
 pub mod record;
 mod site;
-mod slots;
 mod socket;
 mod strict;
+mod transport;
 mod types;
 
+pub use client::{Client, Event, Loading};
 pub use cookies::{Access, Change, Cookie, Cookies, SameSite, default_path, registrable};
 pub use cors::is_simple;
+pub use data::fetch as read_data;
 pub use file::kind_of;
-pub use http::trust_only;
-pub use message::{Credentials, Load, Mode, Redirect, Request, Response, ResponseKind, Rest, Times};
+pub use message::{
+    CacheMode, Credentials, Load, Mode, Priority, Redirect, Request, Response, ResponseKind, Rest, Times,
+};
 pub use policy::may_use;
 pub use site::{Place, is_same_site, site, site_of};
 pub use socket::{End, Message, News, Received, Socket};
 pub use spook_policy as policies;
 pub use spook_policy::is_local;
 pub use strict::StrictHosts;
+pub use transport::trust_only;
 pub use types::is_javascript;
 pub use url::{Origin, Url};
 
@@ -75,47 +80,11 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-pub use data::fetch as read_data;
-
-/// Loads something, blocking until it is complete.
-/// <https://fetch.spec.whatwg.org/#main-fetch>
-pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
-    let mut request = request.clone();
-    prepare(&mut request)?;
-    let response = answer(&request, cookies)?;
-    types::check(&request, &response)?;
-    policy::check(&request, &response)?;
-    Ok(response)
-}
-
 /// Holds a request to the policies of who asks, for those that are answered
 /// without the network.
 pub fn prepare(request: &mut Request) -> Result<(), Error> {
     let first_url = request.url.clone();
     policy::prepare(request, &first_url, false)
-}
-
-fn answer(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
-    match request.url.scheme() {
-        "http" | "https" => http::fetch(request, cookies),
-        "data" => data::fetch(&request.url),
-        "file" => {
-            if request.client.as_ref().is_some_and(|client| client.scheme() != "file") {
-                return Err(Error::LocalFileBlocked);
-            }
-            if matches!(request.mode, Mode::Cors | Mode::SameOrigin) {
-                return Err(Error::CrossOrigin("local files may not read each other"));
-            }
-            let mut response = file::fetch(&request.url)?;
-            // A page that someone downloaded may show other files, but not know
-            // what is in them.
-            if request.mode == Mode::NoCors && request.client.is_some() {
-                response.kind = ResponseKind::Opaque;
-            }
-            Ok(response)
-        }
-        scheme => Err(Error::UnsupportedScheme(scheme.to_owned())),
-    }
 }
 
 fn read_bounded(reader: impl Read) -> Result<Vec<u8>, Error> {

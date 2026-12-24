@@ -181,7 +181,7 @@ impl Page {
     /// so with every request, until the last page with the same cookies is gone.
     pub fn sign_in_as(&mut self, name: &str, password: &str) {
         if let Some(SignIn { url, .. }) = self.shown.sign_in.take() {
-            self.session.cookies.set_login(&url, name, password);
+            self.session.client.cookies.set_login(&url, name, password);
             if self.history.is_empty() {
                 self.start(navigation_to(url), NavigationKind::New);
             } else {
@@ -192,8 +192,8 @@ impl Page {
 
     pub(super) fn note_challenge(&mut self, realm: Option<String>) {
         let (Some(realm), Some(url)) = (realm, self.shown.url.clone()) else { return };
-        let is_again = self.session.cookies.login(&url).is_some();
-        self.session.cookies.forget_login(&url);
+        let is_again = self.session.client.cookies.login(&url).is_some();
+        self.session.client.cookies.forget_login(&url);
         self.shown.sign_in = Some(SignIn { url, realm, is_again });
     }
 

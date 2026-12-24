@@ -1,0 +1,328 @@
+//! Answers that can be used again:
+//! <https://www.rfc-editor.org/rfc/rfc9111>
+//!
+//! Pages of different sites do not share them, as each could find out what
+//! the user did on the other from how long something takes:
+//! <https://fetch.spec.whatwg.org/#http-cache-partitions>
+
+mod control;
+mod disk;
+
+pub use control::{Freshness, may_be_kept};
+
+use crate::{Response, ResponseKind, Times, Url};
+use disk::Disk;
+use hyper::body::Bytes;
+use hyper::header::HeaderMap;
+use sha2::{Digest, Sha256};
+use spook_policy::Space;
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
+
+/// How much is kept in memory.
+const LIMIT: usize = 64 << 20;
+/// The largest answer that is kept there.
+const MAX_BODY: usize = LIMIT / 4;
+
+/// Requests with the same key can have the same answer.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Key {
+    pub partition: String,
+    /// Those without credentials must not see what others got with them.
+    pub with_credentials: bool,
+    pub url: String,
+}
+
+impl Key {
+    pub fn new(partition: String, with_credentials: bool, url: &Url) -> Self {
+        let mut url = url.clone();
+        url.set_fragment(None);
+        Self { partition, with_credentials, url: url.into() }
+    }
+
+    fn text(&self) -> String {
+        format!("{} {} {}", self.partition, u8::from(self.with_credentials), self.url)
+    }
+
+    fn is_in(&self, is_unwanted: &Unwanted) -> bool {
+        Url::parse(&self.url).is_ok_and(|url| is_unwanted(&self.partition, &url))
+    }
+
+    /// The other way around.
+    fn from_text(text: &str) -> Option<Self> {
+        let mut parts = text.rsplitn(3, ' ');
+        let (url, credentials, partition) = (parts.next()?, parts.next()?, parts.next()?);
+        Some(Self {
+            partition: partition.to_owned(),
+            with_credentials: credentials == "1",
+            url: url.to_owned(),
+        })
+    }
+
+    /// The name of its file.
+    fn name(&self) -> String {
+        let hash = Sha256::digest(self.text());
+        hash.iter().take(16).map(|byte| format!("{byte:02x}")).collect()
+    }
+}
+
+/// An answer, complete and without its cookies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub url: String,
+    pub status: u16,
+    pub status_text: String,
+    pub headers: Vec<(String, String)>,
+    /// The headers of the request that the answer depends on.
+    pub varied: Vec<(String, Option<String>)>,
+    pub body: Bytes,
+    pub asked: SystemTime,
+    pub answered: SystemTime,
+    /// Where the server was.
+    pub space: Space,
+}
+
+impl Entry {
+    pub fn new(response: &Response, request: &HeaderMap, asked: SystemTime) -> Self {
+        let names = all(&response.headers, "vary").unwrap_or_default().to_ascii_lowercase();
+        let names = names.split(',').map(str::trim).filter(|name| !name.is_empty());
+        let is_cookie = |name: &str| name.eq_ignore_ascii_case("set-cookie");
+        Self {
+            url: response.url.to_string(),
+            status: response.status,
+            status_text: response.status_text.clone(),
+            headers: response.headers.iter().filter(|(name, _)| !is_cookie(name)).cloned().collect(),
+            varied: names.map(|name| (name.to_owned(), sent(request, name))).collect(),
+            body: Bytes::new(),
+            asked,
+            answered: SystemTime::now(),
+            space: response.space,
+        }
+    }
+
+    /// <https://www.rfc-editor.org/rfc/rfc9111#section-4.1>
+    fn answers(&self, request: &HeaderMap) -> bool {
+        self.varied.iter().all(|(name, value)| sent(request, name) == *value)
+    }
+
+    /// Takes over what the server says about an answer that did not change:
+    /// <https://www.rfc-editor.org/rfc/rfc9111#section-3.2>
+    pub fn renewed(&self, news: &Response, asked: SystemTime) -> Self {
+        // These are about the message or its body, which there is none of.
+        let is_about_body = |name: &str| {
+            let names = [
+                "connection",
+                "content-encoding",
+                "content-length",
+                "content-range",
+                "content-type",
+                "keep-alive",
+                "set-cookie",
+                "transfer-encoding",
+                "upgrade",
+            ];
+            names.iter().any(|known| known.eq_ignore_ascii_case(name))
+        };
+        let new: Vec<_> = news.headers.iter().filter(|(name, _)| !is_about_body(name)).collect();
+        let is_replaced = |name: &str| new.iter().any(|(known, _)| known.eq_ignore_ascii_case(name));
+        // An age that is not told again was that of the old answer.
+        let is_old = |name: &str| name.eq_ignore_ascii_case("age") || is_replaced(name);
+        let kept = self.headers.iter().filter(|(name, _)| !is_old(name));
+        let headers = kept.chain(new.iter().copied()).cloned().collect();
+        Self { headers, asked, answered: SystemTime::now(), ..self.clone() }
+    }
+
+    pub fn response(&self, url: &Url) -> Response {
+        Response {
+            url: url.clone(),
+            redirected: false,
+            status: self.status,
+            status_text: self.status_text.clone(),
+            headers: self.headers.clone(),
+            body: Vec::new(),
+            kind: ResponseKind::Basic,
+            referrer: None,
+            times: Times { is_cached: true, ..Times::default() },
+            before: Vec::new(),
+            space: self.space,
+            rest: None,
+        }
+    }
+
+    fn size(&self) -> usize {
+        let headers = self.headers.iter().map(|(name, value)| name.len() + value.len() + 48);
+        self.body.len() + headers.sum::<usize>() + 256
+    }
+}
+
+/// All values of a header, together.
+fn all(headers: &[(String, String)], name: &str) -> Option<String> {
+    let values = headers.iter().filter(|(known, _)| known.eq_ignore_ascii_case(name));
+    values.map(|(_, value)| value.clone()).reduce(|all, next| all + ", " + &next)
+}
+
+fn sent(headers: &HeaderMap, name: &str) -> Option<String> {
+    let text = |value: &hyper::header::HeaderValue| -> String {
+        value.as_bytes().iter().map(|b| char::from(*b)).collect()
+    };
+    headers.get_all(name).iter().map(text).reduce(|all, next| all + ", " + &next)
+}
+
+/// Whether something has to go, by its partition and its address.
+pub type Unwanted = Arc<dyn Fn(&str, &Url) -> bool + Send + Sync>;
+
+#[derive(Default)]
+struct Memory {
+    /// Each with when it was last used, counted in uses of anything.
+    entries: HashMap<Key, (Arc<Entry>, u64)>,
+    size: usize,
+    uses: u64,
+    /// Those that may still be on disk, but are not valid any more.
+    removed: HashSet<Key>,
+    /// Those that someone is asking about again.
+    renewing: HashSet<Key>,
+    /// What is still being removed from the disk, and whether that is done.
+    clearing: Vec<(Unwanted, Arc<AtomicBool>)>,
+    /// Counts how often that happened.
+    clears: u64,
+}
+
+/// Answers in memory, and on disk if there is a place for them.
+#[derive(Default)]
+pub struct Cache {
+    memory: Mutex<Memory>,
+    disk: Option<Arc<Disk>>,
+}
+
+impl Cache {
+    /// One that also uses a directory, which others only read.
+    pub fn open(directory: &Path, may_write: bool) -> io::Result<Self> {
+        Ok(Self { memory: Mutex::default(), disk: Some(Arc::new(Disk::open(directory, may_write)?)) })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Memory> {
+        self.memory.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The last answer to such a request, however old.
+    pub async fn find(&self, key: &Key, request: &HeaderMap) -> Option<Arc<Entry>> {
+        let known = self.lock().find(key);
+        let entry = match known {
+            Some(entry) => entry,
+            None => self.find_on_disk(key).await?,
+        };
+        entry.answers(request).then_some(entry)
+    }
+
+    async fn find_on_disk(&self, key: &Key) -> Option<Arc<Entry>> {
+        let (disk, asked) = (self.disk.clone()?, key.clone());
+        let clears = {
+            let mut memory = self.lock();
+            memory.clearing.retain(|(_, is_done)| !is_done.load(Ordering::Acquire));
+            if memory.clearing.iter().any(|(is_unwanted, _)| key.is_in(is_unwanted)) {
+                return None;
+            }
+            memory.clears
+        };
+        let read = tokio::task::spawn_blocking(move || disk.read(&asked)).await;
+        let entry = Arc::new(read.ok()??);
+        let mut memory = self.lock();
+        // Something may have happened in the meantime.
+        if memory.removed.contains(key) || memory.clears != clears {
+            return None;
+        }
+        if let Some(newer) = memory.find(key) {
+            return Some(newer);
+        }
+        memory.add(key, &entry);
+        Some(entry)
+    }
+
+    pub fn store(&self, key: Key, entry: Entry) {
+        let entry = Arc::new(entry);
+        let mut memory = self.lock();
+        memory.removed.remove(&key);
+        memory.add(&key, &entry);
+        drop(memory);
+        if let Some(disk) = &self.disk {
+            if entry.is_useful() { disk.write(key, entry) } else { disk.remove(key) }
+        }
+    }
+
+    pub fn remove(&self, key: Key) {
+        let mut memory = self.lock();
+        memory.remove(&key);
+        if let Some(disk) = &self.disk {
+            memory.removed.insert(key.clone());
+            disk.remove(key);
+        }
+    }
+
+    pub fn clear(&self, is_unwanted: Unwanted) {
+        let mut memory = self.lock();
+        let keys: Vec<Key> = memory.entries.keys().filter(|key| key.is_in(&is_unwanted)).cloned().collect();
+        keys.iter().for_each(|key| memory.remove(key));
+        if let Some(disk) = &self.disk {
+            let is_done = Arc::new(AtomicBool::new(false));
+            memory.clears += 1;
+            memory.clearing.push((is_unwanted.clone(), is_done.clone()));
+            disk.clear(is_unwanted, is_done);
+        }
+    }
+
+    /// Waits until everything is on disk.
+    pub fn finish(&self) {
+        if let Some(disk) = &self.disk {
+            disk.finish();
+        }
+    }
+
+    /// Whether nobody else asks about this again yet.
+    pub fn start_renewing(&self, key: &Key) -> bool {
+        self.lock().renewing.insert(key.clone())
+    }
+
+    pub fn end_renewing(&self, key: &Key) {
+        self.lock().renewing.remove(key);
+    }
+}
+
+impl Memory {
+    fn find(&mut self, key: &Key) -> Option<Arc<Entry>> {
+        self.uses += 1;
+        let (entry, used) = self.entries.get_mut(key)?;
+        *used = self.uses;
+        Some(entry.clone())
+    }
+
+    fn add(&mut self, key: &Key, entry: &Arc<Entry>) {
+        self.remove(key);
+        if entry.body.len() > MAX_BODY {
+            return;
+        }
+        self.size += entry.size();
+        self.uses += 1;
+        self.entries.insert(key.clone(), (entry.clone(), self.uses));
+        if self.size > LIMIT {
+            let mut keys: Vec<_> = self.entries.iter().map(|(key, (_, used))| (*used, key.clone())).collect();
+            keys.sort_unstable_by_key(|(used, _)| *used);
+            // Some more than needed, so that this does not happen each time.
+            for (_, key) in keys {
+                if self.size <= LIMIT / 10 * 9 {
+                    break;
+                }
+                self.remove(&key);
+            }
+        }
+    }
+
+    fn remove(&mut self, key: &Key) {
+        if let Some((entry, _)) = self.entries.remove(key) {
+            self.size -= entry.size();
+        }
+    }
+}

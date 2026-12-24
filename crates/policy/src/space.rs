@@ -7,7 +7,7 @@ use std::net::IpAddr;
 /// <https://wicg.github.io/local-network-access/#ip-address-space>
 ///
 /// Those further down may use those above, but not the other way around.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Space {
     /// The internet.
     Public,

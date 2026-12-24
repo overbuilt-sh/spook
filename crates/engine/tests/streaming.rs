@@ -1,0 +1,289 @@
+//! Pages that arrive slowly.
+
+use spook_engine::{Page, Url};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// The paths that were asked for, in order.
+type Seen = Arc<Mutex<Vec<String>>>;
+
+struct Server {
+    url: Url,
+    seen: Seen,
+    /// Sends the next part of the page, whose end an empty one is.
+    page: Sender<&'static str>,
+}
+
+/// Starts a server whose page comes in parts, and everything else at once.
+fn serve(headers: &'static str) -> Server {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let (page, parts) = channel::<&'static str>();
+    let parts = Arc::new(Mutex::new(parts));
+    let seen = Seen::default();
+    let noted = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (noted, parts) = (noted.clone(), parts.clone());
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream);
+                let mut request = String::new();
+                while !request.ends_with("\r\n\r\n") {
+                    if reader.read_line(&mut request).unwrap_or(0) == 0 {
+                        return;
+                    }
+                }
+                let path = request.split(' ').nth(1).unwrap().to_owned();
+                noted.lock().unwrap().push(path.clone());
+                let mut stream = reader.into_inner();
+                let mut send =
+                    |text: &str| _ = stream.write_all(text.as_bytes()).and_then(|()| stream.flush());
+                let end = "Connection: close\r\n\r\n";
+                match path.as_str() {
+                    "/" => {
+                        send(&format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html;charset=utf-8\r\n{headers}{end}"
+                        ));
+                        let parts: &Receiver<&str> = &parts.lock().unwrap();
+                        while let Some(part) = parts.recv().ok().filter(|part| !part.is_empty()) {
+                            send(part);
+                        }
+                    }
+                    path if path.ends_with(".css") => {
+                        send(&format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\n{end}body{{background:#0f0}}"
+                        ));
+                    }
+                    _ => send(&format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\n{end}window.ran = (window.ran || 0) + 1"
+                    )),
+                }
+            });
+        }
+    });
+    Server { url, seen, page }
+}
+
+impl Server {
+    fn has_seen(&self, path: &str) -> bool {
+        self.seen.lock().unwrap().iter().any(|seen| seen == path)
+    }
+}
+
+fn run(page: &mut Page, script: &str) -> String {
+    page.evaluate(script).unwrap_or_default()
+}
+
+#[track_caller]
+fn wait_for(page: &mut Page, is_done: impl Fn(&mut Page) -> bool) {
+    let mut done = false;
+    page.run_until(Duration::from_secs(5), &mut |page| {
+        done = is_done(page);
+        done
+    });
+    let state = "document.readyState + ' ' + document.documentElement.outerHTML";
+    assert!(done, "this did not happen in time: {:?}", page.evaluate(state));
+}
+
+#[test]
+fn a_page_shows_before_it_is_complete() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server
+        .page
+        .send("<!doctype html><p id=a>first</p><script>var seen = document.querySelector('#a').textContent</script>")
+        .unwrap();
+    wait_for(&mut page, |page| run(page, "self.seen") == "first");
+    assert_eq!(run(&mut page, "document.readyState"), "loading");
+    // Parts end anywhere, also in a tag or a character.
+    server.page.send("<p id=\"b").unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    server.page.send("c\">sec").unwrap();
+    server.page.send("ond</p>").unwrap();
+    wait_for(&mut page, |page| run(page, "document.querySelector('#bc')?.textContent") == "second");
+    assert_eq!(run(&mut page, "document.readyState"), "loading");
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+}
+
+#[test]
+fn a_slow_page_without_scripts_shows_too() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server.page.send("<!doctype html><title>slow</title><p>first</p>").unwrap();
+    wait_for(&mut page, |page| page.title() == "slow");
+    server.page.send("<title></title><p id=b></p>").unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| {
+        run(page, "document.readyState + !!document.querySelector('#b')") == "completetrue"
+    });
+}
+
+#[test]
+fn what_a_page_needs_is_asked_for_ahead() {
+    let server = serve("Link: </header.css>; rel=preload; as=style\r\n");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    // Nobody lets the page itself go on here.
+    server
+        .page
+        .send(
+            "<!doctype html><script src=a.js></script><link rel=preload as=script href=b.js>\
+        <noscript><img src=pixel.gif></noscript><img src=late.png loading=lazy><img src=c.png>",
+        )
+        .unwrap();
+    let wanted = ["/header.css", "/a.js", "/b.js", "/c.png"];
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(20));
+        if wanted.iter().all(|path| server.has_seen(path)) {
+            break;
+        }
+    }
+    for path in wanted {
+        assert!(server.has_seen(path), "{path}");
+    }
+    assert!(!server.has_seen("/pixel.gif") && !server.has_seen("/late.png"));
+    server.page.send("<script src=b.js></script>").unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+    assert_eq!(run(&mut page, "ran"), "2");
+    // Each was asked for once.
+    for path in ["/a.js", "/b.js", "/c.png"] {
+        assert_eq!(server.seen.lock().unwrap().iter().filter(|seen| *seen == path).count(), 1, "{path}");
+    }
+}
+
+#[test]
+fn policies_in_the_markup_hold_while_it_arrives() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server
+        .page
+        .send(
+            "<!doctype html><meta http-equiv=Content-Security-Policy content=\"default-src 'none'\">\
+        <link rel=stylesheet href=a.css><img src=a.png><script src=a.js></script><p>text",
+        )
+        .unwrap();
+    wait_for(&mut page, |page| run(page, "document.querySelector('p')?.textContent") == "text");
+    page.run_until(Duration::from_millis(200), &mut |_| false);
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/"]);
+}
+
+#[test]
+fn preloads_tell_when_they_are_there() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server
+        .page
+        .send("<!doctype html><link rel=preload as=script href=a.js onload=\"document.title = 'there'\">")
+        .unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| page.title() == "there");
+    page.evaluate("const s = document.createElement('script'); s.src = 'a.js'; document.head.append(s)")
+        .unwrap();
+    wait_for(&mut page, |page| run(page, "self.ran") == "1");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/", "/a.js"]);
+}
+
+#[test]
+fn a_link_under_the_mouse_is_connected_to() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(&format!("<body style=margin:0><a href='http://{address}/x'>a long link to it</a>"), None);
+    let wait = |page: &mut Page, time| page.run_until(Duration::from_millis(time), &mut |_| false);
+    // Only passing over it does nothing.
+    page.mouse_moved(10.0, 10.0, Default::default());
+    page.mouse_moved(10.0, 90.0, Default::default());
+    wait(&mut page, 200);
+    assert!(listener.accept().is_err());
+    page.mouse_moved(10.0, 10.0, Default::default());
+    wait(&mut page, 300);
+    let (mut stream, _) = listener.accept().unwrap();
+    // Nothing is asked for.
+    stream.set_nonblocking(true).unwrap();
+    assert!(std::io::Read::read(&mut stream, &mut [0; 10]).is_err());
+}
+
+#[test]
+fn a_page_can_have_the_next_one_loaded_ahead() {
+    let server = serve("");
+    let mut page = Page::new(200.0, 100.0);
+    page.navigate(server.url.clone());
+    let rules = r#"<script type=speculationrules>{"prefetch": [
+        {"urls": ["/now.js", "http://127.0.0.1:1/elsewhere"]},
+        {"where": {"and": [{"href_matches": "/*"}, {"not": {"href_matches": "/logout*"}}]}, "eagerness": "moderate"},
+        {"urls": ["/unknown.js"], "limits": 1}]}</script>
+        <body style=margin:0><a href=/next.js>next page</a><div style=height:30px></div><a href=/logout>logout</a>"#;
+    server.page.send(rules).unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |_| server.has_seen("/now.js"));
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+    let rest = |page: &mut Page| page.run_until(Duration::from_millis(300), &mut |_| false);
+    page.mouse_moved(10.0, 60.0, Default::default());
+    assert_eq!(page.link_at(10.0, 60.0).unwrap().path(), "/logout");
+    rest(&mut page);
+    assert!(!server.has_seen("/logout") && !server.has_seen("/unknown.js") && !server.has_seen("/next.js"));
+    page.mouse_moved(10.0, 5.0, Default::default());
+    rest(&mut page);
+    assert!(server.has_seen("/next.js"));
+    // Going there does not ask again.
+    assert!(page.click(10.0, 5.0));
+    wait_for(&mut page, |page| page.url().is_some_and(|url| url.path() == "/next.js"));
+    assert_eq!(server.seen.lock().unwrap().iter().filter(|path| *path == "/next.js").count(), 1);
+}
+
+#[test]
+fn a_page_that_was_blank_at_first_comes_to_rest() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server.page.send("<script>1</script>").unwrap();
+    wait_for(&mut page, |page| page.url().is_some());
+    server.page.send("text").unwrap();
+    server.page.send("").unwrap();
+    let start = std::time::Instant::now();
+    wait_for(&mut page, |page| page.is_at_rest());
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn pages_hear_once_of_what_they_preload() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server
+        .page
+        .send(
+            "<!doctype html><link rel=preload as=script href=/a.js><link rel=preload as=style href=/b.css>\
+             <script src=/a.js></script><script src=/c.js></script>",
+        )
+        .unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+    let list = "performance.getEntriesByType('resource').map(entry => new URL(entry.name).pathname + ' ' + \
+                entry.initiatorType + ' ' + (entry.startTime <= entry.requestStart)).sort().join()";
+    wait_for(&mut page, |page| run(page, list) == "/a.js link true,/b.css link true,/c.js script true");
+}
+
+#[test]
+fn a_style_in_the_markup_does_not_delay_loading() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<style>b{color:red}</style><script>onload = () => document.title = 'done'</script>",
+        None,
+    );
+    let start = std::time::Instant::now();
+    page.run_until(Duration::from_secs(10), &mut |page| page.title() == "done");
+    assert!(start.elapsed() < Duration::from_secs(5), "it only went on once something else happened");
+}

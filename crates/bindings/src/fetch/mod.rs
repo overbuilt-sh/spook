@@ -81,6 +81,9 @@ pub fn to_request(cx: &Cx, state: &RequestState) -> Request {
     request.initiator = "fetch";
     request.credentials = state.credentials;
     request.redirect = state.redirect;
+    request.cache = state.cache;
+    request.priority = state.priority;
+    request.keepalive = state.keepalive;
     request.referrer_policy = state.referrer_policy;
     request.integrity.clone_from(&state.integrity);
     match state.referrer.as_str() {
@@ -107,6 +110,7 @@ pub fn send_beacon(cx: &mut Cx) -> JsResult {
     let client = cx.world.info(document).client();
     let mut request = Request::get(url, client);
     request.method = "POST".to_owned();
+    request.keepalive = true;
     request.credentials = Credentials::Include;
     let data = cx.arg(1);
     if readable::is_readable(cx, data) {

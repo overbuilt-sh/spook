@@ -20,7 +20,8 @@ use crate::view::{Frame, Message, Setup, View};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::user_activation;
 use spook_bindings::{
-    Embedder, Navigation as Wanted, Origin, Region, Rest, SessionAreas, State, World, open, shown, traversed,
+    Connect, Embedder, Input, Navigation as Wanted, Origin, Region, Rest, SessionAreas, State, World, open,
+    shown, speculation, traversed,
 };
 use spook_css::{MouseCursor, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
@@ -28,7 +29,7 @@ use spook_encoding::Encoding;
 use spook_graphics::{Rasterizer, Scene};
 use spook_js::{Error, Limits, Vm};
 use spook_net::policies::{Destination, Policies};
-use spook_net::{Access, Cookie, Mode, Request, Url, registrable};
+use spook_net::{Access, CacheMode, Cookie, Mode, Request, Url, registrable};
 use spook_text::Fonts;
 use std::path::Path;
 use std::rc::Rc;
@@ -87,7 +88,12 @@ pub struct Page {
     next_id: u64,
     current: usize,
     loading: Option<Navigation>,
+    /// Where the link under the mouse leads, and since when it is there.
+    pointed: Option<(Url, Instant)>,
 }
+
+/// How long the mouse is over a link before that seems to be on purpose.
+const REST: Duration = Duration::from_millis(80);
 
 type Stamp = (u64, crate::view::Stamp);
 type Looks = Vec<(Option<NodeId>, usize, bool, u8)>;
@@ -191,6 +197,7 @@ impl Page {
         self.session.save(true);
         if let Some(profile) = &self.session.profile {
             profile.finish();
+            self.session.client.finish();
         }
     }
 
@@ -247,6 +254,7 @@ impl Page {
             next_id: 1,
             current: 0,
             loading: None,
+            pointed: None,
         }
     }
 
@@ -283,7 +291,7 @@ impl Page {
 
     /// The cookies that this page has, also those that scripts do not see.
     pub fn cookies(&self) -> Vec<Cookie> {
-        let list = |url| self.session.cookies.list(url, &Access::user(url));
+        let list = |url| self.session.client.cookies.list(url, &Access::user(url));
         self.url().map(list).unwrap_or_default()
     }
 
@@ -291,7 +299,7 @@ impl Page {
     pub fn remove_cookies(&self) {
         if let Some(host) = self.url().and_then(Url::host_str) {
             let site = registrable(host);
-            self.session.cookies.remove(|cookie| registrable(&cookie.domain) == site);
+            self.session.client.cookies.remove(|cookie| registrable(&cookie.domain) == site);
         }
     }
 
@@ -349,7 +357,8 @@ impl Page {
 
     pub fn reload(&mut self) {
         if let Some(entry) = self.history.get(self.current) {
-            self.start(navigation_to(entry.url.clone()), NavigationKind::Traverse(self.current));
+            let request = Request { cache: CacheMode::NoCache, ..navigation_to(entry.url.clone()) };
+            self.start(request, NavigationKind::Traverse(self.current));
         }
     }
 
@@ -393,7 +402,9 @@ impl Page {
         let (url, document, scroll, state) = (url.clone(), *document, *scroll, state.clone());
         let kept = self.kept.iter().position(|shown| shown.id == document);
         if document != self.shown.id && kept.is_none() {
-            return self.start(navigation_to(url), NavigationKind::Traverse(index));
+            // This should look as it did, and not as it does now.
+            let request = Request { cache: CacheMode::ForceCache, ..navigation_to(url) };
+            return self.start(request, NavigationKind::Traverse(index));
         }
         if document != self.shown.id && !self.may_leave() {
             return;
@@ -432,10 +443,14 @@ impl Page {
         let (sender, result) = channel();
         let url = request.url.clone();
         let (signal, network) = (self.signal.clone(), Network::new(&self.session));
+        let ahead = self.shown.view.prefetched.borrow_mut().take(&request);
         std::thread::spawn(move || {
-            if sender.send(loader::load(&request, network)).is_ok() {
+            let show = |loaded| {
+                let is_wanted = sender.send(loaded).is_ok();
                 signal.wake();
-            }
+                is_wanted
+            };
+            loader::load(&request, ahead, network, show, || signal.wake());
         });
         self.loading = Some(Navigation { url, kind, started: Instant::now(), result });
     }
@@ -462,6 +477,12 @@ impl Page {
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => self.loading = None,
             }
+        }
+        if let Some((url, _)) = self.pointed.take_if(|(_, since)| since.elapsed() >= REST) {
+            // No further than the page itself may go.
+            let network = Network::new(&self.session).with(self.shown.view.policies());
+            network.connect(&url, None, Connect::Fully { with_credentials: true });
+            self.consider(false);
         }
         self.shown.view.receive();
         self.run_errands();
@@ -560,10 +581,8 @@ impl Page {
             let has_content = !self.shown.view.has_pending_sheets()
                 && !self.shown.view.frame().painting.list.items.is_empty();
             let waited = self.shown.started.elapsed();
-            if has_content || is_complete || waited > PATIENCE {
+            if has_content || is_complete || waited >= PATIENCE {
                 self.previous = None;
-            } else {
-                self.shown.view.wake_at(self.shown.started + PATIENCE);
             }
         }
         let is_there = match &self.shown.goal {
@@ -711,7 +730,7 @@ impl Page {
             Content::Static(document, sheets) => {
                 Shown::new(id, View::new(setup, *document, sheets, url, network), goal)
             }
-            Content::Scripted(markup) => {
+            content @ (Content::Scripted(_) | Content::Arriving(_)) => {
                 let policies = network.policies.clone();
                 let origin = Origin {
                     referrer,
@@ -726,11 +745,18 @@ impl Page {
                 view.is_parsing.set(true);
                 view.opens_windows.set(self.opens_windows);
                 let mut shown = Shown::new(id, view, goal);
-                shown.start_scripts(origin, Some(&markup));
+                let input = match content {
+                    Content::Arriving(feed) => Input::Arriving(feed),
+                    Content::Scripted(markup) => Input::Whole(markup),
+                    Content::Static(..) => unreachable!("this has no scripts"),
+                };
+                shown.start_scripts(origin, input);
                 // It is blank at first.
                 let frame = self.previous.take();
                 self.previous =
                     frame.or_else(|| Some((self.shown.view.frame(), self.shown.view.page_scroll())));
+                // The page itself has nothing to do then, so it may rest before.
+                self.signal.wake_at(shown.started + PATIENCE);
                 shown
             }
         };
@@ -901,6 +927,41 @@ impl Page {
         if self.bar_moved([x, y]) {
             return;
         }
+        let hovered = |page: &Self| page.shown.view.document.borrow().interaction().hovered;
+        let before = hovered(self);
+        self.move_mouse(x, y, modifiers);
+        if hovered(self) != before {
+            self.point_at(x, y);
+        }
+    }
+
+    /// Notes the link at a point, to connect to its server early if the mouse
+    /// rests there. Nothing is sent that tells more than that.
+    fn point_at(&mut self, x: f32, y: f32) {
+        let link = self.link_at(x, y).filter(|url| matches!(url.scheme(), "http" | "https"));
+        if link.as_ref() == self.pointed.as_ref().map(|(url, _)| url) {
+            return;
+        }
+        self.pointed = link.map(|url| (url, Instant::now()));
+        if self.pointed.is_some() {
+            self.shown.view.wake_at(Instant::now() + REST);
+        }
+    }
+
+    /// Lets the page say whether to load what the link under the mouse leads to.
+    fn consider(&mut self, is_pressed: bool) {
+        let link = {
+            let document = self.shown.view.document.borrow();
+            let Some(hovered) = document.interaction().hovered else { return };
+            let mut around = std::iter::once(hovered).chain(document.ancestors(hovered));
+            around.find(|n| document.element(*n).is_some_and(|e| e.name == "a" && e.attr("href").is_some()))
+        };
+        if let (Some(link), Some(Scripts { vm, world })) = (link, &mut self.shown.scripts) {
+            world.clone().task(vm, |cx| speculation::consider(cx, link, is_pressed));
+        }
+    }
+
+    fn move_mouse(&mut self, x: f32, y: f32, modifiers: Modifiers) {
         if self.shown.scripts.is_some() {
             let mouse = mouse(x, y, 0, modifiers);
             let Scripts { vm, world } = self.shown.scripts();
@@ -942,6 +1003,9 @@ impl Page {
         self.pressed_at = Some((inside, pressed));
         let offset = self.text_at(x, y);
         self.is_selecting = button == 0 && offset.is_some();
+        if button == 0 {
+            self.consider(true);
+        }
         let Scripts { vm, world } = self.shown.scripts();
         measure(Stage::Script, || input::mouse_pressed(vm, world, mouse(x, y, button, modifiers), offset));
         self.after_scripts();
@@ -1219,11 +1283,11 @@ impl Shown {
         (self.id, self.view.stamp())
     }
 
-    fn start_scripts(&mut self, origin: Origin, markup: Option<&str>) -> &mut Scripts {
+    fn start_scripts(&mut self, origin: Origin, input: Input) -> &mut Scripts {
         let document = self.view.document.clone();
         let (mut vm, world) =
             World::new(document, self.view.clone(), Limits { heap_bytes: MAX_HEAP, ..Limits::default() });
-        open(&mut vm, &world, origin, markup);
+        open(&mut vm, &world, origin, input);
         self.view.share_post(&world.post);
         self.scripts.insert(Scripts { vm, world })
     }
@@ -1232,7 +1296,7 @@ impl Shown {
         if self.scripts.is_none() {
             let encoding = self.view.encoding;
             let origin = Origin { encoding, ..origin(self.view.url.borrow().as_ref(), self.view.policies()) };
-            self.start_scripts(origin, None);
+            self.start_scripts(origin, Input::None);
         }
         match &mut self.scripts {
             Some(scripts) => scripts,

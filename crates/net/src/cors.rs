@@ -1,6 +1,9 @@
 //! What other origins allow: <https://fetch.spec.whatwg.org/#http-cors-protocol>
 
-use crate::{Credentials, Error, Request, Response};
+use crate::{Credentials, Error, Request, Response, Url};
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Headers that need no permission from another origin:
 /// <https://fetch.spec.whatwg.org/#cors-safelisted-request-header>
@@ -82,6 +85,65 @@ pub fn allows(request: &Request, origin: &str, response: &Response) -> Result<()
         return Err(Error::CrossOrigin("the other origin does not allow these headers"));
     }
     Ok(())
+}
+
+/// Answers to preflights, so that not every request has to ask first:
+/// <https://fetch.spec.whatwg.org/#concept-cache>
+///
+/// They are checked again for each request, just like new ones.
+#[derive(Default)]
+pub struct Answers(Mutex<HashMap<Asked, (Response, Instant)>>);
+
+/// Who asked about what.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Asked {
+    partition: String,
+    origin: String,
+    url: Url,
+    with_credentials: bool,
+}
+
+impl Asked {
+    /// None for those who cannot be told from others.
+    pub fn new(partition: Option<String>, origin: &str, request: &Request) -> Option<Self> {
+        let mut url = request.url.clone();
+        url.set_fragment(None);
+        let with_credentials = request.credentials == Credentials::Include;
+        let origin = Some(origin).filter(|origin| !matches!(*origin, "" | "null"))?.to_owned();
+        Some(Self { partition: partition?, origin, url, with_credentials })
+    }
+}
+
+impl Answers {
+    const MAX: usize = 1000;
+    const LONGEST: Duration = Duration::from_secs(2 * 60 * 60);
+
+    pub fn allow(&self, asked: &Asked, request: &Request) -> bool {
+        let all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let answer = all.get(asked).filter(|(_, end)| *end > Instant::now());
+        answer.is_some_and(|(answer, _)| allows(request, &asked.origin, answer).is_ok())
+    }
+
+    pub fn keep(&self, asked: Asked, answer: Response) {
+        let age = answer.header("access-control-max-age").and_then(|age| age.trim().parse().ok());
+        let age = Duration::from_secs(age.unwrap_or(5)).min(Self::LONGEST);
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        if all.len() >= Self::MAX {
+            all.retain(|_, (_, end)| *end > now);
+        }
+        if all.len() < Self::MAX || all.contains_key(&asked) {
+            all.insert(asked, (answer, now + age));
+        }
+    }
+
+    pub fn clear(&self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
+    pub fn forget(&self, asked: &Asked) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(asked);
+    }
 }
 
 /// <https://fetch.spec.whatwg.org/#concept-cors-check>

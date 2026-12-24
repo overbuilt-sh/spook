@@ -2,10 +2,12 @@
 
 use crate::page::Waker;
 use crate::profile::Profile;
-use spook_bindings::{BlobLoader, Post, Region, ServiceWorkers, SessionAreas, StorageArea};
+use spook_bindings::{BlobLoader, Connect, Post, Region, ServiceWorkers, SessionAreas, StorageArea};
 use spook_graphics::Bitmap;
 use spook_net::policies::{Destination, Policies, ReferrerPolicy};
-use spook_net::{Cookies, Credentials, Error, Load, Mode, Place, Request, Response, Url, fetch};
+use spook_net::{
+    CacheMode, Client, Credentials, Error, Event, Load, Loading, Mode, Place, Request, Response, Url,
+};
 use spook_storage::Stores;
 use std::cell::RefCell;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
@@ -23,7 +25,7 @@ pub type GivenPictures = Rc<RefCell<HashMap<String, Arc<Bitmap>>>>;
 /// What all pages of a browser share.
 #[derive(Default)]
 pub struct Session {
-    pub cookies: Arc<Cookies>,
+    pub client: Client,
     pub region: RefCell<Region>,
     /// `localStorage` by storage key.
     pub storage: RefCell<HashMap<String, Rc<StorageArea>>>,
@@ -46,51 +48,61 @@ const MAX_LOADS: usize = 1000;
 /// Requests that differ in any of these get answers of their own.
 type Key = (Url, Option<Credentials>, Destination, ReferrerPolicy, [String; 2]);
 
+type Done = Box<dyn FnOnce(Result<Response, Error>) + Send>;
+
 /// Loads things for one document, on any thread.
 #[derive(Clone, Default)]
 pub struct Network {
-    pub cookies: Arc<Cookies>,
+    client: Client,
     /// What the document allows itself, which every request is held to.
     pub policies: Arc<Policies>,
     pub place: Place,
     accept_language: Arc<str>,
     /// The address of the document, which scripts may change.
-    client: Arc<Mutex<Option<Url>>>,
+    url: Arc<Mutex<Option<Url>>>,
     /// Answers for what scripts made.
     blobs: Arc<Mutex<Option<BlobLoader>>>,
     /// Which external style sheet gave an address, and what it says about
     /// referrers.
     sheets: Arc<Mutex<HashMap<String, (Url, ReferrerPolicy)>>>,
     /// Requests that were sent before anything asked for them.
-    early: Arc<Mutex<HashMap<Key, Arc<Early>>>>,
+    early: Arc<Mutex<HashMap<Key, Early>>>,
     /// What was loaded for the page, until that asks.
     loads: Arc<Mutex<Vec<Load>>>,
 }
 
-#[derive(Default)]
+/// A request that was sent before the page asked for the answer.
 struct Early {
-    result: Mutex<Option<Result<Response, Error>>>,
-    done: Condvar,
     /// Those of the request alone, as nobody asked for it yet.
     policies: Arc<Policies>,
+    state: EarlyState,
+}
+
+enum EarlyState {
+    /// With who asked in the meantime.
+    Loading(Option<Done>, #[expect(dead_code, reason = "dropping it stops the request")] Loading),
+    Ready(Box<Result<Response, Error>>),
+    /// Someone has it. Whoever asks next sends a request of their own.
+    Taken {
+        has_worked: bool,
+    },
 }
 
 impl Network {
     pub fn new(session: &Session) -> Self {
         let accept_language = session.region.borrow().accept_language().into();
-        let (cookies, policies) = (session.cookies.clone(), Arc::default());
-        Self { cookies, policies, accept_language, ..Self::default() }
+        Self { client: session.client.clone(), accept_language, ..Self::default() }
     }
 
     /// The same for another document.
     pub fn with(&self, policies: Arc<Policies>) -> Self {
-        let (cookies, accept_language) = (self.cookies.clone(), self.accept_language.clone());
-        Self { cookies, policies, place: self.place.clone(), accept_language, ..Self::default() }
+        let (client, accept_language) = (self.client.clone(), self.accept_language.clone());
+        Self { client, policies, place: self.place.clone(), accept_language, ..Self::default() }
     }
 
     /// Whether an address has the origin of the page.
     pub fn is_own(&self, url: &Url) -> bool {
-        lock(&self.client).as_ref().is_some_and(|client| client.origin() == url.origin())
+        lock(&self.url).as_ref().is_some_and(|client| client.origin() == url.origin())
     }
 
     pub fn use_blobs(&self, blobs: BlobLoader) {
@@ -98,7 +110,7 @@ impl Network {
     }
 
     pub fn set_client(&self, client: Option<Url>) {
-        *lock(&self.client) = client;
+        *lock(&self.url) = client;
     }
 
     pub fn client(&self) -> Option<Url> {
@@ -112,7 +124,7 @@ impl Network {
 
     /// A request of the document.
     pub fn request(&self, url: Url) -> Request {
-        Request::get(url, lock(&self.client).clone())
+        Request::get(url, lock(&self.url).clone())
     }
 
     /// A request for something that the style of the document mentions. It
@@ -133,7 +145,7 @@ impl Network {
         Self { place, ..self }
     }
 
-    fn send(&self, mut request: Request) -> Result<Response, Error> {
+    fn complete(&self, mut request: Request) -> Request {
         let is_chosen = |(name, _): &(String, String)| name.eq_ignore_ascii_case("accept-language");
         if !request.headers.iter().any(is_chosen) {
             request.headers.push(("Accept-Language".to_owned(), self.accept_language.to_string()));
@@ -143,26 +155,32 @@ impl Network {
             request.policies.get_or_insert_with(|| self.policies.clone());
             request.place.get_or_insert_with(|| self.place.clone());
         }
-        if request.url.scheme() == "blob" {
-            let blobs = lock(&self.blobs).clone();
-            let answer = blobs.ok_or_else(|| "there is no such blob".to_owned()).and_then(|b| b(&request));
-            return answer.map_err(Error::Network);
-        }
-        fetch(&request, &self.cookies)
+        request
     }
 
-    /// Loads something that no script asks for, and tells the page so.
-    pub fn load(&self, request: &Request) -> Result<Response, Error> {
-        let load = Load::start(request);
-        let result = self.fetch(request);
+    /// The same as [`Self::load`] for what no script asks for. The page is told
+    /// about it.
+    pub fn load_and_tell(
+        &self,
+        request: Request,
+        done: impl FnOnce(Result<Response, Error>) + Send + 'static,
+    ) -> Option<Loading> {
+        let load = Load::start(&request);
         // What style sheets of others load is not for the page to know.
         let is_own =
             load.initiator != "css" || request.referrer.as_ref().is_none_or(|from| self.is_own(from));
-        let mut loads = lock(&self.loads);
-        if is_own && load.is_told() && loads.len() < MAX_LOADS {
-            loads.push(load.end(&result));
-        }
-        result
+        let loads = self.loads.clone();
+        self.load(request, move |result| {
+            if is_own {
+                tell(&loads, load.end(&result));
+            }
+            done(result);
+        })
+    }
+
+    /// The same, blocking until it is complete.
+    pub fn fetch_and_tell(&self, request: Request) -> Result<Response, Error> {
+        wait(|done| self.load_and_tell(request, done))
     }
 
     pub fn has_loads(&self) -> bool {
@@ -176,50 +194,144 @@ impl Network {
     fn key(&self, request: &Request) -> Key {
         let policies = request.policies.as_ref().unwrap_or(&self.policies);
         let cors = (request.mode == Mode::Cors).then_some(request.credentials);
-        let referrer_policy = request.referrer_policy.or(policies.referrer());
+        // Style sheets name the usual one for what they ask for.
+        let usual = ReferrerPolicy::StrictOriginWhenCrossOrigin;
+        let referrer_policy = request.referrer_policy.or(policies.referrer()).or(usual);
         let proof = [request.nonce.clone(), request.integrity.clone()];
         (request.url.clone(), cors, request.destination, referrer_policy, proof)
     }
 
-    pub fn fetch(&self, request: &Request) -> Result<Response, Error> {
-        if request.method == "GET" && request.headers.is_empty() {
-            let early = lock(&self.early).remove(&self.key(request));
-            if let Some(early) = early {
-                let mut result = lock(&early.result);
-                loop {
-                    if let Some(result) = result.take() {
-                        let policies = request.policies.as_ref().unwrap_or(&self.policies);
-                        policies.hear(&early.policies, &request.cause);
-                        return result;
+    /// Loads something, and passes it on on another thread, where that must
+    /// not take long. Dropping what this returns stops it.
+    pub fn load(
+        &self,
+        request: Request,
+        done: impl FnOnce(Result<Response, Error>) + Send + 'static,
+    ) -> Option<Loading> {
+        if request.url.scheme() == "blob" {
+            // Scripts may take back what they made right after this.
+            let blobs = lock(&self.blobs).clone();
+            let request = self.complete(request);
+            let answer = blobs.ok_or_else(|| "there is no such blob".to_owned()).and_then(|b| b(&request));
+            done(answer.map_err(Error::Network));
+            return None;
+        }
+        let is_plain = request.method == "GET" && request.headers.is_empty();
+        if is_plain && request.cache == CacheMode::Default {
+            let mut all = lock(&self.early);
+            if let Some(Early { policies, state }) = all.get_mut(&self.key(&request)) {
+                // What was not allowed is known only now to matter.
+                let own = request.policies.as_ref().unwrap_or(&self.policies).clone();
+                let (early, cause) = (policies.clone(), request.cause.clone());
+                let hear = move || own.hear(&early, &cause);
+                match state {
+                    EarlyState::Loading(waiting @ None, _) => {
+                        *waiting = Some(Box::new(move |result| {
+                            hear();
+                            done(result);
+                        }));
+                        return None;
                     }
-                    result = early.done.wait(result).unwrap_or_else(PoisonError::into_inner);
+                    EarlyState::Ready(result) => {
+                        let taken = EarlyState::Taken { has_worked: result.is_ok() };
+                        if let EarlyState::Ready(result) = std::mem::replace(state, taken) {
+                            drop(all);
+                            hear();
+                            done(*result);
+                        }
+                        return None;
+                    }
+                    EarlyState::Loading(..) | EarlyState::Taken { .. } => {}
                 }
             }
         }
-        self.send(request.clone())
+        let is_kept = request.keepalive;
+        let loading = self.client.load(self.complete(request), done);
+        if is_kept {
+            loading.detach();
+            return None;
+        }
+        Some(loading)
+    }
+
+    /// Loads something, blocking until it is complete.
+    pub fn fetch(&self, request: &Request) -> Result<Response, Error> {
+        wait(|done| self.load(request.clone(), done))
+    }
+
+    /// Loads something, and tells what arrives when it does.
+    pub fn stream(&self, request: Request, tell: impl FnMut(Event) + Send + 'static) -> Loading {
+        self.client.start(self.complete(request), tell)
     }
 
     /// Starts to load something that the page will ask for soon.
     pub fn start_early(&self, mut request: Request) {
         let policies = Arc::new(request.policies.as_ref().unwrap_or(&self.policies).inherit());
         request.policies = Some(policies.clone());
-        let early = Arc::new(Early { policies, ..Early::default() });
-        let (slot, network, key) = (early.clone(), self.clone(), self.key(&request));
-        let mut known = lock(&self.early);
-        if known.contains_key(&key) {
+        let key = self.key(&request);
+        let mut early = lock(&self.early);
+        if early.contains_key(&key) {
             return;
         }
-        let task = move || {
-            let load = || network.send(request);
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load));
-            let failed = || Err(Error::Network("loading failed".to_owned()));
-            *lock(&slot.result) = Some(result.unwrap_or_else(|_| failed()));
-            slot.done.notify_all();
-        };
-        if std::thread::Builder::new().spawn(task).is_ok() {
-            known.insert(key, early);
+        // This must not keep alive what would stop it.
+        let (all, own) = (Arc::downgrade(&self.early), key.clone());
+        // Pages know of what they ask for like this even if nothing uses it.
+        let load = (request.initiator == "link").then(|| (Load::start(&request), self.loads.clone()));
+        let loading = self.client.load(self.complete(request), move |mut result| {
+            if let Some((load, loads)) = load {
+                tell(&loads, load.end(&result));
+                if let Ok(response) = &mut result {
+                    response.times.is_told = true;
+                }
+            }
+            let Some(all) = all.upgrade() else { return };
+            let mut all = lock(&all);
+            let Some(Early { state, .. }) = all.get_mut(&own) else { return };
+            let taken = EarlyState::Taken { has_worked: result.is_ok() };
+            match std::mem::replace(state, taken) {
+                EarlyState::Loading(Some(done), _) => {
+                    drop(all);
+                    done(result);
+                }
+                _ => *state = EarlyState::Ready(result.into()),
+            }
+        });
+        early.insert(key, Early { policies, state: EarlyState::Loading(None, loading) });
+    }
+
+    /// Whether something that started early arrived, or `None` if it is on its
+    /// way.
+    pub fn early_state(&self, request: &Request) -> Option<bool> {
+        match lock(&self.early).get(&self.key(request)).map(|early| &early.state) {
+            Some(EarlyState::Loading(..)) => None,
+            Some(EarlyState::Ready(result)) => Some(result.is_ok()),
+            Some(EarlyState::Taken { has_worked }) => Some(*has_worked),
+            None => Some(false),
         }
     }
+
+    /// Prepares for requests to a server that will come soon.
+    pub fn connect(&self, url: &Url, place: Option<&Place>, how: Connect) {
+        match how {
+            Connect::Fully { with_credentials } => {
+                self.client.preconnect(url, place, with_credentials, self.policies.space());
+            }
+            Connect::OnlyName => self.client.prepare_name(url, place),
+        }
+    }
+}
+
+fn tell(loads: &Mutex<Vec<Load>>, load: Load) {
+    let mut loads = lock(loads);
+    if load.is_told() && loads.len() < MAX_LOADS {
+        loads.push(load);
+    }
+}
+
+fn wait(start: impl FnOnce(Done) -> Option<Loading>) -> Result<Response, Error> {
+    let (sender, result) = channel();
+    let _loading = start(Box::new(move |result| _ = sender.send(result)));
+    result.recv().unwrap_or_else(|_| Err(Error::Network("loading failed".to_owned())))
 }
 
 /// Tells the page's thread that there is something to do.
@@ -323,8 +435,8 @@ impl PartialEq for Alarm {
 
 impl Eq for Alarm {}
 
-/// Most of them wait for a server, or for their turn at one.
-const MAX_WORKERS: usize = 64;
+/// They only compute, as nobody waits for the network here.
+const MAX_WORKERS: usize = 8;
 
 type Job = Box<dyn FnOnce() + Send>;
 

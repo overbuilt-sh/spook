@@ -8,9 +8,10 @@ use crate::find::{self, Finds, Search};
 use crate::geometry::{self, Places};
 use crate::images::{Image, Images, Pictures, Status};
 use crate::loader;
-use crate::network::{Network, Session, Signal, Workers};
+use crate::network::{Network, Session, Signal};
 use crate::page::Tabs;
 use crate::paint::{self, Painting};
+use crate::prefetch::Prefetched;
 use crate::scroll::{Gesture, Link, Offsets, Tree, clamp};
 use crate::sheets::{LoadedSheet, Sheets};
 use crate::svg_queries;
@@ -18,9 +19,9 @@ use crate::timing::{Stage, measure};
 use crate::vector::{Instances, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
-    Alignment, BlobLoader, ChoiceRequest, Dialog, Embedder, FileRequest, FontState, Loader, Navigation,
-    NewTab, Picture as PictureState, PictureSource, Post, Rect, Region, Request, Response, ScriptSheet,
-    ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab,
+    Alignment, BlobLoader, ChoiceRequest, Connect, Dialog, Embedder, FileRequest, FontState, Loader,
+    Navigation, NewTab, Picture as PictureState, PictureSource, Post, Rect, Region, Request, Response,
+    ScriptSheet, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab,
 };
 use spook_css::font::FontFace;
 use spook_css::scroll::Overscroll;
@@ -33,7 +34,7 @@ use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Shift, Surface, surface};
 use spook_layout::{FragmentContent, LayoutTree, Picture, Sources, layout};
 use spook_net::policies::{Cause, Policies};
-use spook_net::{Cookies, Load, Place, Url};
+use spook_net::{Cookies, Load, Loading, Place, Url};
 use spook_storage::Stores;
 use spook_svg::{Scene, outermost};
 use spook_text::{Fonts, OutlineCommand, TextShaper};
@@ -124,10 +125,12 @@ pub struct View {
     looks: Cell<u64>,
     frame: RefCell<Option<Rc<Frame>>>,
 
-    workers: Workers,
+    /// Those of scripts that are on their way. Dropping them stops them.
+    requests: RefCell<HashMap<u64, Loading>>,
     sender: Sender<Answer>,
     answers: Receiver<Answer>,
     navigations: RefCell<Vec<Navigation>>,
+    pub prefetched: RefCell<Prefetched>,
     messages: RefCell<Vec<Message>>,
     /// When there is something to do again.
     due: Cell<Option<Instant>>,
@@ -256,10 +259,11 @@ impl View {
             instances: Instances::default(),
             looks: Cell::new(0),
             frame: RefCell::default(),
-            workers: Workers::default(),
+            requests: RefCell::default(),
             sender,
             answers,
             navigations: RefCell::default(),
+            prefetched: RefCell::default(),
             messages: RefCell::default(),
             due: Cell::new(None),
             wants_frame: Cell::new(false),
@@ -451,7 +455,9 @@ impl View {
 
     /// The next answer to a request of a script.
     pub fn answer(&self) -> Option<Answer> {
-        self.answers.try_recv().ok()
+        let answer = self.answers.try_recv().ok()?;
+        self.requests.borrow_mut().remove(&answer.0);
+        Some(answer)
     }
 
     pub fn navigations(&self) -> Vec<Navigation> {
@@ -1342,25 +1348,21 @@ fn url_decode(bytes: &[u8]) -> Vec<u8> {
 /// Loads for the workers of a page.
 struct Background {
     network: Network,
-    workers: Workers,
     signal: Arc<Signal>,
 }
 
 impl Loader for Background {
     fn load(&self, request: Request, done: Box<dyn FnOnce(Result<Response, String>) + Send>) {
-        let network = self.network.clone();
-        self.workers.run(move || done(load(&network, &request)));
+        let loading = self.network.load(request, |result| done(result.map_err(|error| error.to_string())));
+        // A worker that is gone does not listen.
+        if let Some(loading) = loading {
+            loading.detach();
+        }
     }
 
     fn wake(&self) {
         self.signal.wake();
     }
-}
-
-fn load(network: &Network, request: &Request) -> Result<Response, String> {
-    let load = || network.fetch(request).map_err(|error| error.to_string());
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load));
-    result.unwrap_or_else(|_| Err("loading failed".to_owned()))
 }
 
 impl View {
@@ -1379,8 +1381,7 @@ impl View {
 
 impl Embedder for View {
     fn loader(&self) -> Arc<dyn Loader> {
-        let (network, workers) = (self.network.clone(), self.workers.clone());
-        Arc::new(Background { network, workers, signal: self.signal.clone() })
+        Arc::new(Background { network: self.network.clone(), signal: self.signal.clone() })
     }
 
     fn console(&self, level: &str, message: &str) {
@@ -1391,24 +1392,45 @@ impl Embedder for View {
     }
 
     fn request(&self, id: u64, request: Request) {
-        let (network, sender, signal) = (self.network.clone(), self.sender.clone(), self.signal.clone());
-        self.workers.run(move || {
-            if sender.send((id, load(&network, &request))).is_ok() {
+        let (sender, signal) = (self.sender.clone(), self.signal.clone());
+        let loading = self.network.load(request, move |result| {
+            if sender.send((id, result.map_err(|error| error.to_string()))).is_ok() {
                 signal.wake();
             }
         });
+        if let Some(loading) = loading {
+            self.requests.borrow_mut().insert(id, loading);
+        }
+    }
+
+    fn preload(&self, request: Request) {
+        self.network.start_early(request);
+    }
+
+    fn preload_state(&self, request: &Request) -> Option<bool> {
+        self.network.early_state(request)
+    }
+
+    fn prefetch(&self, request: Request) {
+        self.prefetched.borrow_mut().add(request, &self.network);
+    }
+
+    fn connect(&self, url: &Url, how: Connect) {
+        self.network.connect(url, Some(&self.network.place), how);
     }
 
     fn request_now(&self, request: Request, limit: Duration) -> Result<Response, String> {
         let (network, (sender, answer)) = (self.network.clone(), channel());
-        // The workers may all be busy.
-        let load = move || _ = sender.send(network.fetch(&request).map_err(|error| error.to_string()));
-        std::thread::Builder::new().spawn(load).map_err(|error| error.to_string())?;
+        let done = move |result: Result<_, spook_net::Error>| {
+            _ = sender.send(result.map_err(|error| error.to_string()));
+        };
+        let _loading = network.load(request, done);
         answer.recv_timeout(limit).map_err(|error| error.to_string())?
     }
 
-    /// The answer is ignored when it comes.
-    fn cancel(&self, _: u64) {}
+    fn cancel(&self, id: u64) {
+        self.requests.borrow_mut().remove(&id);
+    }
 
     fn open_view(
         self: Rc<Self>,
@@ -1877,7 +1899,7 @@ impl Embedder for View {
     }
 
     fn cookies(&self) -> Arc<Cookies> {
-        self.session.cookies.clone()
+        self.session.client.cookies.clone()
     }
 
     fn service_workers(&self) -> Arc<ServiceWorkers> {

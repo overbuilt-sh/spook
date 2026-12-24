@@ -2,7 +2,7 @@
 //! only tells the elements once it is done.
 
 use crate::dom::{events, mutation};
-use crate::embedder::{Picture, PictureSource};
+use crate::embedder::{Picture, PictureSource, Request};
 use crate::streams::queue_microtask;
 use crate::webidl::Cx;
 use spook_dom::NodeId;
@@ -16,6 +16,7 @@ enum What {
     Picture(PictureSource),
     Sheet,
     Module(Url),
+    Preload(Box<Request>),
 }
 
 /// Elements that will get a `load` or `error` event.
@@ -126,7 +127,15 @@ pub fn link_changed(cx: &mut Cx, node: NodeId) {
         super::script::preload_module(cx, &url, options);
         loads_of(cx, node).loads.wait(node, What::Module(url));
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
+        return;
     }
+    super::hints::follow(cx, node, &rel);
+}
+
+/// Tells an element once something that it asked for early is there.
+pub fn wait_for(cx: &Cx, node: NodeId, request: Request) {
+    loads_of(cx, node).loads.wait(node, What::Preload(request.into()));
+    cx.world.embedder.wake_after(std::time::Duration::ZERO);
 }
 
 pub fn style_changed(cx: &mut Cx, node: NodeId) {
@@ -160,6 +169,7 @@ pub fn progress(cx: &mut Cx) {
             },
             What::Planned(_) => None,
             What::Module(url) => super::script::module_state(cx, url),
+            What::Preload(request) => cx.view_of(node).preload_state(request),
             What::Sheet => cx.view_of(node).sheet_state(node),
         };
         match result {

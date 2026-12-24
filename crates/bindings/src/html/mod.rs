@@ -14,11 +14,13 @@ pub mod elements;
 pub mod encoding;
 pub mod error;
 mod factories;
+pub mod feed;
 pub mod files;
 pub mod focus;
 pub mod form_data;
 pub mod forms;
 pub mod handlers;
+pub mod hints;
 pub mod history;
 pub mod input;
 pub mod loads;
@@ -36,6 +38,7 @@ pub mod reflect;
 pub mod refresh;
 pub mod reporting;
 pub mod script;
+pub mod speculation;
 pub mod storage;
 pub mod storage_manager;
 pub mod structured_clone;
@@ -145,7 +148,7 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
                 script::prepare(cx, node);
             }
         }
-        ("link", "href" | "rel" | "media" | "disabled" | "type") => loads::link_changed(cx, node),
+        ("link", "as" | "href" | "rel" | "media" | "disabled" | "type") => loads::link_changed(cx, node),
         ("style", "media" | "type") => loads::style_changed(cx, node),
         ("img", "src" | "srcset" | "crossorigin" | "referrerpolicy") => loads::image_changed(cx, node),
         ("iframe", "src" | "srcdoc") | ("frame", "src") => navigable::source_changed(cx, node, name),

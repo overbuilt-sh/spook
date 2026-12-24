@@ -31,20 +31,22 @@ pub use cssom::sheets::ScriptSheet;
 pub use cssom::view::union;
 pub use embedder::FontState;
 pub use embedder::{
-    Alignment, BlobLoader, Credentials, Embedder, Loader, Mode, Navigation, Picture, PictureSource, Policies,
-    Rect, Redirect, Request, Response, ResponseKind, Side, State, SvgLetter, credentials,
+    Alignment, BlobLoader, Connect, Credentials, Embedder, Loader, Mode, Navigation, Picture, PictureSource,
+    Policies, Rect, Redirect, Request, Response, ResponseKind, Side, State, SvgLetter, credentials,
 };
 pub use embedder::{Dialog, NewTab};
 pub use html::canvas::SharedSurface;
 pub use html::choices::{Choice, ChoiceRequest, pick as pick_choice};
+pub use html::feed::{Feed, Input};
 pub use html::files::{ChosenFile, FileRequest, give as give_files};
-pub use html::markup::{Markup, escape, is_shown as is_shown_kind, read as read_markup};
+pub use html::hints::preload_request;
+pub use html::markup::{Markup, encoding_so_far, escape, is_shown as is_shown_kind, read as read_markup};
 pub use html::policy::{nonce_of, read_meta};
 pub use html::reporting::test as report_test;
 pub use html::script::ReadyState;
 pub use html::storage::{SessionAreas, StorageArea};
 pub use html::tabs::{Errand, Tab};
-pub use html::{input, user_activation};
+pub use html::{input, speculation, user_activation};
 pub use post::{Post, Rest};
 pub use region::Region;
 pub use service_workers::ServiceWorkers;

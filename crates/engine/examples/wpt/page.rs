@@ -168,7 +168,7 @@ fn drawing(first: &Page, url: &Url, source: &str, document: &Document) -> Option
 
 fn fetch(url: &Url) -> Option<String> {
     let request = spook_net::Request::get(url.clone(), None);
-    let response = spook_net::fetch(&request, &spook_net::Cookies::default()).ok()?;
+    let response = spook_net::Client::default().fetch(&request).ok()?;
     let encoding = spook_html::encoding(&response.body, response.charset().as_deref());
     Some(spook_encoding::decode(&response.body, encoding.unwrap_or_default()))
 }

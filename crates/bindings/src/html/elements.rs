@@ -1027,7 +1027,7 @@ pub const SCRIPT: Interface = html(
     &[
         Static("supports", 1, |cx| {
             let kind = cx.string(0)?;
-            Ok(matches!(kind.as_str(), "classic" | "module" | "importmap").into())
+            Ok(matches!(kind.as_str(), "classic" | "module" | "importmap" | "speculationrules").into())
         }),
         Attr(
             "src",

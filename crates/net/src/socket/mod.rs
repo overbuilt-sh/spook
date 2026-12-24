@@ -105,7 +105,7 @@ impl Socket {
         tell: impl Fn(News) + Send + Sync + 'static,
     ) -> Self {
         let (sender, orders) = unbounded_channel();
-        stream::runtime().spawn(async move {
+        crate::transport::runtime().spawn(async move {
             let end = run(request, &origin, &protocols, cookies, orders, &tell).await;
             tell(News::Closed(end));
         });

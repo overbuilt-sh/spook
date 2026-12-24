@@ -1,15 +1,22 @@
 //! Loading a document, off the page's thread.
 
 use crate::downloads::Download;
+use crate::lookahead::Lookahead;
 use crate::network::Network;
 use crate::page::{Failure, realm};
+use crate::prefetch::Arriving;
 use crate::sheets::{self, LoadedSheet};
-use spook_bindings::{Markup, escape, read_markup};
-use spook_dom::{Document, Element, NodeId};
-use spook_encoding::Encoding;
-use spook_net::policies::{Destination, Policies, ReferrerPolicy};
-use spook_net::{Credentials, Mode, Place, Request, Url};
+use spook_bindings::{Feed, Markup, encoding_so_far, escape, read_markup};
+use spook_dom::{Document, NodeId};
+use spook_encoding::{Decoder, Encoding};
+use spook_net::{Error, Event, Place, Request, Response, Url};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+/// How long a document that runs nothing so far may take to be complete, until
+/// it is shown in parts. Those that are shown at once need less.
+const PATIENCE: Duration = Duration::from_millis(50);
 
 pub struct Loaded {
     pub url: Option<Url>,
@@ -42,45 +49,213 @@ pub enum Content {
     Static(Box<Document>, Vec<LoadedSheet>),
     /// The page has to parse this itself, as scripts run in between.
     Scripted(String),
+    /// The same, but more is on its way.
+    Arriving(Feed),
 }
 
-pub fn load(request: &Request, network: Network) -> Found {
+/// Loads a document and passes it to `show`, which returns whether anyone still
+/// wants it. What arrives later wakes the page with `wake`.
+/// `ahead` is the same document if it is on its way already.
+pub fn load(
+    request: &Request,
+    ahead: Option<Arriving>,
+    network: Network,
+    show: impl Fn(Found) -> bool,
+    wake: impl Fn(),
+) {
+    let find = show;
+    let show = |loaded: Loaded| find(Found::Page(loaded.into()));
     let url = &request.url;
     if url.scheme() == "about" {
-        return Found::Page(parse(String::new(), Some(url.clone()), Encoding::Utf8, network).into());
+        show(parse(String::new(), Some(url.clone()), Encoding::Utf8, network));
+        return;
     }
-    let loaded = match network.fetch(request) {
-        // <https://html.spec.whatwg.org/multipage/browsing-the-web.html#populating-a-session-history-entry>
-        Ok(response) if matches!(response.status, 204 | 205) => return Found::Nothing,
-        Ok(response) if request.is_file.is_some_and(|is_file| response.is_ok() && is_file(&response)) => {
-            return Found::File(Download::new(response, None));
+    // What did not work out ahead has its chance now.
+    let ahead = ahead.and_then(|arriving| match arriving.events.recv() {
+        // Files are only read bit by bit if that was clear from the start.
+        Ok(Event::Start(mut response)) if response.is_ok() && !is_file(request, &response) => {
+            // The way there may name another part of it.
+            response.url.set_fragment(url.fragment());
+            Some((Ok(Event::Start(response)), arriving))
         }
+        _ => None,
+    });
+    // Dropping the latter at the end stops what nobody wants.
+    let (first, Arriving { events, loading: _loading }) = ahead.unwrap_or_else(|| {
+        let arriving = Arriving::start(request, &network);
+        (arriving.events.recv(), arriving)
+    });
+    let result = match first {
+        // <https://html.spec.whatwg.org/multipage/browsing-the-web.html#populating-a-session-history-entry>
+        Ok(Event::Start(response)) if matches!(response.status, 204 | 205) => {
+            find(Found::Nothing);
+            return;
+        }
+        Ok(Event::Start(response)) if response.rest.is_some() => {
+            find(Found::File(Download::new(*response, None)));
+            return;
+        }
+        Ok(Event::Start(response)) if is_html(&response) => {
+            return stream(*response, &events, &network, show, wake);
+        }
+        Ok(Event::Start(response)) => complete(*response, &events),
+        Ok(Event::End(Err(error))) => Err(error),
+        _ => Err(Error::Network("loading failed".to_owned())),
+    };
+    match result {
         Ok(response) => {
             let Markup { text, content_type, encoding } = read_markup(&response);
             let network = network.with(Arc::new(response.policies()));
-            let mut loaded = {
-                let refresh = response.header("refresh").map(str::to_owned);
-                parse_as(text, Some(response.url.clone()), content_type, encoding, network, refresh)
+            let refresh = response.header("refresh").map(str::to_owned);
+            let url = Some(response.url.clone());
+            show(describe(parse_as(text, url, content_type, encoding, network, refresh), &response));
+        }
+        Err(error) => _ = show(failed(url, &error, network)),
+    }
+}
+
+fn is_file(request: &Request, response: &Response) -> bool {
+    request.is_file.is_some_and(|is_file| is_file(response))
+}
+
+fn is_html(response: &Response) -> bool {
+    // Files tell their encoding only as a whole.
+    matches!(response.mime_type().as_str(), "" | "text/html") && response.url.scheme() != "file"
+}
+
+fn complete(mut response: Response, events: &Receiver<Event>) -> Result<Response, Error> {
+    loop {
+        match events.recv() {
+            Ok(Event::Data(bytes)) => response.body.extend_from_slice(&bytes),
+            Ok(Event::End(result)) => return result.map(|()| response),
+            Ok(Event::Start(_)) | Err(_) => return Err(Error::Network("loading failed".to_owned())),
+        }
+    }
+}
+
+/// Adds what the response says about the document.
+fn describe(loaded: Loaded, response: &Response) -> Loaded {
+    Loaded {
+        referrer: response.referrer.as_ref().map(ToString::to_string).unwrap_or_default(),
+        last_modified: response.header("last-modified").map(str::to_owned),
+        before: response.before.clone(),
+        realm: realm(response),
+        ..loaded
+    }
+}
+
+/// Reads a document while it arrives.
+fn stream(
+    mut response: Response,
+    events: &Receiver<Event>,
+    network: &Network,
+    show: impl Fn(Loaded) -> bool,
+    wake: impl Fn(),
+) {
+    let network = network.with(Arc::new(response.policies())).at(Place::top(&response.url));
+    network.set_client(Some(response.url.clone()));
+    let refresh = response.header("refresh").map(str::to_owned);
+    let mut ahead = Lookahead::new(Some(response.url.clone()), network.clone());
+    ahead.links(&response);
+    let mut decoder: Option<(Encoding, Decoder)> = None;
+    // What was read before anyone needed it.
+    let mut markup = String::new();
+    let mut feed: Option<Feed> = None;
+    let mut started = None;
+    let mut end = None;
+    while end.is_none() {
+        let mut next = match started.filter(|_| feed.is_none()) {
+            Some(started) => events.recv_timeout(PATIENCE.saturating_sub(Instant::elapsed(&started))),
+            None => events.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let is_late = matches!(next, Err(RecvTimeoutError::Timeout));
+        // Everything that is there already.
+        loop {
+            match next {
+                Ok(Event::Data(bytes)) => response.body.extend_from_slice(&bytes),
+                Ok(Event::End(result)) => end = Some(result),
+                Ok(Event::Start(_)) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    end = end.or_else(|| Some(Err(Error::Network("loading failed".to_owned()))));
+                }
+            }
+            match events.try_recv() {
+                Ok(event) if end.is_none() => next = Ok(event),
+                _ => break,
+            }
+        }
+        // Without any of it, there is nothing to show but the error.
+        if let (Some(Err(error)), None) = (&end, &feed) {
+            show(failed(&response.url, error, network));
+            return;
+        }
+        if decoder.is_none()
+            && let Some(encoding) = encoding_so_far(&response, end.is_some())
+        {
+            let start = spook_encoding::sniff(&response.body).map_or(0, |(_, length)| length);
+            response.body.drain(..start);
+            decoder = Some((encoding, Decoder::new(encoding, false)));
+        }
+        let Some((encoding, decoder)) = &mut decoder else { continue };
+        started = started.or_else(|| Some(Instant::now()));
+        let text = decoder.decode(&response.body, end.is_some()).unwrap_or_default();
+        response.body.clear();
+        ahead.push(&text);
+        match &feed {
+            Some(feed) if !feed.is_read() => return,
+            Some(feed) => {
+                feed.push(&text);
+                wake();
+            }
+            None => markup += &text,
+        }
+        if feed.is_none() && end.is_none() && (ahead.needs_page() || refresh.is_some() || is_late) {
+            let new = Feed::default();
+            new.push(&std::mem::take(&mut markup));
+            let loaded = Loaded {
+                url: Some(response.url.clone()),
+                content: Content::Arriving(new.clone()),
+                content_type: "text/html".to_owned(),
+                encoding: *encoding,
+                referrer: String::new(),
+                last_modified: None,
+                refresh: refresh.clone(),
+                network: network.clone(),
+                before: Vec::new(),
+                failure: None,
+                realm: None,
             };
-            loaded.referrer = response.referrer.as_ref().map(ToString::to_string).unwrap_or_default();
-            loaded.before = response.before.clone();
-            loaded.last_modified = response.header("last-modified").map(str::to_owned);
-            loaded.realm = realm(&response);
-            loaded
+            if !show(describe(loaded, &response)) {
+                return;
+            }
+            feed = Some(new);
         }
-        Err(error) => {
-            let host = url.host_str().unwrap_or(url.as_str());
-            let page = format!(
-                "<title>Can’t open this page</title><style>{ERROR_STYLE}</style>\
-                 <h1>Can’t open this page</h1><p>{}</p><p class=detail>{}</p>",
-                escape(host),
-                escape(&error.to_string()),
-            );
-            let failure = Some(Failure::new(url.clone(), &error));
-            Loaded { failure, ..parse(page, Some(url.clone()), Encoding::Utf8, network) }
+    }
+    match feed {
+        // What is missing at the end does not make the rest worthless.
+        Some(feed) => {
+            feed.close();
+            wake();
         }
-    };
-    Found::Page(loaded.into())
+        None => {
+            let encoding = decoder.map_or(Encoding::Utf8, |(encoding, _)| encoding);
+            let url = Some(response.url.clone());
+            let loaded = finish(ahead, markup, url, "text/html".to_owned(), encoding, network, refresh);
+            show(describe(loaded, &response));
+        }
+    }
+}
+
+fn failed(url: &Url, error: &Error, network: Network) -> Loaded {
+    let host = url.host_str().unwrap_or(url.as_str());
+    let page = format!(
+        "<title>Can’t open this page</title><style>{ERROR_STYLE}</style>\
+         <h1>Can’t open this page</h1><p>{}</p><p class=detail>{}</p>",
+        escape(host),
+        escape(&error.to_string()),
+    );
+    let failure = Some(Failure::new(url.clone(), error));
+    Loaded { failure, ..parse(page, Some(url.clone()), Encoding::Utf8, network) }
 }
 
 const ERROR_STYLE: &str = "body{font-family:system-ui;max-width:32em;margin:15vh auto;padding:0 24px;\
@@ -99,18 +274,32 @@ fn parse_as(
     refresh: Option<String>,
 ) -> Loaded {
     let network = network.at(url.as_ref().map(Place::top).unwrap_or_default());
-    let document =
-        if content_type == "text/html" { spook_html::parse(&markup) } else { spook_html::parse_xml(&markup) };
-    let base = base(&document, document.root(), url.as_ref());
     network.set_client(url.clone());
-    // Scripts and servers want to hear of what a policy did not allow.
-    let preview = network.policies.preview();
-    read_metas(&document, url.as_ref(), &preview);
-    let content = if has_scripts(&document) || refresh.is_some() || preview.has_csp() {
-        start_early(&document, base.as_ref(), preview, &network);
+    let ahead = if content_type == "text/html" {
+        let mut ahead = Lookahead::new(url.clone(), network.clone());
+        ahead.push(&markup);
+        ahead
+    } else {
+        Lookahead::of_xml(spook_html::parse_xml(&markup), url.clone(), network.clone())
+    };
+    finish(ahead, markup, url, content_type, encoding, network, refresh)
+}
+
+/// What to show of a document that is all there.
+fn finish(
+    ahead: Lookahead,
+    markup: String,
+    url: Option<Url>,
+    content_type: String,
+    encoding: Encoding,
+    network: Network,
+    refresh: Option<String>,
+) -> Loaded {
+    let (document, base, policies, needs_page) = ahead.finish();
+    let content = if needs_page || refresh.is_some() {
         Content::Scripted(markup)
     } else {
-        network.policies.replace(&preview);
+        network.policies.replace(&policies);
         let sheets = sheets::gather(&document, base.as_ref(), encoding, &network);
         Content::Static(document.into(), sheets)
     };
@@ -131,86 +320,11 @@ fn parse_as(
     }
 }
 
-/// Takes in the policies that the head of a document names.
-fn read_metas(document: &Document, url: Option<&Url>, policies: &Policies) {
-    let blank = || Url::parse("about:blank").expect("this is a valid address");
-    for node in document.descendants(document.root()) {
-        spook_bindings::read_meta(document, node, &url.cloned().unwrap_or_else(blank), policies);
-    }
-}
-
 /// What addresses in a document are relative to.
 pub fn base(document: &Document, root: NodeId, url: Option<&Url>) -> Option<Url> {
     let mut elements = document.descendants(root).filter_map(|n| document.element(n));
     let href = elements.find_map(|e| e.attr("href").filter(|_| e.name == "base"));
     href.and_then(|href| resolve(url, href)).or_else(|| url.cloned())
-}
-
-/// Whether anything in a document could run a script without the user, moves,
-/// goes elsewhere after a while, or shows other documents, which may.
-fn has_scripts(document: &Document) -> bool {
-    let mut elements = document.descendants(document.root()).filter_map(|n| document.element(n));
-    document.has_animations()
-        || elements.any(|element| {
-            (element.name == "script" && is_script(element))
-                || matches!(element.name.as_str(), "iframe" | "frame")
-                || element.attr("http-equiv").is_some_and(|v| v.eq_ignore_ascii_case("refresh"))
-                || element.attributes.iter().any(|a| a.name.starts_with("on") && !a.value.trim().is_empty())
-        })
-}
-
-/// Whether this is a script and not data for one.
-fn is_script(element: &Element) -> bool {
-    let kind = element.attr("type").unwrap_or("").trim().to_ascii_lowercase();
-    kind.is_empty() || kind == "module" || kind.contains("javascript") || kind.contains("ecmascript")
-}
-
-/// Asks for scripts and style sheets while the page is still being set up.
-///
-/// The document has the policies in its markup only once that is parsed, but
-/// what they do not allow should not be sent either.
-fn start_early(document: &Document, base: Option<&Url>, policies: Policies, network: &Network) {
-    let policies = Arc::new(policies);
-    let start = |element: &Element, url: Url, destination, mode, credentials| {
-        let request = Request {
-            mode,
-            credentials,
-            destination,
-            referrer_policy: element
-                .attr("referrerpolicy")
-                .and_then(ReferrerPolicy::from_name)
-                .unwrap_or_default(),
-            nonce: spook_bindings::nonce_of(element).to_owned(),
-            integrity: element.attr("integrity").unwrap_or("").to_owned(),
-            is_from_parser: true,
-            policies: Some(policies.clone()),
-            ..network.request(url)
-        };
-        if request.is_allowed() {
-            network.start_early(request);
-        }
-    };
-    let is_web = |url: &Url| matches!(url.scheme(), "http" | "https");
-    for (element, url) in sheets::addresses(document, base).filter(|(_, url)| is_web(url)) {
-        let cors = element.attr("crossorigin").map(spook_bindings::credentials);
-        let mode = if cors.is_some() { Mode::Cors } else { Mode::NoCors };
-        start(element, url, Destination::Style, mode, cors.unwrap_or_default());
-    }
-    for element in document.descendants(document.root()).filter_map(|n| document.element(n)) {
-        let is_module = element.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("module"));
-        let (address, is_module) = match element.name.as_str() {
-            "script" if is_script(element) => (element.attr("src"), is_module),
-            "link" if element.attr("rel").is_some_and(|r| r.eq_ignore_ascii_case("modulepreload")) => {
-                (element.attr("href"), true)
-            }
-            _ => continue,
-        };
-        let Some(url) = address.and_then(|a| resolve(base, a)).filter(is_web) else { continue };
-        let cors = element.attr("crossorigin").map(spook_bindings::credentials);
-        let cors = cors.or(is_module.then_some(Credentials::SameOrigin));
-        let mode = if cors.is_some() { Mode::Cors } else { Mode::NoCors };
-        start(element, url, Destination::Script, mode, cors.unwrap_or_default());
-    }
 }
 
 pub fn resolve(base: Option<&Url>, href: &str) -> Option<Url> {

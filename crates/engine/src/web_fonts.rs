@@ -185,7 +185,7 @@ fn load(source: &FontSource, network: &Network) -> Option<FontData> {
                 destination: Destination::Font,
                 ..network.request_of_style(Url::parse(address).ok()?)
             };
-            let response = network.load(&request).ok()?;
+            let response = network.fetch_and_tell(request).ok()?;
             if response.status >= 400 { None } else { FontData::unpack(response.body) }
         }
     }

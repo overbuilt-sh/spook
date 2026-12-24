@@ -91,6 +91,18 @@ fn encoding_of(response: &Response) -> Encoding {
     found.unwrap_or_else(|| if is_utf8() { Encoding::Utf8 } else { Encoding::WINDOWS_1252 })
 }
 
+/// The encoding of a page of which only the start is there, once that is
+/// enough to tell.
+pub fn encoding_so_far(response: &Response, is_complete: bool) -> Option<Encoding> {
+    const SEARCHED: usize = 1024;
+    let is_enough = is_complete
+        || response.body.len() >= SEARCHED
+        // Only a mark at the start would count more than what the server says.
+        || (response.body.len() >= 3
+            && response.charset().is_some_and(|label| Encoding::from_label(&label).is_some()));
+    is_enough.then(|| encoding_of(response))
+}
+
 pub fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
 }

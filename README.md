@@ -80,7 +80,7 @@ reload, `[` and `]` for history, and `1` to `9` to switch tabs.
 | `layout` | Box generation; block, inline, flex, grid and table layout | `dom`, `css`, `text` |
 | `graphics` | Display lists and rasterization | `css`, `text` |
 | `svg` | SVG shapes, as display list paths | `dom`, `css`, `graphics` |
-| `net` | HTTP, HTTPS and file loading | |
+| `net` | HTTP/1.1, HTTP/2, HTTP/3, the cache and file loading | |
 | `js` | JavaScript engine | |
 | `wasm` | WebAssembly engine | |
 | `bindings` | Web APIs: what scripts see of a document and its browser | `dom`, `html`, `css`, `js`, `wasm` |

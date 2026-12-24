@@ -8,7 +8,7 @@ use spook_dom::{Document, Element, NodeId};
 use spook_graphics::{Bitmap, DisplayItem, Tiling};
 use spook_layout::{Natural, Picture};
 use spook_net::policies::Cause;
-use spook_net::{Mode, Request, Response, ResponseKind, Url};
+use spook_net::{Loading, Request, Response, ResponseKind, Url};
 use spook_svg::smil::Next;
 use spook_text::Fonts;
 use std::cell::RefCell;
@@ -40,16 +40,16 @@ enum Loaded {
 const MAX_DEPTH: usize = 8;
 
 impl Loaded {
-    fn load(url: &Url, response: Response) -> Option<(Self, bool)> {
+    fn read(response: &Response, is_named_vector: bool) -> Option<(Self, bool)> {
         let is_shared = response.kind != ResponseKind::Opaque;
         if response.status >= 400 {
             return None;
         }
-        Self::read(url, &response, 0).map(|loaded| (loaded, is_shared))
+        Self::decode(response, is_named_vector, 0).map(|loaded| (loaded, is_shared))
     }
 
-    fn read(url: &Url, response: &Response, depth: usize) -> Option<Self> {
-        if response.mime_type() != "image/svg+xml" && !url.path().ends_with(".svg") {
+    fn decode(response: &Response, is_named_vector: bool, depth: usize) -> Option<Self> {
+        if response.mime_type() != "image/svg+xml" && !is_named_vector {
             return Some(Self::Bitmap(Bitmap::decode(&response.body)?));
         }
         let (text, _) = spook_html::decode_xml(&response.body, response.charset().as_deref());
@@ -64,7 +64,10 @@ impl Loaded {
             if inner.contains_key(address) || inner.len() >= MAX_IMAGES {
                 continue;
             }
-            let read = |url: Url| Self::read(&url, &spook_net::read_data(&url).ok()?, depth + 1);
+            let read = |url: Url| {
+                let is_named_vector = url.path().ends_with(".svg");
+                Self::decode(&spook_net::read_data(&url).ok()?, is_named_vector, depth + 1)
+            };
             let url = Url::parse(address).ok().filter(|url| url.scheme() == "data");
             if let Some(picture) = url.and_then(read) {
                 inner.insert(address.to_owned(), picture);
@@ -200,6 +203,8 @@ type Answer = (PictureSource, Option<(Loaded, bool)>);
 pub struct Images {
     known: HashMap<PictureSource, Status>,
     pending: usize,
+    /// Dropping these stops them.
+    loading: Vec<Loading>,
     network: Network,
     given: GivenPictures,
     signal: Arc<Signal>,
@@ -229,6 +234,7 @@ impl Images {
         Self {
             known: HashMap::new(),
             pending: 0,
+            loading: Vec::new(),
             network,
             given,
             signal,
@@ -272,34 +278,22 @@ impl Images {
         self.known.insert(source.clone(), Status::Loading);
         self.pending += 1;
         let url = source.url.clone();
-        let from = if source.is_from_style {
-            self.network.request_of_style(url)
-        } else {
-            let (referrer_policy, is_from_set) = (source.referrer_policy, source.is_from_set);
-            Request { referrer_policy, is_from_set, ..self.network.request(url) }
-        };
-        let request = Request {
-            mode: if source.cors.is_some() { Mode::Cors } else { Mode::NoCors },
-            credentials: source.cors.unwrap_or_default(),
-            destination: source.destination,
-            cause,
-            ..from
-        };
-        // Scripts may take back what they made right after this.
-        let known = (request.url.scheme() == "blob").then(|| self.network.fetch(&request));
+        let from =
+            if source.is_from_style { self.network.request_of_style(url) } else { self.network.request(url) };
+        let request = Request { cause, ..source.request(from) };
         let source = source.clone();
-        let (network, signal, sender) = (self.network.clone(), self.signal.clone(), self.sender.clone());
-        self.workers.run(move || {
-            // A broken picture must not take the worker down with it.
-            let load = || {
-                let response = known.unwrap_or_else(|| network.load(&request)).ok()?;
-                Loaded::load(&source.url, response)
-            };
-            let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load)).unwrap_or(None);
-            if sender.send((source, image)).is_ok() {
-                signal.wake();
-            }
-        });
+        let (workers, signal, sender) = (self.workers.clone(), self.signal.clone(), self.sender.clone());
+        let is_named_vector = source.url.path().ends_with(".svg");
+        self.loading.extend(self.network.load_and_tell(request, move |result| {
+            workers.run(move || {
+                let read = || Loaded::read(&result.ok()?, is_named_vector);
+                // A broken picture must not take the worker down with it.
+                let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or(None);
+                if sender.send((source, image)).is_ok() {
+                    signal.wake();
+                }
+            });
+        }));
         Status::Loading
     }
 
@@ -355,6 +349,9 @@ impl Images {
                 Status::Loaded(image, is_shared)
             });
             self.known.insert(source, status);
+        }
+        if self.pending == 0 {
+            self.loading.clear();
         }
     }
 }

@@ -97,6 +97,7 @@ pub fn post(cx: &Cx, target: Url, client: &Url, referrer: Option<&Url>, kind: &s
         body: Some(body.into_bytes()),
         credentials: Credentials::SameOrigin,
         redirect: Redirect::Error,
+        keepalive: true,
         destination: Destination::Report,
         mode: if kind == "application/csp-report" { Mode::NoCors } else { Mode::Cors },
         referrer: referrer.cloned(),

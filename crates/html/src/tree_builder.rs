@@ -79,6 +79,16 @@ impl Parser {
         parser
     }
 
+    /// Waits for more text at the end of what is there.
+    pub fn keep_open(&mut self) {
+        self.tokenizer.keep_open();
+    }
+
+    /// Adds text at the end, which must not happen while a script runs.
+    pub fn append(&mut self, text: &str) {
+        self.tokenizer.append(text);
+    }
+
     pub fn close(&mut self) {
         self.tokenizer.close();
     }
