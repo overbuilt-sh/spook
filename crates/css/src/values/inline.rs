@@ -1,9 +1,9 @@
 //! How what is on a line is aligned, and what is trimmed from its edges:
 //! <https://drafts.csswg.org/css-inline-3/>
 
-use super::property::{Longhand, Value, keyword, length};
+use super::property::{Longhand, Value, keyword, length, number};
 use super::{Length, LengthPercentage};
-use crate::syntax::Cursor;
+use crate::syntax::{Cursor, Token};
 
 /// How a box is aligned on a line, or the content of a cell.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -78,6 +78,25 @@ impl Shift<LengthPercentage> {
     fn is_none(&self) -> bool {
         matches!(self, Self::By(length) if *length == LengthPercentage::ZERO)
     }
+}
+
+/// How deep a dropped initial letter sinks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitialLetterSink {
+    Drop,
+    Raise,
+    Lines(u32),
+}
+
+/// `initial-letter`, which makes a dropped or raised first letter.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum InitialLetter {
+    #[default]
+    Normal,
+    Size {
+        size: f32,
+        sink: Option<InitialLetterSink>,
+    },
 }
 
 /// Where the text of a line starts or ends.
@@ -177,10 +196,95 @@ pub(super) fn parse(cursor: &mut Cursor, property: Longhand) -> Option<Value> {
             none.or_else(|| shift(cursor))
         }
         Longhand::TextBoxTrim => keyword(cursor, &TRIMS).map(Value::TextBoxTrim),
+        Longhand::InitialLetter => initial_letter(cursor).map(Value::InitialLetter),
         _ => {
             let auto = keyword(cursor, &[("auto", Value::TextBoxEdge(None))]);
             auto.or_else(|| edges(cursor).map(|edges| Value::TextBoxEdge(Some(edges))))
         }
+    }
+}
+
+fn initial_letter(cursor: &mut Cursor) -> Option<InitialLetter> {
+    if keyword(cursor, &[("normal", ())]).is_some() {
+        return Some(InitialLetter::Normal);
+    }
+    let mut sink = None;
+    if let Some(found) =
+        keyword(cursor, &[("drop", InitialLetterSink::Drop), ("raise", InitialLetterSink::Raise)])
+    {
+        sink = Some(found);
+        cursor.skip_whitespace();
+    }
+    let size = number(cursor)?;
+    if size.is_nan() || size < 1.0 {
+        return None;
+    }
+    if sink.is_some() {
+        return Some(InitialLetter::Size { size, sink });
+    }
+    cursor.skip_whitespace();
+    if cursor.is_empty() {
+        return Some(InitialLetter::Size { size, sink: None });
+    }
+    if let Some(found) =
+        keyword(cursor, &[("drop", InitialLetterSink::Drop), ("raise", InitialLetterSink::Raise)])
+    {
+        return Some(InitialLetter::Size { size, sink: Some(found) });
+    }
+    let plain = matches!(cursor.peek(), Some(Token::Number(_)));
+    let lines = number(cursor)?;
+    if lines.is_nan() || lines < 1.0 || (plain && lines.fract() != 0.0) {
+        return None;
+    }
+    let lines = lines.round();
+    if lines > 1_000_000.0 {
+        return None;
+    }
+    Some(InitialLetter::Size { size, sink: Some(InitialLetterSink::Lines(lines as u32)) })
+}
+
+/// Splits tokens into their top-level words, keeping functions whole.
+fn top_level_words(tokens: &[Token]) -> Vec<&[Token]> {
+    let mut words = Vec::new();
+    let (mut start, mut depth) = (0usize, 0usize);
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Token::Function(_) | Token::OpenParen | Token::OpenSquare | Token::OpenCurly => depth += 1,
+            Token::CloseParen | Token::CloseSquare | Token::CloseCurly => depth = depth.saturating_sub(1),
+            Token::Whitespace if depth == 0 => {
+                if index > start {
+                    words.push(&tokens[start..index]);
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < tokens.len() {
+        words.push(&tokens[start..]);
+    }
+    words
+}
+
+/// `initial-letter` as it was written, with the size first and its sink after.
+pub fn initial_letter_text(tokens: &[Token]) -> Option<String> {
+    let words = top_level_words(tokens);
+    let text = |word: &[Token]| crate::cssom::write_tokens(word);
+    match words[..] {
+        [one] => {
+            let word = text(one);
+            (word == "normal" || !matches!(one, [Token::Ident(_)])).then_some(word)
+        }
+        [first, second] => {
+            let (first, second) = (text(first), text(second));
+            let is_sink = |word: &str| word == "drop" || word == "raise";
+            match (is_sink(&first), is_sink(&second)) {
+                (true, false) => Some(format!("{second} {first}")),
+                (false, _) => Some(format!("{first} {second}")),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 

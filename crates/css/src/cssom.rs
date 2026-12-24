@@ -232,6 +232,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
                 return Some(decoration::emphasis_position_text(*position));
             }
         }
+        "initial-letter" => return crate::values::inline::initial_letter_text(&tokens),
         _ => {}
     }
     match own {
@@ -842,6 +843,21 @@ impl ComputedStyle {
                 let set = decoration::line_words(own);
                 if set.is_empty() { word("none") } else { set.join(" ") }
             }
+            "initial-letter" => match self.initial_letter {
+                crate::values::inline::InitialLetter::Normal => word("normal"),
+                crate::values::inline::InitialLetter::Size { size, sink } => {
+                    let mut out = number(size);
+                    match sink {
+                        None => {}
+                        Some(crate::values::inline::InitialLetterSink::Drop) => out.push_str(" drop"),
+                        Some(crate::values::inline::InitialLetterSink::Raise) => out.push_str(" raise"),
+                        Some(crate::values::inline::InitialLetterSink::Lines(lines)) => {
+                            _ = write!(out, " {lines}");
+                        }
+                    }
+                    out
+                }
+            },
             "text-decoration-inset" => {
                 let pair = self
                     .decoration

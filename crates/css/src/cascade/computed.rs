@@ -15,7 +15,7 @@ use crate::values::filter::{BlendMode, Filter};
 use crate::values::font::{self, FontOptions};
 use crate::values::grid::{GridLine, GridStyle};
 use crate::values::image::{Image, ObjectFit};
-use crate::values::inline::Shift;
+use crate::values::inline::{InitialLetter, Shift};
 use crate::values::link::{self, LinkParameter};
 use crate::values::math::{self, MathStyle};
 use crate::values::motion::MotionStyle;
@@ -169,6 +169,8 @@ pub struct ComputedStyle {
     /// Whether the first line loses what is above its text, and the last one
     /// what is below.
     pub text_box_trim: [bool; 2],
+    /// How a dropped or raised first letter is sized.
+    pub initial_letter: InitialLetter,
     pub background_color: Color,
     pub background: Rc<BackgroundStyle>,
     pub object_fit: ObjectFit,
@@ -383,6 +385,7 @@ impl Default for ComputedStyle {
             unicode_bidi: UnicodeBidi::Normal,
             vertical_align: VerticalAlign::default(),
             text_box_trim: [false; 2],
+            initial_letter: InitialLetter::default(),
             background_color: Color::TRANSPARENT,
             background,
             object_fit: ObjectFit::Fill,
@@ -1497,6 +1500,9 @@ impl ComputedStyle {
             }
             (Longhand::TextBoxTrim, Value::TextBoxTrim(trims)) => self.text_box_trim = *trims,
             (Longhand::TextBoxEdge, Value::TextBoxEdge(edges)) => self.text.box_edges = *edges,
+            (Longhand::InitialLetter, Value::InitialLetter(initial)) => {
+                self.initial_letter = *initial;
+            }
             (Longhand::Margin(side), _) => *self.margin.side(side) = size(),
             (Longhand::Inset(side), _) => *self.inset.side(side) = size(),
             (Longhand::Padding(side), _) => *self.padding.side(side) = length(),
@@ -1931,6 +1937,7 @@ impl ComputedStyle {
             Longhand::BaselineShift => self.vertical_align.shift = from.vertical_align.shift.clone(),
             Longhand::TextBoxTrim => self.text_box_trim = from.text_box_trim,
             Longhand::TextBoxEdge => self.text.box_edges = from.text.box_edges,
+            Longhand::InitialLetter => self.initial_letter = from.initial_letter,
             Longhand::WhiteSpace => self.white_space = from.white_space,
             Longhand::WhiteSpaceCollapse => self.white_space.spaces = from.white_space.spaces,
             Longhand::TextWrapMode => self.white_space.wraps = from.white_space.wraps,

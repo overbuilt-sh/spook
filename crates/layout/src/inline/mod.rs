@@ -17,7 +17,7 @@ use crate::floats::Flow;
 use crate::position::{placeholder, relative_offset};
 use crate::{Fragment, FragmentContent, Fragments, Origin, Rect, TextLines};
 use order::Order;
-use spook_css::inline::{Baseline, BaselineSource, Shift, TextEdge};
+use spook_css::inline::{Baseline, BaselineSource, InitialLetter, InitialLetterSink, Shift, TextEdge};
 use spook_css::svg::SvgProperty;
 use spook_css::text::TabSize;
 use spook_css::{Clear, ComputedStyle, Display, Edges, LineHeight, TextAlign, VerticalAlign};
@@ -718,10 +718,90 @@ impl Layout<'_> {
         if flow.is_done() {
             return Contents::default();
         }
+        let mut rest = items;
+        let mut initial = None;
+        let mut owned = Vec::new();
+        let first = items.iter().position(|item| match item {
+            InlineItem::Text { text, .. } => !text.chars().all(char::is_whitespace),
+            _ => true,
+        });
+        if let Some(at) = first
+            && let [
+                InlineItem::Open { start: true, .. },
+                InlineItem::Text { text, node, style: letter_style, origin },
+                InlineItem::Close { end: true, .. },
+                ..,
+            ] = &items[at..]
+            && matches!(letter_style.initial_letter, InitialLetter::Size { .. })
+        {
+            initial = Some((letter_style.clone(), text.clone(), *node, *origin));
+            if at == 0 {
+                rest = &items[3..];
+            } else {
+                owned.extend(items[..at].iter().cloned());
+                owned.extend(items[at + 3..].iter().cloned());
+                rest = &owned;
+            }
+        }
         let trims = self.trims.take();
-        let chunks = self.chunks(items, block, width, false, &atomic);
+        let chunks = self.chunks(rest, block, width, false, &atomic);
         self.trims.set(trims);
-        let mut contents = self.fill(chunks, width, height, block, flow);
+        let shaper = self.shaper;
+        let mut initial_fragment = None;
+        let mut start = 0.0;
+        if let Some((style, text, node, origin)) = &initial
+            && let InitialLetter::Size { size, sink } = style.initial_letter
+        {
+            let block_metrics = shaper.metrics(&block.font());
+            let extent = self.extent(block);
+            let line_height = extent.above + extent.below;
+            let dropped = size.floor().max(1.0);
+            let sunk = match sink {
+                None | Some(InitialLetterSink::Drop) => dropped,
+                Some(InitialLetterSink::Raise) => 1.0,
+                Some(InitialLetterSink::Lines(lines)) => lines as f32,
+            };
+            let raw = shaper.metrics(&style.font());
+            let ratio = (raw.cap_height / style.font_size.max(1.0)).max(0.01);
+            let wanted = (size - 1.0).max(0.0) * line_height + block_metrics.cap_height;
+            let used = (wanted / ratio).max(1.0);
+            start = (dropped - sunk).max(0.0) * line_height;
+            let mut letter = (**style).clone();
+            letter.font_size = used;
+            let font = letter.font();
+            let shaped = shaper.shape_in(&font, text, Some(block.rtl));
+            let metrics = shaper.metrics(&font);
+            let width_used = shaped.width;
+            let height_used = metrics.ascent + metrics.descent;
+            let baseline = extent.above + (dropped - 1.0) * line_height;
+            let top = (baseline - metrics.ascent).max(0.0);
+            let on_left = !block.rtl;
+            let [fx, fy] = flow.place(0.0, [width_used, top + height_used], width, on_left, None);
+            let fragment = Fragment {
+                node: *node,
+                style: Rc::new(letter),
+                rect: Rect { x: fx, y: fy + top, width: width_used, height: height_used },
+                border: Edges::default(),
+                ends: [true; 2],
+                cut: None,
+                breaking: None,
+                scrolling: None,
+                content: FragmentContent::Text {
+                    text: text.as_str().into(),
+                    shaped,
+                    metrics,
+                    lines: None,
+                    rtl: block.rtl,
+                    origin: *origin,
+                },
+                children: Fragments::default(),
+            };
+            initial_fragment = Some(fragment);
+        }
+        let mut contents = self.fill(chunks, width, height, block, flow, start);
+        if let Some(fragment) = initial_fragment {
+            contents.fragments.insert(0, fragment);
+        }
         if let (true, Some(baseline)) = (trims[1], contents.last_baseline) {
             contents.height = baseline + self.text_edge(block, block.writing.is_flipped());
             if let Some(line) = contents.lines.last_mut() {
@@ -741,11 +821,12 @@ impl Layout<'_> {
         height: Option<f32>,
         block: &Style,
         flow: &mut Flow,
+        start: f32,
     ) -> Contents {
         let trims = self.trims.take();
         let strut = self.extent(block);
         let indent = block.text_indent.resolve(width);
-        let contents = Contents::default();
+        let contents = Contents { height: start, ..Contents::default() };
         let line_height = strut.above + strut.below;
         let mut lines = Lines {
             layout: self,
@@ -753,7 +834,7 @@ impl Layout<'_> {
             strut,
             width,
             height,
-            edges: flow.free(0.0, line_height, width),
+            edges: flow.free(start, line_height, width),
             indent,
             contents,
             trims: trims[0],

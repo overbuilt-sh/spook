@@ -71,6 +71,7 @@ pub enum BoxContent {
     Foreign(Vec<Rc<BoxNode>>),
 }
 
+#[derive(Clone)]
 pub enum InlineItem {
     Text {
         text: String,

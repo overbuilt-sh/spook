@@ -631,6 +631,18 @@ fn text_emphasis_properties() {
 }
 
 #[test]
+fn initial_letter_property() {
+    let value = |name: &str, value: &str| spook_css::value_text(name, value);
+    assert_eq!(value("initial-letter", "normal").as_deref(), Some("normal"));
+    assert_eq!(value("initial-letter", "drop 1.23").as_deref(), Some("1.23 drop"));
+    assert_eq!(value("initial-letter", "1.23 calc(45.6)").as_deref(), Some("1.23 calc(45.6)"));
+    assert_eq!(value("initial-letter", "1 0.5"), None);
+    assert_eq!(value("initial-letter", "drop"), None);
+    let style = style_of("#t{initial-letter:1.23 calc(45.6)}", "<p id=t>");
+    assert_eq!(style.value_text("initial-letter").as_deref(), Some("1.23 46"));
+}
+
+#[test]
 fn font_faces_read_their_descriptors() {
     use spook_css::font::FontSource;
     let sheet = parse_stylesheet(

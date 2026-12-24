@@ -76,6 +76,7 @@ pub enum Longhand {
     BaselineShift,
     TextBoxTrim,
     TextBoxEdge,
+    InitialLetter,
     WhiteSpace,
     WhiteSpaceCollapse,
     TextWrapMode,
@@ -285,6 +286,7 @@ pub enum Value {
     BaselineShift(Shift<Length>),
     TextBoxTrim([bool; 2]),
     TextBoxEdge(Option<[TextEdge; 2]>),
+    InitialLetter(inline::InitialLetter),
     WhiteSpace(WhiteSpace),
     TextTransform(TextTransform),
     OverflowWrap(OverflowWrap),
@@ -833,6 +835,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "text-box" => vec![Longhand::TextBoxTrim, Longhand::TextBoxEdge],
         "text-box-trim" => vec![Longhand::TextBoxTrim],
         "text-box-edge" => vec![Longhand::TextBoxEdge],
+        "initial-letter" => vec![Longhand::InitialLetter],
         "white-space" => vec![Longhand::WhiteSpace],
         "white-space-collapse" => vec![Longhand::WhiteSpaceCollapse],
         "text-wrap" => vec![Longhand::TextWrapMode, Longhand::TextWrapStyle],
@@ -1406,7 +1409,8 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         | Longhand::AlignmentBaseline
         | Longhand::BaselineShift
         | Longhand::TextBoxTrim
-        | Longhand::TextBoxEdge => inline::parse(&mut cursor, property)?,
+        | Longhand::TextBoxEdge
+        | Longhand::InitialLetter => inline::parse(&mut cursor, property)?,
         Longhand::WhiteSpace => keyword(
             &mut cursor,
             &[
