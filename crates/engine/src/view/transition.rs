@@ -13,6 +13,27 @@ pub(super) struct Transition {
 }
 
 impl View {
+    fn unique_view_names(&self, root: NodeId) -> bool {
+        let laid = self.laid();
+        let document = self.document.borrow();
+        let styles = self.styles.borrow();
+        let mut names = std::collections::HashSet::new();
+        for (node, style) in styles.map().iter() {
+            let Some(name) = style.generated.view_name.as_deref() else { continue };
+            if name.eq_ignore_ascii_case("match-element")
+                || name.eq_ignore_ascii_case("auto")
+                || style.display == Display::None
+                || (node != root && laid.places(&document, node).len() != 1)
+            {
+                continue;
+            }
+            if !names.insert(name) {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn capture_transition(&self) -> bool {
         if self.around.is_some() {
             return false;
@@ -24,6 +45,9 @@ impl View {
         let Some(root) = root else { return false };
         let viewport = self.current_viewport();
         let frame = self.frame();
+        if !self.unique_view_names(root) {
+            return false;
+        }
         let list = if self.has_embedded() { self.drawing() } else { frame.painting.list.clone() };
         let scene = spook_graphics::Scene::new(list, frame.painting.background, self.page_scroll());
         let size = [viewport.width, viewport.height];
@@ -44,12 +68,16 @@ impl View {
         }
         self.update_styles();
         let root = transition.root;
+        if !self.unique_view_names(root) {
+            return false;
+        }
         let document = self.document.borrow();
         let units = |font: &_, unit| self.fonts.unit(font, unit);
         let styles = self.styles.borrow();
         let Some(style) = styles.map().get(&root) else { return false };
+        let Some(name) = style.generated.view_name.as_deref() else { return true };
         let classes = style.generated.view_classes.as_deref().unwrap_or_default();
-        let Some(group) = styles.view_group(&document, "root", classes, &units, false) else {
+        let Some(group) = styles.view_group(&document, name, classes, &units, false) else {
             return false;
         };
         let engine = self.sheets.borrow_mut().engine(self.root);
@@ -86,20 +114,39 @@ impl View {
         self.surface_changed();
     }
 
+    fn transition_part(&self, transition: &Transition, part: PseudoElement) -> Option<Rc<ComputedStyle>> {
+        let styles = self.styles.borrow();
+        let generated = &styles.map().get(&transition.root)?.generated;
+        let name = generated.view_name.as_deref()?;
+        let classes = generated.view_classes.as_deref().unwrap_or_default();
+        let units = |font: &_, unit| self.fonts.unit(font, unit);
+        let group = styles.view_group(&self.document.borrow(), name, classes, &units, true)?;
+        group.into_iter().find(|(p, _)| *p == part).map(|(_, style)| style)
+    }
+
+    pub(super) fn transition_style(&self, node: NodeId, pseudo: &str) -> Option<Rc<ComputedStyle>> {
+        let part = match pseudo {
+            "view-transition" => PseudoElement::ViewTransition,
+            "view-transition-group(root)" => PseudoElement::ViewGroup,
+            "view-transition-image-pair(root)" => PseudoElement::ViewPair,
+            "view-transition-old(root)" => PseudoElement::ViewOld,
+            "view-transition-new(root)" => PseudoElement::ViewNew,
+            _ => return None,
+        };
+        let transition = self.transition.take()?;
+        let style = (node == transition.root && !transition.parts.is_empty())
+            .then(|| self.transition_part(&transition, part))
+            .flatten();
+        self.transition.set(Some(transition));
+        style
+    }
+
     pub fn draw_transition(&self, over: &mut DisplayList) {
         let Some(transition) = self.transition.take() else { return };
         let opacity = if transition.parts.is_empty() {
             1.0
         } else {
-            let styles = self.styles.borrow();
-            let classes =
-                styles.map().get(&transition.root).and_then(|s| s.generated.view_classes.as_deref());
-            let units = |font: &_, unit| self.fonts.unit(font, unit);
-            let group =
-                styles.view_group(&self.document.borrow(), "root", classes.unwrap_or_default(), &units, true);
-            group
-                .and_then(|parts| parts.into_iter().find(|(p, _)| *p == PseudoElement::ViewOld))
-                .map_or(0.0, |(_, style)| style.opacity)
+            self.transition_part(&transition, PseudoElement::ViewOld).map_or(0.0, |style| style.opacity)
         };
         transition.old.draw(over, opacity);
         over.finish();
