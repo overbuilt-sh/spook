@@ -13,6 +13,29 @@ fn run(source: &str) -> String {
 }
 
 #[test]
+fn duplicate_view_transition_names() {
+    let result = run("const t = document.startViewTransition(() => {
+        document.body.innerHTML = '<div></div><div></div>';
+        for (const div of document.querySelectorAll('div')) div.style.viewTransitionName = 'same';
+    });
+    t.ready.catch(e => log.push(e.name));
+    t.finished.then(() => log.push('done'))");
+    assert_eq!(result, "InvalidStateError,done");
+}
+
+#[test]
+fn view_transition_computed_styles() {
+    let result = run("const t = document.startViewTransition();
+        t.ready.then(() => {
+            const style = getComputedStyle(document.documentElement, '::view-transition-old(root)');
+            log.push(style.animationDuration, style.animationName);
+            t.skipTransition();
+        });
+        t.finished.then(() => log.push('done'))");
+    assert_eq!(result, "0.25s,-ua-view-transition-fade-out,done");
+}
+
+#[test]
 fn pending_view_transition_releases_the_viewport() {
     let mut page = Page::new(24.0, 24.0);
     page.load_html("<style>html { background:red }</style>", None);

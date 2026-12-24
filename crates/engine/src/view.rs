@@ -3104,6 +3104,7 @@ impl Embedder for View {
                 "marker" => parts.and_then(|p| p.marker.clone()),
                 "backdrop" => parts.and_then(|p| p.backdrop.clone()),
                 "first-letter" => parts.and_then(|p| p.first_letter.clone()),
+                name if name.starts_with("view-transition") => self.transition_style(node, name),
                 _ => None,
             };
             let boxless = match pseudo.trim_start_matches(':') {
