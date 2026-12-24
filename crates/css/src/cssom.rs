@@ -312,6 +312,11 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             return Some(shapes::specified(&tokens, usual));
         }
         "filter" | "backdrop-filter" => return Some(filters::specified(&tokens)),
+        "font-language-override" => {
+            if let [Token::String(tag)] = &tokens[..] {
+                return Some(quoted(tag.trim_end_matches(' ')));
+            }
+        }
         "stroke-dasharray" => {
             let mut words = layers::pieces(&text);
             words.retain(|word| word != ",");
@@ -1293,6 +1298,7 @@ mod tests {
         let reference = "calc(var(--Own-Name) + 1px)";
         assert_eq!(value_text("width", reference).as_deref(), Some(reference));
         assert_eq!(value_text("font-family", "Own Font, serif").as_deref(), Some("Own Font, serif"));
+        assert_eq!(value_text("font-language-override", "' en '").as_deref(), Some("\" en\""));
         assert!(is_property("margin-top") && !is_property("margin-middle"));
     }
 
