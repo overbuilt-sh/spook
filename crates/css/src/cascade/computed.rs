@@ -145,6 +145,7 @@ pub struct ComputedStyle {
     pub zoom: f32,
     /// Whether a control looks like the system's.
     pub appearance: bool,
+    pub field_sizing_content: bool,
     pub display: Display,
     /// Whether children become blocks, as they do in a flex or grid container.
     pub blockifies: bool,
@@ -356,6 +357,7 @@ impl Default for ComputedStyle {
             dark: false,
             cursor: MouseCursor::Auto,
             appearance: true,
+            field_sizing_content: false,
             decorations: None,
             decoration: None,
             filters: None,
@@ -1627,6 +1629,7 @@ impl ComputedStyle {
             }
             (Longhand::UserSelect, Value::UserSelect(value)) => self.user_select = *value,
             (Longhand::Appearance, Value::Flag(on)) => self.appearance = *on,
+            (Longhand::FieldSizing, Value::Flag(on)) => self.field_sizing_content = *on,
             (Longhand::Cursor, Value::Cursor(cursor)) => self.cursor = *cursor,
             (Longhand::Float, Value::Float(float)) => self.float = *float,
             (Longhand::Clear, Value::Clear(clear)) => self.clear = *clear,
@@ -2004,6 +2007,7 @@ impl ComputedStyle {
             // This was the first thing to do.
             Longhand::ColorScheme => {}
             Longhand::Appearance => self.appearance = from.appearance,
+            Longhand::FieldSizing => self.field_sizing_content = from.field_sizing_content,
             Longhand::Cursor => self.cursor = from.cursor,
             Longhand::Float => self.float = from.float,
             Longhand::Clear => self.clear = from.clear,

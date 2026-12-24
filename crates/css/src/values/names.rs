@@ -104,6 +104,7 @@ pub const LONGHANDS: &[&str] = &[
     "fill",
     "fill-opacity",
     "fill-rule",
+    "field-sizing",
     "filter",
     "flex-basis",
     "flex-direction",

@@ -903,6 +903,7 @@ impl ComputedStyle {
             }
             _ if let Some(property) = SvgProperty::from_name(name) => self.svg_text(property),
             "appearance" => on(self.appearance, "auto", "none"),
+            "field-sizing" => on(self.field_sizing_content, "content", "fixed"),
             "cursor" => word(self.cursor.name()),
             "overflow" => two(word(overflow(self.overflow_x)), word(overflow(self.overflow_y))),
             "overflow-x" => word(overflow(self.overflow_x)),

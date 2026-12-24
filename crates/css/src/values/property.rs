@@ -199,6 +199,7 @@ pub enum Longhand {
     PointerEvents,
     UserSelect,
     Appearance,
+    FieldSizing,
     Cursor,
     Float,
     Clear,
@@ -974,6 +975,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "user-select" | "-webkit-user-select" => vec![Longhand::UserSelect],
         "color-scheme" => vec![Longhand::ColorScheme],
         "appearance" | "-webkit-appearance" | "-moz-appearance" => vec![Longhand::Appearance],
+        "field-sizing" => vec![Longhand::FieldSizing],
         "cursor" => vec![Longhand::Cursor],
         "float" => vec![Longhand::Float],
         "clear" => vec![Longhand::Clear],
@@ -1165,6 +1167,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::PointerEvents => keyword(&mut cursor, &PointerEvents::NAMES).map(Value::PointerEvents)?,
         Longhand::UserSelect => keyword(&mut cursor, &UserSelect::NAMES).map(Value::UserSelect)?,
         // Only whether controls look like the system's.
+        Longhand::FieldSizing => flag(&mut cursor, "content", "fixed")?,
         Longhand::Appearance => {
             let Some(Token::Ident(word)) = cursor.next() else { return None };
             Value::Flag(!word.eq_ignore_ascii_case("none"))
