@@ -2,9 +2,12 @@
 //! something asks for them.
 
 use super::{Page, Scripts};
+use crate::controls;
 use crate::timing::{Stage, measure};
 use crate::view::View;
-use spook_accessibility::{Host, Id, Node, Reader, Source, Steady, Tree, Update};
+use spook_accessibility::{
+    Host, Id, Node, Reader, Shown, Source, Spot, State, Steady, Tree, Update, source_of,
+};
 use spook_bindings::{
     Assist, Embedder, World, assist, control_value, default_of, labeled_control, linked_elements, takes_focus,
 };
@@ -53,7 +56,43 @@ impl Host for Surroundings<'_> {
     }
 
     fn area(&self, node: NodeId) -> Option<[f32; 4]> {
-        self.view.area_on_window(self.document, node)
+        let [x, y, width, height] = self.view.area_on_window(self.document, node)?;
+        let [left, top] = if node == self.view.root { [0.0; 2] } else { self.view.scroll.get() };
+        Some([x + left, y + top, width, height])
+    }
+
+    fn lines(&self, node: NodeId) -> Vec<Shown> {
+        let laid = self.view.laid();
+        if self.document.text(node).is_some() {
+            return self.view.read_lines(&laid, node);
+        }
+        let lines = || {
+            let fragment = laid.find(self.document, node)?;
+            let mut lines = controls::lines(self.document, fragment, &self.view.fonts)?;
+            let [left, top, ..] = self.area(node)?;
+            lines.iter_mut().for_each(|line| {
+                line.area[0] += left;
+                line.area[1] += top;
+            });
+            Some(lines)
+        };
+        lines().unwrap_or_default()
+    }
+
+    fn scroll(&self) -> [f32; 2] {
+        self.view.scroll.get()
+    }
+
+    fn selection(&self) -> Option<[(NodeId, u32); 2]> {
+        let focused = self.document.interaction().focused;
+        let field =
+            focused.and_then(|node| self.document.element(node)).filter(|field| field.is_text_control());
+        if let (Some(node), Some(field)) = (focused, field) {
+            let (start, end) = field.extra.as_ref().map_or((0, 0), |extra| extra.selection);
+            return Some([(node, start), (node, end.max(start))]);
+        }
+        let (start, end) = self.view.selected_range()?;
+        Some([start, end])
     }
 }
 
@@ -159,6 +198,34 @@ impl Page {
         let Scripts { vm, world } = self.shown.scripts();
         measure(Stage::Script, || assist(vm, world, id.node(), what));
         self.after_scripts();
+    }
+
+    /// Selects what is between two places, or puts the caret at one.
+    pub fn select_accessible(&mut self, spots: [Spot; 2]) {
+        let point = |spot: Spot| {
+            let node = spot.id.node();
+            let (view, _) = self.accessible_parts();
+            let view = view.view_of(node);
+            let (document, tree) = (view.document.borrow(), view.accessible.borrow());
+            let known = tree.get(spot.id)?;
+            if let Some(source) = document.text(node) {
+                return Some((node, source_of(&known.name, source, spot.at)));
+            }
+            if document.element(node)?.is_text_control() {
+                let is_secret = known.states.has(State::Protected);
+                let source = if is_secret { known.value.clone() } else { control_value(&document, node) };
+                return Some((node, source_of(&known.value, &source, spot.at)));
+            }
+            // Nothing is in it yet.
+            if document.is_editing_host(node) {
+                return Some((node, 0));
+            }
+            Some((document.parent(node)?, document.index_of(node)))
+        };
+        let [from, to] = spots.map(point);
+        if let (Some(from), Some(to)) = (from, to) {
+            self.assist(spots[0].id, &Assist::Select([from, to]));
+        }
     }
 
     /// Scrolls until it is seen.

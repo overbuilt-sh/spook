@@ -14,7 +14,7 @@ use crate::process::{Event, Process};
 use crate::spaces::FIRST;
 use crate::trace::Round;
 use serde::{Deserialize, Serialize};
-use spook_engine::accessibility::{Id, Update};
+use spook_engine::accessibility::{Id, Spot, Update};
 use spook_engine::media::{Mixer, Moment};
 use spook_engine::{
     Assist, Borders, ChoiceRequest, ChosenFile, Clip, Context, Departure, Dialog, Download, Failure,
@@ -1205,10 +1205,10 @@ struct Tab {
     /// What a search in it has found.
     finding: Option<Finding>,
     /// Whether screen readers do not know yet what changed, and when they can
-    /// hear of it. Also what had the focus when they last did.
+    /// hear of it. Also how [`Around`] was when they last did.
     is_news: bool,
     hears: Option<Instant>,
-    heard_focus: Option<Vec<Option<Id>>>,
+    heard: Option<Vec<Around>>,
 }
 
 struct Pane {
@@ -1252,7 +1252,7 @@ impl Tab {
             finding: None,
             is_news: true,
             hears: None,
-            heard_focus: None,
+            heard: None,
         }
     }
 }
@@ -1443,6 +1443,7 @@ impl Host {
                         Act::Focus => Assist::Focus,
                         Act::Write(text) => Assist::Write(text),
                         Act::SetValue(value) => Assist::SetValue(value),
+                        Act::Select(spots) => return tab.page.select_accessible(spots),
                         Act::Reveal => return tab.page.reveal_accessible(id),
                     };
                     (tab.files, tab.has_printed) = (0, false);
@@ -1852,7 +1853,7 @@ impl Host {
     /// Has screen readers hear everything about a page the next time.
     fn unhear(&mut self, tab: TabId) {
         if let Some(tab) = self.tabs.get_mut(&tab) {
-            (tab.is_news, tab.hears, tab.heard_focus) = (true, None, None);
+            (tab.is_news, tab.hears, tab.heard) = (true, None, None);
             tab.page.forget_accessible();
         }
     }
@@ -1873,9 +1874,10 @@ impl Host {
             }
             let updates = self.with(id, |tab| {
                 let updates = tab.page.read_accessible();
-                let focus = Some(focus_of(&updates));
-                let has_moved = tab.heard_focus != focus;
-                tab.heard_focus = focus;
+                let around = |update: &Update| (update.focus, update.selection, update.scroll);
+                let now = Some(updates.iter().map(around).collect());
+                let has_moved = tab.heard != now;
+                tab.heard = now;
                 let is_same = |update: &Update| update.nodes.is_empty() && update.gone.is_empty();
                 (has_moved || !updates.iter().all(is_same)).then_some(updates)
             });
@@ -1940,10 +1942,9 @@ impl Host {
     }
 }
 
-/// What has the focus in each document of a page.
-fn focus_of(updates: &[Update]) -> Vec<Option<Id>> {
-    updates.iter().map(|update| update.focus).collect()
-}
+/// What has the focus in a document, what is selected, and how far it is
+/// scrolled.
+type Around = (Option<Id>, Option<[Spot; 2]>, [f32; 2]);
 
 /// What a page needs to reach the rest of the browser.
 struct Links {

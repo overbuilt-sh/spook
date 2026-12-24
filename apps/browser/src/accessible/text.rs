@@ -10,7 +10,7 @@ pub enum Unit {
     /// With what comes after it, up to the next one.
     Word,
     Sentence,
-    /// What ends with a line break of the text itself.
+    /// What ends with a line break of the text itself. See [`line`].
     Line,
     All,
 }
@@ -59,6 +59,14 @@ pub fn part(text: &str, at: usize, unit: Unit) -> Range<usize> {
     let from = (0..=at.min(text.len() - 1)).rev().find(|index| starts(*index)).unwrap_or(0);
     let to = (from + 1..text.len()).find(|index| starts(*index)).unwrap_or(text.len());
     from..to
+}
+
+/// The line that the character at `at` is on, if others start there.
+pub fn line(text: &str, at: usize, starts: &[usize]) -> Range<usize> {
+    let whole = part(text, at, Unit::Line);
+    let from = starts.iter().copied().filter(|start| *start <= at).max().unwrap_or(0);
+    let to = starts.iter().copied().filter(|start| *start > at).min().unwrap_or(usize::MAX);
+    whole.start.max(from)..whole.end.min(to)
 }
 
 /// These characters of a text.

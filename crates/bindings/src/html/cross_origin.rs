@@ -143,7 +143,7 @@ pub fn close(cx: &mut Cx) -> JsResult {
         && navigable.tab.is_none()
         && navigable.is_top()
         && !Rc::ptr_eq(&navigable, &cx.world.main())
-        && navigable::may_navigate(&cx.window(), &navigable)
+        && navigable::may_navigate(&cx.window(), &navigable, None)
     {
         navigable.is_closing.set(true);
         // The running script may be its own.

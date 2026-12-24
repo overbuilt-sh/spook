@@ -1,6 +1,7 @@
 //! The tree of a document as messages, for whoever talks to screen readers.
 
 use crate::names::flat;
+use crate::places::{self, Line, Spot};
 use crate::reader::{MAX_DEPTH, Showing};
 use crate::{Mark, Range, Reader, Role, State, States};
 use serde::{Deserialize, Serialize};
@@ -57,8 +58,10 @@ pub struct Node {
     pub level: Option<u32>,
     /// Which one it is of how many, both from one on.
     pub place: Option<[u32; 2]>,
-    /// `x`, `y`, width and height in the window of the document.
+    /// `x`, `y`, width and height in the document. See [`Tree::area`].
     pub area: Option<[f32; 4]>,
+    /// Of a text or a field that shows, in the order of the text.
+    pub lines: Vec<Line>,
     /// What few have.
     pub details: Option<Box<Details>>,
 }
@@ -108,6 +111,11 @@ pub struct Update {
     pub gone: Vec<Id>,
     /// What has the focus in the document.
     pub focus: Option<Id>,
+    /// Where the selection starts and ends. It is the same if there only is a
+    /// caret.
+    pub selection: Option<[Spot; 2]>,
+    /// How far the document is scrolled.
+    pub scroll: [f32; 2],
 }
 
 /// The tree of a document at one moment.
@@ -117,6 +125,8 @@ pub struct Tree {
     nodes: HashMap<Id, Node>,
     parents: HashMap<Id, Id>,
     focus: Option<Id>,
+    pub selection: Option<[Spot; 2]>,
+    scroll: [f32; 2],
 }
 
 impl Tree {
@@ -148,6 +158,17 @@ impl Tree {
         Some(active.unwrap_or(node))
     }
 
+    /// Where something is in the window of the document.
+    pub fn area(&self, id: Id) -> Option<[f32; 4]> {
+        let area = self.nodes.get(&id)?.area?;
+        Some(if self.root == Some(id) { area } else { self.in_window(area) })
+    }
+
+    /// Where a part of the document is in its window.
+    pub fn in_window(&self, [x, y, width, height]: [f32; 4]) -> [f32; 4] {
+        [x - self.scroll[0], y - self.scroll[1], width, height]
+    }
+
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
@@ -165,9 +186,15 @@ impl Tree {
         let focus = focus.map(Id::of).filter(|focus| known.contains(focus));
         let is_whole = self.root != Some(root);
         let gone = self.nodes.keys().filter(|id| !is_whole && !known.contains(id)).copied().collect();
+        let selection = reader.source.host.selection();
+        let selection = selection.and_then(|[from, to]| {
+            let texts: HashMap<Id, &Node> = builder.nodes.iter().map(|node| (node.id, node)).collect();
+            Some([reader.spot(&texts, from)?, reader.spot(&texts, to)?])
+        });
+        let scroll = reader.source.host.scroll();
         let mut nodes = builder.nodes;
         nodes.retain(|node| is_whole || self.nodes.get(&node.id) != Some(node));
-        let update = Update { root, is_whole, nodes, gone, focus };
+        let update = Update { root, is_whole, nodes, gone, focus, selection, scroll };
         self.apply(update.clone());
         update
     }
@@ -183,7 +210,7 @@ impl Tree {
         }
         self.nodes.extend(update.nodes.into_iter().map(|node| (node.id, node)));
         self.root = Some(update.root);
-        self.focus = update.focus;
+        (self.focus, self.selection, self.scroll) = (update.focus, update.selection, update.scroll);
         self.parents.clear();
         let mut seen = HashSet::from([update.root]);
         let mut next = vec![update.root];
@@ -252,6 +279,8 @@ impl Steady {
                 nodes: vec![],
                 gone: vec![],
                 focus: None,
+                selection: None,
+                scroll: [0.0; 2],
             };
         };
         let mut next = vec![(root, Id { node: 1, part: 0 })];
@@ -298,7 +327,8 @@ impl Steady {
         let gone = self.tree.nodes.keys().filter(|id| !there.contains(id)).copied().collect();
         nodes.retain(|node| self.tree.nodes.get(&node.id) != Some(node));
         let root = Id { node: 1, part: 0 };
-        let update = Update { root, is_whole, nodes, gone, focus: new.focus.as_ref().and_then(called) };
+        let focus = new.focus.as_ref().and_then(called);
+        let update = Update { root, is_whole, nodes, gone, focus, selection: None, scroll: new.scroll };
         self.tree.apply(update.clone());
         update
     }
@@ -362,6 +392,14 @@ impl Builder<'_, '_> {
         if showing == Showing::No || around.depth > MAX_DEPTH || is_inert {
             return;
         }
+        if element.is_html("br") {
+            if showing == Showing::Yes && !around.is_leaf {
+                out.push(self.nodes.len());
+                self.nodes
+                    .push(Node { name: "\n".to_owned(), ..plain(Id::of(node), Role::Text, Vec::new()) });
+            }
+            return;
+        }
         let role = reader.role(node);
         let style = reader.source.styles.get(&node).map(|style| &**style);
         let is_visible = showing == Showing::Yes;
@@ -375,7 +413,8 @@ impl Builder<'_, '_> {
             let is_live = element.attr("aria-live").is_some();
             // An icon that nobody named tells nothing.
             let is_icon = element.namespace == Namespace::Svg && element.attr("role").is_none();
-            let is_plain = role.is_plain() || is_icon && name.is_empty() && &*element.name == "svg";
+            let is_plain =
+                role.is_plain() && name.is_empty() || is_icon && name.is_empty() && &*element.name == "svg";
             is_there = !is_plain || is_focusable || is_live || states.has(State::Editable);
         }
         let is_leaf = if is_there { role.is_leaf() } else { around.is_leaf };
@@ -409,6 +448,7 @@ impl Builder<'_, '_> {
             level: reader.level(node, role),
             place: place[0].zip(place[1]).map(|(at, of)| [at.max(1) as u32, of.max(0) as u32]),
             area: reader.source.host.area(node),
+            lines: self.lines_of_field(node, role),
             details: Some(reader.details(node, role).into()),
             ..plain(id, role, children)
         });
@@ -470,10 +510,29 @@ impl Builder<'_, '_> {
         if text.is_empty() || is_blank && !(self.is_in_line(node, true) && self.is_in_line(node, false)) {
             return;
         }
+        let shown = self.reader.source.host.lines(node);
+        let mut text = &*text;
+        // Spaces at the ends of a block are only in the source.
+        if let (Some(first), Some(last)) = (shown.first(), shown.last()) {
+            if !first.text.starts_with(char::is_whitespace) && !self.is_in_line(node, true) {
+                text = text.trim_ascii_start();
+            }
+            if !last.text.ends_with(char::is_whitespace) && !self.is_in_line(node, false) {
+                text = text.trim_ascii_end();
+            }
+        }
+        let lines = places::lines(text, shown);
+        let area = lines.iter().map(|line| line.area).reduce(around_both);
         let id = Id::of(node);
         out.push(self.nodes.len());
-        let area = self.reader.source.host.area(node);
-        self.nodes.push(Node { name: text, area, ..plain(id, Role::Text, Vec::new()) });
+        self.nodes.push(Node { name: text.to_owned(), area, lines, ..plain(id, Role::Text, Vec::new()) });
+    }
+
+    fn lines_of_field(&self, node: NodeId, role: Role) -> Vec<Line> {
+        if !self.reader.element(node).is_some_and(Element::is_text_control) {
+            return Vec::new();
+        }
+        places::lines(&self.reader.value(node, role), self.reader.source.host.lines(node))
     }
 
     /// Whether what is before or after a text is on the same line.
@@ -485,6 +544,12 @@ impl Builder<'_, '_> {
             None => document.text(next).is_some(),
         })
     }
+}
+
+/// The area that two are in.
+fn around_both(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+    [x, y, (a[0] + a[2]).max(b[0] + b[2]) - x, (a[1] + a[3]).max(b[1] + b[3]) - y]
 }
 
 fn plain(id: Id, role: Role, children: Vec<Id>) -> Node {
@@ -502,6 +567,7 @@ fn plain(id: Id, role: Role, children: Vec<Id>) -> Node {
         level: None,
         place: None,
         area: None,
+        lines: Vec::new(),
         details: None,
     }
 }
@@ -520,6 +586,40 @@ fn single_spaces(text: &str) -> String {
 }
 
 impl Reader<'_> {
+    /// Where a place in the document is in the tree.
+    fn spot(&self, nodes: &HashMap<Id, &Node>, (node, offset): (NodeId, u32)) -> Option<Spot> {
+        let document = self.source.document;
+        let known = |node: NodeId| nodes.get(&Id::of(node)).copied();
+        if let Some(own) = known(node) {
+            if let Some(source) = document.text(node) {
+                return Some(Spot { id: own.id, at: places::place_in(&own.name, source, offset) });
+            }
+            if self.element(node).is_some_and(Element::is_text_control) {
+                // Of a password there only are dots.
+                let is_secret = own.states.has(State::Protected);
+                let source = if is_secret { own.value.clone() } else { self.source.host.value(node) };
+                let at = places::place_in(&own.value, &source, offset);
+                return Some(Spot { id: own.id, at });
+            }
+        }
+        // What comes next there, or else the end of what is before it.
+        let is_text = document.text(node).is_some();
+        let (around, index) =
+            if is_text { (document.parent(node)?, document.index_of(node)) } else { (node, offset) };
+        let next = document.children(around).nth(index as usize);
+        let inside = |node: NodeId| std::iter::once(node).chain(document.descendants(node));
+        if let Some(found) = next.and_then(|next| inside(next).find_map(known)) {
+            return Some(Spot { id: found.id, at: 0 });
+        }
+        let last =
+            document.descendants(around).filter_map(known).filter(|node| node.role == Role::Text).last();
+        if let Some(last) = last {
+            return Some(Spot { id: last.id, at: last.name.chars().count() as u32 });
+        }
+        let own = std::iter::once(around).chain(document.flat_ancestors(around)).find_map(known)?;
+        Some(Spot { id: own.id, at: 0 })
+    }
+
     fn has_modal(&self) -> bool {
         let document = self.source.document;
         let is_modal = |node: &NodeId| {

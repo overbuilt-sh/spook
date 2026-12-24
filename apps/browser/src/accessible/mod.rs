@@ -15,11 +15,15 @@ mod text;
 pub use scene::{Place, SurfaceId, Window};
 
 use serde::{Deserialize, Serialize};
-use spook_engine::accessibility::{Id, Update};
+use spook_engine::accessibility::{Id, Spot, Update};
+
+/// What changed in the documents of some surfaces.
+pub type Updates = Vec<(SurfaceId, Vec<Update>)>;
 
 /// What the window says to screen readers.
 pub enum Tell {
-    Window(Window),
+    /// How a window is now, and what changed in its interface.
+    Window(Window, Updates),
     WindowClosed(u64),
     Updates(SurfaceId, Vec<Update>),
     SurfaceClosed(SurfaceId),
@@ -44,6 +48,8 @@ pub enum Act {
     /// Puts this into a field.
     Write(String),
     SetValue(f64),
+    /// Selects from one place to another, or puts the caret at one.
+    Select([Spot; 2]),
 }
 
 /// The way to screen readers. It is there even if none of them runs.

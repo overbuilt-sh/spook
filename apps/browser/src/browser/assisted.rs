@@ -1,15 +1,16 @@
 //! What screen readers get to know of a window, and do in it.
 
+use super::stepping::Stop;
 use super::{Browser, Overlay};
-use crate::accessible::{Act, Place, SurfaceId, Window};
+use crate::accessible::{Act, Place, SurfaceId, Updates, Window};
 use crate::pages::Order;
 use crate::ui::Panel;
 use spook_engine::Modifiers;
-use spook_engine::accessibility::{Id, Update};
+use spook_engine::accessibility::Id;
 
 impl Browser {
     /// The panels that show now, in the order that they are read.
-    fn panels(&mut self) -> Vec<&mut Panel> {
+    pub(super) fn panels(&mut self) -> Vec<&mut Panel> {
         let (has_bar, shows_page) = (self.has_bar(), self.shows_page());
         let mut panels = vec![&mut self.strip, &mut self.header];
         if has_bar {
@@ -45,6 +46,9 @@ impl Browser {
                 .find_map(|mut panel| has_field(&mut panel).then_some(panel.surface));
             return Some((surface?, Some(field.to_owned())));
         }
+        if let Some(Stop { surface, id }) = self.stop().cloned() {
+            return Some((surface, Some(id)));
+        }
         let is_sheet = |kind: &Overlay| matches!(kind, Overlay::Sheet(_));
         if let Some((_, panel)) = self.overlays.iter().find(|(kind, _)| is_sheet(kind)) {
             return Some((panel.surface, None));
@@ -53,8 +57,12 @@ impl Browser {
     }
 
     /// How the window is now, but for what only the system knows, and what
-    /// changed in the interface since the last time.
-    pub fn accessible(&mut self) -> (Window, Vec<(SurfaceId, Update)>) {
+    /// changed in the interface since the last time. `None` if that is about to
+    /// be drawn first.
+    pub fn accessible(&mut self) -> Option<(Window, Updates)> {
+        if self.is_stale {
+            return None;
+        }
         let focus = self.focus_in_panels();
         let page = self.shows_page().then_some(self.tabs.active().id);
         let [left, top, ..] = self.page_rect();
@@ -67,7 +75,7 @@ impl Browser {
         for panel in self.panels() {
             let focus = focus.as_ref().filter(|(surface, _)| *surface == panel.surface);
             let update = panel.read(focus.and_then(|(_, name)| name.as_deref()));
-            updates.extend(update.map(|update| (panel.surface, update)));
+            updates.extend(update.map(|update| (panel.surface, vec![update])));
             let [x, y, ..] = panel.rect;
             surfaces.push(Place { surface: panel.surface, corner: [x, y], zoom: 1.0, is_page: false });
         }
@@ -75,7 +83,7 @@ impl Browser {
         let before = surfaces.len() - self.overlays.len() - usize::from(self.menu.is_some());
         let focus = focus.map(|(surface, _)| surface).or(page.map(|page| page.surface));
         surfaces.splice(before..before, page);
-        (Window { id, size, surfaces, focus, ..Window::default() }, updates)
+        Some((Window { id, size, surfaces, focus, ..Window::default() }, updates))
     }
 
     /// Has the panels say everything again.
@@ -94,8 +102,14 @@ impl Browser {
             return false;
         };
         let place = panel.center_of(id);
+        let control = place.and_then(|(x, y)| panel.id_at(x, y));
         match act {
-            Act::Press | Act::Focus => {
+            Act::Focus => {
+                if let Some(id) = control.filter(|id| !id.starts_with("item-")) {
+                    self.stop_at(Stop { surface, id });
+                }
+            }
+            Act::Press => {
                 let Some((x, y)) = place else { return true };
                 let (mouse, modifiers) = (self.mouse, Modifiers::default());
                 self.mouse_moved(x, y, modifiers);
@@ -107,7 +121,7 @@ impl Browser {
                 self.assist(surface, id, &Act::Focus);
                 self.replace_typed(text);
             }
-            Act::Reveal | Act::SetValue(_) => {}
+            Act::Reveal | Act::SetValue(_) | Act::Select(_) => {}
         }
         true
     }

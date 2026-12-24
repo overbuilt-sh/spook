@@ -212,6 +212,18 @@ pub struct View {
     pub history: Cell<(usize, usize)>,
 }
 
+/// The boxes of a page, and all they depend on.
+pub struct Aside {
+    basis: Basis,
+    styles: StyleMap,
+    boxes: Boxes,
+    pending: Pending,
+    seen_images: u64,
+    shown_images: u64,
+    laid: Rc<Laid>,
+    frame: Option<Rc<Frame>>,
+}
+
 /// What the styles were computed from.
 #[derive(Clone, Copy, PartialEq)]
 struct Basis {
@@ -923,6 +935,8 @@ impl View {
             return laid.clone();
         }
         self.seen_images.set(images);
+        #[cfg(test)]
+        tests::LAID.set(tests::LAID.get() + 1);
         let pending = std::mem::take(&mut *pending);
         let document = &*self.document.borrow();
         self.web_fonts.borrow().activate();
@@ -989,6 +1003,42 @@ impl View {
         let laid = Rc::new(laid);
         *self.laid.borrow_mut() = Some(laid.clone());
         laid
+    }
+
+    /// Puts the boxes away while the page has others for a moment.
+    pub fn put_away(&self) -> Option<Aside> {
+        self.update_styles();
+        let laid = self.laid.take()?;
+        let everything = Pending { all: true, moves: true, ..Pending::default() };
+        Some(Aside {
+            basis: self.basis.get()?,
+            styles: self.styles.borrow().map().clone(),
+            boxes: self.boxes.take(),
+            pending: self.pending.replace(everything),
+            seen_images: self.seen_images.get(),
+            shown_images: self.shown_images.get(),
+            frame: self.frame.take(),
+            laid,
+        })
+    }
+
+    /// Takes the boxes back that were put away, unless something changed.
+    pub fn take_back(&self, aside: Aside) {
+        self.update_styles();
+        // What animations did shows in the styles.
+        let is_same =
+            self.basis.get().is_some_and(|now| Basis { motion: aside.basis.motion, ..now } == aside.basis);
+        if !is_same || !self.styles.borrow_mut().go_back(aside.styles) {
+            return;
+        }
+        *self.boxes.borrow_mut() = aside.boxes;
+        *self.pending.borrow_mut() = aside.pending;
+        self.pending.borrow_mut().moves |= is_checking();
+        self.seen_images.set(aside.seen_images);
+        self.shown_images.set(aside.shown_images);
+        *self.frame.borrow_mut() = aside.frame;
+        aside.laid.movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
+        *self.laid.borrow_mut() = Some(aside.laid);
     }
 
     /// The boxes and how to draw them.
@@ -1061,6 +1111,11 @@ impl View {
         let finds =
             search.as_ref().zip(root).map(|(search, root)| find::find(root, movers, &self.fonts, search));
         (search, finds)
+    }
+
+    /// Where the selection starts and ends, even if nothing is in it.
+    pub fn selected_range(&self) -> Option<Selection> {
+        self.selection.borrow().as_ref().map(|range| (range.start.get(), range.end.get()))
     }
 
     /// Where the selection starts and ends, if anything is selected.
@@ -1184,8 +1239,8 @@ impl View {
         let mut images = self.images.borrow_mut();
         let pictures = Pictures::new(document, &mut images, |images, picture, element| {
             let (address, is_shared, is_document) = match picture {
-                Picture::Address(address) => (address, false, false),
-                Picture::Shared(address) => (address, true, false),
+                Picture::Address(address) | Picture::Unturned(address) => (address, false, false),
+                Picture::Shared(address, _) => (address, true, false),
                 Picture::Document(address) => (address, true, true),
                 Picture::Element(_) => return None,
             };
@@ -1211,6 +1266,17 @@ impl View {
             let is_lazy = element.is_some_and(|(_, element)| responsive::is_lazy(element));
             let status = if is_lazy { images.known(&source) } else { Some(images.get(&source)) };
             let image = match status.unwrap_or(Status::Loading) {
+                // How it is turned is not for sites to know that may not see it.
+                Status::Loaded(image @ Image::Bitmap(_), true)
+                    if matches!(picture, Picture::Unturned(_) | Picture::Shared(_, false))
+                        || element.is_some_and(|(node, _)| {
+                            let styles = self.styles.borrow();
+                            let style = detached.unwrap_or(styles.map()).get(&node);
+                            style.is_some_and(|style| !style.turns_pictures())
+                        }) =>
+                {
+                    Some(image.unturned())
+                }
                 Status::Loaded(image, _) if is_document || !matches!(image, Image::Vector(_)) => Some(image),
                 Status::Loaded(image, _) => {
                     let Some((node, _)) = element else {
@@ -2787,9 +2853,9 @@ impl Embedder for View {
         media_matches(query, self.current_viewport())
     }
 
-    fn preferences(&self) -> [bool; 2] {
-        let Viewport { dark, less_motion, .. } = self.current_viewport();
-        [dark, less_motion]
+    fn preferences(&self) -> [bool; 3] {
+        let Viewport { dark, less_motion, paper, .. } = self.current_viewport();
+        [dark, less_motion, paper.is_some()]
     }
 
     fn picture_choice(&self, node: NodeId) -> Option<PictureChoice> {
@@ -2846,8 +2912,19 @@ impl Embedder for View {
         self.fonts.clone()
     }
 
-    fn pixels(&self, source: &PictureSource, scale: &dyn Fn([f64; 2]) -> f64) -> Option<Pixels> {
-        let Status::Loaded(image, is_shared) = self.images.borrow_mut().get(source) else { return None };
+    fn pixels(
+        &self,
+        node: Option<NodeId>,
+        source: &PictureSource,
+        scale: &dyn Fn([f64; 2]) -> f64,
+    ) -> Option<Pixels> {
+        let Status::Loaded(mut image, is_shared) = self.images.borrow_mut().get(source) else { return None };
+        if let Some(node) = node.filter(|_| is_shared)
+            && matches!(&image, Image::Bitmap(bitmap) if bitmap.is_turned())
+            && self.computed_value(node, None, "image-orientation").as_deref() == Some("none")
+        {
+            image = image.unturned();
+        }
         let (picture, size) = match &image {
             Image::Bitmap(bitmap) => {
                 let picture = surface::Picture::of(bitmap);
@@ -2951,6 +3028,37 @@ mod tests {
     thread_local! {
         /// How often a document was asked for its viewport.
         pub static ASKED: Cell<u64> = const { Cell::new(0) };
+        /// How often a document was laid out for the screen.
+        pub static LAID: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// How often that is to print a page and to show it again, and how high an
+    /// element is afterwards.
+    fn laid_for_print(script: &str) -> (u64, String) {
+        let html = "<style>p{height:20px} @media print{p{height:70px;color:red}}</style><p>a<p>b
+            <script>let heard = [], high = () => document.querySelector('p').offsetHeight</script>";
+        let mut page = Page::new(800.0, 600.0);
+        page.load_html(html, None);
+        page.evaluate(script).unwrap();
+        page.wait();
+        page.scene(1.0);
+        let before = LAID.get();
+        assert_eq!(page.print([400.0, 200.0]).len(), 2);
+        page.scene(1.0);
+        let height = page.evaluate("high() + ' ' + heard").unwrap();
+        (LAID.get() - before, height)
+    }
+
+    #[test]
+    fn printing_keeps_the_boxes_on_the_screen() {
+        assert_eq!(laid_for_print("1"), (0, "20 ".to_owned()));
+        // What scripts change is seen, on paper and afterwards.
+        let change = "onafterprint = () => document.querySelector('p').style.height = '30px'";
+        let (count, height) = laid_for_print(change);
+        assert!((1..=2).contains(&count) && height == "30 ", "{count} {height}");
+        // Those that ask can prepare the page for paper.
+        let listen = "matchMedia('print').onchange = e => heard.push(e.matches, high())";
+        assert_eq!(laid_for_print(listen).1, "20 true,70");
     }
 
     /// How often that is to draw this many frames in each other, and to draw

@@ -2,6 +2,7 @@ mod asks;
 mod borders;
 mod find;
 mod host;
+mod print;
 mod tabs;
 
 pub use asks::{Asker, NoticeOrder, Permits, SignIn, realm};
@@ -9,6 +10,7 @@ use borders::Way;
 pub use borders::{Borders, Departure, is_file, is_web};
 pub use find::Finding;
 pub use host::{Context, Failure, FailureKind, Picture, Visit};
+use print::Printing;
 pub use tabs::{Tabs, Wish};
 
 mod accessible;
@@ -27,7 +29,7 @@ use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::user_activation;
 use spook_bindings::{
     Behavior, Clip, Connect, Embedder, Home, Input, Navigation as Wanted, Origin, Region, Rest, SessionAreas,
-    State, World, open, printing, shown, speculation, traversed,
+    State, World, open, shown, speculation, traversed,
 };
 use spook_css::{MouseCursor, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
@@ -103,6 +105,9 @@ pub struct Page {
     departure: Option<Departure>,
     /// Where the link under the mouse leads, and since when it is there.
     pointed: Option<(Url, Instant)>,
+    printing: Option<Printing>,
+    /// What came out of that.
+    printed: Option<Vec<crate::Sheet>>,
 }
 
 /// The mouse selects text of the page.
@@ -300,6 +305,8 @@ impl Page {
             borders: Borders::default(),
             departure: None,
             pointed: None,
+            printing: None,
+            printed: None,
         }
     }
 
@@ -602,6 +609,7 @@ impl Page {
         self.turn();
         self.follow();
         self.settle();
+        self.go_on_printing();
         self.needs_drawing()
     }
 
@@ -655,6 +663,10 @@ impl Page {
             None => {}
         }
         view.is_parsing.set(world.is_parsing());
+        // Views only know when they are woken next, so this is to say each time.
+        if let Some(delay) = world.next_motion() {
+            view.wake_at(Instant::now() + delay);
+        }
         let is_new = last_frame.as_ref().is_none_or(|(_, last)| *last != stamp);
         if view.wants_frame.get()
             || world.wants_frame()
@@ -999,44 +1011,6 @@ impl Page {
         self.set_viewport(Viewport { dark, ..self.viewport });
     }
 
-    /// Draws the page as it is on paper of this size, unless it asks for
-    /// another one. Waits for what is only needed for that.
-    ///
-    /// There are at most 1000 pages, and what does not fit on them is missing.
-    pub fn print(&mut self, paper: [f32; 2]) -> Vec<crate::Sheet> {
-        /// How often to look for pictures that only pages need.
-        const MAX_TRIES: usize = 3;
-        self.tell_of_print(false);
-        let screen = self.viewport;
-        let view = self.shown.view.clone();
-        view.window.set(Some([screen.width, screen.height]));
-        // The right styles are only known once this is not a screen. Browsers
-        // leave half an inch, and tell media queries about the rest.
-        let [width, height] = paper.map(|side| (side - 96.0).max(1.0));
-        self.set_viewport(Viewport { width, height, paper: Some([width, height]), ..screen });
-        self.set_viewport(view.print_viewport(paper));
-        let mut sheets = Vec::new();
-        for _ in 0..MAX_TRIES {
-            self.wait();
-            sheets = view.print(paper);
-            if !view.is_loading() {
-                break;
-            }
-        }
-        self.set_viewport(screen);
-        view.window.set(None);
-        self.tell_of_print(true);
-        sheets
-    }
-
-    /// Lets scripts prepare the page for paper, and undo that afterwards.
-    fn tell_of_print(&mut self, is_over: bool) {
-        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
-            printing(vm, world, is_over);
-            self.after_scripts();
-        }
-    }
-
     fn screen(&self) -> Screen {
         Screen { viewport: self.viewport, scale: self.scale }
     }
@@ -1100,6 +1074,15 @@ impl Page {
         };
         let rect = view.boxes(node).first().copied()?;
         Some([rect.x, rect.y, rect.width, rect.height].map(|length| length as f32))
+    }
+
+    /// These attributes of all elements that have the first of them, in the order
+    /// of the document.
+    pub fn attributes<const N: usize>(&self, names: [&str; N]) -> Vec<[Option<String>; N]> {
+        let document = self.shown.view.document.borrow();
+        let elements = document.descendants(document.root()).filter_map(|node| document.element(node));
+        let known = elements.filter(|element| names.first().is_some_and(|name| element.attr(name).is_some()));
+        known.map(|element| names.map(|name| element.attr(name).map(str::to_owned))).collect()
     }
 
     /// The target of the link at a point.

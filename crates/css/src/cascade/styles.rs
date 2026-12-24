@@ -393,6 +393,27 @@ impl Styles {
         self.engine = None;
     }
 
+    /// Goes back to the styles of before if all are equal to those, so that
+    /// boxes made of them are up to date. Returns whether that is so.
+    pub fn go_back(&mut self, old: StyleMap) -> bool {
+        let is_same = |new: &Option<Entry>, old: &Option<Entry>| match (new, old) {
+            (Some(new), Some(old)) => new.node == old.node && new.style == old.style && new.base == old.base,
+            (None, None) => true,
+            _ => false,
+        };
+        let count = self.map.entries.len().max(old.entries.len());
+        let entry = |map: &StyleMap, index: usize| map.entries.get(index).cloned().flatten();
+        if !(0..count).all(|index| is_same(&entry(&self.map, index), &entry(&old, index))) {
+            return false;
+        }
+        for (new, old) in self.map.entries.iter_mut().zip(old.entries) {
+            if let (Some(new), Some(old)) = (new, old) {
+                (new.style, new.base) = (old.style, old.base);
+            }
+        }
+        true
+    }
+
     /// Animations may have other keyframes now.
     fn move_all(&self, result: &mut Changes) {
         let known: FastSet<NodeId> = result.moving.iter().map(|moving| moving.node).collect();

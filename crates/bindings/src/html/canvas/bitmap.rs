@@ -1,6 +1,6 @@
 //! <https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#images-2>
 
-use super::{Backing, Source, pixels, size, source};
+use super::{Backing, Source, pixels, size};
 use crate::fetch::blob::Blob;
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
@@ -172,7 +172,7 @@ pub fn create(cx: &mut Cx) -> JsResult {
         }
         Picture::from_rgba(width, height, &bytes).map(|picture| Source::new(picture, true))
     } else {
-        source(cx, value)?
+        super::source_at(cx, value, false, &|_| 1.0)?
     };
     if source.is_none() {
         return cx.throw("InvalidStateError", "There is no picture yet");

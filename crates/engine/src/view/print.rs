@@ -250,7 +250,10 @@ impl View {
                 sheets.push((size, items, open, content));
             }
             Ok(sheets)
-        })?;
+        });
+        // Text says which fonts it needs.
+        self.web_fonts.borrow_mut().start();
+        let sheets = sheets?;
         // Documents inside of this one need the pictures as well.
         let whole = sheets.into_iter().map(|(size, mut items, mut open, content)| {
             // Nothing scrolls, so nothing has to stay where it is either.

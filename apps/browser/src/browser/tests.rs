@@ -1032,6 +1032,7 @@ fn servers_get_a_name_and_a_password() {
     browser.navigate(locked_server());
     until(&mut browser, is_asked);
     type_text(&mut browser, "me");
+    draw(&mut browser);
     browser.key_pressed(&key("Tab"), None);
     type_text(&mut browser, "wrong");
     // It is neither shown nor copied.
@@ -1072,6 +1073,7 @@ fn passwords_only_go_to_who_asked() {
     assert!(!requests.recv_timeout(long).unwrap());
     std::thread::sleep(Duration::from_millis(500));
     type_text(&mut browser, "me");
+    draw(&mut browser);
     browser.key_pressed(&key("Tab"), None);
     type_text(&mut browser, "right");
     browser.key_pressed(&key("Enter"), None);
@@ -1187,7 +1189,8 @@ fn contents(directory: &std::path::Path) -> String {
         if path.is_dir() {
             all += &contents(&path);
         } else {
-            all += &String::from_utf8_lossy(&std::fs::read(&path).unwrap());
+            // Some are only there until they take the place of others.
+            all += &String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default());
         }
     }
     all
@@ -2196,4 +2199,87 @@ fn picture_spaces() {
     save(&mut browser, "space-edit");
     browser.run(Command::AskToDeleteSpace);
     save(&mut browser, "space-delete");
+}
+
+/// Presses Tab, and says what has the keys then.
+fn step(browser: &mut Browser, is_back: bool) -> String {
+    draw(browser);
+    let modifiers = Modifiers { shift: is_back, ..Modifiers::default() };
+    browser.key_pressed(&Key { modifiers, ..key("Tab") }, None);
+    place(browser)
+}
+
+fn place(browser: &Browser) -> String {
+    let field = browser.typing.as_ref().map(|typing| typing.field.id().to_owned());
+    field.or_else(|| browser.stop().map(|stop| stop.id.clone())).unwrap_or_default()
+}
+
+#[test]
+fn the_interface_can_be_used_without_a_mouse() {
+    let mut browser = browser();
+    go(&mut browser, &page("keys.html", "<title>Keys</title>"), "Keys");
+    assert!(browser.is_page_in_use());
+    browser.run(Command::EditAddress);
+    assert_eq!(step(&mut browser, false), "menu");
+    // What is around the address shows once nobody types there.
+    assert_eq!(step(&mut browser, true), "star");
+    assert_eq!(step(&mut browser, true), "address");
+    let tab = format!("tab-{}", browser.tabs.active().id);
+    let mut before = Vec::new();
+    while before.last() != Some(&"spaces".to_owned()) {
+        before.push(step(&mut browser, true));
+        assert!(before.len() < 9, "{before:?}");
+    }
+    assert!(before.contains(&tab) && before.contains(&"reload".to_owned()), "{before:?}");
+    // The page is at both ends.
+    assert_eq!(step(&mut browser, true), "");
+    assert!(browser.is_page_in_use());
+}
+
+#[test]
+fn dialogs_give_the_keys_back() {
+    let mut browser = browser();
+    go(&mut browser, &page("back.html", "<title>Back</title>"), "Back");
+    browser.run(Command::EditAddress);
+    while place(&browser) != "spaces" {
+        step(&mut browser, true);
+    }
+    browser.run(Command::EditSpace);
+    assert_eq!(place(&browser), "space-name");
+    let color = browser.naming.as_ref().unwrap().color;
+    // Only one of the colors is on the way, and arrows choose another.
+    step(&mut browser, false);
+    browser.key_pressed(&key("ArrowRight"), None);
+    assert_ne!(browser.naming.as_ref().unwrap().color, color);
+    let mut seen = Vec::new();
+    while place(&browser) != "space-name" {
+        seen.push(step(&mut browser, false));
+        assert!(browser.naming.is_some() && seen.len() < 9);
+    }
+    assert_eq!(seen.len(), 3, "Cancel, Done and the name: {seen:?}");
+    step(&mut browser, true);
+    step(&mut browser, true);
+    // That was Cancel.
+    browser.key_pressed(&key("Enter"), None);
+    assert!(browser.naming.is_none());
+    assert_eq!(browser.space.look.borrow().color, color);
+    assert_eq!(place(&browser), "spaces");
+    browser.key_pressed(&key("Escape"), None);
+    assert!(browser.is_page_in_use());
+}
+
+#[test]
+fn questions_are_not_answered_by_what_has_the_keys_behind_them() {
+    let mut browser = browser();
+    go(&mut browser, &page("ask.html", "<title>Ask</title>"), "Ask");
+    browser.shared.new_space(crate::spaces::Look::new("Other", Color::Red)).unwrap();
+    browser.run(Command::EditAddress);
+    step(&mut browser, false);
+    browser.run(Command::EditSpace);
+    browser.run(Command::AskToDeleteSpace);
+    assert_eq!(place(&browser), "");
+    step(&mut browser, false);
+    // The first button is the one that changes nothing.
+    browser.key_pressed(&key(" "), None);
+    assert!(browser.condemned.is_none() && browser.effects.is_empty());
 }

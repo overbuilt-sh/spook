@@ -475,7 +475,7 @@ impl Browser {
             "Enter" if *field == Field::Find && shift => return self.run(Command::FindPrevious),
             "Enter" => return self.submit(alt),
             "Escape" if *field == Field::Find => return self.run(Command::CloseFind),
-            "Escape" | "Tab" => return self.run(Command::Done),
+            "Escape" => return self.run(Command::Done),
             // The keys that Emacs had, which macOS has everywhere.
             "a" if is_mac && control => edit.go(Step::Start, shift),
             "e" if is_mac && control => edit.go(Step::End, shift),

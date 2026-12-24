@@ -38,6 +38,7 @@ mod choices;
 mod finding;
 mod library;
 mod menus;
+mod stepping;
 mod switching;
 mod typing;
 
@@ -45,6 +46,7 @@ pub use asking::Exit;
 use asking::{Closing, Sheet};
 use finding::Find;
 use library::Library;
+use stepping::Stops;
 pub use switching::Naming;
 use switching::{Away, remember_closed};
 pub use typing::Field;
@@ -355,6 +357,7 @@ pub struct Browser {
     /// What is over the page, the topmost at the end.
     overlays: Vec<(Overlay, Panel)>,
     typing: Option<Typing>,
+    stops: Stops,
     /// The page as it was drawn last.
     frame: Option<Frame>,
     /// Memory of frames before it. The pages get it back once the window is
@@ -426,6 +429,7 @@ impl Browser {
             menu: None,
             overlays: Vec::new(),
             typing: None,
+            stops: Stops::default(),
             frame: None,
             spent: Vec::new(),
             base: Vec::new(),
@@ -887,6 +891,7 @@ impl Browser {
     /// Goes to an address in the active tab.
     pub fn navigate(&mut self, url: Url) {
         self.typing = None;
+        self.forget_stops();
         let tab = self.tabs.active_mut();
         let id = tab.id;
         tab.screen = None;
@@ -969,7 +974,7 @@ impl Browser {
         if let Some(Typing { edit, .. }) = &mut self.typing {
             edit.insert(clip.text.trim_matches(['\n', '\r', '\t']));
             self.text_changed(false);
-        } else if self.shows_page() {
+        } else if self.is_page_in_use() {
             self.send(Order::Paste(self.id, clip));
         }
     }
@@ -986,7 +991,7 @@ impl Browser {
             self.text_changed(false);
             let caret = self.caret_area();
             self.effects.extend(caret.map(Effect::CaretAt));
-        } else if self.shows_page() {
+        } else if self.is_page_in_use() {
             self.send(Order::Compose { pane: self.id, text: text.to_owned(), selected, is_final: false });
         }
     }
@@ -997,7 +1002,7 @@ impl Browser {
         if let Some(Typing { edit, .. }) = &mut self.typing {
             edit.commit(text);
             self.text_changed(false);
-        } else if self.shows_page() {
+        } else if self.is_page_in_use() {
             let text = text.to_owned();
             self.send(Order::Compose { pane: self.id, text, selected: None, is_final: true });
         }
@@ -1043,6 +1048,9 @@ impl Browser {
         if let Some(command) = command.clone().filter(Command::is_reserved) {
             return self.run(command);
         }
+        if self.stop_key(key) {
+            return;
+        }
         if self.sheet().is_some() && !self.is_typing_elsewhere() {
             return self.sheet_key(key, text, command);
         }
@@ -1052,7 +1060,7 @@ impl Browser {
         if key.key == "Escape" && self.shows_downloads {
             return self.run(Command::Done);
         }
-        if self.shows_page() {
+        if self.is_page_in_use() {
             return self.send(Order::KeyPressed(self.id, key.clone()));
         }
         self.free_key(key);
@@ -1090,7 +1098,7 @@ impl Browser {
     }
 
     pub fn key_released(&mut self, key: Key) {
-        if self.typing.is_none() && self.menu.is_none() && self.shows_page() {
+        if self.menu.is_none() && self.is_page_in_use() {
             self.send(Order::KeyReleased(self.id, key));
         }
     }
@@ -1227,6 +1235,7 @@ impl Browser {
             _ => 1,
         };
         self.last_press = Some((Instant::now(), x, y, count));
+        self.forget_stops();
         if let Some((_, panel)) = &self.menu {
             // Pressing anywhere else only closes it.
             if !panel.contains(x, y) {
@@ -1370,6 +1379,8 @@ impl Browser {
     fn control(&mut self, id: &str) {
         let command = match id {
             "new-tab" => Command::NewTab,
+            "menu" => Command::Menu,
+            "blocked" => Command::ShowBlocked,
             "spaces" => Command::SpacesMenu,
             "back" => Command::Back,
             "forward" => Command::Forward,
@@ -1518,6 +1529,7 @@ impl Browser {
         self.await_frame();
         self.notice.take_if(|(_, end)| *end <= Instant::now());
         self.prepare_library();
+        self.mark_stop();
         self.is_stale = false;
         self.asked = self.question_id();
         let scale = self.scale;
@@ -1664,7 +1676,10 @@ impl Browser {
             Some(_) if self.is_new_bookmark => "Bookmark added",
             Some(_) => "Bookmark",
         };
-        out.add(&self.theme.head(STYLE)).add("<div class=edit><h1>").add(title).add("</h1>");
+        out.add(&self.theme.head(STYLE))
+            .add("<div class=edit role=dialog aria-labelledby=title><h1 id=title>")
+            .add(title)
+            .add("</h1>");
         out.field(Field::BookmarkName, &one.title, "Name");
         let folder = bookmarks.folder_of(id).map_or("No folder", |folder| folder.name());
         out.start("row in", "", Command::FoldersMenu(id)).add(&icon(icons::FOLDER));
@@ -1697,7 +1712,9 @@ impl Browser {
         let places = self.places();
         let dragged = self.dragged();
         if dragged.is_none() && !self.strip.contains(self.mouse.0, self.mouse.1) {
-            let active = self.tabs.position(self.tabs.active().id).unwrap_or(0);
+            let stop = self.stop().and_then(|stop| stop.id.strip_prefix("tab-")?.parse().ok());
+            let shown = stop.and_then(|id| self.tabs.position(id));
+            let active = shown.or_else(|| self.tabs.position(self.tabs.active().id)).unwrap_or(0);
             self.scroll = places.reveal(active, self.scroll);
         }
         let turning = self.tabs.iter().filter(|_| !self.reduces_motion);

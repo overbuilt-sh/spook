@@ -51,6 +51,11 @@ pub struct Smil {
 }
 
 impl Smil {
+    /// When a frame has something to do, in milliseconds.
+    pub fn due(&self) -> Option<f64> {
+        self.due.get()
+    }
+
     pub fn is_due(&self, now: f64) -> bool {
         self.due.get().is_some_and(|due| due <= now)
     }

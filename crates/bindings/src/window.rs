@@ -102,7 +102,7 @@ pub struct Window {
 
 /// The size of the viewport, how far it is scrolled, its pixel ratio, and
 /// whether the user prefers dark pages and less movement.
-type ViewState = ([f64; 2], [f64; 2], f64, [bool; 2]);
+type ViewState = ([f64; 2], [f64; 2], f64, [bool; 3]);
 
 /// Keeps a window that is closed for as long as its functions are used.
 struct Kept(Rc<Window>);

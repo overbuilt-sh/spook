@@ -1,5 +1,5 @@
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
+use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage};
 use std::io::Cursor;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tiny_skia::{
@@ -17,6 +17,9 @@ pub struct Bitmap {
     /// Each half the size of the one before, for drawing the picture small.
     halves: OnceLock<Vec<Pixmap>>,
     scaled: Mutex<Scaled>,
+    /// What turns it back to how the camera took it, and that picture.
+    back: Orientation,
+    unturned: OnceLock<Arc<Self>>,
 }
 
 /// The size that a picture was drawn at last, and a copy of that size if a later
@@ -46,7 +49,13 @@ impl Bitmap {
         picture.apply_orientation(orientation);
         let picture = picture.into_rgba8();
         let (width, height) = (picture.width(), picture.height());
-        Self::with_pixels(width, height, picture.into_raw())
+        let back = match orientation {
+            Orientation::Rotate90 => Orientation::Rotate270,
+            Orientation::Rotate270 => Orientation::Rotate90,
+            // The others undo themselves.
+            other => other,
+        };
+        Some(Self { back, ..Self::with_pixels(width, height, picture.into_raw())? })
     }
 
     /// The reverse of [`Bitmap::pixels`]. There is nothing if the size is wrong.
@@ -73,7 +82,35 @@ impl Bitmap {
     }
 
     pub(crate) fn of(picture: Pixmap) -> Self {
-        Self { full: picture.into(), halves: OnceLock::new(), scaled: Mutex::default() }
+        Self {
+            full: picture.into(),
+            halves: OnceLock::new(),
+            scaled: Mutex::default(),
+            back: Orientation::NoTransforms,
+            unturned: OnceLock::new(),
+        }
+    }
+
+    /// Whether that is another one.
+    pub fn is_turned(&self) -> bool {
+        self.back != Orientation::NoTransforms
+    }
+
+    /// The picture as the camera took it, without turning it the way that it
+    /// says.
+    pub fn unturned(self: &Arc<Self>) -> Arc<Self> {
+        if !self.is_turned() {
+            return self.clone();
+        }
+        let turned = || {
+            let pixels = self.full.data().to_vec();
+            let mut picture: DynamicImage =
+                RgbaImage::from_raw(self.full.width(), self.full.height(), pixels)?.into();
+            picture.apply_orientation(self.back);
+            let size = IntSize::from_wh(picture.width(), picture.height())?;
+            Some(Self::of(Pixmap::from_vec(picture.into_rgba8().into_raw(), size)?).into())
+        };
+        self.unturned.get_or_init(|| turned().unwrap_or_else(|| self.clone())).clone()
     }
 
     /// The size, and the pixels as RGBA that is not multiplied by the alpha.
