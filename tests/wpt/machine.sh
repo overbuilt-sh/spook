@@ -1,6 +1,6 @@
 #!/bin/sh
-# Makes a Debian or Ubuntu machine ready for Web Platform Tests, such as with
-# tests/wpt/run.sh. From the repository root; it can run again at any time.
+# Makes a Debian or Ubuntu machine ready for tests/wpt/night.py and
+# tests/wpt/compare.py. From the repository root; it can run again at any time.
 #
 # Drawing tests depend on the fonts, so this gives the machine exactly those of
 # fonts.txt, and REMOVES ALL OTHERS. Use it only on a machine for tests.

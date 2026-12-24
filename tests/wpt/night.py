@@ -23,6 +23,7 @@ import fcntl
 import gzip
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -171,6 +172,15 @@ class Runner:
         return found
 
 
+def results(output):
+    """Status, passed subtests and all subtests of each test. Names can have spaces."""
+    found = {}
+    for line in (output / "results.txt").read_text().splitlines():
+        status, test, passed, total = re.fullmatch(r"(\S+) (.*?)(?: (\d+)/(\d+))?", line).groups()
+        found[test] = (status, int(passed or 0), int(total or 0))
+    return found
+
+
 def read(path):
     return set(path.read_text().splitlines()) if path.exists() else set()
 
@@ -205,7 +215,7 @@ def blame(runner, commits, lost, builds):
     return ranges
 
 
-def save(parts, commit, unreliable):
+def save(parts, commit, unreliable, still):
     logs = []
     for part in parts:
         packed = base64.encodebytes(gzip.compress((part / "passing.txt").read_bytes())).decode()
@@ -214,6 +224,7 @@ def save(parts, commit, unreliable):
     subprocess.run(["sh", HERE / "update.sh", *logs], check=True)
     (HERE / "commit").write_text(commit + "\n")
     (HERE / "unreliable.txt").write_text("".join(f"{test}\n" for test in sorted(unreliable)))
+    (HERE / "lost.txt").write_text("".join(f"{test}\t{cause}\n" for test, cause in sorted(still.items())))
 
 
 def show(title, tests, limit=100):
@@ -229,6 +240,7 @@ def main():
     parser.add_argument("--parts", type=int, default=24)
     parser.add_argument("--builds", type=int, default=12)
     parser.add_argument("--commit", default="HEAD", help="what to test instead of what is checked out")
+    parser.add_argument("--only", nargs="+", default=[], metavar="PATH", help="a few tests, to try all this out")
     parser.add_argument("--lock")
     parser.add_argument("--save", action="store_true")
     options = parser.parse_args()
@@ -245,19 +257,19 @@ def main():
     parts = []
     for part in range(1, options.parts + 1):
         shard = f"{part}/{options.parts}"
-        parts.append(runner.run(head, shard.replace("/", "-of-"), ["--shard", shard]))
+        name = shard.replace("/", "-of-") + "".join(f"-{path.replace('/', '-')}" for path in options.only)
+        parts.append(runner.run(head, name, [*options.only, "--shard", shard]))
         if parts[-1] is None:
             raise SystemExit("the newest commit does not build")
-    results = {}
-    for part in parts:
-        for line in (part / "results.txt").read_text().splitlines():
-            status, test = line.split(" ")[:2]
-            results[test] = status
-    passing = {test for test, status in results.items() if status == "pass"}
+    found = {test: status for part in parts for test, (status, *_) in results(part).items()}
+    passing = {test for test, status in found.items() if status == "pass"}
     before, unreliable = read(HERE / "passing.txt"), read(HERE / "unreliable.txt")
+    # Losses that somebody decided to accept, such as tests that only passed because nothing was drawn.
+    accepted = read(Path(os.environ["WPT_ACCEPTED"])) if "WPT_ACCEPTED" in os.environ else set()
     tested = (time.monotonic() - started) / 60
 
-    lost = (before & results.keys()) - passing
+    given_up = (before & found.keys() & accepted) - passing
+    lost = (before & found.keys()) - passing - accepted
     again = set()
     for attempt in range(1, 4):
         # The whole list each time, so that the runs are alike.
@@ -265,12 +277,16 @@ def main():
     real = lost - again
     ranges = blame(runner, commits, real, options.builds) if real else {}
 
-    share = 100 * len(passing) / max(len(results), 1)
-    print(f"## Web Platform Tests at {head[:8]}: {share:.1f}%, {len(passing)} of {len(results)}\n")
+    share = 100 * len(passing) / max(len(found), 1)
+    print(f"## Web Platform Tests at {head[:8]}: {share:.1f}%, {len(passing)} of {len(found)}\n")
     print(f"Compared with {base[:8]}, {len(commits) - 1} commits before: {len(passing - before)} gained, "
           f"{len(real)} lost, {len(again)} unreliable.")
     minutes = (time.monotonic() - started) / 60
     print(f"{tested:.0f} minutes for all tests, {minutes:.0f} with the search for commits.")
+    # Saved results no longer have what was lost, so that is kept until it passes.
+    still = dict(line.split("\t") for line in read(HERE / "lost.txt"))
+    still = {test: cause for test, cause in still.items() if test in found and test not in passing | again}
+    old = len(still)
     causes = {}
     for test, place in ranges.items():
         causes.setdefault(place, set()).add(test)
@@ -280,14 +296,19 @@ def main():
         else:
             title = f"one of {high - low} commits, {commits[low][:8]}..{commits[high][:8]}"
         show(title, tests)
+        still |= dict.fromkeys(tests, commits[high][:8] if high - low == 1 else f"{commits[low][:8]}..{commits[high][:8]}")
+    if old:
+        print(f"\n{old} lost before still fail: see lost.txt.")
+    if given_up:
+        show("Lost, but accepted", given_up)
     if real - ranges.keys():
         show("Did not pass at the old commit either", real - ranges.keys())
     show("Unreliable", again - unreliable)
-    gone = before - results.keys()
+    gone = {test for test in before - found.keys() if test.startswith(tuple(options.only or [""]))}
     if gone:
         show("No longer there", gone)
     if options.save:
-        save(parts, head, unreliable | again)
+        save(parts, head, unreliable | again, still)
 
 
 if __name__ == "__main__":
