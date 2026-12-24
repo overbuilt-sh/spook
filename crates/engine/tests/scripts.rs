@@ -12,6 +12,12 @@ const TEXT: &str = "text/plain";
 /// Serves canned responses by path, with a header that lets all origins read
 /// those below `/open`. `/echo` returns the request line and the body, and
 /// `/language` the languages that were asked for.
+/// One black pixel.
+const PICTURE: &str = concat!(
+    "BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0",
+    "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+);
+
 fn serve(routes: &'static [(&'static str, &'static str, &'static str)]) -> Url {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -684,10 +690,6 @@ fn deep_trees_are_shown_in_part() {
 #[test]
 fn sandboxes_stay_closed_when_the_address_changes() {
     const SANDBOXED: &str = "text/html\r\nContent-Security-Policy: sandbox allow-scripts";
-    const PICTURE: &str = concat!(
-        "BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0",
-        "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
-    );
     let inner = "<!DOCTYPE html><link id=l rel=stylesheet href=style.css><body><script>
         const attempt = f => { try { return String(f()) } catch (e) { return e.name } };
         onload = async () => {
@@ -722,4 +724,27 @@ fn sandboxes_stay_closed_when_the_address_changes() {
     let closed = "rgb(1, 2, 3)|#a|SecurityError|SecurityError|1|SecurityError";
     assert_eq!([title("/"), title("/sandboxed")], [closed, closed]);
     assert_eq!(title("/plain"), "rgb(1, 2, 3)|#a|1|1|1|255");
+}
+
+#[test]
+fn icons_are_held_to_the_policy_of_the_page() {
+    const STRICT: &str = "text/html\r\nContent-Security-Policy: img-src 'none'";
+    let markup = "<title>x</title><link rel=icon href=/icon>";
+    let routes = [("/", HTML, markup), ("/strict", STRICT, markup), ("/icon", "image/bmp", PICTURE)];
+    let address = serve(Box::leak(Box::new(routes)));
+    let has_icon = |path: &str| {
+        let mut page = Page::new(200.0, 100.0);
+        page.set_wants_icons(true);
+        page.navigate(address.join(path).unwrap());
+        page.wait();
+        for _ in 0..100 {
+            page.poll();
+            if page.icon().is_some() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        false
+    };
+    assert_eq!([has_icon("/"), has_icon("/strict")], [true, false]);
 }
