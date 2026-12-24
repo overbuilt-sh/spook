@@ -217,10 +217,18 @@ fn harness(first: &Page, url: Url, document: &Document) -> Option<String> {
     page.navigate(url);
     let end = Instant::now() + if is_long { LONG } else { NORMAL };
     let mut report = String::new();
+    // Each question wakes the page, which would keep one busy that only waits.
+    let (mut asked, mut in_a_row) = (Instant::now(), 0);
     page.run_until(if is_long { LONG } else { NORMAL }, &mut |page| {
         if page.is_loading() {
             return false;
         }
+        in_a_row = if asked.elapsed() < Duration::from_millis(2) { in_a_row + 1 } else { 0 };
+        if in_a_row > 200 {
+            std::thread::sleep(Duration::from_millis(2));
+            in_a_row = 200;
+        }
+        asked = Instant::now();
         while Instant::now() < end && drive(page, &mut around) {}
         report = page.evaluate("self.__report || ''").unwrap_or_default();
         if report.is_empty() && (page.is_at_rest() || Instant::now() >= end) {
