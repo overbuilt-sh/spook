@@ -170,7 +170,7 @@ fn stops(stops: &[(f32, Color)]) -> Vec<GradientStop> {
 
 impl Picture {
     pub fn of(bitmap: &crate::Bitmap) -> Self {
-        Self(bitmap.full.clone())
+        Self(bitmap.full())
     }
 
     /// Makes a picture from colors that are not multiplied with their alpha.

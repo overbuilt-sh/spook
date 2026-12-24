@@ -66,7 +66,7 @@ impl Loaded {
         Some((Self::Vector(document.into(), root, HashMap::new()), true))
     }
 
-    fn read(response: &Response, is_named_vector: bool) -> Option<(Self, bool)> {
+    fn read(response: Response, is_named_vector: bool) -> Option<(Self, bool)> {
         let is_shared = response.kind != ResponseKind::Opaque;
         if response.status >= 400 {
             return None;
@@ -74,9 +74,9 @@ impl Loaded {
         Self::decode(response, is_named_vector, 0).map(|loaded| (loaded, is_shared))
     }
 
-    fn decode(response: &Response, is_named_vector: bool, depth: usize) -> Option<Self> {
+    fn decode(response: Response, is_named_vector: bool, depth: usize) -> Option<Self> {
         if response.mime_type() != "image/svg+xml" && !is_named_vector {
-            return Some(Self::Bitmap(Bitmap::decode(&response.body)?));
+            return Some(Self::Bitmap(Bitmap::from_file(response.body)?));
         }
         let (text, _) = spook_html::decode_xml(&response.body, response.charset().as_deref());
         let document = spook_html::parse_xml(&text);
@@ -92,7 +92,7 @@ impl Loaded {
             }
             let read = |url: Url| {
                 let is_named_vector = url.path().ends_with(".svg");
-                Self::decode(&spook_net::read_data(&url).ok()?, is_named_vector, depth + 1)
+                Self::decode(spook_net::read_data(&url).ok()?, is_named_vector, depth + 1)
             };
             let url = Url::parse(address).ok().filter(|url| url.scheme() == "data");
             if let Some(picture) = url.and_then(read) {
@@ -129,7 +129,7 @@ impl Image {
     /// Reads a picture from a `data:` address.
     pub fn from_data(address: &str, fonts: &Rc<Fonts>) -> Option<Self> {
         let url = Url::parse(address.trim()).ok().filter(|url| url.scheme() == "data")?;
-        let loaded = Loaded::decode(&spook_net::read_data(&url).ok()?, false, 1)?;
+        let loaded = Loaded::decode(spook_net::read_data(&url).ok()?, false, 1)?;
         Some(loaded.finish(None, url.fragment().unwrap_or(""), fonts))
     }
 
@@ -387,9 +387,9 @@ impl Images {
         let is_named_vector = source.url.path().ends_with(".svg");
         self.loading.extend(self.network.load_and_tell(request, move |result| {
             workers.run(move || {
-                let read = || match source.is_document {
-                    true => Loaded::read_document(&result.ok()?),
-                    false => Loaded::read(&result.ok()?, is_named_vector),
+                let read = || match (result.ok()?, source.is_document) {
+                    (response, true) => Loaded::read_document(&response),
+                    (response, false) => Loaded::read(response, is_named_vector),
                 };
                 // A broken picture must not take the worker down with it.
                 let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or(None);
@@ -454,6 +454,16 @@ impl Images {
             _ => 0,
         };
         self.known.values().map(of).sum()
+    }
+
+    /// Lets go of the pixels until something draws them again, see
+    /// [`Bitmap::forget`].
+    pub fn forget_pixels(&self, keeps_drawn: bool) {
+        for status in self.known.values() {
+            if let Status::Loaded(Image::Bitmap(bitmap), _) = status {
+                bitmap.forget(keeps_drawn);
+            }
+        }
     }
 
     pub fn is_pending(&self) -> bool {
