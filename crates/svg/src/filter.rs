@@ -40,8 +40,15 @@ impl Painter<'_, '_> {
         for part in filters.chunk_by(|a, b| ![a, b].iter().any(|f| matches!(f, Filter::Reference(_)))) {
             groups.push(match part {
                 [Filter::Reference(address)] => {
-                    let (node, element) = self.scene.refer(address, "filter")?;
-                    DisplayItem::PushEffects(self.steps(node, element, area, view).into())
+                    let steps = match self.scene.refer(address, "filter") {
+                        Some((node, element)) => self.steps(node, element, area, view),
+                        None => self.scene.with(address, Some("filter"), |scene, node, element| {
+                            let view =
+                                View { matrix: view.matrix, viewport: view.viewport, styles: scene.styles };
+                            Painter::new(scene).steps(node, element, area, view)
+                        })?,
+                    };
+                    DisplayItem::PushEffects(steps.into())
                 }
                 _ => DisplayItem::PushFilters(part.into()),
             });

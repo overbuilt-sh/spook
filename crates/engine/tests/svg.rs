@@ -1,7 +1,40 @@
-use spook_engine::{MouseCursor, Page};
+use spook_engine::{MouseCursor, Page, Url};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 
 const WIDTH: usize = 200;
 const HEIGHT: usize = 100;
+
+/// A server on a free port that answers each path with a status line, headers
+/// and a body.
+fn serve(routes: &'static [(&'static str, &'static str, &'static str)]) -> Url {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            let mut header = String::new();
+            while reader.read_line(&mut header).unwrap() > 2 {
+                header.clear();
+            }
+            let path = request.split(' ').nth(1).unwrap_or("");
+            let (head, body) = routes
+                .iter()
+                .find(|(route, ..)| *route == path)
+                .map_or(("404 Not Found\r\nContent-Type: text/html", "missing"), |(_, head, body)| {
+                    (head, body)
+                });
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    Url::parse(&format!("http://{address}/")).unwrap()
+}
 
 struct Drawing(Vec<u8>);
 
@@ -149,4 +182,66 @@ fn shapes_in_boxes_are_where_scrolling_puts_them() {
         None,
     );
     assert_eq!(page.evaluate("box.scrollTop = 30; r.getBoundingClientRect().y").unwrap(), "50");
+}
+
+#[test]
+fn text_flows_around_pictures() {
+    let mut page = Page::new(400.0, 400.0);
+    let picture = "data:image/svg+xml,<svg xmlns=%27http://www.w3.org/2000/svg%27 width=%2740%27 height=%2740%27><rect width=%2710%27 height=%2740%27/></svg>";
+    page.load_html(
+        &format!(
+            "<style>body {{ margin: 0 }} div {{ height: 100px }} b {{ float: left; width: 40px; height: 40px }}</style>
+             <div><b style=\"shape-outside: url('{picture}')\"></b><i>a</i></div>
+             <div><b style='shape-outside: linear-gradient(to right, red 50%, transparent 50%)'></b><i>a</i></div>
+             <div style='writing-mode: vertical-lr'>
+             <b style='shape-outside: linear-gradient(to bottom, red 50%, transparent 50%)'></b><i>a</i></div>
+             <script>onload = () => found = [...document.querySelectorAll('i')].map(i => i.getBoundingClientRect())
+                 .map((box, n) => n < 2 ? box.left : box.top - 200)</script>"
+        ),
+        None,
+    );
+    page.wait();
+    assert_eq!(page.evaluate("found.join()").unwrap(), "10,20,20");
+}
+
+#[test]
+fn elements_of_other_svg_documents_can_be_used() {
+    let url = serve(&[
+        (
+            "/",
+            "200 OK\r\nContent-Type: text/html; charset=utf-8",
+            "<!DOCTYPE html><style>body { margin: 0 } svg { display: block } div { width: 40px; height: 20px; background: blue }</style>
+             <svg width=40 height=20><use href='/icons.svg#square'/></svg>
+             <div style='clip-path: url(/icons.svg#left)'></div>
+             <div style='mask-image: url(/icons.svg#right)'></div>
+             <svg width=40 height=20><rect width=40 height=20 fill=blue
+             style='mask: linear-gradient(to right, red 50%, transparent 50%)'/></svg>",
+        ),
+        (
+            "/icons.svg",
+            "200 OK\r\nContent-Type: image/svg+xml",
+            "<svg xmlns='http://www.w3.org/2000/svg'><style>#square { fill: lime }</style>
+             <symbol id='square'><use href='/more.svg#half'/></symbol>
+             <clipPath id='left'><rect width='20' height='20'/></clipPath>
+             <mask id='right'><rect x='20' width='20' height='20' fill='white'/></mask></svg>",
+        ),
+        (
+            "/more.svg",
+            "200 OK\r\nContent-Type: image/svg+xml",
+            "<svg xmlns='http://www.w3.org/2000/svg'><rect id='half' width='20' height='20'/>
+             <use href='/icons.svg#square'/></svg>",
+        ),
+    ]);
+    let mut page = Page::new(200.0, 100.0);
+    page.navigate(url);
+    page.wait();
+    let (lime, blue, white) = ([0, 255, 0], [0, 0, 255], [255; 3]);
+    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    assert!(page.render(&mut pixels, WIDTH as u32, HEIGHT as u32, 1.0));
+    let drawing = Drawing(pixels);
+    let row = |y: usize| [10, 30].map(|x| drawing.at(x, y));
+    assert_eq!(row(10), [lime, white]);
+    assert_eq!(row(30), [blue, white]);
+    assert_eq!(row(50), [white, blue]);
+    assert_eq!(row(70), [blue, white]);
 }

@@ -296,10 +296,15 @@ impl Search<'_, '_> {
                 return;
             }
             "use" => {
-                let Some(shown) = self.scene.instance(node, element, style, view.viewport) else { return };
-                let view = View { styles: &shown.styles, ..view.then(shown.matrix) };
                 let user = used.map_or(node, |(user, _)| user);
-                self.element(shown.node, view, Some((user, shown.size)), depth + 1);
+                let own = self.scene;
+                own.instance(node, element, style, view.viewport, |scene, shown| {
+                    // Known gap: what is from other documents.
+                    if std::ptr::eq(scene.document, own.document) {
+                        let view = View { styles: &shown.styles, ..view.then(shown.matrix) };
+                        self.element(shown.node, view, Some((user, shown.size)), depth + 1);
+                    }
+                });
                 return;
             }
             _ if style.pointer_events == PointerEvents::None => false,

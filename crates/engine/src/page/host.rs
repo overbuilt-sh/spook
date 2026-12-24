@@ -301,7 +301,9 @@ impl Page {
             Found::Bitmap(bitmap) => Image::Bitmap(bitmap.into()),
             Found::Vector(document) => {
                 let root = root_of(&document)?;
-                Image::Vector(Vector::new(*document, root, "", self.fonts.clone(), HashMap::new()).into())
+                Image::Vector(
+                    Vector::new(*document, root, None, "", self.fonts.clone(), HashMap::new()).into(),
+                )
             }
         };
         let size = pixels as f32;

@@ -1,13 +1,16 @@
 //! What SVG elements need from the page around them, and SVG documents that
 //! are pictures.
 
+use crate::backgrounds;
 use crate::images::{Image, source};
 use crate::paint::Pictures;
 use crate::sheets;
+use spook_css::background::Layer;
 use spook_css::{ComputedStyle, StyleEngine, StyleInput, StyleMap, Styles, Viewport};
 use spook_dom::{Attribute, Document, Interaction, NodeId};
 use spook_graphics::DisplayItem;
-use spook_layout::{Natural, Picture, svg_size};
+use spook_layout::{Natural, Picture, Rect, svg_size};
+use spook_net::Url;
 use spook_svg::smil::{Around, Next, Timeline};
 use spook_svg::{Area, Fragment, Host, IDENTITY, Matrix, Scene, Side, fit, invert, multiply, view_box};
 use spook_text::{Fonts, OutlineCommand, TextShaper};
@@ -93,6 +96,25 @@ impl Host for Surroundings<'_> {
             None => {}
         }
     }
+
+    fn draw_layer(&self, layer: &Layer, origin: Area, clip: Area, out: &mut Vec<DisplayItem>) -> bool {
+        let [origin, clip] = [origin, clip].map(|[x, y, width, height]| Rect { x, y, width, height });
+        backgrounds::layer(layer, origin, clip, self.pictures, out);
+        match layer.image {
+            spook_css::image::Image::Url(address) => (self.pictures)(Picture::Address(address)).is_some(),
+            _ => true,
+        }
+    }
+
+    fn external(&self, address: &str, run: &mut dyn FnMut(&Scene, NodeId)) {
+        let (address, fragment) = match address.split_once('#') {
+            Some((address, fragment)) => (address, Some(fragment)),
+            None => (address, None),
+        };
+        if let Some(Image::Vector(vector)) = (self.pictures)(Picture::Document(address.trim())) {
+            vector.lend(fragment, self.pictures, run);
+        }
+    }
 }
 
 /// An SVG document that is shown as a picture. It has no scripts, and nothing
@@ -100,6 +122,9 @@ impl Host for Surroundings<'_> {
 pub struct Vector {
     document: RefCell<Document>,
     root: NodeId,
+    url: Option<Url>,
+    /// Whether another document draws some of it right now.
+    is_lent: Cell<bool>,
     /// What moves in it, if anything does, and when it started.
     timeline: Option<(RefCell<Timeline>, Instant)>,
     /// Whether it is in the last frame.
@@ -124,6 +149,7 @@ impl Vector {
     pub fn new(
         mut document: Document,
         root: NodeId,
+        url: Option<Url>,
         fragment: &str,
         fonts: Rc<Fonts>,
         pictures: HashMap<String, Image>,
@@ -150,6 +176,8 @@ impl Vector {
         let new = Self {
             document: document.into(),
             root,
+            url,
+            is_lent: Cell::new(false),
             timeline,
             is_shown,
             engine,
@@ -219,15 +247,43 @@ impl Vector {
     }
 
     /// Calls `run` with what is needed to draw it with some of the styles.
-    fn with_scene<T>(&self, styled: &Styled, run: impl FnOnce(&Scene) -> T) -> T {
+    /// `outer` finds what it refers to, if it may do that.
+    fn with_scene<T>(&self, styled: &Styled, outer: Option<Pictures>, run: impl FnOnce(&Scene) -> T) -> T {
         let document = &*self.document.borrow();
         let Styled { styles, instances, .. } = styled;
+        let resolve = |address: &str| self.url.as_ref()?.join(address.trim()).ok();
         let pictures = |picture: Picture| match picture {
-            Picture::Element(node) => self.pictures.get(source(document.element(node)?)?).cloned(),
-            Picture::Address(_) | Picture::Shared(_) => None,
+            Picture::Element(node) => {
+                let address = source(document.element(node)?)?;
+                let own = self.pictures.get(address).cloned();
+                own.or_else(|| outer?(Picture::Address(resolve(address)?.as_str())))
+            }
+            Picture::Address(address) => outer?(Picture::Address(resolve(address)?.as_str())),
+            Picture::Shared(address) => outer?(Picture::Shared(resolve(address)?.as_str())),
+            Picture::Document(address) => outer?(Picture::Document(resolve(address)?.as_str())),
         };
         let host = Surroundings { document, styles, instances, fonts: &self.fonts, pictures: &pictures };
         run(&Scene::new(document, styles.map(), &self.fonts, &host))
+    }
+
+    /// Calls `run` with an element for another document, or with the root.
+    fn lend(&self, fragment: Option<&str>, outer: Pictures, run: &mut dyn FnMut(&Scene, NodeId)) {
+        // Two documents can refer to each other.
+        if self.is_lent.replace(true) {
+            return;
+        }
+        self.is_shown.set(true);
+        let index = self.style([300.0, 150.0]);
+        self.with_scene(&self.styled.borrow()[index], Some(outer), |scene| {
+            let node = match fragment {
+                Some(id) => scene.target(&format!("#{id}")),
+                None => Some(self.root),
+            };
+            if let Some(node) = node {
+                run(scene, node);
+            }
+        });
+        self.is_lent.set(false);
     }
 
     pub fn natural_size(&self) -> Natural {
@@ -314,7 +370,7 @@ impl Vector {
         let inner = inner.unwrap_or(IDENTITY);
         let style = styles.get(&self.root);
         let filters = style.and_then(|style| style.filters.as_ref());
-        let pushed = self.with_scene(&all[index], |scene| {
+        let pushed = self.with_scene(&all[index], None, |scene| {
             let pushed = filters.map_or(0, |filters| spook_svg::push_filters(scene, filters, rect, out));
             spook_svg::draw(scene, self.root, [0.0, 0.0, across, down], [outer, inner], out);
             pushed
@@ -354,7 +410,7 @@ impl Around for Vector {
         let all = self.styled.borrow();
         let Some(styled) = all.last() else { return Vec::new() };
         let area = [0.0, 0.0, styled.size[0], styled.size[1]];
-        self.with_scene(styled, |scene| {
+        self.with_scene(styled, None, |scene| {
             scene.placed(node, area).map(|placed| scene.outline(node, placed.view)).unwrap_or_default()
         })
     }

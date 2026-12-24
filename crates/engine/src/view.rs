@@ -853,13 +853,20 @@ impl View {
     ) -> T {
         let base = loader::base(document, self.root, self.url.borrow().as_ref());
         let mut images = self.images.borrow_mut();
-        let pictures = Pictures::new(document, &mut images, |images, address, element, is_shared| {
+        let pictures = Pictures::new(document, &mut images, |images, picture, element| {
+            let (address, is_shared, is_document) = match picture {
+                Picture::Address(address) => (address, false, false),
+                Picture::Shared(address) => (address, true, false),
+                Picture::Document(address) => (address, true, true),
+                Picture::Element(_) => return None,
+            };
             let url = loader::resolve(base.as_ref(), address)?;
             let mut source =
                 element.map_or_else(|| url.clone().into(), |e| PictureSource::of(e, url.clone()));
             if is_shared {
                 source.cors = Some(Default::default());
             }
+            source.is_document = is_document;
             match images.get(&source) {
                 Status::Loaded(image, _) => Some(image),
                 _ => None,

@@ -53,6 +53,8 @@ pub enum Picture<'a> {
     /// The same if it changes where things are, which tells the page what is in
     /// it: <https://drafts.csswg.org/css-shapes/#valdef-shape-outside-image>
     Shared(&'a str),
+    /// A document with elements that others refer to.
+    Document(&'a str),
 }
 
 /// The natural size of a picture, if it has loaded.

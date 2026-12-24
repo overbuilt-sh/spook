@@ -39,7 +39,7 @@ fn run(css: &str, body: &str) -> (Document, LayoutTree) {
     // Every image is 40 by 20.
     let picture = |picture: Picture| match picture {
         Picture::Element(n) => doc.element(n).filter(|e| e.name == "img").map(|_| Natural::exact(40.0, 20.0)),
-        Picture::Address(_) | Picture::Shared(_) => Some(Natural::exact(40.0, 20.0)),
+        _ => Some(Natural::exact(40.0, 20.0)),
     };
     // What is in an `<svg>` has half its size, and is ten pixels into it.
     let foreign =
@@ -468,12 +468,9 @@ fn text_flows_around_shapes() {
     // It cannot reach out of the float.
     assert_eq!(places("shape-outside:inset(-50px)"), [80.0, 80.0, 80.0, 80.0, 0.0]);
     let triangle = places("shape-outside:polygon(0 0, 80px 80px, 0 80px)");
-    for (place, expected) in triangle.iter().zip([20.0, 40.0, 60.0, 80.0, 0.0]) {
-        assert!((place - expected).abs() < 0.1, "{triangle:?}");
-    }
-    let circle = places("shape-outside:circle()");
-    assert!((circle[1] - 80.0).abs() < 0.1 && (circle[0] - 74.6).abs() < 0.2, "{circle:?}");
-    assert_eq!(circle[4], 0.0);
+    assert_eq!(triangle, [20.0, 40.0, 60.0, 80.0, 0.0]);
+    // Ends are on whole pixels.
+    assert_eq!(places("shape-outside:circle()"), [75.0, 80.0, 80.0, 75.0, 0.0]);
 }
 
 #[test]

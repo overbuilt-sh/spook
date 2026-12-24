@@ -3,6 +3,7 @@
 use crate::fragment::percent_decode;
 use crate::matrix::{IDENTITY, Matrix, multiply, scaling, translation};
 use crate::measure::Area;
+use spook_css::background::Layer;
 use spook_css::svg::{SvgProperty, leading_number, numbers};
 use spook_css::{ComputedStyle, StyleMap};
 use spook_dom::{Attribute, Document, Element, Namespace, NodeId};
@@ -22,6 +23,14 @@ pub trait Host {
     fn picture_size(&self, node: NodeId) -> Option<[f32; 2]>;
 
     fn draw_picture(&self, node: NodeId, area: Area, out: &mut Vec<DisplayItem>);
+
+    /// Draws one layer of a mask, which is placed in `origin` and fills `clip`.
+    /// Returns whether its picture is there.
+    fn draw_layer(&self, layer: &Layer, origin: Area, clip: Area, out: &mut Vec<DisplayItem>) -> bool;
+
+    /// Calls `run` with an element of another document, once that has loaded.
+    /// Without a fragment in the address, it is the root element.
+    fn external(&self, address: &str, run: &mut dyn FnMut(&Scene, NodeId));
 }
 
 pub struct Scene<'a> {
@@ -99,6 +108,30 @@ impl<'a> Scene<'a> {
     pub fn refer(&self, address: &str, name: &str) -> Option<(NodeId, &'a Element)> {
         let node = self.target(address)?;
         Some((node, self.svg(node).filter(|element| element.name == name)?))
+    }
+
+    /// Calls `run` with the element that an address refers to, which can be in
+    /// another document. With a name, only elements that have it count.
+    pub fn with<T>(
+        &self,
+        address: &str,
+        name: Option<&str>,
+        run: impl FnOnce(&Scene, NodeId, &Element) -> T,
+    ) -> Option<T> {
+        let mut run = Some(run);
+        let mut result = None;
+        let mut found = |scene: &Scene, node: NodeId| {
+            if let Some(element) = scene.svg(node).filter(|e| name.is_none_or(|name| e.name == name))
+                && let Some(run) = run.take()
+            {
+                result = Some(run(scene, node, element));
+            }
+        };
+        match address.trim().starts_with('#') {
+            true => found(self, self.target(address)?),
+            false => self.host.external(address, &mut found),
+        }
+        result
     }
 
     /// An element, if it is from SVG.

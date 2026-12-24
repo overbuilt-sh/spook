@@ -106,9 +106,10 @@ pub fn shape_outline(
 /// has no effect.
 pub fn of_shape(scene: &Scene, clip: &ClipPath<LengthPercentage>, node: NodeId, view: View) -> Option<Clip> {
     if let Some(address) = &clip.url {
-        let (clip, element) = scene.refer(address, "clipPath")?;
         let area = || scene.bounds(node, view, false).unwrap_or_default();
-        return Some(of_element(scene, clip, element, &area, view.viewport, &mut Vec::new()));
+        return scene.with(address, Some("clipPath"), |scene, clip, element| {
+            of_element(scene, clip, element, &area, view.viewport, &mut Vec::new())
+        });
     }
     let area = match clip.area {
         ShapeBox::Content | ShapeBox::Padding => scene.bounds(node, view, false),
@@ -122,9 +123,10 @@ pub fn of_shape(scene: &Scene, clip: &ClipPath<LengthPercentage>, node: NodeId, 
 /// The clip that a `<clipPath>` element is for something that is not from SVG,
 /// around whose box coordinates start. `None` if there is no such element.
 pub fn clip_element(scene: &Scene, address: &str, [x, y, width, height]: Area) -> Option<Clip> {
-    let (node, element) = scene.refer(address, "clipPath")?;
     let area = || [0.0, 0.0, width, height];
-    let mut clip = of_element(scene, node, element, &area, [width, height], &mut Vec::new());
+    let mut clip = scene.with(address, Some("clipPath"), |scene, node, element| {
+        of_element(scene, node, element, &area, [width, height], &mut Vec::new())
+    })?;
     clip.transform(translation(x, y));
     Some(clip)
 }
@@ -188,13 +190,14 @@ fn add(
     };
     match element.name.as_str() {
         "use" => {
-            let Some(shown) = scene.instance(node, element, style, view.viewport) else { return };
-            // Only shapes and text count, and not groups of them.
-            let name = scene.svg(shown.node).map(|element| element.name.as_str());
-            if name.is_some_and(|name| name == "text" || shapes::is_shape(name)) {
-                let view = View { styles: &shown.styles, ..view.then(shown.matrix) };
-                add(scene, shown.node, view, clip.as_ref(), open, parts);
-            }
+            scene.instance(node, element, style, view.viewport, |scene, shown| {
+                // Only shapes and text count, and not groups of them.
+                let name = scene.svg(shown.node).map(|element| element.name.as_str());
+                if name.is_some_and(|name| name == "text" || shapes::is_shape(name)) {
+                    let view = View { styles: &shown.styles, ..view.then(shown.matrix) };
+                    add(scene, shown.node, view, clip.as_ref(), open, parts);
+                }
+            });
         }
         _ if !style.visible => {}
         "text" => {
@@ -220,9 +223,10 @@ fn own_clip(
     let own = style.clip_path.as_ref()?;
     let mut clip = match &own.url {
         Some(address) => {
-            let (clip, element) = scene.refer(address, "clipPath")?;
             let area = || scene.bounds(node, view, false).unwrap_or_default();
-            of_element(scene, clip, element, &area, view.viewport, open)
+            scene.with(address, Some("clipPath"), |scene, clip, element| {
+                of_element(scene, clip, element, &area, view.viewport, open)
+            })?
         }
         None => of_shape(scene, own, node, view)?,
     };
@@ -253,19 +257,37 @@ pub fn mask_element(
     [x, y, width, height]: Area,
     out: &mut Vec<DisplayItem>,
 ) -> Option<bool> {
-    let (node, _) = scene.refer(address, "mask")?;
-    let mut painter = Painter::new(scene);
     let matrix = translation(x, y);
-    let brightness = painter
-        .within(node, |painter| painter.mask(node, [0.0, 0.0, width, height], [width, height], matrix));
-    out.append(&mut painter.out);
-    brightness
+    scene
+        .with(address, Some("mask"), |scene, node, _| {
+            Painter::new(scene).mask_layer(node, [0.0, 0.0, width, height], [width, height], matrix)
+        })?
+        .map(|(mut items, brightness)| {
+            out.append(&mut items);
+            brightness
+        })
 }
 
 impl Painter<'_, '_> {
+    /// What a `<mask>` element looks like for something in `area`, and whether
+    /// its brightness counts. `None` if it would be part of itself.
+    pub fn mask_layer(
+        &mut self,
+        node: NodeId,
+        area: Area,
+        viewport: [f32; 2],
+        matrix: Matrix,
+    ) -> Option<(Vec<DisplayItem>, bool)> {
+        self.within(node, |painter| {
+            let mut brightness = false;
+            let items = painter.apart(|painter| brightness = painter.mask(node, area, viewport, matrix));
+            (items, brightness)
+        })
+    }
+
     /// Draws a `<mask>` element for something in `area`, and returns whether
     /// its brightness counts.
-    pub fn mask(&mut self, node: NodeId, area: Area, viewport: [f32; 2], matrix: Matrix) -> bool {
+    fn mask(&mut self, node: NodeId, area: Area, viewport: [f32; 2], matrix: Matrix) -> bool {
         let scene = self.scene;
         let (Some(element), Some(style)) = (scene.svg(node), scene.styles.get(&node)) else { return false };
         let boxed = by_box(element, "maskUnits", true);

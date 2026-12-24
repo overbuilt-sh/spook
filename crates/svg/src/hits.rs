@@ -75,11 +75,12 @@ fn element(
             children(scene, node, view, point, depth)
         }
         "use" => {
-            let shown = scene.instance(node, element, style, view.viewport)?;
-            let point = clip::into(shown.matrix, point)?;
-            let view = View { styles: &shown.styles, ..view.then(shown.matrix) };
-            // What it stands for is not part of the document.
-            self::element(scene, shown.node, view, point, Some(shown.size), depth + 1).map(|_| node)
+            scene.instance(node, element, style, view.viewport, |scene, shown| {
+                let point = clip::into(shown.matrix, point)?;
+                let view = View { styles: &shown.styles, ..view.then(shown.matrix) };
+                // What it stands for is not part of the document.
+                self::element(scene, shown.node, view, point, Some(shown.size), depth + 1).map(|_| node)
+            })?
         }
         "text" => {
             let layout = scene.text_layout(node, view)?;

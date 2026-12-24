@@ -3,8 +3,7 @@
 //! References: <https://svgwg.org/svg2-draft/>,
 //! <https://drafts.fxtf.org/css-masking/>
 //!
-//! Known gaps: elements in other documents that `<use>` and
-//! the like refer to, and `shape-rendering`.
+//! Known gap: `shape-rendering`.
 
 mod clip;
 mod filter;

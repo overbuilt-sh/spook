@@ -40,6 +40,21 @@ enum Loaded {
 const MAX_DEPTH: usize = 8;
 
 impl Loaded {
+    /// Reads a document that others refer to elements of.
+    fn read_document(response: &Response) -> Option<(Self, bool)> {
+        if response.status >= 400 || response.kind == ResponseKind::Opaque {
+            return None;
+        }
+        let document = if response.mime_type() == "text/html" {
+            let encoding = spook_html::encoding(&response.body, response.charset().as_deref());
+            spook_html::parse(&spook_encoding::decode(&response.body, encoding.unwrap_or_default()))
+        } else {
+            let (text, _) = spook_html::decode_xml(&response.body, response.charset().as_deref());
+            spook_html::parse_xml(&text)
+        };
+        let root = document.children(document.root()).find(|n| document.element(*n).is_some())?;
+        Some((Self::Vector(document.into(), root, HashMap::new()), true))
+    }
     fn read(response: &Response, is_named_vector: bool) -> Option<(Self, bool)> {
         let is_shared = response.kind != ResponseKind::Opaque;
         if response.status >= 400 {
@@ -76,17 +91,24 @@ impl Loaded {
         Some(Self::Vector(document.into(), root, inner))
     }
 
-    fn finish(self, fragment: &str, fonts: &Rc<Fonts>) -> Image {
+    fn finish(self, url: Option<&Url>, fragment: &str, fonts: &Rc<Fonts>) -> Image {
         match self {
             Self::Bitmap(bitmap) => Image::Bitmap(bitmap.into()),
             Self::Vector(document, root, inner) => {
                 let inner = inner.into_iter().map(|(address, picture)| {
                     let fragment = address.split_once('#').map_or("", |(_, fragment)| fragment);
-                    let picture = picture.finish(fragment, fonts);
+                    let picture = picture.finish(None, fragment, fonts);
                     (address, picture)
                 });
                 let inner = inner.collect();
-                Image::Vector(Rc::new(Vector::new(*document, root, fragment, fonts.clone(), inner)))
+                Image::Vector(Rc::new(Vector::new(
+                    *document,
+                    root,
+                    url.cloned(),
+                    fragment,
+                    fonts.clone(),
+                    inner,
+                )))
             }
         }
     }
@@ -133,14 +155,14 @@ pub struct Pictures<'a> {
 }
 
 /// Looks up an address, maybe of an element, and starts to load it if it is
-/// new. With `true`, only those that the page may know everything about are found.
-type Lookup<'a> = Box<dyn Fn(&mut Images, &str, Option<&Element>, bool) -> Option<Image> + 'a>;
+/// new.
+type Lookup<'a> = Box<dyn Fn(&mut Images, Picture, Option<&Element>) -> Option<Image> + 'a>;
 
 impl<'a> Pictures<'a> {
     pub fn new(
         document: &'a Document,
         images: &'a mut Images,
-        request: impl Fn(&mut Images, &str, Option<&Element>, bool) -> Option<Image> + 'a,
+        request: impl Fn(&mut Images, Picture, Option<&Element>) -> Option<Image> + 'a,
     ) -> Self {
         Self {
             document,
@@ -152,19 +174,18 @@ impl<'a> Pictures<'a> {
 
     /// The picture, if it has loaded.
     pub fn get(&self, picture: Picture) -> Option<Image> {
-        let load =
-            |address: &str, element| (self.request)(&mut self.images.borrow_mut(), address, element, false);
+        let load = |picture, element| (self.request)(&mut self.images.borrow_mut(), picture, element);
         match picture {
             Picture::Element(node) => {
                 let element = self.document.element(node)?;
-                load(source(element)?, Some(element))
+                load(Picture::Address(source(element)?), Some(element))
             }
-            Picture::Shared(address) => (self.request)(&mut self.images.borrow_mut(), address, None, true),
+            Picture::Shared(_) | Picture::Document(_) => load(picture, None),
             Picture::Address(address) => {
                 if let Some(image) = self.addresses.borrow().get(address) {
                     return image.clone();
                 }
-                let image = load(address, None);
+                let image = load(picture, None);
                 self.addresses.borrow_mut().insert(address.into(), image.clone());
                 image
             }
@@ -292,7 +313,10 @@ impl Images {
         let is_named_vector = source.url.path().ends_with(".svg");
         self.loading.extend(self.network.load_and_tell(request, move |result| {
             workers.run(move || {
-                let read = || Loaded::read(&result.ok()?, is_named_vector);
+                let read = || match source.is_document {
+                    true => Loaded::read_document(&result.ok()?),
+                    false => Loaded::read(&result.ok()?, is_named_vector),
+                };
                 // A broken picture must not take the worker down with it.
                 let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or(None);
                 if sender.send((source, image)).is_ok() {
@@ -345,7 +369,7 @@ impl Images {
             self.pending -= 1;
             self.generation += u64::from(image.is_some());
             let status = image.map_or(Status::Failed, |(image, is_shared)| {
-                let image = image.finish(source.url.fragment().unwrap_or(""), &self.fonts);
+                let image = image.finish(Some(&source.url), source.url.fragment().unwrap_or(""), &self.fonts);
                 if let Image::Vector(vector) = &image
                     && vector.is_animated()
                 {

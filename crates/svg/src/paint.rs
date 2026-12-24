@@ -6,7 +6,7 @@ use crate::measure::{Area, Track};
 use crate::path::rounded;
 use crate::scene::{Scene, View, Viewport, diagonal, fit, href, is_wanted};
 use crate::shapes;
-use spook_css::background::MaskMode;
+use spook_css::background::{BoxArea, Layer, MaskMode};
 use spook_css::filter::BlendMode;
 use spook_css::image::Image;
 use spook_css::svg::{SvgColor, SvgProperty as P, SvgValue};
@@ -71,19 +71,27 @@ pub struct Instance {
 }
 
 impl<'a> Scene<'a> {
-    pub fn instance(
+    /// Calls `run` with what a `<use>` element shows, and the document that it
+    /// is from.
+    pub fn instance<T>(
         &self,
         node: NodeId,
         element: &Element,
         style: &Rc<ComputedStyle>,
         viewport: [f32; 2],
-    ) -> Option<Instance> {
-        let target = self.target(href(element)?)?;
-        self.svg(target)?;
-        let [x, y, ..] = shapes::area(style, viewport, [0.0; 2]);
-        let size = [style.width.resolve(viewport[0]), style.height.resolve(viewport[1])];
-        let styles = self.host.instance(node, target, style);
-        Some(Instance { node: target, styles, matrix: translation(x, y), size })
+        run: impl FnOnce(&Scene, Instance) -> T,
+    ) -> Option<T> {
+        let address = href(element)?;
+        // <https://svgwg.org/svg2-draft/struct.html#UseElementHrefAttribute>
+        if address.trim_ascii_start().get(..5).is_some_and(|start| start.eq_ignore_ascii_case("data:")) {
+            return None;
+        }
+        self.with(address, None, |scene, target, _| {
+            let [x, y, ..] = shapes::area(style, viewport, [0.0; 2]);
+            let size = [style.width.resolve(viewport[0]), style.height.resolve(viewport[1])];
+            let styles = scene.host.instance(node, target, style);
+            run(scene, Instance { node: target, styles, matrix: translation(x, y), size })
+        })
     }
 
     /// The transform of an element. `None` if there is none.
@@ -232,22 +240,42 @@ impl<'a, 's> Painter<'a, 's> {
         }
         if let Some(mask) = style.mask.as_ref().filter(|mask| mask.is_visible()) {
             let mut layers = Vec::new();
-            for (index, image) in mask.images.iter().enumerate() {
-                let Image::Url(address) = image else { continue };
-                let Some((mask_node, _)) = self.scene.refer(address, "mask") else { continue };
+            for layer in (0..mask.images.len()).filter_map(|index| mask.layer(index)) {
+                let address = match layer.image {
+                    Image::None => continue,
+                    Image::Url(address) if address.contains('#') => Some(address),
+                    _ => None,
+                };
                 let area = self.scene.bounds(node, *view, false)?;
-                let mode = mask.modes[index % mask.modes.len()];
-                let composite = mask.composites[index % mask.composites.len()];
-                let drawn = self.within(mask_node, |painter| {
-                    let mut brightness = false;
-                    let items = painter.apart(|painter| {
-                        brightness = painter.mask(mask_node, area, view.viewport, view.matrix);
-                    });
-                    (items, brightness)
-                });
-                let Some((items, brightness)) = drawn else { continue };
-                let luminance = mode == MaskMode::Luminance || brightness && mode == MaskMode::MatchSource;
-                layers.push(MaskLayer { items, luminance, composite });
+                let mut luminance = layer.mode == MaskMode::Luminance;
+                let own = address.and_then(|address| self.scene.refer(address, "mask"));
+                let element = match (own, address) {
+                    (Some((mask, _)), _) => match self.mask_layer(mask, area, view.viewport, view.matrix) {
+                        Some(element) => Some(element),
+                        None => continue,
+                    },
+                    (None, Some(address)) if address.starts_with('#') => continue,
+                    (None, Some(address)) => {
+                        let (viewport, matrix) = (view.viewport, view.matrix);
+                        let drawn = self.scene.with(address, Some("mask"), |scene, mask, _| {
+                            Painter::new(scene).mask_layer(mask, area, viewport, matrix)
+                        });
+                        drawn.flatten()
+                    }
+                    (None, None) => None,
+                };
+                let items = match element {
+                    Some((items, brightness)) => {
+                        luminance |= brightness && layer.mode == MaskMode::MatchSource;
+                        items
+                    }
+                    None => match self.picture_layer(&layer, node, *view) {
+                        // Nothing would be left without the only one.
+                        (_, false) if mask.images.len() == 1 => continue,
+                        (items, _) => items,
+                    },
+                };
+                layers.push(MaskLayer { items, luminance, composite: layer.composite });
             }
             if !layers.is_empty() {
                 self.out.push(DisplayItem::PushMask(layers.into()));
@@ -271,6 +299,22 @@ impl<'a, 's> Painter<'a, 's> {
             self.filters(filters, area, *view);
         }
         Some(pushes(self))
+    }
+
+    /// A layer of a mask that is a picture.
+    fn picture_layer(&self, layer: &Layer, node: NodeId, view: View) -> (Vec<DisplayItem>, bool) {
+        let bounds = |strokes: bool| self.scene.bounds(node, view, strokes).unwrap_or_default();
+        let area = |area: BoxArea| match area {
+            BoxArea::Border | BoxArea::Stroke => bounds(true),
+            BoxArea::Padding | BoxArea::Content | BoxArea::Fill => bounds(false),
+            BoxArea::View => [0.0, 0.0, view.viewport[0], view.viewport[1]],
+            // Larger than anything that shows.
+            BoxArea::All | BoxArea::Text => [-1e5, -1e5, 2e5, 2e5],
+        };
+        let mut items = vec![DisplayItem::PushTransform(view.matrix)];
+        let is_there = self.scene.host.draw_layer(layer, area(layer.origin), area(layer.clip), &mut items);
+        items.push(DisplayItem::Pop);
+        (items, is_there)
     }
 
     fn content(
@@ -297,10 +341,19 @@ impl<'a, 's> Painter<'a, 's> {
                 });
             }
             "use" => {
-                let Some(shown) = self.scene.instance(node, element, style, view.viewport) else { return };
-                self.within(shown.node, |painter| {
+                let own = self.scene;
+                own.instance(node, element, style, view.viewport, |scene, shown| {
                     let view = View { styles: &shown.styles, ..view.then(shown.matrix) };
+                    if std::ptr::eq(scene.document, own.document) {
+                        self.within(shown.node, |painter| {
+                            painter.element(shown.node, view, paints, Some(shown.size));
+                        });
+                        return;
+                    }
+                    let mut painter = Painter { left: self.left, depth: self.depth, ..Painter::new(scene) };
                     painter.element(shown.node, view, paints, Some(shown.size));
+                    self.left = painter.left;
+                    self.out.append(&mut painter.out);
                 });
             }
             "image" if style.visible => self.image(node, element, style, view),
@@ -603,6 +656,33 @@ impl Scene<'_> {
         self.bounds_of(node, view, strokes, None, 0)
     }
 
+    /// The same for an element inside of one that is this deep, in the units
+    /// of that one.
+    fn child_bounds(
+        &self,
+        node: NodeId,
+        view: View,
+        strokes: bool,
+        used: Option<[Option<f32>; 2]>,
+        depth: usize,
+    ) -> Option<Area> {
+        let style = view.styles.get(&node)?;
+        let name = &self.svg(node)?.name;
+        if !is_drawn(name) && !(name == "symbol" && used.is_some()) {
+            return None;
+        }
+        let area = self.bounds_of(node, view, strokes, used, depth + 1)?;
+        // Those that are not drawn do not count.
+        let is_flat = area[2] <= 0.0 || area[3] <= 0.0;
+        if is_flat && matches!(name.as_str(), "rect" | "circle" | "ellipse" | "image" | "foreignObject") {
+            return None;
+        }
+        Some(match self.transform(node, style, view) {
+            Some(own) => crate::measure::transform_area(own, area),
+            None => area,
+        })
+    }
+
     fn bounds_of(
         &self,
         node: NodeId,
@@ -617,21 +697,7 @@ impl Scene<'_> {
             return None;
         }
         let of_child = |child: NodeId, view: View, used: Option<[Option<f32>; 2]>| {
-            let style = view.styles.get(&child)?;
-            let name = &self.svg(child)?.name;
-            if !is_drawn(name) && !(name == "symbol" && used.is_some()) {
-                return None;
-            }
-            let area = self.bounds_of(child, view, strokes, used, depth + 1)?;
-            // Those that are not drawn do not count.
-            let is_flat = area[2] <= 0.0 || area[3] <= 0.0;
-            if is_flat && matches!(name.as_str(), "rect" | "circle" | "ellipse" | "image" | "foreignObject") {
-                return None;
-            }
-            Some(match self.transform(child, style, view) {
-                Some(own) => crate::measure::transform_area(own, area),
-                None => area,
-            })
+            self.child_bounds(child, view, strokes, used, depth)
         };
         let of_children = |view: View| {
             let children = self.document.children(node);
@@ -651,10 +717,11 @@ impl Scene<'_> {
                 if depth > MAX_OPEN {
                     return None;
                 }
-                let shown = self.instance(node, element, style, view.viewport)?;
-                let inner = View { styles: &shown.styles, ..view };
-                let area = of_child(shown.node, inner, Some(shown.size))?;
-                Some(crate::measure::transform_area(shown.matrix, area))
+                self.instance(node, element, style, view.viewport, |scene, shown| {
+                    let inner = View { styles: &shown.styles, ..view };
+                    let area = scene.child_bounds(shown.node, inner, strokes, Some(shown.size), depth)?;
+                    Some(crate::measure::transform_area(shown.matrix, area))
+                })?
             }
             "image" => {
                 let natural = self.host.picture_size(node).unwrap_or_default();

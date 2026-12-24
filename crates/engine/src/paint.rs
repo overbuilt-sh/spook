@@ -711,20 +711,20 @@ impl<'a> Painter<'a, '_> {
             .map(|layer| {
                 let mut items = Vec::new();
                 let origin = areas.rect(layer.origin);
-                let local = match layer.image {
-                    image::Image::Url(address) if address.starts_with('#') => Some(address),
+                let address = match layer.image {
+                    image::Image::Url(address) if address.contains('#') => Some(address),
                     _ => None,
                 };
                 let mut luminance = layer.mode == MaskMode::Luminance;
-                if let Some(address) = local {
-                    let brightness = spook_svg::mask_element(self.scene, address, sides(origin), &mut items);
-                    let brightness = brightness.unwrap_or_else(|| {
-                        // One that is missing has no effect.
-                        let (rect, radii) = (sides(EVERYTHING), Radii::default());
-                        items.push(DisplayItem::Rect { rect, radii, color: Color::BLACK });
-                        false
-                    });
+                let brightness = address.and_then(|address| {
+                    spook_svg::mask_element(self.scene, address, sides(origin), &mut items)
+                });
+                if let Some(brightness) = brightness {
                     luminance |= brightness && layer.mode == MaskMode::MatchSource;
+                } else if address.is_some_and(|address| address.starts_with('#')) {
+                    // One that is missing has no effect.
+                    let (rect, radii) = (sides(EVERYTHING), Radii::default());
+                    items.push(DisplayItem::Rect { rect, radii, color: Color::BLACK });
                 } else {
                     let radii = areas.radii(layer.clip);
                     let clip = areas.rect(layer.clip);

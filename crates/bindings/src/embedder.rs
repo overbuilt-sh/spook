@@ -102,6 +102,8 @@ pub struct PictureSource {
     pub is_from_set: bool,
     /// Whether it is not an element that asks, but its style.
     pub is_from_style: bool,
+    /// Whether it is not shown, but has elements that others refer to.
+    pub is_document: bool,
 }
 
 /// How to prepare for requests to a server.
@@ -122,6 +124,7 @@ impl From<Url> for PictureSource {
             destination: Destination::Image,
             is_from_set: false,
             is_from_style: true,
+            is_document: false,
         }
     }
 }
@@ -133,6 +136,7 @@ impl PictureSource {
             url,
             is_from_set: false,
             is_from_style: false,
+            is_document: false,
             destination: match element.name.as_str() {
                 "embed" => Destination::Embed,
                 "object" => Destination::Object,
