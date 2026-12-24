@@ -1,0 +1,24 @@
+name: Measure memory
+# Only for the branch it is on, and never merged.
+on:
+  push:
+    branches: [measure/mac-memory]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: macos-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked -p spook-engine --examples
+      - run: mkdir out && OUT="$PWD/out" bash benchmarks/mac/allocators.sh "$PWD/target/release/examples"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: memory
+          path: out
+          retention-days: 7
