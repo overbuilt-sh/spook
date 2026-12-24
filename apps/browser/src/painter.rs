@@ -88,6 +88,8 @@ struct Guess {
     until: u64,
     /// Whether it was drawn like that.
     is_shown: bool,
+    /// The first turn that moved something since then.
+    asked: Option<Instant>,
 }
 
 impl Easel {
@@ -118,7 +120,7 @@ impl Easel {
         let Some(last) = self.turns.back() else { return false };
         if self.guess.is_none() {
             let Some(ahead) = shot.ahead.clone() else { return false };
-            self.guess = Some(Guess { ahead, until: 0, is_shown: true });
+            self.guess = Some(Guess { ahead, until: 0, is_shown: true, asked: None });
         }
         let Some(guess) = &mut self.guess else { return false };
         for Turn { at, what, .. } in self.turns.iter().filter(|turn| turn.id > guess.until) {
@@ -126,7 +128,10 @@ impl Easel {
                 Wheel::Started => guess.ahead.wheel_started(*at),
                 Wheel::Turned(x, y, by) => {
                     let ([x, y], by) = ([x, y].map(|at| at / shot.zoom), by.map(|by| by / shot.zoom));
-                    guess.is_shown &= !guess.ahead.wheel_turned(x, y, by, *at);
+                    if guess.ahead.wheel_turned(x, y, by, *at) {
+                        guess.is_shown = false;
+                        guess.asked.get_or_insert(*at);
+                    }
                 }
             }
         }
@@ -254,7 +259,9 @@ impl Painter {
             // These only fail once nobody is left to tell.
             let _ = self.pages.send(Order::Taken(pane));
         }
+        let mut asked = shot.asked.take();
         if let Some(guess) = &mut easel.guess {
+            asked = asked.or(guess.asked.take().map(|at| (at, "ahead")));
             guess.ahead.apply(&mut shot.scene);
             guess.is_shown = true;
         } else if let Some(ahead) = &mut shot.ahead {
@@ -280,7 +287,7 @@ impl Painter {
             easel.given += 1;
             Vec::new()
         });
-        let (tab, area, asked) = (shot.tab, shot.area, shot.asked.take());
+        let (tab, area) = (shot.tab, shot.area);
         let length = width as usize * height as usize * 4;
         let rasterizer = &mut self.rasterizer;
         // The window only looks at its frames. So those that come back still have
