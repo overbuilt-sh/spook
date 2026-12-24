@@ -65,6 +65,11 @@ const PAUSE: Duration = Duration::from_secs(1);
 const LOOK: Duration = Duration::from_millis(100);
 /// How long scripts wait until what the user did shows.
 const ANSWER: Duration = Duration::from_millis(16);
+/// How long the user does nothing before pages are tidied up, and the time from
+/// one to the next. All pages share a thread, so while a hidden one is tidied up
+/// the others have to wait as well.
+const UNUSED: Duration = Duration::from_secs(10);
+const TIDY_PAUSE: Duration = Duration::from_secs(1);
 /// Pages with deep trees need more than threads usually get.
 const STACK: usize = 256 << 20;
 /// How many files a page can save until the user does something with it again.
@@ -429,6 +434,8 @@ impl Pages {
                 zooms: Default::default(),
                 said: Rc::default(),
                 is_heard: false,
+                used: Instant::now(),
+                tidied: Instant::now(),
             };
             host.run(&inbox);
         };
@@ -540,6 +547,9 @@ struct Host {
     said: Rc<RefCell<HashMap<Whose, Said>>>,
     /// Whether a screen reader wants to know what is in pages.
     is_heard: bool,
+    /// When the user did something last, and when a page was tidied up.
+    used: Instant,
+    tidied: Instant,
 }
 
 struct Tab {
@@ -666,6 +676,7 @@ impl Host {
                 }
             }
             if has_input {
+                self.used = Instant::now();
                 self.answer = self.answer.or_else(|| Some(Instant::now() + ANSWER));
             }
             // What the user did shows before scripts go on.
@@ -696,6 +707,26 @@ impl Host {
             if let Some(round) = round {
                 round.end();
             }
+            self.tidy_up();
+        }
+    }
+
+    /// The page to tidy up next, and when. Hidden ones come first.
+    fn untidy(&self) -> Option<(TabId, Instant)> {
+        let since = (self.used + UNUSED).max(self.tidied + TIDY_PAUSE);
+        let untidy = self.tabs.iter().filter_map(|(id, tab)| Some((*id, tab.page.tidies_at()?.max(since))));
+        untidy.min_by_key(|(id, time)| (*time, self.is_shown(*id)))
+    }
+
+    /// Only one at a time, as the user may be back.
+    fn tidy_up(&mut self) {
+        if let Some((tab, _)) = self.untidy().filter(|(_, time)| *time <= Instant::now()) {
+            self.with(tab, |tab| {
+                tab.page.tidy_up();
+                // Scripts may want to hear what is gone.
+                tab.is_waiting = true;
+            });
+            self.tidied = Instant::now();
         }
     }
 
@@ -1269,7 +1300,8 @@ impl Host {
         let hears =
             self.panes.values().filter_map(|pane| self.tabs.get(&pane.tab?).filter(|tab| tab.is_news)?.hears);
         let looks = self.panes.values().flat_map(|pane| [pane.due, pane.look]).flatten();
-        turns.chain(looks).chain(hears.filter(|_| self.is_heard)).min()
+        let tidies = self.untidy().map(|(_, time)| time);
+        turns.chain(looks).chain(hears.filter(|_| self.is_heard)).chain(tidies).min()
     }
 
     fn give_turns(&mut self) {

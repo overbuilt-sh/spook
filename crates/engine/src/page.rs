@@ -2,6 +2,7 @@ mod asks;
 mod find;
 mod host;
 mod print;
+mod rest;
 mod tabs;
 
 pub use asks::{Asker, NoticeOrder, Permits, SignIn, realm};
@@ -155,6 +156,8 @@ struct Shown {
     /// Where to scroll to as soon as the page is long enough.
     goal: Option<Goal>,
     last_frame: Option<(Instant, Stamp)>,
+    /// How often it was tidied up since scripts made much.
+    tidied: u8,
 }
 
 struct Scripts {
@@ -1588,6 +1591,7 @@ impl Shown {
             started: Instant::now(),
             goal,
             last_frame: None,
+            tidied: 0,
         };
         shown.update();
         shown

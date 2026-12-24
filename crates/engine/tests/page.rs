@@ -2141,3 +2141,33 @@ fn what_scrolling_leads_to_does_not_wait() {
     // Pages that nothing wakes are given up on after a minute.
     assert!(start.elapsed().as_secs() < 40, "{:?}", start.elapsed());
 }
+
+#[test]
+fn pages_are_tidied_up_until_nothing_is_left_to_free() {
+    let mut page = Page::new(100.0, 100.0);
+    page.load_html("<p>text<script>let kept = [1, 2, 3]</script>", None);
+    page.wait();
+    assert!(page.tidies_at().is_some());
+    page.tidy_up();
+    assert_eq!(page.tidies_at(), None);
+    page.set_hidden(true);
+    assert!(page.tidies_at().is_some(), "what is hidden is tidied up twice");
+    page.tidy_up();
+    assert_eq!(page.tidies_at(), None);
+    assert_eq!(page.evaluate("kept.join()").as_deref(), Ok("1,2,3"));
+    page.evaluate("for (let i = 0; i < 100000; i++) [i, { i }]; 1").unwrap();
+    page.wait();
+    assert!(page.tidies_at().is_some(), "there is new garbage");
+}
+
+#[test]
+fn moving_pages_are_not_tidied_up() {
+    let mut page = Page::new(100.0, 100.0);
+    let html = "<style>@keyframes a { to { opacity: 0 } } p { animation: a 1s infinite }</style>
+        <p>text<script>1</script>";
+    page.load_html(html, None);
+    page.run_until(Duration::from_millis(300), &mut |_| false);
+    assert_eq!(page.tidies_at(), None);
+    page.set_hidden(true);
+    assert!(page.tidies_at().is_some(), "nobody sees it move");
+}
