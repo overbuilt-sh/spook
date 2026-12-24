@@ -1294,6 +1294,7 @@ impl Lines<'_> {
         }
         // The first line of a box that is only there to hold others has no height.
         let bottom = if solid { top + height } else { top };
+        let flat = (!solid).then_some(top);
 
         // Everything is placed relative to the block first. Boxes make their
         // children relative to themselves when they close.
@@ -1403,7 +1404,7 @@ impl Lines<'_> {
                     let edge = right_edge(&style, self.width, end);
                     x += edge.inset;
                     if let Some(mut closed) = open.pop() {
-                        let fragment = self.close(&mut closed, x, end);
+                        let fragment = self.close(&mut closed, x, end, flat);
                         open.last_mut().map_or(&mut fragments, |parent| &mut parent.children).push(fragment);
                     }
                     x += edge.margin;
@@ -1411,7 +1412,7 @@ impl Lines<'_> {
             }
         }
         for index in (0..open.len()).rev() {
-            let fragment = self.close(&mut open[index], x, false);
+            let fragment = self.close(&mut open[index], x, false, flat);
             let parent = index.checked_sub(1).map(|parent| &mut open[parent].children);
             parent.unwrap_or(&mut fragments).push(fragment);
         }
@@ -1589,8 +1590,8 @@ impl Lines<'_> {
     }
 
     /// Makes the fragment of an inline box, or of its part on one line, now
-    /// that its end is known.
-    fn close(&self, open: &mut OpenBox, end: f32, last: bool) -> Fragment {
+    /// that its end is known. `flat` is where a line without height is.
+    fn close(&self, open: &mut OpenBox, end: f32, last: bool, flat: Option<f32>) -> Fragment {
         let style = &open.style;
         let is_flipped = self.block.writing.is_flipped();
         let top = style.padding.top.resolve(self.width) + style.border_width.top;
@@ -1606,12 +1607,8 @@ impl Lines<'_> {
                 below += self.layout.text_edge(style, false) - open.metrics.descent;
             }
         }
-        let rect = Rect {
-            x: open.start,
-            y: open.baseline - above,
-            width: (end - open.start).max(0.0),
-            height: above + below,
-        };
+        let (y, height) = flat.map_or((open.baseline - above, above + below), |top| (top, 0.0));
+        let rect = Rect { x: open.start, y, width: (end - open.start).max(0.0), height };
         let mut children = std::mem::take(&mut open.children);
         children.iter_mut().for_each(|child| child.shift([-rect.x, -rect.y]));
         let mut fragment = Fragment {

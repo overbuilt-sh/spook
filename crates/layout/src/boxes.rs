@@ -44,6 +44,8 @@ pub struct BoxNode {
     pub is_centered: bool,
     /// Whether this is text in the place of one letter.
     pub is_combined: bool,
+    /// Whether this block is a piece of the inline box that it splits.
+    pub is_piece: bool,
     pub cache: Cache,
 }
 
@@ -271,8 +273,14 @@ impl BoxNode {
             columns: None,
             is_centered: false,
             is_combined: false,
+            is_piece: false,
             cache: Cache::default(),
         }
+    }
+
+    /// Whether no element asked for this block.
+    pub fn is_anonymous(&self) -> bool {
+        self.is_piece || self.node.is_none() && self.style.display == Display::Block
     }
 }
 
@@ -570,6 +578,7 @@ impl Builder<'_> {
             },
             is_centered: !flex && matches!(source, Source::Element(id) if is_centered(self.document, id)),
             is_combined: false,
+            is_piece: false,
             cache: Cache::default(),
         }
     }
@@ -940,7 +949,7 @@ fn place(node: Rc<BoxNode>, style: &ComputedStyle, (open, rtl): (&OpenBoxes, boo
         display if display.is_table_part() => Item::Part(node),
         _ => {
             items.extend(open.iter().map(|_| Item::Inline(InlineItem::Close { end: false })));
-            items.push(Item::Block(open.iter().rev().fold(node, |node, (_, style)| carry(node, style, rtl))));
+            items.push(Item::Block(open.iter().rev().fold(node, |node, inline| carry(node, inline, rtl))));
             items.extend(open.iter().map(|(node, style)| {
                 Item::Inline(InlineItem::Open { node: *node, style: style.clone(), start: false })
             }));
@@ -972,11 +981,8 @@ fn replacement_text(element: &Element) -> Option<ControlText> {
     (element.name == "img").then_some(ControlText { text, is_placeholder: false })
 }
 
-/// Gives a block the effects of an inline box that it splits.
-fn carry(block: Rc<BoxNode>, inline: &Rc<ComputedStyle>, rtl: bool) -> Rc<BoxNode> {
-    if inline.position == Position::Static && !inline.is_stacking_context() {
-        return block;
-    }
+/// Gives a block the effects of an inline box that it splits, as a piece of it.
+fn carry(block: Rc<BoxNode>, (id, inline): &(NodeId, Rc<ComputedStyle>), rtl: bool) -> Rc<BoxNode> {
     let mut style = ComputedStyle::inheriting(inline);
     style.display = Display::Block;
     style.rtl = rtl;
@@ -986,7 +992,9 @@ fn carry(block: Rc<BoxNode>, inline: &Rc<ComputedStyle>, rtl: bool) -> Rc<BoxNod
     style.opacity = inline.opacity;
     style.filters = inline.filters.clone();
     style.blend_mode = inline.blend_mode;
-    BoxNode::new(None, style.into(), BoxContent::Blocks(vec![block])).into()
+    let mut piece = BoxNode::new(Some(*id), style.into(), BoxContent::Blocks(vec![block]));
+    piece.is_piece = true;
+    piece.into()
 }
 
 pub fn contents(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle>) -> BoxContent {

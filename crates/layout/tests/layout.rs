@@ -230,6 +230,15 @@ fn blocks_inside_inlines() {
     let html = "<div>a<span>b<div id=t>c</div>d</span>e</div>";
     assert_eq!(boxes("", html, "t"), [[0.0, 20.0, 200.0, 20.0]]);
     assert_eq!(texts("", html).last(), Some(&[10.0, 40.0, 10.0, 20.0]));
+    // The block is part of the box of the element around it.
+    let parts = [[10.0, 0.0, 10.0, 20.0], [0.0, 20.0, 200.0, 20.0], [0.0, 40.0, 10.0, 20.0]];
+    assert_eq!(boxes("", "<div>a<span id=t>b<div>c</div>d</span>e</div>", "t"), parts);
+    let css = "p{margin:0;width:30px;height:50%}#o{height:60px}";
+    for inline in ["", "position:relative", "opacity:.5"] {
+        let html = format!("<div id=o><a id=t style='{inline}'><b><p></p></b></a></div>");
+        let whole = boxes(css, &html, "t").into_iter().filter(|part| part[3] > 0.0);
+        assert_eq!(whole.collect::<Vec<_>>(), [[0.0, 0.0, 200.0, 30.0]], "{inline}");
+    }
 }
 
 #[test]
