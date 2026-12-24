@@ -1,0 +1,352 @@
+//! <https://html.spec.whatwg.org/multipage/nav-history-apis.html#navigation-api>
+
+mod entry;
+mod event;
+mod methods;
+mod ongoing;
+
+pub use entry::{DESTINATION, ENTRY};
+pub use event::{CHANGE_EVENT, CONTROLLER, NAVIGATE_EVENT};
+pub use ongoing::{ACTIVATION, TRANSITION, abort, arrived, gone};
+
+use super::navigable::{Navigable, Trip};
+use super::{form_data, structured_clone};
+use crate::dom::events;
+use crate::embedder::{Entry, Kind, State as Stored};
+use crate::webidl::Member::{Get, Handler, Method};
+use crate::webidl::{Cx, Interface, State, interface};
+use crate::window::Window;
+use spook_dom::NodeId;
+use spook_js::{JsResult, Tracer, Value};
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use url::Url;
+
+use ongoing::{Ongoing, Tracker};
+
+/// What the navigation API knows in a window.
+#[derive(Default)]
+pub struct Api {
+    /// The objects for entries, by their IDs.
+    objects: RefCell<Vec<(String, Value)>>,
+    ongoing: RefCell<Option<Rc<Ongoing>>>,
+    /// Of a method that is about to navigate.
+    upcoming: RefCell<Option<Rc<Tracker>>>,
+    /// Of methods that wait for the history, by the keys of their entries.
+    traversing: RefCell<Vec<(String, Rc<Tracker>)>>,
+    /// Of the navigation that goes on.
+    tracker: RefCell<Option<Rc<Tracker>>>,
+    transition: Cell<Option<Value>>,
+    /// Whether the focus moved since the navigation began.
+    focus_moved: Cell<bool>,
+    /// A traversal whose listeners agreed already.
+    agreed: RefCell<Option<String>>,
+    /// Whether what was agreed on is about to be shown.
+    refused: RefCell<Option<String>>,
+    /// How the document came here, and from where.
+    activation: RefCell<Option<(&'static str, Option<Entry>)>>,
+}
+
+impl Api {
+    pub fn trace(&self, tracer: &mut Tracer) {
+        self.objects.borrow().iter().for_each(|(_, object)| tracer.value(*object));
+        self.transition.get().iter().for_each(|object| tracer.value(*object));
+        if let Some(ongoing) = &*self.ongoing.borrow() {
+            ongoing.trace(tracer);
+        }
+        let traversing = self.traversing.borrow();
+        let all = traversing.iter().map(|(_, tracker)| tracker);
+        all.chain(self.upcoming.borrow().iter()).chain(self.tracker.borrow().iter()).for_each(|tracker| {
+            tracker.trace(tracer);
+        });
+    }
+
+    pub fn focus_moved(&self) {
+        self.focus_moved.set(true);
+    }
+
+    /// A document got its entry in place of another one.
+    pub fn began(&self, kind: &Kind, from: Option<Entry>) {
+        *self.activation.borrow_mut() = Some((name_of(kind), from));
+    }
+}
+
+/// Who asks for a navigation, and what for.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cause {
+    /// The user did it, but on the page.
+    pub is_by_user: bool,
+    pub element: Option<NodeId>,
+}
+
+/// The window that a `navigation` is of. Functions of other windows use it too.
+struct Owner(Weak<Window>);
+
+impl State for Owner {}
+
+pub fn of_window(cx: &mut Cx) -> JsResult {
+    let window = cx.window();
+    object(cx, &window)
+}
+
+fn object(cx: &mut Cx, window: &Rc<Window>) -> JsResult {
+    let outer = std::mem::replace(&mut cx.this, window.this.into());
+    let owner = Rc::downgrade(window);
+    let object =
+        cx.in_realm(window.realm, |cx| cx.cached("navigation", |cx| cx.create("Navigation", Owner(owner))));
+    cx.this = outer;
+    object
+}
+
+/// Whether anyone has ever asked for the `navigation` of a window. Without that
+/// nobody can hear of anything.
+fn is_used(window: &Window) -> bool {
+    window.platform.cache.borrow().iter().any(|(name, _)| *name == "navigation")
+}
+
+/// Whether the window shows its document, which has an origin and an address:
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#has-entries-and-events-disabled>
+fn is_enabled(window: &Rc<Window>) -> bool {
+    is_active(window) && !window.navigable.is_initial.get() && window.origin.is_tuple()
+}
+
+fn is_active(window: &Rc<Window>) -> bool {
+    !window.is_closed.get()
+        && !window.navigable.is_closed.get()
+        && window.navigable.window().is_some_and(|shown| Rc::ptr_eq(&shown, window))
+}
+
+/// The entries that a window may know of: those next to its own that belong to
+/// the same origin. Returns the place of the first and of the current one.
+fn known(window: &Window) -> (Vec<Entry>, usize) {
+    let entries = &window.navigable.entries;
+    let (all, at) = (entries.all.borrow(), entries.at.get());
+    let is_own = |entry: &Entry| entry.document == window.serial || entry.origin == window.origin;
+    let first =
+        all[..at.min(all.len())].iter().rposition(|entry| !is_own(entry)).map_or(0, |place| place + 1);
+    let known: Vec<Entry> = all[first..].iter().take_while(|entry| is_own(entry)).cloned().collect();
+    (known, at - first)
+}
+
+fn own(cx: &mut Cx) -> JsResult<Rc<Window>> {
+    match cx.state::<Owner>()?.0.upgrade() {
+        Some(window) => Ok(window),
+        None => cx.throw("InvalidStateError", "The window is gone"),
+    }
+}
+
+/// The object for an entry in a window, always the same one.
+fn wrap(cx: &mut Cx, window: &Rc<Window>, entry: &Entry) -> Value {
+    let known = window.navigation.objects.borrow().iter().find(|(id, _)| *id == entry.id).map(|(_, o)| *o);
+    known.unwrap_or_else(|| {
+        let state = entry::HistoryEntry::new(window, entry.clone());
+        let object = cx.in_realm(window.realm, |cx| cx.create("NavigationHistoryEntry", state));
+        let object = object.unwrap_or_default();
+        window.navigation.objects.borrow_mut().push((entry.id.clone(), object));
+        object
+    })
+}
+
+fn current(cx: &mut Cx, window: &Rc<Window>) -> Option<Value> {
+    if !is_enabled(window) {
+        return None;
+    }
+    let entry = window.navigable.entries.current()?;
+    Some(wrap(cx, window, &entry))
+}
+
+fn load_state(cx: &mut Cx, state: Option<&Stored>) -> JsResult {
+    state.map_or(Ok(Value::Undefined), |state| structured_clone::load(cx, state))
+}
+
+pub const NAVIGATION: Interface = interface("Navigation").extends("EventTarget").members(&[
+    Method("entries", 0, |cx| {
+        let window = own(cx)?;
+        let entries = if is_enabled(&window) { known(&window).0 } else { Vec::new() };
+        let objects = entries.iter().map(|entry| wrap(cx, &window, entry)).collect();
+        Ok(cx.vm.new_array(objects).into())
+    }),
+    Get("currentEntry", |cx| {
+        let window = own(cx)?;
+        Ok(current(cx, &window).unwrap_or(Value::Null))
+    }),
+    Method("updateCurrentEntry", 1, methods::update_current_entry),
+    Get("transition", |cx| Ok(own(cx)?.navigation.transition.get().unwrap_or(Value::Null))),
+    Get("activation", |cx| {
+        let window = own(cx)?;
+        ongoing::activation(cx, &window)
+    }),
+    Get("canGoBack", |cx| {
+        let window = own(cx)?;
+        Ok((is_enabled(&window) && known(&window).1 > 0).into())
+    }),
+    Get("canGoForward", |cx| {
+        let window = own(cx)?;
+        let (entries, at) = known(&window);
+        Ok((is_enabled(&window) && at + 1 < entries.len()).into())
+    }),
+    Method("navigate", 1, methods::navigate),
+    Method("reload", 0, methods::reload),
+    Method("traverseTo", 1, methods::traverse_to),
+    Method("back", 0, |cx| methods::go(cx, false)),
+    Method("forward", 0, |cx| methods::go(cx, true)),
+    Handler("onnavigate"),
+    Handler("onnavigatesuccess"),
+    Handler("onnavigateerror"),
+    Handler("oncurrententrychange"),
+]);
+
+/// The name of a kind of navigation in scripts.
+fn name_of(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::New => "push",
+        Kind::Replace => "replace",
+        Kind::Reload => "reload",
+        Kind::Traverse(_) => "traverse",
+    }
+}
+
+/// The current entry of a window is another one of the same document, or
+/// changed: <https://html.spec.whatwg.org/multipage/nav-history-apis.html#update-the-navigation-api-entries-for-a-same-document-navigation>
+///
+/// `before` are the entries as they were, and `from` the current one of them.
+pub fn entry_changed(cx: &mut Cx, window: &Rc<Window>, before: &[Entry], from: Option<&Entry>, kind: &Kind) {
+    if !is_used(window) || !is_enabled(window) {
+        return;
+    }
+    let Some(from) = from else { return };
+    let old = wrap(cx, window, from);
+    let now = known(window).0;
+    let is_gone = |entry: &&Entry| !now.iter().any(|known| known.id == entry.id);
+    let gone: Vec<String> = before.iter().filter(is_gone).map(|entry| entry.id.clone()).collect();
+    let disposed: Vec<Value> = {
+        let mut objects = window.navigation.objects.borrow_mut();
+        let disposed =
+            objects.iter().filter(|(id, _)| gone.contains(id)).map(|(_, object)| *object).collect();
+        objects.retain(|(id, _)| !gone.contains(id));
+        disposed
+    };
+    cx.hold(&disposed);
+    cx.hold(&[old]);
+    let tracker = window.navigation.tracker.borrow().clone();
+    if let (Some(tracker), Some(entry)) = (tracker, current(cx, window)) {
+        tracker.committed(cx, entry);
+    }
+    let kind = cx.vm.new_string(name_of(kind));
+    fire_change(cx, window, kind, old);
+    for object in disposed {
+        cx.in_realm(window.realm, |cx| events::fire(cx, object, "dispose", false, false));
+    }
+}
+
+fn fire_change(cx: &mut Cx, window: &Rc<Window>, kind: Value, from: Value) {
+    let Ok(target) = object(cx, window) else { return };
+    cx.in_realm(window.realm, |cx| {
+        let fields = [("navigationType", kind), ("from", from)];
+        let event = events::create(
+            cx,
+            "NavigationCurrentEntryChangeEvent",
+            "currententrychange",
+            [false; 3],
+            &fields,
+        );
+        events::dispatch(cx, target, event);
+    });
+}
+
+/// Something in the page around let go of entries of this window.
+pub fn forget(cx: &mut Cx, window: &Rc<Window>) {
+    if !is_used(window) || !is_enabled(window) {
+        return;
+    }
+    let known: Vec<String> =
+        window.navigable.entries.all.borrow().iter().map(|entry| entry.id.clone()).collect();
+    let disposed: Vec<Value> = {
+        let mut objects = window.navigation.objects.borrow_mut();
+        let gone = objects.iter().filter(|(id, _)| !known.contains(id)).map(|(_, object)| *object).collect();
+        objects.retain(|(id, _)| known.contains(id));
+        gone
+    };
+    cx.hold(&disposed);
+    for object in disposed {
+        cx.in_realm(window.realm, |cx| events::fire(cx, object, "dispose", false, false));
+    }
+}
+
+/// Asks the listeners of a window whether it may go to an address. Returns
+/// false if it does not, or if they do that themselves.
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#fire-a-push/replace/reload-navigate-event>
+pub fn may_go(cx: &mut Cx, window: &Rc<Window>, going: Going) -> bool {
+    event::ask(cx, window, going)
+}
+
+/// A navigation that listeners may hear of.
+pub struct Going {
+    pub url: Url,
+    pub kind: Kind,
+    /// Whether the document stays.
+    pub stays: bool,
+    /// Whether it is because of `history.pushState()` or `replaceState()`, and
+    /// what that stores.
+    pub classic: Option<Stored>,
+    /// What the navigation API stores.
+    pub own: Option<Stored>,
+    pub cause: Cause,
+    /// What a form sends.
+    pub form: Option<form_data::Entries>,
+    /// The name of the file, if this is a download.
+    pub download: Option<String>,
+    /// Where it goes, if that is an entry.
+    pub entry: Option<Entry>,
+}
+
+impl Going {
+    pub fn to(url: Url, kind: Kind, stays: bool) -> Self {
+        Self {
+            url,
+            kind,
+            stays,
+            classic: None,
+            own: None,
+            cause: Cause::default(),
+            form: None,
+            download: None,
+            entry: None,
+        }
+    }
+
+    /// The same because of who asked for a trip.
+    pub fn by(self, trip: &Trip) -> Self {
+        Self { cause: trip.reason, ..self }
+    }
+}
+
+/// Asks the listeners of the current window about saving something as a file.
+pub fn may_download(cx: &mut Cx, url: &Url, name: Option<&str>, cause: Cause) -> bool {
+    let window = cx.window();
+    let download = Some(name.unwrap_or_default().to_owned());
+    may_go(cx, &window, Going { cause, download, ..Going::to(url.clone(), Kind::New, false) })
+}
+
+/// Asks the listeners of a window about going to one of its entries.
+pub fn may_traverse(cx: &mut Cx, navigable: &Rc<Navigable>, entry: &Entry) -> bool {
+    let Some(window) = navigable.window().filter(is_active) else { return true };
+    let api = &window.navigation;
+    if api.agreed.take().is_some_and(|id| id == entry.id) {
+        return true;
+    }
+    let stays = entry.document == window.serial;
+    let going = Going {
+        entry: Some(entry.clone()),
+        own: entry.own.clone(),
+        ..Going::to(entry.url.clone(), Kind::Traverse(entry.id.clone()), stays)
+    };
+    let goes_on = event::ask(cx, &window, going);
+    *api.refused.borrow_mut() = (!goes_on).then(|| entry.id.clone());
+    goes_on
+}
+
+/// Whether nothing kept a window from going to an entry. Asks only once.
+pub fn is_wanted(window: &Window, id: &str) -> bool {
+    window.navigation.refused.take().is_none_or(|refused| refused != id)
+}

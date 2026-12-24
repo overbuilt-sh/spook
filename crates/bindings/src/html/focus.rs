@@ -40,6 +40,12 @@ pub fn takes_focus(document: &Document, node: NodeId) -> bool {
         && !is_never_drawn(document, node)
 }
 
+/// Whether something in a document has the focus.
+pub fn is_inside(cx: &Cx, document: NodeId) -> bool {
+    let tree = cx.world.document.borrow();
+    tree.interaction().focused.is_some_and(|node| tree.owner(node) == document)
+}
+
 /// Whether an element can have the focus without a `tabindex`.
 fn is_control(document: &Document, node: NodeId) -> bool {
     let Some(element) = document.element(node) else { return false };
@@ -303,6 +309,9 @@ pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
     });
     super::input::remember(cx);
     if let Some(node) = new {
+        if let Some(window) = cx.world.window_for(node) {
+            window.navigation.focus_moved();
+        }
         crate::editing::typing::enter(cx, node);
     }
     service_workers::focus_moved(&cx.world);

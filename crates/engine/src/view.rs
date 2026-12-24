@@ -38,7 +38,7 @@ use crate::web_fonts::WebFonts;
 use spook_animation::{Animations, Handle, Target};
 use spook_bindings::{
     Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, Connect, Dialog, Embedder, FileRequest, FontState,
-    LiveRange, Loader, Navigation, NewTab, Notice, Permission, Permit, Picture as PictureState,
+    LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission, Permit, Picture as PictureState,
     PictureChoice, PictureSource, Pixels, Point, Post, Rect, Region, Request, Response, ScriptSheet,
     Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab, Tell,
     TellPermit, TextPlace, TextStep, TextUnit,
@@ -2217,6 +2217,16 @@ impl View {
 
     /// Scrolls to the element that an address names. Returns whether there is one.
     pub fn show_fragment(&self, name: &str, behavior: Behavior) -> bool {
+        // In pictures inside of pages, a fragment names a view and not a place:
+        // <https://github.com/w3c/svgwg/issues/1219>
+        let is_picture = {
+            let document = self.document.borrow();
+            let mut elements = document.children(self.root).filter_map(|node| document.element(node));
+            elements.next().is_some_and(|root| root.namespace == Namespace::Svg && root.name == "svg")
+        };
+        if is_picture && self.around.is_some() {
+            return true;
+        }
         let find = |name: &str| {
             let document = self.document.borrow();
             document.descendants(self.root).find(|n| {
@@ -2621,19 +2631,30 @@ impl Embedder for View {
     }
 
     fn navigate(&self, navigation: Navigation) {
-        if let Navigation::SameDocument { url, replace, .. } = &navigation {
-            self.set_url(url.clone());
+        if let Navigation::SameDocument { entry, scrolls, .. } = &navigation {
+            self.set_url(entry.url.clone());
             if self.around.is_some() {
-                self.show_fragment(url.fragment().unwrap_or(""), Behavior::Auto);
+                if *scrolls {
+                    self.scroll_to_fragment(entry.url.fragment().unwrap_or(""));
+                }
                 return;
             }
-            if !replace {
-                let (_, index) = self.history.get();
-                self.history.set((index + 2, index + 1));
-            }
+        }
+        if matches!(navigation, Navigation::SameDocument { replace: false, .. } | Navigation::Inside { .. }) {
+            let (_, index) = self.history.get();
+            let count = (index + 2).min(MAX_STEPS);
+            self.history.set((count, count - 1));
         }
         self.navigations.borrow_mut().push(navigation);
         self.signal.wake();
+    }
+
+    fn set_address(&self, url: &Url) {
+        self.set_url(url.clone());
+    }
+
+    fn scroll_to_fragment(&self, fragment: &str) {
+        self.show_fragment(fragment, Behavior::Auto);
     }
 
     fn print(&self) {

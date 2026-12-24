@@ -4,7 +4,7 @@ use crate::animations::Objects;
 use crate::cssom::{css, declaration, media, view};
 use crate::dom::document::body;
 use crate::dom::{events, range};
-use crate::embedder::{Dialog, Embedder, Policies, Request, State};
+use crate::embedder::{Dialog, Embedder, Entry, Past, Policies, Request, State};
 use crate::fetch;
 use crate::fetch::blob::Owner;
 use crate::fetch::streaming;
@@ -15,13 +15,14 @@ use crate::html::overlays::close_watcher::Manager;
 use crate::html::refresh::{self, Refresh};
 use crate::html::reporting::Reports;
 use crate::html::script::{self, AnyParser, ReadyState, Scripts};
+use crate::html::session::{self, Coming};
 use crate::html::speculation::Rule;
 use crate::html::trusted_types::{self, Types};
 use crate::html::user_activation::User;
 use crate::html::{canvas, event_source};
 use crate::html::{
-    console, cross_origin, custom_elements, encoding, handlers, history, idle, location, messaging, storage,
-    tabs, timers,
+    console, cross_origin, custom_elements, encoding, handlers, idle, location, messaging, navigation,
+    storage, tabs, timers,
 };
 use crate::html::{permissions, policy};
 use crate::performance::Timeline;
@@ -68,6 +69,11 @@ pub struct Window {
     pub is_closed: Cell<bool>,
     /// How often its scripts had to be stopped, as they took too long.
     pub stops: Cell<u32>,
+    /// Whether it was told that its document goes away.
+    pub is_leaving: Cell<bool>,
+    /// See [`session::next_serial`].
+    pub serial: u64,
+    pub navigation: navigation::Api,
     prototypes: Vec<ObjectId>,
     constructors: Vec<Value>,
     pub platform: Rc<Platform>,
@@ -164,6 +170,7 @@ impl Window {
         self.elements.trace(tracer);
         self.animations.trace(tracer);
         self.close_watchers.trace(tracer);
+        self.navigation.trace(tracer);
         self.editing.trace(&self.platform.world, tracer);
         self.reports.trace(tracer);
         self.timeline.trace(tracer);
@@ -294,7 +301,9 @@ pub struct Origin {
     pub last_modified: Option<String>,
     /// What a header says about going elsewhere.
     pub refresh: Option<String>,
-    pub state: Option<State>,
+    /// See [`crate::next_serial`].
+    pub serial: u64,
+    pub coming: Coming,
     pub policies: Arc<Policies>,
     /// What service workers know it as already.
     pub client: Option<Arc<Reserved>>,
@@ -382,6 +391,7 @@ pub fn open_for_worker(
         address: client,
         reserved,
         ancestors: Vec::new(),
+        serial: session::next_serial(),
     };
     let window = install(cx.vm, &world, parts, true);
     *navigable.window.borrow_mut() = Rc::downgrade(&window);
@@ -445,7 +455,6 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
     if let Some(time) = origin.last_modified {
         *info.last_modified.borrow_mut() = time;
     }
-    *info.state.borrow_mut() = origin.state;
     let around = match &navigable.parent {
         Some(parent) => parent.window(),
         // Those who open a window decide what is in it.
@@ -474,6 +483,7 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
         address,
         reserved: origin.client,
         ancestors,
+        serial: origin.serial,
     };
     // Scripts may have prepared the global object of an empty window for what
     // comes next: <https://html.spec.whatwg.org/multipage/document-lifecycle.html#initialise-the-document-object>
@@ -493,6 +503,7 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
     };
     window.timeline.began(name, origin.load);
     *navigable.window.borrow_mut() = Rc::downgrade(&window);
+    session::enter(cx, &window, origin.coming);
     if let Some(refresh) = origin.refresh {
         refresh::plan(cx, document, &refresh);
     }
@@ -510,6 +521,7 @@ struct Parts<'a> {
     address: Url,
     reserved: Option<Arc<Reserved>>,
     ancestors: Vec<String>,
+    serial: u64,
 }
 
 impl Parts<'_> {
@@ -534,10 +546,9 @@ struct Inside {
 /// Puts a window in the place of another, whose global object it keeps.
 fn replace(vm: &mut Vm, world: &Rc<World>, parts: Parts, old: &Window) -> Rc<Window> {
     // These are about the document.
-    old.platform
-        .cache
-        .borrow_mut()
-        .retain(|(name, _)| !matches!(*name, "customElements" | "history" | "status"));
+    old.platform.cache.borrow_mut().retain(|(name, _)| {
+        !matches!(*name, "activation" | "customElements" | "history" | "navigation" | "status")
+    });
     let inside = Inside {
         global: old.global,
         this: old.this,
@@ -604,6 +615,9 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         ancestors: parts.ancestors,
         is_closed: Cell::new(false),
         stops: Cell::new(0),
+        is_leaving: Cell::new(false),
+        serial: parts.serial,
+        navigation: navigation::Api::default(),
         animations: Objects::default(),
         close_watchers: Manager::default(),
         elements: Default::default(),
@@ -641,9 +655,15 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
     window
 }
 
-/// The user went back or forward to another entry of the same document.
-pub fn traversed(vm: &mut Vm, world: &Rc<World>, url: Url, state: Option<State>) {
-    world.task(vm, |cx| history::traversed(cx, url, state));
+/// The page went back or forward to an entry of the same document, which may be
+/// about something in it.
+pub fn traversed(vm: &mut Vm, world: &Rc<World>, past: Past) {
+    world.task(vm, |cx| session::traversed(cx, past));
+}
+
+/// Whether the page lets itself be taken to one of its entries.
+pub fn may_traverse(vm: &mut Vm, world: &Rc<World>, entry: &Entry) -> bool {
+    world.task(vm, |cx| session::may_traverse(cx, entry))
 }
 
 /// The document is left, or comes back as it was.
@@ -929,6 +949,7 @@ pub const WINDOW: Interface = interface("Window")
             },
         ),
         Get("history", crate::html::history::of_window),
+        Get("navigation", navigation::of_window),
         Get("customElements", custom_elements::registry),
         Get("navigator", |cx| cx.cached("navigator", |cx| cx.create("Navigator", ()))),
         Get("clientInformation", |cx| cx.cached("navigator", |cx| cx.create("Navigator", ()))),

@@ -3,6 +3,7 @@
 mod common;
 
 use common::{Page, output};
+use spook_bindings::Navigation;
 
 const LOG: &str = "<script>var log = [];
     const frame = (attributes, then) => { const f = document.createElement('iframe');
@@ -138,7 +139,9 @@ fn links_and_forms_find_their_window() {
         ("text/html".to_owned(), "<script>parent.console.log('c', location.search)</script>".to_owned()),
     );
     assert_eq!(page.run("document.forms[0].submit()"), "c ?q=1");
-    assert!(page.host.navigations.borrow().is_empty());
+    // The page itself stays, but one can go back in it.
+    let navigations = page.host.navigations.borrow();
+    assert!(navigations.iter().all(|navigation| matches!(navigation, Navigation::Inside { .. })));
 }
 
 #[test]
