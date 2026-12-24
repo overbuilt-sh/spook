@@ -549,7 +549,7 @@ pub fn supports(condition: &str) -> bool {
 }
 
 /// <https://drafts.csswg.org/css-conditional/#at-supports>
-fn is_supported(prelude: Cursor) -> bool {
+pub(crate) fn is_supported(prelude: Cursor) -> bool {
     let test = |function: Option<&str>, mut body: Cursor| match function {
         None => {
             let mut rest = body;

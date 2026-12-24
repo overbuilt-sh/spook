@@ -58,6 +58,10 @@ impl CustomProperties {
         }
         let mut all = FastMap::default();
         for (name, tokens) in layers.into_iter().rev().flat_map(|layer| &layer.own) {
+            // Pages did not set these.
+            if name.contains('(') {
+                continue;
+            }
             match tokens {
                 Some(tokens) => all.insert(&**name, tokens),
                 None => all.remove(&**name),

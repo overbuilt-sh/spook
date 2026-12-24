@@ -2,6 +2,7 @@ use super::PARTS;
 use super::Viewport;
 use super::custom::{self, CustomProperties, Substitutions};
 use super::effects::Overlay;
+use super::functions::Facts;
 use super::rollback::{self, Cascaded, Whole};
 use crate::corners::fit_corners;
 use crate::selectors::PseudoElement;
@@ -254,6 +255,10 @@ pub struct ComputedStyle {
     pub upright: Option<Rc<Self>>,
     /// Whether it asked for something of its parent's style that others do not.
     pub(super) copies_parent: bool,
+    /// Whether it depends on attributes through `attr()`.
+    pub(super) asks_attributes: bool,
+    /// Whether it depends on how many siblings there are, and where.
+    pub(super) counts_siblings: bool,
 }
 
 /// What a table passes on to its parts.
@@ -453,6 +458,8 @@ impl Default for ComputedStyle {
             parts: None,
             upright: None,
             copies_parent: false,
+            asks_attributes: false,
+            counts_siblings: false,
         }
     }
 }
@@ -796,7 +803,8 @@ impl ComputedStyle {
         units: FontUnits,
         overlay: Option<&Overlay>,
     ) -> Self {
-        let Cascaded { mut declarations, keys, containers } = cascaded;
+        let Cascaded { mut declarations, keys, containers, facts } = cascaded;
+        let facts = Facts { viewport: Some(viewport), ..facts };
         let whole = OnceCell::new();
         // Where the declarations were, if some are gone.
         let settled: Vec<(usize, &Declaration)>;
@@ -810,13 +818,17 @@ impl ComputedStyle {
         }
         let mut style = Self::inheriting(parent);
         style.flex.justify_items = legacy(parent);
-        style.custom = custom::compute(declarations, &parent.custom);
+        style.custom = custom::compute(declarations, &parent.custom, facts);
+        let outer = &parent.custom;
         if let Some(overlay) = overlay {
             overlay.set_custom(&mut style);
         }
         // Colors depend on this.
         if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::ColorScheme) {
-            match &substitutions.resolve(winner, &style.custom, false).value {
+            match &substitutions
+                .resolve(winner, &custom::Known { custom: &style.custom, parent: Some(outer), facts }, false)
+                .value
+            {
                 Value::ColorScheme(scheme) => style.color_scheme = scheme.clone(),
                 Value::Initial => style.color_scheme = ColorScheme::default(),
                 _ => {}
@@ -827,7 +839,11 @@ impl ComputedStyle {
         let root_font_size = root.map_or(16.0, |root| root.font_size / root.scale);
         let mut copies_zoom = false;
         if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::Zoom) {
-            let resolved = substitutions.resolve(winner, &style.custom, false);
+            let resolved = substitutions.resolve(
+                winner,
+                &custom::Known { custom: &style.custom, parent: Some(outer), facts },
+                false,
+            );
             let signed;
             let mut value = &resolved.value;
             if let Value::Unparsed(unparsed) = value {
@@ -879,8 +895,8 @@ impl ComputedStyle {
         let resolved: Vec<_>;
         let substituted: Vec<_>;
         if declarations.iter().any(|d| matches!(d.value, Value::Unparsed(_))) {
-            resolved =
-                declarations.iter().map(|d| substitutions.resolve(d, &style.custom, style.dark)).collect();
+            let known = custom::Known { custom: &style.custom, parent: Some(outer), facts };
+            resolved = declarations.iter().map(|d| substitutions.resolve(d, &known, style.dark)).collect();
             // Only now some may turn out to go back.
             substituted = if resolved.iter().any(|d| rollback::is_special(d)) {
                 let place = |at: usize| places.map_or(at, |places| places[at].0);
