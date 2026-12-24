@@ -3,6 +3,8 @@
 python3 check.py APP MAIN_APP OUT: what it finds is in OUT, as pictures, logs and
 report.md. Fails if anything does not work.
 """
+import re
+import socketserver
 import base64, ctypes, hashlib, http.server, json, os, pathlib, plistlib, random, shutil, signal, statistics
 import subprocess, sys, threading, time, traceback, urllib.parse
 
@@ -60,7 +62,7 @@ PAGES = {
         g.onsuccess=()=>fetch('/kept?l='+localStorage.a+'&i='+g.result)}}"""),
     "/many": page("Many files", FULL + "pink}</style><div id=a>Files without being asked</div>",
                   "for(let n=0;n<15;n++){let l=document.createElement('a');l.download='many-'+n+'.txt';"
-                  "l.href=URL.createObjectURL(new Blob(['file '+n]));l.click()}"),
+                  "l.href=URL.createObjectURL(new Blob(['file '+n]));document.body.append(l);l.click()}"),
     "/upload": page("Upload", "<input type=file id=f hidden>" + FULL +
                     "lightgreen}</style><div id=a>Choose a file</div>",
                     "a.onclick=()=>f.click();f.onchange=async()=>{await fetch('/took?name='+f.files[0].name,"
@@ -440,14 +442,17 @@ def uploads():
     app.go("/upload?")
     since, before = mark(), len(app.windows())
     app.mouse("click")
-    time.sleep(3)
+    # The first dialog takes seconds on such a Mac.
+    until(lambda: len(app.windows()) > before, 20)
+    time.sleep(6)
     picture("file-dialog")
     key("g", "cs")
-    time.sleep(1.5)
+    time.sleep(5)
     paste(str(file))
-    time.sleep(1)
+    time.sleep(3)
+    picture("file-typed")
     key("return")
-    time.sleep(1.5)
+    time.sleep(3)
     key("return")
     got = wait_for("/took", since, 15)
     check("a file that the user chooses arrives whole",
@@ -470,19 +475,17 @@ def prints():
     picture("print")
     key("escape")
     time.sleep(1.5)
-    path = WORK / "paper.pdf"
+    papers = lambda: [file for file in (HOME / "Documents").glob("*.pdf") if file.stat().st_size]
+    for file in papers():
+        file.unlink()
     app.menu("File", "Save as PDF…")
-    time.sleep(3)
+    time.sleep(8)
     picture("save-pdf")
-    key("g", "cs")
-    time.sleep(1.5)
-    paste(str(path))
+    # Under the name that is there already.
+    key("return")
+    until(papers, 20)
     time.sleep(1)
-    key("return")
-    time.sleep(1.5)
-    key("return")
-    until(lambda: any(WORK.glob("*.pdf")), 10)
-    saved = list(WORK.glob("*.pdf"))
+    saved = papers()
     check("a page is saved as PDF", saved and saved[0].read_bytes()[:5] == b"%PDF-", saved)
     if saved:
         shutil.copy(saved[0], OUT / "saved.pdf")
@@ -617,7 +620,10 @@ def compares():
 
 def traced(path):
     """The lines of a SPOOK_TRACE log: when, what, and the rest."""
-    rows = [line.split() for line in path.read_text().splitlines()] if path.exists() else []
+    # The last line may not be whole yet, and two processes write here.
+    text = path.read_text(errors="replace").rpartition("\n")[0] if path.exists() else ""
+    rows = [line.split() for line in text.splitlines()]
+    rows = [row for row in rows if len(row) > 2 and re.fullmatch(r"\d{10}\.\d+", row[0])]
     return [(float(row[0]), row[1], row[2:]) for row in rows if len(row) > 2]
 
 
@@ -648,7 +654,7 @@ def feels():
                 run(ACT, "wheel", *app.center(), 240)
                 time.sleep(0.5)
                 rows = [row for row in traced(log) if start <= row[0]]
-                shown = [float(rest[0]) for _, kind, rest in rows if kind == "shown" and rest[1] == "wheel"]
+                shown = [float(rest[0]) for _, kind, rest in rows if kind == "shown" and rest[1] in ("wheel", "ahead")]
                 draws = [at for at, kind, _ in rows if kind == "draw"]
                 drew = [float(rest[0]) for _, kind, rest in rows if kind == "draw"]
                 one = found.setdefault((what, name), dict(shown=[], drew=[], gaps=[], rates=[]))
@@ -679,9 +685,16 @@ def feels():
           {key: len(one["shown"]) for key, one in found.items()})
 
 
+class Server(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        # Without asking for the name of this Mac, about which macOS asks the user.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def main():
     print(run("swiftc", "-O", HERE / "act.swift", "-o", ACT))
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Site)
+    server = Server(("127.0.0.1", PORT), Site)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     reports = HOME / "Library/Logs/DiagnosticReports"
     old = set(reports.glob("*")) if reports.exists() else set()
