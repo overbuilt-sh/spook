@@ -447,7 +447,6 @@ fn plant(limits: Limits) -> (Rc<Forest>, Vm) {
 /// Most collections only look at what is new.
 #[test]
 fn new_host_objects_live_as_long_as_their_old_tree() {
-    let (_, mut vm) = plant(Limits { stress_gc: 1, ..Limits::default() });
     let source = "var two = node(2), lost = 0;\
         for (let i = 0; i < 50; i++) {\
             two = null;\
@@ -459,7 +458,10 @@ fn new_host_objects_live_as_long_as_their_old_tree() {
             if (node(3).mark !== i) lost++;\
         }\
         lost";
-    assert_eq!(run_in(&mut vm, source), "0");
+    for stress_gc in 1..12 {
+        let (_, mut vm) = plant(Limits { stress_gc, ..Limits::default() });
+        assert_eq!(run_in(&mut vm, source), "0", "{stress_gc}");
+    }
 }
 
 #[test]

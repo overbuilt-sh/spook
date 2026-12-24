@@ -116,6 +116,11 @@ pub struct World {
     pub tabs: RefCell<Vec<Rc<Navigable>>>,
     pub documents: RefCell<HashMap<NodeId, Rc<DocumentInfo>>>,
     wrappers: RefCell<HashMap<NodeId, ObjectId>>,
+    /// Those made since the last collection. Collections of new objects keep
+    /// all of them, so that they need not look through whole documents.
+    new_wrappers: RefCell<Vec<ObjectId>>,
+    /// Whether the collection that goes on is one of new objects.
+    is_partial: Cell<bool>,
 
     // The event loop.
     pub tasks: RefCell<VecDeque<Task>>,
@@ -265,6 +270,8 @@ impl World {
             windows: RefCell::default(),
             documents: RefCell::default(),
             wrappers: RefCell::default(),
+            new_wrappers: RefCell::default(),
+            is_partial: Cell::default(),
             navigables: RefCell::default(),
             tabs: RefCell::default(),
             tasks: RefCell::default(),
@@ -631,6 +638,7 @@ impl World {
             .unwrap_or_else(|| self.window_for(node).unwrap_or_else(|| self.window(vm)).prototype(interface));
         let object = self.create(vm, interface, Some(node), Rc::new(()), Some(prototype));
         self.wrappers.borrow_mut().insert(node, object);
+        self.new_wrappers.borrow_mut().push(object);
         // Handlers in the markup count from the start.
         crate::html::handlers::add_from_attributes(self, vm, node, object);
         object.into()
@@ -643,7 +651,12 @@ impl World {
     // Collection.
 
     fn trace_roots(&self, tracer: &mut Tracer) {
-        self.visited.borrow_mut().clear();
+        self.is_partial.set(tracer.is_partial());
+        if tracer.is_partial() {
+            self.new_wrappers.borrow().iter().for_each(|object| tracer.object(*object));
+        } else {
+            self.visited.borrow_mut().clear();
+        }
         for window in self.windows.borrow().iter().flatten().filter(|w| !w.is_closed.get()) {
             window.trace(tracer);
         }
@@ -691,6 +704,9 @@ impl World {
     /// Marks the objects of every node in the tree that `node` is in, as
     /// scripts can get from one to all others.
     pub fn trace_tree(&self, node: NodeId, tracer: &mut Tracer) {
+        if tracer.is_partial() {
+            return;
+        }
         let Ok(document) = self.document.try_borrow() else { return };
         let mut roots = vec![document.shadow_including_root(node)];
         while let Some(root) = roots.pop() {
@@ -715,7 +731,10 @@ impl World {
     }
 
     fn collected(&self, is_live: &dyn Fn(ObjectId) -> bool) {
-        self.wrappers.borrow_mut().retain(|_, object| is_live(*object));
+        self.new_wrappers.borrow_mut().clear();
+        if !self.is_partial.get() {
+            self.wrappers.borrow_mut().retain(|_, object| is_live(*object));
+        }
         self.wasm.collected(is_live);
         self.databases.collected(is_live);
         self.sockets.collected(is_live);
@@ -729,6 +748,9 @@ impl World {
         self.watchers.collected(is_live);
         self.ranges.borrow_mut().retain(|range| range.strong_count() > 0);
         self.iterators_over.borrow_mut().retain(|iterator| iterator.strong_count() > 0);
+        if self.is_partial.get() {
+            return;
+        }
         let Ok(mut document) = self.document.try_borrow_mut() else { return };
         let visited = self.visited.borrow();
         // An algorithm may have made nodes that nothing refers to yet, so trees

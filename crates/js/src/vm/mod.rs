@@ -109,9 +109,9 @@ pub(crate) struct AsyncWaiter {
 const MAX_STACK: usize = 4 << 20;
 /// How often a running script looks whether it should stop.
 const TICKS: u32 = 10_000;
-const MIN_COLLECT: usize = 16 << 20;
+const MIN_COLLECT: usize = 8 << 20;
 /// Collects what is new after this many bytes. That takes a few milliseconds.
-const YOUNG: usize = 8 << 20;
+const YOUNG: usize = 4 << 20;
 /// After this many bytes, or as many as there were, everything is looked at again.
 const MOST_YOUNG: usize = 128 << 20;
 

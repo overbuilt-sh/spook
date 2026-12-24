@@ -39,7 +39,7 @@ pub struct Marker<'h> {
     /// Identifies this collection to code that can be reached many times.
     pub cycle: u32,
     /// Whether everything old is taken for alive.
-    is_partial: bool,
+    pub is_partial: bool,
 }
 
 impl<'h> Marker<'h> {
