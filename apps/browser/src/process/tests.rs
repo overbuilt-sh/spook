@@ -189,7 +189,7 @@ fn spaces_never_share_a_process() {
     let pages = Pages::start(Arc::new(|| {}), services(None), None).unwrap();
     let opens = "opens</title><script>onclick = () => window.open('data:text/html,<title>new</title>')\
         </script><title>";
-    let mut tabs = Vec::new();
+    let ((web, _requests), mut tabs) = (web(), Vec::new());
     for (space, is_private) in [(FIRST, false), (4, false), (9, false), (4, true), (FIRST, true)] {
         pages.open_space(space, None);
         let whose = if is_private { Whose::Private } else { Whose::Space(space) };
@@ -209,7 +209,13 @@ fn spaces_never_share_a_process() {
         let other = open_in(&pages, "two", space, is_private);
         pages.send(Order::Navigate(other, file.clone(), 2));
         titled(&pages, other, "file");
-        tabs.extend([(whose, false, tab), (whose, false, new), (whose, true, other)]);
+        // This one goes to a file and back to the web.
+        let back = open_in(&pages, "three", space, is_private);
+        pages.send(Order::Navigate(back, file.clone(), 2));
+        titled(&pages, back, "file");
+        pages.send(Order::Navigate(back, Url::parse(&web).unwrap(), 3));
+        titled(&pages, back, "web");
+        tabs.extend([(whose, false, tab), (whose, false, new), (whose, true, other), (whose, false, back)]);
     }
     // All of them are still where they were.
     let mut served: HashMap<u64, HashSet<(Whose, bool)>> = HashMap::new();
@@ -363,7 +369,8 @@ fn ear() -> (Ear, Said, mpsc::Receiver<Event>) {
     let terms = Terms { space: FIRST, is_private: false };
     let tab = |files| Tab { files, terms };
     let tabs = [(1, tab(HashSet::new())), (2, tab([file].into()))].into();
-    let known = Known { tabs, panes: [7].into(), ..Known::default() };
+    let shown = [(1, Url::parse("https://example.org/a").unwrap())].into();
+    let known = Known { tabs, shown, panes: [(7, 1)].into(), ..Known::default() };
     let voice = Voice(Arc::new(Mutex::new(Some(say))));
     let ear = Ear {
         number: 3,
@@ -377,6 +384,7 @@ fn ear() -> (Ear, Said, mpsc::Receiver<Event>) {
         events,
         wake: Arc::new(|| {}),
         files: HashMap::new(),
+        challenges: Challenges::default(),
     };
     (ear, said, inbox)
 }
@@ -547,12 +555,14 @@ fn permissions_go_by_where_a_tab_is_from() {
     known.agreed.note(Whose::Space(5), says(true));
     for (tab, space, is_private) in [(11, 5, true), (12, 6, true), (13, 6, false)] {
         known.tabs.insert(tab, Tab { files: HashSet::new(), terms: Terms { space, is_private } });
+        known.shown.insert(tab, site.clone());
     }
     drop(known);
     let seeks = |tab| FromPages::Seeks { tab, url: site.clone(), id: tab, is_exact: false, after: 0.0 };
     let opened = (3 << NUMBERS) + 7;
     ear.hear(FromPages::News(News::Opened { opener: 12, tab: opened, is_in_front: true })).unwrap();
     inbox.try_recv().unwrap();
+    lock(&ear.known).shown.insert(opened, site.clone());
     for tab in [12, 13, opened] {
         ear.hear(seeks(tab)).unwrap();
         assert!(matches!(said.try_recv(), Ok((ToPages::Place(_, Err(NoPlace::Denied)), _))), "{tab}");
@@ -572,6 +582,7 @@ fn pages_without_a_site_are_asked_about_each_time() {
     let (mut ear, said, inbox) = ear();
     lock(&ear.known).agreed = Agreed::new(vec![Permission::Location]);
     let url = Url::parse("data:text/html,a").unwrap();
+    lock(&ear.known).shown.insert(1, url.clone());
     let seeks = |id| FromPages::Seeks { tab: 1, url: url.clone(), id, is_exact: true, after: 0.0 };
     ear.hear(seeks(1)).unwrap();
     assert!(matches!(said.try_recv(), Ok((ToPages::Place(1, Err(NoPlace::Denied)), _))));
@@ -581,4 +592,54 @@ fn pages_without_a_site_are_asked_about_each_time() {
     assert!(matches!(said.try_recv(), Ok((ToPages::Permit(2, Permit::Granted), _))));
     ear.hear(seeks(3)).unwrap();
     assert!(matches!(inbox.try_recv(), Ok(Event::News(_, News::Seeks(1, _)))));
+}
+
+/// What the user agreed to on one site does not count while another is shown.
+#[test]
+fn permissions_are_for_what_the_user_sees() {
+    let url = |text| Url::parse(text).unwrap();
+    let (mut ear, said, inbox) = ear();
+    let (shown, other) = (url("https://example.org/b"), url("https://example.com/"));
+    let all: BTreeMap<_, _> = Power::ALL.map(|power| (power.name().to_owned(), true)).into();
+    let agreed = [&shown, &other].map(|url| (url.origin().ascii_serialization(), all.clone()));
+    let mut known = lock(&ear.known);
+    known.agreed = Agreed::new(vec![Permission::Location, Permission::Notifications]);
+    known.agreed.note(Whose::Space(FIRST), agreed.into());
+    drop(known);
+    let mut try_all = |url: &Url| {
+        let seeks = FromPages::Seeks { tab: 1, url: url.clone(), id: 1, is_exact: false, after: 0.0 };
+        let notice = NoticeOrder::Show(Notice { id: 2, ..Notice::default() });
+        let wants = FromPages::Wants { tab: 1, power: Power::Clipboard, url: url.clone(), id: 3 };
+        for message in [seeks, FromPages::News(News::Notices(1, url.clone(), notice)), wants] {
+            ear.hear(message).unwrap();
+        }
+        inbox.try_iter().count()
+    };
+    assert_eq!(try_all(&other), 0);
+    assert_eq!(said.try_iter().count(), 3);
+    assert_eq!(try_all(&shown), 3);
+}
+
+#[test]
+fn only_servers_ask_for_passwords() {
+    let (mut ear, _said, inbox) = ear();
+    let url = Url::parse("https://example.org/a").unwrap();
+    let sign_in = Some(SignIn { url: url.clone(), realm: "a".into(), is_again: false });
+    let state = pages::State { url: Some(url), sign_in, ..pages::State::default() };
+    ear.hear(FromPages::News(News::State(1, state.into()))).unwrap();
+    let Ok(Event::News(_, News::State(1, state))) = inbox.try_recv() else { panic!() };
+    assert!(state.sign_in.is_none() && lock(&ear.known).sign_ins.is_empty());
+}
+
+#[test]
+fn pages_do_not_save_files_without_end() {
+    let (mut ear, said, inbox) = ear();
+    let mut save = |id| {
+        let file = Err("it did not work".to_owned());
+        ear.hear(FromPages::Download { tab: 1, id, file }).unwrap();
+        inbox.try_recv().is_ok()
+    };
+    assert!((0..pages::MAX_FILES as u64).all(&mut save));
+    assert!(!save(50) && !save(51));
+    assert!(matches!(said.try_recv(), Ok((ToPages::StopFile(50), _))));
 }

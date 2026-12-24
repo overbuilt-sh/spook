@@ -62,7 +62,7 @@ pub use ahead::Ahead;
 pub use downloads::Download;
 pub use page::{
     Asker, Borders, Context, Departure, Failure, FailureKind, Finding, NoticeOrder, Page, Permits, Picture,
-    SignIn, Visit, Waker, Wish, is_file, is_web,
+    SignIn, Visit, Waker, Wish, is_file, is_web, realm,
 };
 pub use profile::FILES as PROFILE_FILES;
 pub use services::{Areas, Browser, Services};

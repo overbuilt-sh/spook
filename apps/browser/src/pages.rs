@@ -70,7 +70,7 @@ pub const STACK: usize = 256 << 20;
 /// How long what serves pages may take to notice that they are gone.
 const LETTING_GO: Duration = Duration::from_secs(2);
 /// How many files a page can save until the user does something with it again.
-const MAX_FILES: usize = 10;
+pub const MAX_FILES: usize = 10;
 /// How long screen readers wait at least before they hear of the next change,
 /// and how much longer than finding out about it takes.
 const READING_PAUSE: Duration = Duration::from_millis(60);

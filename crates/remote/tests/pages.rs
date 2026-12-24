@@ -3,11 +3,13 @@
 
 use spook_engine::{Page, Services};
 use spook_ipc::Channel;
-use spook_net::{Error, Request, Response, StreamNews, Url};
+use spook_net::{Error, Place, Request, Response, StreamNews, Url};
 use spook_remote::{Rules, connect, serve};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -110,7 +112,7 @@ fn files_of_the_user_stay_out_of_reach() {
         assert_eq!(news.recv_timeout(Duration::from_secs(20)), Ok(true));
     }
     // Only processes for files get them.
-    let (files, _end) = remote_with(Services::default(), Rules { files: true });
+    let (files, _end) = remote_with(Services::default(), Rules { files: true, ..Rules::default() });
     assert_eq!(ask(&files, Request::get(file, None)).unwrap(), b"secret");
     std::fs::remove_file(path).unwrap();
 }
@@ -190,6 +192,23 @@ fn pages_work_from_afar() {
     std::fs::remove_dir_all(profile).unwrap();
 }
 
+/// Service workers may still have something to do then, so a page is not done.
+#[test]
+fn who_changes_a_cookie_knows_that_there_is_news() {
+    let (far, _gone) = remote(Services::default());
+    let url = Url::parse("https://example.org/").unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let counted = count.clone();
+    far.cookies.watch(Box::new(move || {
+        counted.fetch_add(1, Ordering::Relaxed);
+        true
+    }));
+    for number in 1..=500 {
+        assert!(far.cookies.set(&url, &Place::top(&url), &format!("a={number}")));
+        assert_eq!(count.load(Ordering::Relaxed), number);
+    }
+}
+
 #[test]
 fn files_of_the_user_are_not_for_pages() {
     let file = std::env::temp_dir().join(format!("spook-secret-{}.html", std::process::id()));
@@ -205,4 +224,59 @@ fn files_of_the_user_are_not_for_pages() {
     }
     assert!(page.failure().unwrap().detail.contains("may not open local files"));
     std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn files_have_nothing_of_the_web() {
+    let services = Services::default();
+    let url = Url::parse("https://example.org/").unwrap();
+    let (own, frame) = (Place::top(&url), Place::top(&Url::parse("file:///a").unwrap()).inside(&url));
+    assert!(services.cookies.set(&url, &own, "a=1; SameSite=Lax"));
+    let (files, _gone) = remote_with(services.clone(), Rules { files: true, ..Rules::default() });
+    let (web, _gone) = remote(services);
+    assert_eq!(web.cookies.text(&url, &own), "a=1");
+    for place in [&own, &frame, &Place::default()] {
+        assert_eq!(files.cookies.text(&url, place), "");
+        assert!(files.cookies.list(&url, place).is_empty());
+    }
+    // They still have some of their own.
+    assert!(files.cookies.set(&url, &frame, "b=1; Secure; SameSite=None; Partitioned"));
+    assert_eq!(files.cookies.text(&url, &frame), "b=1");
+    assert_eq!(web.cookies.text(&url, &own), "a=1");
+}
+
+#[test]
+fn only_a_server_can_ask_again_who_the_user_is() {
+    let services = Services::default();
+    let url = server(&[]);
+    services.browser.sign_in(&url, "me", "right");
+    let (far, _gone) = remote(services.clone());
+    assert!(!far.browser.note_challenge(&url));
+    assert!(services.browser.note_challenge(&url), "it was forgotten");
+}
+
+#[test]
+fn pages_do_not_see_cookies_of_redirects() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    std::thread::spawn(move || {
+        for (count, stream) in listener.incoming().enumerate() {
+            let mut stream = stream.unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let head = ["302 Found\r\nLocation: /next", "200 OK"][count.min(1)];
+            let rest =
+                "Set-Cookie: a=1; HttpOnly\r\nX-Own: b\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+            let _ = stream.write_all(format!("HTTP/1.1 {head}\r\n{rest}").as_bytes());
+        }
+    });
+    let (far, _gone) = remote(Services::default());
+    let (done, answer) = channel();
+    let done = Box::new(move |result: Result<Response, Error>| _ = done.send(result.unwrap()));
+    let _loading = far.network.load(Request::get(url, None), done);
+    let response = answer.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(response.before.len(), 1);
+    for headers in [&response.headers, &response.before[0].1] {
+        assert!(headers.iter().any(|(name, _)| name == "x-own"));
+        assert!(!headers.iter().any(|(name, _)| name == "set-cookie"), "{headers:?}");
+    }
 }

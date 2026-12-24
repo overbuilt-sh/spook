@@ -21,7 +21,7 @@ use spook_engine::{
 };
 use spook_ipc::{Channel, Error, Handle, Memory, Receiver, Sender, VERSION};
 use spook_remote::flow::{Flow, Inlet, Piece, Taken, arriving};
-use spook_remote::{Rules, connect, serve};
+use spook_remote::{Challenges, Rules, connect, serve};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::os::fd::AsFd;
@@ -460,7 +460,11 @@ struct Known {
     /// Those that are there.
     tabs: HashMap<TabId, Tab>,
     /// The panes that show one of them.
-    panes: HashSet<PaneId>,
+    panes: HashMap<PaneId, TabId>,
+    /// The address of each that the user sees.
+    shown: HashMap<TabId, Url>,
+    /// How many files each saved since the user did something with it.
+    saved: HashMap<TabId, usize>,
     slots: HashMap<PaneId, Slots>,
     /// Whether the user wants to copy something.
     copies: bool,
@@ -514,7 +518,9 @@ impl Process {
         let (say, sayings) = channel();
         let voice = Voice(Arc::new(Mutex::new(Some(say))));
         let (hello, has_begun) = channel();
-        let own = open_services(services.clone(), Rules { files: group.is_files }, &child)?;
+        let challenges = Challenges::default();
+        let rules = Rules { files: group.is_files, challenges: challenges.clone() };
+        let own = open_services(services.clone(), rules, &child)?;
         let has_sound = speakers.is_some();
         let write = move || {
             if has_begun.recv().is_ok() {
@@ -535,6 +541,7 @@ impl Process {
             sound: asks_for_sound(&voice),
             speakers,
             files: HashMap::new(),
+            challenges,
         };
         let ear =
             std::thread::Builder::new().name("from pages".into()).spawn(move || ear.run(receiver, &hello))?;
@@ -552,6 +559,11 @@ impl Process {
 
     pub fn send(&self, order: Order) {
         let mut known = lock(&self.known);
+        if let Order::Pressed(pane, ..) | Order::KeyPressed(pane, _) = &order
+            && let Some(tab) = known.panes.get(pane).copied()
+        {
+            known.saved.remove(&tab);
+        }
         let order = match order {
             Order::Open { tab, space, is_private, history } => {
                 let visits = history.iter().flat_map(|(visits, _)| visits);
@@ -561,7 +573,7 @@ impl Process {
                 Order::Open { tab, space, is_private, history }
             }
             Order::Show(pane, Some(tab)) => {
-                known.panes.insert(pane);
+                known.panes.insert(pane, tab);
                 Order::Show(pane, Some(tab))
             }
             Order::Show(pane, None) => {
@@ -589,18 +601,19 @@ impl Process {
                 known.agreed.note(whose, said.clone());
                 Order::Permits(whose, said)
             }
+            Order::Download(tab, url) => {
+                known.saved.remove(&tab);
+                Order::Download(tab, url)
+            }
             Order::SiteData(pane, whose) => {
                 known.lists.push_back(pane);
                 Order::SiteData(pane, whose)
             }
             Order::SignIn(tab, asked, name, password) => {
-                // No page gets to know this, and only the server that the user was
-                // asked about does.
-                if let Some(SignIn { url, .. }) =
-                    known.sign_ins.get(&tab).filter(|now| **now == asked).cloned()
-                {
+                // Another server may ask by now. No page gets to know the rest.
+                if known.sign_ins.get(&tab) == Some(&asked) {
                     known.sign_ins.remove(&tab);
-                    self.services.browser.sign_in(&url, &name, &password);
+                    self.services.browser.sign_in(&asked.url, &name, &password);
                 }
                 Order::SignIn(tab, asked, String::new(), String::new())
             }
@@ -632,6 +645,8 @@ impl Known {
     fn forget(&mut self, tab: TabId) {
         self.tabs.remove(&tab);
         self.sign_ins.remove(&tab);
+        self.shown.remove(&tab);
+        self.saved.remove(&tab);
         self.located.retain(|(of, _)| *of != tab);
         self.stop_seeking(|_, of| of == tab);
     }
@@ -640,6 +655,14 @@ impl Known {
         for (_, (_, is_wanted)) in self.seekers.extract_if(|id, (tab, _)| is_over(*id, *tab)) {
             is_wanted.store(false, Ordering::Relaxed);
         }
+    }
+
+    /// Whether the user sees that a tab shows the site of an address.
+    fn shows(&self, tab: TabId, url: &Url) -> bool {
+        self.shown.get(&tab).is_some_and(|shown| match url.origin() {
+            origin if origin.is_tuple() => shown.origin() == origin,
+            _ => shown == url,
+        })
     }
 
     fn may_locate(&self, tab: TabId, url: &Url) -> bool {
@@ -753,6 +776,7 @@ struct Ear {
     speakers: Option<Arc<Mixer>>,
     /// Files that the pages want to save.
     files: HashMap<u64, Inlet>,
+    challenges: Challenges,
 }
 
 impl Ear {
@@ -813,7 +837,7 @@ impl Ear {
 
     /// Whether the user can be asked about something for a page.
     fn can_ask(&self, known: &Known, tab: TabId, url: &Url) -> bool {
-        known.tabs.contains_key(&tab) && self.may_show(known, tab, url)
+        known.tabs.contains_key(&tab) && self.may_show(known, tab, url) && known.shows(tab, url)
     }
 
     fn is_known(&self, tab: TabId) -> bool {
@@ -880,11 +904,11 @@ impl Ear {
             FromPages::Seeks { tab, url, id, is_exact, after } => {
                 let due = Due(self.voice.clone(), Some(ToPages::Place(id, Err(NoPlace::Unavailable))));
                 let mut known = lock(&self.known);
-                if !self.can_ask(&known, tab, &url) || known.seekers.len() >= MAX_SEEKERS {
+                if !known.tabs.contains_key(&tab) || known.seekers.len() >= MAX_SEEKERS {
                     return Ok(());
                 }
                 // The page only says that it may.
-                if !known.may_locate(tab, &url) {
+                if !self.can_ask(&known, tab, &url) || !known.may_locate(tab, &url) {
                     due.say(ToPages::Place(id, Err(NoPlace::Denied)));
                     return Ok(());
                 }
@@ -920,6 +944,16 @@ impl Ear {
                 };
             }
             FromPages::Download { tab, id, file } => {
+                {
+                    let mut known = lock(&self.known);
+                    let is_there = known.tabs.contains_key(&tab);
+                    let count = known.saved.get(&tab).copied().unwrap_or(0);
+                    if !is_there || count >= pages::MAX_FILES {
+                        self.voice.say(ToPages::StopFile(id));
+                        return Ok(());
+                    }
+                    known.saved.insert(tab, count + 1);
+                }
                 let file = match file {
                     Err(error) => Err(error),
                     Ok((url, name, size)) => {
@@ -937,9 +971,6 @@ impl Ear {
                         Ok(Download::arriving(url, &name, size, body))
                     }
                 };
-                if !self.is_known(tab) {
-                    return Ok(());
-                }
                 News::Download(tab, file)
             }
             FromPages::File(id, data) => {
@@ -980,6 +1011,15 @@ impl Ear {
                 if !urls.all(|url| self.may_show(&known, *tab, url)) {
                     return Err(Error::Broken("a page of the web says that it shows a file"));
                 }
+                match &state.url {
+                    Some(url) => known.shown.insert(*tab, url.clone()),
+                    None => known.shown.remove(tab),
+                };
+                let is_told = state.sign_in.is_some() && known.sign_ins.get(tab) == state.sign_in.as_ref();
+                let has_asked = |ask: &SignIn| self.challenges.has(&ask.url, Some(&ask.realm));
+                if !is_told && !state.sign_in.as_ref().is_some_and(has_asked) {
+                    state.sign_in = None;
+                }
                 match &state.sign_in {
                     Some(sign_in) => known.sign_ins.insert(*tab, sign_in.clone()),
                     None => known.sign_ins.remove(tab),
@@ -998,7 +1038,7 @@ impl Ear {
                 }
             }
             News::Copied(pane, _) => {
-                if !std::mem::take(&mut known.copies) || !known.panes.contains(pane) {
+                if !std::mem::take(&mut known.copies) || !known.panes.contains_key(pane) {
                     return Ok(None);
                 }
             }
@@ -1017,7 +1057,7 @@ impl Ear {
             }
             _ => {
                 if news.tab().is_some_and(|tab| !known.tabs.contains_key(&tab))
-                    || news.pane().is_some_and(|pane| !known.panes.contains(&pane))
+                    || news.pane().is_some_and(|pane| !known.panes.contains_key(&pane))
                 {
                     return Ok(None);
                 }
@@ -1028,7 +1068,7 @@ impl Ear {
                     News::Notices(tab, url, NoticeOrder::Show(notice)) => {
                         let terms = known.tabs.get(tab).map(|tab| tab.terms);
                         let permit = |terms| known.agreed.permit(terms, Permission::Notifications, url);
-                        if terms.map(permit) != Some(Permit::Granted) {
+                        if terms.map(permit) != Some(Permit::Granted) || !known.shows(*tab, url) {
                             let no = Order::Noticed(*tab, notice.id, Noticed::Failed);
                             self.voice.say(ToPages::Order(no));
                             return Ok(None);

@@ -6,12 +6,12 @@ use crate::lock;
 use crate::messages::{
     Answer, ArchiveQuestion, Ask, Controlled, Id, MAX_BODY, PIECE, Question, SocketNews, StreamNews, Tell,
 };
-use spook_engine::Services;
+use spook_engine::{Services, realm};
 use spook_ipc::{Channel, Error as Failure, Handle, Sender, VERSION};
 use spook_net::policies::Policies;
 use spook_net::{
-    Control, Controller, Error, Event, EventStream, Loading, Message, News, Received, Reply, Request, Rest,
-    Said, Socket, StreamMessage, StreamNews as StreamEvent, Writer,
+    Control, Controller, Error, Event, EventStream, Loading, Message, Mode, News, Place, Received, Reply,
+    Request, Response, Rest, Said, Socket, StreamMessage, StreamNews as StreamEvent, Url, Writer,
 };
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -34,10 +34,60 @@ const MAX_UNREAD: usize = 16 << 20;
 type Shared<T> = Arc<Mutex<T>>;
 
 /// What the pages of a process may do.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Rules {
-    /// Whether they are files of the user, and may load others.
+    /// Whether they are files of the user, and may load others. What they have
+    /// of the web is always inside of a file.
     pub files: bool,
+    /// Which servers asked who the user is.
+    pub challenges: Challenges,
+}
+
+impl Rules {
+    /// Where a page is that says it is at `place`.
+    fn place(&self, place: Option<Place>) -> Option<Place> {
+        let is_there = |place: &Place| place.top.as_deref() == Some(FILES);
+        if !self.files || place.as_ref().is_some_and(is_there) {
+            return place;
+        }
+        Some(Place { top: Some(FILES.to_owned()), is_foreign: true })
+    }
+
+    /// Whether what is stored with this key is for these pages. Those of the web
+    /// also tidy up for others.
+    fn has_key(&self, key: &str) -> bool {
+        !self.files || key.split_once(' ').is_some_and(|(_, top)| top == FILES)
+    }
+}
+
+/// The site at the top of files, see [`Place::top`].
+const FILES: &str = "file://";
+
+/// The servers that asked lately who the user is, with the name of what that is
+/// about.
+#[derive(Clone, Debug, Default)]
+pub struct Challenges(Shared<VecDeque<(String, String)>>);
+
+impl Challenges {
+    /// More than anyone has open at once.
+    const MAX: usize = 200;
+
+    fn note(&self, response: &Response) {
+        let Some(realm) = realm(response) else { return };
+        let new = (response.url.origin().ascii_serialization(), realm);
+        let mut all = lock(&self.0);
+        all.retain(|known| *known != new);
+        if all.len() == Self::MAX {
+            all.pop_front();
+        }
+        all.push_back(new);
+    }
+
+    /// Whether the server of an address asked, and with this name if there is one.
+    pub fn has(&self, url: &Url, name: Option<&str>) -> bool {
+        let origin = url.origin().ascii_serialization();
+        lock(&self.0).iter().any(|(own, realm)| *own == origin && name.is_none_or(|name| name == realm))
+    }
 }
 
 /// Answers what the process at the other end asks for, until it is gone or breaks
@@ -124,6 +174,8 @@ struct Load {
     /// Nothing if it only just started.
     loading: Option<Loading>,
     is_kept: bool,
+    /// Whether a service worker answered.
+    is_made: bool,
 }
 
 enum DiskJob {
@@ -136,7 +188,8 @@ type Turns = HashMap<Id, Turn>;
 
 /// What a service worker in the other process still has to say.
 enum Turn {
-    Waiting(Reply),
+    /// Comes with the number of the load.
+    Waiting(Id, Reply),
     Writing(Writer),
     /// Something that it said is being passed on.
     Busy,
@@ -160,9 +213,9 @@ impl Server {
         out.say(Tell::Hello { version: VERSION, keeps_data: services.browser.keeps_data(), has_archives });
         std::thread::Builder::new().name("to pages".into()).spawn(move || write(sender, &inbox))?;
         let (disk, jobs) = channel();
-        let (own, outbox) = (services.clone(), out.clone());
+        let (own, outbox, all) = (services.clone(), out.clone(), rules.clone());
         std::thread::Builder::new().name("files of pages".into()).spawn(move || {
-            jobs.into_iter().for_each(|job| follow_on_disk(job, &own, &outbox));
+            jobs.into_iter().for_each(|job| follow_on_disk(job, &own, &all, &outbox));
         })?;
         Ok(Self {
             services,
@@ -236,9 +289,12 @@ impl Server {
             }
             Ask::Said(turn, said) => self.hear(turn, said)?,
             Ask::Preconnect { url, place, with_credentials, reach } => {
+                let place = self.rules.place(place);
                 self.services.network.preconnect(&url, place.as_ref(), with_credentials, reach);
             }
-            Ask::PrepareName { url, place } => self.services.network.prepare_name(&url, place.as_ref()),
+            Ask::PrepareName { url, place } => {
+                self.services.network.prepare_name(&url, self.rules.place(place).as_ref());
+            }
             Ask::OpenSocket { id, request, origin, protocols, mut limits } => {
                 is_full(&self.sockets, id)?;
                 if !matches!(request.url.scheme(), "ws" | "wss") {
@@ -247,7 +303,7 @@ impl Server {
                 limits.max_unread = limits.max_unread.min(MAX_UNREAD);
                 let (out, received, noted) = (self.out.clone(), self.received.clone(), Noted::of(&request));
                 let tell = move |news| hear_of_socket(id, news, &out, &received, &noted);
-                let request = Request { controller: Control::Nobody, ..*request };
+                let request = self.placed(Request { controller: Control::Nobody, ..*request });
                 let network = &self.services.network;
                 let socket = network.open_socket(request, origin, protocols, limits, Box::new(tell));
                 self.sockets.insert(id, socket);
@@ -286,7 +342,7 @@ impl Server {
                 let tell = move |news| hear_of_stream(id, news, &out, &unread, &noted);
                 let out = self.out.clone();
                 let ended = move |load| _ = out.say(Tell::StreamEnded(id, Box::new(load)));
-                let request = Request { controller: Control::Nobody, ..*request };
+                let request = self.placed(Request { controller: Control::Nobody, ..*request });
                 let stream = if self.may_load(&request) {
                     self.services.network.listen(request, Box::new(ended), Box::new(tell))
                 } else {
@@ -330,18 +386,25 @@ impl Server {
 
     fn answer(&self, id: Id, question: Question) -> Result<(), Failure> {
         let cookies = &self.services.cookies;
+        let at = |place| self.rules.place(Some(place)).unwrap_or_default();
         self.out.answer(
             id,
             match question {
-                Question::CookieText(url, place) => Answer::Text(cookies.text(&url, &place)),
-                Question::Cookies(url, place) => Answer::Cookies(cookies.list(&url, &place)),
-                Question::SetCookie(url, place, text) => Answer::Flag(cookies.set(&url, &place, &text)),
+                Question::CookieText(url, place) => Answer::Text(cookies.text(&url, &at(place))),
+                Question::Cookies(url, place) => Answer::Cookies(cookies.list(&url, &at(place))),
+                Question::SetCookie(url, place, text) => Answer::Flag(cookies.set(&url, &at(place), &text)),
                 Question::CookieChanges(whose, mut seen) => {
+                    let whose: Vec<_> = whose.into_iter().map(|(url, place)| (url, at(place))).collect();
                     let changes = cookies.changes(&whose, &mut seen);
                     Answer::Changes(changes, seen)
                 }
+                // Those of the web do that for all.
+                Question::StorageToClear if self.rules.files => Answer::Names(Vec::new()),
                 Question::StorageToClear => Answer::Names(self.services.network.storage_to_clear()),
-                Question::NoteChallenge(url) => Answer::Flag(self.services.browser.note_challenge(&url)),
+                Question::NoteChallenge(url) => {
+                    let has_asked = self.rules.challenges.has(&url, None);
+                    Answer::Flag(has_asked && self.services.browser.note_challenge(&url))
+                }
                 question @ (Question::Area(_)
                 | Question::AreaSizes
                 | Question::Finish
@@ -357,14 +420,23 @@ impl Server {
         request.url.scheme() != "file" || self.rules.files
     }
 
+    /// The same request from where these pages can be.
+    fn placed(&self, mut request: Request) -> Request {
+        if request.url.scheme() != "file" {
+            request.place = self.rules.place(request.place);
+        }
+        request
+    }
+
     fn load(
         &mut self,
         id: Id,
-        mut request: Request,
+        request: Request,
         has_body: bool,
         controlled: Controlled,
     ) -> Result<(), Failure> {
         is_full(&lock(&self.loads), id)?;
+        let mut request = self.placed(request);
         request.body = has_body.then(|| std::mem::take(&mut self.body));
         if !self.may_load(&request) {
             self.out.say(Tell::End(id, Err(Error::LocalFileBlocked)));
@@ -383,11 +455,17 @@ impl Server {
         lock(&self.loads).insert(id, Load::default());
         let (out, loads) = (self.out.clone(), self.loads.clone());
         let (files, noted) = (self.files.clone(), Noted::of(&request));
+        let is_page = request.mode == Mode::Navigate && request.place.is_none();
+        let challenges = self.rules.challenges.clone();
         let tell = move |event| {
             // Nobody has to wait for what is found out while loading.
             noted.tell(id, &out);
             match event {
                 Event::Start(mut response) => {
+                    // Only servers can ask that, and service workers say what they like.
+                    if is_page && !lock(&loads).get(&id).is_some_and(|load| load.is_made) {
+                        challenges.note(&response);
+                    }
                     let rest = response.rest.take();
                     out.say(Tell::Start { id, response, is_file: rest.is_some() });
                     if let Some(rest) = rest {
@@ -428,18 +506,23 @@ impl Server {
             std::mem::replace(turn, Turn::Busy)
         };
         let left = match (turn, said) {
-            (Turn::Waiting(reply), Said::Routed(routed)) => Turn::Waiting(reply.routed(routed)),
-            (Turn::Waiting(reply), Said::Race) => Turn::Waiting(reply.race()),
-            (Turn::Waiting(reply), Said::Answer(response)) => Turn::Writing(reply.answer(*response)),
+            (Turn::Waiting(load, reply), Said::Routed(routed)) => Turn::Waiting(load, reply.routed(routed)),
+            (Turn::Waiting(load, reply), Said::Race) => Turn::Waiting(load, reply.race()),
+            (Turn::Waiting(load, reply), Said::Answer(response)) => {
+                if let Some(load) = lock(&self.loads).get_mut(&load) {
+                    load.is_made = true;
+                }
+                Turn::Writing(reply.answer(*response))
+            }
             (Turn::Writing(writer), Said::Data(data)) => {
                 writer.push(data);
                 Turn::Writing(writer)
             }
             (last, said) => {
                 match (last, said) {
-                    (Turn::Waiting(reply), Said::Pass) => reply.pass(),
-                    (Turn::Waiting(reply), Said::Nobody) => reply.nobody(),
-                    (Turn::Waiting(reply), Said::Fail(reason)) => reply.fail(reason),
+                    (Turn::Waiting(_, reply), Said::Pass) => reply.pass(),
+                    (Turn::Waiting(_, reply), Said::Nobody) => reply.nobody(),
+                    (Turn::Waiting(_, reply), Said::Fail(reason)) => reply.fail(reason),
                     (Turn::Writing(writer), Said::Fail(reason)) => writer.fail(reason),
                     (Turn::Writing(writer), Said::End) => writer.end(),
                     _ => return out_of_turn,
@@ -584,17 +667,21 @@ impl Controller for Elsewhere {
             let left = lock(&turns).remove(&turn);
             drop(left);
         });
-        lock(&self.turns).insert(turn, Turn::Waiting(reply));
+        lock(&self.turns).insert(turn, Turn::Waiting(self.id, reply));
         // If nobody hears this, whoever serves drops the reply, which is a no.
         self.out.say(Tell::AskController(self.id, turn, Box::new(request.clone())));
     }
 }
 
-fn follow_on_disk(job: DiskJob, services: &Services, out: &Outbox) {
+fn follow_on_disk(job: DiskJob, services: &Services, rules: &Rules, out: &Outbox) {
     let areas = &services.areas;
     match job {
+        DiskJob::Write(key, _) | DiskJob::Forget(key) if !rules.has_key(&key) => {}
         DiskJob::Write(key, text) => areas.write(&key, text),
         DiskJob::Forget(key) => areas.forget(&key),
+        DiskJob::Question(id, Question::Area(key)) if !rules.has_key(&key) => {
+            out.say_with(Vec::new(), Tell::Answer(id, Answer::LongText));
+        }
         DiskJob::Question(id, Question::Area(key)) => {
             out.say_with(areas.read(&key).into_bytes(), Tell::Answer(id, Answer::LongText));
         }
@@ -602,6 +689,9 @@ fn follow_on_disk(job: DiskJob, services: &Services, out: &Outbox) {
             let archive = services.archives.as_ref().and_then(|all| all.get(usize::from(which)));
             let mut file = None;
             let answer = match archive {
+                Some(_) if question.key().is_some_and(|key| !rules.has_key(key)) => {
+                    Err(io::ErrorKind::PermissionDenied.into())
+                }
                 None => Err(io::ErrorKind::NotFound.into()),
                 Some(archive) => match question {
                     ArchiveQuestion::Open(key, part) => archive.open(&key, part.as_deref()).map(|opened| {
@@ -620,7 +710,11 @@ fn follow_on_disk(job: DiskJob, services: &Services, out: &Outbox) {
                     }
                     ArchiveQuestion::Replace(key) => archive.replace(&key).map(|()| Answer::Done),
                     ArchiveQuestion::Size(key) => Ok(Answer::Size(archive.size(&key))),
-                    ArchiveQuestion::Sizes => Ok(Answer::Sizes(archive.sizes())),
+                    ArchiveQuestion::Sizes => {
+                        let mut sizes = archive.sizes();
+                        sizes.retain(|key, _| rules.has_key(key));
+                        Ok(Answer::Sizes(sizes))
+                    }
                     ArchiveQuestion::Parts(key) => archive.parts(&key).map(Answer::Parts),
                 },
             };
@@ -628,7 +722,11 @@ fn follow_on_disk(job: DiskJob, services: &Services, out: &Outbox) {
             let _ = out.0.send(Out { body: Vec::new(), tell, file });
         }
         DiskJob::Question(id, Question::Finish) => out.answer(id, Answer::Done),
-        DiskJob::Question(id, _) => out.answer(id, Answer::AreaSizes(areas.sizes())),
+        DiskJob::Question(id, _) => {
+            let mut sizes = areas.sizes();
+            sizes.retain(|key, _| rules.has_key(key));
+            out.answer(id, Answer::AreaSizes(sizes));
+        }
     }
 }
 

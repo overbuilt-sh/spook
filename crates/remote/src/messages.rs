@@ -117,6 +117,22 @@ pub enum ArchiveQuestion {
     Parts(String),
 }
 
+impl ArchiveQuestion {
+    /// The storage key that it is about, if it is only one.
+    pub fn key(&self) -> Option<&str> {
+        match self {
+            Self::Sizes => None,
+            Self::Open(key, _)
+            | Self::Remove(key, _)
+            | Self::PutAside(key, _)
+            | Self::Draft(key)
+            | Self::Replace(key)
+            | Self::Size(key)
+            | Self::Parts(key) => Some(key),
+        }
+    }
+}
+
 /// What the browser says.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Tell {
