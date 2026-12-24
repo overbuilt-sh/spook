@@ -25,7 +25,7 @@ pub use math::{Growth, Ink, MathConstant, Stretched};
 pub use spook_css::{FontRequest, FontUnit};
 
 use std::sync::{Arc, OnceLock};
-pub use web::WebFace;
+pub use web::{WebFace, chooses};
 
 /// Distances from the baseline in pixels, all positive.
 #[derive(Clone, Copy, Debug, PartialEq)]

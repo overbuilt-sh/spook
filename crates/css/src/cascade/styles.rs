@@ -39,6 +39,11 @@ impl StyleMap {
         self.entries.iter().flatten().map(|entry| &entry.style)
     }
 
+    /// The same with their elements.
+    pub fn iter(&self) -> impl Iterator<Item = (NodeId, &Rc<ComputedStyle>)> {
+        self.entries.iter().flatten().map(|entry| (entry.node, &entry.style))
+    }
+
     pub fn get(&self, id: &NodeId) -> Option<&Rc<ComputedStyle>> {
         self.entry(*id).map(|entry| &entry.style)
     }

@@ -5,7 +5,7 @@ use crate::Pictures;
 use crate::boxes::BoxNode;
 use crate::generated::Reads;
 use crate::replaced::Natural;
-use spook_css::{Changes, ComputedStyle, Display, StyleMap, WritingMode};
+use spook_css::{Changes, ComputedStyle, Display, FontRequest, PARTS, StyleMap, WritingMode};
 use spook_dom::{Document, Namespace, NodeId, Selects};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -93,6 +93,30 @@ impl Pending {
             self.moves |= is_shown;
         }
         self.moves |= self.all;
+    }
+
+    /// Adds all that has text in one of the fonts for which `is_other` holds.
+    pub fn add_fonts(
+        &mut self,
+        document: &Document,
+        styles: &StyleMap,
+        is_other: &dyn Fn(&FontRequest) -> bool,
+    ) {
+        let mut known: HashMap<_, bool> = HashMap::new();
+        let mut is_other = |style: &ComputedStyle| {
+            let look = (style.font_weight, style.font_style, style.font_stretch);
+            // The styles keep these lists where they are.
+            let families = Rc::as_ptr(&style.font_family).cast::<()>();
+            *known.entry((families, look)).or_insert_with(|| is_other(&style.font()))
+        };
+        for (id, style) in styles.iter() {
+            let parts = style.parts.as_deref();
+            let mut parts = PARTS.iter().filter_map(|part| parts?.get(*part));
+            if is_other(style) || parts.any(|part| is_other(part)) {
+                self.insert(document, id);
+                self.moves = true;
+            }
+        }
     }
 
     /// Also what is around the element now, as it may be somewhere else before

@@ -2,7 +2,9 @@
 
 use crate::FontData;
 use crate::database::{Look, stretch_distance, weight_distance};
+use crate::fonts::look_of;
 use spook_css::font::FontFace;
+use spook_css::{FontFamily, FontRequest};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -85,6 +87,15 @@ impl WebFace {
     }
 }
 
+/// Whether text would use one of `news`, if it can choose from `faces`.
+pub fn chooses(request: &FontRequest, faces: &[Rc<WebFace>], news: &[Rc<WebFace>]) -> bool {
+    let is_new = |face: &Rc<WebFace>| news.iter().any(|new| Rc::ptr_eq(new, face));
+    request.families.iter().any(|family| match family {
+        FontFamily::Named(name) => select(faces, name, look_of(request)).any(is_new),
+        _ => false,
+    })
+}
+
 /// The faces of a family that fit best. Those for different characters go
 /// together, and later rules win.
 pub fn select<'a>(
@@ -96,4 +107,27 @@ pub fn select<'a>(
     let all = faces.iter().rev().filter(move |face| face.rule.family == family);
     let best = all.clone().map(|face| face.distance(look)).min();
     all.filter(move |face| Some(face.distance(look)) == best)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Fonts, TextShaper};
+    use spook_css::{ComputedStyle, StyleEngine, Viewport, parse_stylesheet};
+    use std::sync::Arc;
+
+    #[test]
+    fn words_stay_when_other_fonts_come() {
+        let css = "@font-face { font-family: other; src: url(data:,) }";
+        let engine = StyleEngine::new([parse_stylesheet(css).into()]);
+        let viewport = Viewport::screen(100.0, 100.0);
+        let fonts = Fonts::new();
+        let faces: Vec<_> = engine.font_faces(viewport).map(|rule| fonts.web_face(rule.clone())).collect();
+        let request = ComputedStyle::default().font();
+        let before = fonts.shape(&request, "word");
+        fonts.use_web_faces(&faces, &[]);
+        assert!(Arc::ptr_eq(&before, &fonts.shape(&request, "word")));
+        faces[0].finish(None);
+        fonts.use_web_faces(&faces, &[]);
+        assert!(Arc::ptr_eq(&before, &fonts.shape(&request, "word")));
+    }
 }

@@ -41,8 +41,8 @@ use spook_css::link;
 use spook_css::scroll::Overscroll;
 use spook_css::svg::SvgProperty;
 use spook_css::{
-    ComputedStyle, CounterStyles, Display, Edges, LengthPercentage, MouseCursor, PointerEvents, Size,
-    StyleInput, StyleMap, Styles, Viewport, join_sides, media_matches, side_names,
+    ComputedStyle, CounterStyles, Display, Edges, FontRequest, LengthPercentage, MouseCursor, PointerEvents,
+    Size, StyleInput, StyleMap, Styles, Viewport, join_sides, media_matches, side_names,
 };
 use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
@@ -66,6 +66,10 @@ use std::rc::{self, Rc};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
+
+/// Fonts remembered because some unit was measured in them. With more than that,
+/// any other font may be one of them.
+const MAX_UNIT_FONTS: usize = 100;
 
 /// Console messages kept until the host asks for them.
 const MAX_MESSAGES: usize = 1000;
@@ -169,6 +173,10 @@ pub struct View {
     pub styles: RefCell<Styles>,
     /// What the styles were computed from.
     basis: Cell<Option<Basis>>,
+    /// The fonts that styles were measured in, for units like `ex`.
+    unit_fonts: RefCell<Vec<FontRequest>>,
+    /// Counts how often those became other ones.
+    unit_changes: Cell<u64>,
     counter_styles: RefCell<CounterStyles>,
     pub motion: Motion,
     instances: Instances,
@@ -310,6 +318,8 @@ impl View {
             drawing: RefCell::default(),
             styles: RefCell::default(),
             basis: Cell::new(None),
+            unit_fonts: RefCell::default(),
+            unit_changes: Cell::new(0),
             counter_styles: RefCell::default(),
             motion: Motion::default(),
             instances: Instances::default(),
@@ -677,24 +687,43 @@ impl View {
             styles.release();
         }
         let engine = sheets.engine(self.root);
-        if before.is_none_or(|b| (b.sheets, b.viewport) != (basis.sheets, viewport)) {
-            if web_fonts.select(&engine, viewport) {
-                self.pending.borrow_mut().all = true;
-            }
+        let is_other = before.is_none_or(|b| (b.sheets, b.viewport) != (basis.sheets, viewport));
+        if is_other || web_fonts.is_stale() {
+            web_fonts.select(&engine, viewport);
+        }
+        if is_other {
             let counter_styles = engine.counter_styles(viewport);
             if self.counter_styles.replace(counter_styles.clone()) != counter_styles {
                 self.pending.borrow_mut().all = true;
             }
         }
         web_fonts.activate();
+        let news = web_fonts.take_news();
+        let is_affected = |font: &FontRequest| web_fonts.affects(&news, font);
+        let mut unit_fonts = self.unit_fonts.borrow_mut();
+        if unit_fonts.iter().any(is_affected) || unit_fonts.len() == MAX_UNIT_FONTS && !news.is_empty() {
+            unit_fonts.clear();
+            self.unit_changes.set(self.unit_changes.get() + 1);
+        }
+        drop(unit_fonts);
+        let units = |font: &FontRequest, unit| {
+            let look = |font: &FontRequest| (font.weight, font.style, font.stretch);
+            let is_same = |other: &FontRequest| other.families == font.families && look(other) == look(font);
+            let mut known = self.unit_fonts.borrow_mut();
+            // Pages nearly always measure the same few.
+            if known.len() < MAX_UNIT_FONTS && !known.iter().rev().any(is_same) {
+                known.push(font.clone());
+            }
+            self.fonts.unit(font, unit)
+        };
         let input = StyleInput {
             engine: &engine,
             document: &document,
             root: self.root,
             container: self.container(),
             viewport,
-            units: &|font, unit| self.fonts.unit(font, unit),
-            fonts: basis.fonts + web_fonts.selections,
+            units: &units,
+            fonts: self.unit_changes.get(),
         };
         let changes = measure(Stage::Style, || self.motion.update(&mut styles, &input));
         self.basis.set(Some(Basis { motion: self.motion.version(), ..basis }));
@@ -706,7 +735,6 @@ impl View {
         if let Some(next) = self.motion.next_frame() {
             self.wake_at(next);
         }
-        web_fonts.start();
         self.instances.clear();
         let is_drawing = before.is_some_and(|before| {
             let nodes = document.animated_since(before.animated).unwrap_or_default();
@@ -733,9 +761,13 @@ impl View {
                 Some(None) => (pending.all, pending.moves) = (true, true),
                 None => {}
             }
-            pending.all |= before.is_none_or(|before| before.fonts != basis.fonts);
+            pending.all |= news.all || before.is_none();
+            if !pending.all && !news.is_empty() {
+                pending.add_fonts(&document, styles.map(), &is_affected);
+            }
             pending.moves |= pending.all || before.is_none_or(|before| before.viewport != viewport);
         }
+        web_fonts.start();
     }
 
     pub fn style_of(&self, node: NodeId) -> Option<Rc<ComputedStyle>> {

@@ -717,6 +717,32 @@ fn loads_web_fonts() {
 }
 
 #[test]
+fn fonts_that_come_and_go_change_what_uses_them() {
+    let mut page = Page::new(400.0, 200.0);
+    let html = format!(
+        "<style id=s>@font-face{{font-family:Square;src:url('data:font/woff,{}')}}</style>\
+         <style>body{{font:20px/1 monospace}}.f,#p::before{{font-family:square,monospace}}\
+         #p::before{{content:'aa'}}#u{{width:4ch}}</style>\
+         <span id=a class=f>aa</span><span id=b>aa</span><span id=p></span><div id=u class=f></div>",
+        square_font()
+    );
+    page.load_html(&html, None);
+    page.wait();
+    let widths = "[a,b,p,u].map(e => Math.round(e.getBoundingClientRect().width)).join()";
+    let with = page.evaluate(widths).unwrap();
+    page.evaluate("s.disabled = true").unwrap();
+    let without = page.evaluate(widths).unwrap();
+    let first = |widths: &str| widths.split(',').map(str::to_owned).collect::<Vec<_>>();
+    let ([a, b, p, _], [c, d, q, u]) =
+        (first(&with).try_into().unwrap(), first(&without).try_into().unwrap()) as ([String; 4], [String; 4]);
+    assert_eq!([&*a, &*p], ["40", "40"]);
+    assert_eq!([&b, &b, &b], [&c, &d, &q]);
+    assert_ne!(u, "0");
+    page.evaluate("s.disabled = false").unwrap();
+    assert_eq!(page.evaluate(widths).as_ref(), Ok(&with));
+}
+
+#[test]
 fn shadows_have_one_color() {
     // Only where a font for emoji is installed is there anything to see.
     let mut page = Page::new(200.0, 100.0);
