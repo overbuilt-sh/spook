@@ -17,6 +17,7 @@ use crate::settings::{self, Settings};
 use crate::spaces::{self, FIRST, Look, Space};
 use crate::store::Store;
 use crate::tabs::{Saved, Tab, Tabs, name_of};
+use crate::trace::Asked;
 use crate::ui::menu::Menu;
 use crate::ui::{
     Html, Panel, Screen, Theme, downloads, escape, find, header, icon, icons, screens, strip, suggestions,
@@ -743,11 +744,18 @@ impl Browser {
         true
     }
 
-    fn take_frame(&mut self, frame: Frame) {
-        if let Some(old) = self.frame.replace(frame) {
+    fn take_frame(&mut self, mut frame: Frame) {
+        if let Some(old) = self.frame.take() {
+            // One that never showed answered nothing.
+            frame.asked = old.asked.or(frame.asked);
             self.spent.push(old.pixels);
         }
-        self.is_stale = true;
+        (self.frame, self.is_stale) = (Some(frame), true);
+    }
+
+    /// The first thing that the user did that shows now.
+    pub fn answered(&mut self) -> Option<Asked> {
+        self.frame.as_mut()?.asked.take()
     }
 
     fn return_spent(&mut self) {

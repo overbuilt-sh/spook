@@ -6,6 +6,7 @@
 //! says later replaces it.
 
 use crate::pages::{Area, Frame, News, Order, PaneId, TabId, Turn, Waker, Wheel};
+use crate::trace::Asked;
 use spook_engine::{Ahead, Rasterizer, Scene};
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -49,6 +50,8 @@ pub struct Shot {
     pub ahead: Option<Ahead>,
     /// The last turn of the wheel that the page knew of, if any is new.
     pub turned: Option<u64>,
+    /// The first thing that the user did that this answers.
+    pub asked: Option<Asked>,
 }
 
 #[derive(Default)]
@@ -247,7 +250,7 @@ impl Painter {
             easel.given += 1;
             Vec::new()
         });
-        let (tab, area) = (shot.tab, shot.area);
+        let (tab, area, asked) = (shot.tab, shot.area, shot.asked.take());
         let (width, height) = area.pixels();
         let length = width as usize * height as usize * 4;
         let rasterizer = &mut self.rasterizer;
@@ -282,7 +285,7 @@ impl Painter {
             let _ = self.pages.send(Order::Broke(tab));
             return;
         }
-        let _ = self.window.send(News::Frame(pane, Frame { tab, area, pixels }));
+        let _ = self.window.send(News::Frame(pane, Frame { tab, area, pixels, asked }));
         (self.wake)();
     }
 }
@@ -297,7 +300,8 @@ mod tests {
 
     fn shot(page: &mut Page, turned: Option<u64>) -> Box<Shot> {
         let scene = page.scene(1.0);
-        Shot { tab: 1, area: AREA, scale: 1.0, zoom: 1.0, scene, ahead: page.ahead(), turned }.into()
+        Shot { tab: 1, area: AREA, scale: 1.0, zoom: 1.0, scene, ahead: page.ahead(), turned, asked: None }
+            .into()
     }
 
     /// The color at the top left of the next frame.
