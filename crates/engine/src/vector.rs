@@ -591,10 +591,11 @@ impl Vector {
         });
         let inner = inner.unwrap_or(IDENTITY);
         let style = styles.get(&self.root);
-        let filters = style.and_then(|style| style.filters.as_ref());
+        let filters = style.and_then(|style| Some((style.filters.as_ref()?, style.color)));
         let pushed = self.with_scene(&all[index], None, |scene| {
-            let pushed =
-                filters.map_or(0, |filters| spook_svg::push_filters(scene, self.root, filters, rect, out));
+            let pushed = filters.map_or(0, |(filters, color)| {
+                spook_svg::push_filters(scene, self.root, filters, color, rect, out)
+            });
             spook_svg::draw(scene, self.root, [0.0, 0.0, across, down], [outer, inner], out);
             pushed
         });

@@ -244,6 +244,8 @@ struct Placed<'a> {
 enum Part {
     /// All of a fragment.
     Whole,
+    /// The whole box as well, for what is fixed to the window in it.
+    Fixed,
     Content,
     Scrolled,
     Stuck,
@@ -385,7 +387,13 @@ impl<'a> Painter<'a, '_> {
             return;
         }
         let Some(area) = cut(fragment, *x, *y) else { return };
-        around.flow = Some(self.clip(fragment, Part::Whole, around.flow, area, Default::default()));
+        let (flow, fixed) = (around.flow, around.fixed);
+        around.flow = Some(self.clip(fragment, Part::Whole, flow, area, Default::default()));
+        // Unlike other clips, these also apply to what is fixed to the window.
+        around.fixed = match fixed == flow {
+            true => around.flow,
+            false => Some(self.clip(fragment, Part::Fixed, fixed, area, Default::default())),
+        };
     }
 
     /// Makes a clip for the content of a fragment, or for all of it. The same
@@ -511,11 +519,12 @@ impl<'a> Painter<'a, '_> {
             let radii = Areas { fragment: placed.fragment, border_box }.radii(BoxArea::Border);
             self.backdrops = true;
             let own = self.list.items.len() - start;
-            let (rect, filters) = (sides(border_box), colored(filters, style.color));
+            let rect = sides(border_box);
             let mut groups = Vec::new();
-            if !usable(&filters) {
-                spook_svg::push_filters(self.scene, origin, &filters, rect, &mut groups);
+            if !usable(filters) {
+                spook_svg::push_filters(self.scene, origin, filters, style.color, rect, &mut groups);
             }
+            let filters = colored(filters, style.color);
             if usable(&filters) || !groups.is_empty() {
                 let groups = groups.into();
                 backdrop = Some(DisplayItem::Backdrop { rect, radii, filters, groups, own });
@@ -523,13 +532,12 @@ impl<'a> Painter<'a, '_> {
         }
         let groups = self.list.items.len() - start;
         let filtered = style.filters.as_ref().map_or(0, |filters| {
-            let filters = &colored(filters, style.color);
             if usable(filters) {
-                self.list.items.push(DisplayItem::PushFilters(filters.clone()));
+                self.list.items.push(DisplayItem::PushFilters(colored(filters, style.color)));
                 return 1;
             }
-            let border_box = placed.fragment.rect.translate(placed.x, placed.y);
-            spook_svg::push_filters(self.scene, origin, filters, sides(border_box), &mut self.list.items)
+            let rect = sides(placed.fragment.rect.translate(placed.x, placed.y));
+            spook_svg::push_filters(self.scene, origin, filters, style.color, rect, &mut self.list.items)
         });
         self.list.items.extend(backdrop);
         let groups = groups + filtered;

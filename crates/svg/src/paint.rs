@@ -7,7 +7,7 @@ use crate::path::rounded;
 use crate::scene::{Scene, View, Viewport, diagonal, fit, href, is_wanted};
 use crate::shapes;
 use spook_css::background::{BoxArea, Layer, MaskMode};
-use spook_css::filter::{BlendMode, colored};
+use spook_css::filter::BlendMode;
 use spook_css::image::Image;
 use spook_css::svg::{SvgColor, SvgProperty as P, SvgValue};
 use spook_css::{BorderStyle, Color, ComputedStyle, Display, Outline, Overflow, StyleMap};
@@ -346,7 +346,7 @@ impl<'a, 's> Painter<'a, 's> {
             if is_empty && (shapes::is_shape(name) || name == "image") {
                 return None;
             }
-            self.filters(node, &colored(filters, style.color), area, *view);
+            self.filters(node, filters, style.color, area, *view);
         }
         Some(pushes(self))
     }
