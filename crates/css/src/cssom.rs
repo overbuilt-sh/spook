@@ -2,6 +2,7 @@
 //! queries. <https://drafts.csswg.org/cssom/>
 
 mod filters;
+mod generated;
 mod gradients;
 mod layers;
 mod motion;
@@ -34,7 +35,7 @@ use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, WordBreak};
 use crate::values::writing::{Combine, Orientation};
 use crate::values::{
     BorderStyle, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage,
-    LineHeight, ListStyle, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, WritingMode, longhands,
+    LineHeight, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, WritingMode, longhands,
     parse_property, placed,
 };
 use std::fmt::Write;
@@ -869,12 +870,7 @@ impl ComputedStyle {
             "text-shadow" => shadows(self.text_shadows.as_deref(), self.color, true),
             "link-parameters" => link::text(self.link_parameters.as_deref()),
             "text-overflow" => on(self.wants_ellipsis, "ellipsis", "clip"),
-            "list-style-type" => match &self.list_style {
-                ListStyle::None => word("none"),
-                ListStyle::Named(name) => name.to_string(),
-                ListStyle::Text(text) => quoted(text),
-                ListStyle::Symbols(_) => word("symbols()"),
-            },
+            "list-style-type" => generated::list_style(&self.list_style),
             "list-style-position" => on(self.list_inside, "inside", "outside"),
             "list-style-image" => self.list_image.as_ref().map_or_else(|| word("none"), |a| url_text(a)),
             "border-collapse" => on(table.collapse, "collapse", "separate"),
@@ -1049,6 +1045,11 @@ impl ComputedStyle {
             "flex-shrink" => number(flex.shrink),
             "flex-basis" => size(&flex.basis, "auto"),
             "order" => flex.order.to_string(),
+            "content" => generated::content(self.generated.content.as_deref()),
+            "quotes" => generated::quotes(self.quotes.as_deref()),
+            "counter-reset" => generated::resets(self.generated.reset.as_deref()),
+            "counter-increment" => generated::changes(self.generated.increment.as_deref()),
+            "counter-set" => generated::changes(self.generated.set.as_deref()),
             "justify-content" => flex.justify_content.text(),
             "align-content" => flex.align_content.text(),
             "align-items" => flex.align_items.text(),
@@ -1144,7 +1145,6 @@ impl ComputedStyle {
                 "mix-blend-mode" => "normal",
                 "will-change" | "touch-action" | "caret-color" | "accent-color" | "columns"
                 | "column-count" | "column-width" => "auto",
-                "content" => "normal",
                 _ => return None,
             }
             .to_owned(),

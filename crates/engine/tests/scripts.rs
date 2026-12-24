@@ -1219,3 +1219,19 @@ fn mouse_events_are_events_of_the_user_interface() {
         Ok("1,11,12,12,1true")
     );
 }
+
+#[test]
+fn computed_styles_have_counters_and_content() {
+    let mut page = Page::new(100.0, 100.0);
+    page.load_html(
+        "<style>p{counter-reset:a reversed(b) c 3;counter-increment:a;counter-set:none;quotes:'<' '>'}\
+         p::before{content:'x' counter(a) counters(c,'.',upper-roman) no-open-quote}</style><p>",
+        None,
+    );
+    let script = "const p = document.querySelector('p'), s = getComputedStyle(p);\
+        [s.counterReset, s.counterIncrement, s.counterSet, s.quotes, s.content,\
+         getComputedStyle(p, '::before').content, getComputedStyle(document.body).quotes].join('|')";
+    let expected = "a 0 reversed(b) c 3|a 1|none|\"<\" \">\"|normal|\
+        \"x\" counter(a) counters(c, \".\", upper-roman) no-open-quote|auto";
+    assert_eq!(page.evaluate(script).as_deref(), Ok(expected));
+}
