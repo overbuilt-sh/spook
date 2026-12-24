@@ -72,6 +72,9 @@ pub struct Canvas {
     /// In device pixels.
     size: (u32, u32),
     memories: Vec<(u64, Memory)>,
+    /// What each of them does not have yet. Copying all of a picture takes longer
+    /// than drawing a letter.
+    stale: Vec<Stale>,
     /// Those that the browser does not look at, by index.
     free: Vec<usize>,
 }
@@ -80,9 +83,45 @@ impl Canvas {
     pub fn new(size: (u32, u32), memories: impl IntoIterator<Item = (u64, Memory)>) -> Self {
         let memories: Vec<_> = memories.into_iter().collect();
         let free = (0..memories.len()).rev().collect();
-        Self { size, memories, free }
+        let stale = memories.iter().map(|_| Stale::All).collect();
+        Self { size, memories, stale, free }
+    }
+
+    /// Notes what a new picture changed.
+    fn note(&mut self, changed: Option<&[[u32; 4]]>) {
+        for stale in &mut self.stale {
+            match (&mut *stale, changed) {
+                (Stale::Parts(parts), Some(new)) if parts.len() + new.len() <= MAX_PARTS => parts.extend(new),
+                _ => *stale = Stale::All,
+            }
+        }
+    }
+
+    /// Brings one of them up to date.
+    fn copy(&mut self, index: usize, pixels: &[u8]) -> Result<(), spook_ipc::Error> {
+        let memory = &self.memories[index].1;
+        let row = self.size.0 as usize * 4;
+        match std::mem::replace(&mut self.stale[index], Stale::Parts(Vec::new())) {
+            Stale::All => memory.write(0, pixels),
+            Stale::Parts(parts) => parts.into_iter().try_for_each(|[left, top, width, height]| {
+                let (left, length) = (left as usize * 4, width as usize * 4);
+                (top as usize..(top + height) as usize).try_for_each(|y| {
+                    let start = y * row + left;
+                    memory.write(start, &pixels[start..start + length])
+                })
+            }),
+        }
     }
 }
+
+enum Stale {
+    All,
+    /// As `[left, top, width, height]`.
+    Parts(Vec<[u32; 4]>),
+}
+
+/// How many parts are worth to be copied one by one.
+const MAX_PARTS: usize = 64;
 
 struct Painted {
     scene: Scene,
@@ -294,13 +333,13 @@ impl Painter {
             let _ = self.pages.send(Order::Broke(tab));
             return;
         }
+        canvas.note(self.rasterizer.changed());
         let Some(index) = canvas.free.pop() else { return };
-        let (id, memory) = &canvas.memories[index];
         // It has the size that was asked for.
-        if let Err(error) = memory.write(pixels) {
+        if let Err(error) = canvas.copy(index, pixels) {
             eprintln!("a frame was lost: {error}");
         }
-        let _ = self.outbox.send(Told::Frame { pane, tab, area, id: *id });
+        let _ = self.outbox.send(Told::Frame { pane, tab, area, id: canvas.memories[index].0 });
     }
 }
 
@@ -368,6 +407,49 @@ mod tests {
         jobs.send(Job::Forget(1)).unwrap();
         wheel(3, 50.0);
         assert!(told.recv_timeout(PATIENCE * 5).is_err());
+    }
+
+    /// Both memories always have all of the picture, whatever was copied.
+    #[test]
+    fn frames_are_whole() {
+        let mut page = Page::new(40.0, 40.0);
+        page.load_html(
+            "<style>* { margin: 0 } body { height: 90px } i { position: absolute; width: 7px; height: 7px }</style>
+            <i style='background: red'></i><i style='background: blue; left: 20px; top: 9px'></i>
+            <script>let n = 0; onclick = () => { n++; const all = document.querySelectorAll('i');
+            all[n % 2].style.top = n * 3 % 30 + 'px'; if (n % 5 == 0) scrollBy(0, n % 2 ? 7 : -7); }</script>",
+            None,
+        );
+        let ((orders, _inbox), (outbox, told)) = (channel(), channel());
+        let jobs = start(page.rasterizer(), orders, outbox).unwrap();
+        let memories: Vec<_> = (0..2).map(|_| Memory::new(40 * 40 * 4).unwrap()).collect();
+        let same = |memory: &Memory| {
+            Memory::from_handle(memory.handle().try_clone_to_owned().unwrap(), memory.size()).unwrap()
+        };
+        let canvas = memories.iter().enumerate().map(|(id, memory)| (id as u64, same(memory)));
+        jobs.send(Job::Canvas(7, Canvas::new((40, 40), canvas.collect::<Vec<_>>()))).unwrap();
+        let (mut held, mut used, mut last) = (None, [0; 2], Vec::new());
+        for _ in 0..40 {
+            page.mouse_pressed(5.0, 35.0, 0, Modifiers::default());
+            page.mouse_released(5.0, 35.0, 0, Modifiers::default());
+            page.poll();
+            let shot = shot(&mut page, None);
+            let mut whole = vec![0; 40 * 40 * 4];
+            page.rasterizer().draw(&shot.scene, &mut whole, 40, 40, 1.0);
+            jobs.send(Job::Show(7, shot)).unwrap();
+            let Ok(Told::Frame { id, .. }) = told.recv_timeout(Duration::from_secs(20)) else { panic!() };
+            let mut seen = vec![0; 40 * 40 * 4];
+            memories[id as usize].read(0, &mut seen).unwrap();
+            assert!(seen == whole);
+            assert!(seen != last, "the page did not change");
+            last = seen;
+            used[id as usize] += 1;
+            // The window lets go of one once it has the next.
+            if let Some(old) = held.replace(id) {
+                jobs.send(Job::Return(7, old)).unwrap();
+            }
+        }
+        assert_eq!(used, [20, 20]);
     }
 
     #[test]
