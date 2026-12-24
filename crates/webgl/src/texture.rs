@@ -1,5 +1,25 @@
 use super::{Budget, Error, MAX_SIZE, Storage};
 use std::collections::BTreeMap;
+use std::{cell::RefCell, rc::Rc};
+pub type Handle = Rc<RefCell<Texture>>;
+pub(super) type Units = [[Option<Handle>; 2]; 8];
+impl super::Context {
+    pub fn create_texture(&self, cube: bool) -> Handle {
+        let mut texture = Texture::new(&self.color.budget, cube);
+        texture.owner = self.owner.clone();
+        Rc::new(RefCell::new(texture))
+    }
+    pub fn bind_texture(&mut self, unit: usize, cube: bool, texture: Option<Handle>) -> Result<(), Error> {
+        if let Some(tex) = &texture {
+            let t = tex.try_borrow().map_err(|_| Error::InvalidOperation)?;
+            if t.cube != cube || !Rc::ptr_eq(&self.owner, &t.owner) {
+                return Err(Error::InvalidOperation);
+            }
+        }
+        self.units.get_mut(unit).ok_or(Error::InvalidValue)?[usize::from(cube)] = texture;
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -171,6 +191,7 @@ fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 pub struct Texture {
+    owner: Rc<()>,
     budget: Budget,
     cube: bool,
     images: BTreeMap<(usize, usize), Image>,
@@ -183,6 +204,7 @@ const BLACK: [f32; 4] = [0., 0., 0., 1.];
 impl Texture {
     pub fn new(budget: &Budget, cube: bool) -> Self {
         Self {
+            owner: Rc::new(()),
             budget: budget.clone(),
             cube,
             images: Default::default(),
@@ -274,10 +296,31 @@ impl Texture {
         self.images.append(&mut generated);
         Ok(())
     }
+    pub(super) fn sample_quad(&self, coord: [[f32; 3]; 4], bias: [f32; 4], explicit: bool) -> [[f32; 4]; 4] {
+        let Some(last) = self.complete(self.mip.is_some()) else {
+            return [BLACK; 4];
+        };
+        let base = &self.images[&(0, 0)];
+        let lod = if explicit {
+            0.
+        } else {
+            let uv = coord.map(|p| if self.cube { cube_map(p).1 } else { [p[0], p[1]] });
+            let length = |i: usize| {
+                let x = (uv[i][0] - uv[0][0]) * base.width as f32;
+                let y = (uv[i][1] - uv[0][1]) * base.height as f32;
+                x * x + y * y
+            };
+            0.5 * length(1).max(length(2)).log2()
+        };
+        std::array::from_fn(|i| self.filtered(coord[i], lod + bias[i], last))
+    }
     pub fn sample(&self, coord: [f32; 3], lod: f32) -> [f32; 4] {
         let Some(last) = self.complete(self.mip.is_some()) else {
             return BLACK;
         };
+        self.filtered(coord, lod, last)
+    }
+    fn filtered(&self, coord: [f32; 3], lod: f32, last: usize) -> [f32; 4] {
         let (face, uv) = if self.cube { cube_map(coord) } else { (0, [coord[0], coord[1]]) };
         let filter = if lod <= 0. { self.mag } else { self.min };
         let level = lod.clamp(0., last as f32);
@@ -303,6 +346,29 @@ fn cube_map([x, y, z]: [f32; 3]) -> (usize, [f32; 2]) {
         (5, -x, -y, c)
     };
     (face, [(s / m + 1.) * 0.5, (t / m + 1.) * 0.5])
+}
+
+#[test]
+fn shader_sampling() {
+    let budget = Budget::default();
+    let mut gl = super::Context::new(&budget, 2, 2, Default::default()).unwrap();
+    let mut other = super::Context::new(&budget, 2, 2, Default::default()).unwrap();
+    let t = gl.create_texture(false);
+    assert!(other.bind_texture(0, false, Some(t.clone())).is_err());
+    t.borrow_mut().image(0, 0, [1, 1], Format::Rgba, Some(&[10, 20, 30, 255]), Default::default()).unwrap();
+    gl.bind_texture(0, false, Some(t)).unwrap();
+    let mut p = super::Program::link(
+        "void main(){gl_Position=vec4(0.);}",
+        "precision mediump float;
+        uniform sampler2D image;
+        void main(){gl_FragColor=texture2D(image,vec2(0.5));}",
+    )
+    .unwrap();
+    let mut m = p.machine(super::Stage::Fragment);
+    m.execute(&mut 1000, &gl.units).unwrap();
+    assert_eq!(m.output(1).map(|x| (x * 255.).round() as u8), [10, 20, 30, 255]);
+    p.set_uniform("image", &[10.]).unwrap();
+    assert!(p.validate_samplers().is_err());
 }
 
 #[test]

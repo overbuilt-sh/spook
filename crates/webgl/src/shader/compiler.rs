@@ -12,7 +12,7 @@ use functions::{Function, Return};
 pub(super) struct Compiler<'a> {
     tokens: Vec<Token<'a>>,
     pos: usize,
-    stage: Stage,
+    pub(super) stage: Stage,
     scopes: Vec<BTreeMap<String, Var>>,
     pub(super) code: Vec<Op>,
     depth: usize,
@@ -216,6 +216,12 @@ impl<'a> Compiler<'a> {
         self.take()?;
         if matches!(storage, Storage::Attribute | Storage::Varying) && ty.base() != Kind::Float {
             return self.fail("expected floating point interface");
+        }
+        if matches!(ty.0, Kind::Sampler(_)) {
+            if storage != Storage::Uniform {
+                return self.fail("expected uniform sampler");
+            }
+            precision = precision.max(1);
         }
         if precision == 0 && ty.base() != Kind::Bool {
             precision = self.precision[usize::from(ty.base() == Kind::Int)];

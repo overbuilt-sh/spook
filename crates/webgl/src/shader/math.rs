@@ -44,6 +44,9 @@ impl Compiler<'_> {
         Ok(out)
     }
     pub(super) fn binary(&mut self, op: &str, a: Value, b: Value) -> Result<Value> {
+        if matches!(a.ty.0, Kind::Sampler(_)) || matches!(b.ty.0, Kind::Sampler(_)) {
+            return self.fail("invalid sampler operation");
+        }
         let f = match op {
             "+" => B::Add,
             "-" => B::Sub,
@@ -145,6 +148,44 @@ impl Compiler<'_> {
         Ok(Value::scalar(FLOAT, sum))
     }
     pub(super) fn call(&mut self, name: &str, args: &[Value]) -> Result<Value> {
+        if let [sampler, coord, rest @ ..] = args
+            && let Kind::Sampler(cube) = sampler.ty.0
+        {
+            let vertex = self.stage == Stage::Vertex;
+            let lod = name.ends_with("Lod");
+            let proj = name.starts_with("texture2DProj");
+            let valid = match name.strip_suffix("Lod").unwrap_or(name) {
+                "texture2D" => !cube && coord.ty == Type(Kind::Float, 2),
+                "texture2DProj" => !cube && matches!(coord.ty, Type(Kind::Float, 3 | 4)),
+                "textureCube" => cube && coord.ty == Type(Kind::Float, 3),
+                _ => false,
+            };
+            let bias = match rest {
+                [] if !lod => 0,
+                [x] if x.ty == FLOAT && vertex == lod => x.r[0],
+                _ => return self.fail("invalid texture level or bias"),
+            };
+            if !valid {
+                return self.fail("invalid texture coordinates");
+            }
+            let mut p = [coord.r[0], coord.r[1], if cube { coord.r[2] } else { 0 }];
+            if proj {
+                for r in &mut p[..2] {
+                    *r = self.pair(B::Div, *r, coord.r[coord.ty.1 - 1])?;
+                }
+            }
+            let mut out = Value::scalar(VEC4, 0);
+            out.r[0] = self.emit(Op::Sample { unit: sampler.r[0], cube, p, bias, explicit: vertex })?;
+            for r in &mut out.r[1..4] {
+                *r = self.emit(Op::Input)?;
+            }
+            return Ok(out);
+        }
+        if args.iter().any(|v| matches!(v.ty.0, Kind::Sampler(_)))
+            || matches!(Type::parse(name), Some(Type(Kind::Sampler(_), _)))
+        {
+            return self.fail("invalid sampler constructor");
+        }
         if let Some(ty) = Type::parse(name) {
             return self.construct(ty, args);
         }
