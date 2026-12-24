@@ -3,6 +3,7 @@
 mod common;
 
 use common::Page;
+use spook_bindings::{Noticed, Permit, noticed};
 use spook_net::{Access, Url};
 
 /// What pages use here: it waits until a worker has a state, and for messages.
@@ -287,4 +288,62 @@ fn workers_hear_of_cookies_but_not_of_secret_ones() {
         log = page.log();
     }
     assert_eq!(log, "shown=1 last=1 -lastundefined");
+}
+
+#[test]
+fn workers_show_notifications() {
+    let worker = "onmessage = async e => {
+            const error = await registration.showNotification('B', { tag: 'x', body: 'two', data: [1],
+                actions: [{ action: 'go', title: 'Go' }] }).catch(error => error.name);
+            let made; try { made = new Notification('no') } catch (error) { made = error.name }
+            e.source.postMessage([error, Notification.permission, made, typeof Notification.requestPermission].join());
+        };
+        const say = async text => (await clients.matchAll({ includeUncontrolled: true }))[0].postMessage(text);
+        onnotificationclick = e => e.waitUntil((async () => {
+            const { title, data, actions } = e.notification, all = await registration.getNotifications();
+            const open = await clients.openWindow('other').catch(error => error.name);
+            const again = await clients.openWindow('other').catch(error => error.name);
+            say([e.constructor.name, title, data[0], actions[0].title, e.action === '', all.length, open, again].join());
+            e.notification.close();
+        })());
+        onnotificationclose = e => say('closed ' + e.notification.title);";
+    let mut page = page(&[("sw.js", worker)]);
+    let log = run(
+        &mut page,
+        "globalThis.own = await sw.register('sw.js'); await until(own.installing, 'activated');
+         console.log(await fails(own.showNotification('A')));
+         own.active.postMessage(''); console.log((await heard()).data)",
+    );
+    assert_eq!(log, "TypeError\nTypeError,default,TypeError,undefined");
+    page.host.permit.set(Permit::Granted);
+    spook_bindings::permits_changed(&mut page.vm, &page.world);
+    let log = run(
+        &mut page,
+        "await own.showNotification('A', { tag: 'x' }); own.active.postMessage(''); console.log((await heard()).data);
+         const [first, ...more] = await own.getNotifications({ tag: 'x' });
+         console.log(first.title, first.body, first.data[0], more.length, (await own.getNotifications({ tag: 'y' })).length)",
+    );
+    assert_eq!(log, ",granted,TypeError,undefined\nB two 1 0 0");
+    let shown = page.host.notices.borrow().clone();
+    assert_eq!(shown.iter().map(|notice| notice.title.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+    // The second took the place of the first, without another sound.
+    assert_eq!(*page.host.closed_notices.borrow(), [shown[0].id]);
+    assert!(shown[1].is_silent);
+
+    let world = page.world.clone();
+    page.run("heard().then(e => console.log(e.data))");
+    noticed(&mut page.vm, &world, shown[1].id, Noticed::Clicked);
+    page.settle();
+    assert_eq!(page.log(), "NotificationEvent,B,1,Go,true,1,TypeError,InvalidAccessError");
+    assert_eq!(page.host.closed_notices.borrow().last(), Some(&shown[1].id));
+    let log = run(
+        &mut page,
+        "console.log((await own.getNotifications()).length); await own.showNotification('C');
+         heard().then(e => console.log(e.data))",
+    );
+    assert_eq!(log, "0");
+    let last = page.host.notices.borrow().last().map(|notice| notice.id);
+    noticed(&mut page.vm, &world, last.unwrap_or_default(), Noticed::Closed);
+    page.settle();
+    assert_eq!(page.log(), "0\nclosed C");
 }

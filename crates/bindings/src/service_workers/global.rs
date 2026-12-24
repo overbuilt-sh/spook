@@ -2,7 +2,7 @@
 
 use super::fetch::Fetching;
 use super::lifecycle::Event as Stage;
-use super::{ClientInfo, ClientKind, Resource, ServiceWorkers, Source, container, routes, scripts};
+use super::{ClientInfo, ClientKind, Resource, ServiceWorkers, Source, container, notices, routes, scripts};
 use crate::dom::events;
 use crate::embedder::{CacheMode, Destination, Request, Response};
 use crate::fetch::body;
@@ -12,7 +12,7 @@ use crate::html::messaging::{self, Message};
 use crate::jobs;
 use crate::post::Letter;
 use crate::streams::{queue_microtask, react, resolved};
-use crate::webidl::Field::{Any, Object, Str};
+use crate::webidl::Field::{Any, Object, Required, Str};
 use crate::webidl::Member::{Async, Field, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use crate::world::World;
@@ -35,6 +35,7 @@ pub struct Service {
     is_ready: Cell<bool>,
     /// Events that are not over, by their tokens.
     events: RefCell<HashMap<u64, Rc<Extended>>>,
+    pub user: notices::Acted,
 }
 
 /// An event that may take longer than its listeners.
@@ -82,7 +83,8 @@ impl Made {
     pub fn settle(self) -> Service {
         let Self { all, id, is_first } = self;
         let (early, events) = (RefCell::default(), RefCell::default());
-        Service { all, id, is_first, early, is_ready: Cell::new(false), events }
+        let user = notices::Acted::default();
+        Service { all, id, is_first, early, is_ready: Cell::new(false), events, user }
     }
 
     /// What to call when the thread is over.
@@ -278,6 +280,20 @@ pub const EXTENDABLE_EVENT: Interface =
 
 pub const INSTALL_EVENT: Interface = event("InstallEvent").members(&[Async("addRoutes", 1, routes::add)]);
 
+pub const NOTIFICATION_EVENT: Interface = event("NotificationEvent")
+    .constructor(2, construct_notification_event)
+    .members(&[Field("notification", Required), Field("action", Str(""))]);
+
+/// `new NotificationEvent(type, options)`
+fn construct_notification_event(cx: &mut Cx) -> JsResult {
+    let options = cx.dict(1)?;
+    let notification = cx.member(options, "notification")?.unwrap_or_default();
+    if !cx.is(notification, "Notification") {
+        return cx.type_error("The event is about no notification");
+    }
+    events::construct(cx)
+}
+
 /// `new ExtendableMessageEvent(type, options)`
 fn construct_message_event(cx: &mut Cx) -> JsResult {
     let options = cx.dict(1)?;
@@ -396,7 +412,11 @@ pub const WINDOW_CLIENT: Interface =
                 Ok(list.into())
             })
         }),
-        Async("focus", 0, |cx| cx.throw("InvalidAccessError", "Only the user can move the focus")),
+        Async("focus", 0, |cx| {
+            let state = cx.state::<Client>()?;
+            notices::focus(cx, &state.0.id)?;
+            client(cx, ClientInfo { is_focused: true, ..state.0.clone() })
+        }),
     ]);
 
 /// `clients.matchAll(options)`
@@ -437,14 +457,7 @@ pub const CLIENTS: Interface = interface("Clients").within("ServiceWorkerGlobalS
         Ok(promise)
     }),
     Async("matchAll", 0, match_all),
-    Async("openWindow", 1, |cx| {
-        let address = cx.string(0)?;
-        let url = cx.world.resolve(cx.window().document.get(), &address);
-        if url.is_none_or(|url| url.scheme() == "about" || url.scheme() == "view-source") {
-            return cx.type_error("The address is not one that a window can go to");
-        }
-        cx.throw("InvalidAccessError", "Only the user can open a window")
-    }),
+    Async("openWindow", 1, notices::open_window),
     Async("claim", 0, |cx| {
         let world = cx.world.clone();
         let is_active = service(&world).is_some_and(|own| own.all.change(|inside| inside.life.claim(own.id)));
@@ -538,4 +551,6 @@ pub const SCOPE: Interface =
         Handler("onfetch"),
         Handler("onmessage"),
         Handler("onmessageerror"),
+        Handler("onnotificationclick"),
+        Handler("onnotificationclose"),
     ]);
