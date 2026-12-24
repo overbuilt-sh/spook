@@ -35,16 +35,20 @@ fn set_here(cx: &mut Cx, repeat: bool) -> JsResult {
     }
     let delay = f64::from(cx.long(1)?);
     let arguments = cx.args().into_iter().skip(2).collect();
-    Ok(f64::from(start(cx, callback, arguments, delay, repeat)).into())
+    Ok(f64::from(add(cx, callback, arguments, delay, repeat, false)).into())
 }
 
 pub fn start(cx: &mut Cx, callback: Value, arguments: Vec<Value>, delay: f64, repeat: bool) -> u32 {
+    add(cx, callback, arguments, delay, repeat, true)
+}
+
+fn add(cx: &mut Cx, callback: Value, arguments: Vec<Value>, delay: f64, repeat: bool, internal: bool) -> u32 {
     let id = cx.world.next_timer.get();
     cx.world.next_timer.set(id + 1);
     let delay = delay.max(0.0);
     let nesting = cx.world.timer_nesting.get() + 1;
     let realm = cx.vm.current_realm();
-    let timer = Timer { callback, arguments, interval: repeat.then_some(delay), nesting, realm };
+    let timer = Timer { callback, arguments, interval: repeat.then_some(delay), nesting, realm, internal };
     schedule(&cx.world, id, timer, delay);
     id
 }
@@ -59,7 +63,7 @@ fn schedule(world: &World, id: u32, timer: Timer, delay: f64) {
 
 pub fn clear(cx: &mut Cx) -> JsResult {
     let id = cx.long(0)? as u32;
-    cx.world.timers.borrow_mut().retain(|(_, known), _| *known != id);
+    cx.world.timers.borrow_mut().retain(|(_, known), timer| timer.internal || *known != id);
     // One that is running must not start again.
     if cx.world.running_timer.get() == id {
         cx.world.running_timer.set(0);

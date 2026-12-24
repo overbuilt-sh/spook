@@ -526,10 +526,9 @@ struct Inside {
 /// Puts a window in the place of another, whose global object it keeps.
 fn replace(vm: &mut Vm, world: &Rc<World>, parts: Parts, old: &Window) -> Rc<Window> {
     // These are about the document.
-    old.platform
-        .cache
-        .borrow_mut()
-        .retain(|(name, _)| !matches!(*name, "customElements" | "history" | "status"));
+    old.platform.cache.borrow_mut().retain(|(name, _)| {
+        !matches!(*name, "customElements" | "history" | "status" | "activeViewTransition")
+    });
     let inside = Inside {
         global: old.global,
         this: old.this,

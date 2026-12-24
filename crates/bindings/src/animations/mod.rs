@@ -5,6 +5,7 @@ pub mod effect;
 mod keyframes;
 pub mod player;
 mod timing;
+pub mod transition;
 
 use crate::dom::events;
 use crate::webidl::Member::{self, Get, Method};
@@ -109,6 +110,7 @@ pub fn run_frame(cx: &mut Cx, now: f64) {
     // Promises may have led to more.
     happened.extend(animations.borrow_mut().take_last_events());
     send(cx, &window, happened);
+    transition::finish_frame(cx, &window);
     if !window.animations.known.borrow().is_empty() {
         window.animations.known.borrow_mut().retain(|_, (handle, _)| {
             let animation = handle.borrow();
@@ -208,7 +210,12 @@ fn send_styled(cx: &mut Cx, event: &Event) {
     events::dispatch(cx, target, event);
 }
 
-const PARTS: [(&str, PseudoElement); 5] = [
+const PARTS: [(&str, PseudoElement); 10] = [
+    ("::view-transition", PseudoElement::ViewTransition),
+    ("::view-transition-group(root)", PseudoElement::ViewGroup),
+    ("::view-transition-image-pair(root)", PseudoElement::ViewPair),
+    ("::view-transition-old(root)", PseudoElement::ViewOld),
+    ("::view-transition-new(root)", PseudoElement::ViewNew),
     ("::before", PseudoElement::Before),
     ("::after", PseudoElement::After),
     ("::marker", PseudoElement::Marker),
