@@ -212,6 +212,7 @@ impl App {
             told: None,
         };
         window.resize();
+        self.link.attach(window.browser.id, &window.window);
         self.windows.iter_mut().for_each(|window| window.is_focused = false);
         self.windows.push(window);
         Ok(())

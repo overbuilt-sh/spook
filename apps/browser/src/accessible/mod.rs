@@ -5,12 +5,19 @@
 //! kind runs. Then the window asks the pages and its interface for their trees,
 //! sends them on as [`Tell`]s with what changes, and gets an [`Ask`] for
 //! whatever the user does through a screen reader.
-#![cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "nothing reads it yet"))]
+#![cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "AT-SPI needs parts of it that others do not")
+)]
 
 #[cfg(target_os = "linux")]
 mod atspi;
 mod scene;
+mod table;
 mod text;
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "tests do not need all of it"))]
+mod voiceover;
 
 pub use scene::{Place, SurfaceId, Window};
 
@@ -55,6 +62,8 @@ pub enum Act {
 pub struct Link {
     #[cfg(target_os = "linux")]
     inbox: std::sync::mpsc::Sender<atspi::Input>,
+    #[cfg(target_os = "macos")]
+    desk: std::rc::Rc<voiceover::system::Desk>,
 }
 
 impl Link {
@@ -70,11 +79,30 @@ impl Link {
         let _ = self.inbox.send(atspi::Input::Tell(tell));
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    pub fn new(ask: impl Fn(Ask) + Send + 'static) -> Self {
+        Self { desk: voiceover::start(Box::new(ask)) }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn tell(&self, tell: Tell) {
+        self.desk.tell(tell);
+    }
+
+    /// Has the system find a window, if it does not do that by itself.
+    #[cfg(target_os = "macos")]
+    pub fn attach(&self, id: u64, window: &winit::window::Window) {
+        voiceover::attach(&self.desk, id, window);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn attach(&self, _: u64, _: &winit::window::Window) {}
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn new(_: impl Fn(Ask) + Send + 'static) -> Self {
         Self {}
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn tell(&self, _: Tell) {}
 }
