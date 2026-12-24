@@ -5,7 +5,7 @@ mod parts;
 mod rules;
 mod shapes;
 
-pub use parts::{find_sided, join_sides, side_names};
+pub use parts::{find_sided, join_sides, part_names, side_names};
 pub use rules::{
     ImportText, RuleKind, RuleText, import_text, inner_rule_text, keyframe_selector_text, rule_text,
     rule_texts, selector_text, write_declarations, write_rule,
@@ -17,14 +17,15 @@ use crate::values::background::{BackgroundSize, BoxArea, Repeat, Shadow};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap, Rule};
 use crate::values::grid::{Breadth, GridLine, Template, Track};
 use crate::values::image::{Image, ObjectFit};
+use crate::values::inline::write as inline;
 use crate::values::shape::ShapeBox;
 use crate::values::svg::{self, SvgProperty, SvgValue};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, WordBreak};
 use crate::values::writing::{Combine, Orientation};
 use crate::values::{
     BorderStyle, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage,
-    LineHeight, ListStyle, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, VerticalAlign,
-    WritingMode, longhands, parse_property, placed,
+    LineHeight, ListStyle, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, WritingMode, longhands,
+    parse_property, placed,
 };
 use std::fmt::Write;
 
@@ -163,6 +164,17 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         return Some(text);
     }
     let text = order_sums(&text);
+    match declarations.iter().map(|declaration| &declaration.value).collect::<Vec<_>>()[..] {
+        [Value::TextBoxTrim(trims), Value::TextBoxEdge(edges)] => {
+            return Some(inline::text_box(*trims, *edges));
+        }
+        [Value::TextBoxEdge(edges)] => return Some(inline::edges(*edges)),
+        _ if name == "vertical-align" => {
+            let [source, line, shift] = inline::vertical_align_parts(&parts::words(&text));
+            return Some(inline::vertical_align(source, line, shift));
+        }
+        _ => {}
+    }
     if parts::is_line(name) {
         return Some(parts::order_line(&text));
     }
@@ -719,17 +731,17 @@ impl ComputedStyle {
                 let set: Vec<&str> = lines.into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
                 if set.is_empty() { word("none") } else { set.join(" ") }
             }
-            "vertical-align" => match &self.vertical_align {
-                VerticalAlign::Baseline => word("baseline"),
-                VerticalAlign::Sub => word("sub"),
-                VerticalAlign::Super => word("super"),
-                VerticalAlign::TextTop => word("text-top"),
-                VerticalAlign::TextBottom => word("text-bottom"),
-                VerticalAlign::Middle => word("middle"),
-                VerticalAlign::Top => word("top"),
-                VerticalAlign::Bottom => word("bottom"),
-                VerticalAlign::Raise(by) => length(by),
-            },
+            "vertical-align" => {
+                let align = &self.vertical_align;
+                let shift = inline::shift(&align.shift, length);
+                inline::vertical_align(inline::source(align.source), inline::baseline(align.line), &shift)
+            }
+            "baseline-source" => word(inline::source(self.vertical_align.source)),
+            "alignment-baseline" => word(inline::baseline(self.vertical_align.line)),
+            "baseline-shift" => inline::shift(&self.vertical_align.shift, length),
+            "text-box" => inline::text_box(self.text_box_trim, self.text.box_edges),
+            "text-box-trim" => word(inline::trim(self.text_box_trim)),
+            "text-box-edge" => inline::edges(self.text.box_edges),
             "white-space" => {
                 let (spaces, wraps) = (self.white_space.spaces, self.white_space.wraps);
                 word(match (spaces, wraps) {

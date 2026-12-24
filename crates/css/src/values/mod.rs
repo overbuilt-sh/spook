@@ -15,6 +15,7 @@ pub mod filter;
 pub mod font;
 pub mod grid;
 pub mod image;
+pub mod inline;
 pub mod math;
 pub mod path;
 mod property;
@@ -25,6 +26,7 @@ pub mod transform;
 pub mod writing;
 
 pub use color::Color;
+pub use inline::VerticalAlign;
 pub use property::{
     Declaration, Longhand, Unparsed, Value, longhands, parse_property, placed, placed_name, wide_keyword,
 };
@@ -452,21 +454,6 @@ pub enum UnicodeBidi {
     Override,
     IsolateOverride,
     Plaintext,
-}
-
-/// <https://drafts.csswg.org/css2/visudet.html#propdef-vertical-align>
-#[derive(Clone, Debug, PartialEq)]
-pub enum VerticalAlign {
-    Baseline,
-    Sub,
-    Super,
-    TextTop,
-    TextBottom,
-    Middle,
-    Top,
-    Bottom,
-    /// Above the baseline. Percentages are of the line height.
-    Raise(LengthPercentage),
 }
 
 /// Properties of flex containers and their items. Grids share most of them.

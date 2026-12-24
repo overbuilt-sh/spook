@@ -84,6 +84,7 @@ pub fn layout(
         root_font_size: root.style.font_size,
         stretch: Default::default(),
         measuring: Default::default(),
+        trims: Default::default(),
     };
     let page = Rect { x: 0.0, y: 0.0, width: viewport.width, height: viewport.height };
     let page = page.turned(window, WritingMode::HorizontalTb, writing);

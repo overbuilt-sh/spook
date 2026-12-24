@@ -6,7 +6,7 @@ use crate::dom::mutation;
 use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use spook_css::{
-    DeclarationText, declaration_texts, find_sided, is_property, side_names, value_text, write_declarations,
+    DeclarationText, declaration_texts, find_sided, is_property, part_names, value_text, write_declarations,
 };
 use spook_dom::NodeId;
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
@@ -189,6 +189,8 @@ const COMPUTED: &[&str] = &[
     "table-layout",
     "text-align",
     "text-align-last",
+    "text-box-edge",
+    "text-box-trim",
     "text-combine-upright",
     "text-decoration-line",
     "text-indent",
@@ -285,7 +287,7 @@ impl Declaration {
 
     fn names(&self, cx: &Cx) -> Vec<String> {
         if self.computed.is_none() {
-            let names = self.list(cx).into_iter().flat_map(|d| match side_names(&d.name) {
+            let names = self.list(cx).into_iter().flat_map(|d| match part_names(&d.name) {
                 Some(sides) => sides,
                 None => vec![d.name],
             });
@@ -320,7 +322,7 @@ impl Declaration {
         let old = list.clone();
         if value.trim().is_empty() && !(name.starts_with("--") && !value.is_empty()) {
             // Without its shorthands' other parts this is all there is to remove.
-            let sides = side_names(name).unwrap_or_default();
+            let sides = part_names(name).unwrap_or_default();
             list.retain(|d| d.name != name && !sides.contains(&d.name));
         } else {
             let Some(value) = value_text(name, value) else { return Ok(()) };

@@ -6,7 +6,8 @@ use crate::paint::{Painter, Paints, Part, order, stroke_shape};
 use crate::path::parse_path;
 use crate::scene::{Scene, View, href};
 use crate::shapes;
-use spook_css::svg::{SvgProperty as P, SvgValue};
+use spook_css::inline::{Baseline, Shift};
+use spook_css::svg::SvgProperty as P;
 use spook_css::{ComputedStyle, Display, StyleMap};
 use spook_dom::{Element, NodeId};
 use spook_graphics::{Brush, DisplayItem};
@@ -284,26 +285,28 @@ impl Reader<'_, '_> {
 
 /// How far an element moves its text up from where it would be.
 fn raised(style: &ComputedStyle) -> f32 {
-    match style.svg.get(P::BaselineShift) {
-        Some(SvgValue::Word("sub")) => -style.font_size * 0.2,
-        Some(SvgValue::Word("super")) => style.font_size * 0.4,
-        Some(SvgValue::Length(length)) => length.resolve(style.font_size),
+    match &style.vertical_align.shift {
+        Shift::Sub => -style.font_size * 0.2,
+        Shift::Super => style.font_size * 0.4,
+        Shift::By(length) => length.resolve(style.font_size),
         _ => 0.0,
     }
 }
 
 /// How far the baseline that text is aligned to is above the usual one.
 fn baseline(style: &ComputedStyle, metrics: &FontMetrics) -> f32 {
-    let own = style.svg.word(P::AlignmentBaseline);
-    let word = if matches!(own, "baseline" | "auto") { style.svg.word(P::DominantBaseline) } else { own };
-    match word {
-        "middle" => metrics.x_height / 2.0,
-        "central" => (metrics.ascent - metrics.descent) / 2.0,
-        "hanging" => metrics.ascent * 0.8,
-        "mathematical" => metrics.ascent / 2.0,
-        "text-top" | "text-before-edge" | "before-edge" => metrics.ascent,
-        "text-bottom" | "text-after-edge" | "after-edge" | "ideographic" => -metrics.descent,
-        _ => 0.0,
+    let line = match style.vertical_align.line {
+        Baseline::Own => Baseline::named(style.svg.word(P::DominantBaseline)),
+        line => line,
+    };
+    match line {
+        Baseline::Middle => metrics.x_height / 2.0,
+        Baseline::Central => (metrics.ascent - metrics.descent) / 2.0,
+        Baseline::Hanging => metrics.ascent * 0.8,
+        Baseline::Mathematical => metrics.ascent / 2.0,
+        Baseline::TextTop => metrics.ascent,
+        Baseline::TextBottom | Baseline::Ideographic => -metrics.descent,
+        Baseline::Own | Baseline::Alphabetic => 0.0,
     }
 }
 

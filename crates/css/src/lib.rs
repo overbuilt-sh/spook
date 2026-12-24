@@ -19,8 +19,8 @@ pub use cascade::{
 };
 pub use cssom::{
     DeclarationText, ImportText, RuleKind, RuleText, declaration_texts, find_sided, font_style, import_text,
-    inner_rule_text, is_property, join_sides, keyframe_selector_text, media_matches, media_text, rule_text,
-    rule_texts, selector_text, side_names, value_text, write_declarations, write_rule,
+    inner_rule_text, is_property, join_sides, keyframe_selector_text, media_matches, media_text, part_names,
+    rule_text, rule_texts, selector_text, side_names, value_text, write_declarations, write_rule,
 };
 pub use selectors::{SelectorList, Specificity, Tree as SelectorTree, parse_selector_list};
 pub use syntax::{
@@ -30,6 +30,6 @@ pub use values::{
     Align, AspectRatio, BorderStyle, Clear, Color, Display, Distribute, FlexStyle, FlexWrap, Float,
     FontFamily, FontStyle, FontUnit, LengthPercentage, LineHeight, ListStyle, MouseCursor, Overflow,
     PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, VerticalAlign, WhiteSpace, WritingMode,
-    align, background, clamp, color_space, columns, content, decoration, filter, font, grid, image, math,
-    path, shape, svg, text, transform, writing,
+    align, background, clamp, color_space, columns, content, decoration, filter, font, grid, image, inline,
+    math, path, shape, svg, text, transform, writing,
 };

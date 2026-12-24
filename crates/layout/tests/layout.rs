@@ -17,6 +17,7 @@ impl TextShaper for FixedFont {
             x_height: size / 2.0,
             cap_height: size * 0.75,
             underline: [size * 0.1, 1.0],
+            sunk: 0.0,
         }
     }
     fn shape_in(&self, font: &FontRequest, text: &str, _: Option<bool>) -> Rc<ShapedText> {
@@ -258,6 +259,34 @@ fn vertical_alignment() {
     // Inline boxes are aligned with their parent, not with the line.
     let lines = texts("i{vertical-align:10px}", "<p>a<i>b<i>c");
     assert_eq!(lines.iter().map(|l| l[1]).collect::<Vec<_>>(), [20.0, 10.0, 0.0]);
+}
+
+#[test]
+fn lines_are_aligned_to_the_middle_and_to_other_baselines() {
+    let css =
+        |more: &str| format!("p{{font-size:40px}}b{{display:inline-block;width:10px;height:10px;{more}}}");
+    let top = |more: &str| boxes(&css(more), "<p>a<b id=t></b>", "t")[0][1];
+    assert_eq!(top("baseline-shift:top"), 0.0);
+    assert_eq!(top("baseline-shift:center"), 15.0);
+    assert_eq!(top("vertical-align:text-bottom 5px"), 25.0);
+    assert_eq!(top("alignment-baseline:central"), 15.0);
+    let css = "i{display:inline-block;font-size:10px}";
+    let first = |css: &str| texts(css, "<p>a<i>b<br>c</i>").iter().map(|t| t[1]).collect::<Vec<_>>();
+    assert_eq!(first(css), [2.5, 0.0, 10.0]);
+    assert_eq!(first(&format!("{css}i{{baseline-source:first}}")), [0.0, 7.5, 17.5]);
+}
+
+#[test]
+fn text_box_trim_takes_away_what_is_around_lines() {
+    let height = |css: &str, html: &str| boxes(&format!("#t{{line-height:3;{css}}}"), html, "t")[0][3];
+    let html = "<div id=t><p>a<p>b</div>";
+    assert_eq!(height("", html), 120.0);
+    assert_eq!(height("text-box-trim:trim-start", html), 100.0);
+    assert_eq!(height("text-box:trim-both", html), 80.0);
+    assert_eq!(height("text-box:trim-end cap alphabetic", html), 95.0);
+    // The first block has no line, or it is not at the edge.
+    assert_eq!(height("text-box:trim-start", "<div id=t><p></p><p>a</div>"), 60.0);
+    assert_eq!(height("text-box:trim-start", "<div id=t><p style='padding-top:1px'>a</div>"), 61.0);
 }
 
 #[test]

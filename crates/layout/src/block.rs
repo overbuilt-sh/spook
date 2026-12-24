@@ -174,6 +174,9 @@ pub struct Layout<'a> {
     pub stretch: Cell<Stretch>,
     /// Whether only the size of a formula matters.
     pub measuring: Cell<bool>,
+    /// Whether to leave out what is above the text of the first line in the box
+    /// that is laid out next, and below that of the last one.
+    pub trims: Cell<[bool; 2]>,
 }
 
 /// Lays out one box's contents: fragments relative to its content box, plus
@@ -226,6 +229,7 @@ impl Layout<'_> {
     /// `outer` has the floats around the box. It is at the parent's content
     /// area horizontally, and at the top of this box vertically.
     fn block_in(&self, node: &BoxNode, space: Space, outer: Option<&mut Flow>) -> LaidOut {
+        let asked = self.trims.take();
         if space.turned.is_none() && node.across().is_some() {
             return self.turned(node, space);
         }
@@ -321,6 +325,11 @@ impl Layout<'_> {
             if style.overflow_y.scrolls() { fixed_height.unwrap_or(max_height) } else { max_height }
                 .min(room),
         );
+        let own_trims = style.text_box_trim;
+        self.trims.set([
+            own_trims[0] || (asked[0] && inset.top == 0.0),
+            own_trims[1] || (asked[1] && inset.bottom == 0.0),
+        ]);
         let mut contents = match &node.content {
             _ if let Some(own) = columns => {
                 let limit = fixed_height.unwrap_or(max_height);
@@ -342,6 +351,7 @@ impl Layout<'_> {
             _ => self.table_contents(node, &space, width, fixed_height.unwrap_or(min_height)),
         };
         self.room.set(room);
+        self.trims.take();
         if isolated && style.clamp.is_none() {
             // Floats only count for the box that keeps them all inside.
             let all = Clear { left: true, right: true };
@@ -664,6 +674,11 @@ impl Layout<'_> {
         outer_bottom: Option<&mut MarginStrut>,
         flow: &mut Flow,
     ) -> Contents {
+        let trims = self.trims.take();
+        let trimmed = [
+            trims[0].then(|| blocks.iter().position(|block| is_in_flow(block))).flatten(),
+            trims[1].then(|| blocks.iter().rposition(|block| is_in_flow(block))).flatten(),
+        ];
         let mut contents = Contents::default();
         let mut y = 0.0;
         let mut pending = MarginStrut::default();
@@ -714,6 +729,7 @@ impl Layout<'_> {
                 (top, y, pending, at_top) = (end, end, MarginStrut::default(), false);
             }
             let mut laid;
+            self.trims.set(trimmed.map(|which| which == Some(index)));
             if let Some(span) = flow.span.filter(|_| style.breaks.spans) {
                 let mut space = Space::new(span, height, Sizing::Stretch, true);
                 space.rtl = parent.rtl;
@@ -1010,12 +1026,14 @@ impl Layout<'_> {
     }
 }
 
+fn is_in_flow(block: &BoxNode) -> bool {
+    !block.style.position.leaves_flow() && block.style.float == Float::None
+}
+
 /// Whether a block takes part in deciding where clamped content ends.
 fn shows(block: &BoxNode) -> bool {
     let nothing = matches!(&block.content, BoxContent::Blocks(blocks) if blocks.is_empty());
-    !block.style.position.leaves_flow()
-        && block.style.float == Float::None
-        && (!nothing || block.replaced.is_some() || block.style.height != Size::Auto)
+    is_in_flow(block) && (!nothing || block.replaced.is_some() || block.style.height != Size::Auto)
 }
 
 /// How much of the room in a block is above its content:

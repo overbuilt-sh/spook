@@ -16,6 +16,8 @@ use crate::floats::Flow;
 use crate::position::{placeholder, relative_offset};
 use crate::{Fragment, FragmentContent, Rect};
 use order::Order;
+use spook_css::inline::{Baseline, BaselineSource, Shift, TextEdge};
+use spook_css::svg::SvgProperty;
 use spook_css::text::TabSize;
 use spook_css::{ComputedStyle, Display, Edges, LineHeight, TextAlign, VerticalAlign};
 use spook_dom::NodeId;
@@ -188,10 +190,14 @@ fn as_atomic(
     }
     // <https://drafts.csswg.org/css2/visudet.html#propdef-vertical-align>
     let scrolls = node.style.overflow_y.scrolls() && node.style.display == Display::InlineBlock;
-    let baseline = match node.style.display {
-        Display::InlineTable => laid.first_baseline,
+    let baseline = match (node.style.vertical_align.source, node.style.display) {
+        (BaselineSource::First, _) | (BaselineSource::Auto, Display::InlineTable) => laid.first_baseline,
+        (BaselineSource::Last, _) => laid.last_baseline,
         _ => laid.last_baseline.filter(|_| !scrolls),
     };
+    // What is scrolled out of sight is not lined up with.
+    let limit = if scrolls { laid.fragment.rect.height } else { f32::INFINITY };
+    let baseline = baseline.map(|baseline| baseline.min(limit));
     Atomic {
         width: margin.left + laid.fragment.rect.width + margin.right,
         height: outer,
@@ -612,7 +618,7 @@ impl Layout<'_> {
             width: self.outer_intrinsic(node, intrinsic),
             height: 0.0,
             baseline: 0.0,
-            align: VerticalAlign::Baseline,
+            align: VerticalAlign::default(),
             level: 0,
             fragment: None,
         };
@@ -660,8 +666,17 @@ impl Layout<'_> {
         if flow.is_done() {
             return Contents::default();
         }
+        let trims = self.trims.take();
         let chunks = self.chunks(items, block, width, false, &atomic);
-        self.fill(chunks, width, height, block, flow)
+        self.trims.set(trims);
+        let mut contents = self.fill(chunks, width, height, block, flow);
+        if let (true, Some(baseline)) = (trims[1], contents.last_baseline) {
+            contents.height = baseline + self.text_edge(block, block.writing.is_flipped());
+            if let Some(line) = contents.lines.last_mut() {
+                line.bottom = contents.height;
+            }
+        }
+        contents
     }
 
     /// Fills lines with chunks. Apart from the above, as few locals as possible
@@ -674,6 +689,7 @@ impl Layout<'_> {
         block: &Style,
         flow: &mut Flow,
     ) -> Contents {
+        let trims = self.trims.take();
         let strut = self.extent(block);
         let indent = block.text_indent.resolve(width);
         let contents = Contents::default();
@@ -687,6 +703,7 @@ impl Layout<'_> {
             edges: flow.free(0.0, line_height, width),
             indent,
             contents,
+            trims: trims[0],
             open: Vec::new(),
             ellipsis: None,
         };
@@ -821,6 +838,47 @@ impl Layout<'_> {
         let above = metrics.ascent + (height - content) / 2.0;
         Extent { metrics, above, below: height - above }
     }
+
+    /// How far a line in the font of a box is above its baseline.
+    fn line_in(&self, style: &ComputedStyle, line: Baseline) -> f32 {
+        let lines = || self.shaper.baselines(&style.font());
+        match line {
+            Baseline::Own => 0.0,
+            Baseline::TextTop => self.shaper.metrics(&style.font()).ascent,
+            Baseline::TextBottom => -self.shaper.metrics(&style.font()).descent,
+            Baseline::Alphabetic => lines().alphabetic,
+            Baseline::Ideographic => lines().ideographic[1],
+            Baseline::Middle => lines().middle,
+            Baseline::Central => lines().central,
+            Baseline::Mathematical => lines().mathematical,
+            Baseline::Hanging => lines().hanging,
+        }
+    }
+
+    /// How far the text of a box goes above its baseline, or below it, for
+    /// `text-box-trim`: <https://drafts.csswg.org/css-inline-3/#text-edges>
+    fn text_edge(&self, style: &ComputedStyle, is_above: bool) -> f32 {
+        let [above, below] = style.text.box_edges.unwrap_or([TextEdge::Text; 2]);
+        let font = style.font();
+        let metrics = self.shaper.metrics(&font);
+        let lines = || self.shaper.baselines(&font);
+        if is_above {
+            return match above {
+                TextEdge::Text => metrics.ascent,
+                TextEdge::Cap => metrics.cap_height - metrics.sunk,
+                TextEdge::Ex => metrics.x_height - metrics.sunk,
+                TextEdge::Ideographic => lines().ideographic[0],
+                TextEdge::IdeographicInk => lines().ink[0],
+                TextEdge::Alphabetic => lines().alphabetic,
+            };
+        }
+        match below {
+            TextEdge::Ideographic => -lines().ideographic[1],
+            TextEdge::IdeographicInk => -lines().ink[1],
+            TextEdge::Alphabetic => -lines().alphabetic,
+            _ => metrics.descent,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -831,9 +889,10 @@ pub struct Extent {
 }
 
 /// Boxes on a line whose baselines are tied to each other. The first group is
-/// the line itself; `vertical-align: top` and `bottom` start others.
+/// the line itself; those at the edges or in the center of lines start others.
 struct Group {
-    align: VerticalAlign,
+    /// How much of the rest of the line is above it, if that is what counts.
+    part: Option<f32>,
     above: f32,
     below: f32,
     baseline: f32,
@@ -869,6 +928,8 @@ struct Lines<'a> {
     /// Space before the next line, which only the first one has.
     indent: f32,
     contents: Contents,
+    /// Whether to leave out what is above the text in the first line.
+    trims: bool,
     /// Inline boxes that continue onto the next line.
     open: Vec<OpenBox>,
     /// Goes at the end of the next line, where the content is cut off.
@@ -876,34 +937,61 @@ struct Lines<'a> {
 }
 
 impl Lines<'_> {
-    /// Puts a box in a group, and works out its place in there.
+    /// Puts a box in a group, and works out its place in there. `own` is what a
+    /// box with text looks like.
     fn align(
         &self,
         align: &VerticalAlign,
-        parent: Level,
+        (parent, around): (Level, &ComputedStyle),
         [above, below]: [f32; 2],
-        metrics: FontMetrics,
-        style: Option<&ComputedStyle>,
+        own: Option<(&ComputedStyle, FontMetrics)>,
         groups: &mut Vec<Group>,
     ) -> Level {
-        let own = parent.shift;
-        let shift = match align {
-            VerticalAlign::Baseline => own,
-            // How much is up to us. These are common choices.
-            VerticalAlign::Sub => own + parent.font_size / 5.0 + 1.0,
-            VerticalAlign::Super => own - parent.font_size / 3.0 - 1.0,
-            VerticalAlign::TextTop => own - parent.metrics.ascent + above,
-            VerticalAlign::TextBottom => own + parent.metrics.descent - below,
-            VerticalAlign::Middle => own - parent.metrics.x_height / 2.0 + (above - below) / 2.0,
-            VerticalAlign::Raise(length) => own - length.resolve(above + below),
-            VerticalAlign::Top | VerticalAlign::Bottom => {
-                groups.push(Group { align: align.clone(), above, below, baseline: 0.0 });
-                let font_size = style.map_or(0.0, |style| style.font_size);
-                return Level { group: groups.len() - 1, shift: 0.0, metrics, font_size };
-            }
+        let (metrics, font_size) =
+            own.map_or((parent.metrics, 0.0), |(style, metrics)| (metrics, style.font_size));
+        let line = match align.line {
+            Baseline::Own => Baseline::named(around.svg.word(SvgProperty::DominantBaseline)),
+            line => line,
         };
+        let mut shift = parent.shift;
+        if line == Baseline::Middle {
+            // The middle of the box itself, whatever is in it.
+            shift += (above - below - parent.metrics.x_height) / 2.0;
+        } else if line != Baseline::Own {
+            let theirs = self.layout.line_in(around, line);
+            let ours = match (line, own) {
+                (Baseline::TextTop, _) | (Baseline::Hanging, None) => above,
+                (Baseline::TextBottom, _) | (Baseline::Ideographic, None) => -below,
+                (_, Some((style, _))) => self.layout.line_in(style, line),
+                (Baseline::Alphabetic, None) if metrics.sunk == 0.0 => 0.0,
+                (Baseline::Alphabetic, None) => -below,
+                (_, None) => (above - below) / 2.0,
+            };
+            shift += ours - theirs;
+        }
+        let part = match &align.shift {
+            Shift::By(length) => {
+                shift -= length.resolve(above + below);
+                None
+            }
+            // How much is up to us. These are common choices.
+            Shift::Sub => {
+                shift += parent.font_size / 5.0 + 1.0;
+                None
+            }
+            Shift::Super => {
+                shift -= parent.font_size / 3.0 + 1.0;
+                None
+            }
+            Shift::Top => Some(0.0),
+            Shift::Center => Some(0.5),
+            Shift::Bottom => Some(1.0),
+        };
+        if part.is_some() {
+            groups.push(Group { part, above, below, baseline: 0.0 });
+            return Level { group: groups.len() - 1, shift: 0.0, metrics, font_size };
+        }
         groups[parent.group].include(shift, above, below);
-        let font_size = style.map_or(0.0, |style| style.font_size);
         Level { group: parent.group, shift, metrics, font_size }
     }
 
@@ -912,33 +1000,39 @@ impl Lines<'_> {
     /// <https://drafts.csswg.org/css2/visudet.html#line-height>
     fn levels(&self, pieces: &[Piece]) -> (Vec<Group>, Vec<Level>, f32) {
         let Extent { metrics, above, below } = self.strut;
-        let mut groups = vec![Group { align: VerticalAlign::Baseline, above, below, baseline: 0.0 }];
-        let mut stack = vec![Level { group: 0, shift: 0.0, metrics, font_size: self.block.font_size }];
+        let mut groups = vec![Group { part: None, above, below, baseline: 0.0 }];
+        let line = Level { group: 0, shift: 0.0, metrics, font_size: self.block.font_size };
+        let mut stack: Vec<(Level, &ComputedStyle)> = vec![(line, self.block)];
         let mut levels = Vec::new();
-        let enter = |style: &Style, stack: &mut Vec<Level>, groups: &mut Vec<Group>| {
-            let Extent { metrics, above, below } = self.layout.extent(style);
+        fn enter<'a>(
+            lines: &Lines,
+            style: &'a ComputedStyle,
+            stack: &mut Vec<(Level, &'a ComputedStyle)>,
+            groups: &mut Vec<Group>,
+        ) -> Level {
+            let Extent { metrics, above, below } = lines.layout.extent(style);
             let parent = stack[stack.len() - 1];
-            let level =
-                self.align(&style.vertical_align, parent, [above, below], metrics, Some(style), groups);
-            stack.push(level);
+            let own = Some((style, metrics));
+            let level = lines.align(&style.vertical_align, parent, [above, below], own, groups);
+            stack.push((level, style));
             level
-        };
+        }
         for open in &self.open {
-            levels.push(enter(&open.style, &mut stack, &mut groups));
+            levels.push(enter(self, &open.style, &mut stack, &mut groups));
         }
         for piece in pieces {
             match piece {
-                Piece::Open { style, .. } => levels.push(enter(style, &mut stack, &mut groups)),
+                Piece::Open { style, .. } => levels.push(enter(self, style, &mut stack, &mut groups)),
                 Piece::Close { .. } => _ = stack.pop(),
                 Piece::Atomic(atomic) => {
                     let extent = [atomic.baseline, atomic.height - atomic.baseline];
                     let parent = stack[stack.len() - 1];
-                    levels.push(self.align(&atomic.align, parent, extent, metrics, None, &mut groups));
+                    levels.push(self.align(&atomic.align, parent, extent, None, &mut groups));
                 }
                 Piece::Text { shaped, style, .. } => {
                     // Each font that is used counts.
                     if let ([above, below], LineHeight::Normal) = (shaped.fallback, style.line_height) {
-                        let Level { group, shift, .. } = stack[stack.len() - 1];
+                        let Level { group, shift, .. } = stack[stack.len() - 1].0;
                         groups[group].include(shift, above, below);
                     }
                 }
@@ -947,16 +1041,18 @@ impl Lines<'_> {
         }
         // Boxes aligned to the edges only matter if they are taller than the rest.
         let (mut above, mut below) = (groups[0].above, groups[0].below);
-        let tallest =
-            |align| groups.iter().filter(|g| g.align == align).map(|g| g.above + g.below).fold(0.0, f32::max);
-        below = below.max(tallest(VerticalAlign::Top) - above);
-        above = above.max(tallest(VerticalAlign::Bottom) - below);
+        for part in [0.0, 1.0, 0.5] {
+            let own = groups.iter().filter(|group| group.part == Some(part));
+            let more = own.map(|group| group.above + group.below).fold(0.0, f32::max) - above - below;
+            if more > 0.0 {
+                (above, below) = (above + more * part, below + more * (1.0 - part));
+            }
+        }
         let height = above + below;
         for group in &mut groups {
-            group.baseline = match group.align {
-                VerticalAlign::Top => group.above,
-                VerticalAlign::Bottom => height - group.below,
-                _ => above,
+            group.baseline = match group.part {
+                Some(part) => (height - group.above - group.below) * part + group.above,
+                None => above,
             };
         }
         (groups, levels, height)
@@ -1055,7 +1151,7 @@ impl Lines<'_> {
             let style = self.block.clone();
             pieces.push(Piece::Text { text: "…".into(), shaped, node: None, style, level: base });
         }
-        let top = self.contents.height;
+        let mut top = self.contents.height;
         let (left, right) = self.edges;
         let indent = std::mem::take(&mut self.indent);
         let content = pieces.iter().map(|piece| advance(piece, self.width)).sum::<f32>() - hung;
@@ -1112,6 +1208,11 @@ impl Lines<'_> {
         }
         let (groups, levels, height) = self.levels(&pieces);
         let mut levels = levels.into_iter();
+        if solid && std::mem::take(&mut self.trims) {
+            let is_flipped = self.block.writing.is_flipped();
+            let above = if is_flipped { height - groups[0].baseline } else { groups[0].baseline };
+            top -= above - self.layout.text_edge(self.block, !is_flipped);
+        }
         // The first line of a box that is only there to hold others has no height.
         let bottom = if solid { top + height } else { top };
 
@@ -1407,7 +1508,16 @@ impl Lines<'_> {
         let top = style.padding.top.resolve(self.width) + style.border_width.top;
         let bottom = style.padding.bottom.resolve(self.width) + style.border_width.bottom;
         let (top, bottom) = if is_flipped { (bottom, top) } else { (top, bottom) };
-        let (above, below) = (open.metrics.ascent + top, open.metrics.descent + bottom);
+        let (mut above, mut below) = (open.metrics.ascent + top, open.metrics.descent + bottom);
+        if style.text_box_trim != [false; 2] {
+            let [start, end] = style.text_box_trim;
+            if if is_flipped { end } else { start } {
+                above += self.layout.text_edge(style, true) - open.metrics.ascent;
+            }
+            if if is_flipped { start } else { end } {
+                below += self.layout.text_edge(style, false) - open.metrics.descent;
+            }
+        }
         let rect = Rect {
             x: open.start,
             y: open.baseline - above,

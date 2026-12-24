@@ -8,7 +8,7 @@ use crate::values::{Declaration, Longhand, Value, longhands, parse_property};
 use spook_dom::Element;
 
 /// Properties that are not only about SVG but have an attribute there.
-const OTHERS: [&str; 32] = [
+const OTHERS: [&str; 34] = [
     "clip-path",
     "color",
     "cursor",
@@ -36,6 +36,8 @@ const OTHERS: [&str; 32] = [
     "text-overflow",
     "transform-origin",
     "unicode-bidi",
+    "alignment-baseline",
+    "baseline-shift",
     "vertical-align",
     "visibility",
     "white-space",

@@ -3,6 +3,7 @@
 //! Layout depends on the [`TextShaper`] trait, not on system fonts, so layout
 //! tests can use fixed metrics and give the same answer on every machine.
 
+mod baselines;
 mod color;
 mod database;
 mod fonts;
@@ -10,6 +11,7 @@ mod math;
 mod web;
 mod woff;
 
+pub use baselines::Baselines;
 pub use color::{ColorGlyph, Layer};
 pub use database::FontData;
 pub use fonts::Fonts;
@@ -31,6 +33,9 @@ pub struct FontMetrics {
     /// How far the top of an underline is below the baseline, and how thick it
     /// is.
     pub underline: [f32; 2],
+    /// How far the baseline of letters is below the one that lines are aligned
+    /// at, which is in the middle of vertical ones.
+    pub sunk: f32,
 }
 
 /// A font face as known to the [`TextShaper`] that returned it.
@@ -69,6 +74,9 @@ pub struct ShapedText {
 
 pub trait TextShaper {
     fn metrics(&self, font: &FontRequest) -> FontMetrics;
+    fn baselines(&self, font: &FontRequest) -> Baselines {
+        Baselines::new(&self.metrics(font))
+    }
     /// `rtl` is whether the text runs from right to left. Without it, the
     /// letters decide.
     fn shape_in(&self, font: &FontRequest, text: &str, rtl: Option<bool>) -> Rc<ShapedText>;

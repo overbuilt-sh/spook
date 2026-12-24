@@ -2,6 +2,7 @@
 //! <https://drafts.csswg.org/cssom/#serialize-a-css-value>
 
 use super::{DeclarationText, SIDES, four, two, value_text};
+use crate::values::inline::write as inline;
 
 /// The properties that a shorthand for sides sets, in the order of its values:
 /// all four sides, or the start and the end in one direction.
@@ -26,6 +27,16 @@ pub fn side_names(shorthand: &str) -> Option<Vec<String>> {
         }
         _ => return None,
     })
+}
+
+/// The properties that a shorthand sets, if its value can be taken apart.
+pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
+    let names: &[&str] = match shorthand {
+        "text-box" => &["text-box-trim", "text-box-edge"],
+        "vertical-align" => &["baseline-source", "alignment-baseline", "baseline-shift"],
+        _ => return side_names(shorthand),
+    };
+    Some(names.iter().map(|name| (*name).to_owned()).collect())
 }
 
 /// The shorthand for sides that sets a property, and which of its sides it is.
@@ -157,6 +168,24 @@ impl DeclarationText {
         {
             return Some(self.clone());
         }
+        if matches!(self.name.as_str(), "text-box" | "vertical-align") {
+            let at = part_names(&self.name)?.iter().position(|part| part == name)?;
+            if !self.is_plain() {
+                return Some(self.undivided());
+            }
+            let words = words(&self.value);
+            if self.name == "vertical-align" {
+                return Some(self.with(inline::vertical_align_parts(&words)[at]));
+            }
+            let (trims, edges): (Vec<_>, Vec<_>) =
+                words.into_iter().partition(|word| word.starts_with("trim-") || *word == "none");
+            let (trim, edge) = match (trims.first(), edges.join(" ")) {
+                (None, edge) if edge == "normal" => ("none", "auto".to_owned()),
+                (trim, edge) if edge.is_empty() => (*trim.unwrap_or(&"none"), "auto".to_owned()),
+                (trim, edge) => (*trim.unwrap_or(&"trim-both"), edge),
+            };
+            return Some(self.with(if at == 0 { trim } else { &edge }));
+        }
         let (shorthand, side) = side_of(name)?;
         if shorthand != self.name {
             return None;
@@ -178,14 +207,22 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
     if let Some(found) = direct(name) {
         return Some(found);
     }
-    let sides: Option<Vec<_>> = side_names(name)?.iter().map(|side| direct(side)).collect();
+    let sides: Option<Vec<_>> = part_names(name)?.iter().map(|side| direct(side)).collect();
     let sides = sides?;
     let first = sides.first()?.clone();
     let agree = sides.iter().all(|side| side.important == first.important && side.is_plain());
     if !agree {
         return sides.iter().all(|side| *side.value == first.value).then_some(first);
     }
-    let value = join_sides(sides.into_iter().map(|side| side.value).collect());
+    let values = sides.into_iter().map(|side| side.value);
+    let value = match name {
+        "text-box" => value_text(name, &values.collect::<Vec<_>>().join(" "))?,
+        "vertical-align" => {
+            let values: Vec<_> = values.collect();
+            inline::vertical_align(&values[0], &values[1], &values[2])
+        }
+        _ => join_sides(values.collect()),
+    };
     Some(DeclarationText { name: name.to_owned(), value, ..first })
 }
 

@@ -12,6 +12,7 @@ use crate::values::filter::{BlendMode, Filter};
 use crate::values::font::{self, FontOptions};
 use crate::values::grid::{GridLine, GridStyle};
 use crate::values::image::ObjectFit;
+use crate::values::inline::Shift;
 use crate::values::math::{self, MathStyle};
 use crate::values::shape::ClipPath;
 use crate::values::svg::SvgStyle;
@@ -143,6 +144,9 @@ pub struct ComputedStyle {
     pub clear: Clear,
     pub unicode_bidi: UnicodeBidi,
     pub vertical_align: VerticalAlign,
+    /// Whether the first line loses what is above its text, and the last one
+    /// what is below.
+    pub text_box_trim: [bool; 2],
     pub background_color: Color,
     pub background: Rc<BackgroundStyle>,
     pub object_fit: ObjectFit,
@@ -335,7 +339,8 @@ impl Default for ComputedStyle {
             float: Float::None,
             clear: Clear::default(),
             unicode_bidi: UnicodeBidi::Normal,
-            vertical_align: VerticalAlign::Baseline,
+            vertical_align: VerticalAlign::default(),
+            text_box_trim: [false; 2],
             background_color: Color::TRANSPARENT,
             background,
             object_fit: ObjectFit::Fill,
@@ -889,6 +894,7 @@ impl ComputedStyle {
                 | Longhand::WritingMode
                 | Longhand::TextOrientation
                 | Longhand::TextCombine
+                | Longhand::TextBoxEdge
         ) || matches!(property, Longhand::Svg(property) if property.is_inherited());
         match &declaration.value {
             Value::Inherit => {
@@ -1094,10 +1100,20 @@ impl ComputedStyle {
                 self.clamp_mut().ellipsis.clone_from(ellipsis);
             }
             (Longhand::Continue, Value::Continue(mode)) => self.clamp_mut().mode = *mode,
-            (Longhand::VerticalAlign, Value::VerticalAlign(align)) => self.vertical_align = align.clone(),
-            (Longhand::VerticalAlign, Value::Raise(length)) => {
-                self.vertical_align = VerticalAlign::Raise(context.length(length, font_size));
+            (Longhand::BaselineSource, Value::BaselineSource(source)) => self.vertical_align.source = *source,
+            (Longhand::AlignmentBaseline, Value::Baseline(line)) => self.vertical_align.line = *line,
+            (Longhand::BaselineShift, Value::BaselineShift(shift)) => {
+                self.vertical_align.shift = match shift {
+                    Shift::By(by) => Shift::By(context.length(by, font_size)),
+                    Shift::Sub => Shift::Sub,
+                    Shift::Super => Shift::Super,
+                    Shift::Top => Shift::Top,
+                    Shift::Center => Shift::Center,
+                    Shift::Bottom => Shift::Bottom,
+                }
             }
+            (Longhand::TextBoxTrim, Value::TextBoxTrim(trims)) => self.text_box_trim = *trims,
+            (Longhand::TextBoxEdge, Value::TextBoxEdge(edges)) => self.text.box_edges = *edges,
             (Longhand::Margin(side), _) => *self.margin.side(side) = size(),
             (Longhand::Inset(side), _) => *self.inset.side(side) = size(),
             (Longhand::Padding(side), _) => *self.padding.side(side) = length(),
@@ -1451,7 +1467,11 @@ impl ComputedStyle {
             Longhand::UnderlineOffset => self.text.underline_offset = from.text.underline_offset.clone(),
             Longhand::UnderlinePosition => self.text.underline_position = from.text.underline_position,
             Longhand::SkipInk => self.text.skips_ink = from.text.skips_ink,
-            Longhand::VerticalAlign => self.vertical_align = from.vertical_align.clone(),
+            Longhand::BaselineSource => self.vertical_align.source = from.vertical_align.source,
+            Longhand::AlignmentBaseline => self.vertical_align.line = from.vertical_align.line,
+            Longhand::BaselineShift => self.vertical_align.shift = from.vertical_align.shift.clone(),
+            Longhand::TextBoxTrim => self.text_box_trim = from.text_box_trim,
+            Longhand::TextBoxEdge => self.text.box_edges = from.text.box_edges,
             Longhand::WhiteSpace => self.white_space = from.white_space,
             Longhand::WhiteSpaceCollapse => self.white_space.spaces = from.white_space.spaces,
             Longhand::TextWrapMode => self.white_space.wraps = from.white_space.wraps,

@@ -3,7 +3,8 @@ use crate::database::{FontDatabase, Look};
 use crate::math::{Growth, Ink, MathConstant, Stretched};
 use crate::web::{self, WebFace};
 use crate::{
-    FaceId, FontData, FontMetrics, FontRequest, Glyph, GlyphRun, OutlineCommand, ShapedText, TextShaper,
+    Baselines, FaceId, FontData, FontMetrics, FontRequest, Glyph, GlyphRun, OutlineCommand, ShapedText,
+    TextShaper,
 };
 use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag, shape};
 use icu_properties::CodePointMapData;
@@ -513,7 +514,8 @@ fn sink(face: Option<&Face>, size: f32) -> f32 {
 fn placed_metrics(face: &Face, request: &FontRequest) -> FontMetrics {
     let mut metrics = metrics(face, request.size);
     if request.vertical.is_some() {
-        metrics.underline[0] += (metrics.ascent - metrics.descent) / 2.0;
+        metrics.sunk = (metrics.ascent - metrics.descent) / 2.0;
+        metrics.underline[0] += metrics.sunk;
         metrics.ascent = (metrics.ascent + metrics.descent) / 2.0;
         metrics.descent = metrics.ascent;
     }
@@ -634,6 +636,7 @@ fn metrics(face: &Face, size: f32) -> FontMetrics {
         underline: font.style_metrics().underline.map_or([0.1 * size, size / 16.0], |line| {
             [-line.position.to_f32() * scale, line.thickness.to_f32() * scale]
         }),
+        sunk: 0.0,
     }
 }
 
@@ -767,9 +770,22 @@ impl TextShaper for Fonts {
                 x_height: size / 2.0,
                 cap_height: size * 0.8,
                 underline: [size * 0.1, size / 16.0],
+                sunk: 0.0,
             };
         };
         placed_metrics(face, request)
+    }
+
+    fn baselines(&self, request: &FontRequest) -> Baselines {
+        let metrics = self.metrics(request);
+        let mut lines = Baselines::new(&metrics);
+        let mut cache = self.cache.borrow_mut();
+        let selection = cache.selection(self.database, request);
+        if let Some(face) = cache.primary(selection).and_then(|face| cache.get(face)) {
+            let scale = request.size * face.adjust() / f32::from(face.font.units_per_em());
+            lines.read(&face.font, scale, metrics.sunk);
+        }
+        lines
     }
 
     fn shape_in(&self, request: &FontRequest, text: &str, rtl: Option<bool>) -> Rc<ShapedText> {

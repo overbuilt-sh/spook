@@ -1,6 +1,7 @@
 //! How text is written and wrapped: <https://drafts.csswg.org/css-text/>
 
 use super::decoration::UnderlinePosition;
+use super::inline::TextEdge;
 use super::writing::{Combine, Orientation};
 use super::{LengthPercentage, TextAlign};
 use std::rc::Rc;
@@ -35,6 +36,9 @@ pub struct TextStyle {
     pub skips_ink: bool,
     pub orientation: Orientation,
     pub combines: Combine,
+    /// Where the text of a line starts and ends for `text-box-trim`. `None` is
+    /// `auto`.
+    pub box_edges: Option<[TextEdge; 2]>,
 }
 
 impl Default for TextStyle {
@@ -57,6 +61,7 @@ impl Default for TextStyle {
             skips_ink: true,
             orientation: Orientation::Mixed,
             combines: Combine::None,
+            box_edges: None,
         }
     }
 }

@@ -14,7 +14,7 @@ use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, Space, content_
 use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use crate::position::{placeholder, relative_offset};
 use crate::{Fragment, FragmentContent, Rect};
-use spook_css::{ComputedStyle, Display, Edges, LengthPercentage, Overflow, Size, VerticalAlign};
+use spook_css::{ComputedStyle, Display, Edges, LengthPercentage, Overflow, Size};
 use std::rc::Rc;
 
 /// A piece of a collapsed border. The area is relative to the table.
@@ -45,7 +45,7 @@ struct Measured {
 }
 
 fn aligns_baseline(style: &ComputedStyle) -> bool {
-    !matches!(style.vertical_align, VerticalAlign::Top | VerticalAlign::Middle | VerticalAlign::Bottom)
+    style.vertical_align.in_cell().is_none()
 }
 
 /// Whether something right inside a cell has a height in percent of it.
@@ -285,12 +285,10 @@ impl Layout<'_> {
         };
         let free = (area.height - natural).max(0.0);
         let content = cell.node.style.flex.align_content;
-        let offset = match cell.node.style.vertical_align {
+        let offset = match cell.node.style.vertical_align.in_cell() {
             _ if !content.is_normal() && !content.is_baseline() => spare_before(content, free),
-            VerticalAlign::Top => 0.0,
-            VerticalAlign::Middle => free / 2.0,
-            VerticalAlign::Bottom => free,
-            _ => baseline.map_or(0.0, |baseline| (row.above - baseline).max(0.0)),
+            Some(part) => free * part,
+            None => baseline.map_or(0.0, |baseline| (row.above - baseline).max(0.0)),
         };
         if area.width < fragment.rect.width - 0.01 || area.height < natural - 0.01 {
             // Part of it was removed, which cuts it off.
@@ -314,11 +312,9 @@ impl Layout<'_> {
         let height = (area.height - edges.top - edges.bottom).max(0.0);
         let free = area.width - edges.left - edges.right - self.turned_extent(inner, height);
         let content = node.style.flex.align_content;
-        let offset = match node.style.vertical_align {
+        let offset = match node.style.vertical_align.in_cell() {
             _ if !content.is_normal() && !content.is_baseline() => spare_before(content, free.max(0.0)),
-            VerticalAlign::Middle => free.max(0.0) / 2.0,
-            VerticalAlign::Bottom => free.max(0.0),
-            _ => 0.0,
+            part => free.max(0.0) * part.unwrap_or(0.0),
         };
         fragment.rect = area;
         fragment.children.iter_mut().for_each(|child| child.shift([0.0, offset]));

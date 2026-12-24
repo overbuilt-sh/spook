@@ -52,8 +52,6 @@ pub enum SvgProperty {
     VectorEffect,
     MaskType,
     TransformBox,
-    AlignmentBaseline,
-    BaselineShift,
 }
 
 use SvgProperty as P;
@@ -94,27 +92,11 @@ const BASELINES: &[&str] = &[
     "no-change",
     "reset-size",
 ];
-const OWN_BASELINES: &[&str] = &[
-    "baseline",
-    "auto",
-    "text-bottom",
-    "alphabetic",
-    "ideographic",
-    "middle",
-    "central",
-    "mathematical",
-    "hanging",
-    "text-top",
-    "before-edge",
-    "after-edge",
-    "text-before-edge",
-    "text-after-edge",
-];
 const PLACE: Grammar = Grammar::Length { negative: true, plain: false, words: &[] };
 const RADIUS: Grammar = Grammar::Length { negative: false, plain: false, words: &["auto"] };
 
 /// By name, with what it is at first.
-const PROPERTIES: [(SvgProperty, &str, Grammar, &str); 42] = [
+const PROPERTIES: [(SvgProperty, &str, Grammar, &str); 40] = [
     (P::Fill, "fill", Grammar::Paint, "rgb(0, 0, 0)"),
     (P::FillOpacity, "fill-opacity", Grammar::Opacity, "1"),
     (P::FillRule, "fill-rule", Grammar::Words(&["nonzero", "evenodd"]), "nonzero"),
@@ -207,13 +189,6 @@ const PROPERTIES: [(SvgProperty, &str, Grammar, &str); 42] = [
         "transform-box",
         Grammar::Words(&["view-box", "border-box", "fill-box", "content-box", "stroke-box"]),
         "view-box",
-    ),
-    (P::AlignmentBaseline, "alignment-baseline", Grammar::Words(OWN_BASELINES), "baseline"),
-    (
-        P::BaselineShift,
-        "baseline-shift",
-        Grammar::Length { negative: true, plain: false, words: &["baseline", "sub", "super"] },
-        "0px",
     ),
 ];
 

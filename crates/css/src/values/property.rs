@@ -15,6 +15,7 @@ use super::filter::{self, BlendMode, Filter};
 use super::font::{self, FeatureGroup, Palette, Setting, Synthesis};
 use super::grid::{self, Areas, GridLine, Template, Track};
 use super::image::{self, ObjectFit};
+use super::inline::{self, Baseline, BaselineSource, Shift, TextEdge};
 use super::math::{self, MathDepth};
 use super::shape::{self, ClipPath};
 use super::svg::{self, SvgProperty, SvgValue};
@@ -23,8 +24,7 @@ use super::transform::{self, Transform};
 use super::writing::{Combine, Orientation, WritingMode};
 use super::{
     AspectRatio, BorderStyle, Clear, Color, Display, FlexWrap, Float, FontFamily, FontStyle, FontUnit,
-    Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign, UnicodeBidi, VerticalAlign,
-    WhiteSpace,
+    Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign, UnicodeBidi, WhiteSpace,
 };
 use crate::cascade::{has_references, is_valid};
 use crate::syntax::{Cursor, Token};
@@ -60,7 +60,11 @@ pub enum Longhand {
     UnderlineOffset,
     UnderlinePosition,
     SkipInk,
-    VerticalAlign,
+    BaselineSource,
+    AlignmentBaseline,
+    BaselineShift,
+    TextBoxTrim,
+    TextBoxEdge,
     WhiteSpace,
     WhiteSpaceCollapse,
     TextWrapMode,
@@ -253,9 +257,11 @@ pub enum Value {
     DecorationStyle(LineStyle),
     UnderlinePosition(UnderlinePosition),
     FromFont,
-    VerticalAlign(VerticalAlign),
-    /// Raises an inline box by a length.
-    Raise(Length),
+    BaselineSource(BaselineSource),
+    Baseline(Baseline),
+    BaselineShift(Shift<Length>),
+    TextBoxTrim([bool; 2]),
+    TextBoxEdge(Option<[TextEdge; 2]>),
     WhiteSpace(WhiteSpace),
     TextTransform(TextTransform),
     OverflowWrap(OverflowWrap),
@@ -477,6 +483,10 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "line-clamp" => clamp::line_clamp(cursor, false),
         "-webkit-line-clamp" => clamp::line_clamp(cursor, true),
         "flex-flow" => flex_flow(cursor),
+        "vertical-align" => {
+            inline::vertical_align(cursor).map(|values| targets.into_iter().zip(values).collect())
+        }
+        "text-box" => inline::text_box(cursor).map(|values| targets.into_iter().zip(values).collect()),
         "text-wrap" => text_wrap(cursor),
         "gap" | "grid-gap" => gap(cursor),
         "place-content" | "place-items" | "place-self" => placed(cursor, &targets)
@@ -690,7 +700,15 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "text-underline-offset" => vec![Longhand::UnderlineOffset],
         "text-underline-position" => vec![Longhand::UnderlinePosition],
         "text-decoration-skip-ink" => vec![Longhand::SkipInk],
-        "vertical-align" => vec![Longhand::VerticalAlign],
+        "vertical-align" => {
+            vec![Longhand::BaselineSource, Longhand::AlignmentBaseline, Longhand::BaselineShift]
+        }
+        "baseline-source" => vec![Longhand::BaselineSource],
+        "alignment-baseline" => vec![Longhand::AlignmentBaseline],
+        "baseline-shift" => vec![Longhand::BaselineShift],
+        "text-box" => vec![Longhand::TextBoxTrim, Longhand::TextBoxEdge],
+        "text-box-trim" => vec![Longhand::TextBoxTrim],
+        "text-box-edge" => vec![Longhand::TextBoxEdge],
         "white-space" => vec![Longhand::WhiteSpace],
         "white-space-collapse" => vec![Longhand::WhiteSpaceCollapse],
         "text-wrap" => vec![Longhand::TextWrapMode, Longhand::TextWrapStyle],
@@ -1227,7 +1245,11 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
                 ("end", Value::TextAlign(TextAlign::End)),
             ],
         )?,
-        Longhand::VerticalAlign => vertical_align(&mut cursor)?,
+        Longhand::BaselineSource
+        | Longhand::AlignmentBaseline
+        | Longhand::BaselineShift
+        | Longhand::TextBoxTrim
+        | Longhand::TextBoxEdge => inline::parse(&mut cursor, property)?,
         Longhand::WhiteSpace => keyword(
             &mut cursor,
             &[
@@ -1362,26 +1384,6 @@ fn clear(cursor: &mut Cursor) -> Option<Value> {
             ("right", clear(false, true)),
             ("inline-end", clear(false, true)),
             ("both", clear(true, true)),
-        ],
-    )
-}
-
-fn vertical_align(cursor: &mut Cursor) -> Option<Value> {
-    if let Some(raise) = length(cursor) {
-        return Some(Value::Raise(raise));
-    }
-    let align = Value::VerticalAlign;
-    keyword(
-        cursor,
-        &[
-            ("baseline", align(VerticalAlign::Baseline)),
-            ("sub", align(VerticalAlign::Sub)),
-            ("super", align(VerticalAlign::Super)),
-            ("text-top", align(VerticalAlign::TextTop)),
-            ("text-bottom", align(VerticalAlign::TextBottom)),
-            ("middle", align(VerticalAlign::Middle)),
-            ("top", align(VerticalAlign::Top)),
-            ("bottom", align(VerticalAlign::Bottom)),
         ],
     )
 }
