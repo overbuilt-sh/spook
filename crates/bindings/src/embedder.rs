@@ -779,9 +779,10 @@ pub trait Embedder {
 
     fn matches_media(&self, query: &str) -> bool;
 
-    /// Whether the user prefers dark pages, and less movement.
-    fn preferences(&self) -> [bool; 2] {
-        [false; 2]
+    /// Whether the user prefers dark pages, and less movement, and whether this is
+    /// being printed.
+    fn preferences(&self) -> [bool; 3] {
+        [false; 3]
     }
 
     /// The picture that an `<img>` shows.

@@ -45,6 +45,12 @@ impl Watchers {
         self.queries.borrow().iter().map(|(id, _)| (*id).into()).collect()
     }
 
+    /// Whether scripts may hear of it when the view changes.
+    pub fn is_any(&self) -> bool {
+        let is_alive = |list: &Known| list.borrow().iter().any(|(_, platform)| platform.strong_count() > 0);
+        is_alive(&self.queries) || is_alive(&self.observers)
+    }
+
     pub fn trace(&self, world: &World, tracer: &mut Tracer) {
         for (id, platform) in self.queries.borrow().iter() {
             if platform.upgrade().is_some_and(|p| !p.listeners.borrow().is_empty()) {

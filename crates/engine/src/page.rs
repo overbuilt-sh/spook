@@ -991,22 +991,37 @@ impl Page {
         self.tell_of_print(false);
         let screen = self.viewport;
         let view = self.shown.view.clone();
+        let on_screen = view.put_away();
         view.window.set(Some([screen.width, screen.height]));
         // The right styles are only known once this is not a screen. Browsers
         // leave half an inch, and tell media queries about the rest.
         let [width, height] = paper.map(|side| (side - 96.0).max(1.0));
-        self.set_viewport(Viewport { width, height, paper: Some([width, height]), ..screen });
-        self.set_viewport(view.print_viewport(paper));
+        view.viewport.set(Viewport { width, height, paper: Some([width, height]), ..screen });
+        self.viewport = view.print_viewport(paper);
+        view.viewport.set(self.viewport);
+        let scripts = self.shown.scripts.as_ref();
+        let is_watched = scripts.is_some_and(|scripts| scripts.world.watchers.is_any());
+        let mut has_to_wait = is_watched || self.loading.is_some() || !self.shown.is_complete();
         let mut sheets = Vec::new();
         for _ in 0..MAX_TRIES {
-            self.wait();
+            if has_to_wait {
+                self.wait();
+            }
             sheets = view.print(paper);
             if !view.is_loading() {
                 break;
             }
+            has_to_wait = true;
         }
-        self.set_viewport(screen);
+        // Waiting may have led to another page.
+        self.viewport = screen;
+        self.shown.view.viewport.set(screen);
+        view.viewport.set(screen);
         view.window.set(None);
+        if let Some(on_screen) = on_screen {
+            view.take_back(on_screen);
+        }
+        self.signal.wake();
         self.tell_of_print(true);
         sheets
     }
