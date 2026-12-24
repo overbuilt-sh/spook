@@ -426,8 +426,29 @@ impl Heap {
 
     /// Creates an object with room for its properties.
     pub fn new_object_with(&mut self, prototype: Option<ObjectId>, kind: Kind, slots: Slots) -> ObjectId {
-        let rules = kind.rules();
-        let shape = match prototype {
+        let shape = self.first_shape(prototype, kind.rules());
+        self.insert_object(shape, |object| {
+            object.kind = kind;
+            object.slots = slots;
+        })
+    }
+
+    /// Creates an empty array with room for its elements. It is made where it
+    /// stays, as the processor waits when parts just written are moved together.
+    pub fn new_array(&mut self, prototype: ObjectId, length: u32, room: usize) -> ObjectId {
+        let shape = self.first_shape(Some(prototype), Rules::Usual);
+        self.insert_object(shape, |object| {
+            object.kind = Kind::Array { length, length_writable: true };
+            if let Elements::Dense(values, _) = &mut object.elements {
+                values.reserve_exact(room);
+            }
+        })
+    }
+
+    /// The shape of an object without properties.
+    #[inline]
+    fn first_shape(&mut self, prototype: Option<ObjectId>, rules: Rules) -> ShapeId {
+        match prototype {
             Some(prototype) if rules == Rules::Usual => {
                 let place = prototype.index() % self.recent_roots.len();
                 match self.recent_roots[place] {
@@ -440,16 +461,14 @@ impl Heap {
                 }
             }
             _ => self.root_shape(prototype, rules),
-        };
-        self.insert_object(shape, kind, |object| object.slots = slots)
+        }
     }
 
     #[inline]
-    fn insert_object(&mut self, shape: ShapeId, kind: Kind, fill: impl FnOnce(&mut Object)) -> ObjectId {
+    fn insert_object(&mut self, shape: ShapeId, fill: impl FnOnce(&mut Object)) -> ObjectId {
         self.allocated += size_of::<Object>() + 32;
         let id = self.objects.insert_with(|object| {
             object.shape = shape;
-            object.kind = kind;
             fill(object);
         });
         self.recent.push(Packed::object(id));
@@ -468,7 +487,8 @@ impl Heap {
             && known == prototype
         {
             self.allocated += properties.len() * size_of::<Packed>();
-            return self.insert_object(shape, kind, |object| {
+            return self.insert_object(shape, |object| {
+                object.kind = kind;
                 properties.iter().for_each(|(_, value, _)| object.slots.push(Packed::new(*value)));
             });
         }
