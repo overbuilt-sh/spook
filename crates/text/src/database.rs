@@ -118,6 +118,14 @@ const FALLBACK: &[&str] = &[
     "noto sans symbols",
     "noto sans symbols 2",
     "dejavu sans",
+    // These have the letters of formulas.
+    "noto sans math",
+    "stix two math",
+    "latin modern math",
+    "cambria math",
+    "dejavu serif",
+    "dejavu math tex gyre",
+    "freeserif",
 ];
 
 impl FontDatabase {

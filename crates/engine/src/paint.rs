@@ -1075,9 +1075,13 @@ impl<'a> Painter<'a, '_> {
                     let reach = outline.width + outline.offset;
                     // Not further in than the middle.
                     let reach = reach.max(outline.width - rect.width.min(rect.height) / 2.0);
+                    // The inner edge goes along the corners of the box.
+                    let mut radii = grow_radii(radii, [rect.width, rect.height], reach - outline.width);
+                    let round = radii.iter_mut().filter(|[x, y]| *x > 0.0 && *y > 0.0);
+                    round.flatten().for_each(|radius| *radius += outline.width);
                     let item = DisplayItem::Border {
                         rect: grow(area, reach),
-                        radii: grow_radii(radii, [rect.width, rect.height], reach),
+                        radii,
                         widths: [outline.width; 4],
                         colors: [outline.color.unwrap_or(style.color); 4],
                         styles: [outline.style; 4],

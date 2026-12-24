@@ -4,7 +4,7 @@
 use crate::clip;
 use crate::matrix::{Matrix, place, scale_of, transform_path};
 use crate::measure::{Area, touches};
-use crate::paint::{is_drawn, stroke_shape};
+use crate::paint::{is_drawn, stroke_shape, without_transforms};
 use crate::scene::{Scene, View, is_wanted};
 use crate::shapes;
 use spook_css::svg::{SvgColor, SvgProperty as P, SvgValue};
@@ -106,7 +106,10 @@ fn element(
                 let track = || crate::Track::new(&path).length();
                 let shape = stroke_shape(scene, element, style, view.viewport, track);
                 let (path, point) = match style.svg.word(P::VectorEffect) == "non-scaling-stroke" {
-                    true => (&transform_path(view.matrix, &path), place(view.matrix, point)),
+                    true => {
+                        let [_, inner] = without_transforms(style, view.matrix);
+                        (&transform_path(inner, &path), place(inner, point))
+                    }
                     false => (&path, point),
                 };
                 let scale = scale_of(view.matrix).max(1.0);

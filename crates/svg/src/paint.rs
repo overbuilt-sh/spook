@@ -4,7 +4,7 @@ use crate::clip;
 use crate::matrix::{IDENTITY, Matrix, invert, multiply, scale_of, scaling, transform_path, translation};
 use crate::measure::{Area, Track};
 use crate::path::rounded;
-use crate::scene::{Scene, View, Viewport, diagonal, fit, href, is_wanted};
+use crate::scene::{Scene, View, Viewport, diagonal, fit, href, is_wanted, zoomed_at};
 use crate::shapes;
 use spook_css::background::{BoxArea, Layer, MaskMode};
 use spook_css::filter::BlendMode;
@@ -37,6 +37,13 @@ pub struct Paints<'p> {
     pub outer: Option<&'p Paints<'p>>,
     /// Those that were needed so far, in the units of the element.
     pub found: [OnceCell<Option<Brush>>; 2],
+}
+
+/// Splits a matrix into the part that lines grow with even if they do not scale,
+/// and the rest.
+pub fn without_transforms(style: &ComputedStyle, matrix: Matrix) -> [Matrix; 2] {
+    let zoom = style.outer_scale;
+    if zoom == 1.0 { [IDENTITY, matrix] } else { [zoomed_at([0.0; 2], zoom), matrix.map(|n| n / zoom)] }
 }
 
 /// Draws what is in an `<svg>` element into `area`, which is in the units
@@ -563,9 +570,10 @@ impl<'a, 's> Painter<'a, 's> {
         matrix: Matrix,
     ) {
         if style.svg.word(P::VectorEffect) == "non-scaling-stroke" {
-            // As wide as it would be without any transform.
-            let stroke = Some(Stroke { brush: moved(brush, matrix), shape });
-            let (path, transform) = (transform_path(matrix, path).into(), IDENTITY);
+            // As wide as it would be without any transform, but `zoom` is none.
+            let [transform, inner] = without_transforms(style, matrix);
+            let stroke = Some(Stroke { brush: moved(brush, inner), shape });
+            let path = transform_path(inner, path).into();
             self.out.push(DisplayItem::Path { path, transform, fill: None, even_odd: false, stroke });
             return;
         }

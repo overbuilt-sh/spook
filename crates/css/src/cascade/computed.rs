@@ -135,6 +135,8 @@ pub struct ComputedStyle {
     pub scale: f32,
     /// How much larger all of this is drawn on top of that, in SVG.
     pub outer_scale: f32,
+    /// Whether this is of the outermost element.
+    pub is_root: bool,
     /// Only some of these are inherited.
     pub svg: SvgStyle,
     // Not inherited.
@@ -363,6 +365,7 @@ impl Default for ComputedStyle {
             custom,
             scale: 1.0,
             outer_scale: 1.0,
+            is_root: false,
             svg: SvgStyle::default(),
             zoom: 1.0,
             display: Display::Inline,
@@ -682,6 +685,7 @@ impl ComputedStyle {
         style.copies_parent |= copies_zoom;
         style.dark = style.color_scheme.is_dark(viewport.dark);
         if root.is_none() {
+            style.is_root = true;
             style.color = canvas(style.dark)[1];
         }
         let resolved: Vec<_>;
@@ -1092,7 +1096,7 @@ impl ComputedStyle {
         let contained = self.containment(false);
         contained.layout
             || contained.paint
-            || self.is_filtered()
+            || self.is_filtered() && !self.is_root
             || ((self.is_transformed() || self.will_change.contains) && self.display != Display::Inline)
     }
 
