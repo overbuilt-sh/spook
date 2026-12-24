@@ -432,7 +432,7 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
     if !(count == 1 && mouse.modifiers.shift) {
         cx.world.input.anchor.set(Some(start));
     }
-    forms::select(cx, node, start, end);
+    forms::select_by_user(cx, node, start, end);
 }
 
 /// Where the mouse is in the text of a document.
@@ -657,7 +657,7 @@ pub fn text_dragged(vm: &mut Vm, world: &Rc<World>, offset: u32) {
         let focused = cx.world.document.borrow().interaction().focused;
         if let Some(node) = focused.filter(|n| is_text(cx, *n)) {
             let anchor = cx.world.input.anchor.get().unwrap_or(offset);
-            forms::select(cx, node, anchor.min(offset), anchor.max(offset));
+            forms::select_by_user(cx, node, anchor.min(offset), anchor.max(offset));
         }
     });
 }
@@ -915,7 +915,7 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         focus::set(cx, next, true);
         if let Some(next) = next {
             if is_text(cx, next) {
-                forms::select(cx, next, 0, u32::MAX);
+                forms::select_by_user(cx, next, 0, u32::MAX);
             }
             cx.view_of(next).reveal(next);
             if cx.view_of(next).has_caret() && !is_text(cx, next) {
@@ -1247,12 +1247,12 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     if let Some(at) = target {
         let anchor = if modifiers.shift { anchor } else { at };
         cx.world.input.anchor.set(Some(anchor));
-        forms::select(cx, node, anchor.min(at), anchor.max(at));
+        forms::select_by_user(cx, node, anchor.min(at), anchor.max(at));
         return true;
     }
     if is_command && key.key.eq_ignore_ascii_case("a") {
         cx.world.input.anchor.set(Some(0));
-        forms::select(cx, node, 0, u32::MAX);
+        forms::select_by_user(cx, node, 0, u32::MAX);
         return true;
     }
     match key.key.as_str() {

@@ -725,8 +725,18 @@ fn selection(cx: &Cx, node: NodeId) -> (u32, u32) {
     (from.min(end), to.min(end))
 }
 
-/// Selects text from one end to the other.
+/// Selects text from one end to the other for the user. Only moving the caret
+/// selects nothing, so that `select` is not sent for it.
+pub fn select_by_user(cx: &mut Cx, node: NodeId, start: u32, end: u32) {
+    change_selection(cx, node, start, end, |(start, end)| start != end);
+}
+
+/// The same for a script.
 pub fn select(cx: &mut Cx, node: NodeId, start: u32, end: u32) {
+    change_selection(cx, node, start, end, |_| true);
+}
+
+fn change_selection(cx: &mut Cx, node: NodeId, start: u32, end: u32, tells: fn((u32, u32)) -> bool) {
     let limit = length(&value(&cx.world.document.borrow(), node));
     let end = end.min(limit);
     let new = (start.min(end), end);
@@ -737,8 +747,11 @@ pub fn select(cx: &mut Cx, node: NodeId, start: u32, end: u32) {
     if old != new
         && let Ok(target) = cx.wrap(node)
     {
-        cx.queue(vec![target], |cx, values| {
-            events::fire(cx, values[0], "select", true, false);
+        let is_told = tells(new);
+        cx.queue(vec![target], move |cx, values| {
+            if is_told {
+                events::fire(cx, values[0], "select", true, false);
+            }
             let document = cx.window().document.get();
             events::fire_at(cx, document, "selectionchange", false, false);
         });

@@ -458,3 +458,26 @@ fn a_caret_goes_through_all_text() {
     page.set_has_caret(false);
     assert!(page.key_pressed(&Key { key: "ArrowRight".into(), ..Key::default() }));
 }
+
+#[test]
+fn fields_tell_of_selected_text_but_not_of_the_caret() {
+    let mut page = Page::new(300.0, 200.0);
+    let html = "<!doctype html><style>*{margin:0;padding:0;border:0} input{font:20px/30px monospace}</style>\
+                <input id=i value='some text'><script>log = [];\
+                i.onselect = () => log.push(i.selectionStart + '-' + i.selectionEnd)</script>";
+    page.load_html(html, None);
+    page.wait();
+    let mut told = |page: &mut Page| {
+        page.wait();
+        page.evaluate("log.splice(0).join()").unwrap()
+    };
+    page.click(37.0, 15.0);
+    page.key_pressed(&Key { key: "ArrowLeft".into(), ..Key::default() });
+    assert_eq!(told(&mut page), "");
+    let modifiers = Modifiers { shift: true, ..Modifiers::default() };
+    page.key_pressed(&Key { key: "ArrowRight".into(), modifiers, ..Key::default() });
+    assert_eq!(told(&mut page), "2-3");
+    // Scripts hear of all that they change.
+    page.evaluate("i.setSelectionRange(1, 1)").unwrap();
+    assert_eq!(told(&mut page), "1-1");
+}
