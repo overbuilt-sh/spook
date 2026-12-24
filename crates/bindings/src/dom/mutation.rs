@@ -1,7 +1,7 @@
 //! Changing trees, with everything that has to follow from it:
 //! <https://dom.spec.whatwg.org/#mutation-algorithms>
 
-use super::{observer, text};
+use super::{observer, shadow, text};
 use crate::html::loads;
 use crate::webidl::Cx;
 use spook_dom::{Attribute, Namespace, NodeData, NodeId};
@@ -94,6 +94,125 @@ pub fn ensure_valid(
         Ok(()) => Ok(()),
         Err(Problem::Hierarchy) => cx.throw("HierarchyRequestError", "The node cannot be inserted there"),
         Err(Problem::NotFound) => cx.throw("NotFoundError", "The reference node is not a child of this node"),
+    }
+}
+
+/// <https://dom.spec.whatwg.org/#concept-node-move>
+pub fn move_node(cx: &mut Cx, new_parent: NodeId, node: NodeId, child: Option<NodeId>) -> JsResult<()> {
+    enum Problem {
+        Hierarchy,
+        NotFound,
+    }
+    let check = |cx: &Cx| -> Result<Option<NodeId>, Problem> {
+        let document = cx.world.document.borrow();
+        if document.shadow_including_root(new_parent) != document.shadow_including_root(node) {
+            return Err(Problem::Hierarchy);
+        }
+        if document.is_host_including_ancestor(node, new_parent) {
+            return Err(Problem::Hierarchy);
+        }
+        if child.is_some_and(|child| document.parent(child) != Some(new_parent)) {
+            return Err(Problem::NotFound);
+        }
+        let is_element = document.element(node).is_some();
+        let is_character = matches!(
+            document.data(node),
+            Some(
+                NodeData::Text(_)
+                    | NodeData::CData(_)
+                    | NodeData::Comment(_)
+                    | NodeData::ProcessingInstruction { .. }
+            )
+        );
+        if !is_element && !is_character {
+            return Err(Problem::Hierarchy);
+        }
+        if document.parent(node).is_none() {
+            return Err(Problem::Hierarchy);
+        }
+        let is_document = matches!(document.data(new_parent), Some(NodeData::Document(_)));
+        if matches!(document.data(node), Some(NodeData::Text(_))) && is_document {
+            return Err(Problem::Hierarchy);
+        }
+        if is_document && is_element {
+            let is_doctype = |n: NodeId| matches!(document.data(n), Some(NodeData::Doctype { .. }));
+            let has_element = document.children(new_parent).any(|n| document.element(n).is_some());
+            let followed_by_doctype = child.is_some_and(|child| {
+                std::iter::successors(Some(child), |n| document.next_sibling(*n)).any(is_doctype)
+            });
+            if has_element || child.is_some_and(is_doctype) || followed_by_doctype {
+                return Err(Problem::Hierarchy);
+            }
+        }
+        Ok(match child {
+            Some(child) if child == node => document.next_sibling(node),
+            other => other,
+        })
+    };
+    let reference = match check(cx) {
+        Ok(reference) => reference,
+        Err(Problem::NotFound) => {
+            return cx.throw("NotFoundError", "The reference node is not a child of this node");
+        }
+        Err(Problem::Hierarchy) => {
+            return cx.throw("HierarchyRequestError", "The node cannot be moved there");
+        }
+    };
+    let (old_parent, old_previous, old_next, old_index, connected) = {
+        let document = cx.world.document.borrow();
+        let Some(old_parent) = document.parent(node) else {
+            return cx.throw("HierarchyRequestError", "The node has no parent");
+        };
+        (
+            old_parent,
+            document.previous_sibling(node),
+            document.next_sibling(node),
+            document.index_of(node),
+            document.is_connected(new_parent),
+        )
+    };
+    super::range::removing(&cx.world, node, old_parent, old_index);
+    super::traversal::removing(cx, node);
+    cx.world.document.borrow_mut().detach(node);
+    let new_previous = {
+        let document = cx.world.document.borrow();
+        match reference {
+            Some(child) => document.previous_sibling(child),
+            None => document.last_child(new_parent),
+        }
+    };
+    if let Some(child) = reference {
+        let index = cx.world.document.borrow().index_of(child);
+        super::range::inserted(&cx.world, new_parent, index, 1);
+    }
+    cx.world.document.borrow_mut().insert_before(new_parent, node, reference);
+    observer::add_transient(cx, node, old_parent);
+    observer::queue_tree_record(cx, old_parent, &[], &[node], old_previous, old_next);
+    observer::queue_tree_record(cx, new_parent, &[node], &[], new_previous, reference);
+    // Slots and moving steps: the move does not run the removing or insertion
+    // steps, so browsers keep focus, frames, media and animations as they are.
+    signal_slots(cx, old_parent);
+    signal_slots(cx, new_parent);
+    signal_slots(cx, node);
+    if connected {
+        let descendants = cx.world.document.borrow().shadow_including_descendants(node);
+        for id in descendants {
+            crate::html::custom_elements::moved(cx, id);
+        }
+    }
+    crate::html::moved(cx, node, old_parent, new_parent, old_next, reference);
+    Ok(())
+}
+
+fn signal_slots(cx: &mut Cx, node: NodeId) {
+    let hosts: Vec<NodeId> = {
+        let document = cx.world.document.borrow();
+        let host = |n: NodeId| shadow::host_of(&document, n);
+        let tree_host = host(document.root_of(node));
+        [host(node), tree_host].into_iter().flatten().collect()
+    };
+    for host in hosts {
+        shadow::content_changed(cx, host, None);
     }
 }
 

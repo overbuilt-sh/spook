@@ -66,6 +66,12 @@ pub const PARENT_NODE: &[Member] = &[
         mutation::replace_all(cx, parent, Some(node));
         Ok(Value::Undefined)
     }),
+    /// <https://dom.spec.whatwg.org/#concept-node-move>
+    Method("moveBefore", 2, |cx| {
+        let (parent, node, child) = (cx.this_node()?, cx.node(0)?, cx.nullable_node(1)?);
+        mutation::move_node(cx, parent, node, child)?;
+        Ok(Value::Undefined)
+    }),
     Method("querySelector", 1, |cx| {
         let node = cx.this_node()?;
         let list = selectors(cx)?;
