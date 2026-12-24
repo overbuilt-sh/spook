@@ -110,6 +110,8 @@ const MAX_STACK: usize = 4 << 20;
 /// How often a running script looks whether it should stop.
 const TICKS: u32 = 10_000;
 const MIN_COLLECT: usize = 16 << 20;
+/// The least for a collection that nobody waits for.
+const MIN_QUIET_COLLECT: usize = 4 << 20;
 
 /// An exception handler of a running function.
 #[derive(Clone, Copy, Debug)]
@@ -185,6 +187,7 @@ pub struct Vm {
     ticks: u32,
     collections: u32,
     collect_at: usize,
+    is_at_rest: bool,
     stress: u32,
     terminated: bool,
     /// The realm and the functions that ran when that happened.
@@ -233,6 +236,7 @@ impl Vm {
             ticks: TICKS,
             collections: 0,
             collect_at: MIN_COLLECT,
+            is_at_rest: false,
             stress: 0,
             terminated: false,
             stopped_at: None,
@@ -394,12 +398,27 @@ impl Vm {
         self.heap.live + self.heap.allocated
     }
 
+    /// Whether enough was allocated since the last collection for another one
+    /// while there is nothing else to do.
+    pub fn has_much_new(&self) -> bool {
+        self.heap.allocated >= MIN_QUIET_COLLECT.max(self.heap.live / 8)
+    }
+
     /// Frees all unreachable memory.
     pub fn collect_garbage(&mut self) {
         if self.entries == 0 {
             self.heap.recent.clear();
         }
         self.collect();
+    }
+
+    /// Like [`Self::collect_garbage`], for when nothing is going to happen soon:
+    /// syntax trees go as well, even if functions were compiled from them lately.
+    /// One that is needed after all is parsed again alone.
+    pub fn collect_at_rest(&mut self) {
+        self.is_at_rest = true;
+        self.collect_garbage();
+        self.is_at_rest = false;
     }
 
     fn collect(&mut self) {
@@ -415,6 +434,7 @@ impl Vm {
             modules,
             persistent,
             rejections,
+            is_at_rest,
             names,
             joining,
             waiters,
@@ -424,6 +444,7 @@ impl Vm {
         frames.trim();
         let mut released: Vec<u32> = Vec::new();
         let registries = heap.collect(self.collections, |m| {
+            m.is_at_rest = *is_at_rest;
             m.packed(stack);
             frames.iter().for_each(|f| f.trace(m));
             for (index, realm) in realms.iter().enumerate().filter(|(_, r)| r.status == RealmStatus::Kept) {

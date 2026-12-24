@@ -302,7 +302,7 @@ impl Trace for Program {
         let compiled = self.compiled.take();
         let mut ast = self.ast.borrow_mut();
         if self.has_nodes.get()
-            && compiled <= ast.functions().len() / FEW
+            && (m.is_at_rest || compiled <= ast.functions().len() / FEW)
             && let Some(ast) = Rc::get_mut(&mut ast)
         {
             ast.forget_nodes();
