@@ -342,10 +342,47 @@ struct Shown {
     dropped: u64,
 }
 
+/// MEASURING: how early pictures were ready, and why others were lost.
+#[derive(Default)]
+struct Notes { ready: HashMap<Nanos, Nanos>, lost_late: u32, lost_ready: u32, lag: Vec<f64>, gaps: Vec<f64>, margins: Vec<f64>, decode: Vec<f64>, looked: Option<Instant>, told: Option<Instant> }
+static NOTES: Mutex<Option<Notes>> = Mutex::new(None);
+fn spread(name: &str, values: &mut Vec<f64>) -> String {
+    values.sort_by(f64::total_cmp);
+    let at = |share: f64| values.get(((values.len() as f64 - 1.0) * share).max(0.0) as usize).copied().unwrap_or(0.0);
+    let text = format!("{name} {:.1}/{:.1}/{:.1}/{:.1}/{:.1}", at(0.0), at(0.1), at(0.5), at(0.95), at(1.0));
+    values.clear();
+    text
+}
+fn with_notes(what: impl FnOnce(&mut Notes)) {
+    let mut notes = lock(&NOTES);
+    let notes = notes.get_or_insert_default();
+    what(notes);
+    if notes.told.get_or_insert_with(Instant::now).elapsed().as_secs() >= 5 {
+        notes.told = Some(Instant::now());
+        eprintln!("FILM lost: decoded late {}, ready in time {} | ms, least/10%/median/95%/most: {} | {} | {} | {}", notes.lost_late, notes.lost_ready,
+            spread("lost pictures were due since", &mut notes.lag), spread("between looks", &mut notes.gaps), spread("ready before due", &mut notes.margins), spread("decoding", &mut notes.decode));
+        (notes.lost_late, notes.lost_ready) = (0, 0);
+        notes.ready.clear();
+    }
+}
+
 impl Shown {
     /// Shows what is due. Returns whether something was.
     fn advance(&mut self, time: Nanos) -> bool {
         let mut due = 0;
+        let all: Vec<Nanos> = self.later.iter().map(|(at, ..)| *at).filter(|at| *at <= time).collect();
+        if std::thread::current().name() == Some("painter") {
+            with_notes(|notes| {
+                let now = Instant::now();
+                if let Some(last) = notes.looked.replace(now) { notes.gaps.push((now - last).as_secs_f64() * 1e3); }
+            });
+        }
+        if all.len() > 1 {
+            with_notes(|notes| for at in &all[..all.len() - 1] {
+                if notes.ready.get(at).is_some_and(|margin| *margin >= 0) { notes.lost_ready += 1 } else { notes.lost_late += 1 }
+                notes.lag.push((time - at) as f64 / 1e6);
+            });
+        }
         while self.later.front().is_some_and(|(at, ..)| *at <= time) {
             if let Some((_, size, picture)) = self.later.pop_front() {
                 (self.now, self.size) = (Some(picture), Some(size));
@@ -1229,7 +1266,10 @@ impl Seeing {
                 // It needs frames from before the one that decoding started with.
                 continue;
             }
-            let pictures = match self.decode(&frame) {
+            let begun = Instant::now();
+            let pictures = self.decode(&frame);
+            with_notes(|notes| notes.decode.push(begun.elapsed().as_secs_f64() * 1e3));
+            let pictures = match pictures {
                 Ok(pictures) => pictures,
                 Err(error) => return self.shared.fail(Failure::Decode(error)),
             };
@@ -1273,8 +1313,10 @@ impl Seeing {
             let mut shown = lock(&self.shared.shown);
             if end < now && now - aim.shown_at < PATIENCE {
                 shown.dropped += 1;
+                with_notes(|notes| notes.lost_late += 1);
                 continue;
             }
+            with_notes(|notes| { notes.ready.insert(time, time - now); notes.margins.push((time - now) as f64 / 1e6); });
             aim.shown_at = time.max(now);
             shown.later.push_back((time, size, picture));
         }
@@ -1587,6 +1629,67 @@ mod tests {
             wait_for(&news, &News::Ended);
             assert!(lock(&player.shared.shown).total >= 18);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn frames(bytes: &[u8]) -> Vec<Coded> {
+        let mut frames = Vec::new();
+        crate::Reader::default().push(bytes, &mut |event| if let Event::Frame(frame) = event { frames.push(frame) }).unwrap();
+        frames
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn measure() {
+        for path in std::env::var("FILES").unwrap().split(' ') {
+            let frames = frames(&std::fs::read(path).unwrap());
+            for is_film in [true, false] {
+                let of: Vec<_> = frames.iter().filter(|f| matches!(f.track.kind, Use::Pictures(_)) == is_film).collect();
+                let Some(first) = of.first() else { continue };
+                let start = Instant::now();
+                if is_film {
+                    let mut decoder = pictures(&first.track).unwrap();
+                    let (mut times, mut count) = (Vec::new(), 0);
+                    for frame in &of { let t = Instant::now(); count += decoder.decode(&frame.data).unwrap().len(); times.push(t.elapsed().as_secs_f64() * 1e3); }
+                    println!("RESULT {path}: {:?} {count} of {} pictures, {}", first.track.codec, of.len(), spread("ms", &mut times));
+                } else {
+                    let (mut decoder, mut out) = (sounds(&first.track).unwrap(), Vec::new());
+                    for frame in &of { decoder.decode(&frame.data, &mut out).unwrap(); }
+                    let (rate, channels) = decoder.shape();
+                    let one: Vec<f64> = out.iter().step_by(channels).skip(out.len() / channels / 4).take(rate as usize / 10).map(|v| f64::from(*v)).collect();
+                    let (mut a, mut b) = (0.0, 0.0);
+                    for (i, v) in one.iter().enumerate() { let (s, c) = (std::f64::consts::TAU * 440.0 * i as f64 / f64::from(rate)).sin_cos(); a += v * s; b += v * c; }
+                    let power = one.iter().map(|v| v * v).sum::<f64>();
+                    println!("RESULT {path}: {:?} {:02x?} {rate} Hz {channels} speakers, {} packets, {} moments, a tone of 440: {:.3}, {:?}", first.track.codec, first.track.private, of.len(), out.len() / channels, 2.0 * (a * a + b * b) / power / one.len() as f64, start.elapsed());
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn harm() {
+        let mut seed = 1u64;
+        let mut next = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed as usize };
+        let (mut fine, mut failed) = ([0; 2], [0; 2]);
+        for bytes in [H264, include_bytes!("../tests/brighter-h264.mp4"), include_bytes!("../tests/left-of-six-aac.mp4")] {
+            let frames = frames(bytes);
+            for _ in 0..200 {
+                let (mut film, mut voice) = (None, None);
+                for frame in &frames {
+                    let mut data = frame.data.to_vec();
+                    for _ in 0..next() % 4 { let at = next() % data.len(); data[at] = next() as u8; }
+                    if next() % 16 == 0 { data.truncate(next() % data.len()); }
+                    let is_film = matches!(frame.track.kind, Use::Pictures(_));
+                    let result = if is_film { film.get_or_insert_with(|| pictures(&frame.track).unwrap()).decode(&data).map(|_| ()) }
+                        else { voice.get_or_insert_with(|| sounds(&frame.track).unwrap()).decode(&data, &mut Vec::new()) };
+                    if result.is_ok() { fine[usize::from(is_film)] += 1 } else { failed[usize::from(is_film)] += 1 }
+                }
+            }
+        }
+        println!("RESULT broken packets of sound and film: {fine:?} were decoded, {failed:?} refused");
     }
 
     /// The brightness of each picture tells which one it is. Many are decoded
