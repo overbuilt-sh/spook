@@ -18,6 +18,9 @@ pub fn hints(
     if element.namespace == Namespace::Svg {
         return super::presentation::attributes(element);
     }
+    if element.namespace == Namespace::MathMl {
+        return super::mathml::attributes(element);
+    }
     let mut css = String::new();
     let tag = element.name.as_str();
     if tag == "body" {

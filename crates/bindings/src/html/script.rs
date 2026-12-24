@@ -930,6 +930,10 @@ fn finish(cx: &mut Cx) {
     if blocked || window.is_closed.get() {
         return;
     }
+    // Fonts that text needs only start to load once it is laid out.
+    if !window.view.font_faces().is_empty() && !window.view.has_fonts_for_text() {
+        return;
+    }
     svg_loaded(cx, document);
     window.timeline.reached(performance::Step::Complete, world.now());
     set_ready(cx, document, ReadyState::Complete);

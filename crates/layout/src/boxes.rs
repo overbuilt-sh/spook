@@ -3,11 +3,13 @@
 use crate::block::Cache;
 use crate::controls::{ControlText, columns, control_text};
 use crate::generated::{Counters, first_letter};
+use crate::math::Formula;
 use crate::replaced::{Natural, embedded_size};
 use crate::table::{self, Captioned, Table};
 use crate::turn::{change, combined, inner_style, outer_style};
-use crate::{Picture, Pictures};
+use crate::{Picture, Pictures, math};
 use spook_css::content::ContentItem;
+use spook_css::math::italic;
 use spook_css::text::TextTransform;
 use spook_css::writing::Combine;
 use spook_css::{
@@ -57,6 +59,7 @@ pub enum BoxContent {
     Turned(Box<BoxNode>, WritingMode),
     /// What is in a part of a table, until it moves to the table itself.
     Parts(Vec<Rc<BoxNode>>),
+    Math(Box<Formula>),
 }
 
 pub enum InlineItem {
@@ -92,6 +95,13 @@ impl BoxNode {
             {
                 Some(inner)
             }
+            _ => None,
+        }
+    }
+
+    pub fn formula(&self) -> Option<&Formula> {
+        match &self.content {
+            BoxContent::Math(formula) => Some(formula),
             _ => None,
         }
     }
@@ -331,6 +341,13 @@ impl Builder<'_> {
         if style.display.is_table() && replaced.is_none() {
             return table::table(self.document, Some(id), style, items);
         }
+        let items = match math::formula(self.document, id, style, items) {
+            Ok(content) if matches!(source, Source::Element(_)) => {
+                return BoxNode::new(Some(id), style.clone(), content);
+            }
+            Ok(_) => return BoxNode::new(Some(id), style.clone(), BoxContent::Blocks(Vec::new())),
+            Err(items) => items,
+        };
         let content = if flex {
             let mut items = wrap_inlines(self.document, items, style);
             items.sort_by_key(|item| item.style.flex.order);
@@ -508,6 +525,15 @@ impl Builder<'_> {
 
     /// Adds text, with a box for the first letter if that has its own style.
     fn text(&mut self, text: &str, id: NodeId, style: &Rc<ComputedStyle>, items: &mut Vec<Item>) {
+        let slanted;
+        let mut text = text;
+        if style.text.transform.is_math {
+            let mut letters = text.trim_ascii().chars();
+            if let (Some(letter), None) = (letters.next(), letters.next()) {
+                slanted = italic(letter).to_string();
+                text = &slanted;
+            }
+        }
         let plain = |text: &str| {
             let (text, style) = (text.to_owned(), style.clone());
             (!text.is_empty()).then_some(Item::Inline(InlineItem::Text { text, node: Some(id), style }))
@@ -635,7 +661,14 @@ impl Builder<'_> {
 }
 
 fn is_atomic(display: Display) -> bool {
-    matches!(display, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable)
+    matches!(
+        display,
+        Display::InlineBlock
+            | Display::InlineFlex
+            | Display::InlineGrid
+            | Display::InlineTable
+            | Display::InlineMath
+    )
 }
 
 #[inline(never)]

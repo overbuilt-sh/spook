@@ -66,6 +66,8 @@ pub struct TextTransform {
     pub case: Option<Case>,
     pub full_width: bool,
     pub full_size_kana: bool,
+    /// Whether text of a single letter is slanted as variables are.
+    pub is_math: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

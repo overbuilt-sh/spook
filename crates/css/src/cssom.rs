@@ -443,6 +443,8 @@ fn display(display: Display) -> &'static str {
         Display::Column => "table-column",
         Display::Caption => "table-caption",
         Display::Contents => "contents",
+        Display::Math => "block math",
+        Display::InlineMath => "math",
     }
 }
 
@@ -492,6 +494,7 @@ fn family(family: &FontFamily) -> String {
         FontFamily::Monospace => "monospace".to_owned(),
         FontFamily::Cursive => "cursive".to_owned(),
         FontFamily::Fantasy => "fantasy".to_owned(),
+        FontFamily::Math => "math".to_owned(),
         FontFamily::SystemUi => "system-ui".to_owned(),
     }
 }
@@ -763,10 +766,14 @@ impl ComputedStyle {
                     case,
                     text.transform.full_width.then_some("full-width"),
                     text.transform.full_size_kana.then_some("full-size-kana"),
+                    text.transform.is_math.then_some("math-auto"),
                 ];
                 let set: Vec<&str> = parts.into_iter().flatten().collect();
                 if set.is_empty() { word("none") } else { set.join(" ") }
             }
+            "math-style" => on(self.math.compact, "compact", "normal"),
+            "math-shift" => on(self.math.cramped, "compact", "normal"),
+            "math-depth" => self.math.depth.to_string(),
             "tab-size" => match text.tab_size {
                 TabSize::Spaces(n) => number(n),
                 TabSize::Px(n) => px(n),

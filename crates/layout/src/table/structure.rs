@@ -6,7 +6,7 @@ use super::columns::Track;
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Item, contents};
 use spook_css::{BorderStyle, Color, ComputedStyle, Display, Edges, Float, Overflow, Position, Size};
 use spook_css::{Clear, LengthPercentage};
-use spook_dom::{Document, NodeId};
+use spook_dom::{Document, Namespace, NodeId};
 use std::cell::OnceCell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -290,7 +290,10 @@ struct Builder<'a> {
 
 impl Builder<'_> {
     fn span(&self, node: &BoxNode, name: &str, most: usize) -> Option<usize> {
-        let attribute = self.document.element(node.node?)?.attr(name)?.trim();
+        let element = self.document.element(node.node?)?;
+        let is_math = element.namespace == Namespace::MathMl;
+        let name = if is_math && name == "colspan" { "columnspan" } else { name };
+        let attribute = element.attr(name)?.trim();
         let digits = attribute.trim_start_matches('+');
         let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
         (end > 0).then(|| digits[..end].parse().unwrap_or(most).min(most))

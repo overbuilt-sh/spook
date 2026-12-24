@@ -6,6 +6,7 @@ use crate::clamp::Clamp;
 use crate::columns::{Strips, columns_of};
 use crate::floats::Flow;
 use crate::inline::Extent;
+use crate::math::{Metrics, Stretch};
 use crate::position::{placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched, transferred};
 use crate::shapes::Outline;
@@ -149,6 +150,7 @@ pub struct LaidOut {
     pub natural: f32,
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
+    pub formula: Metrics,
 }
 
 pub struct Layout<'a> {
@@ -167,6 +169,11 @@ pub struct Layout<'a> {
     pub fills: Cell<u32>,
     /// How many absolutely positioned boxes have found their place.
     pub placed: Cell<usize>,
+    pub root_font_size: f32,
+    /// How large the next box should get, if it is an operator.
+    pub stretch: Cell<Stretch>,
+    /// Whether only the size of a formula matters.
+    pub measuring: Cell<bool>,
 }
 
 /// Lays out one box's contents: fragments relative to its content box, plus
@@ -185,6 +192,9 @@ pub struct Contents {
     pub columns: Option<Box<Strips>>,
     /// How much narrower the box gets without columns that were removed.
     pub removed: f32,
+    /// The width of a formula, which is only known once it is laid out.
+    pub width: Option<f32>,
+    pub formula: Metrics,
 }
 
 impl Layout<'_> {
@@ -228,8 +238,13 @@ impl Layout<'_> {
         let horizontal = inset.left + inset.right;
         let given = space.available.unwrap_or(containing_width);
         let available = (given - margin.left - margin.right - horizontal).max(0.0);
+        let is_formula = node.formula().is_some()
+            && sizing == Sizing::ShrinkToFit
+            && space.exact_width.is_none()
+            && [&style.width, &style.min_width, &style.max_width].iter().all(|size| **size == Size::Auto);
         let width = match space.exact_width {
             Some(exact) => (exact - horizontal).max(self.least_width(node)),
+            None if is_formula => 0.0,
             None => self.content_width(node, (containing_width, containing_height), available, sizing),
         };
 
@@ -314,6 +329,10 @@ impl Layout<'_> {
             BoxContent::Inlines(items) => self.inline(items, width, height_basis, style, flow),
             BoxContent::Flex(items) => self.flex(items, style, width, item_height, limits),
             BoxContent::Grid(items) => self.grid(items, style, width, item_height, limits),
+            BoxContent::Math(formula) => {
+                let around = (containing_width, containing_height);
+                self.formula(node, formula, (!is_formula).then_some(width), around)
+            }
             BoxContent::Blocks(blocks) => {
                 let open_top = !isolated && inset.top == 0.0;
                 let open_bottom = !isolated && inset.bottom == 0.0 && fixed_height.is_none();
@@ -349,7 +368,7 @@ impl Layout<'_> {
             // Rows are never cut off.
             height = height.max(contents.height);
         }
-        let width = width - contents.removed;
+        let width = contents.width.filter(|_| is_formula).unwrap_or(width - contents.removed);
         if node.is_centered && contents.height < height {
             // https://html.spec.whatwg.org/multipage/rendering.html#button-layout
             let offset = (height - contents.height) / 2.0;
@@ -378,7 +397,7 @@ impl Layout<'_> {
             solid: style.overflow_x.is_user_scrollable()
                 || style.overflow_y.is_user_scrollable()
                 || style.clamp.is_some()
-                || matches!(node.content, BoxContent::Turned(..))
+                || matches!(node.content, BoxContent::Turned(..) | BoxContent::Math(_))
                 || style.containment(false).height,
             edges: [inset.top, inset.bottom],
             clones: style.breaks.clones
@@ -418,6 +437,7 @@ impl Layout<'_> {
             natural: emptied.unwrap_or(contents.height) + vertical,
             first_baseline,
             last_baseline: contents.last_baseline.map(|b| b + inset.top),
+            formula: contents.formula,
         }
     }
 
@@ -898,6 +918,7 @@ impl Layout<'_> {
                 false => self.turned_length(inner, intrinsic),
             },
             (BoxContent::Parts(_), _) => 0.0,
+            (BoxContent::Math(formula), _) => self.formula_width(node, formula, intrinsic),
             (BoxContent::Grid(items), _) => self.grid_width(items, &node.style, intrinsic),
             (BoxContent::Flex(items), _) => {
                 let flex = &node.style.flex;

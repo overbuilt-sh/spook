@@ -15,6 +15,7 @@ pub mod filter;
 pub mod font;
 pub mod grid;
 pub mod image;
+pub mod math;
 pub mod path;
 mod property;
 pub mod shape;
@@ -65,6 +66,11 @@ pub enum FontUnit {
     Ideograph,
     /// `lh`, the height of a line.
     Line,
+    /// How large letters are in scripts of formulas, as a part of the size of
+    /// those around.
+    Script,
+    /// The same for scripts in scripts.
+    InnerScript,
 }
 
 /// Reads a length in a media query, where only the initial font size and no
@@ -78,6 +84,7 @@ pub fn media_length(cursor: &mut Cursor) -> Option<f32> {
                 FontUnit::X | FontUnit::Zero => 8.0,
                 FontUnit::Capital | FontUnit::Ideograph => 16.0,
                 FontUnit::Line => 19.2,
+                FontUnit::Script | FontUnit::InnerScript => 1.0,
             }
         }
         _ => 0.0,
@@ -187,6 +194,9 @@ pub enum Display {
     Caption,
     /// No box of its own; children take its place.
     Contents,
+    /// A formula or a part of one, which its name says how to lay out.
+    Math,
+    InlineMath,
 }
 
 impl Display {
@@ -198,6 +208,7 @@ impl Display {
             Self::InlineFlex => Self::Flex,
             Self::InlineGrid => Self::Grid,
             Self::InlineTable => Self::Table,
+            Self::InlineMath => Self::Math,
             other if other.is_table_part() => Self::Block,
             other => other,
         }
@@ -211,6 +222,10 @@ impl Display {
 
     pub fn is_row_group(self) -> bool {
         matches!(self, Self::RowGroup | Self::HeaderGroup | Self::FooterGroup)
+    }
+
+    pub fn is_math(self) -> bool {
+        matches!(self, Self::Math | Self::InlineMath)
     }
 
     pub fn is_table(self) -> bool {
@@ -299,6 +314,7 @@ pub enum FontFamily {
     Monospace,
     Cursive,
     Fantasy,
+    Math,
     SystemUi,
 }
 

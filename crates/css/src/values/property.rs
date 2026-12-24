@@ -15,6 +15,7 @@ use super::filter::{self, BlendMode, Filter};
 use super::font::{self, FeatureGroup, Palette, Setting, Synthesis};
 use super::grid::{self, Areas, GridLine, Template, Track};
 use super::image::{self, ObjectFit};
+use super::math::{self, MathDepth};
 use super::shape::{self, ClipPath};
 use super::svg::{self, SvgProperty, SvgValue};
 use super::text::{Case, OverflowWrap, Spaces, TextTransform, WordBreak};
@@ -67,6 +68,9 @@ pub enum Longhand {
     LetterSpacing,
     WordSpacing,
     TextTransform,
+    MathStyle,
+    MathShift,
+    MathDepth,
     TabSize,
     OverflowWrap,
     WordBreak,
@@ -293,6 +297,9 @@ pub enum Value {
     ObjectFit(ObjectFit),
     /// `medium` and the like, for a font that is not monospaced.
     KeywordSize(f32),
+    /// The size for the depth in a formula.
+    MathSize,
+    MathDepth(MathDepth),
     /// Horizontal and vertical.
     Spacing([Length; 2]),
     ObjectPosition(Rc<[Length; 2]>),
@@ -692,6 +699,9 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "letter-spacing" => vec![Longhand::LetterSpacing],
         "word-spacing" => vec![Longhand::WordSpacing],
         "text-transform" => vec![Longhand::TextTransform],
+        "math-style" => vec![Longhand::MathStyle],
+        "math-shift" => vec![Longhand::MathShift],
+        "math-depth" => vec![Longhand::MathDepth],
         "tab-size" | "-moz-tab-size" => vec![Longhand::TabSize],
         "overflow-wrap" | "word-wrap" => vec![Longhand::OverflowWrap],
         "word-break" => vec![Longhand::WordBreak],
@@ -1233,6 +1243,8 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::ListInside => list_position(&mut cursor)?,
         Longhand::BorderCollapse => flag(&mut cursor, "collapse", "separate")?,
         Longhand::CaptionSide => flag(&mut cursor, "bottom", "top")?,
+        Longhand::MathStyle | Longhand::MathShift => flag(&mut cursor, "compact", "normal")?,
+        Longhand::MathDepth => math::depth(&mut cursor)?,
         Longhand::EmptyCells => flag(&mut cursor, "hide", "show")?,
         Longhand::TableLayout => flag(&mut cursor, "fixed", "auto")?,
         Longhand::BorderSpacing => border_spacing(&mut cursor)?,
@@ -1797,6 +1809,10 @@ fn text_transform(mut cursor: Cursor) -> Option<Value> {
         let case = &mut transform.case;
         let is_new = match word.to_ascii_lowercase().as_str() {
             "none" if words == 0 && cursor.is_empty() => true,
+            "math-auto" if words == 0 && cursor.is_empty() => {
+                transform.is_math = true;
+                true
+            }
             "uppercase" => case.replace(Case::Upper).is_none(),
             "lowercase" => case.replace(Case::Lower).is_none(),
             "capitalize" => case.replace(Case::Capitalize).is_none(),
@@ -1857,6 +1873,8 @@ fn display(mut cursor: Cursor) -> Option<Value> {
         "block" | "block flow" => Display::Block,
         "table" | "block table" => Display::Table,
         "inline-table" | "inline table" => Display::InlineTable,
+        "math" | "inline math" | "math inline" => Display::InlineMath,
+        "block math" | "math block" => Display::Math,
         "table-row-group" => Display::RowGroup,
         "table-header-group" => Display::HeaderGroup,
         "table-footer-group" => Display::FooterGroup,
@@ -2055,6 +2073,7 @@ fn font_size(cursor: &mut Cursor) -> Option<Value> {
                 ("xxx-large", px(48.0)),
                 ("smaller", Value::Smaller),
                 ("larger", Value::Larger),
+                ("math", Value::MathSize),
             ],
         )
     })
@@ -2131,6 +2150,7 @@ fn font_family(cursor: Cursor) -> Option<Value> {
             "monospace" | "ui-monospace" => FontFamily::Monospace,
             "cursive" => FontFamily::Cursive,
             "fantasy" => FontFamily::Fantasy,
+            "math" => FontFamily::Math,
             "system-ui" | "-apple-system" | "blinkmacsystemfont" => FontFamily::SystemUi,
             _ => FontFamily::Named(name),
         });

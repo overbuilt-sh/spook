@@ -1,6 +1,6 @@
 use super::Viewport;
 use super::custom::{self, CustomProperties, Substitutions};
-use crate::syntax::{Cursor, Token};
+use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
 use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
 use crate::values::clamp::{Continue, LineClamp};
@@ -12,6 +12,7 @@ use crate::values::filter::{BlendMode, Filter};
 use crate::values::font::{self, FontOptions};
 use crate::values::grid::{GridLine, GridStyle};
 use crate::values::image::ObjectFit;
+use crate::values::math::{self, MathStyle};
 use crate::values::shape::ClipPath;
 use crate::values::svg::SvgStyle;
 use crate::values::text::TabSize;
@@ -21,7 +22,7 @@ use crate::values::{
     AspectRatio, BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle,
     FontUnit, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor, Overflow,
     PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, Value, VerticalAlign, WhiteSpace,
-    WritingMode, placed_name,
+    WritingMode, parse_property, placed_name,
 };
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -99,6 +100,7 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     pub white_space: WhiteSpace,
     pub text: TextStyle,
+    pub math: MathStyle,
     pub list_style: ListStyle,
     pub list_inside: bool,
     pub list_image: Option<Rc<str>>,
@@ -302,6 +304,7 @@ impl Default for ComputedStyle {
             text_align: TextAlign::Start,
             white_space: WhiteSpace::NORMAL,
             text: TextStyle::default(),
+            math: MathStyle::default(),
             list_style: ListStyle::Named(disc),
             list_inside: false,
             list_image: None,
@@ -488,6 +491,7 @@ impl ComputedStyle {
             text_align: parent.text_align,
             white_space: parent.white_space,
             text: parent.text.clone(),
+            math: parent.math,
             list_style: parent.list_style.clone(),
             list_inside: parent.list_inside,
             list_image: parent.list_image.clone(),
@@ -560,6 +564,10 @@ impl ComputedStyle {
             mirrored = mirror.collect::<Vec<_>>();
             mirrored_refs = mirrored.iter().map(|d| &**d).collect();
             declarations = &mirrored_refs;
+        }
+        // The depth in a formula decides about the size of its letters.
+        if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::MathDepth) {
+            style.apply(winner, &context);
         }
         // Font size first, as `em` lengths depend on it, then color for
         // `currentcolor`, then everything else.
@@ -679,6 +687,29 @@ impl ComputedStyle {
         style.rtl &= !(style.writing.stacks_letters() && style.text.orientation == Orientation::Upright);
         style.upright = Some(upright.clone());
         Rc::new(style)
+    }
+
+    /// Reads a length from an attribute, as it is for this element.
+    pub fn read_length(
+        &self,
+        value: &str,
+        root_font_size: f32,
+        viewport: Viewport,
+        units: FontUnits,
+    ) -> Option<LengthPercentage> {
+        let mut parsed = Vec::new();
+        parse_property("margin-top", Cursor::new(&tokenize(value)), false, &mut parsed);
+        let Some(Declaration { value: Value::Length(length), .. }) = parsed.first() else { return None };
+        let context = Context {
+            parent: self,
+            font: self.font(),
+            line_height: self.line_height,
+            units,
+            root_font_size,
+            root: None,
+            viewport,
+        };
+        Some(context.length(length, self.font_size))
     }
 
     pub fn font(&self) -> FontRequest {
@@ -828,6 +859,9 @@ impl ComputedStyle {
                 | Longhand::LetterSpacing
                 | Longhand::WordSpacing
                 | Longhand::TextTransform
+                | Longhand::MathStyle
+                | Longhand::MathShift
+                | Longhand::MathDepth
                 | Longhand::TabSize
                 | Longhand::OverflowWrap
                 | Longhand::WordBreak
@@ -903,9 +937,10 @@ impl ComputedStyle {
                 let parent = context.parent.font_size;
                 self.keyword_size = match value {
                     Value::KeywordSize(_) => true,
-                    Value::Length(Length::Em(_) | Length::Percent(_)) | Value::Smaller | Value::Larger => {
-                        context.parent.keyword_size
-                    }
+                    Value::Length(Length::Em(_) | Length::Percent(_))
+                    | Value::Smaller
+                    | Value::Larger
+                    | Value::MathSize => context.parent.keyword_size,
                     Value::Length(_) => false,
                     _ => true,
                 };
@@ -913,6 +948,12 @@ impl ComputedStyle {
                     Value::KeywordSize(size) => *size,
                     Value::Length(l) => context.length(l, parent).resolve(parent),
                     Value::Smaller => parent / 1.2,
+                    Value::MathSize => {
+                        let font = context.parent.font();
+                        let scale = |unit| (context.units)(&font, unit);
+                        let scales = || [scale(FontUnit::Script), scale(FontUnit::InnerScript)];
+                        parent * math::scale(context.parent.math.depth, self.math.depth, scales)
+                    }
                     Value::Larger => parent * 1.2,
                     _ => parent,
                 }
@@ -970,6 +1011,11 @@ impl ComputedStyle {
             (Longhand::LetterSpacing, _) => self.text.letter_spacing = length(),
             (Longhand::WordSpacing, _) => self.text.word_spacing = length(),
             (Longhand::TextTransform, Value::TextTransform(transform)) => self.text.transform = *transform,
+            (Longhand::MathStyle, Value::Flag(compact)) => self.math.compact = *compact,
+            (Longhand::MathShift, Value::Flag(compact)) => self.math.cramped = *compact,
+            (Longhand::MathDepth, Value::MathDepth(depth)) => {
+                self.math.depth = depth.within(context.parent.math);
+            }
             (Longhand::TabSize, Value::Number(count)) => self.text.tab_size = TabSize::Spaces(*count),
             (Longhand::TabSize, _) => {
                 self.text.tab_size = TabSize::Px(length().resolve(font_size).max(0.0));
@@ -1413,6 +1459,9 @@ impl ComputedStyle {
             Longhand::LetterSpacing => self.text.letter_spacing = from.text.letter_spacing.clone(),
             Longhand::WordSpacing => self.text.word_spacing = from.text.word_spacing.clone(),
             Longhand::TextTransform => self.text.transform = from.text.transform,
+            Longhand::MathStyle => self.math.compact = from.math.compact,
+            Longhand::MathShift => self.math.cramped = from.math.cramped,
+            Longhand::MathDepth => self.math.depth = from.math.depth,
             Longhand::TabSize => self.text.tab_size = from.text.tab_size,
             Longhand::OverflowWrap => self.text.overflow_wrap = from.text.overflow_wrap,
             Longhand::WordBreak => self.text.word_break = from.text.word_break,

@@ -1040,3 +1040,21 @@ fn positioned_boxes_in_lines_are_cut() {
     let body = "<div id=a><span>x<b id=t></b></span></div>";
     assert_eq!(boxes(css, body, "t"), [[0.0, 0.0, 10.0, 100.0], [100.0, 0.0, 10.0, 50.0]]);
 }
+
+#[test]
+fn formulas() {
+    let body = "<math><mfrac id=f linethickness=4px><mspace id=a width=10px height=20px></mspace>\
+                <mspace id=b width=30px height=6px depth=4px></mspace></mfrac></math>";
+    // There is a pixel on either side of a fraction.
+    assert_eq!(boxes("", body, "f")[0][2..], [32.0, 34.0]);
+    let [a, b] = ["a", "b"].map(|id| boxes("", body, id)[0]);
+    assert_eq!([a[0], a[2], a[3]], [11.0, 10.0, 20.0]);
+    assert_eq!([b[0], b[1] - a[1]], [1.0, 24.0]);
+    // From right to left, what comes first is on the right.
+    let body = "<math dir=rtl><mspace id=a width=10px></mspace><mspace id=b width=30px></mspace></math>";
+    assert_eq!(boxes("", body, "a")[0][0] - boxes("", body, "b")[0][0], 30.0);
+    // Scripts are smaller, and the space around signs is up to their place.
+    let body = "<math><msup><mi>x</mi><mn>2</mn></msup><mo>-</mo><mi>y</mi></math>";
+    let x: Vec<f32> = texts("", body).iter().map(|rect| rect[0]).collect();
+    assert_eq!(x, [0.0, 10.0, 21.54, 35.99]);
+}

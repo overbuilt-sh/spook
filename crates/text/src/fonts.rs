@@ -1,5 +1,6 @@
 use crate::color::{self, ColorGlyph};
 use crate::database::{FontDatabase, Look};
+use crate::math::{Growth, Ink, MathConstant, Stretched};
 use crate::web::{self, WebFace};
 use crate::{
     FaceId, FontData, FontMetrics, FontRequest, Glyph, GlyphRun, OutlineCommand, ShapedText, TextShaper,
@@ -54,12 +55,12 @@ struct FaceKey {
 /// The system's fonts and those of the current page, with caches for one
 /// thread.
 pub struct Fonts {
-    database: &'static FontDatabase,
-    cache: RefCell<Cache>,
+    pub(crate) database: &'static FontDatabase,
+    pub(crate) cache: RefCell<Cache>,
 }
 
 #[derive(Default)]
-struct Cache {
+pub(crate) struct Cache {
     /// Those that are no longer needed are `None`.
     faces: Vec<Option<Face>>,
     face_ids: HashMap<FaceKey, Option<FaceId>>,
@@ -84,8 +85,8 @@ struct Cache {
     next_web: usize,
 }
 
-struct Face {
-    font: Font,
+pub(crate) struct Face {
+    pub(crate) font: Font,
     scaler: ScalerFont,
     /// Changes to the letters that the font cannot do itself.
     is_bold: bool,
@@ -98,7 +99,7 @@ struct Face {
 }
 
 impl Face {
-    fn adjust(&self) -> f32 {
+    pub(crate) fn adjust(&self) -> f32 {
         self.rule.as_ref().map_or(1.0, |rule| rule.size_adjust)
     }
 }
@@ -292,7 +293,7 @@ impl Cache {
         self.word_count = 0;
     }
 
-    fn selection(&mut self, database: &FontDatabase, request: &FontRequest) -> usize {
+    pub(crate) fn selection(&mut self, database: &FontDatabase, request: &FontRequest) -> usize {
         let same = |((families, look, options), _): &&(ListKey, usize)| {
             let same_options = match (options, &request.options) {
                 (None, None) => true,
@@ -350,7 +351,7 @@ impl Cache {
         self.selections.len() - 1
     }
 
-    fn get(&self, face: FaceId) -> Option<&Face> {
+    pub(crate) fn get(&self, face: FaceId) -> Option<&Face> {
         self.faces.get(face.0 as usize)?.as_ref()
     }
 
@@ -360,7 +361,7 @@ impl Cache {
 
     /// The font that metrics come from:
     /// <https://drafts.csswg.org/css-fonts/#first-available-font>
-    fn primary(&self, selection: usize) -> Option<FaceId> {
+    pub(crate) fn primary(&self, selection: usize) -> Option<FaceId> {
         self.selections[selection].faces.iter().find_map(|candidate| match candidate {
             Candidate::Ready(face) => Some(*face),
             Candidate::Web(web, face) => {
@@ -732,6 +733,28 @@ fn is_mark(c: char) -> bool {
 }
 
 impl TextShaper for Fonts {
+    fn math_constant(&self, request: &FontRequest, constant: MathConstant) -> f32 {
+        self.constant(request, constant)
+    }
+
+    fn ink(&self, request: &FontRequest, shaped: &ShapedText) -> Ink {
+        self.ink_of(request, shaped)
+    }
+
+    fn stretch(
+        &self,
+        request: &FontRequest,
+        sign: (char, bool),
+        growth: Growth,
+        size: f32,
+    ) -> Option<Stretched> {
+        self.grow(request, sign, growth, size)
+    }
+
+    fn widest_stretch(&self, request: &FontRequest, sign: (char, bool)) -> Option<f32> {
+        self.widest(request, sign)
+    }
+
     fn metrics(&self, request: &FontRequest) -> FontMetrics {
         let mut cache = self.cache.borrow_mut();
         let selection = cache.selection(self.database, request);

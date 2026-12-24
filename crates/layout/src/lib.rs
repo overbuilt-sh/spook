@@ -21,6 +21,7 @@ mod fragment;
 mod generated;
 mod grid;
 mod inline;
+mod math;
 mod position;
 mod replaced;
 mod shapes;
@@ -80,6 +81,9 @@ pub fn layout(
         added: Default::default(),
         fills: Default::default(),
         placed: Default::default(),
+        root_font_size: root.style.font_size,
+        stretch: Default::default(),
+        measuring: Default::default(),
     };
     let page = Rect { x: 0.0, y: 0.0, width: viewport.width, height: viewport.height };
     let page = page.turned(window, WritingMode::HorizontalTb, writing);

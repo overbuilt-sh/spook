@@ -6,12 +6,14 @@
 mod color;
 mod database;
 mod fonts;
+mod math;
 mod web;
 mod woff;
 
 pub use color::{ColorGlyph, Layer};
 pub use database::FontData;
 pub use fonts::Fonts;
+pub use math::{Growth, Ink, MathConstant, Stretched};
 pub use spook_css::{FontRequest, FontUnit};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -75,6 +77,38 @@ pub trait TextShaper {
         self.shape_in(font, text, None)
     }
 
+    /// What a font says about the layout of formulas, in pixels or as a part of
+    /// something.
+    fn math_constant(&self, _font: &FontRequest, constant: MathConstant) -> f32 {
+        match constant {
+            MathConstant::ScriptPercentScaleDown => 0.71,
+            MathConstant::ScriptScriptPercentScaleDown => 0.5041,
+            _ => 0.0,
+        }
+    }
+
+    fn ink(&self, font: &FontRequest, _shaped: &ShapedText) -> Ink {
+        let metrics = self.metrics(font);
+        Ink { above: metrics.ascent, below: metrics.descent, ..Ink::default() }
+    }
+
+    /// Makes a sign that is at least this large, if the font can. With it goes
+    /// whether text runs from right to left.
+    fn stretch(
+        &self,
+        _font: &FontRequest,
+        _sign: (char, bool),
+        _growth: Growth,
+        _size: f32,
+    ) -> Option<Stretched> {
+        None
+    }
+
+    /// How wide a sign that grows down gets at most.
+    fn widest_stretch(&self, _font: &FontRequest, _sign: (char, bool)) -> Option<f32> {
+        None
+    }
+
     /// The size of a unit like `1ex`.
     fn unit(&self, font: &FontRequest, unit: FontUnit) -> f32 {
         let metrics = self.metrics(font);
@@ -83,6 +117,8 @@ pub trait TextShaper {
             FontUnit::Zero => self.shape(font, "0").width,
             FontUnit::Capital => metrics.cap_height,
             FontUnit::Ideograph => self.shape(font, "水").width,
+            FontUnit::Script => self.math_constant(font, MathConstant::ScriptPercentScaleDown),
+            FontUnit::InnerScript => self.math_constant(font, MathConstant::ScriptScriptPercentScaleDown),
             FontUnit::Line => metrics.ascent + metrics.descent + metrics.line_gap,
         }
     }

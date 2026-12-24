@@ -30,6 +30,6 @@ pub use values::{
     Align, AspectRatio, BorderStyle, Clear, Color, Display, Distribute, FlexStyle, FlexWrap, Float,
     FontFamily, FontStyle, FontUnit, LengthPercentage, LineHeight, ListStyle, MouseCursor, Overflow,
     PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, VerticalAlign, WhiteSpace, WritingMode,
-    align, background, clamp, color_space, columns, content, decoration, filter, font, grid, image, path,
-    shape, svg, text, transform, writing,
+    align, background, clamp, color_space, columns, content, decoration, filter, font, grid, image, math,
+    path, shape, svg, text, transform, writing,
 };

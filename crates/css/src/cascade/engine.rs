@@ -17,7 +17,7 @@ use crate::syntax::{
 };
 use crate::values::font::{FontFace, FontPalette};
 use crate::values::{Declaration, Longhand, Value};
-use spook_dom::{Document, Element, NodeId};
+use spook_dom::{Document, Element, Namespace, NodeId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -102,6 +102,8 @@ struct IndexedRule {
 pub struct StyleEngine {
     rules: Vec<IndexedRule>,
     user_agent: Scope,
+    /// Our own rules for MathML, which others need not look at.
+    mathml: Scope,
     page: Scope,
     /// Shadow trees with the same style sheets share a scope.
     shadows: Vec<Scope>,
@@ -219,6 +221,7 @@ impl StyleEngine {
         let mut engine = Self {
             rules: Vec::new(),
             user_agent: Scope::default(),
+            mathml: Scope::default(),
             page: Scope::default(),
             shadows: Vec::new(),
             trees: FastMap::default(),
@@ -230,8 +233,10 @@ impl StyleEngine {
         };
         thread_local! {
             static OWN: Stylesheet = parse_stylesheet(include_str!("user_agent.css"));
+            static MATHML: Stylesheet = parse_stylesheet(include_str!("mathml.css"));
         }
         engine.user_agent = OWN.with(|own| engine.scope([own], Origin::UserAgent));
+        engine.mathml = MATHML.with(|own| engine.scope([own], Origin::UserAgent));
         let author: Vec<&Stylesheet> = author.into_iter().collect();
         for sheet in &author {
             engine.counter_styles.extend(sheet.counter_styles.iter().cloned());
@@ -389,7 +394,9 @@ impl StyleEngine {
                 }
             });
         };
-        look(Looks { scope: &self.user_agent, host: None, depth: 0 });
+        let is_math = element.namespace == Namespace::MathMl;
+        let own = if is_math { &self.mathml } else { &self.user_agent };
+        look(Looks { scope: own, host: None, depth: 0 });
         if self.trees.is_empty() {
             look(Looks { scope: &self.page, host: None, depth: 0 });
             return found;
@@ -526,6 +533,7 @@ impl StyleEngine {
                 ComputedStyle::compute(&cascade(matched), parent, root, viewport, substitutions, units)
             };
         let mut style = compute(&mut matched, parent, root);
+        super::mathml::settle(&mut style, element);
         if is_on_top {
             style.lift();
         }

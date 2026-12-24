@@ -6,6 +6,7 @@ mod custom;
 mod custom_map;
 mod engine;
 mod hints;
+mod mathml;
 mod presentation;
 mod styles;
 

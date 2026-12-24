@@ -64,6 +64,14 @@ fn generic(family: &FontFamily) -> &'static [&'static str] {
         }
         FontFamily::Cursive => &["apple chancery", "comic sans ms"],
         FontFamily::Fantasy => &["papyrus", "impact"],
+        FontFamily::Math => &[
+            "stix two math",
+            "latin modern math",
+            "libertinus math",
+            "tex gyre dejavu math",
+            "noto sans math",
+            "cambria math",
+        ],
         FontFamily::SystemUi => {
             &["system font", ".sf ns", "helvetica neue", "ubuntu", "cantarell", "noto sans", "dejavu sans"]
         }
