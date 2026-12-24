@@ -1617,29 +1617,32 @@ mod tests {
         // then only turns green if it knows of the mouse, which never moves.
         let url = "data:text/html,<style>*{margin:0;display:block;height:90px}a{background:red}\
             p:hover{background:lime}head{display:none}</style><a href=x:y></a><p></p><script>let a=document.links[0];\
-            a.onmouseover=()=>setTimeout(()=>a.remove(),300);onmousemove=()=>document.title+='m'</script>";
+            a.onmouseover=()=>setTimeout(()=>a.remove(),300);onmousemove=()=>document.title+='m';\
+            document.title='s'</script>";
         pages.send(Order::Navigate(tab, Url::parse(url).unwrap(), next_id()));
         let end = Instant::now() + Duration::from_secs(30);
         let (mut cursors, mut links, mut title, mut color) = (Vec::new(), Vec::new(), String::new(), [0; 3]);
+        let mut is_over = false;
         while Instant::now() < end && (color != [0, 255, 0] || links.last() != Some(&false)) {
             match pages.wait(Duration::from_secs(1)) {
                 Some(News::Frame(pane, Frame { pixels, .. })) => {
-                    let is_first = color != [255, 0, 0] && pixels[..3] == [255, 0, 0];
                     color = [pixels[0], pixels[1], pixels[2]];
                     pages.give_back(pane, pixels);
-                    if is_first {
-                        pages.send(Order::Moved(pane, 9.0, 9.0, Modifiers::default()));
-                    }
                 }
                 Some(News::Cursor(_, cursor)) => cursors.push(cursor),
                 Some(News::Link(_, link)) => links.push(link.is_some()),
                 Some(News::State(_, state)) => title.clone_from(&state.title),
                 _ => {}
             }
+            // The link can show before the script listens.
+            if !is_over && color == [255, 0, 0] && title == "s" {
+                pages.send(Order::Moved(pane, 9.0, 9.0, Modifiers::default()));
+                is_over = true;
+            }
         }
         assert_eq!((color, links), ([0, 255, 0], vec![true, false]));
         assert!(cursors.len() >= 2 && cursors.first() != cursors.last(), "{cursors:?}");
-        assert_eq!(title, "m");
+        assert_eq!(title, "sm");
     }
 
     /// `cargo test --release -p spook-browser measure -- --ignored --nocapture`
