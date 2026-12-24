@@ -330,6 +330,12 @@ pub trait Embedder {
     /// Whether scripts have to wait for style sheets before them.
     fn has_pending_sheets(&self) -> bool;
 
+    /// Whether the document can be seen for the first time once scripts that
+    /// are in no hurry leave time for that.
+    fn waits_to_show(&self) -> bool {
+        false
+    }
+
     /// Whether the sheet of a `<style>` or `<link>` could be loaded, or `None`
     /// while that is not known yet.
     fn sheet_state(&self, node: NodeId) -> Option<bool>;

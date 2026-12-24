@@ -382,3 +382,43 @@ fn preloads_do_not_get_data_into_a_sandbox() {
     assert_eq!(read(""), "read,read");
     assert_eq!(read("Content-Security-Policy: sandbox allow-scripts\r\n"), "failed,failed");
 }
+
+#[test]
+fn scripts_that_can_wait_let_the_page_show_first() {
+    for script in [
+        "<script defer src=a.js></script>",
+        "<script type=module src=a.js></script>",
+        "<script async src=a.js></script>",
+        "<script src=a.js></script>",
+    ] {
+        let server = serve("");
+        let mut page = Page::new(100.0, 100.0);
+        let draw = |page: &mut Page| {
+            let mut pixels = vec![0; 100 * 100 * 4];
+            page.render(&mut pixels, 100, 100, 1.0);
+            pixels.chunks(4).any(|pixel| pixel[..3] == [0; 3])
+        };
+        draw(&mut page);
+        page.navigate(server.url.clone());
+        server.page.send("<!doctype html><link rel=stylesheet href=a.css><p>text</p>").unwrap();
+        server.page.send(script).unwrap();
+        // All of it is there before the page gets to run.
+        while !server.has_seen("/a.js") {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        server.page.send("").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        // The style sheet and the script arrive while the page is busy.
+        page.poll();
+        std::thread::sleep(Duration::from_millis(100));
+        let mut had_run = None;
+        page.run_until(Duration::from_secs(5), &mut |page| {
+            let has_run = run(page, "self.ran") == "1";
+            if had_run.is_none() && draw(page) {
+                had_run = Some(has_run);
+            }
+            has_run
+        });
+        assert_eq!((had_run, run(&mut page, "self.ran").as_str()), (Some(false), "1"), "{script}");
+    }
+}

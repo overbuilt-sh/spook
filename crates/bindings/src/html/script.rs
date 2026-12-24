@@ -834,17 +834,25 @@ pub fn progress(cx: &mut Cx) {
 }
 
 /// Runs scripts that do not wait for the parser.
+/// Whether a script that could run lets the page be seen before.
+fn gives_way(window: &Window, script: &Script) -> bool {
+    !matches!(*script.source.borrow(), Source::Loading) && window.view.waits_to_show()
+}
+
 fn run_ready(cx: &mut Cx) {
     let window = cx.window();
     let scripts = &window.scripts;
     let waiting = scripts.unordered.take();
-    let mut left: Vec<_> = waiting.into_iter().filter(|script| !advance(cx, script)).collect();
+    let mut left: Vec<_> =
+        waiting.into_iter().filter(|script| gives_way(&window, script) || !advance(cx, script)).collect();
     left.append(&mut scripts.unordered.borrow_mut());
     *scripts.unordered.borrow_mut() = left;
     loop {
         let next = scripts.ordered.borrow().front().cloned();
         match next {
-            Some(script) if advance(cx, &script) => _ = scripts.ordered.borrow_mut().pop_front(),
+            Some(script) if !gives_way(&window, &script) && advance(cx, &script) => {
+                _ = scripts.ordered.borrow_mut().pop_front()
+            }
             _ => return,
         }
     }
@@ -858,7 +866,7 @@ fn parse(cx: &mut Cx) {
         let blocking = scripts.blocking.borrow().clone();
         if let Some(script) = blocking {
             let is_loading = matches!(*script.source.borrow(), Source::Loading);
-            if is_loading || window.view.has_pending_sheets() {
+            if is_loading || window.view.has_pending_sheets() || gives_way(&window, &script) {
                 return;
             }
             *scripts.blocking.borrow_mut() = None;
@@ -982,7 +990,7 @@ fn finish(cx: &mut Cx) {
         loop {
             let next = scripts.deferred.borrow().front().cloned();
             let Some(script) = next else { break };
-            if window.view.has_pending_sheets() || !advance(cx, &script) {
+            if window.view.has_pending_sheets() || gives_way(&window, &script) || !advance(cx, &script) {
                 return;
             }
             scripts.deferred.borrow_mut().pop_front();

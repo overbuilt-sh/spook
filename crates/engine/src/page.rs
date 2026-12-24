@@ -16,7 +16,7 @@ use crate::profile::Profile;
 use crate::scroll::Gesture;
 use crate::site_data::SiteData;
 use crate::timing::{Stage, measure};
-use crate::view::{Frame, Message, Setup, View};
+use crate::view::{FirstLook, Frame, Message, Setup, View};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::user_activation;
 use spook_bindings::{
@@ -502,6 +502,10 @@ impl Page {
     /// Runs what scripts have to do now.
     fn turn(&mut self) {
         self.shown.view.advance_pictures();
+        let first_look = &self.shown.view.first_look;
+        if self.drawn.is_some() && matches!(first_look.get(), FirstLook::Unwanted) {
+            first_look.set(FirstLook::Wanted(None));
+        }
         let stamp = self.shown.stamp();
         let Shown { id, scripts, view, last_frame, .. } = &mut self.shown;
         let Some(Scripts { vm, world }) = scripts else { return };
@@ -1233,6 +1237,14 @@ impl Page {
         self.drawn = Some(self.shown.stamp());
         let view = &self.shown.view;
         let frame = view.frame();
+        if let FirstLook::Wanted(end) = view.first_look.get()
+            && !frame.painting.list.items.is_empty()
+        {
+            view.first_look.set(FirstLook::Over);
+            if end.is_some() {
+                self.signal.wake();
+            }
+        }
         let list = if view.has_embedded() { view.drawing().into() } else { frame.painting.list.clone() };
         let mut scene = Scene::new(list, frame.painting.background, view.page_scroll());
         if self.shows_bars {

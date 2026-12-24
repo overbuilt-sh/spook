@@ -69,6 +69,20 @@ type ScrolledArea = ([f32; 4], [f32; 4], [[f32; 2]; 2], [f32; 2], Rc<ComputedSty
 
 type Answer = (u64, Result<Response, String>);
 
+/// The longest that scripts wait for the page to be drawn.
+const FIRST_LOOK: Duration = Duration::from_millis(100);
+
+/// Whether a document was seen already.
+#[derive(Clone, Copy, Default)]
+pub enum FirstLook {
+    /// Nobody looks.
+    #[default]
+    Unwanted,
+    /// Scripts wait for it until then, once there is something to see.
+    Wanted(Option<Instant>),
+    Over,
+}
+
 pub struct View {
     pub document: Rc<RefCell<Document>>,
     /// The document node, as others share the tree.
@@ -78,6 +92,7 @@ pub struct View {
     children: RefCell<Vec<(Option<NodeId>, rc::Weak<View>)>>,
     /// Whether scripts may open windows, which nobody sees.
     pub opens_windows: Cell<bool>,
+    pub first_look: Cell<FirstLook>,
     pub fonts: Rc<Fonts>,
     session: Rc<Session>,
     /// `sessionStorage` by origin.
@@ -227,6 +242,7 @@ impl View {
             around: None,
             children: RefCell::default(),
             opens_windows: Cell::new(false),
+            first_look: Cell::default(),
             web_fonts: RefCell::new(WebFonts::new(fonts.clone(), network.clone(), signal.clone())),
             fonts: fonts.clone(),
             session,
@@ -1577,6 +1593,21 @@ impl Embedder for View {
     fn has_pending_sheets(&self) -> bool {
         self.update_sheets();
         self.sheets.borrow().is_pending(|| self.current_viewport())
+    }
+
+    fn waits_to_show(&self) -> bool {
+        let FirstLook::Wanted(end) = self.first_look.get() else { return false };
+        if self.has_pending_sheets() || self.frame().painting.list.items.is_empty() {
+            return false;
+        }
+        let now = Instant::now();
+        let end = end.unwrap_or(now + FIRST_LOOK);
+        let waits = now < end;
+        self.first_look.set(if waits { FirstLook::Wanted(Some(end)) } else { FirstLook::Over });
+        if waits {
+            self.wake_at(end);
+        }
+        waits
     }
 
     fn sheet_state(&self, node: NodeId) -> Option<bool> {
