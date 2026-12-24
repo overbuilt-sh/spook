@@ -395,6 +395,7 @@ const MAIN: &[&Interface] = &[
     &service_workers::CLIENT,
     &service_workers::WINDOW_CLIENT,
     &service_workers::EXTENDABLE_EVENT,
+    &service_workers::NOTIFICATION_EVENT,
     &service_workers::PRELOAD_MANAGER,
     &service_workers::FETCH_EVENT,
     &service_workers::COOKIE_MANAGER,

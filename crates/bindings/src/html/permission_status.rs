@@ -5,6 +5,7 @@
 
 use super::{geolocation, notifications, storage_access};
 use crate::dom::events;
+use crate::service_workers;
 use crate::webidl::Member::{Async, Get, Handler};
 use crate::webidl::{Cx, Interface, State, interface};
 use crate::world::World;
@@ -58,6 +59,11 @@ pub type TellPermit = Box<dyn FnOnce(Permit) + Send>;
 
 /// Whether a document may do it.
 pub fn permit(cx: &Cx, permission: Permission) -> Permit {
+    if permission == Permission::Notifications
+        && let Some(permit) = service_workers::permit_inside(&cx.world)
+    {
+        return permit;
+    }
     let is_allowed = match permission {
         Permission::Location => geolocation::is_allowed(cx),
         Permission::Notifications => notifications::is_allowed(cx),
@@ -90,6 +96,7 @@ impl Statuses {
 
 /// Tells scripts if the user said something else than before.
 pub fn permits_changed(vm: &mut Vm, world: &Rc<World>) {
+    service_workers::permits_changed(vm, world);
     let known: Vec<_> = world.statuses.0.borrow().iter().copied().collect();
     for (object, realm, permission) in known {
         world.task(vm, |cx| {

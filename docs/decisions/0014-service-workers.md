@@ -99,4 +99,6 @@ waiting takes over then, as no page can have the old one anymore.
 2. Fetch events for what pages load, then for navigations and workers.
 3. Navigation preload, which asks the server for a page while its worker starts, and storage across restarts. Then
    static routes. All of this is done.
-4. Changes of cookies. Push messages and notifications need decisions of their own.
+4. Changes of cookies, and notifications. A page of the site shows those, as only pages have a place on the screen: the
+   one that was used last. What the user does with them wakes the worker, which may then open or show one tab. Without
+   an open page there are none. Push messages need a decision of their own.
