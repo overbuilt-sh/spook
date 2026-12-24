@@ -401,6 +401,7 @@ impl Pages {
                 own.clone(),
                 outbox.clone(),
                 wake.clone(),
+                awaited.clone(),
             );
             let jobs = match drawn {
                 Ok(jobs) => jobs,
