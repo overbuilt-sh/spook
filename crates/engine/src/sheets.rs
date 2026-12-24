@@ -261,6 +261,9 @@ impl Sheet {
     }
 }
 
+/// The shadow root that a sheet is in, the element that it is in, and its rules.
+type Placed = (Option<NodeId>, Option<NodeId>, Rc<[Stylesheet]>);
+
 /// The element that one is in.
 fn around(document: &Document, node: NodeId) -> Option<NodeId> {
     document.parent(node).filter(|around| document.element(*around).is_some())
@@ -458,7 +461,7 @@ impl Sheets {
             let shadow = Some(*tree).filter(|tree| *tree != root);
             sheets.iter().map(move |sheet| (shadow, None, sheet.parsed()))
         });
-        let all: Vec<(Option<NodeId>, Option<NodeId>, Rc<[Stylesheet]>)> = own.chain(adopted).collect();
+        let all: Vec<Placed> = own.chain(adopted).collect();
         let page = all.iter().filter(|(shadow, ..)| shadow.is_none());
         let page = page.flat_map(|(_, owner, rules)| rules.iter().map(|rules| (rules, *owner)));
         let mut shadows: Vec<(NodeId, Vec<Owned>)> = Vec::new();

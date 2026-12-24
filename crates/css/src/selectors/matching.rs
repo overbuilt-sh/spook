@@ -16,8 +16,7 @@ use std::rc::Rc;
 pub struct Tree<'a> {
     document: &'a Document,
     positions: RefCell<FastMap<(NodeId, bool, Counted), i64>>,
-    /// By selector, the top of the tree and what `:scope` is.
-    having: RefCell<FastMap<(*const Selector, NodeId, Option<NodeId>), Found>>,
+    having: RefCell<FastMap<Asked, Found>>,
     /// What `&` is true for. Rules can be nested in each other so deeply that
     /// finding out again would take forever.
     nesting: RefCell<FastMap<Nested, bool>>,
@@ -58,6 +57,8 @@ pub struct Facts {
 type Nested = (*const SelectorList, NodeId, Option<NodeId>, Option<NodeId>);
 /// The rule, what its style sheet is from, the element and the host.
 type Scoped = (*const ScopeRule, Option<NodeId>, NodeId, Option<NodeId>);
+/// The selector, the top of the tree and what `:scope` is.
+type Asked = (*const Selector, NodeId, Option<NodeId>);
 type Found = Rc<FastSet<NodeId>>;
 
 /// Which siblings a position counts.
