@@ -2,6 +2,7 @@
 //! <https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html>
 
 use super::policy;
+use super::sanitizer;
 use super::script::{self, AnyParser};
 use super::trusted_types::{self, Kind};
 use crate::dom::{document::new_document, mutation};
@@ -9,7 +10,9 @@ use crate::webidl::Member::{self, Attr, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_dom::{Element, NodeData, NodeId};
 use spook_html::Options;
+use spook_html::sanitizer::Config;
 use spook_js::{JsResult, Value};
+use std::sync::Arc;
 
 /// The document of the window that made a parser.
 struct MadeBy(NodeId);
@@ -34,12 +37,13 @@ pub const DOM_PARSER: Interface = interface("DOMParser")
 
 /// A document of its own that has the address of another one.
 pub fn parse_for(cx: &mut Cx, text: &str, kind: &str, is_html: bool, from: NodeId) -> NodeId {
-    let document = parse_document(cx, text, kind, is_html, false, from);
+    let document = parse_document(cx, text, kind, is_html, false, from, None);
     let url = cx.world.info(from).url.borrow().clone();
     *cx.world.info(document).url.borrow_mut() = url;
     document
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_document(
     cx: &mut Cx,
     text: &str,
@@ -47,14 +51,14 @@ fn parse_document(
     is_html: bool,
     shadow_roots: bool,
     from: NodeId,
+    sanitizer: Option<Config>,
 ) -> NodeId {
     let document = new_document(cx, !is_html, kind, Some(from));
     {
         let mut tree = cx.world.document.borrow_mut();
         if is_html {
-            let mut parser =
-                spook_html::Parser::new(text, document, Options { shadow_roots, scripting: false });
-            while parser.run(&mut tree) != spook_html::Step::Done {}
+            let options = Options { shadow_roots, scripting: false, sanitizer: sanitizer.map(Arc::new) };
+            spook_html::parse_into_with(text, &mut tree, document, options);
         } else {
             let mut parser = spook_html::XmlParser::new(text, document);
             while parser.run(&mut tree) != spook_html::Step::Done {}
@@ -103,26 +107,44 @@ fn settle(cx: &mut Cx, root: NodeId, owner: NodeId) {
 /// Parses markup as it would be inside of an element:
 /// <https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#fragment-parsing-algorithm-steps>
 pub fn parse_fragment(cx: &mut Cx, context: NodeId, markup: &str, shadow_roots: bool) -> JsResult<NodeId> {
-    let (element, owner, is_xml) = {
+    let is_xml = cx.world.document.borrow().kind(context).xml;
+    if is_xml {
+        let owner = cx.world.document.borrow().owner(context);
+        let declarations = declarations(cx, context);
+        let fragment = {
+            let result =
+                spook_html::parse_xml_fragment(&mut cx.world.document.borrow_mut(), &declarations, markup);
+            match result {
+                Ok(fragment) => fragment,
+                Err(error) => return cx.throw("SyntaxError", error),
+            }
+        };
+        settle(cx, fragment, owner);
+        if cx.world.info(owner).policies().has_csp() {
+            let nodes = cx.world.document.borrow().shadow_including_descendants(fragment);
+            nodes.into_iter().for_each(|node| policy::check_attributes(cx, node));
+        }
+        return Ok(fragment);
+    }
+    let scripting = cx.world.window_for(context).is_some_and(|w| w.scripts_run());
+    parse_fragment_with(cx, context, markup, shadow_roots, scripting, None)
+}
+
+fn parse_fragment_with(
+    cx: &mut Cx,
+    context: NodeId,
+    markup: &str,
+    shadow_roots: bool,
+    scripting: bool,
+    sanitizer: Option<Config>,
+) -> JsResult<NodeId> {
+    let (element, owner) = {
         let document = cx.world.document.borrow();
         let element = document.element(context).cloned().unwrap_or_else(|| Element::new("body", Vec::new()));
-        (element, document.owner(context), document.kind(context).xml)
+        (element, document.owner(context))
     };
-    let fragment = if is_xml {
-        let declarations = declarations(cx, context);
-        let result =
-            spook_html::parse_xml_fragment(&mut cx.world.document.borrow_mut(), &declarations, markup);
-        match result {
-            Ok(fragment) => fragment,
-            Err(error) => return cx.throw("SyntaxError", error),
-        }
-    } else {
-        let options = Options {
-            shadow_roots,
-            scripting: cx.world.window_for(context).is_some_and(|w| w.scripts_run()),
-        };
-        spook_html::parse_fragment(&mut cx.world.document.borrow_mut(), &element, markup, options)
-    };
+    let options = Options { shadow_roots, scripting, sanitizer: sanitizer.map(Arc::new) };
+    let fragment = spook_html::parse_fragment(&mut cx.world.document.borrow_mut(), &element, markup, options);
     settle(cx, fragment, owner);
     if cx.world.info(owner).policies().has_csp() {
         let nodes = cx.world.document.borrow().shadow_including_descendants(fragment);
@@ -221,10 +243,27 @@ pub const ELEMENT_MARKUP: &[Member] = &[
         mutation::pre_insert(cx, target, fragment, before)?;
         Ok(Value::Undefined)
     }),
+    Method("setHTML", 1, |cx| {
+        let node = cx.this_node()?;
+        if is_script(&cx.world.document.borrow(), node) {
+            return Ok(Value::Undefined);
+        }
+        let markup = trusted_types::argument(cx, Some(node), Kind::Html, 0, "Element setHTML")?;
+        let config = sanitizer::for_options(cx, 1, true)?.unwrap_or_else(Config::default_config);
+        let scripting = cx.world.window_for(node).is_some_and(|w| w.scripts_run());
+        let fragment = parse_fragment_with(cx, node, &markup, true, scripting, Some(config))?;
+        prepare_fragment(cx, fragment)?;
+        let target = inside(cx, node);
+        mutation::replace_all(cx, target, Some(fragment));
+        Ok(Value::Undefined)
+    }),
     Method("setHTMLUnsafe", 1, |cx| {
         let node = cx.this_node()?;
         let markup = trusted_types::argument(cx, Some(node), Kind::Html, 0, "Element setHTMLUnsafe")?;
-        let fragment = parse_fragment(cx, node, &markup, true)?;
+        let config = sanitizer::for_options(cx, 1, false)?;
+        let scripting = cx.world.window_for(node).is_some_and(|w| w.scripts_run());
+        let fragment = parse_fragment_with(cx, node, &markup, true, scripting, config)?;
+        prepare_fragment(cx, fragment)?;
         let target = inside(cx, node);
         mutation::replace_all(cx, target, Some(fragment));
         Ok(Value::Undefined)
@@ -247,10 +286,17 @@ pub const SHADOW_MARKUP: &[Member] = &[
             set_shadow(cx, node, &markup, false)
         },
     ),
+    Method("setHTML", 1, |cx| {
+        let node = cx.this_node()?;
+        let markup = trusted_types::argument(cx, Some(node), Kind::Html, 0, "ShadowRoot setHTML")?;
+        let config = sanitizer::for_options(cx, 1, true)?.unwrap_or_else(Config::default_config);
+        set_shadow_with(cx, node, &markup, Some(config))
+    }),
     Method("setHTMLUnsafe", 1, |cx| {
         let node = cx.this_node()?;
         let markup = trusted_types::argument(cx, Some(node), Kind::Html, 0, "ShadowRoot setHTMLUnsafe")?;
-        set_shadow(cx, node, &markup, true)
+        let config = sanitizer::for_options(cx, 1, false)?;
+        set_shadow_with(cx, node, &markup, config)
     }),
     Method("getHTML", 0, get_html),
 ];
@@ -260,6 +306,32 @@ fn set_shadow(cx: &mut Cx, root: NodeId, markup: &str, shadow_roots: bool) -> Js
     let fragment = parse_fragment(cx, host, markup, shadow_roots)?;
     mutation::replace_all(cx, root, Some(fragment));
     Ok(Value::Undefined)
+}
+
+/// Runs the constructors of custom elements that were parsed into a fragment,
+/// before it is inserted.
+fn prepare_fragment(cx: &mut Cx, fragment: NodeId) -> JsResult<()> {
+    let nodes = cx.world.document.borrow().shadow_including_descendants(fragment);
+    for node in nodes {
+        super::custom_elements::created(cx, node);
+    }
+    Ok(())
+}
+
+fn set_shadow_with(cx: &mut Cx, root: NodeId, markup: &str, sanitizer: Option<Config>) -> JsResult {
+    let host = crate::dom::shadow::host_of(&cx.world.document.borrow(), root).unwrap_or(root);
+    let scripting = cx.world.window_for(host).is_some_and(|w| w.scripts_run());
+    let fragment = parse_fragment_with(cx, host, markup, true, scripting, sanitizer)?;
+    prepare_fragment(cx, fragment)?;
+    mutation::replace_all(cx, root, Some(fragment));
+    Ok(Value::Undefined)
+}
+
+fn is_script(document: &spook_dom::Document, node: NodeId) -> bool {
+    document.element(node).is_some_and(|element| {
+        matches!(element.namespace, spook_dom::Namespace::Html | spook_dom::Namespace::Svg)
+            && element.name == "script"
+    })
 }
 
 pub fn serialize_children(cx: &mut Cx, node: NodeId) -> JsResult<String> {
@@ -336,11 +408,21 @@ pub const XML_SERIALIZER: Interface = interface("XMLSerializer")
         cx.new_string(&xml)
     })]);
 
+/// `Document.parseHTML(markup, options)`
+pub const PARSE_HTML: Member = Static("parseHTML", 1, |cx| {
+    let text = trusted_types::argument(cx, None, Kind::Html, 0, "Document parseHTML")?;
+    let config = sanitizer::for_options(cx, 1, true)?.unwrap_or_else(Config::default_config);
+    let from = cx.window().document.get();
+    let document = parse_document(cx, &text, "text/html", true, true, from, Some(config));
+    cx.wrap(document)
+});
+
 /// `Document.parseHTMLUnsafe(markup)`
 pub const PARSE_UNSAFE: Member = Static("parseHTMLUnsafe", 1, |cx| {
     let text = trusted_types::argument(cx, None, Kind::Html, 0, "Document parseHTMLUnsafe")?;
+    let config = sanitizer::for_options(cx, 1, false)?;
     let from = cx.window().document.get();
-    let document = parse_document(cx, &text, "text/html", true, true, from);
+    let document = parse_document(cx, &text, "text/html", true, true, from, config);
     cx.wrap(document)
 });
 
@@ -371,7 +453,8 @@ fn open(cx: &mut Cx, node: NodeId) {
     if let Some(window) = cx.world.window_for(node) {
         super::navigable::stop(cx, &window.navigable);
     }
-    let parser = spook_html::Parser::open(node, Options { shadow_roots: true, scripting: true });
+    let parser =
+        spook_html::Parser::open(node, Options { shadow_roots: true, scripting: true, ..Options::default() });
     if let Some(window) = cx.world.window_for(node) {
         script::start(&cx.world, &window, AnyParser::Html(Box::new(parser)));
         window.scripts.opened.set(true);

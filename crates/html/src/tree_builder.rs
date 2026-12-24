@@ -1,9 +1,12 @@
 //! <https://html.spec.whatwg.org/multipage/parsing.html#tree-construction>
 
 use crate::foreign;
+use crate::sanitizer::{Action, Config};
 use crate::tokenizer::Doctype;
 use crate::{ContentModel, Token, Tokenizer};
 use spook_dom::{Attribute, Document, Element, Mode, Namespace, NodeData, NodeId, ShadowOptions};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Elements nested deeper than this are added as siblings instead. It bounds
 /// recursion in every later stage, whatever the page does.
@@ -45,12 +48,14 @@ pub enum Step {
     Done,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Options {
     /// Whether `<template shadowrootmode>` makes shadow roots.
     pub shadow_roots: bool,
     /// Whether scripts run, so that `<noscript>` is only text.
     pub scripting: bool,
+    /// What markup is allowed, if it is sanitized while it is parsed.
+    pub sanitizer: Option<Arc<Config>>,
 }
 
 /// An HTML parser that can be stopped at each script. It works on a document
@@ -159,14 +164,26 @@ pub fn parse(html: &str) -> Document {
 
 /// Parses a complete document into an empty document node, without running scripts.
 pub fn parse_into(html: &str, document: &mut Document, target: NodeId) {
-    let options = Options { shadow_roots: true, scripting: false };
-    let mut parser = Parser::new(html, target, options);
-    while parser.run(document) != Step::Done {}
+    let options = Options { shadow_roots: true, scripting: false, ..Options::default() };
+    parse_into_with(html, document, target, options);
+}
+
+/// Parses a complete document with the given options.
+pub fn parse_into_with(html: &str, document: &mut Document, target: NodeId, options: Options) {
+    let sanitizer = options.sanitizer.clone();
+    {
+        let mut parser = Parser::new(html, target, options);
+        while parser.run(document) != Step::Done {}
+    }
+    if let Some(config) = sanitizer {
+        crate::sanitizer::sanitize_tree(document, target, &config);
+    }
 }
 
 /// Parses markup as it would be inside of `context`, and returns a fragment
 /// with the result: <https://html.spec.whatwg.org/multipage/parsing.html#parsing-html-fragments>
 pub fn parse_fragment(document: &mut Document, context: &Element, html: &str, options: Options) -> NodeId {
+    let sanitizer = options.sanitizer.clone();
     let mut tokenizer = Tokenizer::new(html);
     if context.namespace == Namespace::Html {
         let model = match context.name.as_str() {
@@ -197,6 +214,9 @@ pub fn parse_fragment(document: &mut Document, context: &Element, html: &str, op
         document.append(target, child);
     }
     document.remove(html);
+    if let Some(config) = sanitizer {
+        crate::sanitizer::sanitize_tree(document, target, &config);
+    }
     target
 }
 
@@ -232,6 +252,8 @@ struct TreeBuilder {
     content_model: Option<ContentModel>,
     /// A script that just ended.
     script: Option<NodeId>,
+    /// Where the children of elements the sanitizer replaces go.
+    redirects: HashMap<NodeId, (NodeId, Option<NodeId>)>,
 }
 
 /// A place for a new node: under a parent, before a sibling or last.
@@ -258,6 +280,7 @@ impl TreeBuilder {
             stopped: false,
             content_model: None,
             script: None,
+            redirects: HashMap::new(),
         }
     }
 
@@ -376,7 +399,24 @@ impl TreeBuilder {
         }
         // What is inside a template goes into its content.
         let content = document.element(place.0).and_then(|e| e.extra.as_ref()?.content);
-        content.map_or(place, |content| (content, None))
+        let mut place = content.map_or(place, |content| (content, None));
+        // What the sanitizer replaces with its children is not in the tree:
+        // its children go where it would have gone.
+        let mut steps = 0u8;
+        while let Some(&(parent, before)) = self.redirects.get(&place.0) {
+            place = (parent, before);
+            steps += 1;
+            if steps == 32 {
+                place = (self.target, None);
+                break;
+            }
+        }
+        if let Some(before) = place.1
+            && document.parent(before) != Some(place.0)
+        {
+            place.1 = None;
+        }
+        place
     }
 
     fn create(&self, document: &mut Document, mut element: Element) -> NodeId {
@@ -396,21 +436,48 @@ impl TreeBuilder {
         node
     }
 
-    fn insert_element(&mut self, document: &mut Document, element: Element) -> NodeId {
+    /// Filters the attributes of an element and decides what happens to it.
+    fn sanitize_element(&mut self, element: &mut Element) -> Action {
+        let Some(config) = self.options.sanitizer.clone() else { return Action::Keep };
+        let name = element.name.clone();
+        let namespace = element.namespace.uri().map(str::to_owned);
+        let action = config.action(&name, namespace.as_deref());
+        element.attributes.retain(|attribute| {
+            let (local, attr_namespace) = match &attribute.namespace {
+                Some(namespace) => (attribute.local_name(), Some(namespace.as_ref())),
+                None => (attribute.name.as_str(), None),
+            };
+            config.allows_attribute(local, attr_namespace, &attribute.value, &name, namespace.as_deref())
+        });
+        action
+    }
+
+    fn insert_element(&mut self, document: &mut Document, mut element: Element) -> NodeId {
+        let action = self.sanitize_element(&mut element);
         if self.open.len() >= MAX_DEPTH {
             self.open.pop();
         }
-        let (parent, before) = self.place(document, None);
+        let place = self.place(document, None);
         let node = self.create(document, element);
-        if let Some(form) = self.form
-            && document.element(node).is_some_and(|e| is_form_associated(e) && e.attr("form").is_none())
-            && !self.is_in_template(document)
-            && document.root_of(parent) == document.root_of(form)
-            && let Some(element) = document.element_mut(node)
-        {
-            element.extra_mut().form = Some(form);
+        match action {
+            Action::Keep => {
+                if let Some(form) = self.form
+                    && document
+                        .element(node)
+                        .is_some_and(|e| is_form_associated(e) && e.attr("form").is_none())
+                    && !self.is_in_template(document)
+                    && document.root_of(place.0) == document.root_of(form)
+                    && let Some(element) = document.element_mut(node)
+                {
+                    element.extra_mut().form = Some(form);
+                }
+                document.insert_before(place.0, node, place.1);
+            }
+            Action::Remove => {}
+            Action::ReplaceWithChildren => {
+                self.redirects.insert(node, place);
+            }
         }
-        document.insert_before(parent, node, before);
         self.open.push(node);
         node
     }
@@ -425,13 +492,28 @@ impl TreeBuilder {
         document.insert_before(parent, node, before);
     }
 
+    fn token_allowed(&self, token: &Token) -> bool {
+        let Some(config) = self.options.sanitizer.as_deref() else { return true };
+        match token {
+            Token::Comment(_) => config.allows_comments(),
+            Token::ProcessingInstruction(target, _) => config.allows_processing_instruction(target),
+            _ => true,
+        }
+    }
+
     /// Inserts a comment or processing instruction.
     fn insert_note(&self, document: &mut Document, token: Token) {
+        if !self.token_allowed(&token) {
+            return;
+        }
         let (parent, before) = self.place(document, None);
         self.insert_data(document, parent, before, note(token));
     }
 
     fn insert_note_in(&self, document: &mut Document, parent: NodeId, token: Token) {
+        if !self.token_allowed(&token) {
+            return;
+        }
         self.insert_data(document, parent, None, note(token));
     }
 
@@ -458,6 +540,31 @@ impl TreeBuilder {
     }
 
     fn merge_attributes(&self, document: &mut Document, id: NodeId, attributes: Vec<Attribute>) {
+        let Some(config) = self.options.sanitizer.clone() else {
+            if let Some(element) = document.element_mut(id) {
+                for attribute in attributes {
+                    if element.attr(&attribute.name).is_none() {
+                        element.attributes.push(attribute);
+                    }
+                }
+            }
+            return;
+        };
+        let Some((name, namespace)) =
+            document.element(id).map(|e| (e.name.clone(), e.namespace.uri().map(str::to_owned)))
+        else {
+            return;
+        };
+        let attributes: Vec<Attribute> = attributes
+            .into_iter()
+            .filter(|attribute| {
+                let (local, attr_namespace) = match &attribute.namespace {
+                    Some(namespace) => (attribute.local_name(), Some(namespace.as_ref())),
+                    None => (attribute.name.as_str(), None),
+                };
+                config.allows_attribute(local, attr_namespace, &attribute.value, &name, namespace.as_deref())
+            })
+            .collect();
         if let Some(element) = document.element_mut(id) {
             for attribute in attributes {
                 if element.attr(&attribute.name).is_none() {
@@ -891,14 +998,21 @@ impl TreeBuilder {
     }
 
     fn insert_template(&mut self, document: &mut Document, attributes: Vec<Attribute>) {
-        let element = Element::new("template", attributes);
+        let mut element = Element::new("template", attributes);
+        if self.sanitize_element(&mut element) != Action::Keep {
+            self.insert_element(document, element);
+            return;
+        }
         let mode = element.attr("shadowrootmode").unwrap_or("");
         let is_open = mode.eq_ignore_ascii_case("open");
         let host = self.current();
         let can_host = document
             .element(host)
             .is_some_and(|e| e.can_host_shadow() && e.extra.as_ref().is_none_or(|e| e.shadow_root.is_none()));
-        if !(self.options.shadow_roots && can_host && self.open.len() > 1)
+        if !(self.options.shadow_roots
+            && can_host
+            && self.open.len() > 1
+            && !self.redirects.contains_key(&host))
             || !(is_open || mode.eq_ignore_ascii_case("closed"))
         {
             self.insert_element(document, element);
@@ -921,7 +1035,6 @@ impl TreeBuilder {
             host.extra_mut().shadow_root = Some(shadow);
         }
         // The template itself is not part of the tree, only its content.
-        let mut element = element;
         element.extra_mut().content = Some(shadow);
         let template = document.create(NodeData::Element(element));
         self.open.push(template);

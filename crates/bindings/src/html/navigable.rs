@@ -583,7 +583,11 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
     if let Some((before, after, _)) = left.filter(|(_, _, old)| *old == window.origin) {
         window.timeline.was_left(before, after);
     }
-    let options = spook_html::Options { shadow_roots: true, scripting: window.scripts_run() };
+    let options = spook_html::Options {
+        shadow_roots: true,
+        scripting: window.scripts_run(),
+        ..spook_html::Options::default()
+    };
     let parser = if is_blank {
         None
     } else if is_xml {

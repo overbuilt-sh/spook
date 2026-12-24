@@ -169,6 +169,7 @@ const MAIN: &[&Interface] = &[
     &dom::abort::ABORT_SIGNAL,
     &dom::abort::ABORT_CONTROLLER,
     &html::parsing::DOM_PARSER,
+    &html::sanitizer::SANITIZER,
     &html::parsing::XML_SERIALIZER,
     &html::elements::HTML_ELEMENT,
     &html::elements::UNKNOWN,

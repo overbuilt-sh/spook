@@ -41,7 +41,7 @@ impl Lookahead {
     pub fn new(client: Option<Url>, network: Network) -> Self {
         let document = Document::new();
         // What is in a `<noscript>` is text, and not something to load.
-        let options = Options { shadow_roots: true, scripting: true };
+        let options = Options { shadow_roots: true, scripting: true, ..Options::default() };
         let mut parser = Parser::new("", document.root(), options);
         parser.keep_open();
         // Scripts and servers want to hear of what a policy did not allow.
