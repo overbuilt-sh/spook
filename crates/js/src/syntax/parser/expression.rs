@@ -235,7 +235,6 @@ impl Parser<'_> {
                     | T::Colon
                     | T::End
                     | T::Word(Name::IN)
-                    | T::Word(Name::OF)
             );
             if delegate || !ends {
                 argument = Some(self.assignment()?);

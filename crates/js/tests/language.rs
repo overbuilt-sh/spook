@@ -142,6 +142,11 @@ fn generators() {
             "1,10,true",
         ),
         (
+            "function* g(of) { return yield of(1) } const i = g(x => x + 1); [i.next().value, i.next(5).value]",
+            "2,5",
+        ),
+        ("async function f(of) { return await of(1) } f(x => x + 1)", "2"),
+        (
             "function* a() { yield 1; return 2 } function* b() { yield* [0]; yield yield* a() } [...b()]",
             "0,1,2",
         ),
