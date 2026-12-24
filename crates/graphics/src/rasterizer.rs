@@ -1122,6 +1122,31 @@ mod tests {
     }
 
     #[test]
+    fn frames_far_into_a_wide_picture_are_drawn() {
+        let mut full = Pixmap::new(60_000, 40).unwrap();
+        for (index, pixel) in full.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *pixel = [(index % 60_000 / 400) as u8, 0, 0, 255];
+        }
+        let picture = Arc::new(Bitmap::decode(&full.encode_png().unwrap()).unwrap());
+        for (scale, frame) in [(1.0, 0), (1.0, 77), (1.0, 149), (0.5, 0), (0.5, 77), (0.5, 149)] {
+            let [width, height] = [400.0 * scale, 40.0 * scale];
+            let place = [-width * frame as f32, 0.0, width * 150.0, height];
+            let items = [
+                DisplayItem::PushClip { rect: [0.0, 0.0, width, height], radii: [[0.0; 2]; 4] },
+                DisplayItem::Image { bitmap: picture.clone(), rect: place, tiling: Tiling::once(place) },
+                DisplayItem::Pop,
+            ];
+            let mut drawn = Pixmap::new(width as u32, height as u32).unwrap();
+            let mut canvas = Canvas::new(drawn.as_mut(), 1.0, [0.0; 2], Arc::default());
+            Rasterizer::default().items(&mut canvas, &items, &[]);
+            for x in [2, drawn.width() / 2, drawn.width() - 3] {
+                let pixel = drawn.pixel(x, drawn.height() / 2).unwrap();
+                assert_eq!((pixel.red(), pixel.alpha()), (frame, 255), "{scale} {frame} {x}");
+            }
+        }
+    }
+
+    #[test]
     fn kept_copies_of_pictures_look_the_same() {
         let mut full = Pixmap::new(300, 200).unwrap();
         for (index, pixel) in full.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {

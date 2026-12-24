@@ -6,7 +6,8 @@ use tiny_skia::{
     FilterQuality, IntSize, Paint, Pattern, Pixmap, PremultipliedColorU8, Rect, SpreadMode, Transform,
 };
 
-const MAX_SIDE: u32 = 16_384;
+/// Some pages show an animation as one very wide picture of all its frames.
+const MAX_SIDE: u32 = 65_535;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// The most pixels of a scaled copy that is kept.
 const MAX_SCALED: u64 = 4 * 1024 * 1024;
