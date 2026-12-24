@@ -21,12 +21,10 @@ use std::error::Error;
 use std::time::{Duration, Instant};
 
 const SIZE: [u32; 2] = [1280, 800];
-/// Pages with deep trees need more than the main thread has.
-const STACK: usize = 256 << 20;
 
 fn main() {
     let run = || run().map_err(|error| error.to_string());
-    let thread = std::thread::Builder::new().name("pages".into()).stack_size(STACK).spawn(run);
+    let thread = spook_engine::spawn_for_pages("pages", run);
     match thread.map(|thread| thread.join()) {
         Ok(Ok(Ok(()))) => {}
         error => {

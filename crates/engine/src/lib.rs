@@ -56,6 +56,7 @@ mod snaps;
 mod source;
 mod svg_queries;
 mod svg_selecting;
+mod thread;
 pub mod timing;
 mod turning;
 mod unseen;
@@ -84,6 +85,7 @@ pub use spook_bindings::{
 pub use spook_css::{MouseCursor, Needs};
 pub use spook_dom::NodeId;
 pub use spook_graphics::{Rasterizer, Scene};
+pub use thread::spawn_for_pages;
 /// Where the sound of pages goes.
 pub mod media {
     pub use spook_media::{Mixer, Output, RATE};
