@@ -551,3 +551,24 @@ fn text_areas_scroll_like_other_boxes() {
     press(&mut page, "Enter");
     assert_eq!(page.evaluate("[t.scrollHeight, t.scrollTop] + ''").unwrap(), "110,80");
 }
+
+#[test]
+fn dragging_after_two_clicks_takes_whole_words() {
+    let mut page = page(
+        "<style>input{display:block;width:200px;height:20px;border:0;padding:0;font:10px/10px monospace}</style>\
+         <input id=i value='one two three four'>",
+    );
+    let letter = page.evaluate("s = document.createElement('span'); s.style.font = '10px monospace'; s.textContent = 'x'.repeat(100); document.body.append(s); s.getBoundingClientRect().width / 100");
+    let letter: f32 = letter.unwrap().parse().unwrap();
+    let at = |letters: f32| letters * letter;
+    page.click(at(9.5), 10.0);
+    page.mouse_pressed(at(9.5), 10.0, 0, NONE);
+    let mut to = |letters: f32| {
+        page.mouse_moved(at(letters), 10.0, NONE);
+        page.evaluate("[i.selectionStart, i.selectionEnd] + ''").unwrap()
+    };
+    assert_eq!(to(10.5), "8,13");
+    assert_eq!(to(15.6), "8,18");
+    assert_eq!(to(5.4), "4,13");
+    assert_eq!(to(10.5), "8,13");
+}

@@ -78,6 +78,9 @@ pub struct Input {
     before: RefCell<Option<(NodeId, String)>>,
     /// The end of a selection in a control that stays where it is.
     anchor: Cell<Option<u32>>,
+    /// The word or line of a control that several clicks took, and how many. It
+    /// stays selected while the mouse goes on to others.
+    taken: Cell<Option<((u32, u32), u32)>>,
     /// What an input method selects in its text, for the change it makes next,
     /// and whether that is its last.
     composed: RefCell<Option<(u32, u32)>>,
@@ -464,6 +467,7 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
         2 => word_around(&text, at),
         _ => line_around(&text, at),
     };
+    cx.world.input.taken.set((count > 1).then_some(((start, end), count)));
     cx.world.input.steps.pause(node);
     if !(count == 1 && mouse.modifiers.shift) {
         cx.world.input.anchor.set(Some(start));
@@ -697,8 +701,23 @@ pub fn text_dragged(vm: &mut Vm, world: &Rc<World>, offset: u32) {
         let focused = cx.world.document.borrow().interaction().focused;
         let is_free = cx.world.input.held_arrow.get().is_none();
         if let Some(node) = focused.filter(|n| is_free && is_text(cx, *n)) {
-            let anchor = cx.world.input.anchor.get().unwrap_or(offset);
-            forms::select(cx, node, anchor.min(offset), anchor.max(offset));
+            let (anchor, end) = match cx.world.input.taken.get() {
+                None => (cx.world.input.anchor.get().unwrap_or(offset), offset),
+                Some(((start, end), count)) => {
+                    let text = forms::value(&cx.world.document.borrow(), node);
+                    let around = if count == 2 { word_around } else { line_around };
+                    // Between two words, the one that the mouse comes from counts.
+                    if offset < start {
+                        (end, around(&text, offset).0)
+                    } else if offset <= end {
+                        (start, end)
+                    } else {
+                        (start, around(&text, offset - 1).1)
+                    }
+                }
+            };
+            cx.world.input.anchor.set(Some(anchor));
+            forms::select(cx, node, anchor.min(end), anchor.max(end));
             cx.view_of(node).reveal_caret(node, offset);
         }
     });
