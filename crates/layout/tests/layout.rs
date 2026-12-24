@@ -96,6 +96,22 @@ fn texts(css: &str, body: &str) -> Vec<[f32; 4]> {
     out
 }
 
+/// The text that shows, joined without its white space.
+fn joined(css: &str, body: &str) -> String {
+    fn walk(fragment: &Fragment, out: &mut String) {
+        if let FragmentContent::Text { text, .. } = &fragment.content {
+            out.push_str(text);
+        }
+        for child in &fragment.children {
+            walk(child, out);
+        }
+    }
+    let (_, tree) = run(css, body);
+    let mut out = String::new();
+    walk(tree.root.as_ref().unwrap(), &mut out);
+    out
+}
+
 #[test]
 fn widths_and_auto_margins() {
     assert_eq!(boxes("", "<div id=t>a", "t"), [[0.0, 0.0, 200.0, 20.0]]);
@@ -199,6 +215,21 @@ fn segment_breaks_ignore_ignorables_and_cjk_punctuation() {
     assert_eq!(width("", "zh", "葛\u{ad}\n葛"), 20.0);
     assert_eq!(width("", "ain-Kana", "“\nア"), 20.0);
     assert_eq!(width("", "en", "“\nア"), 30.0);
+}
+
+#[test]
+fn word_space_transform_turns_wbr_and_zero_width_space_into_spaces() {
+    let ideographic = "#t{word-space-transform:ideographic-space}";
+    assert_eq!(joined(ideographic, "<div id=t>あ<wbr>い&#x200B;う</div>"), "あ　い　う");
+    let wrap = "#w{word-space-transform:ideographic-space}";
+    assert_eq!(joined(wrap, "<div id=w><div>あ<wbr>い&#x200B;う</div></div>"), "あ　い　う");
+    let space = "#t{word-space-transform:space}";
+    assert_eq!(joined(space, "<div id=t>a<wbr>b&#x200B;c</div>"), "a b c");
+    let off = "#t{word-space-transform:space} wbr{word-space-transform:none}";
+    assert_eq!(joined(off, "<div id=t>a<wbr>b&#x200B;c</div>").replace('\u{200b}', ""), "ab c");
+    let auto = "#t{word-space-transform:ideographic-space auto-phrase}";
+    assert_eq!(joined(auto, "<div id=t lang=ja>東京へ行きましょう。</div>"), "東京へ　行きましょう。");
+    assert_eq!(joined(auto, "<div id=t lang=ja>一生懸命&#x200B;働きます。</div>"), "一生懸命　働きます。");
 }
 
 #[test]

@@ -15,6 +15,7 @@ pub struct TextStyle {
     pub word_spacing: LengthPercentage,
     pub transform: TextTransform,
     pub tab_size: TabSize,
+    pub word_space: WordSpace,
     pub overflow_wrap: OverflowWrap,
     pub word_break: WordBreak,
     pub line_break: LineBreak,
@@ -47,6 +48,7 @@ impl Default for TextStyle {
             word_spacing: LengthPercentage::ZERO,
             transform: TextTransform::default(),
             tab_size: TabSize::Spaces(8.0),
+            word_space: WordSpace::default(),
             overflow_wrap: OverflowWrap::Normal,
             word_break: WordBreak::Normal,
             line_break: LineBreak::Auto,
@@ -103,6 +105,36 @@ pub enum WordBreak {
     KeepAll,
     /// Like `overflow-wrap: anywhere`.
     BreakWord,
+}
+
+/// How word boundaries are turned into visible space:
+/// <https://drafts.csswg.org/css-text-4/#word-space-transform>
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WordSpace {
+    pub separator: Option<WordSpaceSeparator>,
+    pub auto_phrase: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordSpaceSeparator {
+    Space,
+    IdeographicSpace,
+}
+
+impl WordSpaceSeparator {
+    pub fn character(self) -> char {
+        match self {
+            Self::Space => ' ',
+            Self::IdeographicSpace => '\u{3000}',
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Space => "space",
+            Self::IdeographicSpace => "ideographic-space",
+        }
+    }
 }
 
 /// How strictly lines may be broken: <https://drafts.csswg.org/css-text/#line-break-property>

@@ -287,6 +287,7 @@ pub const LONGHANDS: &[&str] = &[
     "width",
     "will-change",
     "word-break",
+    "word-space-transform",
     "word-spacing",
     "writing-mode",
     "x",

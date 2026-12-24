@@ -79,6 +79,20 @@ fn white_space_and_wrapping() {
         style_of("#t{line-break: anywhere}", "<div id=t>").text.line_break,
         spook_css::text::LineBreak::Anywhere
     );
+    assert_eq!(
+        value_text("word-space-transform", "ideographic-space auto-phrase").as_deref(),
+        Some("ideographic-space auto-phrase")
+    );
+    assert_eq!(value_text("word-space-transform", "auto-phrase space").as_deref(), Some("auto-phrase space"));
+    assert_eq!(value_text("word-space-transform", "auto-phrase"), None);
+    assert_eq!(value_text("word-space-transform", "space ideographic-space"), None);
+    assert_eq!(value_text("word-space-transform", "none auto-phrase"), None);
+    assert_eq!(text("word-space-transform: space", "word-space-transform"), "space");
+    assert_eq!(
+        text("word-space-transform: auto-phrase ideographic-space", "word-space-transform"),
+        "ideographic-space auto-phrase"
+    );
+    assert_eq!(text("word-space-transform: none", "word-space-transform"), "none");
     use spook_css::text::Spaces;
     let pre = style("white-space: pre-wrap");
     assert_eq!(pre.white_space.spaces, Spaces::Preserve);

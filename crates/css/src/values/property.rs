@@ -25,6 +25,7 @@ use super::shape::{self, ClipPath};
 use super::svg::{self, SvgProperty, SvgValue};
 use super::text::{
     Case, LineBreak, OverflowWrap, Spaces, TextTransform, TextWrapStyle, WhiteSpaceTrim, WordBreak,
+    WordSpace, WordSpaceSeparator,
 };
 use super::transform::{self, Transform};
 use super::writing::{Combine, Orientation, WritingMode};
@@ -84,6 +85,7 @@ pub enum Longhand {
     MathShift,
     MathDepth,
     TabSize,
+    WordSpaceTransform,
     OverflowWrap,
     WordBreak,
     LineBreak,
@@ -281,6 +283,7 @@ pub enum Value {
     WhiteSpace(WhiteSpace),
     WhiteSpaceTrim(WhiteSpaceTrim),
     LineBreak(LineBreak),
+    WordSpace(WordSpace),
     TextTransform(TextTransform),
     TextWrapStyle(TextWrapStyle),
     OverflowWrap(OverflowWrap),
@@ -835,6 +838,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "tab-size" | "-moz-tab-size" => vec![Longhand::TabSize],
         "overflow-wrap" | "word-wrap" => vec![Longhand::OverflowWrap],
         "word-break" => vec![Longhand::WordBreak],
+        "word-space-transform" => vec![Longhand::WordSpaceTransform],
         "line-break" => vec![Longhand::LineBreak],
         "hyphens" | "-webkit-hyphens" => vec![Longhand::Hyphens],
         "hyphenate-character" | "-webkit-hyphenate-character" => vec![Longhand::HyphenateCharacter],
@@ -1254,6 +1258,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             Some(number) => (number >= 0.0).then_some(Value::Number(number))?,
             None => non_negative(&mut cursor)?,
         },
+        Longhand::WordSpaceTransform => return word_space_transform(cursor).map(Value::WordSpace),
         Longhand::OverflowWrap => {
             let wrap = Value::OverflowWrap;
             keyword(
@@ -1885,6 +1890,30 @@ fn ident_words(cursor: Cursor) -> Option<Vec<String>> {
         }
     }
     Some(words)
+}
+
+/// <https://drafts.csswg.org/css-text-4/#word-space-transform>
+fn word_space_transform(cursor: Cursor) -> Option<WordSpace> {
+    let words = ident_words(cursor)?;
+    if words == ["none"] {
+        return Some(WordSpace::default());
+    }
+    if words.is_empty() || words.len() > 2 {
+        return None;
+    }
+    let mut separator = None;
+    let mut auto_phrase = false;
+    for word in &words {
+        match word.as_str() {
+            "space" if separator.is_none() => separator = Some(WordSpaceSeparator::Space),
+            "ideographic-space" if separator.is_none() => {
+                separator = Some(WordSpaceSeparator::IdeographicSpace);
+            }
+            "auto-phrase" if !auto_phrase => auto_phrase = true,
+            _ => return None,
+        }
+    }
+    Some(WordSpace { separator: Some(separator?), auto_phrase })
 }
 
 /// <https://drafts.csswg.org/css-text-4/#white-space-trim>

@@ -673,6 +673,15 @@ impl Builder<'_> {
             self.letter = None;
             return add(items, InlineItem::LineBreak { node: id, style: style.clone() });
         }
+        if !style.is_item
+            && !style.position.leaves_flow()
+            && style.float == Float::None
+            && element.is_some_and(|element| element.name == "wbr")
+        {
+            self.letter = None;
+            let text = "\u{200b}".to_owned();
+            return add(items, InlineItem::Text { text, node: Some(id), style: style.clone(), origin: None });
+        }
         let leaves_flow = style.position.leaves_flow() || style.float != Float::None;
         let display = style.display;
         // Pictures cannot be part of a table, or be one. They are laid out as a

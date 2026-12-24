@@ -947,6 +947,14 @@ impl ComputedStyle {
                 TabSize::Spaces(n) => number(n),
                 TabSize::Px(n) => px(n),
             },
+            "word-space-transform" => {
+                let space = text.word_space;
+                match (space.separator, space.auto_phrase) {
+                    (None, _) => word("none"),
+                    (Some(kind), false) => word(kind.name()),
+                    (Some(kind), true) => format!("{} auto-phrase", kind.name()),
+                }
+            }
             "overflow-wrap" | "word-wrap" => word(match text.overflow_wrap {
                 OverflowWrap::Normal => "normal",
                 OverflowWrap::BreakWord => "break-word",

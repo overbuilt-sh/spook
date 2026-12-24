@@ -1199,6 +1199,7 @@ impl ComputedStyle {
                 | Longhand::MathShift
                 | Longhand::MathDepth
                 | Longhand::TabSize
+                | Longhand::WordSpaceTransform
                 | Longhand::OverflowWrap
                 | Longhand::WordBreak
                 | Longhand::LineBreak
@@ -1366,6 +1367,7 @@ impl ComputedStyle {
             (Longhand::TabSize, _) => {
                 self.text.tab_size = TabSize::Px(length().resolve(font_size).max(0.0));
             }
+            (Longhand::WordSpaceTransform, Value::WordSpace(space)) => self.text.word_space = *space,
             (Longhand::OverflowWrap, Value::OverflowWrap(wrap)) => self.text.overflow_wrap = *wrap,
             (Longhand::WordBreak, Value::WordBreak(word)) => self.text.word_break = *word,
             (Longhand::LineBreak, Value::LineBreak(line_break)) => self.text.line_break = *line_break,
@@ -1875,6 +1877,7 @@ impl ComputedStyle {
             Longhand::MathShift => self.math.cramped = from.math.cramped,
             Longhand::MathDepth => self.math.depth = from.math.depth,
             Longhand::TabSize => self.text.tab_size = from.text.tab_size,
+            Longhand::WordSpaceTransform => self.text.word_space = from.text.word_space,
             Longhand::OverflowWrap => self.text.overflow_wrap = from.text.overflow_wrap,
             Longhand::WordBreak => self.text.word_break = from.text.word_break,
             Longhand::LineBreak => self.text.line_break = from.text.line_break,

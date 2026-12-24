@@ -250,6 +250,14 @@ fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
+fn is_hiragana(c: char) -> bool {
+    matches!(c, '\u{3041}'..='\u{3096}' | '\u{309d}'..='\u{309f}')
+}
+
+fn is_kanji(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{20000}'..='\u{2ebef}')
+}
+
 /// Collapses white space and joins the text of `items` into one string.
 pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, Vec<Event<'a>>, Steps) {
     let trimmed = trimmed_texts(items, block);
@@ -259,6 +267,8 @@ pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, V
     // Spaces at the start of a line are dropped, so begin as if after one.
     let mut after_space = true;
     let mut in_word = false;
+    // The last letter that shows, for phrase boundaries across inline boxes.
+    let mut previous = None;
     for (item_index, item) in items.iter().enumerate() {
         let start = text.len();
         match item {
@@ -287,20 +297,24 @@ pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, V
                             text.push(' ');
                             line_break = None;
                             last_space = None;
+                            previous = Some(' ');
                             (after_space, in_word) = (false, false);
                         }
                         '\n' if space.preserves_newlines() => {
                             text.push('\n');
                             line_break = None;
                             last_space = None;
+                            previous = Some('\n');
                             (after_space, in_word) = (true, false);
                         }
                         ' ' | '\t' | '\n' | '\r' if space.collapses_spaces() => {
                             if !after_space {
                                 line_break = None;
                                 let at = text.len();
-                                text.push(if transform.full_width { '\u{3000}' } else { ' ' });
+                                let space = if transform.full_width { '\u{3000}' } else { ' ' };
+                                text.push(space);
                                 last_space = Some(at);
+                                previous = Some(space);
                             }
                             if c == '\n' {
                                 line_break = last_space;
@@ -309,13 +323,24 @@ pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, V
                         }
                         SOFT_HYPHEN if !style.text.hyphens => {}
                         // Reserved for the boxes added below.
-                        OBJECT_REPLACEMENT => text.push('\u{fffd}'),
-                        '\r' => text.push(' '),
+                        OBJECT_REPLACEMENT => {
+                            text.push('\u{fffd}');
+                            previous = None;
+                        }
+                        '\r' => {
+                            text.push(' ');
+                            previous = Some(' ');
+                        }
                         '\0'..'\t' | '\u{b}'..' ' => {
-                            text.push(char::from_u32(0x2400 + u32::from(c)).unwrap_or(c));
+                            let picture = char::from_u32(0x2400 + u32::from(c)).unwrap_or(c);
+                            text.push(picture);
+                            previous = Some(picture);
                             (after_space, in_word) = (false, false);
                         }
-                        '\u{7f}' => text.push('\u{2421}'),
+                        '\u{7f}' => {
+                            text.push('\u{2421}');
+                            previous = Some('\u{2421}');
+                        }
                         c if is_bidi_control(c) => text.push(c),
                         c if line_break.is_some() && is_default_ignorable(c) => text.push(c),
                         _ => {
@@ -328,13 +353,35 @@ pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, V
                                     text.remove(at);
                                     steps.removed(at, 1);
                                 }
+                                previous = text.chars().next_back();
                             }
                             line_break = None;
                             last_space = None;
-                            if plain {
-                                text.push(c);
+                            let word_space = style.text.word_space;
+                            let separator = word_space.separator;
+                            if c == '\u{200b}' {
+                                if let Some(space) = separator {
+                                    let space = space.character();
+                                    text.push(space);
+                                    previous = Some(space);
+                                } else {
+                                    text.push(c);
+                                    previous = Some(c);
+                                }
                             } else {
-                                transform::push(&mut text, c, transform, in_word);
+                                if let (Some(space), Some(prev)) = (separator, previous)
+                                    && word_space.auto_phrase
+                                    && is_hiragana(prev)
+                                    && is_kanji(c)
+                                {
+                                    text.push(space.character());
+                                }
+                                if plain {
+                                    text.push(c);
+                                } else {
+                                    transform::push(&mut text, c, transform, in_word);
+                                }
+                                previous = Some(c);
                             }
                             after_space = false;
                             in_word = c.is_alphanumeric()
@@ -352,6 +399,7 @@ pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, V
                     events.push(Event::Clear(style.clear));
                 }
                 text.push('\n');
+                previous = Some('\n');
                 (after_space, in_word) = (true, false);
                 let (range, style) = (start..text.len(), style.clone());
                 events.push(Event::Text { range, node: Some(*node), style, origin: Some(*node) });
@@ -364,6 +412,7 @@ pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, V
             InlineItem::Float(node) => events.push(Event::Float(node)),
             InlineItem::Atomic(node) => {
                 text.push(OBJECT_REPLACEMENT);
+                previous = None;
                 (after_space, in_word) = (false, false);
                 events.push(Event::Atomic { node, end: text.len() });
             }

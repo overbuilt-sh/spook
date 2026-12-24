@@ -227,6 +227,7 @@ const COMPUTED: &[&str] = &[
     "widows",
     "width",
     "word-break",
+    "word-space-transform",
     "word-spacing",
     "writing-mode",
     "z-index",
