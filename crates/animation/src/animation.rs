@@ -780,6 +780,19 @@ impl Animation {
         }
     }
 
+    /// When it may look different next, if it only ever jumps from one value to
+    /// another, as custom properties do.
+    pub fn next_jump(&self, now: f64) -> Option<f64> {
+        const STEP: f64 = 1000.0 / 60.0;
+        // It is looked at again after a second, so that this takes no time.
+        const STEPS: u32 = 60;
+        let stands = |time: f64| self.effect(time).and_then(|effect| effect.stands());
+        let own = stands(now)?;
+        let mut times = (1..=STEPS).map(|step| now + f64::from(step) * STEP);
+        let jump = times.find(|time| stands(*time).as_ref() != Some(&own));
+        Some(jump.unwrap_or(now + f64::from(STEPS) * STEP))
+    }
+
     /// When something about it changes next: at once if it always does.
     pub(crate) fn next_change(&self, now: f64) -> Option<f64> {
         if self.pending.is_some() && self.has_timeline {
