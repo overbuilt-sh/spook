@@ -129,6 +129,7 @@ pub enum State {
     Defined,
     PopoverOpen,
     Modal,
+    Fullscreen,
     Open,
     /// The element that a query started from, or the root of an `@scope`.
     Scope,
