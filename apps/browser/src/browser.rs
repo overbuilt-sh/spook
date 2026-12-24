@@ -182,6 +182,7 @@ impl Shared {
             self.pages.send(Order::Space(space.id, directory));
             self.pages.send(Order::Zooms(Whose::Space(space.id), space.sites.borrow().zooms.clone()));
             self.tell_permits(&space);
+            space.read_downloads(&store, &mut self.downloads.borrow_mut());
         }
         space
     }
@@ -1811,10 +1812,11 @@ impl Browser {
         self.header.draw(canvas, Corners { top: (RADIUS - BORDER) * self.scale, bottom: 0.0 });
     }
 
-    /// Whether there are downloads, and how far they are if any goes on.
+    /// Whether there are downloads since the start, and how far they are if any
+    /// goes on.
     fn downloads_progress(&self) -> Option<Option<f32>> {
         let downloads = self.shared.downloads.borrow();
-        downloads.seen(self.whose()).next()?;
+        downloads.seen(self.whose()).find(|item| !item.is_old)?;
         let running: Vec<_> = downloads.seen(self.whose()).filter(|item| item.is_running()).collect();
         // Without a size, there is only something to see.
         let progress = running.iter().map(|item| item.progress().unwrap_or(0.5)).sum::<f32>();
@@ -1855,11 +1857,18 @@ impl Browser {
             Command::Pick(tab, option) => self.send(Order::Pick(tab, option)),
             Command::Download(url) => self.send(Order::Download(self.tabs.active().id, url)),
             Command::ToggleDownloads => self.shows_downloads = !self.shows_downloads,
-            Command::OpenDownload(id) => self.effects.extend(done(id).map(Effect::OpenFile)),
-            Command::ShowDownload(id) => self.effects.extend(done(id).map(Effect::ShowFile)),
+            Command::OpenDownload(id) | Command::ShowDownload(id) => {
+                let Some(path) = done(id) else { return };
+                if !path.try_exists().unwrap_or(true) {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    return self.say(format!("“{name}” is not there anymore"));
+                }
+                let is_open = matches!(command, Command::OpenDownload(_));
+                self.effects.push(if is_open { Effect::OpenFile(path) } else { Effect::ShowFile(path) });
+            }
             Command::StopDownload(id) => self.shared.downloads.borrow().stop(id),
             Command::ClearDownloads => {
-                self.shared.downloads.borrow_mut().clear(self.whose());
+                self.shared.downloads.borrow_mut().clear_since(self.whose(), 0);
                 self.shows_downloads = false;
             }
             command => self.run_choices(command),
