@@ -247,6 +247,7 @@ impl StyleEngine {
                     named_layer: rule.layer,
                     layer: UNLAYERED,
                     order: index,
+                    is_starting: rule.is_starting,
                     is_dead: false,
                 });
             }
