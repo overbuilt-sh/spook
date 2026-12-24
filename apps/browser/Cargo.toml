@@ -34,6 +34,6 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
   "NSMenuItem", "NSResponder", "NSToolbar", "NSView", "NSWindow", "NSWorkspace",
 ] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
-  "std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSGeometry", "NSNotification", "NSString", "NSURL",
+  "std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSDictionary", "NSGeometry", "NSNotification", "NSString", "NSURL", "NSUserDefaults", "NSValue",
   "objc2-core-foundation",
 ] }

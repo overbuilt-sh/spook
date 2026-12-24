@@ -11,8 +11,8 @@ use objc2_app_kit::{
     NSMenuItem, NSWorkspace,
 };
 use objc2_foundation::{
-    NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter, NSObject,
-    NSObjectProtocol, NSString,
+    NSAppleEventDescriptor, NSAppleEventManager, NSDictionary, NSNotification, NSNotificationCenter,
+    NSNumber, NSObject, NSObjectProtocol, NSString, NSUserDefaults, ns_string,
 };
 use spook_engine::{Key, Modifiers};
 use std::cell::RefCell;
@@ -113,8 +113,15 @@ fn key(shortcut: Shortcut) -> Key {
     Key { key, code, repeat: false, modifiers }
 }
 
+#[allow(unsafe_code)]
 pub fn set_up<T>(builder: &mut EventLoopBuilder<T>) {
     builder.with_default_menu(false);
+    // Keys that are held repeat. The accents that macOS offers instead would
+    // be lost, as winit does not pass on which one was chosen.
+    let no = NSNumber::new_bool(false);
+    let values = NSDictionary::from_slices(&[ns_string!("ApplePressAndHoldEnabled")], &[no.as_ref()]);
+    // SAFETY: The value is a number, which defaults can have.
+    unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&values) };
 }
 
 /// Has macOS check a file before it is opened for the first time, and ask the
