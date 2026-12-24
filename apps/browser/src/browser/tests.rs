@@ -432,7 +432,8 @@ fn pictures() {
                 let (w, h) = ((width * scale) as u32, (height * scale) as u32);
                 let mut pixels = vec![0; w as usize * h as usize * 4];
                 browser.await_frame();
-                until(browser, |_| true);
+                let end = Instant::now() + Duration::from_millis(80);
+                until(browser, |_| Instant::now() > end);
                 browser.draw(&mut pixels, w, h);
                 let theme = if theme.is_dark() { "dark" } else { "light" };
                 let file = directory.join(format!("{name}-{width}x{height}@{scale}-{theme}.png"));
@@ -549,6 +550,17 @@ fn pictures() {
     until(&mut browser, |b| b.answer == "Summer");
     save(&mut browser, "prompt", &usual);
     browser.run(Command::Answer(true));
+    let days = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".replace(' ', "<option>");
+    let select = format!(
+        "<select style='position:absolute;left:0;top:0;width:200px;height:40px'><optgroup label=Weekdays>\
+         <option>{}</select>",
+        days.replace("<option>Saturday", "<optgroup label=Weekend><option selected>Saturday")
+    );
+    open_page(&mut browser, "days.html", &format!("{select}<p style='margin-top:80px'>What day is it?"));
+    click_page(&mut browser);
+    until(&mut browser, |browser| browser.menu.is_some());
+    save(&mut browser, "select", &[(1100.0, 720.0, 2.0), (460.0, 320.0, 1.0)]);
+    browser.menu = None;
     browser.navigate(locked_server());
     until(&mut browser, is_asked);
     save(&mut browser, "sign-in", &usual);
@@ -620,6 +632,53 @@ fn timing() {
         b.insert("a");
     });
     time("resize", &|b, n| b.resize(900.0, 600.0 + (n % 2) as f32, 2.0, BAR));
+}
+
+/// How long it takes from a key to its letter in the address field, while pages
+/// keep their thread busy: `-- --ignored --nocapture letters`.
+#[test]
+#[ignore = "prints timings"]
+fn letters_appear_at_once() {
+    let mut browser = browser();
+    {
+        let mut history = browser.shared.history.borrow_mut();
+        for n in 0..20_000 {
+            let url = Url::parse(&format!("https://site{}.example/story/{n}", n % 900)).unwrap();
+            history.visit(&url, &format!("Story {n} about another thing"), true);
+        }
+    }
+    browser.resize(1180.0, 800.0, 2.0, BAR);
+    let work = "<script>setInterval(() => {
+        const end = Date.now() + 300;
+        while (Date.now() < end) document.body.append(Object.assign(document.createElement('p'), {textContent: end}));
+        document.body.offsetHeight;
+    }, 1)</script>";
+    for text in ["", work] {
+        browser.navigate(parse_address(&page("busy.html", &format!("<title>Busy</title>{text}"))).unwrap());
+        until(&mut browser, |b| b.tabs.active().title() == "Busy");
+        browser.edit_address();
+        let mut times = Vec::new();
+        for letter in "story about another thing on site 12".chars().cycle().take(100) {
+            std::thread::sleep(Duration::from_millis(20));
+            // The event loop does the same between two keys.
+            while let Some(news) = browser.shared.next_news() {
+                browser.receive(news);
+            }
+            draw(&mut browser);
+            if letter == '2' {
+                browser.edit_address();
+            }
+            let start = Instant::now();
+            type_text(&mut browser, &letter.to_string());
+            let taken = start.elapsed();
+            draw(&mut browser);
+            times.push((start.elapsed(), taken));
+        }
+        times.sort();
+        let name = if text.is_empty() { "calm" } else { "busy" };
+        println!("{name}: median {:.2?}, 95% {:.2?}, slowest {:.2?}", times[50], times[95], times[99]);
+        browser.run(Command::Done);
+    }
 }
 
 #[test]
@@ -997,4 +1056,32 @@ fn private_windows_leave_nothing_on_disk() {
     assert!(!kept.contains("marker-private") && !kept.contains("/private\""), "{kept}");
     assert_eq!(shared.settings.borrow().zooms.len(), 0);
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn options_of_pages_are_chosen_from_a_menu() {
+    let mut browser = browser();
+    let options: String = (0..80).map(|n| format!("<option>Option {n}")).collect();
+    let html = format!(
+        "<title>0</title><select style='position:absolute;left:0;top:0;width:90px;height:60px' \
+         onchange='document.title = value'>{options}</select>"
+    );
+    go(&mut browser, &page("options.html", &html), "0");
+    browser.run(Command::ZoomIn);
+    let open = |browser: &mut Browser| {
+        click_page(browser);
+        until(browser, |browser| browser.menu.is_some());
+        draw(browser);
+    };
+    open(&mut browser);
+    let rect = browser.menu.as_ref().unwrap().1.rect;
+    assert!(rect[0] == browser.page_rect()[0] && rect[1] + rect[3] <= browser.size.1, "{rect:?}");
+    // Going up from the first one leads to the last one, which is seen then.
+    browser.key_pressed(&key("ArrowUp"), None);
+    click(&mut browser, "item-79");
+    until(&mut browser, |browser| browser.tabs.active().title() == "Option 79");
+    open(&mut browser);
+    browser.key_pressed(&key("ArrowUp"), None);
+    browser.key_pressed(&key("Enter"), None);
+    until(&mut browser, |browser| browser.tabs.active().title() == "Option 78");
 }

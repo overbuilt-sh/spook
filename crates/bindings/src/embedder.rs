@@ -1,5 +1,6 @@
 //! What the engine around the document provides.
 
+use crate::html::choices::ChoiceRequest;
 use crate::html::files::FileRequest;
 use crate::html::storage::{SessionAreas, StorageArea};
 use crate::html::tabs::Tab;
@@ -242,6 +243,9 @@ pub trait Embedder {
     fn ask(&self, _: &Dialog) -> Option<String> {
         None
     }
+
+    /// Shows the options of a `<select>`.
+    fn show_choices(&self, _: ChoiceRequest) {}
 
     /// Has the user choose files for a control.
     fn choose_files(&self, _: FileRequest) {}

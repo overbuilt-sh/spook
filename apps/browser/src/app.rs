@@ -528,6 +528,7 @@ impl Window {
         if size.width < 1.0 || size.height < 1.0 {
             return;
         }
+        title_bar::update(&self.window);
         self.browser.resize(size.width, size.height, scale as f32, title_bar::measure(&self.window));
         self.note_place();
         self.window.request_redraw();

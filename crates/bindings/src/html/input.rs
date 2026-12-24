@@ -5,7 +5,7 @@
 //! does by default, such as scrolling.
 
 use super::overlays::{self, close_watcher};
-use super::{activation, focus, forms, user_activation};
+use super::{activation, choices, focus, forms, user_activation};
 use crate::dom::text::length;
 use crate::dom::{events, mutation};
 use crate::fetch::blob::Blob;
@@ -95,7 +95,7 @@ fn send(cx: &mut Cx, target: NodeId, kind: &str, mouse: Mouse, extra: &[(&'stati
 }
 
 /// Where a window is in that of the page.
-fn place_of(cx: &Cx, window: &Window) -> [f64; 2] {
+pub fn place_of(cx: &Cx, window: &Window) -> [f64; 2] {
     let (mut place, mut next) = ([0.0; 2], window.navigable.container);
     while let Some(node) = next {
         let view = cx.view_of(node);
@@ -278,6 +278,10 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
     // A label gives the focus to its control only once it is clicked.
     let is_text = new.is_some_and(|n| is_text(cx, n));
     focus::set(cx, new, is_text);
+    if let Some(select) = new.filter(|n| super::html_name(cx, *n) == "select") {
+        let Modifiers { control, meta, .. } = mouse.modifiers;
+        return choices::press(cx, select, target, control || meta);
+    }
     let (Some(node), true) = (new, is_text) else { return };
     let text = forms::value(&cx.world.document.borrow(), node);
     let at = offset.unwrap_or(length(&text)).min(length(&text));
@@ -550,6 +554,8 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
             cx.world.document.borrow_mut().set_interaction(Interaction { active: Some(node), ..now });
             true
         }
+        " " => choices::open(cx, node),
+        "ArrowDown" | "ArrowUp" if key.modifiers.alt && choices::open(cx, node) => true,
         "ArrowDown" | "ArrowRight" => move_choice(cx, node, 1),
         "ArrowUp" | "ArrowLeft" => move_choice(cx, node, -1),
         _ => false,

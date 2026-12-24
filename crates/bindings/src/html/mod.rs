@@ -3,6 +3,7 @@
 pub mod activation;
 pub mod broadcast;
 pub mod canvas;
+pub mod choices;
 pub mod console;
 pub mod cookies;
 pub mod cross_origin;

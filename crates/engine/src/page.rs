@@ -62,6 +62,8 @@ pub struct Page {
     wants_icons: bool,
     /// The control that files are chosen for, and the document that has it.
     wants_files: Option<(u64, NodeId)>,
+    /// The same for its options.
+    wants_choice: Option<(u64, NodeId)>,
 
     shown: Shown,
     /// What to draw until the new document has something to show.
@@ -230,6 +232,7 @@ impl Page {
             wishes: Vec::new(),
             wants_icons: false,
             wants_files: None,
+            wants_choice: None,
             shown: Shown::new(0, view, None),
             previous: None,
             drawn: None,

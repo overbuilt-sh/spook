@@ -43,7 +43,6 @@ const MARGIN: f32 = 8.0;
 const RADIUS: f32 = 11.0;
 const BORDER: f32 = 1.0;
 const BAR_HEIGHT: f32 = 32.0;
-const MENU_WIDTH: f32 = 248.0;
 /// Closed tabs that can be opened again.
 const MAX_CLOSED: usize = 50;
 /// Pop-ups of a page that can be opened after all.
@@ -512,6 +511,7 @@ impl Browser {
                     self.effects.push(Effect::ChooseFiles(id, request));
                 }
             }
+            News::WantsChoice(id, request) if self.tabs.get(id).is_some() => self.open_choices(id, request),
             News::Download(id, download) if self.tabs.get(id).is_some() => self.save_file(id, download),
             News::Found(id, finding) if self.tabs.get(id).is_some() => {
                 if self.tabs.active().id == id {
@@ -1094,8 +1094,10 @@ impl Browser {
 
     pub fn wheel(&mut self, by: [f32; 2], modifiers: Modifiers) {
         let (x, y) = self.mouse;
-        if self.menu.is_some() {
-            return;
+        if let Some((_, panel)) = &mut self.menu {
+            panel.scroll_by(by[1]);
+            self.is_stale = true;
+            return self.mouse_moved(x, y, modifiers);
         }
         if self.strip.contains(x, y) {
             let places = self.places();
@@ -1245,8 +1247,11 @@ impl Browser {
         self.draw_bar(&mut canvas);
         self.draw_page(&mut canvas);
         self.draw_overlays(&mut canvas);
-        if let Some((menu, mut panel)) = self.menu.take() {
+        if let Some((mut menu, mut panel)) = self.menu.take() {
             panel.set(menu.html(self.theme), self.menu_rect(&menu), scale);
+            if let Some(place) = menu.chosen_place().filter(|_| std::mem::take(&mut menu.is_moved)) {
+                panel.reveal(place);
+            }
             self.draw_floating(&mut canvas, &mut panel);
             self.menu = Some((menu, panel));
         }
@@ -1408,7 +1413,7 @@ impl Browser {
     fn down(&self) -> Option<&str> {
         match &self.held {
             Some(Held::Control(id)) => Some(id),
-            _ => self.menu.as_ref().map(|_| "menu"),
+            _ => self.menu.as_ref().and_then(|(menu, _)| menu.button),
         }
     }
 
@@ -1470,6 +1475,7 @@ impl Browser {
         match command {
             Command::Answer(is_yes) => self.answer(is_yes),
             Command::BlockDialogs => self.shared.pages.answer(Answer::Block),
+            Command::Pick(tab, option) => self.send(Order::Pick(tab, option)),
             Command::Download(url) => self.send(Order::Download(self.tabs.active().id, url)),
             Command::ToggleDownloads => self.shows_downloads = !self.shows_downloads,
             Command::OpenDownload(id) => self.effects.extend(done(id).map(Effect::OpenFile)),

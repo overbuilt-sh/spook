@@ -6,8 +6,14 @@ use std::fmt::Write;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
-    Entry { label: String, command: Command, is_enabled: bool },
+    Entry {
+        label: String,
+        command: Command,
+        is_enabled: bool,
+    },
     Line,
+    /// The name of what follows.
+    Heading(String),
 }
 
 impl Item {
@@ -18,7 +24,7 @@ impl Item {
     pub fn enabled(self, is_enabled: bool) -> Self {
         match self {
             Self::Entry { label, command, .. } => Self::Entry { label, command, is_enabled },
-            Self::Line => Self::Line,
+            other => other,
         }
     }
 
@@ -27,6 +33,7 @@ impl Item {
     }
 }
 
+pub const WIDTH: f32 = 248.0;
 pub const ROW: f32 = 28.0;
 const LINE: f32 = 9.0;
 const PADDING: f32 = 5.0;
@@ -38,16 +45,33 @@ pub struct Menu {
     pub chosen: Option<usize>,
     /// The corner of the window that it should open towards the bottom right of.
     pub at: (f32, f32),
+    pub width: f32,
+    /// The most room that there is for it.
+    pub most: f32,
+    /// The button that opened it.
+    pub button: Option<&'static str>,
+    /// Whether the chosen entry has to be brought into view.
+    pub is_moved: bool,
 }
 
 impl Menu {
     pub fn new(at: (f32, f32), items: Vec<Item>) -> Self {
-        Self { items, chosen: None, at }
+        let (width, most) = (WIDTH, f32::INFINITY);
+        Self { items, chosen: None, at, width, most, button: None, is_moved: false }
     }
 
     pub fn height(&self) -> f32 {
-        let rows = self.items.iter().map(|item| if *item == Item::Line { LINE } else { ROW });
-        rows.sum::<f32>() + 2.0 * PADDING
+        Self::rows(&self.items) + 2.0 * PADDING
+    }
+
+    fn rows(items: &[Item]) -> f32 {
+        items.iter().map(|item| if *item == Item::Line { LINE } else { ROW }).sum()
+    }
+
+    /// Where the chosen entry is, from the top.
+    pub fn chosen_place(&self) -> Option<[f32; 2]> {
+        let top = PADDING + Self::rows(&self.items[..self.chosen?]);
+        Some([top, top + ROW])
     }
 
     /// Goes to the next entry that can be chosen, or to the one before.
@@ -58,6 +82,7 @@ impl Menu {
             .map(|step| (from + by * step).rem_euclid(count) as usize)
             .find(|at| self.items[*at].can_be_chosen())
             .or(self.chosen);
+        self.is_moved = true;
     }
 
     pub fn command(&self, index: usize) -> Option<Command> {
@@ -79,6 +104,7 @@ impl Menu {
         let from = self.chosen.map_or(0, |at| at + 1);
         let found = (0..count).map(|step| (from + step) % count).find(|at| starts(&self.items[*at]));
         self.chosen = found.or(self.chosen);
+        self.is_moved = true;
     }
 
     pub fn html(&self, theme: Theme) -> String {
@@ -92,12 +118,24 @@ impl Menu {
             .keys{color:var(--dim);flex:none}\
             .off .keys{color:var(--off)}\
             .label{flex:1}\
+            .name{color:var(--dim);font-size:12px;font-weight:600}\
             .line{height:1px;margin:4px 10px;background:var(--line)}";
         let mut html = theme.head(STYLE) + "<div class=menu>";
         for (index, item) in self.items.iter().enumerate() {
-            let Item::Entry { label, command, is_enabled } = item else {
-                html += "<div class=line></div>";
-                continue;
+            let (label, command, is_enabled) = match item {
+                Item::Entry { label, command, is_enabled } => (label, command, is_enabled),
+                Item::Line => {
+                    html += "<div class=line></div>";
+                    continue;
+                }
+                Item::Heading(name) => {
+                    let _ = write!(
+                        html,
+                        "<div class='row item name'><div class=cut>{}</div></div>",
+                        escape(name)
+                    );
+                    continue;
+                }
             };
             let class = match () {
                 () if !is_enabled => " off",

@@ -35,6 +35,7 @@ pub use embedder::{
 };
 pub use embedder::{Dialog, NewTab};
 pub use html::canvas::SharedSurface;
+pub use html::choices::{Choice, ChoiceRequest, pick as pick_choice};
 pub use html::files::{ChosenFile, FileRequest, give as give_files};
 pub use html::markup::{Markup, escape, is_shown as is_shown_kind, read as read_markup};
 pub use html::policy::{nonce_of, read_meta};

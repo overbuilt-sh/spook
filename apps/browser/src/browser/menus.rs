@@ -1,11 +1,11 @@
 //! The menus of a window.
 
-use super::{Browser, MENU_WIDTH, without_scheme};
+use super::{Browser, without_scheme};
 use crate::commands::Command;
 use crate::pages::TabId;
-use crate::ui::menu::{Item, Menu};
+use crate::ui::menu::{Item, Menu, WIDTH};
 use crate::ui::{Panel, Screen, header};
-use spook_engine::{Context, Url};
+use spook_engine::{Choice, ChoiceRequest, Context, Url};
 
 impl Browser {
     pub(super) fn open_menu(&mut self) {
@@ -34,7 +34,9 @@ impl Browser {
             Item::new("Quit Spook", Command::Quit),
         ];
         let [x, y, width, height] = self.header.rect;
-        self.show_menu(Menu::new((x + width - 6.0 - MENU_WIDTH, y + height - 4.0), items));
+        let mut menu = Menu::new((x + width - 6.0 - WIDTH, y + height - 4.0), items);
+        menu.button = Some("menu");
+        self.show_menu(menu);
     }
 
     pub(super) fn open_tab_menu(&mut self, id: TabId, at: (f32, f32)) {
@@ -95,6 +97,44 @@ impl Browser {
         self.show_menu(Menu::new((left + at.0, top + at.1), items));
     }
 
+    /// The options of a `<select>`, below it or above it.
+    pub(super) fn open_choices(&mut self, tab: TabId, request: ChoiceRequest) {
+        if self.tabs.active().id != tab || !self.shows_page() || self.sheet().is_some() {
+            return;
+        }
+        let mut chosen = None;
+        let item = |(at, choice): (usize, Choice)| match choice {
+            Choice::Group(name) => Item::Heading(name),
+            Choice::Option { node, label, is_enabled, is_chosen } => {
+                chosen = chosen.or(is_chosen.then_some(at));
+                Item::new(&label, Command::Pick(tab, node)).enabled(is_enabled)
+            }
+        };
+        let items: Vec<Item> = request.choices.into_iter().enumerate().map(item).collect();
+        if items.is_empty() {
+            return;
+        }
+        let widest = items.iter().map(|item| match item {
+            Item::Entry { label, .. } => self.shared.text_width(label),
+            _ => 0.0,
+        });
+        let widest = widest.fold(0.0, f32::max) + 34.0;
+        let [left, top, _, height] = self.page_rect();
+        let [x, y, wide, high] = request.area;
+        let (from, to) = ((top + y).max(top), (top + y + high).min(top + height));
+        let (above, below) = (from - 8.0, self.size.1 - to - 8.0);
+        let mut menu = Menu::new((left + x, to + 4.0), items);
+        (menu.width, menu.chosen, menu.is_moved) =
+            (widest.clamp(wide.max(80.0), 420.0_f32.max(wide)), chosen, true);
+        if menu.height() > below && above > below {
+            menu.most = above;
+            menu.at.1 = from - 4.0 - menu.height().min(above);
+        } else {
+            menu.most = below.max(100.0);
+        }
+        self.show_menu(menu);
+    }
+
     /// The tabs that a page wanted to open on its own.
     pub(super) fn open_blocked_menu(&mut self) {
         let item =
@@ -102,7 +142,7 @@ impl Browser {
         let items = self.tabs.active().blocked.iter().map(item).collect();
         let (x, wide) = header::field(self.pane_width());
         let [left, top, _, height] = self.header.rect;
-        self.show_menu(Menu::new((left + x + wide - MENU_WIDTH, top + height - 4.0), items));
+        self.show_menu(Menu::new((left + x + wide - WIDTH, top + height - 4.0), items));
     }
 
     pub(super) fn show_menu(&mut self, menu: Menu) {
@@ -112,7 +152,8 @@ impl Browser {
 
     /// Where a menu goes, so that all of it is in the window.
     pub(super) fn menu_rect(&self, menu: &Menu) -> [f32; 4] {
-        let (width, height) = (MENU_WIDTH.min(self.size.0 - 8.0), menu.height().min(self.size.1 - 8.0));
+        let (width, height) =
+            (menu.width.min(self.size.0 - 8.0), menu.height().min(menu.most).min(self.size.1 - 8.0));
         let x = menu.at.0.min(self.size.0 - width - 4.0).max(4.0);
         let y = menu.at.1.min(self.size.1 - height - 4.0).max(4.0);
         [x, y, width, height]

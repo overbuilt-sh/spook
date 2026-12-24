@@ -6,7 +6,7 @@ use crate::pages::TabId;
 use crate::search::Engine;
 use crate::settings::Appearance;
 use crate::ui::Screen;
-use spook_engine::{Key, Url};
+use spook_engine::{Key, NodeId, Url};
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,6 +93,8 @@ pub enum Command {
     Answer(bool),
     /// Has the page ask nothing anymore.
     BlockDialogs,
+    /// Chooses an option of a page.
+    Pick(TabId, NodeId),
     /// Saves what is at an address.
     Download(Url),
     /// Shows or hides the newest ones.

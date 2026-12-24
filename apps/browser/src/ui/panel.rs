@@ -116,6 +116,14 @@ impl Panel {
         self.page.element_id_at(x - self.rect[0], y - self.rect[1])
     }
 
+    /// Scrolls until this part of the page is seen.
+    pub fn reveal(&mut self, [from, to]: [f32; 2]) {
+        const SPACE: f32 = 5.0;
+        let height = self.rect[3];
+        let scroll = self.page.scroll();
+        self.page.scroll_to(scroll.min(from - SPACE).max(to + SPACE - height).max(0.0));
+    }
+
     pub fn scroll_by(&mut self, delta: f32) {
         self.page.scroll_by(delta);
     }

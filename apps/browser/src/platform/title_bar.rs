@@ -28,6 +28,8 @@ mod system {
 
     pub fn install(_: &Window) {}
 
+    pub fn update(_: &Window) {}
+
     pub fn measure(_: &Window) -> TitleBar {
         TitleBar::default()
     }
@@ -68,6 +70,16 @@ mod system {
         }
     }
 
+    /// In full screen, the toolbar would be a bar of its own over the tabs.
+    pub fn update(window: &Window) {
+        let Some(native) = ns_window(window) else { return };
+        match (window.fullscreen().is_some(), native.toolbar().is_some()) {
+            (true, true) => native.setToolbar(None),
+            (false, false) => install(window),
+            _ => {}
+        }
+    }
+
     pub fn measure(window: &Window) -> TitleBar {
         let fallback = TitleBar::default();
         // The buttons are hidden with the title bar in full screen.
@@ -89,4 +101,4 @@ mod system {
     }
 }
 
-pub use system::{attributes, install, measure};
+pub use system::{attributes, install, measure, update};

@@ -3,7 +3,9 @@
 use super::{NavigationKind, Page, navigation_to};
 use crate::downloads::{self, Download};
 use crate::network::{Network, Signal, lock};
-use spook_bindings::{ChosenFile, Dialog, FileRequest, give_files, may_object, objects};
+use spook_bindings::{
+    ChoiceRequest, ChosenFile, Dialog, FileRequest, give_files, may_object, objects, pick_choice,
+};
 use spook_dom::NodeId;
 use spook_net::{Request, Response, Url};
 use std::cell::{Cell, RefCell};
@@ -19,6 +21,7 @@ pub struct Asks {
     pub asker: RefCell<Option<Asker>>,
     pub saves_files: Cell<bool>,
     pub files: RefCell<Option<FileRequest>>,
+    pub choices: RefCell<Option<ChoiceRequest>>,
     /// Also filled by other threads.
     pub downloads: Arc<Mutex<Vec<Result<Download, String>>>>,
 }
@@ -123,6 +126,23 @@ impl Page {
         if let Some((_, node)) = wanted.filter(|(id, _)| *id == self.shown.id) {
             let scripts = self.shown.scripts();
             give_files(&mut scripts.vm, &scripts.world, node, files);
+            self.after_scripts();
+        }
+    }
+
+    /// The `<select>` that wants its options to be shown, once. The answer goes
+    /// to [`Page::pick`].
+    pub fn choice_request(&mut self) -> Option<ChoiceRequest> {
+        let request = self.tabs.asks.choices.take()?;
+        self.wants_choice = Some((self.shown.id, request.node));
+        Some(request)
+    }
+
+    /// Selects an option of the `<select>` that asked last.
+    pub fn pick(&mut self, option: NodeId) {
+        if let Some((_, select)) = self.wants_choice.take().filter(|(id, _)| *id == self.shown.id) {
+            let scripts = self.shown.scripts();
+            pick_choice(&mut scripts.vm, &scripts.world, select, option);
             self.after_scripts();
         }
     }

@@ -8,8 +8,8 @@
 use crate::frames::{Frames, Next};
 use crate::painter::{self, Job, Shot};
 use spook_engine::{
-    ChosenFile, Context, Dialog, Download, Failure, FileRequest, Finding, Key, Modifiers, MouseCursor, Page,
-    Picture, Region, SignIn, SiteData, Url, Visit, Wish,
+    ChoiceRequest, ChosenFile, Context, Dialog, Download, Failure, FileRequest, Finding, Key, Modifiers,
+    MouseCursor, NodeId, Page, Picture, Region, SignIn, SiteData, Url, Visit, Wish,
 };
 use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -97,6 +97,8 @@ pub enum Order {
     },
     /// The files that the user chose for what the page asked last.
     Files(TabId, Vec<ChosenFile>),
+    /// The option that the user chose for what the page asked last.
+    Pick(TabId, NodeId),
     /// Saves something as a file.
     Download(TabId, Url),
     /// The name and the password that the user has on a server.
@@ -199,6 +201,8 @@ pub enum News {
     Asks(TabId, Question),
     /// A control of the page wants files.
     WantsFiles(TabId, FileRequest),
+    /// A control of the page wants to show its options.
+    WantsChoice(TabId, ChoiceRequest),
     /// A file to save, or why there is none.
     Download(TabId, Result<Download, String>),
     /// What a search has found, or nothing if the page is gone.
@@ -653,6 +657,7 @@ impl Host {
                 self.tell_finding(tab);
             }
             Order::Files(tab, files) => _ = self.with(tab, |tab| tab.page.give_files(files)),
+            Order::Pick(tab, option) => _ = self.with(tab, |tab| tab.page.pick(option)),
             Order::Download(tab, url) => {
                 self.with(tab, |tab| {
                     tab.files = 0;
@@ -782,9 +787,14 @@ impl Host {
                 let mut files = tab.page.downloads();
                 files.truncate(MAX_FILES.saturating_sub(tab.files));
                 tab.files += files.len();
-                (opened, blocked, tab.page.wishes(), request, files)
+                let mut choices = tab.page.choice_request();
+                if let Some(ChoiceRequest { area, .. }) = &mut choices {
+                    *area = area.map(|length| length * tab.zoom);
+                }
+                (opened, blocked, tab.page.wishes(), request, choices, files)
             });
-            let Some((opened, blocked, wishes, request, files)) = found else { continue };
+            let Some((opened, blocked, wishes, request, choices, files)) = found else { continue };
+            news.extend(choices.map(|request| News::WantsChoice(opener, request)));
             news.extend(request.map(|request| News::WantsFiles(opener, request)));
             news.extend(files.into_iter().map(|file| News::Download(opener, file)));
             for (tab, is_in_front, held) in opened {

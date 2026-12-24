@@ -18,9 +18,9 @@ use crate::timing::{Stage, measure};
 use crate::vector::{Instances, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
-    Alignment, BlobLoader, Dialog, Embedder, FileRequest, FontState, Loader, Navigation, NewTab,
-    Picture as PictureState, PictureSource, Post, Rect, Region, Request, Response, ScriptSheet, SessionAreas,
-    SharedSurface, Side, StorageArea, SvgLetter, Tab,
+    Alignment, BlobLoader, ChoiceRequest, Dialog, Embedder, FileRequest, FontState, Loader, Navigation,
+    NewTab, Picture as PictureState, PictureSource, Post, Rect, Region, Request, Response, ScriptSheet,
+    SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab,
 };
 use spook_css::font::FontFace;
 use spook_css::scroll::Overscroll;
@@ -1450,6 +1450,11 @@ impl Embedder for View {
             }
             (None, _) => None,
         }
+    }
+
+    fn show_choices(&self, request: ChoiceRequest) {
+        self.tabs.asks.choices.replace(Some(request));
+        self.signal.wake();
     }
 
     fn choose_files(&self, request: FileRequest) {

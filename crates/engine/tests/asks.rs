@@ -1,6 +1,6 @@
 //! What pages want from the user: dialogs, files, and names with passwords.
 
-use spook_engine::{ChosenFile, Dialog, FileRequest, Modifiers, Page, Url};
+use spook_engine::{Choice, ChosenFile, Dialog, FileRequest, Key, Modifiers, NodeId, Page, Url};
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -237,4 +237,73 @@ fn pictures_are_shown_on_their_own() {
     page.navigate(Url::from_file_path(std::fs::canonicalize(icon).unwrap()).unwrap());
     page.wait();
     assert!(page.failure().is_none() && !page.is_loading());
+}
+
+/// The labels of what can be chosen, with a mark for what is.
+fn labels(page: &mut Page) -> Vec<String> {
+    let request = page.choice_request().unwrap();
+    let label = |choice: &Choice| match choice {
+        Choice::Group(name) => format!("[{name}]"),
+        Choice::Option { label, is_enabled, is_chosen, .. } => {
+            format!("{}{label}{}", if *is_enabled { "" } else { "-" }, if *is_chosen { "*" } else { "" })
+        }
+    };
+    request.choices.iter().map(label).collect()
+}
+
+fn option(page: &mut Page, wanted: &str) -> NodeId {
+    let request = page.choice_request().unwrap();
+    let find = |choice: &Choice| match choice {
+        Choice::Option { node, label, .. } if label == wanted => Some(*node),
+        _ => None,
+    };
+    request.choices.iter().find_map(find).unwrap()
+}
+
+#[test]
+fn options_are_chosen_from_a_list() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<style>*{margin:0}</style><div style='height:40px'></div>\
+         <select id=s style='display:block;width:100px;height:20px' onchange='count++'><option>One<option selected>Two\
+         <optgroup label=More><option disabled>Three<option value=4> Fo\n ur </optgroup><option hidden>Five</select>\
+         <select id=list multiple style='display:block'><option>a<option>b<option>c</select>\
+         <script>count = 0</script>",
+        None,
+    );
+    page.wait();
+    let click = |page: &mut Page, x: f32, y: f32, modifiers| {
+        page.mouse_pressed(x, y, 0, modifiers);
+        page.mouse_released(x, y, 0, modifiers);
+    };
+    let none = Modifiers::default();
+    click(&mut page, 10.0, 50.0, none);
+    assert_eq!(labels(&mut page), ["One", "Two*", "[More]", "-Three", "Fo ur"]);
+    assert!(page.choice_request().is_none());
+    page.key_pressed(&Key { key: " ".into(), ..Key::default() });
+    let four = option(&mut page, "Fo ur");
+    page.pick(four);
+    assert_eq!(page.evaluate("s.value + count").unwrap(), "41");
+    // The same one again changes nothing, and nobody asked for another one.
+    click(&mut page, 10.0, 50.0, none);
+    let four = option(&mut page, "Fo ur");
+    page.pick(four);
+    page.evaluate("s.selectedIndex = 0").unwrap();
+    page.pick(four);
+    assert_eq!(page.evaluate("s.value + count").unwrap(), "One1");
+
+    // All of a longer list is there already.
+    let mut press = |name: &str, modifiers| {
+        let place = format!(
+            "{{ const r = list.options[{name}].getBoundingClientRect(); r.x + 3 + ' ' + (r.y + 3) }}"
+        );
+        let place = page.evaluate(&place).unwrap();
+        let (x, y) = place.split_once(' ').unwrap();
+        click(&mut page, x.parse().unwrap(), y.parse().unwrap(), modifiers);
+        page.evaluate("[...list.selectedOptions].map(o => o.text).join('')").unwrap()
+    };
+    assert_eq!(press("1", none), "b");
+    assert_eq!(press("2", Modifiers { meta: true, ..none }), "bc");
+    assert_eq!(press("1", Modifiers { meta: true, ..none }), "c");
+    assert_eq!(press("0", none), "a");
 }
