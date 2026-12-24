@@ -268,7 +268,8 @@ impl Cache {
 
 #[cfg(test)]
 mod tests {
-    use crate::{FaceId, Fonts, ShapedText, TextShaper};
+    use crate::{FaceId, Fonts, Glyph, ShapedText, TextShaper};
+    use spook_css::font::{FeatureGroup, FontOptions};
     use spook_css::{ComputedStyle, FontFamily, FontRequest, Language};
     use std::sync::Arc;
 
@@ -325,25 +326,50 @@ mod tests {
     #[test]
     fn text_has_glyphs_in_every_language() {
         let fonts = Fonts::new();
+        let is_mac = cfg!(target_os = "macos");
+        let mut wrong = Vec::new();
         for (tag, text, wanted) in SAMPLES {
             let shaped = shape(&fonts, tag, text);
-            let is_whole = shaped.runs.iter().all(|run| run.glyphs.iter().all(|glyph| glyph.id != 0));
-            let found: Vec<_> = shaped.runs.iter().map(|run| family(&fonts, run.face)).collect();
+            let glyphs = || shaped.runs.iter().flat_map(|run| &run.glyphs);
+            let is_whole = glyphs().all(|glyph| glyph.id != 0);
+            // Spaces are in the first font, as in other browsers.
+            let is_seen = |glyph: &Glyph| !text[glyph.start as usize..].starts_with(' ');
+            let runs = shaped.runs.iter().filter(|run| run.glyphs.iter().any(is_seen));
+            let found: Vec<_> = runs.map(|run| family(&fonts, run.face)).collect();
+            let is_wanted = wanted.is_empty() || found.iter().all(|name| name == wanted);
+            // Some of the letters of these join into one.
+            let joins = !matches!(tag, "hi" | "bn" | "te" | "ml") || glyphs().count() < text.chars().count();
             // Few fonts are sure to be there on Linux.
-            if cfg!(target_os = "macos") {
-                assert!(is_whole, "{tag} {text} in {found:?}");
-                assert!(
-                    wanted.is_empty() || found.iter().all(|name| name == wanted),
-                    "{tag} {text} in {found:?}"
-                );
-                // Some of the letters of these join into one.
-                let count: usize = shaped.runs.iter().map(|run| run.glyphs.len()).sum();
-                let joins = matches!(tag, "hi" | "bn" | "te" | "ml");
-                assert!(!joins || count < text.chars().count(), "{tag} {text} in {found:?} has {count}");
-            } else if matches!(tag, "el" | "ru" | "vi") {
-                assert!(is_whole && found.len() == 1, "{tag} {text} in {found:?}");
+            let is_sure = matches!(tag, "el" | "ru" | "vi");
+            let is_right = match is_mac {
+                true => is_whole && is_wanted && joins,
+                false => !is_sure || (is_whole && found.len() == 1),
+            };
+            if !is_right {
+                let ids: Vec<u32> = glyphs().map(|glyph| glyph.id).collect();
+                wrong.push(format!("{tag} {text} in {found:?}, not {wanted:?}: {ids:?}"));
             }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn glyphs_know_their_letters() {
+        let fonts = Fonts::new();
+        let starts = |request: &FontRequest, text: &str, rtl| -> Vec<u32> {
+            let shaped = fonts.shape_in(request, text, Some(rtl));
+            assert_eq!(&*shaped.text, text);
+            shaped.runs.iter().flat_map(|run| &run.glyphs).map(|glyph| glyph.start).collect()
+        };
+        let mut request = ComputedStyle::default().font();
+        assert_eq!(starts(&request, "aбc", false), [0, 1, 3]);
+        // The last letter is on the left.
+        assert_eq!(starts(&request, "דבר", true), [4, 2, 0]);
+        assert_eq!(starts(&request, "דבר a", true), [7, 6, 4, 2, 0]);
+        let mut options = FontOptions::default();
+        options.features[FeatureGroup::Caps as usize].push((*b"smcp", 1));
+        request.options = Some(options.into());
+        assert_eq!(starts(&request, "Aßb", false), [0, 1, 1, 3]);
     }
 
     #[test]

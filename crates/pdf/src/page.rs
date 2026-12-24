@@ -449,6 +449,12 @@ impl<'a, 'b> Painter<'a, 'b> {
         if has_colors || blur.is_some_and(|blur| blur > 0.0) {
             return false;
         }
+        // The letters of a glyph go on until those of another one.
+        let mut starts: Vec<usize> =
+            shaped.runs.iter().flat_map(|run| &run.glyphs).map(|glyph| glyph.start as usize).collect();
+        starts.push(shaped.text.len());
+        starts.sort_unstable();
+        starts.dedup();
         for (index, run) in shaped.runs.iter().enumerate() {
             let Some(first) = run.glyphs.first() else { continue };
             let face = self.tools.fonts.face(&self.tools.rasterizer, run.face, first.id);
@@ -464,28 +470,37 @@ impl<'a, 'b> Painter<'a, 'b> {
             }
             let next = shaped.runs.get(index + 1).and_then(|run| run.glyphs.first());
             let end = next.map_or(shaped.width, |glyph| glyph.x);
-            self.run(run, &face, origin, size * run.scale, end, color);
+            self.run(run, &face, (&shaped.text, &starts), origin, size * run.scale, end, color);
         }
         true
     }
 
-    /// Text in a single font, which goes until `end`.
-    fn run(&mut self, run: &GlyphRun, face: &Face, [x, y]: [f32; 2], size: f32, end: f32, color: Color) {
+    /// Text in a single font, which goes until `end`. `starts` is where the
+    /// letters of glyphs start in the text, and where it ends.
+    #[expect(clippy::too_many_arguments)]
+    fn run(
+        &mut self,
+        run: &GlyphRun,
+        face: &Face,
+        (text, starts): (&str, &[usize]),
+        [x, y]: [f32; 2],
+        size: f32,
+        end: f32,
+        color: Color,
+    ) {
         let Some(font) = face.font.clone().filter(|_| size > 0.0 && size.is_finite()) else { return };
         let coat = convert::coat(color);
         // Strokes on both sides make letters wider.
         let line = tiny_skia::Stroke { width: Glyphs::BOLD * size, ..Default::default() };
-        self.surface.set_stroke(face.is_bold.then(|| convert::stroke(coat.clone(), &line)));
+        self.surface.set_stroke(face.file.is_bold.then(|| convert::stroke(coat.clone(), &line)));
         self.surface.set_fill(Some(convert::fill(coat, krilla::paint::FillRule::NonZero)));
-        let slant = if face.is_slanted { -Glyphs::SLANT } else { 0.0 };
-        let mut text = String::new();
+        let slant = if face.file.is_slanted { -Glyphs::SLANT } else { 0.0 };
+        let letters = face.file.letters(run, text, starts);
         let mut glyphs = Vec::with_capacity(run.glyphs.len());
         for (index, glyph) in run.glyphs.iter().enumerate() {
-            let start = text.len();
-            text.push_str(face.letters.get(&glyph.id).map_or("", String::as_str));
             let next = run.glyphs.get(index + 1).map_or(end, |next| next.x);
             let advance = if run.upright { 0.0 } else { (next - glyph.x) / size };
-            let (range, id) = (start..text.len(), GlyphId::new(glyph.id));
+            let (range, id) = (letters[index].clone(), GlyphId::new(glyph.id));
             glyphs.push(KrillaGlyph::new(id, advance, 0.0, -glyph.y / size, 0.0, range, None));
         }
         if run.upright {
@@ -495,7 +510,7 @@ impl<'a, 'b> Painter<'a, 'b> {
                 let turned = turned.pre_concat(Transform::from_row(1.0, 0.0, slant, 1.0, 0.0, 0.0));
                 self.surface.push_transform(&convert::transform(turned));
                 let one = std::slice::from_ref(&*glyph);
-                self.surface.draw_glyphs(Point::from_xy(0.0, 0.0), one, font.clone(), &text, size, false);
+                self.surface.draw_glyphs(Point::from_xy(0.0, 0.0), one, font.clone(), text, size, false);
                 self.surface.pop();
             }
             return;
@@ -506,7 +521,7 @@ impl<'a, 'b> Painter<'a, 'b> {
         let from = run.glyphs.first().map_or(0.0, |glyph| glyph.x);
         let place = Transform::from_row(1.0, 0.0, slant, 1.0, x + from, y);
         self.surface.push_transform(&convert::transform(place));
-        self.surface.draw_glyphs(Point::from_xy(0.0, 0.0), &glyphs, font, &text, size, false);
+        self.surface.draw_glyphs(Point::from_xy(0.0, 0.0), &glyphs, font, text, size, false);
         self.surface.pop();
     }
 

@@ -226,6 +226,7 @@ impl Assembly {
 struct Sign<'a> {
     face: &'a Face,
     id: FaceId,
+    letter: char,
     glyph: GlyphId,
     /// The size of a font unit.
     scale: f32,
@@ -233,13 +234,21 @@ struct Sign<'a> {
 
 impl Sign<'_> {
     fn shaped(&self, [width, above, below]: [f32; 3], glyphs: Vec<Glyph>) -> Arc<ShapedText> {
-        let runs = vec![GlyphRun { face: self.id, scale: self.face.adjust(), upright: false, glyphs }];
-        Arc::new(ShapedText { width, tall: above.max(below), runs, ..ShapedText::default() })
+        let runs = vec![GlyphRun {
+            face: self.id,
+            scale: self.face.adjust(),
+            upright: false,
+            reversed: false,
+            glyphs,
+        }];
+        let text = (*self.letter.encode_utf8(&mut [0; 4])).into();
+        Arc::new(ShapedText { text, width, tall: above.max(below), runs, ..ShapedText::default() })
     }
 
     fn whole(&self, glyph: GlyphId) -> Stretched {
         let [width, above, below] = self.face.size(glyph).map(|size| size * self.scale);
-        let shaped = self.shaped([width, above, below], vec![Glyph { id: glyph.to_u32(), x: 0.0, y: 0.0 }]);
+        let shaped =
+            self.shaped([width, above, below], vec![Glyph { id: glyph.to_u32(), start: 0, x: 0.0, y: 0.0 }]);
         let lean = self.face.lean(glyph) * self.scale;
         Stretched { shaped, ink: Ink { above, below, lean } }
     }
@@ -257,7 +266,12 @@ impl Sign<'_> {
                     // Its lower end is where the last one stopped.
                     Growth::Down => [0.0, -at - size[2]],
                 };
-                glyphs.push(Glyph { id: part.glyph.to_u32(), x: x * self.scale, y: y * self.scale });
+                glyphs.push(Glyph {
+                    id: part.glyph.to_u32(),
+                    start: 0,
+                    x: x * self.scale,
+                    y: y * self.scale,
+                });
                 at += part.length - overlap;
             }
         }
@@ -294,7 +308,7 @@ impl Fonts {
         self.with_first(request, |own, id| {
             let scale = request.size * own.adjust() / f32::from(own.font.units_per_em());
             let is_known = *face == id && glyph.id != 0;
-            is_known.then(|| run(&Sign { face: own, id, glyph: glyph.id.into(), scale }))?
+            is_known.then(|| run(&Sign { face: own, id, letter: c, glyph: glyph.id.into(), scale }))?
         })?
     }
 
