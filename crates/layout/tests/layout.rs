@@ -407,11 +407,16 @@ fn rows_in_columns_know_what_was_taken_out() {
     }
 }
 
+/// Runs a test with more stack, like pages have. Boxes deep in others need it
+/// without optimizations.
+fn with_room(test: fn()) {
+    let thread = std::thread::Builder::new().stack_size(64 << 20);
+    thread.spawn(test).unwrap().join().unwrap();
+}
+
 #[test]
 fn absurd_columns_do_no_harm() {
-    // Pages have larger stacks than tests do.
-    let thread = std::thread::Builder::new().stack_size(32 << 20).spawn(lay_out_absurd_columns);
-    thread.unwrap().join().unwrap();
+    with_room(lay_out_absurd_columns);
 }
 
 fn lay_out_absurd_columns() {
@@ -630,8 +635,10 @@ fn page_height() {
 
 #[test]
 fn deep_nesting_is_not_exponential() {
-    let html = "<span style='display:inline-block'>".repeat(300) + "x";
-    assert_eq!(texts("", &html).len(), 1);
+    with_room(|| {
+        let html = "<span style='display:inline-block'>".repeat(300) + "x";
+        assert_eq!(texts("", &html).len(), 1);
+    });
 }
 
 #[test]
