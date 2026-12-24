@@ -65,6 +65,29 @@ const RULES: [&str; 48] = [
     ".b { z-index: 1; position: relative } .c { position: sticky; top: 0 }",
 ];
 
+/// What cuts content, and what has a say in where.
+const CUTTING: [&str; 19] = [
+    "html { columns: 2; column-gap: 0 }",
+    "body, html { columns: 3 20px; height: 60px }",
+    ".a { columns: 2; height: 30px } .b { columns: 2; column-fill: auto }",
+    ".a { columns: 2 } .a .a { columns: 2; height: 20px }",
+    ".b { columns: 30px; column-rule: 1px solid } .c { column-span: all }",
+    ".c { column-span: all; margin: 5px } .d { columns: 2 } .a { columns: 2 }",
+    ".a { break-before: column } .c { break-after: always }",
+    ".b { break-inside: avoid } .d { break-before: avoid }",
+    "p { orphans: 3; widows: 3; width: 20px }",
+    ".d { box-decoration-break: clone; padding: 4px; border: 2px solid }",
+    ".c { columns: 2; display: flow-root } .c > * { float: left; height: 70px }",
+    ".a { columns: 2; position: relative } .b { position: absolute; top: 80%; height: 50px }",
+    ".a { columns: 2 } .d { display: flex; flex-wrap: wrap } .d > * { height: 40px; width: 60% }",
+    ".b { columns: 2 } .d { display: grid; grid: 30px 50px / 1fr 1fr }",
+    ".a { columns: 2 } .c { display: table } .c > * { display: table-row; height: 45px }",
+    ".a { columns: 2; writing-mode: vertical-rl } .c { writing-mode: vertical-lr }",
+    ".a { columns: 2; column-wrap: wrap; column-height: 25px }",
+    ".a { columns: 2 } .b { overflow: hidden; height: 90px } .c { height: 120px }",
+    ".a { columns: 2 } .b { position: relative; top: 5px } .d { transform: scale(2); height: 55px }",
+];
+
 /// Where the boxes of elements are on the page, whatever they look like and
 /// whatever is around them for that.
 fn rects(fragment: &Fragment, [x, y]: [f32; 2], out: &mut Vec<(NodeId, [f32; 4])>) {
@@ -80,9 +103,11 @@ fn all_rects(tree: &LayoutTree) -> Vec<(NodeId, [f32; 4])> {
     out
 }
 
-fn run(seed: u64) -> Result<(), (usize, String)> {
+/// With content that is cut, or without.
+fn run(seed: u64, cuts: bool) -> Result<(), (usize, String)> {
     let mut random = Random::new(seed);
-    let css: String = (0..10).map(|_| random.pick(&RULES)).collect::<Vec<_>>().join("\n");
+    let rule = |index| if cuts && index < 5 { random.pick(&CUTTING) } else { random.pick(&RULES) };
+    let css: String = (0..10).map(rule).collect::<Vec<_>>().join("\n");
     let engine = Rc::new(StyleEngine::new([&parse_stylesheet(&css)]));
     let mut document = Document::new();
     let top = document.create_element("html", Vec::new());
@@ -106,6 +131,10 @@ fn run(seed: u64) -> Result<(), (usize, String)> {
             log.push(format!("{viewport:?}"));
             is_resized = true;
         }
+        let foreign = |_, [width, height]: [f32; 2]| {
+            Some(([width / 2.0, height / 2.0], [1.0, 0.0, 0.0, 1.0, 5.0, 5.0]))
+        };
+        let sources = Sources { shaper: &FixedFont, pictures: &|_| None, foreign: &foreign, draw: &|_| None };
         let input = StyleInput {
             engine: &engine,
             document: &document,
@@ -124,16 +153,13 @@ fn run(seed: u64) -> Result<(), (usize, String)> {
         }
         let is_resized = std::mem::take(&mut is_resized);
         let moves = std::mem::take(&mut pending.moves);
-        let foreign = |_, [width, height]: [f32; 2]| {
-            Some(([width / 2.0, height / 2.0], [1.0, 0.0, 0.0, 1.0, 5.0, 5.0]))
-        };
         let input = Input {
             document: &document,
             root: document.root(),
             styles: styles.map(),
             counter_styles: &engine.counter_styles(viewport),
             viewport,
-            sources: Sources { shaper: &FixedFont, pictures: &|_| None, foreign: &foreign, draw: &|_| None },
+            sources,
         };
         let fresh = layout(&input);
         let tree = layout_again(&input, &mut boxes, &std::mem::take(&mut pending));
@@ -160,5 +186,17 @@ fn run(seed: u64) -> Result<(), (usize, String)> {
 
 #[test]
 fn incremental_layouts_are_the_same() {
-    changes::run_all(run);
+    changes::run_all(|seed| run(seed, false));
+}
+
+#[test]
+fn incremental_layouts_in_columns_are_the_same() {
+    changes::run_all(|seed| run(seed, true));
+}
+
+/// Pieces of flex containers and grids that are cut again once had the rows of
+/// the whole box.
+#[test]
+fn pieces_have_rows_of_their_own() {
+    run(1436, true).unwrap();
 }

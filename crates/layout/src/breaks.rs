@@ -12,6 +12,7 @@ use crate::fragment::FragmentContent;
 use crate::{Fragment, Rect};
 use spook_css::columns::Break;
 use spook_css::{Clear, ComputedStyle, Display, Float, Overflow, Position, Size};
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 /// More columns than this are not told apart.
@@ -90,6 +91,49 @@ impl Groups {
         for children in lanes {
             children.retain(|index| *index != gone);
             children.iter_mut().for_each(|index| *index -= usize::from(*index > gone));
+        }
+    }
+
+    /// Which row or lane each child is in.
+    pub fn owners(&self) -> HashMap<usize, usize> {
+        let of = |(at, children): (usize, &Vec<usize>)| {
+            children.iter().map(|child| (*child, at)).collect::<Vec<_>>()
+        };
+        match self {
+            Groups::Unknown => HashMap::new(),
+            Groups::Rows(rows) => rows.iter().map(|row| &row.children).enumerate().flat_map(of).collect(),
+            Groups::Lanes(lanes) => lanes.iter().enumerate().flat_map(of).collect(),
+        }
+    }
+
+    /// Those of a piece, given which child of the whole box each of its own is
+    /// from.
+    pub fn in_piece(&self, owners: &HashMap<usize, usize>, from: &[usize], children: &[Fragment]) -> Self {
+        let mut parts: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (index, from) in from.iter().enumerate() {
+            if let Some(owner) = owners.get(from) {
+                parts.entry(*owner).or_default().push(index);
+            }
+        }
+        let top = |index: &usize| children[*index].rect.y;
+        match self {
+            Groups::Unknown => Groups::Unknown,
+            Groups::Rows(rows) => {
+                let row = |(at, own): (usize, Vec<usize>)| Row {
+                    top: own.iter().map(top).fold(f32::INFINITY, f32::min),
+                    bottom: own.iter().map(|i| top(i) + children[*i].rect.height).fold(0.0, f32::max),
+                    is_spanned: rows[at].is_spanned,
+                    children: own,
+                };
+                Groups::Rows(parts.into_iter().map(row).collect())
+            }
+            Groups::Lanes(_) => {
+                let lane = |mut own: Vec<usize>| {
+                    own.sort_by(|a, b| top(a).total_cmp(&top(b)));
+                    own
+                };
+                Groups::Lanes(parts.into_values().map(lane).collect())
+            }
         }
     }
 

@@ -4,7 +4,7 @@ use crate::breaks::{Clones, LineSpan, SLACK, is_solid};
 use crate::fragment::{Cut, FragmentContent};
 use crate::{Fragment, Rect};
 use spook_css::Overflow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 /// Cuts boxes in pieces.
@@ -48,6 +48,11 @@ impl Cutter {
         }
         let last = self.index(end - 3.0 * SLACK).max(first);
         let mut parts: BTreeMap<usize, (Vec<Fragment>, Vec<LineSpan>)> = BTreeMap::new();
+        // Which children the pieces are from, for the rows of flex containers and grids.
+        let groups = fragment.breaking.as_mut().map(|breaking| std::mem::take(&mut breaking.groups));
+        let groups = groups.unwrap_or_default();
+        let owners = groups.owners();
+        let mut origins: HashMap<usize, Vec<usize>> = HashMap::new();
         let lines = fragment.breaking.as_mut().map(|breaking| std::mem::take(&mut breaking.lines));
         let mut lines = lines.unwrap_or_default().into_iter().peekable();
         let clips = fragment.style.overflow_y != Overflow::Visible;
@@ -69,6 +74,9 @@ impl Cutter {
                 let (children, spans) = parts.entry(at).or_default();
                 let count = children.len();
                 children.push(piece);
+                if !owners.is_empty() {
+                    origins.entry(at).or_default().push(index);
+                }
                 let Some(line) = line else { continue };
                 let from = self.starts[at];
                 let (top, bottom) = (start + line.top - from, start + line.bottom - from);
@@ -120,6 +128,7 @@ impl Cutter {
             for span in &mut spans {
                 (span.top, span.bottom) = (span.top - y, span.bottom - y);
             }
+            let groups = groups.in_piece(&owners, origins.get(&index).map_or(&[], Vec::as_slice), &children);
             let above = (from + y - start - kept).max(0.0);
             let past = fragment.breaking.iter().flat_map(|breaking| &breaking.over);
             let past = past.filter(|[end, _]| self.index(end - 3.0 * SLACK) == index);
@@ -150,7 +159,7 @@ impl Cutter {
                 piece.content = FragmentContent::Track(shown.collect());
             }
             if let Some(breaking) = &mut piece.breaking {
-                breaking.lines = spans;
+                (breaking.lines, breaking.groups) = (spans, groups);
             }
             out.push((index, piece));
         }
