@@ -1,7 +1,7 @@
 //! The rules of a style sheet as scripts see them:
 //! <https://drafts.csswg.org/cssom/#css-rules>
 
-use super::{DeclarationText, checked, declarations_in, media_text, write_string, write_tokens};
+use super::{DeclarationText, checked, declarations_in, media_text, write_ident, write_string, write_tokens};
 use crate::selectors::{
     SelectorList, parse_nested_selectors, parse_scoped_selectors, parse_selectors, uses_has,
 };
@@ -518,6 +518,10 @@ fn write_selector(mut cursor: Cursor, out: &mut String) {
                 out.push_str(if is_single && !is_old { ":" } else { "::" });
                 out.push_str(&name);
             }
+            Token::Hash(id) => {
+                out.push('#');
+                write_ident(id, out);
+            }
             other => out.push_str(&write_tokens(std::slice::from_ref(other))),
         }
     }
@@ -678,6 +682,14 @@ mod tests {
     fn write(rule: &RuleText) -> String {
         let rules: Vec<String> = rule.rules.iter().map(write).collect();
         write_rule(rule.kind, &rule.prelude, &rule.declarations, &rules)
+    }
+
+    /// Tools that raise the weight of selectors repeat `:not(#\\#)`.
+    #[test]
+    fn names_in_selectors_are_escaped() {
+        for selector in ["a:not(#\\#)", "#\\31 x", ".b\\:c", "#plain"] {
+            assert_eq!(selector_text(selector, None).as_deref(), Some(selector));
+        }
     }
 
     #[test]

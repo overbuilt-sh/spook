@@ -180,7 +180,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     {
         return Some((*order).to_owned());
     }
-    if (name.contains("color") || matches!(name, "fill" | "stroke")) {
+    if name.contains("color") || matches!(name, "fill" | "stroke") {
         let is_keyword = matches!(value.tokens(), [Token::Ident(_)]);
         let mut cursor = value;
         if let Some(color) = Color::parse(&mut cursor).filter(|_| cursor.is_empty() && !is_keyword) {
