@@ -209,8 +209,9 @@ pub struct Tree {
     window: [f32; 2],
     pub range: [[f32; 2]; 2],
     pub snaps: Option<Snaps>,
-    /// How much room boxes have that would go somewhere else without it.
-    rooms: Vec<(usize, [f32; 4])>,
+    /// What moves boxes that are next to others, and how much room they have if
+    /// they would go somewhere else without it.
+    placed: Vec<(usize, Option<[f32; 4]>)>,
     /// How far what is on top of the page reaches.
     top: Option<Bounds>,
 }
@@ -289,9 +290,7 @@ impl Tree {
         {
             let link = links.of(self, fragment);
             self.single.insert(address(fragment), self.movers.len() as u32);
-            if let Some(room) = anchored.room {
-                self.rooms.push((self.movers.len(), room));
-            }
+            self.placed.push((self.movers.len(), anchored.room));
             self.add(fragment, link, around.linear, Kind::Anchored(anchor, anchored.axes, anchored.moved));
         }
         if style.is_on_top {
@@ -556,15 +555,17 @@ impl Tree {
         shifts
     }
 
-    /// How far the boxes have moved that go somewhere else when they no longer
-    /// fit, and whether one of those does not.
-    pub fn in_rooms(&self, page: [f32; 2], offsets: &mut Offsets) -> (Vec<[f32; 2]>, bool) {
-        if self.rooms.is_empty() {
-            return (Vec::new(), false);
-        }
+    /// Whether boxes are placed next to others.
+    pub fn has_placed(&self) -> bool {
+        !self.placed.is_empty()
+    }
+
+    /// Whether one of those has moved, and whether one does not fit any more.
+    pub fn have_moved(&self, page: [f32; 2], offsets: &mut Offsets) -> [bool; 2] {
         let shifts = self.shifts(page, offsets);
-        let has_none = self.rooms.iter().any(|(mover, room)| !has_room(*room, shifts[*mover]));
-        (self.rooms.iter().map(|(mover, _)| shifts[*mover]).collect(), has_none)
+        let has_moved = self.placed.iter().any(|(mover, _)| shifts[*mover] != [0.0; 2]);
+        let mut rooms = self.placed.iter().filter_map(|(mover, room)| Some(((*room)?, shifts[*mover])));
+        [has_moved, rooms.any(|(room, shift)| !has_room(room, shift))]
     }
 
     /// How far a box moves to stay next to its anchor.
@@ -686,7 +687,8 @@ impl Tree {
     }
 
     /// How far something is from where layout put it, without the page's own
-    /// scrolling. `only_sticky` leaves out all other scrolling too.
+    /// scrolling. `only_sticky` leaves out all scrolling but for what boxes do
+    /// to stick to something or to stay next to it.
     pub fn moved(&self, link: Link, only_sticky: bool) -> [f32; 2] {
         self.total(link, only_sticky, |index| self.movers[index as usize].shift.get())
     }
@@ -695,7 +697,7 @@ impl Tree {
         let (mut total, mut next) = ([0.0; 2], link.mover);
         while let Some(index) = next {
             let Mover { around, linear: [a, b, c, d], kind, .. } = &self.movers[index as usize];
-            if !only_sticky || matches!(kind, Kind::Sticky(_)) {
+            if !only_sticky || matches!(kind, Kind::Sticky(_) | Kind::Anchored(..)) {
                 let [x, y] = shift(index);
                 total = [total[0] + a * x + c * y, total[1] + b * x + d * y];
             }

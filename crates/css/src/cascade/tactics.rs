@@ -43,32 +43,33 @@ impl Turn {
         self.is_mirror && self.sides[1 - axis] != 1 - axis as u8
     }
 
-    fn size(self, size: &Size) -> Size {
+    /// Turns a value for something in this axis around.
+    fn size(self, size: &Size, axis: usize) -> Size {
         match size {
             Size::Fixed(length) if length.has_anchor() => {
                 let LengthPercentage::Calc(calc) = length else { return size.clone() };
-                Size::Fixed(LengthPercentage::Calc(calc.map(&|leaf| self.length(leaf)).into()))
+                Size::Fixed(LengthPercentage::Calc(calc.map(&|leaf| self.length(leaf, axis)).into()))
             }
             other => other.clone(),
         }
     }
 
-    fn length(self, length: &Length) -> Length {
+    fn length(self, length: &Length, axis: usize) -> Length {
         match length {
-            Length::Anchor(function) => Length::Anchor(self.function(function).into()),
+            Length::Anchor(function) => Length::Anchor(self.function(function, axis).into()),
             Length::Calc(calc) if calc.has_anchor() => {
-                Length::Calc(calc.map(&|leaf| self.length(leaf)).into())
+                Length::Calc(calc.map(&|leaf| self.length(leaf, axis)).into())
             }
             other => other.clone(),
         }
     }
 
-    fn function(self, function: &AnchorFunction) -> AnchorFunction {
+    fn function(self, function: &AnchorFunction, axis: usize) -> AnchorFunction {
         let ask = match function.ask {
             AnchorAsk::Place(AnchorSide::Side(side)) => {
                 AnchorAsk::Place(AnchorSide::Side(self.sides[usize::from(side)]))
             }
-            AnchorAsk::Place(AnchorSide::Part(part, base)) if self.is_mirror => {
+            AnchorAsk::Place(AnchorSide::Part(part, base)) if self.mirrors(axis) => {
                 AnchorAsk::Place(AnchorSide::Part(1.0 - part, base))
             }
             AnchorAsk::Size(Some(length)) if !self.is_mirror => AnchorAsk::Size(Some(match length {
@@ -79,7 +80,7 @@ impl Turn {
             })),
             same => same,
         };
-        AnchorFunction { ask, ..function.with_fallback(|fallback| self.length(fallback)) }
+        AnchorFunction { ask, ..function.with_fallback(|fallback| self.length(fallback, axis)) }
     }
 }
 
@@ -125,18 +126,19 @@ impl ComputedStyle {
         let (inset, margin) = (self.inset.clone(), self.margin.clone());
         for side in 0..4 {
             let to = turn.sides[usize::from(side)];
-            *self.inset.side(to) = turn.size(inset.get(side));
-            *self.margin.side(to) = turn.size(margin.get(side));
+            let axis = usize::from(side % 2 == 0);
+            *self.inset.side(to) = turn.size(inset.get(side), axis);
+            *self.margin.side(to) = turn.size(margin.get(side), axis);
         }
-        for size in [
-            &mut self.width,
-            &mut self.height,
-            &mut self.min_width,
-            &mut self.min_height,
-            &mut self.max_width,
-            &mut self.max_height,
+        for (size, axis) in [
+            (&mut self.width, 0),
+            (&mut self.height, 1),
+            (&mut self.min_width, 0),
+            (&mut self.min_height, 1),
+            (&mut self.max_width, 0),
+            (&mut self.max_height, 1),
         ] {
-            *size = turn.size(size);
+            *size = turn.size(size, axis);
         }
         let flex = &mut self.flex;
         if turn.is_mirror {

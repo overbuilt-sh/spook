@@ -161,7 +161,8 @@ fn scrolling_moves_boxes_to_where_they_fit() {
     );
     assert_eq!(page.evaluate("scrollTo(0, 200); at()").unwrap(), "15,90");
     assert_eq!(page.evaluate("scrollTo(0, 295); at()").unwrap(), "15,25");
-    // It stays there as long as that is all right.
+    // It stays there once that was seen, as long as it fits.
+    color(&mut page, 0, 0);
     assert_eq!(page.evaluate("scrollTo(0, 260); at()").unwrap(), "15,60");
     assert_eq!(page.evaluate("scrollTo(0, 115); at()").unwrap(), "15,175");
     assert_eq!(color(&mut page, 20, 180), [0, 255, 0, 255]);

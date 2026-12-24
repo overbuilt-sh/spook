@@ -202,6 +202,18 @@ pub fn specified(name: &str, text: &str) -> Option<String> {
     Some(first + &parts.join(", "))
 }
 
+/// What `position-try` says about the order, or about what to try.
+pub fn part(value: &str, at: usize) -> &str {
+    let (first, rest) = value.split_once(' ').unwrap_or((value, ""));
+    let has_order = ORDERS.iter().any(|(word, _)| *word == first);
+    match (has_order, at) {
+        (true, 0) => first,
+        (true, _) => rest,
+        (false, 0) => "normal",
+        (false, _) => value,
+    }
+}
+
 /// The name in front of the block of `@position-try`.
 pub fn rule_name(mut prelude: Cursor) -> Option<Rc<str>> {
     prelude.trim();
@@ -229,7 +241,8 @@ pub fn is_allowed(property: Longhand) -> bool {
 
 /// The same for the name of a property.
 pub fn is_allowed_name(name: &str) -> bool {
-    super::property::longhands(name).is_some_and(|all| all.into_iter().all(is_allowed))
+    super::property::longhands(&super::property::physical(name))
+        .is_some_and(|all| all.into_iter().all(is_allowed))
 }
 
 #[cfg(test)]

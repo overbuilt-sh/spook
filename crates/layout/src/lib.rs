@@ -32,7 +32,7 @@ mod shapes;
 mod table;
 mod turn;
 
-pub use anchors::{Remembered, Scrolls, has_room};
+pub use anchors::{Known, Remembered, Scrolls, has_room};
 pub use bidi::{is_mixed, letter_levels, visual_order};
 pub use controls::{ControlText, control_text, shown_offset, value_offset};
 pub use fragment::{

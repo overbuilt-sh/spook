@@ -5,8 +5,8 @@
 //! refer to are collected, and the waiting ones follow in the order of the
 //! document. When one of those is an anchor itself, all after it wait for
 //! another round. Everything here is as it is on the page, whatever the writing
-//! mode, and as if nothing was scrolled: those who draw move a box along with
-//! its anchor.
+//! mode. While something scrolls, boxes are laid out as if that had not begun:
+//! those who draw move them along with their anchors.
 
 use crate::block::Layout;
 use crate::boxes::BoxNode;
@@ -76,8 +76,27 @@ pub type Remembered = HashMap<(NodeId, bool), Known>;
 #[derive(Clone, Default)]
 pub struct Known {
     moved: Vec<(NodeId, [f32; 2])>,
-    /// Which of its options it uses, and its style when it chose that.
-    choice: Option<(Rc<ComputedStyle>, usize)>,
+    chosen: Option<Choice>,
+    /// The last one that the user could see, and how far the anchors had
+    /// scrolled for that. Layouts in between do not count.
+    shown: Option<(Choice, Vec<(NodeId, [f32; 2])>)>,
+}
+
+/// The style of a box, and which of the options in that it uses.
+type Choice = (Rc<ComputedStyle>, usize);
+
+impl Known {
+    /// Notes that the user sees the box now.
+    pub fn show(&mut self) {
+        if let Some(chosen) = &self.chosen {
+            self.shown = Some((chosen.clone(), self.moved.clone()));
+        }
+    }
+
+    /// Whether the user has not seen the box where it is now.
+    pub fn is_new(&self) -> bool {
+        self.chosen.as_ref().map(|(_, index)| index) != self.shown.as_ref().map(|((_, index), _)| index)
+    }
 }
 
 /// How far everything is scrolled.
@@ -85,6 +104,9 @@ pub struct Known {
 pub struct Scrolls<'a> {
     pub page: [f32; 2],
     pub offset: &'a dyn Fn(NodeId) -> [f32; 2],
+    /// Whether nothing is scrolling. Boxes only move along with their anchors
+    /// for as long as that goes on, and are laid out from there afterwards.
+    pub is_at_rest: bool,
     pub remembered: &'a RefCell<Remembered>,
 }
 
@@ -223,6 +245,11 @@ impl Anchor {
 }
 
 impl Anchors {
+    /// Whether boxes are being placed next to others.
+    pub fn is_known(&self) -> bool {
+        self.is_ready.get()
+    }
+
     /// Notes that a box has no place yet.
     pub fn wait(&self) {
         self.is_ready.set(false);
@@ -327,13 +354,15 @@ impl Anchors {
     fn moved(&self, anchor: &Anchor, asking: &Asking, outside: usize) -> [f32; 2] {
         let (Some(scrolls), Some(key)) = (asking.scrolls, asking.key) else { return [0.0; 2] };
         let find = |known: &Remembered| {
-            let (_, moved) = known.get(&key)?.moved.iter().find(|(node, _)| *node == anchor.node)?;
-            Some(*moved)
+            let known = known.get(&key)?;
+            let moved = known.shown.as_ref().map_or(&known.moved, |(_, moved)| moved);
+            moved.iter().find(|(node, _)| *node == anchor.node).map(|(_, moved)| *moved)
         };
         if let Some(moved) = find(&self.remembered.borrow()) {
             return moved;
         }
-        let known = if asking.is_fresh { None } else { find(&scrolls.remembered.borrow()) };
+        let is_fresh = asking.is_fresh || scrolls.is_at_rest;
+        let known = if is_fresh { None } else { find(&scrolls.remembered.borrow()) };
         let moved = known.unwrap_or_else(|| self.moved_now(anchor, asking, outside));
         self.remembered.borrow_mut().entry(key).or_default().moved.push((anchor.node, moved));
         moved
@@ -519,7 +548,7 @@ impl Layout<'_> {
             (0..=tries.len()).filter_map(|index| option(base, index, around)).take(MAX_OPTIONS).collect();
         let known = self.scrolls.zip(key).and_then(|(scrolls, key)| {
             let remembered = scrolls.remembered.borrow();
-            let (style, index) = remembered.get(&key)?.choice.as_ref()?;
+            let ((style, index), _) = remembered.get(&key)?.shown.as_ref()?;
             style.has_same_place(base).then_some(*index).filter(|index| *index < options.len())
         });
         let first = known.unwrap_or(0);
@@ -565,7 +594,10 @@ impl Layout<'_> {
         }
         if let Some(key) = key.filter(|_| self.scrolls.is_some()) {
             let mut remembered = self.anchors.remembered.borrow_mut();
-            remembered.entry(key).or_default().choice = Some((base.clone(), choice));
+            let known = remembered.entry(key).or_default();
+            known.chosen = Some((base.clone(), choice));
+            let before = self.scrolls.map(|scrolls| scrolls.remembered.borrow());
+            known.shown = before.and_then(|before| before.get(&key)?.shown.clone());
         }
         Some(best)
     }

@@ -343,6 +343,7 @@ fn offset_parent(cx: &Cx, node: NodeId) -> Option<NodeId> {
             return is_foreign(*n);
         }
         style(cx, *n, "position") != "static"
+            || cx.view_of(*n).holds_absolute(*n)
             || is(*n, &["body"])
             || is_foreign(*n)
             || (is_static && is(*n, &["td", "th", "table"]))

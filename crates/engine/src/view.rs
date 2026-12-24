@@ -52,8 +52,8 @@ use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Shift, Surface, surface};
 use spook_layout::{
-    Boxes, FlowPicture, FragmentContent, Input as LayoutInput, LayoutTree, Pending, Picture, Remembered,
-    Scrolls, Sources, layout, layout_again,
+    Boxes, FlowPicture, FragmentContent, Input as LayoutInput, Known, LayoutTree, Pending, Picture,
+    Remembered, Scrolls, Sources, layout, layout_again,
 };
 use spook_media::Sound;
 use spook_net::policies::{Cause, Policies};
@@ -142,9 +142,8 @@ pub struct View {
     offsets: RefCell<Offsets>,
     /// How far anchors had scrolled when the boxes next to them first showed.
     remembered: RefCell<Remembered>,
-    /// How far the boxes had moved that may go somewhere else, when that was
-    /// last looked at.
-    in_rooms: RefCell<Vec<[f32; 2]>>,
+    /// The state of scrolling in which boxes next to others were last looked at.
+    looked: Cell<(u64, bool)>,
     /// Counts all scrolling, and changes of what is searched.
     scrolls: Cell<u64>,
     search: RefCell<Option<Search>>,
@@ -350,7 +349,7 @@ impl View {
             scroll: Cell::default(),
             offsets: RefCell::default(),
             remembered: RefCell::default(),
-            in_rooms: RefCell::default(),
+            looked: Cell::default(),
             scrolls: Cell::default(),
             search: RefCell::default(),
             selection: RefCell::default(),
@@ -991,9 +990,14 @@ impl View {
         let images = self.images.borrow().generation;
         let mut pending = self.pending.borrow_mut();
         pending.pictures = self.seen_images.get() != images;
-        if let Some(laid) = &*self.laid.borrow() {
-            let (moved, has_none) = laid.movers.in_rooms(self.scroll.get(), &mut self.offsets.borrow_mut());
-            pending.moves |= self.in_rooms.replace(moved.clone()) != moved && has_none;
+        if let Some(laid) = &*self.laid.borrow()
+            && laid.movers.has_placed()
+            && self.looked.replace(self.scroll_state()) != self.scroll_state()
+        {
+            let [has_moved, has_none] =
+                laid.movers.have_moved(self.scroll.get(), &mut self.offsets.borrow_mut());
+            let is_new = || self.remembered.borrow().values().any(Known::is_new);
+            pending.moves |= has_none || self.is_at_rest() && (has_moved || is_new());
         }
         if let Some(laid) = &*self.laid.borrow()
             && !pending.pictures
@@ -1022,7 +1026,12 @@ impl View {
                 })
             };
             let offset = |node| self.offsets.borrow().get(&node).copied().unwrap_or_default();
-            let scrolls = Scrolls { page: self.scroll.get(), offset: &offset, remembered: &self.remembered };
+            let scrolls = Scrolls {
+                page: self.scroll.get(),
+                offset: &offset,
+                is_at_rest: self.is_at_rest(),
+                remembered: &self.remembered,
+            };
             let input = LayoutInput {
                 document,
                 root: self.root,
@@ -1071,8 +1080,7 @@ impl View {
             }
         }
         laid.movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
-        let (moved, _) = laid.movers.in_rooms(self.scroll.get(), &mut self.offsets.borrow_mut());
-        self.in_rooms.replace(moved);
+        self.looked.set(self.scroll_state());
         let laid = Rc::new(laid);
         *self.laid.borrow_mut() = Some(laid.clone());
         laid
@@ -1117,6 +1125,7 @@ impl View {
     /// The boxes and how to draw them.
     pub fn frame(&self) -> Rc<Frame> {
         let laid = self.lay_out(true);
+        self.remembered.borrow_mut().values_mut().for_each(Known::show);
         let (focused, animated) = {
             let document = self.document.borrow();
             (document.interaction().focused, document.animation_version())
@@ -1751,6 +1760,11 @@ impl View {
             next = mover.around.mover;
         }
         Some((own, seen, scroller.range, self.offset(Some(node)), self.style_of(node)?))
+    }
+
+    /// Changes when something scrolls or stops.
+    fn scroll_state(&self) -> (u64, bool) {
+        (self.scrolls.get(), self.is_at_rest())
     }
 
     fn is_at_rest(&self) -> bool {
@@ -2893,6 +2907,10 @@ impl Embedder for View {
     fn take_scrolled(&self) -> [Vec<Option<NodeId>>; 2] {
         let [scrolled, resting] = &mut *self.scrolled.borrow_mut();
         let ended = if self.is_at_rest() { std::mem::take(resting) } else { Vec::new() };
+        if !ended.is_empty() && self.laid.borrow().as_ref().is_some_and(|laid| laid.movers.has_placed()) {
+            // Boxes next to others may look different now.
+            self.scrolls.set(self.scrolls.get() + 1);
+        }
         [std::mem::take(scrolled), ended]
     }
 
@@ -2962,6 +2980,18 @@ impl Embedder for View {
 
     fn settle_styles(&self) {
         self.update_styles();
+    }
+
+    fn settle_places(&self) {
+        if !self.remembered.borrow().is_empty() {
+            self.laid();
+            self.remembered.borrow_mut().values_mut().for_each(Known::show);
+        }
+        self.children().iter().for_each(|child| child.settle_places());
+    }
+
+    fn holds_absolute(&self, node: NodeId) -> bool {
+        self.style_of(node).is_some_and(|style| style.contains_absolute())
     }
 
     fn animations(&self) -> Option<&RefCell<Animations>> {

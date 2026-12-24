@@ -729,7 +729,7 @@ fn is_logical(name: &str, value: &[Token]) -> bool {
 
 /// Maps flow-relative names to physical ones, for text that runs from left to
 /// right in lines from top to bottom.
-fn physical(name: &str) -> Cow<'_, str> {
+pub(super) fn physical(name: &str) -> Cow<'_, str> {
     let corner = match name {
         "border-start-start-radius" => "border-top-left-radius",
         "border-start-end-radius" => "border-top-right-radius",

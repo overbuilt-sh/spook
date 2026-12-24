@@ -192,6 +192,22 @@ impl Default for Reach {
     }
 }
 
+/// Where the blocks in a box end that it scrolls to, before anything moves them.
+fn flow_end(fragment: &Fragment) -> f32 {
+    let (width, style) = (fragment.rect.width, &fragment.style);
+    let end = |child: &Fragment| {
+        let [moved, _] = relative_offset(&child.style, width, None, style.rtl);
+        let margin =
+            if child.is_box() { child.style.margin.right.resolve(width).unwrap_or(0.0) } else { 0.0 };
+        child.rect.x + child.rect.width + margin - moved
+    };
+    let in_flow = |child: &&Fragment| {
+        !child.style.position.leaves_flow() && !matches!(child.content, FragmentContent::OutOfFlow(_))
+    };
+    let last = fragment.children.iter().filter(in_flow).map(end).fold(0.0, f32::max);
+    last + style.padding.right.resolve(width)
+}
+
 /// How far down the page anything in a fragment goes, whose parent is at `x`,
 /// `y`.
 pub fn end(fragment: &Fragment, x: f32, y: f32, mut around: Reach) -> f32 {
@@ -303,7 +319,10 @@ impl Layout<'_> {
         if fragment.is_box() && fragment.style.contains_absolute() {
             let area = whole.unwrap_or_else(|| padding_box(fragment).translate(x, y));
             let end = fragment.scrolling.as_ref().map_or([0.0; 2], |scrolling| scrolling.end);
-            let reach = [rect.x + end[0], rect.y + end[1]];
+            let mut reach = [rect.x + end[0], rect.y + end[1]];
+            if self.anchors.is_known() && fragment.scrolling.is_some() {
+                reach[0] = reach[0].max(rect.x + flow_end(fragment));
+            }
             around.contain((area, reach), fragment, fragment.style.writing == around.writing);
         }
         let mut corner = [rect.x, rect.y];

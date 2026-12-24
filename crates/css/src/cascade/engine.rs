@@ -721,16 +721,22 @@ impl StyleEngine {
             if document.has_shadow_roots() {
                 note_depths(&mut base, matched);
             }
-            if base.position.leaves_flow()
-                && let Some(anchor) = &base.anchor
-                && let Some(tries) = &anchor.tries
-                && tries.iter().any(|entry| matches!(entry, Try::Turned(Some(_), _)))
-            {
+            let options = |base: &ComputedStyle, overlay: Option<&Overlay>| {
+                let anchor = base.anchor.as_ref().filter(|_| base.position.leaves_flow())?;
+                let tries = anchor.tries.as_ref()?;
+                if !tries.iter().any(|entry| matches!(entry, Try::Turned(Some(_), _))) {
+                    return None;
+                }
                 let option = |entry: &Try| {
                     let Try::Turned(Some(name), _) = entry else { return None };
                     let (more, tree) = self.position_try(context, id, name, anchor.depths.tries)?;
-                    let all: Vec<&Declaration> = declarations.iter().copied().chain(more).collect();
-                    let mut option = style(&all, None);
+                    // What is important wins, and so do animations.
+                    let gives_way = |d: &&Declaration| {
+                        !declarations.iter().any(|own| own.important && own.property == d.property)
+                    };
+                    let all: Vec<&Declaration> =
+                        declarations.iter().copied().chain(more.iter().filter(gives_way)).collect();
+                    let mut option = style(&all, overlay);
                     if document.has_shadow_roots() {
                         note_depths(&mut option, matched);
                         let is_anchor = |d: &Declaration| d.property == Longhand::Anchor(AnchorPart::Default);
@@ -746,10 +752,16 @@ impl StyleEngine {
                     }
                     Some(Rc::new(option))
                 };
-                let options = tries.iter().map(option).collect();
-                Rc::make_mut(base.anchor.get_or_insert_default()).options = Some(options);
-            }
+                Some(tries.iter().map(option).collect::<Rc<[_]>>())
+            };
+            let add = |style: &mut ComputedStyle, options: Option<Rc<[_]>>| {
+                if options.is_some() {
+                    Rc::make_mut(style.anchor.get_or_insert_default()).options = options;
+                }
+            };
             if effects.is_empty() {
+                let options = options(&base, None);
+                add(&mut base, options);
                 return (base, None);
             }
             let overlay = Overlay::new(effects, &base, &declarations, &|more| {
@@ -760,9 +772,9 @@ impl StyleEngine {
             if document.has_shadow_roots() {
                 note_depths(&mut style, matched);
             }
-            if let Some(options) = base.anchor.as_ref().and_then(|anchor| anchor.options.clone()) {
-                Rc::make_mut(style.anchor.get_or_insert_default()).options = Some(options);
-            }
+            let options = options(&base, Some(&overlay));
+            add(&mut style, options.clone());
+            add(&mut base, options);
             (style, Some(base))
         };
         let own_effects = effects.map_or(&[][..], |effects| &effects.own);
@@ -906,7 +918,14 @@ fn note_depths(style: &mut ComputedStyle, matched: &[(Key, &Declaration)]) {
 /// The shadow root, or the document, that is this deep in others and has rules
 /// for an element.
 pub fn tree_at(document: &Document, node: NodeId, wanted: u32) -> NodeId {
-    let mut root = document.shadow_root(node).unwrap_or_else(|| document.root_of(node));
+    let own = document.shadow_root(node).filter(|root| depth(document, *root) == wanted);
+    // Rules for what is in a slot come from the tree of that.
+    let slots = std::iter::successors(document.slot_of(node), |slot| document.slot_of(*slot));
+    let mut trees = slots.map(|slot| document.root_of(slot));
+    if let Some(found) = own.or_else(|| trees.find(|root| depth(document, *root) == wanted)) {
+        return found;
+    }
+    let mut root = document.root_of(node);
     while depth(document, root) > wanted
         && let Some(host) = document.host(root)
     {
