@@ -368,9 +368,8 @@ fn has_sane_books(setup: &[u8]) -> Option<bool> {
         let count = match kind {
             // The largest whose power still fits.
             1 if size > 0 => {
-                let fits = |value: &u64| {
-                    value.checked_pow(size).is_some_and(|power| power <= u64::from(entries))
-                };
+                let fits =
+                    |value: &u64| value.checked_pow(size).is_some_and(|power| power <= u64::from(entries));
                 (1..=u64::from(entries)).take_while(fits).count()
             }
             2 => entries as usize * size as usize,
@@ -433,7 +432,8 @@ mod tests {
             {
                 bits.extend((0..length).map(|at| value >> at & 1));
             }
-            let bytes = bits.chunks(8).map(|bits| bits.iter().rev().fold(0, |all, bit| all << 1 | *bit as u8));
+            let bytes =
+                bits.chunks(8).map(|bits| bits.iter().rev().fold(0, |all, bit| all << 1 | *bit as u8));
             [vec![5], b"vorbis".to_vec(), bytes.collect()].concat()
         };
         assert_eq!(has_sane_books(&book(4, 81)), Some(true));

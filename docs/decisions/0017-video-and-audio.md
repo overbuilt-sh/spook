@@ -49,7 +49,7 @@ came too late in 1080p60, even after 40 jumps and on half a processor. Two thing
 
 - **Jumps** decode everything since the last frame that needs no other. That can be 4 seconds of film, and then takes a second.
 - **4K60** needs about 4 times as long as 1080p60, so 26 ms a frame on that Mac. It needs a thread for each column of
-  tiles, which films of that size have at least 4 of, and NEON for the transforms and the loop filter.
+  tiles, of which films of that size can have up to 16, and NEON for the transforms and the loop filter.
 
 - **What it is made of:** no dependencies, build scripts or macros, and the published source is that of its repository. Parts of it
   follow libvpx, but it does not come with its licence, so [we add that](../../crates/media/NOTICE.md).
