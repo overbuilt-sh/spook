@@ -543,64 +543,6 @@ pub const LINK: Interface = html(
     ],
 );
 
-// Media. None of it plays yet.
-
-pub const AUDIO_VIDEO: Interface = interface("HTMLMediaElement").extends("HTMLElement").members(&[
-    Const("NETWORK_EMPTY", 0.0),
-    Const("NETWORK_IDLE", 1.0),
-    Const("NETWORK_LOADING", 2.0),
-    Const("NETWORK_NO_SOURCE", 3.0),
-    Const("HAVE_NOTHING", 0.0),
-    Const("HAVE_METADATA", 1.0),
-    Const("HAVE_CURRENT_DATA", 2.0),
-    Const("HAVE_FUTURE_DATA", 3.0),
-    Const("HAVE_ENOUGH_DATA", 4.0),
-    Get("error", |_| Ok(Value::Null)),
-    Reflect("src", "src", Url),
-    CROSS_ORIGIN,
-    Get("currentSrc", |cx| cx.new_string("")),
-    Get("networkState", |_| Ok(0.0.into())),
-    Get("readyState", |_| Ok(0.0.into())),
-    Reflect("preload", "preload", Enum(&["none", "metadata", "auto"], "metadata", "metadata")),
-    Get("seeking", |_| Ok(Value::FALSE)),
-    Attr("currentTime", |_| Ok(0.0.into()), |_| Ok(Value::Undefined)),
-    Get("duration", |_| Ok(f64::NAN.into())),
-    Get("paused", |_| Ok(Value::TRUE)),
-    Get("ended", |_| Ok(Value::FALSE)),
-    Method("canPlayType", 1, |cx| cx.new_string("")),
-    Method("load", 0, |_| Ok(Value::Undefined)),
-    Member::Async("play", 0, |cx| cx.throw("NotSupportedError", "Media cannot be played")),
-    Method("pause", 0, |_| Ok(Value::Undefined)),
-    Reflect("autoplay", "autoplay", Bool),
-    Reflect("loop", "loop", Bool),
-    Reflect("controls", "controls", Bool),
-    Reflect("defaultMuted", "muted", Bool),
-    Attr("volume", |_| Ok(1.0.into()), |_| Ok(Value::Undefined)),
-    Attr(
-        "muted",
-        |cx| Ok(element::with(cx, |e| e.attr("muted").is_some())?.into()),
-        |_| Ok(Value::Undefined),
-    ),
-    Attr("playbackRate", |_| Ok(1.0.into()), |_| Ok(Value::Undefined)),
-]);
-
-pub const AUDIO: Interface = interface("HTMLAudioElement")
-    .extends("HTMLMediaElement")
-    .constructor(0, custom_elements::construct)
-    .factory("Audio", factories::audio);
-
-pub const VIDEO: Interface = interface("HTMLVideoElement")
-    .extends("HTMLMediaElement")
-    .constructor(0, custom_elements::construct)
-    .members(&[
-        Reflect("width", "width", ULong(0)),
-        Reflect("height", "height", ULong(0)),
-        Get("videoWidth", |_| Ok(0.0.into())),
-        Get("videoHeight", |_| Ok(0.0.into())),
-        Reflect("poster", "poster", Url),
-        Reflect("playsInline", "playsinline", Bool),
-    ]);
-
 pub const SOURCE: Interface = html(
     "HTMLSourceElement",
     &[

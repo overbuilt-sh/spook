@@ -11,7 +11,7 @@ mod shared;
 mod sheet;
 
 pub use adopted::{adopted, set_adopted};
-pub use lists::{MEDIA_LIST, RULE_LIST, SHEET_LIST, sheet_list};
+pub use lists::{Items, MEDIA_LIST, RULE_LIST, SHEET_LIST, sheet_list};
 pub use rule::*;
 pub use shared::ScriptSheet;
 pub use sheet::{SHEET, STYLE_SHEET, is_disabled, of_element, set_disabled};

@@ -13,8 +13,8 @@ use std::rc::Rc;
 
 /// Something whose items are its indexed properties.
 pub struct Items {
-    count: fn(&mut Cx) -> JsResult<usize>,
-    item: fn(&mut Cx, usize) -> JsResult,
+    pub count: fn(&mut Cx) -> JsResult<usize>,
+    pub item: fn(&mut Cx, usize) -> JsResult,
 }
 
 impl HostClass for Items {

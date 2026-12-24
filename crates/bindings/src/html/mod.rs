@@ -21,6 +21,7 @@ pub mod input;
 pub mod loads;
 pub mod location;
 pub mod markup;
+pub mod media;
 pub mod messaging;
 pub mod navigable;
 pub mod navigator;

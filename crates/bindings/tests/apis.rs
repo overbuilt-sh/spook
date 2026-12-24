@@ -292,3 +292,21 @@ fn popovers_and_dialogs() {
          show-modal c dopen true button dclosed done false false true true 1 cancel close closed-open"
     );
 }
+
+#[test]
+fn media_keep_what_is_set() {
+    let source = "const v = document.createElement('video');
+        v.addEventListener('volumechange', () => console.log('volume', v.volume, v.muted));
+        v.textTracks.onaddtrack = e => console.log('track', e.track.label, e.track === v.textTracks[0]);
+        v.volume = 0.5;
+        const track = v.addTextTrack('captions', 'a', 'en');
+        track.mode = 'showing';
+        track.mode = 'other';
+        let error;
+        try { v.volume = 2 } catch (e) { error = e.name }
+        console.log(v.textTracks.length, v.textTracks[1], [...v.textTracks][0].mode, v.buffered.length, error)";
+    assert_eq!(
+        Page::new("", &[]).run(source),
+        "1 undefined showing 0 IndexSizeError\nvolume 0.5 false\ntrack a true"
+    );
+}
