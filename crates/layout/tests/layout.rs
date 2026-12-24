@@ -1223,7 +1223,9 @@ fn boxes_stretch_when_told_to() {
 #[test]
 fn lines_break_between_boxes_only_where_text_wraps() {
     let top = |css: &str, html: &str| {
-        let css = format!("p{{white-space:nowrap}} b,#t{{display:inline-block;width:90px;height:20px}}{css}");
+        let css = format!(
+            "p{{white-space:nowrap}} b,#t{{display:inline-block;vertical-align:top;width:90px;height:20px}}{css}"
+        );
         boxes(&css, &format!("<p>{html}"), "t")[0][1]
     };
     assert_eq!(top("", "<b></b><b></b><i id=t></i>"), 0.0);
@@ -1232,6 +1234,28 @@ fn lines_break_between_boxes_only_where_text_wraps() {
     assert_eq!(top("p{white-space:normal} u{white-space:nowrap}", "<b></b><u><b></b></u><i id=t></i>"), 20.0);
     assert_eq!(top("p{white-space:normal} u{white-space:nowrap}", "<b></b><u><b></b><i id=t></i></u>"), 20.0);
     assert_eq!(top("u{white-space:normal}", "<b></b><u><b></b></u><i id=t></i>"), 0.0);
+}
+
+#[test]
+fn pictures_fill_the_box_that_a_row_gives_them() {
+    fn pictures(fragment: &Fragment, out: &mut Vec<[f32; 2]>) {
+        if let FragmentContent::Replaced { area, .. } = &fragment.content {
+            out.push([area.width, area.height]);
+        }
+        fragment.children.iter().for_each(|child| pictures(child, out));
+    }
+    let areas = |css: &str| {
+        let (_, tree) = run(css, "<div><svg viewBox='0 0 2 1'></svg></div>");
+        let mut out = Vec::new();
+        pictures(tree.root.as_ref().unwrap(), &mut out);
+        out
+    };
+    assert_eq!(areas("div{display:flex;height:30px} svg{width:40px}"), [[40.0, 30.0]]);
+    assert_eq!(areas("div{display:grid;grid:30px/40px} svg{place-self:stretch}"), [[40.0, 30.0]]);
+    // Boxes around a row are as wide as the picture gets.
+    let html = "<section id=t><div><svg viewBox='0 0 2 1'></svg></div></section>";
+    let css = "section{float:left} div{display:flex;height:30px}";
+    assert_eq!(boxes(css, html, "t")[0][2], 60.0);
 }
 
 #[test]

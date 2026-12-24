@@ -168,6 +168,8 @@ pub fn height_matters(node: &BoxNode) -> bool {
             || [&style.height, &style.min_height, &style.max_height].iter().any(|size| size.has_percentage())
     };
     match &node.content {
+        // Pictures fill their box.
+        _ if node.replaced.is_some() => true,
         _ if node.is_centered || !node.style.flex.align_content.is_normal() => true,
         BoxContent::Inlines(items) => {
             items.iter().any(|item| matches!(item, InlineItem::Atomic(node) | InlineItem::Float(node) if is_relative(&node.style)))
@@ -494,6 +496,19 @@ impl Layout<'_> {
         laid
     }
 
+    /// The width of a picture, with its margins, whose height fills a row.
+    fn filling(&self, node: &BoxNode, height: f32) -> Option<f32> {
+        let style = &node.style;
+        let inset = inset(style, 0.0);
+        let proportion = Proportion::new(style, node.replaced.as_ref(), &inset)?;
+        let limit = |size: &Size| content_size(size, Some(height), inset.top + inset.bottom, style);
+        let height = stretched(style, 0.0, height, &inset)
+            .min(limit(&style.max_height).unwrap_or(f32::INFINITY))
+            .max(limit(&style.min_height).unwrap_or(0.0));
+        (style.width == Size::Auto)
+            .then(|| self.outer_width(node, Intrinsic::Min, |_| proportion.across(height)))
+    }
+
     /// What an item adds to the natural width of a row.
     pub fn flex_contribution(&self, node: &BoxNode, container: &ComputedStyle, intrinsic: Intrinsic) -> f32 {
         let flex = &node.style.flex;
@@ -502,7 +517,14 @@ impl Layout<'_> {
         let fills = container.flex.wrap == FlexWrap::NoWrap
             && matches!(align, Align::Stretch | Align::Normal)
             && ![&margin.top, &margin.bottom].contains(&&Size::Auto);
-        let own = self.contribution(node, intrinsic, fills);
+        let own = match self.basis.get().filter(|_| fills) {
+            // A picture as high as the row says how wide it is with that.
+            Some(height) if node.replaced.is_some() && node.style.height == Size::Auto => {
+                self.relied.set(true);
+                self.filling(node, height).unwrap_or_else(|| self.contribution(node, intrinsic, fills))
+            }
+            _ => self.contribution(node, intrinsic, fills),
+        };
         let Some(Size::Fixed(LengthPercentage::Px(_))) = Some(&flex.basis) else { return own };
         let basis = self.outer_width(node, intrinsic, |inset| {
             content_size(&flex.basis, None, inset, &node.style).unwrap_or(0.0)
