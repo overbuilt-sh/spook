@@ -40,7 +40,7 @@ pub mod transform;
 pub mod typed;
 pub mod writing;
 
-pub use color::Color;
+pub use color::{Color, is_system_color};
 pub use inline::VerticalAlign;
 pub use language::Language;
 pub(crate) use property::number;

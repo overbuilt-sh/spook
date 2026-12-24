@@ -888,6 +888,191 @@ pub fn parse_transform_list(text: &str) -> Option<Vec<TransformExpr>> {
     Some(list)
 }
 
+/// One channel as written in a color function.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ColorChannel {
+    Number(f64),
+    Percent(f64),
+    Angle(f64, String),
+    None,
+}
+
+/// A color function as CSSColorValue.parse reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ColorExpr {
+    Rgb { r: ColorChannel, g: ColorChannel, b: ColorChannel, alpha: ColorChannel },
+    Hsl { h: ColorChannel, s: ColorChannel, l: ColorChannel, alpha: ColorChannel },
+    Hwb { h: ColorChannel, w: ColorChannel, b: ColorChannel, alpha: ColorChannel },
+    Lab { l: ColorChannel, a: ColorChannel, b: ColorChannel, alpha: ColorChannel },
+    Lch { l: ColorChannel, c: ColorChannel, h: ColorChannel, alpha: ColorChannel },
+    OkLab { l: ColorChannel, a: ColorChannel, b: ColorChannel, alpha: ColorChannel },
+    OkLch { l: ColorChannel, c: ColorChannel, h: ColorChannel, alpha: ColorChannel },
+    Keyword(String),
+}
+
+fn color_part(cursor: &mut Cursor) -> Option<ColorChannel> {
+    cursor.skip_whitespace();
+    let token = cursor.peek()?.clone();
+    let part = match token {
+        Token::Ident(word) if word.eq_ignore_ascii_case("none") => {
+            cursor.next();
+            ColorChannel::None
+        }
+        Token::Number(n) => {
+            cursor.next();
+            ColorChannel::Number(f64::from(n))
+        }
+        Token::Percentage(n) => {
+            cursor.next();
+            ColorChannel::Percent(f64::from(n))
+        }
+        Token::Dimension(n, unit) => {
+            let unit = unit.to_ascii_lowercase();
+            if !matches!(unit.as_str(), "deg" | "grad" | "rad" | "turn") {
+                return None;
+            }
+            cursor.next();
+            ColorChannel::Angle(f64::from(n), unit)
+        }
+        _ => return None,
+    };
+    Some(part)
+}
+
+fn color_parts(mut body: Cursor) -> Option<Vec<ColorChannel>> {
+    body.trim();
+    if body.is_empty() {
+        return None;
+    }
+    let comma_parts = body.split_commas();
+    if comma_parts.len() > 1 {
+        let mut parts = Vec::new();
+        for mut part in comma_parts {
+            part.trim();
+            parts.push(color_part(&mut part)?);
+            part.trim();
+            if !part.is_empty() {
+                return None;
+            }
+        }
+        return (parts.len() == 3 || parts.len() == 4).then_some(parts);
+    }
+    let mut parts = Vec::new();
+    let mut cursor = body;
+    loop {
+        cursor.skip_whitespace();
+        if cursor.is_empty() {
+            break;
+        }
+        if parts.len() == 3 {
+            if cursor.peek() != Some(&Token::Delim('/')) {
+                return None;
+            }
+            cursor.next();
+            parts.push(color_part(&mut cursor)?);
+            cursor.skip_whitespace();
+            if !cursor.is_empty() {
+                return None;
+            }
+            break;
+        }
+        parts.push(color_part(&mut cursor)?);
+        if parts.len() > 4 {
+            return None;
+        }
+    }
+    (parts.len() == 3 || parts.len() == 4).then_some(parts)
+}
+
+fn color_alpha(part: ColorChannel) -> ColorChannel {
+    match part {
+        ColorChannel::Number(n) => ColorChannel::Percent(n * 100.0),
+        ColorChannel::Percent(p) => ColorChannel::Percent(p),
+        ColorChannel::None => ColorChannel::None,
+        ColorChannel::Angle(_, _) => ColorChannel::Angle(0.0, "deg".to_owned()),
+    }
+}
+
+fn hue(part: ColorChannel) -> ColorChannel {
+    match part {
+        ColorChannel::Number(n) => ColorChannel::Angle(n, "deg".to_owned()),
+        other => other,
+    }
+}
+
+/// Reads text as a single CSS color for CSSColorValue.parse.
+pub fn parse_color(text: &str) -> Option<ColorExpr> {
+    use crate::values::{Color, is_system_color};
+    let tokens = tokenize(text.trim());
+    let mut cursor = Cursor::new(&tokens);
+    cursor.trim();
+    let token = cursor.peek()?.clone();
+    match token {
+        Token::Ident(name) => {
+            if is_system_color(&name) {
+                cursor.next();
+                cursor.trim();
+                return cursor.is_empty().then(|| ColorExpr::Keyword(name.to_ascii_lowercase()));
+            }
+            let color = Color::from_css(text)?;
+            cursor.next();
+            cursor.trim();
+            if !cursor.is_empty() {
+                return None;
+            }
+            Some(ColorExpr::Rgb {
+                r: ColorChannel::Number(f64::from(color.r)),
+                g: ColorChannel::Number(f64::from(color.g)),
+                b: ColorChannel::Number(f64::from(color.b)),
+                alpha: ColorChannel::Percent(f64::from(color.a) / 255.0 * 100.0),
+            })
+        }
+        Token::Hash(_) => {
+            let color = Color::from_css(text)?;
+            cursor.next();
+            cursor.trim();
+            if !cursor.is_empty() {
+                return None;
+            }
+            Some(ColorExpr::Rgb {
+                r: ColorChannel::Number(f64::from(color.r)),
+                g: ColorChannel::Number(f64::from(color.g)),
+                b: ColorChannel::Number(f64::from(color.b)),
+                alpha: ColorChannel::Percent(f64::from(color.a) / 255.0 * 100.0),
+            })
+        }
+        Token::Function(name) => {
+            cursor.next();
+            let body = cursor.block(&Token::CloseParen);
+            cursor.trim();
+            if !cursor.is_empty() {
+                return None;
+            }
+            let parts = color_parts(body)?;
+            let alpha = match parts.get(3).cloned() {
+                Some(part) => color_alpha(part),
+                None => ColorChannel::Percent(100.0),
+            };
+            let channel = |index: usize| parts.get(index).cloned();
+            match name.to_ascii_lowercase().as_str() {
+                "rgb" | "rgba" => {
+                    Some(ColorExpr::Rgb { r: channel(0)?, g: channel(1)?, b: channel(2)?, alpha })
+                }
+                "hsl" | "hsla" => {
+                    Some(ColorExpr::Hsl { h: hue(channel(0)?), s: channel(1)?, l: channel(2)?, alpha })
+                }
+                "hwb" => Some(ColorExpr::Hwb { h: hue(channel(0)?), w: channel(1)?, b: channel(2)?, alpha }),
+                "lab" => Some(ColorExpr::Lab { l: channel(0)?, a: channel(1)?, b: channel(2)?, alpha }),
+                "lch" => Some(ColorExpr::Lch { l: channel(0)?, c: channel(1)?, h: channel(2)?, alpha }),
+                "oklab" => Some(ColorExpr::OkLab { l: channel(0)?, a: channel(1)?, b: channel(2)?, alpha }),
+                "oklch" => Some(ColorExpr::OkLch { l: channel(0)?, c: channel(1)?, h: channel(2)?, alpha }),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Splits a property value at top-level commas, trimmed.
 pub fn split_value_list(text: &str) -> Vec<String> {
     let tokens = tokenize(text);
@@ -1019,6 +1204,15 @@ mod tests {
         assert_eq!(convert(1.0, "turn", "deg"), Some(360.0));
         assert_eq!(convert(1.0, "em", "px"), None);
         assert_eq!(convert(1.0, "em", "em"), Some(1.0));
+    }
+
+    #[test]
+    fn parses_colors() {
+        assert!(matches!(parse_color("rgb(255, 0, 0)"), Some(ColorExpr::Rgb { .. })));
+        assert!(matches!(parse_color("hsl(195, 100%, 50%)"), Some(ColorExpr::Hsl { .. })));
+        assert!(matches!(parse_color("hwb(200 31% 38% / 0.5)"), Some(ColorExpr::Hwb { .. })));
+        assert_eq!(parse_color("GrayText"), Some(ColorExpr::Keyword("graytext".to_owned())));
+        assert_eq!(parse_color("initial"), None);
     }
 
     #[test]
