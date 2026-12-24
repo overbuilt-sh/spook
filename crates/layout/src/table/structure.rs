@@ -15,6 +15,7 @@ use std::rc::Rc;
 /// Further columns are piled up in the last one.
 const MAX_COLUMNS: usize = 10_000;
 
+#[derive(Clone)]
 pub struct Table {
     /// Sections and rows have no content of their own: their cells are in `cells`.
     pub sections: Vec<(Rc<BoxNode>, Range<usize>)>,
@@ -34,6 +35,7 @@ pub struct Table {
     pub tracks: OnceCell<Vec<Track>>,
 }
 
+#[derive(Clone)]
 pub struct Cell {
     pub node: Rc<BoxNode>,
     pub row: usize,
@@ -53,6 +55,7 @@ pub struct Column {
 }
 
 /// A table with its captions, which are as wide as the table.
+#[derive(Clone)]
 pub struct Captioned {
     pub table: BoxNode,
     pub top: Vec<Rc<BoxNode>>,

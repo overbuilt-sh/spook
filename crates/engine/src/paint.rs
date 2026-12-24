@@ -573,13 +573,16 @@ impl<'a> Painter<'a, '_> {
             Position::Absolute => around.absolute,
             Position::Fixed => around.fixed,
             Position::Sticky => {
-                if let Some(sticky) = self.movers.sticky(fragment) {
+                if let Some(sticky) = self.movers.single(fragment) {
                     around.flow = Some(self.shift(fragment, Part::Stuck, around.flow, sticky));
                 }
                 return;
             }
             _ => return,
         };
+        if let Some(mover) = self.movers.single(fragment) {
+            around.flow = Some(self.shift(fragment, Part::Stuck, around.flow, mover));
+        }
         // What is transformed takes its clip along.
         if fragment.style.is_transformed() {
             return;
@@ -649,16 +652,35 @@ impl<'a> Painter<'a, '_> {
         self.space = Some(self.hits.spaces.len() as u32 - 1);
     }
 
+    /// The link around what moves a box to its anchor, if something does.
+    fn outside(&self, placed: &Placed<'a>) -> Option<u32> {
+        let flow = placed.around.flow;
+        let Some(own) = self.movers.single(placed.fragment) else { return flow };
+        let mut next = flow;
+        while let Some(link) = next.map(|index| &self.hits.links[index as usize]) {
+            if matches!(link.kind, LinkKind::Shift(mover, _) if mover == own) {
+                return link.parent;
+            }
+            next = link.parent;
+        }
+        flow
+    }
+
     /// `pieces` has all the parts of the same box, if it is in several lines.
     fn stacking_context(&mut self, placed: Placed<'a>, pieces: &[Placed<'a>]) {
         let style = &placed.fragment.style;
-        self.use_link(placed.around.flow);
+        let is_pinned = style.position == Position::Fixed && !placed.around.holds_fixed;
+        let outer = if is_pinned { self.outside(&placed) } else { placed.around.flow };
+        self.use_link(outer);
+        let pushed = self.pushed.len();
         let start = self.list.items.len();
         let space = self.space;
         let mut backdrop = None;
-        if style.position == Position::Fixed && !placed.around.holds_fixed {
-            self.enter(SpaceKind::Fixed, placed.around.flow);
+        if is_pinned {
+            self.enter(SpaceKind::Fixed, outer);
             self.list.items.push(DisplayItem::PushFixed);
+            // That undoes all that is around it.
+            self.use_link(placed.around.flow);
         }
         // This one is part of the group around it.
         if style.blend_mode != BlendMode::Normal {
@@ -688,6 +710,8 @@ impl<'a> Painter<'a, '_> {
                 self.list.items.truncate(start);
                 self.drawings.retain(|drawing| drawing.items.end <= start);
                 self.space = space;
+                self.pushed.truncate(pushed);
+                self.used = outer;
                 return;
             }
             if matches!(style.position, Position::Absolute | Position::Fixed)
@@ -780,7 +804,8 @@ impl<'a> Painter<'a, '_> {
         self.outlines = outlines;
 
         self.pop_links(self.kept);
-        self.used = placed.around.flow;
+        self.pushed.truncate(pushed);
+        self.used = outer;
         self.kept = kept;
         // Blending only sees what is in the same group.
         let mut isolates = std::mem::replace(&mut self.blends, blends);
