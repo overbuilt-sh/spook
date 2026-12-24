@@ -832,12 +832,14 @@ impl Layout<'_> {
                             return self.outer_intrinsic(node, Intrinsic::Min);
                         }
                         if !auto(&style.width) || style.min_width != Size::Auto {
-                            return self.outer_width(node, Intrinsic::Min, |inset| match auto(&style.width) {
-                                false => content_size(&style.width, None, inset, style)
-                                    .unwrap_or_else(|| self.intrinsic(node, Intrinsic::Min)),
-                                // Percentages of what is not known yet are nothing.
-                                true => {
-                                    content_size(&style.min_width, Some(0.0), inset, style).unwrap_or(0.0)
+                            return self.outer_width(node, Intrinsic::Min, |inset| {
+                                match auto(&style.width) {
+                                    false => content_size(&style.width, None, inset, style)
+                                        .unwrap_or_else(|| self.intrinsic(node, Intrinsic::Min)),
+                                    // Percentages of what is not known yet are nothing.
+                                    true => {
+                                        content_size(&style.min_width, Some(0.0), inset, style).unwrap_or(0.0)
+                                    }
                                 }
                             });
                         }
