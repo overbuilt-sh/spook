@@ -2115,7 +2115,11 @@ impl View {
         let mut rest = value;
         while let Some((before, after)) = rest.split_once("url(\"") {
             let Some((address, after)) = after.split_once("\")") else { break };
-            let whole = if address.starts_with('#') { None } else { loader::resolve(base.as_ref(), address) };
+            let whole = if address.is_empty() || address.starts_with('#') {
+                None
+            } else {
+                loader::resolve(base.as_ref(), address)
+            };
             let whole = whole.map_or_else(|| address.to_owned(), |url| url.to_string());
             out += &format!("{before}url(\"{whole}\")");
             rest = after;

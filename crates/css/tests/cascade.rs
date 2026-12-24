@@ -386,6 +386,18 @@ fn math_functions() {
 }
 
 #[test]
+fn empty_and_fragment_urls_stay_as_written() {
+    let sheet = parse_stylesheet_at("#t{background-image:url(\"\")}", &|address| {
+        (!address.is_empty() && !address.starts_with('#')).then(|| format!("https://example.test/{address}"))
+    });
+    let doc = spook_html::parse("<div id=t>");
+    let style = StyleEngine::new([sheet.into()])
+        .style(&doc, (doc.root(), None), VIEWPORT, &|font, _| font.size / 2.0)[&find(&doc, "t")]
+        .clone();
+    assert_eq!(style.value_text("background-image").as_deref(), Some("url(\"\")"));
+}
+
+#[test]
 fn logical_properties() {
     let px = |n| Size::Fixed(LengthPercentage::Px(n));
     let style = style_of("#t{inset:1px 2px;inset-inline-start:5px;margin-inline:3px 4px}", "<div id=t>");

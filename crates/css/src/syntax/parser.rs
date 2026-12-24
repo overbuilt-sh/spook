@@ -138,7 +138,9 @@ pub fn parse_stylesheet(css: &str) -> Stylesheet {
 /// absolute, or leaves them alone. Those that are only a fragment always mean
 /// the document that uses them.
 pub fn parse_stylesheet_at(css: &str, absolute: &dyn Fn(&str) -> Option<String>) -> Stylesheet {
-    let absolute = |address: &str| if address.starts_with('#') { None } else { absolute(address) };
+    let absolute = |address: &str| {
+        if address.is_empty() || address.starts_with('#') { None } else { absolute(address) }
+    };
     let mut tokens = tokenize(css);
     let mut after_url = false;
     for token in &mut tokens {
