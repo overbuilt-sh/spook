@@ -5,11 +5,13 @@
 use crate::geometry::{Around, invert};
 use crate::laid::{Laid, around};
 use crate::scroll::{Link, Tree};
+use crate::svg_selecting::text_around;
 use crate::view::View;
 use spook_bindings::{Point, Rect, TextPlace, TextStep, TextUnit};
 use spook_css::{Color, ComputedStyle, Display, Float, LineHeight, UserSelect, Viewport, WritingMode};
 use spook_dom::{Document, NodeId};
 use spook_layout::{Fragment, FragmentContent, Origin};
+use spook_svg::Highlights;
 use spook_text::{Fonts, TextShaper};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -37,11 +39,15 @@ pub struct Mark {
 
 /// What is selected in a layout, by the address of the text.
 #[derive(Debug, Default)]
-pub struct Selected(HashMap<*const Fragment, Mark>);
+pub struct Selected {
+    marks: HashMap<*const Fragment, Mark>,
+    /// The same for the text in SVG elements.
+    pub highlights: Highlights,
+}
 
 impl Selected {
     pub fn mark(&self, fragment: &Fragment) -> Option<Mark> {
-        self.0.get(&std::ptr::from_ref(fragment)).copied()
+        self.marks.get(&std::ptr::from_ref(fragment)).copied()
     }
 }
 
@@ -529,6 +535,9 @@ impl View {
         let Viewport { width, height, .. } = self.current_viewport();
         let (x, y) = (x.clamp(0.0, (width - 1.0).max(0.0)), y.clamp(0.0, (height - 1.0).max(0.0)));
         let hit = self.hit(x, y);
+        if let Some(place) = hit.and_then(|node| self.svg_text_place(node, [x, y])) {
+            return Some(place);
+        }
         let laid = self.laid();
         let texts = laid.texts();
         let document = &*self.document.borrow();
@@ -551,6 +560,9 @@ impl View {
     pub fn is_over_text(&self, node: NodeId, point: [f32; 2]) -> bool {
         let laid = self.laid();
         let document = self.document.borrow();
+        if text_around(&document, node).is_some() {
+            return self.allows_selecting(node);
+        }
         let Some(root) = &laid.tree.root else { return false };
         let ancestors = around(&document, node);
         let mut texts = Texts::default();
@@ -767,10 +779,27 @@ impl View {
         let document = &*self.document.borrow();
         let styles = self.styles.borrow();
         let mut colors: HashMap<Option<NodeId>, (Color, Option<Color>)> = HashMap::new();
+        let mut color_of = |element: Option<NodeId>| {
+            *colors.entry(element).or_insert_with(|| {
+                let units = |font: &_, unit| self.fonts.unit(font, unit);
+                let own = element.and_then(|node| styles.selection(document, node, &units));
+                own.map_or((SELECTION, None), |[behind, ink]| (behind, Some(ink)))
+            })
+        };
         visit(document, start, end, &mut |visit| {
             let Visit::Text(node, part) = visit else { return };
             let runs = texts.of_node.get(&node).map_or(&[][..], Vec::as_slice);
             let length = document.text(node).map_or(0, str::len);
+            if let Some(parent) = document.parent(node).filter(|_| text_around(document, node).is_some()) {
+                let is_off = |style: &Rc<ComputedStyle>| style.user_select == UserSelect::None;
+                if !part.is_empty() && !styles.map().get(&parent).is_none_or(is_off) {
+                    let text = document.text(node).unwrap_or("");
+                    let (background, _) = color_of(Some(parent));
+                    let units = units(text, part.start)..units(text, part.end);
+                    selected.highlights.insert(node, (units, background));
+                }
+                return;
+            }
             for run in runs.iter().map(|run| &texts.runs[*run]).filter(|run| run.is_selectable()) {
                 let first = run.origin.at as usize;
                 if run.text.is_empty() || part.end <= first {
@@ -780,11 +809,7 @@ impl View {
                 if shown.is_empty() {
                     continue;
                 }
-                let (background, ink) = *colors.entry(run.element).or_insert_with(|| {
-                    let units = |font: &_, unit| self.fonts.unit(font, unit);
-                    let own = run.element.and_then(|node| styles.selection(document, node, &units));
-                    own.map_or((SELECTION, None), |[behind, ink]| (behind, Some(ink)))
-                });
+                let (background, ink) = color_of(run.element);
                 let ink = ink.filter(|ink| *ink != run.style.color);
                 let [from, to] = run.extent(&self.fonts, shown);
                 let line = match run.style.line_height {
@@ -795,7 +820,7 @@ impl View {
                 // Not so far that it looks as if other lines were selected.
                 let height = run.sides()[1];
                 let beyond = ((line - height) / 2.0).clamp(0.0, height / 2.0);
-                selected.0.insert(run.address, Mark { from, to, beyond, background, ink });
+                selected.marks.insert(run.address, Mark { from, to, beyond, background, ink });
             }
         });
         selected
@@ -815,6 +840,9 @@ impl View {
         let around = |node: NodeId| {
             let style = styles.map().get(&node)?;
             let is_paragraph = document.element(node).is_some_and(|e| e.is_html("p"));
+            if text_around(document, node) == Some(node) {
+                return Some(1);
+            }
             Some(match style.display {
                 Display::None | Display::Contents | Display::Inline => 0,
                 Display::InlineBlock | Display::InlineFlex | Display::InlineGrid => 0,
@@ -825,18 +853,22 @@ impl View {
         };
         visit(document, start, end, &mut |visit| match visit {
             Visit::Text(node, part) => {
-                let Some(runs) = texts.of_node.get(&node) else { return };
-                let run = &texts.runs[runs[0]];
+                let of_svg = || {
+                    let parent = document.parent(node).filter(|_| text_around(document, node).is_some());
+                    styles.map().get(&parent?).filter(|style| style.display != Display::None)
+                };
+                let run = texts.of_node.get(&node).map(|runs| &texts.runs[runs[0]].style);
+                let Some(style) = run.or_else(of_svg) else { return };
                 let whole = document.text(node).unwrap_or("");
                 let (before, rest) = whole.split_at(part.start);
                 let (text, rest) = rest.split_at(part.end - part.start);
                 // Spaces in the middle of text are seen.
                 let starts_inside = before.ends_with(|c: char| !c.is_ascii_whitespace());
                 ends_inside = rest.contains(|c: char| !c.is_ascii_whitespace());
-                if !run.is_selectable() || text.is_empty() {
+                if style.user_select == UserSelect::None || text.is_empty() {
                     return;
                 }
-                let space = run.style.white_space;
+                let space = style.white_space;
                 let mut words = String::with_capacity(text.len());
                 for c in text.chars().filter(|c| *c != '\u{ad}') {
                     let is_space = c.is_ascii_whitespace() && space.collapses_spaces();

@@ -50,6 +50,7 @@ mod site_data;
 mod snaps;
 mod source;
 mod svg_queries;
+mod svg_selecting;
 pub mod timing;
 mod vector;
 mod view;

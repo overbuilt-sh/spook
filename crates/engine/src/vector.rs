@@ -14,7 +14,9 @@ use spook_graphics::{DisplayItem, DisplayList, Rasterizer, surface};
 use spook_layout::{Input, Natural, Picture, Rect, Sources, layout, svg_size};
 use spook_net::Url;
 use spook_svg::smil::{Around, Next, Timeline};
-use spook_svg::{Area, Fragment, Host, IDENTITY, Matrix, Scene, Side, fit, invert, multiply, view_box};
+use spook_svg::{
+    Area, Fragment, Highlights, Host, IDENTITY, Matrix, Scene, Side, fit, invert, multiply, view_box,
+};
 use spook_text::{Fonts, OutlineCommand, TextShaper};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -81,6 +83,7 @@ pub struct Surroundings<'a> {
     pub fonts: &'a Fonts,
     pub pictures: Pictures<'a>,
     pub kind: Kind,
+    pub highlights: Option<Rc<Highlights>>,
 }
 
 /// What kind of document SVG elements are in.
@@ -97,6 +100,10 @@ pub enum Kind {
 impl Host for Surroundings<'_> {
     fn instance(&self, user: NodeId, target: NodeId, parent: &Rc<ComputedStyle>) -> Rc<StyleMap> {
         self.instances.get(self, user, target, parent)
+    }
+
+    fn highlights(&self) -> Option<&Highlights> {
+        self.highlights.as_deref()
     }
 
     fn picture_size(&self, node: NodeId) -> Option<[f32; 2]> {
@@ -417,8 +424,15 @@ impl Vector {
             Picture::Document(address) => outer?(Picture::Document(resolve(address)?.as_str())),
         };
         let kind = if outer.is_some() { Kind::Lent } else { Kind::Picture };
-        let host =
-            Surroundings { document, styles, instances, fonts: &self.fonts, pictures: &pictures, kind };
+        let host = Surroundings {
+            document,
+            styles,
+            instances,
+            fonts: &self.fonts,
+            pictures: &pictures,
+            kind,
+            highlights: None,
+        };
         run(&Scene::new(document, styles.map(), &self.fonts, &host))
     }
 

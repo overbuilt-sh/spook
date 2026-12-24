@@ -1,5 +1,6 @@
 //! Style, geometry and what depends on them.
 
+pub mod caret;
 pub mod css;
 pub mod declaration;
 pub mod fonts;

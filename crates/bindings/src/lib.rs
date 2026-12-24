@@ -324,6 +324,7 @@ const MAIN: &[&Interface] = &[
     &cssom::sheets::KEYFRAME_RULE,
     &cssom::sheets::KEYFRAMES_RULE,
     &cssom::media::MEDIA_QUERY_LIST,
+    &cssom::caret::CARET_POSITION,
     &cssom::geometry::POINT_READ_ONLY,
     &cssom::geometry::POINT,
     &cssom::geometry::RECT_READ_ONLY,

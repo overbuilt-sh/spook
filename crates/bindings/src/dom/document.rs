@@ -510,6 +510,8 @@ pub const DOCUMENT: Interface = interface("Document")
         }),
         Method("elementFromPoint", 2, crate::cssom::view::element_from_point),
         Method("elementsFromPoint", 2, crate::cssom::view::elements_from_point),
+        Method("caretPositionFromPoint", 2, crate::cssom::caret::position_from_point),
+        Method("caretRangeFromPoint", 0, crate::cssom::caret::range_from_point),
         Get("fullscreenElement", |_| Ok(Value::Null)),
         Get("fullscreenEnabled", |_| Ok(Value::FALSE)),
         Handler("onreadystatechange"),

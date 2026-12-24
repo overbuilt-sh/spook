@@ -563,6 +563,11 @@ pub trait Embedder {
         None
     }
 
+    /// The place in the text of a control that is nearest to a point.
+    fn control_text_at(&self, _control: NodeId, _x: f64, _y: f64) -> Option<u32> {
+        None
+    }
+
     /// Whether the user can select text in an element.
     fn can_select(&self, _node: NodeId) -> bool {
         true

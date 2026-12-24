@@ -305,7 +305,7 @@ fn scripts_select_across_shadow_trees() {
     let page = |ends: &str| {
         let mut page = load(
             "<p>one</p><div id=a></div><p id=m>two</p><div id=b><i>unseen</i></div><p>three</p><script>\
-             ra = a.attachShadow({mode: 'open'}); ra.innerHTML = '<p>inner</p>';\
+             ra = a.attachShadow({mode: 'open'}); ra.innerHTML = '<p style=margin:0>inner</p>';\
              rb = b.attachShadow({mode: 'open'}); rb.innerHTML = '<p>other</p>'</script>",
         );
         page.evaluate(&format!("getSelection().setBaseAndExtent({ends})")).unwrap();
@@ -375,4 +375,56 @@ fn ranges_have_a_box_for_each_line() {
     // Letters, lines and letters. An element counts as well as the text in it.
     let expected = "1,0,2|2,0,0|2,0,1 0,1,3 0,1,3 0,2,2|0,1,3 0,1,3";
     assert_eq!(page.title(), expected);
+}
+
+#[test]
+fn text_in_pictures_is_selected() {
+    let mut page = load(
+        "<style>text::selection{background:#0f0}</style><svg width=300 height=100 style='display:block'>\
+         <text x=20 y=20>north</text><text x=20 y=60>so<tspan dy=10>uth</tspan></text>\
+         <text x=200 y=20 style='user-select:none'>axis</text></svg><p>after</p>",
+    );
+    let before = drawn(&mut page);
+    drag(&mut page, (33.0, 15.0), (57.0, 15.0));
+    assert_eq!(selected(&page), "or");
+    assert_eq!(pixel(&mut page, 34, 5), [0, 255, 0, 255]);
+    assert_eq!(pixel(&mut page, 30, 5), WHITE);
+    assert_eq!(pixel(&mut page, 58, 5), WHITE);
+    // On to other texts, and out of the picture.
+    drag(&mut page, (57.0, 15.0), (57.0, 65.0));
+    assert_eq!(selected(&page), "th\nsou");
+    drag(&mut page, (57.0, 65.0), (25.0, 115.0));
+    assert_eq!(selected(&page), "th\n\naf");
+    page.click(300.0, 250.0);
+    assert!(drawn(&mut page) == before);
+    (0..2).for_each(|_| _ = page.click(45.0, 15.0));
+    assert_eq!(selected(&page), "north");
+    page.click(300.0, 250.0);
+    drag(&mut page, (202.0, 15.0), (240.0, 15.0));
+    assert_eq!(page.selected_text(), None);
+}
+
+#[test]
+fn scripts_find_places_in_text() {
+    let mut page = load(
+        "<p>one two</p><input value=letters style='display:block;border:0;font:inherit'><div id=host></div>\
+         <svg width=300 height=40 style='display:block'><text x=20 y=20>north</text></svg>\
+         <script>host.attachShadow({mode:'open'}).innerHTML = '<p style=margin:0>inner</p>'</script>",
+    );
+    let mut at = |x: u32, y: u32, more: &str| {
+        let script = format!(
+            "(p => p && [p.offsetNode.data ?? p.offsetNode.localName, p.offset, Math.round(p.getClientRect()?.x)].join())\
+             (document.caretPositionFromPoint({x}, {y}{more}))"
+        );
+        page.evaluate(&script).unwrap()
+    };
+    assert_eq!(at(25, 15, ""), "one two,2,24");
+    assert_eq!(at(300, 15, ""), "one two,7,84");
+    assert_eq!(at(25, 45, ""), "input,2,NaN");
+    assert_eq!(at(25, 75, ""), "body,2,NaN");
+    assert_eq!(at(25, 75, ", { shadowRoots: [host.shadowRoot] }"), "inner,2,24");
+    assert_eq!(at(45, 105, ""), "north,2,44");
+    assert_eq!(at(900, 15, ""), "null");
+    let range = "(r => [r.startContainer.data, r.startOffset, r.collapsed].join())(document.caretRangeFromPoint(25, 15))";
+    assert_eq!(page.evaluate(range).as_deref(), Ok("one two,2,true"));
 }

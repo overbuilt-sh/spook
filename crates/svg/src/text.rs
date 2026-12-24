@@ -4,7 +4,7 @@ use crate::matrix::{IDENTITY, Matrix, multiply, place, rotation, transform_path,
 use crate::measure::{Area, Track, transform_area};
 use crate::paint::{MAX_DEPTH, Painter, Paints, Part, order, stroke_shape};
 use crate::path::parse_path;
-use crate::scene::{Scene, View, href, is_wanted};
+use crate::scene::{Highlights, Scene, View, href, is_wanted};
 use crate::shapes;
 use spook_css::inline::{Baseline, Shift};
 use spook_css::svg::{SvgProperty as P, numbers};
@@ -827,8 +827,12 @@ impl Painter<'_, '_> {
         let Some(layout) = scene.text_layout(node, view) else { return };
         // Paint servers go by the box of all of the text.
         let area = || layout.bounds(node);
+        let highlights = scene.host.highlights();
         for piece in layout.pieces.iter().filter(|piece| piece.style.visible) {
             let style = &piece.style;
+            if let Some(highlights) = highlights {
+                self.highlight(piece, &layout, highlights, view);
+            }
             let fill = self.brush(piece.node, style, P::Fill, &area, view, paints);
             let stroke = self.brush(piece.node, style, P::Stroke, &area, view, paints);
             let element = scene.svg(piece.node);
@@ -882,6 +886,26 @@ impl Painter<'_, '_> {
             for line in decorations.iter().filter(|line| line.goes_through) {
                 self.decoration(line, &area, view, paints);
             }
+        }
+    }
+
+    /// Fills the area behind letters that are selected.
+    fn highlight(&mut self, piece: &Piece, layout: &TextLayout, highlights: &Highlights, view: View) {
+        let color_of = |letter: usize| {
+            let (node, at) = layout.origins[letter];
+            highlights.get(&node).filter(|(units, _)| units.contains(&(at as u32))).map(|own| own.1)
+        };
+        let letters: Vec<usize> = piece.letters.clone().collect();
+        for letters in letters.chunk_by(|a, b| color_of(*a) == color_of(*b)) {
+            let Some(color) = color_of(letters[0]) else { continue };
+            let cells = letters.iter().map(|letter| &piece.cells[letter - piece.letters.start]);
+            let (left, right) = cells.fold((f32::INFINITY, f32::NEG_INFINITY), |(left, right), cell| {
+                (left.min(cell.left), right.max(cell.right))
+            });
+            let FontMetrics { ascent, descent, .. } = piece.metrics;
+            let area = [left, -ascent, right - left, ascent + descent];
+            let path = transform_path(piece.matrix, &crate::path::rounded(area, [[0.0; 2]; 4]));
+            self.fill(&path.into(), false, Some(Brush::Color(color)), view.matrix);
         }
     }
 

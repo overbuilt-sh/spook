@@ -6,13 +6,17 @@ use crate::measure::Area;
 use spook_css::background::Layer;
 use spook_css::link;
 use spook_css::svg::{SvgProperty, leading_number, numbers};
-use spook_css::{ComputedStyle, Display, StyleMap};
+use spook_css::{Color, ComputedStyle, Display, StyleMap};
 use spook_dom::{Attribute, Document, Element, Namespace, NodeId};
 use spook_graphics::DisplayItem;
 use spook_text::{FontUnit, Fonts, TextShaper};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
+
+/// Parts of texts in UTF-16 units, and what is behind them.
+pub type Highlights = HashMap<NodeId, (Range<u32>, Color)>;
 
 /// What only the page around it knows.
 pub trait Host {
@@ -40,6 +44,11 @@ pub trait Host {
     /// Draws the boxes in a `<foreignObject>` of a scene, whose corner is where
     /// coordinates start.
     fn draw_boxes(&self, scene: &Scene, node: NodeId, size: [f32; 2], out: &mut Vec<DisplayItem>);
+
+    /// What is behind selected text.
+    fn highlights(&self) -> Option<&Highlights> {
+        None
+    }
 
     /// Calls `run` with an element of another document, once that has loaded.
     /// Without a fragment in the address, it is the root element.

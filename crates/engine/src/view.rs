@@ -52,7 +52,7 @@ use spook_layout::{
 use spook_net::policies::{Cause, Policies};
 use spook_net::{Client, Control, Cookies, Event, EventStream, Load, Loading, Place, StreamNews, Url};
 use spook_storage::Stores;
-use spook_svg::{Scene, outermost};
+use spook_svg::{Highlights, Scene, outermost};
 use spook_text::{Fonts, OutlineCommand, TextShaper};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -132,6 +132,8 @@ pub struct View {
     search: RefCell<Option<Search>>,
     /// What the user or a script selected in this document.
     selection: RefCell<Option<Rc<LiveRange>>>,
+    /// What of that is in SVG elements, as it was last drawn.
+    highlights: RefCell<Option<Rc<Highlights>>>,
     /// What scripts have to hear about: what was scrolled, and what still is.
     /// `None` stands for the page.
     scrolled: RefCell<[Vec<Option<NodeId>>; 2]>,
@@ -290,6 +292,7 @@ impl View {
             scrolls: Cell::default(),
             search: RefCell::default(),
             selection: RefCell::default(),
+            highlights: RefCell::default(),
             scrolled: RefCell::default(),
             rests_at: Cell::default(),
             glides: RefCell::default(),
@@ -915,7 +918,9 @@ impl View {
         self.web_fonts.borrow().activate();
         let viewport = self.current_viewport();
         let (search, finds) = self.finds(&laid.tree, &laid.movers);
-        let selected = selection.map(|selection| self.selected(&laid, selection));
+        let mut selected = selection.map(|selection| self.selected(&laid, selection));
+        let highlights = selected.as_mut().map(|selected| std::mem::take(&mut selected.highlights));
+        self.highlights.replace(highlights.filter(|all| !all.is_empty()).map(Rc::new));
         let painting = self.with_scene(document, |scene, find| {
             let source = paint::Source {
                 tree: &laid.tree,
@@ -1084,6 +1089,7 @@ impl View {
             fonts: &self.fonts,
             pictures: &find,
             kind: Kind::Page,
+            highlights: self.highlights.borrow().clone(),
         };
         run(&Scene::new(document, detached.unwrap_or(styles.map()), &self.fonts, &host), &find)
     }
@@ -2222,6 +2228,10 @@ impl Embedder for View {
 
     fn text_at(&self, x: f64, y: f64) -> Option<TextPlace> {
         self.text_place(x as f32, y as f32)
+    }
+
+    fn control_text_at(&self, node: NodeId, x: f64, y: f64) -> Option<u32> {
+        self.text_offset(node, x as f32, y as f32)
     }
 
     fn can_select(&self, node: NodeId) -> bool {
