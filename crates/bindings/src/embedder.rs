@@ -556,6 +556,9 @@ pub trait Embedder {
         true
     }
 
+    /// Works out what there is to see, until that was text or a picture once.
+    fn show_first(&self) {}
+
     /// When something was painted at first, and when text or a picture was.
     fn painted(&self) -> [Option<std::time::Instant>; 2] {
         [None; 2]
