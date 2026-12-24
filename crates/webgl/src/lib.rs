@@ -1,0 +1,128 @@
+//! Software drawing for WebGL 1.
+
+use std::{cell::Cell, rc::Rc};
+
+pub const MAX_SIZE: usize = 4096;
+pub const MAX_ATTRIBUTES: usize = 8;
+const PAGE_BYTES: usize = 128 << 20;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    InvalidValue,
+    InvalidOperation,
+    OutOfMemory,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Attributes {
+    pub alpha: bool,
+    pub depth: bool,
+    pub stencil: bool,
+    pub antialias: bool,
+    pub premultiplied_alpha: bool,
+    pub preserve_drawing_buffer: bool,
+}
+
+impl Default for Attributes {
+    fn default() -> Self {
+        Self {
+            alpha: true,
+            depth: true,
+            stencil: false,
+            antialias: true,
+            premultiplied_alpha: true,
+            preserve_drawing_buffer: false,
+        }
+    }
+}
+
+/// Share one budget among the canvases of a page.
+#[derive(Default, Clone)]
+pub struct Budget(Rc<Cell<usize>>);
+
+struct Storage {
+    budget: Budget,
+    bytes: Vec<u8>,
+}
+
+impl Budget {
+    fn allocate(&self, size: usize) -> Result<Storage, Error> {
+        let used = self.0.get();
+        if size > PAGE_BYTES - used {
+            return Err(Error::OutOfMemory);
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(size).map_err(|_| Error::OutOfMemory)?;
+        bytes.resize(size, 0);
+        self.0.set(used + size);
+        Ok(Storage { budget: self.clone(), bytes })
+    }
+}
+
+impl Drop for Storage {
+    fn drop(&mut self) {
+        let used = &self.budget.0;
+        used.set(used.get() - self.bytes.len());
+    }
+}
+
+pub struct Context {
+    attributes: Attributes,
+    width: usize,
+    height: usize,
+    color: Storage,
+}
+
+impl Context {
+    pub fn new(
+        budget: &Budget,
+        width: usize,
+        height: usize,
+        mut attributes: Attributes,
+    ) -> Result<Self, Error> {
+        if width > MAX_SIZE || height > MAX_SIZE {
+            return Err(Error::InvalidValue);
+        }
+        attributes.antialias = false;
+        attributes.depth = false;
+        attributes.stencil = false;
+        let width = width.max(1);
+        let height = height.max(1);
+        let mut context = Self { attributes, width, height, color: budget.allocate(width * height * 4)? };
+        if !attributes.alpha {
+            context.clear([0; 4]);
+        }
+        Ok(context)
+    }
+
+    pub fn attributes(&self) -> Attributes {
+        self.attributes
+    }
+
+    pub fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
+    pub fn clear(&mut self, mut rgba: [u8; 4]) {
+        if !self.attributes.alpha {
+            rgba[3] = 255;
+        }
+        for pixel in self.color.bytes.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&rgba);
+        }
+    }
+}
+
+#[test]
+fn drawing_buffer() {
+    let budget = Budget::default();
+    assert!(Context::new(&budget, usize::MAX, 2, Attributes::default()).is_err());
+    let attrs = Attributes { alpha: false, ..Attributes::default() };
+    let context = Context::new(&budget, 0, 0, attrs).unwrap();
+    assert_eq!(context.size(), (1, 1));
+    assert_eq!(context.color.bytes, [0, 0, 0, 255]);
+    assert!(!context.attributes().antialias);
+    assert!(budget.allocate(PAGE_BYTES).is_err());
+    drop(context);
+    assert_eq!(budget.0.get(), 0);
+}
