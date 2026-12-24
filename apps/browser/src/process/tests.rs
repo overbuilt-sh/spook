@@ -582,7 +582,7 @@ fn permissions_go_by_where_a_tab_is_from() {
 #[test]
 fn pages_do_not_take_the_screen_or_the_mouse_by_themselves() {
     let (mut ear, _said, inbox) = ear();
-    let mut wants = |ear: &mut Ear| {
+    let wants = |ear: &mut Ear| {
         let url = Some(Url::parse("https://example.org/a").unwrap());
         let state = pages::State { url, fullscreen: true, pointer_lock: true, ..pages::State::default() };
         ear.hear(FromPages::News(News::State(1, state.into()))).unwrap();
