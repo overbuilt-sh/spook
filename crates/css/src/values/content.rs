@@ -43,11 +43,25 @@ pub type Quotes = Rc<[[Rc<str>; 2]]>;
 /// Properties of generated content that few elements have.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GeneratedStyle {
+    pub view_name: Option<Rc<str>>,
+    pub view_classes: Option<Rc<[Rc<str>]>>,
     /// `None` is `normal` or `none`.
     pub content: Option<Rc<Content>>,
     pub reset: Option<CounterResets>,
     pub increment: Option<CounterChanges>,
     pub set: Option<CounterChanges>,
+}
+
+pub fn view_names(mut cursor: Cursor, multiple: bool) -> Option<Rc<[Rc<str>]>> {
+    cursor.trim();
+    if matches!(cursor.tokens(), [Token::Ident(word)] if word.eq_ignore_ascii_case("none")) {
+        return Some(Rc::from([]));
+    }
+    let mut names = vec![custom_ident(&mut cursor)?];
+    while multiple && cursor.skip_whitespace() {
+        names.push(custom_ident(&mut cursor)?);
+    }
+    cursor.is_empty().then(|| names.into())
 }
 
 fn counter(name: &str, mut body: Cursor) -> Option<ContentItem> {
