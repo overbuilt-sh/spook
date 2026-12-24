@@ -1189,6 +1189,7 @@ impl ComputedStyle {
                 | Longhand::FontSynthesis(_)
                 | Longhand::LineHeight
                 | Longhand::TextAlign
+                | Longhand::TextAlignAll
                 | Longhand::WhiteSpaceCollapse
                 | Longhand::TextWrapMode
                 | Longhand::TextWrapStyle
@@ -1346,7 +1347,9 @@ impl ComputedStyle {
             (Longhand::TextOrientation, Value::Orientation(value)) => self.text.orientation = *value,
             (Longhand::TextCombine, Value::Combine(value)) => self.text.combines = *value,
             (Longhand::UnicodeBidi, Value::UnicodeBidi(bidi)) => self.unicode_bidi = *bidi,
-            (Longhand::TextAlign, Value::TextAlign(align)) => self.text_align = *align,
+            (Longhand::TextAlign | Longhand::TextAlignAll, Value::TextAlign(align)) => {
+                self.text_align = *align;
+            }
             (Longhand::WhiteSpaceCollapse, Value::WhiteSpace(space)) => {
                 self.white_space.spaces = space.spaces;
             }
@@ -1376,9 +1379,27 @@ impl ComputedStyle {
                 self.text.hyphen = Some(text.clone());
             }
             (Longhand::HyphenateCharacter, _) => self.text.hyphen = None,
-            (Longhand::TextJustify, Value::Flag(on)) => self.text.justifies = *on,
-            (Longhand::TextAlignLast, Value::TextAlign(align)) => self.text.align_last = Some(*align),
-            (Longhand::TextAlignLast, _) => self.text.align_last = None,
+            (Longhand::TextJustify, Value::TextJustify(justify)) => self.text.justify = *justify,
+            (Longhand::TextAlignLast, Value::TextAlign(align)) => {
+                self.text.align_last = Some(*align);
+                self.text.align_last_match_parent = false;
+            }
+            (Longhand::TextAlignLast, Value::MatchParent) => {
+                let parent = &context.parent;
+                let line = parent.text_align.of_lines();
+                self.text.align_last = Some(match line {
+                    TextAlign::Start if parent.rtl => TextAlign::Right,
+                    TextAlign::Start => TextAlign::Left,
+                    TextAlign::End if parent.rtl => TextAlign::Left,
+                    TextAlign::End => TextAlign::Right,
+                    other => other,
+                });
+                self.text.align_last_match_parent = true;
+            }
+            (Longhand::TextAlignLast, _) => {
+                self.text.align_last = None;
+                self.text.align_last_match_parent = false;
+            }
             (Longhand::ListStyle, Value::ListStyle(style)) => self.list_style = style.clone(),
             (Longhand::ListInside, Value::Flag(inside)) => self.list_inside = *inside,
             (Longhand::BorderCollapse, Value::Flag(collapse)) => self.table.collapse = *collapse,
@@ -1844,7 +1865,7 @@ impl ComputedStyle {
             Longhand::TextOrientation => self.text.orientation = from.text.orientation,
             Longhand::TextCombine => self.text.combines = from.text.combines,
             Longhand::UnicodeBidi => self.unicode_bidi = from.unicode_bidi,
-            Longhand::TextAlign => self.text_align = from.text_align,
+            Longhand::TextAlign | Longhand::TextAlignAll => self.text_align = from.text_align,
             Longhand::DecorationLine
             | Longhand::DecorationStyle
             | Longhand::DecorationColor
@@ -1883,8 +1904,11 @@ impl ComputedStyle {
             Longhand::LineBreak => self.text.line_break = from.text.line_break,
             Longhand::Hyphens => self.text.hyphens = from.text.hyphens,
             Longhand::HyphenateCharacter => self.text.hyphen = from.text.hyphen.clone(),
-            Longhand::TextJustify => self.text.justifies = from.text.justifies,
-            Longhand::TextAlignLast => self.text.align_last = from.text.align_last,
+            Longhand::TextJustify => self.text.justify = from.text.justify,
+            Longhand::TextAlignLast => {
+                self.text.align_last = from.text.align_last;
+                self.text.align_last_match_parent = from.text.align_last_match_parent;
+            }
             Longhand::ListStyle => self.list_style = from.list_style.clone(),
             Longhand::ListInside => self.list_inside = from.list_inside,
             Longhand::BorderCollapse => self.table.collapse = from.table.collapse,

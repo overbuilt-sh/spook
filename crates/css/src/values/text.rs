@@ -25,8 +25,10 @@ pub struct TextStyle {
     pub hyphen: Option<Rc<str>>,
     /// `None` is `auto`.
     pub align_last: Option<TextAlign>,
-    /// Whether `text-align: justify` may stretch lines.
-    pub justifies: bool,
+    /// Whether `text-align-last` was `match-parent`.
+    pub align_last_match_parent: bool,
+    /// How `text-align: justify` stretches lines.
+    pub justify: TextJustify,
     /// How lines are chosen: `auto`, `balance` and the rest.
     pub wrap_style: TextWrapStyle,
     /// How far underlines are below the baseline. `None` is `auto`.
@@ -55,7 +57,8 @@ impl Default for TextStyle {
             hyphens: true,
             hyphen: None,
             align_last: None,
-            justifies: true,
+            align_last_match_parent: false,
+            justify: TextJustify::Auto,
             wrap_style: TextWrapStyle::Auto,
             underline_offset: None,
             underline_position: UnderlinePosition::Auto,
@@ -105,6 +108,32 @@ pub enum WordBreak {
     KeepAll,
     /// Like `overflow-wrap: anywhere`.
     BreakWord,
+}
+
+/// How justification stretches a line:
+/// <https://drafts.csswg.org/css-text-4/#text-justify-property>
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextJustify {
+    #[default]
+    Auto,
+    None,
+    InterWord,
+    InterCharacter,
+}
+
+impl TextJustify {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::None => "none",
+            Self::InterWord => "inter-word",
+            Self::InterCharacter => "inter-character",
+        }
+    }
+
+    pub fn justifies(self) -> bool {
+        self != Self::None
+    }
 }
 
 /// How word boundaries are turned into visible space:

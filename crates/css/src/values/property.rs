@@ -24,8 +24,8 @@ use super::scroll::{self, ScrollPart, ScrollValue};
 use super::shape::{self, ClipPath};
 use super::svg::{self, SvgProperty, SvgValue};
 use super::text::{
-    Case, LineBreak, OverflowWrap, Spaces, TextTransform, TextWrapStyle, WhiteSpaceTrim, WordBreak,
-    WordSpace, WordSpaceSeparator,
+    Case, LineBreak, OverflowWrap, Spaces, TextJustify, TextTransform, TextWrapStyle, WhiteSpaceTrim,
+    WordBreak, WordSpace, WordSpaceSeparator,
 };
 use super::transform::{self, Transform};
 use super::writing::{Combine, Orientation, WritingMode};
@@ -85,6 +85,7 @@ pub enum Longhand {
     MathShift,
     MathDepth,
     TabSize,
+    TextAlignAll,
     WordSpaceTransform,
     OverflowWrap,
     WordBreak,
@@ -233,6 +234,7 @@ pub enum Value {
     /// an element can tell what it means.
     Unparsed(Rc<Unparsed>),
     Auto,
+    MatchParent,
     MinContent,
     Stretch,
     AspectRatio(AspectRatio),
@@ -286,6 +288,7 @@ pub enum Value {
     WordSpace(WordSpace),
     TextTransform(TextTransform),
     TextWrapStyle(TextWrapStyle),
+    TextJustify(TextJustify),
     OverflowWrap(OverflowWrap),
     WordBreak(WordBreak),
     ListStyle(ListStyle),
@@ -801,6 +804,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         .chain(FeatureGroup::ALL.map(Longhand::FontFeatures))
         .collect(),
         "text-align" => vec![Longhand::TextAlign],
+        "text-align-all" => vec![Longhand::TextAlignAll],
         "text-decoration" => vec![
             Longhand::DecorationLine,
             Longhand::DecorationStyle,
@@ -1254,10 +1258,25 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         },
         Longhand::AspectRatio => return aspect_ratio(cursor),
         Longhand::TextTransform => return text_transform(cursor),
-        Longhand::TabSize => match number(&mut cursor) {
-            Some(number) => (number >= 0.0).then_some(Value::Number(number))?,
-            None => non_negative(&mut cursor)?,
-        },
+        Longhand::TabSize => {
+            let mut ahead = cursor;
+            match number(&mut ahead) {
+                Some(number) if number >= 0.0 => {
+                    cursor = ahead;
+                    Value::Number(number)
+                }
+                Some(_) => return None,
+                None => {
+                    let length = non_negative_length(&mut cursor)?;
+                    if matches!(length, Length::Percent(_))
+                        || matches!(&length, Length::Calc(calc) if calc.has_percentage())
+                    {
+                        return None;
+                    }
+                    Value::Length(length)
+                }
+            }
+        }
         Longhand::WordSpaceTransform => return word_space_transform(cursor).map(Value::WordSpace),
         Longhand::OverflowWrap => {
             let wrap = Value::OverflowWrap;
@@ -1300,11 +1319,11 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::TextJustify => keyword(
             &mut cursor,
             &[
-                ("auto", Value::Flag(true)),
-                ("inter-word", Value::Flag(true)),
-                ("inter-character", Value::Flag(true)),
-                ("distribute", Value::Flag(true)),
-                ("none", Value::Flag(false)),
+                ("auto", Value::TextJustify(TextJustify::Auto)),
+                ("inter-word", Value::TextJustify(TextJustify::InterWord)),
+                ("inter-character", Value::TextJustify(TextJustify::InterCharacter)),
+                ("distribute", Value::TextJustify(TextJustify::InterCharacter)),
+                ("none", Value::TextJustify(TextJustify::None)),
             ],
         )?,
         // Words are only broken where the page has soft hyphens, which is what
@@ -1373,10 +1392,10 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
                 ("right", Value::TextAlign(TextAlign::Right)),
                 ("end", Value::TextAlign(TextAlign::End)),
                 ("justify", Value::TextAlign(TextAlign::Justify)),
-                ("match-parent", Value::Inherit),
+                ("match-parent", Value::MatchParent),
             ],
         )?,
-        Longhand::TextAlign => keyword(
+        Longhand::TextAlign | Longhand::TextAlignAll => keyword(
             &mut cursor,
             &[
                 ("left", Value::TextAlign(TextAlign::Left)),

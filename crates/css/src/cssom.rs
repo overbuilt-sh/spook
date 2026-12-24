@@ -866,8 +866,12 @@ impl ComputedStyle {
                 UnicodeBidi::IsolateOverride => "isolate-override",
                 UnicodeBidi::Plaintext => "plaintext",
             }),
-            "text-align" => word(text_align(self.text_align)),
-            "text-align-last" => word(text.align_last.map_or("auto", text_align)),
+            "text-align" | "text-align-all" => word(text_align(self.text_align)),
+            "text-align-last" => word(if text.align_last_match_parent {
+                "match-parent"
+            } else {
+                text.align_last.map_or("auto", text_align)
+            }),
             "text-decoration" | "text-decoration-line" => {
                 let own = self.decoration.as_ref().map(|own| own.lines).unwrap_or_default();
                 let lines = [
@@ -968,7 +972,8 @@ impl ComputedStyle {
             }),
             "line-break" => word(text.line_break.name()),
             "hyphens" => on(text.hyphens, "manual", "none"),
-            "text-justify" => on(text.justifies, "auto", "none"),
+            "text-justify" => word(text.justify.name()),
+            "hyphenate-character" => text.hyphen.as_ref().map_or_else(|| word("auto"), |text| quoted(text)),
             "text-indent" => length(&self.text_indent),
             "text-shadow" => shadows(self.text_shadows.as_deref(), self.color, true),
             "link-parameters" => link::text(self.link_parameters.as_deref()),

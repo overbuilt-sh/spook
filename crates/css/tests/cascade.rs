@@ -93,6 +93,17 @@ fn white_space_and_wrapping() {
         "ideographic-space auto-phrase"
     );
     assert_eq!(text("word-space-transform: none", "word-space-transform"), "none");
+    assert_eq!(value_text("tab-size", "30%"), None);
+    assert_eq!(value_text("tab-size", "calc(40% + 50px)"), None);
+    assert_eq!(value_text("tab-size", "-10px"), None);
+    assert_eq!(text("font-size:40px;tab-size:calc(10px + 0.5em)", "tab-size"), "30px");
+    assert_eq!(text("tab-size:4", "tab-size"), "4");
+    assert_eq!(text("hyphenate-character:\"\\1400\"", "hyphenate-character"), "\"᐀\"");
+    assert_eq!(text("hyphenate-character:auto", "hyphenate-character"), "auto");
+    assert_eq!(text("text-align-last:match-parent", "text-align-last"), "match-parent");
+    assert_eq!(text("text-justify:distribute", "text-justify"), "inter-character");
+    assert_eq!(text("text-justify:inter-word", "text-justify"), "inter-word");
+    assert_eq!(text("text-align-all:center", "text-align-all"), "center");
     use spook_css::text::Spaces;
     let pre = style("white-space: pre-wrap");
     assert_eq!(pre.white_space.spaces, Spaces::Preserve);

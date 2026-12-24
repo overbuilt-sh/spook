@@ -246,6 +246,7 @@ pub const LONGHANDS: &[&str] = &[
     "tab-size",
     "table-layout",
     "text-align",
+    "text-align-all",
     "text-align-last",
     "text-anchor",
     "text-box-edge",
