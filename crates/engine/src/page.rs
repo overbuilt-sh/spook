@@ -1750,10 +1750,17 @@ impl Page {
         }
         let list = if view.has_embedded() { view.drawing() } else { frame.painting.list.clone() };
         let mut scene = Scene::new(list, frame.painting.background, view.page_scroll());
+        view.draw_transition(&mut scene.over);
         if self.shows_bars {
             let now = Instant::now();
             self.drawn_bars = bars::looks(view, now);
-            scene.over = bars::drawing(&self.bars(), now);
+            let bars = bars::drawing(&self.bars(), now);
+            if scene.over.items.is_empty() {
+                scene.over = bars;
+            } else {
+                scene.over.items.extend(bars.items);
+                scene.over.finish();
+            }
         }
         scene
     }
@@ -1820,6 +1827,33 @@ impl Page {
     pub fn rasterizer(&self) -> Rasterizer {
         Rasterizer::new(self.fonts.glyphs())
     }
+}
+
+#[test]
+fn view_transition_uses_css_animations() {
+    let mut page = Page::new(24.0, 24.0);
+    page.load_html(
+        "<style>html { background:red } ::view-transition-group(root) {
+         animation-duration: 1s; animation-timing-function: linear }</style>",
+        None,
+    );
+    let view = page.shown.view.clone();
+    assert!(view.capture_transition());
+    page.evaluate("document.documentElement.style.background = 'blue'").unwrap();
+    assert!(view.activate_transition());
+    let now = view.motion.animations.borrow().now();
+    view.motion.advance(now);
+    assert!(view.transition_running());
+    view.motion.advance(now + 500.0);
+    let mut pixels = [0; 24 * 24 * 4];
+    assert!(page.render(&mut pixels, 24, 24, 1.0));
+    assert!(pixels[0].abs_diff(128) <= 1, "{:?}", &pixels[..4]);
+    assert!(pixels[2].abs_diff(128) <= 1);
+    view.motion.advance(now + 1001.0);
+    assert!(!view.transition_running());
+    view.end_transition();
+    assert!(page.render(&mut pixels, 24, 24, 1.0));
+    assert_eq!(&pixels[..4], &[0, 0, 255, 255]);
 }
 
 impl Shown {

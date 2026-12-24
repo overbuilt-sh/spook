@@ -2,6 +2,7 @@
 //! engine through this.
 
 mod print;
+mod transition;
 
 pub use print::Sheet;
 
@@ -183,7 +184,8 @@ pub struct View {
     /// Counts changes to surfaces.
     drawings: Cell<u64>,
     /// The last drawing of several documents, and what it was made of.
-    drawing: RefCell<Option<(Vec<Source>, Arc<DisplayList>)>>,
+    drawing: RefCell<Option<Drawing>>,
+    transition: Cell<Option<Box<transition::Transition>>>,
     pub styles: RefCell<Styles>,
     /// What the styles were computed from.
     basis: Cell<Option<Basis>>,
@@ -276,6 +278,7 @@ struct Basis {
 
 /// The list of a document, and how far that is scrolled.
 type Source = (Arc<DisplayList>, [f32; 2]);
+type Drawing = (Box<[Source]>, Arc<DisplayList>);
 
 /// Where a selection starts and ends.
 type Selection = (Point, Point);
@@ -375,6 +378,7 @@ impl View {
             films: RefCell::default(),
             drawings: Cell::new(0),
             drawing: RefCell::default(),
+            transition: Cell::default(),
             styles: RefCell::default(),
             basis: Cell::new(None),
             unit_fonts: RefCell::default(),
@@ -565,7 +569,7 @@ impl View {
         self.draw(None, &mut drawing.items, &mut Vec::new());
         drawing.finish();
         let drawing = Arc::new(drawing);
-        *last = Some((sources, drawing.clone()));
+        *last = Some((sources.into_boxed_slice(), drawing.clone()));
         drawing
     }
 
@@ -3155,6 +3159,22 @@ impl Embedder for View {
             .with_effects(&self.document.borrow(), node, effects, &units)
             .as_ref()
             .map(ComputedStyle::without_zoom)
+    }
+
+    fn capture_transition(&self) -> bool {
+        View::capture_transition(self)
+    }
+
+    fn activate_transition(&self) -> bool {
+        View::activate_transition(self)
+    }
+
+    fn transition_running(&self) -> bool {
+        View::transition_running(self)
+    }
+
+    fn end_transition(&self) {
+        View::end_transition(self);
     }
 
     fn animate(&self, now: f64) -> Vec<spook_animation::Event> {

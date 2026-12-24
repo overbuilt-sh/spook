@@ -185,7 +185,7 @@ impl Animations {
         });
     }
 
-    fn restyle_one(
+    pub fn restyle_one(
         &mut self,
         target: Target,
         before: Option<&Rc<ComputedStyle>>,

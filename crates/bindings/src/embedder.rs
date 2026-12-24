@@ -680,6 +680,21 @@ pub trait Embedder {
     /// Brings styles up to date, along with the animations that they ask for.
     fn settle_styles(&self) {}
 
+    /// Captures the old viewport before the update callback runs.
+    fn capture_transition(&self) -> bool {
+        false
+    }
+
+    fn activate_transition(&self) -> bool {
+        false
+    }
+
+    fn transition_running(&self) -> bool {
+        false
+    }
+
+    fn end_transition(&self) {}
+
     /// The animations of the document, if it can have any.
     fn animations(&self) -> Option<&RefCell<Animations>> {
         None
