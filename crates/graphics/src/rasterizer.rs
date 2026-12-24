@@ -152,6 +152,12 @@ impl Rasterizer {
         true
     }
 
+    /// Whether two scenes surely look the same.
+    pub fn is_same(old: &Scene, new: &Scene, [width, height]: [u32; 2], scale: f32) -> bool {
+        damage::between(old, new, scale, [width, height])
+            .is_some_and(|damage| damage.by == [0; 2] && damage.parts.is_empty())
+    }
+
     fn begin(&mut self) {
         self.frame += 1;
         if let Some(kept) = &self.kept {

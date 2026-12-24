@@ -20,6 +20,7 @@ use crate::ahead::Ahead;
 use crate::bars::{self, Bar};
 use crate::loader::{self, Content, Found, Loaded};
 use crate::network::{Network, Session, Signal};
+use crate::playing::Player;
 use crate::responsive::Screen;
 use crate::scroll::Gesture;
 use crate::services::Services;
@@ -583,6 +584,7 @@ impl Page {
         if let Some(Dragged { view, .. }) = &self.dragged {
             view.hold();
         }
+        self.follow_tracks();
         self.shown.view.woken();
         self.shown.view.glide();
         self.session.clear_as_asked();
@@ -1634,6 +1636,54 @@ impl Page {
             scene.over = bars::drawing(&self.bars(), now);
         }
         scene
+    }
+
+    /// The same for somebody who plays its tracks. The page then sleeps while
+    /// nothing else happens. So [`Self::catch_up`] has to come before anything
+    /// else is done with it.
+    pub fn played_scene(&mut self, scale: f32) -> Scene {
+        let mut scene = self.scene(scale);
+        if self.previous.is_none() {
+            let view = &self.shown.view;
+            let has_listeners = |scripts: &Scripts| scripts.world.hears_styles.get();
+            let mut player = Player::new(self.shown.scripts.as_ref().is_some_and(has_listeners));
+            // Whoever draws this does not keep it if it is heavy.
+            player.can_play = !scene.is_heavy();
+            view.play(&mut player);
+            scene.tracks = player.tracks;
+            // Something may have come into view.
+            if let Some(next) = view.next_motion() {
+                view.wake_at(next);
+            }
+        }
+        scene
+    }
+
+    /// Brings animations to where they are by now, if they went on without the
+    /// page.
+    pub fn catch_up(&mut self) {
+        if self.follow_tracks() {
+            self.signal.wake();
+        }
+    }
+
+    /// Returns whether there was anything to do.
+    fn follow_tracks(&mut self) -> bool {
+        let Shown { id, scripts, view, last_frame, .. } = &mut self.shown;
+        if self.previous.is_some() || !view.is_behind() {
+            return false;
+        }
+        match scripts {
+            Some(Scripts { vm, world }) if !world.is_stopped() => {
+                measure(Stage::Script, || world.run_frame(vm));
+                view.start_motion(world.is_complete());
+                *last_frame = Some((Instant::now(), (*id, view.stamp())));
+                self.follow();
+                self.settle();
+            }
+            _ => view.advance_alone(),
+        }
+        true
     }
 
     /// Draws scenes of this page and its siblings, on any thread.

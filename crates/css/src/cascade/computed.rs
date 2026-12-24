@@ -1,8 +1,10 @@
+use super::PARTS;
 use super::Viewport;
 use super::custom::{self, CustomProperties, Substitutions};
 use super::effects::Overlay;
 use super::rollback::{self, Cascaded, Whole};
 use crate::corners::fit_corners;
+use crate::selectors::PseudoElement;
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
 use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
@@ -728,8 +730,32 @@ impl ComputedStyle {
         like == *other && parts(self).into_iter().zip(parts(other)).all(is_same)
     }
 
-    /// Whether this only differs in what can change without another layout or
-    /// display list: in where a box is turned to, its opacity and its filters.
+    /// What of an element and its pseudo-elements has another transform, opacity
+    /// or filters, if nothing else is different. These can change without
+    /// another layout or display list.
+    pub fn turned_parts(&self, other: &Self) -> Option<Vec<Option<PseudoElement>>> {
+        let mut turned = Vec::new();
+        let part = |style: &Self, part| style.parts.as_deref().and_then(|parts| parts.get(part).cloned());
+        for name in PARTS {
+            match (part(self, name), part(other, name)) {
+                (None, None) => {}
+                (Some(old), Some(new)) if Rc::ptr_eq(&old, &new) || old == new => {}
+                (Some(old), Some(new)) if old.is_only_turned(&new) => turned.push(Some(name)),
+                _ => return None,
+            }
+        }
+        let look = |style: &Self| (style.opacity, style.transform.clone(), style.filters.clone());
+        if look(self) == look(other) {
+            let mut like = self.clone();
+            like.custom.clone_from(&other.custom);
+            like.parts.clone_from(&other.parts);
+            return (like == *other).then_some(turned);
+        }
+        turned.push(None);
+        self.is_only_turned(other).then_some(turned)
+    }
+
+    /// The same without pseudo-elements.
     pub fn is_only_turned(&self, other: &Self) -> bool {
         let is_simple = |style: &Self| {
             let mut filters = style.filters.iter().flat_map(|filters| filters.iter());
@@ -737,9 +763,8 @@ impl ComputedStyle {
             !filters.any(|filter| matches!(filter, Filter::Reference(_)))
         };
         let group = |style: &Self| {
-            let is_transformed = style.is_transformed();
             let roots = [style.is_stacking_context(), style.is_backdrop_root(), style.contains_fixed()];
-            (is_transformed, style.transform.is_some(), style.filters.is_some(), roots)
+            (style.transform.is_some(), style.filters.is_some(), roots)
         };
         if self.is_root || group(self) != group(other) || !is_simple(self) || !is_simple(other) {
             return false;
@@ -749,6 +774,7 @@ impl ComputedStyle {
         like.transform.clone_from(&other.transform);
         like.filters.clone_from(&other.filters);
         like.custom.clone_from(&other.custom);
+        like.parts.clone_from(&other.parts);
         like == *other
     }
 

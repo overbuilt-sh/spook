@@ -22,6 +22,7 @@ use crate::network::{Network, Session, Signal};
 use crate::page::NoticeOrder;
 use crate::page::Tabs;
 use crate::paint::{self, Painting};
+use crate::playing::{Playing, holds_movers};
 use crate::prefetch::Prefetched;
 use crate::responsive::{self, Choices, Screen};
 use crate::scroll::{Gesture, Link, Offsets, Tree, clamp};
@@ -205,6 +206,7 @@ pub struct View {
     boxes: RefCell<Boxes>,
     pub turning: RefCell<Turning>,
     pub unseen: RefCell<Unseen>,
+    pub playing: RefCell<Playing>,
     pub laid: RefCell<Option<Rc<Laid>>>,
     /// The generation of the pictures that the layout knows.
     seen_images: Cell<u64>,
@@ -212,7 +214,7 @@ pub struct View {
     shown_images: Cell<u64>,
     /// When something was painted at first, and when text or a picture was.
     painted: Cell<[Option<Instant>; 2]>,
-    frame: RefCell<Option<Rc<Frame>>>,
+    pub frame: RefCell<Option<Rc<Frame>>>,
 
     /// Those of scripts that are on their way. Dropping them stops them.
     requests: RefCell<HashMap<u64, Loading>>,
@@ -275,7 +277,7 @@ type Source = (Arc<DisplayList>, [f32; 2]);
 type Selection = (Point, Point);
 
 pub struct Frame {
-    laid: Rc<Laid>,
+    pub laid: Rc<Laid>,
     /// The version of what animations do.
     animated: u64,
     /// How often pictures had moved.
@@ -385,6 +387,7 @@ impl View {
             boxes: RefCell::default(),
             turning: RefCell::default(),
             unseen: RefCell::default(),
+            playing: RefCell::default(),
             laid: RefCell::default(),
             seen_images: Cell::new(0),
             shown_images: Cell::new(0),
@@ -931,21 +934,25 @@ impl View {
     /// Takes out what only turns boxes or makes them see-through, and has these
     /// look like that.
     fn turn(&self, changes: &mut Changes, styles: &StyleMap, is_same: bool) {
+        let mut turning = self.turning.borrow_mut();
+        turning.leads_others = false;
         if changes.all || changes.styles.is_empty() {
             return;
         }
-        let mut turning = self.turning.borrow_mut();
-        let (mut turned, mut others) = (Vec::new(), HashSet::new());
+        let mut turned: HashMap<NodeId, Vec<Target>> = HashMap::new();
+        let mut others = HashSet::new();
         for (node, old) in &changes.styles {
-            let new = styles.get(node);
-            if old.as_ref().zip(new).is_some_and(|(old, new)| old.is_only_turned(new)) {
-                turned.push(*node);
-            } else {
-                others.insert(*node);
+            match old.as_ref().zip(styles.get(node)).and_then(|(old, new)| old.turned_parts(new)) {
+                Some(parts) => {
+                    turned.entry(*node).or_default().extend(parts.into_iter().map(|part| (*node, part)))
+                }
+                None => _ = others.insert(*node),
             }
         }
-        turned.retain(|node| !others.contains(node));
-        turned.iter().for_each(|node| turning.note(*node));
+        turned.retain(|node, _| !others.contains(node));
+        turned.values().flatten().for_each(|target| turning.note(*target));
+        let moving = self.motion.animations.borrow().moving();
+        turning.leads_others = !turned.values().flatten().all(|target| moving.contains(target));
         // Another layout comes anyway, or the boxes are not the ones in the list.
         if !is_same || !self.pending.borrow().is_empty() {
             return;
@@ -957,18 +964,25 @@ impl View {
         }
         let document = self.document.borrow();
         let movers = &frame.laid.movers;
-        let is_around = |node: NodeId| {
-            let mut inside = movers.movers.iter().filter_map(|mover| mover.node);
-            inside.any(|inner| document.flat_ancestors(inner).any(|around| around == node))
-        };
-        turned.retain(|node| {
-            let (Some(groups), Some(style)) = (frame.painting.groups.get_mut(node), styles.get(node)) else {
-                return false;
+        let is_around = |node: NodeId| holds_movers(&document, movers, node);
+        turned.retain(|node, targets| {
+            let find = |(_, part): &Target| {
+                let own = styles.get(node)?;
+                part.map_or(Some(own), |part| own.parts.as_deref()?.get(part))
             };
-            if groups.iter().any(|group| group.is_bent(style, movers)) && is_around(*node) {
+            let groups = &mut frame.painting.groups;
+            // Either all of an element is drawn like that, or none of it.
+            let can_turn = |target: &Target| {
+                let (Some(groups), Some(style)) = (groups.get(target), find(target)) else { return false };
+                !groups.iter().any(|group| group.is_bent(style, movers)) || !is_around(*node)
+            };
+            if !targets.iter().all(can_turn) {
                 return false;
             }
-            groups.iter_mut().for_each(|group| group.turn(style, movers));
+            for target in targets {
+                let (Some(groups), Some(style)) = (groups.get_mut(target), find(target)) else { continue };
+                groups.iter_mut().for_each(|group| group.turn(style, movers));
+            }
             true
         });
         if turned.is_empty() {
@@ -976,8 +990,8 @@ impl View {
         }
         frame.laid.forget_places();
         turning.count += 1;
-        turning.stale.extend(&turned);
-        changes.styles.retain(|(node, _)| !turned.contains(node));
+        turning.stale.extend(turned.keys());
+        changes.styles.retain(|(node, _)| !turned.contains_key(node));
     }
 
     pub fn style_of(&self, node: NodeId) -> Option<Rc<ComputedStyle>> {
@@ -1034,6 +1048,12 @@ impl View {
             self.motion.advance_alone();
         }
         self.children().iter().for_each(|child| child.play_alone());
+    }
+
+    /// The same whether it is time for that or not.
+    pub fn advance_alone(&self) {
+        self.motion.advance_alone();
+        self.children().iter().for_each(|child| child.advance_alone());
     }
 
     /// Moves what is animated in pictures.

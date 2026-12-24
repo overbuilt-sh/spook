@@ -602,6 +602,9 @@ struct Pane {
     is_busy: Arc<AtomicBool>,
     /// When to draw what is not drawn yet.
     due: Option<Instant>,
+    /// The display list that was given to the painter last, and how far it had
+    /// scrolled.
+    list: Option<(usize, [f32; 2])>,
 }
 
 impl Tab {
@@ -640,6 +643,7 @@ impl Default for Pane {
             link: None,
             mouse: None,
             look: None,
+            list: None,
             frames: Frames::new(is_busy.clone()),
             is_busy,
             due: None,
@@ -772,7 +776,11 @@ impl Host {
     /// The tab in a pane, and how much larger than usual it is.
     fn in_pane<T>(&mut self, pane: PaneId, run: impl FnOnce(&mut Page, f32) -> T) -> Option<T> {
         let tab = self.panes.get(&pane)?.tab?;
-        self.with(tab, |tab| run(&mut tab.page, tab.zoom))
+        self.with(tab, |tab| {
+            // Clicks go to what shows, and the painter may be further by now.
+            tab.page.catch_up();
+            run(&mut tab.page, tab.zoom)
+        })
     }
 
     fn follow(&mut self, order: Order) {
@@ -805,6 +813,8 @@ impl Host {
                 self.leave(pane);
                 let last = self.panes.get(&pane).and_then(|pane| pane.tab);
                 last.into_iter().chain(tab).for_each(|tab| self.unhear(tab));
+                // Nothing goes on in a page that nobody sees.
+                let _ = self.jobs.send(Job::Rest(pane));
                 let pane = self.panes.entry(pane).or_default();
                 (pane.tab, pane.is_stale, pane.cursor) = (tab, true, None);
                 self.fit(tab);
@@ -1436,14 +1446,18 @@ impl Host {
             let (area, turned, asked) = (pane.area, pane.turned.take(), self.asked.take());
             let scene = self.with(tab, |Tab { page, zoom, .. }| {
                 let scale = area.scale * *zoom;
-                let scene = page.scene(scale);
+                let scene = page.played_scene(scale);
                 Shot { tab, area, scale, zoom: *zoom, scene, ahead: page.ahead(), turned, asked }
             });
             let Some(pane) = self.panes.get_mut(&id) else { continue };
             pane.frames.drawn(start);
             pane.is_full = scene.is_some();
             if let Some(shot) = scene {
-                pane.look = pane.look.or_else(|| pane.mouse.map(|_| Instant::now() + LOOK));
+                // What only moves along its track would come here again and again.
+                let list = (Arc::as_ptr(&shot.scene.list).addr(), shot.scene.scroll);
+                let is_other = pane.list.replace(list) != Some(list) || shot.scene.tracks.is_empty();
+                let look = pane.mouse.filter(|_| is_other).map(|_| Instant::now() + LOOK);
+                pane.look = pane.look.or(look);
                 // This only fails along with the whole browser.
                 let _ = self.jobs.send(Job::Show(id, shot.into()));
             }
