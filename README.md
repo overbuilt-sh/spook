@@ -119,7 +119,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
 
 ## Not yet
 
-Smooth scrolling and scroll snapping, MP3, H.264 and AAC on Linux, controls for films, extensions, and a
+Smooth scrolling and scroll snapping, MP3, H.264 and AAC on Linux, extensions, and a
 process for each site. Protected films (DRM) are not planned. Much of this is being built right now.
 
 ## Working on Spook

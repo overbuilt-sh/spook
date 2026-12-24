@@ -18,6 +18,7 @@ mod accessible;
 
 use crate::ahead::Ahead;
 use crate::bars::{self, Bar};
+use crate::deck::Part;
 use crate::loader::{self, Content, Found, Loaded};
 use crate::network::{Network, Session, Signal};
 use crate::playing::Player;
@@ -28,6 +29,7 @@ use crate::site_data::SiteData;
 use crate::timing::{Stage, measure};
 use crate::view::{FirstLook, Frame, Message, Setup, View, background};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
+use spook_bindings::media_controls::Act;
 use spook_bindings::user_activation;
 use spook_bindings::{
     Behavior, Clip, Coming, Connect, Embedder, Entry as Place, Home, Input, Kind, MAX_STEPS,
@@ -93,6 +95,7 @@ pub struct Page {
     is_awaited: Arc<AtomicBool>,
     /// The scrollbar that the mouse holds, and where.
     dragged: Option<Dragged>,
+    held: Option<Held>,
     gesture: Option<Gesture<Target>>,
     /// Where the mouse was last pressed, for keys that scroll.
     pressed_at: Option<(Rc<View>, Option<NodeId>)>,
@@ -141,6 +144,15 @@ struct Dragged {
     node: Option<NodeId>,
     axis: usize,
     grab: f32,
+}
+
+/// The part of the controls of a film or sound that the mouse is pressed on.
+struct Held {
+    view: Rc<View>,
+    node: NodeId,
+    part: Part,
+    /// Where the content of the element is on the page.
+    corner: [f32; 2],
 }
 
 /// A document and what runs in it.
@@ -307,6 +319,7 @@ impl Page {
             keys_glide: false,
             is_awaited: Arc::default(),
             dragged: None,
+            held: None,
             gesture: None,
             pressed_at: None,
             is_selecting: false,
@@ -647,6 +660,7 @@ impl Page {
         self.turn();
         self.follow();
         self.settle();
+        self.show_controls();
         self.go_on_printing();
         self.needs_drawing()
     }
@@ -661,6 +675,15 @@ impl Page {
         self.previous.is_none()
             && (self.drawn != Some(self.shown.stamp())
                 || (self.shows_bars && self.drawn_bars != bars::looks(&self.shown.view, Instant::now())))
+    }
+
+    /// Brings the controls of films and sounds up to date.
+    fn show_controls(&mut self) {
+        const NEXT: Duration = Duration::from_millis(250);
+        let Some(Scripts { world, .. }) = &self.shown.scripts else { return };
+        if spook_bindings::media_controls::show(world) && !self.shown.view.is_hidden() {
+            self.shown.view.wake_at(Instant::now() + NEXT);
+        }
     }
 
     /// Runs what scripts have to do now.
@@ -1119,6 +1142,7 @@ impl Page {
     /// Shows a document, keeping the previous one if history may return to it.
     fn replace(&mut self, new: Shown) {
         (self.dragged, self.gesture, self.pressed_at) = (None, None, None);
+        self.held = None;
         let mut old = std::mem::replace(&mut self.shown, new);
         self.tabs.set_post(self.shown.scripts.as_ref().map(|scripts| scripts.world.post.clone()));
         if let Some(Scripts { vm, world }) = &mut old.scripts {
@@ -1290,7 +1314,7 @@ impl Page {
     }
 
     pub fn mouse_moved(&mut self, x: f32, y: f32, modifiers: Modifiers) {
-        if self.bar_moved([x, y]) {
+        if self.bar_moved([x, y]) || self.deck_moved([x, y]) {
             return;
         }
         let hovered = |page: &Self| page.shown.view.document.borrow().interaction().hovered;
@@ -1400,7 +1424,7 @@ impl Page {
     /// `button` is 0 for the main button, 1 for the middle one and 2 for the
     /// other.
     pub fn mouse_pressed(&mut self, x: f32, y: f32, button: u8, modifiers: Modifiers) {
-        if button == 0 && self.bar_pressed([x, y]) {
+        if button == 0 && (self.bar_pressed([x, y]) || self.deck_pressed([x, y])) {
             return;
         }
         let (inside, left, top) = self.shown.view.view_at(x, y);
@@ -1419,7 +1443,7 @@ impl Page {
     /// Returns whether the host should show a menu for what is there, as the
     /// page has none of its own.
     pub fn mouse_released(&mut self, x: f32, y: f32, button: u8, modifiers: Modifiers) -> bool {
-        if button == 0 && self.dragged.take().is_some() {
+        if button == 0 && (self.dragged.take().is_some() || self.held.take().is_some()) {
             return false;
         }
         (self.is_selecting, self.selecting) = (false, None);
@@ -1428,6 +1452,46 @@ impl Page {
             measure(Stage::Script, || input::mouse_released(vm, world, mouse(x, y, button, modifiers)));
         self.after_scripts();
         shows_menu
+    }
+
+    /// Returns whether the controls of a film or sound take the mouse.
+    fn deck_moved(&mut self, [x, y]: [f32; 2]) -> bool {
+        if let Some(Held { view, node, part, corner }) = &self.held {
+            let (node, act) = (*node, view.deck_act(*node, *part, [x - corner[0], y - corner[1]]));
+            if let Some(act) = act.filter(|act| matches!(act, Act::Seek(_) | Act::Volume(_))) {
+                self.use_controls(node, act);
+            }
+            return true;
+        }
+        let (inside, left, top) = self.shown.view.view_at(x, y);
+        if let Some((node, ..)) = inside.deck_at(left, top) {
+            inside.use_deck(node);
+            self.signal.wake();
+        }
+        false
+    }
+
+    /// The page does not hear of it, as it knows nothing about the controls:
+    /// <https://html.spec.whatwg.org/multipage/media.html#user-interface>
+    fn deck_pressed(&mut self, [x, y]: [f32; 2]) -> bool {
+        let (inside, left, top) = self.shown.view.view_at(x, y);
+        let Some((node, Some(part), point)) = inside.deck_at(left, top) else { return false };
+        inside.use_deck(node);
+        let act = inside.deck_act(node, part, point);
+        self.held = Some(Held { view: inside, node, part, corner: [x - point[0], y - point[1]] });
+        if let Some(act) = act {
+            self.use_controls(node, act);
+        }
+        if part == Part::Fullscreen {
+            self.toggle_fullscreen(node);
+        }
+        true
+    }
+
+    fn use_controls(&mut self, node: NodeId, act: Act) {
+        let Scripts { vm, world } = self.shown.scripts();
+        measure(Stage::Script, || spook_bindings::media_controls::act(vm, world, node, act));
+        self.after_scripts();
     }
 
     fn bars(&self) -> Vec<Bar> {

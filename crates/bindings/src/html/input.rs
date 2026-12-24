@@ -942,6 +942,9 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         return true;
     }
     let Some(node) = focused else { return false };
+    if super::media::controls::key(cx, node, key) {
+        return true;
+    }
     match key.key.as_str() {
         "Enter" => {
             let is_field = {

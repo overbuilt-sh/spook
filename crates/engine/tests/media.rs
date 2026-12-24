@@ -2,7 +2,7 @@
 //! `crates/media/tests/README.md`.
 
 use spook_engine::media::{Mixer, RATE};
-use spook_engine::{Page, Url};
+use spook_engine::{Key, Modifiers, Page, Url};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
@@ -106,6 +106,67 @@ fn films_play_to_the_end() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn controls_are_for_the_user() {
+    const PAGE: &str = "<style>body { margin: 0; background: #00f } video { display: block; width: 200px; height: 90px }</style>
+        <video controls src=vp9.webm></video>";
+    let mut page = load(serve(PAGE), None);
+    let ready = "window.film = document.querySelector('video'); window.log = [];
+        for (const name of ['mousedown', 'click', 'play', 'pause', 'seeked', 'volumechange'])
+            film.addEventListener(name, () => log.push(name));
+        if (film.readyState < 4) await new Promise(done => film.oncanplaythrough = done);
+        return film.paused";
+    let heard = |page: &mut Page, name: &str| {
+        let wait = "while (!log.includes(name)) await new Promise(done => setTimeout(done, 5));";
+        run(
+            page,
+            &format!("const name = '{name}'; {wait} const all = log.join(); log.length = 0; return all"),
+        )
+    };
+    assert_eq!(run(&mut page, ready), "true");
+    // A white knob at the start of the line, on the dark bar.
+    assert!(pixel(&mut page, [50, 70]).iter().all(|value| *value > 200));
+    // The page only hears what comes of using them.
+    page.click(24.0, 70.0);
+    assert_eq!(heard(&mut page, "play"), "play");
+    page.click(24.0, 70.0);
+    assert_eq!(heard(&mut page, "pause"), "pause");
+    page.mouse_pressed(60.0, 70.0, 0, Modifiers::default());
+    page.mouse_moved(199.0, 20.0, Modifiers::default());
+    page.mouse_released(199.0, 20.0, 0, Modifiers::default());
+    assert_eq!(run(&mut page, "return film.currentTime === film.duration"), "true");
+    assert_eq!(
+        run(
+            &mut page,
+            "log.length = 0; film.currentTime = 0; await 0; return document.activeElement === film"
+        ),
+        "true"
+    );
+    heard(&mut page, "seeked");
+    // The picture itself is a part of the page.
+    page.click(100.0, 20.0);
+    assert_eq!(heard(&mut page, "play"), "mousedown,click,play");
+    page.key_pressed(&Key { key: " ".into(), ..Key::default() });
+    assert_eq!(heard(&mut page, "pause"), "pause");
+    page.key_pressed(&Key { key: "ArrowDown".into(), ..Key::default() });
+    assert_eq!(heard(&mut page, "volumechange"), "volumechange");
+    assert_eq!(run(&mut page, "return film.volume.toFixed(1)"), "0.9");
+    // Without them, there is nothing to see or use.
+    assert_eq!(
+        run(&mut page, "film.removeAttribute('controls'); film.currentTime = 0; return film.paused"),
+        "true"
+    );
+    heard(&mut page, "seeked");
+    page.poll();
+    assert_eq!(pixel(&mut page, [50, 70]), [0; 3]);
+    page.click(100.0, 20.0);
+    assert_eq!(heard(&mut page, "click"), "mousedown,click");
+    let sizes = "const sound = document.body.appendChild(document.createElement('audio'));
+        const before = sound.offsetHeight; sound.controls = true;
+        return [before, sound.offsetWidth, sound.offsetHeight].join()";
+    assert_eq!(run(&mut page, sizes), "0,300,40");
 }
 
 #[test]

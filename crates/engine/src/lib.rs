@@ -25,6 +25,7 @@ mod anchor;
 mod backgrounds;
 mod bars;
 mod controls;
+mod deck;
 mod downloads;
 mod find;
 mod first_paint;

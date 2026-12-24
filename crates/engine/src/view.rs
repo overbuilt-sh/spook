@@ -11,6 +11,7 @@ use crate::anchor;
 use crate::backgrounds::{self, FlowPictures};
 use crate::bars::{Recent, intersect};
 use crate::controls;
+use crate::deck::{self, Deck, Decks};
 use crate::find::{self, Finds, Search};
 use crate::first_paint::Seen;
 use crate::geometry::{self, Placed};
@@ -37,6 +38,7 @@ use crate::unseen::Unseen;
 use crate::vector::{Instances, Kind, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_animation::{Animations, Handle, Target};
+use spook_bindings::media_controls::{Act, Look};
 use spook_bindings::{
     Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, Connect, Dialog, Embedder, FileRequest, FontState,
     LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission, Permit, Picture as PictureState,
@@ -184,6 +186,9 @@ pub struct View {
     web_fonts: RefCell<WebFonts>,
     surfaces: RefCell<HashMap<NodeId, Weak<Mutex<Surface>>>>,
     films: RefCell<HashMap<NodeId, (spook_media::Screen, [u32; 2])>>,
+    /// The controls of films and sounds, and how often they changed.
+    decks: RefCell<Decks>,
+    decks_version: Cell<u64>,
     /// Counts changes to surfaces.
     drawings: Cell<u64>,
     /// The last drawing of several documents, and what it was made of.
@@ -295,6 +300,8 @@ pub struct Frame {
     /// See [`View::shown_images`].
     images: u64,
     focused: Option<NodeId>,
+    /// See [`View::decks`].
+    decks: u64,
     search: Option<Search>,
     finds: Option<Finds>,
     selected: Shown,
@@ -380,6 +387,8 @@ impl View {
             bars: RefCell::default(),
             surfaces: RefCell::default(),
             films: RefCell::default(),
+            decks: RefCell::default(),
+            decks_version: Cell::default(),
             drawings: Cell::new(0),
             drawing: RefCell::default(),
             transition: Cell::default(),
@@ -1036,8 +1045,11 @@ impl View {
             own.iter_mut().for_each(|own| own.push(outer));
         }
         let mut frame = Rc::try_unwrap(old).ok()?;
-        frame.animated = document.animation_version();
-        let is_done = self.with_scene(document, |scene, _| frame.painting.redraw(scene, own.as_deref()));
+        (frame.animated, frame.decks) = (document.animation_version(), self.decks_version.get());
+        let decks = self.decks.borrow();
+        let is_done = self.with_scene(document, |scene, _| {
+            frame.painting.redraw(scene, own.as_deref(), &decks, &self.fonts)
+        });
         is_done.then(|| Rc::new(frame))
     }
 
@@ -1268,7 +1280,7 @@ impl View {
         if let Some(frame) = &*self.frame.borrow()
             && Rc::ptr_eq(&frame.laid, &laid)
             && (frame.animated, frame.moves, frame.images) == (animated, moves, images)
-            && frame.focused == focused
+            && (frame.focused, frame.decks) == (focused, self.decks_version.get())
             && frame.search == *self.search.borrow()
             && frame.selected == shown
         {
@@ -1299,8 +1311,10 @@ impl View {
         let mut selected = (shown != Shown::default()).then(|| self.selected(&laid, shown));
         let highlights = selected.as_mut().map(|selected| std::mem::take(&mut selected.highlights));
         self.highlights.replace(highlights.filter(|all| !all.is_empty()).map(Rc::new));
+        let decks = self.decks.borrow();
         let painting = self.with_scene(document, |scene, find| {
             let source = paint::Source {
+                decks: &decks,
                 tree: &laid.tree,
                 movers: &laid.movers,
                 finds: finds.as_ref(),
@@ -1317,6 +1331,7 @@ impl View {
             moves,
             images,
             focused,
+            decks: self.decks_version.get(),
             search,
             finds,
             selected: shown,
@@ -1638,6 +1653,41 @@ impl View {
             let is_hit = fragment.style.pointer_events != PointerEvents::None;
             inside.or(is_hit.then_some(node)).map(|node| (node, point))
         })
+    }
+
+    /// The controls at a point, and the point in the element that has them. Other
+    /// ones with the mouse on them have none there.
+    pub fn deck_at(&self, x: f32, y: f32) -> Option<(NodeId, Option<deck::Part>, [f32; 2])> {
+        if self.decks.borrow().is_empty() {
+            return None;
+        }
+        let (node, [left, top]) = self.hit_in(x, y)?;
+        let deck = self.decks.borrow().get(&node).copied()?;
+        let (size, zoom, [x, y]) = self.deck_size(node)?;
+        let point = [left - x, top - y];
+        Some((node, deck.part_at(size, zoom, point), point))
+    }
+
+    /// What using a part of controls does at a point.
+    pub fn deck_act(&self, node: NodeId, part: deck::Part, point: [f32; 2]) -> Option<Act> {
+        let deck = self.decks.borrow().get(&node).copied()?;
+        let (size, zoom, _) = self.deck_size(node)?;
+        Some(deck.act(part, size, zoom, point))
+    }
+
+    /// The size of an element with controls, its zoom, and where its content is.
+    fn deck_size(&self, node: NodeId) -> Option<([f32; 2], f32, [f32; 2])> {
+        let frame = self.frame();
+        let fragment = frame.laid.find(&self.document.borrow(), node)?;
+        let FragmentContent::Replaced { area, .. } = &fragment.content else { return None };
+        Some(([area.width, area.height], fragment.style.scale, [area.x, area.y]))
+    }
+
+    /// Notes that the mouse is over an element with controls, so that they show.
+    pub fn use_deck(&self, node: NodeId) {
+        if let Some(deck) = self.decks.borrow_mut().get_mut(&node) {
+            deck.used = Some(Instant::now());
+        }
     }
 
     /// The place in the text of a control under a point of the viewport.
@@ -3318,6 +3368,28 @@ impl Embedder for View {
         }
         drop(films);
         self.surface_resized();
+    }
+
+    fn show_controls(&self, node: NodeId, look: Option<Look>) {
+        let mut decks = self.decks.borrow_mut();
+        let old = decks.get(&node).copied();
+        let new = look.map(|look| {
+            let used = old.and_then(|deck| deck.used);
+            let is_used = used.is_some_and(|used| used.elapsed() < deck::STAY);
+            Deck { look, shows: !(look.is_film && look.is_playing) || is_used, used }
+        });
+        if new == old {
+            return;
+        }
+        match new {
+            Some(new) => _ = decks.insert(node, new),
+            None => _ = decks.remove(&node),
+        }
+        let is_seen = |deck: Option<Deck>| deck.filter(|deck| deck.shows).map(|deck| deck.look);
+        if is_seen(new) != is_seen(old) {
+            self.decks_version.set(self.decks_version.get() + 1);
+            self.surface_changed();
+        }
     }
 
     fn is_hidden(&self) -> bool {
