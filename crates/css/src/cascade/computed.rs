@@ -931,9 +931,19 @@ impl ComputedStyle {
     }
 
     /// The radii of a border box of this size, as `[horizontal, vertical]`
-    /// pairs clockwise from the top left corner.
+    /// pairs clockwise from the top left corner. They get smaller together if
+    /// there is no room: <https://drafts.csswg.org/css-backgrounds/#corner-overlap>
     pub fn corner_radii(&self, width: f32, height: f32) -> [[f32; 2]; 4] {
-        self.border_radius.each_ref().map(|[x, y]| [x.resolve(width).max(0.0), y.resolve(height).max(0.0)])
+        let radii = self
+            .border_radius
+            .each_ref()
+            .map(|[x, y]| [x.resolve(width).clamp(0.0, 1e9), y.resolve(height).clamp(0.0, 1e9)]);
+        let [a, b, c, d] = radii;
+        let sides =
+            [(width, a[0] + b[0]), (height, b[1] + c[1]), (width, c[0] + d[0]), (height, d[1] + a[1])];
+        let taken = sides.iter().filter(|(side, radii)| radii > side);
+        let share = taken.fold(1.0, |share: f32, (side, radii)| share.min(side.max(0.0) / radii));
+        radii.map(|radius| radius.map(|length| length * share))
     }
 
     pub(super) fn shape_mut(&mut self) -> &mut FlowShape {
