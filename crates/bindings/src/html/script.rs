@@ -1069,8 +1069,9 @@ fn watch_parsed(cx: &mut Cx, document: NodeId) {
         let mut watched = window.scripts.watched.borrow_mut();
         let html = tree.descendants(document).filter_map(|n| Some((n, tree.element(n)?)));
         html.filter(|(_, e)| {
-            e.namespace == Namespace::Html
-                && matches!(e.name.as_str(), "img" | "link" | "style" | "body" | "frameset")
+            let is_html = e.namespace == Namespace::Html;
+            super::loads::is_image(e)
+                || is_html && matches!(e.name.as_str(), "link" | "style" | "body" | "frameset")
         })
         .filter(|(n, _)| watched.insert(*n))
         .map(|(n, e)| (n, e.name.clone()))
@@ -1079,7 +1080,7 @@ fn watch_parsed(cx: &mut Cx, document: NodeId) {
     for (node, name) in found {
         match name.as_str() {
             "body" | "frameset" => _ = cx.wrap(node),
-            "img" => super::loads::image_changed(cx, node),
+            "img" | "image" | "feImage" => super::loads::image_changed(cx, node),
             "link" => super::loads::link_changed(cx, node),
             _ => super::loads::style_changed(cx, node),
         }

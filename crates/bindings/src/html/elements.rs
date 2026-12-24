@@ -193,7 +193,7 @@ pub const HTML_ELEMENT: Interface = interface("HTMLElement")
                 Ok(element::with(cx, |e| match e.attr("draggable") {
                     Some(v) if v.eq_ignore_ascii_case("true") => true,
                     Some(v) if v.eq_ignore_ascii_case("false") => false,
-                    _ => e.name == "img" || (e.name == "a" && e.attr("href").is_some()),
+                    _ => e.name == "img" || (e.name == "a" && e.link().is_some()),
                 })?
                 .into())
             },

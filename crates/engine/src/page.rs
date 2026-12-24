@@ -933,7 +933,7 @@ impl Page {
 
     /// The target of the link at a point.
     pub fn link_at(&mut self, x: f32, y: f32) -> Option<Url> {
-        let href = self.around(x, y, |e| e.attr("href").filter(|_| e.name == "a").map(str::to_owned))?;
+        let href = self.around(x, y, |e| e.link().filter(|_| e.name == "a").map(str::to_owned))?;
         loader::resolve(self.shown.view.view_at(x, y).0.base().as_ref(), &href)
     }
 
@@ -1001,7 +1001,7 @@ impl Page {
             let document = self.shown.view.document.borrow();
             let Some(hovered) = document.interaction().hovered else { return };
             let mut around = std::iter::once(hovered).chain(document.ancestors(hovered));
-            around.find(|n| document.element(*n).is_some_and(|e| e.name == "a" && e.attr("href").is_some()))
+            around.find(|n| document.element(*n).is_some_and(|e| e.name == "a" && e.link().is_some()))
         };
         if let (Some(link), Some(Scripts { vm, world })) = (link, &mut self.shown.scripts) {
             world.clone().task(vm, |cx| speculation::consider(cx, link, is_pressed));

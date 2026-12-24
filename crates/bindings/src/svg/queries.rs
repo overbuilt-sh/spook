@@ -42,6 +42,7 @@ pub fn viewport_element(cx: &mut Cx) -> JsResult<Option<NodeId>> {
 /// This element and what shows it.
 fn this(cx: &mut Cx) -> JsResult<(NodeId, Rc<dyn Embedder>)> {
     let node = cx.this_node()?;
+    super::smil::refresh(&cx.world);
     Ok((node, cx.view_of(node)))
 }
 
@@ -201,7 +202,26 @@ pub fn touching(cx: &mut Cx, enclosed: bool) -> JsResult {
 pub fn touches(cx: &mut Cx, enclosed: bool) -> JsResult {
     let (node, area) = (svg_argument(cx, 0)?, area(cx, 1)?);
     let (svg, view) = this(cx)?;
-    Ok(view.svg_touching(svg, area, enclosed).contains(&node).into())
+    let found = view.svg_touching(svg, area, enclosed);
+    let document = cx.world.document.borrow();
+    // Those with others inside need all of them.
+    let mut inside = document.descendants(node).filter(|n| document.element(*n).is_some());
+    let is_group = |n: NodeId| {
+        let element = document.element(n);
+        element.is_some_and(|e| matches!(e.name.as_str(), "g" | "a" | "svg" | "switch"))
+    };
+    Ok(match is_group(node) {
+        false => found.contains(&node),
+        true => {
+            let mut some = false;
+            inside.all(|n| {
+                let is_there = found.contains(&n);
+                some |= is_there;
+                is_there || is_group(n)
+            }) && some
+        }
+    }
+    .into())
 }
 
 pub fn deselect(cx: &mut Cx) -> JsResult {

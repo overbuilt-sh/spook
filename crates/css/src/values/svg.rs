@@ -88,9 +88,6 @@ const BASELINES: &[&str] = &[
     "text-top",
     "text-before-edge",
     "text-after-edge",
-    "use-script",
-    "no-change",
-    "reset-size",
 ];
 const PLACE: Grammar = Grammar::Length { negative: true, plain: false, words: &[] };
 const RADIUS: Grammar = Grammar::Length { negative: false, plain: false, words: &["auto"] };

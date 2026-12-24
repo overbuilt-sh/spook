@@ -776,7 +776,8 @@ impl<'a> Painter<'a, '_> {
                     _ => None,
                 };
                 let mut luminance = layer.mode == MaskMode::Luminance;
-                let brightness = address.and_then(|address| {
+                let is_off = address.is_some_and(|address| self.scene.is_mask_off(address));
+                let brightness = address.filter(|_| !is_off).and_then(|address| {
                     spook_svg::mask_element(self.scene, address, sides(origin), &mut items)
                 });
                 if let Some(brightness) = brightness {
@@ -784,7 +785,7 @@ impl<'a> Painter<'a, '_> {
                 } else if let Some(address) = address.filter(|address| address.starts_with('#')) {
                     // One that is missing has no effect, but nothing is left
                     // with an element that is not a mask.
-                    if self.scene.target(address).is_some() {
+                    if !is_off && self.scene.target(address).is_some() {
                         return MaskLayer { items, luminance, composite: layer.composite };
                     }
                     let (rect, radii) = (sides(EVERYTHING), Radii::default());

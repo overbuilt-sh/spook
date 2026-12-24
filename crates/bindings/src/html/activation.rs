@@ -47,7 +47,7 @@ pub fn has_behavior(cx: &Cx, node: NodeId) -> bool {
     let document = cx.world.document.borrow();
     let Some(element) = document.element(node) else { return false };
     match element.name.as_str() {
-        "a" => element.attr("href").is_some(),
+        "a" => element.link().is_some(),
         "area" => element.is_html("area") && element.attr("href").is_some(),
         "button" | "input" | "label" => element.namespace == spook_dom::Namespace::Html,
         "summary" => focus::is_details_summary(&document, node),

@@ -5,7 +5,7 @@ use crate::matrix::{IDENTITY, Matrix, multiply, scaling, translation};
 use crate::measure::Area;
 use spook_css::background::Layer;
 use spook_css::svg::{SvgProperty, leading_number, numbers};
-use spook_css::{ComputedStyle, StyleMap};
+use spook_css::{ComputedStyle, Display, StyleMap};
 use spook_dom::{Attribute, Document, Element, Namespace, NodeId};
 use spook_graphics::DisplayItem;
 use spook_text::{FontUnit, Fonts, TextShaper};
@@ -122,6 +122,13 @@ impl<'a> Scene<'a> {
         Some((node, self.svg(node).filter(|element| element.name == name)?))
     }
 
+    /// Whether an address is that of a mask that does not apply:
+    /// <https://github.com/w3c/fxtf-drafts/issues/245>
+    pub fn is_mask_off(&self, address: &str) -> bool {
+        let mask = self.refer(address, "mask").and_then(|(mask, _)| self.styles.get(&mask));
+        mask.is_some_and(|style| style.display == Display::None)
+    }
+
     /// Calls `run` with the element that an address refers to, which can be in
     /// another document. With a name, only elements that have it count.
     pub fn with<T>(
@@ -188,9 +195,13 @@ impl<'a> Scene<'a> {
         around: [f32; 2],
         size: [Option<f32>; 2],
     ) -> Option<Viewport> {
-        let side = |own: Option<f32>, basis: f32, size: Option<f32>| size.or(own).unwrap_or(basis);
-        let width = side(style.width.resolve(around[0]), around[0], size[0]);
-        let height = side(style.height.resolve(around[1]), around[1], size[1]);
+        let side = |axis: usize, name: &str, own: Option<f32>| {
+            // On elements in others, the attributes are no properties.
+            let given = || self.parse_length(element.shown_attr(name)?, style, around[axis]);
+            size[axis].or(own).or_else(|| given().filter(|n| *n >= 0.0)).unwrap_or(around[axis])
+        };
+        let width = side(0, "width", style.width.resolve(around[0]));
+        let height = side(1, "height", style.height.resolve(around[1]));
         let at = |property, basis| style.svg.length(property, basis).unwrap_or(0.0);
         let corner = [at(SvgProperty::X, around[0]), at(SvgProperty::Y, around[1])];
         self.fitted(element, [corner[0], corner[1], width, height])

@@ -5,7 +5,7 @@ use crate::dom::{events, mutation};
 use crate::embedder::{Picture, PictureSource, Request};
 use crate::streams::queue_microtask;
 use crate::webidl::Cx;
-use spook_dom::NodeId;
+use spook_dom::{Element, Namespace, NodeId};
 use spook_net::policies::{Cause, Inline};
 use std::cell::RefCell;
 use url::Url;
@@ -59,8 +59,23 @@ impl Loads {
     }
 }
 
-/// The picture that an `<img>` shows.
+/// Whether an element of this name loads a picture and tells about that.
+pub fn is_image(element: &Element) -> bool {
+    match element.namespace {
+        Namespace::Svg => matches!(element.name.as_str(), "image" | "feImage"),
+        _ => element.is_html("img"),
+    }
+}
+
+/// The picture that an `<img>` or an `<image>` in SVG shows.
 pub fn image_source(cx: &Cx, node: NodeId) -> Option<PictureSource> {
+    if super::html_name(cx, node).is_empty() {
+        let address = crate::svg::animated::address(cx, node)?;
+        // That is an element of the page.
+        let address = Some(address).filter(|a| !a.trim().is_empty() && !a.trim().starts_with('#'))?;
+        let url = cx.world.resolve(node, &address)?;
+        return Some(PictureSource::of(cx.world.document.borrow().element(node)?, url));
+    }
     let own = mutation::attr(cx, node, "src").filter(|s| !s.trim().is_empty());
     let is_from_set = own.is_none();
     let source = own.or_else(|| {

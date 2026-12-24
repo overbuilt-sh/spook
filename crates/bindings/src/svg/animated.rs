@@ -101,7 +101,7 @@ pub fn member(cx: &mut Cx, name: &'static str, attribute: &'static str, kind: Ki
 }
 
 const ORIENTATIONS: [&str; 3] = ["auto", "0", "auto-start-reverse"];
-const XLINK: &str = "http://www.w3.org/1999/xlink";
+pub const XLINK: &str = "http://www.w3.org/1999/xlink";
 
 /// What an element refers to. SVG had another name for `href`.
 pub fn address(cx: &Cx, element: NodeId) -> Option<String> {

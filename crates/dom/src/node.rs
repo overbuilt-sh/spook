@@ -201,6 +201,15 @@ impl Element {
         self.attributes.iter().find(|a| a.name == name).map(|a| a.value.as_str())
     }
 
+    /// Where a link goes. SVG has an older attribute for that as well:
+    /// <https://svgwg.org/svg2-draft/linking.html#XLinkRefAttrs>
+    pub fn link(&self) -> Option<&str> {
+        let is_old =
+            |a: &&Attribute| a.namespace.as_deref() == Some(Namespace::XLINK) && a.local_name() == "href";
+        let old = || self.attributes.iter().find(is_old).map(|a| a.value.as_str());
+        self.attr("href").or_else(|| old().filter(|_| self.namespace == Namespace::Svg))
+    }
+
     pub fn animated(&self) -> Option<&Animated> {
         self.extra.as_ref()?.animated.as_ref()
     }

@@ -38,7 +38,7 @@ fn is_control(document: &Document, node: NodeId) -> bool {
     if element.name == "a"
         && matches!(element.namespace, Namespace::Html | Namespace::Svg | Namespace::MathMl)
     {
-        return element.attr("href").is_some();
+        return element.link().is_some();
     }
     if element.namespace != Namespace::Html {
         return false;

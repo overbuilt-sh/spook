@@ -16,7 +16,14 @@ pub fn hints(
     container: Option<&Element>,
 ) -> Vec<Declaration> {
     if element.namespace == Namespace::Svg {
-        return super::presentation::attributes(element);
+        let mut found = super::presentation::attributes(element);
+        // https://github.com/w3c/svgwg/issues/1057
+        let is_svg = |id| document.element(id).is_some_and(|e| e.namespace == Namespace::Svg);
+        let is_svg = |id| is_svg(id) && document.element(id).is_some_and(|e| e.name != "foreignObject");
+        if element.name == "svg" && document.parent(id).is_some_and(is_svg) {
+            found.retain(|own| !matches!(own.property, Longhand::Width | Longhand::Height));
+        }
+        return found;
     }
     if element.namespace == Namespace::MathMl {
         return super::mathml::attributes(element);

@@ -323,3 +323,23 @@ fn elements_filter_what_is_behind() {
     assert_eq!([10, 40, 70, 100].map(|x| drawing.at(x, 20)), [red, blue, red, red]);
     assert_eq!([143, 148, 160, 172].map(|x| drawing.at(x, 20)), [red, lime, blue, lime]);
 }
+
+#[test]
+fn pictures_and_old_links_work() {
+    let mut page = Page::new(WIDTH as f32, HEIGHT as f32);
+    page.load_html(
+        "<!DOCTYPE html><title>-</title><style>body{margin:0}a:link{fill:lime}</style>
+         <svg width=200 height=100><a xlink:href='#there'><rect width=40 height=40 /></a>
+         <image id=i x=50 style='width:auto;height:auto' /></svg><script>
+         i.onload = () => document.title = i.getBBox().width;
+         i.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href',
+         `data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='30' height='20'/>`)
+         </script>",
+        None,
+    );
+    page.wait();
+    assert_eq!(page.title(), "30");
+    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    assert!(page.render(&mut pixels, WIDTH as u32, HEIGHT as u32, 1.0));
+    assert_eq!(Drawing(pixels).at(20, 20), [0, 255, 0]);
+}

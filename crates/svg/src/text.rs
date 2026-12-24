@@ -324,8 +324,9 @@ impl Reader<'_, '_> {
 
     fn line(&self, element: &Element, style: &ComputedStyle) -> Option<Line> {
         let scene = self.scene;
-        let (path, stretch) = match element.shown_attr("path").filter(|data| !data.trim().is_empty()) {
-            Some(data) => (parse_path(data), 1.0),
+        let own = element.shown_attr("path").map(parse_path).filter(|path| !path.is_empty());
+        let (path, stretch) = match own {
+            Some(path) => (path, 1.0),
             None => {
                 let target = scene.target(href(element)?)?;
                 let (shape, own) = (scene.svg(target)?, scene.styles.get(&target)?);

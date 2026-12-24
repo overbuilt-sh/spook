@@ -67,6 +67,10 @@ fn name_with_scripts(cx: &Cx, node: NodeId) -> String {
     if script::is_svg(cx, node) { "script".to_owned() } else { html_name(cx, node) }
 }
 
+fn is_image(cx: &Cx, node: NodeId) -> bool {
+    cx.world.document.borrow().element(node).is_some_and(loads::is_image)
+}
+
 /// Whether a node is in the document that a window shows.
 pub fn is_shown(cx: &Cx, node: NodeId) -> bool {
     let is_connected = cx.world.document.borrow().is_connected(node);
@@ -78,6 +82,7 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
     policy::connected(cx, node);
     sheet_instruction(cx, node);
     match name_with_scripts(cx, node).as_str() {
+        "" if is_image(cx, node) => loads::image_changed(cx, node),
         "script" => script::prepare(cx, node),
         "link" => loads::link_changed(cx, node),
         "style" => loads::style_changed(cx, node),
@@ -159,6 +164,7 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
         ("link", "as" | "href" | "rel" | "media" | "disabled" | "type") => loads::link_changed(cx, node),
         ("style", "media") => cx.view_of(node).sheets_changed(),
         ("style", "type") => loads::style_changed(cx, node),
+        ("", "href" | "crossorigin") if is_image(cx, node) => loads::image_changed(cx, node),
         ("img", "src" | "srcset" | "crossorigin" | "referrerpolicy") => loads::image_changed(cx, node),
         ("iframe", "src" | "srcdoc") | ("frame", "src") => navigable::source_changed(cx, node, name),
         ("iframe" | "frame", "name") => {

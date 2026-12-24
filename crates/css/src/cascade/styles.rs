@@ -934,7 +934,7 @@ impl Styles {
                 "name" if new.is_html("slot") => {
                     events.hosts.extend(document.host(document.root_of(id)));
                 }
-                "href" => features.push(Feature::Link),
+                "href" | "xlink:href" => features.push(Feature::Link),
                 "cellpadding" | "rules" | "border" if new.name == "table" => events.whole.push(id),
                 "contenteditable" => self.controls_changed(document, id, events),
                 "type" => self.turn(document, id, events),

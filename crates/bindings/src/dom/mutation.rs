@@ -3,7 +3,7 @@
 
 use super::{observer, text};
 use crate::webidl::Cx;
-use spook_dom::{Attribute, NodeData, NodeId};
+use spook_dom::{Attribute, Namespace, NodeData, NodeId};
 use spook_js::JsResult;
 
 fn is_parent(data: Option<&NodeData>) -> bool {
@@ -370,7 +370,13 @@ fn changed(
     new: Option<&str>,
 ) {
     crate::html::custom_elements::attribute_changed(cx, element, namespace, local, old, new);
-    if namespace.is_none() {
+    let is_address = || {
+        let document = cx.world.document.borrow();
+        local == "href"
+            && namespace == Some(crate::svg::animated::XLINK)
+            && document.element(element).is_some_and(|e| e.namespace == Namespace::Svg)
+    };
+    if namespace.is_none() || is_address() {
         crate::html::attribute_changed(cx, element, local, old, new);
     }
 }

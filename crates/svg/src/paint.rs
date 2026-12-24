@@ -274,6 +274,9 @@ impl<'a, 's> Painter<'a, 's> {
                 };
                 let area = self.scene.bounds(node, *view, false)?;
                 let mut luminance = layer.mode == MaskMode::Luminance;
+                if address.is_some_and(|address| self.scene.is_mask_off(address)) {
+                    continue;
+                }
                 let own = address.and_then(|address| self.scene.refer(address, "mask"));
                 let element = match (own, address) {
                     (Some((mask, _)), _) => match self.mask_layer(mask, area, view.viewport, view.matrix) {
@@ -444,7 +447,7 @@ impl<'a, 's> Painter<'a, 's> {
 
     fn image(&mut self, node: NodeId, element: &Element, style: &ComputedStyle, view: View) {
         let Some(mut natural) = self.scene.host.picture_size(node) else { return };
-        let area = self.scene.picture_area(style, view.viewport, natural);
+        let area = self.scene.picture_area(node, style, view.viewport);
         for (axis, fills) in self.scene.host.picture_fills(node).into_iter().enumerate() {
             if fills {
                 natural[axis] = area[axis + 2];
@@ -679,9 +682,14 @@ pub fn stroke_shape(
 }
 
 impl Scene<'_> {
-    pub fn picture_area(&self, style: &ComputedStyle, viewport: [f32; 2], natural: [f32; 2]) -> Area {
+    /// The area of an `<image>`: <https://svgwg.org/svg2-draft/geometry.html#Sizing>
+    pub fn picture_area(&self, node: NodeId, style: &ComputedStyle, viewport: [f32; 2]) -> Area {
+        let natural = self.host.picture_size(node).unwrap_or_default();
         let [width, height] = natural;
         let own = [style.width.resolve(viewport[0]), style.height.resolve(viewport[1])];
+        if self.host.picture_fills(node) != [false; 2] {
+            return shapes::area(style, viewport, natural);
+        }
         let auto = match own {
             [Some(across), None] if width > 0.0 => [across, across * height / width],
             [None, Some(down)] if height > 0.0 => [down * width / height, down],
@@ -763,10 +771,7 @@ impl Scene<'_> {
                     Some(crate::measure::transform_area(shown.matrix, area))
                 })?
             }
-            "image" => {
-                let natural = self.host.picture_size(node).unwrap_or_default();
-                Some(self.picture_area(style, view.viewport, natural))
-            }
+            "image" => Some(self.picture_area(node, style, view.viewport)),
             "foreignObject" => Some(shapes::area(style, view.viewport, [0.0; 2])),
             "text" | "tspan" | "textPath" => {
                 let area = self.text_layout(node, view)?.bounds(node)?;

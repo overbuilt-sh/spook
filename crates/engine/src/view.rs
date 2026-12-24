@@ -954,7 +954,7 @@ impl View {
         let is_link = || {
             std::iter::once(node)
                 .chain(document.ancestors(node))
-                .any(|n| document.element(n).is_some_and(|e| e.name == "a" && e.attr("href").is_some()))
+                .any(|n| document.element(n).is_some_and(|e| e.name == "a" && e.link().is_some()))
         };
         match cursor {
             MouseCursor::Auto if is_link() => MouseCursor::Pointer,

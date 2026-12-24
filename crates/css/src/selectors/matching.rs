@@ -442,7 +442,7 @@ fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &E
                 .children(id)
                 .all(|c| document.element(c).is_none() && document.text(c).is_none_or(str::is_empty))
         }
-        PseudoClass::Link => matches!(element.name.as_str(), "a" | "area") && element.attr("href").is_some(),
+        PseudoClass::Link => matches!(element.name.as_str(), "a" | "area") && element.link().is_some(),
         PseudoClass::OnlyChild => {
             document.note(id, mark::FIRST | mark::LAST);
             document.previous_element(id).is_none() && document.next_element(id).is_none()
