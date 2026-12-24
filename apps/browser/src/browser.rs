@@ -1614,6 +1614,7 @@ impl Browser {
             zoom: self.zoom(),
             is_kept,
             downloads: self.downloads_progress(),
+            measure: &|text| self.shared.text_width(text),
         };
         let html = header::html(&look);
         let top = self.title_bar.height + BORDER;
@@ -1750,6 +1751,9 @@ fn note(tab: &mut Tab, history: &mut History) {
 
 /// An address as it is shown. That it is secure goes without saying.
 fn without_scheme(url: &Url) -> String {
+    // Names of users are there to look like the host.
+    let mut url = url.clone();
+    _ = url.set_username("").and_then(|()| url.set_password(None));
     let text = url.as_str();
     let text = text.strip_prefix("https://").unwrap_or(text);
     text.strip_suffix('/').filter(|rest| !rest.contains('/')).unwrap_or(text).to_owned()

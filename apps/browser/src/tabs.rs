@@ -92,13 +92,24 @@ impl Tab {
         }
     }
 
-    /// Where the page is or, before anything loaded, where it will be.
+    /// Where the page is or, if the user sent it elsewhere or before anything
+    /// loaded, where it will be.
+    ///
+    /// Where a page goes by itself only counts once it is there. Otherwise it
+    /// could show what it wants under the address of a server that never answers.
     pub fn url(&self) -> Option<&Url> {
         if self.screen.is_some() {
             return None;
         }
+        let is_going = |url: &&Url| self.is_sent() || self.state.target.as_ref() == Some(*url);
+        let sent = self.sent.as_ref().map(|(url, _)| url).filter(is_going);
         let known = || self.state.visits.get(self.state.current).map(|visit| &visit.url);
-        self.target().or(self.state.url.as_ref()).or_else(known)
+        sent.or(self.state.url.as_ref()).or(self.state.target.as_ref()).or_else(known)
+    }
+
+    /// Whether what the tab shows is from its address, and not from before.
+    pub fn is_there(&self) -> bool {
+        self.state.url.is_some() && self.state.url.as_ref() == self.url()
     }
 
     pub fn title(&self) -> &str {
