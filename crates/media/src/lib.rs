@@ -10,10 +10,13 @@ mod codec;
 mod kinds;
 mod mixer;
 mod mp4;
+mod mpeg;
 mod picture;
 mod player;
 mod reader;
 mod resample;
+#[cfg(target_os = "macos")]
+mod system;
 mod webm;
 
 pub use buffer::Buffer;

@@ -1,6 +1,6 @@
 # Films for the tests
 
-All of them were made for this with FFmpeg, and show nothing but black and white.
+All of them were made for this with FFmpeg, and show nothing but black, gray and white.
 
 ```sh
 flash() {
@@ -9,4 +9,8 @@ flash() {
 }
 flash -c:v libvpx-vp9 -g 20 -c:a libopus -b:a 32k flash-vp9-opus.webm
 flash -c:v libvpx -g 20 -c:a libvorbis flash-vp8-vorbis.webm
+flash -c:v libx264 -g 20 -bf 3 -pix_fmt yuv420p -c:a aac -b:a 32k flash-h264-aac.mp4
+ffmpeg -f lavfi -i "color=black:s=64x48:r=25:d=1,format=yuv420p,geq=lum='16+N*8':cb=128:cr=128" \
+  -c:v libx264 -g 13 -bf 3 -b_strategy 0 -qp 10 brighter-h264.mp4
+ffmpeg -f lavfi -i "sine=440:r=48000:d=0.5,volume=4,pan=5.1|FL=c0" -c:a aac -b:a 64k left-of-six-aac.mp4
 ```

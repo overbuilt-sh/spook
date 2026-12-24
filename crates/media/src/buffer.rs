@@ -202,6 +202,13 @@ impl Buffer {
         (range.is_some_and(|[start, end]| (start..=end).contains(&frame.time))).then_some(frame)
     }
 
+    /// The earliest time that one of the next frames after another one has. They are
+    /// not decoded in the order of time, but none waits for more than 16 others.
+    pub fn earliest_after(&self, order: Nanos) -> Option<Nanos> {
+        let next = self.frames.range((Excluded(order), Unbounded)).take(16);
+        next.map(|(_, frame)| frame.time).min()
+    }
+
     /// The last frame between two others that decoding can start with.
     pub fn last_key(&self, after: Nanos, until: Nanos) -> Option<&Coded> {
         if after >= until {
