@@ -349,8 +349,11 @@ impl Compiler<'_> {
                 }
             }
         }
+        let info = self.info(id, name);
+        let keeps_arguments = uses_arguments || reads_arguments;
+        let is_simple = !keeps_arguments && !info.is_async && !info.is_class_constructor();
         let mut code = Code {
-            info: self.info(id, name),
+            info,
             ops,
             strict_ranges: unit.strict_ranges,
             constants: unit.constants,
@@ -366,7 +369,8 @@ impl Compiler<'_> {
             positions: unit.positions,
             local_count: unit.local_count,
             frame_size: unit.local_count,
-            keeps_arguments: uses_arguments || reads_arguments,
+            keeps_arguments,
+            is_simple,
             mapped_params: unit.mapped_params,
             globals: unit.globals,
             instance_slots: Cell::new(0),

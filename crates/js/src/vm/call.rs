@@ -150,7 +150,9 @@ impl Vm {
             };
             match &self.heap[function].kind {
                 Kind::Closure { .. } | Kind::Method { .. } => {
-                    self.push_frame(function, count, new_target)?;
+                    if !new_target.is_undefined() || !self.enter_directly(function, first) {
+                        self.push_frame(function, count, new_target)?;
+                    }
                     return Ok(None);
                 }
                 Kind::Native(native) if new_target.is_undefined() || native.is_constructor => {
@@ -181,6 +183,32 @@ impl Vm {
                 _ => return self.begin_other_call(count, new_target),
             }
         }
+    }
+
+    /// Takes a frame for the function whose arguments begin at `base`, if there is
+    /// nothing else to make or to refuse first. The interpreter gives the frame
+    /// its size. Says whether it did, otherwise [`Self::push_frame`] sees to it.
+    #[inline(always)]
+    fn enter_directly(&mut self, function: ObjectId, base: usize) -> bool {
+        let (code, environment, realm) = match &self.heap[function].kind {
+            Kind::Closure { realm, code, environment } => (code, *environment, *realm),
+            Kind::Method { realm, code, rest } => (code, rest.0, *realm),
+            _ => return false,
+        };
+        let Some(code) = code.get() else { return false };
+        if !code.is_simple || self.frames.len() >= self.limits.frames || base > MAX_STACK {
+            return false;
+        }
+        if !code.strict && self.stack[base - 1].as_object().is_none() {
+            if !self.stack[base - 1].is_nullish() {
+                return false;
+            }
+            self.stack[base - 1] = Packed::object(self.realms[realm as usize].global_this);
+        }
+        let caller_realm = std::mem::replace(&mut self.realm, realm);
+        self.stack.truncate(base + code.param_count as usize);
+        self.frames.enter(Rc::clone(code), base, environment, Packed::UNDEFINED, None, caller_realm);
+        true
     }
 
     /// Turns a call of `call` or `apply` into one of the function they are to
@@ -289,7 +317,9 @@ impl Vm {
         if frame.is_construct() || frame.coroutine.is_some() || !frame.handlers.is_empty() {
             return false;
         }
-        self.stack.drain(frame.base - 2..from);
+        let to = frame.base - 2;
+        self.stack.copy_within(from.., to);
+        self.stack.truncate(to + count + 2);
         self.realm = frame.caller_realm as u32;
         self.frames.leave();
         true
