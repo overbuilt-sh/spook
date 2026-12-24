@@ -3,11 +3,15 @@
 //! Steps happen in order once the page has loaded: `click=x,y`, `type=text`,
 //! `key=name`, `scroll=pixels`, `run=script`, `scheme=dark`, `wait=seconds` and
 //! `print=output.pdf`.
+//!
+//! Nothing is kept, unless `SPOOK_PROFILE` names a directory for cookies, stored
+//! data and the cache, so that visits after the first one can be measured.
 
 use spook_engine::{Key, Modifiers, Page, parse_address};
 use std::error::Error;
 use std::fs::File;
 use std::io::BufWriter;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// Pages with deep trees need more than the main thread has.
@@ -40,7 +44,10 @@ fn run() -> Result<(), Box<dyn Error>> {
     let (width, height, scale) = (size(0, 1024.0)?, size(1, 768.0)?, size(2, 2.0)?);
     let url = parse_address(address).ok_or("that is not an address or a file")?;
 
-    let mut page = Page::new(width, height);
+    let mut page = match std::env::var_os("SPOOK_PROFILE").filter(|path| !path.is_empty()) {
+        Some(path) => Page::with_profile(width, height, Path::new(&path))?,
+        None => Page::new(width, height),
+    };
     page.set_scale(scale);
     let start = Instant::now();
     page.navigate(url);
