@@ -107,8 +107,14 @@ impl Place<'_> {
 }
 
 fn parse_nested(cursor: Cursor, place: Place) -> Option<SelectorList> {
-    let selectors = cursor.split_commas().into_iter().map(|c| parse_selector(c, place));
-    selectors.collect::<Option<Vec<_>>>().map(SelectorList)
+    let parts = cursor.split_commas();
+    // Pages have ten thousands of these, most with a single selector. Collecting
+    // them would leave room for four.
+    let mut selectors = Vec::with_capacity(parts.len());
+    for part in parts {
+        selectors.push(parse_selector(part, place)?);
+    }
+    Some(SelectorList(selectors))
 }
 
 /// The same, but leaves out what is not valid:
@@ -117,7 +123,10 @@ fn parse_forgiving(cursor: Cursor, place: Place) -> Option<SelectorList> {
     if place.is_strict {
         return parse_nested(cursor, place);
     }
-    Some(SelectorList(cursor.split_commas().into_iter().filter_map(|c| parse_selector(c, place)).collect()))
+    let selectors = cursor.split_commas().into_iter().filter_map(|c| parse_selector(c, place));
+    let mut selectors: Vec<_> = selectors.collect();
+    selectors.shrink_to_fit();
+    Some(SelectorList(selectors))
 }
 
 /// <https://drafts.csswg.org/selectors/#relative>
@@ -164,6 +173,7 @@ fn parse_selector(mut cursor: Cursor, place: Place) -> Option<Selector> {
         return None;
     }
     ancestry.reverse();
+    ancestry.shrink_to_fit();
     let specificity = ancestry.iter().fold(subject.specificity(), |sum, (_, c)| sum.plus(c.specificity()));
     Some(Selector { subject, ancestry, specificity })
 }
@@ -234,7 +244,13 @@ fn parse_compound(cursor: &mut Cursor, place: Place) -> Option<Compound> {
                     }
                 }
             }
-            _ => return any.then_some(compound),
+            _ => {
+                compound.ids.shrink_to_fit();
+                compound.classes.shrink_to_fit();
+                compound.attributes.shrink_to_fit();
+                compound.pseudo_classes.shrink_to_fit();
+                return any.then_some(compound);
+            }
         }
         any = true;
     }
