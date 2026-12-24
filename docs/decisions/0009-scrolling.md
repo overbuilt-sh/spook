@@ -48,10 +48,19 @@ browsers.
 They lie over the page, as on macOS, and take no room. `scrollbar-gutter` has no effect then, as its specification says.
 They are only there if the program around the engine asks for them, so pictures without a window have none.
 
-## What it costs
+## What was drawn already
 
-A frame of scrolling is now nearly all drawing, since every frame still draws the whole window from nothing on the
-processor. Keeping what has been drawn, and only adding what comes into view, is the next step.
+A buffer that comes back from the window still has an earlier frame on it. If only scrolling happened since then, most of
+that frame moves by whole pixels. `graphics/src/damage.rs` walks the display list once, with where everything was and
+where it is now. What does not move just like the page is drawn again: sticky and fixed boxes, the content of boxes that
+scroll by themselves, canvases that changed and scrollbars. So is what came into view. Everything else stays.
+
+Each part is drawn into a small picture of its own, so clips and layers are only as large as that part. If more than 70%
+is new, or if something moves in a way that cannot be told, the whole frame is drawn. A new display list also means a
+whole frame, so pages that change while they scroll gain nothing yet.
+
+A curve that the edge of the window cut looks very slightly different from the same curve drawn whole. Nobody sees that,
+but frames are not equal to the last bit.
 
 ## Known gaps
 
