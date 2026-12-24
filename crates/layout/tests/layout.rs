@@ -304,6 +304,39 @@ fn absolute_boxes_in_inline_boxes_that_are_split() {
 }
 
 #[test]
+fn natural_widths_know_the_height_that_pictures_fill() {
+    // Every picture is twice as wide as it is high.
+    let width = |css: &str, html: &str| boxes(&format!("img{{height:100%}}{css}"), html, "t")[0][2];
+    let html = "<div id=t><img></div>";
+    assert_eq!(width("#t{float:left;height:60px}", html), 120.0);
+    assert_eq!(width("#t{float:left}", html), 40.0);
+    assert_eq!(width("#t{float:left;height:60px;max-height:50px}", html), 100.0);
+    assert_eq!(width("#t{position:absolute;top:0;bottom:30px}", html), 140.0);
+    assert_eq!(
+        width("#t{width:max-content;height:50%}", &format!("<div style=height:80px>{html}</div>")),
+        80.0
+    );
+    // Something in between has to have a height as well.
+    let deep = |style: &str| format!("<div id=t><div style='{style}'><img></div></div>");
+    assert_eq!(width("#t{float:left;height:60px}", &deep("height:50%")), 60.0);
+    assert_eq!(width("#t{float:left;height:60px}", &deep("")), 40.0);
+    // Items stretch, so that theirs is known.
+    let row = |css: &str| format!("<div style='display:flex;height:50px;{css}'>{html}</div>");
+    assert_eq!(width("", &row("")), 100.0);
+    assert_eq!(width("", &row("align-items:start")), 40.0);
+    let nested =
+        "<div id=t style=float:left><div style=display:flex;height:50px><div><img></div></div></div>";
+    assert_eq!(width("", nested), 100.0);
+    // Without a doctype, blocks without a height are skipped.
+    let page = "<div id=t style=float:left;height:60px><div><img></div></div>";
+    let (doc, tree) = lay_out(spook_html::parse(page), "img{height:100%}");
+    let is = |n: NodeId| doc.element(n).is_some_and(|e| e.attr("id") == Some("t"));
+    let mut out = Vec::new();
+    collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &|f| f.node.is_some_and(is), &mut out);
+    assert_eq!(out[0][2], 120.0);
+}
+
+#[test]
 fn vertical_alignment() {
     let css =
         |align: &str| format!("b{{display:inline-block;width:10px;height:40px;vertical-align:{align}}}");

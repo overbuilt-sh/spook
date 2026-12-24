@@ -302,7 +302,6 @@ impl Layout<'_> {
             Place::Stretch => Sizing::Fill,
             _ => Sizing::ShrinkToFit,
         };
-        let mut content = self.content_width(node, (width, Some(height)), given.max(0.0), sizing);
         let size = |size: &Size| match size {
             Size::Stretch => Some(height).map(|height| {
                 let ends = top.unwrap_or(0.0) + bottom.unwrap_or(0.0);
@@ -325,6 +324,9 @@ impl Layout<'_> {
             (Some(_), Some(_), Size::Auto) if stretches => size(&Size::Stretch).map(clamp),
             _ => None,
         };
+        let basis = (width, Some(height));
+        let inner = filled.or_else(|| self.inner_height(node, basis, false).0);
+        let mut content = self.content_width_in(node, basis, given.max(0.0), sizing, inner);
         if let Some(proportion) = proportion
             && let Some(height) = filled
         {
@@ -332,7 +334,7 @@ impl Layout<'_> {
                 let across = |size: &Size| content_size(size, Some(width), horizontal, style);
                 let least = across(&style.min_width).unwrap_or_else(|| match style.overflow_x.scrolls() {
                     true => 0.0,
-                    false => self.intrinsic(node, Intrinsic::Min),
+                    false => self.within(inner, false, || self.intrinsic(node, Intrinsic::Min)),
                 });
                 let most = across(&style.max_width).unwrap_or(f32::INFINITY);
                 content = proportion.across(height).min(most).max(least);
