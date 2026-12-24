@@ -163,6 +163,7 @@ pub fn skip_spans(
     shaped: &ShapedText,
     shaper: &dyn TextShaper,
     rtl: bool,
+    (at_start, at_end): (bool, bool),
 ) -> Option<Vec<(f32, f32)>> {
     let is_space = |c: char| c.is_whitespace() && c != '\u{202f}';
     let skip = style.text.skips_spaces;
@@ -186,7 +187,8 @@ pub fn skip_spans(
         SkipSpaces::Ends { start, end } => {
             let leading = chars.iter().position(|c| !is_space(*c)).unwrap_or(chars.len());
             let trailing = chars.iter().rposition(|c| !is_space(*c)).map_or(0, |at| at + 1);
-            let (want_start, want_end) = (start && leading > 0, end && trailing < chars.len());
+            let (want_start, want_end) =
+                (start && at_start && leading > 0, end && at_end && trailing < chars.len());
             if !want_start && !want_end {
                 return None;
             }

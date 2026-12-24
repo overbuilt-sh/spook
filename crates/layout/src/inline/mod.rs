@@ -1326,6 +1326,8 @@ impl Lines<'_> {
                 }
             }
         }
+        let first_text = pieces.iter().position(|piece| matches!(piece, Piece::Text { .. }));
+        let last_text = pieces.iter().rposition(|piece| matches!(piece, Piece::Text { .. }));
         let (groups, levels, height) = self.levels(&pieces);
         let mut levels = levels.into_iter();
         if solid && std::mem::take(&mut self.trims) {
@@ -1373,7 +1375,8 @@ impl Lines<'_> {
                     let width = shaped.width;
                     let spans = style.decorations.as_ref().and_then(|_| {
                         let rtl = level % 2 == 1;
-                        decoration::skip_spans(&style, &text, &shaped, self.layout.shaper, rtl)
+                        let edges = (first_text == Some(index), last_text == Some(index));
+                        decoration::skip_spans(&style, &text, &shaped, self.layout.shaper, rtl, edges)
                     });
                     let marks = emphasis::marks(&style, &text, &shaped, self.layout.shaper);
                     let lines = if style.decorations.is_some() || marks.is_some() {
