@@ -41,8 +41,8 @@ use spook_bindings::{
     Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, Connect, Dialog, Embedder, FileRequest, FontState,
     LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission, Permit, PickerRequest,
     Picture as PictureState, PictureChoice, PictureSource, Pixels, Point, Post, Problem, Rect, Region,
-    Request, Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side,
-    StorageArea, SvgLetter, Tab, Tell, TellPermit, TextPlace, TextStep, TextUnit,
+    Request, Response, Row, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface,
+    Side, StorageArea, SvgLetter, Tab, Tell, TellPermit, TextPlace, TextStep, TextUnit,
 };
 use spook_css::font::FontFace;
 use spook_css::link;
@@ -2947,6 +2947,13 @@ impl Embedder for View {
 
     fn sign_at(&self, node: NodeId, x: f64, y: f64) -> Option<(Sign, bool)> {
         self.sign_of(node, x as f32, y as f32)
+    }
+
+    fn control_step(&self, node: NodeId, at: u32, to: Row, along: Option<f32>) -> Option<(u32, f32)> {
+        let frame = self.frame();
+        let document = self.document.borrow();
+        let fragment = frame.laid.find(&document, node)?;
+        controls::step(&document, fragment, &self.fonts(), at, to, along)
     }
 
     fn control_text_at(&self, node: NodeId, x: f64, y: f64) -> Option<u32> {

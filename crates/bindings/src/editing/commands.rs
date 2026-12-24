@@ -260,6 +260,12 @@ fn in_control(cx: &mut Cx, document: NodeId, command: Command, value: &str) -> O
             crate::html::forms::select(cx, node, 0, u32::MAX);
             return Some(true);
         }
+        // Known only of rich text otherwise.
+        Command::Undo | Command::Redo
+            if crate::html::input::can_replay(cx, node, command == Command::Redo) =>
+        {
+            return Some(crate::html::input::replay(cx, node, command == Command::Redo));
+        }
         command if command.is_general() => return None,
         _ => return Some(false),
     };

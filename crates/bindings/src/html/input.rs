@@ -6,12 +6,14 @@
 
 use super::capture::{self, Capture};
 use super::overlays::{self, close_watcher};
-use super::{access_keys, activation, choices, dates, focus, forms, gauges, pickers, signs, user_activation};
+use super::{
+    access_keys, activation, choices, dates, focus, forms, gauges, pickers, signs, undo, user_activation,
+};
 use crate::dom::range::{self, Point};
 use crate::dom::text::length;
 use crate::dom::{events, mutation};
 use crate::editing::typing;
-use crate::embedder::{Clip, TextStep, TextUnit};
+use crate::embedder::{Clip, Row, TextStep, TextUnit};
 use crate::fetch::blob::Blob;
 use crate::webidl::Cx;
 use crate::window::Window;
@@ -97,6 +99,10 @@ pub struct Input {
     /// The slider that the mouse moves.
     pub sliding: RefCell<Option<gauges::Sliding>>,
     pub held_arrow: Cell<Option<signs::Held>>,
+    steps: undo::Steps,
+    /// How far along its line the caret of a control wants to be while it goes up
+    /// and down, and where that brought it.
+    along: Cell<Option<(NodeId, u32, f32)>>,
     /// Controls whose value the user changed.
     pub edited: RefCell<Vec<NodeId>>,
     /// The button that the space bar is pressed on.
@@ -456,8 +462,9 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
         }
         1 => (at, at),
         2 => word_around(&text, at),
-        _ => (0, length(&text)),
+        _ => line_around(&text, at),
     };
+    cx.world.input.steps.pause(node);
     if !(count == 1 && mouse.modifiers.shift) {
         cx.world.input.anchor.set(Some(start));
     }
@@ -1239,6 +1246,14 @@ fn word_around(text: &str, at: u32) -> (u32, u32) {
     (start as u32, end as u32)
 }
 
+/// The line around a place, with its end.
+fn line_around(text: &str, at: u32) -> (u32, u32) {
+    let at = crate::dom::text::byte(text, at);
+    let start = text[..at].rfind('\n').map_or(0, |before| before + 1);
+    let end = text[at..].find('\n').map_or(text.len(), |after| at + after + 1);
+    (length(&text[..start]), length(&text[..end]))
+}
+
 /// Marks that belong to the character before them.
 fn is_mark(c: char) -> bool {
     matches!(u32::from(c), 0x300..=0x36F | 0xFE00..=0xFE0F | 0x1F3FB..=0x1F3FF | 0x200D)
@@ -1280,8 +1295,62 @@ fn step_number(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     true
 }
 
+/// What keys with Control do in all text on a Mac.
+fn mac_key(key: &Key) -> Option<Key> {
+    let Modifiers { shift, control: true, alt: false, meta: false } = key.modifiers else { return None };
+    let (name, meta) = match key.key.to_ascii_lowercase().as_str() {
+        "a" => ("ArrowLeft", true),
+        "e" => ("ArrowRight", true),
+        "k" => ("Delete", true),
+        "b" => ("ArrowLeft", false),
+        "f" => ("ArrowRight", false),
+        "p" => ("ArrowUp", false),
+        "n" => ("ArrowDown", false),
+        "d" => ("Delete", false),
+        "h" => ("Backspace", false),
+        _ => return None,
+    };
+    let modifiers = Modifiers { shift, meta, ..Modifiers::default() };
+    Some(Key { key: name.into(), modifiers, ..key.clone() })
+}
+
+/// Undoes what the user did in a text control, or does it again. Returns whether
+/// there was something.
+pub fn replay(cx: &mut Cx, node: NodeId, forward: bool) -> bool {
+    if !can_replay(cx, node, forward) {
+        return false;
+    }
+    let kind = if forward { "historyRedo" } else { "historyUndo" };
+    if !tell(cx, node, "beforeinput", kind, None) {
+        return true;
+    }
+    let value = forms::value(&cx.world.document.borrow(), node);
+    let Some((text, selection)) = cx.world.input.steps.go(node, &value, forward) else { return true };
+    if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
+        let extra = element.extra_mut();
+        (extra.value, extra.is_typed) = (Some(text), true);
+        (extra.selection, extra.composing) = (selection, None);
+    }
+    cx.world.input.anchor.set(Some(selection.0));
+    tell(cx, node, "input", kind, None);
+    pickers::suggest(cx, node);
+    true
+}
+
+pub fn can_replay(cx: &Cx, node: NodeId, forward: bool) -> bool {
+    let document = cx.world.document.borrow();
+    let is_fixed = document.element(node).is_none_or(|e| e.attr("readonly").is_some());
+    !is_fixed
+        && !document.is_disabled(node)
+        && cx.world.input.steps.has(node, &forms::value(&document, node), forward)
+}
+
 /// What a key does in a text control.
 fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
+    let is_mac = cfg!(target_os = "macos");
+    if let Some(key) = mac_key(key).filter(|_| is_mac) {
+        return edit(cx, node, &key);
+    }
     let (text, (start, end), is_area, readonly) = {
         let document = cx.world.document.borrow();
         let Some(element) = document.element(node) else { return false };
@@ -1302,6 +1371,15 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     let modifiers = key.modifiers;
     let is_command = modifiers.meta || modifiers.control;
     let by_word = modifiers.alt || modifiers.control;
+    let undoes = if is_mac { modifiers.meta } else { modifiers.control };
+    if undoes && !modifiers.alt && matches!(key.key.as_str(), "z" | "Z" | "y" | "Y") {
+        let again = modifiers.shift || key.key.eq_ignore_ascii_case("y");
+        return replay(cx, node, again);
+    }
+    // Lines as they are seen, which can be shorter than those of the text.
+    let along = cx.world.input.along.take().filter(|(of, at, _)| (*of, *at) == (node, caret));
+    let view = cx.view_of(node);
+    let row = |to: Row| view.control_step(node, caret, to, along.map(|(.., along)| along));
     let line_start = |at: u32| {
         let offset = crate::dom::text::byte(&text, at);
         text[..offset].rfind('\n').map_or(0, |n| length(&text[..=n]))
@@ -1312,16 +1390,24 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     };
     let collapse = start != end && !modifiers.shift && !is_command;
     let target = match key.key.as_str() {
-        "ArrowLeft" if modifiers.meta => Some(line_start(caret)),
-        "ArrowRight" if modifiers.meta => Some(line_end(caret)),
+        "ArrowLeft" if modifiers.meta => {
+            Some(row(Row::Start).map_or_else(|| line_start(caret), |(at, _)| at))
+        }
+        "ArrowRight" if modifiers.meta => Some(row(Row::End).map_or_else(|| line_end(caret), |(at, _)| at)),
         "ArrowLeft" if collapse => Some(start),
         "ArrowRight" if collapse => Some(end),
         "ArrowLeft" => Some(step(&text, caret, false, by_word)),
         "ArrowRight" => Some(step(&text, caret, true, by_word)),
-        "Home" => Some(line_start(caret)),
-        "End" => Some(line_end(caret)),
+        "Home" => Some(row(Row::Start).map_or_else(|| line_start(caret), |(at, _)| at)),
+        "End" => Some(row(Row::End).map_or_else(|| line_end(caret), |(at, _)| at)),
         "ArrowUp" if !is_area || modifiers.meta => Some(0),
         "ArrowDown" if !is_area || modifiers.meta => Some(length(&text)),
+        "ArrowUp" | "ArrowDown"
+            if let Some((at, along)) = row(if key.key == "ArrowUp" { Row::Above } else { Row::Below }) =>
+        {
+            cx.world.input.along.set(Some((node, at, along)));
+            Some(at)
+        }
         "ArrowUp" => {
             let from = line_start(caret);
             Some(if from == 0 { 0 } else { (line_start(from - 1) + caret - from).min(from - 1) })
@@ -1335,6 +1421,7 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     if let Some(at) = target {
         let anchor = if modifiers.shift { anchor } else { at };
         cx.world.input.anchor.set(Some(anchor));
+        cx.world.input.steps.pause(node);
         forms::select(cx, node, anchor.min(at), anchor.max(at));
         return true;
     }
@@ -1356,12 +1443,20 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
             let (from, to) = if start != end {
                 (start, end)
             } else if modifiers.meta && !forward {
-                (line_start(start), start)
+                let from = line_start(start);
+                // Another time, it takes the end of the line before.
+                (if from == start { step(&text, start, false, false) } else { from }, start)
+            } else if modifiers.meta {
+                let to = line_end(start);
+                (start, if to == start { step(&text, start, true, false) } else { to })
             } else {
                 let other = step(&text, start, forward, by_word);
                 (start.min(other), start.max(other))
             };
             let kind = match (forward, by_word) {
+                _ if start != end => "deleteContentBackward",
+                (true, _) if modifiers.meta => "deleteSoftLineForward",
+                (false, _) if modifiers.meta => "deleteSoftLineBackward",
                 (true, true) => "deleteWordForward",
                 (true, false) => "deleteContentForward",
                 (false, true) => "deleteWordBackward",
@@ -1546,22 +1641,9 @@ pub fn clear(cx: &mut Cx, node: NodeId) {
 
 /// Replaces a part of a control's value for the user.
 fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: &str) {
-    let Ok(target) = cx.wrap(node) else { return };
     let is_composing = kind == COMPOSED;
-    let send = |cx: &mut Cx, name: &str, cancelable: bool| {
-        let data = if (new.is_empty() && !is_composing) || new == "\n" {
-            Value::Null
-        } else {
-            cx.vm.new_string(new)
-        };
-        let view = cx.window().this.into();
-        let kind = cx.vm.new_string(kind);
-        let fields =
-            [("data", data), ("inputType", kind), ("isComposing", is_composing.into()), ("view", view)];
-        let event = events::create(cx, "InputEvent", name, [true, cancelable, true], &fields);
-        events::dispatch(cx, target, event)
-    };
-    if !send(cx, "beforeinput", !is_composing) && !is_composing {
+    let data = Some(new).filter(|new| (!new.is_empty() || is_composing) && *new != "\n");
+    if !tell(cx, node, "beforeinput", kind, data) && !is_composing {
         return;
     }
     {
@@ -1580,6 +1662,9 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         let caret = start + length(&new);
         let text = crate::dom::text::replace(&old, start, end - start, &new);
         let extra = element.extra_mut();
+        let replaced = crate::dom::text::slice(&old, start, end - start);
+        let part = (start, &*replaced, &*new);
+        cx.world.input.steps.add(node, kind, part, extra.selection, (&old, &text));
         extra.value = Some(text);
         extra.is_typed = true;
         extra.selection = (caret, caret);
@@ -1595,8 +1680,22 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         edited.push(node);
     }
     drop(edited);
-    send(cx, "input", false);
+    tell(cx, node, "input", kind, data);
     pickers::suggest(cx, node);
+}
+
+/// Says that the user changes a text control. Returns whether scripts let that
+/// happen.
+fn tell(cx: &mut Cx, node: NodeId, name: &str, kind: &str, data: Option<&str>) -> bool {
+    let Ok(target) = cx.wrap(node) else { return false };
+    let is_composing = kind == COMPOSED;
+    let data = data.map_or(Value::Null, |data| cx.vm.new_string(data));
+    let view = cx.window().this.into();
+    let kind = cx.vm.new_string(kind);
+    let fields = [("data", data), ("inputType", kind), ("isComposing", is_composing.into()), ("view", view)];
+    let is_cancelable = name == "beforeinput" && !is_composing;
+    let event = events::create(cx, "InputEvent", name, [true, is_cancelable, true], &fields);
+    events::dispatch(cx, target, event)
 }
 
 /// Remembers the value of the control that has the focus now.
@@ -1636,5 +1735,21 @@ mod tests {
         assert_eq!(step(text, 0, false, false), 0);
         assert_eq!(word_around(text, 1), (0, 2));
         assert_eq!(word_around("", 0), (0, 0));
+        assert_eq!(line_around("ab\ncd\n\ne", 4), (3, 6));
+        assert_eq!(line_around("ab\ncd\n\ne", 6), (6, 7));
+        assert_eq!(line_around("ab", 2), (0, 2));
+    }
+
+    #[test]
+    fn control_moves_in_text_on_macs() {
+        let control = Modifiers { control: true, shift: true, ..Modifiers::default() };
+        let key = |name: &str, modifiers| Key { key: name.into(), modifiers, ..Key::default() };
+        let start = Modifiers { meta: true, shift: true, ..Modifiers::default() };
+        assert_eq!(
+            mac_key(&key("a", control)).map(|k| (k.key, k.modifiers)),
+            Some(("ArrowLeft".into(), start))
+        );
+        assert!(mac_key(&key("c", control)).is_none());
+        assert!(mac_key(&key("a", Modifiers { meta: true, ..control })).is_none());
     }
 }

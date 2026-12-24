@@ -43,7 +43,7 @@ pub use embedder::{
     Past, Picture, PictureChoice, PictureSource, Pixels, Policies, Rect, Redirect, Request, Response,
     ResponseKind, Scrolling, Side, State, SvgLetter, credentials,
 };
-pub use embedder::{Clip, Dialog, NewTab, TextPlace, TextStep, TextUnit};
+pub use embedder::{Clip, Dialog, NewTab, Row, TextPlace, TextStep, TextUnit};
 pub use html::assist::{Assist, assist};
 pub use html::canvas::SharedSurface;
 pub use html::choices::{Choice, ChoiceRequest, pick as pick_choice};

@@ -59,6 +59,15 @@ pub enum TextUnit {
     Paragraph,
 }
 
+/// Where a caret can go among the lines of a control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    Above,
+    Below,
+    Start,
+    End,
+}
+
 /// How far the end of a selection moves with a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextStep {
@@ -759,6 +768,13 @@ pub trait Embedder {
     /// What a text control has for the mouse at a point, and whether that is in
     /// the upper half of the control.
     fn sign_at(&self, _control: NodeId, _x: f64, _y: f64) -> Option<(Sign, bool)> {
+        None
+    }
+
+    /// Where a caret in the text of a control gets to on the lines as they are
+    /// seen, and how far along that line it wants to be, which can be further
+    /// than the text goes.
+    fn control_step(&self, _control: NodeId, _at: u32, _to: Row, _along: Option<f32>) -> Option<(u32, f32)> {
         None
     }
 
