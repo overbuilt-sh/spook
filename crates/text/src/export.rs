@@ -1,14 +1,11 @@
-//! What it takes to put text into other files, as letters that can be found.
+//! What it takes to put fonts into other files.
 
 use crate::database::SharedData;
 use crate::glyphs::Drawn;
-use skrifa::raw::TableProvider;
-use skrifa::raw::tables::gsub::{LigatureSubst, SingleSubst, SubstitutionSubtables};
-use skrifa::{FontRef, GlyphId, MetadataProvider};
-use std::collections::HashMap;
-
-/// How often shapes of letters are looked for that come from other shapes.
-const ROUNDS: usize = 2;
+use crate::runs::is_mark;
+use crate::{Glyph, GlyphRun};
+use skrifa::{FontRef, MetadataProvider};
+use std::ops::Range;
 
 /// A font, and how it is used.
 pub struct FontFile {
@@ -20,105 +17,116 @@ pub struct FontFile {
     /// [`Glyphs::BOLD`](crate::Glyphs::BOLD).
     pub is_bold: bool,
     pub is_slanted: bool,
-    /// What glyphs stand for, as far as that is known.
-    pub letters: HashMap<u32, String>,
 }
 
 impl FontFile {
     pub(crate) fn of(face: &Drawn) -> Option<Self> {
         let (data, index) = face.data.file();
-        let font = FontRef::from_index((*data).as_ref(), index).ok()?;
-        let letters = letters(&font);
         Some(Self {
             variations: face.variations.clone(),
             is_bold: face.is_bold,
             is_slanted: face.is_slanted,
-            letters,
             data,
             index,
         })
     }
+
+    /// Which letters each glyph of a run is for. `starts` are the places in the
+    /// text where those of any glyph start, in order, and its end.
+    pub fn letters(&self, run: &GlyphRun, text: &str, starts: &[usize]) -> Vec<Range<usize>> {
+        let font = FontRef::from_index((*self.data).as_ref(), self.index).ok();
+        let glyph = |c: char| Some(font.as_ref()?.charmap().map(c)?.to_u32());
+        let mut found = Vec::with_capacity(run.glyphs.len());
+        for cluster in run.glyphs.chunk_by(|a, b| a.start == b.start) {
+            let start = cluster[0].start as usize;
+            let after = starts.partition_point(|other| *other <= start);
+            let whole = start..starts.get(after).copied().unwrap_or(start);
+            let first = found.len();
+            found.extend(marked(cluster, run.reversed, text, &whole, glyph));
+            found.resize(first + cluster.len(), whole);
+        }
+        found
+    }
 }
 
-/// Whether a letter is only there because older standards had it as well, such
-/// as parts of Chinese letters, ligatures and shapes of Arabic ones.
-fn is_doubled(code: u32) -> bool {
-    matches!(code, 0xA0 | 0xAD | 0x2E80..=0x2FDF | 0xF900..=0xFAFF | 0xFB00..=0xFEFF)
+/// Tells the marks of a letter from the letter itself, as not all programs that
+/// read files know of glyphs that are only together for some letters. Empty if
+/// it is not that simple.
+fn marked(
+    cluster: &[Glyph],
+    reversed: bool,
+    text: &str,
+    whole: &Range<usize>,
+    glyph: impl Fn(char) -> Option<u32>,
+) -> Vec<Range<usize>> {
+    let Some(letters) = text.get(whole.clone()) else { return Vec::new() };
+    let Some(at) = letters.find(is_mark).filter(|at| *at > 0) else { return Vec::new() };
+    let (base, marks) = letters.split_at(at);
+    let mut ids: Vec<u32> = cluster.iter().map(|glyph| glyph.id).collect();
+    if reversed {
+        ids.reverse();
+    }
+    let [own, rest @ ..] = &ids[..] else { return Vec::new() };
+    let is_other = |c| glyph(c).is_some_and(|id| id == *own);
+    let is_base = |c| glyph(c).is_some_and(|id| rest.contains(&id));
+    let count = marks.chars().count();
+    if rest.is_empty()
+        || rest.len() > count
+        || !marks.chars().all(is_mark)
+        || marks.chars().any(is_other)
+        || base.chars().any(is_base)
+    {
+        return Vec::new();
+    }
+    let start = whole.start + at;
+    let mut found = Vec::with_capacity(cluster.len());
+    found.push(whole.start..start);
+    // They can be in another order than in the text, or be one glyph.
+    let is_in_order = rest.len() == count
+        && marks.chars().zip(rest).enumerate().all(|(index, (c, id))| {
+            glyph(c) == Some(*id)
+                || !marks.chars().enumerate().any(|(n, c)| n != index && glyph(c) == Some(*id))
+        });
+    match is_in_order {
+        true => found.extend(marks.char_indices().map(|(at, c)| start + at..start + at + c.len_utf8())),
+        false => found.extend(rest.iter().map(|_| start..whole.end)),
+    }
+    if reversed {
+        found.reverse();
+    }
+    found
 }
 
-/// Goes back from glyphs to letters. Of several letters that look the same, the
-/// first one is the most usual.
-///
-/// Known gap: only fonts with a `GSUB` table say which other shapes letters have,
-/// so the Arabic fonts of macOS do not.
-fn letters(font: &FontRef) -> HashMap<u32, String> {
-    let mut letters: HashMap<u32, ((bool, u32), String)> = HashMap::new();
-    for (code, glyph) in font.charmap().mappings() {
-        let Some(letter) = char::from_u32(code).filter(|c| !c.is_control()) else { continue };
-        let order = (is_doubled(code), code);
-        let known = letters.entry(glyph.to_u32()).or_insert_with(|| (order, letter.into()));
-        if order < known.0 {
-            *known = (order, letter.into());
-        }
-    }
-    let mut letters: HashMap<u32, String> =
-        letters.into_iter().map(|(glyph, (_, letter))| (glyph, letter)).collect();
-    for _ in 0..ROUNDS {
-        let found = substituted(font, &letters).unwrap_or_default();
-        for (glyph, text) in found {
-            letters.entry(glyph).or_insert(text);
-        }
-    }
-    letters
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// The glyphs that a font puts in place of others, and what those stand for.
-fn substituted(font: &FontRef, known: &HashMap<u32, String>) -> Option<Vec<(u32, String)>> {
-    let mut found = Vec::new();
-    let mut add = |glyph: u32, from: &[GlyphId]| {
-        let text: Option<String> =
-            from.iter().map(|id| known.get(&id.to_u32()).map(String::as_str)).collect();
-        found.extend(text.map(|text| (glyph, text)));
-    };
-    for lookup in font.gsub().ok()?.lookup_list().ok()?.lookups().iter().flatten() {
-        match lookup.subtables() {
-            Ok(SubstitutionSubtables::Single(tables)) => {
-                for table in tables.iter().flatten() {
-                    match table {
-                        SingleSubst::Format1(table) => {
-                            let Ok(coverage) = table.coverage() else { continue };
-                            let by = i32::from(table.delta_glyph_id());
-                            for from in coverage.iter() {
-                                let to = (from.to_u32() as i32 + by) as u16;
-                                add(u32::from(to), &[from]);
-                            }
-                        }
-                        SingleSubst::Format2(table) => {
-                            let Ok(coverage) = table.coverage() else { continue };
-                            for (from, to) in coverage.iter().zip(table.substitute_glyph_ids()) {
-                                add(u32::from(to.get().to_u16()), &[from]);
-                            }
-                        }
-                        // Those for fonts with very many glyphs are rare.
-                        _ => {}
-                    }
-                }
-            }
-            Ok(SubstitutionSubtables::Ligature(tables)) => {
-                for table in tables.iter().flatten() {
-                    let LigatureSubst::Format1(table) = table else { continue };
-                    let Ok(coverage) = table.coverage() else { continue };
-                    for (first, set) in coverage.iter().zip(table.ligature_sets().iter().flatten()) {
-                        for ligature in set.ligatures().iter().flatten() {
-                            let rest = ligature.component_glyph_ids().iter().map(|id| id.get().into());
-                            let parts: Vec<GlyphId> = std::iter::once(first).chain(rest).collect();
-                            add(u32::from(ligature.ligature_glyph().to_u16()), &parts);
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
+    /// Letters are glyphs with the same numbers.
+    fn split(ids: &[u32], reversed: bool, text: &str) -> Vec<String> {
+        let glyph = |id: &u32| Glyph { id: *id, start: 0, x: 0.0, y: 0.0 };
+        let cluster: Vec<Glyph> = ids.iter().map(glyph).collect();
+        let found = marked(&cluster, reversed, text, &(0..text.len()), |c| Some(c.into()));
+        found.into_iter().map(|range| text[range].to_owned()).collect()
     }
-    Some(found)
+
+    #[test]
+    fn marks_have_glyphs_of_their_own() {
+        assert_eq!(split(&[0x301, 'e'.into()], true, "e\u{301}"), ["\u{301}", "e"]);
+        assert_eq!(split(&['e'.into(), 0x301], false, "e\u{301}"), ["e", "\u{301}"]);
+        // Two letters in one glyph.
+        assert_eq!(split(&[0x64b, 7], true, "\u{644}\u{627}\u{64b}"), ["\u{64b}", "\u{644}\u{627}"]);
+        // Two marks in one, and two that changed places.
+        let both = "\u{651}\u{64e}";
+        assert_eq!(split(&[7, 0x644], true, "\u{644}\u{651}\u{64e}"), [both, "\u{644}"]);
+        assert_eq!(split(&[0x651, 0x64e, 0x644], true, "\u{644}\u{651}\u{64e}"), [both, both, "\u{644}"]);
+    }
+
+    #[test]
+    fn some_glyphs_only_belong_to_all_letters() {
+        // The vowel is before its letter.
+        assert!(split(&[0x93f, 0x915], false, "\u{915}\u{93f}").is_empty());
+        // The letter is in two parts.
+        assert!(split(&[0x64b, 7, 8], true, "\u{628}\u{64b}").is_empty());
+        assert!(split(&[7], false, "fi").is_empty());
+    }
 }

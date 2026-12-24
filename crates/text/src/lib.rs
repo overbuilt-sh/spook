@@ -56,6 +56,8 @@ pub struct FaceId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glyph {
     pub id: u32,
+    /// Where the first letter that it is for is in the text, in bytes.
+    pub start: u32,
     pub x: f32,
     pub y: f32,
 }
@@ -68,11 +70,14 @@ pub struct GlyphRun {
     /// Whether the glyphs stand upright in a vertical line. Seen from the line,
     /// they lie on their left side.
     pub upright: bool,
+    /// Whether the first letters are on the right.
+    pub reversed: bool,
     pub glyphs: Vec<Glyph>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShapedText {
+    pub text: Arc<str>,
     pub width: f32,
     /// How far fonts other than the first one ask lines to extend above and
     /// below the baseline.
