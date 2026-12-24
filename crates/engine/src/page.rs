@@ -112,6 +112,12 @@ const STEP: Duration = Duration::from_millis(16);
 /// How long the mouse is over a link before that seems to be on purpose.
 const REST: Duration = Duration::from_millis(80);
 
+/// How long scripts have to be quiet before their garbage is collected.
+const QUIET: Duration = Duration::from_secs(1);
+
+/// Scripts that make less than this in that time are quiet.
+const QUIET_BYTES: usize = 256 << 10;
+
 type Stamp = (u64, crate::view::Stamp);
 type Looks = Vec<(Option<NodeId>, usize, bool, u8)>;
 
@@ -142,6 +148,8 @@ struct Shown {
     /// Where to scroll to as soon as the page is long enough.
     goal: Option<Goal>,
     last_frame: Option<(Instant, Stamp)>,
+    /// When scripts were last found to allocate, and how much there was then.
+    allocated: Option<(Instant, usize)>,
 }
 
 struct Scripts {
@@ -543,6 +551,7 @@ impl Page {
         self.scroll_past_edge();
         self.run_errands();
         self.turn();
+        self.tidy_up();
         self.follow();
         self.settle();
         self.needs_drawing()
@@ -617,6 +626,30 @@ impl Page {
             *last_frame = Some((now, (*id, view.stamp())));
             if world.wants_frame() {
                 view.wake_at(now + FRAME);
+            }
+        }
+    }
+
+    /// Collects the garbage of scripts once they are quiet, as they may not
+    /// allocate enough for the next collection for a long time.
+    fn tidy_up(&mut self) {
+        let Shown { scripts: Some(Scripts { vm, .. }), allocated, .. } = &mut self.shown else { return };
+        let Some(new) = vm.new_bytes() else {
+            *allocated = None;
+            return;
+        };
+        let now = Instant::now();
+        match *allocated {
+            Some((since, before)) if new.abs_diff(before) < QUIET_BYTES => {
+                if now >= since + QUIET {
+                    measure(Stage::Script, || vm.collect_garbage());
+                    *allocated = None;
+                }
+            }
+            _ => {
+                *allocated = Some((now, new));
+                // Not through the view, for which the page would have something left to do.
+                self.signal.wake_at(now + QUIET);
             }
         }
     }
@@ -1512,6 +1545,7 @@ impl Shown {
             started: Instant::now(),
             goal,
             last_frame: None,
+            allocated: None,
         };
         shown.update();
         shown

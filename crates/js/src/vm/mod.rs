@@ -106,6 +106,8 @@ const MAX_STACK: usize = 4 << 20;
 /// How often a running script looks whether it should stop.
 const TICKS: u32 = 10_000;
 const MIN_COLLECT: usize = 16 << 20;
+/// The least for a collection that nobody waits for.
+const MIN_QUIET_COLLECT: usize = 4 << 20;
 
 /// An exception handler of a running function.
 #[derive(Clone, Copy, Debug)]
@@ -344,6 +346,13 @@ impl Vm {
             return Err(Error::Terminated);
         }
         Ok(())
+    }
+
+    /// How many bytes were allocated since the last collection, if there may be
+    /// enough garbage in them to collect while there is nothing else to do.
+    pub fn new_bytes(&self) -> Option<usize> {
+        let new = self.heap.allocated;
+        (new >= MIN_QUIET_COLLECT.max(self.heap.live / 8)).then_some(new)
     }
 
     /// Frees all unreachable memory.
