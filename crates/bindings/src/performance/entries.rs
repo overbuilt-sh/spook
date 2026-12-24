@@ -616,9 +616,12 @@ pub const NAVIGATION: Interface =
     ]);
 
 /// <https://w3c.github.io/paint-timing/#sec-PerformancePaintTiming>
-pub const PAINT: Interface = interface("PerformancePaintTiming")
-    .extends("PerformanceEntry")
-    .members(&[Method("toJSON", 0, |cx| to_json(cx, &[OWN]))]);
+pub const PAINT: Interface = interface("PerformancePaintTiming").extends("PerformanceEntry").members(&[
+    Get("paintTime", |cx| Ok(cx.state::<Entry>()?.start.into())),
+    // Nobody tells when the screen shows it.
+    Get("presentationTime", |_| Ok(Value::Null)),
+    Method("toJSON", 0, |cx| to_json(cx, &[OWN, &["paintTime", "presentationTime"]])),
+]);
 
 /// `performance.timing`, with the time that all others are after.
 pub struct Timing(pub f64);

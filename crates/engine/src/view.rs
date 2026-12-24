@@ -2527,6 +2527,12 @@ impl Embedder for View {
         self.sheets.borrow().state(node)
     }
 
+    fn show_first(&self) {
+        if self.painted.get()[1].is_none() && !self.has_pending_sheets() {
+            self.frame();
+        }
+    }
+
     fn painted(&self) -> [Option<Instant>; 2] {
         self.painted.get()
     }
