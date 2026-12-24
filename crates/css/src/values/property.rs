@@ -22,6 +22,7 @@ use super::inline::{self, Baseline, BaselineSource, Shift, TextEdge};
 use super::link::{self, LinkParameter};
 use super::math::{self, MathDepth};
 use super::motion::{self, MotionPart, MotionValues};
+use super::position_try;
 use super::scheme::{self, ColorScheme};
 use super::scroll::{self, ScrollPart, ScrollValue};
 use super::shape::{self, ClipPath};
@@ -559,6 +560,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "border-radius" => border_radius(cursor),
         "border-image" | "-webkit-border-image" => border_image::shorthand(cursor),
         "overflow" => start_and_end(cursor, &targets, overflow),
+        "position-try" => position_try::shorthand(cursor, &targets),
         "container" => {
             container::container(cursor).map(|values| targets.iter().copied().zip(values).collect())
         }
@@ -888,6 +890,12 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "anchor-scope" => vec![Longhand::Anchor(AnchorPart::Scope)],
         "position-anchor" => vec![Longhand::Anchor(AnchorPart::Default)],
         "position-area" => vec![Longhand::Anchor(AnchorPart::Area)],
+        "position-try-fallbacks" => vec![Longhand::Anchor(AnchorPart::Tries)],
+        "position-try-order" => vec![Longhand::Anchor(AnchorPart::Order)],
+        "position-visibility" => vec![Longhand::Anchor(AnchorPart::Hides)],
+        "position-try" => {
+            vec![Longhand::Anchor(AnchorPart::Order), Longhand::Anchor(AnchorPart::Tries)]
+        }
         "border-image" | "-webkit-border-image" => BorderImagePart::ALL.map(Longhand::BorderImage).to_vec(),
         "border-image-source" => vec![Longhand::BorderImage(BorderImagePart::Source)],
         "border-image-slice" => vec![Longhand::BorderImage(BorderImagePart::Slice)],

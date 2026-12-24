@@ -14,7 +14,7 @@ use spook_css::scroll::Overscroll;
 use spook_css::{ComputedStyle, Display, Edges, LengthPercentage, Overflow, Position, Viewport, WritingMode};
 use spook_dom::{Document, NodeId};
 use spook_graphics::Shift;
-use spook_layout::{Fragment, FragmentContent, LayoutTree, Rect};
+use spook_layout::{Fragment, FragmentContent, LayoutTree, Rect, has_room};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -64,6 +64,13 @@ impl Default for Links {
 impl Links {
     /// What moves `fragment` itself.
     pub fn of(&self, tree: &Tree, fragment: &Fragment) -> Link {
+        if fragment.style.is_on_top {
+            // Only the window is around it.
+            let links = Self::default();
+            let is_fixed = fragment.style.position == Position::Fixed;
+            let link = if is_fixed { links.fixed } else { links.absolute };
+            return Link { mover: tree.single(fragment), ..link };
+        }
         let link = match fragment.style.position {
             Position::Absolute => self.absolute,
             Position::Fixed => self.fixed,
@@ -75,7 +82,8 @@ impl Links {
 
     /// The same for what is inside of it. `own` is what moves it.
     pub fn inside(&self, tree: &Tree, fragment: &Fragment, own: Link) -> Self {
-        let mut links = Self { flow: own, ..*self };
+        let around = if fragment.style.is_on_top { Self::default() } else { *self };
+        let mut links = Self { flow: own, ..around };
         if let Some(scroller) = tree.scroller(fragment) {
             links.flow.mover = Some(scroller);
         }
@@ -201,6 +209,10 @@ pub struct Tree {
     window: [f32; 2],
     pub range: [[f32; 2]; 2],
     pub snaps: Option<Snaps>,
+    /// How much room boxes have that would go somewhere else without it.
+    rooms: Vec<(usize, [f32; 4])>,
+    /// How far what is on top of the page reaches.
+    top: Option<Bounds>,
 }
 
 fn address(fragment: &Fragment) -> usize {
@@ -238,7 +250,7 @@ impl Tree {
         let around = Around { content, fills: None, table: None, linear: [1.0, 0.0, 0.0, 1.0] };
         let reach = tree.walk(document, root, [0.0; 2], Links::default(), around);
         let [flow, absolute, _] = reach.snaps;
-        let [left, _, right, _] = join(reach.flow, reach.absolute);
+        let [left, _, right, _] = join(join(reach.flow, reach.absolute), tree.top.unwrap_or(NOTHING));
         let across = if root.style.rtl { [left.min(0.0), 0.0] } else { [0.0, (right - width).max(0.0)] };
         tree.range = [whole(across), whole([0.0, (layout.height - height).max(0.0)])];
         let areas = flow.into_iter().chain(absolute).collect();
@@ -277,7 +289,13 @@ impl Tree {
         {
             let link = links.of(self, fragment);
             self.single.insert(address(fragment), self.movers.len() as u32);
+            if let Some(room) = anchored.room {
+                self.rooms.push((self.movers.len(), room));
+            }
             self.add(fragment, link, around.linear, Kind::Anchored(anchor, anchored.axes, anchored.moved));
+        }
+        if style.is_on_top {
+            around.linear = [1.0, 0.0, 0.0, 1.0];
         }
         let own = links.of(self, fragment);
         self.note_anchor(fragment, own);
@@ -387,6 +405,12 @@ impl Tree {
             };
             shown = turned(shown);
             areas.iter_mut().for_each(|area| area.bounds = turned(area.bounds));
+        }
+        if style.is_on_top {
+            if style.position == Position::Absolute {
+                self.top = Some(join(self.top.unwrap_or(NOTHING), shown));
+            }
+            return Reach { flow: NOTHING, absolute: NOTHING, fixed: NOTHING, snaps: Default::default() };
         }
         let (target, kind) = match style.position {
             Position::Absolute => (&mut reach.absolute, 1),
@@ -530,6 +554,17 @@ impl Tree {
             }
         }
         shifts
+    }
+
+    /// How far the boxes have moved that go somewhere else when they no longer
+    /// fit, and whether one of those does not.
+    pub fn in_rooms(&self, page: [f32; 2], offsets: &mut Offsets) -> (Vec<[f32; 2]>, bool) {
+        if self.rooms.is_empty() {
+            return (Vec::new(), false);
+        }
+        let shifts = self.shifts(page, offsets);
+        let has_none = self.rooms.iter().any(|(mover, room)| !has_room(*room, shifts[*mover]));
+        (self.rooms.iter().map(|(mover, _)| shifts[*mover]).collect(), has_none)
     }
 
     /// How far a box moves to stay next to its anchor.

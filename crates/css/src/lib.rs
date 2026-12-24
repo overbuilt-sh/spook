@@ -39,5 +39,5 @@ pub use values::{
     Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, UserSelect, VerticalAlign,
     WhiteSpace, WritingMode, align, anchor, background, border_image, clamp, color_space, columns, container,
     content, decoration, easing, filter, font, grid, image, inline, link, longhands, math, mix, motion,
-    names, page, path, scheme, scroll, shape, svg, text, transform, writing,
+    names, page, path, position_try, scheme, scroll, shape, svg, text, transform, writing,
 };

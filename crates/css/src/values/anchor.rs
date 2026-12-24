@@ -1,8 +1,10 @@
 //! Boxes that are placed next to others:
 //! <https://drafts.csswg.org/css-anchor-position/>
 
+use super::position_try::{self, Hides, MostSpace, Tries};
 use super::property::{Value, keyword, length};
 use super::{Length, LengthPercentage, WritingMode};
+use crate::cascade::ComputedStyle;
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
 
@@ -31,13 +33,22 @@ pub enum AnchorPart {
     Default,
     /// `position-area`
     Area,
+    /// `position-try-fallbacks`
+    Tries,
+    /// `position-try-order`
+    Order,
+    /// `position-visibility`
+    Hides,
 }
 
-pub const PROPERTIES: [(&str, AnchorPart); 4] = [
+pub const PROPERTIES: [(&str, AnchorPart); 7] = [
     ("anchor-name", AnchorPart::Name),
     ("anchor-scope", AnchorPart::Scope),
     ("position-anchor", AnchorPart::Default),
     ("position-area", AnchorPart::Area),
+    ("position-try-fallbacks", AnchorPart::Tries),
+    ("position-try-order", AnchorPart::Order),
+    ("position-visibility", AnchorPart::Hides),
 ];
 
 pub type Names = Rc<[Rc<str>]>;
@@ -73,6 +84,7 @@ pub struct Depths {
     pub scope: u32,
     pub anchor: u32,
     pub functions: u32,
+    pub tries: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -84,6 +96,11 @@ pub struct AnchorStyle {
     /// Whether a size or a place may have one of the functions in it.
     pub has_functions: bool,
     pub depths: Depths,
+    pub tries: Tries,
+    pub order: Option<MostSpace>,
+    pub hides: Hides,
+    /// The styles with the rules that the tries name, in the same order.
+    pub options: Option<Rc<[Option<Rc<ComputedStyle>>]>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -92,6 +109,9 @@ pub enum AnchorValue {
     Scope(AnchorScope),
     Default(DefaultAnchor),
     Area(Option<PositionArea>),
+    Tries(Tries),
+    Order(Option<MostSpace>),
+    Hides(Hides),
 }
 
 impl AnchorStyle {
@@ -101,6 +121,9 @@ impl AnchorStyle {
             AnchorValue::Scope(scope) => self.scope.clone_from(scope),
             AnchorValue::Default(anchor) => self.anchor.clone_from(anchor),
             AnchorValue::Area(area) => self.area = *area,
+            AnchorValue::Tries(tries) => self.tries.clone_from(tries),
+            AnchorValue::Order(order) => self.order = *order,
+            AnchorValue::Hides(hides) => self.hides = *hides,
         }
     }
 
@@ -110,12 +133,18 @@ impl AnchorStyle {
             AnchorPart::Scope => self.scope.clone_from(&from.scope),
             AnchorPart::Default => self.anchor.clone_from(&from.anchor),
             AnchorPart::Area => self.area = from.area,
+            AnchorPart::Tries => self.tries.clone_from(&from.tries),
+            AnchorPart::Order => self.order = from.order,
+            AnchorPart::Hides => self.hides = from.hides,
         }
     }
 
     /// Whether the box can depend on where others are.
     pub fn is_placed(&self) -> bool {
-        self.has_functions || self.area.is_some() || !matches!(self.anchor, DefaultAnchor::Normal)
+        self.has_functions
+            || self.area.is_some()
+            || self.tries.is_some()
+            || !matches!(self.anchor, DefaultAnchor::Normal)
     }
 
     pub fn text(&self, part: AnchorPart) -> String {
@@ -134,11 +163,14 @@ impl AnchorStyle {
                 DefaultAnchor::Name(name) => identifier(name),
             },
             AnchorPart::Area => self.area.map_or_else(|| "none".to_owned(), PositionArea::text),
+            AnchorPart::Tries => position_try::tries_text(&self.tries),
+            AnchorPart::Order => position_try::order_text(self.order),
+            AnchorPart::Hides => self.hides.text(),
         }
     }
 }
 
-fn identifier(name: &str) -> String {
+pub(super) fn identifier(name: &str) -> String {
     crate::cssom::write_tokens(&[Token::Ident(name.to_owned())])
 }
 
@@ -147,7 +179,7 @@ fn list(names: &Names) -> String {
 }
 
 /// A name that starts with two dashes.
-fn dashed(cursor: &mut Cursor) -> Option<Rc<str>> {
+pub(super) fn dashed(cursor: &mut Cursor) -> Option<Rc<str>> {
     let Some(Token::Ident(name)) = cursor.peek() else { return None };
     let name = name.strip_prefix("--").filter(|rest| !rest.is_empty()).map(|_| name.as_str().into());
     if name.is_some() {
@@ -194,6 +226,11 @@ pub fn longhand(cursor: &mut Cursor, part: AnchorPart) -> Option<Value> {
         ),
         AnchorPart::Area if is_none => AnchorValue::Area(None),
         AnchorPart::Area => AnchorValue::Area(Some(PositionArea::parse(cursor)?.0)),
+        AnchorPart::Tries if is_none => AnchorValue::Tries(None),
+        AnchorPart::Tries => AnchorValue::Tries(position_try::tries(cursor)?),
+        AnchorPart::Order | AnchorPart::Hides if is_none => return None,
+        AnchorPart::Order => AnchorValue::Order(position_try::order(cursor)?),
+        AnchorPart::Hides => AnchorValue::Hides(Hides::parse(cursor)?),
     };
     Some(Value::Anchor(value.into()))
 }
@@ -248,7 +285,7 @@ enum Axis {
 
 /// A word of `position-area`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Word {
+pub(super) struct Word {
     axis: Axis,
     base: Base,
     track: Track,
@@ -331,7 +368,7 @@ pub struct PositionArea {
 
 impl PositionArea {
     /// Reads one or two words, which also come in their usual order.
-    fn parse(cursor: &mut Cursor) -> Option<(Self, Vec<Word>)> {
+    pub(super) fn parse(cursor: &mut Cursor) -> Option<(Self, Vec<Word>)> {
         let mut words = Vec::new();
         while let Some(Token::Ident(word)) = cursor.peek() {
             words.push(Word::parse(word).filter(|_| words.len() < 2)?);
@@ -370,7 +407,7 @@ impl PositionArea {
         Some((area, words))
     }
 
-    fn text(self) -> String {
+    pub(super) fn text(self) -> String {
         // One word that says its axis is enough if the other axis is taken up.
         let is_whole = |(_, track)| track == Track::All;
         let is_side = |(_, track)| !matches!(track, Track::All | Track::Center);

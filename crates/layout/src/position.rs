@@ -79,6 +79,8 @@ pub struct Surroundings {
     /// For `position: absolute` and `fixed`.
     absolute: Containing,
     fixed: Containing,
+    /// For what is on top of the page.
+    window: Containing,
     /// How the boxes here see the page.
     writing: WritingMode,
     /// The whole page, if it is known where that is.
@@ -98,7 +100,7 @@ impl Surroundings {
             writing,
             is_known: true,
         };
-        Self { absolute: block, fixed: block, writing, page: Some(window) }
+        Self { absolute: block, fixed: block, window: block, writing, page: Some(window) }
     }
 
     /// For content whose place on the page is not known yet. What is not
@@ -106,7 +108,9 @@ impl Surroundings {
     pub fn unknown(writing: WritingMode) -> Self {
         let mut around = Self::new(Rect::default(), Flow { writing, rtl: false });
         around.page = None;
-        (around.absolute.is_known, around.fixed.is_known) = (false, false);
+        for containing in [&mut around.absolute, &mut around.fixed, &mut around.window] {
+            containing.is_known = false;
+        }
         around
     }
 
@@ -121,6 +125,7 @@ impl Surroundings {
     /// Notes how far the page goes for boxes that are not in any other.
     pub fn reach(&mut self, end: [f32; 2]) {
         self.absolute.reach = end;
+        self.window.reach = end;
     }
 
     pub fn frame(&self) -> Option<Frame> {
@@ -159,7 +164,13 @@ impl Surroundings {
             containing
         };
         let page = self.frame().map(|frame| frame.turned(corner, writing).page);
-        Self { absolute: turned(self.absolute), fixed: turned(self.fixed), writing, page }
+        Self {
+            absolute: turned(self.absolute),
+            fixed: turned(self.fixed),
+            window: turned(self.window),
+            writing,
+            page,
+        }
     }
 }
 
@@ -185,6 +196,9 @@ impl Default for Reach {
 /// `y`.
 pub fn end(fragment: &Fragment, x: f32, y: f32, mut around: Reach) -> f32 {
     let style = &fragment.style;
+    if style.is_on_top {
+        around = Reach::default();
+    }
     match style.position {
         Position::Fixed => around.pinned |= around.fixed_to_window,
         Position::Absolute => around.flow = around.absolute,
@@ -239,20 +253,25 @@ impl Layout<'_> {
     ) {
         if let FragmentContent::OutOfFlow(OutOfFlow { node, align, area }) = &fragment.content {
             let is_fixed = node.style.position == Position::Fixed;
-            let mut containing = if is_fixed { around.fixed } else { around.absolute };
+            let is_on_top = node.style.is_on_top;
+            let mut containing = match is_fixed {
+                _ if is_on_top => around.window,
+                true => around.fixed,
+                false => around.absolute,
+            };
             if !containing.is_known {
                 return;
             }
             let mut place = fragment.rect.translate(x, y);
-            if let Some([across, down]) = area {
+            if let Some([across, down]) = area.filter(|_| !is_on_top) {
                 let edges = |origin: f32, [start, end]: [Option<f32>; 2], from: f32, length: f32| {
                     let start = start.map_or(from, |at| origin + at);
                     let end = end.map_or(from + length, |at| origin + at);
                     (start, (end - start).max(0.0))
                 };
                 let area = &mut containing.area;
-                (area.x, area.width) = edges(place.x, *across, area.x, area.width);
-                (area.y, area.height) = edges(place.y, *down, area.y, area.height);
+                (area.x, area.width) = edges(place.x, across, area.x, area.width);
+                (area.y, area.height) = edges(place.y, down, area.y, area.height);
                 place = *area;
             }
             let is_placed = node.style.anchor.as_ref().is_some_and(|anchor| anchor.is_placed());

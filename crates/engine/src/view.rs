@@ -142,6 +142,9 @@ pub struct View {
     offsets: RefCell<Offsets>,
     /// How far anchors had scrolled when the boxes next to them first showed.
     remembered: RefCell<Remembered>,
+    /// How far the boxes had moved that may go somewhere else, when that was
+    /// last looked at.
+    in_rooms: RefCell<Vec<[f32; 2]>>,
     /// Counts all scrolling, and changes of what is searched.
     scrolls: Cell<u64>,
     search: RefCell<Option<Search>>,
@@ -347,6 +350,7 @@ impl View {
             scroll: Cell::default(),
             offsets: RefCell::default(),
             remembered: RefCell::default(),
+            in_rooms: RefCell::default(),
             scrolls: Cell::default(),
             search: RefCell::default(),
             selection: RefCell::default(),
@@ -987,6 +991,10 @@ impl View {
         let images = self.images.borrow().generation;
         let mut pending = self.pending.borrow_mut();
         pending.pictures = self.seen_images.get() != images;
+        if let Some(laid) = &*self.laid.borrow() {
+            let (moved, has_none) = laid.movers.in_rooms(self.scroll.get(), &mut self.offsets.borrow_mut());
+            pending.moves |= self.in_rooms.replace(moved.clone()) != moved && has_none;
+        }
         if let Some(laid) = &*self.laid.borrow()
             && !pending.pictures
             && !pending.moves
@@ -1063,6 +1071,8 @@ impl View {
             }
         }
         laid.movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
+        let (moved, _) = laid.movers.in_rooms(self.scroll.get(), &mut self.offsets.borrow_mut());
+        self.in_rooms.replace(moved);
         let laid = Rc::new(laid);
         *self.laid.borrow_mut() = Some(laid.clone());
         laid
@@ -2087,7 +2097,8 @@ impl View {
             _ => style.contains_absolute(),
         };
         let styles = self.styles.borrow();
-        let around = document.flat_ancestors(node).skip(1).find_map(|node| {
+        let mut ancestors = document.flat_ancestors(node).skip(1).filter(|_| !style.is_on_top);
+        let around = ancestors.find_map(|node| {
             let own = styles.map().get(&node)?;
             let is_it = if style.position == Position::Fixed { own.contains_fixed() } else { contains(own) };
             is_it.then(|| Some((own, laid.place(&document, node)?)))?

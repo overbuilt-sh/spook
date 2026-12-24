@@ -20,10 +20,11 @@ use crate::selectors::{
 };
 use crate::syntax::{
     ContainerQueries, CounterStyleRule, FontFaceRule, FontPaletteRule, KeyframesRule, MediaQueryList,
-    PageRule, Stylesheet, parse_declarations, parse_stylesheet,
+    PageRule, PositionTryRule, Stylesheet, parse_declarations, parse_stylesheet,
 };
 use crate::values::anchor::{AnchorPart, Depths};
 use crate::values::font::{FontFace, FontPalette};
+use crate::values::position_try::Try;
 use crate::values::{Color, Declaration, Longhand, Value};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use std::cell::{Cell, RefCell};
@@ -170,6 +171,7 @@ pub struct StyleEngine {
     pub(super) pages: Vec<(u32, PageRule)>,
     /// With the shadow root whose style sheet has them, if any.
     keyframes: Vec<(Option<NodeId>, KeyframesRule)>,
+    position_tries: Vec<(Option<NodeId>, PositionTryRule)>,
     /// How many rules no longer apply.
     dead: usize,
     /// Tells it from other engines.
@@ -317,6 +319,7 @@ impl StyleEngine {
             font_palettes: Vec::new(),
             pages: Vec::new(),
             keyframes: Vec::new(),
+            position_tries: Vec::new(),
             dead: 0,
             id: COUNT.fetch_add(1, Ordering::Relaxed),
             version: 0,
@@ -413,6 +416,38 @@ impl StyleEngine {
                 root = document.root_of(host?);
             }
         })
+    }
+
+    /// The declarations of the `@position-try` that an element names, and how
+    /// deep in shadow trees that is.
+    fn position_try(
+        &self,
+        context: &Context,
+        node: NodeId,
+        name: &str,
+        from: u32,
+    ) -> Option<(&[Declaration], u32)> {
+        if self.position_tries.is_empty() {
+            return None;
+        }
+        let document = context.document;
+        let mut root = match document.has_shadow_roots() {
+            true => tree_at(document, node, from),
+            false => document.root_of(node),
+        };
+        loop {
+            let host = document.host(root);
+            let tree = host.map(|_| root);
+            let applies =
+                |rule: &PositionTryRule| rule.media.iter().all(|media| media.matches(context.viewport));
+            let mut rules = self.position_tries.iter().rev();
+            if let Some((_, rule)) =
+                rules.find(|(own, rule)| *own == tree && *rule.name == *name && applies(rule))
+            {
+                return Some((&rule.declarations, depth(document, root)));
+            }
+            root = document.root_of(host?);
+        }
     }
 
     /// The web fonts for a window of this size, in the order of their rules.
@@ -686,6 +721,34 @@ impl StyleEngine {
             if document.has_shadow_roots() {
                 note_depths(&mut base, matched);
             }
+            if base.position.leaves_flow()
+                && let Some(anchor) = &base.anchor
+                && let Some(tries) = &anchor.tries
+                && tries.iter().any(|entry| matches!(entry, Try::Turned(Some(_), _)))
+            {
+                let option = |entry: &Try| {
+                    let Try::Turned(Some(name), _) = entry else { return None };
+                    let (more, tree) = self.position_try(context, id, name, anchor.depths.tries)?;
+                    let all: Vec<&Declaration> = declarations.iter().copied().chain(more).collect();
+                    let mut option = style(&all, None);
+                    if document.has_shadow_roots() {
+                        note_depths(&mut option, matched);
+                        let is_anchor = |d: &Declaration| d.property == Longhand::Anchor(AnchorPart::Default);
+                        if let Some(own) = &mut option.anchor {
+                            let own = Rc::make_mut(own);
+                            if more.iter().any(is_anchor) {
+                                own.depths.anchor = tree;
+                            }
+                            if more.iter().any(has_functions) {
+                                own.depths.functions = tree;
+                            }
+                        }
+                    }
+                    Some(Rc::new(option))
+                };
+                let options = tries.iter().map(option).collect();
+                Rc::make_mut(base.anchor.get_or_insert_default()).options = Some(options);
+            }
             if effects.is_empty() {
                 return (base, None);
             }
@@ -696,6 +759,9 @@ impl StyleEngine {
             let mut style = style(&declarations, Some(&overlay));
             if document.has_shadow_roots() {
                 note_depths(&mut style, matched);
+            }
+            if let Some(options) = base.anchor.as_ref().and_then(|anchor| anchor.options.clone()) {
+                Rc::make_mut(style.anchor.get_or_insert_default()).options = Some(options);
             }
             (style, Some(base))
         };
@@ -803,6 +869,10 @@ impl StyleEngine {
     }
 }
 
+fn has_functions(declaration: &Declaration) -> bool {
+    matches!(&declaration.value, Value::Length(length) if length.has_anchor())
+}
+
 /// Whether an SVG element is in a picture, rather than one itself.
 fn is_part(document: &Document, id: NodeId, element: &Element) -> bool {
     let is_svg = |id| document.element(id).is_some_and(|e| e.namespace == Namespace::Svg);
@@ -825,10 +895,8 @@ fn note_depths(style: &mut ComputedStyle, matched: &[(Key, &Declaration)]) {
         names: of(AnchorPart::Name),
         scope: of(AnchorPart::Scope),
         anchor: of(AnchorPart::Default),
-        functions: depth(&|declaration| match &declaration.value {
-            Value::Length(length) => length.has_anchor(),
-            _ => false,
-        }),
+        functions: depth(&has_functions),
+        tries: of(AnchorPart::Tries),
     };
     if depths != anchor.depths {
         Rc::make_mut(anchor).depths = depths;

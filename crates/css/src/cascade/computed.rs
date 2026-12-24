@@ -160,6 +160,8 @@ pub struct ComputedStyle {
     /// Whether this is for what is behind something on top of the page, which
     /// is not part of the element's own box.
     pub is_backdrop: bool,
+    /// Whether this is on top of the page, where only the window is around it.
+    pub is_on_top: bool,
     pub position: Position,
     /// `None` is `auto`.
     pub z_index: Option<i32>,
@@ -383,6 +385,7 @@ impl Default for ComputedStyle {
             is_item: false,
             was_inline: false,
             is_backdrop: false,
+            is_on_top: false,
             position: Position::Static,
             z_index: None,
             clip: None,
@@ -1271,6 +1274,7 @@ impl ComputedStyle {
     /// Makes this fit for a box on top of the page:
     /// <https://drafts.csswg.org/css-position-4/#top-styling>
     pub(super) fn lift(&mut self) {
+        self.is_on_top = true;
         if !self.position.leaves_flow() {
             self.position = Position::Absolute;
         }

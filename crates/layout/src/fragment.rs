@@ -267,6 +267,9 @@ pub struct Anchored {
     pub style: Rc<ComputedStyle>,
     /// The size of what it was placed in, on the page.
     pub around: [f32; 2],
+    /// How much room there is above, right, below and left, if it would go
+    /// somewhere else without that.
+    pub room: Option<[f32; 4]>,
 }
 
 /// The box that a fragment is a piece of.

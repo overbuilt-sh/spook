@@ -15,6 +15,7 @@ mod pages;
 mod presentation;
 mod rollback;
 mod styles;
+mod tactics;
 mod zoom;
 
 pub use anchored::AnchorUse;

@@ -27,6 +27,7 @@ pub mod motion;
 pub mod names;
 pub mod page;
 pub mod path;
+pub mod position_try;
 mod property;
 pub mod scheme;
 pub mod scroll;
