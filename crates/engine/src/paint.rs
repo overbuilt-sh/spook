@@ -273,7 +273,14 @@ struct Painter<'a, 's> {
 
 impl<'a> Painter<'a, '_> {
     /// The children of a fragment, ready to paint.
+    /// The boxes in a box, but not those in an `<svg>`, which have their place
+    /// in its drawing.
     fn children(&mut self, parent: Placed<'a>) -> impl Iterator<Item = Placed<'a>> + use<'a> {
+        let is_svg = parent.fragment.is_replaced() && !parent.fragment.children.is_empty();
+        (!is_svg).then(|| self.content(parent)).into_iter().flatten()
+    }
+
+    fn content(&mut self, parent: Placed<'a>) -> impl Iterator<Item = Placed<'a>> + use<'a> {
         let Placed { fragment, x, y, mut around } = parent;
         if let Some(clip) = fragment.clip() {
             around.flow =
@@ -788,8 +795,34 @@ impl<'a> Painter<'a, '_> {
             spook_svg::draw(self.scene, node, area, [spook_svg::IDENTITY; 2], items);
             // Blending reaches out of this unless it is a group by itself.
             self.blends |= blends(&items[start..]);
-            self.drawings.push(Drawing { node, area, items: start..items.len() });
+            if fragment.children.is_empty() {
+                self.drawings.push(Drawing { node, area, items: start..items.len() });
+            } else {
+                self.strangers(placed, start);
+            }
+            let items = &mut self.list.items;
             items.extend((0..clips).map(|_| DisplayItem::Pop));
+        }
+    }
+
+    /// Puts the boxes in an `<svg>` where its drawing has room for them.
+    #[inline(never)]
+    fn strangers(&mut self, placed: Placed<'a>, start: usize) {
+        let drawn = self.list.items.split_off(start);
+        let children: Vec<_> = self.content(placed).collect();
+        for item in drawn {
+            let DisplayItem::Embedded(id, _) = item else {
+                self.list.items.push(item);
+                continue;
+            };
+            let is_it = |child: &&Placed| child.fragment.node.is_some_and(|node| node.to_bits() == id);
+            if let Some(child) = children.iter().find(is_it) {
+                // There may be groups around, so clips have to end in here.
+                let kept = std::mem::replace(&mut self.kept, self.pushed.len());
+                self.stacking_context(*child);
+                self.pop_links(self.kept);
+                self.kept = kept;
+            }
         }
     }
 
@@ -853,7 +886,7 @@ impl<'a> Painter<'a, '_> {
         }
         let area = sides(rect);
         // What is in an SVG element decides for itself.
-        let is_svg = |node: &NodeId| self.scene.svg(*node).is_some();
+        let is_svg = |node: &NodeId| fragment.is_replaced() && self.scene.svg(*node).is_some();
         let can_hit = |node: &NodeId| style.pointer_events != PointerEvents::None || is_svg(node);
         if let Some(node) = fragment.node.filter(can_hit) {
             let radii = fragment.corner_radii();

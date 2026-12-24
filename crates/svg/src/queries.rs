@@ -122,6 +122,18 @@ impl Scene<'_> {
         Some(placed)
     }
 
+    /// The size of a `<foreignObject>`, and the way from its corner to that of
+    /// the outermost `<svg>`, whose size is given.
+    pub fn foreign(&self, node: NodeId, [width, height]: [f32; 2]) -> Option<([f32; 2], Matrix)> {
+        if !self.is_rendered(node) {
+            return None;
+        }
+        let placed = self.placed(node, [0.0, 0.0, width, height])?;
+        let [x, y, width, height] = shapes::area(self.styles.get(&node)?, placed.view.viewport, [0.0; 2]);
+        let matrix = multiply(placed.inner, translation(x, y));
+        (width > 0.0 && height > 0.0).then_some(([width, height], matrix))
+    }
+
     /// The box around an element as scripts see it, which is empty for what
     /// has no size.
     pub fn script_bounds(&self, node: NodeId, view: View, strokes: bool) -> Area {

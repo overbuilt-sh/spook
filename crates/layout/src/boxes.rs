@@ -13,10 +13,10 @@ use spook_css::math::italic;
 use spook_css::text::TextTransform;
 use spook_css::writing::Combine;
 use spook_css::{
-    ComputedStyle, CounterStyles, Display, Edges, Float, LengthPercentage, Overflow, Parts, Position, Size,
-    StyleMap, TextAlign, UnicodeBidi, WhiteSpace, WritingMode,
+    Color, ComputedStyle, CounterStyles, Display, Edges, Float, LengthPercentage, Overflow, Parts, Position,
+    Size, StyleMap, TextAlign, UnicodeBidi, WhiteSpace, WritingMode,
 };
-use spook_dom::{Document, Element, NodeId};
+use spook_dom::{Document, Element, Namespace, NodeId};
 use std::rc::Rc;
 
 pub struct BoxNode {
@@ -60,6 +60,8 @@ pub enum BoxContent {
     /// What is in a part of a table, until it moves to the table itself.
     Parts(Vec<Rc<BoxNode>>),
     Math(Box<Formula>),
+    /// The `<foreignObject>` elements in an `<svg>`.
+    Foreign(Vec<Rc<BoxNode>>),
 }
 
 pub enum InlineItem {
@@ -134,7 +136,7 @@ pub fn build(
     styles: &StyleMap,
     counter_styles: &CounterStyles,
     pictures: Pictures,
-) -> Option<(BoxNode, bool, [Overflow; 2])> {
+) -> Option<(BoxNode, bool, bool, [Overflow; 2])> {
     let root = document.children(root).find(|n| document.element(*n).is_some())?;
     let style = styles.get(&root)?;
     let body = document
@@ -180,6 +182,7 @@ pub fn build(
         adjusted,
         writing,
         has_vertical: writing.is_vertical(),
+        has_foreign: false,
         counters: Counters::new(document, styles),
         counter_styles,
         letter: None,
@@ -189,7 +192,7 @@ pub fn build(
     }
     builder.counters.enter(Some(root), style);
     let root = builder.container(Source::Element(root), style);
-    Some((root, builder.has_vertical, window))
+    Some((root, builder.has_vertical, builder.has_foreign, window))
 }
 
 impl BoxNode {
@@ -218,6 +221,7 @@ struct Builder<'a> {
     /// How the boxes that are being made see the page.
     writing: WritingMode,
     has_vertical: bool,
+    has_foreign: bool,
     counters: Counters<'a>,
     counter_styles: &'a CounterStyles,
     /// The style for the first letter of the block around, until it is found.
@@ -328,7 +332,51 @@ impl Builder<'_> {
         if has_letter {
             self.letter = None;
         }
-        self.filled(source, style, items, flex, (replaced, picture.flatten()), marker)
+        let mut node = self.filled(source, style, items, flex, (replaced, picture.flatten()), marker);
+        if replaced.is_some() && !style.skips_content() {
+            self.strangers(id, &mut node);
+        }
+        node
+    }
+
+    /// Makes the boxes in an `<svg>`, if there are any.
+    #[inline(never)]
+    fn strangers(&mut self, id: NodeId, svg: &mut BoxNode) {
+        let document = self.document;
+        let is = |node: NodeId, name: &str| {
+            document.element(node).is_some_and(|e| e.namespace == Namespace::Svg && e.name == name)
+        };
+        if !is(id, "svg") {
+            return;
+        }
+        let mut found = Vec::new();
+        let (mut next, end) = (document.first_child(id), document.next_outside(id));
+        while let Some(node) = next.filter(|_| next != end) {
+            let is_foreign = is(node, "foreignObject");
+            if is_foreign && let Some(style) = self.styles.get(&node).filter(|s| s.display != Display::None) {
+                // The place and the effects are up to the drawing around it.
+                let style = change(style, |style| {
+                    style.display = Display::FlowRoot;
+                    (style.position, style.float) = (Position::Static, Float::None);
+                    style.margin = Edges::all(Size::Fixed(LengthPercentage::ZERO));
+                    style.padding = Edges::all(LengthPercentage::ZERO);
+                    (style.border_width, style.background) = Default::default();
+                    style.background_color = Color::TRANSPARENT;
+                    (style.width, style.height) = (Size::Auto, Size::Auto);
+                    (style.min_width, style.min_height) = (Size::Auto, Size::Auto);
+                    (style.max_width, style.max_height) = (Size::Auto, Size::Auto);
+                    (style.opacity, style.blend_mode) = (1.0, Default::default());
+                    (style.filters, style.mask, style.clip_path) = (None, None, None);
+                });
+                found.push(Rc::new(self.container(Source::Element(node), &style)));
+            }
+            // What is in one has its own boxes.
+            next = if is_foreign { document.next_outside(node) } else { document.next_in_tree(node) };
+        }
+        if !found.is_empty() {
+            self.has_foreign = true;
+            svg.content = BoxContent::Foreign(found);
+        }
     }
 
     /// Makes a box from what is in it. While that is collected, its own place

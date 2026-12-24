@@ -240,7 +240,9 @@ impl Layout<'_> {
     fn written(&self, style: &ComputedStyle, value: &Written) -> Option<LengthPercentage> {
         let [width, height] = self.window;
         let units = |font: &_, unit| self.shaper.unit(font, unit);
-        style.read_length(value.as_deref()?, self.root_font_size, Viewport { width, height }, &units)
+        // There is no `calc()` in attributes.
+        let value = value.as_deref().filter(|value| !value.contains('('))?;
+        style.read_length(value, self.root_font_size, Viewport { width, height }, &units)
     }
 
     fn pixels(&self, style: &ComputedStyle, value: &Written) -> Option<f32> {

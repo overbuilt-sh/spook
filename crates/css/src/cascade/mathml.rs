@@ -54,7 +54,7 @@ pub fn attributes(element: &Element) -> Vec<Declaration> {
 
 /// Whether this is a length without percentages.
 fn is_length(value: &str) -> bool {
-    !value.contains('%') && value.starts_with(|c: char| !c.is_ascii_alphabetic())
+    !value.contains(['%', '(']) && value.starts_with(|c: char| !c.is_ascii_alphabetic())
 }
 
 fn declare(property: &str, value: &str, out: &mut Vec<Declaration>) {

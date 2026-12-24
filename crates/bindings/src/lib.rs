@@ -226,6 +226,7 @@ const MAIN: &[&Interface] = &[
     &html::elements::TRACK,
     &html::elements::ULIST,
     &html::elements::MATHML_ELEMENT,
+    &html::elements::MATHML_ANCHOR,
     &html::canvas::CONTEXT,
     &html::canvas::OFFSCREEN_CANVAS,
     &html::canvas::OFFSCREEN_CONTEXT,

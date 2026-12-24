@@ -1835,5 +1835,20 @@ pub const METER: Interface =
 
 // Other languages.
 
+/// <https://w3c.github.io/mathml-core/#dom-mathmlanchorelement>
+pub const MATHML_ANCHOR: Interface = interface("MathMLAnchorElement")
+    .extends("MathMLElement")
+    .members(&[
+        Reflect("target", "target", Str),
+        Reflect("download", "download", Str),
+        Reflect("ping", "ping", Str),
+        Reflect("rel", "rel", Str),
+        REL_LIST,
+        Reflect("hreflang", "hreflang", Str),
+        Reflect("type", "type", Str),
+        REFERRER_POLICY,
+    ])
+    .mixins(&[LINK_ADDRESS, LINK_PARTS]);
+
 pub const MATHML_ELEMENT: Interface =
     interface("MathMLElement").extends("Element").mixins(&[COMMON, handlers::GLOBAL_HANDLERS]);

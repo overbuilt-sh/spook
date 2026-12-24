@@ -1,6 +1,6 @@
 use spook_css::{StyleEngine, Viewport, parse_stylesheet};
 use spook_dom::{Document, NodeId};
-use spook_layout::{Fragment, FragmentContent, LayoutTree, Natural, Picture, layout};
+use spook_layout::{Fragment, FragmentContent, LayoutTree, Natural, Picture, Sources, layout};
 use spook_text::{FontMetrics, FontRequest, ShapedText, TextShaper};
 use std::rc::Rc;
 
@@ -41,7 +41,11 @@ fn run(css: &str, body: &str) -> (Document, LayoutTree) {
         Picture::Element(n) => doc.element(n).filter(|e| e.name == "img").map(|_| Natural::exact(40.0, 20.0)),
         Picture::Address(_) => Some(Natural::exact(40.0, 20.0)),
     };
-    let tree = layout(&doc, doc.root(), &styles, &Default::default(), viewport, &FixedFont, &picture);
+    // What is in an `<svg>` has half its size, and is ten pixels into it.
+    let foreign =
+        |_, [width, height]: [f32; 2]| Some(([width / 2.0, height / 2.0], [1.0, 0.0, 0.0, 1.0, 10.0, 10.0]));
+    let sources = Sources { shaper: &FixedFont, pictures: &picture, foreign: &foreign };
+    let tree = layout(&doc, doc.root(), &styles, &Default::default(), viewport, sources);
     (doc, tree)
 }
 
@@ -1086,4 +1090,14 @@ fn formulas() {
     let body = "<math><msup><mi>x</mi><mn>2</mn></msup><mo>-</mo><mi>y</mi></math>";
     let x: Vec<f32> = texts("", body).iter().map(|rect| rect[0]).collect();
     assert_eq!(x, [0.0, 10.0, 21.54, 35.99]);
+}
+
+#[test]
+fn boxes_in_svg() {
+    let body = "<p>x</p><svg width=100 height=80><g><foreignObject style='margin:9px;width:7px'><div id=a>x</div>\
+                <div id=b></div></foreignObject></g></svg>";
+    let css = "#b{position:absolute;right:0;bottom:0;width:10px;height:10px}";
+    // Transforms are not part of the layout.
+    assert_eq!(boxes(css, body, "a"), [[0.0, 20.0, 50.0, 20.0]]);
+    assert_eq!(boxes(css, body, "b"), [[40.0, 50.0, 10.0, 10.0]]);
 }

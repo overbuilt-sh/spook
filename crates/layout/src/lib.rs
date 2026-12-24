@@ -57,6 +57,21 @@ pub struct LayoutTree {
     pub height: f32,
     /// What the window does with content that is too wide or too high.
     pub overflow: [Overflow; 2],
+    /// Whether some boxes are inside of an `<svg>`.
+    pub has_foreign: bool,
+}
+
+/// Where the boxes in a `<foreignObject>` go: their size, and the way to the
+/// corner of the `<svg>` around them, whose size it gets. `None` if they do not
+/// show.
+pub type Foreign<'a> = &'a dyn Fn(NodeId, [f32; 2]) -> Option<([f32; 2], [f32; 6])>;
+
+/// What layout asks others for.
+#[derive(Clone, Copy)]
+pub struct Sources<'a> {
+    pub shaper: &'a dyn TextShaper,
+    pub pictures: Pictures<'a>,
+    pub foreign: Foreign<'a>,
 }
 
 pub fn layout(
@@ -65,17 +80,20 @@ pub fn layout(
     styles: &StyleMap,
     counter_styles: &CounterStyles,
     viewport: Viewport,
-    shaper: &dyn TextShaper,
-    pictures: Pictures,
+    sources: Sources,
 ) -> LayoutTree {
-    let Some((root, has_vertical, overflow)) = boxes::build(document, root, styles, counter_styles, pictures)
+    let Sources { shaper, pictures, foreign } = sources;
+    let Some((root, has_vertical, has_foreign, overflow)) =
+        boxes::build(document, root, styles, counter_styles, pictures)
     else {
-        return LayoutTree { root: None, height: viewport.height, overflow: [Overflow::Auto; 2] };
+        let overflow = [Overflow::Auto; 2];
+        return LayoutTree { root: None, height: viewport.height, overflow, has_foreign: false };
     };
     let writing = root.style.writing;
     let window = [viewport.width, viewport.height];
     let layout = block::Layout {
         shaper,
+        foreign,
         window,
         room: Cell::new(f32::INFINITY),
         retries: Default::default(),
@@ -97,5 +115,6 @@ pub fn layout(
     }
     let bottom = if writing.is_vertical() { 0.0 } else { bottom };
     let end = position::end(&root, 0.0, 0.0, position::Reach::default());
-    LayoutTree { root: Some(root), height: bottom.max(end).max(viewport.height), overflow }
+    let height = bottom.max(end).max(viewport.height);
+    LayoutTree { root: Some(root), height, overflow, has_foreign }
 }

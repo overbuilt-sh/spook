@@ -22,10 +22,6 @@ pub trait Host {
     fn picture_size(&self, node: NodeId) -> Option<[f32; 2]>;
 
     fn draw_picture(&self, node: NodeId, area: Area, out: &mut Vec<DisplayItem>);
-
-    /// Draws the boxes inside of a `<foreignObject>`, whose corner is at the
-    /// origin.
-    fn draw_foreign(&self, node: NodeId, out: &mut Vec<DisplayItem>);
 }
 
 pub struct Scene<'a> {

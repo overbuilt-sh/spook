@@ -30,7 +30,9 @@ pub fn active_in(cx: &Cx, document: NodeId) -> Option<NodeId> {
 /// Whether an element can have the focus without a `tabindex`.
 fn is_control(document: &Document, node: NodeId) -> bool {
     let Some(element) = document.element(node) else { return false };
-    if element.name == "a" && matches!(element.namespace, Namespace::Html | Namespace::Svg) {
+    if element.name == "a"
+        && matches!(element.namespace, Namespace::Html | Namespace::Svg | Namespace::MathMl)
+    {
         return element.attr("href").is_some();
     }
     if element.namespace != Namespace::Html {
@@ -61,7 +63,11 @@ fn index_of(document: &Document, node: NodeId) -> Option<i32> {
 pub fn tab_index(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
     let document = cx.world.document.borrow();
-    let default = if is_control(&document, node) { 0 } else { -1 };
+    // Links count even if they go nowhere.
+    let is_link = document
+        .element(node)
+        .is_some_and(|element| element.name == "a" || element.is_html("area") || element.is_html("input"));
+    let default = if is_link || is_control(&document, node) { 0 } else { -1 };
     Ok(index_of(&document, node).unwrap_or(default).into())
 }
 

@@ -158,7 +158,7 @@ impl Fragment {
         matches!(self.content, FragmentContent::Box | FragmentContent::Track(_))
     }
 
-    fn is_replaced(&self) -> bool {
+    pub fn is_replaced(&self) -> bool {
         matches!(self.content, FragmentContent::Replaced { .. })
     }
 

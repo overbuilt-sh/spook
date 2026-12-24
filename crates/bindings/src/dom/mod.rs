@@ -39,6 +39,7 @@ pub fn interface_name(data: &NodeData) -> &'static str {
             Namespace::Html if is_custom_element_name(&element.name) => "HTMLElement",
             Namespace::Html => crate::html::elements::interface_name(&element.name),
             Namespace::Svg => crate::svg::elements::interface_name(&element.name),
+            Namespace::MathMl if element.name == "a" => "MathMLAnchorElement",
             Namespace::MathMl => "MathMLElement",
             _ => "Element",
         },

@@ -13,7 +13,7 @@ use crate::scroll::{Offsets, Tree, clamp};
 use crate::sheets::{LoadedSheet, Sheets};
 use crate::svg_queries;
 use crate::timing::{Stage, measure};
-use crate::vector::{Foreign, Instances, Surroundings};
+use crate::vector::{Instances, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
     Alignment, BlobLoader, Embedder, FontState, Loader, Navigation, NewTab, Picture as PictureState,
@@ -29,7 +29,7 @@ use spook_css::{
 use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Surface, surface};
-use spook_layout::{FragmentContent, LayoutTree, Picture, layout};
+use spook_layout::{FragmentContent, LayoutTree, Picture, Sources, layout};
 use spook_net::policies::{Cause, Policies};
 use spook_net::{Cookies, Load, Place, Url};
 use spook_storage::Stores;
@@ -566,6 +566,7 @@ impl View {
                 Basis { animated: basis.animated, ..before } == basis
                     && !nodes.is_empty()
                     && nodes.iter().all(is_inside)
+                    && self.frame.borrow().as_ref().is_none_or(|frame| !frame.tree.has_foreign)
             });
             if !is_drawing {
                 self.boxes.set(self.looks.get());
@@ -665,8 +666,10 @@ impl View {
         let (tree, movers, painting) = self.with_scene(document, |scene, find| {
             let sizes = |picture: Picture| find(picture).as_ref().map(Image::natural_size);
             let (styles, counters) = (self.styles.borrow(), self.counter_styles.borrow());
+            let foreign = |node, size| scene.foreign(node, size);
+            let sources = Sources { shaper: &*self.fonts, pictures: &sizes, foreign: &foreign };
             let tree = measure(Stage::Layout, || {
-                layout(document, self.root, styles.map(), &counters, viewport, &*self.fonts, &sizes)
+                layout(document, self.root, styles.map(), &counters, viewport, sources)
             });
             let movers = Tree::new(document, &tree, viewport);
             self.scroll.set(clamp(self.scroll.get(), movers.range));
@@ -731,7 +734,6 @@ impl View {
             instances: &self.instances,
             fonts: &self.fonts,
             pictures: &find,
-            foreign: Foreign::default(),
         };
         run(&Scene::new(document, detached.unwrap_or(styles.map()), &self.fonts, &host), &find)
     }

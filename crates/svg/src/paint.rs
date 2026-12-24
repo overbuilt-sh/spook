@@ -299,15 +299,10 @@ impl<'a, 's> Painter<'a, 's> {
                 if area[2] <= 0.0 || area[3] <= 0.0 {
                     return;
                 }
-                let matrix = multiply(view.matrix, translation(area[0], area[1]));
-                self.out.push(DisplayItem::PushTransform(matrix));
-                let clips = style.overflow_x != Overflow::Visible;
-                if clips {
-                    let rect = [0.0, 0.0, area[2], area[3]];
-                    self.out.push(DisplayItem::PushClip { rect, radii: Default::default() });
+                // The boxes come here later. Those of `<use>` have none.
+                if std::ptr::eq(view.styles, self.scene.styles) {
+                    self.out.push(DisplayItem::Embedded(node.to_bits(), area));
                 }
-                self.scene.host.draw_foreign(node, &mut self.out);
-                self.out.extend((0..1 + usize::from(clips)).map(|_| DisplayItem::Pop));
             }
             "text" => self.text(node, view, paints),
             _ => self.shape(element, style, view, paints),

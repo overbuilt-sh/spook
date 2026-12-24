@@ -11,10 +11,13 @@ use crate::math::{Metrics, Stretch};
 use crate::position::{placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched, transferred};
 use crate::shapes::Outline;
-use crate::{Fragment, FragmentContent, Rect};
+use crate::{Foreign, Fragment, FragmentContent, Rect};
 use spook_css::align::{Alignment, Direction};
 use spook_css::clamp::LineClamp;
-use spook_css::{Align, Clear, ComputedStyle, Display, Edges, FlexWrap, Float, Size, TextAlign};
+use spook_css::{
+    Align, Clear, ComputedStyle, Display, Edges, FlexWrap, Float, LengthPercentage, Size, TextAlign,
+    transform,
+};
 use spook_text::{FontUnit, TextShaper};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -171,6 +174,7 @@ pub struct Layout<'a> {
     /// How many absolutely positioned boxes have found their place.
     pub placed: Cell<usize>,
     pub root_font_size: f32,
+    pub foreign: Foreign<'a>,
     /// How large the next box should get, if it is an operator.
     pub stretch: Cell<Stretch>,
     /// Whether only the size of a formula matters.
@@ -341,6 +345,7 @@ impl Layout<'_> {
             BoxContent::Inlines(items) => self.inline(items, width, height_basis, style, flow),
             BoxContent::Flex(items) => self.flex(items, style, width, item_height, limits),
             BoxContent::Grid(items) => self.grid(items, style, width, item_height, limits),
+            BoxContent::Foreign(nodes) => self.strangers(nodes, [width, fixed_height.unwrap_or(min_height)]),
             BoxContent::Math(formula) => {
                 let around = (containing_width, containing_height);
                 self.formula(node, formula, (!is_formula).then_some(width), around)
@@ -453,6 +458,30 @@ impl Layout<'_> {
             last_baseline: contents.last_baseline.map(|b| b + inset.top),
             formula: contents.formula,
         }
+    }
+
+    /// Lays out what is in the `<foreignObject>` elements of an `<svg>`.
+    #[inline(never)]
+    fn strangers(&self, nodes: &[Rc<BoxNode>], size: [f32; 2]) -> Contents {
+        let fragments = nodes.iter().filter_map(|node| {
+            let ([width, height], [a, b, c, d, e, f]) = (self.foreign)(node.node?, size)?;
+            let space = Space {
+                exact_width: Some(width),
+                exact_height: Some(height),
+                ..Space::new(width, Some(height), Sizing::Stretch, true)
+            };
+            let mut fragment = self.block(node, space).fragment;
+            let matrix = [[a, b, 0.0, 0.0], [c, d, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [e, f, 0.0, 1.0]];
+            let mut style = (*fragment.style).clone();
+            style.transform = Some(Rc::new(transform::TransformStyle {
+                list: vec![transform::Transform::Matrix(Box::new(matrix))],
+                origin: Some([LengthPercentage::ZERO; 3]),
+                ..transform::TransformStyle::default()
+            }));
+            fragment.style = style.into();
+            Some(fragment)
+        });
+        Contents { fragments: fragments.collect(), ..Contents::default() }
     }
 
     /// An empty item still has a line for its marker.
@@ -960,7 +989,7 @@ impl Layout<'_> {
                 true => self.turned_width(node, inner),
                 false => self.turned_length(inner, intrinsic),
             },
-            (BoxContent::Parts(_), _) => 0.0,
+            (BoxContent::Parts(_) | BoxContent::Foreign(_), _) => 0.0,
             (BoxContent::Math(formula), _) => self.formula_width(node, formula, intrinsic),
             (BoxContent::Grid(items), _) => self.grid_width(items, &node.style, intrinsic),
             (BoxContent::Flex(items), _) => {

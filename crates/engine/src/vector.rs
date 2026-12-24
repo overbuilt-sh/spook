@@ -60,9 +60,6 @@ impl Instances {
     }
 }
 
-/// Drawings by the element that they are of.
-pub type Foreign = RefCell<HashMap<NodeId, Vec<DisplayItem>>>;
-
 /// The page around SVG elements.
 pub struct Surroundings<'a> {
     pub document: &'a Document,
@@ -70,8 +67,6 @@ pub struct Surroundings<'a> {
     pub instances: &'a Instances,
     pub fonts: &'a Fonts,
     pub pictures: Pictures<'a>,
-    /// What is in `<foreignObject>` elements.
-    pub foreign: Foreign,
 }
 
 impl Host for Surroundings<'_> {
@@ -94,10 +89,6 @@ impl Host for Surroundings<'_> {
         if let Some(image) = (self.pictures)(Picture::Element(node)) {
             image.draw(area, out);
         }
-    }
-
-    fn draw_foreign(&self, node: NodeId, out: &mut Vec<DisplayItem>) {
-        out.extend(self.foreign.borrow().get(&node).into_iter().flatten().cloned());
     }
 }
 
@@ -212,14 +203,8 @@ impl Vector {
     fn with_scene<T>(&self, styled: &Styled, run: impl FnOnce(&Scene) -> T) -> T {
         let document = &*self.document.borrow();
         let Styled { styles, instances, .. } = styled;
-        let host = Surroundings {
-            document,
-            styles,
-            instances,
-            fonts: &self.fonts,
-            pictures: &|_| None::<Image>,
-            foreign: Foreign::default(),
-        };
+        let host =
+            Surroundings { document, styles, instances, fonts: &self.fonts, pictures: &|_| None::<Image> };
         run(&Scene::new(document, styles.map(), &self.fonts, &host))
     }
 
