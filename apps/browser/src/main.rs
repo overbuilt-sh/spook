@@ -9,6 +9,7 @@ mod downloads;
 mod edit;
 mod files;
 mod frames;
+mod gamepads;
 mod history;
 mod instance;
 mod keys;
