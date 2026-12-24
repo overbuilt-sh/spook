@@ -35,6 +35,7 @@ pub fn interface_name(kind: RuleKind) -> &'static str {
         RuleKind::Container => "CSSContainerRule",
         RuleKind::Layer => "CSSLayerBlockRule",
         RuleKind::Scope => "CSSScopeRule",
+        RuleKind::StartingStyle => "CSSStartingStyleRule",
         RuleKind::LayerStatement => "CSSLayerStatementRule",
         RuleKind::FontFace => "CSSFontFaceRule",
         RuleKind::CounterStyle => "CSSCounterStyleRule",
@@ -187,6 +188,8 @@ pub const STYLE_RULE: Interface = interface("CSSStyleRule").extends("CSSRule").m
 pub const SCOPE_RULE: Interface = interface("CSSScopeRule")
     .extends("CSSGroupingRule")
     .members(&[Get("start", |cx| scope_part(cx, 0)), Get("end", |cx| scope_part(cx, 1))]);
+
+pub const STARTING_STYLE_RULE: Interface = interface("CSSStartingStyleRule").extends("CSSGroupingRule");
 
 fn scope_part(cx: &mut Cx, index: usize) -> JsResult {
     let state = cx.state::<RuleObject>()?;
