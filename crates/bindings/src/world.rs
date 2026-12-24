@@ -1,6 +1,7 @@
 //! Everything the scripts of a page share: the nodes, the objects that stand
 //! for them, windows, and the event loop. See docs/decisions/0005-script-objects.md.
 
+use crate::cpu;
 use crate::cssom::observers::Watchers;
 use crate::dom::observer::Observers;
 use crate::dom::range::LiveRange;
@@ -36,7 +37,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use url::Url;
 
-/// How long one task may run before it is stopped.
+/// How long one task may compute before it is stopped. Waiting is free.
 const TASK_BUDGET: Duration = Duration::from_secs(5);
 /// The same, once a page had to be stopped before.
 const REDUCED_BUDGET: Duration = Duration::from_millis(500);
@@ -132,7 +133,8 @@ pub struct World {
     pub started: Instant,
     /// How many natives are running that a script called.
     pub depth: Cell<u32>,
-    deadline: Cell<Option<Instant>>,
+    /// The time of the thread at which the running task is stopped.
+    deadline: Cell<Option<Duration>>,
     /// How long this task may still wait for the network.
     patience: Cell<Duration>,
     stops: Cell<u32>,
@@ -195,7 +197,7 @@ impl spook_js::Hooks for Hooks {
     }
 
     fn should_interrupt(&mut self) -> bool {
-        self.0.post.is_stopped() || self.0.deadline.get().is_some_and(|deadline| Instant::now() > deadline)
+        self.0.post.is_stopped() || self.0.is_late()
     }
 
     fn resolve_module(&mut self, realm: u32, specifier: &str, referrer: &str) -> Result<String, String> {
@@ -734,6 +736,10 @@ impl World {
         self.stops.get() >= MAX_STOPS
     }
 
+    fn is_late(&self) -> bool {
+        self.deadline.get().is_some_and(|deadline| cpu::time() > deadline)
+    }
+
     /// Runs something as one task, with everything that follows from it.
     pub fn task<T>(self: &Rc<Self>, vm: &mut Vm, f: impl FnOnce(&mut Cx) -> T) -> T {
         let outermost = self.deadline.get().is_none();
@@ -744,7 +750,7 @@ impl World {
                 0 => TASK_BUDGET,
                 _ => REDUCED_BUDGET,
             };
-            self.deadline.set(Some(Instant::now() + budget));
+            self.deadline.set(Some(cpu::time() + budget));
             self.patience.set(PATIENCE);
         }
         let world = self.clone();
@@ -755,7 +761,7 @@ impl World {
             result
         });
         if outermost {
-            if self.deadline.get().is_some_and(|deadline| Instant::now() > deadline) {
+            if self.is_late() {
                 self.stops.set(self.stops.get() + 1);
                 self.embedder.console("error", "A script was stopped because it took too long");
             }
@@ -878,12 +884,19 @@ impl World {
         Arc::new(move |request| open_blob(&commons, Some(&who), request.clone()))
     }
 
+    /// Does something that is not the script's own time. Where the clock only
+    /// counts computing, waiting is free anyway.
+    fn off_the_clock<T>(&self, f: impl FnOnce() -> T) -> T {
+        let start = cpu::time();
+        let result = f();
+        let spent = cpu::time().saturating_sub(start);
+        self.deadline.set(self.deadline.get().map(|deadline| deadline + spent));
+        result
+    }
+
     /// Asks the user something. The time does not count as the script's own.
     pub fn ask(&self, dialog: &Dialog) -> Option<String> {
-        let start = Instant::now();
-        let answer = self.embedder.ask(dialog);
-        self.deadline.set(self.deadline.get().map(|deadline| deadline + start.elapsed()));
-        answer
+        self.off_the_clock(|| self.embedder.ask(dialog))
     }
 
     /// Sends a request and waits for the answer. The time does not count as the
@@ -898,10 +911,9 @@ impl World {
             return self.open_blob(Some(window), request);
         }
         let (start, patience) = (Instant::now(), self.patience.get());
-        let result = self.embedder.request_now(request, limit.unwrap_or(patience).min(patience));
-        let waited = start.elapsed();
-        self.patience.set(patience.saturating_sub(waited));
-        self.deadline.set(self.deadline.get().map(|deadline| deadline + waited.min(patience)));
+        let limit = limit.unwrap_or(patience).min(patience);
+        let result = self.off_the_clock(|| self.embedder.request_now(request, limit));
+        self.patience.set(patience.saturating_sub(start.elapsed()));
         result
     }
 

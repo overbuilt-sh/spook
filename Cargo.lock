@@ -3058,6 +3058,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.4.4",
  "indexmap",
+ "rustix 1.1.7",
  "sha1",
  "spook-animation",
  "spook-crypto",

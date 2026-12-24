@@ -6,6 +6,7 @@
 
 mod animations;
 mod caches;
+mod cpu;
 mod crypto;
 mod cssom;
 mod dom;

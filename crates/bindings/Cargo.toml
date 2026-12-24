@@ -28,6 +28,9 @@ spook-wasm.workspace = true
 getrandom.workspace = true
 url.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 sha1.workspace = true
 wast.workspace = true

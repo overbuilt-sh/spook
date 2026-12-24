@@ -133,10 +133,15 @@ fn tasks_and_microtasks_take_turns() {
 fn endless_scripts_are_stopped() {
     let mut page = Page::start("<p>", &[]);
     page.settle();
-    let started = std::time::Instant::now();
     for _ in 0..3 {
         page.world.clone().task(&mut page.vm, |cx| _ = cx.vm.run_script("for (;;);", ""));
     }
-    assert!(started.elapsed().as_secs() < 9);
-    assert!(page.log().contains("took too long"));
+    assert_eq!(page.log().matches("took too long").count(), 3);
+    // Only what a script does itself counts, and not that it had to wait.
+    let is_done = page.world.clone().task(&mut page.vm, |cx| {
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        cx.vm.run_script("for (let i = 0; i < 1e5; i++);", "").is_ok()
+    });
+    assert!(is_done);
+    assert_eq!(page.log().matches("took too long").count(), 3);
 }

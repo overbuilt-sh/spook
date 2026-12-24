@@ -60,4 +60,4 @@ implementation is a plain function that gets the runtime, the world and the argu
 
 The engine implements the `Embedder` trait: loading, layout, navigation, storage. It must not call back into scripts
 from there, so scripts only run when the engine gives them a turn. Every turn has a time limit, after which the script
-is stopped; waiting for a synchronous request has a limit of its own. A page that needed stopping five times gets no more turns.
+is stopped. Only what the thread computes counts, as a busy computer is not the fault of a page. Waiting for a synchronous request has a limit of its own. A page that needed stopping five times gets no more turns.
