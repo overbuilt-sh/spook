@@ -466,6 +466,61 @@ impl PointerEvents {
     }
 }
 
+/// Whether a control looks like the system's:
+/// <https://drafts.csswg.org/css-ui/#appearance-switching>
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    Auto,
+    None,
+    /// Like a field without anything in it but text.
+    TextField,
+    /// These mean the same as `auto`.
+    Like(&'static str),
+}
+
+impl Appearance {
+    const LIKE_AUTO: &[&str] = &[
+        "button",
+        "checkbox",
+        "listbox",
+        "menulist",
+        "menulist-button",
+        "meter",
+        "progress-bar",
+        "push-button",
+        "radio",
+        "searchfield",
+        "slider-horizontal",
+        "square-button",
+        "textarea",
+    ];
+
+    pub(crate) fn parse(word: &str) -> Option<Self> {
+        let is = |name: &str| word.eq_ignore_ascii_case(name);
+        Some(match word {
+            _ if is("auto") => Self::Auto,
+            _ if is("none") => Self::None,
+            _ if is("textfield") => Self::TextField,
+            _ => Self::Like(Self::LIKE_AUTO.iter().find(|name| is(name))?),
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::None => "none",
+            Self::TextField => "textfield",
+            Self::Like(name) => name,
+        }
+    }
+
+    /// Whether there is more to see than what the page says.
+    pub fn is_native(self) -> bool {
+        self != Self::None
+    }
+}
+
 /// Whether the user can select text:
 /// <https://drafts.csswg.org/css-ui/#content-selection>
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

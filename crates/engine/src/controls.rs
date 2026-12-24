@@ -8,7 +8,7 @@ use crate::selecting::ends;
 use spook_accessibility::{Shown, Way};
 use spook_css::{ComputedStyle, LineHeight, TextAlign};
 use spook_dom::{Document, NodeId};
-use spook_layout::{Fragment, FragmentContent, control_text, shown_offset, value_offset};
+use spook_layout::{Fragment, FragmentContent, control_text, end_room, shown_offset, value_offset};
 use spook_text::{FontUnit, Fonts, TextShaper};
 
 /// `[x, y, width, height]` from the corner of the control's border box.
@@ -43,13 +43,16 @@ struct Control<'a> {
     fragment: &'a Fragment,
     text: String,
     runs: Vec<Run<'a>>,
+    /// What something else has of the end.
+    room: f32,
 }
 
 impl<'a> Control<'a> {
     fn new(document: &Document, fonts: &'a Fonts, fragment: &'a Fragment, node: NodeId) -> Option<Self> {
         let shown = control_text(document, node)?;
         let text = if shown.is_placeholder { String::new() } else { shown.text };
-        let mut control = Self { fonts, fragment, text, runs: Vec::new() };
+        let room = end_room(document, node, &fragment.style);
+        let mut control = Self { fonts, fragment, text, runs: Vec::new(), room };
         for child in &fragment.children {
             control.collect(child, 0.0, 0.0);
         }
@@ -104,10 +107,11 @@ impl<'a> Control<'a> {
     fn inside(&self) -> [f32; 4] {
         let Fragment { rect, border, style, .. } = self.fragment;
         let padding = |length: &spook_css::LengthPercentage| length.resolve(rect.width);
+        let (left, right) = if style.rtl { (self.room, 0.0) } else { (0.0, self.room) };
         [
-            border.left + padding(&style.padding.left),
+            border.left + padding(&style.padding.left) + left,
             border.top + padding(&style.padding.top),
-            rect.width - border.right - padding(&style.padding.right),
+            rect.width - border.right - padding(&style.padding.right) - right,
             rect.height - border.bottom - padding(&style.padding.bottom),
         ]
     }

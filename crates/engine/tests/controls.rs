@@ -390,3 +390,75 @@ fn bars_lie_on_the_background_that_pages_give_them() {
     assert_eq!(pixel(&mut page, 80, 30), [255, 0, 0, 255]);
     assert_eq!(pixel(&mut page, 1, 21), [0, 117, 255, 255]);
 }
+
+#[test]
+fn arrows_count_numbers_while_they_are_held() {
+    let mut page = page(
+        "<style>input{display:block;box-sizing:border-box;width:100px;height:30px;border:0;padding:0}</style>\
+         <input id=n type=number value=5 max=7><input id=p type=number value=5 class=plain>\
+         <style>.plain::-webkit-inner-spin-button{-webkit-appearance:none}</style>",
+    );
+    let shows = |page: &mut Page, top: usize| {
+        (82..100).any(|x| (top..top + 30).any(|y| pixel(page, x, y) != [255; 4]))
+    };
+    assert!(shows(&mut page, 0));
+    assert!(!shows(&mut page, 30));
+    page.mouse_pressed(92.0, 6.0, 0, NONE);
+    assert_eq!(page.evaluate("n.value + said").unwrap(), "6i");
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    page.wait();
+    // The page wants no more than that.
+    assert_eq!(page.evaluate("n.value + said").unwrap(), "7i,i");
+    page.mouse_released(92.0, 6.0, 0, NONE);
+    assert_eq!(page.evaluate("n.value + said").unwrap(), "7i,i,c");
+    page.click(92.0, 24.0);
+    assert_eq!(page.evaluate("n.value + said").unwrap(), "6i,i,c,i,c");
+    // It is nothing special without arrows, or if nobody may change it.
+    page.click(92.0, 36.0);
+    page.evaluate("n.readOnly = true").unwrap();
+    page.click(92.0, 6.0);
+    assert_eq!(page.evaluate("n.value + p.value + said.length").unwrap(), "655");
+}
+
+#[test]
+fn a_cross_empties_searches() {
+    let mut page = page(
+        "<input id=s type=search style='display:block;box-sizing:border-box;width:100px;height:30px;border:0;padding:0'>",
+    );
+    page.evaluate("s.focus()").unwrap();
+    assert_eq!(pixel(&mut page, 88, 15), [255; 4]);
+    press(&mut page, "a");
+    assert_eq!(pixel(&mut page, 88, 15), [142, 142, 147, 255]);
+    page.click(93.0, 15.0);
+    assert_eq!(page.evaluate("s.value + said").unwrap(), "i,i");
+    assert_eq!(pixel(&mut page, 88, 15), [255; 4]);
+}
+
+#[test]
+fn pages_choose_the_color_of_controls() {
+    let mut page = page(
+        "<style>input{display:block;margin:0;width:13px;height:13px}</style>\
+         <div style='accent-color:rgb(200,0,0)'><input id=c type=checkbox checked><input type=checkbox checked \
+         style='accent-color:auto'></div><input type=checkbox checked style='accent-color:yellow'>",
+    );
+    assert_eq!(pixel(&mut page, 2, 2), [200, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 2, 15), [0, 117, 255, 255]);
+    assert_eq!(pixel(&mut page, 2, 28), [255, 255, 0, 255]);
+    // What is on something light is dark.
+    assert!((0..13).any(|x| pixel(&mut page, x, 34)[0] < 100));
+    assert_eq!(page.evaluate("getComputedStyle(c).accentColor").unwrap(), "rgb(200, 0, 0)");
+    assert_eq!(page.evaluate("getComputedStyle(document.body).accentColor").unwrap(), "auto");
+}
+
+#[test]
+fn styles_say_what_controls_look_like() {
+    let mut page = page("<input id=i>");
+    let mut computed = |value: &str| {
+        page.evaluate(&format!("i.style.appearance = '{value}'; getComputedStyle(i).appearance")).unwrap()
+    };
+    assert_eq!(computed("textfield"), "textfield");
+    assert_eq!(computed("Button"), "button");
+    // What does not exist changes nothing.
+    assert_eq!(computed("base-select"), "button");
+    assert_eq!(computed("none"), "none");
+}

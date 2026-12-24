@@ -19,6 +19,20 @@ impl Default for Judges {
     }
 }
 
+/// What some text controls have at their end for the mouse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sign {
+    /// Two arrows that count a number up and down.
+    Arrows,
+    /// Empties a search.
+    Clear,
+}
+
+impl Sign {
+    /// How wide it is, with what keeps it away from the text, in CSS pixels.
+    pub const ROOM: f32 = 18.0;
+}
+
 /// What can be wrong with a value:
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#constraints>
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -53,12 +53,13 @@ use spook_css::{
     PointerEvents, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners, join_sides,
     media_matches, side_names,
 };
+use spook_dom::forms::Sign;
 use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Live, Shift, Surface, surface};
 use spook_layout::{
-    Boxes, FlowPicture, FragmentContent, Input as LayoutInput, LayoutTree, Pending, Picture, Sources, layout,
-    layout_again,
+    Boxes, FlowPicture, FragmentContent, Input as LayoutInput, LayoutTree, Pending, Picture, Sources,
+    end_sign, layout, layout_again,
 };
 use spook_media::Sound;
 use spook_net::policies::{Cause, Policies};
@@ -1652,9 +1653,27 @@ impl View {
         controls::offset_at(&document, fragment, &self.fonts(), point)
     }
 
+    /// What the end of a text control has at a point of the viewport, and whether
+    /// that is in its upper half.
+    fn sign_of(&self, node: NodeId, x: f32, y: f32) -> Option<(Sign, bool)> {
+        let frame = self.frame();
+        let document = self.document.borrow();
+        let fragment = frame.laid.find(&document, node)?;
+        let sign = end_sign(&document, node, &fragment.style)?;
+        let rect = self.boxes(node).first().copied()?;
+        let [left, _, width, _] = fragment.content_area();
+        let room = Sign::ROOM * fragment.style.scale;
+        let from = if fragment.style.rtl { left } else { left + width - room };
+        let (x, y) = (x - rect.x as f32, y - rect.y as f32);
+        (x >= from && x < from + room).then_some((sign, y < rect.height as f32 / 2.0))
+    }
+
     /// What the mouse pointer should look like over a point.
     pub fn cursor(&self, x: f32, y: f32) -> MouseCursor {
         let Some(node) = self.hit(x, y) else { return MouseCursor::Default };
+        if self.sign_of(node, x, y).is_some() {
+            return MouseCursor::Default;
+        }
         let cursor = self.style_of(node).map_or(MouseCursor::Auto, |style| style.cursor);
         let is_text = cursor == MouseCursor::Auto && self.is_over_text(node, [x, y]);
         let document = self.document.borrow();
@@ -2926,6 +2945,10 @@ impl Embedder for View {
         self.text_place(x as f32, y as f32)
     }
 
+    fn sign_at(&self, node: NodeId, x: f64, y: f64) -> Option<(Sign, bool)> {
+        self.sign_of(node, x as f32, y as f32)
+    }
+
     fn control_text_at(&self, node: NodeId, x: f64, y: f64) -> Option<u32> {
         self.text_offset(node, x as f32, y as f32)
     }
@@ -3131,6 +3154,8 @@ impl Embedder for View {
                 "backdrop" => parts.and_then(|p| p.backdrop.clone()),
                 "placeholder" => parts.and_then(|p| p.placeholder.clone()),
                 "file-selector-button" => parts.and_then(|p| p.file_button.clone()),
+                "-webkit-inner-spin-button" => parts.and_then(|p| p.arrows.clone()),
+                "-webkit-search-cancel-button" => parts.and_then(|p| p.cancel.clone()),
                 "first-letter" => parts.and_then(|p| p.first_letter.clone()),
                 name if name.starts_with("view-transition") => self.transition_style(node, name),
                 _ => None,

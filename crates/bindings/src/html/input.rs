@@ -6,7 +6,7 @@
 
 use super::capture::{self, Capture};
 use super::overlays::{self, close_watcher};
-use super::{access_keys, activation, choices, dates, focus, forms, gauges, pickers, user_activation};
+use super::{access_keys, activation, choices, dates, focus, forms, gauges, pickers, signs, user_activation};
 use crate::dom::range::{self, Point};
 use crate::dom::text::length;
 use crate::dom::{events, mutation};
@@ -96,6 +96,7 @@ pub struct Input {
     pub searched: RefCell<Option<(Instant, NodeId, String)>>,
     /// The slider that the mouse moves.
     pub sliding: RefCell<Option<gauges::Sliding>>,
+    pub held_arrow: Cell<Option<signs::Held>>,
     /// Controls whose value the user changed.
     pub edited: RefCell<Vec<NodeId>>,
     /// The button that the space bar is pressed on.
@@ -443,6 +444,9 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
         return;
     }
     let (Some(node), true) = (new, is_text) else { return };
+    if signs::press(cx, node, mouse) {
+        return;
+    }
     let text = forms::value(&cx.world.document.borrow(), node);
     let at = offset.unwrap_or(length(&text)).min(length(&text));
     let (start, end) = match count {
@@ -684,7 +688,8 @@ fn is_text(cx: &Cx, node: NodeId) -> bool {
 pub fn text_dragged(vm: &mut Vm, world: &Rc<World>, offset: u32) {
     world.task(vm, |cx| {
         let focused = cx.world.document.borrow().interaction().focused;
-        if let Some(node) = focused.filter(|n| is_text(cx, *n)) {
+        let is_free = cx.world.input.held_arrow.get().is_none();
+        if let Some(node) = focused.filter(|n| is_free && is_text(cx, *n)) {
             let anchor = cx.world.input.anchor.get().unwrap_or(offset);
             forms::select(cx, node, anchor.min(offset), anchor.max(offset));
         }
@@ -702,6 +707,7 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
         if mouse.button == 0 {
             input.selecting.set(None);
             gauges::release(cx);
+            signs::release(cx);
         }
         let count = input.last_click.get().map_or(1, |(.., count)| count);
         let which = (u32::from(mouse.button) + 1).into();
@@ -1530,6 +1536,12 @@ pub fn selected_text(world: &World) -> Option<String> {
     let text = forms::value(&document, node);
     let (start, end) = forms::selected_bytes(&text, element.extra.as_ref()?.selection);
     text.get(start..end).filter(|t| !t.is_empty()).map(str::to_owned)
+}
+
+/// Empties a control for the user.
+pub fn clear(cx: &mut Cx, node: NodeId) {
+    let end = length(&forms::value(&cx.world.document.borrow(), node));
+    change(cx, node, (0, end), "", "deleteContentBackward");
 }
 
 /// Replaces a part of a control's value for the user.

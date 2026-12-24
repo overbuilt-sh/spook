@@ -32,9 +32,9 @@ use crate::values::text::TabSize;
 use crate::values::transform::{Transform, TransformStyle};
 use crate::values::writing::Orientation;
 use crate::values::{
-    AspectRatio, BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle,
-    FontUnit, Language, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor, Overflow,
-    PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, Unparsed, UserSelect, Value,
+    Appearance, AspectRatio, BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily,
+    FontStyle, FontUnit, Language, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor,
+    Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, Unparsed, UserSelect, Value,
     VerticalAlign, WhiteSpace, WhiteSpaceTrim, WritingMode, parse_property, placed_name,
 };
 use std::borrow::Cow;
@@ -151,7 +151,7 @@ pub struct ComputedStyle {
     /// The element's own `zoom`.
     pub zoom: f32,
     /// Whether a control looks like the system's.
-    pub appearance: bool,
+    pub appearance: Appearance,
     pub field_sizing_content: bool,
     pub interpolate_size: bool,
     /// Whether the page gave a control a background or a border of its own.
@@ -287,6 +287,9 @@ pub struct Parts {
     /// Only of something that is on top of the page.
     pub backdrop: Option<Rc<ComputedStyle>>,
     pub file_button: Option<Rc<ComputedStyle>>,
+    /// The arrows of a field for a number, and what empties a search.
+    pub arrows: Option<Rc<ComputedStyle>>,
+    pub cancel: Option<Rc<ComputedStyle>>,
 }
 
 /// A line around a box that takes up no space.
@@ -378,7 +381,7 @@ impl Default for ComputedStyle {
             color_scheme: ColorScheme::default(),
             dark: false,
             cursor: MouseCursor::Auto,
-            appearance: false,
+            appearance: Appearance::None,
             is_decorated: false,
             field_sizing_content: false,
             interpolate_size: false,
@@ -707,9 +710,18 @@ impl ComputedStyle {
     pub fn takes_same_room(&self, other: &Self) -> bool {
         let parts = |style: &Self| {
             let of = |parts: &Parts| {
-                let Parts { before, after, marker, first_letter, placeholder, backdrop, file_button } =
-                    parts.clone();
-                [before, after, marker, first_letter, placeholder, backdrop, file_button]
+                let Parts {
+                    before,
+                    after,
+                    marker,
+                    first_letter,
+                    placeholder,
+                    backdrop,
+                    file_button,
+                    arrows,
+                    cancel,
+                } = parts.clone();
+                [before, after, marker, first_letter, placeholder, backdrop, file_button, arrows, cancel]
             };
             style.parts.as_deref().map(of).unwrap_or_default()
         };
@@ -1777,7 +1789,7 @@ impl ComputedStyle {
                 self.user_select = context.parent.user_select;
             }
             (Longhand::UserSelect, Value::UserSelect(value)) => self.user_select = *value,
-            (Longhand::Appearance, Value::Flag(on)) => self.appearance = *on,
+            (Longhand::Appearance, Value::Appearance(value)) => self.appearance = *value,
             (Longhand::FieldSizing, Value::Flag(on)) => self.field_sizing_content = *on,
             (Longhand::InterpolateSize, Value::Flag(on)) => self.interpolate_size = *on,
             (Longhand::Cursor, Value::Cursor(cursor)) => self.cursor = *cursor,

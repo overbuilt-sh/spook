@@ -33,7 +33,7 @@ mod table;
 mod turn;
 
 pub use bidi::{is_mixed, letter_levels, visual_order};
-pub use controls::{ControlText, control_text, shown_offset, value_offset};
+pub use controls::{ControlText, control_text, end_room, end_sign, shown_offset, value_offset};
 pub use fieldsets::Frame;
 pub use fragment::{
     Clip, Cut, Fragment, FragmentContent, Fragments, Origin, Painted, Rect, Summary, TextLine, TextLines,

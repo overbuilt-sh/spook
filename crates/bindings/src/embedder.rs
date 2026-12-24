@@ -17,6 +17,7 @@ pub use crate::svg::Side;
 use spook_animation::{Animations, Handle, Target};
 use spook_css::font::FontFace;
 use spook_css::{ComputedStyle, Declaration};
+use spook_dom::forms::Sign;
 use spook_dom::{Element, Namespace, NodeId};
 use spook_net::policies::Cause;
 pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
@@ -752,6 +753,12 @@ pub trait Embedder {
 
     /// The place in the text of this document that is nearest to a point.
     fn text_at(&self, _x: f64, _y: f64) -> Option<TextPlace> {
+        None
+    }
+
+    /// What a text control has for the mouse at a point, and whether that is in
+    /// the upper half of the control.
+    fn sign_at(&self, _control: NodeId, _x: f64, _y: f64) -> Option<(Sign, bool)> {
         None
     }
 

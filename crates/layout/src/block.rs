@@ -454,6 +454,14 @@ impl Layout<'_> {
                 let limit = fixed_height.unwrap_or(max_height);
                 self.columns(node, own, (width, height_basis), limit)
             }
+            BoxContent::Inlines(items) if node.end_room > 0.0 => {
+                let room = node.end_room.min(width);
+                let mut contents = self.inline(items, width - room, height_basis, style, flow);
+                for fragment in contents.fragments.iter_mut().filter(|_| style.rtl) {
+                    fragment.rect = fragment.rect.translate(room, 0.0);
+                }
+                contents
+            }
             BoxContent::Inlines(items) => self.inline(items, width, height_basis, style, flow),
             BoxContent::Flex(items) => self.flex(items, style, width, item_height, limits),
             BoxContent::Grid(items) => self.grid(items, style, width, item_height, limits),

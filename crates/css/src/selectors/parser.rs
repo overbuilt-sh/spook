@@ -363,6 +363,8 @@ fn parse_pseudo_element(cursor: &mut Cursor) -> Option<Option<PseudoElement>> {
             "backdrop" if double => PseudoElement::Backdrop,
             "placeholder" | "-webkit-input-placeholder" if double => PseudoElement::Placeholder,
             "file-selector-button" | "-webkit-file-upload-button" if double => PseudoElement::FileButton,
+            "-webkit-inner-spin-button" if double => PseudoElement::Arrows,
+            "-webkit-search-cancel-button" if double => PseudoElement::Cancel,
             "selection" if double => PseudoElement::Selection,
             "backdrop" | "cue" | "target-text" | "spelling-error" | "grammar-error" | "details-content"
                 if double =>

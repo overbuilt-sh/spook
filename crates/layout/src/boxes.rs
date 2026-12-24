@@ -1,7 +1,7 @@
 //! Box generation: <https://drafts.csswg.org/css-display/#box-generation>
 
 use crate::block::Cache;
-use crate::controls::{ControlText, columns, control_text, file_button};
+use crate::controls::{ControlText, columns, control_text, end_room, file_button};
 use crate::fieldsets::{self, Fieldset};
 use crate::generated::{Counters, first_letter};
 use crate::math;
@@ -42,6 +42,8 @@ pub struct BoxNode {
     /// How many letters a text control has room for by itself, whatever is in
     /// it.
     pub columns: Option<u32>,
+    /// The room for something else at the end of its text.
+    pub end_room: f32,
     /// Whether the content is centered vertically.
     pub is_centered: bool,
     /// Whether this is text in the place of one letter.
@@ -279,6 +281,7 @@ impl BoxNode {
             picture: None,
             marker: None,
             columns: None,
+            end_room: 0.0,
             is_centered: false,
             is_combined: false,
             is_piece: false,
@@ -651,6 +654,10 @@ impl Builder<'_> {
             columns: match source {
                 Source::Element(id) if !style.field_sizing_content => columns(self.document, id),
                 _ => None,
+            },
+            end_room: match source {
+                Source::Element(id) => end_room(self.document, id, style),
+                _ => 0.0,
             },
             is_centered: !flex && matches!(source, Source::Element(id) if is_centered(self.document, id)),
             is_combined: false,

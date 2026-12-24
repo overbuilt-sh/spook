@@ -36,10 +36,10 @@ pub use syntax::{
     Import, Stylesheet, imports, parse_font_face, parse_stylesheet, parse_stylesheet_at, supports,
 };
 pub use values::{
-    Align, AspectRatio, BorderStyle, Clear, Color, Declaration, Display, Distribute, FlexStyle, FlexWrap,
-    Float, FontFamily, FontStyle, FontUnit, Language, LengthPercentage, LineHeight, ListStyle, Longhand,
-    MouseCursor, Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, UserSelect,
-    VerticalAlign, WhiteSpace, WritingMode, align, background, clamp, color_space, columns, container,
-    content, decoration, easing, filter, font, grid, image, inline, link, longhands, math, mix, motion,
-    names, page, path, scheme, scroll, shape, svg, text, transform, writing,
+    Align, Appearance, AspectRatio, BorderStyle, Clear, Color, Declaration, Display, Distribute, FlexStyle,
+    FlexWrap, Float, FontFamily, FontStyle, FontUnit, Language, LengthPercentage, LineHeight, ListStyle,
+    Longhand, MouseCursor, Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi,
+    UserSelect, VerticalAlign, WhiteSpace, WritingMode, align, background, clamp, color_space, columns,
+    container, content, decoration, easing, filter, font, grid, image, inline, link, longhands, math, mix,
+    motion, names, page, path, scheme, scroll, shape, svg, text, transform, writing,
 };
