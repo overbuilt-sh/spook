@@ -12,6 +12,7 @@ mod frames;
 mod history;
 mod keys;
 mod pages;
+mod painter;
 mod platform;
 mod search;
 mod session;

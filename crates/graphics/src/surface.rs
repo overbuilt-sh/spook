@@ -25,7 +25,8 @@ pub struct Surface {
     width: u32,
     height: u32,
     /// `None` if it is empty or too large to draw on.
-    pixels: Option<Pixmap>,
+    /// Shared with whoever draws it at the moment.
+    pixels: Option<Arc<Pixmap>>,
     /// Whether everything shows on black, so nothing is ever transparent.
     is_opaque: bool,
 }
@@ -271,7 +272,12 @@ impl Clip {
 impl Surface {
     pub fn new(width: u32, height: u32) -> Self {
         let fits = width <= MAX_SIDE && height <= MAX_SIDE && width.saturating_mul(height) <= MAX_PIXELS;
-        Self { width, height, pixels: if fits { Pixmap::new(width, height) } else { None }, is_opaque: false }
+        Self {
+            width,
+            height,
+            pixels: if fits { Pixmap::new(width, height).map(Arc::new) } else { None },
+            is_opaque: false,
+        }
     }
 
     /// A surface that cannot be drawn on.
@@ -281,7 +287,7 @@ impl Surface {
 
     /// A surface with a picture on it.
     pub fn showing(picture: Picture) -> Self {
-        let pixels = Arc::unwrap_or_clone(picture.0);
+        let pixels = picture.0;
         Self { width: pixels.width(), height: pixels.height(), pixels: Some(pixels), is_opaque: false }
     }
 
@@ -292,7 +298,7 @@ impl Surface {
 
     /// Puts black behind everything if this is opaque.
     fn settle(&mut self) {
-        if let Some(pixels) = self.pixels.as_mut().filter(|_| self.is_opaque) {
+        if let Some(pixels) = self.pixels.as_mut().filter(|_| self.is_opaque).map(Arc::make_mut) {
             pixels.data_mut().iter_mut().skip(3).step_by(4).for_each(|alpha| *alpha = 255);
         }
     }
@@ -305,8 +311,8 @@ impl Surface {
         self.height
     }
 
-    pub(crate) fn pixels(&self) -> Option<&Pixmap> {
-        self.pixels.as_ref()
+    pub(crate) fn pixels(&self) -> Option<Arc<Pixmap>> {
+        self.pixels.clone()
     }
 
     /// How much memory it takes.
@@ -316,11 +322,11 @@ impl Surface {
 
     /// What it shows now, to draw elsewhere.
     pub fn picture(&self) -> Option<Picture> {
-        Some(Picture(Arc::new(self.pixels.clone()?)))
+        Some(Picture(self.pixels.clone()?))
     }
 
     pub fn clear(&mut self) {
-        if let Some(pixels) = &mut self.pixels {
+        if let Some(pixels) = self.pixels.as_mut().map(Arc::make_mut) {
             pixels.fill(tiny_skia::Color::TRANSPARENT);
         }
         self.settle();
@@ -328,7 +334,7 @@ impl Surface {
 
     /// Makes a path transparent.
     pub fn erase(&mut self, path: &Path, clip: Option<&Clip>) {
-        if let Some(pixels) = &mut self.pixels {
+        if let Some(pixels) = self.pixels.as_mut().map(Arc::make_mut) {
             let Some(path) = trimmed(path, self.width, self.height) else { return };
             let paint = Paint { blend_mode: BlendMode::Clear, anti_alias: true, ..Paint::default() };
             let clip = clip.map(|clip| &*clip.0);
@@ -339,7 +345,7 @@ impl Surface {
 
     /// Fills a path that is given in pixels.
     pub fn fill(&mut self, path: &Path, even_odd: bool, pen: &Pen) {
-        let Some(pixels) = &mut self.pixels else { return };
+        let Some(pixels) = self.pixels.as_mut().map(Arc::make_mut) else { return };
         if let Some(shadow) = pen.shadow.filter(|shadow| shadow.color.a > 0) {
             draw_shadow(pixels, path, even_odd, pen, shadow);
         }
@@ -407,7 +413,7 @@ impl Surface {
     /// Replaces pixels by `[x, y, width, height]` of a picture that is put at a
     /// place.
     pub fn write(&mut self, picture: &Picture, at: [i32; 2], part: [u32; 4]) {
-        let Some(pixels) = &mut self.pixels else { return };
+        let Some(pixels) = self.pixels.as_mut().map(Arc::make_mut) else { return };
         let (across, down) = (i64::from(pixels.width()), i64::from(pixels.height()));
         for row in part[1]..part[1].saturating_add(part[3]).min(picture.0.height()) {
             for column in part[0]..part[0].saturating_add(part[2]).min(picture.0.width()) {

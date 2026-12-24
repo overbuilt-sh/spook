@@ -49,6 +49,7 @@ pub use site_data::SiteData;
 pub use spook_bindings::input::{Key, Modifiers};
 pub use spook_bindings::{ChosenFile, Dialog, FileRequest, NewTab, Region};
 pub use spook_css::MouseCursor;
+pub use spook_graphics::{Rasterizer, Scene};
 pub use spook_net::{Cookie, SameSite, Url, is_local, trust_only};
 pub use view::Message;
 

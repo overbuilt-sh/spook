@@ -532,7 +532,7 @@ impl Browser {
 
     fn return_spent(&mut self) {
         for buffer in std::mem::take(&mut self.spent) {
-            self.send(Order::Return(self.id, buffer));
+            self.shared.pages.give_back(self.id, buffer);
         }
     }
 

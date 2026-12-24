@@ -6,6 +6,7 @@
 //! stored data.
 
 use crate::frames::{Frames, Next};
+use crate::painter::{self, Job, Shot};
 use spook_engine::{
     ChosenFile, Context, Dialog, Download, Failure, FileRequest, Finding, Key, Modifiers, MouseCursor, Page,
     Picture, Region, SignIn, SiteData, Url, Visit, Wish,
@@ -40,8 +41,6 @@ const FAR: f32 = 1e9;
 const PAUSE: Duration = Duration::from_secs(1);
 /// Pages with deep trees need more than threads usually get.
 const STACK: usize = 256 << 20;
-/// How many frames of a window can be under way.
-const FRAMES: usize = 2;
 /// How many files a page can save until the user does something with it again.
 const MAX_FILES: usize = 10;
 
@@ -93,8 +92,10 @@ pub enum Order {
     SiteData(PaneId, bool),
     /// Removes what a site stored, or all of them.
     ForgetSite(bool, Option<String>),
-    /// Memory of a frame that is not needed anymore.
-    Return(PaneId, Vec<u8>),
+    /// What a pane shows is being drawn, so that the next can follow.
+    Taken(PaneId),
+    /// Drawing a page broke the engine.
+    Broke(TabId),
     /// Something happened in the background.
     Wake(TabId),
     /// Writes everything to disk, and says where all tabs are.
@@ -114,7 +115,6 @@ impl Order {
                 | Self::Left(_)
                 | Self::Released(..)
                 | Self::KeyReleased(..)
-                | Self::Return(..)
                 | Self::Wake(_)
         )
     }
@@ -228,6 +228,7 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 pub struct Pages {
     orders: Sender<Order>,
     news: Receiver<News>,
+    jobs: Sender<Job>,
     thread: Option<JoinHandle<()>>,
     /// Whether anything will be there after a restart.
     pub keeps_data: bool,
@@ -265,8 +266,17 @@ impl Pages {
             };
             first.set_region(system_region());
             // This only fails if the window gave up.
-            let _ = ready.send(first.keeps_data());
+            let drawn = painter::start(first.rasterizer(), own.clone(), outbox.clone(), wake.clone());
+            let jobs = match drawn {
+                Ok(jobs) => jobs,
+                Err(error) => {
+                    let _ = ready.send(Err(error));
+                    return;
+                }
+            };
+            let _ = ready.send(Ok((first.keeps_data(), jobs.clone())));
             let host = Host {
+                jobs,
                 first,
                 private: None,
                 tabs: HashMap::new(),
@@ -280,9 +290,10 @@ impl Pages {
             host.run(&inbox);
         };
         let thread = std::thread::Builder::new().name("pages".into()).stack_size(STACK).spawn(run)?;
-        let keeps_data = is_ready.recv().unwrap_or(false);
+        let gone = |_| std::io::Error::other("the engine did not start");
+        let (keeps_data, jobs) = is_ready.recv().map_err(gone)??;
         let asking = RefCell::default();
-        Ok(Self { orders, news, thread: Some(thread), keeps_data, wake: waker, asking })
+        Ok(Self { orders, news, jobs, thread: Some(thread), keeps_data, wake: waker, asking })
     }
 
     pub fn send(&self, order: Order) {
@@ -311,6 +322,11 @@ impl Pages {
             // This only fails if the page is gone.
             let _ = question.answer.send(answer);
         }
+    }
+
+    /// Gives the memory of a frame back.
+    pub fn give_back(&self, pane: PaneId, buffer: Vec<u8>) {
+        let _ = self.jobs.send(Job::Return(pane, buffer));
     }
 
     pub fn next(&self) -> Option<News> {
@@ -352,6 +368,7 @@ struct Host {
     tabs: HashMap<TabId, Tab>,
     panes: HashMap<PaneId, Pane>,
     own: Sender<Order>,
+    jobs: Sender<Job>,
     outbox: Sender<News>,
     wake: Waker,
     has_news: bool,
@@ -380,8 +397,8 @@ struct Pane {
     area: Area,
     /// Whether to draw even if the page did not change.
     is_stale: bool,
-    buffers: Vec<Vec<u8>>,
-    given: usize,
+    /// Whether something waits to be drawn, so that more has to wait as well.
+    is_full: bool,
     cursor: Option<MouseCursor>,
     link: Option<Url>,
     /// Where the mouse is, if it is over the page.
@@ -418,8 +435,7 @@ impl Default for Pane {
             tab: None,
             area: Area::default(),
             is_stale: false,
-            buffers: Vec::new(),
-            given: 0,
+            is_full: false,
             cursor: None,
             link: None,
             mouse: None,
@@ -627,9 +643,15 @@ impl Host {
                     sites.iter().for_each(|site| page.remove_site_data(site));
                 }
             }
-            Order::Return(pane, buffer) => {
+            Order::Taken(pane) => {
                 if let Some(pane) = self.panes.get_mut(&pane) {
-                    pane.buffers.push(buffer);
+                    pane.is_full = false;
+                }
+            }
+            Order::Broke(tab) => {
+                if self.tabs.contains_key(&tab) {
+                    self.forget(tab);
+                    self.send(News::Broken(tab));
                 }
             }
             Order::Wake(tab) => {
@@ -847,18 +869,13 @@ impl Host {
         for id in panes {
             let Some(pane) = self.panes.get_mut(&id) else { continue };
             let Some(tab) = pane.tab else { continue };
-            let (width, height) = pane.area.pixels();
             pane.due = None;
             let Some((needs_drawing, is_busy)) =
                 self.tabs.get(&tab).map(|tab| (tab.page.needs_drawing(), tab.is_waiting))
             else {
                 continue;
             };
-            // Without memory for it, a frame waits for the window.
-            if pane.area.scale <= 0.0
-                || !(pane.is_stale || needs_drawing)
-                || (pane.buffers.is_empty() && pane.given == FRAMES)
-            {
+            if pane.area.scale <= 0.0 || !(pane.is_stale || needs_drawing) || pane.is_full {
                 continue;
             }
             pane.frames.changed();
@@ -873,30 +890,18 @@ impl Host {
                 continue;
             }
             let start = Instant::now();
-            let mut pixels = match pane.buffers.pop() {
-                Some(buffer) => buffer,
-                None => {
-                    pane.given += 1;
-                    Vec::new()
-                }
-            };
-            pane.is_stale = false;
+            (pane.is_stale, pane.is_full) = (false, true);
             let area = pane.area;
-            pixels.resize(width as usize * height as usize * 4, 0);
-            let drawn = self.with(tab, |Tab { page, zoom, .. }| {
-                page.render(&mut pixels, width, height, area.scale * *zoom);
-                pixels
+            let scene = self.with(tab, |Tab { page, zoom, .. }| {
+                let scale = area.scale * *zoom;
+                Shot { tab, area, scale, scene: page.scene(scale) }
             });
-            if let Some(pane) = self.panes.get_mut(&id) {
-                pane.frames.drawn(start);
-            }
-            match drawn {
-                Some(pixels) => self.send(News::Frame(id, Frame { tab, area, pixels })),
-                None => {
-                    if let Some(pane) = self.panes.get_mut(&id) {
-                        pane.given -= 1;
-                    }
-                }
+            let Some(pane) = self.panes.get_mut(&id) else { continue };
+            pane.frames.drawn(start);
+            pane.is_full = scene.is_some();
+            if let Some(shot) = scene {
+                // This only fails along with the whole browser.
+                let _ = self.jobs.send(Job::Show(id, shot.into()));
             }
         }
     }

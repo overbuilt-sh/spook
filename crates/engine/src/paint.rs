@@ -32,7 +32,7 @@ pub struct Painting {
     pub background: Color,
     /// Whether the page has no background, so that what is around it shows.
     pub is_clear: bool,
-    pub list: DisplayList,
+    pub list: Arc<DisplayList>,
     pub hits: HitMap,
     drawings: Vec<Drawing>,
 }
@@ -53,6 +53,8 @@ impl Painting {
     /// Draws some `<svg>` elements again, or all. Returns whether that could be
     /// done without the rest of the page.
     pub fn redraw(&mut self, scene: &Scene, nodes: Option<&[NodeId]>) -> bool {
+        // Another thread can still be drawing the old list.
+        let list = Arc::make_mut(&mut self.list);
         let mut moved = 0;
         for drawing in &mut self.drawings {
             let old =
@@ -63,14 +65,14 @@ impl Painting {
             }
             let mut items = Vec::with_capacity(old.len());
             spook_svg::draw(scene, drawing.node, drawing.area, [spook_svg::IDENTITY; 2], &mut items);
-            if blends(&items) != blends(&self.list.items[old.clone()]) {
+            if blends(&items) != blends(&list.items[old.clone()]) {
                 return false;
             }
             moved += items.len() as isize - old.len() as isize;
             drawing.items = old.start..old.start + items.len();
-            self.list.items.splice(old, items);
+            list.items.splice(old, items);
         }
-        self.list.finish();
+        list.finish();
         true
     }
 }
@@ -97,7 +99,7 @@ pub fn paint(
         return Painting {
             background: Color::WHITE,
             is_clear: true,
-            list,
+            list: list.into(),
             hits: HitMap::default(),
             drawings: Vec::new(),
         };
@@ -146,7 +148,7 @@ pub fn paint(
     }
     let Painter { mut list, hits, page_color, drawings, .. } = painter;
     list.finish();
-    Painting { background: page_color, is_clear: source.is_none(), list, hits, drawings }
+    Painting { background: page_color, is_clear: source.is_none(), list: list.into(), hits, drawings }
 }
 
 /// Behind selected text.

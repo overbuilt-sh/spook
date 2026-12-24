@@ -23,7 +23,7 @@ use spook_bindings::{
 use spook_css::{MouseCursor, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
 use spook_encoding::Encoding;
-use spook_graphics::Rasterizer;
+use spook_graphics::{Rasterizer, Scene};
 use spook_js::{Error, Limits, Vm};
 use spook_net::policies::{Destination, Policies};
 use spook_net::{Access, Cookie, Mode, Request, Url, registrable};
@@ -1140,28 +1140,34 @@ impl Page {
     /// the number of them per CSS pixel. Returns false, drawing nothing, if the
     /// buffer is not exactly that size.
     pub fn render(&mut self, pixels: &mut [u8], width: u32, height: u32, scale: f32) -> bool {
-        self.set_scale(scale);
-        let (frame, scroll) = match &self.previous {
-            Some((frame, scroll)) => (frame.clone(), *scroll),
-            None => {
-                self.drawn = Some(self.shown.stamp());
-                (self.shown.view.frame(), self.shown.view.page_scroll())
-            }
-        };
-        let painting = &frame.painting;
-        let whole =
-            (self.previous.is_none() && self.shown.view.has_embedded()).then(|| self.shown.view.drawing());
-        let (list, background) = (whole.as_ref().unwrap_or(&painting.list), painting.background);
+        let scene = self.scene(scale);
         let rasterizer = &mut self.rasterizer;
-        let is_drawn =
-            measure(Stage::Draw, || rasterizer.draw(list, background, pixels, width, height, scale, scroll));
-        if self.previous.is_none() && self.shows_bars {
-            let now = Instant::now();
-            self.drawn_bars = bars::looks(&self.shown.view, now);
-            let list = bars::drawing(&self.bars(), now);
-            self.rasterizer.draw_over(&list, pixels, [width, height], scale);
+        measure(Stage::Draw, || rasterizer.draw(&scene, pixels, width, height, scale))
+    }
+
+    /// The visible part of the page as it is now, for drawing it elsewhere with
+    /// a [`Self::rasterizer`]. Counts as drawing it.
+    pub fn scene(&mut self, scale: f32) -> Scene {
+        self.set_scale(scale);
+        if let Some((frame, scroll)) = &self.previous {
+            return Scene::new(frame.painting.list.clone(), frame.painting.background, *scroll);
         }
-        is_drawn
+        self.drawn = Some(self.shown.stamp());
+        let view = &self.shown.view;
+        let frame = view.frame();
+        let list = if view.has_embedded() { view.drawing().into() } else { frame.painting.list.clone() };
+        let mut scene = Scene::new(list, frame.painting.background, view.page_scroll());
+        if self.shows_bars {
+            let now = Instant::now();
+            self.drawn_bars = bars::looks(view, now);
+            scene.over = bars::drawing(&self.bars(), now);
+        }
+        scene
+    }
+
+    /// Draws scenes of this page and its siblings, on any thread.
+    pub fn rasterizer(&self) -> Rasterizer {
+        Rasterizer::new(self.fonts.glyphs())
     }
 }
 
