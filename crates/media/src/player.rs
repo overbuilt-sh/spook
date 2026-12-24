@@ -27,6 +27,8 @@ const TOLERANCE: Nanos = SECOND / 20;
 const PATIENCE: Nanos = SECOND / 2;
 /// How often it tells that it still plays.
 const TIME: Duration = Duration::from_millis(250);
+/// How long a single step of a decoder may take.
+const LONGEST: Duration = Duration::from_secs(5);
 /// Threads with nothing to do look around after this.
 const IDLE: Duration = Duration::from_secs(60);
 
@@ -200,9 +202,12 @@ impl Shared {
     }
 }
 
-/// Runs something that strangers have an influence on.
+/// Runs something that strangers have an influence on. Whatever takes this long
+/// would only get slower.
 fn guard<T>(run: impl FnOnce() -> Result<T, Broken>) -> Result<T, Broken> {
-    catch_unwind(AssertUnwindSafe(run)).unwrap_or(Err(Broken("the decoder gave up")))
+    let start = Instant::now();
+    let result = catch_unwind(AssertUnwindSafe(run)).unwrap_or(Err(Broken("the decoder gave up")));
+    if start.elapsed() > LONGEST { Err(Broken("it takes too long to decode")) } else { result }
 }
 
 /// Plays one film or sound. Dropping it ends its threads.

@@ -1,16 +1,16 @@
 # 17. Video and audio
 
-`<video>` and `<audio>` play nothing yet. This says with what they will, in which order we build it, and what stays out.
-What is marked as open is not decided.
+`<video>` and `<audio>` play WebM files. This says with what, in which order we build the rest, and what stays out. What is
+marked as open is not decided.
 
 ## What we play
 
 | | Format | Decoder | Licence | Unsafe code |
 |---|---|---|---|---|
-| Video | VP9 | to be measured, see below | | |
+| Video | VP9 | `rusty_vp9`, see below | Apache-2.0 | 215 places |
 | | AV1 | `av1oxide` | BSD-2-Clause | for SIMD |
 | | VP8 | `fabric_vp8` | MIT or Apache-2.0 | none |
-| Sound | Opus | `opus-decoder` | MIT or Apache-2.0 | none |
+| Sound | Opus | `fabric_opus` | MIT or Apache-2.0 | none |
 | | Vorbis | `lewton` | MIT or Apache-2.0 | none |
 | | MP3 | `nanomp3` | MIT or Apache-2.0 | none |
 | | FLAC | `claxon` | Apache-2.0 | little |
@@ -23,17 +23,35 @@ Extensions hand over pieces that end anywhere, with rules of their own about wha
 
 All of this is Rust. The files come from strangers, so that matters more here than the last bit of speed.
 
-**VP9** is what YouTube has for nearly everything, and there are several decoders in Rust, all from this year:
+**VP9** is what YouTube has for nearly everything, and there are several decoders in Rust, all from this year. This is how
+long a frame takes them, of films with 60 pictures a second made by libvpx, and how many of the 314 test films of libvpx
+they get right to the last bit:
 
-| | Licence | Unsafe code | Threads | SIMD |
-|---|---|---|---|---|
-| `filmcraft-vp9` | MIT or Apache-2.0 | forbidden | tiles and frames | left to the compiler |
-| `fabric_vp9` | MIT or Apache-2.0 | none | none | left to the compiler |
-| `rusty_vp9` | Apache-2.0 | 215 places | none | AVX2, and part of it for ARM |
-| `vp9dec` | MIT | 213 places | tiles | AVX2 |
+| | Licence | Unsafe code | 720p, 1 thread | 1080p, 1 thread | 1080p, 4 threads | Right |
+|---|---|---|---:|---:|---:|---:|
+| `rusty_vp9` 0.4.0 | Apache-2.0 | 215 places | 1.7 ms | 3.8 ms | | 313 |
+| `vp9dec` 0.2.0 | MIT | 166 places | 2.5 ms | 5.0 ms | 2.7 ms | 313 |
+| the same without SIMD | | | 18.6 ms | 37.0 ms | 15.5 ms | |
+| `vp9-mt` 0.1.1 | | | 2.7 ms | 7.5 ms | 5.4 ms | 312 |
+| `filmcraft-vp9` 0.9.0 | MIT or Apache-2.0 | none | 5.0 ms | 12.9 ms | 8.3 ms | 311 |
+| `fabric_vp9` 0.1.3 | MIT or Apache-2.0 | none | 11.9 ms | 25.4 ms | | 311 |
 
-We measure them on the same films, at 720p60 and 1080p60, and take the safest one that keeps up on a computer with ARM and
-one with x86. They are young, so each decoder is behind a trait of ours and can be replaced.
+A picture is due every 16.7 ms. This was measured on a server with an AMD EPYC, on one core, while nothing else ran. The
+one film that all of them miss may be our own mistake in taking it out of its file.
+
+We take `rusty_vp9`. Those without unsafe code are too slow for 1080p60, or have little left on slower computers.
+`vp9dec` was written without looking at others, has limits of its own and would be the safer one, but is fast only with
+AVX2, which no computer with ARM has. `rusty_vp9` has code for ARM at least for moving blocks. **How fast it is on ARM is
+not measured yet.** libvpx is not needed: it takes about as long, and is C.
+
+- **What it is made of:** no dependencies, build scripts or macros, and the published source is that of its repository. Parts of it
+  follow libvpx, but it does not come with its licence, so [we add that](../../crates/media/NOTICE.md).
+- **Fuzzing** with the address sanitizer found no access outside of memory so far. It found additions that overflow in
+  the inverse transform with broken films, which wrap in a release build, as in C.
+- **Limits:** no pictures larger than 4096x2304, which is checked for every frame before the decoder sees it. A film fails if
+  a frame takes longer than 5 seconds. Files stop loading after 150 MB, so longer ones only play their start for now.
+
+It is young, as all of them are, so each decoder is behind a trait of ours and can be replaced.
 
 **Not taken.** `rav1d` has only the C interface of dav1d, so calling it is unsafe, and needs `nasm`. Symphonia has most
 sound formats, but its licence, MPL-2.0, is not in `deny.toml`, and we do not need it. `libvpx`, `dav1d` and FFmpeg are
