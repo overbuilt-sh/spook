@@ -21,7 +21,10 @@ fn fullscreen_requires_input_and_escape_always_exits() {
     page.run("onkeydown = e => { e.preventDefault(); document.body.requestFullscreen() }");
     let key = |name: &str| Key { key: name.to_owned(), ..Key::default() };
     input::key_pressed(&mut page.vm, &world, &key("a"));
-    assert_eq!(page.eval("document.fullscreenElement === document.body && document.body.matches(':fullscreen')"), "true");
+    assert_eq!(
+        page.eval("document.fullscreenElement === document.body && document.body.matches(':fullscreen')"),
+        "true"
+    );
     input::key_pressed(&mut page.vm, &world, &key("Escape"));
     assert_eq!(page.eval("document.fullscreenElement"), "null");
 }
