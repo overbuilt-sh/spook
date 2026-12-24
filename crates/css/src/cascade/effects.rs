@@ -199,6 +199,24 @@ impl Overlay {
         }
     }
 
+    /// Boxes are as if `will-change` had said what changes, so that nothing
+    /// else about them is different on the way:
+    /// <https://drafts.csswg.org/web-animations/#side-effects-section>
+    pub fn announce(&self, style: &mut ComputedStyle) {
+        for Layer { property: (property, _), .. } in &self.0 {
+            let will = &mut style.will_change;
+            match property {
+                Longhand::Opacity => (will.stacks, will.isolates) = (true, true),
+                Longhand::Filter => (will.stacks, will.contains, will.isolates) = (true, true, true),
+                Longhand::Transform | Longhand::Translate | Longhand::Rotate | Longhand::Scale => {
+                    (will.stacks, will.contains) = (true, true);
+                    style.transform.get_or_insert_default();
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Sets some of the properties.
     pub fn apply(&self, style: &mut ComputedStyle, is_wanted: impl Fn(Longhand) -> bool) {
         for Layer { property: (property, _), ends, at, before } in &self.0 {

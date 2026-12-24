@@ -125,6 +125,12 @@ impl Rasterizer {
         true
     }
 
+    /// Whether two scenes surely look the same.
+    pub fn is_same(old: &Scene, new: &Scene, [width, height]: [u32; 2], scale: f32) -> bool {
+        damage::between(old, new, scale, [width, height])
+            .is_some_and(|damage| damage.by == [0; 2] && damage.parts.is_empty())
+    }
+
     /// Draws parts of a scene and puts them where they belong.
     fn parts(&mut self, scene: &Scene, parts: &[[u32; 4]], pixels: &mut [u8], width: u32, scale: f32) {
         self.frame += 1;

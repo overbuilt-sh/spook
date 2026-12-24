@@ -1,6 +1,6 @@
 //! Animations as time goes on, without a page.
 
-use spook_animation::{Animations, Content, EventKind, Phase, PlayState, Timing};
+use spook_animation::{Animations, Content, EventKind, Phase, PlayState, Timing, Watch};
 use spook_css::easing::Easing;
 use spook_css::motion::{Composite, Fill};
 
@@ -45,14 +45,14 @@ fn animations_start_pause_and_end() {
 #[test]
 fn only_what_goes_on_needs_frames() {
     let mut animations = Animations::default();
-    assert!(animations.is_empty() && animations.next_change(&|_| false).is_none());
+    assert!(animations.is_empty() && animations.next_change(true, &|_| Watch::Closely).is_none());
     playing(&mut animations, 50.0);
-    assert!(animations.next_change(&|_| false).is_some());
+    assert!(animations.next_change(true, &|_| Watch::Closely).is_some());
     for time in [10.0, 20.0, 100.0, 200.0] {
         animations.advance(time);
         animations.take_news();
     }
-    assert!(animations.next_change(&|_| false).is_none());
+    assert!(animations.next_change(true, &|_| Watch::Closely).is_none());
 }
 
 #[test]
@@ -89,13 +89,13 @@ fn hidden_animations_need_few_frames() {
     let mut animations = Animations::default();
     playing(&mut animations, 1000.0);
     // It starts at once either way.
-    assert_eq!(animations.next_change(&|_| true), Some(0.0));
+    assert_eq!(animations.next_change(true, &|_| Watch::Rarely), Some(0.0));
     animations.advance(10.0);
     animations.take_news();
-    assert_eq!(animations.next_change(&|_| false), Some(10.0));
-    assert_eq!(animations.next_change(&|_| true), Some(210.0));
+    assert_eq!(animations.next_change(true, &|_| Watch::Closely), Some(10.0));
+    assert_eq!(animations.next_change(true, &|_| Watch::Rarely), Some(210.0));
     // But it ends in time.
     animations.advance(900.0);
-    let end = animations.next_change(&|_| true).expect("it ends");
+    let end = animations.next_change(true, &|_| Watch::Rarely).expect("it ends");
     assert!(end > 900.0 && end <= 1010.0, "{end}");
 }
