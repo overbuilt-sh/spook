@@ -1018,7 +1018,7 @@ impl ComputedStyle {
                 WordBreak::KeepAll => "keep-all",
                 WordBreak::BreakWord => "break-word",
             }),
-            "line-break" => on(text.breaks_anywhere, "anywhere", "auto"),
+            "line-break" => word(text.line_break.name()),
             "hyphens" => on(text.hyphens, "manual", "none"),
             "text-justify" => on(text.justifies, "auto", "none"),
             "text-indent" => length(&self.text_indent),

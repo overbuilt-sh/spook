@@ -1494,7 +1494,7 @@ impl ComputedStyle {
             }
             (Longhand::OverflowWrap, Value::OverflowWrap(wrap)) => self.text.overflow_wrap = *wrap,
             (Longhand::WordBreak, Value::WordBreak(word)) => self.text.word_break = *word,
-            (Longhand::LineBreak, Value::Flag(anywhere)) => self.text.breaks_anywhere = *anywhere,
+            (Longhand::LineBreak, Value::LineBreak(line_break)) => self.text.line_break = *line_break,
             (Longhand::Hyphens, Value::Flag(on)) => self.text.hyphens = *on,
             (Longhand::HyphenateCharacter, Value::ListStyle(ListStyle::Text(text))) => {
                 self.text.hyphen = Some(text.clone());
@@ -2021,7 +2021,7 @@ impl ComputedStyle {
             Longhand::TabSize => self.text.tab_size = from.text.tab_size,
             Longhand::OverflowWrap => self.text.overflow_wrap = from.text.overflow_wrap,
             Longhand::WordBreak => self.text.word_break = from.text.word_break,
-            Longhand::LineBreak => self.text.breaks_anywhere = from.text.breaks_anywhere,
+            Longhand::LineBreak => self.text.line_break = from.text.line_break,
             Longhand::Hyphens => self.text.hyphens = from.text.hyphens,
             Longhand::HyphenateCharacter => self.text.hyphen = from.text.hyphen.clone(),
             Longhand::TextJustify => self.text.justifies = from.text.justifies,

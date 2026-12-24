@@ -3,9 +3,12 @@
 
 use super::{Event, OBJECT_REPLACEMENT, transform};
 use crate::boxes::InlineItem;
-use spook_css::text::{OverflowWrap, Spaces, TextStyle, TextTransform, WhiteSpaceTrim, WordBreak};
-use spook_css::{Clear, ComputedStyle, WhiteSpace};
-use unicode_linebreak::{BreakOpportunity, linebreaks};
+use icu_properties::CodePointMapData;
+use icu_properties::props::EastAsianWidth;
+use spook_css::text::{LineBreak, OverflowWrap, Spaces, TextStyle, TextTransform, WhiteSpaceTrim, WordBreak};
+use spook_css::{Clear, ComputedStyle, Language, WhiteSpace};
+use std::ops::Range;
+use unicode_linebreak::{BreakClass, BreakOpportunity, break_property, linebreaks};
 use unicode_segmentation::UnicodeSegmentation;
 
 const SOFT_HYPHEN: char = '\u{ad}';
@@ -427,18 +430,21 @@ pub fn joints(events: &[Event], block: &ComputedStyle) -> Vec<Option<bool>> {
 }
 
 /// What the line breaking rules of Unicode do not know about a text.
+#[derive(Clone, Copy)]
 struct Rules {
     /// Letters count as this one.
     letter: Option<char>,
     every_letter: bool,
     every_space: bool,
+    line_break: LineBreak,
+    language: Language,
 }
 
 impl Rules {
     /// `smallest` asks for the smallest width, for which some words count as
     /// cut that otherwise would only be if they had to.
     fn of(style: &ComputedStyle, smallest: bool) -> Self {
-        let TextStyle { overflow_wrap, word_break, breaks_anywhere, .. } = &style.text;
+        let TextStyle { overflow_wrap, word_break, line_break, .. } = &style.text;
         let cut = *overflow_wrap == OverflowWrap::Anywhere || *word_break == WordBreak::BreakWord;
         let WhiteSpace { spaces, wraps } = style.white_space;
         Self {
@@ -448,22 +454,146 @@ impl Rules {
                 WordBreak::KeepAll => Some('a'),
                 WordBreak::Normal | WordBreak::BreakWord => None,
             },
-            every_letter: wraps && (*breaks_anywhere || (smallest && cut)),
+            every_letter: wraps && (*line_break == LineBreak::Anywhere || (smallest && cut)),
             every_space: wraps && spaces == Spaces::BreakSpaces,
+            line_break: *line_break,
+            language: style.text.language,
         }
     }
 
     fn is_plain(&self) -> bool {
-        self.letter.is_none() && !self.every_letter && !self.every_space
+        self.letter.is_none() && !self.every_letter && !self.every_space && self.line_break == LineBreak::Auto
     }
+}
+
+/// Whether a character is one of the centred punctuation marks that
+/// `line-break: loose` lets start a line in Chinese and Japanese.
+fn is_centered_punctuation(c: char) -> bool {
+    matches!(
+        c,
+        '\u{30fb}'
+            | '\u{ff1a}'
+            | '\u{ff1b}'
+            | '\u{ff65}'
+            | '\u{203c}'
+            | '\u{2047}'
+            | '\u{2048}'
+            | '\u{2049}'
+            | '\u{ff01}'
+            | '\u{ff1f}'
+    )
+}
+
+fn is_iteration_mark(c: char) -> bool {
+    matches!(c, '\u{3005}' | '\u{303b}' | '\u{309d}' | '\u{309e}' | '\u{30fd}' | '\u{30fe}')
+}
+
+fn is_wide(c: char) -> bool {
+    matches!(
+        CodePointMapData::<EastAsianWidth>::new().get(c),
+        EastAsianWidth::Ambiguous | EastAsianWidth::Fullwidth | EastAsianWidth::Wide
+    )
+}
+
+/// The classes of the letters around a place where a line may break.
+fn around(text: &str, at: usize) -> Option<(char, char)> {
+    let before = text[..at].chars().next_back()?;
+    let after = text[at..].chars().next()?;
+    Some((before, after))
+}
+
+fn is_class_id(prev: char, rules: &Rules) -> bool {
+    break_property(prev as u32) == BreakClass::Ideographic
+        || (rules.letter == Some('中') && prev.is_alphanumeric())
+}
+
+/// Whether marks that belong to words of these languages can start lines.
+fn is_cjk(language: Language) -> bool {
+    matches!(language.name(), "ja" | "zh")
+}
+
+/// Whether the `line-break` property forbids a break that Unicode allows.
+/// <https://drafts.csswg.org/css-text-3/#line-break-property>
+fn line_break_forbids(text: &str, at: usize, rules: &Rules) -> bool {
+    let mode = rules.line_break;
+    if matches!(mode, LineBreak::Auto | LineBreak::Anywhere) {
+        return false;
+    }
+    let Some((prev, next)) = around(text, at) else { return false };
+    let loose = mode == LineBreak::Loose;
+    let cjk = is_cjk(rules.language);
+    let prev_class = break_property(prev as u32);
+    let next_class = break_property(next as u32);
+    if matches!(next, '\u{301c}' | '\u{30a0}') {
+        return !(cjk && matches!(mode, LineBreak::Loose | LineBreak::Normal));
+    }
+    if matches!(next, '\u{2010}' | '\u{2013}') {
+        return !(loose && is_class_id(prev, rules));
+    }
+    if is_centered_punctuation(next) {
+        return !(loose && cjk);
+    }
+    if next_class == BreakClass::Postfix && is_wide(next) {
+        return !(loose && cjk);
+    }
+    if prev_class == BreakClass::Prefix && is_wide(prev) {
+        return !(loose && cjk);
+    }
+    if is_iteration_mark(next) || next_class == BreakClass::Inseparable {
+        return !loose;
+    }
+    if next_class == BreakClass::ConditionalJapaneseStarter {
+        return mode == LineBreak::Strict;
+    }
+    false
+}
+
+/// Whether the `line-break` property adds a break that Unicode does not allow.
+fn line_break_adds(text: &str, at: usize, rules: &Rules) -> bool {
+    let mode = rules.line_break;
+    if matches!(mode, LineBreak::Auto | LineBreak::Anywhere) {
+        return false;
+    }
+    let Some((prev, next)) = around(text, at) else { return false };
+    let loose = mode == LineBreak::Loose;
+    let cjk = is_cjk(rules.language);
+    if matches!(next, '\u{301c}' | '\u{30a0}') {
+        return cjk && matches!(mode, LineBreak::Loose | LineBreak::Normal);
+    }
+    if matches!(next, '\u{2010}' | '\u{2013}') {
+        return loose && is_class_id(prev, rules);
+    }
+    let prev_class = break_property(prev as u32);
+    let next_class = break_property(next as u32);
+    if next_class == BreakClass::ConditionalJapaneseStarter {
+        return mode != LineBreak::Strict;
+    }
+    if is_iteration_mark(next) || next_class == BreakClass::Inseparable {
+        return loose;
+    }
+    if loose && cjk {
+        if is_centered_punctuation(next) {
+            return true;
+        }
+        if next_class == BreakClass::Postfix && is_wide(next) {
+            return true;
+        }
+        if prev_class == BreakClass::Prefix && is_wide(prev) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Where lines may end, and whether they must.
 pub fn breaks(text: &str, events: &[Event], smallest: bool) -> Vec<(usize, bool)> {
-    let ranges = events.iter().filter_map(|event| match event {
-        Event::Text { range, style, .. } => Some((range, Rules::of(style, smallest))),
-        _ => None,
-    });
+    let ranges: Vec<(Range<usize>, Rules)> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Text { range, style, .. } => Some((range.clone(), Rules::of(style, smallest))),
+            _ => None,
+        })
+        .collect();
     let is_forced = |at: usize, kind| {
         // The end of the text also counts as mandatory.
         kind == BreakOpportunity::Mandatory && text[..at].ends_with(['\n', '\u{85}', '\u{2028}', '\u{2029}'])
@@ -481,7 +611,11 @@ pub fn breaks(text: &str, events: &[Event], smallest: bool) -> Vec<(usize, bool)
     let wide_space = |c| c == '\t' || (c != ' ' && hangs(c));
     let has_wide = text.contains(wide_space);
     let allowed = |at: usize, kind| is_forced(at, kind) || !(has_wide && text[at..].starts_with(wide_space));
-    let special: Vec<_> = ranges.filter(|(_, rules)| !rules.is_plain()).collect();
+    let special: Vec<_> = ranges
+        .iter()
+        .filter(|(_, rules)| !rules.is_plain())
+        .map(|(range, rules)| (range.clone(), *rules))
+        .collect();
     if special.is_empty() && !has_atomics {
         return linebreaks(text)
             .filter(|(at, kind)| allowed(*at, *kind))
@@ -555,10 +689,25 @@ pub fn breaks(text: &str, events: &[Event], smallest: bool) -> Vec<(usize, bool)
     }
     copy(done, text.len(), &mut stand_in, &mut places);
 
+    let rules_at = |at: usize| {
+        ranges.iter().find(|(range, _)| range.start < at && at <= range.end).map(|(_, rules)| *rules)
+    };
+    for (range, rules) in &ranges {
+        if matches!(rules.line_break, LineBreak::Auto | LineBreak::Anywhere) {
+            continue;
+        }
+        for (offset, _) in text[range.clone()].char_indices() {
+            let at = range.start + offset;
+            if at > 0 && line_break_adds(text, at, rules) {
+                found.push((at, false));
+            }
+        }
+    }
     let mut places = places.into_iter();
     for (at, kind) in linebreaks(&stand_in) {
         if let Some((_, real)) = places.find(|(place, _)| *place == at)
             && allowed(real, kind)
+            && !rules_at(real).is_some_and(|rules| line_break_forbids(text, real, &rules))
         {
             found.push((real, is_forced(real, kind)));
         }

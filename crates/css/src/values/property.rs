@@ -24,7 +24,9 @@ use super::scheme::{self, ColorScheme};
 use super::scroll::{self, ScrollPart, ScrollValue};
 use super::shape::{self, ClipPath};
 use super::svg::{self, SvgProperty, SvgValue};
-use super::text::{Case, OverflowWrap, Spaces, TextTransform, TextWrapStyle, WhiteSpaceTrim, WordBreak};
+use super::text::{
+    Case, LineBreak, OverflowWrap, Spaces, TextTransform, TextWrapStyle, WhiteSpaceTrim, WordBreak,
+};
 use super::transform::{self, Transform};
 use super::writing::{Combine, Orientation, WritingMode};
 use super::{
@@ -294,6 +296,7 @@ pub enum Value {
     TextBoxEdge(Option<[TextEdge; 2]>),
     WhiteSpace(WhiteSpace),
     WhiteSpaceTrim(WhiteSpaceTrim),
+    LineBreak(LineBreak),
     TextTransform(TextTransform),
     TextWrapStyle(TextWrapStyle),
     OverflowWrap(OverflowWrap),
@@ -1337,11 +1340,11 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::LineBreak => keyword(
             &mut cursor,
             &[
-                ("anywhere", Value::Flag(true)),
-                ("auto", Value::Flag(false)),
-                ("loose", Value::Flag(false)),
-                ("normal", Value::Flag(false)),
-                ("strict", Value::Flag(false)),
+                ("anywhere", Value::LineBreak(LineBreak::Anywhere)),
+                ("auto", Value::LineBreak(LineBreak::Auto)),
+                ("loose", Value::LineBreak(LineBreak::Loose)),
+                ("normal", Value::LineBreak(LineBreak::Normal)),
+                ("strict", Value::LineBreak(LineBreak::Strict)),
             ],
         )?,
         Longhand::HyphenateCharacter => match cursor.next()? {

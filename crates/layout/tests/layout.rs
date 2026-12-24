@@ -195,6 +195,13 @@ fn white_space_ignores_bidi_controls() {
 }
 
 #[test]
+fn line_break_modes() {
+    let html = "<p>文文ぁ";
+    assert_eq!(words("p{width:25px}", html).last(), Some(&[0.0, 20.0, 20.0]));
+    assert_eq!(words("p{width:25px;line-break:loose}", html).last(), Some(&[0.0, 20.0, 10.0]));
+}
+
+#[test]
 fn white_space_collapses_across_elements() {
     let words = texts("", "<p>  a <b> b </b> c  ");
     assert_eq!(words.iter().map(|w| w[0]).collect::<Vec<_>>(), [0.0, 20.0, 40.0]);
