@@ -89,24 +89,30 @@ the most important rule here, as a sandbox without it only protects files.
 
 ## Steps
 
-Each of these is useful by itself, and none needs the next.
+Each of these is useful by itself. The sandbox comes before pages are split up any further, as what it protects, the
+files and the system of the user, is worth the most.
 
-1. **Messages.** Put interfaces between pages and everything in `Session`, still in one process. Nothing changes for
-   anyone, and tests can use a stand-in.
-2. **A process for each tab**, without a sandbox at first. `apps/browser/src/pages.rs` already talks to pages only
-   with `Order` and `News`, so that is where to cut. Frames go through shared memory. Pages that crash or need too
-   much memory now only take their own tab with them.
-3. **Network and storage move out.** From then on a page needs no files and no sockets.
-4. **The sandbox**, first on macOS, then on Linux. Windows comes after we support it at all, but nothing before this
-   may assume Unix. Now the claim in the README that there is no sandbox can go.
-5. **A process for each site at the top.** A tab gets another process when it goes to another site. The network
-   process begins to compare who asks with what the browser noted. Tabs of different sites are now safe from each
-   other, but frames are not.
+1. **Messages.** Everything in `Session` gets an interface that could be answered by another process, but is still
+   answered by the same one. Nothing changes for anyone, and tests can use a stand-in.
+2. **One process for all pages**, without a sandbox at first. `apps/browser/src/pages.rs` talks to them only with
+   `Order` and `News` already, and they are all on one thread, so that is where to cut. Frames go through shared
+   memory. Cookies, storage and the network stay in the browser. If the engine breaks badly, the window stays, and
+   opens the tabs again.
+3. **The sandbox**, first on macOS, then on Linux. From here on, a page that takes over its process has the web, but
+   neither files nor the system. Windows comes after we support it at all, but nothing before this may assume Unix.
+4. **Network and storage in processes of their own**, as what reads answers of servers should not have the rights of
+   the browser either.
+5. **A process for each site at the top.** Tabs that know each other stay together if they are of the same site. The
+   network process begins to compare who asks with what the browser noted. Tabs of different sites are now safe from
+   each other, but frames are not.
 6. **Frames of other sites in their own process.** This is the largest step by far, and needs points 3 and 4 above.
-   Only then do we say that sites are isolated, and may extensions be recommended, see [Browser
-   extensions](0004-extensions.md).
+   Only then do we say that sites are isolated, and may extensions be recommended, see
+   [Browser extensions](0004-extensions.md).
 7. **Harder limits.** Opaque Response Blocking in full, processes by origin for sites that ask with
    `Origin-Agent-Cluster`, and decoding pictures and fonts apart from pages.
+
+A process for each tab is not a step. Tabs share `localStorage`, channels, shared workers and windows that know each
+other, so nearly all of the work would be that of step 5, and two tabs of one site would have to be together anyway.
 
 ## What it costs
 

@@ -220,6 +220,10 @@ pub trait Embedder {
         policies: Arc<Policies>,
     ) -> Rc<dyn Embedder>;
 
+    /// Whom the document of this view asks for things as, which is nobody's
+    /// site in a sandbox, and what its addresses are relative to.
+    fn act_for(&self, _client: &Url, _base: &Url) {}
+
     /// Gives the view of a document a way to load what its scripts made.
     fn use_blobs(&self, _: BlobLoader) {}
 

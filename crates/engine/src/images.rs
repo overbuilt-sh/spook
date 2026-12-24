@@ -248,7 +248,17 @@ impl Images {
         self.get_for(source, Cause::default())
     }
 
-    pub fn get_for(&mut self, source: &PictureSource, cause: Cause) -> Status {
+    /// The same for an element that asks now. What failed is tried again then,
+    /// as only pictures that are there count as known:
+    /// <https://html.spec.whatwg.org/multipage/images.html#list-of-available-images>
+    pub fn get_again(&mut self, source: &PictureSource, cause: Cause) -> Status {
+        if matches!(self.known.get(source), Some(Status::Failed)) {
+            self.known.remove(source);
+        }
+        self.get_for(source, cause)
+    }
+
+    fn get_for(&mut self, source: &PictureSource, cause: Cause) -> Status {
         if let Some(status) = self.known.get(source) {
             return status.clone();
         }

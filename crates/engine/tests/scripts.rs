@@ -680,3 +680,46 @@ fn deep_trees_are_shown_in_part() {
     let title = std::thread::Builder::new().stack_size(128 << 20).spawn(show).unwrap().join().unwrap();
     assert_eq!(title, "done");
 }
+
+#[test]
+fn sandboxes_stay_closed_when_the_address_changes() {
+    const SANDBOXED: &str = "text/html\r\nContent-Security-Policy: sandbox allow-scripts";
+    const PICTURE: &str = concat!(
+        "BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0",
+        "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+    );
+    let inner = "<!DOCTYPE html><link id=l rel=stylesheet href=style.css><body><script>
+        const attempt = f => { try { return String(f()) } catch (e) { return e.name } };
+        onload = async () => {
+            const color = getComputedStyle(document.body).color;
+            location.hash = 'a'; await new Promise(go => setTimeout(go, 20));
+            const image = new Image; image.src = '/picture'; await new Promise(go => image.onload = image.onerror = go);
+            const canvas = document.createElement('canvas').getContext('2d'); canvas.drawImage(image, 0, 0);
+            const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = 'style.css?2';
+            document.head.append(link); await new Promise(go => link.onload = link.onerror = go);
+            const found = [color, location.hash, attempt(() => l.sheet.cssRules.length),
+                attempt(() => link.sheet.cssRules.length), image.naturalWidth,
+                attempt(() => canvas.getImageData(0, 0, 1, 1).data[3])].join('|');
+            document.title = found; parent.postMessage(found, '*');
+        }</script>";
+    let around = "<iframe sandbox=allow-scripts src=/plain></iframe><script>
+        onmessage = e => { document.title = e.data }</script>";
+    let css = "body { color: rgb(1, 2, 3) }";
+    let routes = [
+        ("/", HTML, around),
+        ("/plain", HTML, inner),
+        ("/sandboxed", SANDBOXED, inner),
+        ("/style.css", "text/css", css),
+        ("/style.css?2", "text/css", css),
+        ("/picture", "image/bmp", PICTURE),
+    ];
+    let address = serve(Box::leak(Box::new(routes)));
+    let title = |path: &str| {
+        let mut page = load(address.join(path).unwrap());
+        page.run_until(std::time::Duration::from_secs(10), &mut |page| !page.title().is_empty());
+        page.title().to_owned()
+    };
+    let closed = "rgb(1, 2, 3)|#a|SecurityError|SecurityError|1|SecurityError";
+    assert_eq!([title("/"), title("/sandboxed")], [closed, closed]);
+    assert_eq!(title("/plain"), "rgb(1, 2, 3)|#a|1|1|1|255");
+}

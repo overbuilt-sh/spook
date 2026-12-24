@@ -268,9 +268,16 @@ impl View {
         }
     }
 
+    /// The document has another address, but is still the same. One in a
+    /// sandbox does not become part of its site by that.
     pub fn set_url(&self, url: Url) {
-        self.network.set_client(Some(url.clone()));
-        *self.url.borrow_mut() = Some(url);
+        if self.network.client().is_none_or(|client| client.origin() == url.origin()) {
+            self.network.set_client(Some(url.clone()));
+        }
+        // What is in `srcdoc` is still relative to what is around it.
+        if url.scheme() != "about" {
+            *self.url.borrow_mut() = Some(url);
+        }
     }
 
     pub fn policies(&self) -> Arc<Policies> {
@@ -419,9 +426,9 @@ impl View {
         let is_apart = |list: &str| {
             !list.split_ascii_whitespace().any(|word| word.eq_ignore_ascii_case("allow-same-origin"))
         };
-        let (own, other) = (self.url.borrow(), child.url.borrow());
+        let (own, other) = (self.network.client(), child.network.client());
         sandbox.is_some_and(is_apart)
-            || match (own.as_ref(), other.as_ref()) {
+            || match (own, other) {
                 (Some(own), Some(other)) => other.scheme() != "about" && own.origin() != other.origin(),
                 _ => false,
             }
@@ -1436,6 +1443,11 @@ impl Embedder for View {
         view
     }
 
+    fn act_for(&self, client: &Url, base: &Url) {
+        self.network.set_client(Some(client.clone()));
+        *self.url.borrow_mut() = Some(base.clone());
+    }
+
     fn region(&self) -> Region {
         self.session.region.borrow().clone()
     }
@@ -1813,11 +1825,7 @@ impl Embedder for View {
     }
 
     fn picture(&self, source: &PictureSource) -> PictureState {
-        self.picture_for(source, Cause::default())
-    }
-
-    fn picture_for(&self, source: &PictureSource, cause: Cause) -> PictureState {
-        match self.images.borrow_mut().get_for(source, cause) {
+        match self.images.borrow_mut().get(source) {
             Status::Loading => PictureState::Loading,
             Status::Failed => PictureState::Failed,
             Status::Loaded(image, _) => {
@@ -1826,6 +1834,11 @@ impl Embedder for View {
                 PictureState::Loaded(whole(size.width), whole(size.height))
             }
         }
+    }
+
+    fn picture_for(&self, source: &PictureSource, cause: Cause) -> PictureState {
+        self.images.borrow_mut().get_again(source, cause);
+        self.picture(source)
     }
 
     fn fonts(&self) -> Rc<Fonts> {

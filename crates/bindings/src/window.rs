@@ -368,6 +368,7 @@ pub fn create(
         let around = around.unwrap_or_else(|| world.embedder.clone());
         around.open_view(document, &url, origin.encoding, navigable.container, place, origin.policies)
     };
+    view.act_for(&info.client(), &info.fallback_base());
     *info.referrer.borrow_mut() = origin.referrer;
     info.encoding.set(origin.encoding);
     *info.content_type.borrow_mut() = origin.content_type;

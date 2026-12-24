@@ -101,6 +101,10 @@ impl Network {
         *lock(&self.client) = client;
     }
 
+    pub fn client(&self) -> Option<Url> {
+        lock(&self.client).clone()
+    }
+
     /// Remembers that an external style sheet mentions `address`.
     pub fn mentioned(&self, address: &str, sheet: &Url, policy: ReferrerPolicy) {
         lock(&self.sheets).entry(address.to_owned()).or_insert_with(|| (sheet.clone(), policy));

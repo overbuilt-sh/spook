@@ -413,7 +413,7 @@ impl Site {
     fn value(&self, name: &str, request: &Request, variables: &mut Vec<(String, String)>) -> Option<String> {
         if name.starts_with('$') {
             let Some((variable, name)) = name.split_once(':') else {
-                return variables.iter().find(|(own, _)| own == name).map(|(_, value)| value.clone());
+                return variables.iter().rev().find(|(own, _)| own == name).map(|(_, value)| value.clone());
             };
             let value = self.value(name, request, variables)?;
             variables.push((variable.to_owned(), value.clone()));
