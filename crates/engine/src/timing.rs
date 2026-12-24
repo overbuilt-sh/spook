@@ -34,7 +34,7 @@ thread_local! {
 }
 
 /// Runs a part of the work and adds its time to a stage.
-pub(crate) fn measure<T>(stage: Stage, work: impl FnOnce() -> T) -> T {
+pub fn measure<T>(stage: Stage, work: impl FnOnce() -> T) -> T {
     CLOCK.with_borrow_mut(|clock| clock.inside.push(Duration::ZERO));
     let start = Instant::now();
     let result = work();

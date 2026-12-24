@@ -56,10 +56,19 @@ struct Easel {
     is_new: bool,
     shot: Option<Shot>,
     buffers: Vec<Vec<u8>>,
+    /// What is still on each buffer, by where that is in memory.
+    pictures: HashMap<usize, Painted>,
     given: usize,
     /// What the wheel did that the page did not answer yet.
     turns: VecDeque<Turn>,
     guess: Option<Guess>,
+}
+
+/// What a buffer has on it.
+struct Painted {
+    scene: Scene,
+    scale: f32,
+    size: (u32, u32),
 }
 
 /// Where the page may be by now.
@@ -190,6 +199,7 @@ impl Painter {
                     }
                     (easel.shot, easel.is_new, easel.guess) = (None, false, None);
                     easel.turns.clear();
+                    easel.pictures.clear();
                 }
             }
         }
@@ -222,11 +232,28 @@ impl Painter {
         });
         let (tab, area) = (shot.tab, shot.area);
         let (width, height) = area.pixels();
-        pixels.resize(width as usize * height as usize * 4, 0);
+        let length = width as usize * height as usize * 4;
         let rasterizer = &mut self.rasterizer;
-        let draw = || rasterizer.draw(&shot.scene, &mut pixels, width, height, shot.scale);
+        // The window only looks at its frames. So those that come back still have
+        // what was drawn, unless there is another size now.
+        let old = easel.pictures.remove(&pixels.as_ptr().addr());
+        let old = old.filter(|old| (old.size, old.scale) == ((width, height), shot.scale));
+        pixels.resize(length, 0);
+        let draw = || match &old {
+            Some(old) => rasterizer.redraw(&old.scene, &shot.scene, &mut pixels, width, height, shot.scale),
+            None => rasterizer.draw(&shot.scene, &mut pixels, width, height, shot.scale),
+        };
         let is_broken = catch_unwind(AssertUnwindSafe(draw)).is_err();
-        if is_broken || shot.ahead.is_none() || shot.scene.weight() > HEAVY {
+        let is_heavy = shot.scene.weight() > HEAVY;
+        if !is_broken && !is_heavy {
+            // Buffers that never came back are not worth much.
+            if easel.pictures.len() >= FRAMES {
+                easel.pictures.clear();
+            }
+            let painted = Painted { scene: shot.scene.clone(), scale: shot.scale, size: (width, height) };
+            easel.pictures.insert(pixels.as_ptr().addr(), painted);
+        }
+        if is_broken || shot.ahead.is_none() || is_heavy {
             easel.shot = None;
         }
         if is_broken {

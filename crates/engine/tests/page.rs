@@ -1278,3 +1278,70 @@ fn frames_scroll_on_their_own() {
     assert!(!ahead.wheel_turned(50.0, 50.0, [0.0, 20.0], at));
     assert!(ahead.wheel_turned(150.0, 150.0, [0.0, 20.0], at));
 }
+
+#[test]
+fn frames_that_reuse_the_last_one_are_the_same() {
+    let mut page = Page::new(400.0, 500.0);
+    let rows = "<section><h2>Heading</h2><p>Some words with <a href=x>a link</a> that go on for a while.</p>
+        <svg width=20 height=20><path d='M2 2 L18 9 L4 18 Z' fill=teal stroke=red stroke-width=2 /></svg>
+        <b></b><i>faded <u>text</u></i><em></em></section>"
+        .repeat(12);
+    page.load_html(
+        &format!(
+            "<style>body {{ margin: 0; background: #fafafa; font: 13.3px serif }} h2 {{ position: sticky; top: 24px;
+            margin: 0; background: #ffd; box-shadow: 0 2px 5px gray }} b {{ display: block; height: 33.3px;
+            background: linear-gradient(45deg, red, blue); border-radius: 9px; margin: 3.3px }}
+            i {{ opacity: .5; background: lime }} em {{ display: block; height: 12px; filter: blur(2px); background: navy }}
+            header {{ position: fixed; top: 0; left: 0; width: 100%; height: 24px; background: #fff8;
+            backdrop-filter: blur(3px) }} #box {{ height: 70px; overflow: auto; border: 1.5px solid }}
+            canvas {{ display: block }}</style>
+            <header>Top <svg width=16 height=16><circle cx=8 cy=8 r=6 fill=none stroke=black /></svg></header>
+            <div id=box>{rows}</div><canvas id=c width=50 height=20></canvas>{rows}<p style='width: 500px'>wide</p>
+            <script>c.getContext('2d').fillRect(3, 3, 20, 9)</script>"
+        ),
+        None,
+    );
+    page.wait();
+    page.set_shows_scrollbars(true);
+    for scale in [1.0, 2.0] {
+        let (width, height) = (400 * scale as u32, 500 * scale as u32);
+        let mut drawn = 0;
+        let mut rasterizer = page.rasterizer();
+        let mut old = page.scene(scale);
+        let mut pixels = vec![0; (width * height * 4) as usize];
+        rasterizer.draw(&old, &mut pixels, width, height, scale);
+        let turns = [
+            (150.0, [0.0, 30.0]),
+            (150.0, [0.0, 7.3]),
+            (150.0, [0.0, 0.25]),
+            (60.0, [0.0, 41.0]),
+            (150.0, [13.0, 0.0]),
+            (150.0, [-5.0, 60.6]),
+            (150.0, [0.0, -22.0]),
+            (150.0, [0.0, 120.0]),
+            (150.0, [0.0, 900.0]),
+            (150.0, [0.0, -45.5]),
+        ];
+        for (index, (y, by)) in turns.into_iter().enumerate() {
+            page.wheel_turned(100.0, y, by, Modifiers::default());
+            if index == 2 {
+                page.evaluate("c.getContext('2d').fillRect(30, 0, 9, 15)").unwrap();
+            }
+            let new = page.scene(scale);
+            assert!(rasterizer.redraw(&old, &new, &mut pixels, width, height, scale));
+            drawn += rasterizer.drawn();
+            let mut whole = vec![0; pixels.len()];
+            rasterizer.draw(&new, &mut whole, width, height, scale);
+            // Curves that the edge of a picture cuts have slightly different
+            // edges.
+            let pairs = || pixels.iter().zip(&whole).map(|(a, b)| a.abs_diff(*b));
+            let (most, count) = (pairs().max(), pairs().filter(|by| *by > 0).count());
+            assert!(most < Some(48) && count < 400, "{index} at {scale}: {count} by up to {most:?}");
+            old = new;
+        }
+        // This page has much that does not move along.
+        let all = u64::from(width * height) * turns.len() as u64;
+        assert!(drawn * 3 < all * 2, "{drawn} of {all} were drawn");
+        page.scroll_to(0.0);
+    }
+}

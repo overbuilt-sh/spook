@@ -145,6 +145,17 @@ pub enum OutlineCommand {
 }
 
 impl OutlineCommand {
+    /// Where it goes, and what bends it on the way.
+    pub fn points(self) -> impl Iterator<Item = [f32; 2]> {
+        let points = match self {
+            Self::Move(to) | Self::Line(to) => [Some(to), None, None],
+            Self::Quad(a, to) => [Some(a), Some(to), None],
+            Self::Cubic(a, b, to) => [Some(a), Some(b), Some(to)],
+            Self::Close => [None; 3],
+        };
+        points.into_iter().flatten()
+    }
+
     /// The same further to the right.
     fn moved(self, by: f32) -> Self {
         let at = |[x, y]: [f32; 2]| [x + by, y];

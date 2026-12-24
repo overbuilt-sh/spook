@@ -1,5 +1,6 @@
 use crate::brush::matrix;
 use crate::canvas::{self, Bounds, Canvas, intersect};
+use crate::damage::{self, Damage};
 use crate::display_list::text_reach;
 use crate::effects::Effects;
 use crate::filter::{self, Edge};
@@ -40,6 +41,8 @@ const MAX_DEVIATION: f32 = 500.0;
 pub struct Rasterizer {
     /// Counts what was drawn.
     frame: u64,
+    /// How many pixels of the last frame were drawn, and not kept.
+    drawn: u64,
     source: Glyphs,
     /// Of the scene that is being drawn.
     moment: Arc<Moment>,
@@ -67,23 +70,65 @@ impl Rasterizer {
         Self::new(self.source.clone())
     }
 
+    /// How many pixels of the last frame were new.
+    pub fn drawn(&self) -> u64 {
+        self.drawn
+    }
+
     /// `pixels` is tightly packed RGBA, and `scale` is device pixels per CSS
     /// pixel. Returns false if the buffer has the wrong size.
     pub fn draw(&mut self, scene: &Scene, pixels: &mut [u8], width: u32, height: u32, scale: f32) -> bool {
-        let Some(mut target) = PixmapMut::from_bytes(pixels, width, height) else { return false };
-        target.fill(tiny_skia::Color::WHITE);
-        self.frame += 1;
+        let Some(target) = PixmapMut::from_bytes(pixels, width, height) else { return false };
+        (self.frame, self.drawn) = (self.frame + 1, u64::from(width) * u64::from(height));
         self.moment = scene.moment.clone().into();
-        let mut canvas = Canvas::new(target, scale, scene.scroll, self.moment.clone());
-        let paint = canvas.paint(scene.background, false);
-        canvas.fill_rect(canvas.whole(), &paint);
-        self.items(&mut canvas, &scene.list.items, scene.list.reaches());
-        if let Some(target) = PixmapMut::from_bytes(pixels, width, height) {
-            let mut canvas = Canvas::new(target, scale, [0.0; 2], self.moment.clone());
-            self.items(&mut canvas, &scene.over.items, scene.over.reaches());
+        self.part(scene, target, scale, [0; 2]);
+        self.moment = Arc::default();
+        true
+    }
+
+    /// The same as [`Self::draw`] if `pixels` has `old` from the same scale.
+    /// What only moved since then is not drawn again.
+    pub fn redraw(
+        &mut self,
+        old: &Scene,
+        scene: &Scene,
+        pixels: &mut [u8],
+        width: u32,
+        height: u32,
+        scale: f32,
+    ) -> bool {
+        let is_whole = pixels.len() == width as usize * height as usize * 4;
+        let damage = is_whole.then(|| damage::between(old, scene, scale, [width, height])).flatten();
+        let Some(Damage { by, parts }) = damage else {
+            return self.draw(scene, pixels, width, height, scale);
+        };
+        (self.frame, self.drawn) = (self.frame + 1, 0);
+        self.moment = scene.moment.clone().into();
+        damage::scroll(pixels, [width, height], by);
+        for [left, top, across, down] in parts {
+            let Some(mut part) = Pixmap::new(across, down) else { continue };
+            self.part(scene, part.as_mut(), scale, [left, top]);
+            self.drawn += u64::from(across) * u64::from(down);
+            let length = across as usize * 4;
+            for (index, row) in part.data().chunks_exact(length).enumerate() {
+                let start = ((top as usize + index) * width as usize + left as usize) * 4;
+                pixels[start..start + length].copy_from_slice(row);
+            }
         }
         self.moment = Arc::default();
         true
+    }
+
+    /// Draws as much of a scene as fits on `target`, whose corner is at these
+    /// pixels.
+    fn part(&mut self, scene: &Scene, mut target: PixmapMut, scale: f32, corner: [u32; 2]) {
+        target.fill(tiny_skia::Color::WHITE);
+        let mut canvas = Canvas::part(target, scale, scene.scroll, self.moment.clone(), corner);
+        let paint = canvas.paint(scene.background, false);
+        canvas.fill_rect(canvas.whole(), &paint);
+        self.items(&mut canvas, &scene.list.items, scene.list.reaches());
+        canvas.stay();
+        self.items(&mut canvas, &scene.over.items, scene.over.reaches());
     }
 
     /// Draws `list` over nothing, as a picture of its own.

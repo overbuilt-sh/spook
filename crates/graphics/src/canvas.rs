@@ -29,17 +29,30 @@ pub fn intersect(a: Bounds, b: Bounds) -> Bounds {
     [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]
 }
 
-fn union(a: Bounds, b: Bounds) -> Bounds {
+pub fn union(a: Bounds, b: Bounds) -> Bounds {
     [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
 }
 
-fn is_empty(b: Bounds) -> bool {
+pub fn is_empty(b: Bounds) -> bool {
     // Written so that NaN counts as empty.
     !(b[0] < b[2] && b[1] < b[3])
 }
 
 fn contains(outer: Bounds, inner: Bounds) -> bool {
     outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3]
+}
+
+/// From CSS pixels to device pixels, for a page that is scrolled. Pixels stay
+/// whole, or else edges and text would tremble.
+pub fn base_transform(scale: f32, [x, y]: [f32; 2]) -> Transform {
+    Transform::from_row(scale, 0.0, 0.0, scale, (-x * scale).round(), (-y * scale).round())
+}
+
+/// A transform after a shift, or without one that is part of it. Pixels stay
+/// whole here too.
+pub fn shifted(t: Transform, [x, y]: [f32; 2], undo: bool) -> Transform {
+    let [x, y] = [t.sx * x + t.kx * y, t.ky * x + t.sy * y].map(f32::round);
+    if undo { t.post_translate(-x, -y) } else { t.post_translate(x, y) }
 }
 
 struct Clip {
@@ -105,7 +118,19 @@ pub struct Canvas<'a> {
 
 impl<'a> Canvas<'a> {
     pub fn new(base: PixmapMut<'a>, scale: f32, scroll: [f32; 2], moment: Arc<Moment>) -> Self {
-        let unscrolled = Transform::from_scale(scale, scale);
+        Self::part(base, scale, scroll, moment, [0; 2])
+    }
+
+    /// One for a part of a picture, whose corner is at these pixels.
+    pub fn part(
+        base: PixmapMut<'a>,
+        scale: f32,
+        scroll: [f32; 2],
+        moment: Arc<Moment>,
+        [left, top]: [u32; 2],
+    ) -> Self {
+        let [left, top] = [left as f32, top as f32];
+        let place = |scroll| base_transform(scale, scroll).post_translate(-left, -top);
         Self {
             base,
             moment,
@@ -113,11 +138,17 @@ impl<'a> Canvas<'a> {
             clips: Vec::new(),
             undo: Vec::new(),
             masks: Vec::new(),
-            transform: unscrolled.pre_translate(-scroll[0], -scroll[1]),
-            unscrolled,
+            transform: place(scroll),
+            unscrolled: place([0.0; 2]),
             alpha: 1.0,
             depth: 0,
         }
+    }
+
+    /// Goes back to a page that is not scrolled, once all else is done.
+    pub fn stay(&mut self) {
+        (self.clips, self.undo, self.layers) = (Vec::new(), Vec::new(), Vec::new());
+        (self.transform, self.alpha) = (self.unscrolled, 1.0);
     }
 
     pub fn alpha(&self) -> f32 {
@@ -181,8 +212,11 @@ impl<'a> Canvas<'a> {
 
     /// The same, however far away the rectangle is.
     pub fn align(&self, [x, y, width, height]: [f32; 4]) -> Bounds {
-        let [left, top] = self.device(x, y).map(f32::round);
-        let [mut right, mut bottom] = self.device(x + width, y + height).map(f32::round);
+        // Halves always go the same way, so that nothing changes its size when
+        // it moves past the edge.
+        let round = |at: f32| (at + 0.5).floor();
+        let [left, top] = self.device(x, y).map(round);
+        let [mut right, mut bottom] = self.device(x + width, y + height).map(round);
         // Thin lines never disappear.
         if width > 0.0 {
             right = right.max(left + 1.0);
@@ -293,12 +327,8 @@ impl<'a> Canvas<'a> {
         self.transform = self.unscrolled;
     }
 
-    /// The current transform after a shift, or without one that is part of it.
-    /// Pixels stay whole, or else edges and text would tremble.
     fn shifted(&self, transform: Transform, shift: &Shift, undo: bool) -> Transform {
-        let ([x, y], t) = (self.moment.shift(shift), transform);
-        let [x, y] = [t.sx * x + t.kx * y, t.ky * x + t.sy * y].map(f32::round);
-        if undo { t.post_translate(-x, -y) } else { t.post_translate(x, y) }
+        shifted(transform, self.moment.shift(shift), undo)
     }
 
     pub fn push_shift(&mut self, shift: &Shift, undo: bool) {

@@ -9,9 +9,11 @@
 //! Steps: `wheel=x,y,dx,dy,count`, `flick=x,y,dy`, `move=x,y,x,y,count`,
 //! `drag=x,y,x,y,count`, `click=x,y`, `key=name`, `type=text`, `size=w,h`,
 //! `run=script`, `idle=seconds` and `shot=name`.
+//!
+//! With `SPOOK_WHOLE=1`, nothing of earlier frames is used again.
 
-use spook_engine::timing::{self, Timings};
-use spook_engine::{Key, Modifiers, Page, parse_address};
+use spook_engine::timing::{self, Stage, Timings, measure};
+use spook_engine::{Key, Modifiers, Page, Rasterizer, Scene, parse_address};
 use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt::Write as _;
@@ -37,7 +39,13 @@ const PLACES: &str = "(() => { const out = []; for (const e of document.querySel
 struct Replay {
     page: Page,
     size: [f32; 2],
-    pixels: Vec<u8>,
+    /// Two buffers in turn, as in a window, and what is on them.
+    pixels: [Vec<u8>; 2],
+    scenes: [Option<(Scene, u32)>; 2],
+    rasterizer: Rasterizer,
+    is_whole: bool,
+    /// Which share of the pixels was drawn, for each frame of a step.
+    drawn: Vec<f32>,
     directory: Option<PathBuf>,
     csv: String,
     step: String,
@@ -54,10 +62,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let mut page = Page::new(SIZE[0], SIZE[1]);
     page.set_scale(SCALE);
+    let rasterizer = page.rasterizer();
     let mut replay = Replay {
         page,
         size: SIZE,
-        pixels: Vec::new(),
+        pixels: Default::default(),
+        scenes: Default::default(),
+        rasterizer,
+        is_whole: std::env::var_os("SPOOK_WHOLE").is_some(),
+        drawn: Vec::new(),
         directory,
         csv: "step,time,scroll,late,script,style,layout,paint,draw,total\n".into(),
         step: "load".into(),
@@ -222,7 +235,9 @@ impl Replay {
         for (spent, count) in total.spent.iter().zip(total.count) {
             print!(" {:.0}/{count}", ms(*spent));
         }
-        println!("  scroll {:.0}", self.page.scroll());
+        let drawn = std::mem::take(&mut self.drawn);
+        let share = drawn.iter().sum::<f32>() / drawn.len().max(1) as f32;
+        println!("  new {:.0}%  scroll {:.0}", share * 100.0, self.page.scroll());
         for shift in shifts.iter().take(12) {
             println!("    {shift}");
         }
@@ -234,8 +249,19 @@ impl Replay {
 
     fn render(&mut self) {
         let [width, height] = self.size.map(|side| (side * SCALE) as u32);
-        self.pixels.resize((width * height * 4) as usize, 0);
-        self.page.render(&mut self.pixels, width, height, SCALE);
+        self.pixels.swap(0, 1);
+        self.scenes.swap(0, 1);
+        let pixels = &mut self.pixels[0];
+        pixels.resize((width * height * 4) as usize, 0);
+        let scene = self.page.scene(SCALE);
+        let old = self.scenes[0].take().filter(|(_, old)| *old == width && !self.is_whole);
+        let rasterizer = &mut self.rasterizer;
+        measure(Stage::Draw, || match &old {
+            Some((old, _)) => rasterizer.redraw(old, &scene, pixels, width, height, SCALE),
+            None => rasterizer.draw(&scene, pixels, width, height, SCALE),
+        });
+        self.drawn.push(rasterizer.drawn() as f32 / (width * height) as f32);
+        self.scenes[0] = Some((scene, width));
     }
 
     fn note(&mut self, timings: &Timings, took: Duration, late: Duration) {
@@ -266,7 +292,7 @@ impl Replay {
         let Some(directory) = self.directory.clone() else { return Err("shots need a directory".into()) };
         self.render();
         let [width, height] = self.size.map(|side| (side * SCALE) as u32);
-        write_png(&directory.join(format!("{name}.png")), &self.pixels, width, height)
+        write_png(&directory.join(format!("{name}.png")), &self.pixels[0], width, height)
     }
 }
 
