@@ -145,6 +145,28 @@ fn text_wraps_at_words() {
 }
 
 #[test]
+fn boxes_wrap_only_where_the_element_around_them_lets_them() {
+    let css = "i,img{display:inline-block;width:90px;height:20px;vertical-align:top} .n{white-space:nowrap} .w{white-space:normal}";
+    // How many lines there are.
+    let lines = |html: &str| boxes(css, &format!("<div id=t>{html}</div>"), "t")[0][3] / 20.0;
+    assert_eq!(lines("<i></i><i></i><i></i>"), 2.0);
+    assert_eq!(lines("<b class=n><i></i><i></i><i></i></b>"), 1.0);
+    assert_eq!(lines("<b class=n><img><img><img></b>"), 1.0);
+    assert_eq!(lines("<b class=n>a<i></i>a<i></i>a<i></i>a</b>"), 1.0);
+    // What is in the boxes does not matter, nor do elements around just one.
+    assert_eq!(lines("<b class=n><i class=w></i><i class=w></i><i class=w></i></b>"), 1.0);
+    assert_eq!(
+        lines("<b class=n><b class=w><i></i></b><b class=w><i></i></b><b class=w><i></i></b></b>"),
+        1.0
+    );
+    assert_eq!(lines("<b class=n><i></i></b><b class=n><i></i></b><b class=n><i></i></b>"), 2.0);
+    assert_eq!(lines("<b class=n>a</b><i></i><i></i><b class=n>aaa</b>"), 2.0);
+    // Spaces go by the element that they are in.
+    assert_eq!(lines("<b class=n><i></i> <i></i> <i></i></b>"), 1.0);
+    assert_eq!(lines("<b class=n><i></i><i></i><b class=w> </b><i></i></b>"), 2.0);
+}
+
+#[test]
 fn white_space_collapses_across_elements() {
     let words = texts("", "<p>  a <b> b </b> c  ");
     assert_eq!(words.iter().map(|w| w[0]).collect::<Vec<_>>(), [0.0, 20.0, 40.0]);
