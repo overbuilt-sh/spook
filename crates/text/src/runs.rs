@@ -336,6 +336,10 @@ mod tests {
                     wanted.is_empty() || found.iter().all(|name| name == wanted),
                     "{tag} {text} in {found:?}"
                 );
+                // Some of the letters of these join into one.
+                let count: usize = shaped.runs.iter().map(|run| run.glyphs.len()).sum();
+                let joins = matches!(tag, "hi" | "bn" | "te" | "ml");
+                assert!(!joins || count < text.chars().count(), "{tag} {text} in {found:?} has {count}");
             } else if matches!(tag, "el" | "ru" | "vi") {
                 assert!(is_whole && found.len() == 1, "{tag} {text} in {found:?}");
             }
