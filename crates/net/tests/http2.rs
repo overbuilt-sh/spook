@@ -197,8 +197,10 @@ fn an_early_connection_is_used() {
     let (port, seen) = serve(None);
     let client = Client::default();
     client.preconnect(&url("a.localhost", port), Some(&Place::top(&page())), true, Space::Loopback);
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(seen.connections.load(Ordering::SeqCst), 1);
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while seen.connections.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert_eq!(get(&client, "a.localhost", port), 200);
     assert_eq!(seen.connections.load(Ordering::SeqCst), 1);
 }

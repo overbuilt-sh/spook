@@ -11,7 +11,7 @@ use std::fmt;
 use std::io::Read;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use url::Url;
 
 /// One of the names that [`names`] knows.
@@ -142,6 +142,8 @@ pub struct Request {
     /// Whether this is a script that nothing on the page waits for. Those that
     /// are modules may lead to many others, so they should not wait.
     pub can_wait: bool,
+    /// For how long an answer is good enough, whatever the server says.
+    pub good_for: Duration,
     /// Whether this is one of several pictures that an element could show.
     pub is_from_set: bool,
     /// Who asks, for reports about it.
@@ -192,6 +194,7 @@ impl Request {
             integrity: String::new(),
             is_from_parser: false,
             can_wait: false,
+            good_for: Duration::ZERO,
             is_from_set: false,
             cause: Cause::default(),
             is_by_user: false,

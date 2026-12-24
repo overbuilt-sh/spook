@@ -412,3 +412,20 @@ fn it_is_known_what_arrived_and_when() {
     assert_eq!((arrived(&renewed), renewed.times.is_renewed), (PACKED.len(), true));
     assert_eq!(seen.requests.lock().unwrap().len(), 2);
 }
+
+#[test]
+fn what_nobody_can_read_does_not_have_to_end() {
+    let (url, _) = serve(|_, _, stream| {
+        send(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n");
+        while send(stream, &"x".repeat(100)) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        false
+    });
+    let other = Url::parse("http://other.example/").unwrap();
+    let (tell, events) = channel();
+    let client = Client::default();
+    let _loading = client.start(Request::get(url, Some(other)), move |event| _ = tell.send(event));
+    let first = events.recv_timeout(Duration::from_secs(5));
+    assert!(matches!(first, Ok(Event::Start(_))));
+}

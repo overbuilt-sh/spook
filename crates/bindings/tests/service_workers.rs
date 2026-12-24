@@ -276,5 +276,15 @@ fn workers_hear_of_cookies_but_not_of_secret_ones() {
     ] {
         assert!(cookies.set(&url, cookie, &server), "{cookie}");
     }
-    assert_eq!(run(&mut page, "console.log((await globalThis.heard).data)"), "shown=1 last=1 -lastundefined");
+    // The page does not know that the worker is about to hear of them.
+    let mut log = run(&mut page, "console.log((await globalThis.heard).data)");
+    for _ in 0..500 {
+        if !log.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        page.settle();
+        log = page.log();
+    }
+    assert_eq!(log, "shown=1 last=1 -lastundefined");
 }

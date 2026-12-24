@@ -360,6 +360,11 @@ impl View {
         }
     }
 
+    /// Whose cache and connections the document uses.
+    pub fn place(&self) -> Place {
+        self.network.place.clone()
+    }
+
     pub fn policies(&self) -> Arc<Policies> {
         self.network.policies.clone()
     }

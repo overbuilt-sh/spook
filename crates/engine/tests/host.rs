@@ -1,7 +1,11 @@
 //! What browsers learn of pages and do with them.
 
 use spook_engine::{FailureKind, Key, Modifiers, Page, Picture, Url, Visit, Wish};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Files for a test, in a directory of their own.
 fn files(name: &str, files: &[(&str, &str)]) -> PathBuf {
@@ -52,6 +56,47 @@ fn sites_have_icons() {
     open(&mut page, url(&directory, "two.html"));
     assert_eq!(page.icon(), None);
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn icons_are_not_loaded_on_each_visit() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let icons = Arc::new(AtomicUsize::new(0));
+    let count = icons.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let (mut stream, mut line) = (stream.unwrap(), String::new());
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            // Some connections are only opened in case they are needed.
+            if reader.read_line(&mut line).is_err() || line.is_empty() {
+                continue;
+            }
+            let (kind, body) = if line.contains("/favicon.ico") {
+                count.fetch_add(1, Ordering::SeqCst);
+                ("image/svg+xml", SQUARE)
+            } else {
+                ("text/html", "<title>x</title>")
+            };
+            while reader.read_line(&mut line).is_ok_and(|length| length > 2) {}
+            let length = body.len();
+            let head = format!("Content-Type: {kind}\r\nContent-Length: {length}\r\nConnection: close");
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\n{head}\r\n\r\n{body}");
+        }
+    });
+    let mut page = Page::new(100.0, 100.0);
+    page.set_wants_icons(true);
+    for path in ["one", "two", "one"] {
+        open(&mut page, address.join(path).unwrap());
+        for _ in 0..500 {
+            if page.icon().is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                page.poll();
+            }
+        }
+        assert!(page.icon().is_some());
+    }
+    assert_eq!(icons.load(Ordering::SeqCst), 1);
 }
 
 #[test]

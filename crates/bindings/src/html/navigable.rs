@@ -199,7 +199,7 @@ pub fn is_container(name: &str) -> bool {
 }
 
 /// Finds elements that the parser added, which have no windows yet.
-pub fn find_containers(cx: &mut Cx, document: NodeId) {
+pub fn find_containers(cx: &mut Cx, new: &[NodeId]) {
     let found: Vec<NodeId> = {
         let tree = cx.world.document.borrow();
         let is_new = |n: &NodeId| {
@@ -207,7 +207,7 @@ pub fn find_containers(cx: &mut Cx, document: NodeId) {
                 .is_some_and(|e| is_container(&e.name) && e.namespace == spook_dom::Namespace::Html)
                 && cx.world.navigable_in(*n).is_none()
         };
-        tree.descendants(document).filter(is_new).collect()
+        new.iter().copied().filter(is_new).collect()
     };
     for node in found {
         connected(cx, node);
@@ -593,7 +593,7 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
     };
     match parser {
         Some(parser) => {
-            script::start(&window, parser);
+            script::start(&cx.world, &window, parser);
             cx.world.embedder.wake_after(std::time::Duration::ZERO);
         }
         None => cx.world.info(document).ready.set(ReadyState::Complete),

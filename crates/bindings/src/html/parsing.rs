@@ -373,7 +373,7 @@ fn open(cx: &mut Cx, node: NodeId) {
     }
     let parser = spook_html::Parser::open(node, Options { shadow_roots: true, scripting: true });
     if let Some(window) = cx.world.window_for(node) {
-        script::start(&window, AnyParser::Html(Box::new(parser)));
+        script::start(&cx.world, &window, AnyParser::Html(Box::new(parser)));
         window.scripts.opened.set(true);
         window.navigable.is_initial.set(false);
     }

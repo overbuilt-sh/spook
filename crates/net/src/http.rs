@@ -403,6 +403,9 @@ async fn send(
                 CacheMode::Default if wants_news => Freshness::Stale,
                 CacheMode::ForceCache | CacheMode::OnlyIfCached => Freshness::Fresh,
                 CacheMode::NoCache => Freshness::Stale,
+                CacheMode::Default if entry.is_younger(request.good_for, SystemTime::now()) => {
+                    Freshness::Fresh
+                }
                 _ => entry.freshness(SystemTime::now()),
             };
             if freshness == Freshness::Usable && client.cache.start_renewing(key) {
@@ -620,7 +623,13 @@ fn renew(
     client: &Client,
     key: &cache::Key,
 ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-    let request = Request { cache: CacheMode::NoCache, files: Files::Never, ..request.clone() };
+    // Nobody waits for this, so it must not slow down others.
+    let request = Request {
+        cache: CacheMode::NoCache,
+        priority: Priority::Low,
+        files: Files::Never,
+        ..request.clone()
+    };
     let (origin, client, key) = (origin.to_owned(), client.clone(), key.clone());
     Box::pin(async move {
         if let Ok((_, mut content)) =

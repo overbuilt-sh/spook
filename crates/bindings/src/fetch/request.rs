@@ -448,6 +448,7 @@ pub const REQUEST: Interface = interface("Request")
             let list = headers::list(cx, state.headers);
             let headers = headers::object(cx, list, guard)?;
             let body = state.body.copy(cx)?;
+            let signal = following(cx, Some(state.signal))?;
             cx.create(
                 "Request",
                 RequestState {
@@ -458,6 +459,7 @@ pub const REQUEST: Interface = interface("Request")
                     referrer: state.referrer.clone(),
                     maker: state.maker.clone(),
                     integrity: state.integrity.clone(),
+                    signal,
                     ..*state
                 },
             )

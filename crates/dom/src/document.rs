@@ -65,6 +65,8 @@ pub struct Document {
     /// What was in slots in a version.
     pub(crate) slots_cache: Mutex<Option<(u64, Arc<Slots>)>>,
     pub(crate) journals: Journals,
+    /// The elements that were made since someone wanted to know.
+    created: Option<Vec<NodeId>>,
     pub(crate) names: Mutex<Names>,
 }
 
@@ -92,6 +94,7 @@ impl Document {
             manual_slots: Vec::new(),
             slots_cache: Mutex::default(),
             journals: Journals::default(),
+            created: None,
             names: Mutex::default(),
         };
         document.root = document.create(NodeData::Document(DocumentKind::default()));
@@ -126,6 +129,7 @@ impl Document {
             journals: Journals::default(),
             bases: self.bases.clone(),
             names: Mutex::new(self.names.lock().unwrap_or_else(PoisonError::into_inner).clone()),
+            created: None,
             ..*self
         }
     }
@@ -279,7 +283,26 @@ impl Document {
         id
     }
 
+    /// Starts or ends a list of all elements that are made.
+    pub fn note_created(&mut self, notes: bool) {
+        self.created = notes.then(|| self.created.take().unwrap_or_default());
+    }
+
+    /// Those that were made since then, or are gone by now.
+    pub fn created(&self) -> &[NodeId] {
+        self.created.as_deref().unwrap_or_default()
+    }
+
     fn add(&mut self, data: NodeData) -> NodeId {
+        let is_element = matches!(data, NodeData::Element(_));
+        let id = self.add_slot(data);
+        if let Some(created) = self.created.as_mut().filter(|_| is_element) {
+            created.push(id);
+        }
+        id
+    }
+
+    fn add_slot(&mut self, data: NodeData) -> NodeId {
         self.version += 1;
         let node = Node {
             data,

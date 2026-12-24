@@ -322,15 +322,18 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
     }
 }
 
-/// Finds what the parser added.
-pub fn find_new(cx: &mut Cx, document: NodeId) {
-    let found: Vec<NodeId> = {
+/// Finds what the parser added. A `<source>` can come later than what it is in.
+pub fn find_new(cx: &mut Cx, new: &[NodeId]) {
+    let mut found: Vec<NodeId> = {
         let tree = cx.world.document.borrow();
-        let is_one = |node: &NodeId| {
+        let is_media = |node: &NodeId| {
             tree.element(*node).is_some_and(|element| element.is_html("video") || element.is_html("audio"))
         };
-        tree.descendants(document).filter(is_one).collect()
+        let is_source = |node: NodeId| tree.element(node).is_some_and(|element| element.is_html("source"));
+        let of = |node: &NodeId| if is_source(*node) { tree.parent(*node) } else { Some(*node) };
+        new.iter().filter_map(of).filter(is_media).collect()
     };
+    found.dedup();
     for node in found {
         connected(cx, node);
         if cx.world.players.of(node).is_some_and(|media| media.wants_source.get()) {

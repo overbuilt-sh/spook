@@ -35,14 +35,44 @@ enum Reaction {
     Call(usize, Vec<Value>),
 }
 
-/// Everything about custom elements that is not in a node.
+impl Definition {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.value(self.constructor);
+        self.callbacks.iter().for_each(|v| tracer.value(*v));
+        self.building.borrow().iter().flatten().for_each(|v| tracer.value(*v));
+    }
+}
+
+/// The elements that the scripts of a window defined.
 #[derive(Default)]
-pub struct Reactions {
-    definitions: RefCell<Vec<Rc<Definition>>>,
+pub struct Definitions {
+    all: RefCell<Vec<Rc<Definition>>>,
     /// The same by name, as some sites define hundreds.
     by_name: RefCell<HashMap<String, Rc<Definition>>>,
     /// Promises of `whenDefined`.
     waiting: RefCell<HashMap<String, ObjectId>>,
+    is_defining: Cell<bool>,
+}
+
+impl Definitions {
+    pub fn trace(&self, tracer: &mut Tracer) {
+        self.all.borrow().iter().for_each(|definition| definition.trace(tracer));
+        self.waiting.borrow().values().for_each(|o| tracer.object(*o));
+    }
+
+    fn called(&self, name: &str) -> Option<Rc<Definition>> {
+        self.by_name.borrow().get(name).cloned()
+    }
+
+    fn made_by(&self, constructor: Value) -> Option<Rc<Definition>> {
+        self.all.borrow().iter().find(|d| d.constructor == constructor).cloned()
+    }
+}
+
+/// Everything about custom elements that is not in a node.
+#[derive(Default)]
+pub struct Reactions {
+    /// What defines them, which stays if they move to another window.
     custom: RefCell<HashMap<NodeId, Rc<Definition>>>,
     /// Elements whose constructor threw.
     failed: RefCell<HashSet<NodeId>>,
@@ -52,21 +82,21 @@ pub struct Reactions {
     /// called, those it is responsible for. The first is for the parser.
     /// <https://html.spec.whatwg.org/multipage/custom-elements.html#custom-element-reactions-stack>
     stack: RefCell<Vec<Vec<(Value, NodeId)>>>,
-    is_defining: Cell<bool>,
 }
 
 impl Reactions {
     pub fn trace(&self, tracer: &mut Tracer) {
-        for definition in self.definitions.borrow().iter() {
-            tracer.value(definition.constructor);
-            definition.callbacks.iter().for_each(|v| tracer.value(*v));
-            definition.building.borrow().iter().flatten().for_each(|v| tracer.value(*v));
+        let mut known = HashSet::new();
+        for definition in self.custom.borrow().values() {
+            if known.insert(Rc::as_ptr(definition)) {
+                definition.trace(tracer);
+            }
         }
-        self.waiting.borrow().values().for_each(|o| tracer.object(*o));
         self.stack.borrow().iter().flatten().for_each(|(element, _)| tracer.value(*element));
         for reaction in self.queues.borrow().values().flatten() {
-            if let Reaction::Call(_, arguments) = reaction {
-                arguments.iter().for_each(|v| tracer.value(*v));
+            match reaction {
+                Reaction::Call(_, arguments) => arguments.iter().for_each(|v| tracer.value(*v)),
+                Reaction::Upgrade(definition) => definition.trace(tracer),
             }
         }
     }
@@ -88,13 +118,12 @@ pub const REGISTRY: Interface = interface("CustomElementRegistry").members(&[
     Method("define", 2, define),
     Method("get", 1, |cx| {
         let name = cx.string(0)?;
-        let found = cx.world.reactions.definitions.borrow().iter().find(|d| d.name == name).cloned();
+        let found = cx.window().elements.called(&name);
         Ok(found.map_or(Value::Undefined, |d| d.constructor))
     }),
     Method("getName", 1, |cx| {
         let constructor = cx.function(0)?;
-        let found =
-            cx.world.reactions.definitions.borrow().iter().find(|d| d.constructor == constructor).cloned();
+        let found = cx.window().elements.made_by(constructor);
         cx.nullable(found.as_ref().map(|d| d.name.as_str()))
     }),
     Async("whenDefined", 1, |cx| {
@@ -102,18 +131,20 @@ pub const REGISTRY: Interface = interface("CustomElementRegistry").members(&[
         if !is_custom_element_name(&name) {
             return cx.throw("SyntaxError", &format!("'{name}' is not a valid custom element name"));
         }
-        let found = cx.world.reactions.definitions.borrow().iter().find(|d| d.name == name).cloned();
+        let found = cx.window().elements.called(&name);
         if let Some(definition) = found {
             return Ok(definition.constructor);
         }
-        let known = cx.world.reactions.waiting.borrow().get(&name).copied();
+        let window = cx.window();
+        let known = window.elements.waiting.borrow().get(&name).copied();
         let promise = known.unwrap_or_else(|| cx.vm.new_host_promise());
-        cx.world.reactions.waiting.borrow_mut().insert(name, promise);
+        window.elements.waiting.borrow_mut().insert(name, promise);
         Ok(promise.into())
     }),
     Method("upgrade", 1, |cx| {
         let root = cx.node(0)?;
-        upgrade_all(cx, root);
+        let nodes = cx.world.document.borrow().shadow_including_descendants(root);
+        upgrade_all(cx, &nodes);
         Ok(Value::Undefined)
     }),
 ]);
@@ -127,9 +158,9 @@ fn define(cx: &mut Cx) -> JsResult {
     if !is_custom_element_name(&name) {
         return cx.throw("SyntaxError", &format!("'{name}' is not a valid custom element name"));
     }
-    let world = cx.world.clone();
-    let reactions = &world.reactions;
-    if reactions.definitions.borrow().iter().any(|d| d.name == name || d.constructor == constructor) {
+    let window = cx.window();
+    let own = &window.elements;
+    if own.all.borrow().iter().any(|d| d.name == name || d.constructor == constructor) {
         return cx.throw("NotSupportedError", "The name or constructor is in use already");
     }
     let local = cx.member_string(options, "extends")?;
@@ -139,19 +170,19 @@ fn define(cx: &mut Cx) -> JsResult {
             return cx.throw("NotSupportedError", &format!("'{local}' cannot be extended"));
         }
     }
-    if reactions.is_defining.replace(true) {
+    if own.is_defining.replace(true) {
         return cx.throw("NotSupportedError", "Another element is being defined");
     }
     let result = read_definition(cx, &name, local.as_deref().unwrap_or(&name), constructor);
-    reactions.is_defining.set(false);
+    own.is_defining.set(false);
     let definition = Rc::new(result?);
-    reactions.definitions.borrow_mut().push(definition.clone());
-    reactions.by_name.borrow_mut().insert(definition.name.clone(), definition.clone());
-    let document = cx.window().document.get();
+    own.all.borrow_mut().push(definition.clone());
+    own.by_name.borrow_mut().insert(definition.name.clone(), definition.clone());
+    let document = window.document.get();
     for node in elements_called(cx, document, &definition.local) {
         try_upgrade(cx, node);
     }
-    let waiting = reactions.waiting.borrow_mut().remove(&name);
+    let waiting = own.waiting.borrow_mut().remove(&name);
     if let Some(promise) = waiting {
         cx.vm.settle_promise(promise, Ok(constructor));
     }
@@ -193,16 +224,14 @@ fn read_definition(cx: &mut Cx, name: &str, local: &str, constructor: Value) -> 
 }
 
 fn definition_for(cx: &Cx, node: NodeId) -> Option<Rc<Definition>> {
-    let definitions = cx.world.reactions.by_name.borrow();
-    if definitions.is_empty() {
-        return None;
-    }
     let document = cx.world.document.borrow();
     let element = document.element(node).filter(|e| e.namespace == Namespace::Html)?;
     // Names of custom elements have a hyphen.
     let own = element.name.contains('-').then_some(element.name.as_str());
-    let names = own.into_iter().chain(element.attr("is"));
-    names.filter_map(|name| definitions.get(name)).find(|d| d.local == element.name).cloned()
+    let mut names = own.into_iter().chain(element.attr("is")).peekable();
+    names.peek()?;
+    let window = cx.world.window_for(node)?;
+    names.filter_map(|name| window.elements.called(name)).find(|d| d.local == element.name)
 }
 
 pub fn is_defined(cx: &Cx, node: NodeId) -> bool {
@@ -213,14 +242,10 @@ pub fn disables(cx: &Cx, node: NodeId, feature: &str) -> bool {
     definition_for(cx, node).is_some_and(|d| d.disabled.iter().any(|f| f == feature))
 }
 
-/// Upgrades every element below a node that has a definition by now.
-pub fn upgrade_all(cx: &mut Cx, root: NodeId) {
-    if cx.world.reactions.definitions.borrow().is_empty() {
-        return;
-    }
-    let all = cx.world.document.borrow().shadow_including_descendants(root);
-    for node in all {
-        try_upgrade(cx, node);
+/// Upgrades those of some elements that have a definition by now.
+pub fn upgrade_all(cx: &mut Cx, nodes: &[NodeId]) {
+    for node in nodes {
+        try_upgrade(cx, *node);
     }
 }
 
@@ -452,7 +477,7 @@ pub fn create(cx: &mut Cx, node: NodeId) -> JsResult {
 pub fn construct(cx: &mut Cx) -> JsResult {
     let target = cx.new_target();
     let world = cx.world.clone();
-    let found = world.reactions.definitions.borrow().iter().find(|d| d.constructor == target).cloned();
+    let found = cx.window().elements.made_by(target);
     let Some(definition) = found else { return cx.type_error("Illegal constructor") };
     let expected = if definition.name == definition.local {
         "HTMLElement"

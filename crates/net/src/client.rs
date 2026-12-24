@@ -83,6 +83,8 @@ pub(crate) enum Content {
     Arriving(Box<Body>, Option<Box<Keeping>>),
     /// From a service worker.
     Made(Pieces),
+    /// The start is there already.
+    Begun(Bytes, Box<Content>),
 }
 
 /// Puts an answer into the cache once it is complete.
@@ -120,6 +122,11 @@ impl Content {
                 return Ok(Some(std::mem::take(bytes)).filter(|bytes| !bytes.is_empty()));
             }
             Self::Made(pieces) => return pieces.next().await,
+            Self::Begun(start, rest) => {
+                let start = std::mem::take(start);
+                *self = std::mem::replace(rest, Self::Whole(Bytes::new()));
+                return Ok(Some(start));
+            }
             Self::Arriving(body, keeping) => (body, keeping),
         };
         let next = body.next().await?;
@@ -140,11 +147,15 @@ impl Content {
 
     /// Leaves the body out, as nobody will see it.
     pub fn skip(self) {
-        if let Self::Arriving(body, keeping) = self {
-            if let Some(keeping) = keeping {
-                keeping.finish();
+        match self {
+            Self::Arriving(body, keeping) => {
+                if let Some(keeping) = keeping {
+                    keeping.finish();
+                }
+                body.skip();
             }
-            body.skip();
+            Self::Begun(_, rest) => rest.skip(),
+            Self::Whole(_) | Self::Made(_) => {}
         }
     }
 }
@@ -268,8 +279,7 @@ impl Client {
             response.rest = Some(Rest::new(Reader { content, piece: Bytes::new() }));
             return Ok((response, Content::Whole(Bytes::new())));
         }
-        // What a page cannot read may turn out to be what it may not even have.
-        if policy::expects_content(&request) || response.kind == ResponseKind::Opaque {
+        if policy::expects_content(&request) {
             // Nobody may see any of it before all of it was checked.
             while let Some(bytes) = content.next().await? {
                 response.body.extend_from_slice(&bytes);
@@ -277,6 +287,18 @@ impl Client {
             types::check(&request, &response)?;
             policy::check(&request, &response)?;
             content = Content::Whole(std::mem::take(&mut response.body).into());
+        } else if response.kind == ResponseKind::Opaque {
+            // What a page cannot read may turn out to be what it may not even
+            // have, which its start tells.
+            while !types::tells_kind(&response.body) {
+                let Some(bytes) = content.next().await? else { break };
+                response.body.extend_from_slice(&bytes);
+            }
+            types::check(&request, &response)?;
+            let start = std::mem::take(&mut response.body);
+            if !start.is_empty() {
+                content = Content::Begun(start.into(), Box::new(content));
+            }
         } else {
             types::check(&request, &response)?;
         }

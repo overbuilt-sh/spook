@@ -1235,3 +1235,46 @@ fn computed_styles_have_counters_and_content() {
         \"x\" counter(a) counters(c, \".\", upper-roman) no-open-quote|auto";
     assert_eq!(page.evaluate(script).as_deref(), Ok(expected));
 }
+
+#[test]
+fn what_the_parser_adds_is_found_wherever_it_ends_up() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<!doctype html><script>made = []; customElements.define('x-a', class extends HTMLElement {
+            connectedCallback() { made.push(this.id) } })</script>
+        <x-a id=one></x-a><script>first = made.join()</script>
+        <table><x-a id=moved></x-a><tr><td><x-a id=cell></x-a></table>
+        <div><template shadowrootmode=open><x-a id=shadow></x-a></template></div>
+        <template><x-a id=never></x-a></template>
+        <script>second = made.join(); document.write('<x-a id=written></x-a><iframe id=f srcdoc=\"<p>in\"></iframe>');
+            third = made.at(-1); inner = !!f.contentWindow</script>",
+        None,
+    );
+    page.wait();
+    let all =
+        page.evaluate("[first, second, third, inner, f.contentDocument.body.textContent, made].join('|')");
+    assert_eq!(all.unwrap(), "one|one,moved,cell,shadow|written|true|in|one,moved,cell,shadow,written");
+}
+
+#[test]
+fn every_window_defines_its_own_elements() {
+    let mut page = Page::new(400.0, 300.0);
+    let define = "customElements.define('x-a', class extends HTMLElement { connectedCallback() { this.title = NAME } })";
+    page.load_html(
+        &format!(
+            "<!doctype html><script>NAME = 'outer'; {define}</script><x-a id=a></x-a>
+            <iframe id=f srcdoc=\"<x-a id=b></x-a><script>before = b.title; NAME = 'inner'; {define}</script>\"></iframe>
+            <iframe id=g srcdoc='<x-a id=c></x-a>'></iframe>"
+        ),
+        None,
+    );
+    page.wait();
+    let all = page.evaluate(
+        "inside = f.contentDocument.getElementById('b');
+        [a.title, f.contentWindow.before, inside.title, g.contentDocument.getElementById('c').title,
+            customElements.get('x-a') == f.contentWindow.customElements.get('x-a'),
+            (f.remove(), document.body.append(inside), inside.title = '', inside.remove(), document.body.append(inside),
+            inside.title)].join('|')",
+    );
+    assert_eq!(all.unwrap(), "outer||inner||false|inner");
+}

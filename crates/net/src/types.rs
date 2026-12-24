@@ -86,6 +86,29 @@ fn is_file(kind: &str) -> bool {
     ) || STARTS.iter().any(|start| kind.starts_with(start))
 }
 
+/// Whether the start of a body is enough for `is_data`, whatever follows.
+pub fn tells_kind(body: &[u8]) -> bool {
+    // Longer than all that it looks for.
+    const ENOUGH: usize = 32;
+    let body = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body).trim_ascii_start();
+    let Some(inner) = body.strip_prefix(b"{") else { return body.len() >= ENOUGH };
+    match inner.trim_ascii_start().strip_prefix(b"\"") {
+        Some(text) => after_string(text).is_some_and(|rest| !rest.is_empty()),
+        None => body.len() >= ENOUGH && !inner.trim_ascii_start().is_empty(),
+    }
+}
+
+/// What follows a string in data that begins with `text`, without spaces.
+fn after_string(text: &[u8]) -> Option<&[u8]> {
+    let mut is_escaped = false;
+    let end = text.iter().position(|c| {
+        let ends = *c == b'"' && !is_escaped;
+        is_escaped = *c == b'\\' && !is_escaped;
+        ends
+    })?;
+    Some(text[end + 1..].trim_ascii_start())
+}
+
 /// Whether something is a page or data by what is in it, so neither a script
 /// nor a style sheet.
 fn is_data(body: &[u8]) -> bool {
@@ -123,13 +146,7 @@ fn is_data(body: &[u8]) -> bool {
     // Only in data can text be followed by a colon there.
     let Some(inner) = body.strip_prefix(b"{") else { return false };
     let Some(text) = inner.trim_ascii_start().strip_prefix(b"\"") else { return false };
-    let mut is_escaped = false;
-    let end = text.iter().position(|c| {
-        let ends = *c == b'"' && !is_escaped;
-        is_escaped = *c == b'\\' && !is_escaped;
-        ends
-    });
-    end.is_some_and(|end| text[end + 1..].trim_ascii_start().starts_with(b":"))
+    after_string(text).is_some_and(|rest| rest.starts_with(b":"))
 }
 
 /// <https://fetch.spec.whatwg.org/#main-fetch>, with a part of
@@ -188,6 +205,24 @@ mod tests {
         assert!(!script("image/png", "") && !script("text/csv", ""));
         let style = |kind, more| is_allowed(Destination::Style, kind, more, "a {}", ResponseKind::Basic);
         assert!(style("text/plain", "") && !style("text/plain", "nosniff") && style("text/css", "nosniff"));
+    }
+
+    #[test]
+    fn the_start_of_a_body_is_enough() {
+        for body in [
+            "{ \"a\\\"b\" : 1, \"c\": 2 }",
+            "  <!DOCTYPE html><p>and some more text",
+            ")]}'\n[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]",
+        ] {
+            let count = (0..body.len()).find(|n| tells_kind(&body.as_bytes()[..*n])).unwrap();
+            assert!(count > 5 && is_data(&body.as_bytes()[..count]), "{body}");
+        }
+        assert!(
+            !tells_kind(b"")
+                && !tells_kind(&[b' '; 100])
+                && !tells_kind(b"{                                    ")
+        );
+        assert!(tells_kind(&[b'.'; 32]) && !tells_kind(&[b"{\"", &[b'a'; 100][..]].concat()));
     }
 
     #[test]

@@ -114,14 +114,14 @@ fn meta(cx: &Cx, node: NodeId) {
 }
 
 /// Looks at elements that the parser added.
-pub fn find_new(cx: &mut Cx, document: NodeId) {
+pub fn find_new(cx: &mut Cx, document: NodeId, new: &[NodeId]) {
     let Some(window) = cx.world.window_for(document) else { return };
     let policies = cx.world.info(document).policies();
     let world = cx.world.clone();
     let find = |matters: &dyn Fn(&spook_dom::Element) -> bool| -> Vec<NodeId> {
         let tree = world.document.borrow();
         let mut examined = window.scripts.examined.borrow_mut();
-        let found = tree.descendants(document).filter(|n| tree.element(*n).is_some_and(matters));
+        let found = new.iter().copied().filter(|n| tree.element(*n).is_some_and(matters));
         found.filter(|n| examined.insert(*n)).collect()
     };
     let matters = |e: &Element| e.is_html("meta") || e.is_html("base") || e.attr("autofocus").is_some();
