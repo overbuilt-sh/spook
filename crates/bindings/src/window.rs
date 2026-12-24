@@ -165,6 +165,7 @@ impl Window {
         self.iterators.borrow().values().for_each(|o| tracer.object(*o));
         self.elsewhere.borrow().iter().for_each(|(.., v)| tracer.value(*v));
         let world = &self.platform.world;
+        world.watchers.trace_queries(self.realm, tracer);
         let waiting = [vec![self.document.get()], self.scripts.nodes(), self.loads.nodes()].concat();
         waiting.into_iter().for_each(|node| world.trace_tree(node, tracer));
     }

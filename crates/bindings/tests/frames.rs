@@ -157,6 +157,42 @@ fn frames_go_away_with_all_they_have() {
 }
 
 #[test]
+fn frames_go_away_with_what_they_observe() {
+    let kinds = [
+        "new MutationObserver(tell).observe(document, { childList: true, subtree: true })",
+        "new MutationObserver(tell).observe(p, { attributes: true }); p.remove()",
+        "new IntersectionObserver(tell).observe(p)",
+        "new ResizeObserver(tell).observe(p)",
+        "matchMedia('(width > 1px)').addEventListener('change', tell)",
+    ];
+    for kind in kinds {
+        let child = format!("<p id=p>text<script>const p = window.p, tell = () => p; {kind}; x = 1</script>");
+        let mut page = Page::new(LOG, &[("child.html", &child)]);
+        let source = "let n = 0; const next = f => { n += f.contentWindow.x; f.remove();
+                if (n < 20) frame({ src: 'child.html' }, next); else setTimeout(() => console.log(n), 30) };
+            frame({ src: 'child.html' }, next)";
+        assert_eq!(page.run(source), "20");
+        // Trees go once they were not needed twice.
+        (0..3).for_each(|_| page.vm.collect_garbage());
+        let windows = page.world.windows.borrow().iter().flatten().count();
+        let documents = page.world.documents.borrow().len();
+        assert!(windows <= 2 && documents <= 2, "{kind}: {windows} windows, {documents} documents");
+    }
+}
+
+#[test]
+fn observers_stay_as_long_as_what_they_look_at() {
+    let mut page = Page::new("<p id=p>text</p>", &[]);
+    page.run(
+        "globalThis.loose = document.createElement('div');
+        for (const node of [p, loose]) new MutationObserver(() => console.log(node.localName))
+            .observe(node, { attributes: true })",
+    );
+    (0..3).for_each(|_| page.vm.collect_garbage());
+    assert_eq!(page.run("p.title = loose.title = 'x'"), "p\ndiv");
+}
+
+#[test]
 fn others_find_what_is_in_a_window() {
     let markup = "<p id=x>outer</p><iframe srcdoc='<p id=x>inner</p><p id=y></p><iframe name=z></iframe>'></iframe><script>
         onload = () => { const inner = frames[0], own = inner.document;

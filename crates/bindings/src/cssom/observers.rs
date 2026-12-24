@@ -2,6 +2,7 @@
 //! <https://w3c.github.io/IntersectionObserver/>
 
 use super::geometry::new_rect;
+use super::media::Query;
 use super::view::{style, union, unzoomed};
 use crate::embedder::Rect;
 use crate::webidl::Member::{Get, Method};
@@ -11,16 +12,20 @@ use spook_dom::NodeId;
 use spook_js::{JsResult, ObjectId, Tracer, Value, Vm};
 use std::any::Any;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 type Known = RefCell<Vec<(ObjectId, Weak<Platform>)>>;
 
 /// Objects that hear of changes to layout. They stay for as long as they have
-/// something to tell someone, even if no script holds them.
+/// something to tell someone, even if no script holds them: queries with their
+/// window, and observers with what they look at.
 #[derive(Default)]
 pub struct Watchers {
     queries: Known,
     observers: Known,
+    /// Who looks at a node, while the collector runs.
+    watched: RefCell<HashMap<NodeId, Vec<ObjectId>>>,
 }
 
 fn state<T: State>(platform: &Platform) -> Option<Rc<T>> {
@@ -51,22 +56,34 @@ impl Watchers {
         is_alive(&self.queries) || is_alive(&self.observers)
     }
 
-    pub fn trace(&self, world: &World, tracer: &mut Tracer) {
+    /// Marks the queries of a window that have listeners.
+    pub fn trace_queries(&self, realm: u32, tracer: &mut Tracer) {
         for (id, platform) in self.queries.borrow().iter() {
-            if platform.upgrade().is_some_and(|p| !p.listeners.borrow().is_empty()) {
-                tracer.object(*id);
-            }
-        }
-        let Ok(document) = world.document.try_borrow() else { return };
-        for (id, platform) in self.observers.borrow().iter() {
             let Some(platform) = platform.upgrade() else { continue };
-            if targets(&platform).iter().any(|n| document.contains(*n) && document.is_connected(*n)) {
+            let is_own = state::<Query>(&platform).is_some_and(|query| query.realm == realm);
+            if is_own && !platform.listeners.borrow().is_empty() {
                 tracer.object(*id);
             }
         }
     }
 
+    /// Has to come before any call of [`Self::trace_node`].
+    pub fn start_tracing(&self) {
+        let mut watched = self.watched.borrow_mut();
+        watched.clear();
+        for (id, platform) in self.observers.borrow().iter() {
+            let targets = platform.upgrade().map(|platform| targets(&platform));
+            targets.into_iter().flatten().for_each(|node| watched.entry(node).or_default().push(*id));
+        }
+    }
+
+    pub fn trace_node(&self, node: NodeId, tracer: &mut Tracer) {
+        let watched = self.watched.borrow();
+        watched.get(&node).into_iter().flatten().for_each(|observer| tracer.object(*observer));
+    }
+
     pub fn collected(&self, is_live: &dyn Fn(ObjectId) -> bool) {
+        self.watched.take();
         for list in [&self.queries, &self.observers] {
             list.borrow_mut().retain(|(id, _)| is_live(*id));
         }

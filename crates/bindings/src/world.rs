@@ -648,6 +648,7 @@ impl World {
 
     fn trace_roots(&self, tracer: &mut Tracer) {
         self.visited.borrow_mut().clear();
+        self.watchers.start_tracing();
         for window in self.windows.borrow().iter().flatten().filter(|w| !w.is_closed.get()) {
             window.trace(tracer);
         }
@@ -684,10 +685,9 @@ impl World {
         self.ports.borrow().values().for_each(|port| port.trace(self, tracer));
         self.channels.borrow().values().for_each(|channel| tracer.object(channel.object));
         self.workers.borrow().iter().for_each(|worker| worker.trace(tracer));
-        self.observers.trace(self, tracer);
+        self.observers.trace(tracer);
         self.wasm.trace_roots(tracer);
         self.reactions.trace(tracer);
-        self.watchers.trace(self, tracer);
         for node in self.held.borrow().iter() {
             self.trace_tree(*node, tracer);
         }
@@ -708,6 +708,8 @@ impl World {
                 if let Some(object) = wrappers.get(&id) {
                     tracer.object(*object);
                 }
+                self.observers.trace_node(id, tracer);
+                self.watchers.trace_node(id, tracer);
                 bytes += 200;
                 roots.extend(document.attached(id));
             }
@@ -733,6 +735,7 @@ impl World {
         }
         self.ports.borrow_mut().retain(|_, port| port.is_live(is_live));
         self.watchers.collected(is_live);
+        self.observers.collected(is_live);
         self.ranges.borrow_mut().retain(|range| range.strong_count() > 0);
         self.iterators_over.borrow_mut().retain(|iterator| iterator.strong_count() > 0);
         let Ok(mut document) = self.document.try_borrow_mut() else { return };
@@ -965,10 +968,10 @@ impl World {
         self.run_for(vm, window.as_ref(), &values, |cx| done(cx, &values, result));
     }
 
-    /// Runs what is due: tasks, and timers whose time has come. Returns when
-    /// to come back, if anything is left.
-    pub fn run(self: &Rc<Self>, vm: &mut Vm, budget: Duration) -> Option<Duration> {
-        let end = Instant::now() + budget;
+    /// Runs what is due: tasks, and timers whose time has come. Asks after each
+    /// whether that is enough for now. Returns when to come back, if anything is
+    /// left.
+    pub fn run(self: &Rc<Self>, vm: &mut Vm, is_enough: impl Fn() -> bool) -> Option<Duration> {
         loop {
             for letter in self.post.take() {
                 letter(self, vm);
@@ -1003,9 +1006,20 @@ impl World {
                 let idle = self.idle.next(self).map(|wait| Duration::from_secs_f64(wait / 1000.0));
                 return timer.into_iter().chain(timeout).chain(idle).min();
             }
-            if Instant::now() > end {
+            if is_enough() {
                 return Some(Duration::ZERO);
             }
+        }
+    }
+
+    /// Tells documents that somebody can see them now, or nobody anymore:
+    /// <https://html.spec.whatwg.org/multipage/interaction.html#page-visibility>
+    pub fn visibility_changed(&self) {
+        for window in self.open_windows() {
+            let document = window.document.get();
+            self.queue_for(Some(&window), Vec::new(), move |cx, _| {
+                crate::dom::events::fire_at(cx, document, "visibilitychange", true, false);
+            });
         }
     }
 
