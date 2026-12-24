@@ -47,6 +47,8 @@ pub struct Stylesheet {
 /// <https://drafts.csswg.org/css-animations/#keyframes>
 #[derive(Clone, Debug)]
 pub(crate) struct KeyframesRule {
+    /// Index into [`Stylesheet::layers`].
+    pub layer: Option<usize>,
     pub media: Vec<Rc<MediaQueryList>>,
     pub name: Rc<str>,
     pub frames: Rc<[Keyframe]>,
@@ -73,18 +75,24 @@ pub(crate) struct PageDeclarations {
 
 #[derive(Clone, Debug)]
 pub(crate) struct FontPaletteRule {
+    /// Index into [`Stylesheet::layers`].
+    pub layer: Option<usize>,
     pub media: Vec<Rc<MediaQueryList>>,
     pub palette: Rc<FontPalette>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct FontFaceRule {
+    /// Index into [`Stylesheet::layers`].
+    pub layer: Option<usize>,
     pub media: Vec<Rc<MediaQueryList>>,
     pub face: Rc<FontFace>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct CounterStyleRule {
+    /// Index into [`Stylesheet::layers`].
+    pub layer: Option<usize>,
     pub media: Vec<Rc<MediaQueryList>>,
     pub name: Rc<str>,
     pub style: Rc<CounterStyle>,
@@ -260,6 +268,7 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                 }
                 let mut inner = Surroundings { depth: around.depth + 1, ..around.clone() };
                 let is_nested = around.parent.is_some();
+                let layer = (!around.layer.is_empty()).then(|| sheet.layer(&around.layer));
                 match name.as_str() {
                     "counter-style"
                     | "font-palette-values"
@@ -274,7 +283,7 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                     "keyframes" | "-webkit-keyframes" => {
                         if let Some(name) = keyframes_name(prelude) {
                             let (media, frames) = (inner.media, keyframes(block).into());
-                            sheet.keyframes.push(KeyframesRule { media, name, frames });
+                            sheet.keyframes.push(KeyframesRule { layer, media, name, frames });
                         }
                         continue;
                     }
@@ -288,27 +297,27 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                     "counter-style" => {
                         if let Some((name, style)) = counter_style(prelude, block, false) {
                             let (media, style) = (inner.media, style.into());
-                            sheet.counter_styles.push(CounterStyleRule { media, name, style });
+                            sheet.counter_styles.push(CounterStyleRule { layer, media, name, style });
                         }
                         continue;
                     }
                     "font-palette-values" => {
                         if let Some(palette) = font::font_palette(prelude, block) {
                             let (media, palette) = (inner.media, palette.into());
-                            sheet.font_palettes.push(FontPaletteRule { media, palette });
+                            sheet.font_palettes.push(FontPaletteRule { layer, media, palette });
                         }
                         continue;
                     }
                     "font-face" => {
                         if let Some(face) = font::font_face(block) {
-                            sheet.font_faces.push(FontFaceRule { media: inner.media, face: face.into() });
+                            let (media, face) = (inner.media, face.into());
+                            sheet.font_faces.push(FontFaceRule { layer, media, face });
                         }
                         continue;
                     }
                     "page" => {
                         if let Some(selectors) = page_selectors(prelude) {
                             let page = page_declarations(block).into();
-                            let layer = (!inner.layer.is_empty()).then(|| sheet.layer(&inner.layer));
                             sheet.pages.push(PageRule { layer, media: inner.media, selectors, page });
                         }
                         continue;

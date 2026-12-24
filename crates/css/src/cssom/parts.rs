@@ -2,6 +2,7 @@
 //! <https://drafts.csswg.org/cssom/#serialize-a-css-value>
 
 use super::{DeclarationText, SIDES, four, layers, motion, two, value_text};
+use crate::values::WIDE_KEYWORDS;
 use crate::values::inline::write as inline;
 
 /// The properties that a shorthand for sides sets, in the order of its values:
@@ -163,8 +164,12 @@ pub fn is_line(name: &str) -> bool {
 impl DeclarationText {
     /// Whether the value can be taken apart as text.
     fn is_plain(&self) -> bool {
-        let keywords = ["inherit", "initial", "unset", "revert", "revert-layer"];
-        !self.value.contains("var(") && !keywords.contains(&self.value.as_str())
+        !self.value.contains("var(") && !WIDE_KEYWORDS.contains(&self.value.as_str())
+    }
+
+    /// Whether this is `all` and sets a property.
+    pub(super) fn is_whole_of(&self, name: &str) -> bool {
+        self.name == "all" && !matches!(name, "all" | "direction" | "unicode-bidi") && !name.starts_with("--")
     }
 
     /// What each part of a value has that cannot be taken apart. With variables
@@ -180,6 +185,9 @@ impl DeclarationText {
     /// The value of a property that this sets as well, if it is a border or a
     /// shorthand for sides.
     pub fn value_of(&self, name: &str) -> Option<Self> {
+        if self.is_whole_of(name) {
+            return Some(self.undivided());
+        }
         if let Some((shorthand, side)) = side_of(name)
             && let Some(part) = ["width", "style", "color"].iter().position(|part| name.ends_with(part))
             && is_line(&self.name)

@@ -82,6 +82,7 @@ impl Longhand {
                 | Self::Contain
                 | Self::WillChange
                 | Self::Custom
+                | Self::All
         )
     }
 }

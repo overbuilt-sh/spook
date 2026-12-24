@@ -453,6 +453,57 @@ fn revert_restores_the_default_style() {
 }
 
 #[test]
+fn keywords_go_back_to_weaker_rules() {
+    let color = |css: &str| style_of(css, "<div id=t style='width:1px'>").color;
+    let layers = "@layer a{#t{color:green}} @layer b{#t{color:red} div{color:red}}";
+    assert_eq!(color(&format!("{layers} @layer b{{#t#t{{color:revert-layer}}}}")), GREEN);
+    assert_eq!(color(&format!("{layers} #t{{color:red;color:revert-layer}}")), RED);
+    assert_eq!(color("div{color:green} #t{color:red;color:revert-rule}"), GREEN);
+    assert_eq!(color("div{color:green} #t{color:red;color:var(--a,revert-rule)}"), GREEN);
+    assert_eq!(color("div{color:red} #t{color:green!important} #t{color:revert-rule}"), GREEN);
+    assert_eq!(color("html{color:green} div{color:red} #t{color:revert-layer}"), GREEN);
+    // Only the layer that says so, and not what is written in the other way.
+    let style = style_of("@layer a{#t{margin-left:3px}} #t{margin-inline-start:revert-layer}", "<div id=t>");
+    assert_eq!(style.margin.left, Size::Fixed(LengthPercentage::Px(3.0)));
+    let html = "<div id=t style='width:9px;width:revert-layer'>";
+    assert_eq!(style_of("#t{width:3px}", html).width, Size::Fixed(LengthPercentage::Px(3.0)));
+}
+
+#[test]
+fn all_is_about_every_property() {
+    let html = "<div id=p><p id=t>";
+    let around = "#p{color:red;padding:5px;direction:rtl;--a:b}";
+    let style = |css: &str| style_of(&format!("{around} {css}"), html);
+    let unset = style("#t{color:green;padding:1px;all:unset;width:3px}");
+    assert_eq!((unset.color, unset.display, unset.rtl), (RED, Display::Inline, true));
+    assert_eq!(unset.width, Size::Fixed(LengthPercentage::Px(3.0)));
+    assert_eq!(
+        (&unset.padding.left, &unset.margin.top),
+        (&LengthPercentage::ZERO, &Size::Fixed(LengthPercentage::ZERO))
+    );
+    let initial = style("#t{all:initial}");
+    assert_eq!((initial.color, initial.rtl), (Color::BLACK, true));
+    let inherit = style("#t{all:inherit}");
+    assert_eq!((inherit.color, &inherit.padding.left), (RED, &LengthPercentage::Px(5.0)));
+    assert_eq!(style("#t{color:green;display:inline} #t{all:revert}").display, Display::Block);
+    let layers = style("@layer a{#t{color:green}} @layer b{#t{color:red;all:revert-layer}}");
+    assert_eq!(layers.color, GREEN);
+    assert_eq!(style("#t{all:var(--none,unset)}").display, Display::Inline);
+    assert_eq!(style("#t{color:green!important;all:unset}").color, GREEN);
+}
+
+#[test]
+fn keyframes_have_layers() {
+    let css = "@layer a, b; @layer b{@keyframes k{to{width:2px}}} @layer a{@keyframes k{to{width:1px}}}";
+    let engine = StyleEngine::new([parse_stylesheet(css).into()]);
+    let document = spook_html::parse("<div id=t>");
+    let frames = engine.keyframes(&document, find(&document, "t"), "k", VIEWPORT).unwrap();
+    let right = parse_stylesheet("@keyframes k{to{width:2px}}");
+    let right = StyleEngine::new([right.into()]);
+    assert_eq!(frames, right.keyframes(&document, find(&document, "t"), "k", VIEWPORT).unwrap());
+}
+
+#[test]
 fn hostile_selectors_finish() {
     let html = format!("{}<p id=t>", "<div>".repeat(400));
     let css = format!("x {} p{{color:red}}", "div ".repeat(60));
