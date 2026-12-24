@@ -424,7 +424,7 @@ impl Layout<'_> {
         };
         let mut bottom = MarginStrut::new(margin.bottom);
         // Anonymous boxes are transparent to percentages.
-        let transparent = node.node.is_none() && style.display == Display::Block;
+        let transparent = node.is_anonymous();
         let height_basis = if transparent { containing_height } else { fixed_height };
         let columns = columns_of(node);
         let room = self.room.get();
@@ -807,7 +807,11 @@ impl Layout<'_> {
             BoxContent::Blocks(blocks) if !isolated && inset.top == 0.0 => {
                 let available = (width - inset.left - inset.right).max(0.0);
                 let inner = self.content_width(node, (width, None), available, Sizing::Stretch);
-                let inner_height = content_size(&style.height, height, 0.0, style);
+                let inner_height = if node.is_anonymous() {
+                    height
+                } else {
+                    content_size(&style.height, height, 0.0, style)
+                };
                 for block in blocks.iter().filter(|b| !b.style.position.leaves_flow()) {
                     if block.style.float != Float::None {
                         // How tall it is remains to be seen.
