@@ -405,6 +405,16 @@ pub struct Declaration {
 }
 
 impl Declaration {
+    /// See [`crate::ComputedStyle::largest`].
+    pub fn largest(&self) -> Option<f32> {
+        match &self.value {
+            Value::Transforms(list) => transform::largest(list),
+            Value::Transform(one) => transform::largest(one.as_deref().map_or(&[], std::slice::from_ref)),
+            Value::Unparsed(_) => None,
+            _ => transform::is_only_a_look(self.property).then_some(1.0),
+        }
+    }
+
     /// The name of what this sets in an element with some style.
     pub fn written_name(&self, style: &crate::ComputedStyle) -> Option<String> {
         if let Value::Custom(name, _) = &self.value {
