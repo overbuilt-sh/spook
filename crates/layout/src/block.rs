@@ -421,7 +421,7 @@ impl Layout<'_> {
         };
         let mut bottom = MarginStrut::new(margin.bottom);
         // Anonymous boxes are transparent to percentages.
-        let transparent = node.node.is_none() && style.display == Display::Block;
+        let transparent = node.is_anonymous() && style.display == Display::Block;
         let height_basis = if transparent { containing_height } else { fixed_height };
         let columns = columns_of(node);
         let room = self.room.get();
