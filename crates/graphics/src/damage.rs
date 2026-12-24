@@ -5,7 +5,7 @@
 
 use crate::canvas::{Bounds, aligned, base_transform, contains, intersect, is_empty, shifted, union};
 use crate::contents::{Contents, Thing, matching};
-use crate::{DisplayItem, Scene, filter};
+use crate::{DisplayItem, Radii, Scene, filter};
 use spook_css::hash::FastMap;
 use spook_text::Glyphs;
 use std::sync::Arc;
@@ -161,10 +161,14 @@ struct Pair {
     /// Whether it did so apart from parts of pixels. Most things are drawn at
     /// whole ones, and look the same then.
     nearly: bool,
+    /// Whether there are only groups around it that let a single color stay one.
+    plain: bool,
 }
 
 struct Comparison<'a> {
     glyphs: &'a Glyphs,
+    /// The picture, in device pixels.
+    whole: Bounds,
     old: Placed<'a>,
     new: Placed<'a>,
     by: [f32; 2],
@@ -213,6 +217,16 @@ impl Comparison<'_> {
         }
         let limit = moved(old.limit, self.by);
         let is_near = |(old, new): (&f32, &f32)| old == new || (old - new).abs() < 0.02;
+        let plain = follows
+            && around.is_none_or(|around| around.plain)
+            && [old, new].iter().all(|place| is_upright(place.transform))
+            && match items[1] {
+                Some(DisplayItem::PushClip { radii, .. }) => *radii == Radii::default(),
+                Some(DisplayItem::PushOpacity(_)) => true,
+                Some(DisplayItem::PushClipPath { .. }) => false,
+                Some(item) => !is_picture(item),
+                None => true,
+            };
         let nearly = follows
             && around.is_none_or(|around| around.nearly)
             && [old, new].iter().all(|place| is_upright(place.transform))
@@ -228,7 +242,7 @@ impl Comparison<'_> {
                 _ => true,
             };
         follows &= is_moved && around.is_none_or(|around| around.follows);
-        let pair = Pair { follows, same_limit: limit.iter().zip(&new.limit).all(is_near), nearly };
+        let pair = Pair { follows, same_limit: limit.iter().zip(&new.limit).all(is_near), nearly, plain };
         self.pairs.insert(groups, pair);
         pair
     }
@@ -237,7 +251,8 @@ impl Comparison<'_> {
     fn is_same(&mut self, old: &Thing, new: &Thing) -> Option<bool> {
         let pair = self.pair([old.group, new.group]);
         if !pair.follows {
-            return Some(pair.nearly && self.is_alike(old, new));
+            let is_alike = pair.nearly && self.is_alike(old, new);
+            return Some(is_alike || pair.plain && self.is_everywhere(old, new));
         }
         if let DisplayItem::Surface { surface, .. } = self.new.item(new) {
             let pixels = |placed: &Placed| placed.scene.moment.pixels(surface).map(|it| Arc::as_ptr(&it));
@@ -262,6 +277,19 @@ impl Comparison<'_> {
         let all = grown(drawn(self.new.item(new), place.transform)?, place.reach + 2.0);
         let limits = [moved(self.old.place(old).limit, self.by), place.limit];
         Some(is_empty(all) || limits.into_iter().all(|limit| contains(limit, all)))
+    }
+
+    /// Whether something gives the whole picture a color, as what is behind a
+    /// dialog often gets. Then it does not matter that it stays while the page
+    /// scrolls.
+    fn is_everywhere(&self, old: &Thing, new: &Thing) -> bool {
+        [(&self.old, old), (&self.new, new)].into_iter().all(|(placed, thing)| {
+            let DisplayItem::Rect { rect, radii, .. } = placed.item(thing) else { return false };
+            let place = placed.place(thing);
+            // Clips are given one pixel larger, and may be moved by a part of one.
+            let shown = intersect(aligned(place.transform, *rect), grown(place.limit, -2.0));
+            *radii == Radii::default() && contains(shown, self.whole)
+        })
     }
 
     /// Whether something fills the same pixels, though it moved by a part of one.
@@ -357,6 +385,7 @@ pub fn between(
     ];
     let mut comparison = Comparison {
         glyphs,
+        whole,
         old: Placed::new(old, scale),
         new: Placed::new(new, scale),
         by,
