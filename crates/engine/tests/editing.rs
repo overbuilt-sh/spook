@@ -223,6 +223,12 @@ fn text_after_a_link_is_not_part_of_it() {
     page.click(100.0, 15.0);
     write(&mut page, "cd");
     assert_eq!(run(&mut page, "e.innerHTML"), "<b><a href=\"x\">ab</a>cd</b>");
+    // But what replaces some of it is.
+    let mut page = load("<div id=e contenteditable><a href=x style='font-weight: bold'>ab</a></div>");
+    page.click(100.0, 15.0);
+    run(&mut page, "getSelection().extend(getSelection().anchorNode, 1)");
+    write(&mut page, "cd");
+    assert_eq!(run(&mut page, "e.textContent + e.firstChild.textContent"), "acdacd");
 }
 
 #[test]
@@ -233,6 +239,12 @@ fn whole_documents_can_be_edited_in_frames() {
     page.click(100.0, 15.0);
     write(&mut page, "c");
     assert_eq!(run(&mut page, "f.contentDocument.body.innerHTML + f.contentWindow.n"), "abcc");
+    run(
+        &mut page,
+        "f.blur(); f.contentWindow.focus(); f.contentWindow.getSelection().collapse(f.contentDocument.body, 0)",
+    );
+    write(&mut page, "d");
+    assert_eq!(run(&mut page, "f.contentDocument.body.innerHTML"), "dabc");
 }
 
 #[test]
@@ -329,4 +341,101 @@ fn placeholders_are_no_text_for_the_mouse() {
         write(&mut page, "a");
         assert_eq!(run(&mut page, "i.value"), if field.contains("number") { "" } else { "a" }, "{case}");
     }
+}
+
+#[test]
+fn lines_that_are_joined_keep_their_spaces() {
+    let cases = [
+        // Only the first line of a block moves.
+        ("<p>a</p><p id=o>b<br>c</p>", "<p>ab</p><p id=\"o\">c</p>"),
+        ("<p>a</p><p id=o><b>b<br>c</b></p>", "<p>a<b>b</b></p><p id=\"o\"><b>c</b></p>"),
+        (
+            "<p>a</p><p id=o style='white-space: pre'>b\nc</p>",
+            "<p>a<span style=\"white-space: pre;\">b</span></p><p id=\"o\" style=\"white-space: pre\">c</p>",
+        ),
+        ("<p>a</p><pre id=o>b\nc</pre>", "<p>ab</p><pre id=\"o\">c</pre>"),
+        ("<p>a</p><p id=o><br></p>", "<p>a</p>"),
+    ];
+    for (before, after) in cases {
+        let mut page = load(&format!("<div id=e contenteditable>{before}</div>"));
+        run(&mut page, "getSelection().collapse(o, 0)");
+        keys(&mut page, "Backspace");
+        assert_eq!(run(&mut page, "e.innerHTML"), after, "{before}");
+    }
+}
+
+#[test]
+fn enter_splits_what_looks_like_a_block() {
+    let cases = [
+        ("<span style='display: block'>a|b</span>", "<span>a</span><span>b</span>"),
+        ("<div style='display: inline'>a|b</div>", "<div><div>a</div></div><div><div>b</div></div>"),
+        ("<p><b>a|</b>b</p>", "<p><b>a</b></p><p>b</p>"),
+        ("<p>a<b>|b</b></p>", "<p>a</p><p><b>b</b></p>"),
+        ("<p><b>a|</b></p>", "<p><b>a</b></p><p><b><br></b></p>"),
+    ];
+    let place = "for (const walk = document.createTreeWalker(e, 4); walk.nextNode();) {\
+        const text = walk.currentNode, at = text.data.indexOf('|');\
+        if (at >= 0) { text.data = text.data.replace('|', ''); getSelection().collapse(text, at); }\
+      }";
+    for (before, after) in cases {
+        let mut page = load(&format!("<div id=e contenteditable>{before}</div>"));
+        run(&mut page, place);
+        keys(&mut page, "Enter");
+        assert_eq!(run(&mut page, "e.innerHTML.replace(/ style=\"[^\"]*\"/g, '')"), after, "{before}");
+    }
+    // A new line in an inline editor needs a line break after it to show.
+    let mut page = load("<span id=e contenteditable>a|</span>b");
+    run(&mut page, place);
+    keys(&mut page, "Enter");
+    assert_eq!(run(&mut page, "e.innerHTML"), "a<br><br>");
+}
+
+#[test]
+fn a_look_that_was_switched_on_stays_in_the_next_line() {
+    let mut page = load("<div id=e contenteditable><p>a</p></div>");
+    page.click(100.0, 15.0);
+    press(&mut page, "b", COMMAND);
+    keys(&mut page, "Enter b");
+    assert_eq!(run(&mut page, "e.innerHTML"), "<p>a</p><p><b>b</b></p>");
+}
+
+#[test]
+fn markup_brings_its_own_look() {
+    let cases = [
+        ("<b>ab</b>", "<b>a</b><i>x</i><b>b</b>"),
+        ("<b class=c>ab</b>", "<b class=\"c\">a<i>x</i>b</b>"),
+        ("<b><a href=y>ab</a></b>", "<b><a href=\"y\">a<i>x</i>b</a></b>"),
+    ];
+    for (before, after) in cases {
+        let mut page = load(&format!("<div id=e contenteditable>{before}</div>"));
+        run(&mut page, "getSelection().collapse(document.createTreeWalker(e, 4).nextNode(), 1)");
+        run(&mut page, "document.execCommand('insertHTML', false, '<i>x</i>')");
+        assert_eq!(run(&mut page, "e.innerHTML"), after, "{before}");
+    }
+}
+
+#[test]
+fn a_line_that_became_empty_stays() {
+    let cases = [
+        // An editor that is all there is in its line.
+        ("a<br><span id=e contenteditable>x</span>", "<br>", "y"),
+        ("a<span id=e contenteditable>x</span>", "", "y"),
+        ("<div id=e contenteditable>a<br>x</div>", "a<br><br>", "a<br>y"),
+    ];
+    for (before, empty, after) in cases {
+        let mut page = load(before);
+        run(&mut page, "getSelection().selectAllChildren(e); getSelection().collapseToEnd()");
+        keys(&mut page, "Backspace");
+        assert_eq!(run(&mut page, "e.innerHTML"), empty, "{before}");
+        write(&mut page, "y");
+        assert_eq!(run(&mut page, "e.innerHTML"), after, "{before}");
+    }
+}
+
+#[test]
+fn a_selected_control_goes_as_a_whole() {
+    let mut page = load("<div id=e contenteditable>a<select><option>b</select>c</div>");
+    run(&mut page, "getSelection().setBaseAndExtent(e, 1, e, 2)");
+    keys(&mut page, "Delete");
+    assert_eq!(run(&mut page, "e.innerHTML"), "ac");
 }
