@@ -2,6 +2,21 @@ use super::*;
 use spook_webgl::{Buffer, Component, Index, Layout, Primitive, Target};
 
 struct Object(Buffer);
+// GLintptr and GLsizeiptr are Web IDL signed long long.
+fn offset(cx: &mut Cx, index: usize) -> JsResult<f64> {
+    let n = cx.vm.to_number(cx.arg(index))?;
+    if !n.is_finite() {
+        return Ok(0.);
+    }
+    let n = n.trunc() % 18446744073709551616.;
+    Ok(if n >= 9223372036854775808. {
+        n - 18446744073709551616.
+    } else if n < -9223372036854775808. {
+        n + 18446744073709551616.
+    } else {
+        n
+    })
+}
 impl State for Object {}
 fn done(gl: &Gl, result: Result<(), Error>) -> JsResult {
     if let Err(e) = result {
@@ -67,7 +82,7 @@ pub(super) fn data(cx: &mut Cx) -> JsResult {
         if cx.arg(1).is_nullish() {
             return gl.error(Error::InvalidValue);
         }
-        let len = cx.double(1)?;
+        let len = offset(cx, 1)?;
         if len < 0. {
             return gl.error(Error::InvalidValue);
         }
@@ -80,7 +95,7 @@ pub(super) fn sub_data(cx: &mut Cx) -> JsResult {
     let Some(target) = target(cx)? else {
         return gl.error(Error::InvalidEnum);
     };
-    let offset = cx.double(1)?;
+    let offset = offset(cx, 1)?;
     if offset < 0. {
         return gl.error(Error::InvalidValue);
     }
@@ -114,7 +129,7 @@ pub(super) fn pointer(cx: &mut Cx) -> JsResult {
     };
     let normalized = cx.bool(3);
     let stride = cx.long(4)? as usize;
-    let offset = cx.double(5)?;
+    let offset = offset(cx, 5)?;
     if offset < 0. {
         return gl.error(Error::InvalidValue);
     }
@@ -134,7 +149,7 @@ pub(super) fn draw(cx: &mut Cx, indexed: bool) -> JsResult {
     };
     let a = cx.long(1)?;
     let b = cx.long(2)?;
-    let offset = if indexed { cx.double(3)? } else { 0. };
+    let offset = if indexed { offset(cx, 3)? } else { 0. };
     if a < 0 || !indexed && b < 0 || offset < 0. {
         return gl.error(Error::InvalidValue);
     }

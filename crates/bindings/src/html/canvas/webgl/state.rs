@@ -25,8 +25,8 @@ pub(super) fn parameter(cx: &mut Cx) -> JsResult {
         3413 => (u32::from(a.alpha) * 8).into(),
         3414 => (u32::from(a.depth) * 16).into(),
         3415 => (u32::from(a.stencil) * 8).into(),
-        2968 | 36005 => u32::from(st[usize::from(key == 36005)].write_mask).into(),
-        2963 | 36004 => u32::from(st[usize::from(key == 36004)].read_mask).into(),
+        2968 | 36005 => st[usize::from(key == 36005)].write_mask.into(),
+        2963 | 36004 => st[usize::from(key == 36004)].read_mask.into(),
         2967 | 36003 => u32::from(st[usize::from(key == 36003)].reference).into(),
         2961 => u32::from(gl.gl.borrow().state.clear_stencil).into(),
         2884 | 3042 | 2929 | 2960 | 3089 => capability(&gl, key, None).unwrap().into(),
@@ -128,14 +128,14 @@ pub(super) fn stencil(cx: &mut Cx, kind: u8, separate: bool) -> JsResult {
     let mut st = gl.gl.borrow().state.stencil;
     for s in &mut st[range] {
         match kind {
-            0 => s.write_mask = a as u8,
+            0 => s.write_mask = a,
             1 => {
                 let Some(f) = compare(a) else {
                     return gl.error(Error::InvalidEnum);
                 };
                 s.compare = f;
                 s.reference = (b as i32).clamp(0, 255) as u8;
-                s.read_mask = c as u8;
+                s.read_mask = c;
             }
             _ => {
                 let [Some(fail), Some(depth_fail), Some(pass)] = [a, b, c].map(operation) else {
