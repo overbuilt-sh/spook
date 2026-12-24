@@ -20,6 +20,7 @@ enum Feature {
     Landscape(bool),
     Dark(bool),
     LessMotion(bool),
+    MoreContrast(bool),
 }
 
 /// A media type.
@@ -77,12 +78,13 @@ impl MediaQuery {
 
 impl Feature {
     fn matches(&self, viewport: Viewport) -> bool {
-        let Viewport { width, height, dark, paper, less_motion } = viewport;
+        let Viewport { width, height, dark, paper, needs } = viewport;
         let [width, height] = paper.unwrap_or([width, height]);
         match self {
             Self::Fixed(value) => *value,
             Self::Dark(wanted) => dark == *wanted,
-            Self::LessMotion(wanted) => less_motion == *wanted,
+            Self::LessMotion(wanted) => needs.less_motion == *wanted,
+            Self::MoreContrast(wanted) => needs.more_contrast == *wanted,
             Self::Landscape(landscape) => (width > height) == *landscape,
             Self::Range(quantity, limits) => {
                 let actual = match quantity {
@@ -161,6 +163,9 @@ fn bare(name: &str) -> Option<Feature> {
     if name == "prefers-reduced-motion" {
         return Some(Feature::LessMotion(true));
     }
+    if name == "prefers-contrast" {
+        return Some(Feature::MoreContrast(true));
+    }
     let present = match name {
         "width"
         | "height"
@@ -180,7 +185,6 @@ fn bare(name: &str) -> Option<Feature> {
         "monochrome"
         | "grid"
         | "color-index"
-        | "prefers-contrast"
         | "forced-colors"
         | "inverted-colors"
         | "prefers-reduced-transparency" => false,
@@ -217,7 +221,12 @@ fn plain(name: &str, mut value: Cursor) -> Option<Feature> {
             return Some(Feature::LessMotion(word == "reduce"));
         }
         "prefers-reduced-motion" => false,
-        "prefers-contrast" | "prefers-reduced-transparency" => word == "no-preference",
+        // Systems have nothing for the others, which are "less" and "custom".
+        "prefers-contrast" if matches!(word, "more" | "no-preference") => {
+            return Some(Feature::MoreContrast(word == "more"));
+        }
+        "prefers-contrast" => false,
+        "prefers-reduced-transparency" => word == "no-preference",
         "hover" | "any-hover" => word == "hover",
         "pointer" | "any-pointer" => word == "fine",
         "scripting" => word == "enabled",

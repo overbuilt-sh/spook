@@ -23,8 +23,8 @@ use crate::ui::{
     Html, Panel, Screen, Theme, downloads, escape, find, header, icon, icons, screens, strip, suggestions,
 };
 use spook_engine::{
-    Clip, Download, FileRequest, Key, Modifiers, MouseCursor, NoticeOrder, Noticed, Page, Seeker, Url, Visit,
-    source_of,
+    Clip, Download, FileRequest, Key, Modifiers, MouseCursor, Needs, NoticeOrder, Noticed, Page, Seeker, Url,
+    Visit, source_of,
 };
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -401,7 +401,7 @@ pub struct Browser {
     /// Something that is said for a moment, and until when.
     notice: Option<(String, Instant)>,
     /// Whether the user asked for less movement.
-    reduces_motion: bool,
+    needs: Needs,
     is_stale: bool,
     /// Its tabs were put aside, and are not closed.
     pub is_resting: bool,
@@ -456,7 +456,7 @@ impl Browser {
             closing: None,
             asked: None,
             notice: None,
-            reduces_motion: false,
+            needs: Needs::default(),
             is_stale: true,
             is_resting: false,
             seekers: Vec::new(),
@@ -1492,7 +1492,7 @@ impl Browser {
         if self.shows_page() && self.tabs.active().is_loading() {
             return Some(Duration::from_millis(16));
         }
-        let turning = !self.reduces_motion && self.tabs.iter().any(Tab::is_loading);
+        let turning = !self.needs.less_motion && self.tabs.iter().any(Tab::is_loading);
         let notice = self.notice.as_ref().map(|(_, end)| end.saturating_duration_since(Instant::now()));
         let left = |time: Instant| time.saturating_duration_since(Instant::now());
         let progress = self.shared.downloads.borrow().seen(self.whose()).any(|item| item.is_running());
@@ -1721,7 +1721,7 @@ impl Browser {
             let active = shown.or_else(|| self.tabs.position(self.tabs.active().id)).unwrap_or(0);
             self.scroll = places.reveal(active, self.scroll);
         }
-        let turning = self.tabs.iter().filter(|_| !self.reduces_motion);
+        let turning = self.tabs.iter().filter(|_| !self.needs.less_motion);
         let loading = turning.filter_map(|tab| tab.loading_since).min();
         let space = self.space.look.borrow();
         let look = strip::Look {

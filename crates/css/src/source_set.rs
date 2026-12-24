@@ -194,8 +194,7 @@ fn last_value(tokens: &[Token]) -> usize {
 mod tests {
     use super::*;
 
-    const VIEW: Viewport =
-        Viewport { width: 800.0, height: 600.0, dark: false, paper: None, less_motion: false };
+    const VIEW: Viewport = Viewport::screen(800.0, 600.0);
 
     fn choose(set: &str, sizes: &str, ratio: f64) -> String {
         let choice = choose_source(set, sizes, Some("src"), VIEW, ratio);

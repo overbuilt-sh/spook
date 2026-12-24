@@ -1,4 +1,4 @@
-use spook_engine::{Key, Modifiers, MouseCursor, Page, Url, parse_address};
+use spook_engine::{Key, Modifiers, MouseCursor, Needs, Page, Url, parse_address};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::time::Duration;
@@ -1181,7 +1181,7 @@ fn smooth_scrolling_takes_a_moment() {
     assert_eq!(places(&mut page), [300.0]);
     assert!(page.evaluate("scrollTo({ behavior: 'fast' })").is_err());
     let mut page = load();
-    page.set_less_motion(true);
+    page.set_needs(Needs { less_motion: true, ..Needs::default() });
     let script = "scrollTo(0, 700); [scrollY, matchMedia('(prefers-reduced-motion)').matches].join()";
     assert_eq!(page.evaluate(script).unwrap(), "700,true");
     page.load_html("<iframe id=f srcdoc=\"<body style='height: 900px'>\"></iframe>", None);

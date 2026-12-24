@@ -181,7 +181,7 @@ impl App {
         let mut browser = Browser::new(self.shared.clone(), space, is_private);
         window.set_theme(chosen_theme(&self.shared));
         browser.set_system_theme(theme(window.theme()));
-        browser.set_reduces_motion(platform::reduces_motion());
+        browser.set_needs(platform::needs());
         match saved {
             Some(SavedWindow { tabs, active, .. }) => {
                 let ids: Vec<_> = tabs.into_iter().map(|tab| browser.restore(tab, None)).collect();
@@ -771,6 +771,12 @@ impl ApplicationHandler<Wake> for App {
                     self.act(index, event_loop);
                 }
             }
+            Wake::Request(Request::Needs) => {
+                for window in &mut self.windows {
+                    window.browser.set_needs(platform::needs());
+                    window.browser.go_on();
+                }
+            }
             Wake::Request(request) => {
                 let Some(front) = self.front() else { return };
                 let Window { browser, window, .. } = &mut self.windows[front];
@@ -778,7 +784,7 @@ impl ApplicationHandler<Wake> for App {
                     Request::Run(command) => browser.run(command),
                     Request::Key(key) => browser.key_pressed(&key, None),
                     // These were taken above.
-                    Request::Noticed(..) => {}
+                    Request::Noticed(..) | Request::Needs => {}
                     Request::Open(_) => {
                         window.focus_window();
                         browser.run(Command::NewWindow { is_private: false });
@@ -871,7 +877,7 @@ impl ApplicationHandler<Wake> for App {
                 window.is_focused = is_focused;
                 if is_focused {
                     // Nothing tells when this changes, but that happens elsewhere.
-                    browser.set_reduces_motion(platform::reduces_motion());
+                    browser.set_needs(platform::needs());
                 } else {
                     browser.lost_focus();
                 }

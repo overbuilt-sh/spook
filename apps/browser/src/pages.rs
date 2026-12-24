@@ -18,8 +18,8 @@ use spook_engine::accessibility::{Id, Spot, Update};
 use spook_engine::media::Mixer;
 use spook_engine::{
     ChoiceRequest, ChosenFile, Clip, Context, Dialog, Download, Failure, FileRequest, Finding, Key,
-    Modifiers, MouseCursor, NodeId, NoticeOrder, Noticed, Page, Permission, Permit, Permits, Picture, Region,
-    Seeker, SignIn, SiteData, TellPermit, Url, Visit, Wish,
+    Modifiers, MouseCursor, Needs, NodeId, NoticeOrder, Noticed, Page, Permission, Permit, Permits, Picture,
+    Region, Seeker, SignIn, SiteData, TellPermit, Url, Visit, Wish,
 };
 use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -124,7 +124,7 @@ pub enum Order {
     Noticed(TabId, u64, Noticed),
     /// Whether the user prefers dark pages.
     PrefersDark(bool),
-    LessMotion(bool),
+    Needs(Needs),
     /// Whether something wants to hear [`News::Accessible`].
     Listen(bool),
     /// Does something for the user with an element.
@@ -205,7 +205,7 @@ impl Order {
                 | Self::Zooms(..)
                 | Self::Permits(..)
                 | Self::PrefersDark(_)
-                | Self::LessMotion(_)
+                | Self::Needs(_)
                 | Self::Listen(_)
                 | Self::Taken(_)
                 | Self::Broke(_)
@@ -800,11 +800,11 @@ impl Host {
                     self.with(tab, |tab| tab.page.set_prefers_dark(dark));
                 }
             }
-            Order::LessMotion(less) => {
-                self.unseen().for_each(|page| page.set_less_motion(less));
+            Order::Needs(needs) => {
+                self.unseen().for_each(|page| page.set_needs(needs));
                 let tabs: Vec<TabId> = self.tabs.keys().copied().collect();
                 for tab in tabs {
-                    self.with(tab, |tab| tab.page.set_less_motion(less));
+                    self.with(tab, |tab| tab.page.set_needs(needs));
                 }
             }
             Order::Listen(is_heard) => {
