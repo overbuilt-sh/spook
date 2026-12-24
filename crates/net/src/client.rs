@@ -1,6 +1,6 @@
 //! Loading things: at once, or piece by piece while something else happens.
 
-use crate::cache::{Cache, Entry, Key as CacheKey};
+use crate::cache::{Cache, Entry, Key as CacheKey, Turn};
 use crate::control::Pieces;
 use crate::transport::{Body, Group, Key, Transport, runtime};
 use crate::{
@@ -75,11 +75,19 @@ pub(crate) struct Keeping {
     entry: Entry,
     body: Vec<u8>,
     arrived: Arc<AtomicUsize>,
+    /// Lets others go on once this is stored, or was given up.
+    _turn: Option<Turn>,
 }
 
 impl Keeping {
-    pub fn new(cache: Arc<Cache>, key: CacheKey, entry: Entry, arrived: Arc<AtomicUsize>) -> Self {
-        Self { cache, key, entry, body: Vec::new(), arrived }
+    pub fn new(
+        cache: Arc<Cache>,
+        key: CacheKey,
+        entry: Entry,
+        arrived: Arc<AtomicUsize>,
+        turn: Option<Turn>,
+    ) -> Self {
+        Self { cache, key, entry, body: Vec::new(), arrived, _turn: turn }
     }
 
     fn finish(self) {

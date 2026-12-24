@@ -130,6 +130,8 @@ pub struct Request {
     pub integrity: String,
     /// Whether the markup asks for this, and not a script.
     pub is_from_parser: bool,
+    /// Whether this is a script that nothing on the page waits for.
+    pub can_wait: bool,
     /// Whether this is one of several pictures that an element could show.
     pub is_from_set: bool,
     /// Who asks, for reports about it.
@@ -179,6 +181,7 @@ impl Request {
             nonce: String::new(),
             integrity: String::new(),
             is_from_parser: false,
+            can_wait: false,
             is_from_set: false,
             cause: Cause::default(),
             is_by_user: false,

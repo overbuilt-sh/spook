@@ -1,10 +1,11 @@
 //! What is used again, and by whom.
 
-use spook_net::policies::{Policies, Space};
+use spook_net::policies::{Destination, Policies, Space};
 use spook_net::{CacheMode, Client, Cookies, Credentials, Mode, Place, Request, Response, Url};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -134,6 +135,31 @@ fn answers_depend_on_headers_they_name() {
     let german = Request { headers: vec![("Accept-Language".into(), "de".into())], ..request.clone() };
     assert_eq!((body(&client, &request), body(&client, &german)), ("1".into(), "2".into()));
     assert_eq!(body(&client, &german), "2");
+}
+
+#[test]
+fn what_is_on_its_way_is_not_asked_for_again() {
+    let ask = |headers, destination| {
+        let (url, seen) = serve(headers);
+        let client = Client::default();
+        let (sender, answers) = channel();
+        let loading: Vec<_> = (0..4)
+            .map(|_| {
+                let sender = sender.clone();
+                let request = Request { destination, ..Request::get(url.clone(), page("a")) };
+                client.load(request, move |answer| sender.send(answer.unwrap().body).unwrap())
+            })
+            .collect();
+        for _ in &loading {
+            answers.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        seen.lock().unwrap().len()
+    };
+    assert_eq!(ask("Cache-Control: max-age=60\r\n", Destination::Style), 1);
+    // What may not be kept is for one of them only.
+    assert_eq!(ask("Cache-Control: no-store\r\n", Destination::Style), 4);
+    // Scripts may mean to ask several times.
+    assert_eq!(ask("Cache-Control: no-store\r\n", Destination::Empty), 4);
 }
 
 #[test]

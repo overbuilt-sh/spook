@@ -21,10 +21,13 @@ use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
+use tokio::sync::watch;
 
 /// How much is kept in memory.
 const LIMIT: usize = 64 << 20;
+/// How long a request waits for the answer to another one like it.
+const PATIENCE: Duration = Duration::from_secs(20);
 /// The largest answer that is kept there.
 const MAX_BODY: usize = LIMIT / 4;
 
@@ -212,21 +215,58 @@ struct Memory {
     clears: u64,
 }
 
+type Coming = Arc<Mutex<HashMap<Key, watch::Receiver<()>>>>;
+
+/// While someone has this, others wait for the answer to the same request.
+pub struct Turn {
+    key: Key,
+    coming: Coming,
+    /// Dropping it wakes them.
+    _sender: watch::Sender<()>,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.coming.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.key);
+    }
+}
+
 /// Answers in memory, and on disk if there is a place for them.
 #[derive(Default)]
 pub struct Cache {
     memory: Mutex<Memory>,
+    /// What others will soon have put in here.
+    coming: Coming,
     disk: Option<Arc<Disk>>,
 }
 
 impl Cache {
     /// One that also uses a directory, which others only read.
     pub fn open(directory: &Path, may_write: bool) -> io::Result<Self> {
-        Ok(Self { memory: Mutex::default(), disk: Some(Arc::new(Disk::open(directory, may_write)?)) })
+        Ok(Self { disk: Some(Arc::new(Disk::open(directory, may_write)?)), ..Self::default() })
     }
 
     fn lock(&self) -> MutexGuard<'_, Memory> {
         self.memory.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Announces a request, or waits until another one like it was answered.
+    /// Its answer is in here then, if it may be kept.
+    pub async fn take_turn(&self, key: &Key) -> Option<Turn> {
+        let mut answered = {
+            let mut coming = self.coming.lock().unwrap_or_else(PoisonError::into_inner);
+            match coming.get(key) {
+                Some(answered) => answered.clone(),
+                None => {
+                    let (sender, answered) = watch::channel(());
+                    coming.insert(key.clone(), answered);
+                    return Some(Turn { key: key.clone(), coming: self.coming.clone(), _sender: sender });
+                }
+            }
+        };
+        // This fails once the other one is done.
+        let _ = tokio::time::timeout(PATIENCE, answered.changed()).await;
+        None
     }
 
     /// The last answer to such a request, however old.

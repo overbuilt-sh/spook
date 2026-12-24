@@ -16,9 +16,9 @@ use std::future::poll_fn;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
@@ -30,6 +30,9 @@ use tokio_rustls::client::TlsStream;
 /// <https://www.rfc-editor.org/rfc/rfc8305#section-5>
 const HEAD_START: Duration = Duration::from_millis(250);
 const PATIENCE: Duration = Duration::from_secs(30);
+/// How long all addresses of a server may stay silent while others answer. By
+/// then, each was asked several times.
+const SILENCE: Duration = Duration::from_secs(10);
 /// How long a connection may be silent before the other side is asked whether it
 /// is still there.
 const PROBE: Duration = Duration::from_secs(45);
@@ -165,7 +168,8 @@ pub async fn dial(
     addresses: &[SocketAddr],
     encryption: Arc<ClientConfig>,
 ) -> Result<(Wire, IpAddr), Error> {
-    let stream = race(addresses).await.map_err(network).inspect_err(|_| names.forget(key))?;
+    let stream =
+        race(addresses, TcpStream::connect).await.map_err(network).inspect_err(|_| names.forget(key))?;
     let address = stream.peer_addr().map_err(network)?.ip();
     names.prefer(key, address);
     let _ = stream.set_nodelay(true);
@@ -182,21 +186,38 @@ pub async fn dial(
 
 /// Connects to whichever address answers first:
 /// <https://www.rfc-editor.org/rfc/rfc8305>
-async fn race(addresses: &[SocketAddr]) -> std::io::Result<TcpStream> {
+///
+/// The best one gets a second chance in the end, as the first packet may be
+/// lost, which systems notice only after a second.
+async fn race<C: Send + 'static, F: Future<Output = std::io::Result<C>> + Send + 'static>(
+    addresses: &[SocketAddr],
+    connect: impl Fn(SocketAddr) -> F,
+) -> std::io::Result<C> {
+    /// When any server last answered.
+    static HEARD: Mutex<Option<Instant>> = Mutex::new(None);
+    let heard = || HEARD.lock().unwrap_or_else(PoisonError::into_inner);
+    let start = Instant::now();
     let mut attempts = JoinSet::new();
-    let mut left = addresses.iter().copied();
+    let (mut left, mut second_chance) = (addresses.iter().copied(), addresses.first().copied());
     let mut failure = std::io::Error::from(std::io::ErrorKind::AddrNotAvailable);
     loop {
-        let next = left.next();
+        let next = left.next().or_else(|| second_chance.take_if(|_| !attempts.is_empty()));
         if let Some(address) = next {
-            attempts.spawn(TcpStream::connect(address));
+            attempts.spawn(connect(address));
         }
-        let head_start = if next.is_some() { HEAD_START } else { PATIENCE };
+        let head_start = if next.is_some() { HEAD_START } else { SILENCE };
         match timeout(head_start, attempts.join_next()).await {
-            Ok(Some(Ok(Ok(stream)))) => return Ok(stream),
+            Ok(Some(Ok(Ok(stream)))) => {
+                *heard() = Some(Instant::now());
+                return Ok(stream);
+            }
             Ok(Some(Ok(Err(error)))) => failure = error,
             Ok(Some(Err(error))) => failure = std::io::Error::other(error),
             Ok(None) if next.is_none() => return Err(failure),
+            // Without any, it is the network that is gone, perhaps not for long.
+            Err(_) if next.is_none() && heard().is_some_and(|heard| heard > start) => {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
             Ok(None) | Err(_) => {}
         }
     }
@@ -274,5 +295,35 @@ impl AsyncWrite for Wire {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         either!(self, stream => Pin::new(stream).poll_shutdown(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_lost_packet_costs_little() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let addresses = [SocketAddr::from(([192, 0, 2, 1], 443))];
+        let asked = Arc::new(AtomicUsize::new(0));
+        let connect = |answered: usize| {
+            let asked = asked.clone();
+            move |_| {
+                let count = asked.fetch_add(1, Ordering::SeqCst);
+                async move { if count == answered { Ok(count) } else { std::future::pending().await } }
+            }
+        };
+        let start = Instant::now();
+        assert_eq!(runtime.block_on(race(&addresses, connect(1))).unwrap(), 1);
+        assert!(start.elapsed() < HEAD_START * 3);
+        // Who refuses is not asked again.
+        let refuse = |_| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            async { Err::<(), _>(std::io::ErrorKind::ConnectionRefused.into()) }
+        };
+        assert!(runtime.block_on(race(&addresses, refuse)).is_err());
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
     }
 }

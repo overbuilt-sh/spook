@@ -197,6 +197,7 @@ impl Lookahead {
         if element.attr("async").is_some() && request.priority == Priority::Auto {
             request.priority = Priority::Low;
         }
+        request.can_wait = is_module || element.attr("defer").is_some();
         self.start(request);
     }
 

@@ -369,6 +369,16 @@ async fn send(
     let key = partition.clone().map(|partition| cache::Key::new(partition, with_credentials, url));
     let wants_news = cache::wants_news(&headers);
     let mode = cache_mode(request, &mut headers);
+    // Pages often use the same file several times at once. What scripts ask for
+    // is rarely kept, so waiting would only make that slower.
+    let is_file_of_page = matches!(
+        request.destination,
+        Destination::Style | Destination::Script | Destination::Font | Destination::Image
+    );
+    let turn = match key.as_ref().filter(|_| is_file_of_page && is_get && mode == CacheMode::Default) {
+        Some(key) => client.cache.take_turn(key).await,
+        None => None,
+    };
     let mut known = None;
     if let Some(key) = key.as_ref().filter(|_| reads(mode) && request.method == "GET") {
         known = client.cache.find(key, &headers).await;
@@ -505,6 +515,7 @@ async fn send(
                     key,
                     entry,
                     answer.body.arrived.clone(),
+                    turn,
                 )));
             } else if response.status < 500 {
                 client.cache.remove(key);
@@ -521,7 +532,12 @@ fn urgency(request: &Request) -> u8 {
         // Nothing shows without these.
         Destination::Document | Destination::Frame | Destination::Iframe | Destination::Style => 1,
         _ if request.mode == Mode::Navigate => 1,
-        Destination::Script | Destination::Font | Destination::Json => 2,
+        // Text does not show without its font, which is known late.
+        Destination::Font => 1,
+        Destination::Script if request.can_wait => 3,
+        Destination::Script | Destination::Json => 2,
+        // What scripts ask for themselves.
+        Destination::Empty => 2,
         Destination::Image | Destination::Track => 4,
         Destination::Audio | Destination::Video => 5,
         Destination::Report => 6,
