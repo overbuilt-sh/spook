@@ -57,11 +57,9 @@ impl Context {
         let mut fragment = program.machine(Stage::Fragment);
         let mut fuel = 128_000_000usize;
         let (width, height) = self.size();
+        let mut polygon = crate::clip::Polygon::default();
         for i in 0..mode.count(count) {
-            let mut points = [[0.; 2]; 3];
-            let mut inv = [0.; 3];
-            let mut depth = [0.; 3];
-            let mut values = [[0.; 32]; 3];
+            let mut triangle = [crate::clip::Vertex::ZERO; 3];
             let mut indices = mode.vertices(i);
             if let Some(kind) = index {
                 let b = self.elements(kind, first, count)?;
@@ -69,7 +67,7 @@ impl Context {
             } else {
                 indices = indices.map(|j| first + j);
             }
-            for (j, point) in points.iter_mut().enumerate() {
+            for (j, v) in triangle.iter_mut().enumerate() {
                 for (slot, (_, regs)) in program.attributes.iter().enumerate() {
                     let values = self.fetch(slot, indices[j]);
                     for (&reg, x) in regs.iter().zip(values) {
@@ -77,84 +75,101 @@ impl Context {
                     }
                 }
                 vertex.run(&mut fuel)?;
-                let clip = vertex.output(0);
-                let [x, y, z, w] = clip.map(f64::from);
-                if !clip.iter().all(|n| n.is_finite()) || w <= 0. || z.abs() > w {
-                    return Err(Error::InvalidOperation);
-                }
-                *point = [
-                    viewport.x as f64 + (x / w + 1.) * 0.5 * viewport.width as f64,
-                    viewport.y as f64 + (y / w + 1.) * 0.5 * viewport.height as f64,
-                ];
-                inv[j] = 1. / w;
-                depth[j] = near + (far - near) * (z / w + 1.) * 0.5;
+                v.position = vertex.output(0).map(f64::from);
                 for (k, &(r, _)) in program.varyings.iter().enumerate() {
-                    values[j][k] = vertex.get(r)[0] as f64;
+                    v.values[k] = vertex.get(r)[0] as f64;
                 }
             }
-            let [a, mut b, mut c] = points;
-            let area = edge(a, b, c);
-            let front = (area > 0.) != self.state.clockwise;
-            let face = if front { super::Face::Front } else { super::Face::Back };
-            if self.state.cull && (self.state.cull_face == face || self.state.cull_face == super::Face::Both)
-            {
-                continue;
-            }
-            if area == 0. {
-                continue;
-            }
-            if area < 0. {
-                std::mem::swap(&mut b, &mut c);
-                inv.swap(1, 2);
-                depth.swap(1, 2);
-                values.swap(1, 2);
-            }
-            let bounds = |axis: usize, limit: usize| {
-                let lo = a[axis].min(b[axis]).min(c[axis]).floor() as usize;
-                let hi = a[axis].max(b[axis]).max(c[axis]).ceil() as usize;
-                lo.min(limit)..hi.min(limit)
-            };
-            let xs = bounds(0, width);
-            let ys = bounds(1, height);
-            remaining = remaining.checked_sub(xs.len() * ys.len()).ok_or(Error::OutOfMemory)?;
-            let edges = [(a, b), (b, c), (c, a)];
-            for y in ys {
-                for x in xs.clone().step_by(4) {
-                    let mut mask = [false; 4];
-                    let mut weights = [[0.; 3]; 4];
-                    let mut coords = [[0.; 4]; 4];
-                    for lane in 0..4 {
-                        let p = [(x + lane) as f64 + 0.5, y as f64 + 0.5];
-                        mask[lane] = x + lane < xs.end
-                            && edges.iter().all(|&(u, v)| {
-                                let e = edge(u, v, p);
-                                e > 0. || (e == 0. && (u[1] > v[1] || (u[1] == v[1] && u[0] < v[0])))
-                            });
-                        let bary = [edge(b, c, p), edge(c, a, p), edge(a, b, p)].map(|e| e / area.abs());
-                        let z = bary[0] * depth[0] + bary[1] * depth[1] + bary[2] * depth[2];
-                        let q = std::array::from_fn::<_, 3, _>(|i| bary[i] * inv[i]);
-                        let sum = q.iter().sum::<f64>();
-                        coords[lane] = [p[0], p[1], z, sum].map(|f| f as f32);
-                        weights[lane] = q.map(|w| w / sum);
-                    }
-                    if !mask.contains(&true) {
-                        continue;
-                    }
-                    for (k, &(_, r)) in program.varyings.iter().enumerate() {
-                        fragment.set(
-                            r,
-                            weights.map(|[u, v, w]| {
-                                (u * values[0][k] + v * values[1][k] + w * values[2][k]) as f32
-                            }),
-                        );
-                    }
-                    fragment.coordinates(coords, front);
-                    fragment.run(&mut fuel)?;
-                    for (lane, covered) in mask.into_iter().enumerate() {
-                        if !covered || fragment.discarded(lane) {
+            let vertices = polygon.clip(&triangle);
+            for end in 2..vertices.len() {
+                let mut points = [[0.; 2]; 3];
+                let mut inv = [0.; 3];
+                let mut depth = [0.; 3];
+                let mut values = [[0.; 32]; 3];
+                for (j, point) in points.iter_mut().enumerate() {
+                    let v = &vertices[[0, end - 1, end][j]];
+                    let [x, y, z, w] = v.position;
+                    *point = [
+                        viewport.x as f64 + (x / w + 1.) * 0.5 * viewport.width as f64,
+                        viewport.y as f64 + (y / w + 1.) * 0.5 * viewport.height as f64,
+                    ];
+                    inv[j] = 1. / w;
+                    depth[j] = near + (far - near) * (z / w + 1.) * 0.5;
+                    values[j] = v.values;
+                }
+                let [a, mut b, mut c] = points;
+                let area = edge(a, b, c);
+                let front = (area > 0.) != self.state.clockwise;
+                let face = if front { super::Face::Front } else { super::Face::Back };
+                if self.state.cull
+                    && (self.state.cull_face == face || self.state.cull_face == super::Face::Both)
+                {
+                    continue;
+                }
+                if area == 0. {
+                    continue;
+                }
+                if area < 0. {
+                    std::mem::swap(&mut b, &mut c);
+                    inv.swap(1, 2);
+                    depth.swap(1, 2);
+                    values.swap(1, 2);
+                }
+                let bounds = |axis: usize, limit: usize| {
+                    let lo = a[axis].min(b[axis]).min(c[axis]).floor() as usize;
+                    let hi = a[axis].max(b[axis]).max(c[axis]).ceil() as usize;
+                    lo.min(limit)..hi.min(limit)
+                };
+                let xs = bounds(0, width);
+                let ys = bounds(1, height);
+                remaining = remaining.checked_sub(xs.len() * ys.len()).ok_or(Error::OutOfMemory)?;
+                let edges = [(a, b), (b, c), (c, a)];
+                for y in (ys.start & !1..ys.end).step_by(2) {
+                    for x in (xs.start & !1..xs.end).step_by(2) {
+                        let mut mask = [false; 4];
+                        let mut weights = [[0.; 3]; 4];
+                        let mut coords = [[0.; 4]; 4];
+                        for lane in 0..4 {
+                            let (px, py) = (x + lane % 2, y + lane / 2);
+                            let p = [px as f64 + 0.5, py as f64 + 0.5];
+                            mask[lane] = xs.contains(&px)
+                                && ys.contains(&py)
+                                && edges.iter().all(|&(u, v)| {
+                                    let e = edge(u, v, p);
+                                    e > 0. || (e == 0. && (u[1] > v[1] || (u[1] == v[1] && u[0] < v[0])))
+                                });
+                            let bary = [edge(b, c, p), edge(c, a, p), edge(a, b, p)].map(|e| e / area.abs());
+                            let z = bary[0] * depth[0] + bary[1] * depth[1] + bary[2] * depth[2];
+                            let q = std::array::from_fn::<_, 3, _>(|i| bary[i] * inv[i]);
+                            let sum = q.iter().sum::<f64>();
+                            coords[lane] = [p[0], p[1], z, sum].map(|f| f as f32);
+                            weights[lane] = q.map(|w| w / sum);
+                        }
+                        if !mask.contains(&true) {
                             continue;
                         }
-                        self.fragment(x + lane, y, front, coords[lane][2], fragment.output(lane));
+                        for (k, &(_, r)) in program.varyings.iter().enumerate() {
+                            fragment.set(
+                                r,
+                                weights.map(|[u, v, w]| {
+                                    (u * values[0][k] + v * values[1][k] + w * values[2][k]) as f32
+                                }),
+                            );
+                        }
+                        fragment.coordinates(coords, front);
+                        fragment.run(&mut fuel)?;
+                        for (lane, covered) in mask.into_iter().enumerate() {
+                            if !covered || fragment.discarded(lane) {
+                                continue;
+                            }
+                            self.fragment(
+                                x + lane % 2,
+                                y + lane / 2,
+                                front,
+                                coords[lane][2],
+                                fragment.output(lane),
+                            );
+                        }
                     }
                 }
             }
