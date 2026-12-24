@@ -30,6 +30,7 @@ pub mod page;
 pub mod path;
 pub mod position_try;
 mod property;
+pub mod registered;
 pub mod scheme;
 pub mod scroll;
 pub mod shape;

@@ -1,8 +1,9 @@
 //! Finds the containers that `@container` and units such as `cqw` ask about:
 //! <https://drafts.csswg.org/css-conditional-5/#container-queries>
 
-use super::custom::{has_references, substitute};
+use super::custom::Known;
 use super::engine::Context;
+use super::functions::{Facts, has_references, substitute};
 use super::styles::StyleMap;
 use super::{ComputedStyle, FontUnits};
 use crate::hash::{FastMap, FastSet};
@@ -195,8 +196,9 @@ impl Container for Found<'_> {
                 let replaced;
                 let mut value = value;
                 if has_references(value) {
-                    let known = substitute(value, &mut |name| self.style.custom.get(name).cloned());
-                    let Some(known) = known else { return own.is_none() };
+                    let facts = Facts { viewport: Some(self.lookup.context.viewport), ..Facts::default() };
+                    let mut known = Known { custom: &self.style.custom, parent: None, facts };
+                    let Some((known, _)) = substitute(value, &mut known) else { return own.is_none() };
                     replaced = known;
                     value = trimmed(&replaced);
                 }
