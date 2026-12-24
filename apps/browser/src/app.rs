@@ -96,6 +96,8 @@ struct Window {
     /// Where it was before it filled the screen.
     place: Place,
     is_focused: bool,
+    /// The requesting tab and whether the window was already fullscreen.
+    page_fullscreen: Option<(TabId, bool)>,
     /// The input method has no text any more, unless its final text comes next.
     gives_up: bool,
     /// What screen readers know of it.
@@ -207,6 +209,7 @@ impl App {
             next_frame: None,
             place: Place::default(),
             is_focused: true,
+            page_fullscreen: None,
             gives_up: false,
             told: None,
         };
@@ -702,6 +705,26 @@ impl Window {
 
     /// Has the system show what is not part of the picture.
     fn refresh(&mut self) {
+        let tab = self.browser.tabs.active();
+        let requested = (self.is_focused && self.browser.shows_page() && tab.state.fullscreen)
+            .then_some(tab.id);
+        if self.page_fullscreen.map(|(id, _)| id) != requested {
+            if let Some((old, was_full)) = self.page_fullscreen.take() {
+                self.browser.send(Order::ExitFullscreen(old));
+                if !was_full {
+                    self.window.set_fullscreen(None);
+                }
+            }
+            if let Some(id) = requested {
+                let was_full = self.window.fullscreen().is_some();
+                let origin = tab.url().map(|url| url.origin().ascii_serialization()).unwrap_or_default();
+                self.browser.say(format!("{origin} is fullscreen. Press Esc to exit."));
+                self.page_fullscreen = Some((id, was_full));
+                if !was_full {
+                    self.window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                }
+            }
+        }
         let title = tabs::Tab::title(self.browser.tabs.active());
         if title != self.title {
             title.clone_into(&mut self.title);

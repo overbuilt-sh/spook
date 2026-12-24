@@ -476,7 +476,7 @@ impl Browser {
 
     // Tabs.
 
-    fn send(&self, order: Order) {
+    pub(crate) fn send(&self, order: Order) {
         self.shared.pages.send(order);
     }
 
@@ -566,7 +566,7 @@ impl Browser {
     }
 
     /// Whether the page itself is seen, and not something of the browser.
-    fn shows_page(&self) -> bool {
+    pub(crate) fn shows_page(&self) -> bool {
         let tab = self.tabs.active();
         tab.screen.is_none() && tab.is_loaded && !tab.is_broken && tab.state.failure.is_none()
     }
@@ -623,6 +623,9 @@ impl Browser {
                 }
                 let is_active = self.tabs.active().id == id;
                 let shown = self.shows_page();
+                if state.fullscreen && (!is_active || !shown) {
+                    self.send(Order::ExitFullscreen(id));
+                }
                 let mut wants_name = false;
                 if let Some(tab) = self.tabs.get_mut(id) {
                     wants_name = self.shared.take_state(tab, *state);
