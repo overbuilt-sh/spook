@@ -28,6 +28,16 @@ fn scripts_run_in_the_order_of_the_document() {
 }
 
 #[test]
+fn promises_right_after_a_script_belong_to_it() {
+    let markup = "<script id=one>
+            Promise.resolve().then(() => console.log(document.currentScript.id));
+            queueMicrotask(() => queueMicrotask(() => console.log(document.currentScript.id)));
+            setTimeout(() => console.log(document.currentScript));
+        </script><script id=two>console.log(document.currentScript.id)</script>";
+    assert_eq!(output(markup, &[]), "one\none\ntwo\nnull");
+}
+
+#[test]
 fn modules_import_each_other() {
     let markup = "<script type=importmap>{\"imports\": {\"b\": \"./b.js\"}}</script>
         <script type=module src=a.js></script>";
