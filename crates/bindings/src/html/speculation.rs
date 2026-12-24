@@ -257,7 +257,7 @@ impl Condition {
             Self::All(inner) => inner.iter().all(|condition| condition.holds(cx, link, url)),
             Self::Any(inner) => inner.iter().any(|condition| condition.holds(cx, link, url)),
             Self::Not(inner) => !inner.holds(cx, link, url),
-            Self::Href(patterns) => patterns.iter().any(|pattern| pattern.matches(url)),
+            Self::Href(patterns) => patterns.iter().any(|pattern| pattern.matches(url, &mut 64)),
             Self::Selector(lists) => {
                 let document = cx.world.document.borrow();
                 let tree = SelectorTree::new(&document);

@@ -3,6 +3,7 @@
 
 use super::lifecycle::{NavigationPreload, State};
 use super::preload::Preload;
+use super::routes::{self, Source};
 use super::{Asked, Home, Inside, ServiceWorkers, Setting, fetch};
 use crate::embedder::{Destination, Embedder, Mode, Request};
 use crate::post::{Commons, lock};
@@ -210,8 +211,22 @@ impl ServiceWorkers {
         });
     }
 
-    fn ask(self: &Arc<Self>, inside: &mut Inside, worker: Option<u64>, asked: Asked) {
+    fn ask(self: &Arc<Self>, inside: &mut Inside, worker: Option<u64>, mut asked: Asked) {
         let found = worker.and_then(|worker| Some((worker, inside.life.workers.get(&worker)?)));
+        if let Some((worker, own)) = found.filter(|(_, own)| !own.routes.is_empty()) {
+            let began = Instant::now();
+            let source = routes::find(&own.routes, &asked.request, inside.running.contains_key(&worker));
+            asked.reply = routes::note(asked.reply, source.as_ref(), began);
+            match source {
+                Some(Source::Network) => return asked.reply.nobody(),
+                Some(Source::Cache(name)) => {
+                    let key = inside.life.key_of(worker).unwrap_or_default();
+                    return routes::look_up(inside, key, name, asked);
+                }
+                Some(Source::Race) if asked.request.method == "GET" => asked.reply = asked.reply.race(),
+                _ => {}
+            }
+        }
         match found {
             Some((worker, own)) if own.events.contains("fetch") => {
                 if own.state == State::Activating {

@@ -5,7 +5,7 @@ use crate::html::structured_clone;
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, Op, State, interface};
 use spook_js::{JsResult, ObjectId, Tracer, Value};
-use spook_net::{Load, ResponseKind};
+use spook_net::{Load, ResponseKind, Routed};
 
 /// What there are entries of, in the order of the alphabet.
 pub const SUPPORTED: &[&str] = &["mark", "measure", "navigation", "resource"];
@@ -40,6 +40,9 @@ struct Loaded {
     /// Those that never happened are 0.
     redirected: f64,
     worker: f64,
+    /// When the routes of a worker were looked at, and a cache then.
+    routed: f64,
+    looked_up: f64,
     fetch: f64,
     asked: f64,
     answered: f64,
@@ -122,6 +125,8 @@ impl Entry {
         let loaded = Loaded {
             redirected: known(times.redirected),
             worker: known(times.worker),
+            routed: known(times.routed.as_ref().map(|routed| routed.began)),
+            looked_up: known(times.routed.as_ref().and_then(|routed| routed.looked_up)),
             fetch,
             asked: known(times.asked),
             answered: known(times.answered),
@@ -301,6 +306,14 @@ fn if_open(cx: &mut Cx, get: fn(&Loaded) -> f64) -> JsResult {
     Ok(entry.load.as_ref().filter(|loaded| loaded.is_open()).map_or(0.0, |loaded| get(loaded)).into())
 }
 
+/// Who answered, if a service worker has routes and the page may know.
+fn source(cx: &mut Cx, get: fn(&Routed) -> &'static str) -> JsResult {
+    let entry = cx.state::<Entry>()?;
+    let load = entry.load.as_ref().filter(|loaded| loaded.is_open());
+    let routed = load.and_then(|loaded| loaded.load.response.as_ref()?.times.routed.as_ref());
+    cx.new_string(routed.map_or("", get))
+}
+
 fn size(loaded: &Loaded) -> f64 {
     loaded.load.response.as_ref().map_or(0.0, |response| response.size as f64)
 }
@@ -314,6 +327,10 @@ const LOAD: &[&str] = &[
     "initiatorType",
     "nextHopProtocol",
     "workerStart",
+    "workerRouterEvaluationStart",
+    "workerCacheLookupStart",
+    "workerMatchedSourceType",
+    "workerFinalSourceType",
     "redirectStart",
     "redirectEnd",
     "fetchStart",
@@ -347,6 +364,10 @@ pub const RESOURCE: Interface =
             cx.new_string(response.map_or("", |response| response.times.protocol))
         }),
         Get("workerStart", |cx| of_load(cx, |l| l.worker)),
+        Get("workerRouterEvaluationStart", |cx| of_load(cx, |l| l.routed)),
+        Get("workerCacheLookupStart", |cx| of_load(cx, |l| l.looked_up)),
+        Get("workerMatchedSourceType", |cx| source(cx, |routed| routed.matched)),
+        Get("workerFinalSourceType", |cx| source(cx, |routed| routed.used)),
         Get("redirectStart", |cx| {
             let start = cx.state::<Entry>()?.start;
             let redirected = of_load(cx, |l| l.redirected)?;

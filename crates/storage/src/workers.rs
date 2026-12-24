@@ -12,7 +12,9 @@ use std::io::Write;
 use std::path::Path;
 
 /// Changes whenever the format does.
-const VERSION: &[u8] = b"spook workers 1\n";
+const VERSION: &[u8] = b"spook workers 2\n";
+/// The one before had no routes.
+const OLD: &[u8] = b"spook workers 1\n";
 
 /// More than this is only kept until the browser is closed.
 const MOST: usize = 256 << 20;
@@ -34,6 +36,8 @@ pub struct Installed {
     pub is_active: bool,
     /// What it listens to.
     pub events: Vec<String>,
+    /// Who answers which requests instead of it, by name. This only keeps it.
+    pub routes: List,
     /// All of its scripts by address.
     pub resources: Vec<(String, Answer)>,
 }
@@ -141,6 +145,7 @@ fn write(all: &[Registered]) -> Vec<u8> {
             out.0.extend([u8::from(worker.is_module), u8::from(worker.is_active)]);
             out.number(worker.events.len());
             worker.events.iter().for_each(|event| out.text(event));
+            out.list(&worker.routes);
             out.number(worker.resources.len());
             for (address, answer) in &worker.resources {
                 out.text(address);
@@ -153,7 +158,8 @@ fn write(all: &[Registered]) -> Vec<u8> {
 }
 
 fn read(bytes: &[u8]) -> Option<Vec<Registered>> {
-    let mut from = Reader(bytes.strip_prefix(VERSION)?);
+    let has_routes = bytes.starts_with(VERSION);
+    let mut from = Reader(bytes.strip_prefix(VERSION).or_else(|| bytes.strip_prefix(OLD))?);
     let count = from.number()?;
     let all = (0..count).map(|_| {
         let (scope, others, count) = (from.text()?, from.list()?, from.number()?);
@@ -162,6 +168,7 @@ fn read(bytes: &[u8]) -> Option<Vec<Registered>> {
             let [is_module, is_active] = from.array()?;
             let count = from.number()?;
             let events = (0..count).map(|_| from.text()).collect::<Option<_>>()?;
+            let routes = if has_routes { from.list()? } else { List::new() };
             let count = from.number()?;
             let resources = (0..count).map(|_| {
                 let (address, mut answer) = (from.text()?, from.answer()?);
@@ -170,7 +177,14 @@ fn read(bytes: &[u8]) -> Option<Vec<Registered>> {
                 Some((address, answer))
             });
             let resources = resources.collect::<Option<_>>()?;
-            Some(Installed { url, is_module: is_module != 0, is_active: is_active != 0, events, resources })
+            Some(Installed {
+                url,
+                is_module: is_module != 0,
+                is_active: is_active != 0,
+                events,
+                routes,
+                resources,
+            })
         });
         let workers = workers.collect::<Option<_>>()?;
         Some(Registered { scope, others, workers })
@@ -195,6 +209,7 @@ mod tests {
             is_module: true,
             is_active: true,
             events: vec!["fetch".to_owned()],
+            routes: vec![("source".to_owned(), "network".to_owned())],
             resources: vec![
                 ("https://a.example/sw.js".to_owned(), script(Some(b"\xff1"))),
                 ("https://a.example/b.js".to_owned(), script(None)),

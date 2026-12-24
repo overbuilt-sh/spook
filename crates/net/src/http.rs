@@ -8,7 +8,7 @@ use crate::metadata::{self, Distance};
 use crate::transport::{Group, Message, runtime};
 use crate::{
     Access, CacheMode, Control, Credentials, Error, Mode, Place, Priority, Redirect, Request, Response,
-    ResponseKind, Times, cors, data, is_same_site, policy,
+    ResponseKind, Routed, Times, cors, data, is_same_site, policy,
 };
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, header};
@@ -51,15 +51,56 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
             return Err(Error::CrossOrigin("this may only be loaded from the page's own origin"));
         }
         let asked_worker = Instant::now();
-        let (had_worker, made) = match &request.controller {
+        let mut asked = match &request.controller {
             Control::By(controller) if asks_worker => control::ask(&**controller, &request).await?,
-            _ => (false, None),
+            _ => control::Asked::default(),
         };
-        let is_made = made.is_some();
-        asks_worker = is_made || request.mode == Mode::Navigate;
         let with_cors = is_foreign && request.mode == Mode::Cors;
         let origin_text = origin.clone().unwrap_or_default();
-        let asks = !is_made && with_cors && cors::needs_preflight(&request);
+        let with_credentials = match request.credentials {
+            Credentials::Omit => false,
+            Credentials::SameOrigin => !is_foreign,
+            Credentials::Include => !is_foreign || !policy::hides_credentials(&request),
+        };
+        let access = with_credentials.then(|| Access::request(&request, request.way.was_elsewhere));
+        let mut early = None;
+        if let Some(mut rival) = asked.rival.take() {
+            let network = async {
+                if with_cors && cors::needs_preflight(&request) {
+                    std::future::pending::<()>().await;
+                }
+                send(&request, &origin_text, access.as_ref(), with_cors, request.way.distance, client).await
+            };
+            let mut network = std::pin::pin!(network);
+            let first = tokio::select! {
+                sent = &mut network => Some(sent),
+                made = rival.wait(&request) => {
+                    asked.made = made?;
+                    None
+                }
+            };
+            let wins = |sent: &Result<(Response, Content), Error>| {
+                let Ok((response, _)) = sent else { return false };
+                response.is_ok() && !(with_cors && cors::check(&request, &origin_text, response).is_err())
+            };
+            early = match first {
+                Some(sent) if wins(&sent) => {
+                    rival.leave();
+                    Some(sent)
+                }
+                Some(sent) => {
+                    asked.made = rival.wait(&request).await?;
+                    asked.made.is_none().then_some(sent)
+                }
+                // What was begun goes on, unless it has to be asked for first.
+                None if asked.made.is_some() || (with_cors && cors::needs_preflight(&request)) => None,
+                None => Some(network.await),
+            };
+        }
+        let control::Asked { had_worker, made, routed, .. } = asked;
+        let is_made = made.is_some();
+        asks_worker = is_made || request.mode == Mode::Navigate;
+        let asks = !is_made && early.is_none() && with_cors && cors::needs_preflight(&request);
         let asked = asks.then(|| cors::Asked::new(partition(&request), &origin_text, &request)).flatten();
         if asks && !asked.as_ref().is_some_and(|asked| client.preflights.allow(asked, &request)) {
             if let Some(asked) = &asked {
@@ -78,11 +119,6 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
                 client.preflights.keep(asked, answer);
             }
         }
-        let with_credentials = match request.credentials {
-            Credentials::Omit => false,
-            Credentials::SameOrigin => !is_foreign,
-            Credentials::Include => !is_foreign || !policy::hides_credentials(&request),
-        };
         let sent = match made {
             Some((response, mut pieces)) => {
                 policy::check_made(&request, &first_url, &response)?;
@@ -96,10 +132,13 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
                 (response.times.asked, response.times.answered) = (Some(asked_worker), Some(Instant::now()));
                 Ok((response, Content::Made(pieces)))
             }
-            None => {
-                let access = with_credentials.then(|| Access::request(&request, request.way.was_elsewhere));
-                send(&request, &origin_text, access.as_ref(), with_cors, request.way.distance, client).await
-            }
+            None => match early {
+                Some(sent) => sent,
+                None => {
+                    send(&request, &origin_text, access.as_ref(), with_cors, request.way.distance, client)
+                        .await
+                }
+            },
         };
         let checked = sent.and_then(|(response, body)| {
             // What a worker has from others is still theirs.
@@ -125,7 +164,15 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
             response.is_anonymous = !with_credentials;
         }
         response.times.redirected = redirected;
-        response.times.worker = had_worker.then_some(asked_worker);
+        let used = match &routed {
+            Some(routed) if routed.matched.is_empty() => "",
+            Some(routed) if is_made && routed.looked_up.is_some() => "cache",
+            _ if is_made => "fetch-event",
+            _ => "network",
+        };
+        let needs_worker = had_worker && !(routed.is_some() && matches!(used, "cache" | "network"));
+        response.times.worker = needs_worker.then_some(asked_worker);
+        response.times.routed = routed.map(|routed| Routed { used, ..routed });
         let target = match response.status {
             301 | 302 | 303 | 307 | 308 => {
                 // What a script made is nowhere.

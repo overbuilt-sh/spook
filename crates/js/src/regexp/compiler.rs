@@ -107,8 +107,9 @@ pub struct Program {
     pub(crate) flags: Flags,
     pub(crate) group_count: usize,
     pub(crate) register_count: usize,
-    /// Names in order of appearance with the groups they stand for.
-    pub(crate) names: Vec<(crate::string::JsString, Vec<u32>)>,
+    /// Names in order of appearance with the groups they stand for, as text that
+    /// other threads can use.
+    pub(crate) names: Vec<(Box<[u16]>, Vec<u32>)>,
     /// What a match has to start with, if that is known.
     pub(crate) first: Option<FastSet>,
 }
@@ -124,7 +125,7 @@ pub fn compile(pattern: &Pattern, flags: Flags) -> Result<Program, String> {
     let names = pattern.names.iter().map(|(name, groups)| {
         let mut text = crate::string::StringBuilder::new();
         name.iter().for_each(|p| text.push_code_point(*p));
-        (text.finish(), groups.clone())
+        (text.finish().to_units().into(), groups.clone())
     });
     let program = Program {
         insts: Vec::new(),

@@ -2,7 +2,7 @@
 //! request before a server is asked.
 //! <https://fetch.spec.whatwg.org/#http-fetch>
 
-use crate::{Error, Mode, Redirect, Request, Response, ResponseKind};
+use crate::{Error, Mode, Redirect, Request, Response, ResponseKind, Routed};
 use hyper::body::Bytes;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -37,6 +37,8 @@ enum Answer {
     None(bool),
     Failed(String),
     Response(Box<Response>, Pieces),
+    /// The network is asked at the same time, and this has the answer later.
+    Race(oneshot::Receiver<(Self, Option<Routed>)>),
 }
 
 type Cancel = Box<dyn FnOnce() + Send>;
@@ -65,8 +67,9 @@ impl Drop for Waiting {
 /// Where the answer goes. Dropping this without one is a failure, as whoever
 /// should have answered is gone.
 pub struct Reply {
-    sender: oneshot::Sender<Answer>,
+    sender: oneshot::Sender<(Answer, Option<Routed>)>,
     canceling: Canceling,
+    routed: Option<Routed>,
 }
 
 impl fmt::Debug for Reply {
@@ -76,25 +79,42 @@ impl fmt::Debug for Reply {
 }
 
 impl Reply {
+    fn send(self, answer: Answer) {
+        _ = self.sender.send((answer, self.routed));
+    }
+
+    /// Remembers what the routes of the worker say.
+    pub fn routed(self, routed: Routed) -> Self {
+        Self { routed: Some(routed), ..self }
+    }
+
+    /// Lets the network try to be faster than who gets this now.
+    pub fn race(self) -> Self {
+        let (sender, receiver) = oneshot::channel();
+        let canceling = self.canceling.clone();
+        self.send(Answer::Race(receiver));
+        Self { sender, canceling, routed: None }
+    }
+
     /// Leaves it to the network.
     pub fn pass(self) {
-        _ = self.sender.send(Answer::None(true));
+        self.send(Answer::None(true));
     }
 
     /// There is nobody who could answer.
     pub fn nobody(self) {
-        _ = self.sender.send(Answer::None(false));
+        self.send(Answer::None(false));
     }
 
     pub fn fail(self, reason: impl Into<String>) {
-        _ = self.sender.send(Answer::Failed(reason.into()));
+        self.send(Answer::Failed(reason.into()));
     }
 
     /// Begins an answer, whose body is empty here and follows.
     pub fn answer(self, response: Response) -> Writer {
         let (sender, receiver) = mpsc::unbounded_channel();
         let pieces = Pieces { receiver, left: crate::MAX_BODY, waiting: None };
-        _ = self.sender.send(Answer::Response(Box::new(response), pieces));
+        self.send(Answer::Response(Box::new(response), pieces));
         Writer(sender)
     }
 
@@ -156,26 +176,72 @@ impl Pieces {
 
 const GONE: &str = "the service worker ended before it answered";
 
-/// Asks for an answer. There is none if the network has to be asked, but it may
-/// say that there was someone.
-pub async fn ask(
-    controller: &dyn Controller,
-    request: &Request,
-) -> Result<(bool, Option<(Response, Pieces)>), Error> {
+/// What came of asking.
+#[derive(Default)]
+pub struct Asked {
+    /// Whether a worker was asked.
+    pub had_worker: bool,
+    /// None if the network has to be asked.
+    pub made: Option<(Response, Pieces)>,
+    pub routed: Option<Routed>,
+    /// Set if the network should be asked before this has an answer.
+    pub rival: Option<Rival>,
+}
+
+/// An answer that may still come.
+pub struct Rival {
+    receiver: oneshot::Receiver<(Answer, Option<Routed>)>,
+    waiting: Option<Waiting>,
+}
+
+impl Rival {
+    /// Can be called again if it was dropped before it was done.
+    pub async fn wait(&mut self, request: &Request) -> Result<Option<(Response, Pieces)>, Error> {
+        let answer = (&mut self.receiver).await.map(|(answer, _)| answer);
+        Ok(match self.waiting.take() {
+            Some(waiting) => settle(answer, waiting, request)?.1,
+            None => None,
+        })
+    }
+
+    /// The network was faster. The worker may finish what it does.
+    pub fn leave(self) {
+        self.waiting.iter().for_each(|waiting| _ = waiting.0.set(None));
+    }
+}
+
+/// Asks for an answer.
+pub async fn ask(controller: &dyn Controller, request: &Request) -> Result<Asked, Error> {
     let (sender, answer) = oneshot::channel();
     let canceling = Canceling::default();
     let waiting = Waiting(canceling.clone());
-    controller.ask(request, Reply { sender, canceling });
-    let answer = answer.await;
-    match answer.unwrap_or_else(|_| Answer::Failed(GONE.to_owned())) {
-        Answer::None(was_there) => {
-            waiting.0.set(None);
-            Ok((was_there, None))
-        }
-        Answer::Failed(reason) => {
-            waiting.0.set(None);
-            Err(Error::Network(reason))
-        }
+    controller.ask(request, Reply { sender, canceling, routed: None });
+    let (answer, routed) = match answer.await {
+        Ok((answer, routed)) => (Ok(answer), routed),
+        Err(gone) => (Err(gone), None),
+    };
+    if let Ok(Answer::Race(receiver)) = answer {
+        let rival = Some(Rival { receiver, waiting: Some(waiting) });
+        return Ok(Asked { had_worker: true, made: None, routed, rival });
+    }
+    let (had_worker, made) = settle(answer, waiting, request)?;
+    Ok(Asked { had_worker, made, routed, rival: None })
+}
+
+/// Whether a worker was asked, and its answer unless it is up to the network.
+fn settle(
+    answer: Result<Answer, oneshot::error::RecvError>,
+    waiting: Waiting,
+    request: &Request,
+) -> Result<(bool, Option<(Response, Pieces)>), Error> {
+    let answer = answer.unwrap_or_else(|_| Answer::Failed(GONE.to_owned()));
+    if !matches!(answer, Answer::Response(..)) {
+        waiting.0.set(None);
+    }
+    match answer {
+        Answer::None(was_there) => Ok((was_there, None)),
+        Answer::Failed(reason) => Err(Error::Network(reason)),
+        Answer::Race(_) => Err(Error::Network(GONE.to_owned())),
         Answer::Response(response, mut pieces) => {
             pieces.waiting = Some(waiting);
             check(request, &response)?;

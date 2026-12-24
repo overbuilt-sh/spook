@@ -227,6 +227,18 @@ pub struct Way {
     pub(crate) distance: Distance,
 }
 
+/// How a request was routed: <https://w3c.github.io/ServiceWorker/#get-router-source>
+#[derive(Clone, Debug)]
+pub struct Routed {
+    /// What the route says, or nothing if there is none for the request.
+    pub matched: &'static str,
+    /// Where the answer came from.
+    pub used: &'static str,
+    pub began: Instant,
+    /// When a cache was asked.
+    pub looked_up: Option<Instant>,
+}
+
 /// When a server was asked and began to answer, if one was.
 #[derive(Clone, Debug, Default)]
 pub struct Times {
@@ -234,6 +246,8 @@ pub struct Times {
     pub redirected: Option<Instant>,
     /// When a service worker was asked, if there was one.
     pub worker: Option<Instant>,
+    /// How the routes of that worker were used, if it has any.
+    pub routed: Option<Routed>,
     pub asked: Option<Instant>,
     pub answered: Option<Instant>,
     /// Whether the page may know any of this:

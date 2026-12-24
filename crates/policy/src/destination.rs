@@ -28,6 +28,29 @@ pub enum Destination {
 }
 
 impl Destination {
+    pub const ALL: [Self; 20] = [
+        Self::Empty,
+        Self::Audio,
+        Self::AudioWorklet,
+        Self::Document,
+        Self::Embed,
+        Self::Font,
+        Self::Frame,
+        Self::Iframe,
+        Self::Image,
+        Self::Json,
+        Self::Manifest,
+        Self::Object,
+        Self::Report,
+        Self::Script,
+        Self::ServiceWorker,
+        Self::SharedWorker,
+        Self::Style,
+        Self::Track,
+        Self::Video,
+        Self::Worker,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Empty => "",

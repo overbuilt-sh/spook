@@ -9,6 +9,7 @@ mod fetch;
 mod global;
 mod lifecycle;
 mod preload;
+mod routes;
 mod saved;
 mod scripts;
 

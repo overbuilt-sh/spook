@@ -1,7 +1,7 @@
 //! Keeping workers for the next time that the browser starts.
 
 use super::lifecycle::{Lifecycle, NavigationPreload, Registration, Script, State, ViaCache, Worker};
-use super::{Inside, ServiceWorkers};
+use super::{Inside, ServiceWorkers, routes};
 use spook_net::policies::Space;
 use spook_storage::{Installed, Registered};
 use std::collections::BTreeMap;
@@ -72,6 +72,7 @@ impl Lifecycle {
                     is_module: own.script.is_module,
                     is_active,
                     events: own.events.iter().cloned().collect(),
+                    routes: routes::write(&own.routes),
                     resources: own.script.resources.clone().into_iter().collect(),
                 })
             });
@@ -108,9 +109,12 @@ impl Lifecycle {
             if !script.resources.contains_key(script.url.as_str()) {
                 continue;
             }
+            // Without all of them it would be asked for what it does not expect.
+            let Some(routes) = routes::read(own.routes) else { continue };
             let state = if own.is_active { State::Activated } else { State::Installed };
             let worker = self.id();
-            let made = Worker::new(id, script, state, own.events.into_iter().collect());
+            let mut made = Worker::new(id, script, state, own.events.into_iter().collect());
+            made.routes = routes;
             self.workers.insert(worker, made);
             let place = if own.is_active { &mut registration.active } else { &mut registration.waiting };
             *place = Some(worker);
@@ -132,7 +136,14 @@ mod tests {
         let worker = |name: &str, is_active| {
             let url = format!("https://a.example/{name}");
             let resources = vec![(url.clone(), Answer::default())];
-            Installed { url, is_module: false, is_active, events: vec!["fetch".to_owned()], resources }
+            Installed {
+                url,
+                is_module: false,
+                is_active,
+                events: vec!["fetch".to_owned()],
+                resources,
+                ..Default::default()
+            }
         };
         let others = [
             ("space", "Local"),
@@ -141,10 +152,13 @@ mod tests {
             ("preloads", "true"),
             ("checked", "1700000000"),
         ];
+        let mut active = worker("old.js", true);
+        let route = [("source", "network"), ("all", "1"), ("method", "GET")];
+        active.routes = route.map(|(name, value)| (name.to_owned(), value.to_owned())).into();
         let own = Registered {
             scope: "https://a.example/".to_owned(),
             others: others.map(|(name, value)| (name.to_owned(), value.to_owned())).into(),
-            workers: vec![worker("old.js", true), worker("new.js", false)],
+            workers: vec![active, worker("new.js", false)],
         };
         assert_eq!(space_of(&own), Some(Space::Local));
         let mut all = Lifecycle::default();

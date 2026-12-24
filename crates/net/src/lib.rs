@@ -37,7 +37,7 @@ pub use events::{EventStream, StreamMessage, StreamNews};
 pub use file::kind_of;
 pub use message::{
     CacheMode, Credentials, Load, Mode, Priority, Redirect, Request, Response, ResponseKind, Rest, Revisit,
-    Times, Way,
+    Routed, Times, Way,
 };
 pub use mime::MimeType;
 pub use policy::may_use;

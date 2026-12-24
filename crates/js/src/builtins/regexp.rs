@@ -462,7 +462,7 @@ fn groups_object(vm: &mut Vm, program: &Program, values: &[Value]) -> Value {
     let object = vm.heap.new_object(None, Kind::Ordinary);
     for (name, groups) in &program.names {
         let value = groups.iter().map(|g| values[*g as usize]).find(|v| !v.is_undefined());
-        let key = vm.heap.intern(name);
+        let key = vm.heap.intern(&JsString::from_units(name));
         vm.heap.put(object, key, value.unwrap_or_default(), Flags::ALL);
     }
     object.into()

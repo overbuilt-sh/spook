@@ -4,6 +4,7 @@
 //!
 //! <https://w3c.github.io/ServiceWorker/#algorithms>
 
+use super::routes::Route;
 use spook_storage::Answer;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, SystemTime};
@@ -60,6 +61,8 @@ pub struct Worker {
     pub state: State,
     /// What it had listeners for once its script had run the first time.
     pub events: BTreeSet<String>,
+    /// Who answers which requests instead of it.
+    pub routes: Vec<Route>,
     skips_waiting: bool,
     /// Whether what it imports while it is installed has to be asked for again,
     /// even if the cache of the network has it.
@@ -70,7 +73,8 @@ pub struct Worker {
 
 impl Worker {
     pub fn new(registration: u64, script: Script, state: State, events: BTreeSet<String>) -> Self {
-        Self { registration, script, state, events, skips_waiting: false, asks_again: false, busy: 0 }
+        let (routes, skips_waiting, asks_again, busy) = Default::default();
+        Self { registration, script, state, events, routes, skips_waiting, asks_again, busy }
     }
 }
 

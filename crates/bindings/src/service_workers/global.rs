@@ -2,7 +2,7 @@
 
 use super::fetch::Fetching;
 use super::lifecycle::Event as Stage;
-use super::{ClientInfo, ClientKind, Resource, ServiceWorkers, Source, container, scripts};
+use super::{ClientInfo, ClientKind, Resource, ServiceWorkers, Source, container, routes, scripts};
 use crate::dom::events;
 use crate::embedder::{CacheMode, Destination, Request, Response};
 use crate::fetch::body;
@@ -25,7 +25,7 @@ use url::Url;
 
 /// What a worker knows about being one.
 pub struct Service {
-    all: Arc<ServiceWorkers>,
+    pub(super) all: Arc<ServiceWorkers>,
     pub id: u64,
     /// Whether its script never ran before.
     pub is_first: bool,
@@ -94,7 +94,7 @@ impl Made {
     }
 }
 
-fn service(world: &World) -> Option<&Service> {
+pub(super) fn service(world: &World) -> Option<&Service> {
     world.inside()?.service.as_ref()
 }
 
@@ -275,7 +275,7 @@ const fn event(name: &'static str) -> Interface {
 pub const EXTENDABLE_EVENT: Interface =
     event("ExtendableEvent").extends("Event").members(&[Method("waitUntil", 1, wait_until)]);
 
-pub const INSTALL_EVENT: Interface = event("InstallEvent");
+pub const INSTALL_EVENT: Interface = event("InstallEvent").members(&[Async("addRoutes", 1, routes::add)]);
 
 /// `new ExtendableMessageEvent(type, options)`
 fn construct_message_event(cx: &mut Cx) -> JsResult {

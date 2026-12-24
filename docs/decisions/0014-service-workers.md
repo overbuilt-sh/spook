@@ -35,6 +35,19 @@ no worker listens for `fetch`, and no thread is started for it.
   apart by storage key, and the addresses end with the page or worker that made them.
 - What goes between threads are copies: requests, responses and messages. Bodies of responses are passed on piece by piece.
 
+## Routes
+
+A worker can say while it is installed which requests should go straight to the network or to a cache, or to both the network
+and the worker at once. These routes are stored with the worker and looked at before it is started, so such requests do
+not wait for its thread.
+
+- Patterns for addresses are [`URLPattern`](../../crates/bindings/src/url_pattern), without regular expressions of
+  their own. All routes together get a fixed number of steps for one request, after which no pattern matches anymore, as
+  others wait for the same thread.
+- In a race the first good answer wins. If the worker leaves the request to the network, the request that is already on its way
+  is used. One that needs a CORS preflight is not raced, and only asked for if the worker does not answer.
+- `fetch(event.request)` in a worker that is in a race asks the server a second time.
+
 ## Clients
 
 Each window and worker registers as a client when it is made, with an identifier that cannot be guessed, its address and
@@ -78,5 +91,5 @@ waiting takes over then, as no page can have the old one anymore.
 1. Registering, installing, activating, updating and removing; messages; clients.
 2. Fetch events for what pages load, then for navigations and workers.
 3. Navigation preload, which asks the server for a page while its worker starts, and storage across restarts. Then
-   static routes.
+   static routes. All of this is done.
 4. `CookieStoreManager`. Push messages and notifications need decisions of their own.

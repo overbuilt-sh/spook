@@ -94,7 +94,7 @@ fn name_of<T: PartialEq>(known: &'static [(&'static str, T)], value: &T) -> &'st
 }
 
 /// <https://fetch.spec.whatwg.org/#concept-method-normalize>
-fn normal_method(method: String) -> String {
+pub fn normal_method(method: String) -> String {
     let upper = method.to_ascii_uppercase();
     if matches!(upper.as_str(), "DELETE" | "GET" | "HEAD" | "OPTIONS" | "POST" | "PUT") {
         upper

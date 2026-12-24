@@ -10,7 +10,8 @@ use init::{HASH, HOSTNAME, NAMES, PATHNAME, PORT, PROTOCOL, SEARCH, parts_of};
 use pattern::{Component, Groups, Options};
 use spook_js::regexp::MatchError;
 use spook_js::{JsResult, ObjectId, Value};
-use std::rc::Rc;
+use spook_storage::List;
+use std::sync::Arc;
 use url::Url;
 
 /// Why something is no pattern.
@@ -18,20 +19,27 @@ pub type Invalid = &'static str;
 
 /// What addresses have to be like.
 #[derive(Debug)]
-pub struct UrlPattern([Component; 8]);
+pub struct UrlPattern {
+    parts: [Component; 8],
+    ignores_case: bool,
+}
 
 impl UrlPattern {
     /// <https://urlpattern.spec.whatwg.org/#url-pattern-create>
     pub fn new(init: &Init, ignores_case: bool) -> Result<Self, Invalid> {
-        let [protocol, username, password, hostname, mut port, pathname, search, hash] =
-            init.complete(true)?.map(|part| part.unwrap_or_else(|| "*".to_owned()));
+        let mut parts = init.complete(true)?.map(|part| part.unwrap_or_else(|| "*".to_owned()));
         let is_usual = matches!(
-            (protocol.as_str(), port.as_str()),
+            (parts[PROTOCOL].as_str(), parts[PORT].as_str()),
             ("http" | "ws", "80") | ("https" | "wss", "443") | ("ftp", "21")
         );
         if is_usual {
-            port.clear();
+            parts[PORT].clear();
         }
+        Self::compile(parts, ignores_case)
+    }
+
+    fn compile(parts: [String; 8], ignores_case: bool) -> Result<Self, Invalid> {
+        let [protocol, username, password, hostname, port, pathname, search, hash] = parts;
         let plain = Options::default();
         let after = Options { ignores_case, ..plain };
         let protocol = Component::new(&protocol, init::protocol, &plain)?;
@@ -44,7 +52,7 @@ impl UrlPattern {
         } else {
             Component::new(&pathname, init::opaque_path, &after)?
         };
-        Ok(Self([
+        let parts = [
             protocol,
             Component::new(&username, init::username, &plain)?,
             Component::new(&password, init::password, &plain)?,
@@ -53,7 +61,8 @@ impl UrlPattern {
             pathname,
             Component::new(&search, init::search, &after)?,
             Component::new(&hash, init::hash, &after)?,
-        ]))
+        ];
+        Ok(Self { parts, ignores_case })
     }
 
     /// Reads a pattern like `https://*.example/:name`.
@@ -67,11 +76,37 @@ impl UrlPattern {
     }
 
     pub fn has_regexp(&self) -> bool {
-        self.0.iter().any(|part| part.has_regexp)
+        self.parts.iter().any(|part| part.has_regexp)
     }
 
-    pub fn matches(&self, url: &Url) -> bool {
-        matches!(self.find(&parts_of(url), &mut || false), Ok(Some(_)))
+    /// `patience` goes down by one for every 16384 steps that this takes, and
+    /// nothing matches once it is used up.
+    pub fn matches(&self, url: &Url, patience: &mut u32) -> bool {
+        let mut is_over = || {
+            *patience = patience.saturating_sub(1);
+            *patience == 0
+        };
+        matches!(self.find(&parts_of(url), &mut is_over), Ok(Some(_)))
+    }
+
+    /// Adds what [`Self::read`] needs to make the same pattern again.
+    pub fn write(&self, out: &mut List) {
+        out.push(("ignoreCase".to_owned(), self.ignores_case.to_string()));
+        out.extend(
+            NAMES.into_iter().zip(&self.parts).map(|(name, part)| (name.to_owned(), part.text.clone())),
+        );
+    }
+
+    /// `first` is what was next.
+    pub fn read(first: (String, String), rest: &mut impl Iterator<Item = (String, String)>) -> Option<Self> {
+        if first.0 != "ignoreCase" {
+            return None;
+        }
+        let mut parts: [String; 8] = Default::default();
+        for (name, part) in NAMES.into_iter().zip(&mut parts) {
+            *part = rest.next().filter(|(found, _)| found == name)?.1;
+        }
+        Self::compile(parts, first.1 == "true").ok()
     }
 
     fn find(
@@ -79,11 +114,11 @@ impl UrlPattern {
         parts: &[String; 8],
         interrupt: &mut dyn FnMut() -> bool,
     ) -> Result<Option<Vec<Groups>>, MatchError> {
-        self.0.iter().zip(parts).map(|(own, part)| own.find(part, interrupt)).collect()
+        self.parts.iter().zip(parts).map(|(own, part)| own.find(part, interrupt)).collect()
     }
 }
 
-struct PatternState(Rc<UrlPattern>);
+struct PatternState(Arc<UrlPattern>);
 
 impl State for PatternState {}
 
@@ -123,9 +158,29 @@ fn construct(cx: &mut Cx) -> JsResult {
         Input::Parts(init) => UrlPattern::new(&init, ignores_case),
     };
     match pattern {
-        Ok(pattern) => cx.construct(PatternState(Rc::new(pattern))),
-        Err(reason) => cx.type_error(&format!("This is no pattern for addresses: {reason}")),
+        Ok(pattern) => cx.construct(PatternState(Arc::new(pattern))),
+        Err(reason) => no_pattern(cx, reason),
     }
+}
+
+/// Everything that other interfaces take for a pattern:
+/// <https://urlpattern.spec.whatwg.org/#build-a-url-pattern-from-a-web-idl-value>
+pub fn compatible(cx: &mut Cx, value: Value, base: &Url) -> JsResult<Arc<UrlPattern>> {
+    if let Some(pattern) = cx.state_of::<PatternState>(value) {
+        return Ok(pattern.0.clone());
+    }
+    let pattern = if let Value::Object(object) = value {
+        let mut init = read_init(cx, Some(object))?;
+        init.base.get_or_insert_with(|| base.to_string());
+        UrlPattern::new(&init, false)
+    } else {
+        UrlPattern::parse(&cx.text(value)?, Some(base.as_str()), false)
+    };
+    pattern.map(Arc::new).or_else(|reason| no_pattern(cx, reason))
+}
+
+fn no_pattern<T>(cx: &mut Cx, reason: Invalid) -> JsResult<T> {
+    cx.type_error(&format!("This is no pattern for addresses: {reason}"))
 }
 
 /// What an address is made of, and what each group found in it.
@@ -197,7 +252,7 @@ fn exec(cx: &mut Cx) -> JsResult {
 
 fn text(cx: &mut Cx, part: usize) -> JsResult {
     let state = cx.state::<PatternState>()?;
-    cx.new_string(&state.0.0[part].text)
+    cx.new_string(&state.0.parts[part].text)
 }
 
 pub const URL_PATTERN: Interface = interface("URLPattern").everywhere().constructor(0, construct).members(&[
@@ -223,7 +278,7 @@ mod tests {
         let base = Url::parse("https://a.org/dir/page?x").unwrap();
         let matches = |pattern: &str, url: &str| {
             let pattern = UrlPattern::parse(pattern, Some(base.as_str()), false);
-            pattern.ok().map(|pattern| pattern.matches(&base.join(url).unwrap()))
+            pattern.ok().map(|pattern| pattern.matches(&base.join(url).unwrap(), &mut 8))
         };
         assert_eq!(matches("/*", "/any/thing?q"), Some(true));
         assert_eq!(matches("/logout", "/logout?next=1"), Some(true));
