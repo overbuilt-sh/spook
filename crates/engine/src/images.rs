@@ -447,6 +447,15 @@ impl Images {
         self.due = None;
     }
 
+    /// How much memory the decoded ones take.
+    pub fn bytes(&self) -> usize {
+        let of = |status: &Status| match status {
+            Status::Loaded(Image::Bitmap(bitmap), _) => bitmap.bytes(),
+            _ => 0,
+        };
+        self.known.values().map(of).sum()
+    }
+
     pub fn is_pending(&self) -> bool {
         self.pending > 0
     }
