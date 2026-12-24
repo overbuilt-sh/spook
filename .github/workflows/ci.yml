@@ -15,10 +15,10 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     # One group for each system, so that waiting for a free Mac holds up nothing
-    # else. Runs on main finish: pushes come faster, and each result matters.
+    # else. A newer push cancels the run before it, also on main.
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.os }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
