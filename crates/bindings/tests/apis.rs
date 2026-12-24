@@ -54,7 +54,12 @@ fn gamepad_buttons_and_disconnect() {
     page.run("let pad; window.addEventListener('gamepadconnected', e => pad = e.gamepad)");
     let sample = spook_bindings::gamepad::Sample { axes: vec![0.5], buttons: vec![1.0], standard: false };
     spook_bindings::gamepad::update(&mut page.vm, &world, 0, Some(sample));
-    assert_eq!(page.eval("pad === navigator.getGamepads()[0] && pad.buttons[0].pressed && Object.isFrozen(pad.axes)"), "true");
+    assert_eq!(
+        page.eval(
+            "pad === navigator.getGamepads()[0] && pad.buttons[0].pressed && Object.isFrozen(pad.axes)"
+        ),
+        "true"
+    );
     spook_bindings::gamepad::update(&mut page.vm, &world, 0, None);
     assert_eq!(page.eval("!pad.connected && navigator.getGamepads()[0] === null"), "true");
 }

@@ -910,8 +910,10 @@ impl ApplicationHandler<Wake> for App {
                 }
             }
             if wants {
-                let devices = window.gamepads.get_or_insert_with(|| Box::new(crate::gamepads::Devices::new(tab.id)));
-                let deadline = devices.read(|index, pad| self.shared.pages.send(Order::Gamepad(tab.id, index, pad)));
+                let devices =
+                    window.gamepads.get_or_insert_with(|| Box::new(crate::gamepads::Devices::new(tab.id)));
+                let deadline =
+                    devices.read(|index, pad| self.shared.pages.send(Order::Gamepad(tab.id, index, pad)));
                 next = next.into_iter().chain(deadline).min();
             }
             if std::mem::take(&mut window.gives_up) {
