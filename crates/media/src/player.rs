@@ -1001,7 +1001,12 @@ impl Main {
             };
             drop(state);
             let mut out = Vec::new();
+            // Files can claim any silence between two frames, so it comes in pieces.
+            let pause = next.as_ref().map_or(0, |frame| frame.time - hearing.track.delay);
             match next {
+                Some(_) if pause > hearing.until + SECOND => {
+                    hearing.be_silent(hearing.until + SECOND / 10, &mut out);
+                }
                 Some(frame) => hearing.decode(&frame, &mut out)?,
                 None if silence > hearing.until => {
                     hearing.be_silent(silence.min(hearing.until + SECOND / 10), &mut out);
@@ -1299,6 +1304,51 @@ mod tests {
             assert!((heard - SECOND).abs() < SECOND / 50, "the sound came at {heard}");
             // Threads can be late on busy computers, but it is never early.
             assert!((SECOND..SECOND + SECOND / 5).contains(&seen), "the picture came at {seen}");
+        }
+    }
+
+    #[test]
+    fn long_silence_takes_no_memory() {
+        use webm::id;
+        use webm::tests::{element, file, start};
+        let (mut frames, mut reader) = (Vec::new(), webm::Reader::default());
+        let mut keep = |event| {
+            if let webm::Event::Frame(frame) = event {
+                frames.push(frame);
+            }
+        };
+        reader.push(VP8, &mut keep).unwrap();
+        reader.finish(&mut keep);
+        let is_sound = |frame: &&Coded| matches!(frame.track.kind, Use::Sound { .. });
+        let sound: Vec<_> = frames.iter().filter(is_sound).collect();
+        let audio = [element(id::RATE, &48000f32.to_be_bytes()), element(id::CHANNELS, &[2])].concat();
+        let track = [
+            element(id::NUMBER, &[1]),
+            element(id::TYPE, &[2]),
+            element(id::CODEC, b"A_VORBIS"),
+            element(id::PRIVATE, &sound[0].track.private),
+            element(id::AUDIO, &audio),
+        ];
+        // The first one says that it plays for 40 years, and the other comes
+        // shortly before the end of that.
+        let years = |count: u64| count * 365 * 24 * 3600 * 1000;
+        let group = |frame: &Coded| {
+            let block = element(id::BLOCK, &[&[0x81, 0, 0, 0], &*frame.data].concat());
+            element(id::GROUP, &[block, element(id::BLOCK_LENGTH, &years(40).to_be_bytes())].concat())
+        };
+        let cluster = |time: u64, frame: &Coded| {
+            element(id::CLUSTER, &[element(id::TIME, &time.to_be_bytes()), group(frame)].concat())
+        };
+        let track = element(id::TRACK, &track.concat());
+        let bytes = file(&[start(&[track]), cluster(0, sound[0]), cluster(years(39), sound[1])]);
+        let (player, _news) = player(&bytes);
+        player.set_audible(true);
+        player.play();
+        let begin = Instant::now();
+        while player.position() < SECOND / 2 {
+            assert!(begin.elapsed() < Duration::from_secs(20), "it stands still");
+            player.sound().mix_into(&mut [[0.0; 2]; 480], Instant::now());
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
