@@ -114,6 +114,100 @@ fn trees_change() {
 }
 
 #[test]
+fn move_before_keeps_the_node_and_reports_the_move() {
+    let mut page = page("<div id=a><b id=b></b><i id=i></i></div><div id=d></div>");
+    let log = page.run(
+        "const log = [];
+        const d = document.getElementById('a'), i = document.getElementById('i'), b = document.getElementById('b');
+        log.push(d.moveBefore(i, b), d.innerHTML);
+        const other = document.createElement('div');
+        for (const run of [
+            () => other.moveBefore(b, null),
+            () => d.moveBefore(document.createTextNode('x'), null),
+            () => d.moveBefore(i, document.body),
+            () => b.moveBefore(d, null),
+            () => document.body.moveBefore(null, null),
+            () => document.body.moveBefore(b),
+            () => document.body.moveBefore(document.doctype, null),
+        ]) {
+            try { run(); log.push('no throw') } catch (e) { log.push(e.name) }
+        }
+        log.push('moveBefore' in document.doctype);
+        document.body.append(other);
+        other.moveBefore(b, null);
+        log.push(other.firstChild === b, d.lastChild === i);
+        console.log(log.join('|'));",
+    );
+    assert_eq!(
+        log,
+        "|<i id=\"i\"></i><b id=\"b\"></b>|HierarchyRequestError|HierarchyRequestError|NotFoundError|HierarchyRequestError|TypeError|TypeError|HierarchyRequestError|false|true|true"
+    );
+}
+
+#[test]
+fn move_before_keeps_custom_element_state_and_moves_iterators() {
+    let mut page =
+        page("<div id=old><div id=target><p id=inner></p></div><div id=b></div></div><div id=new></div>");
+    let log = page.run(
+        "const log = [];
+        const seen = [];
+        customElements.define('x-move-one', class extends HTMLElement {
+            connectedCallback() { seen.push('connected') }
+            disconnectedCallback() { seen.push('disconnected') }
+            connectedMoveCallback() { seen.push('move:' + this.isConnected) }
+        });
+        customElements.define('x-move-two', class extends HTMLElement {
+            connectedCallback() { seen.push('connected') }
+            disconnectedCallback() { seen.push('disconnected') }
+        });
+        const old = document.getElementById('old'), into = document.getElementById('new');
+        const one = document.createElement('x-move-one'), two = document.createElement('x-move-two');
+        old.append(one, two);
+        seen.length = 0;
+        const iterator = document.createNodeIterator(old, NodeFilter.SHOW_ELEMENT);
+        iterator.nextNode(); iterator.nextNode(); iterator.nextNode();
+        const target = document.getElementById('target');
+        into.moveBefore(target, null);
+        log.push(iterator.nextNode().id);
+        seen.length = 0;
+        into.moveBefore(one, null);
+        log.push(seen.join(','));
+        seen.length = 0;
+        into.moveBefore(two, null);
+        log.push(seen.join(','));
+        console.log(log.join('|'));",
+    );
+    assert_eq!(log, "b|move:true|disconnected,connected");
+}
+
+#[test]
+fn move_before_tells_observers_of_both_parents() {
+    let mut page = page("<div id=a><p id=child></p></div><div id=b></div>");
+    let log = page.run(
+        "const a = document.getElementById('a'), b = document.getElementById('b'), child = document.getElementById('child');
+        const observer = new MutationObserver(list => console.log(list.map(r =>
+            [r.target.id, r.addedNodes.length, r.removedNodes.length].join(':')).join(',')));
+        observer.observe(a, { childList: true, subtree: true });
+        observer.observe(b, { childList: true, subtree: true });
+        b.moveBefore(child, null);",
+    );
+    assert_eq!(log, "a:0:1,b:1:0");
+}
+
+#[test]
+fn move_before_does_not_run_moved_scripts() {
+    let mut page = page("<script id=s></script>");
+    let log = page.run(
+        "const s = document.getElementById('s');
+        const text = document.createTextNode('window.ran = true');
+        document.body.append(text);
+        s.moveBefore(text, null);
+        console.log(String(window.ran));",
+    );
+    assert_eq!(log, "undefined");
+}
+
+#[test]
 fn events_go_down_and_up() {
     let mut page = page("<div id=a><button id=b>x</button></div>");
     let log = page.run(

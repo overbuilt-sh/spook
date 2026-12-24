@@ -126,6 +126,60 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
     }
 }
 
+/// HTML moving steps, run for a node that changes parent without being removed:
+/// <https://html.spec.whatwg.org/multipage/dom.html#moving-steps>
+pub fn moved(
+    cx: &mut Cx,
+    node: NodeId,
+    old_parent: NodeId,
+    new_parent: NodeId,
+    old_next: Option<NodeId>,
+    reference: Option<NodeId>,
+) {
+    loads::offers_moved(cx, old_parent, &[node], old_next);
+    loads::offers_moved(cx, new_parent, &[node], reference);
+    if matches!(html_name(cx, new_parent).as_str(), "audio" | "video") {
+        media::children_changed(cx, new_parent);
+    }
+    // A parser-set form owner stays only while the form moves with the subtree.
+    let reset: Vec<NodeId> = {
+        let document = cx.world.document.borrow();
+        document
+            .shadow_including_descendants(node)
+            .into_iter()
+            .filter(|n| {
+                document
+                    .element(*n)
+                    .and_then(|e| e.extra.as_ref()?.form)
+                    .is_some_and(|form| !document.is_inclusive_descendant(form, node))
+            })
+            .collect()
+    };
+    let mut document = cx.world.document.borrow_mut();
+    for id in reset {
+        if let Some(extra) = document.element_mut(id).and_then(|e| e.extra.as_deref_mut()) {
+            extra.form = None;
+        }
+    }
+    drop(document);
+    let sheets: Vec<NodeId> = {
+        let document = cx.world.document.borrow();
+        if !document.is_connected(node) {
+            Vec::new()
+        } else {
+            document
+                .shadow_including_descendants(node)
+                .into_iter()
+                .filter(|n| matches!(shared_name(cx, *n).as_str(), "style" | "link"))
+                .filter(|n| cx.world.window_for(*n).is_some())
+                .collect()
+        }
+    };
+    for sheet in sheets {
+        cx.view_of(sheet).sheets_changed();
+    }
+}
+
 /// A node is about to be removed from a document.
 pub fn removing(cx: &mut Cx, node: NodeId) {
     focus::removing(cx, node);

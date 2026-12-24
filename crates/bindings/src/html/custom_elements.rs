@@ -311,6 +311,29 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
     if is_defined(cx, node) { call(cx, node, 0, Vec::new()) } else { try_upgrade(cx, node) }
 }
 
+/// A connected element was moved without being removed:
+/// <https://dom.spec.whatwg.org/#concept-node-move>
+pub fn moved(cx: &mut Cx, node: NodeId) {
+    if !is_defined(cx, node) {
+        return;
+    }
+    let has_move = cx
+        .world
+        .reactions
+        .custom
+        .borrow()
+        .get(&node)
+        .is_some_and(|definition| !definition.callbacks[4].is_undefined());
+    if has_move {
+        call(cx, node, 4, Vec::new());
+    } else {
+        // Without `connectedMoveCallback`, the element hears a disconnection
+        // followed by a connection: <https://html.spec.whatwg.org/multipage/custom-elements.html#concept-custom-element-reaction>
+        call(cx, node, 1, Vec::new());
+        call(cx, node, 0, Vec::new());
+    }
+}
+
 pub fn disconnected(cx: &mut Cx, node: NodeId) {
     call(cx, node, 1, Vec::new());
 }
