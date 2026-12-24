@@ -1,6 +1,7 @@
 //! What scripts ask for: declarations as text, computed values and media
 //! queries. <https://drafts.csswg.org/cssom/>
 
+mod border_image;
 mod filters;
 mod generated;
 mod gradients;
@@ -329,6 +330,8 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             let usual = if own == "clip-path" { "border-box" } else { "margin-box" };
             return Some(shapes::specified(&tokens, usual));
         }
+        "border-radius" => return Some(parts::order_corners(&text)),
+        _ if own.starts_with("border-image") => return Some(border_image::specified(own, &text)),
         "filter" | "backdrop-filter" => return Some(filters::specified(&tokens)),
         "font-language-override" => {
             if let [Token::String(tag)] = &tokens[..] {
@@ -424,6 +427,7 @@ fn close(tokens: &mut Vec<Token>) {
 /// Whether a bare zero for a property is a length.
 fn takes_length(name: &str) -> bool {
     let is_number = name.contains("grow")
+        || name.starts_with("border-image")
         || name.contains("shrink")
         || matches!(
             name,
@@ -914,6 +918,11 @@ impl ComputedStyle {
                 ObjectFit::None => "none",
                 ObjectFit::ScaleDown => "scale-down",
             }),
+            _ if let own = name.trim_start_matches("-webkit-")
+                && own.starts_with("border-image") =>
+            {
+                return border_image::computed(&self.border_image.clone().unwrap_or_default(), own);
+            }
             "object-position" => match &self.object_position {
                 Some(at) => format!("{} {}", length(&at[0]), length(&at[1])),
                 None => word("50% 50%"),
@@ -1344,6 +1353,19 @@ impl ComputedStyle {
             let side = side.trim_end_matches('-');
             SIDES.iter().position(|s| *s == side).map(|side| value(side as u8))
         };
+        let line = |side: u8| {
+            let (width, style) = (self.border_width.get(side), self.border_style.get(side));
+            [px(*width), border_style(*style).to_owned(), color_text(*self.border_color.get(side))].join(" ")
+        };
+        if name == "border" {
+            // Borders that are not all the same have no common text.
+            let is_same = (1..4).all(|side| line(side) == line(0)) && self.border_image.is_none();
+            return Some(if is_same { line(0) } else { String::new() });
+        }
+        if let Some(side) = name.strip_prefix("border-").and_then(|own| SIDES.iter().position(|s| *s == own))
+        {
+            return Some(line(side as u8));
+        }
         let inset = |side: u8| size(self.inset.get(side), "auto");
         if name == "inset" {
             return Some(four([0, 1, 2, 3].map(inset)));
@@ -1356,7 +1378,7 @@ impl ComputedStyle {
                 two(length(&self.border_radius[corner][0]), length(&self.border_radius[corner][1]))
             };
             if corner.is_empty() {
-                return Some(four([0, 1, 2, 3].map(one)));
+                return Some(parts::join_corners(&[0, 1, 2, 3].map(one)));
             }
             return CORNERS.iter().position(|c| *c == corner.trim_end_matches('-')).map(one);
         }
