@@ -60,7 +60,7 @@ impl Order {
                     order.edges.push(None);
                     continue;
                 }
-                Event::OutOfFlow(_) | Event::Float(_) => continue,
+                Event::OutOfFlow(_) | Event::Float(_) | Event::Clear(_) => continue,
             };
             for (at, c) in text[range.clone()].char_indices() {
                 let unit = Unit::new(c);

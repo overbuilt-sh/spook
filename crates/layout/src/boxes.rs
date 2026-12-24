@@ -961,7 +961,15 @@ fn wrap_inlines(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle
     let mut run = Vec::new();
     let flush = |run: &mut Vec<InlineItem>, blocks: &mut Vec<Rc<BoxNode>>| {
         let run = std::mem::take(run);
-        if !run.iter().any(|item| !item.is_aside() && matters(item)) {
+        // One without lines can still be the first or last box, which is where
+        // text is trimmed, unless it is only what a block left of an element.
+        let is_part = |item: &InlineItem| {
+            matches!(item, InlineItem::Open { start: false, .. } | InlineItem::Close { end: false })
+        };
+        let is_edge = parent.text_box_trim != [false; 2]
+            && run.iter().any(|item| matches!(item, InlineItem::Open { .. }))
+            && !run.iter().any(is_part);
+        if !is_edge && !run.iter().any(|item| !item.is_aside() && matters(item)) {
             blocks.extend(run.into_iter().filter_map(|item| match item {
                 InlineItem::OutOfFlow(block) | InlineItem::Float(block) => Some(block),
                 _ => None,

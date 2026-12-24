@@ -318,6 +318,7 @@ fn text_box_trim_takes_away_what_is_around_lines() {
     // The first block has no line, or it is not at the edge.
     assert_eq!(height("text-box:trim-start", "<div id=t><p></p><p>a</div>"), 60.0);
     assert_eq!(height("text-box:trim-start", "<div id=t><p style='padding-top:1px'>a</div>"), 61.0);
+    assert_eq!(height("text-box:trim-start", "<div id=t><span> </span><p>a</div>"), 60.0);
 }
 
 #[test]
@@ -524,6 +525,22 @@ fn percentages_of_stretched_items_reach_inline_blocks() {
         let css = format!("{css} #a{{display:{display}}}");
         assert_eq!(boxes(&css, "<div id=a><div><b id=t></b></div></div>", "t")[0][3], 30.0, "{display}");
     }
+}
+
+#[test]
+fn line_breaks_clear_floats() {
+    let css = "i{float:left;width:50px;height:80px} b{float:right;width:50px;height:50px}";
+    let second = |br: &str| texts(css, &format!("<p><i></i><b></b>a{br}b"))[1][1];
+    assert_eq!(second("<br>"), 20.0);
+    assert_eq!(second("<br clear=all>"), 80.0);
+    assert_eq!(second("<br clear=left>"), 80.0);
+    assert_eq!(second("<br clear=RIGHT>"), 50.0);
+    assert_eq!(second("<br style='clear:right'>"), 50.0);
+    // Also what comes after the lines goes below.
+    let height = |html: &str| boxes(css, html, "t")[0][3];
+    assert_eq!(height("<div id=t><i></i>a<br clear=all> </div>"), 80.0);
+    assert_eq!(height("<div id=t><i></i>a<br clear=all>b</div>"), 100.0);
+    assert_eq!(height("<div id=t style='text-box:trim-both'><i></i>a<br clear=all></div>"), 80.0);
 }
 
 #[test]

@@ -4,7 +4,7 @@
 use super::{Event, OBJECT_REPLACEMENT, transform};
 use crate::boxes::InlineItem;
 use spook_css::text::{OverflowWrap, Spaces, TextStyle, TextTransform, WordBreak};
-use spook_css::{ComputedStyle, WhiteSpace};
+use spook_css::{Clear, ComputedStyle, WhiteSpace};
 use unicode_linebreak::{BreakOpportunity, linebreaks};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -100,6 +100,9 @@ pub fn collect<'a>(items: &'a [InlineItem]) -> (String, Vec<Event<'a>>, Steps) {
                 }
             }
             InlineItem::LineBreak { style } => {
+                if style.clear != Clear::default() {
+                    events.push(Event::Clear(style.clear));
+                }
                 text.push('\n');
                 (after_space, in_word) = (true, false);
                 let (range, style) = (start..text.len(), style.clone());

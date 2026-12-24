@@ -213,6 +213,8 @@ pub struct Contents {
     pub height: f32,
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
+    /// The floats that what comes after the last line has to be below.
+    pub clear: Clear,
     /// Where the lines are, if someone needs to know.
     pub lines: Vec<LineSpan>,
     /// What is side by side, if this can be cut.

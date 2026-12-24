@@ -167,6 +167,11 @@ pub fn hints(
                 Ok(rows) if rows > 0 => write!(css, "height:{rows}lh;"),
                 _ => Ok(()),
             },
+            "clear" if tag == "br" => match value.to_ascii_lowercase().as_str() {
+                side @ ("left" | "right") => write!(css, "clear:{side};"),
+                "all" | "both" => write!(css, "clear:both;"),
+                _ => Ok(()),
+            },
             "nowrap" if is_cell => write!(css, "white-space:nowrap;"),
             _ => Ok(()),
         };

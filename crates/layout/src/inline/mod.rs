@@ -19,7 +19,7 @@ use order::Order;
 use spook_css::inline::{Baseline, BaselineSource, Shift, TextEdge};
 use spook_css::svg::SvgProperty;
 use spook_css::text::TabSize;
-use spook_css::{ComputedStyle, Display, Edges, LineHeight, TextAlign, VerticalAlign};
+use spook_css::{Clear, ComputedStyle, Display, Edges, LineHeight, TextAlign, VerticalAlign};
 use spook_dom::NodeId;
 use spook_text::{FontMetrics, ShapedText};
 use std::ops::Range;
@@ -48,6 +48,8 @@ enum Event<'a> {
         style: Style,
         origin: Option<NodeId>,
     },
+    /// What the line break after this clears.
+    Clear(Clear),
     Open {
         node: NodeId,
         style: Style,
@@ -125,6 +127,8 @@ struct Chunk {
     preserved: bool,
     /// The line must end after this chunk.
     forced: bool,
+    /// The floats that the next line has to be below, then.
+    clear: Clear,
     /// Whether this is enough to make a line exist.
     solid: bool,
     /// Whether it has tabs, whose width depends on where they are.
@@ -355,6 +359,7 @@ impl Layout<'_> {
                     chunk.pieces.push(Piece::OutOfFlow { node: node.clone(), after: false })
                 }
                 Event::Float(node) => chunk.floats.push(node.clone()),
+                Event::Clear(clear) => chunk.clear = clear,
             }
         }
         chunks.push(chunk);
@@ -721,6 +726,7 @@ impl Layout<'_> {
             if let Some(line) = contents.lines.last_mut() {
                 line.bottom = contents.height;
             }
+            contents.height = flow.end(contents.clear, contents.height).unwrap_or(contents.height);
         }
         contents
     }
@@ -828,7 +834,7 @@ impl Layout<'_> {
             used += chunk.width;
             trailing = chunk.trailing;
             solid |= chunk.solid;
-            let forced = chunk.forced;
+            let (forced, clear) = (chunk.forced, chunk.clear);
             line.push(chunk);
             if forced || rest.is_some() {
                 is_rest = rest.is_some();
@@ -837,11 +843,19 @@ impl Layout<'_> {
                     return lines.contents;
                 }
                 lines.next(&mut waiting, line_height, flow);
+                lines.contents.clear = if forced { clear } else { Clear::default() };
+                if let Some(end) = flow.end(lines.contents.clear, lines.contents.height) {
+                    lines.contents.height = end;
+                    lines.edges = flow.free(end, line_height, width);
+                }
                 (used, trailing, tall) = (0.0, 0.0, line_height);
                 solid = false;
             }
         }
         if !line.is_empty() {
+            if solid {
+                lines.contents.clear = Clear::default();
+            }
             lines.end(&mut line, true, false, flow);
         }
         lines.next(&mut waiting, line_height, flow);
