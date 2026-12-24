@@ -13,6 +13,8 @@ pub const WIDTH: f32 = 244.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Colors {
+    /// What can be chosen at once.
+    swatches: Vec<String>,
     /// From 0 to 360.
     hue: f32,
     /// From 0 to 1, as is the next.
@@ -36,8 +38,15 @@ fn read(text: &str) -> Option<[u8; 3]> {
 }
 
 impl Colors {
-    pub fn new(value: &str) -> Self {
-        let mut colors = Self { hue: 0.0, saturation: 0.0, brightness: 0.0, typed: None };
+    /// `offers` are the colors that the page has for it.
+    pub fn new(value: &str, offers: impl Iterator<Item = String>) -> Self {
+        /// Three rows.
+        const MOST: usize = 21;
+        let mut swatches: Vec<String> = offers.filter(|color| read(color).is_some()).take(MOST).collect();
+        if swatches.is_empty() {
+            swatches = SWATCHES.map(str::to_owned).to_vec();
+        }
+        let mut colors = Self { swatches, hue: 0.0, saturation: 0.0, brightness: 0.0, typed: None };
         colors.set(read(value).unwrap_or_default());
         colors
     }
@@ -86,7 +95,7 @@ impl Colors {
             "hue" => self.hue = x * 360.0,
             "done" => return Outcome { value: None, closes: true },
             _ => match id.strip_prefix("swatch-").and_then(|at| at.parse::<usize>().ok()) {
-                Some(at) => self.set(SWATCHES.get(at).and_then(|color| read(color)).unwrap_or_default()),
+                Some(at) => self.set(self.swatches.get(at).and_then(|color| read(color)).unwrap_or_default()),
                 None => return Outcome::default(),
             },
         }
@@ -174,7 +183,8 @@ impl Colors {
             self.hue / 3.6,
             self.hue
         );
-        for (index, color) in SWATCHES.iter().enumerate() {
+        for (index, color) in self.swatches.iter().enumerate() {
+            let color = super::escape(color);
             let _ = write!(
                 html,
                 "<div class=swatch id=swatch-{index} role=button aria-label='{color}' \
@@ -201,13 +211,14 @@ mod tests {
     #[test]
     fn colors_stay_the_same_when_read_and_written() {
         for color in SWATCHES.into_iter().chain(["#123456", "#fedcba", "#00ff80", "#ff00ff"]) {
-            assert_eq!(Colors::new(color).value(), color);
+            assert_eq!(Colors::new(color, std::iter::empty()).value(), color);
         }
     }
 
     #[test]
     fn colors_are_typed_and_pointed_at() {
-        let mut colors = Colors::new("#000000");
+        let mut colors = Colors::new("#000000", ["#123", "red;"].map(str::to_owned).into_iter());
+        assert_eq!(colors.swatches, ["#123"]);
         for key in ["#", "3", "A", "7", "0", "f"] {
             assert_eq!(colors.key(key, false), Outcome::default());
         }

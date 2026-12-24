@@ -89,6 +89,9 @@ pub struct Input {
     pub digits: Cell<Option<(NodeId, u32, u32)>>,
     /// The control that got another value from a picker, which goes on.
     pub gave: Cell<Option<NodeId>>,
+    /// What was last suggested for the control that the user types in, and the
+    /// version of the document that had it.
+    pub suggested: RefCell<Option<(NodeId, u64, Vec<pickers::Offer>)>>,
     /// What the user types to find an option of a `<select>`, and when.
     pub searched: RefCell<Option<(Instant, NodeId, String)>>,
     /// The slider that the mouse moves.
@@ -455,6 +458,10 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
         cx.world.input.anchor.set(Some(start));
     }
     forms::select(cx, node, start, end);
+    if count == 1 && !mouse.modifiers.shift {
+        cx.world.input.suggested.take();
+        pickers::suggest(cx, node);
+    }
 }
 
 /// Where the mouse is in the text of a document.
@@ -1248,16 +1255,15 @@ pub fn step(text: &str, at: u32, forward: bool, word: bool) -> u32 {
     if forward { at + length } else { at - length }
 }
 
+fn is_number(cx: &Cx, node: NodeId) -> bool {
+    let document = cx.world.document.borrow();
+    document.element(node).is_some_and(|e| e.is_html("input") && e.input_type() == "number")
+}
+
 /// Counts up or down in a field for a number. Returns whether it is one.
 fn step_number(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     let Modifiers { shift, control, alt, meta } = key.modifiers;
-    let is_number = cx
-        .world
-        .document
-        .borrow()
-        .element(node)
-        .is_some_and(|e| e.is_html("input") && e.input_type() == "number");
-    if !is_number || shift || control || alt || meta {
+    if !is_number(cx, node) || shift || control || alt || meta {
         return false;
     }
     if forms::step_by(cx, node, if key.key == "ArrowUp" { 1.0 } else { -1.0 }) == Some(true) {
@@ -1279,8 +1285,11 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
         let selection = (selection.0.min(limit), selection.1.min(limit));
         (text, selection, element.name == "textarea", element.attr("readonly").is_some())
     };
-    if !readonly && matches!(key.key.as_str(), "ArrowUp" | "ArrowDown") && step_number(cx, node, key) {
-        return true;
+    if !readonly && matches!(key.key.as_str(), "ArrowUp" | "ArrowDown") {
+        let opens = key.modifiers.alt || key.key == "ArrowDown" && !is_number(cx, node);
+        if opens && pickers::open(cx, node) || step_number(cx, node, key) {
+            return true;
+        }
     }
     let anchor = cx.world.input.anchor.get().filter(|a| *a == start || *a == end).unwrap_or(start);
     let caret = if anchor == start { end } else { start };
@@ -1575,6 +1584,7 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
     }
     drop(edited);
     send(cx, "input", false);
+    pickers::suggest(cx, node);
 }
 
 /// Remembers the value of the control that has the focus now.

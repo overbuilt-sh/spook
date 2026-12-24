@@ -100,6 +100,8 @@ The browser keeps cookies and site data in the system's directory for applicatio
   that fit the screen (`srcset`, `<picture>`) and load when they are near
 - **Video and audio:** WebM files with VP9 or VP8 and Opus or Vorbis, with sound in time, and films that scripts load piece by
   piece (Media Source Extensions)
+- **Forms:** all kinds of fields, with calendars, colors and suggestions to choose from, sliders, checks that say what
+  is wrong, and custom elements that take part
 - **Editing:** form fields, and rich text in `contenteditable` with its events, `execCommand`, undo, paste and input methods
 - **Scrolling:** boxes in boxes, sticky positioning, overlay scrollbars, by wheel, trackpad, keys and scripts
 - **Text:** web and system fonts with their features and colors, right-to-left and vertical text, word breaking, decorations

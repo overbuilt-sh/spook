@@ -1603,12 +1603,7 @@ pub const INPUT: Interface = html(
         ),
         Get("list", |cx| {
             let node = cx.this_node()?;
-            let found = {
-                let document = cx.world.document.borrow();
-                let id = document.element(node).and_then(|e| e.attr("list"));
-                id.and_then(|id| document.element_by_id(document.root_of(node), id))
-                    .filter(|n| document.element(*n).is_some_and(|e| e.is_html("datalist")))
-            };
+            let found = pickers::list(&cx.world.document.borrow(), node);
             cx.wrap_opt(found)
         }),
         Reflect("max", "max", Str),

@@ -15,6 +15,7 @@ pub mod header;
 mod html;
 pub mod library;
 pub mod menu;
+pub mod offers;
 pub mod panel;
 pub mod popup;
 pub mod screens;

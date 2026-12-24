@@ -730,6 +730,16 @@ fn pictures() {
         until(&mut browser, |browser| browser.popup.is_some());
         save(&mut browser, kind, &small);
     }
+    let html = "<title>0</title><body style='font:14px sans-serif;margin:20px'><input list=l value=a \
+        style='width:260px;height:32px;font-size:14px;box-sizing:border-box;margin:0'><datalist id=l>\
+        <option value='Amsterdam' label='Netherlands'><option value='Barcelona' label='Spain'>\
+        <option value='Copenhagen Kastrup' label='Denmark'><option value='Casablanca' label='Morocco'>\
+        <option value='Dakar'><option value='Havana'></datalist>";
+    go(&mut browser, &page("list.html", html), "0");
+    click_page(&mut browser);
+    until(&mut browser, |browser| browser.popup.is_some());
+    browser.key_pressed(&key("ArrowDown"), None);
+    save(&mut browser, "list", &small);
     let welcome = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/pages/welcome.html");
     go(&mut browser, welcome, "Hello from Spook");
     for (name, title) in [("news", "Morning news and other things"), ("mail", "Inbox (3)"), ("docs", "Plan")]
@@ -2606,4 +2616,34 @@ fn forms_say_what_is_missing() {
     // It goes with the next key, which the page gets.
     browser.key_pressed(&key("a"), Some("a"));
     assert!(browser.popup.is_none());
+}
+
+#[test]
+fn suggestions_of_pages_are_chosen_while_typing() {
+    let mut browser = browser();
+    let html = "<title>0</title><input list=l onchange='document.title = value' \
+        style='position:absolute;left:0;top:0;width:200px;height:60px'>\
+        <datalist id=l><option>Paris<option>London<option>Lyon</datalist>";
+    go(&mut browser, &page("suggestions.html", html), "0");
+    click_page(&mut browser);
+    until(&mut browser, |browser| browser.popup.is_some());
+    // The page still gets what is typed.
+    browser.key_pressed(&key("l"), Some("l"));
+    let has_two = |browser: &mut Browser| {
+        draw(browser);
+        let mut panel = browser.popup.as_mut().map(|shown| &mut shown.panel);
+        let mut has = |id: &str| panel.as_mut().is_some_and(|panel| panel.rect_of(id).is_some());
+        has("offer-1") && !has("offer-2")
+    };
+    let end = Instant::now() + Duration::from_secs(20);
+    while !has_two(&mut browser) {
+        assert!(Instant::now() < end);
+        let pause = Instant::now() + Duration::from_millis(20);
+        until(&mut browser, |_| Instant::now() > pause);
+    }
+    browser.key_pressed(&key("ArrowDown"), None);
+    browser.key_pressed(&key("ArrowDown"), None);
+    browser.key_pressed(&key("Enter"), None);
+    assert!(browser.popup.is_none());
+    until(&mut browser, |browser| browser.tabs.active().title() == "Lyon");
 }

@@ -1148,6 +1148,9 @@ impl World {
         if self.document.borrow().interaction().focused.is_some() {
             self.task(vm, crate::html::focus::fix);
         }
+        if self.input.suggested.borrow().is_some() {
+            self.task(vm, crate::html::pickers::look_again);
+        }
         if self.players.has_lazy() {
             self.task(vm, crate::html::media::look);
         }

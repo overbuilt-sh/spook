@@ -5,6 +5,7 @@ use crate::draw::Canvas;
 use crate::pages::{Order, TabId};
 use crate::ui::calendar::Calendar;
 use crate::ui::colors::Colors;
+use crate::ui::offers::Offers;
 use crate::ui::popup::{Outcome, Popup};
 use crate::ui::{Html, Panel};
 use spook_engine::{Key, PickerKind, PickerRequest, Problem};
@@ -34,8 +35,19 @@ const MOST_TEXT: usize = 400;
 impl Browser {
     /// Opens a calendar or colors for a control.
     pub(super) fn open_picker(&mut self, tab: TabId, request: &PickerRequest) {
-        let popup = match request.picker.kind {
-            PickerKind::Color => Popup::Colors(Colors::new(&request.picker.value)),
+        let picker = &request.picker;
+        let popup = match picker.kind {
+            PickerKind::Color => {
+                let offers = picker.offers.iter().map(|offer| offer.value.clone());
+                Popup::Colors(Colors::new(&picker.value, offers))
+            }
+            PickerKind::Text if picker.offers.is_empty() => {
+                if matches!(self.popup, Some(Shown { popup: Popup::Offers(_), .. })) {
+                    self.close_popup();
+                }
+                return;
+            }
+            PickerKind::Text => Popup::Offers(Offers::new(picker.offers.clone(), request.area[2] as f32)),
             _ => {
                 let now =
                     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs() as i64);
@@ -103,11 +115,11 @@ impl Browser {
     /// Returns whether the key was for what is open.
     pub(super) fn popup_key(&mut self, key: &Key) -> bool {
         let Some(shown) = &mut self.popup else { return false };
-        if !shown.popup.is_modal() {
-            self.close_popup();
-            return false;
-        }
-        if key.modifiers.meta || key.modifiers.control {
+        let is_command = key.modifiers.meta || key.modifiers.control;
+        if is_command || !shown.popup.takes(&key.key) {
+            if !shown.popup.is_modal() && !(shown.popup.stays(&key.key) && !is_command) {
+                self.close_popup();
+            }
             return false;
         }
         let outcome = shown.popup.key(&key.key, key.modifiers.shift);
@@ -120,6 +132,18 @@ impl Browser {
         let Some(shown) = self.popup.as_mut().filter(|shown| shown.popup.is_modal()) else { return false };
         let outcome = shown.popup.write(text);
         self.follow_popup(outcome);
+        true
+    }
+
+    /// Returns whether the wheel was over a list that moves with it.
+    pub(super) fn scroll_popup(&mut self, by: f32) -> bool {
+        let (x, y) = self.mouse;
+        let Some(shown) = self.popup.as_mut().filter(|shown| shown.panel.contains(x, y)) else {
+            return false;
+        };
+        let Popup::Offers(offers) = &mut shown.popup else { return false };
+        offers.scroll(by);
+        self.is_stale = true;
         true
     }
 
@@ -176,8 +200,9 @@ impl Browser {
 
     /// The element of the interface that the keys are on.
     pub(super) fn focus_in_popup(&self) -> Option<(crate::accessible::SurfaceId, Option<String>)> {
-        let shown = self.popup.as_ref().filter(|shown| shown.popup.is_modal())?;
-        Some((shown.panel.surface, shown.popup.focused()))
+        let shown = self.popup.as_ref()?;
+        let focused = shown.popup.focused();
+        (shown.popup.is_modal() || focused.is_some()).then_some((shown.panel.surface, focused))
     }
 
     pub(super) fn draw_popup(&mut self, canvas: &mut Canvas) {
