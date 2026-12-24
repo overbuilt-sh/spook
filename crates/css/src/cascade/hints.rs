@@ -184,6 +184,14 @@ pub fn hints(
             _ => Ok(()),
         };
     }
+    if tag == "select" {
+        // A list shows this many options, between its borders.
+        let size = element.attr("size").and_then(|size| size.trim().parse::<u32>().ok()).filter(|n| *n > 0);
+        let rows = size.or(element.attr("multiple").map(|_| 4)).filter(|rows| *rows > 1);
+        if let Some(rows) = rows {
+            let _ = write!(css, "height:calc({rows}lh + 2px);");
+        }
+    }
     if matches!(tag, "img" | "video" | "canvas") || (is_image && tag == "input") {
         // Keeps room for the picture until it has loaded.
         let number = |name| element.attr(name)?.trim().parse::<u32>().ok().filter(|n| *n > 0);

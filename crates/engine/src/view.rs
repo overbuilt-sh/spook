@@ -2828,6 +2828,8 @@ impl Embedder for View {
                 "after" => parts.and_then(|p| p.after.clone()),
                 "marker" => parts.and_then(|p| p.marker.clone()),
                 "backdrop" => parts.and_then(|p| p.backdrop.clone()),
+                "placeholder" => parts.and_then(|p| p.placeholder.clone()),
+                "file-selector-button" => parts.and_then(|p| p.file_button.clone()),
                 "first-letter" => parts.and_then(|p| p.first_letter.clone()),
                 _ => None,
             };

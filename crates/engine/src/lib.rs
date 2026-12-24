@@ -58,6 +58,7 @@ pub mod timing;
 mod vector;
 mod view;
 mod web_fonts;
+mod widgets;
 
 pub use ahead::Ahead;
 pub use downloads::Download;
