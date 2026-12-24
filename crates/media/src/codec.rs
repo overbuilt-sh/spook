@@ -275,6 +275,10 @@ impl Sounds for Opus {
     }
 }
 
+/// How many numbers all code books of a film can have. Encoders use some ten
+/// thousand.
+const MAX_BOOKS: u64 = 1 << 20;
+
 struct Vorbis {
     start: IdentHeader,
     setup: SetupHeader,
@@ -302,6 +306,80 @@ fn vorbis_headers(private: &[u8]) -> Option<[&[u8]; 3]> {
     Some([first, second, third])
 }
 
+/// Bits as Vorbis has them, the lowest of each byte first.
+struct Bits<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl Bits<'_> {
+    fn read(&mut self, count: u32) -> Option<u32> {
+        let mut value = 0;
+        for index in 0..count {
+            let bit = self.bytes.get(self.at / 8)? >> (self.at % 8) & 1;
+            value |= u32::from(bit) << index;
+            self.at += 1;
+        }
+        Some(value)
+    }
+}
+
+/// Whether the code books of a setup header are of a size that makes sense. A
+/// few bytes can ask for gigabytes, and `lewton` would take them.
+/// <https://xiph.org/vorbis/doc/Vorbis_I_spec.html#x1-470003>
+fn has_sane_books(setup: &[u8]) -> Option<bool> {
+    let mut bits = Bits { bytes: setup.get(7..)?, at: 0 };
+    let mut all = 0;
+    for _ in 0..=bits.read(8)? {
+        if bits.read(24)? != 0x56_4342 {
+            return None;
+        }
+        let (size, entries) = (bits.read(16)?, bits.read(24)?);
+        all += u64::from(entries) * u64::from(size.max(1));
+        if all > MAX_BOOKS {
+            return Some(false);
+        }
+        if bits.read(1)? == 1 {
+            bits.read(5)?;
+            let mut known = 0;
+            while known < entries {
+                let left = entries - known;
+                known += bits.read(u32::BITS - left.leading_zeros())?;
+                if known > entries {
+                    return None;
+                }
+            }
+        } else {
+            let is_sparse = bits.read(1)? == 1;
+            for _ in 0..entries {
+                if !is_sparse || bits.read(1)? == 1 {
+                    bits.read(5)?;
+                }
+            }
+        }
+        let kind = bits.read(4)?;
+        if kind == 0 {
+            continue;
+        }
+        bits.read(32)?;
+        bits.read(32)?;
+        let length = bits.read(4)? + 1;
+        bits.read(1)?;
+        let count = match kind {
+            // The largest whose power still fits.
+            1 if size > 0 => {
+                let fits =
+                    |value: &u64| value.checked_pow(size).is_some_and(|power| power <= u64::from(entries));
+                (1..=u64::from(entries)).take_while(fits).count()
+            }
+            2 => entries as usize * size as usize,
+            _ => return None,
+        };
+        bits.at += count * length as usize;
+    }
+    Some(true)
+}
+
 impl Vorbis {
     fn new(private: &[u8]) -> Result<Self, Broken> {
         const WRONG: Broken = Broken("the start of Vorbis is broken");
@@ -309,6 +387,9 @@ impl Vorbis {
         let start = read_header_ident(start).map_err(|_| WRONG)?;
         if usize::from(start.audio_channels) > MAX_CHANNELS || start.audio_sample_rate == 0 {
             return Err(Broken("there are too many speakers"));
+        }
+        if !has_sane_books(setup).ok_or(WRONG)? {
+            return Err(Broken("the code books of Vorbis are too large"));
         }
         let sizes = (start.blocksize_0, start.blocksize_1);
         let setup = read_header_setup(setup, start.audio_channels, sizes).map_err(|_| WRONG)?;
@@ -338,6 +419,26 @@ mod tests {
         let byte =
             |bits: &[u8]| bits.iter().fold(0, |value, bit| value << 1 | (bit - b'0')) << (8 - bits.len());
         bits.as_bytes().chunks(8).map(byte).collect()
+    }
+
+    #[test]
+    fn code_books_cannot_be_huge() {
+        let book = |size: u32, entries: u32| {
+            // In order: all entries have codes of the same length.
+            let count = u32::BITS - entries.leading_zeros();
+            let mut bits = Vec::new();
+            for (value, length) in
+                [(0, 8), (0x56_4342, 24), (size, 16), (entries, 24), (1, 1), (3, 5), (entries, count), (0, 4)]
+            {
+                bits.extend((0..length).map(|at| value >> at & 1));
+            }
+            let bytes =
+                bits.chunks(8).map(|bits| bits.iter().rev().fold(0, |all, bit| all << 1 | *bit as u8));
+            [vec![5], b"vorbis".to_vec(), bytes.collect()].concat()
+        };
+        assert_eq!(has_sane_books(&book(4, 81)), Some(true));
+        assert_eq!(has_sane_books(&book(100, 1 << 23)), Some(false));
+        assert_eq!(has_sane_books(&book(4, 81)[..15]), None);
     }
 
     #[test]
