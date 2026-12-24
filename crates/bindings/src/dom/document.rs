@@ -2,7 +2,7 @@
 //! <https://html.spec.whatwg.org/multipage/dom.html#the-document-object>
 
 use super::collection::{self, Owner};
-use super::{element, events, mutation, names, parent_node, range, traversal};
+use super::{element, events, mutation, names, parent_node, range, traversal, xpath};
 use crate::cssom::{fonts, sheets};
 use crate::editing;
 use crate::html::trusted_types::{self, Kind};
@@ -349,6 +349,9 @@ pub const DOCUMENT: Interface = interface("Document")
         }),
         Method("createNodeIterator", 1, traversal::create_node_iterator),
         Method("createTreeWalker", 1, traversal::create_tree_walker),
+        Method("createExpression", 1, xpath::create_expression),
+        Method("createNSResolver", 1, xpath::create_resolver),
+        Method("evaluate", 2, xpath::evaluate),
         // HTML
         Attr(
             "location",

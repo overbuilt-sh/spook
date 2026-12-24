@@ -165,6 +165,8 @@ pub struct World {
     frame_time: Cell<Instant>,
     pub ranges: RefCell<Vec<Weak<LiveRange>>>,
     pub slot_signals: Signals,
+    /// How often scripts changed a tree, an attribute or text.
+    pub tree_changes: Cell<u64>,
     pub queries: Queries,
     /// What events of each interface have.
     pub event_fields: RefCell<FastMap<u16, Fields>>,
@@ -317,6 +319,7 @@ impl World {
             is_styling: Cell::new(false),
             ranges: RefCell::default(),
             slot_signals: Signals::default(),
+            tree_changes: Cell::default(),
             queries: Queries::default(),
             event_fields: RefCell::default(),
             iterators_over: RefCell::default(),
