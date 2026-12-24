@@ -28,7 +28,7 @@ use crate::values::transform::{Transform, TransformStyle};
 use crate::values::writing::Orientation;
 use crate::values::{
     AspectRatio, BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle,
-    FontUnit, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor, Overflow,
+    FontUnit, Language, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor, Overflow,
     PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, Unparsed, UserSelect, Value,
     VerticalAlign, WhiteSpace, WritingMode, parse_property, placed_name,
 };
@@ -453,6 +453,7 @@ pub struct FontRequest {
     /// How wide the letters are, in percent.
     pub stretch: u16,
     pub options: Option<Rc<FontOptions>>,
+    pub language: Language,
     /// Pixels per em.
     pub size: f32,
     /// Added after every letter and every space.
@@ -1029,6 +1030,7 @@ impl ComputedStyle {
             style: self.font_style,
             stretch: self.font_stretch,
             options: self.font_options.clone(),
+            language: self.text.language,
             size: self.font_size,
             letter_spacing: self.text.letter_spacing.resolve(self.font_size),
             word_spacing: self.text.word_spacing.resolve(self.font_size),
