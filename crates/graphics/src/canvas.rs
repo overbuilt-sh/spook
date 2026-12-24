@@ -63,8 +63,9 @@ struct Clip {
     clear: Bounds,
     /// Set if this clip is not a rectangle of whole pixels.
     shape: Option<(Path, FillRule)>,
-    /// Made when first needed, for the layer with this index.
-    mask: Option<(usize, Rc<Mask>)>,
+    /// Made when first needed, for a layer with this area. Others that follow
+    /// each other in the same clip need masks of their own.
+    mask: Option<([i32; 4], Rc<Mask>)>,
 }
 
 /// The mask of some clips, kept because boxes that scroll or stick often need
@@ -737,13 +738,12 @@ impl<'a> Canvas<'a> {
     }
 
     fn prepare_mask(&mut self) {
-        let layer = self.layers.len();
         let area = match self.layers.last() {
             Some(l) => [l.left, l.top, l.pixmap.width() as i32, l.pixmap.height() as i32],
             None => [0, 0, self.base.width() as i32, self.base.height() as i32],
         };
         let Some(last) = self.clips.last() else { return };
-        if last.mask.as_ref().is_some_and(|(owner, _)| *owner == layer) {
+        if last.mask.as_ref().is_some_and(|(owner, _)| *owner == area) {
             return;
         }
         let bounds = last.bounds;
@@ -760,7 +760,7 @@ impl<'a> Canvas<'a> {
             }
         };
         if let Some(last) = self.clips.last_mut() {
-            last.mask = Some((layer, known.mask.clone()));
+            last.mask = Some((area, known.mask.clone()));
         }
         if self.masks.len() >= MAX_MASKS {
             self.masks.remove(0);
@@ -937,5 +937,30 @@ mod tests {
                 assert!(most <= Some(2), "{opacity}: {most:?}");
             }
         }
+    }
+
+    #[test]
+    fn layers_in_the_same_clip_have_masks_of_their_own() {
+        // As cards that fade in one after another within a rounded box.
+        let layers = [[2.0, 2.0, 30.0, 8.0], [0.0, 10.0, 12.0, 40.0], [28.0, 12.0, 40.0, 40.0]];
+        let mut picture = Pixmap::new(40, 40).unwrap();
+        picture.fill(tiny_skia::Color::BLACK);
+        let draw = |is_shared: bool| {
+            let mut target = Pixmap::new(40, 40).unwrap();
+            let mut canvas = Canvas::new(target.as_mut(), 1.0, [0.0; 2], Arc::default());
+            let clip = |canvas: &mut Canvas| canvas.push_clip([0.0, 0.0, 40.0, 40.0], [[20.0; 2]; 4]);
+            clip(&mut canvas);
+            for layer in layers {
+                if !is_shared {
+                    canvas.pop();
+                    clip(&mut canvas);
+                }
+                assert!(canvas.push_layer(layer, Effect::Opacity(0.5)));
+                canvas.draw_pixmap(&picture, [0, 0]);
+                canvas.pop();
+            }
+            target
+        };
+        assert!(draw(true) == draw(false));
     }
 }

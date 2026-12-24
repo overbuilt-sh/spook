@@ -182,3 +182,28 @@ fn pages_turn_dark() {
     document.append(top, head);
     assert!(is_dark(&document));
 }
+
+/// Pages that replaced most of their style sheets get a new engine, which may
+/// have far fewer rules than what is known about the elements speaks of.
+#[test]
+fn a_smaller_engine_can_take_over() {
+    let mut document = Document::new();
+    let top = document.create_element("html", Vec::new());
+    document.append(document.root(), top);
+    let mut styles = Styles::default();
+    let many: String =
+        (0..3000).map(|n| format!("html {{ top: {n}px }} html::selection {{ top: 1px }}")).collect();
+    for css in [many.as_str(), "html { top: 7px }"] {
+        let input = StyleInput {
+            engine: &Rc::new(StyleEngine::new([parse_stylesheet(css).into()])),
+            document: &document,
+            root: document.root(),
+            container: None,
+            viewport: VIEWPORT,
+            units: &|font, _| font.size / 2.0,
+            fonts: 0,
+        };
+        assert!(styles.update(&input).all);
+        styles.check(&input).unwrap();
+    }
+}
