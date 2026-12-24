@@ -9,6 +9,10 @@ const MAX_DEPTH: usize = 32;
 /// A sum, as amounts of different units. Plain numbers have an empty unit.
 type Terms = Vec<(String, f32)>;
 
+pub fn has_any(tokens: &[Token]) -> bool {
+    tokens.iter().any(|token| matches!(token, Token::Function(name) if name.eq_ignore_ascii_case("calc")))
+}
+
 /// Works out each `calc()` that is not more than a sum in the end. Others stay
 /// as they are.
 pub fn simplify(tokens: &[Token]) -> Vec<Token> {

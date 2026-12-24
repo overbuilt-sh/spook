@@ -604,10 +604,15 @@ fn write_import(import: &ImportText) -> String {
 
 /// <https://drafts.csswg.org/cssom/#serialize-a-css-declaration-block>
 pub fn write_declarations(list: &[DeclarationText]) -> String {
-    let one = |d: &DeclarationText| {
-        format!("{}: {}{};", d.name, d.value, if d.important { " !important" } else { "" })
-    };
-    list.iter().map(one).collect::<Vec<_>>().join(" ")
+    let mut out = String::new();
+    for DeclarationText { name, value, important } in list {
+        let space = if out.is_empty() { "" } else { " " };
+        let important = if *important { " !important" } else { "" };
+        for part in [space, name, ": ", value, important, ";"] {
+            out.push_str(part);
+        }
+    }
+    out
 }
 
 /// Puts a rule together from its parts. `rules` has the texts of those in it.

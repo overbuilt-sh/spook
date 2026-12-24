@@ -186,22 +186,34 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         .iter()
         .any(|part| name.contains(part))
         || name == "page";
-    let lower = |token: &Token| match token {
-        Token::Ident(word) if !has_names => Token::Ident(word.to_ascii_lowercase()),
-        other => other.clone(),
-    };
-    let mut tokens: Vec<Token> = value.tokens().iter().map(lower).collect();
-    close(&mut tokens);
-    if !has_references {
-        tokens = sums::simplify(&tokens);
+    // Scripts set most values as they are written out, so that nothing changes.
+    let mut tokens = Cow::Borrowed(value.tokens());
+    let is_upper = |token: &Token| matches!(token, Token::Ident(word) if *word != word.to_ascii_lowercase());
+    if !has_names && tokens.iter().any(is_upper) {
+        for token in tokens.to_mut() {
+            if let Token::Ident(word) = token {
+                word.make_ascii_lowercase();
+            }
+        }
     }
-    simplify_alignment(name, &mut tokens);
+    let open = left_open(&tokens);
+    if !open.is_empty() {
+        tokens.to_mut().extend(open);
+    }
+    if !has_references && sums::has_any(&tokens) {
+        tokens = sums::simplify(&tokens).into();
+    }
+    if ["align-", "justify-", "place-"].iter().any(|start| name.starts_with(start)) {
+        simplify_alignment(name, tokens.to_mut());
+    }
     let is_list = ["margin", "padding", "inset", "gap", "border-radius", "border-width"].contains(&name);
-    if takes_length(name)
+    let is_zero = |token: &Token| *token == Token::Number(0.0);
+    if tokens.iter().any(is_zero)
+        && takes_length(name)
         && (tokens.len() == 1 || is_list)
         && !tokens.iter().any(|t| matches!(t, Token::Function(_)))
     {
-        for token in tokens.iter_mut().filter(|t| **t == Token::Number(0.0)) {
+        for token in tokens.to_mut().iter_mut().filter(|token| is_zero(token)) {
             *token = Token::Dimension(0.0, "px".to_owned());
         }
     }
@@ -217,7 +229,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             return Some(layers::longhand("mask-image", &text).unwrap_or(text));
         }
         "clip-path" | "shape-outside" => {
-            shapes::with_units(&mut tokens);
+            shapes::with_units(tokens.to_mut());
             let usual = if own == "clip-path" { "border-box" } else { "margin-box" };
             return Some(shapes::specified(&tokens, usual));
         }
@@ -271,9 +283,6 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
 /// `first baseline` is the same as `baseline`, and one value does for both
 /// directions if they are the same.
 fn simplify_alignment(name: &str, tokens: &mut Vec<Token>) {
-    if !["align-", "justify-", "place-"].iter().any(|start| name.starts_with(start)) {
-        return;
-    }
     if name.starts_with("place-")
         && let Some(targets) = longhands(name)
         && let Some((length, [first, second])) = placed(Cursor::new(tokens), &targets)
@@ -286,10 +295,10 @@ fn simplify_alignment(name: &str, tokens: &mut Vec<Token>) {
     }
 }
 
-/// Ends the blocks that the end of a style sheet left open.
-fn close(tokens: &mut Vec<Token>) {
+/// What ends the blocks that the end of a style sheet left open.
+fn left_open(tokens: &[Token]) -> Vec<Token> {
     let mut open = Vec::new();
-    for token in &*tokens {
+    for token in tokens {
         match token {
             Token::Function(_) | Token::OpenParen => open.push(Token::CloseParen),
             Token::OpenSquare => open.push(Token::CloseSquare),
@@ -298,7 +307,8 @@ fn close(tokens: &mut Vec<Token>) {
             _ => {}
         }
     }
-    tokens.extend(open.into_iter().rev());
+    open.reverse();
+    open
 }
 
 /// Whether a bare zero for a property is a length.

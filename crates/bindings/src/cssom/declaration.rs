@@ -354,20 +354,20 @@ impl Declaration {
             }
         }
         if *list != *old {
-            self.write(cx, &list);
+            self.write(cx, list);
         }
         Ok(())
     }
 
-    fn write(&self, cx: &mut Cx, list: &[DeclarationText]) {
+    fn write(&self, cx: &mut Cx, list: Vec<DeclarationText>) {
         if let Some(state) = cx.state_of::<RuleObject>(self.element) {
-            *state.rule.declarations.borrow_mut() = list.to_vec();
+            *state.rule.declarations.borrow_mut() = list;
             state.changed(cx);
             return;
         }
         if let Some(node) = self.node(cx) {
             let outer = cx.world.is_styling.replace(true);
-            let text = write_declarations(list);
+            let text = write_declarations(&list);
             mutation::set_attr(cx, node, "style", &text);
             // Custom properties can have values that read differently in a list.
             if !list.iter().any(|known| known.name.starts_with("--")) {
@@ -396,7 +396,7 @@ pub fn set_inline(cx: &mut Cx, element: Value, values: &[(String, String)]) -> J
         list.push(new);
     }
     if *list != *old {
-        style.write(cx, &list);
+        style.write(cx, list);
     }
     Ok(())
 }
@@ -426,7 +426,7 @@ pub const STYLE_DECLARATION: Interface = interface("CSSStyleDeclaration")
                 if state.computed.is_some() {
                     return cx.throw("NoModificationAllowedError", "Computed styles cannot be changed");
                 }
-                state.write(cx, &declaration_texts(&text));
+                state.write(cx, declaration_texts(&text));
                 Ok(Value::Undefined)
             },
         ),
