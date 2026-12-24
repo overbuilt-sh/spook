@@ -57,7 +57,7 @@ impl Around {
         let ([a, b, c, d, e, f], rect) = (self.matrix, fragment.rect);
         self.corner = [self.corner[0] + rect.x, self.corner[1] + rect.y];
         self.matrix = [a, b, c, d, a * rect.x + c * rect.y + e, b * rect.x + d * rect.y + f];
-        if let Some(transform) = fragment.transform() {
+        if let Some(transform) = movers.transform(fragment) {
             self.matrix = then(transform, self.matrix);
         }
         self.links.of(movers, fragment)

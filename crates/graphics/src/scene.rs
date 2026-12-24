@@ -1,8 +1,9 @@
 //! All that a window shows of a page at one moment.
 
-use crate::{DisplayItem, DisplayList, Shift, Surface};
+use crate::{DisplayItem, DisplayList, Live, Look, Shift, Surface};
 use spook_css::Color;
 use spook_media::{Picture, Screen};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -74,11 +75,12 @@ impl Scene {
     }
 }
 
-/// What lists only refer to: how far things have moved, and what is on
-/// surfaces.
+/// What lists only refer to: how far things have moved, how groups look, and
+/// what is on surfaces.
 #[derive(Clone, Default)]
 pub struct Moment {
     shifts: HashMap<usize, [f32; 2]>,
+    looks: HashMap<u64, Look>,
     surfaces: HashMap<usize, Option<Arc<Pixmap>>>,
     films: Vec<(Screen, Option<Arc<Picture>>)>,
 }
@@ -95,6 +97,9 @@ impl Moment {
             match item {
                 DisplayItem::PushShift(shift) | DisplayItem::PushUnshift(shift) => {
                     moment.shifts.insert(address(&**shift), shift.get());
+                }
+                DisplayItem::PushLive(_, live) => {
+                    moment.looks.entry(live.id).or_insert_with(|| live.get());
                 }
                 DisplayItem::Surface { surface, .. } => {
                     moment.surfaces.insert(address(&**surface), pixels(surface));
@@ -145,6 +150,22 @@ impl Moment {
         match self.films.iter().find(|(known, _)| known == screen) {
             Some((_, picture)) => picture.clone(),
             None => screen.picture(Instant::now()),
+        }
+    }
+
+    /// Has a group look different.
+    pub fn set_look(&mut self, live: &Live, look: Look) {
+        self.looks.insert(live.id, look);
+    }
+
+    /// What an item did then.
+    pub(crate) fn item<'a>(&self, item: &'a DisplayItem) -> Cow<'a, DisplayItem> {
+        match item {
+            DisplayItem::PushLive(part, live) => match self.looks.get(&live.id) {
+                Some(look) => Cow::Owned(look.push(*part)),
+                None => item.now(),
+            },
+            _ => Cow::Borrowed(item),
         }
     }
 

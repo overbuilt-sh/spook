@@ -93,7 +93,7 @@ impl<'a> Placed<'a> {
             };
             let around = places[group.parent as usize];
             let Place { transform, limit, reach, carried } = around;
-            places.push(match &scene.list.items[item as usize] {
+            places.push(match &*scene.moment.item(&scene.list.items[item as usize]) {
                 DisplayItem::PushFixed => Place { transform: base_transform(scale, [0.0; 2]), ..around },
                 item @ (DisplayItem::PushShift(shift) | DisplayItem::PushUnshift(shift)) => {
                     let undo = matches!(item, DisplayItem::PushUnshift(_));
@@ -175,13 +175,22 @@ impl Comparison<'_> {
         }
         let [old, new] = groups.map(|group| group as usize);
         let (one, other) = (self.old.contents.groups[old], self.new.contents.groups[new]);
+        let (before, now) = (self.old.scene, self.new.scene);
         let items = [
-            one.item.map(|item| &self.old.scene.list.items[item as usize]),
-            other.item.map(|item| &self.new.scene.list.items[item as usize]),
+            one.item.map(|item| before.moment.item(&before.list.items[item as usize])),
+            other.item.map(|item| now.moment.item(&now.list.items[item as usize])),
         ];
+        let items = [items[0].as_deref(), items[1].as_deref()];
         let mut follows = items[1].is_none() || self.pair([one.parent, other.parent]).follows;
         let (old, new) = (self.old.places[old], self.new.places[new]);
         follows &= is_moved(old.transform, new.transform, self.by);
+        // Others look the same if they have the same key.
+        follows &= match items {
+            [Some(DisplayItem::PushOpacity(old)), Some(DisplayItem::PushOpacity(new))] => old == new,
+            [Some(DisplayItem::PushFilters(old)), Some(DisplayItem::PushFilters(new))] => old == new,
+            [Some(old), Some(new)] => std::mem::discriminant(old) == std::mem::discriminant(new),
+            _ => true,
+        };
         match items {
             // Only the bounds of these are compared, which is not enough if
             // they are turned.
