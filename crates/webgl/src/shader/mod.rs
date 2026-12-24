@@ -98,6 +98,7 @@ struct Var {
     storage: Storage,
     precision: u8,
 }
+#[derive(Clone)]
 pub struct Shader {
     stage: Stage,
     code: Vec<Op>,
@@ -123,6 +124,9 @@ pub struct Program {
 }
 
 impl Program {
+    pub fn has_uniform(&self, name: &str) -> bool {
+        self.uniforms.contains_key(name)
+    }
     pub(super) fn validate_samplers(&self) -> Result<(), crate::Error> {
         let mut units = [None; 8];
         for shader in [&self.vertex, &self.fragment] {
