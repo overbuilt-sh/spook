@@ -352,6 +352,10 @@ impl Site {
                 let kind = content_type(path.extension().and_then(|e| e.to_str()).unwrap_or(""));
                 (path, Response::new(200, kind, body))
             }
+            // Like the usual server, though nobody reads this.
+            Err(_) if path.is_dir() => {
+                (path.join("index"), Response::new(200, "text/html", b"<!DOCTYPE html>Files".to_vec()))
+            }
             Err(_) => {
                 let made = worker_script(&path).map(|(file, text)| (file, "text/javascript", text));
                 let page =

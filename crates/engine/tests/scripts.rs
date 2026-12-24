@@ -422,6 +422,35 @@ fn service_workers_outlive_the_browser() {
 }
 
 #[test]
+fn requests_say_how_far_they_are() {
+    // Workers may wait for bytes, which pages may not.
+    const WORKER: &str = "const xhr = new XMLHttpRequest(); xhr.open('GET', '/data', false);
+        xhr.responseType = 'arraybuffer'; xhr.send(); postMessage(xhr.response.byteLength)";
+    let url =
+        serve(&[("/", HTML, "page"), ("/data", "text/plain", "0123456789"), ("/worker.js", JS, WORKER)]);
+    let mut page = Page::new(200.0, 100.0);
+    page.navigate(url);
+    page.wait();
+    let script = "const heard = [], ask = (address, prepare) => new Promise(done => {
+            const xhr = new XMLHttpRequest(), names = ['loadstart', 'progress', 'abort', 'load', 'loadend'];
+            for (const [name, target] of [['', xhr], ['up.', xhr.upload]])
+                for (const type of names)
+                    target.addEventListener(type, event => heard.push(`${name}${type}${event.loaded}`));
+            xhr.onloadend = () => done(xhr);
+            xhr.open(prepare ? 'POST' : 'GET', address);
+            if (prepare) prepare(xhr);
+            else xhr.setRequestHeader('Range', 'bytes=1-2'), xhr.send();
+        });
+        await ask('/data', xhr => { xhr.send('abc'); xhr.abort(); });
+        const part = await ask(URL.createObjectURL(new Blob(['abcd'])));
+        const size = await new Promise(done => new Worker('/worker.js').onmessage = event => done(event.data));
+        return [...heard, part.status, part.responseText, size].join(' ')";
+    let expected = "loadstart0 up.loadstart0 up.abort0 up.loadend0 abort0 loadend0 \
+        loadstart0 progress2 load2 loadend2 206 bc 10";
+    assert_eq!(run_async(&mut page, script), expected);
+}
+
+#[test]
 fn service_workers_do_not_hide_who_asks() {
     // A server that trusts these cookies must not get them because of another site.
     let url = serve(&[

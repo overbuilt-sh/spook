@@ -6,6 +6,7 @@ use crate::dom::{events, range};
 use crate::embedder::{Dialog, Embedder, Policies, Request, State};
 use crate::fetch;
 use crate::fetch::blob::Owner;
+use crate::fetch::streaming;
 use crate::html::feed::Input;
 use crate::html::loads::Loads;
 use crate::html::markup;
@@ -936,6 +937,7 @@ pub const WINDOW: Interface = interface("Window")
             let navigable = cx.window().navigable.clone();
             navigable::stop(cx, &navigable);
             event_source::stop(cx);
+            streaming::stop(cx);
             Ok(Value::Undefined)
         }),
         Method("focus", 0, cross_origin::focus),

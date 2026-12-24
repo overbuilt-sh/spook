@@ -49,7 +49,8 @@ fn unusual_headers(request: &Request) -> Vec<String> {
 }
 
 pub fn needs_preflight(request: &Request) -> bool {
-    !matches!(request.method.as_str(), "GET" | "HEAD" | "POST") || !unusual_headers(request).is_empty()
+    let is_usual = matches!(request.method.as_str(), "GET" | "HEAD" | "POST");
+    request.asks_first || !is_usual || !unusual_headers(request).is_empty()
 }
 
 /// The question whether a request may be sent.

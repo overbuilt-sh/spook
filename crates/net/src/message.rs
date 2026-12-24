@@ -1,5 +1,6 @@
 //! Requests and responses.
 
+use crate::MimeType;
 use crate::metadata::Distance;
 use crate::{Control, Place};
 use spook_policy::{Cause, Destination, Policies, ReferrerPolicy, Space};
@@ -139,6 +140,9 @@ pub struct Request {
     pub policies: Option<Arc<Policies>>,
     /// What the document allows that will show the answer inside.
     pub around: Option<Arc<Policies>>,
+    /// Whether other origins are asked before this is sent in any case, as the
+    /// page watches how far it is.
+    pub asks_first: bool,
     /// The last thing heard, if this is for a stream of messages, which can take
     /// as long as it wants. Without anything heard this is empty.
     pub events: Option<String>,
@@ -179,6 +183,7 @@ impl Request {
             is_form: false,
             policies: None,
             around: None,
+            asks_first: false,
             events: None,
             is_file: None,
             client,
@@ -384,46 +389,16 @@ impl Response {
 
     /// The essence of the MIME type in lowercase, or nothing if it is unknown.
     pub fn mime_type(&self) -> String {
-        self.content_type().0
+        MimeType::of(&self.headers).map(|kind| kind.essence).unwrap_or_default()
     }
 
     pub fn charset(&self) -> Option<String> {
-        self.content_type().1
-    }
-
-    /// The MIME type and charset. If there are several, the last one counts:
-    /// <https://fetch.spec.whatwg.org/#concept-header-extract-mime-type>
-    fn content_type(&self) -> (String, Option<String>) {
-        let mut found = (String::new(), None);
-        let headers = self.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("content-type"));
-        for value in headers.flat_map(|(_, value)| split_unquoted(value)) {
-            let mut parts = value.split(';');
-            let essence = parts.next().unwrap_or("").trim().to_ascii_lowercase();
-            let is_known = essence.split_once('/').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty());
-            if !is_known || essence == "*/*" {
-                continue;
-            }
-            let mut pairs = parts.filter_map(|part| part.split_once('='));
-            let charset = pairs.find(|(name, _)| name.trim().eq_ignore_ascii_case("charset"));
-            let charset = charset.map(|(_, name)| name.trim().trim_matches('"').to_ascii_lowercase());
-            // The same type again keeps the charset that was given before.
-            found = if found.0 == essence { (essence, charset.or(found.1)) } else { (essence, charset) };
-        }
-        found
+        MimeType::of(&self.headers)?.parameter("charset").map(str::to_ascii_lowercase)
     }
 
     pub fn is_ok(&self) -> bool {
         (200..300).contains(&self.status)
     }
-}
-
-/// The parts between commas that are not in quotes.
-fn split_unquoted(text: &str) -> impl Iterator<Item = &str> {
-    let mut is_quoted = false;
-    text.split(move |c| {
-        is_quoted ^= c == '"';
-        c == ',' && !is_quoted
-    })
 }
 
 #[cfg(test)]

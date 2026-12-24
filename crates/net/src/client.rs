@@ -264,7 +264,12 @@ impl Client {
                 let (response, body) = http::fetch(request, self).await?;
                 Ok((response, body))
             }
-            "data" => data::fetch(&request.url).map(whole),
+            "data" => data::fetch(&request.url).map(|mut response| {
+                if request.method == "HEAD" {
+                    response.body.clear();
+                }
+                whole(response)
+            }),
             "file" => {
                 if request.client.as_ref().is_some_and(|client| client.scheme() != "file") {
                     return Err(Error::LocalFileBlocked);

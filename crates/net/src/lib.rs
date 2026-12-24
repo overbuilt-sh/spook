@@ -18,6 +18,7 @@ mod file;
 mod http;
 mod message;
 mod metadata;
+mod mime;
 mod policy;
 pub mod private;
 pub mod record;
@@ -38,6 +39,7 @@ pub use message::{
     CacheMode, Credentials, Load, Mode, Priority, Redirect, Request, Response, ResponseKind, Rest, Revisit,
     Times, Way,
 };
+pub use mime::MimeType;
 pub use policy::may_use;
 pub use site::{Place, is_same_site, site, site_of};
 pub use socket::{End, Message, News, Received, Socket};

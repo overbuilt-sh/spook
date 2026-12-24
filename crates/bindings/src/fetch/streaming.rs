@@ -41,6 +41,14 @@ impl Streams {
         !self.0.borrow().is_empty()
     }
 
+    /// Calls something later for a request that is still not over.
+    pub fn expire(&self, world: &World, id: u64, f: fn(&mut Cx, &[Value], u64)) {
+        if let Some(own) = self.0.borrow().get(&id) {
+            let window = own.window.upgrade();
+            world.queue_for(window.as_ref(), own.values.clone(), move |cx, values| f(cx, values, id));
+        }
+    }
+
     /// Forgets those of windows that `is_gone` finds.
     pub fn close(&self, is_gone: impl Fn(&Weak<Window>) -> bool) {
         let mut all = self.0.borrow_mut();
@@ -173,6 +181,29 @@ fn hear(world: &Rc<World>, vm: &mut Vm, id: u64, event: Event) {
                 }
             });
         }
+    }
+}
+
+/// What requests fail with whose window stopped.
+pub const STOPPED: &str = "the window stopped loading";
+
+/// Ends whatever the window whose script runs still loads, soon:
+/// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#abort-a-document>
+pub fn stop(cx: &mut Cx) {
+    let (window, mut all) = (cx.window(), cx.world.streams.0.borrow_mut());
+    let is_own = |own: &Streaming| own.window.upgrade().is_some_and(|own| Rc::ptr_eq(&own, &window));
+    let mut ids: Vec<u64> = all.iter().filter(|(_, own)| is_own(own)).map(|(id, _)| *id).collect();
+    ids.sort_unstable();
+    let gone: Vec<Streaming> = ids.iter().filter_map(|id| all.remove(id)).collect();
+    drop(all);
+    for Streaming { values, start, body, .. } in gone {
+        cx.world.clone().queue_for(Some(&window), values, move |cx, values| {
+            let reason = cx.new_exception("AbortError", STOPPED);
+            body.give_up(cx, reason);
+            if let Some(start) = start {
+                start(cx, values, Err(STOPPED.to_owned()));
+            }
+        });
     }
 }
 

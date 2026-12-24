@@ -16,6 +16,7 @@ use crate::webidl::Cx;
 use crate::webidl::Member::{self, Async, Get, Method};
 use spook_encoding::Encoding;
 use spook_js::{Error, JsResult, Tracer, Value};
+use spook_net::MimeType;
 use spook_net::Writer;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -250,7 +251,7 @@ fn this_body(cx: &mut Cx) -> JsResult<(Rc<Body>, String)> {
         let response = cx.state::<ResponseState>()?;
         (response.body.clone(), response.headers)
     };
-    let kind = headers::get(&headers::list(cx, list), "content-type").unwrap_or_default();
+    let kind = MimeType::of(&headers::list(cx, list)).map(|kind| kind.to_string()).unwrap_or_default();
     Ok((body, kind))
 }
 
@@ -305,7 +306,7 @@ pub const BODY: &[Member] = &[
     Async("bytes", 0, |cx| consume(cx, |cx, bytes, _| new_bytes(cx, bytes))),
     Async("blob", 0, |cx| {
         consume(cx, |cx, bytes, kind| {
-            blob::object(cx, Blob { bytes: bytes.into(), kind: blob::clean_type(kind), ..Blob::default() })
+            blob::object(cx, Blob { bytes: bytes.into(), kind: kind.to_owned(), ..Blob::default() })
         })
     }),
     Async("formData", 0, |cx| consume(cx, form_data)),
@@ -328,13 +329,17 @@ pub fn decoded(cx: &mut Cx, stream: Value) -> JsResult {
 }
 
 fn form_data(cx: &mut Cx, bytes: Vec<u8>, kind: &str) -> JsResult {
-    let essence = kind.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    let entries = match essence.as_str() {
+    let kind = MimeType::parse(kind);
+    let entries = match kind.as_ref().map_or("", |kind| &kind.essence) {
         "application/x-www-form-urlencoded" => {
             let pairs = url::form_urlencoded::parse(&bytes).into_owned();
             Some(pairs.map(|(name, value)| (name, Entry::Text(value))).collect())
         }
-        "multipart/form-data" => match boundary_of(kind).and_then(|b| parse_multipart(&bytes, &b)) {
+        "multipart/form-data" => match kind
+            .as_ref()
+            .and_then(|kind| kind.parameter("boundary"))
+            .and_then(|boundary| parse_multipart(&bytes, boundary))
+        {
             Some(parts) => {
                 let mut entries = Vec::new();
                 for part in parts {
@@ -362,13 +367,6 @@ fn form_data(cx: &mut Cx, bytes: Vec<u8>, kind: &str) -> JsResult {
         Some(entries) => cx.create("FormData", FormData(RefCell::new(entries))),
         None => cx.type_error("The body is not form data"),
     }
-}
-
-fn boundary_of(kind: &str) -> Option<String> {
-    kind.split(';').skip(1).find_map(|parameter| {
-        let (name, value) = parameter.split_once('=')?;
-        name.trim().eq_ignore_ascii_case("boundary").then(|| value.trim().trim_matches('"').to_owned())
-    })
 }
 
 struct Part {
@@ -440,6 +438,5 @@ mod tests {
         assert_eq!((parts[1].file.as_deref(), parts[1].bytes.as_slice()), (Some("c.txt"), &b"2\r\n"[..]));
         assert_eq!(parts[1].kind, "text/css");
         assert!(parse_multipart(b"--x\r\n", "x").is_none());
-        assert_eq!(boundary_of("multipart/form-data; Boundary=\"ab\"").as_deref(), Some("ab"));
     }
 }

@@ -10,10 +10,29 @@ use std::rc::Rc;
 
 type Finish = Box<dyn FnOnce(&mut Cx, &[Value], Result<Vec<u8>, Value>)>;
 
+/// What someone hears who wants every part.
+pub enum Part<'a> {
+    Bytes(&'a [u8]),
+    End(End),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Done,
+    /// Something is missing, so nothing of it counts.
+    Failed,
+    /// The window stopped loading.
+    Stopped,
+}
+
+type Hear = Rc<dyn Fn(&mut Cx, &[Value], Part)>;
+
 /// Who gets the body without a stream in between.
 enum Taker {
     /// All of it at once, with values that are kept until then.
     Whole(Vec<Value>, Finish),
+    /// Every part when it comes, and the end.
+    Parts(Vec<Value>, Hear),
     /// Someone in another thread, and what to do at the end.
     Writer(Writer, Box<dyn FnOnce(&mut Cx)>),
 }
@@ -25,6 +44,7 @@ pub struct Arriving {
     bytes: RefCell<Vec<u8>>,
     /// How it ended, with the reason if it failed.
     end: Cell<Option<Result<(), Value>>>,
+    is_stopped: Cell<bool>,
     /// Undefined until a script wants one.
     stream: Cell<Value>,
     /// Whether the stream waits for more.
@@ -41,7 +61,7 @@ impl Arriving {
         if let Some(Err(reason)) = self.end.get() {
             tracer.value(reason);
         }
-        if let Some(Taker::Whole(values, _)) = &*self.taker.borrow() {
+        if let Some(Taker::Whole(values, _) | Taker::Parts(values, _)) = &*self.taker.borrow() {
             values.iter().for_each(|value| tracer.value(*value));
         }
     }
@@ -79,7 +99,15 @@ impl Arriving {
             }
             return;
         }
+        let parts = match &writer {
+            Some(Taker::Parts(values, hear)) => Some((values.clone(), hear.clone())),
+            _ => None,
+        };
         *self.taker.borrow_mut() = writer;
+        if let Some((values, hear)) = parts {
+            cx.hold(&values);
+            return hear(cx, &values, Part::Bytes(bytes));
+        }
         self.bytes.borrow_mut().extend_from_slice(bytes);
         if self.is_wanted.take() {
             self.feed(cx);
@@ -101,6 +129,10 @@ impl Arriving {
                 let bytes = self.bytes.take();
                 finish(cx, &values, end.map(|()| bytes));
             }
+            Some(Taker::Parts(values, hear)) => {
+                cx.hold(&values);
+                hear(cx, &values, Part::End(self.outcome(end)));
+            }
             Some(Taker::Writer(writer, done)) => {
                 match end {
                     Ok(()) => writer.end(),
@@ -117,6 +149,21 @@ impl Arriving {
                 Ok(()) if self.bytes.borrow().is_empty() => readable::end(cx, self.stream.get()),
                 Ok(()) => {}
             },
+        }
+    }
+
+    /// The window does not load anything more. The reason is for others than scripts
+    /// that hear of that apart.
+    pub fn give_up(&self, cx: &mut Cx, reason: Value) {
+        self.is_stopped.set(!self.is_over());
+        self.finish(cx, Err(reason));
+    }
+
+    fn outcome(&self, end: Result<(), Value>) -> End {
+        match end {
+            Ok(()) => End::Done,
+            Err(_) if self.is_stopped.get() => End::Stopped,
+            Err(_) => End::Failed,
         }
     }
 
@@ -138,6 +185,18 @@ impl Arriving {
         match self.end.get() {
             Some(end) => f(cx, &values, end.map(|()| self.bytes.take())),
             None => *self.taker.borrow_mut() = Some(Taker::Whole(values, Box::new(f))),
+        }
+    }
+
+    /// Passes on everything as it comes.
+    pub fn listen(&self, cx: &mut Cx, values: Vec<Value>, hear: impl Fn(&mut Cx, &[Value], Part) + 'static) {
+        let bytes = self.bytes.take();
+        if !bytes.is_empty() {
+            hear(cx, &values, Part::Bytes(&bytes));
+        }
+        match self.end.get() {
+            Some(end) => hear(cx, &values, Part::End(self.outcome(end))),
+            None => *self.taker.borrow_mut() = Some(Taker::Parts(values, Rc::new(hear))),
         }
     }
 

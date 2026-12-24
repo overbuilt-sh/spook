@@ -1,6 +1,7 @@
 //! <https://w3c.github.io/FileAPI/>
 
 use super::body::{decoded, text_of};
+use super::headers;
 use crate::embedder::{Policies, Request, Response, ResponseKind};
 use crate::html::encoding::new_bytes;
 use crate::html::structured_clone::new_buffer;
@@ -10,6 +11,7 @@ use crate::webidl::Member::{Async, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::JsResult;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 /// The data of a `Blob`, or of a `File` if it has a name.
@@ -195,18 +197,27 @@ impl Blobs {
         let known = self.known();
         let blob = known.get(address.as_str()).filter(|_| request.method == "GET");
         let Entry { blob, .. } = blob.ok_or_else(|| "there is no such blob".to_owned())?;
-        let mut headers = vec![("Content-Length".to_owned(), blob.bytes.len().to_string())];
-        if !blob.kind.is_empty() {
-            headers.push(("Content-Type".to_owned(), blob.kind.clone()));
+        let (size, wanted) = (blob.bytes.len(), headers::get(&request.headers, "range"));
+        let range = match &wanted {
+            Some(wanted) => part_of(wanted, size).ok_or_else(|| "the range is not valid".to_owned())?,
+            None => 0..size,
+        };
+        let mut headers = vec![("Content-Length".to_owned(), range.len().to_string())];
+        headers.push(("Content-Type".to_owned(), blob.kind.clone()));
+        let (mut status, mut status_text) = (200, "OK");
+        if wanted.is_some() {
+            (status, status_text) = (206, "Partial Content");
+            let said = format!("bytes {}-{}/{size}", range.start, range.end - 1);
+            headers.push(("Content-Range".to_owned(), said));
         }
         Ok(Response {
             before: Vec::new(),
             url: request.url.clone(),
             redirected: false,
-            status: 200,
-            status_text: "OK".to_owned(),
+            status,
+            status_text: status_text.to_owned(),
             headers,
-            body: blob.bytes.to_vec(),
+            body: blob.bytes[range].to_vec(),
             kind: ResponseKind::Basic,
             referrer: None,
             times: spook_net::Times::default(),
@@ -215,4 +226,25 @@ impl Blobs {
             rest: None,
         })
     }
+}
+
+/// The part of so many bytes that a `Range` header asks for:
+/// <https://fetch.spec.whatwg.org/#simple-range-header-value>
+fn part_of(wanted: &str, size: usize) -> Option<Range<usize>> {
+    let trim = |text: &'_ str| text.trim_matches(['\t', ' ']).to_owned();
+    let (unit, range) = wanted.split_once('=')?;
+    let (first, last) = range.split_once('-')?;
+    let number = |text: &str| {
+        let text = trim(text);
+        let is_number = text.bytes().all(|byte| byte.is_ascii_digit());
+        // What is larger than any size is after the end as well.
+        is_number.then(|| (!text.is_empty()).then(|| text.parse().unwrap_or(usize::MAX)))
+    };
+    let range = match (number(first)?, number(last)?) {
+        (Some(first), Some(last)) if first > last => return None,
+        (Some(first), last) => first..last.map_or(size, |last| size.min(last.saturating_add(1))),
+        (None, Some(last)) => size.saturating_sub(last)..size,
+        (None, None) => return None,
+    };
+    (unit.trim_end_matches(['\t', ' ']) == "bytes" && !range.is_empty()).then_some(range)
 }

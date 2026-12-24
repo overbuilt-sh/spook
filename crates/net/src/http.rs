@@ -303,7 +303,9 @@ async fn send(
             login.set_sensitive(true);
             Some(login)
         };
-        headers.extend(password(url).or_else(known).map(|value| (header::AUTHORIZATION, value)));
+        // Pages may only send those of their own site this way.
+        let own = password(url).filter(|_| !with_cors);
+        headers.extend(own.or_else(known).map(|value| (header::AUTHORIZATION, value)));
     }
     if let Some(access) = access {
         let cookies = client.cookies.get(url, access);

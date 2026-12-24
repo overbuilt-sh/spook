@@ -1,18 +1,24 @@
 //! <https://xhr.spec.whatwg.org/>
 
+use super::arriving::{End, Part};
 use super::blob::{self, Blob};
 use super::body::{extract, parse_json};
 use super::headers;
+use super::streaming::STOPPED;
 use crate::dom::events;
 use crate::embedder::{Credentials, Mode, Request, Response};
 use crate::html::structured_clone::new_buffer;
 use crate::html::{parsing, policy};
-use crate::webidl::Member::{Attr, Const, Get, Handler, Method};
+use crate::webidl::Member::{Attr, Const, Get, Handler, InWindows, Method};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_encoding::Encoding;
+use crate::window::Window;
+use spook_encoding::{Decoder, Encoding};
 use spook_js::{JsResult, Tracer, Value};
+use spook_net::MimeType;
 use spook_net::policies::Feature;
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 use url::Url;
 
 #[derive(Default)]
@@ -23,7 +29,8 @@ struct Xhr {
     headers: RefCell<headers::List>,
     response: RefCell<Option<Response>>,
     kind: RefCell<String>,
-    mime: RefCell<Option<String>>,
+    /// What scripts say that it is.
+    mime: RefCell<Option<MimeType>>,
     timeout: Cell<u32>,
     credentials: Cell<bool>,
     sent: Cell<bool>,
@@ -31,6 +38,26 @@ struct Xhr {
     waits: Cell<bool>,
     request: Cell<Option<u64>>,
     upload: Cell<Value>,
+    /// Counts requests, as listeners may start another one at any time.
+    turn: Cell<u64>,
+    /// Whether the body is still on its way to the server.
+    uploads: Cell<bool>,
+    /// Whether someone listened to that when it was sent.
+    is_watched: Cell<bool>,
+    /// When a script last heard of progress.
+    told: Cell<Option<Instant>>,
+    /// How much there was then.
+    known: Cell<usize>,
+}
+
+impl Xhr {
+    /// Whatever was asked for does not matter anymore.
+    fn stop(&self, cx: &mut Cx) {
+        self.turn.set(self.turn.get() + 1);
+        if let Some(id) = self.request.take() {
+            cx.world.clone().cancel_stream(cx, id, Value::Undefined);
+        }
+    }
 }
 
 impl State for Xhr {
@@ -38,6 +65,9 @@ impl State for Xhr {
         tracer.value(self.upload.get());
     }
 }
+
+/// How long scripts hear nothing of more progress.
+const PAUSE: Duration = Duration::from_millis(50);
 
 pub const XHR_TARGET: Interface =
     interface("XMLHttpRequestEventTarget").lasting().extends("EventTarget").members(&[
@@ -104,7 +134,7 @@ pub const XHR: Interface = interface("XMLHttpRequest")
             |cx| Ok(cx.state::<Xhr>()?.timeout.get().into()),
             |cx| {
                 let (timeout, xhr) = (cx.ulong(0)?, cx.state::<Xhr>()?);
-                if xhr.waits.get() {
+                if xhr.waits.get() && !cx.world.is_worker() {
                     return not_while_waiting(cx);
                 }
                 xhr.timeout.set(timeout);
@@ -126,9 +156,7 @@ pub const XHR: Interface = interface("XMLHttpRequest")
         Method("send", 0, send),
         Method("abort", 0, |cx| {
             let xhr = cx.state::<Xhr>()?;
-            if let Some(id) = xhr.request.take() {
-                cx.world.cancel(id);
-            }
+            xhr.stop(cx);
             let this = cx.this;
             if (xhr.state.get() == 1 && xhr.sent.get()) || matches!(xhr.state.get(), 2 | 3) {
                 fail(cx, this, "abort");
@@ -173,7 +201,7 @@ pub const XHR: Interface = interface("XMLHttpRequest")
             if xhr.state.get() >= 3 {
                 return wrong_state(cx);
             }
-            *xhr.mime.borrow_mut() = Some(kind);
+            *xhr.mime.borrow_mut() = Some(MimeType::parse(&kind).unwrap_or_else(unknown));
             Ok(Value::Undefined)
         }),
         Attr(
@@ -185,13 +213,16 @@ pub const XHR: Interface = interface("XMLHttpRequest")
             },
             |cx| {
                 let (kind, xhr) = (cx.string(0)?, cx.state::<Xhr>()?);
+                if kind == "document" && cx.world.is_worker() {
+                    return Ok(Value::Undefined);
+                }
                 if !matches!(kind.as_str(), "" | "arraybuffer" | "blob" | "document" | "json" | "text") {
                     return Ok(Value::Undefined);
                 }
                 if xhr.state.get() >= 3 {
                     return wrong_state(cx);
                 }
-                if xhr.waits.get() {
+                if xhr.waits.get() && !cx.world.is_worker() {
                     return not_while_waiting(cx);
                 }
                 *xhr.kind.borrow_mut() = kind;
@@ -206,17 +237,17 @@ pub const XHR: Interface = interface("XMLHttpRequest")
             }
             text(cx, &xhr)
         }),
-        Get("responseXML", |cx| {
+        InWindows(&Get("responseXML", |cx| {
             let xhr = cx.state::<Xhr>()?;
             match xhr.kind.borrow().as_str() {
                 "" => {
-                    let is_html = kind_of(&xhr).starts_with("text/html");
+                    let is_html = essence_of(&xhr) == "text/html";
                     if is_html { Ok(Value::Null) } else { document(cx, &xhr) }
                 }
                 "document" => document(cx, &xhr),
                 _ => wrong_state(cx),
             }
-        }),
+        })),
     ]);
 
 /// How long the body is, as far as the server says.
@@ -235,8 +266,20 @@ fn shown_headers(response: &Response) -> headers::List {
     response.headers.iter().filter(|(n, _)| is_shown(n)).cloned().collect()
 }
 
+/// Whether the page is still shown, or this is a worker.
+fn is_active(cx: &Cx) -> bool {
+    let window = cx.window();
+    let is_shown = |own: &Rc<Window>| {
+        !own.navigable.is_gone() && own.navigable.window().is_some_and(|now| Rc::ptr_eq(&now, own))
+    };
+    cx.world.is_worker() || is_shown(&window)
+}
+
 fn open(cx: &mut Cx) -> JsResult {
     let (method, address, xhr) = (cx.string(0)?, cx.string(1)?, cx.state::<Xhr>()?);
+    if !is_active(cx) {
+        return cx.throw("InvalidStateError", "This is not shown anymore");
+    }
     if !headers::is_token(&method) {
         return cx.throw("SyntaxError", "The method is not valid");
     }
@@ -256,13 +299,11 @@ fn open(cx: &mut Cx) -> JsResult {
         }
     }
     let waits = cx.arg_count() > 2 && !cx.bool(2);
-    if waits && (xhr.timeout.get() > 0 || !xhr.kind.borrow().is_empty()) {
+    if waits && !cx.world.is_worker() && (xhr.timeout.get() > 0 || !xhr.kind.borrow().is_empty()) {
         return not_while_waiting(cx);
     }
     xhr.waits.set(waits);
-    if let Some(id) = xhr.request.take() {
-        cx.world.cancel(id);
-    }
+    xhr.stop(cx);
     let upper = method.to_ascii_uppercase();
     let is_known = matches!(upper.as_str(), "DELETE" | "GET" | "HEAD" | "OPTIONS" | "POST" | "PUT");
     *xhr.method.borrow_mut() = if is_known { upper } else { method };
@@ -290,7 +331,9 @@ pub fn progress(cx: &mut Cx, target: Value, kind: &str, loaded: usize, total: us
 fn send(cx: &mut Cx) -> JsResult {
     let xhr = cx.state::<Xhr>()?;
     let url = xhr.url.borrow().clone();
-    let Some(url) = url.filter(|_| xhr.state.get() == 1 && !xhr.sent.get()) else { return wrong_state(cx) };
+    let Some(url) = url.filter(|_| xhr.state.get() == 1 && !xhr.sent.get() && is_active(cx)) else {
+        return wrong_state(cx);
+    };
     let document = cx.window().document.get();
     let client = cx.world.info(document).client();
     let mut request = Request::get(url, client);
@@ -344,36 +387,52 @@ fn send(cx: &mut Cx) -> JsResult {
         }
         return Ok(Value::Undefined);
     }
+    xhr.uploads.set(request.body.is_some());
+    xhr.is_watched.set(request.body.is_some() && !cx.listeners(upload).is_empty());
+    request.asks_first = xhr.is_watched.get();
+    let turn = xhr.turn.get();
     progress(cx, this, "loadstart", 0, 0);
-    if size > 0 {
+    if xhr.uploads.get() && xhr.is_watched.get() {
         progress(cx, upload, "loadstart", 0, size);
     }
     // A listener may have changed its mind.
-    if xhr.state.get() != 1 || !xhr.sent.get() {
+    if xhr.turn.get() != turn {
         return Ok(Value::Undefined);
     }
-    let id = cx.request(request, vec![this], false, move |cx, values, result| {
-        let Some(xhr) = cx.state_of::<Xhr>(values[0]) else { return };
-        if !xhr.sent.get() || xhr.request.take().is_none() {
+    let id = cx.stream(request, vec![this], move |cx, values, result| {
+        let this = values[0];
+        let Some(xhr) = cx.state_of::<Xhr>(this).filter(|xhr| xhr.turn.get() == turn) else { return };
+        let (response, body) = match result {
+            Ok(result) => result,
+            Err(reason) => return fail(cx, this, if reason == STOPPED { "abort" } else { "error" }),
+        };
+        if xhr.uploads.take() && xhr.is_watched.get() {
+            for kind in ["progress", "load", "loadend"] {
+                progress(cx, xhr.upload.get(), kind, size, size);
+            }
+        }
+        if xhr.turn.get() != turn {
             return;
         }
-        match result {
-            Ok(response) => receive(cx, values[0], response, size),
-            Err(_) => fail(cx, values[0], "error"),
-        }
+        let total = size_of(&response);
+        *xhr.response.borrow_mut() = Some(Response { body: Vec::new(), ..response });
+        xhr.told.set(None);
+        xhr.known.set(0);
+        xhr.state.set(2);
+        events::fire(cx, this, "readystatechange", false, false);
+        body.listen(cx, values.to_vec(), move |cx, values, part| {
+            let xhr = cx.state_of::<Xhr>(values[0]);
+            if xhr.is_some_and(|xhr| xhr.turn.get() == turn) {
+                hear(cx, values[0], part, total);
+            }
+        });
     });
     xhr.request.set(Some(id));
     if xhr.timeout.get() > 0 {
-        let expire = cx.vm.new_function_from("", 0, move |vm, call| {
-            let this = call.arg(vm, 0);
+        let expire = cx.vm.new_function_from("", 0, move |vm, _| {
+            // What came while scripts ran is not late, and is heard first.
             if let Some(world) = crate::webidl::world_of(vm) {
-                let cx = &mut Cx::new(vm, &world);
-                let xhr = cx.state_of::<Xhr>(this).filter(|xhr| xhr.request.get() == Some(id));
-                if let Some(xhr) = xhr {
-                    xhr.request.set(None);
-                    cx.world.cancel(id);
-                    fail(cx, this, "timeout");
-                }
+                world.post.send(move |world, _| world.streams.expire(world, id, expire));
             }
             Ok(Value::Undefined)
         });
@@ -382,33 +441,55 @@ fn send(cx: &mut Cx) -> JsResult {
     Ok(Value::Undefined)
 }
 
-fn receive(cx: &mut Cx, this: Value, response: Response, uploaded: usize) {
+/// <https://xhr.spec.whatwg.org/#handle-response-end-of-body>
+fn hear(cx: &mut Cx, this: Value, part: Part, total: usize) {
     let Some(xhr) = cx.state_of::<Xhr>(this) else { return };
-    if uploaded > 0 {
-        for kind in ["progress", "load", "loadend"] {
-            progress(cx, xhr.upload.get(), kind, uploaded, uploaded);
+    let turn = xhr.turn.get();
+    let size = || xhr.response.borrow().as_ref().map_or(0, |response| response.body.len());
+    match part {
+        Part::Bytes(bytes) => {
+            if let Some(response) = &mut *xhr.response.borrow_mut() {
+                response.body.extend_from_slice(bytes);
+            }
+            let now = Instant::now();
+            if xhr.told.get().is_some_and(|told| now - told < PAUSE) {
+                return;
+            }
+            xhr.told.set(Some(now));
+            xhr.state.set(3);
+            events::fire(cx, this, "readystatechange", false, false);
+            if xhr.turn.get() == turn {
+                xhr.known.set(size());
+                progress(cx, this, "progress", size(), total);
+            }
+        }
+        Part::End(End::Failed) => fail(cx, this, "error"),
+        Part::End(End::Stopped) => fail(cx, this, "abort"),
+        Part::End(End::Done) => {
+            // The last one, unless they know.
+            if xhr.known.get() != size() {
+                progress(cx, this, "progress", size(), total);
+            }
+            if xhr.turn.get() != turn {
+                return;
+            }
+            xhr.state.set(4);
+            xhr.sent.set(false);
+            events::fire(cx, this, "readystatechange", false, false);
+            for kind in ["load", "loadend"] {
+                if xhr.turn.get() == turn {
+                    progress(cx, this, kind, size(), total);
+                }
+            }
         }
     }
-    let size = response.body.len();
-    let total = size_of(&response);
-    *xhr.response.borrow_mut() = Some(response);
-    for state in [2, 3] {
-        xhr.state.set(state);
-        events::fire(cx, this, "readystatechange", false, false);
-        // It was aborted, or opened again.
-        if xhr.state.get() != state {
-            return;
-        }
-    }
-    progress(cx, this, "progress", size, total);
-    if xhr.state.get() != 3 {
-        return;
-    }
-    xhr.state.set(4);
-    xhr.sent.set(false);
-    events::fire(cx, this, "readystatechange", false, false);
-    for kind in ["load", "loadend"] {
-        progress(cx, this, kind, size, total);
+}
+
+fn expire(cx: &mut Cx, values: &[Value], id: u64) {
+    let xhr = cx.state_of::<Xhr>(values[0]).filter(|xhr| xhr.request.get() == Some(id) && xhr.sent.get());
+    if let Some(xhr) = xhr {
+        xhr.stop(cx);
+        fail(cx, values[0], "timeout");
     }
 }
 
@@ -419,20 +500,26 @@ fn fail(cx: &mut Cx, this: Value, kind: &str) {
     xhr.sent.set(false);
     xhr.response.take();
     events::fire(cx, this, "readystatechange", false, false);
-    for kind in [kind, "loadend"] {
-        progress(cx, this, kind, 0, 0);
+    let watched = (xhr.uploads.take() && xhr.is_watched.get()).then(|| xhr.upload.get());
+    for target in watched.into_iter().chain([this]) {
+        for kind in [kind, "loadend"] {
+            progress(cx, target, kind, 0, 0);
+        }
     }
 }
 
-/// The type of what came.
-fn kind_of(xhr: &Xhr) -> String {
+fn unknown() -> MimeType {
+    MimeType::parse("application/octet-stream").unwrap()
+}
+
+/// <https://xhr.spec.whatwg.org/#final-mime-type>
+fn kind_of(xhr: &Xhr) -> Option<MimeType> {
     let given = xhr.mime.borrow().clone();
-    let sent = || Some(xhr.response.borrow().as_ref()?.header("content-type")?.to_owned());
-    given.or_else(sent).unwrap_or_else(|| "text/xml".to_owned()).to_ascii_lowercase()
+    given.or_else(|| MimeType::of(&xhr.response.borrow().as_ref()?.headers))
 }
 
 fn essence_of(xhr: &Xhr) -> String {
-    kind_of(xhr).split(';').next().unwrap_or("").trim().to_owned()
+    kind_of(xhr).map_or_else(|| "text/xml".to_owned(), |kind| kind.essence)
 }
 
 fn is_xml(essence: &str) -> bool {
@@ -441,12 +528,8 @@ fn is_xml(essence: &str) -> bool {
 
 /// <https://xhr.spec.whatwg.org/#final-charset>
 fn declared_encoding(xhr: &Xhr) -> Option<Encoding> {
-    let charset = |kind: &str| {
-        let (_, rest) = kind.split_once("charset=")?;
-        Encoding::from_label(rest.split(';').next()?.trim().trim_matches('"'))
-    };
-    let given = xhr.mime.borrow().as_ref().and_then(|kind| charset(&kind.to_ascii_lowercase()));
-    given.or_else(|| Encoding::from_label(&xhr.response.borrow().as_ref()?.charset()?))
+    let given = xhr.mime.borrow().as_ref().and_then(|kind| kind.parameter("charset").map(str::to_owned));
+    Encoding::from_label(&given.or_else(|| xhr.response.borrow().as_ref()?.charset())?)
 }
 
 fn body(xhr: &Xhr) -> Option<Vec<u8>> {
@@ -460,7 +543,13 @@ fn text(cx: &mut Cx, xhr: &Xhr) -> JsResult {
         let is_xml = xhr.kind.borrow().is_empty() && is_xml(&essence_of(xhr));
         is_xml.then(|| spook_html::decode_xml(&bytes, None).1)
     });
-    let text = spook_encoding::decode(&bytes, encoding.unwrap_or_default());
+    // What is still to come may complete the last character.
+    let text = match spook_encoding::sniff(&bytes) {
+        None if xhr.state.get() == 3 => {
+            Decoder::new(encoding.unwrap_or_default(), false).decode(&bytes, false).unwrap_or_default()
+        }
+        _ => spook_encoding::decode(&bytes, encoding.unwrap_or_default()),
+    };
     cx.new_string(&text)
 }
 
@@ -500,7 +589,8 @@ fn response(cx: &mut Cx) -> JsResult {
         "document" => document(cx, &xhr),
         "arraybuffer" => cx.cached("response", |cx| new_buffer(cx, bytes)),
         "blob" => cx.cached("response", |cx| {
-            blob::object(cx, Blob { bytes: bytes.into(), kind: kind_of(&xhr), ..Blob::default() })
+            let kind = kind_of(&xhr).map_or_else(|| "text/xml".to_owned(), |kind| kind.to_string());
+            blob::object(cx, Blob { bytes: bytes.into(), kind, ..Blob::default() })
         }),
         // What is not valid is null.
         _ => cx.cached("response", |cx| Ok(parse_json(cx, &bytes).unwrap_or(Value::Null))),
