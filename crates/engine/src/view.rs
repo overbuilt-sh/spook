@@ -33,7 +33,7 @@ use crate::sheets::{LoadedSheet, Sheets};
 use crate::snaps::{Aim, Snaps};
 use crate::svg_queries;
 use crate::timing::{Stage, measure};
-use crate::turning::Turning;
+use crate::turning::{Group, Turning};
 use crate::unseen::Unseen;
 use crate::vector::{Instances, Kind, Surroundings};
 use crate::web_fonts::WebFonts;
@@ -986,7 +986,21 @@ impl View {
         }
         let document = self.document.borrow();
         let movers = &frame.laid.movers;
-        let is_around = |node: NodeId| holds_movers(&document, movers, node);
+        // The page scrolls at least as far as these reach.
+        let Viewport { width, height, .. } = self.current_viewport();
+        let window = spook_layout::Rect { x: 0.0, y: 0.0, width, height };
+        let areas: Vec<_> =
+            frame.laid.tree.root.iter().map(|root| root.rect).chain(std::iter::once(window)).collect();
+        // Something else that scrolls or turns can be around it.
+        let is_free = |(node, part): Target| {
+            let around = document.flat_ancestors(node).skip(usize::from(part.is_none()));
+            let is_plain = |around| {
+                movers.of_node(around).is_none()
+                    && styles.get(&around).is_none_or(|style| style.transform.is_none())
+            };
+            movers.snaps.is_none() && around.into_iter().all(is_plain)
+        };
+        let mut spreads = false;
         turned.retain(|node, targets| {
             let find = |(_, part): &Target| {
                 let own = styles.get(node)?;
@@ -996,14 +1010,19 @@ impl View {
             // Either all of an element is drawn like that, or none of it.
             let can_turn = |target: &Target| {
                 let (Some(groups), Some(style)) = (groups.get(target), find(target)) else { return false };
-                !groups.iter().any(|group| group.is_bent(style, movers)) || !is_around(*node)
+                !groups.iter().any(|group| group.is_bent(style, movers))
+                    || !holds_movers(&document, movers, *target)
             };
             if !targets.iter().all(can_turn) {
                 return false;
             }
             for target in targets {
                 let (Some(groups), Some(style)) = (groups.get_mut(target), find(target)) else { continue };
+                let is_still = groups.iter().all(|group| group.is_still(style));
+                let is_in = |groups: &[Group]| groups.iter().all(|group| group.is_in(&areas));
+                let was_in = is_still || is_in(groups);
                 groups.iter_mut().for_each(|group| group.turn(style, movers));
+                spreads |= !is_still && !(was_in && is_in(groups) && is_free(*target));
             }
             true
         });
@@ -1013,6 +1032,7 @@ impl View {
         frame.laid.forget_places();
         turning.count += 1;
         turning.stale.extend(turned.keys());
+        turning.spreads |= spreads;
         changes.styles.retain(|(node, _)| !turned.contains_key(node));
     }
 
@@ -1101,11 +1121,17 @@ impl View {
     /// scrolls does so far enough.
     pub fn settled(&self) -> Rc<Laid> {
         self.update_styles();
-        let stale = std::mem::take(&mut self.turning.borrow_mut().stale);
+        let stale = self.turning.borrow_mut().take_stale();
         if !stale.is_empty() {
             self.pending.borrow_mut().add_turned(&self.document.borrow(), stale);
         }
         self.laid()
+    }
+
+    /// The same if only how far things scroll matters.
+    pub fn ranged(&self) -> Rc<Laid> {
+        self.update_styles();
+        if self.turning.borrow().spreads { self.settled() } else { self.laid() }
     }
 
     fn lay_out(&self, is_shown: bool) -> Rc<Laid> {
@@ -1129,7 +1155,7 @@ impl View {
         self.seen_images.set(images);
         #[cfg(test)]
         tests::LAID.set(tests::LAID.get() + 1);
-        let stale = std::mem::take(&mut self.turning.borrow_mut().stale);
+        let stale = self.turning.borrow_mut().take_stale();
         pending.add_turned(&self.document.borrow(), stale);
         let pending = std::mem::take(&mut *pending);
         let document = &*self.document.borrow();
@@ -1219,7 +1245,7 @@ impl View {
         self.update_styles();
         let laid = self.laid.take()?;
         // These boxes, not the others, have an older style.
-        let stale = std::mem::take(&mut self.turning.borrow_mut().stale);
+        let stale = self.turning.borrow_mut().take_stale();
         self.pending.borrow_mut().add_turned(&self.document.borrow(), stale);
         let everything = Pending { all: true, moves: true, ..Pending::default() };
         Some(Aside {
@@ -1914,7 +1940,7 @@ impl View {
     }
 
     fn range_of(&self, node: Option<NodeId>) -> Option<[[f32; 2]; 2]> {
-        let laid = self.settled();
+        let laid = self.ranged();
         match node {
             Some(node) => laid.movers.of_node(node).map(|(_, scroller)| scroller.range),
             None => Some(laid.movers.range),
@@ -1923,7 +1949,7 @@ impl View {
 
     fn put_at(&self, node: Option<NodeId>, to: [f32; 2], by_user: bool) -> bool {
         // The wheel must not wait for a layout each time while things move.
-        let laid = if by_user && !self.turning.borrow().rests() { self.laid() } else { self.settled() };
+        let laid = if by_user && !self.turning.borrow().rests() { self.laid() } else { self.ranged() };
         let range = match node {
             Some(node) => laid.movers.of_node(node).map(|(_, scroller)| scroller.range),
             None => Some(laid.movers.range),
@@ -2125,7 +2151,7 @@ impl View {
 
     /// Where scrolling should end.
     fn aim(&self, node: Option<NodeId>, aim: Aim) -> [f32; 2] {
-        let laid = self.settled();
+        let laid = self.ranged();
         let (range, snaps) = match node.map(|node| laid.movers.of_node(node)) {
             Some(Some((_, scroller))) => (scroller.range, &scroller.snaps),
             Some(None) => return aim.to,
@@ -3106,7 +3132,7 @@ impl Embedder for View {
 
     fn page_size(&self) -> [f64; 2] {
         let Viewport { width, height, .. } = self.current_viewport();
-        let [across, down] = self.settled().movers.range.map(|[least, most]| most - least);
+        let [across, down] = self.ranged().movers.range.map(|[least, most]| most - least);
         [width + across, height + down].map(f64::from)
     }
 
