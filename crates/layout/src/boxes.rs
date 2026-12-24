@@ -19,6 +19,10 @@ use spook_css::{
 use spook_dom::{Document, Element, Namespace, NodeId};
 use std::rc::Rc;
 
+/// Elements in more others than this have no boxes, as laying them out would need
+/// more stack than there is. The HTML parser does not nest them deeper either.
+const MAX_DEPTH: usize = 512;
+
 pub struct BoxNode {
     pub node: Option<NodeId>,
     pub style: Rc<ComputedStyle>,
@@ -516,7 +520,7 @@ impl Builder<'_> {
         let id = source.node();
         let element = self.document.element(id).filter(|_| matches!(source, Source::Element(_)));
         let generates = element.is_some() || style.generated.content.is_some();
-        if style.display == Display::None || !generates {
+        if style.display == Display::None || !generates || self.counters.depth() > MAX_DEPTH {
             return;
         }
         if element.is_some()

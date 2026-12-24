@@ -155,6 +155,11 @@ impl<'a> Counters<'a> {
         changes
     }
 
+    /// How many elements are around the next one.
+    pub fn depth(&self) -> usize {
+        self.depth
+    }
+
     /// Applies what an element or a pseudo-element does to counters.
     pub fn enter(&mut self, node: Option<NodeId>, style: &ComputedStyle) {
         let changes = self.changes(node, style);

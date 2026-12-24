@@ -2,7 +2,7 @@
 
 use crate::matrix::{IDENTITY, Matrix, multiply, place, rotation, transform_path, translation};
 use crate::measure::{Area, Track, transform_area};
-use crate::paint::{Painter, Paints, Part, order, stroke_shape};
+use crate::paint::{MAX_DEPTH, Painter, Paints, Part, order, stroke_shape};
 use crate::path::parse_path;
 use crate::scene::{Scene, View, href};
 use crate::shapes;
@@ -153,6 +153,8 @@ struct Reader<'a, 's> {
     ranges: Vec<(NodeId, Range<usize>)>,
     /// Whether the last letter was a space that others go into.
     after_space: bool,
+    /// How many elements are around the next one.
+    depth: usize,
 }
 
 impl Reader<'_, '_> {
@@ -176,8 +178,11 @@ impl Reader<'_, '_> {
             if let Some(text) = scene.document.text(child) {
                 self.text(child, text, style, source);
             } else if scene.svg(child).is_some_and(|e| matches!(e.name.as_str(), "tspan" | "a" | "textPath"))
+                && self.depth < MAX_DEPTH
             {
+                self.depth += 1;
                 self.element(child, path, shift);
+                self.depth -= 1;
             }
         }
         let end = self.letters.len();
@@ -359,6 +364,7 @@ impl Scene<'_> {
             fitted: Vec::new(),
             ranges: Vec::new(),
             after_space: true,
+            depth: 0,
         };
         reader.element(root, None, 0.0);
         if reader.after_space && !reader.letters.is_empty() {

@@ -640,3 +640,23 @@ fn rules_of_the_page_stay_out_of_shadow_trees() {
     let page = load(serve(Box::leak(Box::new([("/", HTML, page)]))));
     assert_eq!(page.title(), "1,auto");
 }
+
+/// No page may use up the stack, whatever its scripts put into each other.
+#[test]
+fn deep_trees_are_shown_in_part() {
+    let page = "<body><script>
+        const nest = (make, at) => { for (let i = 0; i < 3000; i++) at = at.appendChild(make(i)); at.append('x') };
+        const of = kind => () => document.createElementNS('http://www.w3.org/2000/svg', kind);
+        const styled = i => { const e = document.createElement('div');
+            e.style.display = ['block', 'grid', 'inline-table', 'flex', 'inline'][i % 5]; return e };
+        nest(styled, document.body);
+        nest(of('g'), document.body.appendChild(of('svg')()));
+        nest(of('tspan'), document.body.appendChild(of('svg')()).appendChild(of('text')()));
+        document.title = 'done';
+        </script>";
+    let url = serve(Box::leak(Box::new([("/", HTML, page)])));
+    // Without optimizations, frames are several times as large.
+    let show = move || load(url).title().to_owned();
+    let title = std::thread::Builder::new().stack_size(128 << 20).spawn(show).unwrap().join().unwrap();
+    assert_eq!(title, "done");
+}

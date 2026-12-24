@@ -22,6 +22,8 @@ use std::sync::Arc;
 pub const MAX_ELEMENTS: u32 = 200_000;
 /// How deeply elements can refer to each other.
 const MAX_OPEN: usize = 32;
+/// How deeply they can be nested, as each level needs some of the stack.
+pub const MAX_DEPTH: usize = 256;
 
 /// What `context-fill` and `context-stroke` stand for, in the units of the
 /// element that uses them.
@@ -54,6 +56,8 @@ pub struct Painter<'a, 's> {
     pub out: Vec<DisplayItem>,
     /// Elements that others refer to and that are being drawn.
     pub open: Vec<NodeId>,
+    /// How many elements are around the next one.
+    depth: usize,
     left: u32,
 }
 
@@ -116,7 +120,7 @@ pub fn is_drawn(name: &str) -> bool {
 
 impl<'a, 's> Painter<'a, 's> {
     pub fn new(scene: &'s Scene<'a>) -> Self {
-        Self { scene, out: Vec::new(), open: Vec::new(), left: MAX_ELEMENTS }
+        Self { scene, out: Vec::new(), open: Vec::new(), depth: 0, left: MAX_ELEMENTS }
     }
 
     /// Runs `draw` while an element is marked as being drawn. Those that would
@@ -139,9 +143,14 @@ impl<'a, 's> Painter<'a, 's> {
     }
 
     pub fn children(&mut self, node: NodeId, view: View, paints: Option<&Paints>) {
+        if self.depth >= MAX_DEPTH {
+            return;
+        }
+        self.depth += 1;
         for child in self.scene.document.children(node) {
             self.element(child, view, paints, None);
         }
+        self.depth -= 1;
     }
 
     /// `used` is the size from a `<use>` element that shows this one.
@@ -604,7 +613,7 @@ impl Scene<'_> {
     ) -> Option<Area> {
         let element = self.svg(node)?;
         let style = view.styles.get(&node).filter(|style| style.display != Display::None)?;
-        if depth > 256 {
+        if depth > MAX_DEPTH {
             return None;
         }
         let of_child = |child: NodeId, view: View, used: Option<[Option<f32>; 2]>| {
