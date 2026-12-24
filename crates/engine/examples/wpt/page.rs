@@ -144,7 +144,11 @@ fn drawing(first: &Page, url: &Url, source: &str, document: &Document) -> Option
     let allowed = fuzziness(document);
     let mut matched = None;
     for (same, target) in references {
-        let target = url.join(&target).ok()?;
+        let mut target = url.join(&target).ok()?;
+        // A variant is one of the test and its references alike.
+        if target.query().is_none() {
+            target.set_query(url.query());
+        }
         let waits = fetch(&target).is_some_and(|source| source.contains("-wait"));
         let Some(expected) = draw(first, &target, waits)? else { return Some("timeout") };
         // Two empty pages say nothing about whether a feature works.

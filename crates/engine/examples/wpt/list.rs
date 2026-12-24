@@ -52,16 +52,16 @@ fn tests_in(root: &Path, path: &str) -> Vec<String> {
         return Vec::new();
     }
     let Ok(text) = read() else { return Vec::new() };
-    if text.contains("testharness.js") {
-        let document = spook_html::parse(&text);
+    let document = std::cell::LazyCell::new(|| spook_html::parse(&text));
+    let is_crash = path.contains("/crashtests/") || path.contains("-crash.");
+    let is_drawn = || text.contains("rel=") && !references(&document).is_empty();
+    if text.contains("testharness.js") || (!is_crash && is_drawn()) {
         let variants =
             crate::page::elements(&document, "meta").filter(|meta| meta.attr("name") == Some("variant"));
         let tests: Vec<_> = variants.map(|v| format!("{path}{}", v.attr("content").unwrap_or(""))).collect();
         return if tests.is_empty() { vec![path.to_owned()] } else { tests };
     }
-    let is_crash = path.contains("/crashtests/") || path.contains("-crash.");
-    let is_test = is_crash || text.contains("rel=") && !references(&spook_html::parse(&text)).is_empty();
-    if is_test { vec![path.to_owned()] } else { Vec::new() }
+    if is_crash { vec![path.to_owned()] } else { Vec::new() }
 }
 
 /// The values of `// META: name=value` lines at the start of a script.
