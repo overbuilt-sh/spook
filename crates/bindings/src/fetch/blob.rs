@@ -197,6 +197,7 @@ impl Blobs {
             body: blob.bytes.to_vec(),
             kind: ResponseKind::Basic,
             referrer: None,
+            times: spook_net::Times::default(),
         })
     }
 }

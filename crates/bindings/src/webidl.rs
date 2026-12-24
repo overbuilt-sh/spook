@@ -31,6 +31,7 @@ pub enum Member {
     Async(&'static str, u32, Op),
     AsyncGet(&'static str, Op),
     Static(&'static str, u32, Op),
+    StaticGet(&'static str, Op),
     /// An attribute that shows a content attribute.
     Reflect(&'static str, &'static str, Reflect),
     /// An attribute of an SVG element, as an object that shows it.
@@ -492,6 +493,13 @@ fn install_member(
                 let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
                 enter(vm, world, call, call.this, id, length, op)
             });
+        }
+        Member::StaticGet(name, op) => {
+            let get = move |vm: &mut Vm, call: &Call| {
+                let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
+                enter(vm, world, call, call.this, id, 0, op)
+            };
+            accessor(vm, constructor, name, ACCESSOR, get, None);
         }
         Member::Reflect(name, attribute, kind) => {
             let get = move |vm: &mut Vm, call: &Call| {

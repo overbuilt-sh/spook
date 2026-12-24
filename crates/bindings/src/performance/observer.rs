@@ -1,0 +1,186 @@
+//! `PerformanceObserver`
+
+use super::entries::{Entry, SUPPORTED};
+use super::{filter, select};
+use crate::webidl::Member::{Method, StaticGet};
+use crate::webidl::{Cx, Interface, State, interface};
+use spook_js::{JsResult, Tracer, Value};
+use std::cell::{Cell, RefCell};
+
+struct Observer {
+    callback: Value,
+    /// Whether it asks for one type at a time, once it asked for anything.
+    is_single: Cell<Option<bool>>,
+    types: RefCell<Vec<String>>,
+    news: RefCell<Vec<Value>>,
+    /// Whether it still has to hear how many entries there is no trace of.
+    is_new: Cell<bool>,
+}
+
+impl State for Observer {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.value(self.callback);
+        self.news.borrow().iter().for_each(|entry| tracer.value(*entry));
+    }
+}
+
+struct List(Vec<Value>);
+
+impl State for List {
+    fn trace(&self, tracer: &mut Tracer) {
+        self.0.iter().for_each(|entry| tracer.value(*entry));
+    }
+}
+
+/// Keeps an entry for an observer, if that wants it.
+pub fn offer(cx: &Cx, observer: Value, object: Value) -> bool {
+    let (Some(state), Some(entry)) = (cx.state_of::<Observer>(observer), cx.state_of::<Entry>(object)) else {
+        return false;
+    };
+    let is_wanted = state.types.borrow().iter().any(|kind| kind == entry.kind.name());
+    if is_wanted {
+        state.news.borrow_mut().push(object);
+    }
+    is_wanted
+}
+
+/// <https://w3c.github.io/performance-timeline/#queue-the-performanceobserver-task>
+pub fn queue(cx: &mut Cx) {
+    if cx.window().timeline.is_queued.replace(true) {
+        return;
+    }
+    cx.queue(Vec::new(), |cx, _| {
+        let window = cx.window();
+        window.timeline.is_queued.set(false);
+        let observers = window.timeline.observers.borrow().clone();
+        cx.hold(&observers);
+        for observer in observers {
+            let Some(state) = cx.state_of::<Observer>(observer) else { continue };
+            let news = state.news.take();
+            if news.is_empty() {
+                continue;
+            }
+            cx.hold(&news);
+            let Ok(list) = cx.create("PerformanceObserverEntryList", List(news)) else { return };
+            let options = cx.vm.new_object();
+            if state.is_new.replace(false) {
+                let is_for_loads = state.types.borrow().iter().any(|kind| kind == "resource");
+                let dropped = if is_for_loads { window.timeline.dropped.get() } else { 0 };
+                cx.put(options, "droppedEntriesCount", dropped.into());
+            }
+            cx.call_back(state.callback, observer, &[list, observer, options.into()]);
+        }
+    });
+}
+
+pub const OBSERVER: Interface = interface("PerformanceObserver")
+    .everywhere()
+    .constructor(1, |cx| {
+        let callback = cx.function(0)?;
+        cx.construct(Observer {
+            callback,
+            is_single: Cell::new(None),
+            types: RefCell::default(),
+            news: RefCell::default(),
+            is_new: Cell::new(true),
+        })
+    })
+    .members(&[
+        StaticGet("supportedEntryTypes", |cx| {
+            super::once(cx, "entry types", |cx| {
+                let is_worker = cx.world.is_worker();
+                let names = SUPPORTED.iter().filter(|name| !is_worker || **name != "navigation");
+                let names = names.map(|name| cx.new_string(name)).collect::<JsResult<Vec<_>>>()?;
+                let list = cx.vm.new_array(names);
+                cx.freeze(list)?;
+                Ok(list.into())
+            })
+        }),
+        Method("observe", 0, |cx| {
+            let options = cx.dict(0)?;
+            let is_buffered = cx.member(options, "buffered")?;
+            let many = cx.member(options, "entryTypes")?;
+            let one = cx.member_string(options, "type")?;
+            let is_single = match (&many, &one) {
+                (None, None) => return cx.type_error("There is neither a type nor entryTypes"),
+                (Some(_), None) => false,
+                (None, Some(_)) => true,
+                (Some(_), Some(_)) => return cx.type_error("entryTypes goes with nothing else"),
+            };
+            if !is_single && is_buffered.is_some() {
+                return cx.type_error("entryTypes goes with nothing else");
+            }
+            let state = cx.state::<Observer>()?;
+            if state.is_single.get().is_some_and(|known| known != is_single) {
+                let text = "An observer uses either type or entryTypes";
+                return cx.throw("InvalidModificationError", text);
+            }
+            state.is_single.set(Some(is_single));
+            state.is_new.set(true);
+            let mut kinds: Vec<String> = Vec::new();
+            if let Some(many) = many {
+                if many.as_object().is_none() {
+                    return cx.type_error("entryTypes is not a list");
+                }
+                for kind in cx.vm.values_of(many)? {
+                    kinds.push(cx.text(kind)?);
+                }
+            }
+            kinds.extend(one);
+            kinds.retain(|kind| SUPPORTED.contains(&kind.as_str()));
+            if kinds.is_empty() {
+                return Ok(Value::Undefined);
+            }
+            super::collect(cx);
+            if !is_single {
+                *state.types.borrow_mut() = kinds;
+            } else if !state.types.borrow().contains(&kinds[0]) {
+                state.types.borrow_mut().push(kinds[0].clone());
+            }
+            let (window, observer) = (cx.window(), cx.this);
+            if !window.timeline.observers.borrow().contains(&observer) {
+                window.timeline.observers.borrow_mut().push(observer);
+            }
+            if is_single && is_buffered.is_some_and(|value| cx.vm.to_boolean(value)) {
+                let kind = state.types.borrow().last().cloned();
+                let known = super::all(cx)?;
+                for object in known {
+                    let Some(entry) = cx.state_of::<Entry>(object) else { continue };
+                    // The one of the document comes once that is loaded.
+                    if Some(entry.kind.name()) == kind.as_deref() && entry.is_over(cx) {
+                        state.news.borrow_mut().push(object);
+                    }
+                }
+                queue(cx);
+            }
+            Ok(Value::Undefined)
+        }),
+        Method("disconnect", 0, |cx| {
+            let state = cx.state::<Observer>()?;
+            state.types.borrow_mut().clear();
+            state.news.borrow_mut().clear();
+            let (window, observer) = (cx.window(), cx.this);
+            window.timeline.observers.borrow_mut().retain(|known| *known != observer);
+            Ok(Value::Undefined)
+        }),
+        Method("takeRecords", 0, |cx| {
+            let news = cx.state::<Observer>()?.news.take();
+            Ok(cx.vm.new_array(news).into())
+        }),
+    ]);
+
+pub const LIST: Interface = interface("PerformanceObserverEntryList").everywhere().members(&[
+    Method("getEntries", 0, |cx| {
+        let ([name, kind], list) = (filter(cx)?, cx.state::<List>()?);
+        Ok(select(cx, &list.0, name.as_deref(), kind.as_deref()))
+    }),
+    Method("getEntriesByType", 1, |cx| {
+        let (kind, list) = (cx.string(0)?, cx.state::<List>()?);
+        Ok(select(cx, &list.0, None, Some(&kind)))
+    }),
+    Method("getEntriesByName", 1, |cx| {
+        let (name, kind) = (cx.string(0)?, if cx.has(1) { Some(cx.string(1)?) } else { None });
+        let list = cx.state::<List>()?;
+        Ok(select(cx, &list.0, Some(&name), kind.as_deref()))
+    }),
+]);

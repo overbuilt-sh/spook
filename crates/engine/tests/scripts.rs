@@ -411,3 +411,33 @@ fn what_loads_early_is_asked_for_again() {
     page.run_until(std::time::Duration::from_secs(10), &mut |page| page.is_at_rest());
     assert_eq!(page.evaluate("log.sort().join()").unwrap(), "a.js,c.js,ran");
 }
+
+#[test]
+fn pages_hear_how_long_things_took() {
+    let source = "<style>p { background: url(/own.png) }</style><p>a</p><script>
+        const seen = [];
+        new PerformanceObserver(list => seen.push(...list.getEntries().map(e => e.entryType + ' ' + e.name)))
+            .observe({ entryTypes: ['mark', 'measure', 'resource'] });
+        performance.mark('a', { startTime: 1 });
+        performance.mark('b', { startTime: 5, detail: { of: 'b' } });
+        const between = performance.measure('ab', 'a', 'b');
+        fetch('/data').then(() => {
+            const [load] = performance.getEntriesByName(new URL('/data', location));
+            const known = [between.duration, performance.getEntriesByName('b')[0].detail.of, load.initiatorType,
+                load.responseStatus, load.decodedBodySize, load.responseEnd >= load.responseStart];
+            document.title = known.join() + (load.requestStart > 0);
+        });
+        </script><iframe src=/inside></iframe>";
+    let routes = [
+        ("/", HTML, source),
+        ("/data", TEXT, "12345"),
+        ("/inside", HTML, "<script>fetch('/secret').then(() => parent.done = true)</script>"),
+        ("/secret", TEXT, "1"),
+    ];
+    let mut page = load(serve(Box::leak(Box::new(routes))));
+    let end = std::time::Duration::from_secs(10);
+    page.run_until(end, &mut |page| page.is_at_rest() && !page.title().is_empty());
+    assert_eq!(page.title(), "4,b,fetch,200,5,truetrue");
+    let seen = page.evaluate("seen.map(n => n.replace(location.origin, '')).sort().join()").unwrap();
+    assert_eq!(seen, "mark a,mark b,measure ab,resource /data,resource /inside,resource /own.png");
+}

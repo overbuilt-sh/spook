@@ -19,6 +19,7 @@ use crate::html::{
     console, cross_origin, custom_elements, encoding, handlers, history, location, messaging, storage, tabs,
     timers,
 };
+use crate::performance::Timeline;
 use crate::webidl::Member::{self, Attr, Get, Method, Secure};
 use crate::webidl::{Cx, Interface, Platform, interface, world_of};
 use crate::world::World;
@@ -65,6 +66,7 @@ pub struct Window {
     pub watches_fonts: Cell<bool>,
     pub loads: Loads,
     pub reports: Reports,
+    pub timeline: Timeline,
     pub types: Types,
     pub close_watchers: Manager,
     pub user: User,
@@ -115,6 +117,7 @@ impl Window {
         tracer.object(self.navigable.proxy);
         self.close_watchers.trace(tracer);
         self.reports.trace(tracer);
+        self.timeline.trace(tracer);
         self.types.trace(tracer);
         self.iterators.borrow().values().for_each(|o| tracer.object(*o));
         self.elsewhere.borrow().iter().for_each(|(.., v)| tracer.value(*v));
@@ -422,6 +425,7 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
         scripts: Scripts::default(),
         watches_fonts: Cell::new(false),
         loads: Loads::default(),
+        timeline: Timeline::default(),
         reports: Reports::default(),
         iterators: RefCell::default(),
         elsewhere: RefCell::default(),
@@ -536,7 +540,7 @@ fn view_size(cx: &mut Cx, axis: usize) -> JsResult {
 /// What windows and workers have in common:
 /// <https://html.spec.whatwg.org/multipage/webappapis.html#windoworworkerglobalscope>
 pub const SHARED: &[Member] = &[
-    replaceable!("performance", |cx| cx.cached("performance", |cx| cx.create("Performance", ()))),
+    replaceable!("performance", crate::performance::own),
     Get("crypto", |cx| cx.cached("crypto", |cx| cx.create("Crypto", ()))),
     Get("indexedDB", crate::indexed_db::factory),
     Secure(&Get("caches", crate::caches::storage)),

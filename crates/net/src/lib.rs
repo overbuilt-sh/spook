@@ -24,7 +24,7 @@ mod socket;
 pub use cookies::{Access, Change, Cookie, Cookies, SameSite, default_path, registrable};
 pub use cors::is_simple;
 pub use http::trust_only;
-pub use message::{Credentials, Mode, Redirect, Request, Response, ResponseKind};
+pub use message::{Credentials, Load, Mode, Redirect, Request, Response, ResponseKind, Times};
 pub use site::{Place, is_same_site, site, site_of};
 pub use socket::{End, Message, News, Received, Socket};
 pub use spook_policy as policies;

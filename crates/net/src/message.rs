@@ -3,6 +3,7 @@
 use crate::Place;
 use spook_policy::{Cause, Destination, Policies, ReferrerPolicy};
 use std::sync::Arc;
+use std::time::Instant;
 use url::Url;
 
 /// <https://fetch.spec.whatwg.org/#concept-request-mode>
@@ -52,6 +53,8 @@ pub struct Request {
     pub referrer: Option<Url>,
     pub referrer_policy: ReferrerPolicy,
     pub destination: Destination,
+    /// What asks for it, as pages are told. Without it, the destination says.
+    pub initiator: &'static str,
     /// Of the element that asks for this.
     pub nonce: String,
     /// Hashes of what the answer has to be.
@@ -85,6 +88,7 @@ impl Request {
             referrer: client.clone(),
             referrer_policy: ReferrerPolicy::Unset,
             destination: Destination::Empty,
+            initiator: "",
             nonce: String::new(),
             integrity: String::new(),
             is_from_parser: false,
@@ -109,6 +113,78 @@ pub enum ResponseKind {
     OpaqueRedirect,
 }
 
+/// When a server was asked and began to answer, if one was.
+#[derive(Clone, Debug, Default)]
+pub struct Times {
+    /// When the last redirect was over.
+    pub redirected: Option<Instant>,
+    pub asked: Option<Instant>,
+    pub answered: Option<Instant>,
+    /// Whether the page may know any of this:
+    /// <https://fetch.spec.whatwg.org/#concept-tao-check>
+    pub is_open: bool,
+}
+
+/// Something that was loaded for a page, whether it worked or not.
+#[derive(Clone, Debug)]
+pub struct Load {
+    pub url: Url,
+    pub initiator: &'static str,
+    pub started: Instant,
+    pub ended: Instant,
+    pub response: Option<Loaded>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Loaded {
+    pub status: u16,
+    pub kind: ResponseKind,
+    pub content_type: String,
+    pub size: usize,
+    pub times: Times,
+}
+
+impl Load {
+    pub fn start(request: &Request) -> Self {
+        let initiator = match request.destination {
+            _ if !request.initiator.is_empty() => request.initiator,
+            Destination::Script => "script",
+            Destination::Style => "link",
+            Destination::Image => "img",
+            Destination::Font => "css",
+            Destination::Iframe => "iframe",
+            Destination::Frame => "frame",
+            _ => "other",
+        };
+        let mut url = request.url.clone();
+        url.set_fragment(None);
+        let started = Instant::now();
+        Self { url, initiator, started, ended: started, response: None }
+    }
+
+    /// The same, once it is over.
+    pub fn end<E>(self, result: &Result<Response, E>) -> Self {
+        let response = result.as_ref().ok().map(|response| {
+            let kind = response.header("content-type").unwrap_or_default();
+            // What is in a frame is not for the page around it.
+            let is_hidden = matches!(self.initiator, "iframe" | "frame") && !response.times.is_open;
+            Loaded {
+                status: response.status,
+                kind: if is_hidden { ResponseKind::Opaque } else { response.kind },
+                content_type: kind.split(';').next().unwrap_or_default().trim().to_ascii_lowercase(),
+                size: response.body.len(),
+                times: response.times.clone(),
+            }
+        });
+        Self { ended: Instant::now(), response, ..self }
+    }
+
+    /// Whether pages are told of it. What needs no server is not a load.
+    pub fn is_told(&self) -> bool {
+        matches!(self.url.scheme(), "http" | "https" | "file")
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Response {
     pub url: Url,
@@ -120,6 +196,7 @@ pub struct Response {
     pub kind: ResponseKind,
     /// What the request told about where it came from in the end.
     pub referrer: Option<Url>,
+    pub times: Times,
 }
 
 impl Response {
@@ -136,6 +213,7 @@ impl Response {
             body,
             kind: ResponseKind::Basic,
             referrer: None,
+            times: Times::default(),
         }
     }
 

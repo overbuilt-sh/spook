@@ -506,10 +506,13 @@ fn encoding(response: &Response) -> Option<Encoding> {
 fn load_stylesheet(mut request: Request, loading: &Loading, around: &[Url]) -> Option<Vec<StyleText>> {
     let url = request.url.clone();
     request.destination = Destination::Style;
+    if !around.is_empty() {
+        request.initiator = "css";
+    }
     if around.contains(&url) || loading.budget.fetch_sub(1, Relaxed) <= 0 {
         return None;
     }
-    let response = loading.network.fetch(&request).ok()?;
+    let response = loading.network.load(&request).ok()?;
     let is_css = matches!(response.mime_type().as_str(), "" | "text/css");
     if response.status >= 400 || !is_css {
         return None;

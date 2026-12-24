@@ -4,6 +4,7 @@
 use super::{policy, trusted_types};
 use crate::dom::{events, mutation};
 use crate::embedder::{Credentials, Destination, Mode, ReferrerPolicy, Request, Response, credentials};
+use crate::performance;
 use crate::wasm;
 use crate::webidl::Cx;
 use crate::window::Window;
@@ -916,6 +917,7 @@ fn finish(cx: &mut Cx) {
         super::handlers::find_body(cx, document);
         super::custom_elements::run_reactions(cx);
         watch_parsed(cx, document);
+        window.timeline.reached(performance::Step::Interactive, world.now());
         set_ready(cx, document, ReadyState::Interactive);
     }
     if !scripts.content_loaded.get() {
@@ -928,7 +930,9 @@ fn finish(cx: &mut Cx) {
             scripts.deferred.borrow_mut().pop_front();
         }
         scripts.content_loaded.set(true);
+        window.timeline.reached(performance::Step::ContentLoadedStart, world.now());
         events::fire_at(cx, document, "DOMContentLoaded", true, false);
+        window.timeline.reached(performance::Step::ContentLoadedEnd, world.now());
     }
     let blocked = world.blocks_load(&window)
         || !scripts.ordered.borrow().is_empty()
@@ -940,10 +944,14 @@ fn finish(cx: &mut Cx) {
         return;
     }
     svg_loaded(cx, document);
+    window.timeline.reached(performance::Step::Complete, world.now());
     set_ready(cx, document, ReadyState::Complete);
     crate::svg::smil::start(&cx.world, document);
+    window.timeline.reached(performance::Step::LoadStart, world.now());
     let load = events::create(cx, "Event", "load", [false; 3], &[]);
     events::dispatch_as(cx, window.this.into(), load, true);
+    window.timeline.reached(performance::Step::LoadEnd, world.now());
+    performance::loaded(cx);
     let values = [("persisted", Value::FALSE)];
     let show = events::create(cx, "PageTransitionEvent", "pageshow", [false; 3], &values);
     events::dispatch_as(cx, window.this.into(), show, true);

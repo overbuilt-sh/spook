@@ -5,7 +5,7 @@ use crate::profile::Profile;
 use spook_bindings::{BlobLoader, Post, Region, SessionAreas, StorageArea};
 use spook_graphics::Bitmap;
 use spook_net::policies::{Destination, Policies, ReferrerPolicy};
-use spook_net::{Cookies, Credentials, Error, Mode, Place, Request, Response, Url, fetch};
+use spook_net::{Cookies, Credentials, Error, Load, Mode, Place, Request, Response, Url, fetch};
 use spook_storage::Stores;
 use std::cell::RefCell;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
@@ -39,6 +39,9 @@ pub struct Session {
     pub profile: Option<Profile>,
 }
 
+/// More than this are not told to the page.
+const MAX_LOADS: usize = 1000;
+
 /// Requests that differ in any of these get answers of their own.
 type Key = (Url, Option<Credentials>, Destination, ReferrerPolicy, [String; 2]);
 
@@ -59,6 +62,8 @@ pub struct Network {
     sheets: Arc<Mutex<HashMap<String, (Url, ReferrerPolicy)>>>,
     /// Requests that were sent before anything asked for them.
     early: Arc<Mutex<HashMap<Key, Arc<Early>>>>,
+    /// What was loaded for the page, until that asks.
+    loads: Arc<Mutex<Vec<Load>>>,
 }
 
 #[derive(Default)]
@@ -111,6 +116,7 @@ impl Network {
     pub fn request_of_style(&self, url: Url) -> Request {
         let sheet = lock(&self.sheets).get(url.as_str()).cloned();
         let mut request = self.request(url);
+        request.initiator = "css";
         if let Some((sheet, policy)) = sheet {
             (request.referrer, request.referrer_policy) = (Some(sheet), policy);
         }
@@ -138,6 +144,28 @@ impl Network {
             return answer.map_err(Error::Network);
         }
         fetch(&request, &self.cookies)
+    }
+
+    /// Loads something that no script asks for, and tells the page so.
+    pub fn load(&self, request: &Request) -> Result<Response, Error> {
+        let load = Load::start(request);
+        let result = self.fetch(request);
+        // What style sheets of others load is not for the page to know.
+        let is_own =
+            load.initiator != "css" || request.referrer.as_ref().is_none_or(|from| self.is_own(from));
+        let mut loads = lock(&self.loads);
+        if is_own && load.is_told() && loads.len() < MAX_LOADS {
+            loads.push(load.end(&result));
+        }
+        result
+    }
+
+    pub fn has_loads(&self) -> bool {
+        !lock(&self.loads).is_empty()
+    }
+
+    pub fn take_loads(&self) -> Vec<Load> {
+        std::mem::take(&mut lock(&self.loads))
     }
 
     fn key(&self, request: &Request) -> Key {

@@ -126,6 +126,12 @@ pub fn hide_headers(request: &Request, response: &mut Response) {
     });
 }
 
+/// Whether a server lets this origin know how long it took:
+/// <https://fetch.spec.whatwg.org/#concept-tao-check>
+pub fn shows_times(origin: &str, response: &Response) -> bool {
+    list(response, "timing-allow-origin").iter().any(|value| value == "*" || value == origin)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

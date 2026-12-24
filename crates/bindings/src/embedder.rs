@@ -8,7 +8,7 @@ use spook_css::font::FontFace;
 use spook_dom::{Element, NodeId};
 use spook_net::policies::Cause;
 pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
-use spook_net::{Cookies, Place};
+use spook_net::{Cookies, Load, Place};
 pub use spook_net::{Credentials, Mode, Redirect, Request, Response, ResponseKind};
 use spook_storage::Stores;
 use spook_text::OutlineCommand;
@@ -270,6 +270,15 @@ pub trait Embedder {
     /// there.
     fn has_fonts_for_text(&self) -> bool {
         true
+    }
+
+    fn has_loads(&self) -> bool {
+        false
+    }
+
+    /// What was loaded for the page since this was last asked.
+    fn take_loads(&self) -> Vec<Load> {
+        Vec::new()
     }
 
     /// The style sheet of an element, once it is loaded.

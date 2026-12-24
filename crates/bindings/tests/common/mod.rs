@@ -182,6 +182,7 @@ impl Resources {
             body: body.into_bytes(),
             kind: if hides { ResponseKind::Opaque } else { ResponseKind::Basic },
             referrer: request.referrer.clone(),
+            times: Default::default(),
         }
     }
 }

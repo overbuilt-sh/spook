@@ -285,6 +285,7 @@ fn send(cx: &mut Cx) -> JsResult {
     request.method.clone_from(&xhr.method.borrow());
     request.headers.clone_from(&xhr.headers.borrow());
     request.mode = Mode::Cors;
+    request.initiator = "xmlhttprequest";
     request.credentials = if xhr.credentials.get() { Credentials::Include } else { Credentials::SameOrigin };
     let data = cx.arg(0);
     if !data.is_nullish() && !matches!(request.method.as_str(), "GET" | "HEAD") {

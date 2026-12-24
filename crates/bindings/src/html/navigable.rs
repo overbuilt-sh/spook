@@ -15,6 +15,7 @@ use crate::world::World;
 use spook_dom::{Document, DocumentKind, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_js::{JsResult, ObjectId, Value, Vm};
+use spook_net::Load;
 use spook_net::policies::{Cause, Inline, Sandbox};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
@@ -573,8 +574,15 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
     let blob_policies = cx.world.commons.blobs.policies(&request.url);
     let fragment = request.url.fragment().map(str::to_owned);
     let answered = navigable.clone();
+    // Where a document goes by itself is not for the one around it to know.
+    let around = navigable.parent.as_ref().and_then(|parent| parent.window());
+    let asks =
+        around.filter(|window| Rc::ptr_eq(window, &source)).map(|window| (window, Load::start(&request)));
     let id = cx.world.request_for(None, request, Vec::new(), false, move |cx, _, result| {
         let navigable = answered;
+        if let Some((window, load)) = asks {
+            window.timeline.heard(load.end(&result));
+        }
         navigable.navigation.set(None);
         if navigable.is_closed.get() {
             return;

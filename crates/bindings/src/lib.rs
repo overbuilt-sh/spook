@@ -13,6 +13,7 @@ mod fetch;
 mod html;
 mod indexed_db;
 mod jobs;
+mod performance;
 mod post;
 mod region;
 mod streams;
@@ -325,7 +326,16 @@ const MAIN: &[&Interface] = &[
     &streams::strategy::COUNT,
     &streams::text::TEXT_ENCODER_STREAM,
     &streams::text::TEXT_DECODER_STREAM,
-    &html::navigator::PERFORMANCE,
+    &performance::PERFORMANCE,
+    &performance::PERFORMANCE_NAVIGATION,
+    &performance::entries::ENTRY,
+    &performance::entries::MARK,
+    &performance::entries::MEASURE,
+    &performance::entries::RESOURCE,
+    &performance::entries::NAVIGATION,
+    &performance::entries::TIMING,
+    &performance::observer::OBSERVER,
+    &performance::observer::LIST,
     &wasm::MODULE,
     &wasm::INSTANCE,
     &wasm::MEMORY,

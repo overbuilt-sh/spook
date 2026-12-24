@@ -27,7 +27,7 @@ use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Surface, surface};
 use spook_layout::{FragmentContent, LayoutTree, Picture, layout};
 use spook_net::policies::{Cause, Policies};
-use spook_net::{Cookies, Place, Url};
+use spook_net::{Cookies, Load, Place, Url};
 use spook_storage::Stores;
 use spook_svg::{Scene, outermost};
 use spook_text::{Fonts, OutlineCommand, TextShaper};
@@ -1023,6 +1023,14 @@ impl Embedder for View {
     fn sheet_state(&self, node: NodeId) -> Option<bool> {
         self.update_sheets();
         self.sheets.borrow().state(node)
+    }
+
+    fn has_loads(&self) -> bool {
+        self.network.has_loads()
+    }
+
+    fn take_loads(&self) -> Vec<Load> {
+        self.network.take_loads()
     }
 
     fn font_faces(&self) -> Vec<Rc<FontFace>> {

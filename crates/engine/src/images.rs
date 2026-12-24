@@ -246,7 +246,7 @@ impl Images {
         self.workers.run(move || {
             // A broken picture must not take the worker down with it.
             let load = || {
-                let response = known.unwrap_or_else(|| network.fetch(&request)).ok()?;
+                let response = known.unwrap_or_else(|| network.load(&request)).ok()?;
                 Loaded::load(&source.url, response)
             };
             let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load)).unwrap_or(None);

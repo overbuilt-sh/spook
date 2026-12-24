@@ -1,0 +1,351 @@
+//! What pages measure, and what was measured for them:
+//! <https://w3c.github.io/hr-time/>, <https://w3c.github.io/performance-timeline/>,
+//! <https://w3c.github.io/user-timing/>, <https://w3c.github.io/navigation-timing/>
+//! and <https://w3c.github.io/resource-timing/>
+
+pub mod entries;
+pub mod observer;
+
+use crate::webidl::Member::{Const, Get, Handler, InWindows, Method};
+use crate::webidl::{Cx, Interface, interface};
+use crate::window::Window;
+use entries::{Entry, Kind};
+use spook_js::{JsResult, Tracer, Value};
+use spook_net::Load;
+use std::cell::{Cell, RefCell};
+
+/// How many loads are kept at first, and how much of anything at most.
+const LOADS: usize = 250;
+const MOST: usize = 100_000;
+
+/// Steps of loading a document.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Interactive,
+    ContentLoadedStart,
+    ContentLoadedEnd,
+    Complete,
+    LoadStart,
+    LoadEnd,
+}
+
+/// What a window knows about how long things took.
+pub struct Timeline {
+    entries: RefCell<Vec<Value>>,
+    observers: RefCell<Vec<Value>>,
+    /// Whether observers will be told soon.
+    is_queued: Cell<bool>,
+    steps: Cell<[f64; 6]>,
+    /// How many loads it keeps, and how many it did not.
+    limit: Cell<usize>,
+    dropped: Cell<usize>,
+    /// What there is no entry for yet.
+    loads: RefCell<Vec<Load>>,
+    /// Entries of loads that came when there was no room.
+    second: RefCell<Vec<Value>>,
+    is_full: Cell<bool>,
+}
+
+impl Default for Timeline {
+    fn default() -> Self {
+        Self {
+            entries: RefCell::default(),
+            observers: RefCell::default(),
+            is_queued: Cell::default(),
+            steps: Cell::default(),
+            limit: Cell::new(LOADS),
+            dropped: Cell::default(),
+            loads: RefCell::default(),
+            second: RefCell::default(),
+            is_full: Cell::default(),
+        }
+    }
+}
+
+impl Timeline {
+    pub fn trace(&self, tracer: &mut Tracer) {
+        for list in [&self.entries, &self.observers, &self.second] {
+            list.borrow().iter().for_each(|value| tracer.value(*value));
+        }
+    }
+
+    pub fn reached(&self, step: Step, now: f64) {
+        let mut steps = self.steps.get();
+        steps[step as usize] = now;
+        self.steps.set(steps);
+    }
+
+    fn at(&self, step: Step) -> f64 {
+        self.steps.get()[step as usize]
+    }
+
+    /// Something that a script of the window loaded.
+    pub fn heard(&self, load: Load) {
+        let mut loads = self.loads.borrow_mut();
+        if load.is_told() && loads.len() < MOST {
+            loads.push(load);
+        }
+    }
+
+    /// Whether there are loads that someone could want to hear of.
+    pub fn has_news(&self, window: &Window) -> bool {
+        let is_used = || window.platform.cache.borrow().iter().any(|(name, _)| *name == "performance");
+        (!self.loads.borrow().is_empty() || window.view.has_loads())
+            && (!self.observers.borrow().is_empty() || is_used())
+    }
+}
+
+/// Makes entries for what was loaded since the last time.
+pub fn collect(cx: &mut Cx) {
+    let window = cx.window();
+    let mut loads = window.timeline.loads.take();
+    loads.extend(window.view.take_loads());
+    loads.sort_by_key(|load| load.ended);
+    for load in loads {
+        let entry = Entry::of_load(cx, load);
+        let Ok(object) = cx.create("PerformanceResourceTiming", entry) else { return };
+        tell(cx, object);
+        add_load(cx, object);
+    }
+}
+
+fn is_load(cx: &Cx, object: &Value) -> bool {
+    cx.state_of::<Entry>(*object).is_some_and(|entry| entry.kind == Kind::Resource)
+}
+
+fn count_loads(cx: &Cx) -> usize {
+    let window = cx.window();
+    let entries = window.timeline.entries.borrow();
+    entries.iter().filter(|entry| is_load(cx, entry)).count()
+}
+
+/// <https://w3c.github.io/resource-timing/#dfn-add-a-performanceresourcetiming-entry>
+fn add_load(cx: &mut Cx, object: Value) {
+    let window = cx.window();
+    let timeline = &window.timeline;
+    if !timeline.is_full.get() && count_loads(cx) < timeline.limit.get() {
+        timeline.entries.borrow_mut().push(object);
+        return;
+    }
+    if timeline.second.borrow().len() < MOST {
+        timeline.second.borrow_mut().push(object);
+    }
+    if !timeline.is_full.replace(true) {
+        cx.queue(Vec::new(), |cx, _| make_room(cx));
+    }
+}
+
+/// Asks the page for room for loads, for as long as that helps:
+/// <https://w3c.github.io/resource-timing/#dfn-fire-a-buffer-full-event>
+fn make_room(cx: &mut Cx) {
+    let window = cx.window();
+    let timeline = &window.timeline;
+    loop {
+        let waiting = timeline.second.borrow().len();
+        if waiting == 0 {
+            break;
+        }
+        if count_loads(cx) >= timeline.limit.get()
+            && let Ok(performance) = own(cx)
+        {
+            crate::dom::events::fire(cx, performance, "resourcetimingbufferfull", false, false);
+        }
+        let room = timeline.limit.get().saturating_sub(count_loads(cx));
+        let mut second = timeline.second.borrow_mut();
+        let fitting = room.min(second.len());
+        timeline.entries.borrow_mut().extend(second.drain(..fitting));
+        if second.len() >= waiting {
+            timeline.dropped.set(timeline.dropped.get() + second.len());
+            second.clear();
+            break;
+        }
+    }
+    timeline.is_full.set(false);
+}
+
+/// The document is loaded.
+pub fn loaded(cx: &mut Cx) {
+    if let Ok(entry) = navigation(cx) {
+        tell(cx, entry);
+    }
+}
+
+/// Something that a window has one of.
+fn once(cx: &mut Cx, name: &'static str, make: impl FnOnce(&mut Cx) -> JsResult) -> JsResult {
+    let platform = cx.window().platform.clone();
+    let known = platform.cache.borrow().iter().find(|(known, _)| *known == name).map(|(_, value)| *value);
+    if let Some(known) = known {
+        return Ok(known);
+    }
+    let value = make(cx)?;
+    platform.cache.borrow_mut().push((name, value));
+    Ok(value)
+}
+
+/// The entry of the document, which there is from the start.
+fn navigation(cx: &mut Cx) -> JsResult {
+    once(cx, "document entry", |cx| {
+        let name = cx.window().address.to_string();
+        cx.create("PerformanceNavigationTiming", Entry::of_document(name))
+    })
+}
+
+/// Adds a mark or measure.
+fn add(cx: &mut Cx, object: Value) {
+    let window = cx.window();
+    if window.timeline.entries.borrow().len() < MOST {
+        window.timeline.entries.borrow_mut().push(object);
+    }
+    tell(cx, object);
+}
+
+/// <https://w3c.github.io/performance-timeline/#dfn-queue-a-performanceentry>
+fn tell(cx: &mut Cx, object: Value) {
+    let window = cx.window();
+    let mut is_wanted = false;
+    for observer in window.timeline.observers.borrow().iter() {
+        is_wanted |= observer::offer(cx, *observer, object);
+    }
+    if is_wanted {
+        observer::queue(cx);
+    }
+}
+
+/// Those of a kind and name, by the time that they began.
+fn select(cx: &mut Cx, entries: &[Value], name: Option<&str>, kind: Option<&str>) -> Value {
+    let is_wanted = |entry: &Entry| {
+        name.is_none_or(|name| entry.name() == name) && kind.is_none_or(|kind| entry.kind.name() == kind)
+    };
+    let mut found: Vec<(f64, Value)> = entries
+        .iter()
+        .filter_map(|object| Some((cx.state_of::<Entry>(*object)?, *object)))
+        .filter(|(entry, _)| is_wanted(entry))
+        .map(|(entry, object)| (entry.start, object))
+        .collect();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    cx.vm.new_array(found.into_iter().map(|(_, object)| object).collect()).into()
+}
+
+fn all(cx: &mut Cx) -> JsResult<Vec<Value>> {
+    collect(cx);
+    let mut all = Vec::new();
+    if !cx.world.is_worker() {
+        all.push(navigation(cx)?);
+    }
+    all.extend(cx.window().timeline.entries.borrow().iter());
+    Ok(all)
+}
+
+/// The arguments of `getEntries`, which are all optional.
+fn filter(cx: &mut Cx) -> JsResult<[Option<String>; 2]> {
+    let options = cx.dict(0)?;
+    Ok([cx.member_string(options, "name")?, cx.member_string(options, "entryType")?])
+}
+
+/// `performance`
+pub fn own(cx: &mut Cx) -> JsResult {
+    once(cx, "performance", |cx| cx.create("Performance", ()))
+}
+
+/// The time of `performance.now() === 0` on the clock of the system.
+fn origin(cx: &mut Cx) -> f64 {
+    let made = |cx: &mut Cx| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let now = now.map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+        Ok((((now - cx.world.precise_now()) * 10.0).floor() / 10.0).into())
+    };
+    once(cx, "timeOrigin", made).ok().and_then(|origin| origin.as_number()).unwrap_or(0.0)
+}
+
+/// Forgets marks or measures, all or those with one name.
+fn clear(cx: &mut Cx, kind: Kind) -> JsResult {
+    let name = if cx.has(0) { Some(cx.string(0)?) } else { None };
+    let window = cx.window();
+    let is_kept = |object: &Value| {
+        cx.state_of::<Entry>(*object)
+            .is_none_or(|entry| entry.kind != kind || name.as_ref().is_some_and(|name| entry.name() != *name))
+    };
+    window.timeline.entries.borrow_mut().retain(is_kept);
+    Ok(Value::Undefined)
+}
+
+pub const PERFORMANCE: Interface = interface("Performance").everywhere().extends("EventTarget").members(&[
+    Method("now", 0, |cx| Ok(cx.world.now().into())),
+    Get("timeOrigin", |cx| Ok(origin(cx).into())),
+    InWindows(&Get("timing", |cx| {
+        let start = origin(cx);
+        cx.cached("timing", |cx| cx.create("PerformanceTiming", entries::Timing(start)))
+    })),
+    InWindows(&Get("navigation", |cx| cx.cached("navigation", |cx| cx.create("PerformanceNavigation", ())))),
+    Method("toJSON", 0, |cx| {
+        let object = cx.vm.new_object();
+        let origin = origin(cx);
+        cx.put(object, "timeOrigin", origin.into());
+        if !cx.world.is_worker() {
+            for name in ["timing", "navigation"] {
+                let (own, part) = (cx.vm.key("toJSON"), cx.vm.key(name));
+                let value = cx.vm.get_value(cx.this, part)?;
+                let method = cx.vm.get_value(value, own)?;
+                let value = cx.vm.call(method, value, &[])?;
+                cx.put(object, name, value);
+            }
+        }
+        Ok(object.into())
+    }),
+    Method("mark", 1, |cx| {
+        let mark = Entry::mark(cx)?;
+        let object = cx.create("PerformanceMark", mark)?;
+        add(cx, object);
+        Ok(object)
+    }),
+    Method("measure", 1, |cx| {
+        let measure = Entry::measure(cx)?;
+        let object = cx.create("PerformanceMeasure", measure)?;
+        add(cx, object);
+        Ok(object)
+    }),
+    Method("clearMarks", 0, |cx| clear(cx, Kind::Mark)),
+    Method("clearMeasures", 0, |cx| clear(cx, Kind::Measure)),
+    Method("clearResourceTimings", 0, |cx| {
+        collect(cx);
+        let window = cx.window();
+        window.timeline.entries.borrow_mut().retain(|object| !is_load(cx, object));
+        Ok(Value::Undefined)
+    }),
+    Method("setResourceTimingBufferSize", 1, |cx| {
+        collect(cx);
+        let limit = cx.ulong(0)? as usize;
+        cx.window().timeline.limit.set(limit.min(MOST));
+        Ok(Value::Undefined)
+    }),
+    Method("getEntries", 0, |cx| {
+        let [name, kind] = filter(cx)?;
+        let all = all(cx)?;
+        Ok(select(cx, &all, name.as_deref(), kind.as_deref()))
+    }),
+    Method("getEntriesByType", 1, |cx| {
+        let (kind, all) = (cx.string(0)?, all(cx)?);
+        Ok(select(cx, &all, None, Some(&kind)))
+    }),
+    Method("getEntriesByName", 1, |cx| {
+        let (name, kind) = (cx.string(0)?, if cx.has(1) { Some(cx.string(1)?) } else { None });
+        let all = all(cx)?;
+        Ok(select(cx, &all, Some(&name), kind.as_deref()))
+    }),
+    Handler("onresourcetimingbufferfull"),
+]);
+
+pub const PERFORMANCE_NAVIGATION: Interface = interface("PerformanceNavigation").members(&[
+    Const("TYPE_NAVIGATE", 0.0),
+    Const("TYPE_RELOAD", 1.0),
+    Const("TYPE_BACK_FORWARD", 2.0),
+    Const("TYPE_RESERVED", 255.0),
+    Get("type", |_| Ok(0.0.into())),
+    Get("redirectCount", |_| Ok(0.0.into())),
+    Method("toJSON", 0, |cx| {
+        let object = cx.vm.new_object();
+        cx.put(object, "type", 0.0.into());
+        cx.put(object, "redirectCount", 0.0.into());
+        Ok(object.into())
+    }),
+]);

@@ -24,6 +24,7 @@ use crate::workers::{Inside, Running};
 use spook_dom::{Document, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_js::{Error, JsResult, Limits, ObjectId, Tracer, Value, Vm};
+use spook_net::Load;
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -75,6 +76,8 @@ pub struct Pending {
     /// Whether the load event of the document waits for this.
     pub blocks_load: bool,
     pub window: Option<Weak<Window>>,
+    /// What the window is told about this.
+    pub load: Load,
 }
 
 /// What there is to know about the interfaces by their number.
@@ -674,6 +677,11 @@ impl World {
         (self.started.elapsed().as_micros() / 100) as f64 / 10.0
     }
 
+    /// A moment as `performance.now()` had it.
+    pub fn time_of(&self, at: Instant) -> f64 {
+        (at.saturating_duration_since(self.started).as_micros() / 100) as f64 / 10.0
+    }
+
     /// Whether the page had to be stopped too often.
     pub fn is_stopped(&self) -> bool {
         self.stops.get() >= MAX_STOPS
@@ -757,8 +765,8 @@ impl World {
         if let Some(window) = window {
             window.sign(&mut request);
         }
-        let window = window.map(Rc::downgrade);
-        let pending = Pending { done: Box::new(done), values, blocks_load, window };
+        let (window, load) = (window.map(Rc::downgrade), Load::start(&request));
+        let pending = Pending { done: Box::new(done), values, blocks_load, window, load };
         self.pending.borrow_mut().insert(id, pending);
         self.embedder.request(id, request);
         id
@@ -826,7 +834,10 @@ impl World {
     /// Hands over the answer to a request.
     pub fn respond(self: &Rc<Self>, vm: &mut Vm, id: u64, result: Result<Response, String>) {
         let Some(pending) = self.pending.borrow_mut().remove(&id) else { return };
-        let Pending { done, values, window, .. } = pending;
+        let Pending { done, values, window, load, .. } = pending;
+        if let Some(window) = window.as_ref().and_then(Weak::upgrade) {
+            window.timeline.heard(load.end(&result));
+        }
         self.run_for(vm, window.as_ref(), &values, |cx| done(cx, &values, result));
     }
 
@@ -877,6 +888,9 @@ impl World {
     /// Lets the parser and waiting scripts go on.
     pub fn scripts_progress(self: &Rc<Self>, vm: &mut Vm) {
         for window in self.open_windows() {
+            if window.timeline.has_news(&window) {
+                self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::performance::collect);
+            }
             if window.scripts.has_work(self, &window) {
                 self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::html::script::progress);
             }
@@ -985,7 +999,10 @@ impl Cx<'_> {
     /// The same, but waits for the answer.
     pub fn request_now(&self, mut request: Request, limit: Option<Duration>) -> Result<Response, String> {
         request.policies = Some(self.policies());
-        self.world.request_now(&self.window().origin, request, limit)
+        let (window, load) = (self.window(), Load::start(&request));
+        let result = self.world.request_now(&window.origin, request, limit);
+        window.timeline.heard(load.end(&result));
+        result
     }
 
     /// What the document of this window allows itself.

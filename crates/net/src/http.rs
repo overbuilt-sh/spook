@@ -1,10 +1,10 @@
 //! <https://fetch.spec.whatwg.org/#http-fetch>
 
 use crate::clear::clear;
-use crate::slots::{self, Slot};
+use crate::slots::{MAX as MOST_AT_ONCE, Slot};
 use crate::{
-    Access, Cookies, Credentials, Error, Mode, Redirect, Request, Response, ResponseKind, cors, is_same_site,
-    policy, read_bounded,
+    Access, Cookies, Credentials, Error, Mode, Redirect, Request, Response, ResponseKind, Times, cors,
+    is_same_site, policy, read_bounded,
 };
 use std::cell::Cell;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -85,6 +85,9 @@ pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
     let mut is_foreign = false;
     // Whether another site redirected this, which it may have made up.
     let mut was_elsewhere = false;
+    // Whether the page may know how long each of them took.
+    let mut is_open = true;
+    let mut redirected = None;
     for count in 0.. {
         if count > 0 {
             policy::prepare(&mut request, &first_url, true)?;
@@ -113,6 +116,9 @@ pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
         if with_cors {
             cors::check(&request, &origin_text, &response)?;
         }
+        is_open &= is_same || cors::shows_times(&origin_text, &response);
+        response.times.is_open = is_open;
+        response.times.redirected = redirected;
         let target = match response.status {
             301 | 302 | 303 | 307 | 308 => response.header("location").map(|l| request.url.join(l)),
             _ => None,
@@ -149,6 +155,7 @@ pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
         was_elsewhere |= request.client.as_ref().is_some_and(|client| !is_same_site(client, url));
         policy::follow_policy(&mut request, &response);
         redirect(&mut request, &mut origin, response.status, target, is_foreign)?;
+        redirected = Some(Instant::now());
     }
     Err(Error::Network("the address leads in circles".to_owned()))
 }
@@ -230,7 +237,7 @@ fn send(
             .allow_non_standard_methods(true)
             .user_agent(crate::USER_AGENT)
             .max_idle_connections(256)
-            .max_idle_connections_per_host(slots::MAX)
+            .max_idle_connections_per_host(MOST_AT_ONCE)
             .tls_config(tls)
             .build();
         ureq::Agent::with_parts(config, Noticed::default(), Names::default())
@@ -270,6 +277,7 @@ fn send(
     let waiting = Instant::now();
     let _slot = Slot::take(url);
     let end = end + waiting.elapsed();
+    let asked = Instant::now();
     let answer = match (&request.body, is_get) {
         (Some(body), false) => ask(agent, builder.body(body.as_slice()).map_err(invalid)?, is_get, end),
         // Without a body, these say that it is empty.
@@ -279,6 +287,7 @@ fn send(
         _ => ask(agent, builder.body(()).map_err(invalid)?, is_get, end),
     };
     let (parts, body) = answer.map_err(network)?.into_parts();
+    let times = Times { asked: Some(asked), answered: Some(Instant::now()), ..Times::default() };
     let headers: Vec<(String, String)> = parts
         .headers
         .iter()
@@ -301,6 +310,7 @@ fn send(
         body: if is_empty { Vec::new() } else { read_bounded(body.into_reader())? },
         kind: ResponseKind::Basic,
         referrer: None,
+        times,
     })
 }
 

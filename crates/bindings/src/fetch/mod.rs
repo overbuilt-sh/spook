@@ -78,6 +78,7 @@ pub fn to_request(cx: &Cx, state: &RequestState) -> Request {
     request.method.clone_from(&state.method);
     request.headers = headers::list(cx, state.headers);
     request.mode = state.mode;
+    request.initiator = "fetch";
     request.credentials = state.credentials;
     request.redirect = state.redirect;
     request.referrer_policy = state.referrer_policy;
