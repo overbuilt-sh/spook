@@ -938,7 +938,7 @@ pub const WINDOW: Interface = interface("Window")
             event_source::stop(cx);
             Ok(Value::Undefined)
         }),
-        Method("focus", 0, |_| Ok(Value::Undefined)),
+        Method("focus", 0, cross_origin::focus),
         Method("blur", 0, |_| Ok(Value::Undefined)),
         Method("captureEvents", 0, |_| Ok(Value::Undefined)),
         Method("releaseEvents", 0, |_| Ok(Value::Undefined)),

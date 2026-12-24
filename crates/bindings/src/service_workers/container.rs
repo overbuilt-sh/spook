@@ -5,7 +5,7 @@ use super::{ClientKind, Reach, Reserved, ServiceWorkers, Setting, Settled, Sourc
 use crate::dom::events;
 use crate::fetch::body;
 use crate::html::messaging::{self, Message};
-use crate::html::{location, navigable, trusted_types};
+use crate::html::{focus, location, navigable, trusted_types};
 use crate::jobs;
 use crate::webidl::Member::{self, Async, AsyncGet, Attr, Get, Handler, Method, Secure};
 use crate::webidl::{Cx, Interface, State, interface};
@@ -129,12 +129,11 @@ pub fn focus_moved(world: &World) {
         return;
     }
     let focused = world.document.borrow().interaction().focused;
-    let inside = focused.and_then(|node| {
-        world.navigable_in(node).and_then(|own| own.window()).or_else(|| world.window_for(node))
-    });
-    let innermost = inside.unwrap_or_else(|| world.window_of(0));
-    let around = std::iter::successors(Some(innermost.navigable.clone()), |own| own.parent.clone());
-    let having: Vec<Rc<Window>> = around.filter_map(|navigable| navigable.window()).collect();
+    let innermost = focus::window_with(world, focused);
+    // A new window is not in its place yet.
+    let around = std::iter::successors(innermost.navigable.parent.clone(), |own| own.parent.clone());
+    let around = around.filter_map(|navigable| navigable.window());
+    let having: Vec<Rc<Window>> = std::iter::once(innermost).chain(around).collect();
     let clients = world.open_windows().into_iter().filter_map(|window| {
         let has_it = having.iter().any(|other| Rc::ptr_eq(other, &window));
         Some((window.services.client.get()?.clone(), has_it))

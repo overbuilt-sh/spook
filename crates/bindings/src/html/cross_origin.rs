@@ -117,9 +117,13 @@ pub fn parent(cx: &Cx, navigable: &Rc<Navigable>) -> Value {
     navigable.parent.as_ref().unwrap_or(navigable).value(cx)
 }
 
-/// `window.focus()`, for tabs that scripts opened.
-fn focus(cx: &mut Cx) -> JsResult {
-    let tab = navigable_of(cx, cx.this).and_then(|navigable| navigable.tab.clone());
+/// `window.focus()`, for frames and for tabs that scripts opened.
+pub fn focus(cx: &mut Cx) -> JsResult {
+    let navigable = navigable_of(cx, cx.this);
+    if let Some(navigable) = navigable.as_ref().filter(|navigable| navigable.tab.is_none()) {
+        super::focus::focus_window(cx, navigable);
+    }
+    let tab = navigable.and_then(|navigable| navigable.tab.clone());
     if let Some(tab) = tab.filter(|_| cx.window().user.is_active()) {
         tab.send(Errand::Focus);
     }

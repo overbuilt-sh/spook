@@ -1,11 +1,15 @@
 //! <https://html.spec.whatwg.org/multipage/interaction.html#focus>
 
+use super::navigable::Navigable;
 use super::overlays;
 use crate::dom::{events, mutation, shadow};
 use crate::service_workers;
 use crate::webidl::Cx;
+use crate::window::Window;
+use crate::world::World;
 use spook_dom::{Document, Interaction, Namespace, NodeData, NodeId};
 use spook_js::{JsResult, Value};
+use std::rc::Rc;
 
 /// `document.activeElement`
 pub fn active_in(cx: &Cx, document: NodeId) -> Option<NodeId> {
@@ -209,6 +213,26 @@ pub fn blur(cx: &mut Cx) -> JsResult {
     Ok(Value::Undefined)
 }
 
+/// The window that has the focus if an element of the page has it, or none.
+pub fn window_with(world: &World, focused: Option<NodeId>) -> Rc<Window> {
+    let inside = focused.and_then(|node| {
+        world.navigable_in(node).and_then(|own| own.window()).or_else(|| world.window_for(node))
+    });
+    inside.unwrap_or_else(|| world.window_of(0))
+}
+
+/// Gives a window of the page the focus, if none of its elements has it.
+pub fn focus_window(cx: &mut Cx, navigable: &Rc<Navigable>) {
+    let focused = cx.world.document.borrow().interaction().focused;
+    let having = window_with(&cx.world, focused);
+    if Rc::ptr_eq(&having.navigable, navigable) || navigable.is_closed.get() {
+        return;
+    }
+    if navigable.container.is_some() || Rc::ptr_eq(navigable, &cx.world.main()) {
+        set(cx, navigable.container, false);
+    }
+}
+
 /// Moves the focus:
 /// <https://html.spec.whatwg.org/multipage/interaction.html#focus-update-steps>
 pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
@@ -232,10 +256,29 @@ pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
         }
     };
     send(cx, targets[0], targets[1], [("blur", false), ("focusout", true)]);
+    let windows = [old, new].map(|node| window_with(&cx.world, node));
+    let is_other = !Rc::ptr_eq(&windows[0], &windows[1]);
+    let tell = |cx: &mut Cx, window: &Rc<Window>, kind: &str| {
+        if is_other && !window.is_closed.get() {
+            cx.in_realm(window.realm, |cx| {
+                let this = window.this.into();
+                let event = events::create(cx, "FocusEvent", kind, [false, false, true], &[("view", this)]);
+                events::dispatch(cx, this, event);
+            });
+        }
+    };
+    tell(cx, &windows[0], "blur");
     // A listener may have moved it elsewhere.
     let now = cx.world.document.borrow().interaction();
     let is_there = new.is_some_and(|n| cx.world.document.borrow().is_connected(n));
-    if now.focused.is_some() || !is_there {
+    if now.focused.is_some() {
+        return;
+    }
+    if !is_there {
+        service_workers::focus_moved(&cx.world);
+        if new.is_none() {
+            tell(cx, &windows[1], "focus");
+        }
         return;
     }
     cx.world.document.borrow_mut().set_interaction(Interaction {
@@ -245,6 +288,7 @@ pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
     });
     super::input::remember(cx);
     service_workers::focus_moved(&cx.world);
+    tell(cx, &windows[1], "focus");
     send(cx, targets[1], targets[0], [("focus", false), ("focusin", true)]);
 }
 

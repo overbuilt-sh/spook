@@ -437,13 +437,17 @@ impl ServiceWorkers {
     /// Says which windows of a page have the focus: one and those around it.
     fn focus(&self, clients: Vec<(String, bool)>) {
         let mut inside = self.inside();
+        let gains = |(client, is_focused): &(String, bool)| {
+            *is_focused && inside.clients.get(client).is_some_and(|reach| !reach.is_focused)
+        };
+        // Those around the one that gets it have it since the same moment.
+        let now = clients.iter().any(gains).then(|| inside.next());
         for (client, is_focused) in clients {
-            let now = inside.next();
-            if let Some(reach) = inside.clients.get_mut(&client)
-                && std::mem::replace(&mut reach.is_focused, is_focused) != is_focused
-                && is_focused
-            {
-                reach.order.1 = now;
+            if let Some(reach) = inside.clients.get_mut(&client) {
+                reach.is_focused = is_focused;
+                if let Some(now) = now.filter(|_| is_focused) {
+                    reach.order.1 = now;
+                }
             }
         }
     }
