@@ -11,8 +11,8 @@ impl Compiler<'_> {
     }
     fn zip(&mut self, op: B, a: Value, b: Value, ty: Type) -> Result<Value> {
         let mut out = Value::scalar(ty, 0);
-        for i in 0..ty.len() {
-            out.r[i] = self.pair(op, a.lane(i), b.lane(i))?;
+        for (i, r) in out.r[..ty.len()].iter_mut().enumerate() {
+            *r = self.pair(op, a.lane(i), b.lane(i))?;
         }
         Ok(out)
     }
@@ -107,9 +107,9 @@ impl Compiler<'_> {
         if let [a] = args
             && a.ty.len() == 1
         {
-            for i in 0..ty.len() {
+            for (i, r) in v.r[..ty.len()].iter_mut().enumerate() {
                 if ty.0 != Kind::Matrix || i % (ty.1 + 1) == 0 {
-                    v.r[i] = a.r[0];
+                    *r = a.r[0];
                 }
             }
         } else {
@@ -241,11 +241,11 @@ impl Compiler<'_> {
                         }
                         "cross" if ty.1 == 3 && b.ty == ty => {
                             let mut v = a;
-                            for i in 0..3 {
+                            for (i, dst) in v.r[..3].iter_mut().enumerate() {
                                 let (j, k) = ((i + 1) % 3, (i + 2) % 3);
                                 let l = self.pair(B::Mul, a.r[j], b.r[k])?;
                                 let r = self.pair(B::Mul, a.r[k], b.r[j])?;
-                                v.r[i] = self.pair(B::Sub, l, r)?;
+                                *dst = self.pair(B::Sub, l, r)?;
                             }
                             return Ok(v);
                         }

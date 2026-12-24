@@ -110,6 +110,42 @@ impl Context {
 }
 
 #[test]
+fn perspective_and_control_flow() {
+    let v = "attribute vec4 p;
+        varying mediump float light;
+        uniform mat4 transform;
+        void main(void){
+            gl_Position = transform * p;
+            light = 0.0;
+            for(int i=0;i<2;++i){ light += p.x * 0.25; }
+        }";
+    let f = "precision mediump float;
+        varying float light;
+        void main(){
+            if(light > 0.4) { discard; }
+            gl_FragColor = vec4(clamp(light,0.,1.),sin(0.),0.,1.);
+        }";
+    let mut program = Program::link(v, f).unwrap();
+    program
+        .set_uniform("transform", &[1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.])
+        .unwrap();
+    let mut gl = Context::new(&Default::default(), 4, 4, Default::default()).unwrap();
+    let b = gl.create_buffer().unwrap();
+    gl.bind_buffer(Target::Array, Some(b)).unwrap();
+    let bytes: Vec<_> = [-1f32, -1., 0., 1., 2., -2., 0., 2., -1., 1., 0., 1.]
+        .into_iter()
+        .flat_map(f32::to_ne_bytes)
+        .collect();
+    gl.buffer_data(Target::Array, bytes.len(), Some(&bytes)).unwrap();
+    gl.draw_triangles(&program, 0, 3).unwrap();
+    let mut pixels = [0; 16];
+    gl.read_pixels(0, 0, 4, 1, &mut pixels).unwrap();
+    // Screen weight 5/8 at x=2.5, perspective weight (5/16)/(11/16).
+    assert_eq!(&pixels[8..12], &[46, 0, 0, 255]);
+    assert_eq!(&pixels[12..16], &[0; 4]);
+}
+
+#[test]
 fn triangle_readback() {
     let vertex = "attribute vec2 xy; void main(){gl_Position=vec4(xy,0.,1.);}";
     let fragment = "precision mediump float; void main(){gl_FragColor=vec4(1.,0.5,0.,1.);}";
