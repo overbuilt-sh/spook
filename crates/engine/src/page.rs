@@ -1436,6 +1436,26 @@ impl Page {
         self.after_scripts();
     }
 
+    pub fn fullscreen_element(&self) -> Option<NodeId> {
+        let document = self.shown.view.document.borrow();
+        document.fullscreen_element(document.root())
+    }
+
+    /// A click on the fullscreen button of a video.
+    pub fn toggle_fullscreen(&mut self, node: NodeId) {
+        let target = (self.fullscreen_element() != Some(node)).then_some(node);
+        let Scripts { vm, world } = self.shown.scripts();
+        input::fullscreen(vm, world, target);
+        self.after_scripts();
+    }
+
+    pub fn exit_fullscreen(&mut self) {
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
+            input::fullscreen(vm, world, None);
+            self.after_scripts();
+        }
+    }
+
     /// Something used up that the user did something with the page. Returns
     /// whether that was still recent.
     pub fn use_up_activation(&mut self) -> bool {

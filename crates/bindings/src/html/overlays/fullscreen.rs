@@ -8,9 +8,9 @@ use spook_dom::{Namespace, NodeId};
 use spook_js::{JsResult, Value};
 
 pub fn enabled(cx: &Cx, document: NodeId) -> bool {
-    cx.world.window_for(document).is_some_and(|w| {
-        w.document.get() == document && w.navigable.container.is_none()
-    })
+    cx.world
+        .window_for(document)
+        .is_some_and(|w| w.document.get() == document && w.navigable.container.is_none())
 }
 
 pub fn element(cx: &mut Cx) -> JsResult {
@@ -59,7 +59,10 @@ pub fn enter(cx: &mut Cx, node: NodeId) -> JsResult {
         Namespace::MathMl => e.name == "math",
         _ => false,
     });
-    if !allowed || !enabled(cx, document) || !is_shown(cx, node) || popover::is_open(cx, node)
+    if !allowed
+        || !enabled(cx, document)
+        || !is_shown(cx, node)
+        || popover::is_open(cx, node)
         || !window.user.is_active()
     {
         queue(cx, document, node, "fullscreenerror");
@@ -102,7 +105,9 @@ pub fn leave(cx: &mut Cx, document: NodeId, all: bool) -> bool {
 
 pub fn removed(cx: &mut Cx, node: NodeId) {
     let tree = cx.world.document.borrow();
-    if tree.top_layer().is_empty() || !tree.element(node).and_then(|e| e.extra.as_ref()).is_some_and(|e| e.fullscreen) {
+    if tree.top_layer().is_empty()
+        || !tree.element(node).and_then(|e| e.extra.as_ref()).is_some_and(|e| e.fullscreen)
+    {
         return;
     }
     let document = tree.owner(node);
