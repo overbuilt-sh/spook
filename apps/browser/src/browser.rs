@@ -3,13 +3,13 @@
 use crate::commands::{Command, Shortcut};
 use crate::draw::{Canvas, Corners};
 use crate::edit::{Edit, Step};
-use crate::pages::{Area, Frame, LINE, News, Order, Pages, PaneId, State, TabId};
+use crate::pages::{Area, Frame, LINE, News, Order, Pages, PaneId, State, TabId, next_id};
 use crate::platform::title_bar::TitleBar;
 use crate::tabs::{Saved, Tab, Tabs};
 use crate::ui::menu::{Item, Menu};
-use crate::ui::{Panel, Screen, Theme, header, screens, strip};
-use spook_engine::{Key, Modifiers, MouseCursor, Page, Url, parse_address};
-use std::cell::{Cell, RefCell};
+use crate::ui::{Panel, Screen, Theme, escape, header, screens, strip};
+use spook_engine::{Context, Key, Modifiers, MouseCursor, Page, Url, parse_address};
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -21,6 +21,8 @@ const BORDER: f32 = 1.0;
 const MENU_WIDTH: f32 = 248.0;
 /// Closed tabs that can be opened again.
 const MAX_CLOSED: usize = 50;
+/// Pop-ups of a page that can be opened after all.
+const MAX_BLOCKED: usize = 10;
 /// How far the mouse has to go before a tab follows it.
 const DRAG: f32 = 5.0;
 /// How long the window waits for a page before it is drawn without.
@@ -33,7 +35,6 @@ pub struct Shared {
     pub pages: Pages,
     /// The parent of all pages of the interface, which are no web pages.
     interface: Page,
-    ids: Cell<u64>,
     /// Closed tabs, the last one at the end, with where they were.
     closed: RefCell<Vec<(Saved, usize)>>,
     /// News that came while waiting for something else.
@@ -45,14 +46,9 @@ impl Shared {
         Rc::new(Self {
             pages,
             interface: Page::new(800.0, 600.0),
-            ids: Cell::new(1),
             closed: RefCell::default(),
             early: RefCell::default(),
         })
-    }
-
-    pub fn next_id(&self) -> u64 {
-        self.ids.replace(self.ids.get() + 1)
     }
 
     pub fn next_news(&self) -> Option<News> {
@@ -131,6 +127,9 @@ pub struct Browser {
     mouse: (f32, f32),
     is_over_page: bool,
     page_cursor: MouseCursor,
+    /// Where the link goes that the mouse is over.
+    link: Option<Url>,
+    status: Panel,
     /// Buttons that are pressed over the page.
     pressed: u8,
     held: Option<Held>,
@@ -148,7 +147,7 @@ impl Browser {
     pub fn new(shared: Rc<Shared>, is_private: bool) -> Self {
         let panel = || Panel::new(shared.interface.sibling());
         Self {
-            id: shared.next_id(),
+            id: next_id(),
             is_private,
             tabs: Tabs::default(),
             theme: Theme::default(),
@@ -167,6 +166,8 @@ impl Browser {
             mouse: (0.0, 0.0),
             is_over_page: false,
             page_cursor: MouseCursor::Default,
+            link: None,
+            status: panel(),
             pressed: 0,
             held: None,
             last_press: None,
@@ -202,7 +203,7 @@ impl Browser {
     }
 
     fn add_tab(&mut self, screen: Option<Screen>, opener: Option<TabId>) -> TabId {
-        let id = self.shared.next_id();
+        let id = next_id();
         self.send(Order::Open { tab: id, is_private: self.is_private, history: None });
         self.tabs.add(Tab { opener, ..Tab::new(id, screen) });
         self.is_stale = true;
@@ -211,7 +212,7 @@ impl Browser {
 
     /// Opens a tab as it was. It loads once it is looked at.
     pub fn restore(&mut self, saved: Saved, place: Option<usize>) -> TabId {
-        let id = self.shared.next_id();
+        let id = next_id();
         let Saved { visits, current, is_pinned, screen } = saved;
         let history = Some((visits.clone(), current));
         self.send(Order::Open { tab: id, is_private: self.is_private, history });
@@ -239,7 +240,7 @@ impl Browser {
     fn show(&mut self) {
         self.is_stale = true;
         self.pressed = 0;
-        self.page_cursor = MouseCursor::Default;
+        (self.page_cursor, self.link) = (MouseCursor::Default, None);
         let tab = self.tabs.active_mut();
         let id = tab.id;
         if tab.screen.is_none() && !tab.is_loaded && !tab.is_suspect {
@@ -312,7 +313,7 @@ impl Browser {
                 let shown = self.shows_page();
                 if let Some(tab) = self.tabs.get_mut(id) {
                     if state.icon != tab.state.icon {
-                        let name = state.icon.as_ref().map(|_| format!("icon-{}", self.shared.next_id()));
+                        let name = state.icon.as_ref().map(|_| format!("icon-{}", next_id()));
                         if let Some(old) = &tab.icon_name {
                             self.shared.interface.set_picture(old, None);
                         }
@@ -320,6 +321,9 @@ impl Browser {
                             self.shared.interface.set_picture(name, state.icon.clone());
                         }
                         tab.icon_name = name;
+                    }
+                    if state.url != tab.state.url {
+                        tab.blocked.clear();
                     }
                     let since = tab.loading_since.or_else(|| Some(Instant::now()));
                     tab.loading_since = since.filter(|_| state.is_loading);
@@ -340,6 +344,24 @@ impl Browser {
             News::Cursor(pane, cursor) if pane == self.id => self.page_cursor = cursor,
             News::Copied(pane, text) if pane == self.id => self.effects.push(Effect::Copy(text)),
             News::FreeKey(pane, key) if pane == self.id => self.free_key(&key),
+            News::Link(pane, link) if pane == self.id => (self.link, self.is_stale) = (link, true),
+            News::Menu(pane, at, context) if pane == self.id => self.open_page_menu(at, *context),
+            News::Opened { opener, tab, is_in_front } if self.tabs.get(opener).is_some() => {
+                self.tabs.add(Tab { opener: Some(opener), ..Tab::new(tab, None) });
+                if is_in_front && self.tabs.active().id == opener {
+                    self.select(tab);
+                }
+                self.is_stale = true;
+            }
+            News::Blocked(id, url) => {
+                let Some(tab) = self.tabs.get_mut(id) else { return Some(News::Blocked(id, url)) };
+                if tab.blocked.len() < MAX_BLOCKED && !tab.blocked.contains(&url) {
+                    tab.blocked.push(url);
+                }
+                self.is_stale = true;
+            }
+            News::Closes(id) if self.tabs.get(id).is_some() => self.close_tab(id),
+            News::Focuses(id) if self.tabs.get(id).is_some() => self.select(id),
             news => return Some(news),
         }
         None
@@ -429,6 +451,9 @@ impl Browser {
             | Command::SelectAll => {
                 self.edit(command);
             }
+            Command::Open(url, is_in_front) => self.open(url, Some(active), is_in_front),
+            Command::CopyText(text) => self.effects.push(Effect::Copy(text)),
+            Command::ShowBlocked => self.open_blocked_menu(),
             Command::Menu => self.open_menu(),
             Command::Quit => self.effects.push(Effect::Quit),
         }
@@ -594,6 +619,54 @@ impl Browser {
                 .enabled(!self.shared.closed.borrow().is_empty()),
         ];
         self.show_menu(Menu::new(at, items));
+    }
+
+    /// The menu for what is at a place in the page.
+    fn open_page_menu(&mut self, at: (f32, f32), context: Context) {
+        let Context { link, picture, is_editable, selection } = context;
+        let mut items = Vec::new();
+        if let Some(link) = link {
+            items.extend([
+                Item::new("Open Link in New Tab", Command::Open(link.clone(), false)),
+                Item::new("Copy Link", Command::CopyText(link.into())),
+                Item::Line,
+            ]);
+        }
+        if let Some(picture) = picture.filter(|url| url.scheme() != "data") {
+            items.extend([
+                Item::new("Open Picture in New Tab", Command::Open(picture.clone(), false)),
+                Item::new("Copy Address of Picture", Command::CopyText(picture.into())),
+                Item::Line,
+            ]);
+        }
+        if is_editable {
+            items.extend([
+                Item::new("Cut", Command::Cut).enabled(selection.is_some()),
+                Item::new("Copy", Command::Copy).enabled(selection.is_some()),
+                Item::new("Paste", Command::Paste),
+                Item::Line,
+            ]);
+        } else if let Some(text) = selection {
+            items.extend([Item::new("Copy", Command::CopyText(text)), Item::Line]);
+        }
+        let state = &self.tabs.active().state;
+        items.extend([
+            Item::new("Back", Command::Back).enabled(state.can_go(-1)),
+            Item::new("Forward", Command::Forward).enabled(state.can_go(1)),
+            Item::new("Reload", Command::Reload),
+        ]);
+        let [left, top, ..] = self.page_rect();
+        self.show_menu(Menu::new((left + at.0, top + at.1), items));
+    }
+
+    /// The tabs that a page wanted to open on its own.
+    fn open_blocked_menu(&mut self) {
+        let item =
+            |url: &Url| Item::new(&format!("Open {}", without_scheme(url)), Command::Open(url.clone(), true));
+        let items = self.tabs.active().blocked.iter().map(item).collect();
+        let (x, wide) = header::field(self.pane_width());
+        let [left, top, _, height] = self.header.rect;
+        self.show_menu(Menu::new((left + x + wide - MENU_WIDTH, top + height - 4.0), items));
     }
 
     fn show_menu(&mut self, menu: Menu) {
@@ -871,6 +944,7 @@ impl Browser {
             }
             (0, Some(id), _) if id == "address" => self.press_address(x, count, modifiers.shift),
             (0, Some(id), _) if id == "menu" => self.run(Command::Menu),
+            (0, Some(id), _) if id == "blocked" => self.run(Command::ShowBlocked),
             (0, Some(id), _) => self.held = Some(Held::Control(id)),
             (0, None, _) if y < self.title_bar.height => {
                 self.typing = None;
@@ -1167,6 +1241,15 @@ impl Browser {
             let (size, part) = (frame.area.pixels(), self.area().pixels());
             canvas.put(&frame.pixels, size, [rect[0] * scale, rect[1] * scale], part, corners);
         }
+        if let Some(link) = self.link.as_ref().filter(|_| self.shows_page()) {
+            let text = without_scheme(link);
+            let width = (self.shared.text_width(&text) + 22.0).min(rect[2] * 0.6).ceil();
+            let place = [rect[0] + 6.0, rect[1] + rect[3] - 32.0, width, 26.0];
+            self.status.set(status(self.theme, &text), place, scale);
+            let around = [place[0] - 1.0, place[1] - 1.0, place[2] + 2.0, place[3] + 2.0].map(|n| n * scale);
+            canvas.frame(around, 9.0 * scale, scale, self.theme.border(), self.theme.pane());
+            self.status.draw(canvas, Corners::all(8.0 * scale));
+        }
         if let Some(since) = self.tabs.active().loading_since.filter(|_| self.shows_page()) {
             // How much is left is unknown, so this gets slower as it goes and
             // never reaches the end.
@@ -1175,6 +1258,18 @@ impl Browser {
             canvas.fill(line, self.theme.accent());
         }
     }
+}
+
+/// An address as it is shown. That it is secure goes without saying.
+fn without_scheme(url: &Url) -> String {
+    let text = url.as_str();
+    let text = text.strip_prefix("https://").unwrap_or(text);
+    text.strip_suffix('/').filter(|rest| !rest.contains('/')).unwrap_or(text).to_owned()
+}
+
+fn status(theme: Theme, text: &str) -> String {
+    const STYLE: &str = "body{background:var(--pane);color:var(--soft)} .cut{padding:4px 10px}";
+    format!("{}<div class=cut>{}</div>", theme.head(STYLE), escape(text))
 }
 
 #[cfg(test)]

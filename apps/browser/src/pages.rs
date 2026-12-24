@@ -6,17 +6,23 @@
 //! stored data.
 
 use crate::frames::{Frames, Next};
-use spook_engine::{Failure, Key, Modifiers, MouseCursor, Page, Picture, Region, Url, Visit};
+use spook_engine::{Context, Failure, Key, Modifiers, MouseCursor, Page, Picture, Region, Url, Visit, Wish};
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub type TabId = u64;
+/// An id that nothing else has.
+pub fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// A window, or rather the part of it that shows a page.
 pub type PaneId = u64;
 
@@ -93,6 +99,21 @@ pub enum News {
     FreeKey(PaneId, Key),
     /// The page broke the engine and is gone.
     Broken(TabId),
+    /// The address of the link that the mouse is over.
+    Link(PaneId, Option<Url>),
+    /// The page left it to the browser to show a menu at a place in the pane.
+    Menu(PaneId, (f32, f32), Box<Context>),
+    /// A tab opened another one, which has a page already.
+    Opened {
+        opener: TabId,
+        tab: TabId,
+        is_in_front: bool,
+    },
+    /// A tab wanted to open this without being asked to.
+    Blocked(TabId, Url),
+    /// The page wants its tab to be closed, or to be in front.
+    Closes(TabId),
+    Focuses(TabId),
 }
 
 pub struct Frame {
@@ -247,6 +268,7 @@ struct Pane {
     buffers: Vec<Vec<u8>>,
     given: usize,
     cursor: Option<MouseCursor>,
+    link: Option<Url>,
     /// Where the mouse is, if it is over the page.
     mouse: Option<(f32, f32, Modifiers)>,
     /// Keeps pages that are always busy from being drawn all the time.
@@ -254,6 +276,13 @@ struct Pane {
     is_busy: Arc<AtomicBool>,
     /// When to draw what is not drawn yet.
     due: Option<Instant>,
+}
+
+impl Tab {
+    fn new(page: Page, is_private: bool) -> Self {
+        let turn = Instant::now();
+        Self { page, is_private, zoom: 1.0, told: None, is_touched: true, turn, is_waiting: false }
+    }
 }
 
 impl Default for Pane {
@@ -266,6 +295,7 @@ impl Default for Pane {
             buffers: Vec::new(),
             given: 0,
             cursor: None,
+            link: None,
             mouse: None,
             frames: Frames::new(is_busy.clone()),
             is_busy,
@@ -297,7 +327,10 @@ impl Host {
                 }
             }
             self.give_turns();
+            // The state tells which page the rest is about.
+            let later = self.open_tabs();
             self.tell();
+            later.into_iter().for_each(|news| self.send(news));
             self.draw();
             if std::mem::take(&mut self.has_news) {
                 (self.wake)();
@@ -392,7 +425,13 @@ impl Host {
                 self.in_pane(pane, |page, zoom| page.mouse_pressed(x / zoom, y / zoom, button, modifiers));
             }
             Order::Released(pane, x, y, button, modifiers) => {
-                self.in_pane(pane, |page, zoom| page.mouse_released(x / zoom, y / zoom, button, modifiers));
+                let context = self.in_pane(pane, |page, zoom| {
+                    let (x, y) = (x / zoom, y / zoom);
+                    page.mouse_released(x, y, button, modifiers).then(|| page.context_at(x, y))
+                });
+                if let Some(context) = context.flatten() {
+                    self.send(News::Menu(pane, (x, y), context.into()));
+                }
                 self.point(pane);
             }
             Order::Wheel(pane, x, y, by, modifiers) => {
@@ -456,19 +495,47 @@ impl Host {
         // This only fails once the thread is gone.
         page.set_waker(Arc::new(move || _ = own.send(Order::Wake(id))));
         page.set_wants_icons(true);
+        page.set_opens_tabs(true);
         if let Some((visits, current)) = history {
             page.restore(visits, current);
         }
-        let tab = Tab {
-            page,
-            is_private,
-            zoom: 1.0,
-            told: None,
-            is_touched: true,
-            turn: Instant::now(),
-            is_waiting: false,
-        };
-        self.tabs.insert(id, tab);
+        self.tabs.insert(id, Tab::new(page, is_private));
+    }
+
+    /// Opens the tabs that pages want, and tells what else they want.
+    fn open_tabs(&mut self) -> Vec<News> {
+        let mut news = Vec::new();
+        let touched: Vec<TabId> =
+            self.tabs.iter().filter(|(_, tab)| tab.is_touched).map(|(id, _)| *id).collect();
+        for opener in touched {
+            let own = self.own.clone();
+            let found = self.with(opener, |tab| {
+                let (wanted, blocked): (Vec<_>, Vec<_>) =
+                    tab.page.new_tabs().into_iter().partition(|new| new.is_wanted);
+                let open = |new| {
+                    let (mut page, id, own) = (tab.page.open(&new), next_id(), own.clone());
+                    // This only fails once the thread is gone.
+                    page.set_waker(Arc::new(move || _ = own.send(Order::Wake(id))));
+                    page.set_wants_icons(true);
+                    (id, new.is_in_front, Tab { is_waiting: true, ..Tab::new(page, tab.is_private) })
+                };
+                let opened: Vec<_> = wanted.into_iter().map(open).collect();
+                (opened, blocked, tab.page.wishes())
+            });
+            let Some((opened, blocked, wishes)) = found else { continue };
+            for (tab, is_in_front, held) in opened {
+                self.tabs.insert(tab, held);
+                self.follow(Order::Wake(tab));
+                news.push(News::Opened { opener, tab, is_in_front });
+            }
+            let urls = blocked.into_iter().filter_map(|new| new.url);
+            news.extend(urls.map(|url| News::Blocked(opener, url)));
+            news.extend(wishes.into_iter().map(|wish| match wish {
+                Wish::Close => News::Closes(opener),
+                Wish::Focus => News::Focuses(opener),
+            }));
+        }
+        news
     }
 
     /// Gives a page the size of the pane that it is in.
@@ -488,19 +555,34 @@ impl Host {
     fn leave(&mut self, pane: PaneId) {
         if self.panes.get_mut(&pane).is_some_and(|pane| pane.mouse.take().is_some()) {
             self.in_pane(pane, |page, _| page.mouse_left());
+            self.show_link(pane, None);
         }
     }
 
     /// Tells what the mouse pointer should look like, if that changed.
     fn point(&mut self, id: PaneId) {
         let Some((x, y, _)) = self.panes.get(&id).and_then(|pane| pane.mouse) else { return };
-        let cursor = self.in_pane(id, |page, zoom| page.cursor_at(x / zoom, y / zoom));
+        let found = self.in_pane(id, |page, zoom| {
+            let (x, y) = (x / zoom, y / zoom);
+            (page.cursor_at(x, y), page.link_at(x, y))
+        });
+        let (cursor, link) = found.unzip();
+        self.show_link(id, link.flatten());
         if let Some(pane) = self.panes.get_mut(&id)
             && pane.cursor != cursor
             && let Some(cursor) = cursor
         {
             pane.cursor = Some(cursor);
             self.send(News::Cursor(id, cursor));
+        }
+    }
+
+    fn show_link(&mut self, id: PaneId, link: Option<Url>) {
+        if let Some(pane) = self.panes.get_mut(&id)
+            && pane.link != link
+        {
+            pane.link.clone_from(&link);
+            self.send(News::Link(id, link));
         }
     }
 

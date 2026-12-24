@@ -255,7 +255,8 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     let own = submitter.and_then(|n| mutation::attr(cx, n, "formtarget"));
     let target = super::activation::target_of(cx, form, own);
     let window = cx.world.window_for(form).unwrap_or_else(|| cx.window());
-    let Some(target) = cx.in_realm(window.realm, |cx| navigable::choose(cx, &target, true)) else { return };
+    let chosen = cx.in_realm(window.realm, |cx| navigable::choose(cx, &target, true, Some(&url)));
+    let Some((target, _)) = chosen else { return };
     if !matches!(url.scheme(), "http" | "https" | "file") {
         navigable::plan(cx, form, target, move |cx, target| navigable::navigate(cx, target, url, false));
         return;

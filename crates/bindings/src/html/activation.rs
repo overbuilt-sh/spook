@@ -103,7 +103,11 @@ pub fn run(cx: &mut Cx, node: NodeId, event: Value) {
     }
     let clicked = cx.state_of::<events::Event>(event).and_then(|e| cx.node_of(e.target.get()));
     match html_name(cx, node).as_str() {
-        "a" | "area" | "" => follow(cx, node),
+        "a" | "area" | "" => {
+            let is_user = cx.state_of::<events::Event>(event).is_some_and(|event| event.trusted.get());
+            let beside = cx.world.input.beside.get().filter(|_| is_user);
+            follow(cx, node, beside);
+        }
         "button" => {
             let (has_form, submits, resets) = {
                 let document = cx.world.document.borrow();
@@ -173,7 +177,9 @@ pub fn fire_input(cx: &mut Cx, node: NodeId) {
 }
 
 /// <https://html.spec.whatwg.org/multipage/links.html#following-hyperlinks-2>
-fn follow(cx: &mut Cx, node: NodeId) {
+///
+/// `beside` has the link open in another tab, which is in front if true.
+pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
     let href = crate::svg::animated::address(cx, node);
     if let Some(url) = href.and_then(|href| cx.world.resolve(node, &href))
         && super::is_shown(cx, node)
@@ -187,7 +193,12 @@ fn follow(cx: &mut Cx, node: NodeId) {
             if has("noreferrer") { ReferrerPolicy::NoReferrer } else { navigable::referrer_policy(cx, node) };
         let has_opener = !is_apart && (has("opener") || !target.eq_ignore_ascii_case("_blank"));
         cx.in_realm(realm, |cx| {
-            if let Some(navigable) = navigable::choose(cx, &target, has_opener) {
+            if let Some(is_in_front) = beside
+                && navigable::open_beside(cx, url.clone(), is_in_front, policy)
+            {
+                return;
+            }
+            if let Some((navigable, _)) = navigable::choose(cx, &target, has_opener, Some(&url)) {
                 navigable::navigate_with(cx, &navigable, url, false, policy);
             }
         });

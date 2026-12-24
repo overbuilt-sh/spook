@@ -38,6 +38,10 @@ const STYLE: &str = "\
     .sign svg{width:12px;height:12px}\
     .warn{color:var(--warn);margin-right:7px;flex:none}\
     .hint{color:var(--dim)}\
+    .chip{position:absolute;right:4px;top:3px;height:20px;border-radius:10px;padding:0 9px 0 6px;\
+          background:var(--hover);color:var(--soft);font-size:11px;cursor:default}\
+    .chip:hover{background:var(--down);color:var(--text)}\
+    .chip svg{width:13px;height:13px;margin-right:4px}\
     .text{position:absolute;left:13px;right:13px;top:0;height:26px;overflow:hidden}\
     .line{position:absolute;top:4px;white-space:pre}\
     .mark{background:var(--mark);border-radius:2px}\
@@ -128,4 +132,7 @@ fn write_site(html: &mut String, tab: &Tab) {
         _ => {}
     }
     let _ = write!(html, "<div class='name cut'>{}</div>", escape(name_of(url)));
+    if !tab.blocked.is_empty() {
+        let _ = write!(html, "<div class='row chip' id=blocked>{} blocked</div>", icon(icons::TABS));
+    }
 }

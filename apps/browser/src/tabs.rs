@@ -20,6 +20,8 @@ pub struct Tab {
     pub is_suspect: bool,
     /// The tab that this was opened from.
     pub opener: Option<TabId>,
+    /// What it wanted to open without being asked.
+    pub blocked: Vec<Url>,
     pub loading_since: Option<Instant>,
     pub icon_name: Option<String>,
 }
@@ -35,6 +37,7 @@ impl Tab {
             is_broken: false,
             is_suspect: false,
             opener: None,
+            blocked: Vec::new(),
             loading_since: None,
             icon_name: None,
         }

@@ -372,3 +372,49 @@ fn timing() {
     });
     time("resize", &|b, n| b.resize(900.0, 600.0 + (n % 2) as f32, 2.0, BAR));
 }
+
+#[test]
+fn links_open_tabs_and_have_a_menu() {
+    page("target.html", "<title>Target</title>");
+    let html = "<title>Links</title><body style='margin:0'>\
+        <a href=target.html target=_blank style='display:block;height:40px'>Go</a>\
+        <script>onmessage = e => window.open('target.html')</script>";
+    let mut browser = browser();
+    go(&mut browser, &page("links.html", html), "Links");
+    let first = browser.tabs.active().id;
+    let [x, y, ..] = browser.page_rect();
+    let click = |browser: &mut Browser, button: u8| {
+        browser.mouse_moved(x + 10.0, y + 10.0, Modifiers::default());
+        browser.mouse_pressed(button, Modifiers::default());
+        browser.mouse_released(button, Modifiers::default());
+    };
+    click(&mut browser, 0);
+    until(&mut browser, |browser| browser.tabs.active().title() == "Target");
+    assert_eq!(browser.tabs.active().opener, Some(first));
+    browser.run(Command::CloseTab(None));
+    assert_eq!(browser.tabs.active().id, first);
+
+    // The middle button leaves it in the background.
+    click(&mut browser, 1);
+    until(&mut browser, |browser| browser.tabs.iter().any(|tab| tab.title() == "Target"));
+    assert_eq!((browser.tabs.len(), browser.tabs.active().id), (2, first));
+
+    click(&mut browser, 2);
+    until(&mut browser, |browser| browser.menu.is_some());
+    assert!(browser.link.as_ref().unwrap().path().ends_with("target.html"));
+    self::click(&mut browser, "item-1");
+    assert!(matches!(&browser.effects[..], [Effect::Copy(link)] if link.ends_with("target.html")));
+}
+
+#[test]
+fn pop_ups_wait_to_be_allowed() {
+    page("ad.html", "<title>Ad</title>");
+    let html = "<title>Pushy</title><script>window.open('ad.html'); window.open('ad.html')</script>";
+    let mut browser = browser();
+    go(&mut browser, &page("pushy.html", html), "Pushy");
+    until(&mut browser, |browser| !browser.tabs.active().blocked.is_empty());
+    assert_eq!((browser.tabs.len(), browser.tabs.active().blocked.len()), (1, 1));
+    click(&mut browser, "blocked");
+    click(&mut browser, "item-0");
+    until(&mut browser, |browser| browser.tabs.active().title() == "Ad");
+}

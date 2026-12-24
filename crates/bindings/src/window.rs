@@ -16,7 +16,8 @@ use crate::html::script::{self, AnyParser, ReadyState, Scripts};
 use crate::html::trusted_types::{self, Types};
 use crate::html::user_activation::User;
 use crate::html::{
-    console, cross_origin, custom_elements, encoding, handlers, history, location, messaging, storage, timers,
+    console, cross_origin, custom_elements, encoding, handlers, history, location, messaging, storage, tabs,
+    timers,
 };
 use crate::webidl::Member::{self, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, Platform, interface, world_of};
@@ -237,7 +238,9 @@ pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, markup: Option<&str>
     let document = world.document.borrow().root();
     let is_xml = origin.content_type != "text/html";
     vm.task(|vm| {
-        let navigable = Navigable::new(vm, None, None, None, String::new());
+        let name = world.embedder.own_tab().map(|tab| tab.name()).unwrap_or_default();
+        let opener = world.embedder.known_tabs().0.map(|tab| tabs::navigable(vm, world, &tab));
+        let navigable = Navigable::new(vm, None, None, opener, name);
         world.navigables.borrow_mut().push(navigable.clone());
         let window = create(&mut Cx::new(vm, world), &navigable, document, origin, None, Sandbox::OPEN);
         match markup {
@@ -581,7 +584,7 @@ pub const WINDOW: Interface = interface("Window")
             "opener",
             |cx| {
                 let opener = cx.window().navigable.opener.borrow().clone();
-                Ok(opener.filter(|o| !o.is_closed.get()).map_or(Value::Null, |opener| opener.value(cx)))
+                Ok(opener.filter(|o| !o.is_gone()).map_or(Value::Null, |opener| opener.value(cx)))
             },
             |cx| {
                 let (global, value) = (cx.vm.global(), cx.arg(0));
@@ -612,7 +615,11 @@ pub const WINDOW: Interface = interface("Window")
             },
             |cx| {
                 let name = cx.string(0)?;
-                *cx.window().navigable.name.borrow_mut() = name;
+                let navigable = cx.window().navigable.clone();
+                if let Some(tab) = cx.world.embedder.own_tab().filter(|_| navigable.is_top()) {
+                    tab.set_name(&name);
+                }
+                *navigable.name.borrow_mut() = name;
                 Ok(Value::Undefined)
             },
         ),

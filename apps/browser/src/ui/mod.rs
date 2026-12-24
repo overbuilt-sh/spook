@@ -33,6 +33,7 @@ pub mod icons {
     pub const LOCK: &str = "M5.2 7V5.4a2.8 2.8 0 0 1 5.6 0V7M4.6 7h6.8a.9.9 0 0 1 .9.9v4a.9.9 0 0 1-.9.9H4.6a.9.9 0 0 1-.9-.9v-4a.9.9 0 0 1 .9-.9z";
     pub const WARNING: &str = "M8 2.8l5.7 10H2.3zM8 6.6v2.8M8 11.2h.01";
     pub const PAGE: &str = "M4.2 2.5h4.6l3 3v8H4.2zM8.8 2.5v3h3";
+    pub const TABS: &str = "M5.5 5.5v-2h7v7h-2M3.5 5.5h7v7h-7z";
     /// A part of a circle, which is turned while something loads.
     pub const ARC: &str = "M8 2.6a5.4 5.4 0 1 1-5 3.4";
 }

@@ -1,6 +1,6 @@
 //! What browsers learn of pages and do with them.
 
-use spook_engine::{FailureKind, Page, Picture, Url, Visit};
+use spook_engine::{FailureKind, Modifiers, Page, Picture, Url, Visit, Wish};
 use std::path::PathBuf;
 
 /// Files for a test, in a directory of their own.
@@ -120,4 +120,81 @@ fn hosts_give_pictures_to_their_own_pages() {
     assert_eq!(color(&mut page.private_sibling()), [255, 255]);
     page.set_picture("icon", None);
     assert_eq!(color(&mut page), [255, 255]);
+}
+
+/// Gives all pages turns until something is so.
+fn run(pages: &mut [&mut Page], mut is_done: impl FnMut(&mut [&mut Page]) -> bool) {
+    for _ in 0..1000 {
+        pages.iter_mut().for_each(|page| _ = page.poll());
+        if is_done(pages) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let titles: Vec<&str> = pages.iter().map(|page| page.title()).collect();
+    panic!("this never happened: {titles:?}");
+}
+
+#[test]
+fn tabs_talk_with_those_that_opened_them() {
+    let opener = "<title>Opener</title><body style='margin:0'><button style='width:90px;height:40px' \
+        onclick=\"w = window.open('popup.html', 'helper'); try { w.document } catch (e) { error = e.name }\">Go</button>\
+        <script>error = ''; addEventListener('message', e => { \
+        document.title = e.data + ' ' + (e.source === w) + ' ' + e.origin + ' ' + error; \
+        e.source.postMessage('close', '*') })</script>";
+    let popup = "<title>Popup</title><script>opener.postMessage('hello from ' + name, '*'); \
+        onmessage = e => close()</script>";
+    let directory = files("popup", &[("opener.html", opener), ("popup.html", popup)]);
+    let mut page = Page::new(100.0, 100.0);
+    page.set_opens_tabs(true);
+    open(&mut page, url(&directory, "opener.html"));
+
+    // Without the user, nothing opens.
+    let blocked = page.evaluate("open('popup.html') === null").unwrap();
+    assert_eq!(blocked, "true");
+    let new = page.new_tabs();
+    assert!(!new[0].is_wanted && new[0].url.as_ref().unwrap().path().ends_with("popup.html"));
+
+    page.click(20.0, 20.0);
+    let new = page.new_tabs();
+    assert!(new.len() == 1 && new[0].is_wanted && new[0].is_in_front);
+    // One click is good for one.
+    assert_eq!(page.evaluate("open('popup.html') === null").unwrap(), "true");
+    page.new_tabs();
+    let mut tab = page.open(&new[0]);
+    run(&mut [&mut page, &mut tab], |pages| pages[0].title().starts_with("hello"));
+    assert_eq!(page.title(), "hello from helper true null SecurityError");
+    run(&mut [&mut page, &mut tab], |pages| pages[1].wishes() == [Wish::Close]);
+    assert_eq!(page.evaluate("w.closed").unwrap(), "false");
+    drop(tab);
+    assert_eq!(page.evaluate("w.closed").unwrap(), "true");
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn links_open_in_tabs() {
+    let links = "<body style='margin:0'><style>a{display:block;height:20px;width:90px}</style>\
+        <a href=x>Plain</a><a href=x target=_blank>Blank</a>\
+        <a href=x onclick='event.preventDefault()'>Not</a>";
+    let base = Url::parse("http://127.0.0.1:1/").ok();
+    let mut page = Page::new(200.0, 100.0);
+    page.set_opens_tabs(true);
+    page.load_html(links, base);
+    page.wait();
+    let mut press = |y: f32, button: u8, modifiers: Modifiers| {
+        page.mouse_pressed(10.0, y, button, modifiers);
+        let menu = page.mouse_released(10.0, y, button, modifiers);
+        let tabs = page.new_tabs();
+        assert!(tabs.iter().all(|new| new.is_wanted && new.url.as_ref().unwrap().path() == "/x"));
+        page.stop();
+        (tabs.iter().map(|new| (new.is_in_front, new.has_opener)).collect::<Vec<_>>(), menu)
+    };
+    let none = Modifiers::default();
+    let held = Modifiers { meta: cfg!(target_os = "macos"), control: !cfg!(target_os = "macos"), ..none };
+    assert_eq!(press(30.0, 0, none), (vec![(true, false)], false));
+    assert_eq!(press(10.0, 1, none), (vec![(false, false)], false));
+    assert_eq!(press(10.0, 0, held), (vec![(false, false)], false));
+    assert_eq!(press(10.0, 0, Modifiers { shift: true, ..held }), (vec![(true, false)], false));
+    assert_eq!(press(50.0, 0, held), (vec![], false));
+    assert_eq!(press(10.0, 2, none), (vec![], true));
 }

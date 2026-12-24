@@ -102,6 +102,8 @@ pub struct World {
     pub windows: RefCell<Vec<Option<Rc<Window>>>>,
     /// The first is the page's own.
     pub navigables: RefCell<Vec<Rc<Navigable>>>,
+    /// What stands for pages in other tabs.
+    pub tabs: RefCell<Vec<Rc<Navigable>>>,
     pub documents: RefCell<HashMap<NodeId, Rc<DocumentInfo>>>,
     wrappers: RefCell<HashMap<NodeId, ObjectId>>,
 
@@ -237,6 +239,7 @@ impl World {
             documents: RefCell::default(),
             wrappers: RefCell::default(),
             navigables: RefCell::default(),
+            tabs: RefCell::default(),
             tasks: RefCell::default(),
             timers: RefCell::default(),
             next_timer: Cell::new(1),
@@ -299,6 +302,7 @@ impl World {
         self.post.stop();
         self.windows.take();
         self.navigables.take();
+        self.tabs.take();
         self.tasks.take();
         self.timers.take();
         self.pending.take();
@@ -572,6 +576,7 @@ impl World {
             window.trace(tracer);
         }
         self.navigables.borrow().iter().for_each(|n| tracer.object(n.proxy));
+        self.tabs.borrow().iter().for_each(|n| tracer.object(n.proxy));
         // Documents stay as long as a window shows them.
         let shown = self.documents.borrow();
         for (node, _) in shown.iter().filter(|(_, info)| info.realm.get().is_some()) {

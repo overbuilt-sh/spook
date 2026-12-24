@@ -5,9 +5,10 @@ use super::cross_origin::new_proxy;
 use super::markup::{self, Markup};
 use super::script::{AnyParser, ReadyState};
 use super::storage::SessionAreas;
-use super::{location, policy, script, trusted_types};
+use super::tabs::{self, Errand, Tab};
+use super::{location, policy, script, trusted_types, user_activation};
 use crate::dom::{events, mutation};
-use crate::embedder::{Destination, Mode, Navigation, Policies, ReferrerPolicy, Request, Response};
+use crate::embedder::{Destination, Mode, Navigation, NewTab, Policies, ReferrerPolicy, Request, Response};
 use crate::webidl::Cx;
 use crate::window::{self, Origin, Window};
 use crate::world::World;
@@ -47,6 +48,8 @@ pub struct Navigable {
     /// The `sessionStorage` of a window that was opened by a script. Pages have
     /// that of their tab.
     areas: OnceCell<Rc<SessionAreas>>,
+    /// The tab that this stands for, if it is another page. It has no window.
+    pub tab: Option<Arc<Tab>>,
 }
 
 impl Navigable {
@@ -56,6 +59,22 @@ impl Navigable {
         parent: Option<Rc<Self>>,
         opener: Option<Rc<Self>>,
         name: String,
+    ) -> Rc<Self> {
+        Self::with(vm, container, parent, opener, name, None)
+    }
+
+    /// See [`tabs::navigable`].
+    pub fn for_tab(vm: &mut Vm, tab: Arc<Tab>) -> Rc<Self> {
+        Self::with(vm, None, None, None, String::new(), Some(tab))
+    }
+
+    fn with(
+        vm: &mut Vm,
+        container: Option<NodeId>,
+        parent: Option<Rc<Self>>,
+        opener: Option<Rc<Self>>,
+        name: String,
+        tab: Option<Arc<Tab>>,
     ) -> Rc<Self> {
         let (proxy, place) = new_proxy(vm);
         let navigable = Rc::new(Self {
@@ -71,6 +90,7 @@ impl Navigable {
             sandbox: Cell::default(),
             maker: RefCell::default(),
             areas: OnceCell::new(),
+            tab,
         });
         _ = place.set(navigable.clone());
         navigable
@@ -84,6 +104,10 @@ impl Navigable {
     /// The `sessionStorage` for everything in this window.
     pub fn session_areas(self: &Rc<Self>, world: &World) -> Rc<SessionAreas> {
         self.top().areas.get().cloned().unwrap_or_else(|| world.embedder.session_storage())
+    }
+
+    pub fn is_gone(&self) -> bool {
+        self.tab.as_ref().map_or(self.is_closed.get(), |tab| tab.is_closed())
     }
 
     pub fn is_top(&self) -> bool {
@@ -472,6 +496,11 @@ pub fn navigate_with(
     referrer_policy: ReferrerPolicy,
 ) {
     let source = cx.window();
+    if navigable.tab.is_some() && matches!(url.scheme(), "http" | "https" | "file") {
+        let mut request = Request::get(url, cx.world.info(source.document.get()).client());
+        request.referrer_policy = referrer_policy;
+        return send(cx, navigable, request, replace);
+    }
     let Some(target) = navigable.window().filter(|_| may_navigate(&source, navigable)) else { return };
     let info = cx.world.info(target.document.get());
     if url.scheme() == "javascript" {
@@ -491,6 +520,16 @@ pub fn navigate_with(
 pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replace: bool) {
     request.place = navigable.parent.as_ref().and_then(|parent| parent.window()).map(|w| w.view.place());
     let source = cx.window();
+    if let Some(tab) = &navigable.tab {
+        if source.sandbox.is_open() || source.sandbox.allows(Sandbox::POPUPS_ESCAPE) {
+            request.mode = Mode::Navigate;
+            request.destination = Destination::Document;
+            request.cause = policy::cause(cx, None);
+            request.policies = Some(cx.world.info(source.document.get()).policies());
+            tab.send(Errand::Navigate { request, replace });
+        }
+        return;
+    }
     let Some(target) = navigable.window() else { return };
     if navigable.is_closed.get() || !may_navigate(&source, navigable) {
         return;
@@ -653,28 +692,43 @@ fn run_address(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, element: Option
 
 /// The window that a link, form or script means by a name:
 /// <https://html.spec.whatwg.org/multipage/document-sequences.html#the-rules-for-choosing-a-navigable>
-pub fn choose(cx: &mut Cx, name: &str, has_opener: bool) -> Option<Rc<Navigable>> {
+///
+/// Without one, it opens a new one for `url`, and says so.
+pub fn choose(cx: &mut Cx, name: &str, has_opener: bool, url: Option<&Url>) -> Option<(Rc<Navigable>, bool)> {
     let own = cx.window().navigable.clone();
     match name.to_ascii_lowercase().as_str() {
-        "" | "_self" => return Some(own),
-        "_parent" => return Some(own.parent.clone().unwrap_or(own)),
-        "_top" => return Some(own.top()),
+        "" | "_self" => return Some((own, false)),
+        "_parent" => return Some((own.parent.clone().unwrap_or(own), false)),
+        "_top" => return Some((own.top(), false)),
         "_blank" => {}
         _ => {
             if let Some(known) = find_named(cx, &own, name) {
-                return Some(known);
+                return Some((known, false));
             }
         }
     }
-    if !cx.world.embedder.opens_windows() {
-        return Some(own.top());
-    }
     let creator = cx.window();
     let is_apart = !creator.sandbox.allows(Sandbox::POPUPS);
+    let name = if name.eq_ignore_ascii_case("_blank") { String::new() } else { name.to_owned() };
+    if cx.world.embedder.own_tab().is_some() {
+        // A page of its own cannot be held to the sandbox of this one.
+        let is_open = creator.sandbox.is_open() || creator.sandbox.allows(Sandbox::POPUPS_ESCAPE);
+        if is_apart || !is_open {
+            return None;
+        }
+        let is_wanted = creator.user.is_active();
+        let tab = Tab::from_script(name);
+        let new = NewTab { tab: tab.clone(), has_opener, is_in_front: true, is_wanted, url: url.cloned() };
+        cx.world.embedder.open_tab(new);
+        user_activation::use_up(&cx.world);
+        return is_wanted.then(|| (tabs::navigable(cx.vm, &cx.world.clone(), &tab), true));
+    }
+    if !cx.world.embedder.opens_windows() {
+        return Some((own.top(), false));
+    }
     if is_apart || cx.world.navigables.borrow().len() >= MAX_WINDOWS {
         return None;
     }
-    let name = if name.eq_ignore_ascii_case("_blank") { String::new() } else { name.to_owned() };
     let navigable = Navigable::new(cx.vm, None, None, has_opener.then(|| own.clone()), name);
     _ = navigable.areas.set(own.session_areas(&cx.world).open(has_opener));
     if !creator.sandbox.is_open() {
@@ -685,11 +739,11 @@ pub fn choose(cx: &mut Cx, name: &str, has_opener: bool) -> Option<Rc<Navigable>
     }
     cx.world.navigables.borrow_mut().push(navigable.clone());
     show_blank(cx, &navigable, &creator);
-    Some(navigable)
+    Some((navigable, true))
 }
 
 /// The nearest window with a name: inside, then around, then any other.
-fn find_named(cx: &Cx, own: &Rc<Navigable>, name: &str) -> Option<Rc<Navigable>> {
+fn find_named(cx: &mut Cx, own: &Rc<Navigable>, name: &str) -> Option<Rc<Navigable>> {
     let has_name = |n: &Rc<Navigable>| *n.name.borrow() == name;
     let mut around = Some(own.clone());
     while let Some(next) = around {
@@ -702,7 +756,27 @@ fn find_named(cx: &Cx, own: &Rc<Navigable>, name: &str) -> Option<Rc<Navigable>>
         }
         around = next.parent.clone();
     }
-    cx.world.navigables.borrow().iter().find(|n| has_name(n)).cloned()
+    if let Some(known) = cx.world.navigables.borrow().iter().find(|n| has_name(n)) {
+        return Some(known.clone());
+    }
+    let (opener, opened) = cx.world.embedder.known_tabs();
+    let tab = opened.into_iter().chain(opener).find(|tab| !tab.is_closed() && tab.name() == name)?;
+    Some(tabs::navigable(cx.vm, &cx.world.clone(), &tab))
+}
+
+/// Opens an address in a tab because the user asked for that, whatever the page
+/// wants. Returns whether there can be others.
+pub fn open_beside(cx: &mut Cx, url: Url, is_in_front: bool, policy: ReferrerPolicy) -> bool {
+    if cx.world.embedder.own_tab().is_none() || !matches!(url.scheme(), "http" | "https" | "file") {
+        return false;
+    }
+    let tab = Arc::new(Tab::default());
+    let new =
+        NewTab { tab: tab.clone(), has_opener: false, is_in_front, is_wanted: true, url: Some(url.clone()) };
+    cx.world.embedder.open_tab(new);
+    let target = tabs::navigable(cx.vm, &cx.world.clone(), &tab);
+    navigate_with(cx, &target, url, false, policy);
+    true
 }
 
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#concept-window-open-features-tokenize>
@@ -750,9 +824,7 @@ pub fn open(cx: &mut Cx) -> JsResult {
         })
     };
     let has_opener = !(has("noopener") || has("noreferrer"));
-    let known = cx.world.navigables.borrow().len();
-    let Some(target) = choose(cx, &name, has_opener) else { return Ok(Value::Null) };
-    let is_new = cx.world.navigables.borrow().len() > known;
+    let Some((target, is_new)) = choose(cx, &name, has_opener, url.as_ref()) else { return Ok(Value::Null) };
     match url {
         Some(url) if !(is_new && url.as_str() == "about:blank") => {
             let policy = if has("noreferrer") { ReferrerPolicy::NoReferrer } else { ReferrerPolicy::Unset };
@@ -760,7 +832,8 @@ pub fn open(cx: &mut Cx) -> JsResult {
         }
         _ => {}
     }
-    let is_own = !is_new && !cx.world.embedder.opens_windows() && target.is_top();
+    let embedder = &cx.world.embedder;
+    let is_own = !is_new && !embedder.opens_windows() && embedder.own_tab().is_none() && target.is_top();
     Ok(if has_opener && !is_own { target.value(cx) } else { Value::Null })
 }
 

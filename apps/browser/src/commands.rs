@@ -1,7 +1,7 @@
 //! What the browser can be told to do, by its menus, controls and shortcuts.
 
 use crate::pages::TabId;
-use spook_engine::Key;
+use spook_engine::{Key, Url};
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +39,11 @@ pub enum Command {
     Copy,
     Paste,
     SelectAll,
+    /// Opens an address in a new tab, which is in front if true.
+    Open(Url, bool),
+    CopyText(String),
+    /// Shows which tabs were kept from opening.
+    ShowBlocked,
     /// Opens the menu of the toolbar.
     Menu,
     Quit,

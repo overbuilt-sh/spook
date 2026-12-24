@@ -1,6 +1,7 @@
 //! What the engine around the document provides.
 
 use crate::html::storage::{SessionAreas, StorageArea};
+use crate::html::tabs::Tab;
 use crate::post::Post;
 pub use crate::svg::Side;
 use spook_css::font::FontFace;
@@ -54,6 +55,20 @@ pub enum Navigation {
         replace: bool,
         state: Option<State>,
     },
+}
+
+/// A tab that a page wants to open.
+#[derive(Clone, Debug)]
+pub struct NewTab {
+    pub tab: Arc<Tab>,
+    /// Whether the two pages know of each other.
+    pub has_opener: bool,
+    pub is_in_front: bool,
+    /// Whether the user did something that may have asked for this. Without, it
+    /// should not open on its own, and the page is told that it did not.
+    pub is_wanted: bool,
+    /// Where it goes, as far as that is known.
+    pub url: Option<Url>,
 }
 
 /// Answers requests for `blob:` addresses.
@@ -187,6 +202,18 @@ pub trait Embedder {
     fn opens_windows(&self) -> bool {
         false
     }
+
+    /// What other tabs know of the page, if there can be others.
+    fn own_tab(&self) -> Option<Arc<Tab>> {
+        None
+    }
+
+    /// The tab whose page opened this one, and all that this one opened.
+    fn known_tabs(&self) -> (Option<Arc<Tab>>, Vec<Arc<Tab>>) {
+        (None, Vec::new())
+    }
+
+    fn open_tab(&self, _: NewTab) {}
 
     /// Shows a message, and returns once the user dismissed it.
     fn alert(&self, _message: &str) {}

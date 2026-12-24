@@ -34,6 +34,7 @@ pub mod script;
 pub mod storage;
 pub mod storage_manager;
 pub mod structured_clone;
+pub mod tabs;
 pub mod timers;
 pub mod trusted_types;
 pub mod user_activation;

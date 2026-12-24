@@ -1,6 +1,8 @@
 mod host;
+mod tabs;
 
-pub use host::{Failure, FailureKind, Picture, Visit};
+pub use host::{Context, Failure, FailureKind, Picture, Visit};
+pub use tabs::{Tabs, Wish};
 
 use crate::loader::{self, Content, Loaded};
 use crate::network::{Network, Session, Signal};
@@ -47,6 +49,8 @@ pub struct Page {
     viewport: Viewport,
     scale: f32,
     opens_windows: bool,
+    tabs: Rc<Tabs>,
+    wishes: Vec<Wish>,
     wants_icons: bool,
 
     shown: Shown,
@@ -159,11 +163,21 @@ impl Page {
     }
 
     fn with(width: f32, height: f32, fonts: Rc<Fonts>, session: Rc<Session>) -> Self {
-        let (storage, signal) = (Rc::<SessionAreas>::default(), Arc::<Signal>::default());
+        Self::for_tab(Viewport { width, height }, fonts, session, Rc::default(), Rc::default())
+    }
+
+    fn for_tab(
+        viewport: Viewport,
+        fonts: Rc<Fonts>,
+        session: Rc<Session>,
+        storage: Rc<SessionAreas>,
+        tabs: Rc<Tabs>,
+    ) -> Self {
+        let signal = Arc::<Signal>::default();
         session.tabs.borrow_mut().push(Rc::downgrade(&storage));
-        let viewport = Viewport { width, height };
         let network = Network::new(&session);
         let setup = Setup {
+            tabs: tabs.clone(),
             fonts: fonts.clone(),
             session: session.clone(),
             storage: Rc::clone(&storage),
@@ -182,6 +196,8 @@ impl Page {
             viewport,
             scale: 1.0,
             opens_windows: false,
+            tabs,
+            wishes: Vec::new(),
             wants_icons: false,
             shown: Shown::new(0, view, None),
             previous: None,
@@ -202,6 +218,9 @@ impl Page {
         let mut page = Self::with(width, height, self.fonts.clone(), self.session.clone());
         page.set_scale(self.scale);
         page.signal.set_host(self.signal.host());
+        if self.tabs.is_on.get() {
+            page.set_opens_tabs(true);
+        }
         page
     }
 
@@ -378,6 +397,7 @@ impl Page {
             }
         }
         self.shown.view.receive();
+        self.run_errands();
         self.turn();
         self.follow();
         self.settle();
@@ -598,6 +618,7 @@ impl Page {
             failure,
         } = loaded;
         let setup = Setup {
+            tabs: self.tabs.clone(),
             fonts: self.fonts.clone(),
             session: self.session.clone(),
             storage: self.storage.clone(),
@@ -647,6 +668,7 @@ impl Page {
     /// Shows a document, keeping the previous one if history may return to it.
     fn replace(&mut self, new: Shown) {
         let mut old = std::mem::replace(&mut self.shown, new);
+        self.tabs.set_post(self.shown.scripts.as_ref().map(|scripts| scripts.world.post.clone()));
         if let Some(Scripts { vm, world }) = &mut old.scripts {
             shown(vm, world, false);
             world.post.set_asleep(true);
@@ -825,11 +847,14 @@ impl Page {
         self.after_scripts();
     }
 
-    pub fn mouse_released(&mut self, x: f32, y: f32, button: u8, modifiers: Modifiers) {
+    /// Returns whether the host should show a menu for what is there, as the
+    /// page has none of its own.
+    pub fn mouse_released(&mut self, x: f32, y: f32, button: u8, modifiers: Modifiers) -> bool {
         self.is_selecting = false;
         let Scripts { vm, world } = self.shown.scripts();
-        input::mouse_released(vm, world, mouse(x, y, button, modifiers));
+        let shows_menu = input::mouse_released(vm, world, mouse(x, y, button, modifiers));
         self.after_scripts();
+        shows_menu
     }
 
     /// Turns the mouse wheel, which scrolls unless the page does something

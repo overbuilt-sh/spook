@@ -6,14 +6,16 @@ use crate::geometry::{self, Places};
 use crate::images::{Image, Images, Pictures, Status};
 use crate::loader;
 use crate::network::{Network, Session, Signal, Workers};
+use crate::page::Tabs;
 use crate::paint::{self, Painting};
 use crate::sheets::{LoadedSheet, Sheets};
 use crate::svg_queries;
 use crate::vector::{Foreign, Instances, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
-    BlobLoader, Embedder, FontState, Loader, Navigation, Picture as PictureState, PictureSource, Post, Rect,
-    Region, Request, Response, ScriptSheet, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter,
+    BlobLoader, Embedder, FontState, Loader, Navigation, NewTab, Picture as PictureState, PictureSource,
+    Post, Rect, Region, Request, Response, ScriptSheet, SessionAreas, SharedSurface, Side, StorageArea,
+    SvgLetter, Tab,
 };
 use spook_css::font::FontFace;
 use spook_css::{
@@ -66,6 +68,7 @@ pub struct View {
     session: Rc<Session>,
     /// `sessionStorage` by origin.
     storage: Rc<SessionAreas>,
+    tabs: Rc<Tabs>,
     pub signal: Arc<Signal>,
     network: Network,
     pub url: RefCell<Option<Url>>,
@@ -135,6 +138,7 @@ impl Frame {
 
 /// What a view gets from the page that shows it.
 pub struct Setup {
+    pub tabs: Rc<Tabs>,
     pub fonts: Rc<Fonts>,
     pub session: Rc<Session>,
     pub storage: Rc<SessionAreas>,
@@ -165,7 +169,7 @@ impl View {
         url: Option<Url>,
         network: Network,
     ) -> Self {
-        let Setup { fonts, session, storage, signal, viewport, scale, encoding } = setup;
+        let Setup { tabs, fonts, session, storage, signal, viewport, scale, encoding } = setup;
         let (sender, answers) = channel();
         let given = session.pictures.clone();
         network.set_client(url.clone());
@@ -179,6 +183,7 @@ impl View {
             fonts: fonts.clone(),
             session,
             storage,
+            tabs,
             sheets: RefCell::new(Sheets::new(sheets, encoding, network.clone(), signal.clone())),
             sheets_changed: Cell::new(false),
             sheets_seen: Cell::new(0),
@@ -767,6 +772,7 @@ impl View {
         let mut posts = self.session.posts.borrow_mut();
         posts.retain(|post| post.strong_count() > 0);
         posts.push(Arc::downgrade(post));
+        self.tabs.set_post(Some(post.clone()));
     }
 }
 
@@ -813,6 +819,7 @@ impl Embedder for View {
         policies: Arc<Policies>,
     ) -> Rc<dyn Embedder> {
         let setup = Setup {
+            tabs: self.tabs.clone(),
             fonts: self.fonts.clone(),
             session: self.session.clone(),
             storage: self.storage.clone(),
@@ -835,6 +842,19 @@ impl Embedder for View {
 
     fn region(&self) -> Region {
         self.session.region.borrow().clone()
+    }
+
+    fn own_tab(&self) -> Option<Arc<Tab>> {
+        self.tabs.own()
+    }
+
+    fn known_tabs(&self) -> (Option<Arc<Tab>>, Vec<Arc<Tab>>) {
+        self.tabs.known()
+    }
+
+    fn open_tab(&self, new: NewTab) {
+        self.tabs.open(new);
+        self.signal.wake();
     }
 
     fn opens_windows(&self) -> bool {

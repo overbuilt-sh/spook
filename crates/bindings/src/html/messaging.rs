@@ -364,7 +364,7 @@ pub const MESSAGE_PORT: Interface = interface("MessagePort").everywhere().extend
     Handler("onclose"),
 ]);
 
-fn receive(cx: &mut Cx, target: Value, message: Message, origin: &str, source: Value) {
+pub fn receive(cx: &mut Cx, target: Value, message: Message, origin: &str, source: Value) {
     let Message { stored, moved } = message;
     let moved: Vec<Value> = moved.into_iter().map(|moved| moved.open(cx).unwrap_or(Value::Null)).collect();
     cx.hold(&moved);
@@ -441,7 +441,21 @@ pub fn post_to_window(cx: &mut Cx) -> JsResult {
         }
     }
     let source = cx.world.window_of(cx.vm.caller_realm());
-    let window = super::cross_origin::navigable_of(cx, cx.this).and_then(|n| n.window());
+    let navigable = super::cross_origin::navigable_of(cx, cx.this);
+    if let Some(tab) = navigable.as_ref().and_then(|n| n.tab.clone()) {
+        let origin = match target.as_str() {
+            "*" => None,
+            "/" => Some(source.origin.clone()),
+            other => match url::Url::parse(other) {
+                Ok(url) => Some(url.origin()),
+                Err(_) => return cx.throw("SyntaxError", "The target origin is not an address"),
+            },
+        };
+        let message = pack(cx, cx.arg(0), &moved)?;
+        super::tabs::post(cx, &tab, &source, message, origin);
+        return Ok(Value::Undefined);
+    }
+    let window = navigable.and_then(|n| n.window());
     let Some(window) = window else { return cx.type_error("Illegal invocation") };
     let fits = match target.as_str() {
         "*" => true,

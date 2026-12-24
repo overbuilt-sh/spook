@@ -54,6 +54,17 @@ pub struct Visit {
     pub scroll: f32,
 }
 
+/// What is at a point of a page, for a menu.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Context {
+    pub link: Option<Url>,
+    pub picture: Option<Url>,
+    /// Whether text can be typed there.
+    pub is_editable: bool,
+    /// The selected text.
+    pub selection: Option<String>,
+}
+
 /// Why a page could not be shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailureKind {
@@ -131,6 +142,20 @@ impl Page {
         match &self.shown.icon {
             Icon::Known(icon) => icon.as_ref(),
             _ => None,
+        }
+    }
+
+    /// What is at a point, for a menu.
+    pub fn context_at(&mut self, x: f32, y: f32) -> Context {
+        let source = self.around(x, y, |e| e.attr("src").filter(|_| e.is_html("img")).map(str::to_owned));
+        let base = self.shown.view.view_at(x, y).0.base();
+        Context {
+            link: self.link_at(x, y),
+            picture: source.and_then(|source| loader::resolve(base.as_ref(), &source)),
+            is_editable: self
+                .around(x, y, |e| (e.is_text_control() && e.attr("readonly").is_none()).then_some(()))
+                .is_some(),
+            selection: self.selected_text(),
         }
     }
 

@@ -65,7 +65,7 @@ fn drive(page: &mut Page) -> bool {
         }
         "pointerMove" => page.mouse_moved(x, y, modifiers),
         "pointerDown" => page.mouse_pressed(x, y, number(2) as u8, modifiers),
-        "pointerUp" => page.mouse_released(x, y, number(2) as u8, modifiers),
+        "pointerUp" => _ = page.mouse_released(x, y, number(2) as u8, modifiers),
         "scroll" => _ = page.wheel_turned(x, y, [number(2), number(3)], modifiers),
         other => unreachable!("the step {other}"),
     }

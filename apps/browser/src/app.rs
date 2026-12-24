@@ -3,7 +3,7 @@
 use crate::browser::{Browser, Effect, Shared};
 use crate::commands::Command;
 use crate::frames::{Frames, Next};
-use crate::pages::LINE;
+use crate::pages::{LINE, News, Order};
 use crate::platform::{self, Request, title_bar};
 use crate::session::{Place, SavedWindow, Session};
 use crate::store::Store;
@@ -291,6 +291,10 @@ impl App {
             let mut news = Some(news);
             for window in &mut self.windows {
                 news = news.and_then(|news| window.browser.receive(news));
+            }
+            // Its window was closed in the meantime.
+            if let Some(News::Opened { tab, .. }) = news {
+                self.shared.pages.send(Order::Close(tab));
             }
         }
     }

@@ -3,6 +3,7 @@
 
 use super::messaging;
 use super::navigable::{self, Navigable};
+use super::tabs::Errand;
 use crate::webidl::{Cx, Op, world_of};
 use spook_js::{Flags, HostClass, HostData, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use std::cell::OnceCell;
@@ -97,12 +98,12 @@ impl WindowProxy {
                 let opener = navigable.opener.borrow().clone();
                 opener.map_or(Value::Null, |opener| opener.value(cx))
             }
-            "closed" => navigable.is_closed.get().into(),
+            "closed" => navigable.is_gone().into(),
             "length" => (cx.world.children(navigable).len() as f64).into(),
             "location" => location(cx, navigable),
             "postMessage" => function(cx, proxy, "postMessage", 1, messaging::post_to_window),
             "close" => function(cx, proxy, "close", 0, close),
-            "focus" => function(cx, proxy, "focus", 0, nothing),
+            "focus" => function(cx, proxy, "focus", 0, focus),
             "blur" => function(cx, proxy, "blur", 0, nothing),
             _ => return Ok(navigable::child(cx, navigable, name).map(|child| child.value(cx))),
         }))
@@ -116,9 +117,26 @@ pub fn parent(cx: &Cx, navigable: &Rc<Navigable>) -> Value {
     navigable.parent.as_ref().unwrap_or(navigable).value(cx)
 }
 
+/// `window.focus()`, for tabs that scripts opened.
+fn focus(cx: &mut Cx) -> JsResult {
+    let tab = navigable_of(cx, cx.this).and_then(|navigable| navigable.tab.clone());
+    if let Some(tab) = tab.filter(|_| cx.window().user.is_active()) {
+        tab.send(Errand::Focus);
+    }
+    Ok(Value::Undefined)
+}
+
 /// `window.close()`, for windows that scripts opened.
 pub fn close(cx: &mut Cx) -> JsResult {
-    if let Some(navigable) = navigable_of(cx, cx.this)
+    let navigable = navigable_of(cx, cx.this);
+    let tab = navigable.as_ref().and_then(|navigable| match &navigable.tab {
+        None if Rc::ptr_eq(navigable, &cx.world.main()) => cx.world.embedder.own_tab(),
+        tab => tab.clone(),
+    });
+    if let Some(tab) = tab.filter(|tab| tab.is_from_script()) {
+        tab.send(Errand::Close);
+    } else if let Some(navigable) = navigable
+        && navigable.tab.is_none()
         && navigable.is_top()
         && !Rc::ptr_eq(&navigable, &cx.world.main())
     {

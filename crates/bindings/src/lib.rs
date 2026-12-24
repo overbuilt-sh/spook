@@ -24,6 +24,7 @@ mod world;
 
 pub use cssom::sheets::ScriptSheet;
 pub use embedder::FontState;
+pub use embedder::NewTab;
 pub use embedder::{
     BlobLoader, Credentials, Embedder, Loader, Mode, Navigation, Picture, PictureSource, Policies, Rect,
     Redirect, Request, Response, ResponseKind, Side, State, SvgLetter, credentials,
@@ -34,6 +35,7 @@ pub use html::policy::{nonce_of, read_meta};
 pub use html::reporting::test as report_test;
 pub use html::script::ReadyState;
 pub use html::storage::{SessionAreas, StorageArea};
+pub use html::tabs::{Errand, Tab};
 pub use html::{input, user_activation};
 pub use post::{Post, Rest};
 pub use region::Region;

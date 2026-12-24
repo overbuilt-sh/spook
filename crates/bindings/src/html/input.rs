@@ -64,6 +64,9 @@ pub struct Input {
     /// The button that the space bar is pressed on.
     held: Cell<Option<NodeId>>,
     pub clicking: RefCell<Vec<NodeId>>,
+    /// Whether a link that is clicked now opens in another tab, and whether that
+    /// is in front.
+    pub beside: Cell<Option<bool>>,
     pub submitting: RefCell<Vec<NodeId>>,
     pub collecting: RefCell<Vec<NodeId>>,
 }
@@ -305,7 +308,8 @@ pub fn text_dragged(vm: &mut Vm, world: &Rc<World>, offset: u32) {
     });
 }
 
-pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) {
+/// Returns whether the engine should show a menu.
+pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
     world.task(vm, |cx| {
         let input = &cx.world.clone().input;
         input.buttons.set(input.buttons.get() & !button_bit(mouse.button));
@@ -332,21 +336,39 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) {
             let around: Vec<NodeId> = document.flat_ancestors(b).collect();
             document.flat_ancestors(a).find(|n| around.contains(n) && document.element(*n).is_some())
         });
-        let Some(clicked) = clicked.filter(|n| !is_blocked(cx, *n)) else { return };
+        let is_menu = mouse.button == 2;
+        let Some(clicked) = clicked.filter(|n| !is_blocked(cx, *n)) else { return is_menu };
+        let Modifiers { shift, control, meta, .. } = mouse.modifiers;
+        let is_apart = if cfg!(target_os = "macos") { meta } else { control };
         match mouse.button {
             0 => {
+                input.beside.set((is_apart || shift).then_some(shift));
                 send(cx, clicked, "click", mouse, &button);
+                input.beside.set(None);
                 if count == 2 && cx.world.document.borrow().is_connected(clicked) {
                     send(cx, clicked, "dblclick", mouse, &button);
                 }
             }
             2 => {
                 send(cx, clicked, "auxclick", mouse, &button);
-                send(cx, clicked, "contextmenu", mouse, &button);
+                return send(cx, clicked, "contextmenu", mouse, &button);
             }
-            _ => _ = send(cx, clicked, "auxclick", mouse, &button),
+            _ => {
+                let goes_on = send(cx, clicked, "auxclick", mouse, &button);
+                let link = {
+                    let document = cx.world.document.borrow();
+                    let is_link = |n: &NodeId| {
+                        document.element(*n).is_some_and(|e| matches!(e.name.as_str(), "a" | "area"))
+                    };
+                    document.flat_ancestors(clicked).find(is_link)
+                };
+                if let Some(link) = link.filter(|_| goes_on && mouse.button == 1) {
+                    activation::follow(cx, link, Some(shift));
+                }
+            }
         }
-    });
+        false
+    })
 }
 
 /// Returns whether the page may be scrolled.
