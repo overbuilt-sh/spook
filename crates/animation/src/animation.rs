@@ -280,6 +280,22 @@ impl Animation {
         }
     }
 
+    /// How many times as large as its box this can make something that stays
+    /// around its place. `None` if it can take it anywhere.
+    pub fn largest(&self) -> Option<f32> {
+        match &self.content {
+            Content::None => Some(1.0),
+            Content::Transition { property, from, to } => {
+                let ends = [from, to].map(|style| style.largest(*property));
+                Some(ends[0]?.max(ends[1]?))
+            }
+            Content::Keyframes { frames, .. } => {
+                let mut all = frames.iter().flat_map(|frame| &*frame.declarations);
+                all.try_fold(1.0f32, |most, declaration| Some(most.max(declaration.largest()?)))
+            }
+        }
+    }
+
     /// What it sets, in order.
     pub fn declarations(&self) -> Vec<spook_css::Declaration> {
         match &self.content {
