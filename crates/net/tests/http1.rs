@@ -131,8 +131,12 @@ fn a_connection_may_end_right_after_an_answer() {
             let mut got = Vec::new();
             while !got.ends_with(end.as_bytes()) {
                 let mut byte = [0];
-                stream.read_exact(&mut byte).unwrap();
-                got.push(byte[0]);
+                match stream.read(&mut byte).unwrap() {
+                    // Another connection was faster, so nobody needs this one.
+                    0 if got.is_empty() => stream = listener.accept().unwrap().0,
+                    0 => panic!("the request ends too early"),
+                    _ => got.push(byte[0]),
+                }
             }
             send(&mut stream, &format!("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{body}"));
         }
