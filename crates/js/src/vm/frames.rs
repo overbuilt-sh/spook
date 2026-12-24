@@ -54,13 +54,30 @@ impl Frames {
     }
 
     /// Ends the topmost frame.
-    #[inline]
+    #[inline(always)]
     pub fn leave(&mut self) {
-        let Some(frame) = self.last_mut() else { return };
-        if frame.arguments.capacity() > 0 || frame.handlers.capacity() > 0 {
+        let Some(count) = self.count.checked_sub(1) else { return };
+        if let Some(frame) = self.frames.get_mut(count)
+            && (frame.arguments.capacity() > 0 || frame.handlers.capacity() > 0)
+        {
             frame.clear();
         }
-        self.count -= 1;
+        self.count = count;
+    }
+
+    #[inline(always)]
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    #[inline(always)]
+    pub fn last(&self) -> Option<&Frame> {
+        self.frames.get(self.count.wrapping_sub(1))
+    }
+
+    #[inline(always)]
+    pub fn last_mut(&mut self) -> Option<&mut Frame> {
+        self.frames.get_mut(self.count.wrapping_sub(1))
     }
 
     /// Puts a suspended frame back.

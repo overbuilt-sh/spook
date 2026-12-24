@@ -395,6 +395,8 @@ pub struct Code {
     pub frame_size: u32,
     /// Whether the full argument list has to be kept.
     pub keeps_arguments: bool,
+    /// Whether a call only takes a frame: nothing to make or to refuse first.
+    pub is_simple: bool,
     /// For `arguments` that share storage with parameters: their slots.
     pub mapped_params: Option<Vec<Option<u32>>>,
     pub globals: GlobalDeclarations,

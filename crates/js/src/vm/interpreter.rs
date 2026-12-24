@@ -219,8 +219,6 @@ impl Vm {
                         }
                         continue 'frame;
                     }
-                    begin_call!(count, Packed::UNDEFINED);
-                    continue 'frame;
                 }};
             }
 
@@ -502,6 +500,7 @@ impl Vm {
                         self.stack.truncate(base + usize::from(callee) + count);
                         safe_point!();
                         tail_call!(count);
+                        call_at!(count, Packed::UNDEFINED);
                     }
                     Op::ReturnRegister(value) => {
                         let mut value = get!(value);
@@ -517,9 +516,9 @@ impl Vm {
                             }
                         }
                         self.realm = caller_realm as u32;
-                        self.stack.truncate(base - 2);
                         self.frames.leave();
                         if let Some(coroutine) = coroutine {
+                            self.stack.truncate(base - 2);
                             let value = value.get();
                             self.heap.recent.push(value.into());
                             match self.finish_coroutine(coroutine, Ok(value)) {
@@ -531,9 +530,11 @@ impl Vm {
                             }
                         }
                         if self.frames.len() <= depth {
+                            self.stack.truncate(base - 2);
                             return Ok(value);
                         }
-                        self.stack.push(value);
+                        self.stack[base - 2] = value;
+                        self.stack.truncate(base - 1);
                         continue 'frame;
                     }
 
@@ -691,6 +692,8 @@ impl Vm {
                         Flow::TailCall(count) => {
                             safe_point!();
                             tail_call!(count);
+                            begin_call!(count, Packed::UNDEFINED);
+                            continue 'frame;
                         }
                         Flow::Resume => continue 'frame,
                         Flow::Deliver(value) => deliver!(value),
