@@ -145,6 +145,8 @@ pub struct ComputedStyle {
     pub zoom: f32,
     /// Whether a control looks like the system's.
     pub appearance: bool,
+    /// Whether the page gave a control a background or a border of its own.
+    pub is_decorated: bool,
     pub display: Display,
     /// Whether children become blocks, as they do in a flex or grid container.
     pub blockifies: bool,
@@ -357,6 +359,7 @@ impl Default for ComputedStyle {
             dark: false,
             cursor: MouseCursor::Auto,
             appearance: true,
+            is_decorated: false,
             decorations: None,
             decoration: None,
             filters: None,

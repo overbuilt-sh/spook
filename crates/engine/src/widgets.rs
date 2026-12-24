@@ -32,17 +32,18 @@ fn part(style: &ComputedStyle, rect: Rect, [from, to]: [f32; 2]) -> [f32; 4] {
 
 /// A bar that is full between two shares of its length.
 fn bar(style: &ComputedStyle, rect: Rect, full: [f32; 2], color: Color, items: &mut Vec<DisplayItem>) {
+    let is_plain = style.appearance && !style.is_decorated;
     // It is as thin as others draw it, unless the page asks for its own look.
     let thick = if style.writing.is_vertical() { rect.width } else { rect.height };
-    let inset = if style.appearance { (thick - 8.0 * style.scale).max(0.0) / 2.0 } else { 0.0 };
+    let inset = if is_plain { (thick - 8.0 * style.scale).max(0.0) / 2.0 } else { 0.0 };
     let rect = if style.writing.is_vertical() {
         Rect { x: rect.x + inset, width: rect.width - 2.0 * inset, ..rect }
     } else {
         Rect { y: rect.y + inset, height: rect.height - 2.0 * inset, ..rect }
     };
-    let radius = if style.appearance { rect.width.min(rect.height) / 2.0 } else { 0.0 };
+    let radius = if is_plain { rect.width.min(rect.height) / 2.0 } else { 0.0 };
     let radii = [[radius; 2]; 4];
-    if style.appearance {
+    if is_plain {
         let rect = [rect.x, rect.y, rect.width, rect.height];
         items.push(DisplayItem::Rect { rect, radii, color: groove(style) });
     }
