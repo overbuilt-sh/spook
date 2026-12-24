@@ -757,7 +757,7 @@ pub fn key_released(vm: &mut Vm, world: &Rc<World>, key: &Key) {
         let Some(held) = cx.world.input.held.take().filter(|_| key.key == " ") else { return };
         cx.world.document.borrow_mut().set_interaction(Interaction { active: None, ..now });
         if goes_on && now.focused == Some(held) {
-            activation::click(cx, held);
+            activation::press(cx, held);
         }
     });
 }
@@ -806,7 +806,7 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
             if is_field {
                 submit_implicitly(cx, node);
             } else if activation::has_behavior(cx, node) {
-                activation::click(cx, node);
+                activation::press(cx, node);
             } else {
                 return false;
             }
@@ -862,7 +862,7 @@ fn move_choice(cx: &mut Cx, node: NodeId, by: isize) -> bool {
     if let Some(at) = group.iter().position(|n| *n == node) {
         let next = (at as isize + by).rem_euclid(group.len() as isize) as usize;
         focus::set(cx, Some(group[next]), true);
-        activation::click(cx, group[next]);
+        activation::press(cx, group[next]);
     }
     true
 }
@@ -879,7 +879,7 @@ fn submit_implicitly(cx: &mut Cx, node: NodeId) {
         (form, button, controls.iter().filter(is_field).count())
     };
     match button {
-        Some(button) => activation::click(cx, button),
+        Some(button) => activation::press(cx, button),
         None if fields <= 1 => forms::try_submit(cx, form, None),
         None => {}
     }

@@ -93,7 +93,8 @@ pub const MOUSE_EVENT: Interface = event(
             Ok(Value::Undefined)
         }),
     ],
-);
+)
+.extends("UIEvent");
 
 /// The mouse's position from the target's padding edge.
 fn offset(cx: &mut Cx, axis: usize) -> JsResult {
