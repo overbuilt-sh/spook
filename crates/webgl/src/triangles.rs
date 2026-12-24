@@ -37,6 +37,7 @@ impl Context {
         index: Option<Index>,
     ) -> Result<(), Error> {
         self.state.validate()?;
+        program.validate_samplers()?;
         let viewport = self.state.viewport;
         let [near, far] = self.state.depth_range.map(f64::from);
         if count > 300_000 {
@@ -74,7 +75,7 @@ impl Context {
                         vertex.set(reg, [x; 4]);
                     }
                 }
-                vertex.run(&mut fuel)?;
+                vertex.execute(&mut fuel, &self.units)?;
                 v.position = vertex.output(0).map(f64::from);
                 for (k, &(r, _)) in program.varyings.iter().enumerate() {
                     v.values[k] = vertex.get(r)[0] as f64;
@@ -157,7 +158,7 @@ impl Context {
                             );
                         }
                         fragment.coordinates(coords, front);
-                        fragment.run(&mut fuel)?;
+                        fragment.execute(&mut fuel, &self.units)?;
                         for (lane, covered) in mask.into_iter().enumerate() {
                             if !covered || fragment.discarded(lane) {
                                 continue;

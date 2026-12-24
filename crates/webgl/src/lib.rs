@@ -83,6 +83,8 @@ impl Drop for Storage {
 }
 
 pub struct Context {
+    owner: Rc<()>,
+    units: texture::Units,
     errors: Vec<Error>,
     pub state: State,
     aux: state::Auxiliary,
@@ -108,6 +110,8 @@ impl Context {
         let width = width.max(1);
         let height = height.max(1);
         let mut context = Self {
+            owner: Rc::new(()),
+            units: Default::default(),
             errors: Vec::new(),
             state: State::new(width, height),
             aux: state::Auxiliary {

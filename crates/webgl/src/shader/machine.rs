@@ -2,6 +2,7 @@ use super::{Reg, Shader};
 
 #[derive(Clone, Copy)]
 pub(super) enum Op {
+    Sample { unit: Reg, cube: bool, p: [Reg; 3], bias: Reg, explicit: bool },
     Input,
     Constant(f32),
     Unary(Unary, Reg),
@@ -138,10 +139,37 @@ impl<'a> Machine<'a> {
     pub(crate) fn discarded(&self, lane: usize) -> bool {
         self.get(self.shader.discard)[lane] != 0.
     }
+    #[cfg(test)]
     pub(crate) fn run(&mut self, fuel: &mut usize) -> Result<(), crate::Error> {
+        self.execute(fuel, &Default::default())
+    }
+    pub(crate) fn execute(
+        &mut self,
+        fuel: &mut usize,
+        units: &crate::texture::Units,
+    ) -> Result<(), crate::Error> {
         *fuel = fuel.checked_sub(self.shader.code.len()).ok_or(crate::Error::OutOfMemory)?;
         for (i, &op) in self.shader.code.iter().enumerate() {
             self.regs[i] = match op {
+                Op::Sample { unit, cube, p, bias, explicit } => {
+                    *fuel = fuel.checked_sub(32).ok_or(crate::Error::OutOfMemory)?;
+                    let unit = self.get(unit)[0] as usize;
+                    let pixels =
+                        if let Some(texture) = units.get(unit).and_then(|u| u[usize::from(cube)].as_ref()) {
+                            let coords = std::array::from_fn(|lane| p.map(|r| self.get(r)[lane]));
+                            texture.try_borrow().map_err(|_| crate::Error::InvalidOperation)?.sample_quad(
+                                coords,
+                                self.get(bias),
+                                explicit,
+                            )
+                        } else {
+                            [[0., 0., 0., 1.]; 4]
+                        };
+                    for k in 0..4 {
+                        self.regs[i + k] = pixels.map(|pixel| pixel[k]);
+                    }
+                    continue;
+                }
                 Op::Input => continue,
                 Op::Constant(x) => [x; 4],
                 Op::Unary(f, x) => self.get(x).map(|a| f.apply(a)),

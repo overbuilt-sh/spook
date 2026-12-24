@@ -20,6 +20,7 @@ enum Kind {
     Int,
     Bool,
     Matrix,
+    Sampler(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +35,8 @@ impl Type {
             "float" => FLOAT,
             "int" => INT,
             "bool" => BOOL,
+            "sampler2D" => Self(Kind::Sampler(false), 1),
+            "samplerCube" => Self(Kind::Sampler(true), 1),
             _ => {
                 let (prefix, n) = s.split_at_checked(s.len().checked_sub(1)?)?;
                 let kind = match prefix {
@@ -120,6 +123,23 @@ pub struct Program {
 }
 
 impl Program {
+    pub(super) fn validate_samplers(&self) -> Result<(), crate::Error> {
+        let mut units = [None; 8];
+        for shader in [&self.vertex, &self.fragment] {
+            for (name, v) in shader.vars(Storage::Uniform) {
+                if let Kind::Sampler(cube) = v.value.ty.0 {
+                    let unit = self.uniforms[name][0];
+                    if !(0.0..8.0).contains(&unit)
+                        || unit.fract() != 0.
+                        || *units[unit as usize].get_or_insert(cube) != cube
+                    {
+                        return Err(crate::Error::InvalidOperation);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
     pub fn link(vertex: &str, fragment: &str) -> Result<Self, String> {
         Self::from_shaders(
             Shader::compile(Stage::Vertex, vertex)?,
