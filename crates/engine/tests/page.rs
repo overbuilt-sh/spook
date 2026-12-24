@@ -2271,3 +2271,23 @@ fn pages_have_keys_for_what_is_in_them() {
     let labels = page.evaluate("[q.accessKeyLabel, p.accessKeyLabel].join()").unwrap();
     assert_eq!(labels, if is_mac { "⌃⌥Q," } else { "Alt+Q," });
 }
+
+#[test]
+fn the_same_address_again_is_not_another_place_to_go_back_to() {
+    let mut page = Page::new(100.0, 100.0);
+    for name in ["one", "two", "two", "two"] {
+        page.navigate(
+            Url::parse(&format!("data:text/html,<title>{name}</title><script>1</script>")).unwrap(),
+        );
+        page.wait();
+    }
+    assert_eq!(page.evaluate("history.length").as_deref(), Ok("2"));
+    page.go_back();
+    page.wait();
+    assert_eq!(page.title(), "one");
+    assert!(!page.can_go_back());
+    page.go_forward();
+    page.wait();
+    assert_eq!(page.title(), "two");
+    assert!(!page.can_go_forward());
+}
