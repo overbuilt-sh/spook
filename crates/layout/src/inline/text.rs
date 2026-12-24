@@ -10,23 +10,50 @@ use unicode_segmentation::UnicodeSegmentation;
 
 const SOFT_HYPHEN: char = '\u{ad}';
 
+/// Where the text of a document is in the joined one: each place that does not
+/// just follow the one before, in both.
+#[derive(Default)]
+pub struct Steps(Vec<(usize, u32)>);
+
+impl Steps {
+    /// The next character comes from `source`.
+    fn note(&mut self, at: usize, source: usize) {
+        match self.0.last_mut() {
+            Some((from, start)) if *start as usize + at - *from == source => {}
+            Some((from, start)) if *from == at => *start = source as u32,
+            _ => self.0.push((at, source as u32)),
+        }
+    }
+
+    /// Where a character of the joined text comes from.
+    pub fn source(&self, at: usize) -> u32 {
+        let next = self.0.partition_point(|(from, _)| *from <= at);
+        next.checked_sub(1).map_or(0, |last| self.0[last].1 + (at - self.0[last].0) as u32)
+    }
+}
+
 /// Collapses white space and joins the text of `items` into one string.
-pub fn collect<'a>(items: &'a [InlineItem]) -> (String, Vec<Event<'a>>) {
+pub fn collect<'a>(items: &'a [InlineItem]) -> (String, Vec<Event<'a>>, Steps) {
     let mut text = String::new();
     let mut events = Vec::new();
+    let mut steps = Steps::default();
     // Spaces at the start of a line are dropped, so begin as if after one.
     let mut after_space = true;
     let mut in_word = false;
     for item in items {
         let start = text.len();
         match item {
-            InlineItem::Text { text: source, node, style } => {
+            InlineItem::Text { text: source, node, style, origin } => {
                 let space = style.white_space;
                 let transform = style.text.transform;
                 // Where the last line break of the source became a space.
                 let mut line_break = None;
                 let plain = transform == TextTransform::default();
-                for c in source.chars() {
+                let first = origin.map_or(0, |origin| origin.at as usize);
+                for (at, c) in source.char_indices() {
+                    if origin.is_some() {
+                        steps.note(text.len(), first + at);
+                    }
                     match c {
                         '\n' if space.preserves_newlines() => {
                             text.push('\n');
@@ -54,6 +81,7 @@ pub fn collect<'a>(items: &'a [InlineItem]) -> (String, Vec<Event<'a>>) {
                         _ => {
                             if line_break == Some(text.len()) && drops_break(&text, c) {
                                 text.pop();
+                                steps.note(text.len(), first + at);
                             }
                             if plain {
                                 text.push(c);
@@ -67,13 +95,15 @@ pub fn collect<'a>(items: &'a [InlineItem]) -> (String, Vec<Event<'a>>) {
                     }
                 }
                 if text.len() > start {
-                    events.push(Event::Text { range: start..text.len(), node: *node, style: style.clone() });
+                    let (range, style, origin) = (start..text.len(), style.clone(), origin.map(|o| o.node));
+                    events.push(Event::Text { range, node: *node, style, origin });
                 }
             }
             InlineItem::LineBreak { style } => {
                 text.push('\n');
                 (after_space, in_word) = (true, false);
-                events.push(Event::Text { range: start..text.len(), node: None, style: style.clone() });
+                let (range, style) = (start..text.len(), style.clone());
+                events.push(Event::Text { range, node: None, style, origin: None });
             }
             InlineItem::Open { node, style, start } => {
                 events.push(Event::Open { node: *node, style: style.clone(), start: *start });
@@ -88,7 +118,7 @@ pub fn collect<'a>(items: &'a [InlineItem]) -> (String, Vec<Event<'a>>) {
             }
         }
     }
-    (text, events)
+    (text, events, steps)
 }
 
 /// Whether a line break in the source between the end of `text`, which it left a

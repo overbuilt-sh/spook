@@ -1,0 +1,329 @@
+//! Selecting text in pages with the mouse and the keyboard, and copying it.
+
+use spook_engine::{Key, Modifiers, MouseCursor, Page};
+
+const WIDTH: u32 = 400;
+const HEIGHT: u32 = 300;
+
+/// Letters are 12 pixels wide, and lines 30 pixels high.
+const STYLE: &str = "<!doctype html><style>*{margin:0;padding:0} body{font:20px/30px monospace}</style>";
+
+fn load(html: &str) -> Page {
+    let mut page = Page::new(WIDTH as f32, HEIGHT as f32);
+    page.load_html(&format!("{STYLE}{html}"), None);
+    page.wait();
+    page
+}
+
+fn drawn(page: &mut Page) -> Vec<u8> {
+    let mut pixels = vec![0; (WIDTH * HEIGHT * 4) as usize];
+    assert!(page.render(&mut pixels, WIDTH, HEIGHT, 1.0));
+    pixels
+}
+
+fn pixel(page: &mut Page, x: u32, y: u32) -> [u8; 4] {
+    drawn(page)[((y * WIDTH + x) * 4) as usize..][..4].try_into().unwrap()
+}
+
+fn drag(page: &mut Page, from: (f32, f32), to: (f32, f32)) {
+    let none = Modifiers::default();
+    page.mouse_pressed(from.0, from.1, 0, none);
+    page.mouse_moved((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0, none);
+    page.mouse_moved(to.0, to.1, none);
+    page.mouse_released(to.0, to.1, 0, none);
+}
+
+fn selected(page: &Page) -> String {
+    page.selected_text().unwrap_or_default()
+}
+
+fn press(page: &mut Page, key: &str, modifiers: Modifiers) -> bool {
+    page.key_pressed(&Key { key: key.into(), modifiers, ..Key::default() })
+}
+
+const SHIFT: Modifiers = Modifiers { shift: true, control: false, alt: false, meta: false };
+
+/// The key for shortcuts, and that for whole words.
+fn command() -> Modifiers {
+    let is_mac = cfg!(target_os = "macos");
+    Modifiers { meta: is_mac, control: !is_mac, ..Modifiers::default() }
+}
+
+fn by_word() -> Modifiers {
+    let is_mac = cfg!(target_os = "macos");
+    Modifiers { alt: is_mac, control: !is_mac, ..SHIFT }
+}
+
+const WHITE: [u8; 4] = [255; 4];
+
+#[test]
+fn the_mouse_selects_across_elements_and_lines() {
+    let mut page = load("<p>one <b>two</b> three</p>\n<p>four\n  five</p><ul><li>six<li>seven</ul>");
+    let before = drawn(&mut page);
+    drag(&mut page, (25.0, 15.0), (61.0, 15.0));
+    assert_eq!(selected(&page), "e t");
+    assert_ne!(pixel(&mut page, 38, 2), WHITE);
+    assert_eq!(pixel(&mut page, 22, 2), WHITE);
+    assert_eq!(pixel(&mut page, 64, 2), WHITE);
+    // Up again, and over more than one block.
+    drag(&mut page, (49.0, 45.0), (49.0, 15.0));
+    assert_eq!(selected(&page), "two three\n\nfour");
+    drag(&mut page, (49.0, 15.0), (25.0, 105.0));
+    assert_eq!(selected(&page), "two three\n\nfour five\n\nsix\nse");
+    // Scripts see the same.
+    let script = "(s => [s.anchorNode.data, s.anchorOffset, s.focusNode.data, s.focusOffset, s.type, s.direction].join())\
+                  (getSelection())";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("two,0,seven,2,Range,forward"));
+    // A click clears it, wherever that is.
+    page.click(300.0, 250.0);
+    assert_eq!(page.selected_text(), None);
+    assert_eq!(page.evaluate("getSelection().type").as_deref(), Ok("Caret"));
+    assert!(drawn(&mut page) == before);
+}
+
+#[test]
+fn more_clicks_select_words_and_paragraphs() {
+    let mut page = load("<p>It is<b>n’t</b> far, <i>re</i>ally.<br>Not at all</p><pre>a b\nc d</pre>");
+    let click = |page: &mut Page, x: f32, y: f32, count: usize| (0..count).for_each(|_| _ = page.click(x, y));
+    click(&mut page, 50.0, 15.0, 2);
+    assert_eq!(selected(&page), "isn’t");
+    click(&mut page, 175.0, 15.0, 2);
+    assert_eq!(selected(&page), "really");
+    click(&mut page, 30.0, 45.0, 3);
+    assert_eq!(selected(&page), "Not at all");
+    click(&mut page, 30.0, 75.0, 3);
+    assert_eq!(selected(&page), "a b");
+    // Whole words, also on the way back.
+    let none = Modifiers::default();
+    click(&mut page, 54.0, 44.0, 1);
+    page.mouse_pressed(54.0, 44.0, 0, none);
+    assert_eq!(selected(&page), "at");
+    page.mouse_moved(90.0, 45.0, none);
+    assert_eq!(selected(&page), "at all");
+    page.mouse_moved(5.0, 45.0, none);
+    assert_eq!(selected(&page), "Not at");
+    page.mouse_released(5.0, 45.0, 0, none);
+    // The rest is added with Shift.
+    page.click(61.0, 45.0);
+    page.mouse_pressed(121.0, 45.0, 0, SHIFT);
+    page.mouse_released(121.0, 45.0, 0, SHIFT);
+    assert_eq!(selected(&page), "t all");
+}
+
+#[test]
+fn keys_change_the_selection() {
+    let mut page = load("<p>one two</p>\n\n<p>three  four<br>x</p><p>last");
+    page.click(37.0, 15.0);
+    // Without a selection, the browser scrolls with these.
+    assert!(press(&mut page, "ArrowDown", Modifiers::default()));
+    assert!(!press(&mut page, "ArrowRight", SHIFT));
+    assert!(!press(&mut page, "ArrowRight", SHIFT));
+    assert_eq!(selected(&page), " t");
+    press(&mut page, "ArrowRight", by_word());
+    assert_eq!(selected(&page), " two");
+    press(&mut page, "ArrowRight", SHIFT);
+    press(&mut page, "ArrowRight", SHIFT);
+    assert_eq!(selected(&page), " two\n\nt");
+    (0..4).for_each(|_| _ = press(&mut page, "ArrowLeft", by_word()));
+    assert_eq!(selected(&page), "one");
+    page.click(25.0, 15.0);
+    press(&mut page, "ArrowDown", SHIFT);
+    assert_eq!(selected(&page), "e two\n\nth");
+    press(&mut page, "ArrowUp", SHIFT);
+    assert_eq!(page.selected_text(), None);
+    if cfg!(target_os = "macos") {
+        press(&mut page, "ArrowRight", Modifiers { meta: true, ..SHIFT });
+    } else {
+        press(&mut page, "End", SHIFT);
+    }
+    assert_eq!(selected(&page), "e two");
+    assert!(!press(&mut page, "a", command()));
+    assert_eq!(selected(&page), "one two\n\nthree four\nx\n\nlast");
+    // Scripts have the same steps.
+    page.evaluate("s = getSelection(); s.collapse(document.querySelector('p').firstChild, 0)").unwrap();
+    page.evaluate("s.modify('move', 'forward', 'word'); s.modify('extend', 'right', 'character')").unwrap();
+    assert_eq!(page.evaluate("s + s.anchorOffset").as_deref(), Ok(" 3"));
+}
+
+#[test]
+fn pages_have_a_say() {
+    let mut page = load(
+        "<p id=a>one <s style='user-select:none'>two</s> three</p><p id=b onselectstart='log.push(1);return false'>four\
+         <p id=c onmousedown='return false'>five</p><p><a href=#x onclick='log.push(2)'>link</a></p>\
+         <p>x<button onclick='log.push(3)'>button</button></p>\
+         <script>log = []; document.onselectionchange = () => log.push(document.getSelection() + '')</script>",
+    );
+    drag(&mut page, (1.0, 15.0), (155.0, 15.0));
+    page.poll();
+    assert_eq!(selected(&page), "one three");
+    let log = page.evaluate("log.pop()");
+    assert_eq!(log.as_deref(), Ok("one two three"));
+    assert_eq!(
+        page.evaluate("getComputedStyle(document.querySelector('s')).userSelect").as_deref(),
+        Ok("none")
+    );
+    // What cannot be selected does not change what is, nor do buttons.
+    page.click(60.0, 15.0);
+    page.click(30.0, 135.0);
+    assert_eq!(selected(&page), "one three");
+    drag(&mut page, (1.0, 75.0), (40.0, 75.0));
+    assert_eq!(selected(&page), "one three");
+    drag(&mut page, (1.0, 45.0), (40.0, 45.0));
+    assert_eq!(page.selected_text(), None);
+    // Links are still followed.
+    page.evaluate("log = []").unwrap();
+    drag(&mut page, (3.0, 105.0), (40.0, 105.0));
+    page.poll();
+    assert_eq!(page.selected_text(), None);
+    assert_eq!(page.evaluate("log.includes(2) + location.hash").as_deref(), Ok("true#x"));
+    // Two clicks select in them as well.
+    page.click(20.0, 105.0);
+    page.click(20.0, 105.0);
+    assert_eq!(selected(&page), "link");
+}
+
+#[test]
+fn selected_text_has_the_colors_of_the_page() {
+    let mut page = load(
+        "<style>.a::selection{background:#0f0;color:#f00} .b::selection{color:#00f}</style>\
+         <p class=a>███</p><p class=b>███</p><p>   ███</p><p id=e>&nbsp;&nbsp;x",
+    );
+    page.evaluate("getSelection().selectAllChildren(document.body)").unwrap();
+    assert_eq!(pixel(&mut page, 60, 15), WHITE);
+    assert_eq!(pixel(&mut page, 18, 15), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 18, 2), [0, 255, 0, 255]);
+    assert_eq!(pixel(&mut page, 18, 45), [0, 0, 255, 255]);
+    assert_eq!(pixel(&mut page, 18, 75), [0, 0, 0, 255]);
+    let calm = pixel(&mut page, 6, 105);
+    assert!(calm[2] > calm[0] && calm[0] > 100, "{calm:?}");
+    // The range moves with the document, and the picture with that.
+    page.evaluate("r = getSelection().getRangeAt(0); r.setStart(e.firstChild, 1)").unwrap();
+    assert!(page.needs_drawing());
+    assert_eq!(pixel(&mut page, 6, 105), WHITE);
+    assert_eq!(pixel(&mut page, 18, 105), calm);
+    page.evaluate("e.remove()").unwrap();
+    assert_eq!(page.selected_text(), None);
+    drawn(&mut page);
+}
+
+#[test]
+fn text_is_selected_wherever_it_is() {
+    // Columns
+    let mut page =
+        load("<div style='columns:2;column-gap:0;width:240px;height:60px'>aa bb<br>cc<br>dd ee<br>ff</div>");
+    drag(&mut page, (13.0, 45.0), (145.0, 15.0));
+    assert_eq!(selected(&page), "c\ndd");
+    // Tables
+    let mut page = load("<table cellspacing=0><tr><td>a<td>b<tr><td>c<td>d</table><p>after");
+    drag(&mut page, (1.0, 15.0), (30.0, 45.0));
+    assert_eq!(selected(&page), "a\tb\nc\td");
+    // Text that runs the other way
+    let mut page = load("<p>ab אבג cd</p><p dir=rtl>שלום עולם</p>");
+    drag(&mut page, (1.0, 15.0), (110.0, 15.0));
+    assert_eq!(selected(&page), "ab אבג cd");
+    page.click(396.0, 45.0);
+    press(&mut page, "ArrowRight", by_word());
+    assert_eq!(selected(&page), "שלום");
+    drawn(&mut page);
+    // Boxes that are turned or lines that go down
+    let mut page = load("<p style='width:120px;transform:translate(100px,60px) rotate(90deg)'>turned</p>");
+    drag(&mut page, (160.0, 16.0), (160.0, 53.0));
+    assert_eq!(selected(&page), "tur");
+    drawn(&mut page);
+    let mut page = load("<p style='writing-mode:vertical-rl;height:200px'>down here</p>");
+    drag(&mut page, (385.0, 1.0), (385.0, 49.0));
+    assert_eq!(selected(&page), "down");
+    // Changed letters and spaces
+    let mut page =
+        load("<p style='text-transform:uppercase'>stra&szlig;e   so</p><p>a&shy;b <span>  c</span></p>");
+    drag(&mut page, (49.0, 15.0), (109.0, 15.0));
+    assert_eq!(selected(&page), "ße s");
+    drag(&mut page, (13.0, 45.0), (60.0, 45.0));
+    assert_eq!(selected(&page), "b c");
+}
+
+#[test]
+fn text_is_selected_in_other_trees() {
+    let mut page = load(
+        "<p>before</p><div id=h><p>slotted</p></div><p>after</p><script>\
+         h.attachShadow({mode: 'open'}).innerHTML = '<style>p{margin:0}</style><p>inner</p><slot></slot>'</script>",
+    );
+    drag(&mut page, (13.0, 45.0), (37.0, 45.0));
+    assert_eq!(selected(&page), "nn");
+    drag(&mut page, (1.0, 45.0), (25.0, 105.0));
+    drawn(&mut page);
+    assert!(selected(&page).ends_with("af"), "{}", selected(&page));
+    drag(&mut page, (25.0, 105.0), (13.0, 15.0));
+    assert!(selected(&page).starts_with("efore"), "{}", selected(&page));
+
+    let mut page = load(
+        "<p>around</p><iframe style='border:0;width:200px;height:60px' srcdoc='<!doctype html><body style=\"margin:0;\
+         font:20px/30px monospace\">in a frame'></iframe><p>after",
+    );
+    let before = drawn(&mut page);
+    drag(&mut page, (1.0, 45.0), (49.0, 45.0));
+    assert_eq!(selected(&page), "in a");
+    assert!(drawn(&mut page) != before);
+    assert_eq!(page.evaluate("getSelection() + '' + frames[0].getSelection()").as_deref(), Ok("in a"));
+    // There is one selection at a time.
+    drag(&mut page, (1.0, 15.0), (25.0, 15.0));
+    assert_eq!(selected(&page), "ar");
+    assert_eq!(page.evaluate("frames[0].getSelection().type").as_deref(), Ok("None"));
+}
+
+#[test]
+fn pages_scroll_towards_the_mouse() {
+    let lines: String = (0..100).map(|line| format!("<p>line {line}</p>")).collect();
+    let mut page = load(&lines);
+    let none = Modifiers::default();
+    page.mouse_pressed(1.0, 15.0, 0, none);
+    page.mouse_moved(60.0, 330.0, none);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    page.run_until(std::time::Duration::from_secs(20), &mut |page| page.scroll() > 300.0);
+    assert!(std::time::Instant::now() < end, "it did not scroll");
+    assert!(selected(&page).lines().count() > 40, "{}", selected(&page));
+    page.mouse_released(60.0, 330.0, 0, none);
+    let place = page.scroll();
+    page.poll();
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    page.poll();
+    assert_eq!(page.scroll(), place);
+}
+
+#[test]
+fn the_mouse_shows_where_text_is() {
+    let page = load("<p>text <a href=x>link</a><p style='user-select:none'>none<p style='cursor:help'>help");
+    assert_eq!(page.cursor_at(20.0, 15.0), MouseCursor::Text);
+    assert_eq!(page.cursor_at(70.0, 15.0), MouseCursor::Pointer);
+    assert_eq!(page.cursor_at(300.0, 15.0), MouseCursor::Default);
+    assert_eq!(page.cursor_at(20.0, 45.0), MouseCursor::Default);
+    assert_eq!(page.cursor_at(20.0, 75.0), MouseCursor::Help);
+}
+
+/// Says how long it takes to draw another selection in a long page.
+#[test]
+#[ignore = "only measures"]
+fn long_pages_are_quick() {
+    let line =
+        "<p>Some words <b>that</b> are <a href=x>long</a> enough to fill a line or two of this page.</p>";
+    let mut page = load(&line.repeat(5000));
+    drawn(&mut page);
+    let none = Modifiers::default();
+    page.mouse_pressed(20.0, 15.0, 0, none);
+    let mut times = Vec::new();
+    for y in 0..60_u8 {
+        let start = std::time::Instant::now();
+        page.mouse_moved(200.0, 20.0 + f32::from(y) * 4.0, none);
+        let moved = start.elapsed();
+        page.scene(1.0);
+        times.push((moved, start.elapsed()));
+    }
+    let slowest = times.iter().skip(1).max_by_key(|(_, all)| *all);
+    eprintln!("first {:?}, slowest of the others {slowest:?}", times[0]);
+    page.key_pressed(&Key { key: "a".into(), modifiers: command(), ..Key::default() });
+    let start = std::time::Instant::now();
+    page.scene(1.0);
+    eprintln!("all: {:?}", start.elapsed());
+    let start = std::time::Instant::now();
+    eprintln!("{} letters in {:?}", selected(&page).len(), start.elapsed());
+}

@@ -266,6 +266,7 @@ pub const LONGHANDS: &[&str] = &[
     "transition-timing-function",
     "translate",
     "unicode-bidi",
+    "user-select",
     "vector-effect",
     "visibility",
     "white-space",

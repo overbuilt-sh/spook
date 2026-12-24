@@ -9,7 +9,7 @@ use crate::replaced::{Natural, embedded_size};
 use crate::reuse::{Boxes, Made};
 use crate::table::{self, Captioned, Table};
 use crate::turn::{change, combined, inner_style, outer_style};
-use crate::{Picture, Pictures};
+use crate::{Origin, Picture, Pictures};
 use spook_css::content::ContentItem;
 use spook_css::image::Image;
 use spook_css::math::italic;
@@ -76,6 +76,7 @@ pub enum InlineItem {
         text: String,
         node: Option<NodeId>,
         style: Rc<ComputedStyle>,
+        origin: Option<Origin>,
     },
     LineBreak {
         style: Rc<ComputedStyle>,
@@ -315,7 +316,7 @@ impl Builder<'_> {
             }
             part => part.unwrap_or(style).clone(),
         };
-        Some(Item::Inline(InlineItem::Text { text, node: Some(id), style }))
+        Some(Item::Inline(InlineItem::Text { text, node: Some(id), style, origin: None }))
     }
 
     /// Makes the box of an element, or finds the one from before.
@@ -587,7 +588,7 @@ impl Builder<'_> {
                 }
                 for child in document.flat_children(id) {
                     if let Some(text) = document.text(child) {
-                        self.text(text, id, style, items);
+                        self.text(text, (id, Some(child)), style, items);
                     } else if let Some(style) = self.styles.get(&child) {
                         self.child(Source::Element(child), style, open, items);
                     }
@@ -657,7 +658,7 @@ impl Builder<'_> {
             add(items, InlineItem::Open { node: id, style: style.clone(), start: true });
             open.push((id, style.clone()));
             match element.and_then(replacement_text) {
-                Some(alt) => self.text(&alt.text, id, style, items),
+                Some(alt) => self.text(&alt.text, (id, None), style, items),
                 None => self.inside(source, style, open, items),
             }
             open.pop();
@@ -683,9 +684,17 @@ impl Builder<'_> {
         self.container(source, style).into()
     }
 
-    /// Adds text, with a box for the first letter if that has its own style.
+    /// Adds text, with a box for the first letter if that has its own style. It
+    /// comes from the second node, if that is one of the document.
     #[inline(never)]
-    fn text(&mut self, text: &str, id: NodeId, style: &Rc<ComputedStyle>, items: &mut Vec<Item>) {
+    fn text(
+        &mut self,
+        text: &str,
+        (id, node): (NodeId, Option<NodeId>),
+        style: &Rc<ComputedStyle>,
+        items: &mut Vec<Item>,
+    ) {
+        let origin = |at: usize| node.map(|node| Origin { node, at: at as u32 });
         let slanted;
         let mut text = text;
         if style.text.transform.is_math {
@@ -695,24 +704,29 @@ impl Builder<'_> {
                 text = &slanted;
             }
         }
-        let plain = |text: &str| {
-            let (text, style) = (text.to_owned(), style.clone());
-            (!text.is_empty()).then_some(Item::Inline(InlineItem::Text { text, node: Some(id), style }))
+        let plain = |text: &str, at: usize| {
+            let (text, style, origin) = (text.to_owned(), style.clone(), origin(at));
+            let is_there = !text.is_empty();
+            is_there.then_some(Item::Inline(InlineItem::Text { text, node: Some(id), style, origin }))
         };
         if style.text.combines != Combine::None && self.writing.stacks_letters() {
             self.letter = None;
             self.is_volatile = true;
-            return items.extend(combined(text, id, style, self.writing));
+            return items.extend(combined(text, (id, node), style, self.writing));
         }
         if self.letter.is_none() || text.bytes().all(|b| b.is_ascii_whitespace()) {
-            return items.extend(plain(text));
+            return items.extend(plain(text, 0));
         }
         let Some((letter, (start, end))) = self.letter.take().zip(first_letter(text)) else {
-            return items.extend(plain(text));
+            return items.extend(plain(text, 0));
         };
-        items.extend(plain(&text[..start]));
-        let content =
-            InlineItem::Text { text: text[start..end].to_owned(), node: Some(id), style: letter.clone() };
+        items.extend(plain(&text[..start], 0));
+        let content = InlineItem::Text {
+            text: text[start..end].to_owned(),
+            node: Some(id),
+            style: letter.clone(),
+            origin: origin(start),
+        };
         if letter.float == Float::None {
             items.push(Item::Inline(InlineItem::Open { node: id, style: letter, start: true }));
             items.push(Item::Inline(content));
@@ -721,7 +735,7 @@ impl Builder<'_> {
             let float = BoxNode::new(Some(id), letter, BoxContent::Inlines(vec![content]));
             items.push(Item::Inline(InlineItem::Float(float.into())));
         }
-        items.extend(plain(&text[end..]));
+        items.extend(plain(&text[end..], end));
     }
 
     /// Adds what a `content` property says.
@@ -750,7 +764,7 @@ impl Builder<'_> {
                 }
                 ContentItem::Image(address) => {
                     if let Some(node) = self.picture(id, address, style) {
-                        self.text(&std::mem::take(&mut whole), id, style, items);
+                        self.text(&std::mem::take(&mut whole), (id, None), style, items);
                         self.letter = None;
                         items.push(Item::Inline(InlineItem::Atomic(node.into())));
                     }
@@ -759,7 +773,7 @@ impl Builder<'_> {
             };
             whole.push_str(&text);
         }
-        self.text(&whole, id, style, items);
+        self.text(&whole, (id, None), style, items);
     }
 
     /// A box for a picture that is not an element of its own.
@@ -798,13 +812,23 @@ impl Builder<'_> {
         } else if let Some(node) = picture {
             content.push(Item::Inline(InlineItem::Atomic(node.into())));
             let text = " ".to_owned();
-            content.push(Item::Inline(InlineItem::Text { text, node: None, style: style.clone() }));
+            content.push(Item::Inline(InlineItem::Text {
+                text,
+                node: None,
+                style: style.clone(),
+                origin: None,
+            }));
         } else if let Some(text) = self.counter_styles.marker(&item.list_style, self.counters.list_item()) {
             if style.text.combines != Combine::None && self.writing.stacks_letters() {
                 self.is_volatile = true;
-                content = combined(&text, id, &style, self.writing);
+                content = combined(&text, (id, None), &style, self.writing);
             } else {
-                content.push(Item::Inline(InlineItem::Text { text, node: None, style: style.clone() }));
+                content.push(Item::Inline(InlineItem::Text {
+                    text,
+                    node: None,
+                    style: style.clone(),
+                    origin: None,
+                }));
             }
         }
         self.letter = letter;

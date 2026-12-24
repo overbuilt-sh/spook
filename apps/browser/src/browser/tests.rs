@@ -278,6 +278,44 @@ fn menus_open_where_the_mouse_is_and_close_again() {
 }
 
 #[test]
+fn text_of_pages_is_selected_and_copied() {
+    let html =
+        "<!doctype html><title>text</title><body style='margin:0;font:20px/30px monospace'>one two<br>three";
+    let mut browser = browser();
+    browser.navigate(parse_address(&page("selected.html", html)).unwrap());
+    until(&mut browser, |b| b.tabs.active().title() == "text" && b.page_cursor == MouseCursor::Default);
+    let [left, top, ..] = browser.page_rect();
+    let none = Modifiers::default();
+    browser.mouse_moved(left + 60.0, top + 15.0, none);
+    until(&mut browser, |b| b.page_cursor == MouseCursor::Text);
+    for _ in 0..2 {
+        browser.mouse_pressed(0, none);
+        browser.mouse_released(0, none);
+    }
+    let copied = |browser: &mut Browser| {
+        browser.effects.clear();
+        browser.run(Command::Copy);
+        let is_copy = |effect: &Effect| matches!(effect, Effect::Copy(_));
+        until(browser, |b| b.effects.iter().any(is_copy));
+        browser.effects.iter().find_map(|effect| match effect {
+            Effect::Copy(text) => Some(text.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(copied(&mut browser).as_deref(), Some("two"));
+    browser.mouse_pressed(2, none);
+    browser.mouse_released(2, none);
+    until(&mut browser, |b| b.menu.is_some());
+    let (menu, _) = browser.menu.as_ref().unwrap();
+    assert_eq!(menu.command(0), Some(Command::CopyText("two".into())));
+    let search = "https://duckduckgo.com/?q=two".parse().unwrap();
+    assert_eq!(menu.command(1), Some(Command::Open(search, true)));
+    browser.key_pressed(&key("Escape"), None);
+    browser.run(Command::SelectAll);
+    assert_eq!(copied(&mut browser).as_deref(), Some("one two\nthree"));
+}
+
+#[test]
 fn titles_cannot_add_controls() {
     let address = page("odd.html", "<title>&lt;b id=new-tab&gt;\"'\u{202E}x</title>");
     let mut browser = browser();

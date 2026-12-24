@@ -14,7 +14,7 @@ use crate::breaks::LineSpan;
 use crate::clamp::Clamp;
 use crate::floats::Flow;
 use crate::position::{placeholder, relative_offset};
-use crate::{Fragment, FragmentContent, Fragments, Rect};
+use crate::{Fragment, FragmentContent, Fragments, Origin, Rect};
 use order::Order;
 use spook_css::inline::{Baseline, BaselineSource, Shift, TextEdge};
 use spook_css::svg::SvgProperty;
@@ -25,6 +25,7 @@ use spook_text::{FontMetrics, ShapedText};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use text::Steps;
 use unicode_segmentation::UnicodeSegmentation;
 
 const SOFT_HYPHEN: char = '\u{ad}';
@@ -40,12 +41,36 @@ const OBJECT_REPLACEMENT: char = '\u{fffc}';
 type Style = Rc<ComputedStyle>;
 
 enum Event<'a> {
-    Text { range: Range<usize>, node: Option<NodeId>, style: Style },
-    Open { node: NodeId, style: Style, start: bool },
-    Close { end: bool },
-    Atomic { node: &'a BoxNode, end: usize },
+    /// `origin` is the node that the text comes from.
+    Text {
+        range: Range<usize>,
+        node: Option<NodeId>,
+        style: Style,
+        origin: Option<NodeId>,
+    },
+    Open {
+        node: NodeId,
+        style: Style,
+        start: bool,
+    },
+    Close {
+        end: bool,
+    },
+    Atomic {
+        node: &'a BoxNode,
+        end: usize,
+    },
     OutOfFlow(&'a Rc<BoxNode>),
     Float(&'a Rc<BoxNode>),
+}
+
+/// The element that some text is in, and where each byte of it comes from.
+type Sourced<'a> = (Option<NodeId>, &'a dyn Fn(usize) -> Option<Origin>);
+
+/// The origin of what is some bytes further in a word, where nothing is left
+/// out in between.
+fn moved(origin: Option<Origin>, by: usize) -> Option<Origin> {
+    origin.map(|origin| Origin { at: origin.at + by as u32, ..origin })
 }
 
 /// Something on a line. `Open` and `Close` mark the edges of inline boxes.
@@ -57,6 +82,7 @@ enum Piece {
         node: Option<NodeId>,
         style: Style,
         level: u8,
+        origin: Option<Origin>,
     },
     Open {
         node: NodeId,
@@ -225,7 +251,7 @@ impl Layout<'_> {
         smallest: bool,
         atomic: &dyn Fn(&BoxNode) -> Atomic,
     ) -> Vec<Chunk> {
-        let (text, events) = text::collect(items);
+        let (text, events, steps) = text::collect(items);
         if events.is_empty() {
             return Vec::new();
         }
@@ -235,7 +261,7 @@ impl Layout<'_> {
                 atomics.push(atomic(node));
             }
         }
-        self.pieces((text, events), atomics, block, basis, smallest)
+        self.pieces((text, events, steps), atomics, block, basis, smallest)
     }
 
     /// The boxes in the text are laid out by now, so that boxes in boxes do not
@@ -243,7 +269,7 @@ impl Layout<'_> {
     #[inline(never)]
     fn pieces(
         &self,
-        (text, events): (String, Vec<Event>),
+        (text, events, steps): (String, Vec<Event>, Steps),
         atomics: Vec<Atomic>,
         block: &ComputedStyle,
         basis: f32,
@@ -271,7 +297,8 @@ impl Layout<'_> {
                 broken = false;
             }
             match event {
-                Event::Text { range, node, style } => {
+                Event::Text { range, node, style, origin } => {
+                    let from = |at: usize| origin.map(|node| Origin { node, at: steps.source(at) });
                     let mut start = range.start;
                     while start < range.end {
                         if broken {
@@ -281,7 +308,7 @@ impl Layout<'_> {
                         let next = breaks.peek().copied().filter(|(at, _)| *at <= range.end);
                         let end = next.map_or(range.end, |(at, _)| at);
                         let forced = next.is_some_and(|(_, forced)| forced);
-                        self.runs(&mut chunk, order.as_deref(), &text, start..end, node, &style);
+                        self.runs(&mut chunk, order.as_deref(), &text, start..end, (node, &from), &style);
                         chunk.solid = true;
                         chunk.forced |= forced;
                         broken = forced || (next.is_some() && style.white_space.wraps);
@@ -343,22 +370,31 @@ impl Layout<'_> {
         order: Option<&Order>,
         text: &str,
         range: Range<usize>,
-        node: Option<NodeId>,
+        source: Sourced,
         style: &Style,
     ) {
-        let Some(order) = order else { return self.words(chunk, &text[range], node, style, 0) };
+        let Some(order) = order else { return self.words(chunk, text, range, source, style, 0) };
         let Range { start: mut from, end } = range;
         chunk.base = order.base(from);
         while from < end {
             let level = order.level(from);
             let to = (from..end).find(|at| order.level(*at) != level).unwrap_or(end);
-            self.words(chunk, &text[from..to], node, style, level);
+            self.words(chunk, text, from..to, source, style, level);
             from = to;
         }
     }
 
     /// The same for text of one direction.
-    fn words(&self, chunk: &mut Chunk, text: &str, node: Option<NodeId>, style: &Style, level: u8) {
+    fn words(
+        &self,
+        chunk: &mut Chunk,
+        text: &str,
+        range: Range<usize>,
+        (node, origin): Sourced,
+        style: &Style,
+        level: u8,
+    ) {
+        let (first, text) = (range.start, &text[range]);
         let request = style.font();
         let shape = |text: &str| self.shaper.shape_in(&request, text, Some(level % 2 == 1));
         let hangs = style.white_space.hangs();
@@ -375,7 +411,7 @@ impl Layout<'_> {
         chunk.preserved = !text.is_empty() && !style.white_space.collapses_spaces();
         let cuts = text::cuts_words(style);
         chunk.cuts |= cuts;
-        let mut add = |content: &str| {
+        let mut add = |content: &str, at: usize| {
             let shaped = if content == "\t" {
                 chunk.tabs = true;
                 Arc::default()
@@ -392,7 +428,14 @@ impl Layout<'_> {
                 () => shaped.width - self.kept_width(&shaped, || shape(trimmed)),
             };
             let style = style.clone();
-            chunk.pieces.push(Piece::Text { text: content.to_owned(), shaped, node, style, level });
+            chunk.pieces.push(Piece::Text {
+                text: content.to_owned(),
+                shaped,
+                node,
+                style,
+                level,
+                origin: origin(first + at),
+            });
         };
         if cuts && text.len() > MAX_CUT {
             // Cutting a line off takes as long as what it is cut from.
@@ -401,27 +444,31 @@ impl Layout<'_> {
                 let end = at + cluster.len();
                 if cluster == "\t" || end - start > MAX_CUT {
                     if start < at {
-                        add(&text[start..at]);
+                        add(&text[start..at], start);
                     }
                     start = at;
                 }
                 if cluster == "\t" {
-                    add(cluster);
+                    add(cluster, at);
                     start = end;
                 }
             }
-            add(&text[start..]);
+            add(&text[start..], start);
         } else if text.contains('\t') {
-            text.split_inclusive('\t').for_each(|part| match part.strip_suffix('\t') {
-                Some("") => add("\t"),
-                Some(before) => {
-                    add(before);
-                    add("\t");
+            let mut at = 0;
+            for part in text.split_inclusive('\t') {
+                match part.strip_suffix('\t') {
+                    Some("") => add("\t", at),
+                    Some(before) => {
+                        add(before, at);
+                        add("\t", at + before.len());
+                    }
+                    None => add(part, at),
                 }
-                None => add(part),
-            });
+                at += part.len();
+            }
         } else {
-            add(text);
+            add(text, 0);
         }
     }
 
@@ -510,7 +557,7 @@ impl Layout<'_> {
         }
         let (index, at) = found?;
         let mut rest = chunk.pieces.split_off(index);
-        if let Some(Piece::Text { text, shaped, node, style, level }) = rest.first_mut()
+        if let Some(Piece::Text { text, shaped, node, style, level, origin }) = rest.first_mut()
             && at > 0
         {
             let level = *level;
@@ -519,7 +566,9 @@ impl Layout<'_> {
             *shaped = self.shape(style, text, level);
             let whole = text.is_empty();
             let shaped = self.shape(style, &kept, level);
-            let kept = Piece::Text { text: kept, shaped, node: *node, style: style.clone(), level };
+            let (node, style, start) = (*node, style.clone(), *origin);
+            *origin = moved(start, at);
+            let kept = Piece::Text { text: kept, shaped, node, style, level, origin: start };
             chunk.pieces.push(kept);
             if whole {
                 rest.remove(0);
@@ -1146,7 +1195,14 @@ impl Lines<'_> {
                 level: None,
             }));
             let style = self.block.clone();
-            pieces.push(Piece::Text { text: "…".into(), shaped, node: None, style, level: base });
+            pieces.push(Piece::Text {
+                text: "…".into(),
+                shaped,
+                node: None,
+                style,
+                level: base,
+                origin: None,
+            });
         }
         let mut top = self.contents.height;
         let (left, right) = self.edges;
@@ -1235,7 +1291,7 @@ impl Lines<'_> {
                 None => &mut fragments,
             };
             match piece {
-                Piece::Text { text, mut shaped, node, style, level } => {
+                Piece::Text { text, mut shaped, node, style, level, origin } => {
                     if gap > 0.0 && level % 2 == 1 {
                         // The space is to the left of the letters.
                         let glyphs =
@@ -1275,6 +1331,7 @@ impl Lines<'_> {
                             metrics,
                             lines,
                             rtl: level % 2 == 1,
+                            origin,
                         },
                         children: Fragments::default(),
                     });
@@ -1410,6 +1467,7 @@ impl Lines<'_> {
             node: None,
             style: self.block.clone(),
             level: base,
+            origin: None,
         });
         pieces.extend(ends);
     }
@@ -1449,7 +1507,7 @@ impl Lines<'_> {
     /// whatever is before them.
     fn loosen_end(&self, pieces: &mut Vec<Piece>, gaps: &mut Vec<f32>, base: u8) {
         for index in (0..pieces.len()).rev() {
-            let Piece::Text { text, shaped, node, style, level } = &mut pieces[index] else {
+            let Piece::Text { text, shaped, node, style, level, origin } = &mut pieces[index] else {
                 if matches!(pieces[index], Piece::Atomic(_)) { return } else { continue }
             };
             let kept = text.trim_end_matches(|c| c == '\t' || text::hangs(c)).len();
@@ -1464,8 +1522,8 @@ impl Lines<'_> {
                 let spaces = text.split_off(kept);
                 *shaped = self.layout.shape(style, text, *level);
                 let shaped = self.layout.shape(style, &spaces, base);
-                let spaces =
-                    Piece::Text { text: spaces, shaped, node: *node, style: style.clone(), level: base };
+                let (node, style, origin) = (*node, style.clone(), moved(*origin, kept));
+                let spaces = Piece::Text { text: spaces, shaped, node, style, level: base, origin };
                 pieces.insert(index + 1, spaces);
                 if index < gaps.len() {
                     gaps.insert(index + 1, 0.0);

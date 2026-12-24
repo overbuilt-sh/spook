@@ -369,6 +369,32 @@ impl PointerEvents {
     }
 }
 
+/// Whether the user can select text:
+/// <https://drafts.csswg.org/css-ui/#content-selection>
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UserSelect {
+    #[default]
+    Auto,
+    Text,
+    None,
+    All,
+}
+
+impl UserSelect {
+    pub(crate) const NAMES: [(&str, Self); 5] = [
+        ("auto", Self::Auto),
+        ("text", Self::Text),
+        ("none", Self::None),
+        ("all", Self::All),
+        // This is only about where a selection ends, which is a gap.
+        ("contain", Self::Text),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::NAMES.iter().find(|(_, value)| *value == self).map_or("auto", |(name, _)| name)
+    }
+}
+
 /// What the mouse pointer looks like.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MouseCursor {

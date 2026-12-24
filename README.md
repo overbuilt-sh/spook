@@ -106,7 +106,8 @@ The browser keeps cookies and site data in the system's directory for applicatio
   cross-origin isolation, and private networks out of reach of public sites
 - **Browser:** windows, private windows, tabs that can be moved, pinned and reopened, and tabs and logins that survive a
   restart; search from the address field and in pages, history, bookmarks, downloads, uploads, zoom, the source of
-  pages, and settings; light and dark, for pages too; and pages have to ask before they read the clipboard
+  pages, and settings; light and dark, for pages too; pages have to ask before they read the clipboard;
+  and text is selected with the mouse or the keyboard, to copy it or search for it
 
 ## Not yet
 

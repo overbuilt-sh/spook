@@ -81,6 +81,8 @@ pub struct Page {
     pressed_at: Option<(Rc<View>, Option<NodeId>)>,
     /// Whether the mouse is selecting text in a control.
     is_selecting: bool,
+    /// The same for the text of the page.
+    selecting: Option<Selecting>,
 
     history: Vec<Entry>,
     /// Documents that history entries refer to, oldest first.
@@ -91,6 +93,20 @@ pub struct Page {
     /// Where the link under the mouse leads, and since when it is there.
     pointed: Option<(Url, Instant)>,
 }
+
+/// The mouse selects text of the page.
+struct Selecting {
+    at: [f32; 2],
+    modifiers: Modifiers,
+    /// Something that is selected.
+    node: NodeId,
+    /// When this may scroll again.
+    scrolls_at: Instant,
+}
+
+/// The time between two steps of scrolling while the mouse selects something
+/// further away.
+const STEP: Duration = Duration::from_millis(16);
 
 /// How long the mouse is over a link before that seems to be on purpose.
 const REST: Duration = Duration::from_millis(80);
@@ -254,6 +270,7 @@ impl Page {
             gesture: None,
             pressed_at: None,
             is_selecting: false,
+            selecting: None,
             history: Vec::new(),
             kept: Vec::new(),
             next_id: 1,
@@ -505,6 +522,7 @@ impl Page {
             self.consider(false);
         }
         self.shown.view.receive();
+        self.scroll_past_edge();
         self.run_errands();
         self.turn();
         self.follow();
@@ -1019,10 +1037,49 @@ impl Page {
                 let Scripts { vm, world } = self.shown.scripts();
                 measure(Stage::Script, || input::text_dragged(vm, world, offset));
             }
+            self.select_until([x, y], modifiers);
             return self.after_scripts();
         }
         let hovered = self.shown.view.hit(x, y);
         self.hover(hovered);
+    }
+
+    /// Selects text up to the mouse, if that is what it does.
+    fn select_until(&mut self, at: [f32; 2], modifiers: Modifiers) {
+        let Some(Scripts { vm, world }) = &mut self.shown.scripts else { return };
+        let mouse = mouse(at[0], at[1], 0, modifiers);
+        let node = measure(Stage::Script, || input::selection_dragged(vm, world, mouse));
+        let scrolls_at = self.selecting.as_ref().map_or_else(Instant::now, |known| known.scrolls_at);
+        self.selecting = node.map(|node| Selecting { at, modifiers, node, scrolls_at });
+        self.scroll_past_edge();
+    }
+
+    /// Scrolls towards the mouse if it selects text and is further out than what
+    /// it selects in can show. The further, the faster.
+    fn scroll_past_edge(&mut self) {
+        let now = Instant::now();
+        let Some(Selecting { at, modifiers, node, scrolls_at }) = &mut self.selecting else { return };
+        if now < *scrolls_at {
+            return;
+        }
+        let inside = self.shown.view.view_of(*node);
+        let mut moved = false;
+        for (axis, sign) in [(0, -1.0), (0, 1.0), (1, -1.0), (1, 1.0)] {
+            let Some((view, target)) = inside.find_scroller(Some(*node), axis, sign) else { continue };
+            let Some((_, seen, ..)) = view.scrolled_area(target) else { continue };
+            let at = at[axis] - view.corner()[axis];
+            let far = if sign < 0.0 { seen[axis] - at } else { at - seen[axis] - seen[axis + 2] + 1.0 };
+            if far > 0.0 {
+                moved |= view.scroll_axis(target, axis, sign * (far * 0.3).clamp(2.0, 60.0));
+            }
+        }
+        if moved {
+            *scrolls_at = now + STEP;
+            let (at, modifiers) = (*at, *modifiers);
+            self.shown.goal = None;
+            self.shown.view.wake_at(now + STEP);
+            self.select_until(at, modifiers);
+        }
     }
 
     pub fn mouse_left(&mut self) {
@@ -1064,7 +1121,7 @@ impl Page {
         if button == 0 && self.dragged.take().is_some() {
             return false;
         }
-        self.is_selecting = false;
+        (self.is_selecting, self.selecting) = (false, None);
         let Scripts { vm, world } = self.shown.scripts();
         let shows_menu =
             measure(Stage::Script, || input::mouse_released(vm, world, mouse(x, y, button, modifiers)));
@@ -1151,6 +1208,9 @@ impl Page {
             }
         }
         self.gesture = gesture;
+        if let Some(Selecting { at, modifiers, .. }) = self.selecting.as_ref().filter(|_| moved) {
+            self.select_until(*at, *modifiers);
+        }
         moved
     }
 
@@ -1222,7 +1282,9 @@ impl Page {
 
     /// Returns whether the host may still use the key, as nothing here did.
     pub fn key_pressed(&mut self, key: &Key) -> bool {
-        let needs_scripts = key.key == "Tab" && !key.modifiers.control && !key.modifiers.meta;
+        let is_command = key.modifiers.control || key.modifiers.meta;
+        let selects_all = is_command && key.key.eq_ignore_ascii_case("a");
+        let needs_scripts = selects_all || (key.key == "Tab" && !is_command);
         if self.shown.scripts.is_none() && !needs_scripts {
             return true;
         }
@@ -1230,6 +1292,13 @@ impl Page {
         let is_free = measure(Stage::Script, || input::key_pressed(vm, world, key));
         self.after_scripts();
         is_free
+    }
+
+    /// Selects all text of the control with the focus, or of the page.
+    pub fn select_all(&mut self) {
+        let Scripts { vm, world } = self.shown.scripts();
+        measure(Stage::Script, || input::select_all(vm, world));
+        self.after_scripts();
     }
 
     pub fn key_released(&mut self, key: &Key) {
@@ -1247,9 +1316,10 @@ impl Page {
         }
     }
 
-    /// The selected text in the control with the focus.
+    /// The selected text in the control with the focus, or in the page.
     pub fn selected_text(&self) -> Option<String> {
-        input::selected_text(&self.shown.scripts.as_ref()?.world)
+        let own = input::selected_text(&self.shown.scripts.as_ref()?.world);
+        own.or_else(|| self.shown.view.copied_text())
     }
 
     fn after_scripts(&mut self) {

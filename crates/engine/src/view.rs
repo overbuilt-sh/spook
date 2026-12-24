@@ -21,10 +21,10 @@ use crate::timing::{Stage, measure};
 use crate::vector::{Instances, Kind, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
-    Alignment, BlobLoader, ChoiceRequest, Connect, Dialog, Embedder, FileRequest, FontState, Loader,
-    Navigation, NewTab, Picture as PictureState, PictureSource, Pixels, Post, Rect, Region, Request,
-    Response, ScriptSheet, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab,
-    Tell,
+    Alignment, BlobLoader, ChoiceRequest, Connect, Dialog, Embedder, FileRequest, FontState, LiveRange,
+    Loader, Navigation, NewTab, Picture as PictureState, PictureSource, Pixels, Point, Post, Rect, Region,
+    Request, Response, ScriptSheet, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea,
+    SvgLetter, Tab, Tell, TextPlace, TextStep, TextUnit,
 };
 use spook_css::font::FontFace;
 use spook_css::scroll::Overscroll;
@@ -117,6 +117,8 @@ pub struct View {
     /// Counts all scrolling, and changes of what is searched.
     scrolls: Cell<u64>,
     search: RefCell<Option<Search>>,
+    /// What the user or a script selected in this document.
+    selection: RefCell<Option<Rc<LiveRange>>>,
     /// What scripts have to hear about: what was scrolled, and what still is.
     /// `None` stands for the page.
     scrolled: RefCell<[Vec<Option<NodeId>>; 2]>,
@@ -182,6 +184,9 @@ struct Basis {
 /// The list of a document, and how far that is scrolled.
 type Source = (Arc<DisplayList>, [f32; 2]);
 
+/// Where a selection starts and ends.
+type Selection = (Point, Point);
+
 pub struct Frame {
     laid: Rc<Laid>,
     /// The version of what animations do.
@@ -191,6 +196,7 @@ pub struct Frame {
     focused: Option<NodeId>,
     search: Option<Search>,
     finds: Option<Finds>,
+    selection: Option<Selection>,
     pub painting: Painting,
 }
 
@@ -260,6 +266,7 @@ impl View {
             offsets: RefCell::default(),
             scrolls: Cell::default(),
             search: RefCell::default(),
+            selection: RefCell::default(),
             scrolled: RefCell::default(),
             rests_at: Cell::default(),
             shows_bars: Cell::default(),
@@ -362,6 +369,13 @@ impl View {
                 _ => return (view, x, y),
             }
         }
+    }
+
+    /// Where the corner of this document is in that of the page.
+    pub fn corner(&self) -> [f32; 2] {
+        let around = self.around.as_ref().and_then(|(around, node)| Some((around.upgrade()?, *node)));
+        let place = around.and_then(|(around, node)| Some((around.corner(), around.content_area(node)?)));
+        place.map_or([0.0; 2], |([x, y], [left, top, ..])| [x + left, y + top])
     }
 
     /// Whether anything of another document is drawn in this one.
@@ -573,6 +587,7 @@ impl View {
         let loaded = [images, self.web_fonts.borrow().generation];
         let viewport = self.current_viewport();
         let mut inside = DefaultHasher::new();
+        self.selection().hash(&mut inside);
         for child in self.children() {
             let (_, sheets, loaded, drawings, .., inner) = child.stamp();
             (sheets, loaded, drawings, inner).hash(&mut inside);
@@ -771,11 +786,13 @@ impl View {
             (document.interaction().focused, document.animation_version())
         };
         let moves = self.images.borrow().moves;
+        let selection = self.selection();
         if let Some(frame) = &*self.frame.borrow()
             && Rc::ptr_eq(&frame.laid, &laid)
             && (frame.animated, frame.moves) == (animated, moves)
             && frame.focused == focused
             && frame.search == *self.search.borrow()
+            && frame.selection == selection
         {
             return frame.clone();
         }
@@ -784,6 +801,7 @@ impl View {
             && Rc::ptr_eq(&old.laid, &laid)
             && (old.moves, old.focused) == (moves, focused)
             && old.search == *self.search.borrow()
+            && old.selection == selection
             && let Some(frame) = self.redrawn(old)
         {
             *self.frame.borrow_mut() = Some(frame.clone());
@@ -794,12 +812,18 @@ impl View {
         self.web_fonts.borrow().activate();
         let viewport = self.current_viewport();
         let (search, finds) = self.finds(&laid.tree, &laid.movers);
+        let selected = selection.map(|selection| self.selected(&laid, selection));
         let painting = self.with_scene(document, |scene, find| {
-            let source = paint::Source { tree: &laid.tree, movers: &laid.movers, finds: finds.as_ref() };
+            let source = paint::Source {
+                tree: &laid.tree,
+                movers: &laid.movers,
+                finds: finds.as_ref(),
+                selected: selected.as_ref(),
+            };
             measure(Stage::Paint, || paint::paint(document, source, viewport, find, &self.fonts, scene))
         });
         self.web_fonts.borrow_mut().start();
-        let frame = Rc::new(Frame { laid, animated, moves, focused, search, finds, painting });
+        let frame = Rc::new(Frame { laid, animated, moves, focused, search, finds, selection, painting });
         *self.frame.borrow_mut() = Some(frame.clone());
         frame
     }
@@ -811,6 +835,20 @@ impl View {
         let finds =
             search.as_ref().zip(root).map(|(search, root)| find::find(root, movers, &self.fonts, search));
         (search, finds)
+    }
+
+    /// Where the selection starts and ends, if anything is selected.
+    pub fn selection(&self) -> Option<Selection> {
+        let selection = self.selection.borrow();
+        let (start, end) = selection.as_ref().map(|range| (range.start.get(), range.end.get()))?;
+        (start != end).then_some((start, end))
+    }
+
+    /// The selected text of this document or one inside of it.
+    pub fn copied_text(&self) -> Option<String> {
+        let own = self.selection().map(|(start, end)| self.text_between(start, end));
+        let inside = || self.children().iter().find_map(|child| child.copied_text());
+        own.filter(|text| !text.is_empty()).or_else(inside)
     }
 
     pub fn search(&self) -> Option<Search> {
@@ -950,6 +988,7 @@ impl View {
     pub fn cursor(&self, x: f32, y: f32) -> MouseCursor {
         let Some(node) = self.hit(x, y) else { return MouseCursor::Default };
         let cursor = self.style_of(node).map_or(MouseCursor::Auto, |style| style.cursor);
+        let is_text = cursor == MouseCursor::Auto && self.is_over_text(node, [x, y]);
         let document = self.document.borrow();
         let is_link = || {
             std::iter::once(node)
@@ -958,6 +997,7 @@ impl View {
         };
         match cursor {
             MouseCursor::Auto if is_link() => MouseCursor::Pointer,
+            MouseCursor::Auto if is_text => MouseCursor::Text,
             MouseCursor::Auto => MouseCursor::Default,
             cursor => cursor,
         }
@@ -1815,6 +1855,39 @@ impl Embedder for View {
             return if is_svg { self.svg_box(node).into_iter().collect() } else { Vec::new() };
         }
         boxes.iter().map(|place| laid.on_window(place, self.scroll.get())).collect()
+    }
+
+    fn text_at(&self, x: f64, y: f64) -> Option<TextPlace> {
+        self.text_place(x as f32, y as f32)
+    }
+
+    fn can_select(&self, node: NodeId) -> bool {
+        self.allows_selecting(node)
+    }
+
+    fn text_unit(&self, at: Point, unit: TextUnit) -> Option<(Point, Point)> {
+        self.unit_around(at, unit)
+    }
+
+    fn text_step(&self, from: Point, step: TextStep, forward: bool) -> Option<Point> {
+        self.step_from(from, step, forward)
+    }
+
+    fn selected_text(&self, start: Point, end: Point) -> Option<String> {
+        Some(self.text_between(start, end))
+    }
+
+    fn set_selection(&self, range: Option<Rc<LiveRange>>) {
+        *self.selection.borrow_mut() = range;
+        self.signal.wake();
+    }
+
+    fn reveal_text(&self, at: Point) {
+        let laid = self.laid();
+        if let Some((_, link)) = self.text_rect(&laid, at) {
+            let rect = || self.text_rect(&laid, at).map_or(Rect::default(), |(rect, _)| rect);
+            self.bring(link, &rect, Edges::all(4.0), [Alignment::Nearest; 2]);
+        }
     }
 
     fn text_boxes(&self, node: NodeId, part: Range<u32>) -> Vec<Rect> {

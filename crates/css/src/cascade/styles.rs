@@ -10,8 +10,8 @@ use crate::selectors::dependencies::Feature;
 use crate::selectors::marks::{Marks, Subject, mark};
 use crate::selectors::names::{Filter, Name};
 use crate::selectors::{Facts, Known, State, Tree, having_state};
-use crate::values::Display;
 use crate::values::content::ContentItem;
+use crate::values::{Color, Display};
 use spook_dom::{Change, Document, Element, Namespace, NodeData, NodeId, Selects};
 use std::ops::Index;
 use std::rc::Rc;
@@ -461,6 +461,16 @@ impl Styles {
         };
         let top = self.top.filter(|top| *top != node).and_then(|top| self.map.get(&top));
         Some(engine.compute(&context, node, &entry.matches, parent, top.map(|top| &**top)).0)
+    }
+
+    /// How selected text in an element looks if the page says so: the color
+    /// behind it and its own.
+    pub fn selection(&self, node: NodeId, units: FontUnits) -> Option<[Color; 2]> {
+        let (engine, viewport) = (self.engine.as_ref()?, self.viewport?);
+        let entry = self.map.entry(node)?;
+        let top = self.top.and_then(|top| self.map.get(&top));
+        let how = (viewport, &self.substitutions, units);
+        engine.selection(&entry.matches, &entry.style, top.map(|top| &**top), how)
     }
 
     /// Sets what animates an element. The next update takes that in.

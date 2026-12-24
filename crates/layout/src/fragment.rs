@@ -46,6 +46,13 @@ pub struct TextLine {
     pub skips_ink: bool,
 }
 
+/// Where text starts in a node of the document, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Origin {
+    pub node: NodeId,
+    pub at: u32,
+}
+
 #[derive(Clone, Debug)]
 pub enum FragmentContent {
     Box,
@@ -63,6 +70,8 @@ pub enum FragmentContent {
         lines: Option<Rc<TextLines>>,
         /// Whether it runs from right to left.
         rtl: bool,
+        /// Missing for text that is not in the document.
+        origin: Option<Origin>,
     },
     /// Part of a table that is only seen in these places, those of its cells.
     Track(Rc<[Rect]>),

@@ -842,6 +842,7 @@ impl ComputedStyle {
             "visibility" if table.collapsed => word("collapse"),
             "visibility" => on(self.visible, "visible", "hidden"),
             "pointer-events" => word(self.pointer_events.name()),
+            "user-select" | "-webkit-user-select" => word(self.user_select.name()),
             "color-scheme" => self.color_scheme.text().to_owned(),
             "marker" => {
                 let [start, middle, end] = SvgProperty::MARKERS.map(|marker| self.svg_text(marker));
@@ -1098,8 +1099,8 @@ impl ComputedStyle {
             match name {
                 "perspective" | "resize" | "contain" | "grid-template-areas" | "float-reference" => "none",
                 "mix-blend-mode" => "normal",
-                "user-select" | "will-change" | "scroll-behavior" | "touch-action" | "caret-color"
-                | "accent-color" | "columns" | "column-count" | "column-width" => "auto",
+                "will-change" | "scroll-behavior" | "touch-action" | "caret-color" | "accent-color"
+                | "columns" | "column-count" | "column-width" => "auto",
                 "content" => "normal",
                 _ => return None,
             }

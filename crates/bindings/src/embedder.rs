@@ -1,5 +1,6 @@
 //! What the engine around the document provides.
 
+use crate::dom::range::{LiveRange, Point};
 use crate::html::choices::ChoiceRequest;
 use crate::html::clipboard::Tell;
 use crate::html::files::FileRequest;
@@ -30,6 +31,31 @@ pub struct Rect {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+/// A place in the text at a point: the nearest one between two letters, and the
+/// start of the letter there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextPlace {
+    pub nearest: Point,
+    pub under: Point,
+}
+
+/// What one selects with a double or triple click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextUnit {
+    Word,
+    Paragraph,
+}
+
+/// How far the end of a selection moves with a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextStep {
+    Letter,
+    Word,
+    Line,
+    LineEnd,
+    Document,
 }
 
 /// Values that a script stored with a history entry.
@@ -465,6 +491,36 @@ pub trait Embedder {
     fn text_boxes(&self, node: NodeId, _part: std::ops::Range<u32>) -> Vec<Rect> {
         self.boxes(node)
     }
+
+    /// The place in the text of this document that is nearest to a point.
+    fn text_at(&self, _x: f64, _y: f64) -> Option<TextPlace> {
+        None
+    }
+
+    /// Whether the user can select text in an element.
+    fn can_select(&self, _node: NodeId) -> bool {
+        true
+    }
+
+    /// Where the word or paragraph around a place starts and ends.
+    fn text_unit(&self, _at: Point, _unit: TextUnit) -> Option<(Point, Point)> {
+        None
+    }
+
+    fn text_step(&self, _from: Point, _step: TextStep, _forward: bool) -> Option<Point> {
+        None
+    }
+
+    /// The text between two places as it looks.
+    fn selected_text(&self, _start: Point, _end: Point) -> Option<String> {
+        None
+    }
+
+    /// Shows what is selected from now on, wherever the range goes.
+    fn set_selection(&self, _range: Option<Rc<LiveRange>>) {}
+
+    /// Scrolls until a place in the text is seen.
+    fn reveal_text(&self, _at: Point) {}
 
     /// The widths of an element's borders: top, right, bottom and left.
     fn borders(&self, node: NodeId) -> [f64; 4];

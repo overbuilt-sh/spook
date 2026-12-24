@@ -1,0 +1,864 @@
+//! Text that the user selects in a page: which text is at a point, what is
+//! drawn behind it, and what it is when it is copied. The selection itself is
+//! that of the document, which scripts see as well.
+
+use crate::geometry::{Around, invert};
+use crate::laid::{Laid, around};
+use crate::scroll::{Link, Tree};
+use crate::view::View;
+use spook_bindings::{Point, Rect, TextPlace, TextStep, TextUnit};
+use spook_css::{Color, ComputedStyle, Display, Float, LineHeight, UserSelect, Viewport, WritingMode};
+use spook_dom::{Document, NodeId};
+use spook_layout::{Fragment, FragmentContent, Origin};
+use spook_text::{Fonts, TextShaper};
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+use unicode_segmentation::UnicodeSegmentation;
+
+/// Behind selected text, unless the page wants something else.
+pub const SELECTION: Color = Color { r: 76, g: 159, b: 254, a: 110 };
+
+/// Words are looked for in this much text around a place.
+const NEAR: usize = 1000;
+
+/// Part of a text that is selected, along its line.
+#[derive(Clone, Copy, Debug)]
+pub struct Mark {
+    pub from: f32,
+    pub to: f32,
+    /// How far it goes beyond the letters above and below, to fill the line.
+    pub beyond: f32,
+    pub background: Color,
+    /// The color of the text, if it is another one.
+    pub ink: Option<Color>,
+}
+
+/// What is selected in a layout, by the address of the text.
+#[derive(Debug, Default)]
+pub struct Selected(HashMap<*const Fragment, Mark>);
+
+impl Selected {
+    pub fn mark(&self, fragment: &Fragment) -> Option<Mark> {
+        self.0.get(&std::ptr::from_ref(fragment)).copied()
+    }
+}
+
+/// A piece of the text of a document in a line.
+struct Run {
+    address: *const Fragment,
+    element: Option<NodeId>,
+    origin: Origin,
+    text: Rc<str>,
+    rtl: bool,
+    style: Rc<ComputedStyle>,
+    size: [f32; 2],
+    around: Around,
+    link: Link,
+}
+
+/// All text of a document that shows, in the order of the boxes.
+#[derive(Default)]
+pub struct Texts {
+    runs: Vec<Run>,
+    /// Which runs are in the box of an element.
+    spans: HashMap<NodeId, Range<usize>>,
+    of_node: HashMap<NodeId, Vec<usize>>,
+    /// The nodes with text.
+    order: Vec<NodeId>,
+}
+
+impl Run {
+    fn is_selectable(&self) -> bool {
+        self.style.user_select != UserSelect::None
+    }
+
+    /// How long and how high it is, seen along its line.
+    fn sides(&self) -> [f32; 2] {
+        let [width, height] = self.size;
+        if self.style.writing.is_vertical() { [height, width] } else { [width, height] }
+    }
+
+    /// A point of the window as seen from the start of its line. `moved` is
+    /// how far it is from its place in the layout.
+    fn local(&self, [x, y]: [f32; 2], moved: [f32; 2]) -> Option<[f32; 2]> {
+        let [a, b, c, d, e, f] = invert(self.around.matrix())?;
+        let (x, y) = (x - moved[0], y - moved[1]);
+        let (x, y) = (a * x + c * y + e, b * x + d * y + f);
+        Some(match self.style.writing {
+            WritingMode::HorizontalTb => [x, y],
+            WritingMode::SidewaysLr => [self.size[1] - y, x],
+            _ => [y, self.size[0] - x],
+        })
+    }
+
+    /// Where a part of its line is on the page.
+    fn rect(&self, part: [f32; 2]) -> Rect {
+        self.around.part(self.size, self.style.writing, part)
+    }
+
+    /// How far the text goes until a byte of it, in the direction it runs.
+    fn until(&self, fonts: &Fonts, at: usize) -> f32 {
+        match at {
+            0 => 0.0,
+            at if at >= self.text.len() => self.sides()[0],
+            at => fonts.shape_in(&self.style.font(), &self.text[..at], Some(self.rtl)).width,
+        }
+    }
+
+    /// Where a part of it starts and ends along the line.
+    fn extent(&self, fonts: &Fonts, part: Range<usize>) -> [f32; 2] {
+        let (from, to) = (self.until(fonts, part.start), self.until(fonts, part.end));
+        let length = self.sides()[0];
+        if self.rtl { [length - to, length - from] } else { [from, to] }
+    }
+
+    /// The end of a letter that is nearest to a place on the line, and the
+    /// start of the letter there.
+    fn letter_at(&self, fonts: &Fonts, along: f32) -> [usize; 2] {
+        let along = if self.rtl { self.sides()[0] - along } else { along };
+        let mut ends: Vec<usize> = self.text.grapheme_indices(true).map(|(at, _)| at).collect();
+        let last = ends.last().copied().unwrap_or(0);
+        ends.push(self.text.len());
+        let next = ends.partition_point(|at| self.until(fonts, *at) <= along).min(ends.len() - 1);
+        let before = ends[next.saturating_sub(1)];
+        let is_nearer = |at: usize| (self.until(fonts, at) - along).abs();
+        let nearest = if is_nearer(ends[next]) < is_nearer(before) { ends[next] } else { before };
+        [nearest, before.min(last)]
+    }
+
+    /// The part of its node that it shows, without what is left out after it.
+    fn source<'a>(&self, document: &'a Document) -> &'a str {
+        let text = document.text(self.origin.node).unwrap_or("");
+        text.get(self.origin.at as usize..).unwrap_or("")
+    }
+}
+
+/// Which byte of `source` each letter of a text comes from, and where the text
+/// ends there. Layout leaves out spaces, and may change letters.
+fn sources(text: &str, source: &str) -> Vec<(usize, usize)> {
+    let mut places = Vec::with_capacity(text.len() + 1);
+    let mut rest = source.char_indices().peekable();
+    let mut covered = 0;
+    let here = |rest: &mut std::iter::Peekable<std::str::CharIndices>| {
+        rest.peek().map_or(source.len(), |(at, _)| *at)
+    };
+    for (at, c) in text.char_indices() {
+        if at < covered {
+            continue;
+        }
+        let is_same = |s: char| s == c || (s.is_whitespace() && c.is_whitespace());
+        while rest.next_if(|(_, s)| !is_same(*s) && (s.is_ascii_whitespace() || *s == '\u{ad}')).is_some() {}
+        places.push((at, here(&mut rest)));
+        // A hyphen at the end of a line is not in the source.
+        let is_added = matches!(c, '\u{2010}' | '-');
+        let Some((_, s)) = rest.next_if(|(_, s)| !is_added || *s == c) else { continue };
+        if s != c && !s.is_ascii() {
+            // Some letters become two.
+            let upper: String = s.to_uppercase().collect();
+            let is_longer = upper.chars().count() > 1 && text[at..].starts_with(&upper);
+            covered = if is_longer { at + upper.len() } else { 0 };
+        }
+    }
+    places.push((text.len(), here(&mut rest)));
+    places
+}
+
+/// How many UTF-16 units come before a byte.
+fn units(text: &str, at: usize) -> u32 {
+    let before = text.get(..at).unwrap_or(text);
+    if before.is_ascii() { before.len() as u32 } else { before.encode_utf16().count() as u32 }
+}
+
+/// The byte that a UTF-16 unit is in.
+fn byte(text: &str, offset: u32) -> usize {
+    if text.is_ascii() {
+        return (offset as usize).min(text.len());
+    }
+    let mut left = offset as usize;
+    let is_it = |(_, c): &(usize, char)| {
+        let is_there = left < c.len_utf16();
+        left = left.saturating_sub(c.len_utf16());
+        is_there
+    };
+    text.char_indices().find(is_it).map_or(text.len(), |(at, _)| at)
+}
+
+impl Texts {
+    pub fn of(root: &Fragment, movers: &Tree) -> Self {
+        let mut texts = Self::default();
+        texts.walk(root, movers, Around::default(), &|_| true);
+        texts
+    }
+
+    fn walk(
+        &mut self,
+        fragment: &Fragment,
+        movers: &Tree,
+        mut around: Around,
+        leads: &dyn Fn(&Fragment) -> bool,
+    ) {
+        let link = around.enter(movers, fragment);
+        let first = self.runs.len();
+        if let FragmentContent::Text { text, rtl, origin, .. } = &fragment.content {
+            let Some(origin) = origin.filter(|_| fragment.style.visible) else { return };
+            let known = self.of_node.entry(origin.node).or_insert_with(|| {
+                self.order.push(origin.node);
+                Vec::new()
+            });
+            known.push(first);
+            self.runs.push(Run {
+                address: fragment,
+                element: fragment.node,
+                origin,
+                text: text.clone(),
+                rtl: *rtl,
+                style: fragment.style.clone(),
+                size: [fragment.rect.width, fragment.rect.height],
+                around,
+                link,
+            });
+            return;
+        }
+        around.go_inside(movers, fragment, link);
+        for child in fragment.children.iter().filter(|child| leads(child)) {
+            self.walk(child, movers, around, leads);
+        }
+        if let Some(node) = fragment.node.filter(|_| self.runs.len() > first) {
+            let own = first..self.runs.len();
+            let span = self.spans.entry(node).or_insert_with(|| own.clone());
+            *span = span.start.min(own.start)..span.end.max(own.end);
+        }
+    }
+
+    /// The run in some of them that is nearest to a point, and how far along
+    /// its line that is. The line counts first.
+    fn nearest(
+        &self,
+        range: Range<usize>,
+        point: [f32; 2],
+        moved: &dyn Fn(&Run) -> [f32; 2],
+    ) -> Option<(&Run, f32)> {
+        let beyond = |at: f32, end: f32| (-at).max(at - end).max(0.0);
+        let mut line: Option<(&Run, [f32; 2])> = None;
+        let runs = || self.runs[range.clone()].iter().filter(|run| run.is_selectable());
+        for run in runs() {
+            let Some([along, across]) = run.local(point, moved(run)) else { continue };
+            let [length, height] = run.sides();
+            let far = beyond(across, height);
+            if far == 0.0 && beyond(along, length) == 0.0 && length > 0.0 {
+                return Some((run, along));
+            }
+            let key = [far, (across - height / 2.0).abs()];
+            if line.is_none_or(|(_, best)| key < best) {
+                line = Some((run, key));
+            }
+        }
+        let (line, _) = line?;
+        let axis = usize::from(!line.style.writing.is_vertical());
+        let span = |run: &Run| {
+            let rect = run.rect([0.0, run.sides()[0]]);
+            let start = [rect.x, rect.y][axis] as f32 + moved(run)[axis];
+            [start, start + [rect.width, rect.height][axis] as f32]
+        };
+        let [top, bottom] = span(line);
+        let is_beside = |run: &Run| {
+            let [start, end] = span(run);
+            end.min(bottom) - start.max(top) >= (bottom - top).min(end - start) / 2.0
+        };
+        let mut found: Option<(&Run, f32, f32)> = None;
+        for run in runs().filter(|run| is_beside(run)) {
+            let Some([along, _]) = run.local(point, moved(run)) else { continue };
+            let far = beyond(along, run.sides()[0]);
+            if found.is_none_or(|(.., best)| far < best) {
+                found = Some((run, along, far));
+            }
+        }
+        found.map(|(run, along, _)| (run, along))
+    }
+
+    /// The run that shows a place in a text, and the byte of it.
+    fn run_of(&self, document: &Document, (node, offset): Point) -> Option<(usize, usize)> {
+        let at = byte(document.text(node)?, offset);
+        let runs = self.of_node.get(&node)?;
+        // They can be out of order where text runs both ways.
+        let before = runs.iter().copied().filter(|run| self.runs[*run].origin.at as usize <= at);
+        let index = before.max_by_key(|run| self.runs[*run].origin.at).or(runs.first().copied())?;
+        let run = &self.runs[index];
+        let places = sources(&run.text, run.source(document));
+        let at = at.saturating_sub(run.origin.at as usize);
+        let place = places.iter().find(|(_, source)| *source >= at).or(places.last())?;
+        Some((index, place.0))
+    }
+}
+
+/// What one comes across on the way from one place in a document to another.
+enum Visit {
+    Enter(NodeId),
+    Leave(NodeId),
+    /// Text, and which part of it, in bytes.
+    Text(NodeId, Range<usize>),
+}
+
+/// Goes through everything between two places, in the order of the tree.
+/// Shadow trees come before what else is in their hosts.
+fn visit(document: &Document, start: Point, end: Point, visitor: &mut dyn FnMut(Visit)) {
+    let after = |(node, offset): Point| {
+        document.children(node).nth(offset as usize).or_else(|| document.next_outside(node))
+    };
+    let length = |node: NodeId| document.text(node).map(str::len);
+    let place = |(node, offset): Point| document.text(node).map(|text| byte(text, offset));
+    let first = if length(start.0).is_some() { Some(start.0) } else { after(start) };
+    // The end of a text is in it, and that of anything else is after it.
+    let (last, stop) = if length(end.0).is_some() { (Some(end.0), None) } else { (None, after(end)) };
+    let Some(mut node) = first else { return };
+    if Some(node) == stop || compare(document, start, end) != Ordering::Less {
+        return;
+    }
+    loop {
+        match length(node) {
+            Some(length) => {
+                let from = place(start).filter(|_| node == start.0).unwrap_or(0);
+                let to = place(end).filter(|_| node == end.0).unwrap_or(length);
+                visitor(Visit::Text(node, from..to.max(from)));
+            }
+            None => visitor(Visit::Enter(node)),
+        }
+        if last == Some(node) {
+            return;
+        }
+        if let Some(root) = document.shadow_root(node) {
+            let count = document.children(root).count() as u32;
+            visit(document, (root, 0), (root, count), visitor);
+        }
+        let next = document.first_child(node).or_else(|| {
+            loop {
+                if length(node).is_none() {
+                    visitor(Visit::Leave(node));
+                }
+                match document.next_sibling(node) {
+                    Some(next) => return Some(next),
+                    None => node = document.parent(node)?,
+                }
+            }
+        });
+        match next.filter(|next| Some(*next) != stop) {
+            Some(next) => node = next,
+            None => return,
+        }
+    }
+}
+
+fn compare(document: &Document, a: Point, b: Point) -> Ordering {
+    spook_bindings::compare_points(document, a, b)
+}
+
+/// Whether an element is part of the lines around it, or nothing by itself.
+fn is_in_line(style: &ComputedStyle) -> bool {
+    matches!(style.display, Display::Inline | Display::Contents) && !style.is_item && is_in_flow(style)
+}
+
+fn is_in_flow(style: &ComputedStyle) -> bool {
+    style.float == Float::None && !style.position.leaves_flow()
+}
+
+/// Text that belongs together, between two blocks or line breaks.
+#[derive(Default)]
+struct Paragraph {
+    text: String,
+    /// The nodes that it is from, and where each starts in it.
+    pieces: Vec<(NodeId, usize)>,
+}
+
+impl Paragraph {
+    /// That around a text.
+    fn around(document: &Document, view: &View, texts: &Texts, node: NodeId) -> Self {
+        let styles = view.styles.borrow();
+        let style = |node: NodeId| styles.map().get(&node);
+        let mut chain = document.flat_ancestors(node).skip(1);
+        let block = chain.find(|node| style(*node).is_none_or(|style| !is_in_line(style)));
+        let mut own = Self::default();
+        let mut is_found = false;
+        let mut work: Vec<NodeId> = Vec::new();
+        let push = |work: &mut Vec<NodeId>, node: NodeId| {
+            let children: Vec<NodeId> = document.flat_children(node).collect();
+            work.extend(children.into_iter().rev());
+        };
+        push(&mut work, block.unwrap_or(node));
+        while let Some(next) = work.pop() {
+            let ends = match (document.text(next), style(next)) {
+                (Some(text), _) => {
+                    if texts.of_node.contains_key(&next) {
+                        is_found |= next == node;
+                        own.pieces.push((next, own.text.len()));
+                        own.text.push_str(text);
+                    }
+                    false
+                }
+                _ if document.element(next).is_some_and(|e| e.is_html("br")) => true,
+                (_, Some(style)) if is_in_line(style) => {
+                    push(&mut work, next);
+                    false
+                }
+                (_, Some(style)) => is_in_flow(style) && style.display != Display::None,
+                _ => false,
+            };
+            if ends {
+                if is_found {
+                    break;
+                }
+                own = Self::default();
+            }
+        }
+        if !is_found {
+            own = Self::default();
+            own.pieces.push((node, 0));
+            own.text.push_str(document.text(node).unwrap_or(""));
+        }
+        own
+    }
+
+    fn place(&self, document: &Document, (node, offset): Point) -> Option<usize> {
+        let (_, start) = self.pieces.iter().find(|(piece, _)| *piece == node)?;
+        Some(start + byte(document.text(node)?, offset))
+    }
+
+    /// Between two nodes, the end of something is in the first.
+    fn point(&self, document: &Document, at: usize, is_end: bool) -> Option<Point> {
+        let before = |start: usize| if is_end { start < at } else { start <= at };
+        let index = self.pieces.partition_point(|(_, start)| before(*start)).saturating_sub(1);
+        let (node, start) = *self.pieces.get(index)?;
+        Some((node, units(document.text(node)?, at - start)))
+    }
+
+    /// Where words and what is between them start and end, near a place.
+    fn words(&self, at: usize) -> impl DoubleEndedIterator<Item = Range<usize>> + '_ {
+        let cut = |mut at: usize| {
+            while !self.text.is_char_boundary(at) {
+                at -= 1;
+            }
+            at
+        };
+        let (from, to) = (cut(at.saturating_sub(NEAR)), cut((at + NEAR).min(self.text.len())));
+        let words = self.text[from..to].split_word_bound_indices();
+        words.map(move |(start, word)| from + start..from + start + word.len())
+    }
+}
+
+impl View {
+    /// How the text of a run moved since layout.
+    fn moved(&self, laid: &Laid, link: Link) -> [f32; 2] {
+        laid.movers.on_window(link, self.scroll.get())
+    }
+
+    /// Whether the user can select text in an element.
+    pub fn allows_selecting(&self, node: NodeId) -> bool {
+        self.style_of(node).is_none_or(|style| style.user_select != UserSelect::None)
+    }
+
+    /// The place in the text that is nearest to a point, in the innermost box
+    /// there with any text.
+    pub fn text_place(&self, x: f32, y: f32) -> Option<TextPlace> {
+        let Viewport { width, height, .. } = self.current_viewport();
+        let (x, y) = (x.clamp(0.0, (width - 1.0).max(0.0)), y.clamp(0.0, (height - 1.0).max(0.0)));
+        let hit = self.hit(x, y);
+        let laid = self.laid();
+        let texts = laid.texts();
+        let document = &*self.document.borrow();
+        let around = hit.into_iter().flat_map(|node| document.flat_ancestors(node));
+        let spans = around.filter_map(|node| texts.spans.get(&node).cloned());
+        let moved = |run: &Run| self.moved(&laid, run.link);
+        let all = std::iter::once(0..texts.runs.len());
+        let (run, along) = spans.chain(all).find_map(|span| texts.nearest(span, [x, y], &moved))?;
+        let source = document.text(run.origin.node)?;
+        let places = sources(&run.text, run.source(document));
+        let [nearest, under] = run.letter_at(&self.fonts, along).map(|at| {
+            let place = places.iter().find(|(shown, _)| *shown >= at).or(places.last());
+            let at = run.origin.at as usize + place.map_or(0, |(_, source)| *source);
+            (run.origin.node, units(source, at))
+        });
+        Some(TextPlace { nearest, under })
+    }
+
+    /// Whether a point is over text of an element that the user can select.
+    pub fn is_over_text(&self, node: NodeId, point: [f32; 2]) -> bool {
+        let laid = self.laid();
+        let document = self.document.borrow();
+        let Some(root) = &laid.tree.root else { return false };
+        let ancestors = around(&document, node);
+        let mut texts = Texts::default();
+        let leads = |fragment: &Fragment| fragment.node.is_none_or(|node| ancestors.contains(&node));
+        texts.walk(root, &laid.movers, Around::default(), &leads);
+        texts.runs.iter().filter(|run| run.element == Some(node) && run.is_selectable()).any(|run| {
+            run.local(point, self.moved(&laid, run.link)).is_some_and(|[along, across]| {
+                let [length, height] = run.sides();
+                (0.0..length).contains(&along) && (0.0..height).contains(&across)
+            })
+        })
+    }
+
+    /// The word or paragraph that a place is in.
+    pub fn unit_around(&self, at: Point, unit: TextUnit) -> Option<(Point, Point)> {
+        let laid = self.laid();
+        let document = &*self.document.borrow();
+        let paragraph = Paragraph::around(document, self, laid.texts(), at.0);
+        let place = paragraph.place(document, at)?;
+        let range = match unit {
+            TextUnit::Word => paragraph
+                .words(place)
+                .find(|word| word.end > place)
+                .unwrap_or_else(|| paragraph.words(place).next_back().unwrap_or(place..place)),
+            TextUnit::Paragraph => {
+                let text = &paragraph.text;
+                let styles = self.styles.borrow();
+                let parent = document.flat_parent(at.0).and_then(|parent| styles.map().get(&parent));
+                match parent.is_some_and(|style| style.white_space.preserves_newlines()) {
+                    true => {
+                        let start = text[..place].rfind('\n').map_or(0, |at| at + 1);
+                        start..text[place..].find('\n').map_or(text.len(), |at| place + at)
+                    }
+                    false => {
+                        let start = text.len() - text.trim_ascii_start().len();
+                        start..text.trim_ascii_end().len().max(start)
+                    }
+                }
+            }
+        };
+        let end = paragraph.point(document, range.end, true)?;
+        Some((paragraph.point(document, range.start, false)?, end))
+    }
+
+    /// Where a place in the text goes with a key.
+    pub fn step_from(&self, from: Point, step: TextStep, forward: bool) -> Option<Point> {
+        let laid = self.laid();
+        let texts = laid.texts();
+        let document = &*self.document.borrow();
+        // Those next to nodes that are not text start from the text there.
+        let from = match document.text(from.0) {
+            Some(_) => from,
+            None => {
+                let next = document.children(from.0).nth(from.1 as usize);
+                let next = next.or_else(|| document.next_outside(from.0));
+                let mut after = std::iter::successors(next, |node| document.next_in_tree(*node));
+                (after.find(|node| texts.of_node.contains_key(node))?, 0)
+            }
+        };
+        let edge = |node: NodeId, is_end: bool| {
+            let runs = texts.of_node.get(&node)?.iter().map(|run| &texts.runs[*run]);
+            let source = document.text(node)?;
+            let run = match is_end {
+                true => runs.max_by_key(|run| run.origin.at),
+                false => runs.min_by_key(|run| run.origin.at),
+            }?;
+            let end = sources(&run.text, run.source(document)).last().map_or(0, |(_, source)| *source);
+            Some((node, units(source, run.origin.at as usize + if is_end { end } else { 0 })))
+        };
+        match step {
+            TextStep::Letter | TextStep::Word => {
+                let paragraph = Paragraph::around(document, self, texts, from.0);
+                let at = paragraph.place(document, from)?;
+                let styles = self.styles.borrow();
+                let parent = document.flat_parent(from.0).and_then(|parent| styles.map().get(&parent));
+                let collapses = parent.is_none_or(|style| style.white_space.collapses_spaces());
+                if let Some(to) = paragraph.step(at, step == TextStep::Word, forward, collapses) {
+                    return paragraph.point(document, to, forward);
+                }
+                let is_own = |node: &NodeId| paragraph.pieces.iter().any(|(own, _)| own == node);
+                let last = texts.order.iter().rposition(is_own)?;
+                let first = texts.order.iter().position(is_own)?;
+                let next = if forward { last.checked_add(1) } else { first.checked_sub(1) };
+                edge(*texts.order.get(next?)?, !forward)
+            }
+            TextStep::Line => {
+                let (index, at) = texts.run_of(document, from)?;
+                let run = &texts.runs[index];
+                let is_vertical = run.style.writing.is_vertical();
+                let area = |run: &Run, part: [f32; 2]| {
+                    let rect = run.rect(part);
+                    let [x, y] = self.moved(&laid, run.link).map(f64::from);
+                    [rect.x + x, rect.y + y, rect.width, rect.height].map(|side| side as f32)
+                };
+                let along = run.extent(&self.fonts, at..at)[0];
+                let caret = area(run, [along, along]);
+                let (axis, size) = if is_vertical { (0, 2) } else { (1, 3) };
+                let forward = forward != matches!(run.style.writing, WritingMode::VerticalRl);
+                let middle = |[x, y, width, height]: [f32; 4]| [x + width / 2.0, y + height / 2.0];
+                let own = middle(caret)[axis];
+                // The nearest line that way, in the same box if there is one.
+                let distance = |other: &Run| {
+                    let by = middle(area(other, [0.0, other.sides()[0]]))[axis] - own;
+                    let by = if forward { by } else { -by };
+                    (by > caret[size] / 2.0 && other.is_selectable()).then_some(by)
+                };
+                let spans = document.flat_ancestors(from.0).filter_map(|node| texts.spans.get(&node));
+                let moved = |run: &Run| self.moved(&laid, run.link);
+                let found = spans.cloned().find_map(|span| {
+                    let ways = texts.runs[span.clone()].iter().filter_map(distance);
+                    let by = ways.min_by(f32::total_cmp)?;
+                    let mut point = middle(caret);
+                    point[axis] += if forward { by } else { -by };
+                    texts.nearest(span, point, &moved)
+                });
+                let Some((run, along)) = found else {
+                    // From the first or last line to its end.
+                    let last = if forward { texts.order.last() } else { texts.order.first() };
+                    return edge(*last?, forward);
+                };
+                let [nearest, _] = run.letter_at(&self.fonts, along);
+                let places = sources(&run.text, run.source(document));
+                let place = places.iter().find(|(shown, _)| *shown >= nearest).or(places.last())?;
+                let source = document.text(run.origin.node)?;
+                Some((run.origin.node, units(source, run.origin.at as usize + place.1)))
+            }
+            TextStep::LineEnd => {
+                let (index, _) = texts.run_of(document, from)?;
+                let paragraph = Paragraph::around(document, self, texts, from.0);
+                let area = |run: &Run| run.rect([0.0, run.sides()[0]]);
+                let axis = |rect: Rect| match texts.runs[index].style.writing.is_vertical() {
+                    true => [rect.x, rect.x + rect.width],
+                    false => [rect.y, rect.y + rect.height],
+                };
+                let [top, bottom] = axis(area(&texts.runs[index]));
+                let is_beside = |run: &&Run| {
+                    let [start, end] = axis(area(run));
+                    end.min(bottom) - start.max(top) >= (bottom - top).min(end - start) / 2.0
+                };
+                let own = paragraph.pieces.iter().filter_map(|(node, start)| {
+                    let runs = texts.of_node.get(node)?.iter().map(|run| &texts.runs[*run]);
+                    Some(runs.map(move |run| (*start + run.origin.at as usize, run)))
+                });
+                let line = own.flatten().filter(|(_, run)| is_beside(run));
+                let end = |(_, run): &(usize, &Run)| run.origin.at;
+                let (_, run) = match forward {
+                    true => line.max_by_key(|run| (run.0, end(run))),
+                    false => line.min_by_key(|run| (run.0, end(run))),
+                }?;
+                let places = sources(&run.text, run.source(document));
+                let by = if forward { places.last()?.1 } else { places.first()?.1 };
+                let source = document.text(run.origin.node)?;
+                Some((run.origin.node, units(source, run.origin.at as usize + by)))
+            }
+            TextStep::Document => {
+                edge(*if forward { texts.order.last() } else { texts.order.first() }?, forward)
+            }
+        }
+    }
+
+    /// Where a place in the text is in the window, and what moves it.
+    pub fn text_rect(&self, laid: &Laid, at: Point) -> Option<(Rect, Link)> {
+        let texts = laid.texts();
+        let (index, at) = texts.run_of(&self.document.borrow(), at)?;
+        let run = &texts.runs[index];
+        let along = run.extent(&self.fonts, at..at)[0];
+        let ([x, y], rect) = (self.moved(laid, run.link).map(f64::from), run.rect([along, along]));
+        Some((Rect { x: rect.x + x, y: rect.y + y, ..rect }, run.link))
+    }
+
+    /// What of the text is selected, and how that looks.
+    pub fn selected(&self, laid: &Laid, (start, end): (Point, Point)) -> Selected {
+        let mut selected = Selected::default();
+        if start == end {
+            return selected;
+        }
+        let texts = laid.texts();
+        let document = &*self.document.borrow();
+        let styles = self.styles.borrow();
+        let mut colors: HashMap<Option<NodeId>, (Color, Option<Color>)> = HashMap::new();
+        visit(document, start, end, &mut |visit| {
+            let Visit::Text(node, part) = visit else { return };
+            let runs = texts.of_node.get(&node).map_or(&[][..], Vec::as_slice);
+            let length = document.text(node).map_or(0, str::len);
+            for run in runs.iter().map(|run| &texts.runs[*run]).filter(|run| run.is_selectable()) {
+                let first = run.origin.at as usize;
+                if run.text.is_empty() || part.end <= first {
+                    continue;
+                }
+                let mut shown = 0..run.text.len();
+                if part != (0..length) {
+                    let places = sources(&run.text, run.source(document));
+                    let at = |place: usize| {
+                        let found = places.iter().find(|(_, source)| first + *source >= place);
+                        found.map_or(run.text.len(), |(shown, _)| *shown)
+                    };
+                    shown = at(part.start)..at(part.end);
+                }
+                if shown.is_empty() {
+                    continue;
+                }
+                let (background, ink) = *colors.entry(run.element).or_insert_with(|| {
+                    let units = |font: &_, unit| self.fonts.unit(font, unit);
+                    let own = run.element.and_then(|node| styles.selection(node, &units));
+                    own.map_or((SELECTION, None), |[behind, ink]| (behind, Some(ink)))
+                });
+                let ink = ink.filter(|ink| *ink != run.style.color);
+                let [from, to] = run.extent(&self.fonts, shown);
+                let line = match run.style.line_height {
+                    LineHeight::Normal => 0.0,
+                    LineHeight::Number(n) => n * run.style.font_size,
+                    LineHeight::Px(px) => px,
+                };
+                // Not so far that it looks as if other lines were selected.
+                let height = run.sides()[1];
+                let beyond = ((line - height) / 2.0).clamp(0.0, height / 2.0);
+                selected.0.insert(run.address, Mark { from, to, beyond, background, ink });
+            }
+        });
+        selected
+    }
+
+    /// The text between two places as it looks: with a line for each block, and
+    /// without what the page does not show or keeps from being selected.
+    pub fn text_between(&self, start: Point, end: Point) -> String {
+        let laid = self.laid();
+        let texts = laid.texts();
+        let document = &*self.document.borrow();
+        let styles = self.styles.borrow();
+        let mut out = String::new();
+        // Line breaks that are only needed if text follows.
+        let mut breaks = 0;
+        let mut ends_inside = false;
+        let around = |node: NodeId| {
+            let style = styles.map().get(&node)?;
+            let is_paragraph = document.element(node).is_some_and(|e| e.is_html("p"));
+            Some(match style.display {
+                Display::None | Display::Contents | Display::Inline => 0,
+                Display::InlineBlock | Display::InlineFlex | Display::InlineGrid => 0,
+                Display::InlineTable | Display::InlineMath | Display::Cell => 0,
+                _ if is_paragraph => 2,
+                _ => 1,
+            })
+        };
+        visit(document, start, end, &mut |visit| match visit {
+            Visit::Text(node, part) => {
+                let Some(runs) = texts.of_node.get(&node) else { return };
+                let run = &texts.runs[runs[0]];
+                let whole = document.text(node).unwrap_or("");
+                let (before, rest) = whole.split_at(part.start);
+                let (text, rest) = rest.split_at(part.end - part.start);
+                // Spaces in the middle of text are seen.
+                let starts_inside = before.ends_with(|c: char| !c.is_ascii_whitespace());
+                ends_inside = rest.contains(|c: char| !c.is_ascii_whitespace());
+                if !run.is_selectable() || text.is_empty() {
+                    return;
+                }
+                let space = run.style.white_space;
+                let mut words = String::with_capacity(text.len());
+                for c in text.chars().filter(|c| *c != '\u{ad}') {
+                    let is_space = c.is_ascii_whitespace() && space.collapses_spaces();
+                    if !is_space || (c == '\n' && space.preserves_newlines()) {
+                        words.push(c);
+                        continue;
+                    }
+                    let is_first = words.is_empty()
+                        && !starts_inside
+                        && (breaks > 0 || out.is_empty() || out.ends_with([' ', '\n', '\t']));
+                    if !is_first && !words.ends_with([' ', '\n']) {
+                        words.push(' ');
+                    }
+                }
+                if words.is_empty() {
+                    return;
+                }
+                if breaks > 0 {
+                    out.truncate(out.trim_end_matches(' ').len());
+                    if !out.is_empty() {
+                        out.extend(std::iter::repeat_n('\n', breaks));
+                    }
+                    breaks = 0;
+                }
+                out.push_str(&words);
+            }
+            Visit::Enter(node) => {
+                if document.element(node).is_some_and(|e| e.is_html("br")) && around(node).is_some() {
+                    if !out.is_empty() {
+                        out.extend(std::iter::repeat_n('\n', breaks));
+                    }
+                    breaks = 0;
+                    out.push('\n');
+                    return;
+                }
+                let is_cell = styles.map().get(&node).is_some_and(|s| s.display == Display::Cell);
+                if is_cell && breaks == 0 && !out.is_empty() && !out.ends_with(['\n', '\t']) {
+                    out.push('\t');
+                }
+                breaks = breaks.max(around(node).unwrap_or(0));
+            }
+            Visit::Leave(node) => breaks = breaks.max(around(node).unwrap_or(0)),
+        });
+        if !ends_inside {
+            out.truncate(out.trim_end_matches(' ').len());
+        }
+        out
+    }
+}
+
+impl Paragraph {
+    /// Where the next letter or word that way ends. `None` if that is beyond
+    /// this paragraph.
+    fn step(&self, at: usize, word: bool, forward: bool, collapses: bool) -> Option<usize> {
+        let is_word = |range: &Range<usize>| self.text[range.clone()].contains(char::is_alphanumeric);
+        let is_space = |c: char| c.is_ascii_whitespace() && collapses;
+        let (before, after) = self.text.split_at(at);
+        if (forward && after.trim_start_matches(is_space).is_empty())
+            || (!forward && before.trim_end_matches(is_space).is_empty())
+        {
+            return None;
+        }
+        match (word, forward) {
+            (true, true) => {
+                let next = self.words(at).find(|word| word.end > at && is_word(word));
+                Some(next.map_or(self.text.len(), |word| word.end))
+            }
+            (true, false) => {
+                let next = self.words(at).rev().find(|word| word.start < at && is_word(word));
+                Some(next.map_or(0, |word| word.start))
+            }
+            (false, true) => {
+                let spaces = after.len() - after.trim_start_matches(is_space).len();
+                let letter = after.graphemes(true).next().map_or(0, str::len);
+                Some(at + if spaces > 0 { spaces } else { letter })
+            }
+            (false, false) => {
+                let spaces = before.len() - before.trim_end_matches(is_space).len();
+                let letter = before.graphemes(true).next_back().map_or(0, str::len);
+                Some(at - if spaces > 0 { spaces } else { letter })
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letters_know_where_they_come_from() {
+        assert_eq!(sources("ab", "abc"), [(0, 0), (1, 1), (2, 2)]);
+        assert_eq!(sources("a b", "a \n  b"), [(0, 0), (1, 1), (2, 5), (3, 6)]);
+        assert_eq!(sources("AB", "a\u{ad}b"), [(0, 0), (1, 3), (2, 4)]);
+        assert_eq!(sources("SSE", "ße"), [(0, 0), (2, 2), (3, 3)]);
+        assert_eq!(sources("hy\u{2010}", "hyphen"), [(0, 0), (1, 1), (2, 2), (5, 2)]);
+        assert_eq!(sources("", ""), [(0, 0)]);
+    }
+
+    #[test]
+    fn units_and_bytes_are_the_same_places() {
+        let text = "a\u{1F600}é";
+        assert_eq!([0, 1, 5, 7].map(|at| units(text, at)), [0, 1, 3, 4]);
+        assert_eq!([0, 1, 2, 3, 4, 9].map(|at| byte(text, at)), [0, 1, 1, 5, 7, 7]);
+    }
+
+    #[test]
+    fn steps_go_by_letters_and_words() {
+        let paragraph = Paragraph { text: "  It isn’t  so ".into(), pieces: Vec::new() };
+        let step = |at, word, forward| paragraph.step(at, word, forward, true);
+        assert_eq!(step(2, false, false), None);
+        assert_eq!(step(2, false, true), Some(3));
+        assert_eq!(step(4, false, true), Some(5));
+        assert_eq!(step(12, false, true), Some(14));
+        assert_eq!(step(4, true, true), Some(12));
+        assert_eq!(step(12, true, false), Some(5));
+        assert_eq!(step(16, true, true), None);
+    }
+}

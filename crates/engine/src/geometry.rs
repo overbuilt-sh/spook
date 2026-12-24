@@ -70,15 +70,29 @@ impl Around {
 
     /// Where a part of a text is, given where it starts and ends in its line.
     pub fn place(&self, fragment: &Fragment, [from, to]: [f32; 2], link: Link) -> Placed {
-        let ([a, b, c, d, e, f], rect) = (self.matrix, fragment.rect);
-        let (x, y, size) = match fragment.style.writing {
-            WritingMode::HorizontalTb => (from, 0.0, [to - from, rect.height]),
-            WritingMode::SidewaysLr => (0.0, rect.height - to, [rect.width, to - from]),
-            _ => (0.0, from, [rect.width, to - from]),
+        let size = [fragment.rect.width, fragment.rect.height];
+        let rect = self.part(size, fragment.style.writing, [from, to]);
+        let size = match fragment.style.writing.is_vertical() {
+            true => [size[0], to - from],
+            false => [to - from, size[1]],
         };
-        let matrix = [a, b, c, d, a * x + c * y + e, b * x + d * y + f];
-        let border = Edges::all(0.0);
-        Placed { rect: bounds(matrix, size[0], size[1]), border, size, around: self.width, link }
+        Placed { rect, border: Edges::all(0.0), size, around: self.width, link }
+    }
+
+    /// The same for text of this size.
+    pub fn part(&self, [width, height]: [f32; 2], writing: WritingMode, [from, to]: [f32; 2]) -> Rect {
+        let [a, b, c, d, e, f] = self.matrix;
+        let (x, y, size) = match writing {
+            WritingMode::HorizontalTb => (from, 0.0, [to - from, height]),
+            WritingMode::SidewaysLr => (0.0, height - to, [width, to - from]),
+            _ => (0.0, from, [width, to - from]),
+        };
+        bounds([a, b, c, d, a * x + c * y + e, b * x + d * y + f], size[0], size[1])
+    }
+
+    /// The way from here to the page.
+    pub fn matrix(&self) -> [f32; 6] {
+        self.matrix
     }
 }
 
@@ -197,6 +211,20 @@ pub fn locate<'a>(
 /// One transform after another.
 fn then([a, b, c, d, e, f]: [f32; 6], [g, h, i, j, k, l]: [f32; 6]) -> [f32; 6] {
     [g * a + i * b, h * a + j * b, g * c + i * d, h * c + j * d, g * e + i * f + k, h * e + j * f + l]
+}
+
+/// The transform that undoes another, if there is one.
+pub fn invert([a, b, c, d, e, f]: [f32; 6]) -> Option<[f32; 6]> {
+    let determinant = a * d - b * c;
+    let inverse = [
+        d / determinant,
+        -b / determinant,
+        -c / determinant,
+        a / determinant,
+        (c * f - d * e) / determinant,
+        (b * e - a * f) / determinant,
+    ];
+    inverse.iter().all(|n| n.is_finite()).then_some(inverse)
 }
 
 /// The smallest upright rectangle around a transformed box.

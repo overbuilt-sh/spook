@@ -31,8 +31,8 @@ pub use syntax::{
 pub use values::{
     Align, AspectRatio, BorderStyle, Clear, Color, Declaration, Display, Distribute, FlexStyle, FlexWrap,
     Float, FontFamily, FontStyle, FontUnit, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor,
-    Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, VerticalAlign, WhiteSpace,
-    WritingMode, align, background, clamp, color_space, columns, content, decoration, easing, filter, font,
-    grid, image, inline, longhands, math, motion, names, page, path, scheme, scroll, shape, svg, text,
-    transform, writing,
+    Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, UserSelect, VerticalAlign,
+    WhiteSpace, WritingMode, align, background, clamp, color_space, columns, content, decoration, easing,
+    filter, font, grid, image, inline, longhands, math, motion, names, page, path, scheme, scroll, shape,
+    svg, text, transform, writing,
 };

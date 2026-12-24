@@ -2,7 +2,7 @@
 //! <https://w3c.github.io/selection-api/>
 
 use super::{mutation, text};
-use crate::embedder::Rect;
+use crate::embedder::{Rect, TextStep};
 use crate::webidl::Member::{Const, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use crate::world::World;
@@ -759,9 +759,12 @@ pub fn new_selection(cx: &mut Cx, document: NodeId) -> JsResult {
 
 /// The text in a selection, if there is a range in it.
 pub fn selected_text(cx: &Cx, selection: Value) -> Option<String> {
-    let range = cx.state_of::<Selection>(selection)?.range.get();
-    let range = cx.state_of::<RangeState>(range)?;
-    Some(to_text(&cx.world.document.borrow(), &range.live))
+    let selection = cx.state_of::<Selection>(selection)?;
+    let range = cx.state_of::<RangeState>(selection.range.get())?;
+    let (start, end) = (range.live.start.get(), range.live.end.get());
+    let seen = cx.view_of(selection.document).selected_text(start, end);
+    // What does not show can only be selected by a script, which wants it then.
+    seen.filter(|text| !text.is_empty()).or_else(|| Some(to_text(&cx.world.document.borrow(), &range.live)))
 }
 
 fn selected(cx: &mut Cx) -> JsResult<Option<Rc<LiveRange>>> {
@@ -797,11 +800,64 @@ pub fn select(cx: &mut Cx, anchor: Point, focus: Point) -> JsResult {
     Ok(Value::Undefined)
 }
 
+/// Makes the selection of a document `this` while `run` does something with it.
+pub fn with_selection<T>(cx: &mut Cx, document: NodeId, run: impl FnOnce(&mut Cx) -> T) -> Option<T> {
+    let realm = cx.world.window_for(document)?.realm;
+    cx.in_realm(realm, |cx| {
+        let before = cx.this;
+        let made = cx.wrap(document).and_then(|object| {
+            cx.this = object;
+            cx.cached("selection", |cx| new_selection(cx, document))
+        });
+        let result = made.ok().map(|selection| {
+            cx.this = selection;
+            run(cx)
+        });
+        cx.this = before;
+        result
+    })
+}
+
+/// Where the selection of a document was started and where it ends.
+pub fn ends_of(cx: &mut Cx, document: NodeId) -> Option<(Point, Point)> {
+    with_selection(cx, document, |cx| Some((end_point(cx, false).ok()??, end_point(cx, true).ok()??)))?
+}
+
 fn changed(cx: &mut Cx, document: NodeId) {
+    let range = cx.state::<Selection>().ok().map(|selection| selection.range.get());
+    let live = range.and_then(|range| cx.state_of::<RangeState>(range)).map(|range| range.live.clone());
+    cx.view_of(document).set_selection(live);
     if let Ok(target) = cx.wrap(document) {
         cx.queue(vec![target], |cx, values| {
             super::events::fire(cx, values[0], "selectionchange", false, false);
         });
+    }
+}
+
+/// <https://w3c.github.io/selection-api/#dom-selection-modify>
+fn modify(cx: &mut Cx) -> JsResult {
+    let [how, way, by] = [cx.string(0)?, cx.string(1)?, cx.string(2)?].map(|word| word.to_ascii_lowercase());
+    let forward = match way.as_str() {
+        "forward" | "right" => true,
+        "backward" | "left" => false,
+        _ => return Ok(Value::Undefined),
+    };
+    let step = match by.as_str() {
+        "character" => TextStep::Letter,
+        "word" => TextStep::Word,
+        "line" => TextStep::Line,
+        "lineboundary" => TextStep::LineEnd,
+        "documentboundary" => TextStep::Document,
+        _ => return Ok(Value::Undefined),
+    };
+    let (Some(anchor), Some(focus)) = (end_point(cx, false)?, end_point(cx, true)?) else {
+        return Ok(Value::Undefined);
+    };
+    let Some(to) = cx.view_of(focus.0).text_step(focus, step, forward) else { return Ok(Value::Undefined) };
+    match how.as_str() {
+        "extend" => select(cx, anchor, to),
+        "move" => select(cx, to, to),
+        _ => Ok(Value::Undefined),
     }
 }
 
@@ -918,7 +974,7 @@ pub const SELECTION: Interface = interface("Selection").members(&[
         let count = cx.world.document.borrow().children(node).count() as u32;
         select(cx, (node, 0), (node, count))
     }),
-    Method("modify", 0, |_| Ok(Value::Undefined)),
+    Method("modify", 0, modify),
     Method("deleteFromDocument", 0, |cx| {
         if let Some(range) = selected(cx)? {
             extract(cx, &range, Extract::Delete)?;

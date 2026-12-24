@@ -9,7 +9,7 @@
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, Space, content_size, inset};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Item};
 use crate::replaced::Proportion;
-use crate::{Cut, Fragment, FragmentContent, Rect, Segment};
+use crate::{Cut, Fragment, FragmentContent, Origin, Rect, Segment};
 use spook_css::transform::TransformStyle;
 use spook_css::writing::Combine;
 use spook_css::{
@@ -320,7 +320,12 @@ impl Layout<'_> {
 
 /// Text of which some is written across vertical lines, in the place of one
 /// letter: <https://drafts.csswg.org/css-writing-modes/#text-combine>
-pub fn combined(text: &str, node: NodeId, style: &Rc<ComputedStyle>, around: WritingMode) -> Vec<Item> {
+pub fn combined(
+    text: &str,
+    (node, source): (NodeId, Option<NodeId>),
+    style: &Rc<ComputedStyle>,
+    around: WritingMode,
+) -> Vec<Item> {
     let is_digit = |c: char| c.is_ascii_digit();
     let mut parts = Vec::new();
     match style.text.combines {
@@ -338,18 +343,26 @@ pub fn combined(text: &str, node: NodeId, style: &Rc<ComputedStyle>, around: Wri
     let mut plain = ComputedStyle::clone(style);
     plain.text.combines = Combine::None;
     let plain = Rc::new(plain);
+    let mut at = 0;
     let item = |(text, is_one): (&str, bool)| {
+        let origin = source.map(|node| Origin { node, at: at as u32 });
+        at += text.len();
         let text = text.to_owned();
         Item::Inline(match is_one {
-            true => InlineItem::Atomic(letter(text, node, &plain, around).into()),
-            false => InlineItem::Text { text, node: Some(node), style: plain.clone() },
+            true => InlineItem::Atomic(letter((text, origin), node, &plain, around).into()),
+            false => InlineItem::Text { text, node: Some(node), style: plain.clone(), origin },
         })
     };
     parts.into_iter().filter(|(text, _)| !text.is_empty()).map(item).collect()
 }
 
 /// A box the size of one letter with horizontal text.
-fn letter(text: String, node: NodeId, parent: &ComputedStyle, around: WritingMode) -> BoxNode {
+fn letter(
+    (text, origin): (String, Option<Origin>),
+    node: NodeId,
+    parent: &ComputedStyle,
+    around: WritingMode,
+) -> BoxNode {
     let mut style = ComputedStyle::inheriting(parent);
     style.unicode_bidi = parent.unicode_bidi;
     let size = style.font_size;
@@ -365,7 +378,7 @@ fn letter(text: String, node: NodeId, parent: &ComputedStyle, around: WritingMod
     (style.width, style.height) = (length.clone(), length);
     let style = Rc::new(style);
     let inner = inner_style(&style);
-    let content = InlineItem::Text { text, node: Some(node), style: inner.clone() };
+    let content = InlineItem::Text { text, node: Some(node), style: inner.clone(), origin };
     let inner = BoxNode::new(None, inner, BoxContent::Inlines(vec![content]));
     let mut node = BoxNode::new(None, style.turned(around), BoxContent::Turned(inner.into(), around));
     node.is_combined = true;

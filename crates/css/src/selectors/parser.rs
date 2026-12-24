@@ -327,8 +327,8 @@ fn parse_pseudo_element(cursor: &mut Cursor) -> Option<Option<PseudoElement>> {
             "marker" if double => PseudoElement::Marker,
             "backdrop" if double => PseudoElement::Backdrop,
             "placeholder" | "-webkit-input-placeholder" if double => PseudoElement::Placeholder,
-            "selection"
-            | "backdrop"
+            "selection" if double => PseudoElement::Selection,
+            "backdrop"
             | "file-selector-button"
             | "cue"
             | "target-text"

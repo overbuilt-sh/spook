@@ -6,10 +6,12 @@
 
 use crate::backgrounds::{self, Areas};
 use crate::controls::{self, Editing};
-use crate::find::{self, Finds, Mark};
+use crate::find::{self, Finds};
+use crate::geometry::invert;
 use crate::hits::{HitMap, Link, LinkKind, Space, SpaceKind};
 use crate::images::Image;
 use crate::scroll::Tree;
+use crate::selecting::{Mark, SELECTION, Selected};
 use crate::shapes;
 use spook_css::background::{BackgroundStyle, BoxArea, MaskMode, Shadow};
 use spook_css::filter::{BlendMode, Filter, colored};
@@ -85,11 +87,12 @@ pub struct Source<'a> {
     pub movers: &'a Tree,
     /// What a search has found.
     pub finds: Option<&'a Finds>,
+    pub selected: Option<&'a Selected>,
 }
 
 pub fn paint(
     document: &Document,
-    Source { tree, movers, finds }: Source,
+    Source { tree, movers, finds, selected }: Source,
     viewport: Viewport,
     pictures: Pictures,
     fonts: &Fonts,
@@ -132,6 +135,7 @@ pub fn paint(
         pictures,
         viewport,
         finds,
+        selected,
         canvas: source,
         list,
         hits: HitMap::default(),
@@ -170,9 +174,6 @@ pub fn paint(
         drawings,
     }
 }
-
-/// Behind selected text.
-const SELECTION: Color = Color { r: 76, g: 159, b: 254, a: 110 };
 
 /// Larger than any window.
 const FAR: f32 = 1e5;
@@ -274,6 +275,7 @@ enum Pushed {
 struct Painter<'a, 's> {
     document: &'a Document,
     finds: Option<&'a Finds>,
+    selected: Option<&'a Selected>,
     /// For SVG elements.
     scene: &'a Scene<'s>,
     movers: &'a Tree,
@@ -1102,11 +1104,22 @@ impl<'a> Painter<'a, '_> {
                 }
                 let marks = self.finds.map_or(&[][..], |finds| finds.marks(fragment));
                 let radii = Radii::default();
-                let marked = |mark: &Mark| [rect.x + mark.from, rect.y, mark.to - mark.from, rect.height];
+                let marked =
+                    |mark: &find::Mark| [rect.x + mark.from, rect.y, mark.to - mark.from, rect.height];
                 self.list.items.extend(marks.iter().map(|mark| DisplayItem::Rect {
                     rect: marked(mark),
                     radii,
                     color: if mark.is_active { find::ACTIVE } else { find::MARK },
+                }));
+                let selected = self.selected.and_then(|selected| selected.mark(fragment));
+                let selected = selected.map(|mark| {
+                    let (top, height) = (rect.y - mark.beyond, rect.height + 2.0 * mark.beyond);
+                    ([rect.x + mark.from, top, mark.to - mark.from, height], mark)
+                });
+                self.list.items.extend(selected.map(|(rect, mark)| DisplayItem::Rect {
+                    rect,
+                    radii,
+                    color: mark.background,
                 }));
                 self.text_lines(below, across, &run, None);
                 self.list.items.push(DisplayItem::Text {
@@ -1125,6 +1138,19 @@ impl<'a> Painter<'a, '_> {
                             origin: [rect.x, baseline],
                             size: style.font_size,
                             color: find::INK,
+                            blur: None,
+                        },
+                        DisplayItem::Pop,
+                    ]);
+                }
+                if let Some((rect, Mark { ink: Some(color), .. })) = selected {
+                    self.list.items.extend([
+                        DisplayItem::PushClip { rect, radii },
+                        DisplayItem::Text {
+                            shaped: shaped.clone(),
+                            origin: [run.origin[0], baseline],
+                            size: style.font_size,
+                            color,
                             blur: None,
                         },
                         DisplayItem::Pop,
@@ -1269,18 +1295,4 @@ fn grow_radii(radii: Radii, size: [f32; 2], by: f32) -> Radii {
             radius + by * (1.0 - sharpness)
         })
     })
-}
-
-/// The transform that undoes another, if there is one.
-fn invert([a, b, c, d, e, f]: [f32; 6]) -> Option<[f32; 6]> {
-    let determinant = a * d - b * c;
-    let inverse = [
-        d / determinant,
-        -b / determinant,
-        -c / determinant,
-        a / determinant,
-        (c * f - d * e) / determinant,
-        (b * e - a * f) / determinant,
-    ];
-    inverse.iter().all(|n| n.is_finite()).then_some(inverse)
 }

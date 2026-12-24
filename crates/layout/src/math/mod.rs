@@ -220,7 +220,7 @@ fn piece_of_text(
         },
         border: Edges::default(),
         ends: [true; 2],
-        content: FragmentContent::Text { text: text.into(), shaped, metrics, lines: None, rtl },
+        content: FragmentContent::Text { text: text.into(), shaped, metrics, lines: None, rtl, origin: None },
         children: Vec::new().into(),
         cut: None,
         breaking: None,

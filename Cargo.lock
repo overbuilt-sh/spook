@@ -3152,6 +3152,7 @@ dependencies = [
  "spook-storage",
  "spook-svg",
  "spook-text",
+ "unicode-segmentation",
 ]
 
 [[package]]

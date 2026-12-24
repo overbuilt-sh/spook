@@ -27,7 +27,8 @@ use super::transform::{self, Transform};
 use super::writing::{Combine, Orientation, WritingMode};
 use super::{
     AspectRatio, BorderStyle, Clear, Color, Display, FlexWrap, Float, FontFamily, FontStyle, FontUnit,
-    Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign, UnicodeBidi, WhiteSpace,
+    Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign, UnicodeBidi, UserSelect,
+    WhiteSpace,
 };
 use crate::cascade::{has_references, is_valid};
 use crate::syntax::{Cursor, Token};
@@ -193,6 +194,7 @@ pub enum Longhand {
     ContainIntrinsicHeight,
     WillChange,
     PointerEvents,
+    UserSelect,
     Appearance,
     Cursor,
     Float,
@@ -338,6 +340,7 @@ pub enum Value {
     ContentVisibility(ContentVisibility),
     Cursor(MouseCursor),
     PointerEvents(PointerEvents),
+    UserSelect(UserSelect),
     ColorScheme(ColorScheme),
     ContainIntrinsic(Option<Length>),
     Svg(SvgValue<Length>),
@@ -901,6 +904,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "transition" => MotionPart::TRANSITION.map(Longhand::Motion).to_vec(),
         _ if let Some(part) = MotionPart::from_name(name) => vec![Longhand::Motion(part)],
         "pointer-events" => vec![Longhand::PointerEvents],
+        "user-select" | "-webkit-user-select" => vec![Longhand::UserSelect],
         "color-scheme" => vec![Longhand::ColorScheme],
         "appearance" | "-webkit-appearance" | "-moz-appearance" => vec![Longhand::Appearance],
         "cursor" => vec![Longhand::Cursor],
@@ -1088,6 +1092,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::Opacity => Value::Number(calc::share(&mut cursor)?),
         Longhand::ColorScheme => Value::ColorScheme(ColorScheme::parse(&mut cursor)?),
         Longhand::PointerEvents => keyword(&mut cursor, &PointerEvents::NAMES).map(Value::PointerEvents)?,
+        Longhand::UserSelect => keyword(&mut cursor, &UserSelect::NAMES).map(Value::UserSelect)?,
         // Only whether controls look like the system's.
         Longhand::Appearance => {
             let Some(Token::Ident(word)) = cursor.next() else { return None };

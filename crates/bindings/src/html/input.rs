@@ -6,13 +6,15 @@
 
 use super::overlays::{self, close_watcher};
 use super::{activation, choices, focus, forms, user_activation};
+use crate::dom::range::{self, Point};
 use crate::dom::text::length;
 use crate::dom::{events, mutation};
+use crate::embedder::{TextStep, TextUnit};
 use crate::fetch::blob::Blob;
 use crate::webidl::Cx;
 use crate::window::Window;
 use crate::world::World;
-use spook_dom::{Element, Interaction, NodeId};
+use spook_dom::{Document, Element, Interaction, NodeId};
 use spook_js::{Value, Vm};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -61,6 +63,10 @@ pub struct Input {
     before: RefCell<Option<(NodeId, String)>>,
     /// The end of a selection in a control that stays where it is.
     anchor: Cell<Option<u32>>,
+    /// What the mouse selects in a page while its button is pressed.
+    selecting: Cell<Option<Selecting>>,
+    /// The document that the user selected something in.
+    selected_in: Cell<Option<NodeId>>,
     /// Controls whose value the user changed.
     pub edited: RefCell<Vec<NodeId>>,
     /// The button that the space bar is pressed on.
@@ -74,6 +80,22 @@ pub struct Input {
     pub submitting: RefCell<Vec<NodeId>>,
     pub collecting: RefCell<Vec<NodeId>>,
 }
+
+/// The mouse selects text.
+#[derive(Clone, Copy)]
+struct Selecting {
+    document: NodeId,
+    /// What was pressed, which stays selected.
+    anchor: (Point, Point),
+    /// Whole ones of these are selected.
+    unit: Option<TextUnit>,
+    from: (f64, f64),
+    /// Whether the page had a say in it already.
+    is_started: bool,
+}
+
+/// How far the mouse moves before that is not just a click anymore.
+const DRAG: f64 = 3.0;
 
 const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -245,8 +267,12 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
         let goes_on = goes_on
             && !is_blocked(cx, target)
             && send(cx, target, "mousedown", mouse, &[button[0], ("detail", count.into())]);
+        input.selecting.set(None);
         if goes_on && mouse.button == 0 {
             press(cx, target, mouse, count, offset);
+            if offset.is_none() {
+                start_selecting(cx, target, mouse, count);
+            }
         }
         goes_on
     })
@@ -300,6 +326,218 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
     forms::select(cx, node, start, end);
 }
 
+/// Where the mouse is in the text of a document.
+fn text_at(cx: &Cx, document: NodeId, mouse: Mouse) -> Option<crate::embedder::TextPlace> {
+    let window = cx.world.window_for(document)?;
+    let [x, y] = place_of(cx, &window);
+    window.view.text_at(mouse.x - x, mouse.y - y)
+}
+
+/// Selects in a document for the user.
+fn select_text(cx: &mut Cx, document: NodeId, anchor: Point, focus: Point) {
+    if let Some(before) = cx.world.input.selected_in.replace(Some(document))
+        && before != document
+    {
+        range::with_selection(cx, before, |cx| _ = range::clear(cx));
+    }
+    let [anchor, focus] = in_one_tree(&cx.world.document.borrow(), anchor, focus);
+    if range::ends_of(cx, document) != Some((anchor, focus)) {
+        range::with_selection(cx, document, |cx| _ = range::select(cx, anchor, focus));
+    }
+}
+
+/// The same places, or next to the hosts of the shadow trees that only one of
+/// them is in.
+fn in_one_tree(document: &Document, a: Point, b: Point) -> [Point; 2] {
+    let trees = |(node, _): Point| {
+        let root = document.root_of(node);
+        std::iter::successors(Some(root), |root| Some(document.root_of(document.host(*root)?)))
+            .collect::<Vec<_>>()
+    };
+    let (own, other) = (trees(a), trees(b));
+    let Some(common) = own.iter().find(|root| other.contains(root)) else { return [a, b] };
+    let lift = |point: Point, after: bool| {
+        let mut point = point;
+        while document.root_of(point.0) != *common {
+            let host = document.host(document.root_of(point.0));
+            let Some((host, parent)) = host.and_then(|host| Some((host, document.parent(host)?))) else {
+                break;
+            };
+            point = (parent, document.index_of(host) + u32::from(after));
+        }
+        point
+    };
+    let is_backwards = range::compare(document, lift(b, false), lift(a, false)).is_lt();
+    [lift(a, is_backwards), lift(b, !is_backwards)]
+}
+
+/// Whether the page lets the user select, starting at a node.
+fn may_select(cx: &mut Cx, node: NodeId) -> bool {
+    events::fire_at(cx, node, "selectstart", true, true)
+}
+
+/// The mouse was pressed over something that is not a text control.
+fn start_selecting(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32) {
+    // Scripts that heard of this may have removed it.
+    let Some(window) = cx.world.window_for(target) else { return };
+    if !cx.world.document.borrow().is_connected(target) || !window.view.can_select(target) {
+        return;
+    }
+    let document = window.document.get();
+    let (is_control, is_dragged) = {
+        let tree = cx.world.document.borrow();
+        let any = |is_it: &dyn Fn(&Element) -> bool| {
+            tree.flat_ancestors(target).filter_map(|node| tree.element(node)).any(is_it)
+        };
+        let is_control = |e: &Element| {
+            ["button", "select", "input", "textarea", "iframe", "video", "audio"].iter().any(|n| e.is_html(n))
+        };
+        let is_dragged = |e: &Element| {
+            (e.name == "a" && e.attr("href").is_some())
+                || e.is_html("img")
+                || e.is_html("canvas")
+                || e.attr("draggable").is_some_and(|value| value.eq_ignore_ascii_case("true"))
+        };
+        (any(&is_control), any(&is_dragged))
+    };
+    if is_control {
+        return;
+    }
+    // These could be dragged somewhere, but double clicks select in them too.
+    if is_dragged && count == 1 && !mouse.modifiers.shift {
+        range::with_selection(cx, document, |cx| _ = range::clear(cx));
+        return;
+    }
+    let Some(place) = text_at(cx, document, mouse) else {
+        range::with_selection(cx, document, |cx| _ = range::clear(cx));
+        return;
+    };
+    let mut selecting = Selecting {
+        document,
+        anchor: (place.nearest, place.nearest),
+        unit: None,
+        from: (mouse.x, mouse.y),
+        is_started: false,
+    };
+    if count == 1 {
+        let known = range::ends_of(cx, document).filter(|_| mouse.modifiers.shift);
+        if let Some((anchor, _)) = known {
+            selecting.anchor = (anchor, anchor);
+            selecting.is_started = true;
+        }
+        select_text(cx, document, selecting.anchor.0, place.nearest);
+    } else {
+        let unit = if count == 2 { TextUnit::Word } else { TextUnit::Paragraph };
+        if !may_select(cx, place.under.0) {
+            return;
+        }
+        let view = window.view.clone();
+        let (start, end) = view.text_unit(place.under, unit).unwrap_or(selecting.anchor);
+        (selecting.anchor, selecting.unit, selecting.is_started) = ((start, end), Some(unit), true);
+        select_text(cx, document, start, end);
+    }
+    cx.world.input.selecting.set(Some(selecting));
+}
+
+/// The mouse moved, or what is below it, while its button is pressed. Returns
+/// a place in what is selected if it selects text.
+pub fn selection_dragged(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> Option<NodeId> {
+    let mut selecting = world.input.selecting.get()?;
+    world.task(vm, |cx| {
+        let Selecting { document, anchor: (start, end), unit, from, .. } = selecting;
+        if !selecting.is_started {
+            if (mouse.x - from.0).abs().max((mouse.y - from.1).abs()) < DRAG {
+                return None;
+            }
+            selecting.is_started = true;
+            let goes_on = may_select(cx, start.0);
+            cx.world.input.selecting.set(goes_on.then_some(selecting));
+            if !goes_on {
+                return None;
+            }
+        }
+        let window = cx.world.window_for(document)?;
+        let place = text_at(cx, document, mouse)?;
+        let (first, last) = match unit {
+            Some(unit) => window.view.text_unit(place.under, unit)?,
+            None => (place.nearest, place.nearest),
+        };
+        let is_before = {
+            let tree = cx.world.document.borrow();
+            // Changes of the page may have removed where it started.
+            if !tree.is_connected(start.0) || !tree.is_connected(end.0) {
+                cx.world.input.selecting.set(None);
+                return None;
+            }
+            let [first, start] = in_one_tree(&tree, first, start);
+            range::compare(&tree, first, start).is_lt()
+        };
+        let (anchor, focus) = if is_before { (end, first) } else { (start, last) };
+        select_text(cx, document, anchor, focus);
+        Some(start.0)
+    })
+}
+
+/// What keys do with the selection of a page. Returns whether they did anything.
+fn select_with_key(cx: &mut Cx, key: &Key) -> bool {
+    let is_mac = cfg!(target_os = "macos");
+    let Modifiers { shift, control, alt, meta } = key.modifiers;
+    let focused = cx.world.document.borrow().interaction().focused;
+    let in_use = focused.or(cx.world.input.selected_in.get()).and_then(|node| cx.world.window_for(node));
+    let window = in_use.unwrap_or_else(|| cx.window());
+    let document = window.document.get();
+    let is_command = if is_mac { meta && !control } else { control && !meta };
+    if is_command && !shift && !alt && key.key.eq_ignore_ascii_case("a") {
+        let root = {
+            let tree = cx.world.document.borrow();
+            let top = tree.children(document).find(|node| tree.element(*node).is_some());
+            let body = top.and_then(|top| {
+                tree.children(top).find(|node| tree.element(*node).is_some_and(|e| e.is_html("body")))
+            });
+            body.or(top).map(|node| (node, tree.children(node).count() as u32))
+        };
+        let Some((root, count)) = root else { return false };
+        if may_select(cx, root) {
+            select_text(cx, document, (root, 0), (root, count));
+        }
+        return true;
+    }
+    if !shift {
+        return false;
+    }
+    let (by_word, to_end) = if is_mac { (alt, meta) } else { (control, false) };
+    let (step, forward) = match key.key.as_str() {
+        "ArrowLeft" | "ArrowRight" => {
+            let step = if to_end {
+                TextStep::LineEnd
+            } else if by_word {
+                TextStep::Word
+            } else {
+                TextStep::Letter
+            };
+            (step, key.key == "ArrowRight")
+        }
+        "ArrowUp" | "ArrowDown" => {
+            (if to_end { TextStep::Document } else { TextStep::Line }, key.key == "ArrowDown")
+        }
+        "Home" | "End" => {
+            let is_far = is_mac || control;
+            (if is_far { TextStep::Document } else { TextStep::LineEnd }, key.key == "End")
+        }
+        _ => return false,
+    };
+    let Some((anchor, focus)) = range::ends_of(cx, document) else { return false };
+    if anchor == focus && !may_select(cx, anchor.0) {
+        return true;
+    }
+    // Known gap: left is the way back also where text runs the other way.
+    if let Some(to) = window.view.text_step(focus, step, forward) {
+        select_text(cx, document, anchor, to);
+        window.view.reveal_text(to);
+    }
+    true
+}
+
 fn is_text(cx: &Cx, node: NodeId) -> bool {
     cx.world.document.borrow().element(node).is_some_and(Element::is_text_control)
 }
@@ -321,6 +559,9 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
     world.task(vm, |cx| {
         let input = &cx.world.clone().input;
         input.buttons.set(input.buttons.get() & !button_bit(mouse.button));
+        if mouse.button == 0 {
+            input.selecting.set(None);
+        }
         let target = cx.world.embedder.target_at(mouse.x, mouse.y);
         let count = input.last_click.get().map_or(1, |(.., count)| count);
         let button = [("button", u32::from(mouse.button).into()), ("detail", count.into())];
@@ -490,6 +731,14 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
     })
 }
 
+/// Selects all of the text control with the focus, or of the document.
+pub fn select_all(vm: &mut Vm, world: &Rc<World>) {
+    let is_mac = cfg!(target_os = "macos");
+    let modifiers = Modifiers { meta: is_mac, control: !is_mac, ..Modifiers::default() };
+    let key = Key { key: "a".into(), modifiers, ..Key::default() };
+    world.task(vm, |cx| _ = act(cx, &key));
+}
+
 pub fn key_released(vm: &mut Vm, world: &Rc<World>, key: &Key) {
     world.task(vm, |cx| {
         let goes_on = send_key(cx, "keyup", key);
@@ -527,10 +776,15 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         }
         return true;
     }
-    let Some(node) = cx.world.document.borrow().interaction().focused else { return false };
-    if is_text(cx, node) {
+    let focused = cx.world.document.borrow().interaction().focused;
+    if let Some(node) = focused.filter(|node| is_text(cx, *node)) {
         return edit(cx, node, key);
     }
+    let is_list = focused.is_some_and(|node| super::html_name(cx, node) == "select");
+    if !is_list && select_with_key(cx, key) {
+        return true;
+    }
+    let Some(node) = focused else { return false };
     match key.key.as_str() {
         "Enter" => {
             let is_field = {

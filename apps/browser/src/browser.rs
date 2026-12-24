@@ -730,7 +730,8 @@ impl Browser {
                 self.send(Order::Copy { pane: self.id, cut: command == Command::Cut });
             }
             Command::Paste => self.effects.push(Effect::Paste),
-            // The page has this as a key.
+            // The page has this as a key, but it is in the menu bar too.
+            Command::SelectAll => self.send(Order::SelectAll(self.id)),
             _ => {}
         }
     }

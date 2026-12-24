@@ -97,6 +97,7 @@ pub enum Order {
         pane: PaneId,
         cut: bool,
     },
+    SelectAll(PaneId),
     /// The files that the user chose for what the page asked last.
     Files(TabId, Vec<ChosenFile>),
     /// The option that the user chose for what the page asked last.
@@ -666,6 +667,7 @@ impl Host {
                     self.send(News::Copied(pane, text));
                 }
             }
+            Order::SelectAll(pane) => _ = self.in_pane(pane, |page, _| page.select_all()),
             Order::Find(tab, text) => {
                 self.with(tab, |tab| {
                     // This is told even if it is the same as before.

@@ -142,7 +142,9 @@ pub enum PseudoElement {
     Placeholder,
     /// What is between something on top of the page and the page.
     Backdrop,
-    /// Valid, but not supported yet: `::selection` and so on.
+    /// This is not among the parts of a style, but made for what is selected.
+    Selection,
+    /// Valid, but not supported yet: `::cue` and so on.
     Other,
 }
 

@@ -2,6 +2,7 @@
 
 use crate::geometry::{self, Placed, Places};
 use crate::scroll::{Link, Tree};
+use crate::selecting::Texts;
 use crate::view::is_checking;
 use spook_bindings::Rect;
 use spook_css::Viewport;
@@ -23,6 +24,8 @@ pub struct Laid {
     pub number: u64,
     places: OnceCell<Places>,
     searches: Cell<u32>,
+    /// Only made once somebody selects text.
+    texts: OnceCell<Texts>,
 }
 
 impl Laid {
@@ -30,7 +33,12 @@ impl Laid {
         static LAST: AtomicU64 = AtomicU64::new(0);
         let number = LAST.fetch_add(1, Ordering::Relaxed) + 1;
         let movers = Arc::new(Tree::new(document, &tree, viewport));
-        Self { tree, movers, number, places: OnceCell::new(), searches: Cell::new(0) }
+        Self { tree, movers, number, places: OnceCell::new(), searches: Cell::new(0), texts: OnceCell::new() }
+    }
+
+    pub fn texts(&self) -> &Texts {
+        let find = || self.tree.root.as_ref().map(|root| Texts::of(root, &self.movers));
+        self.texts.get_or_init(|| find().unwrap_or_default())
     }
 
     /// The pieces of the box of an element.

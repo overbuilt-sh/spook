@@ -209,6 +209,7 @@ const COMPUTED: &[&str] = &[
     "transition-duration",
     "transition-property",
     "transition-timing-function",
+    "user-select",
     "vertical-align",
     "visibility",
     "white-space-collapse",

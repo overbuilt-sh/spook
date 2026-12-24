@@ -7,6 +7,17 @@ use crate::ui::menu::{Item, Menu, WIDTH};
 use crate::ui::{Panel, Screen, header};
 use spook_engine::{Choice, ChoiceRequest, Context, Url};
 
+/// Nobody searches for more letters than this.
+const MAX_SEARCH: usize = 500;
+
+/// The start of a text, with at most so many letters.
+fn shortened(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((end, _)) => format!("{}…", text[..end].trim_end()),
+        None => text.to_owned(),
+    }
+}
+
 impl Browser {
     pub(super) fn open_menu(&mut self) {
         let has_page = self.tabs.active().screen.is_none();
@@ -85,7 +96,14 @@ impl Browser {
                 Item::Line,
             ]);
         } else if let Some(text) = selection {
-            items.extend([Item::new("Copy", Command::CopyText(text)), Item::Line]);
+            let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            items.push(Item::new("Copy", Command::CopyText(text)));
+            if !words.is_empty() && words.chars().count() <= MAX_SEARCH {
+                let engine = self.shared.settings.borrow().engine;
+                let label = format!("Search for “{}”", shortened(&words, 18));
+                items.push(Item::new(&label, Command::Open(engine.search(&words), true)));
+            }
+            items.push(Item::Line);
         }
         let state = &self.tabs.active().state;
         items.extend([

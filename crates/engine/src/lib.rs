@@ -40,6 +40,7 @@ mod parsed;
 mod prefetch;
 mod profile;
 mod scroll;
+mod selecting;
 mod shapes;
 mod sheets;
 mod site_data;

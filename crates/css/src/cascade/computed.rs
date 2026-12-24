@@ -26,8 +26,8 @@ use crate::values::writing::Orientation;
 use crate::values::{
     AspectRatio, BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle,
     FontUnit, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor, Overflow,
-    PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, Value, VerticalAlign, WhiteSpace,
-    WritingMode, parse_property, placed_name,
+    PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, UserSelect, Value, VerticalAlign,
+    WhiteSpace, WritingMode, parse_property, placed_name,
 };
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -117,6 +117,7 @@ pub struct ComputedStyle {
     pub together: TogetherLines,
     pub table: TableStyle,
     pub pointer_events: PointerEvents,
+    pub user_select: UserSelect,
     pub color_scheme: ColorScheme,
     /// Whether that makes the element dark.
     pub dark: bool,
@@ -338,6 +339,7 @@ impl Default for ComputedStyle {
             text_indent: LengthPercentage::ZERO,
             table: TableStyle::default(),
             pointer_events: PointerEvents::Auto,
+            user_select: UserSelect::Auto,
             color_scheme: ColorScheme::default(),
             dark: false,
             cursor: MouseCursor::Auto,
@@ -537,6 +539,7 @@ impl ComputedStyle {
             together: parent.together,
             table: parent.table,
             pointer_events: parent.pointer_events,
+            user_select: parent.user_select,
             color_scheme: parent.color_scheme.clone(),
             dark: parent.dark,
             cursor: parent.cursor,
@@ -578,6 +581,7 @@ impl ComputedStyle {
         like.z_index = other.z_index;
         like.cursor = other.cursor;
         like.pointer_events = other.pointer_events;
+        like.user_select = other.user_select;
         like.shadows.clone_from(&other.shadows);
         like.text_shadows.clone_from(&other.text_shadows);
         like.outline.clone_from(&other.outline);
@@ -1019,6 +1023,7 @@ impl ComputedStyle {
                 | Longhand::Visibility
                 | Longhand::TextIndent
                 | Longhand::PointerEvents
+                | Longhand::UserSelect
                 | Longhand::ColorScheme
                 | Longhand::Cursor
                 | Longhand::TextShadow
@@ -1408,6 +1413,11 @@ impl ComputedStyle {
             // This was the first thing to do.
             (Longhand::ColorScheme, _) => {}
             (Longhand::PointerEvents, Value::PointerEvents(events)) => self.pointer_events = *events,
+            // It is not inherited, but this has the same effect.
+            (Longhand::UserSelect, Value::UserSelect(UserSelect::Auto)) => {
+                self.user_select = context.parent.user_select;
+            }
+            (Longhand::UserSelect, Value::UserSelect(value)) => self.user_select = *value,
             (Longhand::Appearance, Value::Flag(on)) => self.appearance = *on,
             (Longhand::Cursor, Value::Cursor(cursor)) => self.cursor = *cursor,
             (Longhand::Float, Value::Float(float)) => self.float = *float,
@@ -1777,6 +1787,7 @@ impl ComputedStyle {
             Longhand::ContainIntrinsicHeight => self.contain_intrinsic[1] = from.contain_intrinsic[1],
             Longhand::WillChange => self.will_change = from.will_change,
             Longhand::PointerEvents => self.pointer_events = from.pointer_events,
+            Longhand::UserSelect => self.user_select = from.user_select,
             // This was the first thing to do.
             Longhand::ColorScheme => {}
             Longhand::Appearance => self.appearance = from.appearance,
