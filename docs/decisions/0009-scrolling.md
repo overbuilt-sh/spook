@@ -73,6 +73,20 @@ too. Headless pictures are drawn by one thread.
 A curve that the edge of a band or of the window cut looks very slightly different from the same curve drawn whole.
 Nobody sees that, but frames in windows are not equal to the last bit.
 
+## Blurry headers
+
+What a header with `backdrop-filter: blur()` lies on changes with every step, so it is blurred again for each frame.
+
+- Several rows or columns are blurred at once, which processors do much faster than one after another. The result is
+  the same to the last bit. Shadows use the same code.
+- A backdrop with a blur of 10 pixels of the display or more is blurred at a smaller size and made larger again. The
+  difference is at most 3 of 255 and nearly always 1. Windows and headless pictures share this code, so they agree.
+  `filter: blur()` stays exact.
+- Shapes that end up outside of the part that is drawn are left out before their outlines are made.
+
+We do not keep the part of a blur that only moved, nor blur only some rows: headers are rarely much higher than the
+blur reaches, so nearly all of it is new each time.
+
 ## Known gaps
 
 `scroll-behavior`, scroll snapping and `overflow-anchor` do nothing, so `CSS.supports` denies them. Text areas follow
