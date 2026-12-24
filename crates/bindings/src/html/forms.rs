@@ -8,8 +8,8 @@ use crate::dom::collection;
 use crate::dom::text::{byte, length, replace};
 use crate::dom::{events, mutation};
 use crate::embedder::{Kind, ReferrerPolicy, Request};
-use crate::webidl::Member::{self, Attr, Get, Method};
-use crate::webidl::{Cx, Interface, State, interface, world_of};
+use crate::webidl::Member::{self, Attr, Method};
+use crate::webidl::{Cx, world_of};
 use crate::window::Window;
 use spook_dom::forms::{Access, access, as_number, has_number, sanitize, step_base, step_of};
 pub use spook_dom::forms::{
