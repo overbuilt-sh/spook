@@ -21,6 +21,7 @@ use crate::syntax::{
     parse_declarations, parse_stylesheet,
 };
 use crate::values::font::{FontFace, FontPalette};
+use crate::values::text::Language;
 use crate::values::{Color, Declaration, Longhand, Value};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use std::cell::RefCell;
@@ -611,6 +612,8 @@ impl StyleEngine {
         let weakest = key(Origin::Author, false, u32::MAX, false, 0, Specificity::default(), 0);
         let mut matched: Vec<(Key, &Declaration)> = hints.iter().map(|d| (weakest, d)).collect();
         let is_on_top = document.top_layer().contains(&id);
+        let own_language = element.attr("xml:lang").or_else(|| element.attr("lang")).map(Language::from_tag);
+        let language = own_language.unwrap_or(parent.language);
         // The first element is what others are relative to.
         let animated = match context.instead {
             Some(instead) => instead.to_vec(),
@@ -623,6 +626,7 @@ impl StyleEngine {
             && effects.is_none()
             && hints.is_empty()
             && element.style_attribute().is_none()
+            && own_language.is_none()
             && root.is_some()
             && !is_on_top;
         let source = (Rc::as_ptr(parent), matches.clone());
@@ -669,6 +673,7 @@ impl StyleEngine {
         let own_effects = effects.map_or(&[][..], |effects| &effects.own);
         let (mut style, mut base) = compute(&mut matched, around, root, own_effects);
         for style in std::iter::once(&mut style).chain(&mut base) {
+            style.language = language;
             super::mathml::settle(style, element);
             if is_on_top {
                 style.lift();
