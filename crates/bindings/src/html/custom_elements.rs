@@ -39,6 +39,8 @@ enum Reaction {
 #[derive(Default)]
 pub struct Reactions {
     definitions: RefCell<Vec<Rc<Definition>>>,
+    /// The same by name, as some sites define hundreds.
+    by_name: RefCell<HashMap<String, Rc<Definition>>>,
     /// Promises of `whenDefined`.
     waiting: RefCell<HashMap<String, ObjectId>>,
     custom: RefCell<HashMap<NodeId, Rc<Definition>>>,
@@ -144,8 +146,11 @@ fn define(cx: &mut Cx) -> JsResult {
     reactions.is_defining.set(false);
     let definition = Rc::new(result?);
     reactions.definitions.borrow_mut().push(definition.clone());
+    reactions.by_name.borrow_mut().insert(definition.name.clone(), definition.clone());
     let document = cx.window().document.get();
-    upgrade_all(cx, document);
+    for node in elements_called(cx, document, &definition.local) {
+        try_upgrade(cx, node);
+    }
     let waiting = reactions.waiting.borrow_mut().remove(&name);
     if let Some(promise) = waiting {
         cx.vm.settle_promise(promise, Ok(constructor));
@@ -188,14 +193,16 @@ fn read_definition(cx: &mut Cx, name: &str, local: &str, constructor: Value) -> 
 }
 
 fn definition_for(cx: &Cx, node: NodeId) -> Option<Rc<Definition>> {
-    let definitions = cx.world.reactions.definitions.borrow();
+    let definitions = cx.world.reactions.by_name.borrow();
     if definitions.is_empty() {
         return None;
     }
     let document = cx.world.document.borrow();
     let element = document.element(node).filter(|e| e.namespace == Namespace::Html)?;
-    let is = element.attr("is").unwrap_or(&element.name);
-    definitions.iter().find(|d| d.local == element.name && (d.name == element.name || d.name == is)).cloned()
+    // Names of custom elements have a hyphen.
+    let own = element.name.contains('-').then_some(element.name.as_str());
+    let names = own.into_iter().chain(element.attr("is"));
+    names.filter_map(|name| definitions.get(name)).find(|d| d.local == element.name).cloned()
 }
 
 pub fn is_defined(cx: &Cx, node: NodeId) -> bool {
@@ -215,6 +222,13 @@ pub fn upgrade_all(cx: &mut Cx, root: NodeId) {
     for node in all {
         try_upgrade(cx, node);
     }
+}
+
+fn elements_called(cx: &Cx, root: NodeId, name: &str) -> Vec<NodeId> {
+    let document = cx.world.document.borrow();
+    let mut all = document.shadow_including_descendants(root);
+    all.retain(|node| document.element(*node).is_some_and(|e| e.name == name));
+    all
 }
 
 fn try_upgrade(cx: &mut Cx, node: NodeId) {

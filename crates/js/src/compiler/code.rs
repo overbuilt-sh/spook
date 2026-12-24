@@ -1,4 +1,5 @@
 use std::cell::{Cell, OnceCell};
+use std::ops::Range;
 use std::rc::Rc;
 
 use super::op::Op;
@@ -33,7 +34,19 @@ pub struct Source {
     /// The module this is, or that the code belongs to.
     pub module: Option<u32>,
     place: Place,
+    /// Where in the text its own name is, if it has one.
+    own_name: OnceCell<Option<Range<usize>>>,
     line_starts: OnceCell<Vec<u32>>,
+    /// How many UTF-16 units come before each piece of `PIECE` bytes. Lines of
+    /// minified files are too long to count again for every error.
+    units_before: OnceCell<Vec<u32>>,
+}
+
+const PIECE: usize = 1024;
+
+/// How many UTF-16 units the characters that start in these bytes have.
+fn utf16_units(bytes: &[u8]) -> u32 {
+    bytes.iter().map(|byte| u32::from(*byte & 0xC0 != 0x80) + u32::from(*byte >= 0xF0)).sum()
 }
 
 impl Source {
@@ -44,7 +57,9 @@ impl Source {
             has_surrogates: false,
             module,
             place: Place::default(),
+            own_name: OnceCell::new(),
             line_starts: OnceCell::new(),
+            units_before: OnceCell::new(),
         }
     }
 
@@ -59,8 +74,16 @@ impl Source {
     /// What the code says it is called, or where it came from:
     /// <https://tc39.es/ecma426/#extract-source-map-url>
     pub fn label(&self) -> &str {
-        let mark = "//# sourceURL=";
-        let own = self.text.rfind(mark).and_then(|at| self.text[at + mark.len()..].split_whitespace().next());
+        let own_name = self.own_name.get_or_init(|| {
+            let mark = "//# sourceURL=";
+            let after = self.text.rfind(mark)? + mark.len();
+            let rest = &self.text[after..];
+            let name = rest.trim_start();
+            let start = after + rest.len() - name.len();
+            let length = name.find(char::is_whitespace).unwrap_or(name.len());
+            (length > 0).then(|| start..start + length)
+        });
+        let own = own_name.clone().map(|range| &self.text[range]);
         own.or(self.place.shown_as.as_deref()).unwrap_or(&self.name)
     }
 
@@ -82,9 +105,29 @@ impl Source {
         });
         let line = starts.partition_point(|s| *s <= offset).max(1);
         let start = starts[line - 1] as usize;
-        let column = self.text.get(start..offset as usize).map_or(0, |s| s.encode_utf16().count());
+        let column = self.units_to(offset as usize).saturating_sub(self.units_to(start));
         let before = if line == 1 { self.place.start.1 } else { 0 };
-        (line as u32 + self.place.start.0, column as u32 + 1 + before)
+        (line as u32 + self.place.start.0, column + 1 + before)
+    }
+
+    /// How many UTF-16 units come before a byte offset.
+    fn units_to(&self, offset: usize) -> u32 {
+        let bytes = self.text.as_bytes();
+        let offset = offset.min(bytes.len());
+        let before = self.units_before.get_or_init(|| {
+            let pieces = bytes.chunks(PIECE).scan(0, |sum, piece| {
+                let before = *sum;
+                *sum += utf16_units(piece);
+                Some(before)
+            });
+            pieces.collect()
+        });
+        let piece = offset / PIECE;
+        match before.get(piece) {
+            Some(units) => units + utf16_units(&bytes[piece * PIECE..offset]),
+            // Right behind a last piece that is full.
+            None => before.last().map_or(0, |units| units + utf16_units(&bytes[(piece - 1) * PIECE..offset])),
+        }
     }
 }
 
@@ -286,4 +329,25 @@ pub(crate) fn returns_at(ops: &[Op], mut pc: usize, register: Option<usize>) -> 
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positions_count_utf16_units() {
+        let line = "aé😀".repeat(400);
+        let text = format!("{line}\n{line}\n//# sourceURL= own.js x");
+        let source = Source::new("name.js", text.clone(), None);
+        for (offset, _) in text.char_indices().chain([(text.len(), ' ')]) {
+            let before = &text[..offset];
+            let start = before.rfind('\n').map_or(0, |at| at + 1);
+            let expected = (before.matches('\n').count() + 1, before[start..].encode_utf16().count() + 1);
+            assert_eq!(source.position(offset as u32), (expected.0 as u32, expected.1 as u32));
+        }
+        assert_eq!(source.label(), "own.js");
+        let exact = Source::new("name.js", "x".repeat(PIECE), None);
+        assert_eq!((exact.position(PIECE as u32), exact.label()), ((1, PIECE as u32 + 1), "name.js"));
+    }
 }

@@ -86,14 +86,19 @@ impl CharSet {
 
     /// Adds every character that equals a member when case is ignored.
     pub fn close_over_case(&mut self, unicode: bool) {
+        let CaseClasses { classes, members } = case_classes(unicode);
         let mut added = Vec::new();
-        for class in case_classes(unicode) {
-            if class.iter().any(|c| self.contains(*c)) {
-                added.extend(class.iter().map(|c| (*c, *c)));
+        for (start, end) in &self.ranges {
+            let first = members.partition_point(|(member, _)| member < start);
+            for (_, class) in members[first..].iter().take_while(|(member, _)| member <= end) {
+                let others = classes[*class as usize].iter().filter(|c| !self.contains(**c));
+                added.extend(others.map(|c| (*c, *c)));
             }
         }
-        self.ranges.extend(added);
-        self.normalize();
+        if !added.is_empty() {
+            self.ranges.extend(added);
+            self.normalize();
+        }
     }
 }
 
@@ -118,8 +123,14 @@ fn fold(point: u32) -> u32 {
 }
 
 /// Groups of characters that are equal when case is ignored.
-fn case_classes(unicode: bool) -> &'static [Vec<u32>] {
-    static CLASSES: [OnceLock<Vec<Vec<u32>>>; 2] = [const { OnceLock::new() }; 2];
+struct CaseClasses {
+    classes: Vec<Vec<u32>>,
+    /// All characters in them, in order, with the index of the group.
+    members: Vec<(u32, u32)>,
+}
+
+fn case_classes(unicode: bool) -> &'static CaseClasses {
+    static CLASSES: [OnceLock<CaseClasses>; 2] = [const { OnceLock::new() }; 2];
     CLASSES[usize::from(unicode)].get_or_init(|| {
         // Every group has members that change.
         let property = if unicode { "Changes_When_Casemapped" } else { "Changes_When_Uppercased" };
@@ -131,7 +142,13 @@ fn case_classes(unicode: bool) -> &'static [Vec<u32>] {
                 classes.entry(canonical).or_insert_with(|| vec![canonical]).push(point);
             }
         }
-        classes.into_values().collect()
+        let classes: Vec<Vec<u32>> = classes.into_values().collect();
+        let of_class = |(index, class): (usize, &Vec<u32>)| -> Vec<_> {
+            class.iter().map(|member| (*member, index as u32)).collect()
+        };
+        let mut members: Vec<_> = classes.iter().enumerate().flat_map(of_class).collect();
+        members.sort_unstable();
+        CaseClasses { classes, members }
     })
 }
 
