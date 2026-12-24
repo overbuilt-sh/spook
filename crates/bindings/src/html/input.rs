@@ -105,6 +105,8 @@ pub struct Input {
     pub beside: Cell<Option<bool>>,
     /// Whether what a click does now is because of the user.
     pub is_by_user: Cell<bool>,
+    /// Where in a picture that submits a form the user clicked.
+    pub clicked_at: Cell<[i32; 2]>,
     pub submitting: RefCell<Vec<NodeId>>,
     pub collecting: RefCell<Vec<NodeId>>,
     /// What an input method changes outside of controls.

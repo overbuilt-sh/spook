@@ -60,7 +60,7 @@ pub use html::hints::{is_for_image, is_picture_type, preload_request};
 pub use html::markup::{Markup, encoding_so_far, escape, read as read_markup};
 pub use html::notifications::{Notice, Noticed, noticed};
 pub use html::permission_status::{Permission, Permit, TellPermit, permits_changed};
-pub use html::pickers::{PickerKind, PickerRequest, give as give_value};
+pub use html::pickers::{Picker, PickerKind, PickerRequest, give as give_value};
 pub use html::policy::{nonce_of, read_meta};
 pub use html::reflect::linked as linked_elements;
 pub use html::rendering::blocks as blocks_rendering;

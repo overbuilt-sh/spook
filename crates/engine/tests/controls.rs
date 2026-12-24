@@ -209,8 +209,8 @@ fn hosts_choose_dates_and_colors() {
     page.mouse_pressed(140.0, 10.0, 0, NONE);
     page.mouse_released(140.0, 10.0, 0, NONE);
     let request = page.picker_request().unwrap();
-    assert_eq!((request.kind, request.value.as_str()), (PickerKind::Date, ""));
-    assert_eq!((request.limits, request.can_clear), ([Some("2026-01-01".into()), None], false));
+    assert_eq!((request.picker.kind, request.picker.value.as_str()), (PickerKind::Date, ""));
+    assert_eq!((request.picker.limits, request.picker.can_clear), ([Some("2026-01-01".into()), None], false));
     page.give_value("2026-05-01", true);
     assert_eq!(page.evaluate("d.value + said").unwrap(), "2026-05-01i,c");
     page.give_value("2026-05-02", true);
@@ -218,7 +218,7 @@ fn hosts_choose_dates_and_colors() {
     let y = page.evaluate("c.offsetTop + 10").unwrap().parse().unwrap();
     page.mouse_pressed(20.0, y, 0, NONE);
     page.mouse_released(20.0, y, 0, NONE);
-    assert_eq!(page.picker_request().unwrap().value, "#00ff00");
+    assert_eq!(page.picker_request().unwrap().picker.value, "#00ff00");
     page.give_value("#0000ff", false);
     page.give_value("#ff0000", false);
     page.give_value("#ff0000", true);

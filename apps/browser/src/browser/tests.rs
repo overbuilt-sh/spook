@@ -66,7 +66,9 @@ fn find(browser: &mut Browser, id: &str) -> (f32, f32) {
     for y in (2..browser.size.1 as usize).step_by(3) {
         for x in (2..browser.size.0 as usize).step_by(3) {
             let (x, y) = (x as f32, y as f32);
+            let popup = browser.popup.as_mut().and_then(|shown| shown.panel.id_at(x, y));
             let found = match browser.menu.is_some() {
+                _ if browser.popup.is_some() => popup,
                 true => browser.menu_item_at(x, y).map(|item| format!("item-{item}")),
                 false => browser.control_at(x, y).or_else(|| field_at(browser, x, y)),
             };
@@ -676,9 +678,9 @@ fn save(directory: &std::path::Path, browser: &mut Browser, name: &str, sizes: &
     for (width, height, scale) in sizes {
         for theme in [Theme::Light, Theme::Dark] {
             browser.theme = theme;
-            let menu = browser.menu.take();
+            let (menu, popup) = (browser.menu.take(), browser.popup.take());
             browser.resize(*width, *height, *scale, BAR);
-            browser.menu = menu;
+            (browser.menu, browser.popup) = (menu, popup);
             let (w, h) = ((width * scale) as u32, (height * scale) as u32);
             let mut canvas = spook_compositor::Software::default();
             canvas.start((w, h));
@@ -710,6 +712,24 @@ fn pictures() {
     let usual = [(1100.0, 720.0, 2.0)];
     let mut browser = browser();
     save(&mut browser, "new", &[(1100.0, 720.0, 2.0), (460.0, 420.0, 1.0)]);
+    let small = [(620.0, 520.0, 2.0)];
+    for (kind, value) in [
+        ("date", "2026-12-24"),
+        ("week", ""),
+        ("month", ""),
+        ("datetime-local", "2026-12-24T10:35"),
+        ("color", "#3a70f0"),
+    ] {
+        let html = format!(
+            "<title>0</title><body style='font:14px sans-serif;margin:20px'><input type={kind} value='{value}' \
+             style='width:220px;height:32px' autofocus><button onclick='document.querySelector(`input`).showPicker()' \
+             style='position:absolute;left:0;top:0;width:200px;height:100px;opacity:0'></button>"
+        );
+        go(&mut browser, &page(&format!("{kind}.html"), &html), "0");
+        click_page(&mut browser);
+        until(&mut browser, |browser| browser.popup.is_some());
+        save(&mut browser, kind, &small);
+    }
     let welcome = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/pages/welcome.html");
     go(&mut browser, welcome, "Hello from Spook");
     for (name, title) in [("news", "Morning news and other things"), ("mail", "Inbox (3)"), ("docs", "Plan")]
@@ -2541,4 +2561,49 @@ fn questions_are_not_answered_by_what_has_the_keys_behind_them() {
     // The first button is the one that changes nothing.
     browser.key_pressed(&key(" "), None);
     assert!(browser.condemned.is_none() && browser.effects.is_empty());
+}
+
+#[test]
+fn dates_and_colors_are_chosen_next_to_their_controls() {
+    let mut browser = browser();
+    let html = "<title>0</title><input type=date id=d value=2026-12-24 onclick='showPicker()' \
+        onchange='document.title = value' oninput='seen = value' \
+        style='position:absolute;left:0;top:0;width:200px;height:60px'>";
+    go(&mut browser, &page("dates.html", html), "0");
+    click_page(&mut browser);
+    until(&mut browser, |browser| browser.popup.is_some());
+    draw(&mut browser);
+    let rect = browser.popup.as_ref().unwrap().panel.rect;
+    let place = browser.page_rect();
+    assert!(rect[0] == place[0].max(8.0) && rect[1] >= place[1] + 60.0, "{rect:?} {place:?}");
+    browser.key_pressed(&key("ArrowRight"), None);
+    browser.key_pressed(&key("Enter"), None);
+    until(&mut browser, |browser| browser.tabs.active().title() == "2026-12-25");
+    assert!(browser.popup.is_none());
+
+    let html = "<title>0</title><input type=color value='#ff0000' onchange='document.title = value' \
+        style='position:absolute;left:0;top:0;width:200px;height:60px'>";
+    go(&mut browser, &page("colors.html", html), "0");
+    click_page(&mut browser);
+    until(&mut browser, |browser| browser.popup.is_some());
+    click(&mut browser, "swatch-0");
+    // Pressing somewhere else is the end of it.
+    browser.mouse_moved(850.0, 550.0, Modifiers::default());
+    browser.mouse_pressed(0, Modifiers::default());
+    until(&mut browser, |browser| browser.tabs.active().title() == "#000000");
+}
+
+#[test]
+fn forms_say_what_is_missing() {
+    let mut browser = browser();
+    let html = format!(
+        "<title>0</title><form><button {BUTTON}>Send</button>\
+        <input required style='position:absolute;top:150px;left:0'></form>"
+    );
+    go(&mut browser, &page("missing.html", &html), "0");
+    click_page(&mut browser);
+    until(&mut browser, |browser| browser.popup.is_some());
+    // It goes with the next key, which the page gets.
+    browser.key_pressed(&key("a"), Some("a"));
+    assert!(browser.popup.is_none());
 }

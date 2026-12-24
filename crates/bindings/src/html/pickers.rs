@@ -27,6 +27,12 @@ pub struct PickerRequest {
     pub node: NodeId,
     /// Where it is in the window: left, top, width and height, in whole pixels.
     pub area: [i32; 4],
+    pub picker: Picker,
+}
+
+/// What there is to choose from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picker {
     pub kind: PickerKind,
     /// Empty if there is none yet.
     pub value: String,
@@ -34,6 +40,41 @@ pub struct PickerRequest {
     pub limits: [Option<String>; 2],
     /// Whether the page accepts that there is no value.
     pub can_clear: bool,
+    /// Whether the user's hours go up to 12, with "AM" and "PM".
+    pub has_half_days: bool,
+    /// The day that weeks start with for the user, from 0 for Monday.
+    pub week_start: u8,
+}
+
+/// <https://github.com/unicode-org/cldr/blob/main/common/supplemental/supplementalData.xml>
+fn week_start(language: &str) -> u8 {
+    const SUNDAY: &str = "AG AS BD BR BS BT BW BZ CA CO DM DO ET GT GU HK HN ID IL IN JM JP KE KH KR LA MH MM MO MT \
+        MX MZ NI NP PA PE PH PK PR PT PY SA SG SV TH TT TW UM US VE VI WS YE ZA ZW";
+    const SATURDAY: &str = "AE AF BH DJ DZ EG IQ IR JO KW LY OM QA SD SY";
+    const LANGUAGES: [(&str, &str); 10] = [
+        ("en", "US"),
+        ("ja", "JP"),
+        ("ko", "KR"),
+        ("he", "IL"),
+        ("hi", "IN"),
+        ("th", "TH"),
+        ("pt", "BR"),
+        ("id", "ID"),
+        ("ar", "EG"),
+        ("fa", "IR"),
+    ];
+    let mut parts = language.split('-');
+    let first = parts.next().unwrap_or_default();
+    let named = parts.find(|part| part.len() == 2).map(str::to_ascii_uppercase);
+    let usual = LANGUAGES.iter().find(|(language, _)| *language == first).map(|(_, region)| *region);
+    let region = named.as_deref().or(usual).unwrap_or_default();
+    let is_in = |list: &str| list.split_ascii_whitespace().any(|one| one == region);
+    match () {
+        () if is_in(SUNDAY) => 6,
+        () if is_in(SATURDAY) => 5,
+        () if region == "MV" => 4,
+        () => 0,
+    }
 }
 
 fn kind_of(document: &Document, node: NodeId) -> Option<PickerKind> {
@@ -58,28 +99,28 @@ fn can_change(document: &Document, node: NodeId) -> Option<PickerKind> {
 /// Has the host show what there is to choose from. Returns whether this is a
 /// control for that.
 pub fn open(cx: &mut Cx, node: NodeId) -> bool {
-    let request = {
+    let picker = {
         let document = cx.world.document.borrow();
         let Some(kind) = can_change(&document, node) else { return false };
         let limit = |name: &str| {
             let value = document.element(node)?.attr(name)?;
             forms::is_moment(document.element(node)?, value).then(|| value.to_owned())
         };
-        PickerRequest {
-            node,
-            area: [0; 4],
+        Picker {
             kind,
             value: forms::value(&document, node),
             limits: [limit("min"), limit("max")],
             can_clear: kind != PickerKind::Color
                 && document.element(node).is_some_and(|e| e.attr("required").is_none()),
+            has_half_days: document.formats().has_half_days(),
+            week_start: week_start(cx.world.embedder.region().locale()),
         }
     };
     let [left, top] = cx.world.window_for(node).map_or([0.0; 2], |window| input::place_of(cx, &window));
     let boxes = cx.view_of(node).boxes(node);
     if let Some(rect) = boxes.first() {
         let area = [left + rect.x, top + rect.y, rect.width, rect.height].map(|length| length.round() as i32);
-        cx.world.embedder.show_picker(PickerRequest { area, ..request });
+        cx.world.embedder.show_picker(PickerRequest { node, area, picker });
     }
     true
 }
