@@ -21,8 +21,8 @@ const FRAMES: usize = 2;
 /// nothing is drawn twice for those that keep up.
 const PATIENCE: Duration = Duration::from_millis(20);
 const MAX_THREADS: usize = 6;
-/// Scenes that keep more than this are not kept in case the page gets slow.
-const HEAVY: usize = 4 << 20;
+/// How often things move that go on without their page.
+const STEP: Duration = Duration::from_micros(16_667);
 
 pub enum Job {
     /// Something new to show in a pane. The next one only comes after
@@ -34,6 +34,8 @@ pub enum Job {
     Wheel(PaneId, Turn),
     /// The page knows of the wheel until here, and still looks as it did.
     Turned(PaneId, u64),
+    /// The pane is about to show something else.
+    Rest(PaneId),
     /// A page is gone.
     Forget(TabId),
 }
@@ -66,6 +68,10 @@ struct Easel {
     /// What the wheel did that the page did not answer yet.
     turns: VecDeque<Turn>,
     guess: Option<Guess>,
+    /// When something in the shot looks different by itself.
+    next_look: Option<Instant>,
+    /// What was drawn last, while something moves by itself.
+    last: Option<Painted>,
 }
 
 /// What a buffer has on it.
@@ -130,7 +136,7 @@ impl Easel {
 
     /// When the page has taken too long for something.
     fn due(&self) -> Option<Instant> {
-        self.next_turn().into_iter().chain(self.next_picture()).min()
+        self.next_turn().into_iter().chain(self.next_picture()).chain(self.next_look).min()
     }
 
     /// When a film shows something else.
@@ -209,13 +215,19 @@ impl Painter {
             Job::Return(pane, buffer) => self.easels.entry(pane).or_default().buffers.push(buffer),
             Job::Wheel(pane, turn) => self.easels.entry(pane).or_default().turns.push_back(turn),
             Job::Turned(pane, until) => self.easels.entry(pane).or_default().turned(until),
+            Job::Rest(pane) => {
+                if let Some(easel) = self.easels.get_mut(&pane) {
+                    (easel.next_look, easel.last) = (None, None);
+                    easel.shot.iter_mut().for_each(|shot| shot.scene.tracks.clear());
+                }
+            }
             Job::Forget(tab) => {
                 let of_tab = |easel: &Easel| easel.shot.as_ref().is_some_and(|shot| shot.tab == tab);
                 for (pane, easel) in self.easels.iter_mut().filter(|(_, easel)| of_tab(easel)) {
                     if easel.is_new {
                         let _ = self.pages.send(Order::Taken(*pane));
                     }
-                    (easel.shot, easel.is_new, easel.guess) = (None, false, None);
+                    (easel.shot, easel.is_new, easel.guess, easel.next_look) = (None, false, None, None);
                     easel.turns.clear();
                     easel.pictures.clear();
                 }
@@ -228,14 +240,17 @@ impl Painter {
         if !easel.has_room() {
             return;
         }
-        if easel.next_turn().is_some_and(|due| due <= Instant::now()) {
+        let now = Instant::now();
+        if easel.next_turn().is_some_and(|due| due <= now) {
             easel.guess();
         }
+        let is_due = easel.next_look.is_some_and(|next| next <= now);
         let is_moved = easel.guess.as_ref().is_some_and(|guess| !guess.is_shown);
-        let plays = easel.shot.as_mut().is_some_and(|shot| shot.scene.moment.play(Instant::now()));
-        let is_moved = is_moved || plays;
-        let Some(shot) = easel.shot.as_mut().filter(|_| easel.is_new || is_moved) else { return };
-        if std::mem::take(&mut easel.is_new) {
+        let has_other_picture = easel.shot.as_mut().is_some_and(|shot| shot.scene.moment.play(now));
+        let is_moved = is_moved || has_other_picture;
+        let Some(shot) = easel.shot.as_mut().filter(|_| easel.is_new || is_moved || is_due) else { return };
+        let is_new = std::mem::take(&mut easel.is_new);
+        if is_new {
             // These only fail once nobody is left to tell.
             let _ = self.pages.send(Order::Taken(pane));
         }
@@ -246,12 +261,23 @@ impl Painter {
             // An earlier guess may have been wrong.
             ahead.apply(&mut shot.scene);
         }
+        // However late it is, this goes to where things are by now. A page that
+        // is awake has the next frame ready by itself.
+        let next = shot.scene.play(now);
+        easel.next_look = next.map(|next| next.max(now + if is_new { PATIENCE } else { STEP }));
+        let (width, height) = shot.area.pixels();
+        let is_seen = |old: &Painted| {
+            (old.scale, old.size) != (shot.scale, (width, height))
+                || !Rasterizer::is_same(&old.scene, &shot.scene, [width, height], shot.scale)
+        };
+        if is_due && !is_new && !is_moved && !easel.last.as_ref().is_none_or(is_seen) {
+            return;
+        }
         let mut pixels = easel.buffers.pop().unwrap_or_else(|| {
             easel.given += 1;
             Vec::new()
         });
         let (tab, area, asked) = (shot.tab, shot.area, shot.asked.take());
-        let (width, height) = area.pixels();
         let length = width as usize * height as usize * 4;
         let rasterizer = &mut self.rasterizer;
         // The window only looks at its frames. So those that come back still have
@@ -266,7 +292,7 @@ impl Painter {
         let start = Instant::now();
         let is_broken = catch_unwind(AssertUnwindSafe(draw)).is_err();
         crate::trace::drew(start, self.rasterizer.drawn());
-        let is_heavy = shot.scene.weight() > HEAVY;
+        let is_heavy = shot.scene.is_heavy();
         if !is_broken && !is_heavy {
             // Buffers that never came back are not worth much.
             if easel.pictures.len() >= FRAMES {
@@ -276,8 +302,14 @@ impl Painter {
             easel.pictures.insert(pixels.as_ptr().addr(), painted);
         }
         let has_films = shot.scene.moment.has_films();
-        if is_broken || !has_films && (shot.ahead.is_none() || is_heavy) {
-            easel.shot = None;
+        let plays = easel.next_look.is_some();
+        easel.last = (plays && !is_broken).then(|| Painted {
+            scene: shot.scene.clone(),
+            scale: shot.scale,
+            size: (width, height),
+        });
+        if is_broken || !has_films && !plays && (shot.ahead.is_none() || is_heavy) {
+            (easel.shot, easel.next_look) = (None, None);
         }
         if is_broken {
             easel.buffers.push(pixels);
@@ -351,6 +383,34 @@ mod tests {
         jobs.send(Job::Forget(1)).unwrap();
         wheel(3, 50.0);
         assert!(news.recv_timeout(PATIENCE * 5).is_err());
+    }
+
+    #[test]
+    fn boxes_move_without_their_page() {
+        let mut page = Page::new(40.0, 40.0);
+        page.load_html(
+            "<style>* { margin: 0 } p { height: 40px; background: red; animation: go 0.4s infinite step-end }
+            @keyframes go { 50% { opacity: 0 } }</style><p>",
+            None,
+        );
+        page.wait();
+        let mut shot = shot(&mut page, None);
+        let start = Instant::now();
+        while shot.scene.tracks.is_empty() && start.elapsed() < Duration::from_secs(20) {
+            page.poll();
+            shot.scene = page.played_scene(1.0);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let ((orders, _inbox), (window, news)) = (channel(), channel());
+        let jobs = super::start(page.rasterizer(), orders, window, Arc::new(|| {})).unwrap();
+        jobs.send(Job::Show(7, shot)).unwrap();
+        let first = next(&jobs, &news);
+        let others = [next(&jobs, &news), next(&jobs, &news), next(&jobs, &news)];
+        // Nothing is drawn while it looks the same.
+        assert!(others[0] != first && others[1] == first && others[2] == others[0]);
+        jobs.send(Job::Forget(1)).unwrap();
+        while news.try_recv().is_ok() {}
+        assert!(news.recv_timeout(Duration::from_millis(500)).is_err());
     }
 
     #[test]
