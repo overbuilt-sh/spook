@@ -794,12 +794,16 @@ impl World {
             result
         });
         if outermost {
+            let ran_out = vm.take_ran_out();
+            let place = vm.take_stopped_at().filter(|place| !place.is_empty());
+            let place = place.map(|place| format!("\n{place}")).unwrap_or_default();
+            let tell =
+                |why| self.embedder.console("error", &format!("A script was stopped because {why}{place}"));
             if self.is_late() {
                 self.stops.set(self.stops.get() + 1);
-                let place = vm.take_stopped_at().filter(|place| !place.is_empty());
-                let place = place.map(|place| format!("\n{place}")).unwrap_or_default();
-                self.embedder
-                    .console("error", &format!("A script was stopped because it took too long{place}"));
+                tell("it took too long");
+            } else if ran_out {
+                tell("the page uses too much memory");
             }
             self.deadline.set(None);
         }

@@ -189,6 +189,8 @@ pub struct Vm {
     terminated: bool,
     /// What ran when that happened.
     stopped_at: Option<String>,
+    /// Whether that was because of memory, for whoever asks.
+    ran_out: bool,
     pub(crate) waiters: Vec<AsyncWaiter>,
     pub(crate) waker: Option<crate::heap::Waker>,
     /// Objects being converted to strings by `join`, to stop at cycles.
@@ -234,6 +236,7 @@ impl Vm {
             stress: 0,
             terminated: false,
             stopped_at: None,
+            ran_out: false,
             waiters: Vec::new(),
             waker: None,
             joining: Vec::new(),
@@ -315,9 +318,11 @@ impl Vm {
     #[cold]
     pub(crate) fn check_interrupt(&mut self) -> JsResult<()> {
         self.ticks = TICKS;
+        if self.heap.live + self.heap.allocated > self.limits.heap_bytes.saturating_mul(2) {
+            self.run_out();
+        }
         let was_terminated = self.terminated;
-        self.terminated |= self.hooks.should_interrupt()
-            || self.heap.live + self.heap.allocated > self.limits.heap_bytes.saturating_mul(2);
+        self.terminated |= self.hooks.should_interrupt();
         if self.terminated {
             if !was_terminated {
                 self.stopped_at = Some(self.stack_trace());
@@ -337,6 +342,20 @@ impl Vm {
     /// Whether the running script takes too long.
     pub fn should_stop(&mut self) -> bool {
         self.hooks.should_interrupt()
+    }
+
+    fn run_out(&mut self) {
+        if !self.terminated {
+            self.stopped_at = Some(self.stack_trace());
+        }
+        self.terminated = true;
+        self.ran_out = true;
+    }
+
+    /// Whether a script was stopped since this was last asked because it had
+    /// no memory left. Scripts cannot catch that, so the host has to tell.
+    pub fn take_ran_out(&mut self) -> bool {
+        std::mem::take(&mut self.ran_out)
     }
 
     /// Makes the running script stop as soon as possible.
@@ -364,9 +383,8 @@ impl Vm {
         }
         self.collect();
         if self.heap.live > self.limits.heap_bytes {
-            self.terminated = true;
-            self.ticks = 1;
-            return Err(Error::Terminated);
+            self.run_out();
+            return Err(self.terminate());
         }
         Ok(())
     }

@@ -92,3 +92,20 @@ fn a_closed_page_leaves_nothing() {
     drop(page);
     assert_eq!((world.strong_count(), host.strong_count()), (0, 0));
 }
+
+#[test]
+fn the_console_tells_when_memory_ends_a_script() {
+    common::HEAP.set(32 << 20);
+    let mut page = Page::new("", &[]);
+    let message = "error: A script was stopped because the page uses too much memory\n    at fill (";
+    page.run("addEventListener('error', () => console.log('caught'))");
+    // Many small objects, and a few large ones between two collections.
+    for source in ["for (;;) all.push({ a: 1 })", "for (;;) all.push('x'.repeat(1 << 20) + all.length)"] {
+        let log = page.run(&format!(
+            "globalThis.all = []; function fill() {{ {source} }}
+                try {{ fill() }} catch {{ console.log('caught') }}"
+        ));
+        assert!(log.starts_with(message) && !log.contains("caught"), "{source}: {log}");
+        assert_eq!(page.run("all = null; console.log('next')"), "next");
+    }
+}
