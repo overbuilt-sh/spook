@@ -215,6 +215,12 @@ impl Comparison<'_> {
                 return Some(false);
             }
         }
+        if let DisplayItem::Film { screen, .. } = self.new.item(new) {
+            let picture = |placed: &Placed| placed.scene.moment.picture(screen).map(|it| Arc::as_ptr(&it));
+            if picture(&self.old) != picture(&self.new) {
+                return Some(false);
+            }
+        }
         if pair.same_limit {
             return Some(true);
         }
@@ -412,6 +418,7 @@ pub fn drawn(item: &DisplayItem, transform: Transform) -> Option<Bounds> {
         | DisplayItem::Border { rect, .. }
         | DisplayItem::Image { rect, .. }
         | DisplayItem::Surface { rect, .. }
+        | DisplayItem::Film { rect, .. }
         | DisplayItem::Gradient { rect, .. }
         | DisplayItem::Drawing { rect, .. } => (*rect, 0.0),
         DisplayItem::Shadow { edge, inset: true, .. } => (edge.0, 0.0),

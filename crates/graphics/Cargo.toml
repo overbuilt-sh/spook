@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 spook-css.workspace = true
+spook-media.workspace = true
 spook-text.workspace = true
 tiny-skia.workspace = true
 image.workspace = true

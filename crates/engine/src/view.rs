@@ -50,6 +50,7 @@ use spook_layout::{
     Boxes, FlowPicture, FragmentContent, Input as LayoutInput, LayoutTree, Pending, Picture, Sources, layout,
     layout_again,
 };
+use spook_media::{Screen, Sound};
 use spook_net::policies::{Cause, Policies};
 use spook_net::{
     Control, Event, EventStream, Load, Loading, Place, ScriptCookies, Socket, StreamNews, TellSocket, Url,
@@ -159,6 +160,7 @@ pub struct View {
     images: RefCell<Images>,
     web_fonts: RefCell<WebFonts>,
     surfaces: RefCell<HashMap<NodeId, Weak<Mutex<Surface>>>>,
+    films: RefCell<HashMap<NodeId, (Screen, [u32; 2])>>,
     /// Counts changes to surfaces.
     drawings: Cell<u64>,
     /// The last drawing of several documents, and what it was made of.
@@ -302,6 +304,7 @@ impl View {
             shows_bars: Cell::default(),
             bars: RefCell::default(),
             surfaces: RefCell::default(),
+            films: RefCell::default(),
             drawings: Cell::new(0),
             drawing: RefCell::default(),
             styles: RefCell::default(),
@@ -1077,10 +1080,13 @@ impl View {
                 _ => None,
             }
         });
-        let surfaces = self.surfaces.borrow();
+        let (surfaces, films) = (self.surfaces.borrow(), self.films.borrow());
         let find = |picture: Picture| match picture {
             Picture::Element(node) if surfaces.contains_key(&node) => {
                 surfaces.get(&node)?.upgrade().map(Image::Surface)
+            }
+            Picture::Element(node) if films.contains_key(&node) => {
+                films.get(&node).map(|(screen, size)| Image::Film(screen.clone(), *size))
             }
             picture => pictures.get(picture),
         };
@@ -2559,7 +2565,7 @@ impl Embedder for View {
                 (picture, size)
             }
             Image::Vector(vector) => vector.pixels(scale)?,
-            Image::Surface(_) | Image::Awaited => return None,
+            Image::Surface(_) | Image::Film(..) | Image::Awaited => return None,
         };
         Some(Pixels { picture, size, is_shared })
     }
@@ -2571,6 +2577,33 @@ impl Embedder for View {
         // It may have another size now.
         self.seen_images.set(u64::MAX);
         self.surface_changed();
+    }
+
+    fn show_film(&self, node: NodeId, film: Option<(Screen, [u32; 2])>) {
+        let mut films = self.films.borrow_mut();
+        films.retain(|_, (screen, _)| !screen.is_over());
+        match film {
+            Some(film) => _ = films.insert(node, film),
+            None => _ = films.remove(&node),
+        }
+        drop(films);
+        self.surface_resized();
+    }
+
+    fn play_sound(&self, sound: &Sound, is_on: bool) -> bool {
+        let mixer = self.session.mixer.borrow();
+        let Some(mixer) = &*mixer else { return false };
+        if is_on {
+            mixer.start(sound);
+        } else {
+            mixer.stop(sound);
+        }
+        is_on
+    }
+
+    /// Without a sound card, nobody hears it.
+    fn may_start_sound(&self) -> bool {
+        self.session.mixer.borrow().is_none()
     }
 
     fn surface_resized(&self) {

@@ -68,6 +68,10 @@ pub use spook_bindings::{Choice, ChoiceRequest, ChosenFile, Dialog, FileRequest,
 pub use spook_css::MouseCursor;
 pub use spook_dom::NodeId;
 pub use spook_graphics::{Rasterizer, Scene};
+/// Where the sound of pages goes.
+pub mod media {
+    pub use spook_media::{Mixer, Output, RATE};
+}
 pub use spook_net::{Cookie, SameSite, Url, is_local, trust_only};
 pub use view::{Message, Sheet};
 

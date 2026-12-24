@@ -92,6 +92,7 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
         "iframe" | "frame" => navigable::connected(cx, node),
         "dialog" => overlays::dialog::connected(cx, node),
         "details" => elements::details_connected(cx, node),
+        "audio" | "video" => media::connected(cx, node),
         _ => {}
     }
 }
@@ -116,6 +117,7 @@ pub fn disconnected(cx: &mut Cx, node: NodeId) {
         "link" | "style" => cx.view_of(node).sheets_changed(),
         "iframe" | "frame" => navigable::disconnected(cx, node),
         "dialog" => overlays::dialog::removed(cx, node),
+        "audio" | "video" => media::disconnected(cx, node),
         _ => {}
     }
     overlays::popover::removed(cx, node);
@@ -139,6 +141,7 @@ pub fn children_changed(cx: &mut Cx, node: NodeId) {
             }
         }
         "style" => loads::style_changed(cx, node),
+        "audio" | "video" => media::children_changed(cx, node),
         _ => {}
     }
     shadow::content_changed(cx, node, None);
@@ -175,6 +178,7 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
                 new.unwrap_or("").clone_into(&mut navigable.name.borrow_mut());
             }
         }
+        ("audio" | "video", _) => media::attribute_changed(cx, node, name, new),
         ("canvas", "width" | "height") => canvas::resized(cx, node),
         ("details", "open") => elements::details_toggled(cx, node, old.is_some(), new.is_some()),
         ("details", "name") => elements::details_connected(cx, node),

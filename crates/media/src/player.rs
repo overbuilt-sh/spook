@@ -25,6 +25,8 @@ const ENOUGH: Nanos = 3 * SECOND;
 const TOLERANCE: Nanos = SECOND / 20;
 /// How long pictures that come too late are left out before one is shown.
 const PATIENCE: Nanos = SECOND / 2;
+/// How often it tells that it still plays.
+const TIME: Duration = Duration::from_millis(250);
 /// Threads with nothing to do look around after this.
 const IDLE: Duration = Duration::from_secs(60);
 
@@ -74,9 +76,11 @@ pub enum News {
     Ready(Ready),
     /// All of what was given for a source is read.
     Read(usize, Result<(), Broken>),
-    /// There is something else to show, without playing.
+    /// There is something else to show, or it began or stopped to play.
     Picture,
     Seeked,
+    /// It plays, and some time passed.
+    Time,
     Ended,
     Failed(Failure),
 }
@@ -136,6 +140,7 @@ struct State {
     /// Whether there is a picture for where it is since the last jump.
     has_picture: bool,
     ready: Ready,
+    is_running: bool,
     has_ended: bool,
     has_failed: bool,
 }
@@ -224,7 +229,12 @@ impl Player {
             shown: Mutex::default(),
             tell,
         });
-        let main = Main { shared: shared.clone(), readers: HashMap::new(), decoder: None };
+        let main = Main {
+            shared: shared.clone(),
+            readers: HashMap::new(),
+            decoder: None,
+            told_time: Instant::now(),
+        };
         Builder::new().name("media".to_owned()).spawn(move || main.run())?;
         Ok(Self { shared, limits: Limits::default() })
     }
@@ -379,14 +389,20 @@ impl Screen {
         [shown.total, shown.dropped]
     }
 
-    fn address(&self) -> *const Shared {
-        Arc::as_ptr(&self.0)
+    /// Tells players apart.
+    pub fn id(&self) -> usize {
+        Arc::as_ptr(&self.0).addr()
+    }
+
+    /// Whether the player is gone.
+    pub fn is_over(&self) -> bool {
+        lock(&self.0.state).is_gone
     }
 }
 
 impl PartialEq for Screen {
     fn eq(&self, other: &Self) -> bool {
-        self.address() == other.address()
+        self.id() == other.id()
     }
 }
 
@@ -395,6 +411,7 @@ struct Main {
     shared: Arc<Shared>,
     readers: HashMap<usize, Reader>,
     decoder: Option<Hearing>,
+    told_time: Instant,
 }
 
 /// Sound that is decoded from some place on.
@@ -546,7 +563,7 @@ impl Main {
 
     /// Finds out what can be done, and does it. Returns how long nothing else
     /// will happen by itself.
-    fn look(&self) -> Duration {
+    fn look(&mut self) -> Duration {
         let now = Instant::now();
         let mut news = Vec::new();
         let mut state = lock(&self.shared.state);
@@ -593,13 +610,24 @@ impl Main {
         let is_going = state.is_playing && !is_over && state.seeking.is_none();
         let is_running = is_going && ready >= Ready::Future;
         clock.run(is_running, now);
+        if is_running != state.is_running {
+            state.is_running = is_running;
+            // Whoever draws has to know that there will be more.
+            news.push(News::Picture);
+        }
+        if !is_running {
+            self.told_time = now;
+        } else if now - self.told_time >= TIME {
+            self.told_time = now;
+            news.push(News::Time);
+        }
         let longest = if !is_running {
             IDLE
         } else if state.is_audible && state.sound.is_some() {
             REFILL
         } else {
             let left = Duration::from_nanos((limit - at).max(0) as u64).div_f64(state.rate);
-            left.clamp(Duration::from_millis(1), IDLE)
+            left.clamp(Duration::from_millis(1), TIME)
         };
         drop(state);
         news.into_iter().for_each(|news| (self.shared.tell)(news));

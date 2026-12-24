@@ -28,6 +28,7 @@ use spook_dom::{Document, Interaction, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{Rasterizer, Scene};
 use spook_js::{Error, Limits, Vm};
+use spook_media::Mixer;
 use spook_net::policies::{Destination, Policies};
 use spook_net::{CacheMode, Cookie, Mode, Request, Revisit, Url, registrable};
 use spook_text::Fonts;
@@ -301,6 +302,7 @@ impl Page {
         let Viewport { width, height, .. } = self.viewport;
         let session = Session::default();
         session.region.replace(self.session.region.borrow().clone());
+        session.mixer.replace(self.session.mixer.borrow().clone());
         let mut page = Self::with(width, height, self.fonts.clone(), Rc::new(session));
         page.inherit(self);
         page
@@ -345,6 +347,12 @@ impl Page {
     /// English and UTC.
     pub fn set_region(&mut self, region: Region) {
         *self.session.region.borrow_mut() = region;
+    }
+
+    /// Where the sound of this page and its siblings goes. Without this nobody
+    /// hears any.
+    pub fn set_mixer(&mut self, mixer: Option<Arc<Mixer>>) {
+        self.session.mixer.replace(mixer);
     }
 
     /// Lets scripts open windows. Nobody sees them, so this is for hosts that

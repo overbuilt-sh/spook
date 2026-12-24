@@ -192,7 +192,7 @@ impl<'a, 'b> Painter<'a, 'b> {
                         self.hard_shadow(*shape, *edge, *color, *inset);
                     }
                 }
-                DisplayItem::Surface { .. } => self.piece(one),
+                DisplayItem::Surface { .. } | DisplayItem::Film { .. } => self.piece(one),
                 DisplayItem::PushClip { rect, radii } => {
                     self.clip(vector::rectangle(*rect, *radii), FillRule::Winding);
                     self.pushes.push(Push { states: 1, has_transform: false });

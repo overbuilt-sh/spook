@@ -16,13 +16,14 @@ use spook_css::background::Composite;
 use spook_css::decoration::LineStyle;
 use spook_css::filter::Filter;
 use spook_css::{BorderStyle, Color};
+use spook_media::Picture;
 use spook_text::{ColorGlyph, FaceId, Glyphs, Layer, OutlineCommand, ShapedText};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use tiny_skia::{
-    FillRule, FilterQuality, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapMut, SpreadMode,
+    FillRule, FilterQuality, IntSize, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapMut, SpreadMode,
     Transform,
 };
 
@@ -298,6 +299,11 @@ impl Rasterizer {
                         && let Some(pixels) = self.moment.pixels(surface)
                     {
                         place.fill(canvas, &pixels);
+                    }
+                }
+                DisplayItem::Film { screen, rect } => {
+                    if let Some(picture) = self.moment.picture(screen) {
+                        draw_film(canvas, &picture, *rect);
                     }
                 }
                 DisplayItem::Gradient { gradient, rect, tiling } => {
@@ -934,6 +940,28 @@ impl Placement {
             Some(Pattern::new(picture.as_ref(), spread, quality, alpha, place))
         });
     }
+}
+
+/// Only what shows is brought to the right colors and size.
+fn draw_film(canvas: &mut Canvas, picture: &Picture, rect: [f32; 4]) {
+    let Some(place) = Placement::new(canvas, rect, &Tiling::once(rect)) else { return };
+    if !place.transform.is_identity() {
+        let size = IntSize::from_wh(picture.width as u32, picture.height as u32);
+        if let Some(pixels) = size.and_then(|size| Pixmap::from_vec(picture.rgba(), size)) {
+            place.fill(canvas, &pixels);
+        }
+        return;
+    }
+    let [left, top, right, bottom] = place.tile;
+    let Some([x, y, width, height]) = canvas.region(place.area) else { return };
+    let Some(mut pixels) = Pixmap::new(width, height) else { return };
+    let part = |at: u32, start: f32, length: u32| {
+        let from = (at as f32 - start).max(0.0) as usize;
+        from..from + length as usize
+    };
+    let shown = [(right - left) as usize, (bottom - top) as usize];
+    picture.draw(shown, [part(x, left, width), part(y, top, height)], pixels.data_mut());
+    canvas.draw_pixmap(&pixels, [x as i32, y as i32]);
 }
 
 fn draw_gradient(canvas: &mut Canvas, gradient: &Gradient, rect: [f32; 4], tiling: &Tiling) {

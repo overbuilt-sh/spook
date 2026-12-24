@@ -192,6 +192,10 @@ fn look(item: &DisplayItem, hasher: &mut DefaultHasher) {
             Arc::as_ptr(surface).hash(hasher);
             numbers(rect, hasher);
         }
+        DisplayItem::Film { screen, rect } => {
+            screen.id().hash(hasher);
+            numbers(rect, hasher);
+        }
         DisplayItem::Shadow { shape, edge, color: it, blur, inset } => {
             numbers(shape.0.iter().chain(shape.1.as_flattened()), hasher);
             numbers(edge.0.iter().chain(edge.1.as_flattened()), hasher);

@@ -470,6 +470,7 @@ impl<'a> Canvas<'a> {
                 | DisplayItem::Border { rect, .. }
                 | DisplayItem::Image { rect, .. }
                 | DisplayItem::Surface { rect, .. }
+                | DisplayItem::Film { rect, .. }
                 | DisplayItem::Gradient { rect, .. }
                 | DisplayItem::Drawing { rect, .. } => add(*rect, 1.0),
                 DisplayItem::Shadow { shape, edge, blur, inset, .. } => {

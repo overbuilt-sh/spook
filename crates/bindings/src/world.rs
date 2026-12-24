@@ -161,6 +161,7 @@ pub struct World {
     pub databases: crate::indexed_db::Live,
     pub sockets: crate::html::websocket::Sockets,
     pub sources: crate::html::event_source::Sources,
+    pub players: crate::html::media::Players,
     pub jobs: crate::jobs::Jobs,
     pub locks: crate::html::locks::Locks,
     /// Objects that have to stay although no script can reach them.
@@ -295,6 +296,7 @@ impl World {
             databases: crate::indexed_db::Live::default(),
             sockets: crate::html::websocket::Sockets::default(),
             sources: crate::html::event_source::Sources::default(),
+            players: crate::html::media::Players::default(),
             jobs: crate::jobs::Jobs::default(),
             locks: crate::html::locks::Locks::default(),
             kept: RefCell::default(),
@@ -329,6 +331,7 @@ impl World {
         self.databases.close(|_| true);
         self.sockets.close(|_| true);
         self.sources.close(|_| true);
+        self.players.close(|_| true);
         self.jobs.close(None);
         self.locks.close(None);
         self.ports.take();
@@ -495,6 +498,7 @@ impl World {
         self.databases.close(|realm| realm == window.realm);
         self.sockets.close(|realm| realm == window.realm);
         self.sources.close(|realm| realm == window.realm);
+        self.players.close(|realm| realm == window.realm);
         vm.release_realm(window.realm);
     }
 
@@ -656,6 +660,7 @@ impl World {
         self.databases.trace(tracer);
         self.sockets.trace(tracer);
         self.sources.trace(tracer);
+        self.players.trace(tracer);
         self.jobs.trace(tracer);
         self.locks.trace(tracer);
         self.ports.borrow().values().for_each(|port| port.trace(self, tracer));
@@ -702,6 +707,7 @@ impl World {
         self.databases.collected(is_live);
         self.sockets.collected(is_live);
         self.sources.collected(is_live);
+        self.players.collected(is_live);
         for window in self.windows.borrow_mut().iter_mut() {
             if window.as_ref().is_some_and(|w| w.is_closed.get() && !is_live(w.global)) {
                 *window = None;
@@ -1100,7 +1106,8 @@ impl World {
             return Some(Rest::Never);
         }
         // Without workers there is only one post box, which tells by itself.
-        (!has_workers || post::sent() == sent).then(|| rest.min(self.sockets.rest()).min(self.sources.rest()))
+        (!has_workers || post::sent() == sent)
+            .then(|| rest.min(self.sockets.rest()).min(self.sources.rest()).min(self.players.rest()))
     }
 }
 
