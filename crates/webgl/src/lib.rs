@@ -153,6 +153,34 @@ impl Context {
     pub fn size(&self) -> (usize, usize) {
         (self.width, self.height)
     }
+    pub fn resize(&mut self, width: usize, height: usize) -> Result<(), Error> {
+        let next = Self::new(&self.color.budget, width, height, self.attributes)?;
+        self.color = next.color;
+        self.aux = next.aux;
+        self.width = next.width;
+        self.height = next.height;
+        Ok(())
+    }
+    pub fn canvas_pixels(&self) -> Result<Vec<u8>, Error> {
+        let mut out = self.color.budget.allocate(self.color.bytes.len())?;
+        for (dst, src) in out.bytes.chunks_mut(self.width * 4).zip(self.color.bytes.rchunks(self.width * 4)) {
+            dst.copy_from_slice(src);
+            for pixel in dst.as_chunks_mut::<4>().0 {
+                let a = pixel[3];
+                for c in &mut pixel[..3] {
+                    *c = if self.attributes.premultiplied_alpha {
+                        (*c).min(a)
+                    } else {
+                        ((u16::from(*c) * u16::from(a) + 127) / 255) as u8
+                    };
+                }
+            }
+        }
+        let bytes = std::mem::take(&mut out.bytes);
+        let used = &out.budget.0;
+        used.set(used.get() - bytes.len());
+        Ok(bytes)
+    }
 
     pub fn clear(&mut self, mut rgba: [u8; 4]) {
         if !self.attributes.alpha {

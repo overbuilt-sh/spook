@@ -9,6 +9,9 @@ description = "Web APIs: what scripts see of a document and its browser"
 [lints]
 workspace = true
 
+[features]
+webgl = ["dep:spook-webgl"]
+
 [dependencies]
 spook-animation.workspace = true
 brotli.workspace = true
@@ -29,6 +32,7 @@ spook-net.workspace = true
 spook-svg.workspace = true
 spook-text.workspace = true
 spook-wasm.workspace = true
+spook-webgl = { path = "../webgl", optional = true }
 getrandom.workspace = true
 url.workspace = true
 

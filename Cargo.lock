@@ -3975,6 +3975,7 @@ dependencies = [
  "spook-svg",
  "spook-text",
  "spook-wasm",
+ "spook-webgl",
  "url",
  "wast",
 ]

@@ -9,6 +9,8 @@ mod ink;
 mod offscreen;
 pub mod path;
 pub mod pixels;
+#[cfg(feature = "webgl")]
+pub mod webgl;
 
 pub use bitmap::{
     BITMAP_CONTEXT, Bitmap, Holder, IMAGE_BITMAP, create as create_bitmap, object as bitmap_object,
@@ -146,6 +148,10 @@ fn backing_of(cx: &Cx, canvas: Value) -> Option<Backing> {
         return cx.state_of::<Placeholder>(placeholder).map(|placeholder| placeholder.0.clone());
     }
     let context = kept(cx, canvas, "context")?;
+    #[cfg(feature = "webgl")]
+    if let Some(gl) = cx.state_of::<webgl::Gl>(context) {
+        return Some(gl.backing.clone());
+    }
     let drawn = cx.state_of::<Context>(context).map(|context| context.backing.clone());
     drawn.or_else(|| cx.state_of::<BitmapContext>(context).map(|context| context.backing.clone()))
 }
@@ -185,7 +191,12 @@ fn is_kind(cx: &Cx, context: Value, kind: &str) -> bool {
 pub fn get_context(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
     // Reading the options can make the context already.
-    let (kind, attributes) = (cx.string(0)?, context::attributes(cx, 1)?);
+    let kind = cx.string(0)?;
+    #[cfg(feature = "webgl")]
+    if matches!(kind.as_str(), "webgl" | "experimental-webgl") {
+        return webgl::create(cx, node);
+    }
+    let attributes = context::attributes(cx, 1)?;
     refuse_placeholder(cx)?;
     if let Some(context) = kept(cx, cx.this, "context") {
         return Ok(if is_kind(cx, context, &kind) { context } else { Value::Null });
@@ -223,6 +234,10 @@ pub fn resized(cx: &mut Cx, node: NodeId) {
     }
     if let Some(context) = kept(cx, canvas, "context").and_then(|context| cx.state_of::<Context>(context)) {
         context.resize(cx, size(cx, node));
+    }
+    #[cfg(feature = "webgl")]
+    if let Some(gl) = kept(cx, canvas, "context").and_then(|context| cx.state_of::<webgl::Gl>(context)) {
+        gl.resize(cx, size(cx, node));
     }
 }
 
