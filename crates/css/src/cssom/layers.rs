@@ -116,7 +116,7 @@ pub fn size(words: &[&str]) -> Option<String> {
 /// What a longhand of layers looks like, as a script wrote it.
 pub fn longhand(name: &str, text: &str) -> Option<String> {
     let name = name.strip_prefix("-webkit-").unwrap_or(name);
-    if ["inherit", "initial", "unset", "revert", "revert-layer"].contains(&text) {
+    if crate::values::WIDE_KEYWORDS.contains(&text) {
         return None;
     }
     match name {
