@@ -32,11 +32,12 @@ use crate::values::link;
 use crate::values::shape::ShapeBox;
 use crate::values::svg::{self, SvgProperty, SvgValue};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, WordBreak};
+use crate::values::transform::{Transform, TransformStyle, is_only_a_look, largest};
 use crate::values::writing::{Combine, Orientation};
 use crate::values::{
     BorderStyle, Color, CustomName, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle,
-    LengthPercentage, LineHeight, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, WritingMode,
-    longhands, parse_property, placed,
+    LengthPercentage, LineHeight, Longhand, Overflow, Position, Size, TextAlign, UnicodeBidi, Value,
+    WritingMode, longhands, parse_property, placed,
 };
 use std::fmt::Write;
 
@@ -683,6 +684,20 @@ impl ComputedStyle {
         let mut names: Vec<String> = self.custom.all().keys().map(|name| name.to_string()).collect();
         names.sort();
         names
+    }
+
+    /// How many times as large as its box something can be on the way to or from
+    /// the value of a property here. `None` if it may be somewhere else.
+    pub fn largest(&self, property: Longhand) -> Option<f32> {
+        let of = |one: fn(&TransformStyle) -> &[Transform<LengthPercentage>]| {
+            self.transform.as_deref().map_or(Some(1.0), |style| largest(one(style)))
+        };
+        match property {
+            Longhand::Transform => of(|style| &style.list),
+            Longhand::Rotate => of(|style| style.rotate.as_slice()),
+            Longhand::Scale => of(|style| style.scale.as_slice()),
+            _ => is_only_a_look(property).then_some(1.0),
+        }
     }
 
     /// The custom properties that are not the same in another style.
