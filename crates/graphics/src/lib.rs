@@ -13,6 +13,7 @@ pub mod effects;
 mod filter;
 mod gradient;
 mod line;
+mod painted;
 mod rasterizer;
 mod scene;
 mod shadow;
