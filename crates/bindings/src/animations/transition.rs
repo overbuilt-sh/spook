@@ -21,6 +21,7 @@ struct Transition {
     updated: Value,
     finished: Value,
     timeout: Cell<Option<u32>>,
+    waiting: Cell<usize>,
 }
 
 impl State for Transition {
@@ -86,16 +87,25 @@ impl Transition {
         }
         resolve(cx, self.ready, Value::Undefined);
         if !window.view.transition_running() {
-            self.end(cx, object);
-            resolve(cx, self.finished, Value::Undefined);
+            queue_finish(cx, object);
         }
     }
+}
+
+fn queue_finish(cx: &Cx, object: Value) {
+    cx.queue(vec![object], |cx, values| {
+        let window = cx.window();
+        if active(&window) == Some(values[0]) {
+            finish_frame(cx, &window);
+        }
+    });
 }
 
 pub fn finish_frame(cx: &mut Cx, window: &Window) {
     if let Some(object) = active(window)
         && let Some(state) = cx.state_of::<Transition>(object)
         && !is_pending(cx, state.ready)
+        && state.waiting.get() == 0
         && !window.view.transition_running()
     {
         state.end(cx, object);
@@ -156,6 +166,7 @@ fn start(cx: &mut Cx) -> JsResult {
         updated: new_promise(cx),
         finished: new_promise(cx),
         timeout: Cell::default(),
+        waiting: Cell::new(0),
     };
     let object = cx.create("ViewTransition", transition)?;
     window.platform.cache.borrow_mut().push((ACTIVE, object));
@@ -206,6 +217,23 @@ pub const MEMBERS: &[Member] = &[
 ];
 
 pub const VIEW_TRANSITION: Interface = interface("ViewTransition").members(&[
+    Method("waitUntil", 1, |cx| {
+        let state = cx.state::<Transition>()?;
+        let promise = cx.vm.promise_for(cx.arg(0))?;
+        if is_pending(cx, state.finished) && cx.vm.promise_result(promise).is_none() {
+            state.waiting.set(state.waiting.get() + 1);
+            react(cx, promise.into(), &[cx.this], |cx, values, _| {
+                if let Some(state) = cx.state_of::<Transition>(values[0]) {
+                    state.waiting.set(state.waiting.get() - 1);
+                    if state.waiting.get() == 0 && is_pending(cx, state.finished) {
+                        queue_finish(cx, values[0]);
+                    }
+                }
+                Ok(Value::Undefined)
+            });
+        }
+        Ok(Value::Undefined)
+    }),
     Get("types", |cx| Ok(cx.state::<Transition>()?.types)),
     Get("transitionRoot", |cx| Ok(cx.state::<Transition>()?.root)),
     Get("ready", |cx| Ok(cx.state::<Transition>()?.ready)),
