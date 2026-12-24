@@ -10,6 +10,7 @@ description = "CSS syntax, selectors, cascade and computed values"
 workspace = true
 
 [dependencies]
+serde.workspace = true
 spook-dom.workspace = true
 
 [dev-dependencies]

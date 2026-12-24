@@ -6,6 +6,8 @@ use crate::loader;
 use crate::network::Network;
 use crate::responsive;
 use crate::vector::Vector;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use spook_bindings::Embedder;
 use spook_css::{ComputedStyle, FontFamily};
 use spook_dom::Document;
@@ -43,7 +45,22 @@ impl Picture {
 
 impl PartialEq for Picture {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.0, &other.0) || self.0.is_same(&other.0)
+    }
+}
+
+impl Serialize for Picture {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (width, height, pixels) = self.pixels();
+        (width, height, pixels).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Picture {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (width, height, pixels) = <(u32, u32, Vec<u8>)>::deserialize(deserializer)?;
+        let bitmap = Bitmap::from_pixels(width, height, &pixels);
+        Ok(Self(bitmap.ok_or_else(|| D::Error::custom("this is no picture"))?.into()))
     }
 }
 
@@ -54,7 +71,7 @@ impl std::fmt::Debug for Picture {
 }
 
 /// A place in the history of a page.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Visit {
     pub url: Url,
     pub title: String,
@@ -62,7 +79,7 @@ pub struct Visit {
 }
 
 /// What is at a point of a page, for a menu.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Context {
     pub link: Option<Url>,
     pub picture: Option<Url>,
@@ -73,7 +90,7 @@ pub struct Context {
 }
 
 /// Why a page could not be shown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FailureKind {
     /// There is no host of that name, or no connection to ask for it.
     NotFound,
@@ -94,7 +111,7 @@ pub enum FailureKind {
     Other,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Failure {
     pub kind: FailureKind,
     pub url: Url,

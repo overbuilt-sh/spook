@@ -13,6 +13,7 @@ spook-dom = { path = "crates/dom" }
 spook-encoding = { path = "crates/encoding" }
 spook-html = { path = "crates/html" }
 spook-css = { path = "crates/css" }
+spook-remote = { path = "crates/remote" }
 spook-text = { path = "crates/text" }
 spook-layout = { path = "crates/layout" }
 spook-graphics = { path = "crates/graphics" }
@@ -28,6 +29,7 @@ spook-wasm = { path = "crates/wasm" }
 spook-animation = { path = "crates/animation" }
 spook-bindings = { path = "crates/bindings" }
 spook-engine = { path = "crates/engine" }
+spook-ipc = { path = "crates/ipc" }
 
 fixed_decimal = "0.7"
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs"] }

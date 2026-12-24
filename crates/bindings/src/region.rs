@@ -1,7 +1,7 @@
 //! What a page may know about where its user is from.
 
 /// The user's languages and time zone.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Region {
     /// Language tags such as "en-GB", the preferred one first. Never empty.
     languages: Vec<String>,

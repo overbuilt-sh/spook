@@ -86,7 +86,7 @@ impl Asks {
 
 /// A server that wants to know who the user is before it shows a page:
 /// <https://www.rfc-editor.org/rfc/rfc7617>
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SignIn {
     pub url: Url,
     /// What the server calls the area that this is about. It can say anything

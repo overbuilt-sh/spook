@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Modifiers {
     pub shift: bool,
     pub control: bool,
@@ -41,7 +41,7 @@ pub struct Mouse {
 }
 
 /// <https://w3c.github.io/uievents-key/>
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Key {
     /// What the key means: a character, or a name such as "Enter".
     pub key: String,

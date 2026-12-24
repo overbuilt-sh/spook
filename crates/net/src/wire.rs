@@ -14,10 +14,17 @@ use std::time::{Duration, Instant};
 /// begin to talk.
 static START: OnceLock<Instant> = OnceLock::new();
 
-/// Counts from now on. This only does something before anything was counted, and
-/// has to happen at the same time in both processes.
-pub fn start_clock() {
-    START.get_or_init(Instant::now);
+/// What the clock says, for [`set_clock`] in another process.
+pub fn clock() -> i64 {
+    count_from_start(Instant::now())
+}
+
+/// Counts as another process does, which said just now what its clock says.
+/// This only does something before anything was counted.
+pub fn set_clock(count: i64) {
+    let now = Instant::now();
+    let start = u64::try_from(count).ok().and_then(|count| now.checked_sub(Duration::from_nanos(count)));
+    START.get_or_init(|| start.unwrap_or(now));
 }
 
 /// Nanoseconds since the start, or before it.
@@ -103,6 +110,19 @@ pub mod bytes {
         }
 
         deserializer.deserialize_bytes(Pieces)
+    }
+}
+
+/// The same for those that nobody shares.
+pub mod vec {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(bytes)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        super::bytes::deserialize(deserializer).map(Vec::from)
     }
 }
 
@@ -217,7 +237,7 @@ mod tests {
 
     #[test]
     fn answers_arrive_without_what_follows() {
-        start_clock();
+        clock();
         let now = Instant::now();
         let before = now.checked_sub(Duration::from_millis(1)).unwrap();
         let routed = Routed { matched: "cache", used: "network", began: before, looked_up: Some(now) };

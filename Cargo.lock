@@ -3476,6 +3476,7 @@ dependencies = [
  "getrandom 0.4.4",
  "indexmap",
  "rustix 1.1.7",
+ "serde",
  "sha1",
  "spook-animation",
  "spook-crypto",
@@ -3550,6 +3551,7 @@ dependencies = [
 name = "spook-css"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "spook-dom",
  "spook-html",
 ]
@@ -3566,6 +3568,7 @@ name = "spook-dom"
 version = "0.1.0"
 dependencies = [
  "icu_properties",
+ "serde",
 ]
 
 [[package]]
@@ -3582,6 +3585,7 @@ dependencies = [
  "png 0.18.1",
  "rcgen",
  "rustls",
+ "serde",
  "socket2",
  "spook-animation",
  "spook-bindings",
@@ -3591,9 +3595,11 @@ dependencies = [
  "spook-encoding",
  "spook-graphics",
  "spook-html",
+ "spook-ipc",
  "spook-js",
  "spook-layout",
  "spook-net",
+ "spook-remote",
  "spook-storage",
  "spook-svg",
  "spook-text",
@@ -3727,6 +3733,17 @@ dependencies = [
  "serde",
  "sha2",
  "url",
+]
+
+[[package]]
+name = "spook-remote"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "spook-engine",
+ "spook-ipc",
+ "spook-net",
+ "spook-storage",
 ]
 
 [[package]]

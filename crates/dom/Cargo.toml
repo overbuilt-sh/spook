@@ -10,4 +10,5 @@ description = "Document tree with generational node handles"
 workspace = true
 
 [dependencies]
+serde.workspace = true
 icu_properties.workspace = true

@@ -10,6 +10,7 @@ description = "The public embedding API: pages, navigation and rendering"
 workspace = true
 
 [dependencies]
+serde.workspace = true
 spook-animation.workspace = true
 spook-bindings.workspace = true
 spook-css.workspace = true
@@ -34,5 +35,7 @@ png.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
 socket2.workspace = true
+spook-ipc.workspace = true
+spook-remote.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true

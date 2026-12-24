@@ -55,10 +55,10 @@ impl Memory {
         Ok(())
     }
 
-    /// Fills `bytes` from the start.
-    pub fn read(&self, bytes: &mut [u8]) -> Result<(), Error> {
+    /// Fills `bytes` with what is at a place.
+    pub fn read(&self, at: usize, bytes: &mut [u8]) -> Result<(), Error> {
         let slice =
-            self.region.get_slice(0, bytes.len()).map_err(|_| Error::Broken("memory is too small"))?;
+            self.region.get_slice(at, bytes.len()).map_err(|_| Error::Broken("memory is too small"))?;
         slice.copy_to(bytes);
         Ok(())
     }
@@ -105,8 +105,9 @@ mod tests {
         let other = Memory::from_handle(own.handle().try_clone_to_owned().unwrap(), 100_000).unwrap();
         other.write(&[7; 100_000]).unwrap();
         let mut seen = vec![0; 100_000];
-        own.read(&mut seen).unwrap();
+        own.read(0, &mut seen).unwrap();
         assert!(seen.iter().all(|byte| *byte == 7));
+        assert!(own.read(99_999, &mut [0; 1]).is_ok() && own.read(99_999, &mut [0; 2]).is_err());
     }
 
     #[test]
@@ -115,7 +116,7 @@ mod tests {
         assert!(rustix::fs::ftruncate(memory.handle(), 0).is_err());
         assert!(rustix::fs::ftruncate(memory.handle(), 1 << 30).is_err());
         assert!(memory.write(&vec![0; memory.size() + 1]).is_err());
-        assert!(memory.read(&mut vec![0; memory.size() + 1]).is_err());
+        assert!(memory.read(0, &mut vec![0; memory.size() + 1]).is_err());
         let handle = || memory.handle().try_clone_to_owned().unwrap();
         assert!(Memory::from_handle(handle(), 1 << 30).is_err());
         assert!(Memory::from_handle(handle(), 0).is_err());

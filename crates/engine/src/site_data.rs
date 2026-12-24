@@ -1,11 +1,12 @@
 //! What sites have stored, for the browser and for sites that clear it.
 
 use crate::network::Session;
+use crate::services::Services;
 use spook_net::{Url, registrable};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a site stored: a domain that someone registered, with everything below.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SiteData {
     pub site: String,
     pub cookies: usize,
@@ -21,6 +22,16 @@ pub fn site(origin: &str) -> Option<String> {
 
 pub fn is_of_site(origin: &str, name: &str) -> bool {
     site(origin).is_some_and(|site| site == name)
+}
+
+impl Services {
+    /// The sites that have something here. Pages may know of more.
+    pub fn sites(&self) -> BTreeSet<String> {
+        let archives = self.archives.iter().flatten().flat_map(|archive| archive.sizes().into_keys());
+        let keys = self.areas.sizes().into_keys().chain(archives);
+        let sites = keys.filter_map(|key| key.split(' ').next().and_then(site));
+        self.browser.count_cookies().into_keys().chain(sites).collect()
+    }
 }
 
 impl Session {

@@ -11,6 +11,7 @@ use crate::transport::{Group, Wire};
 use crate::{Access, Client, Error, Place, Request, http, policy};
 use frame::{Frame, Reader, Writer};
 use handshake::Accepted;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use std::time::Duration;
@@ -69,7 +70,7 @@ impl Received {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct End {
     pub code: u16,
     pub reason: String,
@@ -96,7 +97,7 @@ pub enum Order {
 }
 
 /// What a page asks of a connection.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Limits {
     /// When messages of this many bytes wait for the page, the server has to wait
     /// as well.

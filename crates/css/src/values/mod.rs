@@ -411,7 +411,7 @@ impl UserSelect {
 }
 
 /// What the mouse pointer looks like.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MouseCursor {
     #[default]
     Auto,

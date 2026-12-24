@@ -4,22 +4,16 @@ use crate::Error;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// In bytes. Larger things go in parts or through shared memory.
+/// In bytes, unless the receiver allows more. Larger things go in parts or through
+/// shared memory.
 pub const MAX_MESSAGE: usize = 32 << 20;
 
 pub fn encode(message: &impl Serialize) -> Result<Vec<u8>, Error> {
-    let bytes = postcard::to_stdvec(message).map_err(|_| Error::Broken("a message cannot be written"))?;
-    if bytes.len() > MAX_MESSAGE {
-        return Err(Error::Broken("a message is too long"));
-    }
-    Ok(bytes)
+    postcard::to_stdvec(message).map_err(|_| Error::Broken("a message cannot be written"))
 }
 
 /// Everything has to be part of the message.
 pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
-    if bytes.len() > MAX_MESSAGE {
-        return Err(Error::Broken("a message is too long"));
-    }
     match postcard::take_from_bytes(bytes) {
         Ok((message, [])) => Ok(message),
         Ok(_) => Err(Error::Broken("a message goes on after its end")),

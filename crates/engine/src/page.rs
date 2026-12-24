@@ -299,8 +299,13 @@ impl Page {
 
     /// Like [`Page::sibling`], but with cookies and stored data of its own.
     pub fn private_sibling(&self) -> Self {
+        self.sibling_with(Services::default())
+    }
+
+    /// The same, with those from somewhere else.
+    pub fn sibling_with(&self, services: Services) -> Self {
         let Viewport { width, height, .. } = self.viewport;
-        let session = Session::default();
+        let session = Session::new(services);
         session.region.replace(self.session.region.borrow().clone());
         let mut page = Self::with(width, height, self.fonts.clone(), Rc::new(session));
         page.inherit(self);

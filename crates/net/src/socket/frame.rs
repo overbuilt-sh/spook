@@ -2,6 +2,7 @@
 //! compressed as in <https://www.rfc-editor.org/rfc/rfc7692#section-7>.
 
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
+use serde::{Deserialize, Serialize};
 
 /// The largest message that a page can get.
 const MAX_MESSAGE: usize = 256 << 20;
@@ -11,7 +12,7 @@ pub const PROTOCOL_ERROR: u16 = 1002;
 const NOT_TEXT: u16 = 1007;
 const TOO_LARGE: u16 = 1009;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Message {
     Text(String),
     Binary(Vec<u8>),

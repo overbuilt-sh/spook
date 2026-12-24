@@ -10,6 +10,7 @@ description = "Web APIs: what scripts see of a document and its browser"
 workspace = true
 
 [dependencies]
+serde.workspace = true
 spook-animation.workspace = true
 brotli.workspace = true
 brotli-decompressor.workspace = true
