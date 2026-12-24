@@ -243,16 +243,20 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--work", type=pathlib.Path, required=True)
     parser.add_argument("--runs", type=int, default=15)
+    parser.add_argument("--start", type=int, default=0, help="number of the first run, to go on later")
     parser.add_argument("--browsers", default="spook,ladybird,helium")
     parser.add_argument("--pages", default="", help="names from pages.txt; all by default")
     parser.add_argument("--networks", default="none,home")
     parser.add_argument("--quiet", type=float, default=1.5, help="seconds without change that end a load")
     parser.add_argument("--most", type=float, help="seconds after which any load ends anyway")
     parser.add_argument("--out", type=pathlib.Path, help="default: results.jsonl in the work directory")
+    parser.add_argument("--pictures", type=pathlib.Path, help="keep the pictures of every run here")
+    parser.add_argument("--rest", type=float, default=0.0, help="seconds to wait before memory at rest is read")
     settings = parser.parse_args()
     work = settings.work.resolve()
     out = settings.out or work / "results.jsonl"
-    (work / "pictures").mkdir(exist_ok=True)
+    pictures = settings.pictures or work / "pictures"
+    pictures.mkdir(parents=True, exist_ok=True)
     chosen = {n: u for n, u in pages().items() if not settings.pages or n in settings.pages.split(",")}
     names = settings.browsers.split(",")
 
@@ -274,7 +278,7 @@ def main():
         sizes[name], areas[name] = calibrate(name, work, screen)
         print(name, "window", sizes[name], "page at", areas[name], flush=True)
 
-    todo = [(r, n, p, b) for r in range(settings.runs) for n in settings.networks.split(",") for p in chosen for b in names]
+    todo = [(r, n, p, b) for r in range(settings.start, settings.start + settings.runs) for n in settings.networks.split(",") for p in chosen for b in names]
     # Shuffled within each round, so that slow phases of the machine hit all.
     random.shuffle(todo)
     todo.sort(key=lambda item: item[0])
@@ -291,8 +295,11 @@ def main():
             record["start_processor"] = browser.processor()
             for visit in "cold", "warm":
                 record[visit] = load(browser, page, *chosen[page], areas[name], settings)
-                label = name.replace("/", "_")
-                picture(screen, areas[name], work / "pictures" / f"{page}-{label}-{network}-{visit}.png")
+                if visit == "warm" and settings.rest:
+                    time.sleep(settings.rest)
+                    record["resting"] = browser.memory
+                label = f"{page}-{name.replace('/', '_')}-{network}-{visit}"
+                picture(screen, areas[name], pictures / f"{label}{f'-{number}' if settings.pictures else ''}.png")
                 record[visit]["crashed"] = browser.process.poll() is not None
                 if visit == "cold":
                     browser.open("https://blank.test/")

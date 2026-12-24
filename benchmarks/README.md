@@ -9,7 +9,7 @@ boat run --no-env --type default --push . 'sh benchmarks/run.sh' > run.log
 Everything after `run.sh` goes to `measure.py`. A full run takes hours; `--pages wikipedia,docs --runs 5` takes minutes.
 **Never run this on your own computer**: it installs browsers and changes the network.
 
-Newest results: [24 December 2026](results/2026-12-24.md).
+Newest results: [scoreboard](results/2026-12-24-scoreboard.md) and [all measurements](results/2026-12-24.md) of 24 December 2026.
 
 ## Comparing
 
@@ -24,6 +24,21 @@ sh benchmarks/run.sh --browsers spook,spook@/home/user/before/target/release/spo
 
 Both need `--features spook-browser/replay`. Recordings stay in `~/bench/pages` on that machine, and results are added to
 `~/bench/results.jsonl`: remove that file to start over.
+
+## Scoreboard
+
+One table with wins and losses for each page: times until the first picture, the largest one and the complete page,
+processor time, memory at rest, and how much of the page looks different from Helium. With 5 runs about an hour and a half:
+
+```sh
+rm -rf ~/bench/board
+sh benchmarks/run.sh --networks home --runs 5 --rest 10 --out ~/bench/board/results.jsonl --pictures ~/bench/board/pictures
+python3 benchmarks/scoreboard.py ~/bench/board/results.jsonl --revision $(git rev-parse --short HEAD) \
+    --save benchmarks/results/$(date +%F)-scoreboard.json > benchmarks/results/$(date +%F)-scoreboard.md
+```
+
+Memory at rest is read 10 seconds after the second visit came to rest, and the peak is that of both visits. Being ahead does not count where more than a
+twentieth of what Helium shows has nothing in its place.
 
 ## Speedometer
 
