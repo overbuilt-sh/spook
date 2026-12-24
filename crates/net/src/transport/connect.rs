@@ -13,15 +13,18 @@ use rustls::server::ParsedCertificate;
 use rustls::{ClientConfig, RootCertStore};
 use socket2::{SockRef, TcpKeepalive};
 use std::future::poll_fn;
+use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
-use std::task::Poll;
+use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
 
 /// How long one address has before the next one is tried as well:
 /// <https://www.rfc-editor.org/rfc/rfc8305#section-5>
@@ -52,11 +55,6 @@ pub fn trust_only(certificate: &[u8], names: Vec<String>) {
     let _ = TRUSTED.set((CertificateDer::from(certificate.to_vec()), names));
 }
 
-/// The only certificate to trust, if there is one.
-pub fn trusted() -> Option<CertificateDer<'static>> {
-    TRUSTED.get().map(|(certificate, _)| certificate.clone())
-}
-
 /// Whether a host is always this machine: names below `localhost`, by
 /// <https://www.rfc-editor.org/rfc/rfc6761#section-6.3>, and those of tests.
 pub fn is_here(host: &str) -> bool {
@@ -70,6 +68,8 @@ pub fn is_here(host: &str) -> bool {
 #[derive(Clone)]
 pub struct Encryption {
     streams: Arc<ClientConfig>,
+    /// The same for what only works over HTTP/1.1.
+    pub simple: Arc<ClientConfig>,
     packets: Option<quinn::ClientConfig>,
 }
 
@@ -92,7 +92,9 @@ pub fn encryption() -> Encryption {
     });
     let mut config = base.clone();
     config.resumption = Resumption::in_memory_sessions(64);
-    Encryption { packets: quic::encryption(&config), streams: Arc::new(config) }
+    let mut simple = config.clone();
+    simple.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Encryption { packets: quic::encryption(&config), streams: Arc::new(config), simple: Arc::new(simple) }
 }
 
 /// Opens a connection, unless `find` knows one that also leads to one of the
@@ -138,18 +140,8 @@ async fn open(
     encryption: Arc<ClientConfig>,
 ) -> Result<Opened, Error> {
     let open = async {
-        let stream = race(addresses).await.map_err(network).inspect_err(|_| names.forget(key))?;
-        let address = stream.peer_addr().map_err(network)?.ip();
-        names.prefer(key, address);
-        let _ = stream.set_nodelay(true);
-        // Otherwise nobody may ever notice that a server is gone that only sends.
-        let probes = TcpKeepalive::new().with_time(PROBE).with_interval(PROBE);
-        let _ = SockRef::from(&stream).set_tcp_keepalive(&probes);
-        if !key.is_secure {
-            return greet(stream).await;
-        }
-        let name = ServerName::try_from(key.host.clone()).map_err(network)?;
-        let stream = TlsConnector::from(encryption).connect(name, stream).await.map_err(network)?;
+        let (wire, address) = dial(names, key, addresses, encryption).await?;
+        let Wire::Secure(stream) = wire else { return greet(wire).await };
         let (_, session) = stream.get_ref();
         if session.alpn_protocol() != Some(b"h2") {
             return greet(stream).await;
@@ -158,6 +150,34 @@ async fn open(
         greet_multiplexed(stream, address, certificate).await
     };
     timeout(PATIENCE, open).await.map_err(|_| Error::Network("the server cannot be reached".into()))?
+}
+
+/// A connection to a server on which nothing was said yet.
+pub enum Wire {
+    Plain(TcpStream),
+    Secure(Box<TlsStream<TcpStream>>),
+}
+
+/// Opens one, and tells to which address.
+pub async fn dial(
+    names: &Names,
+    key: &Key,
+    addresses: &[SocketAddr],
+    encryption: Arc<ClientConfig>,
+) -> Result<(Wire, IpAddr), Error> {
+    let stream = race(addresses).await.map_err(network).inspect_err(|_| names.forget(key))?;
+    let address = stream.peer_addr().map_err(network)?.ip();
+    names.prefer(key, address);
+    let _ = stream.set_nodelay(true);
+    // Otherwise nobody may ever notice that a server is gone that only sends.
+    let probes = TcpKeepalive::new().with_time(PROBE).with_interval(PROBE);
+    let _ = SockRef::from(&stream).set_tcp_keepalive(&probes);
+    if !key.is_secure {
+        return Ok((Wire::Plain(stream), address));
+    }
+    let name = ServerName::try_from(key.host.clone()).map_err(network)?;
+    let stream = TlsConnector::from(encryption).connect(name, stream).await.map_err(network)?;
+    Ok((Wire::Secure(stream.into()), address))
 }
 
 /// Connects to whichever address answers first:
@@ -222,4 +242,37 @@ pub fn is_certified(certificate: &CertificateDer<'_>, host: &str) -> bool {
     let certificate = ParsedCertificate::try_from(certificate);
     certificate
         .is_ok_and(|certificate| name.is_ok_and(|name| verify_server_name(&certificate, &name).is_ok()))
+}
+
+macro_rules! either {
+    ($this:expr, $stream:ident => $do:expr) => {
+        match $this.get_mut() {
+            Wire::Plain($stream) => $do,
+            Wire::Secure($stream) => $do,
+        }
+    };
+}
+
+impl AsyncRead for Wire {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        either!(self, stream => Pin::new(stream).poll_read(cx, buffer))
+    }
+}
+
+impl AsyncWrite for Wire {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        either!(self, stream => Pin::new(stream).poll_write(cx, bytes))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        either!(self, stream => Pin::new(stream).poll_flush(cx))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        either!(self, stream => Pin::new(stream).poll_shutdown(cx))
+    }
 }

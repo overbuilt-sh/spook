@@ -12,7 +12,7 @@ mod pool;
 mod quic;
 
 pub use body::Body;
-pub use connect::{is_here, trust_only, trusted};
+pub use connect::{Wire, trust_only};
 pub use pool::{Group, Key};
 
 use crate::Error;
@@ -82,6 +82,15 @@ impl Transport {
                 pool.open_early(key);
             }
         });
+    }
+
+    /// Opens a connection for something else than requests.
+    pub async fn dial(&self, url: &Url, group: Group, reach: Space) -> Result<Wire, Error> {
+        let mut key = Key::new(url, group)?;
+        self.pool.names.locate(&mut key, reach).await?;
+        let addresses = self.pool.names.find(&key).await?;
+        let encryption = self.pool.encryption(&key.group).simple;
+        Ok(connect::dial(&self.pool.names, &key, &addresses, encryption).await?.0)
     }
 
     /// Finds out where a server is that a request will likely need.

@@ -2,12 +2,12 @@
 
 mod frame;
 mod handshake;
-mod stream;
 
 pub use frame::{Message, Reason};
 
 use crate::metadata::{self, Distance};
-use crate::{Access, Cookies, Error, Request, policy};
+use crate::transport::{Group, Wire};
+use crate::{Access, Client, Cookies, Error, Place, Request, http, policy};
 use frame::{Frame, Reader, Writer};
 use handshake::Accepted;
 use std::collections::{HashMap, VecDeque};
@@ -101,12 +101,12 @@ impl Socket {
         request: Request,
         origin: String,
         protocols: Vec<String>,
-        cookies: Arc<Cookies>,
+        client: Client,
         tell: impl Fn(News) + Send + Sync + 'static,
     ) -> Self {
         let (sender, orders) = unbounded_channel();
         crate::transport::runtime().spawn(async move {
-            let end = run(request, &origin, &protocols, cookies, orders, &tell).await;
+            let end = run(request, &origin, &protocols, client, orders, &tell).await;
             tell(News::Closed(end));
         });
         Self(sender)
@@ -132,12 +132,12 @@ async fn run(
     request: Request,
     origin: &str,
     protocols: &[String],
-    cookies: Arc<Cookies>,
+    client: Client,
     mut orders: UnboundedReceiver<Order>,
     tell: &(impl Fn(News) + Sync),
 ) -> End {
     let opened = tokio::select! {
-        opened = open_in_turn(request, origin, protocols, cookies, tell) => opened,
+        opened = open_in_turn(request, origin, protocols, client, tell) => opened,
         // Nothing can be sent yet, so this is about closing it.
         _ = orders.recv() => return End::failed(),
     };
@@ -150,7 +150,7 @@ async fn run(
         .await
 }
 
-type Opened = (stream::Stream, Vec<u8>, Accepted);
+type Opened = (Wire, Vec<u8>, Accepted);
 
 /// Waits until nobody else is connecting to the same server.
 /// <https://www.rfc-editor.org/rfc/rfc6455#section-4.1>
@@ -158,7 +158,7 @@ async fn open_in_turn(
     request: Request,
     origin: &str,
     protocols: &[String],
-    cookies: Arc<Cookies>,
+    client: Client,
     tell: &(impl Fn(News) + Sync),
 ) -> Result<Opened, Error> {
     type Turns = Mutex<HashMap<(String, u16), Weak<tokio::sync::Mutex<()>>>>;
@@ -178,7 +178,7 @@ async fn open_in_turn(
     };
     let _turn = turn.lock().await;
     let late = |_| Error::Network("the server took too long".to_owned());
-    timeout(PATIENCE, open(request, origin, protocols, cookies, tell)).await.map_err(late)?
+    timeout(PATIENCE, open(request, origin, protocols, client, tell)).await.map_err(late)?
 }
 
 /// <https://websockets.spec.whatwg.org/#concept-websocket-establish>
@@ -186,7 +186,7 @@ async fn open(
     mut request: Request,
     origin: &str,
     protocols: &[String],
-    cookies: Arc<Cookies>,
+    client: Client,
     tell: &(impl Fn(News) + Sync),
 ) -> Result<Opened, Error> {
     let first_url = request.url.clone();
@@ -196,6 +196,7 @@ async fn open(
     let _ = request.url.set_scheme(if is_secure { "https" } else { "http" });
     let url = &request.url;
     let access = Access::request(&request, false);
+    let cookies = client.cookies.clone();
     let (key, cookie) = (handshake::new_key(), cookies.get(url, &access));
     let protocol = protocols.join(", ");
     let login = (!url.username().is_empty() || url.password().is_some()).then(|| login(url));
@@ -210,7 +211,9 @@ async fn open(
     headers.extend((!protocol.is_empty()).then_some(("Sec-WebSocket-Protocol", protocol.as_str())));
 
     let network = |error: std::io::Error| Error::Network(error.to_string());
-    let mut stream = stream::connect(url, crate::policy::reach(&request)).await?;
+    let partition = http::partition_of(&request.place.clone().unwrap_or_else(|| Place::top(url)));
+    let group = Group { partition, with_credentials: true };
+    let mut stream = client.transport.dial(url, group, policy::reach(&request)).await?;
     stream.write_all(&handshake::request(url, &headers)).await.map_err(network)?;
     stream.flush().await.map_err(network)?;
     let mut answer = Vec::new();
@@ -267,7 +270,7 @@ struct Talk {
 impl Talk {
     async fn run(
         mut self,
-        stream: stream::Stream,
+        stream: Wire,
         mut orders: UnboundedReceiver<Order>,
         tell: &(impl Fn(News) + Sync),
     ) -> End {
@@ -429,10 +432,10 @@ mod tests {
             }
             got
         });
-        let (cookies, (sender, news)) = (Arc::new(Cookies::default()), channel());
+        let (client, (sender, news)) = (Client::default(), channel());
         let request = Request::get(url.clone(), None);
         let tell = move |news| sender.send(news).unwrap();
-        let socket = Socket::open(request, "null".to_owned(), Vec::new(), cookies.clone(), tell);
+        let socket = Socket::open(request, "null".to_owned(), Vec::new(), client.clone(), tell);
         let mut all = Vec::new();
         for news in news {
             act(&socket, &news);
@@ -441,7 +444,7 @@ mod tests {
             }
             all.push(news);
         }
-        assert_eq!(cookies.all().len(), 1);
+        assert_eq!(client.cookies.all().len(), 1);
         (all, server.join().unwrap())
     }
 
@@ -478,7 +481,8 @@ mod tests {
         drop(listener);
         let (sender, news) = channel();
         let tell = move |news| sender.send(news).unwrap();
-        let _socket = Socket::open(Request::get(url, None), String::new(), Vec::new(), Arc::default(), tell);
+        let _socket =
+            Socket::open(Request::get(url, None), String::new(), Vec::new(), Client::default(), tell);
         assert!(matches!(news.recv().unwrap(), News::Closed(end) if end == End::failed()));
     }
 }

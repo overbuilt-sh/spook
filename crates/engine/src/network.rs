@@ -58,7 +58,7 @@ type Done = Box<dyn FnOnce(Result<Response, Error>) + Send>;
 /// Loads things for one document, on any thread.
 #[derive(Clone, Default)]
 pub struct Network {
-    client: Client,
+    pub(crate) client: Client,
     /// What the document allows itself, which every request is held to.
     pub policies: Arc<Policies>,
     pub place: Place,

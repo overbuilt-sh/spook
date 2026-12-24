@@ -266,6 +266,10 @@ impl Drop for Connection {
 }
 
 impl Pool {
+    pub fn encryption(&self, group: &Group) -> Encryption {
+        self.lock().encryption(group)
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -393,8 +397,7 @@ impl Pool {
         server.count += 1;
         server.connecting += 1;
         let can_share = key.is_secure && !server.stays_apart;
-        let encryption =
-            state.encryption.entry(key.group.clone()).or_insert_with(connect::encryption).clone();
+        let encryption = state.encryption(&key.group);
         let offered = state.offers.port(key);
         let (pool, key) = (self.clone(), key.clone());
         runtime().spawn(async move {
@@ -451,6 +454,10 @@ impl Pool {
 }
 
 impl State {
+    fn encryption(&mut self, group: &Group) -> Encryption {
+        self.encryption.entry(group.clone()).or_insert_with(connect::encryption).clone()
+    }
+
     /// A connection to another server that also leads to this one.
     fn shareable_for(&self, key: &Key, addresses: &[SocketAddr]) -> Option<Shareable> {
         let others = self.servers.iter().filter(|(other, _)| {

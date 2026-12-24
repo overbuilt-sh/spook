@@ -45,7 +45,7 @@ use spook_layout::{
     layout_again,
 };
 use spook_net::policies::{Cause, Policies};
-use spook_net::{Control, Cookies, Event, EventStream, Load, Loading, Place, StreamNews, Url};
+use spook_net::{Client, Control, Cookies, Event, EventStream, Load, Loading, Place, StreamNews, Url};
 use spook_storage::Stores;
 use spook_svg::{Scene, outermost};
 use spook_text::{Fonts, OutlineCommand, TextShaper};
@@ -1559,6 +1559,10 @@ pub fn background(network: Network, signal: Arc<Signal>) -> Arc<dyn Loader> {
 }
 
 impl Loader for Background {
+    fn client(&self) -> Client {
+        self.network.client.clone()
+    }
+
     fn load(&self, request: Request, done: Box<dyn FnOnce(Result<Response, String>) + Send>) {
         let loading = self.network.load(request, |result| done(result.map_err(|error| error.to_string())));
         // A worker that is gone does not listen.

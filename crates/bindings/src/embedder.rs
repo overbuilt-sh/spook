@@ -16,7 +16,7 @@ pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
 pub use spook_net::{
     CacheMode, Credentials, Mode, Priority, Redirect, Request, Response, ResponseKind, Revisit,
 };
-use spook_net::{Control, Cookies, Event, EventStream, Load, Loading, Place, StreamNews};
+use spook_net::{Client, Control, Cookies, Event, EventStream, Load, Loading, Place, StreamNews};
 use spook_storage::Stores;
 use spook_text::OutlineCommand;
 use std::rc::Rc;
@@ -222,6 +222,11 @@ pub enum Picture {
 pub trait Loader: Send + Sync {
     /// Calls `done` with the answer, on any thread.
     fn load(&self, request: Request, done: Box<dyn FnOnce(Result<Response, String>) + Send>);
+
+    /// What connections that are not for requests are opened with.
+    fn client(&self) -> Client {
+        Client::default()
+    }
 
     /// Loads something, and calls `tell` with each part as it comes, on any thread.
     /// Dropping what this returns stops it.
