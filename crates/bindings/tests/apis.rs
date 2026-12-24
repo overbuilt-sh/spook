@@ -14,6 +14,19 @@ fn check(cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn fullscreen_requires_input_and_escape_always_exits() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    let world = page.world.clone();
+    assert_eq!(page.run("document.body.requestFullscreen().catch(e => console.log(e.name))"), "TypeError");
+    page.run("onkeydown = e => { e.preventDefault(); document.body.requestFullscreen() }");
+    let key = |name: &str| Key { key: name.to_owned(), ..Key::default() };
+    input::key_pressed(&mut page.vm, &world, &key("a"));
+    assert_eq!(page.eval("document.fullscreenElement === document.body && document.body.matches(':fullscreen')"), "true");
+    input::key_pressed(&mut page.vm, &world, &key("Escape"));
+    assert_eq!(page.eval("document.fullscreenElement"), "null");
+}
+
+#[test]
 fn addresses_and_queries() {
     check(&[
         ("new URL('../x?a=1#h', location).href", "https://example.org/x?a=1#h"),

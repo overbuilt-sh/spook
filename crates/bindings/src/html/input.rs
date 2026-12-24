@@ -808,6 +808,8 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         let window = window_in_use(cx);
         if key.key != "Escape" {
             user_activation::notify(cx, &window);
+        } else if super::overlays::fullscreen::leave(cx, cx.window().document.get(), true) {
+            return false;
         }
         if !send_key(cx, "keydown", key) {
             return false;

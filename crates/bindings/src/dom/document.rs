@@ -554,8 +554,15 @@ pub const DOCUMENT: Interface = interface("Document")
         Method("elementsFromPoint", 2, crate::cssom::view::elements_from_point),
         Method("caretPositionFromPoint", 2, crate::cssom::caret::position_from_point),
         Method("caretRangeFromPoint", 0, crate::cssom::caret::range_from_point),
-        Get("fullscreenElement", |_| Ok(Value::Null)),
-        Get("fullscreenEnabled", |_| Ok(Value::FALSE)),
+        Get("fullscreenElement", crate::html::overlays::fullscreen::element),
+        Get("fullscreenEnabled", |cx| Ok(crate::html::overlays::fullscreen::enabled(cx, cx.this_node()?).into())),
+        Get("fullscreen", |cx| {
+            let document = cx.this_node()?;
+            Ok(cx.world.document.borrow().fullscreen_element(document).is_some().into())
+        }),
+        crate::webidl::Member::Async("exitFullscreen", 0, crate::html::overlays::fullscreen::exit),
+        Handler("onfullscreenchange"),
+        Handler("onfullscreenerror"),
         Handler("onreadystatechange"),
         Handler("onvisibilitychange"),
         Handler("onselectionchange"),

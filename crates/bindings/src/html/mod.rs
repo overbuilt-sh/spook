@@ -141,6 +141,7 @@ fn sheet_instruction(cx: &Cx, node: NodeId) {
 }
 
 pub fn disconnected(cx: &mut Cx, node: NodeId) {
+    overlays::fullscreen::removed(cx, node);
     sheet_instruction(cx, node);
     match shared_name(cx, node).as_str() {
         "link" | "style" => cx.view_of(node).sheets_changed(),
