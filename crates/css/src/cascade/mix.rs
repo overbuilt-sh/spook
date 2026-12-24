@@ -685,8 +685,11 @@ fn tracks(
     how: How,
 ) -> Option<Template<LengthPercentage>> {
     let (first, second) = (&a.before.tracks, &b.before.tracks);
-    let is_plain = |template: &Template<_>| template.repeated.is_none() && template.after.tracks.is_empty();
-    if !is_plain(a) || !is_plain(b) || first.len() != second.len() || first.is_empty() || how == How::Add {
+    let is_plain = |template: &Template<_>| {
+        template.repeated.is_none() && template.after.tracks.is_empty() && template.subgrid.is_none()
+    };
+    let is_same = first.len() == second.len() && a.before.repeats == b.before.repeats;
+    if !is_plain(a) || !is_plain(b) || !is_same || first.is_empty() {
         return None;
     }
     let breadth = |a: &Breadth<LengthPercentage>, b: &Breadth<_>| {
@@ -702,9 +705,20 @@ fn tracks(
             (None, None) => None,
             _ => return Some(how.either(a, b).clone()),
         };
+        // A size and a `minmax()` have nothing in common.
+        let is_single = |track: &Track<LengthPercentage>| {
+            track.min == track.max
+                || (track.min == Breadth::Auto && matches!(track.max, Breadth::Fraction(_)))
+        };
+        if is_single(a) != is_single(b) {
+            return Some(how.either(a, b).clone());
+        }
         Some(Track { min: breadth(&a.min, &b.min)?, max: breadth(&a.max, &b.max)?, limit })
     };
     let tracks: Option<Vec<_>> = first.iter().zip(second).map(track).collect();
     let names = how.either(&a.before.names, &b.before.names).clone();
-    Some(Template { before: Section { tracks: tracks?, names }, ..a.clone() })
+    Some(Template {
+        before: Section { tracks: tracks?, names, repeats: a.before.repeats.clone() },
+        ..a.clone()
+    })
 }

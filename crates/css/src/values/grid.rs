@@ -46,7 +46,7 @@ impl<L> Track<L> {
     }
 }
 
-type Names = Vec<Rc<str>>;
+pub type Names = Vec<Rc<str>>;
 
 /// Consecutive tracks, and the names of the lines around them.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,11 +54,25 @@ pub struct Section<L> {
     pub tracks: Vec<Track<L>>,
     /// One longer than `tracks`.
     pub names: Vec<Names>,
+    /// Which of them were written with `repeat()`, in order.
+    pub repeats: Vec<Repeat>,
+}
+
+/// Where tracks that were written once came more than once.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Repeat {
+    pub start: usize,
+    pub length: usize,
+    pub times: usize,
+    /// How many names of the first line stand before it, and how many of the
+    /// last one are in it.
+    pub before: usize,
+    pub after: usize,
 }
 
 impl<L> Default for Section<L> {
     fn default() -> Self {
-        Self { tracks: Vec::new(), names: vec![Names::new()] }
+        Self { tracks: Vec::new(), names: vec![Names::new()], repeats: Vec::new() }
     }
 }
 
@@ -73,6 +87,17 @@ impl<L: Clone> Section<L> {
         if self.tracks.len() < MAX_TRACKS {
             self.tracks.push(track);
             self.names.push(Names::new());
+        }
+    }
+
+    /// Adds tracks so many times, and remembers that.
+    fn repeat(&mut self, other: &Self, times: usize) {
+        let (start, length) = (self.tracks.len(), other.tracks.len());
+        let before = self.names.last().map_or(0, Vec::len);
+        (0..times.min(MAX_TRACKS)).for_each(|_| self.append(other));
+        if self.tracks.len() == start + length * times {
+            let after = other.names.last().map_or(0, Vec::len);
+            self.repeats.push(Repeat { start, length, times, before, after });
         }
     }
 
@@ -92,6 +117,52 @@ pub struct Template<L> {
     pub before: Section<L>,
     pub repeated: Option<Repeated<L>>,
     pub after: Section<L>,
+    /// Takes the tracks of the grid around this one instead.
+    pub subgrid: Option<Rc<LineNames>>,
+}
+
+/// Names that a subgrid adds to its lines, as they were written.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LineNames(pub Vec<NamePart>);
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum NamePart {
+    Line(Names),
+    /// So many times the same lines, or as many as are left.
+    Repeat(Option<usize>, Vec<Names>),
+}
+
+impl LineNames {
+    /// How many lines have names if those that fill up are there `fills` times.
+    fn count(&self, fills: usize) -> usize {
+        let lines = |part: &NamePart| match part {
+            NamePart::Line(_) => 1,
+            NamePart::Repeat(times, lines) => times.unwrap_or(fills).saturating_mul(lines.len()),
+        };
+        self.0.iter().map(lines).fold(0, usize::saturating_add)
+    }
+
+    /// How many tracks an item takes that does not say so itself.
+    pub fn tracks(&self) -> usize {
+        self.count(1).saturating_sub(1).clamp(1, MAX_TRACKS)
+    }
+
+    /// The names of this many lines.
+    pub fn expand(&self, count: usize) -> Vec<Names> {
+        let filling = self.count(1) - self.count(0);
+        let fills = count.saturating_sub(self.count(0)).checked_div(filling).unwrap_or(0);
+        let mut all = Vec::with_capacity(count);
+        for part in &self.0 {
+            let (times, lines) = match part {
+                NamePart::Line(names) => (1, std::slice::from_ref(names)),
+                NamePart::Repeat(times, lines) => (times.unwrap_or(fills), lines.as_slice()),
+            };
+            let left = count - all.len();
+            all.extend(lines.iter().cycle().take(left.min(times.saturating_mul(lines.len()))).cloned());
+        }
+        all.resize(count, Names::new());
+        all
+    }
 }
 
 /// Tracks repeated as often as they fit.
@@ -104,7 +175,7 @@ pub struct Repeated<L> {
 
 impl<L> Default for Template<L> {
     fn default() -> Self {
-        Self { before: Section::default(), repeated: None, after: Section::default() }
+        Self { before: Section::default(), repeated: None, after: Section::default(), subgrid: None }
     }
 }
 
@@ -113,6 +184,7 @@ impl<L> Template<L> {
         let section = |section: &Section<L>| Section {
             tracks: section.tracks.iter().map(|track| track.map(f)).collect(),
             names: section.names.clone(),
+            repeats: section.repeats.clone(),
         };
         Template {
             before: section(&self.before),
@@ -121,6 +193,7 @@ impl<L> Template<L> {
                 .as_ref()
                 .map(|r| Repeated { section: section(&r.section), collapses: r.collapses }),
             after: section(&self.after),
+            subgrid: self.subgrid.clone(),
         }
     }
 }
@@ -193,16 +266,9 @@ fn custom_name(cursor: &mut Cursor) -> Option<Rc<str>> {
 /// `[a b]`, or nothing. `None` if it is broken.
 fn line_names(cursor: &mut Cursor) -> Option<Names> {
     cursor.skip_whitespace();
-    let mut names = Names::new();
-    while cursor.eat(&Token::OpenSquare) {
-        let mut inner = cursor.block(&Token::CloseSquare);
-        inner.skip_whitespace();
-        while !inner.is_empty() {
-            names.push(custom_name(&mut inner)?);
-            inner.skip_whitespace();
-        }
-        cursor.skip_whitespace();
-    }
+    let is_there = matches!(cursor.peek(), Some(Token::OpenSquare));
+    let names = if is_there { one_line(cursor)? } else { Names::new() };
+    cursor.skip_whitespace();
     Some(names)
 }
 
@@ -254,12 +320,77 @@ fn track(cursor: &mut Cursor) -> Option<Track<Length>> {
     Some(Track { min, max: size, limit: None })
 }
 
+/// `[a b]`, which may be empty but has to be there.
+fn one_line(cursor: &mut Cursor) -> Option<Names> {
+    let mut inner = *cursor;
+    if !inner.eat(&Token::OpenSquare) {
+        return None;
+    }
+    let mut block = inner.block(&Token::CloseSquare);
+    *cursor = inner;
+    let mut names = Names::new();
+    block.skip_whitespace();
+    while !block.is_empty() {
+        names.push(custom_name(&mut block)?);
+        block.skip_whitespace();
+    }
+    Some(names)
+}
+
+/// What comes after `subgrid`:
+/// <https://drafts.csswg.org/css-grid-2/#typedef-line-name-list>
+fn subgrid_names(cursor: &mut Cursor) -> Option<LineNames> {
+    let mut all = LineNames::default();
+    loop {
+        cursor.skip_whitespace();
+        if cursor.is_empty() || matches!(cursor.peek(), Some(Token::Delim('/'))) {
+            return Some(all);
+        }
+        if let Some(names) = one_line(cursor) {
+            all.0.push(NamePart::Line(names));
+            continue;
+        }
+        match cursor.next() {
+            Some(Token::Function(name)) if name.eq_ignore_ascii_case("repeat") => {}
+            _ => return None,
+        }
+        let mut inner = cursor.block(&Token::CloseParen);
+        inner.trim();
+        let times = if word(&mut inner, "auto-fill") {
+            None
+        } else if let Some(Token::Number(n)) = inner.next() {
+            Some(Some(*n).filter(|n| *n >= 1.0 && n.fract() == 0.0)?.min(MAX_TRACKS as f32) as usize)
+        } else {
+            return None;
+        };
+        let fills = |part: &NamePart| matches!(part, NamePart::Repeat(None, _));
+        inner.skip_whitespace();
+        if !inner.eat(&Token::Comma) || (times.is_none() && all.0.iter().any(fills)) {
+            return None;
+        }
+        let mut lines = Vec::new();
+        inner.skip_whitespace();
+        while !inner.is_empty() {
+            lines.push(one_line(&mut inner)?);
+            inner.skip_whitespace();
+        }
+        if lines.is_empty() {
+            return None;
+        }
+        all.0.push(NamePart::Repeat(times, lines));
+    }
+}
+
 /// `none`, or tracks with named lines between them.
 pub fn template(cursor: &mut Cursor) -> Option<Template<Length>> {
     cursor.skip_whitespace();
     let mut template = Template::default();
     if word(cursor, "none") {
         cursor.skip_whitespace();
+        return Some(template);
+    }
+    if word(cursor, "subgrid") {
+        template.subgrid = Some(subgrid_names(cursor)?.into());
         return Some(template);
     }
     let mut count = 0;
@@ -296,7 +427,7 @@ pub fn template(cursor: &mut Cursor) -> Option<Template<Length>> {
         }
         let repeated = simple_tracks(&mut inner)?;
         match times {
-            Ok(times) => (0..times.min(MAX_TRACKS)).for_each(|_| section.append(&repeated)),
+            Ok(times) => section.repeat(&repeated, times),
             Err(_) if template.repeated.is_some() => return None,
             Err(collapses) => template.repeated = Some(Repeated { section: repeated, collapses }),
         }
@@ -430,20 +561,20 @@ pub fn whole(mut cursor: Cursor) -> Option<Whole> {
         let rows = template(&mut parts)?;
         return (slash && parts.is_empty()).then_some(Whole { rows, columns, areas: Areas::default() });
     }
-    if columns.repeated.is_some() {
+    // Only plain tracks can go with areas.
+    let has_tracks = !columns.before.tracks.is_empty() && columns.before.repeats.is_empty();
+    if columns.repeated.is_some() || (slash && !has_tracks) {
         return None;
     }
     let mut reader = AreaReader { areas: Areas::default() };
     let mut rows = Template::default();
-    loop {
+    while !parts.is_empty() {
         rows.before.name(&line_names(&mut parts)?);
-        if parts.is_empty() {
-            break;
-        }
         let Some(Token::String(row)) = parts.next() else { return None };
         reader.row(row)?;
         parts.skip_whitespace();
         rows.before.push(track(&mut parts).unwrap_or(Track::AUTO));
+        rows.before.name(&line_names(&mut parts)?);
     }
     Some(Whole { rows, columns, areas: reader.areas })
 }
@@ -486,13 +617,20 @@ pub fn auto_flow(cursor: &mut Cursor) -> Option<bool> {
 pub fn grid_line(cursor: &mut Cursor) -> Option<GridLine> {
     let (mut span, mut number, mut name) = (false, None, None);
     let mut empty = true;
+    // `span` can stand before or after the others, but not between them.
+    let mut is_over = false;
     loop {
         cursor.skip_whitespace();
         if empty && word(cursor, "auto") {
+            cursor.skip_whitespace();
             return Some(GridLine::Auto);
+        }
+        if is_over {
+            break;
         }
         if !span && word(cursor, "span") {
             span = true;
+            is_over = !empty;
         } else if number.is_none()
             && let Some(Token::Number(n)) = cursor.peek()
         {

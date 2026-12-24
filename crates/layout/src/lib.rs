@@ -38,6 +38,7 @@ pub use bidi::{is_mixed, letter_levels, visual_order};
 pub use controls::{ControlText, control_text, shown_offset, value_offset};
 pub use fragment::{
     Anchored, Clip, Cut, Fragment, FragmentContent, Fragments, Origin, Painted, Rect, TextLine, TextLines,
+    UsedGrid,
 };
 pub use generated::{Part, Spoken, spoken};
 pub use inline::transform::push as push_transformed;
@@ -217,6 +218,7 @@ fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], input: &Input<'a>) -> bloc
         relied: Default::default(),
         quirks,
         borrows: Default::default(),
+        passed: Default::default(),
     }
 }
 

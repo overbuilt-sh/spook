@@ -8,6 +8,7 @@
 
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, Space, content_size, inset};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Item};
+use crate::fragment::UsedGrid;
 use crate::replaced::Proportion;
 use crate::{Cut, Fragment, FragmentContent, Origin, Rect, Segment};
 use spook_css::transform::TransformStyle;
@@ -111,6 +112,10 @@ pub fn outer_style(style: &ComputedStyle) -> Rc<ComputedStyle> {
     outer.into()
 }
 
+fn used_grid(fragment: &Fragment) -> Option<Rc<UsedGrid>> {
+    fragment.scrolling.as_ref()?.grid.clone()
+}
+
 impl Layout<'_> {
     /// Lays out a box whose content is turned.
     #[inline(never)]
@@ -167,12 +172,17 @@ impl Layout<'_> {
                 let from = |line: f32| if is_reversed { contents.height - line } else { line };
                 contents.first_baseline = laid.first_baseline.map(from);
                 contents.last_baseline = laid.last_baseline.map(from);
+                contents.grid = used_grid(&laid.fragment).filter(|_| inner.node.is_none());
                 match inner.node {
                     None => laid.fragment.children.into_vec(),
                     Some(_) => vec![laid.fragment],
                 }
             }
-            None => self.block(inner, inner_space(height, across)).fragment.children.into_vec(),
+            None => {
+                let laid = self.block(inner, inner_space(height, across));
+                contents.grid = used_grid(&laid.fragment);
+                laid.fragment.children.into_vec()
+            }
             // A table is a box of its own in there.
             Some(_) => {
                 let mut given = table_space(height, across);

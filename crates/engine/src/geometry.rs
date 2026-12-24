@@ -184,6 +184,10 @@ fn leads(fragment: &Fragment, around: &HashSet<NodeId>) -> bool {
     fragment.node.is_none_or(|node| around.contains(&node))
 }
 
+fn basis(fragment: &Fragment) -> Option<f32> {
+    fragment.scrolling.as_ref()?.basis
+}
+
 fn walk(
     fragment: &Fragment,
     movers: &Tree,
@@ -205,7 +209,7 @@ fn walk(
             around: match fragment.style.position {
                 Position::Absolute => around.absolute,
                 Position::Fixed => around.fixed,
-                _ => around.width,
+                _ => basis(fragment).unwrap_or(around.width),
             },
             link,
         };
@@ -230,7 +234,7 @@ fn walk(
         let own = match style.position {
             Position::Absolute => before.absolute,
             Position::Fixed => before.fixed,
-            _ => before.width,
+            _ => basis(fragment).unwrap_or(before.width),
         };
         if style.display != Display::Inline || style.is_item {
             around.width = padded - padding.map(|side| side.resolve(own)).iter().sum::<f32>();

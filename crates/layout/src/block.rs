@@ -7,7 +7,8 @@ use crate::breaks::{Breaking, Groups, LineSpan, room_for_repeats};
 use crate::clamp::Clamp;
 use crate::columns::{Strips, columns_of};
 use crate::floats::{Flow, Seen};
-use crate::fragment::Scrolling;
+use crate::fragment::{Scrolling, UsedGrid};
+use crate::grid::Passed;
 use crate::inline::Extent;
 use crate::math::{Metrics, Stretch};
 use crate::position::{placeholder, relative_offset};
@@ -115,12 +116,13 @@ impl Space {
 }
 
 /// The border box height a flex item took, and its first baseline.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Measured {
     pub height: f32,
     /// What it would be without a given height.
     pub natural: f32,
     pub baseline: Option<f32>,
+    pub last_baseline: Option<f32>,
 }
 
 /// What the margins of a box depend on.
@@ -154,7 +156,7 @@ struct Margins {
 pub struct Cache {
     intrinsic: [Cell<Option<Known>>; 2],
     margins: Cell<Option<(Situation, Margins)>>,
-    pub measured: RefCell<Vec<(Space, Measured)>>,
+    pub measured: RefCell<Vec<(Space, Option<Rc<Passed>>, Measured)>>,
     laid: RefCell<Vec<Kept>>,
 }
 
@@ -175,6 +177,7 @@ struct Kept {
     room: f32,
     retries: u32,
     trims: [bool; 2],
+    passed: Option<Rc<Passed>>,
     /// How far up it looked for floats, from the top of the box.
     asked: f64,
     /// Those that it found there, and its own.
@@ -234,6 +237,8 @@ pub struct Layout<'a> {
     /// whether that is what the blocks to be laid out next get.
     pub quirks: bool,
     pub borrows: Cell<bool>,
+    /// The tracks for the box that is laid out next, if it is a subgrid.
+    pub passed: Cell<Option<Rc<Passed>>>,
 }
 
 /// Lays out one box's contents: fragments relative to its content box, plus
@@ -259,6 +264,7 @@ pub struct Contents {
     pub formula: Metrics,
     /// Where the tracks of a grid end, even if nothing is in the last ones.
     pub tracks: Option<[f32; 2]>,
+    pub grid: Option<Rc<UsedGrid>>,
 }
 
 impl Layout<'_> {
@@ -290,15 +296,15 @@ impl Layout<'_> {
     /// `outer` has the floats around the box. It is at the parent's content
     /// area horizontally, and at the top of this box vertically.
     fn block_in(&self, node: &BoxNode, space: Space, mut outer: Option<&mut Flow>) -> LaidOut {
-        let trims = self.trims.take();
+        let (trims, passed) = (self.trims.take(), self.passed.take());
         let is_term = self.measuring.get() || self.stretch.get() != Stretch::None;
         if self.cutting.get()
             || is_term
             || outer.as_ref().is_some_and(|flow| flow.clamp.is_some() || flow.span.is_some())
         {
-            return self.block_anew(node, space, trims, outer);
+            return self.block_anew(node, space, trims, passed.as_deref(), outer);
         }
-        if let Some(index) = self.kept(node, &space, trims, outer.as_deref()) {
+        if let Some(index) = self.kept(node, &space, (trims, &passed), outer.as_deref()) {
             let kept = &node.cache.laid.borrow()[index];
             if let (Some(flow), Some(floats)) = (outer, &kept.floats) {
                 flow.add(floats);
@@ -306,25 +312,32 @@ impl Layout<'_> {
             return kept.laid.clone();
         }
         let before = outer.as_mut().map(|flow| flow.watch());
-        let laid = self.block_anew(node, space, trims, outer.as_deref_mut());
+        let laid = self.block_anew(node, space, trims, passed.as_deref(), outer.as_deref_mut());
         let asked = match outer.zip(before) {
             Some((flow, before)) => flow.finish(before),
             None => Some((f64::INFINITY, None)),
         };
         if let Some(floats) = asked {
-            self.keep(node, &space, trims, floats, &laid);
+            self.keep(node, &space, (trims, passed), floats, &laid);
         }
         laid
     }
 
     /// Which of the kept layouts of a box would be the same now.
     #[inline(never)]
-    fn kept(&self, node: &BoxNode, space: &Space, trims: [bool; 2], flow: Option<&Flow>) -> Option<usize> {
+    fn kept(
+        &self,
+        node: &BoxNode,
+        space: &Space,
+        (trims, passed): ([bool; 2], &Option<Rc<Passed>>),
+        flow: Option<&Flow>,
+    ) -> Option<usize> {
         let (room, retries) = (self.room.get(), self.retries.get());
         let kept = node.cache.laid.borrow();
         kept.iter().position(|kept| {
             kept.space == *space
                 && (kept.room, kept.retries, kept.trims) == (room, retries, trims)
+                && kept.passed == *passed
                 && match flow {
                     Some(flow) => flow.is_same(kept.asked, kept.floats.as_deref()),
                     None => kept.floats.is_none(),
@@ -337,7 +350,7 @@ impl Layout<'_> {
         &self,
         node: &BoxNode,
         space: &Space,
-        trims: [bool; 2],
+        (trims, passed): ([bool; 2], Option<Rc<Passed>>),
         (asked, floats): (f64, Option<Box<Seen>>),
         laid: &LaidOut,
     ) {
@@ -346,7 +359,7 @@ impl Layout<'_> {
             kept.remove(0);
         }
         let (room, retries) = (self.room.get(), self.retries.get());
-        kept.push(Kept { space: *space, room, retries, trims, asked, floats, laid: laid.clone() });
+        kept.push(Kept { space: *space, room, retries, trims, passed, asked, floats, laid: laid.clone() });
     }
 
     #[inline(never)]
@@ -355,6 +368,7 @@ impl Layout<'_> {
         node: &BoxNode,
         space: Space,
         trims: [bool; 2],
+        passed: Option<&Passed>,
         outer: Option<&mut Flow>,
     ) -> LaidOut {
         if space.turned.is_none() && node.across().is_some() {
@@ -480,7 +494,7 @@ impl Layout<'_> {
             }
             BoxContent::Inlines(items) => self.inline(items, width, height_basis, style, flow),
             BoxContent::Flex(items) => self.flex(items, style, width, item_height, limits),
-            BoxContent::Grid(items) => self.grid(items, style, width, item_height, limits),
+            BoxContent::Grid(items) => self.grid(items, style, width, item_height, limits, passed),
             BoxContent::Foreign(nodes) => self.strangers(nodes, [width, fixed_height.unwrap_or(min_height)]),
             BoxContent::Math(formula) => {
                 let around = (containing_width, containing_height);
@@ -661,8 +675,9 @@ impl Layout<'_> {
         border: &Edges<f32>,
         contents: &Contents,
     ) -> Option<Box<Scrolling>> {
+        let grid = contents.grid.clone();
         if !style.overflow_x.scrolls() && !style.overflow_y.scrolls() {
-            return None;
+            return grid.map(|grid| Scrolling { grid: Some(grid), ..Scrolling::default() }.into());
         }
         let end = match contents.tracks {
             Some([x, y]) if style.rtl => [border.left + x, inset.top + y + inset.bottom - border.bottom],
@@ -671,7 +686,7 @@ impl Layout<'_> {
             }
             None => [width / 2.0, inset.top + contents.height + inset.bottom - border.bottom],
         };
-        Some(Scrolling { end, ..Scrolling::default() }.into())
+        Some(Scrolling { end, grid, ..Scrolling::default() }.into())
     }
 
     /// Where to cut off the content of a box, if it has to be. `limit` is the
@@ -715,7 +730,7 @@ impl Layout<'_> {
             return None;
         }
         let height = style.contain_intrinsic[1].unwrap_or_else(|| match &node.content {
-            BoxContent::Grid(_) => self.grid(&[], style, width, None, limits).height,
+            BoxContent::Grid(_) => self.grid(&[], style, width, None, limits, None).height,
             _ => 0.0,
         });
         Some(height.min(limits.1).max(limits.0))

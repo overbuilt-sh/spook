@@ -779,6 +779,46 @@ fn grid_alignment() {
 }
 
 #[test]
+fn subgrids_share_tracks() {
+    let html = "<div id=g><p><i id=a>a</i><i id=b>bb</i></p><p><i id=c>aaaa</i><i>b</i></p></div>";
+    let base = "#g{display:grid;grid-template-columns:auto 1fr}
+                p{display:grid;grid-column:span 2;grid-template-columns:subgrid}";
+    let all = |css: &str| ["a", "b", "c"].map(|id| boxes(&format!("{base}{css}"), html, id)[0]);
+    // The widest item decides, whichever subgrid it is in.
+    assert_eq!(all(""), [[0.0, 0.0, 40.0, 20.0], [40.0, 0.0, 160.0, 20.0], [0.0, 20.0, 40.0, 20.0]]);
+    assert_eq!(all("p{padding-left:10px}")[..2], [[10.0, 0.0, 40.0, 20.0], [50.0, 0.0, 150.0, 20.0]]);
+    // Gaps that differ have the same middle.
+    let gaps = all("#g{column-gap:10px} p{column-gap:30px}");
+    assert_eq!(gaps[..2], [[0.0, 0.0, 40.0, 20.0], [70.0, 0.0, 130.0, 20.0]]);
+    // The text of one runs the other way.
+    assert_eq!(all("p{direction:rtl}")[..2], [[20.0, 0.0, 180.0, 20.0], [0.0, 0.0, 20.0, 20.0]]);
+}
+
+#[test]
+fn subgrids_share_rows() {
+    let html = "<div id=g><p><i>a</i><i id=a>a</i></p><p><i id=b>b</i><i id=c>b</i></p></div>";
+    let base = "#g{display:grid;grid-template-columns:1fr 1fr}
+                p{display:grid;grid-row:span 2;grid-template-rows:subgrid} p:first-child i:first-child{height:50px}";
+    let all = |css: &str| ["a", "b", "c"].map(|id| boxes(&format!("{base}{css}"), html, id)[0]);
+    assert_eq!(all(""), [[0.0, 50.0, 100.0, 20.0], [100.0, 0.0, 100.0, 50.0], [100.0, 50.0, 100.0, 20.0]]);
+    // Items on their last baseline end where the others do.
+    let low = all("i{align-self:last baseline} p:first-child i:first-child{height:auto;padding-bottom:30px}");
+    assert_eq!(low[1], [100.0, 0.0, 100.0, 20.0]);
+    // On their own, they have rows of their own.
+    assert_eq!(all("p{contain:layout}")[2][1], 35.0);
+}
+
+#[test]
+fn deep_subgrids_are_not_exponential() {
+    with_room(|| {
+        for css in ["grid-template-columns:subgrid", "grid-template-rows:subgrid", "grid:subgrid/subgrid"] {
+            let html = "<div>".repeat(150) + "x";
+            assert_eq!(texts(&format!("div{{display:grid;{css}}}"), &html).len(), 1);
+        }
+    });
+}
+
+#[test]
 fn page_height() {
     assert_eq!(run("", "a").1.height, 100.0);
     assert_eq!(run("div{height:300px;margin-bottom:7px}", "<div>").1.height, 307.0);

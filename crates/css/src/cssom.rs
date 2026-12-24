@@ -5,6 +5,7 @@ mod border_image;
 mod filters;
 mod generated;
 mod gradients;
+mod grid;
 mod layers;
 mod motion;
 mod parts;
@@ -13,6 +14,7 @@ mod shapes;
 mod sums;
 mod transforms;
 
+pub use grid::used_tracks;
 pub use motion::easing as easing_text;
 pub use parts::{find_sided, join_sides, part_names, remove_declaration, side_names};
 pub use rules::{
@@ -29,7 +31,6 @@ use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap,
 use crate::values::container::ContainerType;
 use crate::values::decoration::{LineStyle, Thickness};
 use crate::values::font::FeatureGroup;
-use crate::values::grid::{Breadth, GridLine, Template, Track};
 use crate::values::image::{Image, ObjectFit};
 use crate::values::inline::write as inline;
 use crate::values::link;
@@ -228,6 +229,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     }
     let text = write_tokens(&tokens);
     if has_references {
+        return Some(text);
+    }
+    if let Some(text) = grid::specified(name, &tokens) {
         return Some(text);
     }
     let own = name.strip_prefix("-webkit-").unwrap_or(name);
@@ -621,47 +625,6 @@ fn shadows(shadows: Option<&[Shadow]>, own: Color, is_text: bool) -> String {
     })
 }
 
-fn track(track: &Track<LengthPercentage>) -> String {
-    let breadth = |breadth: &Breadth<LengthPercentage>| match breadth {
-        Breadth::Fixed(fixed) => length(fixed),
-        Breadth::Fraction(n) => format!("{}fr", number(*n)),
-        Breadth::MinContent => "min-content".to_owned(),
-        Breadth::MaxContent => "max-content".to_owned(),
-        Breadth::Auto => "auto".to_owned(),
-    };
-    if let Some(limit) = &track.limit {
-        return format!("fit-content({})", length(limit));
-    }
-    if track.min == track.max || (track.min == Breadth::Auto && matches!(track.max, Breadth::Fraction(_))) {
-        return breadth(&track.max);
-    }
-    format!("minmax({}, {})", breadth(&track.min), breadth(&track.max))
-}
-
-fn template(template: &Template<LengthPercentage>) -> String {
-    let mut parts: Vec<String> = template.before.tracks.iter().map(track).collect();
-    if let Some(repeated) = &template.repeated {
-        let how = if repeated.collapses { "auto-fit" } else { "auto-fill" };
-        let inner: Vec<String> = repeated.section.tracks.iter().map(track).collect();
-        parts.push(format!("repeat({how}, {})", inner.join(" ")));
-    }
-    parts.extend(template.after.tracks.iter().map(track));
-    if parts.is_empty() { "none".to_owned() } else { parts.join(" ") }
-}
-
-fn grid_line(line: &GridLine) -> String {
-    let named = |n: i32, name: &Option<std::rc::Rc<str>>| match name {
-        Some(name) => format!("{n} {name}"),
-        None => n.to_string(),
-    };
-    match line {
-        GridLine::Auto => "auto".to_owned(),
-        GridLine::Name(name) => name.to_string(),
-        GridLine::Line(n, name) => named(*n, name),
-        GridLine::Span(n, name) => format!("span {}", named(i32::from(*n), name)),
-    }
-}
-
 /// One value if all sides are the same, and so on.
 fn four([top, right, bottom, left]: [String; 4]) -> String {
     if left != right {
@@ -713,7 +676,7 @@ impl ComputedStyle {
         }
         let word = str::to_owned;
         let on = |is_on: bool, yes: &str, no: &str| (if is_on { yes } else { no }).to_owned();
-        let (text, flex, grid, table) = (&self.text, &self.flex, &self.grid, &self.table);
+        let (text, flex, table) = (&self.text, &self.flex, &self.table);
         Some(match name {
             "display" => word(display(self.display)),
             "clip-path" => self
@@ -1137,20 +1100,24 @@ impl ComputedStyle {
             "row-gap" => length(&flex.row_gap),
             "column-gap" => length(&flex.column_gap),
             "gap" => two(self.value_text("row-gap")?, self.value_text("column-gap")?),
-            "grid-template-columns" => template(&grid.columns),
-            "grid-template-rows" => template(&grid.rows),
-            "grid-auto-columns" if grid.auto_columns.is_empty() => word("auto"),
-            "grid-auto-rows" if grid.auto_rows.is_empty() => word("auto"),
-            "grid-auto-columns" => grid.auto_columns.iter().map(track).collect::<Vec<_>>().join(" "),
-            "grid-auto-rows" => grid.auto_rows.iter().map(track).collect::<Vec<_>>().join(" "),
-            "grid-auto-flow" => {
-                let direction = if grid.by_column { "column" } else { "row" };
-                if grid.dense { format!("{direction} dense") } else { word(direction) }
+            "grid-template-columns" => grid::template(&self.grid.columns),
+            "grid-template-rows" => grid::template(&self.grid.rows),
+            "grid-template-areas" => grid::areas(&self.grid.areas),
+            _ if let Some(names) = grid::part_names(name) => {
+                let parts: Option<Vec<String>> = names.iter().map(|name| self.value_text(name)).collect();
+                return Some(grid::join(name, &parts?).unwrap_or_default());
             }
-            "grid-row-start" => grid_line(&grid.row[0]),
-            "grid-row-end" => grid_line(&grid.row[1]),
-            "grid-column-start" => grid_line(&grid.column[0]),
-            "grid-column-end" => grid_line(&grid.column[1]),
+            "grid-auto-columns" if self.grid.auto_columns.is_empty() => word("auto"),
+            "grid-auto-rows" if self.grid.auto_rows.is_empty() => word("auto"),
+            "grid-auto-columns" => {
+                self.grid.auto_columns.iter().map(grid::track).collect::<Vec<_>>().join(" ")
+            }
+            "grid-auto-rows" => self.grid.auto_rows.iter().map(grid::track).collect::<Vec<_>>().join(" "),
+            "grid-auto-flow" => word(grid::flow(self.grid.by_column, self.grid.dense)),
+            "grid-row-start" => grid::line(&self.grid.row[0]),
+            "grid-row-end" => grid::line(&self.grid.row[1]),
+            "grid-column-start" => grid::line(&self.grid.column[0]),
+            "grid-column-end" => grid::line(&self.grid.column[1]),
             _ => {
                 let colors = self.scrollbar_color.as_deref();
                 let scroll = self.scroll.text(name, colors, &length, &four);
@@ -1227,7 +1194,7 @@ impl ComputedStyle {
     fn initial_text(&self, name: &str) -> Option<String> {
         Some(
             match name {
-                "perspective" | "resize" | "contain" | "grid-template-areas" | "float-reference" => "none",
+                "perspective" | "resize" | "contain" | "float-reference" => "none",
                 "mix-blend-mode" => "normal",
                 "will-change" | "touch-action" | "caret-color" | "accent-color" | "columns"
                 | "column-count" | "column-width" => "auto",

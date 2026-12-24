@@ -3,6 +3,7 @@ use crate::breaks::Breaking;
 use crate::table::Segment;
 use crate::turn::turn;
 use spook_css::decoration::LineStyle;
+use spook_css::grid::Names;
 use spook_css::svg::SvgProperty;
 use spook_css::{Color, ComputedStyle, Display, Edges, Float, Overflow, Position, WritingMode};
 use spook_dom::NodeId;
@@ -242,7 +243,7 @@ pub struct Fragment {
     pub scrolling: Option<Box<Scrolling>>,
 }
 
-/// What layout knows about a box that scrolling needs.
+/// What layout knows about a box that scrolling or scripts need.
 #[derive(Clone, Debug, Default)]
 pub struct Scrolling {
     /// A point where the content ends that is in the flow, with margins and
@@ -250,6 +251,10 @@ pub struct Scrolling {
     pub end: [f32; 2],
     /// The grid area that a `sticky` box stays in, from its own corner.
     pub area: Option<Rect>,
+    pub grid: Option<Rc<UsedGrid>>,
+    /// What percentages of margins and padding refer to if that is not the
+    /// width of the box around it.
+    pub basis: Option<f32>,
     /// Set for boxes that are placed next to another one.
     pub anchored: Option<Anchored>,
 }
@@ -270,6 +275,16 @@ pub struct Anchored {
     /// How much room there is above, right, below and left, if it would go
     /// somewhere else without that.
     pub room: Option<[f32; 4]>,
+}
+
+/// What became of the rows and columns of a grid.
+#[derive(Clone, Debug)]
+pub struct UsedGrid {
+    pub sizes: [Vec<f32>; 2],
+    /// Of their lines, unless there are none.
+    pub names: [Vec<Names>; 2],
+    /// Whether they are those of the grid around it.
+    pub is_subgrid: [bool; 2],
 }
 
 /// The box that a fragment is a piece of.

@@ -1,7 +1,7 @@
 //! Shorthands for sides and the properties they stand for, as text:
 //! <https://drafts.csswg.org/cssom/#serialize-a-css-value>
 
-use super::{DeclarationText, SIDES, border_image, four, layers, motion, two, value_text};
+use super::{DeclarationText, SIDES, border_image, four, grid, layers, motion, two, value_text};
 use crate::values::inline::write as inline;
 use crate::values::{WIDE_KEYWORDS, position_try};
 
@@ -51,7 +51,7 @@ pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
         "mask" => &layers::MASK_PARTS,
         "border-image" => &border_image::PARTS,
         "border-radius" => &CORNERS,
-        _ => match motion::part_names(shorthand) {
+        _ => match motion::part_names(shorthand).or_else(|| grid::part_names(shorthand)) {
             Some(names) => names,
             None => return side_names(shorthand),
         },
@@ -271,6 +271,13 @@ impl DeclarationText {
             }
             return Some(self.with(&motion::part(&self.name, &self.value, name)?));
         }
+        if let Some(names) = grid::part_names(&self.name) {
+            let is_part = names.contains(&name) || (self.name == "grid" && name == "grid-template");
+            if is_part && !self.is_plain() {
+                return Some(self.undivided());
+            }
+            return Some(self.with(&grid::part(&self.name, &self.value, name)?));
+        }
         if matches!(
             self.name.as_str(),
             "text-box"
@@ -362,6 +369,10 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
         },
         "border-radius" => join_corners(&values.collect::<Vec<_>>().try_into().ok()?),
         "border-image" => border_image::join(&values.collect::<Vec<_>>().try_into().ok()?),
+        _ if grid::part_names(name).is_some() => match grid::join(name, &values.collect::<Vec<_>>()) {
+            Some(value) => value,
+            None => return nothing,
+        },
         "mask" => match layers::mask(&values.collect::<Vec<_>>()) {
             Some(mask) => mask,
             None => return nothing,

@@ -47,7 +47,7 @@ use spook_css::svg::SvgProperty;
 use spook_css::{
     ComputedStyle, CounterStyles, Display, Edges, FontRequest, LengthPercentage, MouseCursor, PointerEvents,
     Position, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners, join_sides,
-    media_matches, side_names,
+    media_matches, side_names, used_tracks,
 };
 use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
@@ -2091,6 +2091,23 @@ impl View {
             let size = self.reference_size(node, style).filter(|_| has_percentages)?;
             let list = Rc::new(style.clone()).without_zoom();
             return Some(list.transform_text(size.map(|side| side / style.scale)));
+        }
+        if let "grid-template-rows" | "grid-template-columns" = property {
+            if !matches!(style.display, Display::Grid | Display::InlineGrid) {
+                return None;
+            }
+            let laid = self.laid();
+            let grid = laid.find(&self.document.borrow(), node)?.scrolling.as_ref()?.grid.clone()?;
+            let axis = usize::from(property == "grid-template-columns");
+            let sizes = grid.sizes[axis].iter().map(|size| used_pixels(size / style.scale));
+            return Some(used_tracks(sizes, &grid.names[axis], grid.is_subgrid[axis]));
+        }
+        if let "min-width" | "min-height" = property {
+            let size = if property == "min-width" { &style.min_width } else { &style.min_height };
+            let is_nowhere = *size == Size::Auto
+                && style.is_item
+                && self.laid().place(&self.document.borrow(), node).is_none();
+            return is_nowhere.then(|| "0px".to_owned());
         }
         let is_layout = matches!(property, "width" | "height" | "top" | "right" | "bottom" | "left")
             || property.starts_with("padding-")

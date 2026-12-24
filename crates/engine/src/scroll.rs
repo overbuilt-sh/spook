@@ -796,7 +796,9 @@ fn range(fragment: &Fragment, port: Rect, rect: Rect, mut content: Bounds) -> [[
             content[3] = content[3].max(bottom + margin.bottom + padding.bottom);
         }
     }
-    if let Some(scrolling) = &fragment.scrolling {
+    if (style.overflow_x.scrolls() || style.overflow_y.scrolls())
+        && let Some(scrolling) = &fragment.scrolling
+    {
         let [x, y] = [rect.x + scrolling.end[0], rect.y + scrolling.end[1]];
         content = join(content, [x, y, x, y]);
     }

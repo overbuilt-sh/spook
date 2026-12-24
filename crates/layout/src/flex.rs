@@ -420,16 +420,20 @@ impl Layout<'_> {
     }
 
     pub fn measure(&self, node: &BoxNode, space: Space) -> Measured {
-        if let Some((_, measured)) = node.cache.measured.borrow().iter().find(|(s, _)| *s == space) {
+        let passed = self.passed.take();
+        let is_same = |(of, tracks, _): &&(Space, _, _)| *of == space && *tracks == passed;
+        if let Some((.., measured)) = node.cache.measured.borrow().iter().find(is_same) {
             return *measured;
         }
+        self.passed.set(passed.clone());
         let laid = self.block(node, space);
         let measured = Measured {
             height: laid.fragment.rect.height,
             natural: laid.natural,
             baseline: laid.first_baseline,
+            last_baseline: laid.last_baseline,
         };
-        node.cache.measured.borrow_mut().push((space, measured));
+        node.cache.measured.borrow_mut().push((space, passed, measured));
         measured
     }
 
