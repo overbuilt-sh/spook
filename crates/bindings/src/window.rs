@@ -266,7 +266,11 @@ pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, input: Input) {
         let opener = world.embedder.known_tabs().0.map(|tab| tabs::navigable(vm, world, &tab));
         let navigable = Navigable::new(vm, None, None, opener, name);
         world.navigables.borrow_mut().push(navigable.clone());
-        let window = create(&mut Cx::new(vm, world), &navigable, document, origin, None, Sandbox::OPEN);
+        let window = {
+            let sandbox = Sandbox::OPEN;
+            let slot = Slot { navigable: &navigable, document, creator: None, sandbox, old: None };
+            create(&mut Cx::new(vm, world), slot, origin)
+        };
         let (text, feed) = match input {
             Input::None => return world.info(document).ready.set(ReadyState::Complete),
             Input::Whole(text) => (text, None),
@@ -333,17 +337,21 @@ pub fn open_for_worker(
     window
 }
 
+/// Where a new window goes.
+pub struct Slot<'a> {
+    pub navigable: &'a Rc<Navigable>,
+    pub document: NodeId,
+    /// The window that a document without an address of its own belongs to.
+    pub creator: Option<&'a Rc<Window>>,
+    /// What others allow its content to do.
+    pub sandbox: Sandbox,
+    /// The window that was there, and whether it only had its first document.
+    pub old: Option<(Rc<Window>, bool)>,
+}
+
 /// Makes the window that shows a document. The first one is that of the page.
-/// `creator` is the window that a document without an address of its own
-/// belongs to, and `sandbox` what others allow its content to do.
-pub fn create(
-    cx: &mut Cx,
-    navigable: &Rc<Navigable>,
-    document: NodeId,
-    origin: Origin,
-    creator: Option<&Rc<Window>>,
-    sandbox: Sandbox,
-) -> Rc<Window> {
+pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
+    let Slot { navigable, document, creator, sandbox, old } = slot;
     let world = cx.world.clone();
     let info = world.info(document);
     let sandbox = sandbox.and(origin.policies.sandbox());
@@ -386,8 +394,6 @@ pub fn create(
         *info.last_modified.borrow_mut() = time;
     }
     *info.state.borrow_mut() = origin.state;
-    let realm = if is_first { cx.vm.current_realm() } else { cx.vm.create_realm() };
-    info.realm.set(Some(realm));
     let around = match &navigable.parent {
         Some(parent) => parent.window(),
         // Those who open a window decide what is in it.
@@ -405,9 +411,23 @@ pub fn create(
     }
     view.use_blobs(world.blob_loader((who.clone(), view.place().storage_key(&who))));
     let parts = Parts { navigable, document, view, origin: who, sandbox, is_secure, is_isolated, address };
-    let window = cx.vm.in_realm(realm, |vm| install(vm, &world, parts, is_first));
+    // Scripts may have prepared the global object of an empty window for what
+    // comes next: <https://html.spec.whatwg.org/multipage/document-lifecycle.html#initialise-the-document-object>
+    let kept = old.as_ref().filter(|(old, is_initial)| *is_initial && parts.fits(old)).map(|(old, _)| old);
+    let window = if let Some(old) = kept {
+        info.realm.set(Some(old.realm));
+        cx.vm.in_realm(old.realm, |vm| replace(vm, &world, parts, old))
+    } else {
+        if let Some((old, _)) = &old {
+            world.close_realm(cx.vm, old);
+        }
+        let realm = if is_first { cx.vm.current_realm() } else { cx.vm.create_realm() };
+        info.realm.set(Some(realm));
+        let window = cx.vm.in_realm(realm, |vm| install(vm, &world, parts, is_first));
+        cx.in_realm(realm, hide_memory);
+        window
+    };
     *navigable.window.borrow_mut() = Rc::downgrade(&window);
-    cx.in_realm(realm, hide_memory);
     if let Some(refresh) = origin.refresh {
         refresh::plan(cx, document, &refresh);
     }
@@ -423,6 +443,43 @@ struct Parts<'a> {
     is_secure: bool,
     is_isolated: bool,
     address: Url,
+}
+
+impl Parts<'_> {
+    /// Whether these may have the global object of another window.
+    fn fits(&self, old: &Window) -> bool {
+        self.origin == old.origin
+            && self.sandbox == old.sandbox
+            && (self.is_secure, self.is_isolated) == (old.is_secure, old.is_isolated)
+    }
+}
+
+/// What a window has in its realm.
+struct Inside {
+    global: ObjectId,
+    this: ObjectId,
+    prototypes: Vec<ObjectId>,
+    constructors: Vec<Value>,
+    platform: Rc<Platform>,
+    iterators: HashMap<u16, ObjectId>,
+}
+
+/// Puts a window in the place of another, whose global object it keeps.
+fn replace(vm: &mut Vm, world: &Rc<World>, parts: Parts, old: &Window) -> Rc<Window> {
+    // These are about the document.
+    old.platform
+        .cache
+        .borrow_mut()
+        .retain(|(name, _)| !matches!(*name, "customElements" | "history" | "status"));
+    let inside = Inside {
+        global: old.global,
+        this: old.this,
+        prototypes: old.prototypes.clone(),
+        constructors: old.constructors.clone(),
+        platform: old.platform.clone(),
+        iterators: old.iterators.borrow().clone(),
+    };
+    enter(vm, world, parts, inside)
 }
 
 fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<Window> {
@@ -452,11 +509,22 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
         cache: RefCell::default(),
         state: Rc::new(()),
     };
+    let platform = Rc::new(platform);
+    let inside = Inside { global, this, prototypes, constructors, platform, iterators: HashMap::new() };
+    let window = enter(vm, world, parts, inside);
+    vm.set_code_guard(policy::guard_code);
+    console::install(vm, world);
+    css::install(vm);
+    window
+}
+
+/// Makes the window of the current realm.
+fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Window> {
     let realm = vm.current_realm();
     let window = Rc::new(Window {
         realm,
-        global,
-        this,
+        global: inside.global,
+        this: inside.this,
         navigable: parts.navigable.clone(),
         view: parts.view,
         origin: parts.origin,
@@ -469,9 +537,9 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
         types: Types::default(),
         user: User::default(),
         services: Services::default(),
-        prototypes,
-        constructors,
-        platform: Rc::new(platform),
+        prototypes: inside.prototypes,
+        constructors: inside.constructors,
+        platform: inside.platform,
         document: Cell::new(parts.document),
         event: Cell::new(Value::Undefined),
         reporting: Cell::new(false),
@@ -481,7 +549,7 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
         loads: Loads::default(),
         timeline: Timeline::default(),
         reports: Reports::default(),
-        iterators: RefCell::default(),
+        iterators: RefCell::new(inside.iterators),
         elsewhere: RefCell::default(),
         seen: Cell::new(None),
     });
@@ -492,9 +560,6 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
     windows[realm as usize] = Some(window.clone());
     drop(windows);
     vm.set_realm_data(Rc::new(Kept(window.clone())));
-    vm.set_code_guard(policy::guard_code);
-    console::install(vm, world);
-    css::install(vm);
     service_workers::enter(world, &window);
     window
 }

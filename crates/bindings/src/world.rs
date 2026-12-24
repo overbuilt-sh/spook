@@ -430,8 +430,9 @@ impl World {
         window.is_none_or(|window| window.origin == self.window(vm).origin)
     }
 
-    /// Lets go of a window. Functions of its scripts still work if anyone has them.
-    pub fn close_window(&self, vm: &mut Vm, window: &Rc<Window>) {
+    /// Lets go of a window and its document. What its realm has goes on until
+    /// [`Self::close_realm`], as another window may take that over.
+    pub fn close_window(&self, window: &Rc<Window>) {
         window.is_closed.set(true);
         window.scripts.stop();
         self.info(window.document.get()).realm.set(None);
@@ -439,8 +440,6 @@ impl World {
         let is_own = |of: &Option<Weak<Window>>| {
             of.as_ref().is_some_and(|of| of.upgrade().is_none_or(|of| Rc::ptr_eq(&of, window)))
         };
-        self.timers.borrow_mut().retain(|_, timer| timer.realm != window.realm);
-        self.frames.borrow_mut().retain(|(_, callback)| vm.realm_of(*callback) != Some(window.realm));
         self.tasks.borrow_mut().retain(|task| !is_own(&task.window));
         self.pending.borrow_mut().retain(|id, pending| {
             let is_gone = is_own(&pending.window);
@@ -449,6 +448,19 @@ impl World {
             }
             !is_gone
         });
+        self.jobs.close(Some(window));
+        if let Some(client) = window.services.client.get() {
+            window.view.service_workers().leave(client);
+        }
+        self.locks.close(Some(window));
+        let ended: Vec<Running> = self.workers.borrow_mut().extract_if(.., |w| !w.leave(window)).collect();
+        drop(ended);
+    }
+
+    /// Functions of its scripts still work if anyone has them.
+    pub fn close_realm(&self, vm: &mut Vm, window: &Window) {
+        self.timers.borrow_mut().retain(|_, timer| timer.realm != window.realm);
+        self.frames.borrow_mut().retain(|(_, callback)| vm.realm_of(*callback) != Some(window.realm));
         // What these leave behind may send something.
         let ports: Vec<Known> = {
             let mut known = self.ports.borrow_mut();
@@ -458,13 +470,6 @@ impl World {
         self.close_channels(|_, listening| listening.realm == window.realm);
         self.databases.close(|realm| realm == window.realm);
         self.sockets.close(|realm| realm == window.realm);
-        self.jobs.close(Some(window));
-        if let Some(client) = window.services.client.get() {
-            window.view.service_workers().leave(client);
-        }
-        self.locks.close(Some(window));
-        let ended: Vec<Running> = self.workers.borrow_mut().extract_if(.., |w| !w.leave(window)).collect();
-        drop(ended);
         vm.release_realm(window.realm);
     }
 

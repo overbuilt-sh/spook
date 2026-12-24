@@ -375,6 +375,7 @@ pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
     cx.world.navigables.borrow_mut().retain(|n| !Rc::ptr_eq(n, navigable));
     if let Some(window) = navigable.window() {
         leave(cx, &window);
+        cx.world.clone().close_realm(cx.vm, &window);
     }
     cx.world.embedder.wake_after(std::time::Duration::ZERO);
 }
@@ -426,7 +427,12 @@ pub fn forget_plans(cx: &Cx, form: NodeId) {
 /// The document of a window goes away:
 /// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#unload-a-document>
 fn leave(cx: &mut Cx, window: &Rc<Window>) {
+    // Nobody has seen the first document of a window.
+    let is_initial = window.navigable.is_initial.get();
     cx.in_realm(window.realm, |cx| {
+        if is_initial {
+            return;
+        }
         let fields = [("persisted", Value::FALSE)];
         let hide = events::create(cx, "PageTransitionEvent", "pagehide", [false; 3], &fields);
         events::dispatch_as(cx, window.this.into(), hide, true);
@@ -442,7 +448,7 @@ fn leave(cx: &mut Cx, window: &Rc<Window>) {
     for child in children {
         close(cx, &child);
     }
-    cx.world.close_window(cx.vm, window);
+    cx.world.close_window(window);
 }
 
 /// Where a new document comes from.
@@ -472,14 +478,16 @@ impl Source {
 fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<&Rc<Window>>) {
     let Source { mut origin, markup } = source;
     let is_xml = origin.content_type != "text/html";
-    let is_first = navigable.window().is_none();
-    navigable.is_initial.set(false);
-    if let Some(old) = navigable.window() {
-        leave(cx, &old);
+    let old = navigable.window();
+    let is_first = old.is_none();
+    if let Some(old) = &old {
+        leave(cx, old);
         if navigable.is_closed.get() {
+            cx.world.clone().close_realm(cx.vm, old);
             return;
         }
     }
+    let is_initial = navigable.is_initial.replace(false);
     let document = {
         let mut tree = cx.world.document.borrow_mut();
         let document =
@@ -509,7 +517,8 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
     if is_blank {
         fill_blank(&mut cx.world.document.borrow_mut(), document);
     }
-    let window = window::create(cx, navigable, document, origin, creator, sandbox);
+    let place = window::Slot { navigable, document, creator, sandbox, old: old.map(|old| (old, is_initial)) };
+    let window = window::create(cx, place, origin);
     let options = spook_html::Options { shadow_roots: true, scripting: window.scripts_run() };
     let parser = if is_blank {
         None

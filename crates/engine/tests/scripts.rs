@@ -748,3 +748,26 @@ fn icons_are_held_to_the_policy_of_the_page() {
     };
     assert_eq!([has_icon("/"), has_icon("/strict")], [true, false]);
 }
+
+#[test]
+fn empty_windows_keep_their_global_object() {
+    let page = "<body><script>
+        const f = document.createElement('iframe'), seen = [];
+        f.src = '/inner';
+        document.body.append(f);
+        const w = f.contentWindow, inner = w.Array, first = w.document;
+        w.before = 'kept';
+        w.addEventListener('load', () => seen.push('load'));
+        f.onload = () => {
+            seen.push(w.before, w.Array === inner, w.document !== first, w.document.body.id, w.ran);
+            f.onload = () => {
+                seen.push(typeof w.before, w.Array === inner);
+                document.title = seen.join();
+            };
+            f.src = '/inner?2';
+        };
+        </script>";
+    let inner = "<body id=b><script>var ran = typeof before + document.body.id</script>";
+    let page = load(serve(Box::leak(Box::new([("/", HTML, page), ("/inner", HTML, inner)]))));
+    assert_eq!(page.title(), "load,kept,true,true,b,stringb,undefined,false");
+}
