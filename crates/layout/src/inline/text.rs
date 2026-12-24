@@ -11,7 +11,7 @@ use spook_css::text::{
 use spook_css::{Clear, ComputedStyle, WhiteSpace};
 use std::ops::Range;
 use unicode_linebreak::{BreakClass, BreakOpportunity, break_property, linebreaks};
-use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 use unicode_segmentation::UnicodeSegmentation;
 
 const SOFT_HYPHEN: char = '\u{ad}';
@@ -342,7 +342,9 @@ pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, V
                             previous = Some('\u{2421}');
                         }
                         c if is_bidi_control(c) => text.push(c),
-                        c if line_break.is_some() && is_default_ignorable(c) => text.push(c),
+                        c if line_break.is_some() && is_default_ignorable(c) && c != '\u{200b}' => {
+                            text.push(c)
+                        }
                         _ => {
                             if let Some(at) = line_break
                                 && drops_break(&text[..=at], c, language)
@@ -438,7 +440,11 @@ fn removes_cjk_punctuation_break(prev: char, next: char, language: Language) -> 
     }
     let eaw = |c: char| CodePointMapData::<EastAsianWidth>::new().get(c);
     let punctuation = |c: char| {
-        matches!(c.general_category_group(), GeneralCategoryGroup::Punctuation | GeneralCategoryGroup::Symbol)
+        c.general_category() != GeneralCategory::CurrencySymbol
+            && matches!(
+                c.general_category_group(),
+                GeneralCategoryGroup::Punctuation | GeneralCategoryGroup::Symbol
+            )
     };
     let ambiguous = |c: char| punctuation(c) && eaw(c) == EastAsianWidth::Ambiguous;
     let wide = |c: char| {

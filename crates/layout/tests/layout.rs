@@ -215,6 +215,11 @@ fn segment_breaks_ignore_ignorables_and_cjk_punctuation() {
     assert_eq!(width("", "zh", "葛\u{ad}\n葛"), 20.0);
     assert_eq!(width("", "ain-Kana", "“\nア"), 20.0);
     assert_eq!(width("", "en", "“\nア"), 30.0);
+    // Currency amounts keep their spaces.
+    assert_eq!(width("", "ja", "は\n€"), 30.0);
+    // A zero width space next to a break keeps the break out.
+    assert_eq!(joined("", "<div lang=th>ภาษา\n&#x200B;ไทย</div>"), "ภาษา\u{200b}ไทย");
+    assert_eq!(joined("", "<div lang=th>ภาษา   \n  &#x200B;ไทย</div>"), "ภาษา\u{200b}ไทย");
 }
 
 #[test]
