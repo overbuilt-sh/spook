@@ -1,0 +1,78 @@
+name: Isolation on a Mac
+on:
+  push:
+    branches: [mac/isolation]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: isolation-check
+  cancel-in-progress: true
+env:
+  THIS: a9154cb5035a9b7ee4f38a48d15fdc2e6f7d2765
+  MAIN: 3c8073ff348e690be3922149d17f0d59070f750b
+  # A run that built both apps already.
+  BUILT: ""
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      built: ${{ steps.a.outputs.built }}
+    steps:
+      - id: a
+        run: echo "built=$BUILT" >> "$GITHUB_OUTPUT"
+  build:
+    needs: plan
+    if: needs.plan.outputs.built == ''
+    strategy:
+      matrix:
+        which: [this, main]
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - id: ref
+        run: if [ ${{ matrix.which }} = this ]; then echo "ref=$THIS"; else echo "ref=$MAIN"; fi >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.ref.outputs.ref }}
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sh apps/browser/macos/bundle.sh
+      - if: matrix.which == 'this'
+        run: cargo test --locked -p spook-sandbox -- --nocapture 2>&1 | tee escape.log
+      - run: |
+          mkdir out && ditto -c -k --keepParent target/Spook.app out/Spook.app.zip
+          git rev-parse HEAD > out/commit.txt; cp escape.log out/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ matrix.which }}
+          path: out
+          retention-days: 7
+  check:
+    needs: [plan, build]
+    if: always() && (needs.build.result == 'success' || needs.plan.outputs.built != '')
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: apps
+          run-id: ${{ needs.plan.outputs.built || github.run_id }}
+          github-token: ${{ github.token }}
+      - run: |
+          mkdir -p main out
+          ditto -x -k apps/app-this/Spook.app.zip /Applications
+          ditto -x -k apps/app-main/Spook.app.zip main
+          cp apps/app-this/escape.log apps/app-*/commit.txt out/ || true
+          codesign --verify --strict /Applications/Spook.app
+          set -o pipefail
+          python3 tests/mac/check.py /Applications/Spook.app main/Spook.app out 2>&1 | tee out/check.log
+      - if: always()
+        run: cat out/report.md >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check
+          path: out
+          retention-days: 14
