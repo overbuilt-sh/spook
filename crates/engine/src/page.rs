@@ -3,6 +3,7 @@ mod find;
 mod host;
 mod kept;
 mod print;
+mod rest;
 mod tabs;
 
 pub use accessible::ReadFrom;
@@ -161,6 +162,8 @@ struct Shown {
     remains: Rc<RefCell<Remains>>,
     /// Whether some of that is in its place again.
     is_filled: bool,
+    /// Whether it was tidied up since scripts made much.
+    is_tidy: bool,
 }
 
 struct Scripts {
@@ -1661,6 +1664,7 @@ impl Shown {
             last_frame: None,
             remains: Rc::default(),
             is_filled: false,
+            is_tidy: false,
         };
         shown.update();
         shown

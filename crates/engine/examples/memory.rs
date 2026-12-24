@@ -8,7 +8,8 @@
 //! Steps: `again=count` closes the page and opens it in a new tab, `reload=count`
 //! does that in the same tab, `visit=count` goes to the addresses in turn,
 //! `back=count` goes back and forward again, `tabs=count` opens that many and
-//! closes them, `idle=seconds` lets the page run, `run=script`, `close`, and
+//! closes them, `idle=seconds` lets the page run, `tidy=count` does what the
+//! browser does while nobody uses it, `run=script`, `close`, and
 //! `stop`, which ends the process with everything still there, for tools that
 //! list what a program did not free.
 //!
@@ -46,7 +47,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     if let Some(path) = std::env::var_os("SPOOK_TRUST_ONLY") {
         spook_engine::trust_only(&std::fs::read(path)?, Vec::new());
     }
-    let names = ["again", "reload", "visit", "back", "tabs", "idle", "run", "close", "stop"];
+    let names = ["again", "reload", "visit", "back", "tabs", "idle", "tidy", "run", "close", "stop"];
     let (steps, addresses): (Vec<String>, Vec<String>) =
         std::env::args().skip(1).partition(|arg| names.contains(&arg.split('=').next().unwrap_or_default()));
     let addresses: Option<Vec<Url>> = addresses.iter().map(|text| parse_address(text)).collect();
@@ -86,6 +87,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 tabs.tell("idle", value);
+            }
+            "tidy" => {
+                for _ in 0..count {
+                    let Some(page) = &mut page else { continue };
+                    let start = Instant::now();
+                    page.tidy_up();
+                    tabs.tell("tidy", &format!("took {:.0} ms", start.elapsed().as_secs_f64() * 1e3));
+                }
             }
             "close" => {
                 page = None;

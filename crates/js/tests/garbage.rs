@@ -136,3 +136,18 @@ fn functions_run_after_their_syntax_trees_are_gone() {
     vm.run_jobs();
     assert_eq!(common::run_in(&mut vm, "log.join()"), "2");
 }
+
+#[test]
+fn syntax_trees_go_at_once_when_nothing_happens() {
+    let mut vm = common::new_vm();
+    let many: String =
+        (0..2000).map(|i| format!("function f{i}(a) {{ return [a, a + {i}, {{ a }}] }}\n")).collect();
+    let calls: String = (0..1000).map(|i| format!("f{i}({i});")).collect();
+    common::run_in(&mut vm, &format!("{many}{calls} 0"));
+    vm.collect_garbage();
+    let before = vm.memory();
+    common::run_in(&mut vm, &(1000..1500).map(|i| format!("f{i}({i});")).collect::<String>());
+    vm.collect_at_rest();
+    assert!(vm.memory() < before * 3 / 4, "{} of {before} bytes are left", vm.memory());
+    assert_eq!(common::run_in(&mut vm, "f1999(1).slice(0, 2).join()"), "1,2000");
+}
