@@ -155,3 +155,22 @@ fn frames_go_away_with_all_they_have() {
     let left = page.world.windows.borrow().iter().flatten().count();
     assert!(left <= 2, "{left} windows are left");
 }
+
+#[test]
+fn others_find_what_is_in_a_window() {
+    let markup = "<p id=x>outer</p><iframe srcdoc='<p id=x>inner</p><p id=y></p><iframe name=z></iframe>'></iframe><script>
+        onload = () => { const inner = frames[0], own = inner.document;
+            console.log(inner[0] === own.querySelector('iframe').contentWindow, inner.z === inner[0], inner[0][0],
+                inner.x.textContent, inner.y === own.getElementById('y'), window.y) }</script>";
+    assert_eq!(Page::new(markup, &[]).log(), "true true undefined inner true undefined");
+}
+
+#[test]
+fn windows_stop_going_elsewhere() {
+    let markup = "<script>const add = () => { const f = document.createElement('iframe'); f.src = 'child.html';
+            document.body.append(f); return f.contentWindow }; onload = () => {
+            const [stopped, written] = [add(), add()];
+            stopped.stop(); written.document.open(); written.document.write('<p>own'); written.document.close();
+            setTimeout(() => console.log(stopped.location.href, written.document.body.textContent), 100) }</script>";
+    assert_eq!(output(markup, &[("child.html", "other")]), "about:blank own");
+}

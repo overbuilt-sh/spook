@@ -8,6 +8,7 @@ use crate::{
     Destination, Entry, Inline, Load, ReferrerPolicy, Report, Sandbox, Space, Violation, is_trustworthy,
 };
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 use url::{Origin, Url};
 
 /// The policies of a document or worker. Threads that load for it share them,
@@ -15,7 +16,7 @@ use url::{Origin, Url};
 #[derive(Debug, Default)]
 pub struct Policies {
     state: Mutex<State>,
-    violations: Arc<Mutex<Vec<Violation>>>,
+    violations: Arc<Mutex<Vec<(Instant, Violation)>>>,
     reports: Arc<Mutex<Vec<Report>>>,
 }
 
@@ -285,7 +286,7 @@ impl Policies {
         }
         let mut violations = lock(&self.violations);
         let room = MAX_VIOLATIONS.saturating_sub(violations.len());
-        violations.extend(found.into_iter().take(room));
+        violations.extend(found.into_iter().take(room).map(|violation| (Instant::now(), violation)));
         is_allowed
     }
 
@@ -358,13 +359,19 @@ impl Policies {
 
     /// What was not allowed since this was last asked.
     pub fn violations(&self) -> Vec<Violation> {
+        self.timed_violations().into_iter().map(|(_, violation)| violation).collect()
+    }
+
+    /// The same, with when each happened.
+    pub fn timed_violations(&self) -> Vec<(Instant, Violation)> {
         std::mem::take(&mut *lock(&self.violations))
     }
 
     /// Takes over what a copy of these has to say, once it is known why.
     pub fn hear(&self, other: &Self, cause: &Cause) {
         let because = |violation| Violation { cause: cause.clone(), ..violation };
-        lock(&self.violations).extend(other.violations().into_iter().map(because));
+        let because = |(at, violation)| (at, because(violation));
+        lock(&self.violations).extend(other.timed_violations().into_iter().map(because));
         self.report(other.reports());
     }
 

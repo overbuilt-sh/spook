@@ -284,9 +284,9 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, new: Option<&str
 pub fn collect(world: &Rc<World>) {
     for window in world.open_windows() {
         let info = world.info(window.document.get());
-        for violation in info.policies().violations() {
+        for (at, violation) in info.policies().timed_violations() {
             let target = window.clone();
-            world.queue_for(Some(&window), Vec::new(), move |cx, _| tell(cx, &target, &violation));
+            world.queue_since(at, &window, move |cx, _| tell(cx, &target, &violation));
         }
         for report in info.policies().reports() {
             let info = info.clone();

@@ -376,6 +376,15 @@ pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
     cx.world.embedder.wake_after(std::time::Duration::ZERO);
 }
 
+/// Gives up going elsewhere, here and in what is inside:
+/// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#nav-stop>
+pub fn stop(cx: &mut Cx, navigable: &Rc<Navigable>) {
+    cancel(cx, navigable);
+    for child in cx.world.children(navigable) {
+        stop(cx, &child);
+    }
+}
+
 fn cancel(cx: &mut Cx, navigable: &Navigable) {
     navigable.planned.set(None);
     if let Some(id) = navigable.navigation.take() {
@@ -535,6 +544,7 @@ pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>) {
     }
     if let Some(around) = cx.world.window_for(container)
         && !navigable.is_closed.get()
+        && navigable.navigation.get().is_none()
     {
         cx.in_realm(around.realm, |cx| events::fire_at(cx, container, "load", false, false));
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
@@ -549,7 +559,7 @@ fn may_reach(source: &Rc<Window>, target: &Rc<Navigable>) -> bool {
     let is_own = |other: &Rc<Navigable>| Rc::ptr_eq(other, &source.navigable);
     let is_known =
         |other: Rc<Navigable>| is_own(&other) || other.window().is_some_and(|w| w.origin == source.origin);
-    target.is_top() || is_own(target) || target.around().any(is_known)
+    target.is_top() || is_known(target.clone()) || target.around().any(is_known)
 }
 
 /// Whether a window is in no sandbox that keeps it from navigating another:
@@ -828,6 +838,7 @@ fn run_address(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, element: Option
         let address = cx.world.info(target.document.get()).url.borrow().clone();
         let markup = Markup { text, encoding: Encoding::Utf8, ..Markup::default() };
         let policies = cx.world.info(target.document.get()).policies().inherit();
+        cancel(cx, &navigable);
         show(cx, &navigable, Source::from(address, markup, policies), Some(&target));
     });
 }

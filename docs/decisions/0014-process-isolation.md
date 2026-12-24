@@ -1,0 +1,136 @@
+# 14. A process for each site
+
+All pages run in one process today, and the pages of one tab with everything in them, whatever their origin, share one
+JavaScript runtime. What keeps them apart are checks in our own code and safe Rust. This says how each site gets a
+process of its own that can do next to nothing by itself, and what has to change first. Nothing of it is built yet.
+
+## Why checks are not enough
+
+- **One forgotten check is enough.** Objects of other origins are in the same heap. The proxies in
+  `html/cross_origin.rs` give nothing away today, and a test calls every getter of a page on a foreign window to keep
+  it so, but each new interface can break that.
+- **Not everything is safe Rust.** Cryptography is partly C and assembly, some dependencies have `unsafe` code, and
+  the drivers and fonts of the system are not ours at all.
+- **Processors leak.** Code can learn what is elsewhere in its own process by measuring time
+  ([Spectre](https://www.w3.org/TR/post-spectre-webdev/)). No check helps against that, only not having the data
+  there. That is why `SharedArrayBuffer`, which makes for a very precise clock, is only there for pages that are
+  isolated.
+- **A page that uses up memory** or gets the engine to abort takes all tabs with it. Panics are caught, those are not.
+
+We have one advantage: Spook does not generate machine code. Its processes never need memory that can be both written
+and run, so the system may forbid that altogether, which other browsers cannot do for pages. A
+compiler for [WebAssembly](0008-webassembly.md) would end that, so it should come after the sandbox, if at all.
+
+## What we want
+
+| Process | How many | Has | May |
+|---|---|---|---|
+| Browser | one | windows, tabs, history, permissions, which page may be where | show windows, start the others |
+| Network | one, and one for private windows | cookies, connections, HSTS | use the network, write its own files |
+| Storage | one, and one for private windows | databases, caches, `localStorage` | write its own files |
+| Site | one for each site in each group of windows | documents, scripts, layout, drawing | compute, and talk to the three above |
+
+A *site* is a scheme and registrable domain, as in `spook_net::site`. Documents of one site that know each other's
+windows have to share a process, as their scripts can use each other's objects. Everything else may be apart:
+
+- Documents with an opaque origin, such as those in a sandbox, get a process of their own, not that of the site that
+  made them.
+- Pages with `Cross-Origin-Opener-Policy` that asks for it are in a group of their own. `separate` in
+  `html/navigable.rs` and `Tabs::enter` in the engine already replace the window then.
+- Isolated pages get a process for their *origin*, as they have `SharedArrayBuffer`.
+- Files get a process each, as they do not trust each other.
+- Workers are in the process of the site that started them. Shared workers and service workers may have to start one.
+
+**The process does not say who it is; the browser knows.** When it starts a site process, it notes the site. The
+network and storage processes get that note from the browser, and compare every request with it. A site process that
+was taken over can lie about everything, but cookies, storage and answers of other sites are not given to it. This is
+the most important rule here, as a sandbox without it only protects files.
+
+## What each system offers
+
+| | macOS | Linux | Windows |
+|---|---|---|---|
+| Main means | a Seatbelt profile that denies by default, applied by the process to itself | user, network and process namespaces with an empty root, and `seccomp` filters | AppContainer with the least privileges, a restricted token and a job object |
+| No generated code | hardened runtime without the JIT entitlement | `seccomp` on `mmap` and `mprotect` | arbitrary code guard |
+| No windows or drivers | no access to the window server and IOKit | no sockets to the display server | no `win32k` system calls |
+| If it is missing | does not happen | some distributions forbid namespaces: then Landlock and `seccomp` alone | does not happen |
+
+- `sandbox_init` on macOS is marked as deprecated, but it is what other browsers use. App Sandbox is for whole
+  applications, and too coarse for this.
+- If the sandbox cannot be set up, the process has to stop. A page without one is only allowed with a flag for
+  developers, which the window shows all the time.
+- Processes apply the sandbox before they get any content. What they need from outside, such as fonts, is handed to
+  them as open files or shared memory.
+
+## What must change first
+
+1. **`Session` is shared memory.** `crates/engine/src/network.rs` hands cookies, storage and stores to pages as `Arc`
+   and `Rc`. They have to become clients of an interface with messages. `Loader`, `Embedder::request` and `Post`
+   already look like that; `request_now`, cookies, `localStorage` and `Stores` answer at once and need a call that
+   waits.
+2. **Policies must be checked where a page cannot reach.** They are in `crates/policy` and enforced in `spook-net`,
+   which is right, but the `Policies` that a request brings along come from the page. The network process has to keep
+   those of each document itself, from the response that it saw. The same goes for `client`, `is_by_user`, `place` and
+   the address space of the server.
+3. **Frames of other sites need another way to be there.** `World` has all windows of a page in one runtime and one
+   arena. A frame elsewhere has to be only a `Navigable` without a window, as `Navigable::for_tab` already makes for
+   other tabs: messages, navigation and closing work without looking inside. Still missing are `length`, named frames,
+   `focus`, and the order of `load` events.
+4. **Drawing has to be put together.** Each process draws its documents into shared memory, and the browser puts these
+   together. The page around a frame has to say where it is, how it is clipped and transformed, and clicks have to
+   find their way back in. Filters and blending over foreign frames need layers for that, not only finished pixels.
+5. **Answers that a page may not read must not get to its process.** `net/src/types.rs` hides the obvious ones: HTML,
+   JSON and private files of other origins. Before a process counts as a border, this has to become all of [Opaque
+   Response Blocking](https://github.com/annevk/orb), with pictures decoded somewhere else or at least recognized.
+6. **What crosses a border must not be trusted.** Messages need a format with limits and versions, and readers that
+   are fuzzed. We have none.
+7. **`unsafe_code` is denied everywhere.** Sandboxes need system calls. They go into one small crate, `spook-sandbox`,
+   with an exception and comments for each use, like the one for macOS in the browser.
+
+## Steps
+
+Each of these is useful by itself, and none needs the next.
+
+1. **Messages.** Put interfaces between pages and everything in `Session`, still in one process. Nothing changes for
+   anyone, and tests can use a stand-in.
+2. **A process for each tab**, without a sandbox at first. `apps/browser/src/pages.rs` already talks to pages only
+   with `Order` and `News`, so that is where to cut. Frames go through shared memory. Pages that crash or need too
+   much memory now only take their own tab with them.
+3. **Network and storage move out.** From then on a page needs no files and no sockets.
+4. **The sandbox**, first on macOS, then on Linux. Windows comes after we support it at all, but nothing before this
+   may assume Unix. Now the claim in the README that there is no sandbox can go.
+5. **A process for each site at the top.** A tab gets another process when it goes to another site. The network
+   process begins to compare who asks with what the browser noted. Tabs of different sites are now safe from each
+   other, but frames are not.
+6. **Frames of other sites in their own process.** This is the largest step by far, and needs points 3 and 4 above.
+   Only then do we say that sites are isolated, and may extensions be recommended, see [Browser
+   extensions](0004-extensions.md).
+7. **Harder limits.** Opaque Response Blocking in full, processes by origin for sites that ask with
+   `Origin-Agent-Cluster`, and decoding pictures and fonts apart from pages.
+
+## What it costs
+
+- **Memory.** Every process has a runtime, caches and fonts. Fonts and the interface's data should be shared,
+  read-only. With many tabs, those of the same site share a process, but different sites never do, however little
+  memory is left. Instead, tabs that nobody looks at are put away.
+- **Time.** Starting a process should not be felt. One without a site can wait, ready to be used.
+- **Synchronous interfaces** such as `localStorage` and `document.cookie` would wait for another process each time.
+  The process keeps a copy of what its own site has, and hears of changes.
+
+## How to know that it works
+
+- A test program takes the place of a site process and tries everything: opening files and sockets, starting programs,
+  reading cookies and storage of other sites, sending broken messages. It runs in CI on each system that has a
+  sandbox.
+- Web Platform Tests run with processes on, as `Cross-Origin-Opener-Policy`, `postMessage` and frames should not
+  notice.
+
+## What we decided against
+
+- **More checks in one process.** They stay as a second line, but do not help against timing or against memory errors
+  in what we depend on.
+- **A runtime for each origin in one process.** Most of the work of step 6, without the protection.
+- **WebAssembly as the sandbox** for the engine itself. It costs speed everywhere and does nothing about reading
+  memory by timing.
+- **The multi-process parts of another browser.** They are large, in C++, and made around that browser's idea of a
+  page.

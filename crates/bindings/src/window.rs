@@ -416,7 +416,8 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
     let prototype = prototypes[id as usize];
     if !world.is_worker() {
         // Elements with names are found between the two.
-        let named = vm.new_host_object(Some(Rc::new(Named)), 0, None, vm.prototype(prototype));
+        let named =
+            vm.new_host_object(Some(Rc::new(Named(vm.current_realm()))), 0, None, vm.prototype(prototype));
         let tag = vm.new_string("WindowProperties");
         let key = vm.symbol_to_string_tag();
         vm.define_value(named, key, tag, Flags::CONFIGURABLE);
@@ -533,12 +534,13 @@ pub fn objects(vm: &mut Vm, world: &Rc<World>) -> bool {
 
 /// `window.name` for elements:
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#named-access-on-the-window-object>
-struct Named;
+struct Named(u32);
 
 impl HostClass for Named {
     fn get(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
         let Some(world) = world_of(vm).filter(|_| !vm.is_symbol(key)) else { return Ok(None) };
-        let window = world.window(vm);
+        // Scripts of other windows ask too.
+        let Some(window) = world.window_in(self.0) else { return Ok(None) };
         if let PropertyKey::Index(index) = key {
             let child = world.children(&window.navigable).get(index as usize).cloned();
             let value = child.map(|child| child.value(&Cx::new(vm, &world)));
@@ -568,15 +570,14 @@ impl HostClass for Named {
         {
             return Ok(None);
         }
-        let mut cx = Cx::new(vm, &world);
-        let value = match found[..] {
-            [one] => cx.wrap(one)?,
-            _ => crate::dom::collection::live(&mut cx, "HTMLCollection", root, false, move |document, n| {
+        let value = Cx::new(vm, &world).in_realm(self.0, |cx| match found[..] {
+            [one] => cx.wrap(one),
+            _ => crate::dom::collection::live(cx, "HTMLCollection", root, false, move |document, n| {
                 document
                     .element(n)
                     .is_some_and(|e| e.attr("id") == Some(&name) || e.attr("name") == Some(&name))
-            })?,
-        };
+            }),
+        })?;
         Ok(Some((value, Flags::HIDDEN)))
     }
 }
@@ -812,7 +813,11 @@ pub const WINDOW: Interface = interface("Window")
         Method("print", 0, |_| Ok(Value::Undefined)),
         Method("open", 0, navigable::open),
         Method("close", 0, cross_origin::close),
-        Method("stop", 0, |_| Ok(Value::Undefined)),
+        Method("stop", 0, |cx| {
+            let navigable = cx.window().navigable.clone();
+            navigable::stop(cx, &navigable);
+            Ok(Value::Undefined)
+        }),
         Method("focus", 0, |_| Ok(Value::Undefined)),
         Method("blur", 0, |_| Ok(Value::Undefined)),
         Method("captureEvents", 0, |_| Ok(Value::Undefined)),

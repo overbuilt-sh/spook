@@ -599,3 +599,33 @@ fn scripts_of_others_keep_their_errors() {
     page.run_until(std::time::Duration::from_secs(10), &mut |page| page.is_at_rest());
     assert_eq!(page.evaluate("log.filter(line => line.includes('secret')).length").unwrap(), "4");
 }
+
+#[test]
+fn local_files_do_not_read_each_other() {
+    let directory = std::env::temp_dir().join(format!("spook-files-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    // One black pixel.
+    let mut bitmap = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
+    bitmap.resize(58, 0);
+    let page = "<iframe src=other.html></iframe><img id=i src=picture.bmp><script>
+        const attempt = async f => { try { return String(await f()) } catch (e) { return e.name } };
+        const read = mode => attempt(async () => (await (await fetch('secret.txt', { mode })).text()).length);
+        onload = async () => {
+            const canvas = document.createElement('canvas').getContext('2d'); canvas.drawImage(i, 0, 0);
+            document.title = [await read('cors'), await read('no-cors'), i.naturalWidth,
+                await attempt(() => canvas.getImageData(0, 0, 1, 1).data[3]),
+                await attempt(() => frames[0].document.body), await attempt(() => localStorage.length)].join();
+        }</script>";
+    for (name, text) in [
+        ("page.html", page.as_bytes()),
+        ("secret.txt", &b"secret"[..]),
+        ("other.html", &b"secret"[..]),
+        ("picture.bmp", &bitmap),
+    ] {
+        std::fs::write(directory.join(name), text).unwrap();
+    }
+    let mut page = load(Url::from_file_path(directory.join("page.html")).unwrap());
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| !page.title().is_empty());
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(page.title(), "TypeError,0,1,SecurityError,SecurityError,SecurityError");
+}

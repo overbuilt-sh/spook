@@ -387,6 +387,11 @@ impl World {
         window.or(windows[0].as_ref()).expect("the page's own window is always there").clone()
     }
 
+    /// The window that a realm is of, while it is there.
+    pub fn window_in(&self, realm: u32) -> Option<Rc<Window>> {
+        self.windows.borrow().get(realm as usize).cloned().flatten()
+    }
+
     /// The window that an object is, or stands for.
     pub fn window_by(&self, vm: &Vm, object: ObjectId) -> Option<Rc<Window>> {
         if let Some(navigable) = crate::html::cross_origin::proxied(vm, object) {
@@ -734,6 +739,23 @@ impl World {
         self.embedder.wake_after(Duration::ZERO);
     }
 
+    /// Queues a task for something that happened a while ago, elsewhere. It
+    /// runs before what came later.
+    pub fn queue_since(
+        &self,
+        at: Instant,
+        window: &Rc<Window>,
+        run: impl FnOnce(&mut Cx, &[Value]) + 'static,
+    ) {
+        let since = at.saturating_duration_since(self.started).as_secs_f64() * 1000.0;
+        let window = Some(Rc::downgrade(window));
+        let mut tasks = self.tasks.borrow_mut();
+        let place = tasks.iter().rposition(|task| task.since <= since).map_or(0, |last| last + 1);
+        tasks.insert(place, Task { run: Box::new(run), values: Vec::new(), window, since });
+        drop(tasks);
+        self.embedder.wake_after(Duration::ZERO);
+    }
+
     /// Whether a window's load event waits for a request.
     pub fn blocks_load(&self, window: &Rc<Window>) -> bool {
         let pending = self.pending.borrow();
@@ -866,6 +888,7 @@ impl World {
             if vm.next_timeout().is_some_and(|end| end <= Instant::now()) {
                 self.task(vm, |cx| cx.vm.settle_waiters());
             }
+            crate::html::policy::collect(self);
             // What came first runs first.
             let next = self.tasks.borrow().front().map(|task| task.since);
             let ran_timer = crate::html::timers::run_due(self, vm, next);

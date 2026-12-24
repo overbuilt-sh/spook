@@ -104,7 +104,13 @@ fn answer(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
             if matches!(request.mode, Mode::Cors | Mode::SameOrigin) {
                 return Err(Error::CrossOrigin("local files may not read each other"));
             }
-            file::fetch(&request.url)
+            let mut response = file::fetch(&request.url)?;
+            // A page that someone downloaded may show other files, but not know
+            // what is in them.
+            if request.mode == Mode::NoCors && request.client.is_some() {
+                response.kind = ResponseKind::Opaque;
+            }
+            Ok(response)
         }
         scheme => Err(Error::UnsupportedScheme(scheme.to_owned())),
     }

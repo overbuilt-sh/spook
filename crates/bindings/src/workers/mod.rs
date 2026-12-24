@@ -260,7 +260,9 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
         }
         match read(result, false) {
             Some((url, source)) if !plan.post.is_stopped() => {
-                launch(cx, Plan { url, policies, source: Some(source), ..plan });
+                let is_web = matches!(url.scheme(), "http" | "https");
+                let client = if is_web { url.clone() } else { plan.client.clone() };
+                launch(cx, Plan { url, client, policies, source: Some(source), ..plan });
             }
             _ => fail(cx, &plan.post),
         }

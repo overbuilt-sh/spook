@@ -368,6 +368,9 @@ fn open(cx: &mut Cx, node: NodeId) {
         cx.forget_listeners(target);
     }
     mutation::replace_all(cx, node, None);
+    if let Some(window) = cx.world.window_for(node) {
+        super::navigable::stop(cx, &window.navigable);
+    }
     let parser = spook_html::Parser::open(node, Options { shadow_roots: true, scripting: true });
     if let Some(window) = cx.world.window_for(node) {
         script::start(&window, AnyParser::Html(Box::new(parser)));

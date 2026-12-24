@@ -41,6 +41,4 @@ hidden responses in its 10 GiB. The list of site data for people shows how much 
 ## What to know
 
 - Responses are in memory as a whole while they are stored or read.
-- `Cross-Origin-Resource-Policy` is not checked when a hidden response is taken out, as we do not have
-  `Cross-Origin-Embedder-Policy` yet, which it depends on there.
 - Storage buckets are missing.
