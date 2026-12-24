@@ -293,7 +293,8 @@ impl Rasterizer {
                 }
             }
             index += 1;
-            match item {
+            let now = self.moment.item(item);
+            match &*now {
                 DisplayItem::Rect { rect, radii, color } => draw_rect(canvas, *rect, *radii, *color),
                 DisplayItem::Border { rect, radii, widths, colors, styles } => {
                     draw_border(canvas, *rect, *radii, *widths, *colors, *styles);
@@ -414,7 +415,7 @@ impl Rasterizer {
                 DisplayItem::PushFixed => canvas.push_fixed(),
                 DisplayItem::PushShift(shift) => canvas.push_shift(shift, false),
                 DisplayItem::PushUnshift(shift) => canvas.push_shift(shift, true),
-                DisplayItem::Embedded(..) => {}
+                DisplayItem::Embedded(..) | DisplayItem::PushLive(..) => {}
                 DisplayItem::Pop => canvas.pop(),
                 DisplayItem::Text { shaped, origin, size, color, blur } => {
                     self.text(canvas, shaped, *origin, *size, *color, *blur);

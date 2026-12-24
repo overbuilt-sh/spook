@@ -728,6 +728,30 @@ impl ComputedStyle {
         like == *other && parts(self).into_iter().zip(parts(other)).all(is_same)
     }
 
+    /// Whether this only differs in what can change without another layout or
+    /// display list: in where a box is turned to, its opacity and its filters.
+    pub fn is_only_turned(&self, other: &Self) -> bool {
+        let is_simple = |style: &Self| {
+            let mut filters = style.filters.iter().flat_map(|filters| filters.iter());
+            // Those made of elements need more than a list.
+            !filters.any(|filter| matches!(filter, Filter::Reference(_)))
+        };
+        let group = |style: &Self| {
+            let is_transformed = style.is_transformed();
+            let roots = [style.is_stacking_context(), style.is_backdrop_root(), style.contains_fixed()];
+            (is_transformed, style.transform.is_some(), style.filters.is_some(), roots)
+        };
+        if self.is_root || group(self) != group(other) || !is_simple(self) || !is_simple(other) {
+            return false;
+        }
+        let mut like = self.clone();
+        like.opacity = other.opacity;
+        like.transform.clone_from(&other.transform);
+        like.filters.clone_from(&other.filters);
+        like.custom.clone_from(&other.custom);
+        like == *other
+    }
+
     /// Whether children that only inherit what everything does look the same
     /// in both.
     pub(super) fn passes_on_same(&self, other: &Self) -> bool {

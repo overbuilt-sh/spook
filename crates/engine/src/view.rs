@@ -30,6 +30,7 @@ use crate::sheets::{LoadedSheet, Sheets};
 use crate::snaps::{Aim, Snaps};
 use crate::svg_queries;
 use crate::timing::{Stage, measure};
+use crate::turning::Turning;
 use crate::vector::{Instances, Kind, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_animation::{Animations, Handle, Target};
@@ -45,9 +46,9 @@ use spook_css::link;
 use spook_css::scroll::Overscroll;
 use spook_css::svg::SvgProperty;
 use spook_css::{
-    ComputedStyle, CounterStyles, Display, Edges, FontRequest, LengthPercentage, MouseCursor, PointerEvents,
-    PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners, join_sides, media_matches,
-    side_names,
+    Changes, ComputedStyle, CounterStyles, Display, Edges, FontRequest, LengthPercentage, MouseCursor,
+    PointerEvents, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners, join_sides,
+    media_matches, side_names,
 };
 use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
@@ -65,7 +66,7 @@ use spook_storage::Stores;
 use spook_svg::{Highlights, Scene, outermost};
 use spook_text::{Fonts, OutlineCommand, TextShaper};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::{self, Rc};
@@ -201,6 +202,7 @@ pub struct View {
     instances: Instances,
     pending: RefCell<Pending>,
     boxes: RefCell<Boxes>,
+    turning: RefCell<Turning>,
     laid: RefCell<Option<Rc<Laid>>>,
     /// The generation of the pictures that the layout knows.
     seen_images: Cell<u64>,
@@ -379,6 +381,7 @@ impl View {
             instances: Instances::default(),
             pending: RefCell::default(),
             boxes: RefCell::default(),
+            turning: RefCell::default(),
             laid: RefCell::default(),
             seen_images: Cell::new(0),
             shown_images: Cell::new(0),
@@ -866,7 +869,7 @@ impl View {
             units: &units,
             fonts: self.unit_changes.get(),
         };
-        let changes = measure(Stage::Style, || self.motion.update(&mut styles, &input));
+        let mut changes = measure(Stage::Style, || self.motion.update(&mut styles, &input));
         if changes.all || !changes.styles.is_empty() {
             self.restyled.set(self.restyled.get() + 1);
         }
@@ -891,6 +894,9 @@ impl View {
                 && nodes.iter().all(is_inside)
                 && self.laid.borrow().as_ref().is_none_or(|laid| !laid.tree.has_foreign)
         });
+        let has_fonts = !news.is_empty() || news.all;
+        let is_same = before.is_some_and(|before| before.viewport == viewport) && !has_fonts;
+        self.turn(&mut changes, styles.map(), is_same);
         // No box knows what is drawn in an SVG element, unless there are others
         // in it.
         if !is_drawing {
@@ -917,6 +923,58 @@ impl View {
     /// Calls `run` with the styles as they were last worked out.
     pub fn with_styled<T>(&self, run: impl FnOnce(&StyleMap, &CounterStyles) -> T) -> T {
         run(self.styles.borrow().map(), &self.counter_styles.borrow())
+    }
+
+    /// Takes out what only turns boxes or makes them see-through, and has these
+    /// look like that.
+    fn turn(&self, changes: &mut Changes, styles: &StyleMap, is_same: bool) {
+        if changes.all || changes.styles.is_empty() {
+            return;
+        }
+        let mut turning = self.turning.borrow_mut();
+        let (mut turned, mut others) = (Vec::new(), HashSet::new());
+        for (node, old) in &changes.styles {
+            let new = styles.get(node);
+            if old.as_ref().zip(new).is_some_and(|(old, new)| old.is_only_turned(new)) {
+                turned.push(*node);
+            } else {
+                others.insert(*node);
+            }
+        }
+        turned.retain(|node| !others.contains(node));
+        turned.iter().for_each(|node| turning.note(*node));
+        // Another layout comes anyway, or the boxes are not the ones in the list.
+        if !is_same || !self.pending.borrow().is_empty() {
+            return;
+        }
+        let mut frame = self.frame.borrow_mut();
+        let Some(frame) = frame.as_mut().and_then(Rc::get_mut) else { return };
+        if !self.laid.borrow().as_ref().is_some_and(|laid| Rc::ptr_eq(laid, &frame.laid)) {
+            return;
+        }
+        let document = self.document.borrow();
+        let movers = &frame.laid.movers;
+        let is_around = |node: NodeId| {
+            let mut inside = movers.movers.iter().filter_map(|mover| mover.node);
+            inside.any(|inner| document.flat_ancestors(inner).any(|around| around == node))
+        };
+        turned.retain(|node| {
+            let (Some(groups), Some(style)) = (frame.painting.groups.get_mut(node), styles.get(node)) else {
+                return false;
+            };
+            if groups.iter().any(|group| group.is_bent(style, movers)) && is_around(*node) {
+                return false;
+            }
+            groups.iter_mut().for_each(|group| group.turn(style, movers));
+            true
+        });
+        if turned.is_empty() {
+            return;
+        }
+        frame.laid.forget_places();
+        turning.count += 1;
+        turning.stale.extend(&turned);
+        changes.styles.retain(|(node, _)| !turned.contains(node));
     }
 
     pub fn style_of(&self, node: NodeId) -> Option<Rc<ComputedStyle>> {
@@ -991,6 +1049,17 @@ impl View {
         self.lay_out(false)
     }
 
+    /// The same after boxes that turned were laid out again, so that even what
+    /// scrolls does so far enough.
+    pub fn settled(&self) -> Rc<Laid> {
+        self.update_styles();
+        let stale = std::mem::take(&mut self.turning.borrow_mut().stale);
+        if !stale.is_empty() {
+            self.pending.borrow_mut().add_turned(&self.document.borrow(), stale);
+        }
+        self.laid()
+    }
+
     fn lay_out(&self, is_shown: bool) -> Rc<Laid> {
         self.update_styles();
         self.lay_out_once(is_shown)
@@ -1012,6 +1081,8 @@ impl View {
         self.seen_images.set(images);
         #[cfg(test)]
         tests::LAID.set(tests::LAID.get() + 1);
+        let stale = std::mem::take(&mut self.turning.borrow_mut().stale);
+        pending.add_turned(&self.document.borrow(), stale);
         let pending = std::mem::take(&mut *pending);
         let document = &*self.document.borrow();
         self.web_fonts.borrow().activate();
@@ -1148,7 +1219,7 @@ impl View {
 
     /// The boxes and how to draw them.
     pub fn frame(&self) -> Rc<Frame> {
-        let laid = self.lay_out(true);
+        let mut laid = self.lay_out(true);
         let (focused, animated) = {
             let document = self.document.borrow();
             (document.interaction().focused, document.animation_version())
@@ -1176,6 +1247,11 @@ impl View {
             self.note_painting(&frame.painting);
             return frame;
         }
+        if !self.turning.borrow().stale.is_empty() {
+            laid = self.settled();
+        }
+        self.turning.borrow_mut().tidy();
+        let turning = self.turning.borrow();
         self.images.borrow_mut().forget_shown();
         let document = &*self.document.borrow();
         self.web_fonts.borrow().activate();
@@ -1190,6 +1266,7 @@ impl View {
                 movers: &laid.movers,
                 finds: finds.as_ref(),
                 selected: selected.as_ref(),
+                turning: Some(&turning),
                 paper: None,
             };
             measure(Stage::Paint, || paint::paint(document, source, viewport, find, &self.fonts, scene))
@@ -1707,7 +1784,7 @@ impl View {
     }
 
     fn range_of(&self, node: Option<NodeId>) -> Option<[[f32; 2]; 2]> {
-        let laid = self.laid();
+        let laid = self.settled();
         match node {
             Some(node) => laid.movers.of_node(node).map(|(_, scroller)| scroller.range),
             None => Some(laid.movers.range),
@@ -1715,8 +1792,13 @@ impl View {
     }
 
     fn put_at(&self, node: Option<NodeId>, to: [f32; 2], by_user: bool) -> bool {
-        let laid = self.laid();
-        let Some(range) = self.range_of(node) else { return false };
+        // The wheel must not wait for a layout each time while things move.
+        let laid = if by_user && !self.turning.borrow().rests() { self.laid() } else { self.settled() };
+        let range = match node {
+            Some(node) => laid.movers.of_node(node).map(|(_, scroller)| scroller.range),
+            None => Some(laid.movers.range),
+        };
+        let Some(range) = range else { return false };
         let to = clamp(to, range);
         let from = self.offset(node);
         if from == to {
@@ -1886,7 +1968,7 @@ impl View {
 
     /// Where scrolling should end.
     fn aim(&self, node: Option<NodeId>, aim: Aim) -> [f32; 2] {
-        let laid = self.laid();
+        let laid = self.settled();
         let (range, snaps) = match node.map(|node| laid.movers.of_node(node)) {
             Some(Some((_, scroller))) => (scroller.range, &scroller.snaps),
             Some(None) => return aim.to,
@@ -2698,7 +2780,8 @@ impl Embedder for View {
     }
 
     fn layout_number(&self) -> [u64; 2] {
-        [self.laid().number, self.scrolls.get()]
+        let number = self.laid().number;
+        [number, self.scrolls.get() + self.turning.borrow().count]
     }
 
     fn boxes(&self, node: NodeId) -> Vec<Rect> {
@@ -2795,7 +2878,7 @@ impl Embedder for View {
     }
 
     fn scroll_size(&self, node: NodeId) -> [f64; 2] {
-        let laid = self.laid();
+        let laid = self.settled();
         if let Some((_, scroller)) = laid.movers.of_node(node) {
             let [across, down] = scroller.range.map(|[least, most]| most - least);
             return [scroller.port.width + across, scroller.port.height + down].map(f64::from);
@@ -2839,7 +2922,7 @@ impl Embedder for View {
 
     fn page_size(&self) -> [f64; 2] {
         let Viewport { width, height, .. } = self.current_viewport();
-        let [across, down] = self.laid().movers.range.map(|[least, most]| most - least);
+        let [across, down] = self.settled().movers.range.map(|[least, most]| most - least);
         [width + across, height + down].map(f64::from)
     }
 
