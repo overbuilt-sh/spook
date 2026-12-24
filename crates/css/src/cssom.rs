@@ -211,6 +211,11 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     }
     let text = write_tokens(&tokens);
     let own = name.strip_prefix("-webkit-").unwrap_or(name);
+    if matches!(own, "background-image" | "mask-image" | "list-style-image" | "border-image-source")
+        && let Some(text) = gradients::specified(&tokens)
+    {
+        return Some(text);
+    }
     match own {
         "shape-outside"
             if matches!(declarations.first(), Some(Declaration { value: Value::FlowPicture(_), .. })) =>
@@ -1208,6 +1213,33 @@ mod tests {
         assert_eq!(value_text("width", reference).as_deref(), Some(reference));
         assert_eq!(value_text("font-family", "Own Font, serif").as_deref(), Some("Own Font, serif"));
         assert!(is_property("margin-top") && !is_property("margin-middle"));
+    }
+
+    #[test]
+    fn gradients_are_written_the_usual_way() {
+        let text = |value| value_text("background-image", value);
+        // The default space is left out, for old and new colors alike.
+        assert_eq!(
+            text("linear-gradient(in srgb, red, blue)").as_deref(),
+            Some("linear-gradient(red, blue)")
+        );
+        assert_eq!(
+            text("conic-gradient(from 30deg in oklab, color(srgb 1 0 0), blue)").as_deref(),
+            Some("conic-gradient(from 30deg, color(srgb 1 0 0), blue)")
+        );
+        // The shape comes first, and names are made whole.
+        assert_eq!(
+            text("linear-gradient(in lab 30deg, red, 50%, blue)").as_deref(),
+            Some("linear-gradient(30deg in lab, red, 50%, blue)")
+        );
+        assert_eq!(
+            text("radial-gradient(ellipse 50% 40em in hsl shorter hue, red, blue)").as_deref(),
+            Some("radial-gradient(50% 40em in hsl, red, blue)")
+        );
+        assert_eq!(
+            text("linear-gradient(30deg in xyz, red, blue)").as_deref(),
+            Some("linear-gradient(30deg in xyz-d65, red, blue)")
+        );
     }
 
     #[test]
