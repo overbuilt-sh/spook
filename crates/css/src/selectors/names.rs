@@ -128,7 +128,7 @@ impl Names {
         match compound.reach.as_deref_mut() {
             Some(Reach::Slotted(list)) => self.list(list),
             Some(Reach::Part { state, .. }) => state.iter_mut().for_each(|pseudo| self.pseudo(pseudo)),
-            None => {}
+            Some(Reach::ViewTransition { .. }) | None => {}
         }
     }
 
