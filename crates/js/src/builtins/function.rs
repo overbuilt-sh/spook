@@ -1,5 +1,6 @@
 use super::*;
-use crate::heap::{AtomKind, Bound, Native as NativeData};
+use crate::heap::{AtomKind, Bound, Forwards, Native as NativeData};
+use crate::value::Packed;
 use crate::vm::{DynamicFunction, Slot};
 
 pub(super) fn set_up(vm: &mut Vm) {
@@ -9,6 +10,7 @@ pub(super) fn set_up(vm: &mut Vm) {
         is_constructor: false,
         captures: Vec::new(),
         realm: vm.realm,
+        forwards: Forwards::No,
     };
     vm.heap[prototype].kind = Kind::Native(Box::new(native));
     let (length, name) = (vm.names.length, vm.names.name);
@@ -19,8 +21,8 @@ pub(super) fn set_up(vm: &mut Vm) {
     let thrower = vm.new_native(
         NativeFunction::Pointer(|vm, call| {
             // Old scripts look at these on ordinary functions.
-            if let Value::Object(id) = call.this
-                && let Kind::Closure(closure) = &vm.heap[id].kind
+            if let Value::Object(id) = call.this()
+                && let Some(closure) = vm.heap[id].kind.closure()
                 && closure.code.has_legacy_properties()
             {
                 return Ok(if call.is_empty() { Value::Null } else { Value::Undefined });
@@ -36,6 +38,8 @@ pub(super) fn set_up(vm: &mut Vm) {
     vm.heap.put(thrower, name, empty, Flags::NONE);
     vm.heap[thrower].extensible = false;
     vm.intrinsics_mut().throw_type_error = thrower;
+    let accessor = Kind::Accessor { get: Packed::object(thrower), set: Packed::object(thrower) };
+    vm.intrinsics_mut().no_callee = vm.heap.new_object(None, accessor);
     for name in ["caller", "arguments"] {
         let key = vm.heap.intern(&JsString::from(name));
         vm.put_accessor(prototype, key, thrower.into(), thrower.into(), Flags::CONFIGURABLE);
@@ -47,39 +51,49 @@ pub(super) fn set_up(vm: &mut Vm) {
         prototype,
         &[
             ("apply", 2, |vm, call| {
-                vm.require_callable(call.this)?;
+                vm.require_callable(call.this())?;
                 let list = call.arg(vm, 1);
                 let arguments = if list.is_nullish() { Vec::new() } else { vm.list_from_array_like(list)? };
-                vm.call(call.this, call.arg(vm, 0), &arguments)
+                vm.call(call.this(), call.arg(vm, 0), &arguments)
             }),
             ("bind", 1, bind),
             ("call", 1, |vm, call| {
                 let arguments = call.args_from(vm, 1);
-                vm.call(call.this, call.arg(vm, 0), &arguments)
+                vm.call(call.this(), call.arg(vm, 0), &arguments)
             }),
             ("toString", 0, to_string),
         ],
     );
+    for (name, forwards) in [("call", Forwards::Call), ("apply", Forwards::Apply)] {
+        let key = vm.heap.intern(&JsString::from(name));
+        if let Some((slot, _)) = vm.heap.find_property(prototype, key)
+            && let Some(function) = vm.heap[prototype].slots[slot].as_object()
+            && let Kind::Native(native) = &mut vm.heap[function].kind
+        {
+            native.forwards = forwards;
+        }
+    }
     let has_instance = vm.names.sym_has_instance;
     let function = vm.method(prototype, has_instance, 1, |vm, call| {
         let value = call.arg(vm, 0);
-        Ok(vm.ordinary_has_instance(call.this, value)?.into())
+        Ok(vm.ordinary_has_instance(call.this(), value)?.into())
     });
     vm.heap.put(prototype, has_instance, function.into(), Flags::NONE);
+    vm.intrinsics_mut().function_has_instance = function;
 }
 
 /// `Function`, `AsyncFunction` and so on.
 pub(super) fn construct(vm: &mut Vm, call: &Call, is_async: bool, is_generator: bool) -> JsResult {
-    let new_target = if call.is_construct() { call.new_target } else { call.callee.into() };
+    let new_target = if call.is_construct() { call.new_target() } else { call.callee.into() };
     let arguments = call.args(vm);
     vm.dynamic_function(DynamicFunction { is_async, is_generator }, &arguments, new_target)
 }
 
 fn bind(vm: &mut Vm, call: &Call) -> JsResult {
-    let Value::Object(target) = call.this else {
-        return vm.wrong_receiver("Function.prototype.bind", call.this);
+    let Value::Object(target) = call.this() else {
+        return vm.wrong_receiver("Function.prototype.bind", call.this());
     };
-    vm.require_callable(call.this)?;
+    vm.require_callable(call.this())?;
     let arguments = call.args_from(vm, 1);
     let bound = arguments.len() as f64;
     let prototype = vm.get_prototype_of(target)?;
@@ -104,16 +118,16 @@ fn bind(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn to_string(vm: &mut Vm, call: &Call) -> JsResult {
-    let Value::Object(function) = call.this else {
-        return vm.wrong_receiver("Function.prototype.toString", call.this);
+    let Value::Object(function) = call.this() else {
+        return vm.wrong_receiver("Function.prototype.toString", call.this());
     };
-    if let Kind::Closure(closure) = &vm.heap[function].kind {
-        let code = &closure.code;
+    if let Some(closure) = vm.heap[function].kind.closure() {
+        let code = closure.code;
         let text = code.source.slice(code.start, code.end);
         return Ok(vm.new_js_string(text));
     }
-    if !vm.is_callable(call.this) {
-        return vm.wrong_receiver("Function.prototype.toString", call.this);
+    if !vm.is_callable(call.this()) {
+        return vm.wrong_receiver("Function.prototype.toString", call.this());
     }
     // Anything that is not a valid name would make the text invalid.
     let mut name = String::new();

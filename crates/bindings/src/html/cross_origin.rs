@@ -74,7 +74,7 @@ fn function(cx: &mut Cx, target: ObjectId, name: &'static str, length: u32, op: 
     let made = cx.vm.new_function_from(name, length, move |vm, call| {
         let Some(world) = world_of(vm) else { return Ok(Value::Undefined) };
         let mut cx = Cx::new(vm, &world);
-        cx.this = call.this;
+        cx.this = call.this();
         cx.call = Some(*call);
         op(&mut cx)
     });

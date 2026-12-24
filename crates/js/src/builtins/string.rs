@@ -21,15 +21,13 @@ pub(super) fn set_up(vm: &mut Vm) {
         &[
             ("at", 1, at),
             ("charAt", 1, |vm, call| {
-                let text = this_text(vm, call, "charAt")?;
-                let position = vm.to_integer(call.arg(vm, 0))?;
-                let unit = unit_at(&text, position);
-                Ok(vm.new_js_string(unit.map_or(JsString::empty(), |u| JsString::from_units(&[u]))))
+                Ok(match unit_of_call(vm, call, "charAt")? {
+                    Some(unit) => vm.heap.unit_string(unit).into(),
+                    None => vm.new_string(""),
+                })
             }),
             ("charCodeAt", 1, |vm, call| {
-                let text = this_text(vm, call, "charCodeAt")?;
-                let position = vm.to_integer(call.arg(vm, 0))?;
-                Ok(Value::Number(unit_at(&text, position).map_or(f64::NAN, f64::from)))
+                Ok(Value::Number(unit_of_call(vm, call, "charCodeAt")?.map_or(f64::NAN, f64::from)))
             }),
             ("codePointAt", 1, |vm, call| {
                 let text = this_text(vm, call, "codePointAt")?;
@@ -41,7 +39,7 @@ pub(super) fn set_up(vm: &mut Vm) {
             }),
             ("concat", 1, |vm, call| {
                 require_coercible(vm, call, "concat")?;
-                let mut result = vm.to_string_id(call.this)?;
+                let mut result = vm.to_string_id(call.this())?;
                 for index in 0..call.len() {
                     let next = vm.to_string_id(call.arg(vm, index))?;
                     let Value::String(joined) = vm.concat(result, next)? else { continue };
@@ -145,7 +143,7 @@ pub(super) fn set_up(vm: &mut Vm) {
     let iterator = vm.names.sym_iterator;
     vm.method(prototype, iterator, 0, |vm, call| {
         require_coercible(vm, call, "[Symbol.iterator]")?;
-        let string = vm.to_string_id(call.this)?;
+        let string = vm.to_string_id(call.this())?;
         let prototype = vm.intrinsics().string_iterator_prototype;
         Ok(vm.heap.new_object(Some(prototype), Kind::StringIterator { string, position: 0 }).into())
     });
@@ -188,7 +186,7 @@ fn set_up_html(vm: &mut Vm, prototype: ObjectId) {
 }
 
 fn require_coercible(vm: &mut Vm, call: &Call, method: &str) -> JsResult<()> {
-    if call.this.is_nullish() {
+    if call.this().is_nullish() {
         return vm.throw_type(&format!("String.prototype.{method} called on null or undefined"));
     }
     Ok(())
@@ -196,12 +194,12 @@ fn require_coercible(vm: &mut Vm, call: &Call, method: &str) -> JsResult<()> {
 
 fn this_text(vm: &mut Vm, call: &Call, method: &str) -> JsResult<JsString> {
     require_coercible(vm, call, method)?;
-    vm.to_js_string(call.this)
+    vm.to_js_string(call.this())
 }
 
 fn this_string_value(vm: &mut Vm, call: &Call) -> JsResult {
-    match call.this {
-        Value::String(_) => return Ok(call.this),
+    match call.this() {
+        Value::String(_) => return Ok(call.this()),
         Value::Object(id) => {
             if let Kind::String(string) = vm.heap[id].kind {
                 return Ok(string.into());
@@ -209,7 +207,15 @@ fn this_string_value(vm: &mut Vm, call: &Call) -> JsResult {
         }
         _ => {}
     }
-    vm.wrong_receiver("String.prototype.toString", call.this)
+    vm.wrong_receiver("String.prototype.toString", call.this())
+}
+
+/// The unit of the string a method was called on, at its first argument.
+fn unit_of_call(vm: &mut Vm, call: &Call, method: &str) -> JsResult<Option<u16>> {
+    require_coercible(vm, call, method)?;
+    let text = vm.to_string_id(call.this())?;
+    let position = vm.to_integer(call.arg(vm, 0))?;
+    Ok(if position < 0.0 { None } else { vm.heap.unit_at(text, position as usize) })
 }
 
 fn unit_at(text: &JsString, position: f64) -> Option<u16> {
@@ -233,7 +239,7 @@ fn construct(vm: &mut Vm, call: &Call) -> JsResult {
     if !call.is_construct() {
         return Ok(string.into());
     }
-    Ok(vm.create_from(call.new_target, |i| i.string_prototype, Kind::String(string))?.into())
+    Ok(vm.create_from(call.new_target(), |i| i.string_prototype, Kind::String(string))?.into())
 }
 
 fn from_char_code(vm: &mut Vm, call: &Call) -> JsResult {
@@ -286,7 +292,7 @@ fn at(vm: &mut Vm, call: &Call) -> JsResult {
     let index = vm.to_integer(call.arg(vm, 0))?;
     let position = if index < 0.0 { text.len() as f64 + index } else { index };
     Ok(match unit_at(&text, position) {
-        Some(unit) => vm.new_js_string(JsString::from_units(&[unit])),
+        Some(unit) => vm.heap.unit_string(unit).into(),
         None => Value::Undefined,
     })
 }
@@ -465,7 +471,7 @@ fn delegate(vm: &mut Vm, call: &Call, symbol: Atom, rest: &[Value]) -> JsResult<
     if method.is_undefined() {
         return Ok(None);
     }
-    let mut arguments = vec![call.this];
+    let mut arguments = vec![call.this()];
     arguments.extend(rest);
     vm.call(method, pattern, &arguments).map(Some)
 }
@@ -475,7 +481,7 @@ fn match_with(vm: &mut Vm, call: &Call, symbol: Atom, flags: &str, method: &str)
     if let Some(result) = delegate(vm, call, symbol, &[])? {
         return Ok(result);
     }
-    let text = vm.to_string_id(call.this)?;
+    let text = vm.to_string_id(call.this())?;
     let regexp = super::regexp::create(vm, call.arg(vm, 0), flags)?;
     vm.invoke(regexp, symbol, &[text.into()])
 }
@@ -515,7 +521,7 @@ fn replace(vm: &mut Vm, call: &Call, all: bool) -> JsResult {
     if let Some(result) = delegate(vm, call, symbol, &[replacement])? {
         return Ok(result);
     }
-    let text = vm.to_js_string(call.this)?;
+    let text = vm.to_js_string(call.this())?;
     let needle = vm.to_js_string(call.arg(vm, 0))?;
     let is_function = vm.is_callable(replacement);
     let mut template = JsString::empty();
@@ -628,7 +634,7 @@ fn split(vm: &mut Vm, call: &Call) -> JsResult {
     if let Some(result) = delegate(vm, call, symbol, &[limit])? {
         return Ok(result);
     }
-    let text = vm.to_js_string(call.this)?;
+    let text = vm.to_js_string(call.this())?;
     let limit = if limit.is_undefined() { u32::MAX } else { vm.to_uint32(limit)? } as usize;
     let separator = call.arg(vm, 0);
     let needle = vm.to_js_string(separator)?;
@@ -641,7 +647,7 @@ fn split(vm: &mut Vm, call: &Call) -> JsResult {
     } else if needle.is_empty() {
         for unit in text.units().take(limit) {
             vm.tick()?;
-            parts.push(vm.new_js_string(JsString::from_units(&[unit])));
+            parts.push(vm.heap.unit_string(unit).into());
         }
     } else {
         let mut start = 0;

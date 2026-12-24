@@ -96,7 +96,7 @@ fn slots<T>(vm: &Vm, value: Value, pick: fn(&Service) -> Option<&Rc<T>>) -> Opti
 
 /// The prototype for a new object of a constructor that also works without `new`.
 fn prototype_of(vm: &mut Vm, call: &Call, default: fn(&Intrinsics) -> ObjectId) -> JsResult<ObjectId> {
-    let new_target = if call.is_construct() { call.new_target } else { call.callee.into() };
+    let new_target = if call.is_construct() { call.new_target() } else { call.callee.into() };
     let prototype = vm.prototype_for(new_target, default)?;
     vm.keep(prototype.into());
     Ok(prototype)
@@ -107,13 +107,13 @@ fn prototype_of(vm: &mut Vm, call: &Call, default: fn(&Intrinsics) -> ObjectId) 
 fn chain(vm: &mut Vm, call: &Call, prototype: ObjectId, object: ObjectId) -> JsResult {
     let Some(symbol) = vm.realms[vm.realm as usize].intl_fallback else { return Ok(object.into()) };
     vm.keep(object.into());
-    if call.is_construct() || !inherits(vm, call.this, prototype)? {
+    if call.is_construct() || !inherits(vm, call.this(), prototype)? {
         return Ok(object.into());
     }
-    let Value::Object(this) = call.this else { return Ok(object.into()) };
+    let Value::Object(this) = call.this() else { return Ok(object.into()) };
     let descriptor = crate::vm::Descriptor::data(object.into(), Flags::NONE);
     vm.define_or_throw(this, symbol.into(), descriptor)?;
-    Ok(call.this)
+    Ok(call.this())
 }
 
 /// The object that `chain` gave to another, or the object itself.

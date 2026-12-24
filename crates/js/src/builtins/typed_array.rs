@@ -85,7 +85,7 @@ pub(super) fn set_up(vm: &mut Vm) {
     });
     let tag = vm.names.sym_to_string_tag;
     vm.getter(prototype, tag, |vm, call| {
-        if let Value::Object(id) = call.this
+        if let Value::Object(id) = call.this()
             && let Kind::TypedArray(view) = &vm.heap[id].kind
         {
             let name = ELEMENTS.iter().find(|(_, e)| *e == view.element).map_or("", |(name, _)| name);
@@ -144,7 +144,7 @@ pub(super) fn set_up(vm: &mut Vm) {
                 let separator = call.arg(vm, 0);
                 let separator =
                     if separator.is_undefined() { JsString::from(",") } else { vm.to_js_string(separator)? };
-                vm.join_elements(id, length as f64, &separator, &|vm, value| vm.to_js_string(value))
+                vm.join_elements(id, length as f64, &separator, None)
             }),
             ("keys", 0, |vm, call| iterator(vm, call, IterationKind::Keys)),
             ("lastIndexOf", 1, |vm, call| index_of(vm, call, true)),
@@ -415,10 +415,10 @@ fn construct(vm: &mut Vm, call: &Call, name: &str, element: ElementType) -> JsRe
     let source = call.arg(vm, 0);
     let Value::Object(object) = source else {
         let length = vm.to_index(source)?;
-        let prototype = vm.prototype_for(call.new_target, default_prototype(element))?;
+        let prototype = vm.prototype_for(call.new_target(), default_prototype(element))?;
         return Ok(vm.allocate_typed_array(element, length, prototype)?.into());
     };
-    let prototype = vm.prototype_for(call.new_target, default_prototype(element))?;
+    let prototype = vm.prototype_for(call.new_target(), default_prototype(element))?;
     if vm.buffer(object).is_some() {
         return view_buffer(vm, call, object, element, prototype);
     }
@@ -538,8 +538,8 @@ fn species_create(vm: &mut Vm, original: ObjectId, arguments: &[Value]) -> JsRes
 }
 
 fn from(vm: &mut Vm, call: &Call) -> JsResult {
-    if !vm.is_constructor(call.this) {
-        let what = vm.describe(call.this);
+    if !vm.is_constructor(call.this()) {
+        let what = vm.describe(call.this());
         return vm.throw_type(&format!("{what} is not a constructor"));
     }
     let (source, function, this) = (call.arg(vm, 0), call.arg(vm, 1), call.arg(vm, 2));
@@ -564,7 +564,7 @@ fn from(vm: &mut Vm, call: &Call) -> JsResult {
         values = Some(list);
         length
     };
-    let target = create(vm, call.this, &[Value::Number(length)])?;
+    let target = create(vm, call.this(), &[Value::Number(length)])?;
     for index in 0..length as usize {
         vm.tick()?;
         let mut value = match (&values, object) {
@@ -581,11 +581,11 @@ fn from(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn of(vm: &mut Vm, call: &Call) -> JsResult {
-    if !vm.is_constructor(call.this) {
-        let what = vm.describe(call.this);
+    if !vm.is_constructor(call.this()) {
+        let what = vm.describe(call.this());
         return vm.throw_type(&format!("{what} is not a constructor"));
     }
-    let target = create(vm, call.this, &[Value::from(call.len())])?;
+    let target = create(vm, call.this(), &[Value::from(call.len())])?;
     for index in 0..call.len() {
         vm.set(target, index as u32, call.arg(vm, index))?;
     }
@@ -595,7 +595,7 @@ fn of(vm: &mut Vm, call: &Call) -> JsResult {
 // Methods.
 
 fn this_view(vm: &mut Vm, call: &Call) -> JsResult<(ObjectId, View)> {
-    if let Value::Object(id) = call.this
+    if let Value::Object(id) = call.this()
         && let Kind::TypedArray(view) = &vm.heap[id].kind
     {
         return Ok((id, **view));

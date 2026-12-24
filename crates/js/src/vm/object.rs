@@ -62,7 +62,13 @@ impl Vm {
     /// Protects a value that native code may hold while scripts run.
     #[inline]
     pub fn keep(&mut self, value: Value) -> Value {
-        if matches!(value, Value::Object(_) | Value::String(_) | Value::BigInt(_) | Value::Symbol(_)) {
+        self.keep_packed(value.into());
+        value
+    }
+
+    #[inline(always)]
+    pub(crate) fn keep_packed(&mut self, value: Packed) -> Packed {
+        if value.is_in_heap() {
             self.heap.recent.push(value);
         }
         value
@@ -138,9 +144,9 @@ impl Vm {
                     }
                     (Some(found), _) => found,
                     (None, Kind::String(string)) => {
-                        let text = self.heap.string(*string);
-                        let unit = text.at(index as usize)?;
-                        let value = self.new_js_string(JsString::from_units(&[unit]));
+                        let string = *string;
+                        let unit = self.heap.unit_at(string, index as usize)?;
+                        let value = self.heap.unit_string(unit).into();
                         (value, Flags::ENUMERABLE)
                     }
                     _ => return None,
@@ -181,7 +187,7 @@ impl Vm {
     /// `prototype` of functions and `Temporal` of global objects.
     #[cold]
     pub(crate) fn materialize(&mut self, object: ObjectId, slot: usize) -> Value {
-        if matches!(self.heap[object].kind, Kind::Closure(_)) {
+        if self.heap[object].kind.closure().is_some() {
             return self.materialize_prototype(object, slot);
         }
         let Some(realm) = self.realms.iter().position(|realm| realm.global == object) else {
@@ -193,7 +199,7 @@ impl Vm {
     }
 
     fn materialize_prototype(&mut self, function: ObjectId, slot: usize) -> Value {
-        let Kind::Closure(closure) = &self.heap[function].kind else { return Value::Undefined };
+        let Some(closure) = self.heap[function].kind.closure() else { return Value::Undefined };
         let intrinsics = &self.realms[closure.realm as usize].intrinsics;
         let (is_async, is_generator) = (closure.code.is_async, closure.code.is_generator);
         let parent = match (is_generator, is_async) {
@@ -507,8 +513,8 @@ impl Vm {
             Value::Object(object) => object,
             Value::String(string) => match key {
                 PropertyKey::Index(index) if (index as usize) < self.heap.string_len(string) => {
-                    let unit = self.heap.string(string).at(index as usize).unwrap_or(0);
-                    return Ok(self.new_js_string(JsString::from_units(&[unit])));
+                    let unit = self.heap.unit_at(string, index as usize).unwrap_or(0);
+                    return Ok(self.heap.unit_string(unit).into());
                 }
                 PropertyKey::Atom(atom) if atom == self.names.length => {
                     return Ok(Value::from(self.heap.string_len(string)));
@@ -538,8 +544,32 @@ impl Vm {
     }
 
     pub(crate) fn get_with(&mut self, object: ObjectId, key: PropertyKey, receiver: Value) -> JsResult {
+        if let PropertyKey::Index(index) = key
+            && let Some(value) = self.fast_element(Packed::object(object), index)
+        {
+            return Ok(self.keep_packed(value).get());
+        }
         let mut next = Some(object);
         while let Some(object) = next {
+            // Most properties are ordinary values, or not there.
+            if let PropertyKey::Atom(atom) = key
+                && atom != self.names.length
+                && !self.heap[object].is_exotic()
+            {
+                match self.heap.find_property(object, atom) {
+                    Some((slot, flags)) => {
+                        let value = self.heap[object].slots[slot];
+                        if !flags.is_accessor() && !value.is_empty() {
+                            return Ok(self.keep_packed(value).get());
+                        }
+                    }
+                    None => {
+                        self.tick()?;
+                        next = self.heap.prototype(object);
+                        continue;
+                    }
+                }
+            }
             let property = if self.heap[object].is_exotic() {
                 match &self.heap[object].kind {
                     Kind::Proxy(_) => return self.proxy_get(object, key, receiver),
@@ -851,7 +881,7 @@ impl Vm {
     pub fn is_constructor(&self, value: Value) -> bool {
         let Value::Object(id) = value else { return false };
         match &self.heap[id].kind {
-            Kind::Closure(c) => c.code.is_constructor(),
+            Kind::Closure { code, .. } | Kind::Method { code, .. } => code.is_constructor(),
             Kind::Native(n) => n.is_constructor,
             Kind::Bound(b) => self.is_constructor(b.target.into()),
             Kind::Proxy(p) => p.constructor,
@@ -1057,7 +1087,7 @@ impl Vm {
     pub(crate) fn function_realm(&mut self, mut function: ObjectId) -> JsResult<u32> {
         loop {
             match &self.heap[function].kind {
-                Kind::Closure(c) => return Ok(c.realm),
+                Kind::Closure { realm, .. } | Kind::Method { realm, .. } => return Ok(*realm),
                 Kind::Native(n) => return Ok(n.realm),
                 Kind::Bound(b) => function = b.target,
                 Kind::Proxy(p) => match p.parts {

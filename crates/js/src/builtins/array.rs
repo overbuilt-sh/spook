@@ -23,6 +23,11 @@ pub(super) fn set_up(vm: &mut Vm) {
         ],
     );
     vm.species_getter(array);
+    if let Some((slot, _)) = vm.heap.find_property(array, vm.names.sym_species)
+        && let Some(species) = vm.heap[array].slots[slot].as_object()
+    {
+        vm.intrinsics_mut().array_species = species;
+    }
     vm.methods(
         prototype,
         &[
@@ -103,6 +108,9 @@ pub(super) fn set_up(vm: &mut Vm) {
     intrinsics.array_to_string = to_string;
 }
 
+/// How elements become text, if not as usual.
+type ToText<'a> = &'a dyn Fn(&mut Vm, Value) -> JsResult<JsString>;
+
 impl Vm {
     /// `ArrayCreate`
     pub(super) fn array_with_length(
@@ -151,16 +159,36 @@ impl Vm {
 
     /// The value at a position, or `None` if there is none.
     fn get_if_present(&mut self, object: ObjectId, position: f64) -> JsResult<Option<Value>> {
-        let key = self.position_key(position);
+        Ok(self.packed_if_present(object, position)?.map(Packed::get))
+    }
+
+    fn packed_if_present(&mut self, object: ObjectId, position: f64) -> JsResult<Option<Packed>> {
         // Usually it is right there.
-        if let PropertyKey::Index(index) = key
-            && let Kind::Array { .. } = self.heap[object].kind
-            && let Some((value, flags)) = self.heap[object].elements.get(index)
-            && !flags.is_accessor()
+        if position < f64::from(u32::MAX)
+            && !matches!(self.heap[object].kind, Kind::TypedArray(_))
+            && let Some(value) = self.fast_element(Packed::object(object), position as u32)
         {
-            return Ok(Some(self.keep(value)));
+            return Ok(Some(self.keep_packed(value)));
         }
-        if self.has_property(object, key)? { self.get(object, key).map(Some) } else { Ok(None) }
+        let key = self.position_key(position);
+        if self.has_property(object, key)? { Ok(Some(self.get(object, key)?.into())) } else { Ok(None) }
+    }
+
+    /// Defines an element of an array that a built-in function is filling.
+    fn fill_position(&mut self, target: ObjectId, position: f64, value: Packed) -> JsResult<()> {
+        let object = &mut self.heap[target];
+        if let Kind::Array { length, .. } = object.kind
+            && object.extensible
+            && position < f64::from(length)
+            && let Elements::Dense(values, Flags::ALL) = &mut object.elements
+            && values.len() as f64 == position
+        {
+            values.push(value);
+            self.heap.allocated += size_of::<Packed>();
+            return Ok(());
+        }
+        let key = self.position_key(position);
+        self.create_property_or_throw(target, key, value.get())
     }
 
     pub(super) fn get_position(&mut self, object: ObjectId, position: f64) -> JsResult {
@@ -179,8 +207,21 @@ impl Vm {
     }
 
     /// `ArraySpeciesCreate`
+    /// Whether an array has the usual constructor, and that makes usual arrays.
+    fn has_plain_species(&self, array: ObjectId) -> bool {
+        let intrinsics = self.intrinsics();
+        let (constructor, species) = (self.names.constructor, self.names.sym_species);
+        matches!(self.heap[array].kind, Kind::Array { .. })
+            && self.heap.prototype(array) == Some(intrinsics.array_prototype)
+            && self.heap.find_property(array, constructor).is_none()
+            && self.heap.own_value(intrinsics.array_prototype, constructor) == Some(intrinsics.array.into())
+            && self.heap.find_property(intrinsics.array, species).is_some_and(|(slot, _)| {
+                self.heap[intrinsics.array].slots[slot] == Packed::object(intrinsics.array_species)
+            })
+    }
+
     fn array_species_create(&mut self, original: ObjectId, length: f64) -> JsResult<ObjectId> {
-        if !self.is_array(original.into())? {
+        if self.has_plain_species(original) || !self.is_array(original.into())? {
             return self.array_with_length(length, None);
         }
         let mut constructor = self.get(original, self.names.constructor)?;
@@ -215,7 +256,7 @@ impl Vm {
         compare: &mut dyn FnMut(&mut Self, Value, Value) -> JsResult<Ordering>,
     ) -> JsResult<Vec<Value>> {
         // The callback may drop the last reference from elsewhere.
-        self.heap.recent.extend(&values);
+        self.heap.recent.extend(values.iter().map(|v| Packed::new(*v)));
         let mut from = values;
         let mut to = Vec::with_capacity(from.len());
         let mut width = 1;
@@ -249,7 +290,7 @@ impl Vm {
         values.retain(|v| !v.is_undefined());
         let mut sorted = if function.is_undefined() {
             let mut keyed = Vec::with_capacity(values.len());
-            self.heap.recent.extend(&values);
+            self.heap.recent.extend(values.iter().map(|v| Packed::new(*v)));
             for value in values {
                 keyed.push((self.to_js_string(value)?, value));
             }
@@ -267,7 +308,7 @@ impl Vm {
 }
 
 fn construct(vm: &mut Vm, call: &Call) -> JsResult {
-    let new_target = if call.is_construct() { call.new_target } else { call.callee.into() };
+    let new_target = if call.is_construct() { call.new_target() } else { call.callee.into() };
     let prototype = vm.prototype_for(new_target, |i| i.array_prototype)?;
     if call.len() == 1 {
         let length = call.arg(vm, 0);
@@ -289,12 +330,12 @@ fn from(vm: &mut Vm, call: &Call) -> JsResult {
         vm.require_callable(function)?;
     }
     let method = vm.get_method(items, vm.names.sym_iterator)?;
-    let is_constructor = vm.is_constructor(call.this);
+    let is_constructor = vm.is_constructor(call.this());
     if method.is_undefined() {
         let source = vm.to_object(items)?;
         let length = vm.length_of(source)?;
         let target = if is_constructor {
-            let target = vm.construct(call.this, &[Value::Number(length)], call.this)?;
+            let target = vm.construct(call.this(), &[Value::Number(length)], call.this())?;
             vm.to_object(target)?
         } else {
             vm.array_with_length(length, None)?
@@ -314,7 +355,7 @@ fn from(vm: &mut Vm, call: &Call) -> JsResult {
         return Ok(target.into());
     }
     let target = if is_constructor {
-        let target = vm.construct(call.this, &[], call.this)?;
+        let target = vm.construct(call.this(), &[], call.this())?;
         vm.to_object(target)?
     } else {
         vm.new_array(Vec::new())
@@ -336,8 +377,8 @@ fn from(vm: &mut Vm, call: &Call) -> JsResult {
 
 fn of(vm: &mut Vm, call: &Call) -> JsResult {
     let length = Value::from(call.len());
-    let target = if vm.is_constructor(call.this) {
-        let target = vm.construct(call.this, &[length], call.this)?;
+    let target = if vm.is_constructor(call.this()) {
+        let target = vm.construct(call.this(), &[length], call.this())?;
         vm.to_object(target)?
     } else {
         vm.new_array(Vec::new())
@@ -351,12 +392,12 @@ fn of(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn iterator(vm: &mut Vm, call: &Call, kind: IterationKind) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     Ok(vm.new_array_iterator(object, kind))
 }
 
 fn at(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     let index = vm.to_integer(call.arg(vm, 0))?;
     let position = if index < 0.0 { length + index } else { index };
@@ -373,7 +414,7 @@ fn is_concat_spreadable(vm: &mut Vm, value: Value) -> JsResult<bool> {
 }
 
 fn concat(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let target = vm.array_species_create(object, 0.0)?;
     let mut position = 0.0;
     for index in 0..=call.len() {
@@ -392,13 +433,19 @@ fn concat(vm: &mut Vm, call: &Call) -> JsResult {
         if position + length > MAX_LENGTH {
             return vm.throw_type("Array is too long");
         }
-        if let Some(values) = vm.plain_elements(source) {
-            let values = values.clone();
-            if let Some(out) = vm.plain_elements(target)
-                && out.len() as f64 == position
-            {
-                out.extend(&values);
-                vm.heap.allocated += values.len() * size_of::<Packed>();
+        if source != target
+            && let Some(out) = vm.plain_elements(target)
+            && out.len() as f64 == position
+        {
+            let mut out = std::mem::take(out);
+            let values = vm.plain_elements(source);
+            let is_plain = values.is_some();
+            out.extend_from_slice(values.map_or(&[], |values| values));
+            if let Elements::Dense(values, _) = &mut vm.heap[target].elements {
+                *values = out;
+            }
+            if is_plain {
+                vm.heap.allocated += length as usize * size_of::<Packed>();
                 vm.sync_length(target);
                 position += length;
                 continue;
@@ -447,7 +494,7 @@ fn each_present(
 }
 
 fn copy_within(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     let to = vm.relative_index(call.arg(vm, 0), length, 0.0)?;
     let from = vm.relative_index(call.arg(vm, 1), length, 0.0)?;
@@ -465,7 +512,7 @@ fn copy_within(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn fill(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     let value = call.arg(vm, 0);
     let mut position = vm.relative_index(call.arg(vm, 1), length, 0.0)?;
@@ -480,7 +527,7 @@ fn fill(vm: &mut Vm, call: &Call) -> JsResult {
 
 /// The first element for which the callback's result is `wanted`.
 fn search(vm: &mut Vm, call: &Call, wanted: bool, with_holes: bool) -> JsResult<Option<(f64, Value)>> {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     let (function, this) = (call.arg(vm, 0), call.arg(vm, 1));
     vm.require_callable(function)?;
@@ -514,7 +561,7 @@ fn find(vm: &mut Vm, call: &Call, from_end: bool, want_index: bool) -> JsResult 
 }
 
 fn search_backwards(vm: &mut Vm, call: &Call) -> JsResult<Option<(f64, Value)>> {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let mut position = vm.length_of(object)?;
     let (function, this) = (call.arg(vm, 0), call.arg(vm, 1));
     vm.require_callable(function)?;
@@ -536,14 +583,15 @@ fn visit(
     call: &Call,
     object: ObjectId,
     length: f64,
-    mut body: impl FnMut(&mut Vm, f64, Value, Value) -> JsResult<()>,
+    mut body: impl FnMut(&mut Vm, f64, Packed, Packed) -> JsResult<()>,
 ) -> JsResult<()> {
-    let (function, this) = (call.arg(vm, 0), call.arg(vm, 1));
+    let (function, this) = (call.arg(vm, 0).into(), call.arg(vm, 1).into());
     let mut position = 0.0;
     while position < length {
         vm.tick()?;
-        if let Some(value) = vm.get_if_present(object, position)? {
-            let result = vm.call(function, this, &[value, Value::Number(position), object.into()])?;
+        if let Some(value) = vm.packed_if_present(object, position)? {
+            let result =
+                vm.call_packed(function, this, &[value, Packed::number(position), Packed::object(object)])?;
             body(vm, position, value, result)?;
         }
         position += 1.0;
@@ -552,7 +600,7 @@ fn visit(
 }
 
 fn for_each(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     vm.require_callable(call.arg(vm, 0))?;
     visit(vm, call, object, length, |_, _, _, _| Ok(()))?;
@@ -560,27 +608,24 @@ fn for_each(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn map(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     vm.require_callable(call.arg(vm, 0))?;
     let target = vm.array_species_create(object, length)?;
-    visit(vm, call, object, length, |vm, position, _, result| {
-        let key = vm.position_key(position);
-        vm.create_property_or_throw(target, key, result)
-    })?;
+    visit(vm, call, object, length, |vm, position, _, result| vm.fill_position(target, position, result))?;
     Ok(target.into())
 }
 
 fn filter(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     vm.require_callable(call.arg(vm, 0))?;
     let target = vm.array_species_create(object, 0.0)?;
     let mut to = 0.0;
     visit(vm, call, object, length, |vm, _, value, result| {
-        if vm.to_boolean(result) {
+        if vm.is_truthy(result) {
             let key = vm.position_key(to);
-            vm.create_property_or_throw(target, key, value)?;
+            vm.create_property_or_throw(target, key, value.get())?;
             to += 1.0;
         }
         Ok(())
@@ -627,7 +672,7 @@ fn flatten(
 }
 
 fn flat(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     let depth = call.arg(vm, 0);
     let depth = if depth.is_undefined() { 1.0 } else { vm.to_integer(depth)? };
@@ -637,7 +682,7 @@ fn flat(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn flat_map(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     let (function, this) = (call.arg(vm, 0), call.arg(vm, 1));
     vm.require_callable(function)?;
@@ -647,7 +692,7 @@ fn flat_map(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn includes(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     if length == 0.0 {
         return Ok(Value::FALSE);
@@ -666,7 +711,7 @@ fn includes(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn index_of(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     if length == 0.0 {
         return Ok(Value::Number(-1.0));
@@ -686,7 +731,7 @@ fn index_of(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn last_index_of(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     if length == 0.0 {
         return Ok(Value::Number(-1.0));
@@ -713,7 +758,7 @@ impl Vm {
         object: ObjectId,
         length: f64,
         separator: &JsString,
-        convert: &dyn Fn(&mut Self, Value) -> JsResult<JsString>,
+        convert: Option<ToText<'_>>,
     ) -> JsResult {
         if self.joining.contains(&object) {
             return Ok(self.new_string(""));
@@ -730,7 +775,7 @@ impl Vm {
         object: ObjectId,
         length: f64,
         separator: &JsString,
-        convert: &dyn Fn(&mut Self, Value) -> JsResult<JsString>,
+        convert: Option<ToText<'_>>,
     ) -> JsResult {
         let mut out = StringBuilder::new();
         let mut position = 0.0;
@@ -740,8 +785,16 @@ impl Vm {
                 out.push(separator);
             }
             let value = self.get_position(object, position)?;
-            if !value.is_nullish() {
-                out.push(&convert(self, value)?);
+            match (value, convert) {
+                (Value::Undefined | Value::Null, _) => {}
+                (value, Some(convert)) => out.push(&convert(self, value)?),
+                (value, None) => {
+                    let text = self.to_string_id(value)?;
+                    match self.heap.flat(text) {
+                        Some(text) => out.push(text),
+                        None => out.push(&self.heap.string(text)),
+                    }
+                }
             }
             if out.len() > crate::heap::MAX_STRING {
                 return self.throw_range("Invalid string length");
@@ -753,15 +806,15 @@ impl Vm {
 }
 
 fn join(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     let separator = call.arg(vm, 0);
     let separator = if separator.is_undefined() { JsString::from(",") } else { vm.to_js_string(separator)? };
-    vm.join_elements(object, length, &separator, &|vm, value| vm.to_js_string(value))
+    vm.join_elements(object, length, &separator, None)
 }
 
 fn to_string(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let join = vm.get(object, vm.names.join)?;
     let function = if vm.is_callable(join) { join } else { vm.intrinsics().object_to_string.into() };
     vm.call(function, object.into(), &[])
@@ -770,21 +823,26 @@ fn to_string(vm: &mut Vm, call: &Call) -> JsResult {
 /// Joins elements as they are written in the locales of a call.
 pub(super) fn join_locale_strings(vm: &mut Vm, call: &Call, object: ObjectId, length: f64) -> JsResult {
     let arguments = [call.arg(vm, 0), call.arg(vm, 1)];
-    vm.join_elements(object, length, &JsString::from(","), &|vm, value| {
-        let name = vm.heap.intern(&JsString::from("toLocaleString"));
-        let result = vm.invoke(value, name, &arguments)?;
-        vm.to_js_string(result)
-    })
+    vm.join_elements(
+        object,
+        length,
+        &JsString::from(","),
+        Some(&|vm: &mut Vm, value| {
+            let name = vm.heap.intern(&JsString::from("toLocaleString"));
+            let result = vm.invoke(value, name, &arguments)?;
+            vm.to_js_string(result)
+        }),
+    )
 }
 
 fn to_locale_string(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     join_locale_strings(vm, call, object, length)
 }
 
 fn pop(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     if let Kind::Array { length: length @ 1.., length_writable: true } = &mut vm.heap[object].kind {
         let last = *length - 1;
         if let Elements::Dense(values, Flags::ALL) = &mut vm.heap[object].elements
@@ -809,7 +867,7 @@ fn pop(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn push(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let data = &vm.heap[object];
     if let Kind::Array { length, length_writable: true } = data.kind
         && let Elements::Dense(values, Flags::ALL) = &data.elements
@@ -842,32 +900,33 @@ fn push(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn reduce(vm: &mut Vm, call: &Call, from_end: bool) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     let function = call.arg(vm, 0);
     vm.require_callable(function)?;
-    let mut result = (call.len() > 1).then(|| call.arg(vm, 1));
+    let mut result = (call.len() > 1).then(|| Packed::new(call.arg(vm, 1)));
     let mut count = 0.0;
     while count < length {
         vm.tick()?;
         let position = if from_end { length - 1.0 - count } else { count };
         count += 1.0;
-        let Some(value) = vm.get_if_present(object, position)? else { continue };
+        let Some(value) = vm.packed_if_present(object, position)? else { continue };
         result = Some(match result {
             None => value,
             Some(result) => {
-                vm.call(function, Value::Undefined, &[result, value, Value::Number(position), object.into()])?
+                let arguments = [result, value, Packed::number(position), Packed::object(object)];
+                vm.call_packed(function.into(), Packed::UNDEFINED, &arguments)?
             }
         });
     }
     match result {
-        Some(result) => Ok(result),
+        Some(result) => Ok(result.get()),
         None => vm.throw_type("Reduce of empty array with no initial value"),
     }
 }
 
 fn reverse(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     if let Some(values) = vm.plain_elements(object) {
         values.reverse();
         return Ok(object.into());
@@ -895,7 +954,7 @@ fn reverse(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn shift(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     if let Some(values) = vm.plain_elements(object)
         && !values.is_empty()
     {
@@ -922,7 +981,7 @@ fn shift(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn unshift(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let arguments = call.args(vm);
     if !vm.inherits_elements(object)
         && let Some(values) = vm.plain_elements(object)
@@ -954,7 +1013,7 @@ fn unshift(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn slice(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     let start = vm.relative_index(call.arg(vm, 0), length, 0.0)?;
     let end = vm.relative_index(call.arg(vm, 1), length, length)?;
@@ -997,7 +1056,7 @@ fn sort(vm: &mut Vm, call: &Call) -> JsResult {
     if !function.is_undefined() {
         vm.require_callable(function)?;
     }
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     if length <= 1.0 {
         return Ok(object.into());
@@ -1051,7 +1110,7 @@ fn splice_range(vm: &mut Vm, call: &Call, length: f64) -> JsResult<(f64, f64)> {
 }
 
 fn splice(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     let (start, delete) = splice_range(vm, call, length)?;
     let items = call.args_from(vm, 2);
@@ -1128,7 +1187,7 @@ fn checked_length(vm: &mut Vm, length: f64) -> JsResult<()> {
 }
 
 fn to_reversed(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     checked_length(vm, length)?;
     let mut values = Vec::new();
@@ -1146,7 +1205,7 @@ fn to_sorted(vm: &mut Vm, call: &Call) -> JsResult {
     if !function.is_undefined() {
         vm.require_callable(function)?;
     }
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     checked_length(vm, length)?;
     let values = all_elements(vm, object, 0.0, length)?;
@@ -1155,7 +1214,7 @@ fn to_sorted(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn to_spliced(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     let (start, delete) = splice_range(vm, call, length)?;
     let items = call.args_from(vm, 2);
@@ -1171,7 +1230,7 @@ fn to_spliced(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn with(vm: &mut Vm, call: &Call) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let length = vm.length_of(object)?;
     let index = vm.to_integer(call.arg(vm, 0))?;
     let position = if index < 0.0 { length + index } else { index };

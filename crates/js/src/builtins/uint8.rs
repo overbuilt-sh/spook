@@ -59,7 +59,7 @@ pub(super) fn set_up(vm: &mut Vm) {
 
 /// The receiver and its length. Without `in_bounds`, a detached one passes with length 0.
 fn this_view(vm: &mut Vm, call: &Call, writes: bool) -> JsResult<(View, usize)> {
-    if let Value::Object(id) = call.this
+    if let Value::Object(id) = call.this()
         && let Kind::TypedArray(view) = &vm.heap[id].kind
         && view.element == ElementType::U8
     {

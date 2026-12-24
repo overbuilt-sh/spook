@@ -120,9 +120,11 @@ pub enum Layout {
     Generator,
     AsyncGenerator,
     IteratorResult,
+    SloppyArguments,
+    StrictArguments,
 }
 
-const LAYOUTS: usize = Layout::IteratorResult as usize + 1;
+const LAYOUTS: usize = Layout::StrictArguments as usize + 1;
 
 #[derive(Debug, Default)]
 pub struct Heap {
@@ -149,7 +151,7 @@ pub struct Heap {
     pub collections: u32,
     /// Everything allocated since the last safe point of the running code.
     /// Native code may hold these without rooting them any other way.
-    pub recent: Vec<Value>,
+    pub recent: Vec<Packed>,
     /// Approximate bytes allocated since the last collection.
     pub allocated: usize,
     /// Approximate bytes that survived the last collection.
@@ -205,7 +207,7 @@ impl Heap {
     fn insert_string(&mut self, data: StringData, bytes: usize) -> StringId {
         self.allocated += bytes + 48;
         let id = self.strings.insert(StringCell { data, key: None });
-        self.recent.push(Value::String(id));
+        self.recent.push(Value::String(id).into());
         id
     }
 
@@ -223,6 +225,45 @@ impl Heap {
         match &self.strings[id].data {
             StringData::Flat(s) => s.len(),
             StringData::Rope(_, _, len) => *len,
+        }
+    }
+
+    /// A string of one unit.
+    #[inline]
+    pub fn unit_string(&mut self, unit: u16) -> StringId {
+        match self.units.get(usize::from(unit)) {
+            Some(id) => *id,
+            None => self.new_string(JsString::from_units(&[unit])),
+        }
+    }
+
+    /// The contents of a string value, unless it is still in parts.
+    #[inline]
+    pub fn flat(&self, id: StringId) -> Option<&JsString> {
+        match &self.strings[id].data {
+            StringData::Flat(string) => Some(string),
+            StringData::Rope(..) => None,
+        }
+    }
+
+    #[inline]
+    pub fn unit_at(&mut self, id: StringId, index: usize) -> Option<u16> {
+        if let Some(string) = self.flat(id) {
+            return string.at(index);
+        }
+        self.flatten(id).at(index)
+    }
+
+    pub fn equal_strings(&mut self, left: StringId, right: StringId) -> bool {
+        if left == right {
+            return true;
+        }
+        if self.string_len(left) != self.string_len(right) {
+            return false;
+        }
+        match (self.flat(left), self.flat(right)) {
+            (Some(left), Some(right)) => left == right,
+            _ => self.string(left) == self.string(right),
         }
     }
 
@@ -280,7 +321,7 @@ impl Heap {
     pub fn new_bigint(&mut self, value: num_bigint::BigInt) -> Value {
         self.allocated += 48 + (value.bits() / 8) as usize;
         let value = Value::BigInt(self.bigints.insert(value));
-        self.recent.push(value);
+        self.recent.push(value.into());
         value
     }
 
@@ -289,7 +330,7 @@ impl Heap {
     pub fn intern(&mut self, text: &JsString) -> Atom {
         if let Some(atom) = self.atom_table.get(text) {
             // The table does not keep atoms alive, so whoever asked has to.
-            self.recent.extend(self.atoms[*atom].string.map(Value::String));
+            self.recent.extend(self.atoms[*atom].string.map(|id| Packed::new(Value::String(id))));
             return *atom;
         }
         self.allocated += 96 + text.len();
@@ -306,7 +347,7 @@ impl Heap {
         self.allocated += 96;
         let text = description.unwrap_or_else(JsString::empty);
         let atom = self.atoms.insert(AtomData { text, kind, string: None });
-        self.recent.push(Value::Symbol(atom));
+        self.recent.push(Value::Symbol(atom).into());
         atom
     }
 
@@ -380,9 +421,9 @@ impl Heap {
 
     /// Creates an object with room for its properties.
     pub fn new_object_with(&mut self, prototype: Option<ObjectId>, kind: Kind, slots: Slots) -> ObjectId {
-        let mut object = Object::new(ShapeId::DANGLING, kind);
-        object.shape = match prototype {
-            Some(prototype) if !object.is_exotic() => {
+        let is_exotic = kind.is_exotic();
+        let shape = match prototype {
+            Some(prototype) if !is_exotic => {
                 let place = prototype.index() % self.recent_roots.len();
                 match self.recent_roots[place] {
                     Some((known, shape)) if known == prototype => shape,
@@ -393,16 +434,20 @@ impl Heap {
                     }
                 }
             }
-            _ => self.root_shape(prototype, object.is_exotic()),
+            _ => self.root_shape(prototype, is_exotic),
         };
-        object.slots = slots;
-        self.insert_object(object)
+        self.insert_object(shape, kind, |object| object.slots = slots)
     }
 
-    fn insert_object(&mut self, object: Object) -> ObjectId {
+    #[inline]
+    fn insert_object(&mut self, shape: ShapeId, kind: Kind, fill: impl FnOnce(&mut Object)) -> ObjectId {
         self.allocated += size_of::<Object>() + 32;
-        let id = self.objects.insert(object);
-        self.recent.push(Value::Object(id));
+        let id = self.objects.insert_with(|object| {
+            object.shape = shape;
+            object.kind = kind;
+            fill(object);
+        });
+        self.recent.push(Packed::object(id));
         id
     }
 
@@ -417,10 +462,10 @@ impl Heap {
         if let Some((known, shape)) = self.layouts[layout as usize]
             && known == prototype
         {
-            let mut object = Object::new(shape, kind);
-            object.slots = properties.iter().map(|(_, value, _)| Packed::new(*value)).collect();
             self.allocated += properties.len() * size_of::<Packed>();
-            return self.insert_object(object);
+            return self.insert_object(shape, kind, |object| {
+                properties.iter().for_each(|(_, value, _)| object.slots.push(Packed::new(*value)));
+            });
         }
         let slots = Slots::with_capacity(properties.len());
         let object = self.new_object_with(Some(prototype), kind, slots);
@@ -507,6 +552,39 @@ impl Heap {
     #[inline]
     pub fn find_property(&self, id: ObjectId, key: Atom) -> Option<(usize, Flags)> {
         self.shapes[self.objects[id].shape].find(key)
+    }
+
+    /// Appends the values of an array or of `arguments`, if reading them one by
+    /// one would find just these. Says whether it did.
+    pub fn append_list(&self, id: ObjectId, length_name: Atom, out: &mut Vec<Packed>, most: usize) -> bool {
+        let object = &self.objects[id];
+        let Elements::Dense(values, flags) = &object.elements else { return false };
+        let length = match &object.kind {
+            Kind::Array { length, .. } => Some(f64::from(*length)),
+            Kind::Arguments(_) => match self.find_property(id, length_name) {
+                Some((slot, flags)) if !flags.is_accessor() => object.slots[slot].as_number(),
+                _ => None,
+            },
+            _ => None,
+        };
+        if length != Some(values.len() as f64)
+            || flags.is_accessor()
+            || values.len() > most
+            || values.iter().any(|v| v.is_empty())
+        {
+            return false;
+        }
+        let first = out.len();
+        out.extend_from_slice(values);
+        if let Kind::Arguments(Some(mapped)) = &object.kind {
+            let slots = &self.environments[mapped.environment].slots;
+            for (value, slot) in out[first..].iter_mut().zip(&mapped.slots) {
+                if let Some(slot) = slot {
+                    *value = slots[*slot as usize];
+                }
+            }
+        }
+        true
     }
 
     /// Adds a property the object does not have.
@@ -609,6 +687,9 @@ impl Heap {
     #[inline]
     pub fn new_environment(&mut self, parent: Option<EnvironmentId>, slots: Slots) -> EnvironmentId {
         self.allocated += 48 + slots.len() * size_of::<Packed>();
-        self.environments.insert(Environment { parent, slots })
+        self.environments.insert_with(|environment| {
+            environment.parent = parent;
+            environment.slots = slots;
+        })
     }
 }
