@@ -40,7 +40,7 @@ fn time(name: &str, mut run: impl FnMut() -> Duration) {
 }
 
 /// What a script does over and over, and what it is called.
-const CHANGES: [(&str, &str); 9] = [
+const CHANGES: [(&str, &str); 11] = [
     ("read a box", "n += e.offsetWidth"),
     ("color, read color", "e.style.color = i % 2 ? 'red' : 'blue'; n += getComputedStyle(e).color.length"),
     ("class, read color", "e.className = i % 2 ? 'on' : 'off'; n += getComputedStyle(e).color.length"),
@@ -52,6 +52,12 @@ const CHANGES: [(&str, &str); 9] = [
         "e = d.createElement('p'); e.textContent = 'new'; list.append(e); n += e.offsetHeight; e.remove()",
     ),
     ("hidden, read a box", "e.dataset.k = i; list.setAttribute('aria-label', i); n += e.offsetWidth"),
+    (
+        "a style sheet, read a box",
+        "const s = d.createElement('style'); s.textContent = '.new' + i + ' { width: 1px }'; d.head.append(s);
+         n += e.offsetWidth; s.remove()",
+    ),
+    ("a rule, read a box", "d.styleSheets[0].insertRule('.new' + i + ' { width: 1px }'); n += e.offsetWidth"),
     ("class of the body", "d.body.className = i % 2 ? 'on' : 'off'; n += e.offsetWidth"),
 ];
 
