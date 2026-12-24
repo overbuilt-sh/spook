@@ -196,6 +196,7 @@ const MAIN: &[&Interface] = &[
     &html::user_activation::USER_ACTIVATION,
     &html::idle::IDLE_DEADLINE,
     &html::clipboard::CLIPBOARD,
+    &html::clipboard::CLIPBOARD_ITEM,
     &html::geolocation::GEOLOCATION,
     &html::geolocation::POSITION,
     &html::geolocation::COORDINATES,

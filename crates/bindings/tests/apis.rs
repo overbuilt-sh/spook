@@ -348,3 +348,72 @@ fn documents_can_ask_for_their_cookies() {
         "true\nundefined\ngranted\nNotAllowedError\nInvalidStateError"
     );
 }
+
+#[test]
+fn clipboard_items_hold_types_and_promises() {
+    check(&[
+        ("ClipboardItem.supports('text/plain')", "true"),
+        ("ClipboardItem.supports('image/png')", "true"),
+        ("ClipboardItem.supports('text/uri-list')", "true"),
+        ("ClipboardItem.supports('image/svg+xml')", "true"),
+        ("ClipboardItem.supports('web foo/bar')", "true"),
+        ("ClipboardItem.supports('web text/html')", "true"),
+        ("ClipboardItem.supports('text/plain;foo=1')", "false"),
+        ("ClipboardItem.supports('web foo/bar;foo=1')", "false"),
+        ("ClipboardItem.supports('web ') || ClipboardItem.supports('web')", "false"),
+        ("ClipboardItem.supports('web foo') || ClipboardItem.supports('foo/bar')", "false"),
+        ("ClipboardItem.supports('weB text/html') || ClipboardItem.supports(' web text/html')", "false"),
+        ("ClipboardItem.supports('not a/real type') || ClipboardItem.supports('')", "false"),
+    ]);
+    let source = "
+        const blob = new Blob(['hello'], {type: 'text/plain'});
+        const item = new ClipboardItem({
+            'text/plain': blob,
+            'web text/html': Promise.resolve('<b>hi</b>'),
+            'text/html': 'a <i>b</i>',
+        });
+        console.log(item.types.join(','), Object.isFrozen(item.types), item.types === item.types,
+            item.presentationStyle);
+        console.log(new ClipboardItem({'text/plain': blob}, {presentationStyle: 'inline'}).presentationStyle);
+        (async () => {
+            const plain = await item.getType('text/plain');
+            console.log(plain === blob, await plain.text());
+            const html = await item.getType('web text/html');
+            console.log(html.type, await html.text());
+            const local = await item.getType('text/html');
+            console.log(local.type, await local.text());
+            const errors = [];
+            for (const type of ['text/plain', 'web text/plain', 'not a/real type', 'image/png']) {
+                try {
+                    const found = await item.getType(type);
+                    if (type === 'text/plain') errors.push(found === blob);
+                } catch (e) {
+                    errors.push(e.name);
+                }
+            }
+            console.log(errors.join(','));
+            const made = new ClipboardItem({'text/plain': 'abc', 'application/abc': 'xxx'});
+            const text = await made.getType('text/plain');
+            console.log(text instanceof Blob, text.type, await text.text());
+            const unknown = await made.getType('application/abc');
+            console.log(unknown.type, await unknown.text());
+            const failed = [];
+            try { new ClipboardItem({}) } catch (e) { failed.push(e.name) }
+            try { new ClipboardItem(blob) } catch (e) { failed.push(e.name) }
+            try { new ClipboardItem() } catch (e) { failed.push(e.name) }
+            try { new ClipboardItem({'not a/type': blob}) } catch (e) { failed.push(e.name) }
+            try { new ClipboardItem({'text/plain': blob, 'TEXT/PLAIN': blob}) } catch (e) { failed.push(e.name) }
+            try { new ClipboardItem({'text/plain': blob}, {presentationStyle: 'sideways'}) }
+            catch (e) { failed.push(e.name) }
+            console.log(failed.join(','));
+            const rejected = new ClipboardItem({'text/plain': Promise.reject(new Error('nope'))});
+            try { await rejected.getType('text/plain') } catch (e) { console.log(e.message) }
+        })();
+    ";
+    assert_eq!(
+        Page::new("", &[]).run(source),
+        "text/plain,web text/html,text/html true true unspecified\ninline\n\
+         true hello\nweb text/html <b>hi</b>\ntext/html a <i>b</i>\ntrue,NotFoundError,TypeError,NotFoundError\n\
+         true text/plain abc\napplication/abc xxx\nTypeError,TypeError,TypeError,TypeError,TypeError,TypeError\nnope"
+    );
+}
