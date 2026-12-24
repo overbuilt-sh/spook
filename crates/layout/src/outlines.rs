@@ -191,7 +191,7 @@ pub fn rounded([x, y, width, height]: [f32; 4], radii: [Point; 4]) -> Vec<Outlin
 }
 
 /// How many lines stand in for a curve.
-const STEPS: u8 = 8;
+const STEPS: u8 = 32;
 
 /// Turns an outline into straight lines from one point to another.
 pub fn flatten(path: &[OutlineCommand]) -> Vec<[[f32; 2]; 2]> {

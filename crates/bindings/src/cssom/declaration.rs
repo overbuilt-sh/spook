@@ -54,6 +54,9 @@ pub fn computed_style(cx: &mut Cx) -> JsResult {
 
 /// What a computed declaration lists.
 const COMPUTED: &[&str] = &[
+    "-webkit-text-fill-color",
+    "-webkit-text-stroke-color",
+    "-webkit-text-stroke-width",
     "align-content",
     "align-items",
     "align-self",
@@ -101,6 +104,7 @@ const COMPUTED: &[&str] = &[
     "break-before",
     "break-inside",
     "caption-side",
+    "caret-color",
     "clear",
     "clip",
     "clip-path",

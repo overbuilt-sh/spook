@@ -584,6 +584,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "animation" => motion::animation(cursor),
         "transition" => motion::transition(cursor),
         "outline" | "column-rule" => border(cursor, &targets),
+        "-webkit-text-stroke" => text_stroke(cursor, &targets),
         "columns" | "-webkit-columns" => {
             columns::columns(cursor).map(|values| targets.into_iter().zip(values).collect())
         }
@@ -1006,6 +1007,9 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "bottom" => vec![Longhand::Inset(2)],
         "left" => vec![Longhand::Inset(3)],
         "marker" => SvgProperty::MARKERS.map(Longhand::Svg).to_vec(),
+        "-webkit-text-stroke" => {
+            vec![Longhand::Svg(SvgProperty::TextStrokeWidth), Longhand::Svg(SvgProperty::TextStrokeColor)]
+        }
         _ if let Some(property) = SvgProperty::from_name(name) => vec![Longhand::Svg(property)],
         _ if let Some(parts) = scroll::longhands(name) => parts.into_iter().map(Longhand::Scroll).collect(),
         _ => {
@@ -2035,7 +2039,7 @@ fn display(mut cursor: Cursor) -> Option<Value> {
     }))
 }
 
-fn border_width(cursor: &mut Cursor) -> Option<Value> {
+pub(super) fn border_width(cursor: &mut Cursor) -> Option<Value> {
     let px = |n| Value::Length(Length::Px(n));
     if matches!(cursor.peek(), Some(Token::Percentage(_))) {
         return None;
@@ -2142,6 +2146,24 @@ fn border(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
         _ => line_color.clone(),
     };
     Some(targets.iter().map(|t| (*t, pick(t).unwrap_or(Value::Initial))).collect())
+}
+
+fn text_stroke(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
+    let (mut width, mut line_color) = (None, None);
+    while !cursor.is_empty() || width.is_none() && line_color.is_none() {
+        if width.is_none()
+            && let Some(Value::Length(length)) = border_width(&mut cursor)
+        {
+            width = Some(SvgValue::Length(length));
+        } else if line_color.is_none() {
+            line_color = Some(SvgValue::Color(svg::plain_color(&mut cursor)?));
+        } else {
+            return None;
+        }
+        cursor.skip_whitespace();
+    }
+    let values = [width, line_color].map(|value| value.map_or(Value::Initial, Value::Svg));
+    Some(targets.iter().copied().zip(values).collect())
 }
 
 const SYNTHESIS: [Synthesis; 3] = [Synthesis::Weight, Synthesis::Style, Synthesis::SmallCaps];

@@ -242,7 +242,7 @@ fn replace_signs(tokens: &[Token], result: &dyn Fn(&Length) -> f32, depth: usize
             if let Token::Dimension(_, unit) = token
                 && let Some(side) = unit.strip_prefix("cq")
             {
-                *unit = format!("v{side}").into();
+                *unit = format!("v{side}");
             }
         }
         let sign = match sum(Cursor::new(&body), 1)? {

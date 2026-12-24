@@ -538,8 +538,9 @@ fn text_flows_around_shapes() {
     assert_eq!(places("shape-outside:inset(-50px)"), [80.0, 80.0, 80.0, 80.0, 0.0]);
     let triangle = places("shape-outside:polygon(0 0, 80px 80px, 0 80px)");
     assert_eq!(triangle, [20.0, 40.0, 60.0, 80.0, 0.0]);
-    // Ends are on whole pixels.
-    assert_eq!(places("shape-outside:circle()"), [75.0, 80.0, 80.0, 75.0, 0.0]);
+    // Text does not have to start at whole pixels.
+    let circle = places("shape-outside:circle()").into_iter().map(|x| (x * 10.0).round() / 10.0);
+    assert_eq!(circle.collect::<Vec<_>>(), [74.6, 80.0, 80.0, 74.6, 0.0]);
 }
 
 #[test]

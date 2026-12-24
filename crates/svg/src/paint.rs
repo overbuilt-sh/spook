@@ -842,7 +842,7 @@ impl Scene<'_> {
             "foreignObject" => Some(shapes::area(style, view.viewport, [0.0; 2])),
             "text" | "tspan" | "textPath" => {
                 let area = self.text_layout(node, view)?.bounds(node)?;
-                let grow = match strokes && style.svg.get(P::Stroke).is_some() {
+                let grow = match strokes && crate::hits::is_lined(style) {
                     true => style.svg.length(P::StrokeWidth, diagonal(view.viewport)).unwrap_or(1.0) / 2.0,
                     false => 0.0,
                 };
@@ -853,9 +853,7 @@ impl Scene<'_> {
                     return shapes::empty_bounds(element, style, view.viewport);
                 };
                 let area = crate::bounds(&path);
-                let has_line =
-                    !matches!(style.svg.get(P::Stroke), None | Some(SvgValue::Color(SvgColor::None)));
-                if !strokes || !has_line {
+                if !strokes || !crate::hits::is_lined(style) {
                     return area;
                 }
                 let shape = stroke_shape(self, element, style, view.viewport, || 0.0);

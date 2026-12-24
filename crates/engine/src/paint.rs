@@ -18,9 +18,10 @@ use spook_css::filter::{BlendMode, Filter, colored};
 use spook_css::hash::FastMap;
 use spook_css::image;
 use spook_css::scheme::{ColorScheme, canvas};
-use spook_css::{BorderStyle, Color, PointerEvents, Position, Viewport, WritingMode};
+use spook_css::svg::SvgProperty;
+use spook_css::{BorderStyle, Color, ComputedStyle, PointerEvents, Position, Viewport, WritingMode};
 use spook_dom::{Document, NodeId};
-use spook_graphics::{DisplayItem, DisplayList, MaskLayer, Radii, TextRun};
+use spook_graphics::{Brush, DisplayItem, DisplayList, MaskLayer, Radii, Stroke, StrokeShape, TextRun};
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Painted, Picture, Rect, Segment, TextLine};
 use spook_svg::Scene;
 use spook_text::Fonts;
@@ -973,6 +974,7 @@ impl<'a> Painter<'a, '_> {
                 // On whole pixels, to be sharp.
                 let [x, y, width, height] = moved(caret);
                 let rect = [x.floor(), y, width, height];
+                let color = fragment.style.svg.color(SvgProperty::CaretColor, color);
                 self.list.items.push(DisplayItem::Rect { rect, radii, color });
             }
         }
@@ -1143,25 +1145,33 @@ impl<'a> Painter<'a, '_> {
                     color: mark.background,
                 }));
                 self.text_lines(below, across, &run, None);
-                self.list.items.push(DisplayItem::Text {
+                let text = DisplayItem::Text {
                     shaped: shaped.clone(),
                     origin: [rect.x, baseline],
                     size: style.font_size,
-                    color: style.color,
+                    color: style.svg.color(SvgProperty::TextFillColor, style.color),
                     blur: None,
-                });
+                };
+                match self.text_stroke(style, &run) {
+                    None => self.list.items.push(text),
+                    Some(stroke) => {
+                        let parts = spook_svg::order(style).into_iter();
+                        let is_first = parts
+                            .take_while(|part| *part != spook_svg::Part::Fill)
+                            .any(|p| p == spook_svg::Part::Stroke);
+                        self.list.items.extend(if is_first { [stroke, text] } else { [text, stroke] });
+                    }
+                }
                 let caret = self.selected.and_then(|selected| selected.caret(fragment));
                 // On whole pixels, to be sharp.
                 let caret = caret.map(|along| [(rect.x + along).floor(), rect.y, 1.0, rect.height]);
                 let composing = self.selected.and_then(|selected| selected.composing(fragment));
                 let composing =
                     composing.map(|[from, to]| [rect.x + from, rect.y + rect.height - 1.0, to - from, 1.0]);
+                let caret = caret.map(|rect| (rect, style.svg.color(SvgProperty::CaretColor, style.color)));
+                let composing = composing.map(|rect| (rect, style.color));
                 let extra = caret.into_iter().chain(composing);
-                self.list.items.extend(extra.map(|rect| DisplayItem::Rect {
-                    rect,
-                    radii,
-                    color: style.color,
-                }));
+                self.list.items.extend(extra.map(|(rect, color)| DisplayItem::Rect { rect, radii, color }));
                 // The colors of the page may not be readable on a mark.
                 for mark in marks {
                     self.list.items.extend([
@@ -1230,6 +1240,21 @@ impl<'a> Painter<'a, '_> {
             }
             FragmentContent::OutOfFlow(_) => {}
         }
+    }
+
+    /// The lines around letters: <https://compat.spec.whatwg.org/#text-stroke>
+    fn text_stroke(&self, style: &ComputedStyle, run: &TextRun) -> Option<DisplayItem> {
+        let width = style.svg.length(SvgProperty::TextStrokeWidth, 0.0).filter(|width| *width > 0.0)?;
+        let color = style.svg.color(SvgProperty::TextStrokeColor, style.color);
+        let path = spook_svg::outlines(&run.shaped, run.size, self.scene.fonts).into();
+        let [x, y] = run.origin;
+        Some(DisplayItem::Path {
+            path,
+            transform: [1.0, 0.0, 0.0, 1.0, x, y],
+            fill: None,
+            even_odd: false,
+            stroke: Some(Stroke { brush: Brush::Color(color), shape: StrokeShape::plain(width) }),
+        })
     }
 
     /// Draws underlines and the like, or their shadow.

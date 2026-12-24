@@ -485,3 +485,24 @@ fn zoom_makes_all_larger() {
     is("c.contentDocument.getElementById('p').getBoundingClientRect().width", "10");
     is("a.currentCSSZoom", "2");
 }
+
+#[test]
+fn letters_have_lines_and_colors_of_their_own() {
+    let page = |style: &str| {
+        let mut page = Page::new(WIDTH as f32, HEIGHT as f32);
+        page.load_html(&format!("<body style='margin:0;font:40px sans-serif;color:red;{style}'>MMM"), None);
+        let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+        assert!(page.render(&mut pixels, WIDTH as u32, HEIGHT as u32, 1.0));
+        let count = |wanted: [u8; 3]| pixels.chunks(4).filter(|pixel| pixel[..3] == wanted).count();
+        [count([255, 0, 0]), count([0, 0, 255])]
+    };
+    let [red, blue] = page("");
+    assert!(red > 50 && blue == 0);
+    let [red, blue] = page("-webkit-text-fill-color:transparent");
+    assert!(red == 0 && blue == 0);
+    let [red, blue] = page("-webkit-text-fill-color:transparent;-webkit-text-stroke:blue 4px");
+    assert!(red == 0 && blue > 50);
+    let under = page("-webkit-text-stroke:blue 4px");
+    let over = page("-webkit-text-stroke:blue 4px;paint-order:stroke");
+    assert!(over[0] > under[0] && over[1] > 50);
+}

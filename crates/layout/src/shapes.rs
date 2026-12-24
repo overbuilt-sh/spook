@@ -159,6 +159,7 @@ impl Outline {
             let [start, end] = found.unwrap_or([f32::INFINITY, f32::NEG_INFINITY]);
             found = Some([start.min(left), end.max(right)]);
         };
+        let edges = [top, bottom.max(top)];
         // Being next to each other is not enough.
         let (top, bottom) = (top + 0.01, bottom.max(top + 0.03) - 0.01);
         let lines = match &self.edges {
@@ -188,7 +189,7 @@ impl Outline {
                 _ => low[0],
             };
             let ends = match high[1] > low[1] {
-                true => [at(top.max(low[1])), at(bottom.min(high[1]))],
+                true => edges.map(|y| at(y.clamp(low[1], high[1]))),
                 false => [low[0], high[0]],
             };
             include(ends[0].min(ends[1]), ends[0].max(ends[1]));

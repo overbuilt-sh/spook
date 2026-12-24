@@ -393,11 +393,10 @@ impl View {
         };
         let [_, _, width, height] = area.unwrap_or_default();
         // Frames follow what is around them, not the user.
-        let dark = style.is_some_and(|style| style.dark);
+        let (dark, zoom) = style.map_or((false, 1.0), |style| (style.dark, style.whole_zoom()));
         let outer = around.map(|around| around.styled_viewport());
         let paper = outer.and_then(|outer| outer.paper).map(|_| [width, height]);
         let less_motion = outer.is_some_and(|outer| outer.less_motion);
-        let zoom = around.upgrade().map_or(1.0, |around| around.zoom_of(*container));
         Viewport { width: width / zoom, height: height / zoom, dark, paper, less_motion }
     }
 

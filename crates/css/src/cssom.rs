@@ -896,6 +896,11 @@ impl ComputedStyle {
                 let [start, middle, end] = SvgProperty::MARKERS.map(|marker| self.svg_text(marker));
                 if start == middle && middle == end { start } else { String::new() }
             }
+            "-webkit-text-stroke" => {
+                let [width, color] = [SvgProperty::TextStrokeWidth, SvgProperty::TextStrokeColor]
+                    .map(|part| self.svg_text(part));
+                format!("{width} {color}")
+            }
             _ if let Some(property) = SvgProperty::from_name(name) => self.svg_text(property),
             "appearance" => on(self.appearance, "auto", "none"),
             "cursor" => word(self.cursor.name()),
