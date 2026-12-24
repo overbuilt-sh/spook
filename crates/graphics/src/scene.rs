@@ -1,0 +1,106 @@
+//! All that a window shows of a page at one moment.
+
+use crate::{DisplayItem, DisplayList, Shift, Surface};
+use spook_css::Color;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use tiny_skia::Pixmap;
+
+/// A page as it was at one moment. It can be drawn on another thread, as
+/// nothing that the page does later changes it.
+#[derive(Clone)]
+pub struct Scene {
+    pub list: Arc<DisplayList>,
+    /// What does not scroll and is above everything else.
+    pub over: DisplayList,
+    pub moment: Moment,
+    pub background: Color,
+    /// The CSS pixel shown at the top left.
+    pub scroll: [f32; 2],
+}
+
+impl Scene {
+    pub fn new(list: Arc<DisplayList>, background: Color, scroll: [f32; 2]) -> Self {
+        Self { moment: Moment::of(&list), list, over: DisplayList::default(), background, scroll }
+    }
+}
+
+/// What lists only refer to: how far things have moved, and what is on
+/// surfaces.
+#[derive(Clone, Default)]
+pub struct Moment {
+    shifts: HashMap<usize, [f32; 2]>,
+    surfaces: HashMap<usize, Option<Arc<Pixmap>>>,
+}
+
+fn address<T>(thing: &T) -> usize {
+    std::ptr::from_ref(thing).addr()
+}
+
+impl Moment {
+    fn of(list: &DisplayList) -> Self {
+        let mut moment = Self::default();
+        for item in list.references() {
+            match item {
+                DisplayItem::PushShift(shift) | DisplayItem::PushUnshift(shift) => {
+                    moment.shifts.insert(address(&**shift), shift.get());
+                }
+                DisplayItem::Surface { surface, .. } => {
+                    moment.surfaces.insert(address(&**surface), pixels(surface));
+                }
+                _ => {}
+            }
+        }
+        moment
+    }
+
+    /// How far something moved then, or by now if the list has it deeper inside.
+    pub(crate) fn shift(&self, shift: &Shift) -> [f32; 2] {
+        self.shifts.get(&address(shift)).copied().unwrap_or_else(|| shift.get())
+    }
+
+    pub(crate) fn pixels(&self, surface: &Mutex<Surface>) -> Option<Arc<Pixmap>> {
+        self.surfaces.get(&address(surface)).cloned().unwrap_or_else(|| pixels(surface))
+    }
+}
+
+fn pixels(surface: &Mutex<Surface>) -> Option<Arc<Pixmap>> {
+    surface.lock().unwrap_or_else(PoisonError::into_inner).pixels()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Rasterizer;
+    use crate::surface::Picture;
+
+    #[test]
+    fn scenes_stay_as_they_were() {
+        let red = Color { r: 255, g: 0, b: 0, a: 255 };
+        let shift = Arc::<Shift>::default();
+        let blue = Picture::from_bytes([1, 1], &[0, 0, 255, 255]).unwrap();
+        let surface = Arc::new(Mutex::new(Surface::showing(blue)));
+        let mut list = DisplayList::default();
+        list.items = vec![
+            DisplayItem::Surface { surface: surface.clone(), rect: [4.0, 0.0, 4.0, 4.0] },
+            DisplayItem::PushShift(shift.clone()),
+            DisplayItem::Rect { rect: [0.0, 0.0, 2.0, 2.0], radii: Default::default(), color: red },
+            DisplayItem::Pop,
+        ];
+        list.finish();
+        let draw = |scene: &Scene| {
+            let mut pixels = vec![0; 8 * 4 * 4];
+            assert!(Rasterizer::default().draw(scene, &mut pixels, 8, 4, 1.0));
+            pixels
+        };
+        let list = Arc::new(list);
+        let scene = Scene::new(list.clone(), Color::WHITE, [0.0; 2]);
+        let before = draw(&scene);
+        assert_eq!((&before[..4], &before[16..20]), (&[255, 0, 0, 255][..], &[0, 0, 255, 255][..]));
+        shift.set([0.0, 2.0]);
+        surface.lock().unwrap().clear();
+        assert!(draw(&scene) == before);
+        let after = draw(&Scene::new(list, Color::WHITE, [0.0; 2]));
+        assert_eq!((&after[..4], &after[16..20]), (&[255; 4][..], &[255; 4][..]));
+    }
+}

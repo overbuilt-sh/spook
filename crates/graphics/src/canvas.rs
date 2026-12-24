@@ -5,10 +5,11 @@
 
 use crate::shapes::rounded;
 use crate::trim;
-use crate::{DisplayItem, Radii, Shift, filter};
+use crate::{DisplayItem, Moment, Radii, Shift, filter};
 use spook_css::Color;
 use spook_css::filter::BlendMode;
 use std::rc::Rc;
+use std::sync::Arc;
 use tiny_skia::{
     FillRule, Mask, Paint, Path, PathBuilder, PathStroker, Pixmap, PixmapMut, PixmapPaint,
     PremultipliedColorU8, Rect, Shader, Stroke, Transform,
@@ -97,15 +98,17 @@ pub struct Canvas<'a> {
     /// The same, for what does not scroll.
     unscrolled: Transform,
     alpha: f32,
+    moment: Arc<Moment>,
     /// How many other canvases this one is for.
     pub depth: usize,
 }
 
 impl<'a> Canvas<'a> {
-    pub fn new(base: PixmapMut<'a>, scale: f32, scroll: [f32; 2]) -> Self {
+    pub fn new(base: PixmapMut<'a>, scale: f32, scroll: [f32; 2], moment: Arc<Moment>) -> Self {
         let unscrolled = Transform::from_scale(scale, scale);
         Self {
             base,
+            moment,
             layers: Vec::new(),
             clips: Vec::new(),
             undo: Vec::new(),
@@ -293,7 +296,7 @@ impl<'a> Canvas<'a> {
     /// The current transform after a shift, or without one that is part of it.
     /// Pixels stay whole, or else edges and text would tremble.
     fn shifted(&self, transform: Transform, shift: &Shift, undo: bool) -> Transform {
-        let ([x, y], t) = (shift.get(), transform);
+        let ([x, y], t) = (self.moment.shift(shift), transform);
         let [x, y] = [t.sx * x + t.kx * y, t.ky * x + t.sy * y].map(f32::round);
         if undo { t.post_translate(-x, -y) } else { t.post_translate(x, y) }
     }
@@ -361,7 +364,7 @@ impl<'a> Canvas<'a> {
     /// A canvas for a group that is drawn by itself. Its corner is a point of
     /// this one.
     pub fn apart<'b>(&self, base: PixmapMut<'b>, [left, top]: [f32; 2]) -> Canvas<'b> {
-        let mut canvas = Canvas::new(base, 1.0, [0.0; 2]);
+        let mut canvas = Canvas::new(base, 1.0, [0.0; 2], self.moment.clone());
         canvas.transform = self.transform.post_translate(-left, -top);
         canvas.unscrolled = self.unscrolled.post_translate(-left, -top);
         canvas.depth = self.depth + 1;

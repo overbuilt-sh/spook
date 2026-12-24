@@ -7,14 +7,17 @@ use crate::line;
 use crate::shadow::blurred;
 use crate::shapes::{Border, rounded};
 use crate::stroke;
-use crate::{Bitmap, Brush, DisplayItem, DisplayList, Gradient, MaskLayer, Radii, Stroke, TextRun, Tiling};
+use crate::{
+    Bitmap, Brush, DisplayItem, DisplayList, Gradient, MaskLayer, Moment, Radii, Scene, Stroke, TextRun,
+    Tiling,
+};
 use spook_css::background::Composite;
 use spook_css::decoration::LineStyle;
 use spook_css::filter::Filter;
 use spook_css::{BorderStyle, Color};
 use spook_text::{ColorGlyph, FaceId, Glyphs, Layer, OutlineCommand, ShapedText};
 use std::collections::HashMap;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use tiny_skia::{
     FillRule, FilterQuality, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapMut, SpreadMode,
     Transform,
@@ -38,6 +41,8 @@ pub struct Rasterizer {
     /// Counts what was drawn.
     frame: u64,
     source: Glyphs,
+    /// Of the scene that is being drawn.
+    moment: Arc<Moment>,
     /// By face, glyph, and the size that they are for if it matters.
     glyphs: HashMap<(FaceId, u32, Option<u32>), Option<Path>>,
     /// Those with colors of their own.
@@ -57,50 +62,39 @@ impl Rasterizer {
         Self { source, ..Self::default() }
     }
 
-    /// Draws `list` over an opaque `background`. `pixels` is tightly packed
-    /// RGBA, `scale` is device pixels per CSS pixel, and `scroll` is the CSS
-    /// pixel shown at the top left. Returns false if the buffer has the wrong
-    /// size.
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw(
-        &mut self,
-        list: &DisplayList,
-        background: Color,
-        pixels: &mut [u8],
-        width: u32,
-        height: u32,
-        scale: f32,
-        scroll: [f32; 2],
-    ) -> bool {
+    /// One for the same fonts that remembers nothing.
+    pub fn fresh(&self) -> Self {
+        Self::new(self.source.clone())
+    }
+
+    /// `pixels` is tightly packed RGBA, and `scale` is device pixels per CSS
+    /// pixel. Returns false if the buffer has the wrong size.
+    pub fn draw(&mut self, scene: &Scene, pixels: &mut [u8], width: u32, height: u32, scale: f32) -> bool {
         let Some(mut target) = PixmapMut::from_bytes(pixels, width, height) else { return false };
         target.fill(tiny_skia::Color::WHITE);
         self.frame += 1;
-        let mut canvas = Canvas::new(target, scale, scroll);
-        let paint = canvas.paint(background, false);
+        self.moment = scene.moment.clone().into();
+        let mut canvas = Canvas::new(target, scale, scene.scroll, self.moment.clone());
+        let paint = canvas.paint(scene.background, false);
         canvas.fill_rect(canvas.whole(), &paint);
-        self.items(&mut canvas, &list.items, list.reaches());
+        self.items(&mut canvas, &scene.list.items, scene.list.reaches());
+        if let Some(target) = PixmapMut::from_bytes(pixels, width, height) {
+            let mut canvas = Canvas::new(target, scale, [0.0; 2], self.moment.clone());
+            self.items(&mut canvas, &scene.over.items, scene.over.reaches());
+        }
+        self.moment = Arc::default();
         true
     }
 
     /// Draws `list` over nothing, as a picture of its own.
     pub fn picture(&mut self, list: &DisplayList, width: u32, height: u32) -> Option<Bitmap> {
         let mut picture = Pixmap::new(width, height)?;
-        self.items(&mut Canvas::new(picture.as_mut(), 1.0, [0.0; 2]), &list.items, list.reaches());
+        self.items(
+            &mut Canvas::new(picture.as_mut(), 1.0, [0.0; 2], self.moment.clone()),
+            &list.items,
+            list.reaches(),
+        );
         Some(Bitmap::of(picture))
-    }
-
-    /// Draws `list`, which does not scroll, over what is there already.
-    pub fn draw_over(
-        &mut self,
-        list: &DisplayList,
-        pixels: &mut [u8],
-        [width, height]: [u32; 2],
-        scale: f32,
-    ) -> bool {
-        let Some(target) = PixmapMut::from_bytes(pixels, width, height) else { return false };
-        let mut canvas = Canvas::new(target, scale, [0.0; 2]);
-        self.items(&mut canvas, &list.items, list.reaches());
-        true
     }
 
     /// `reaches` are those of the list, if known.
@@ -151,11 +145,10 @@ impl Rasterizer {
                     }
                 }
                 DisplayItem::Surface { surface, rect } => {
-                    let surface = surface.lock().unwrap_or_else(PoisonError::into_inner);
                     if let Some(place) = Placement::new(canvas, *rect, &Tiling::once(*rect))
-                        && let Some(pixels) = surface.pixels()
+                        && let Some(pixels) = self.moment.pixels(surface)
                     {
-                        place.fill(canvas, pixels);
+                        place.fill(canvas, &pixels);
                     }
                 }
                 DisplayItem::Gradient { gradient, rect, tiling } => {
@@ -306,7 +299,7 @@ impl Rasterizer {
     ) -> Option<Pixmap> {
         let mut draw = |items: &[DisplayItem], transform: Transform| {
             let mut picture = Pixmap::new(width as u32, height as u32)?;
-            let mut inner = Canvas::new(picture.as_mut(), 1.0, [0.0; 2]);
+            let mut inner = Canvas::new(picture.as_mut(), 1.0, [0.0; 2], self.moment.clone());
             inner.transform = transform;
             inner.depth = depth + 1;
             self.items(&mut inner, items, &[]);
@@ -323,7 +316,7 @@ impl Rasterizer {
         let Some(place) = Placement::new(canvas, rect, tiling) else { return };
         let [width, height] = place.size.map(|side| side.ceil().clamp(1.0, MAX_DRAWING));
         let Some(mut pixmap) = Pixmap::new(width as u32, height as u32) else { return };
-        let mut inner = Canvas::new(pixmap.as_mut(), 1.0, [0.0; 2]);
+        let mut inner = Canvas::new(pixmap.as_mut(), 1.0, [0.0; 2], self.moment.clone());
         inner.transform = Transform::from_scale(width / tiling.tile[2], height / tiling.tile[3]);
         self.items(&mut inner, items, &[]);
         place.fill(canvas, &pixmap);
@@ -359,7 +352,7 @@ impl Rasterizer {
                 }
                 let [across, down] = sides.map(|side| side.round().clamp(1.0, MAX_DRAWING));
                 let Some(mut pixmap) = Pixmap::new(across as u32, down as u32) else { return };
-                let mut inner = Canvas::new(pixmap.as_mut(), 1.0, [0.0; 2]);
+                let mut inner = Canvas::new(pixmap.as_mut(), 1.0, [0.0; 2], self.moment.clone());
                 inner.depth = canvas.depth + 1;
                 let (sx, sy) = (across / width, down / height);
                 inner.transform = Transform::from_row(sx, 0.0, 0.0, sy, -x * sx, -y * sy);
@@ -390,7 +383,7 @@ impl Rasterizer {
         let mut result = Mask::new(width, height)?;
         for (index, layer) in layers.iter().enumerate().rev() {
             let mut pixmap = Pixmap::new(width, height)?;
-            let mut canvas = Canvas::new(pixmap.as_mut(), 1.0, [0.0; 2]);
+            let mut canvas = Canvas::new(pixmap.as_mut(), 1.0, [0.0; 2], self.moment.clone());
             canvas.transform = transform.post_translate(-left as f32, -top as f32);
             self.items(&mut canvas, &layer.items, &[]);
             let mut mask = Mask::new(width, height)?;
@@ -889,7 +882,7 @@ mod tests {
         ];
         let draw = |frame| {
             let mut picture = Pixmap::new(200, 160).unwrap();
-            let mut canvas = Canvas::new(picture.as_mut(), 2.0, [0.0; 2]);
+            let mut canvas = Canvas::new(picture.as_mut(), 2.0, [0.0; 2], Arc::default());
             Rasterizer { frame, ..Rasterizer::default() }.items(&mut canvas, &items, &[]);
             picture
         };

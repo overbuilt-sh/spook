@@ -268,6 +268,8 @@ pub(crate) fn text_reach(size: f32, blur: f32) -> f32 {
 pub struct DisplayList {
     pub items: Vec<DisplayItem>,
     reaches: Vec<Option<[f32; 2]>>,
+    /// Where the items are that only refer to something, once finished.
+    references: Vec<u32>,
 }
 
 impl DisplayList {
@@ -283,6 +285,18 @@ impl DisplayList {
             })
         };
         self.reaches = self.items.chunks(Self::STEP).map(reach).collect();
+        let is_reference = |item: &DisplayItem| {
+            matches!(
+                item,
+                DisplayItem::PushShift(_) | DisplayItem::PushUnshift(_) | DisplayItem::Surface { .. }
+            )
+        };
+        let places = self.items.iter().enumerate().filter(|(_, item)| is_reference(item));
+        self.references = places.map(|(index, _)| index as u32).collect();
+    }
+
+    pub(crate) fn references(&self) -> impl Iterator<Item = &DisplayItem> {
+        self.references.iter().filter_map(|index| self.items.get(*index as usize))
     }
 
     /// The top and bottom of each [`Self::STEP`] items, if all of them only
