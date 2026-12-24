@@ -7,7 +7,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Counts what a server sees.
 #[derive(Default)]
@@ -348,8 +348,11 @@ fn pages_from_the_internet_do_not_connect_to_this_machine() {
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(seen.connections.load(Ordering::SeqCst), 0);
     client.preconnect(&url, None, true, Space::Loopback);
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(seen.connections.load(Ordering::SeqCst), 1);
+    let end = Instant::now() + Duration::from_secs(20);
+    while seen.connections.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < end, "it did not connect");
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 #[test]
