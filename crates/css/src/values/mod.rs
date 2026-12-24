@@ -30,6 +30,7 @@ pub mod scroll;
 pub mod shape;
 pub mod svg;
 pub mod text;
+pub mod timeline;
 pub mod transform;
 pub mod writing;
 

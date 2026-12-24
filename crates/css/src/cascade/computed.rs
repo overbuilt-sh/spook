@@ -1540,7 +1540,8 @@ impl ComputedStyle {
                 self.mask_mut().set(part, values, color, &|l| context.length(l, font_size));
             }
             (Longhand::Motion(part), Value::Motion(values)) => {
-                Rc::make_mut(self.motion.get_or_insert_default()).set(part, values);
+                let resolve = |length: &Length| context.length(length, font_size);
+                Rc::make_mut(self.motion.get_or_insert_default()).apply(part, values, &resolve);
             }
             (Longhand::BoxShadow | Longhand::TextShadow, Value::Shadows(list)) => {
                 let shadow = |shadow: &ShadowValue| {
@@ -1979,11 +1980,11 @@ impl ComputedStyle {
                 None => {}
             },
             Longhand::Motion(part) => {
-                let values = from
-                    .motion
-                    .as_deref()
-                    .map_or_else(|| MotionStyle::default().get(part), |own| own.get(part));
-                Rc::make_mut(self.motion.get_or_insert_default()).set(part, &values);
+                let own = Rc::make_mut(self.motion.get_or_insert_default());
+                match from.motion.as_deref() {
+                    Some(from) => own.copy_part(part, from),
+                    None => own.reset_part(part),
+                }
             }
             Longhand::ObjectFit => self.object_fit = from.object_fit,
             Longhand::ObjectPosition => self.object_position = from.object_position.clone(),

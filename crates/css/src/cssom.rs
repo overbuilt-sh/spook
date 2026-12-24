@@ -183,10 +183,11 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
     }
     // Names that authors make up keep their capitals.
-    let has_names = ["font", "content", "counter", "grid", "list-style", "animation", "transition"]
-        .iter()
-        .any(|part| name.contains(part))
-        || name == "page";
+    let has_names =
+        ["font", "content", "counter", "grid", "list-style", "animation", "transition", "timeline"]
+            .iter()
+            .any(|part| name.contains(part))
+            || name == "page";
     let lower = |token: &Token| match token {
         Token::Ident(word) if !has_names => Token::Ident(word.to_ascii_lowercase()),
         other => other.clone(),
@@ -235,7 +236,12 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
         _ => {}
     }
-    if own.starts_with("animation") || own.starts_with("transition") {
+    if own.starts_with("animation")
+        || own.starts_with("transition")
+        || own.starts_with("scroll-timeline")
+        || own.starts_with("view-timeline")
+        || own == "timeline-scope"
+    {
         return Some(motion::specified(own, text, &declarations));
     }
     let text = layers::longhand(name, &text).unwrap_or(text);
@@ -737,7 +743,11 @@ impl ComputedStyle {
                 };
             }
             _ if let own = name.trim_start_matches("-webkit-")
-                && (own.starts_with("animation") || own.starts_with("transition")) =>
+                && (own.starts_with("animation")
+                    || own.starts_with("transition")
+                    || own.starts_with("scroll-timeline")
+                    || own.starts_with("view-timeline")
+                    || own == "timeline-scope") =>
             {
                 return motion::computed(&self.motion.as_deref().cloned().unwrap_or_default(), own);
             }

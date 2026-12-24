@@ -24,6 +24,7 @@ use super::scroll::{self, ScrollPart, ScrollValue};
 use super::shape::{self, ClipPath};
 use super::svg::{self, SvgProperty, SvgValue};
 use super::text::{Case, OverflowWrap, Spaces, TextTransform, WordBreak};
+use super::timeline;
 use super::transform::{self, Transform};
 use super::writing::{Combine, Orientation, WritingMode};
 use super::{
@@ -592,6 +593,9 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         }
         "mask" => background::mask(cursor),
         "animation" => motion::animation(cursor),
+        "animation-range" => timeline::animation_range(cursor),
+        "scroll-timeline" => timeline::scroll_timeline(cursor),
+        "view-timeline" => timeline::view_timeline(cursor),
         "transition" => motion::transition(cursor),
         "outline" | "column-rule" => border(cursor, &targets),
         "-webkit-text-stroke" => text_stroke(cursor, &targets),
@@ -978,6 +982,17 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "contain-intrinsic-height" | "contain-intrinsic-block-size" => vec![Longhand::ContainIntrinsicHeight],
         "will-change" => vec![Longhand::WillChange],
         "animation" => MotionPart::ANIMATION.map(Longhand::Motion).to_vec(),
+        "animation-range" => {
+            vec![Longhand::Motion(MotionPart::RangeStart), Longhand::Motion(MotionPart::RangeEnd)]
+        }
+        "scroll-timeline" => {
+            vec![Longhand::Motion(MotionPart::ScrollName), Longhand::Motion(MotionPart::ScrollAxis)]
+        }
+        "view-timeline" => vec![
+            Longhand::Motion(MotionPart::ViewName),
+            Longhand::Motion(MotionPart::ViewAxis),
+            Longhand::Motion(MotionPart::ViewInset),
+        ],
         "transition" => MotionPart::TRANSITION.map(Longhand::Motion).to_vec(),
         _ if let Some(part) = MotionPart::from_name(name) => vec![Longhand::Motion(part)],
         "pointer-events" => vec![Longhand::PointerEvents],

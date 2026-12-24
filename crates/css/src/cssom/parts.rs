@@ -208,7 +208,11 @@ impl DeclarationText {
         {
             return Some(self.clone());
         }
-        if matches!(self.name.as_str(), "animation" | "transition") && name.starts_with(&self.name) {
+        if matches!(
+            self.name.as_str(),
+            "animation" | "transition" | "animation-range" | "scroll-timeline" | "view-timeline"
+        ) && name.starts_with(&self.name)
+        {
             if !self.is_plain() {
                 return Some(self.undivided());
             }
@@ -287,10 +291,12 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
             }
             values[0].clone()
         }
-        "animation" | "transition" => match motion::join(name, &values.collect::<Vec<_>>()) {
-            Some(value) => value,
-            None => return nothing,
-        },
+        "animation" | "transition" | "animation-range" | "scroll-timeline" | "view-timeline" => {
+            match motion::join(name, &values.collect::<Vec<_>>()) {
+                Some(value) => value,
+                None => return nothing,
+            }
+        }
         "mask" => match layers::mask(&values.collect::<Vec<_>>()) {
             Some(mask) => mask,
             None => return nothing,

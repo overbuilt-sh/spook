@@ -8,6 +8,7 @@ use crate::{Animations, Fault};
 use spook_css::easing::Easing;
 use spook_css::mix::How;
 use spook_css::motion::{Fill, MotionStyle, cycled};
+use spook_css::timeline::Timeline;
 use spook_css::{ComputedStyle, Display, Keyframe, Longhand, Mixed, PARTS, PseudoElement};
 use spook_dom::NodeId;
 use std::rc::Rc;
@@ -227,7 +228,8 @@ impl Animations {
             let composite = cycled(&motion.composites, index).unwrap_or_default();
             let content = Content::Keyframes { frames, easing, composite, accumulates: false };
             let is_paused = cycled(&motion.paused, index).unwrap_or(false);
-            let has_timeline = cycled(&motion.timelines, index).unwrap_or(true);
+            let timeline = cycled(&motion.timelines, index).unwrap_or(Timeline::Auto);
+            let has_timeline = matches!(timeline, Timeline::Auto);
             let handle = if let Some(handle) = known {
                 self.change(&handle, |animation, now| {
                     animation.index = index;
