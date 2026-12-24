@@ -121,6 +121,10 @@ impl Timeline {
         }
     }
 
+    pub fn has_reached(&self, step: Step) -> bool {
+        self.at(step) != 0.0
+    }
+
     fn at(&self, step: Step) -> f64 {
         self.steps.get()[step as usize]
     }

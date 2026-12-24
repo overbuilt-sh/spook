@@ -1,8 +1,9 @@
 //! <https://html.spec.whatwg.org/multipage/nav-history-apis.html#the-history-interface>
 
-use super::{location, structured_clone};
+use super::navigation::{self, Going};
+use super::{location, session, structured_clone};
 use crate::dom::events;
-use crate::embedder::{self, Navigation};
+use crate::embedder::{self, Entry, Kind, Navigation};
 use crate::webidl::Member::{Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use crate::window::Window;
@@ -32,13 +33,16 @@ fn in_own(cx: &mut Cx, run: fn(&mut Cx) -> JsResult) -> JsResult {
 fn go(cx: &mut Cx, by: i32) -> JsResult {
     match by {
         0 => location::reload(cx),
-        _ => cx.view().navigate(Navigation::Traverse(by)),
+        _ => {
+            let navigable = cx.window().navigable.clone();
+            session::traverse_by(cx, &navigable, by);
+        }
     }
     Ok(Value::Undefined)
 }
 
 pub const HISTORY: Interface = interface("History").members(&[
-    Get("length", |cx| in_own(cx, |cx| Ok(cx.view().history_length().into()))),
+    Get("length", |cx| in_own(cx, |cx| Ok(session::length(cx, &cx.window().navigable).into()))),
     Attr(
         "scrollRestoration",
         |cx| in_own(cx, |cx| cx.cached("scrollRestoration", |cx| cx.new_string("auto"))),
@@ -90,16 +94,65 @@ fn change(cx: &mut Cx, replace: bool) -> JsResult {
             None => return cx.throw("SecurityError", "The document cannot have this address"),
         }
     }
-    let state = embedder::State::new(state);
-    *cx.world.info(document).state.borrow_mut() = Some(state.clone());
-    *cx.world.info(document).url.borrow_mut() = url.clone();
-    forget_state(cx);
-    cx.view().navigate(Navigation::SameDocument { url, replace, state: Some(state) });
+    let (state, window) = (embedder::State::new(state), cx.window());
+    // Nobody can go back to where nothing was.
+    let kind = if replace || window.navigable.is_initial.get() { Kind::Replace } else { Kind::New };
+    let going = Going { classic: Some(state.clone()), ..Going::to(url.clone(), kind.clone(), true) };
+    if navigation::may_go(cx, &window, going) {
+        update(cx, url, &kind, Some(state), None, false);
+    }
     Ok(Value::Undefined)
 }
 
+/// Gives the document of this window another entry:
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#url-and-history-update-steps>
+///
+/// `is_fragment` says that it goes to another part, which `hashchange` tells of.
+pub fn update(
+    cx: &mut Cx,
+    url: Url,
+    kind: &Kind,
+    state: Option<embedder::State>,
+    own: Option<embedder::State>,
+    is_fragment: bool,
+) {
+    let window = cx.window();
+    let (document, entries) = (window.document.get(), &window.navigable.entries);
+    let (before, from) = (entries.all.borrow().clone(), entries.current());
+    let info = cx.world.info(document);
+    info.state.borrow_mut().clone_from(&state);
+    forget_state(cx);
+    let entry = Entry {
+        state,
+        own,
+        origin: window.origin.clone(),
+        referrer_policy: info.policies().referrer(),
+        ..Entry::new(url.clone(), window.serial)
+    };
+    let entry = session::commit(cx, &window.navigable, kind, entry);
+    let replace = *kind != Kind::New;
+    cx.view().navigate(Navigation::SameDocument { entry, replace, scrolls: is_fragment });
+    if is_fragment {
+        location::moved(cx, url);
+    } else {
+        *info.url.borrow_mut() = url;
+    }
+    navigation::entry_changed(cx, &window, &before, from.as_ref(), kind);
+}
+
+/// Changes what `navigation` stores with the current entry of a window.
+pub fn keep(cx: &Cx, window: &Window, own: embedder::State) {
+    let entries = &window.navigable.entries;
+    if let Some(entry) = entries.all.borrow_mut().get_mut(entries.at.get()) {
+        entry.own = Some(own.clone());
+    }
+    if Rc::ptr_eq(&window.navigable, &cx.world.main()) {
+        window.view.navigate(Navigation::Note { own });
+    }
+}
+
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#can-have-its-url-rewritten>
-fn can_become(from: &Url, to: &Url) -> bool {
+pub fn can_become(from: &Url, to: &Url) -> bool {
     let same = from.scheme() == to.scheme()
         && from.username() == to.username()
         && from.password() == to.password()
@@ -119,14 +172,21 @@ fn forget_state(cx: &mut Cx) {
     }
 }
 
-/// The current entry changed to another one of the same document.
-pub fn traversed(cx: &mut Cx, url: Url, state: Option<embedder::State>) {
+/// The current entry changed to another one of the same document, where `from`
+/// was before.
+pub fn traversed(cx: &mut Cx, entry: &Entry, from: Option<&Entry>) {
     let window = cx.window();
     let document = window.document.get();
-    *cx.world.info(document).state.borrow_mut() = state.clone();
+    cx.world.info(document).state.borrow_mut().clone_from(&entry.state);
     forget_state(cx);
     // Handlers of `popstate` already see the new address.
-    location::moved(cx, url);
+    window.view.set_address(&entry.url);
+    location::moved(cx, entry.url.clone());
+    let before = window.navigable.entries.all.borrow().clone();
+    navigation::entry_changed(cx, &window, &before, from, &Kind::Traverse(entry.id.clone()));
+    if window.is_closed.get() {
+        return;
+    }
     let outer = std::mem::replace(&mut cx.this, window.this.into());
     let history = of_window(cx).unwrap_or_default();
     cx.this = history;
@@ -135,4 +195,5 @@ pub fn traversed(cx: &mut Cx, url: Url, state: Option<embedder::State>) {
     cx.this = outer;
     let event = events::create(cx, "PopStateEvent", "popstate", [false; 3], &[("state", value)]);
     events::dispatch(cx, window.this.into(), event);
+    navigation::arrived(cx, &window);
 }

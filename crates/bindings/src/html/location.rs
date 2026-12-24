@@ -1,10 +1,12 @@
 //! <https://html.spec.whatwg.org/multipage/nav-history-apis.html#the-location-interface>
 
 use super::focus;
-use super::navigable::{self, Navigable};
+use super::history;
+use super::navigable::{self, Navigable, Trip};
+use super::navigation::{self, Going};
 use crate::dom::events;
 use crate::dom::mutation;
-use crate::embedder::{CacheMode, Mode, Navigation, Request, Revisit};
+use crate::embedder::{CacheMode, Kind, Mode, Navigation, Request, Revisit, State};
 use crate::webidl::Member::{Attr, Method};
 use crate::webidl::{Cx, Interface, interface};
 use crate::window::Window;
@@ -109,23 +111,25 @@ pub fn ancestors(cx: &Cx, navigable: &Navigable, own: &url::Origin) -> Vec<Strin
 
 /// Loads the document of this window again.
 pub fn reload(cx: &mut Cx) {
-    let window = cx.window();
+    reload_with(cx, None);
+}
+
+/// The same, and changes what `navigation` stores with the entry.
+pub fn reload_with(cx: &mut Cx, own: Option<State>) {
+    let (window, url) = (cx.window(), url(cx));
     // The host only sees the page itself, not windows that it opened.
     if std::rc::Rc::ptr_eq(&window.navigable, &cx.world.main()) {
-        window.view.navigate(Navigation::Reload);
-    } else if let Some(container) = window.navigable.container
-        && url(cx).as_str() == "about:srcdoc"
-    {
-        navigable::source_changed(cx, container, "srcdoc");
-    } else {
-        let request = Request::get(url(cx), cx.world.info(window.document.get()).client());
-        navigable::send(
-            cx,
-            &window.navigable,
-            Request { mode: Mode::Navigate, cache: CacheMode::NoCache, revisit: Revisit::Reload, ..request },
-            true,
-        );
+        let now = own.clone().or_else(|| window.navigable.entries.current()?.own);
+        if navigation::may_go(cx, &window, Going { own: now, ..Going::to(url, Kind::Reload, false) }) {
+            window.view.navigate(Navigation::Reload { own });
+        }
+        return;
     }
+    let request = Request::get(url.clone(), cx.world.info(window.document.get()).client());
+    let request =
+        Request { mode: Mode::Navigate, cache: CacheMode::NoCache, revisit: Revisit::Reload, ..request };
+    let trip = Trip { kind: Some(Kind::Reload), own, ..Trip::default() };
+    navigable::send(cx, &window.navigable, request, trip);
 }
 
 /// Goes to an address relative to the document of the script that asks.
@@ -135,6 +139,7 @@ pub fn go(cx: &mut Cx, window: &Window, address: &str, replace: bool) -> JsResul
         return cx.throw("SyntaxError", &format!("'{address}' is not a valid address"));
     };
     let navigable = window.navigable.clone();
+    let replace = replace || !source.user.is_active() && navigable::kind_for(cx, &navigable) == Kind::Replace;
     cx.in_realm(source.realm, |cx| navigable::navigate_or_throw(cx, &navigable, url, replace))?;
     Ok(Value::Undefined)
 }
@@ -149,13 +154,19 @@ pub fn is_same_document(a: &Url, b: &Url) -> bool {
 
 /// Goes to another part of this window's document:
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate-fragid>
-pub fn go_to_fragment(cx: &mut Cx, url: Url, replace: bool) {
+///
+/// `asks` says whether its scripts may hear of that before.
+pub fn go_to_fragment(cx: &mut Cx, url: Url, trip: Trip, asks: bool) {
+    let Trip { kind, own, .. } = trip.clone();
+    let window = cx.window();
     // Loading what is shown already gets no entry of its own.
-    let replace = replace || url == self::url(cx);
-    *cx.world.info(cx.window().document.get()).state.borrow_mut() = None;
-    cx.view().navigate(Navigation::SameDocument { url: url.clone(), replace, state: None });
-    moved(cx, url);
-    focus_target(cx);
+    let is_same = url == self::url(cx) || window.navigable.is_initial.get();
+    let kind = kind.unwrap_or(if is_same { Kind::Replace } else { Kind::New });
+    let going = Going { own: own.clone(), ..Going::to(url.clone(), kind.clone(), true) }.by(&trip);
+    if !asks || navigation::may_go(cx, &window, going) {
+        history::update(cx, url, &kind, None, own, true);
+        focus_target(cx);
+    }
 }
 
 /// Goes to an address in this window on behalf of the script that asks.

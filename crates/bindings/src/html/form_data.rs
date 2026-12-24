@@ -44,6 +44,15 @@ fn entry_argument(cx: &mut Cx) -> JsResult<Entry> {
     Ok(Entry::File(blob::object(cx, Blob { name: Some(name), ..(*blob).clone() })?))
 }
 
+/// The files, which have to be kept.
+pub fn objects(entries: &Entries) -> Vec<Value> {
+    let file = |(_, entry): &(String, Entry)| match entry {
+        Entry::Text(_) => None,
+        Entry::File(file) => Some(*file),
+    };
+    entries.iter().filter_map(file).collect()
+}
+
 fn value_of(cx: &mut Cx, entry: &Entry) -> Value {
     match entry {
         Entry::Text(text) => cx.vm.new_string(text),

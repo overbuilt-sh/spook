@@ -1,0 +1,201 @@
+//! Navigating with the methods of `navigation`:
+//! <https://html.spec.whatwg.org/multipage/nav-history-apis.html#navigation-api-initiating-navigations>
+
+use super::ongoing::Tracker;
+use super::{current, fire_change, is_active, is_enabled, known, own};
+use crate::embedder::{Kind, State as Stored};
+use crate::html::navigable::{self, Trip};
+use crate::html::{history, location, session, structured_clone};
+use crate::streams::{promise_of, resolved};
+use crate::webidl::Cx;
+use crate::window::Window;
+use spook_js::{Error, JsResult, ObjectId, Value};
+use std::rc::Rc;
+
+/// An object with two promises that are both rejected.
+fn failed(cx: &mut Cx, error: Error) -> JsResult {
+    let Error::Exception(error) = error else { return Err(error) };
+    let result = cx.vm.new_object();
+    for name in ["committed", "finished"] {
+        let promise = promise_of(cx, Err(Error::Exception(error)));
+        cx.put(result, name, promise);
+    }
+    Ok(result.into())
+}
+
+fn refuse(cx: &mut Cx, name: &str, message: &str) -> JsResult {
+    let error = cx.new_exception(name, message);
+    failed(cx, Error::Exception(error))
+}
+
+/// Copies the state that a script wants to keep with an entry.
+fn store(cx: &mut Cx, value: Value) -> JsResult<Stored> {
+    structured_clone::store_for_storage(cx, value).map(Stored::new)
+}
+
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-navigation-updatecurrententry>
+pub fn update_current_entry(cx: &mut Cx) -> JsResult {
+    let window = own(cx)?;
+    let options = cx.dict(0)?;
+    let key = cx.vm.key("state");
+    let state = match options {
+        Some(options) if cx.vm.has_property(options, key)? => cx.member(Some(options), "state")?,
+        _ => None,
+    };
+    let Some(state) = state else { return cx.type_error("The option state is missing") };
+    let Some(entry) = current(cx, &window) else {
+        return cx.throw("InvalidStateError", "There is no current entry");
+    };
+    let state = store(cx, state)?;
+    history::keep(cx, &window, state);
+    fire_change(cx, &window, Value::Null, entry);
+    Ok(Value::Undefined)
+}
+
+/// Why a window cannot go anywhere, if that is so.
+fn objection(window: &Rc<Window>) -> Option<&'static str> {
+    if !is_active(window) {
+        Some("The document is not shown")
+    } else if window.is_leaving.get() {
+        Some("The document is about to go away")
+    } else {
+        None
+    }
+}
+
+fn info(cx: &mut Cx, options: Option<ObjectId>) -> JsResult<Value> {
+    Ok(cx.member(options, "info")?.unwrap_or_default())
+}
+
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-navigation-navigate>
+pub fn navigate(cx: &mut Cx) -> JsResult {
+    let window = own(cx)?;
+    let address = cx.string(0)?;
+    let options = cx.dict(1)?;
+    let history = cx.member_string(options, "history")?.unwrap_or_else(|| "auto".to_owned());
+    let info = info(cx, options)?;
+    let state = cx.member(options, "state")?;
+    if !matches!(history.as_str(), "auto" | "push" | "replace") {
+        return cx.type_error("There is no such way to change the history");
+    }
+    let document = window.document.get();
+    let Some(url) = cx.world.resolve_utf8(document, &address) else {
+        return refuse(cx, "SyntaxError", &format!("'{address}' is not a valid address"));
+    };
+    if url.scheme() == "javascript" {
+        return refuse(cx, "NotSupportedError", "Scripts are no place to go to");
+    }
+    if history == "push" && window.navigable.is_initial.get() {
+        return refuse(cx, "NotSupportedError", "The first document can only be replaced");
+    }
+    let state = match state.map(|state| store(cx, state)).transpose() {
+        Ok(state) => state,
+        Err(error) => return failed(cx, error),
+    };
+    if let Some(reason) = objection(&window) {
+        return refuse(cx, "InvalidStateError", reason);
+    }
+    let tracker = Tracker::new(cx, &window, info);
+    let api = &window.navigation;
+    // Before anything else is there, nobody hears of it.
+    *api.upcoming.borrow_mut() = Some(tracker.clone());
+    let kind = match history.as_str() {
+        "push" => Some(Kind::New),
+        "replace" => Some(Kind::Replace),
+        _ => None,
+    };
+    let own = window.navigable.clone();
+    cx.in_realm(window.realm, |cx| {
+        navigable::navigate_with(cx, &own, url, Trip { kind, own: state, ..Trip::default() })
+    });
+    if is_waiting(&window, &tracker) {
+        api.upcoming.take();
+        return refuse(cx, "AbortError", "The navigation did not start");
+    }
+    tracker.result(cx)
+}
+
+fn is_waiting(window: &Window, tracker: &Rc<Tracker>) -> bool {
+    window.navigation.upcoming.borrow().as_ref().is_some_and(|upcoming| Rc::ptr_eq(upcoming, tracker))
+}
+
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-navigation-reload>
+pub fn reload(cx: &mut Cx) -> JsResult {
+    let window = own(cx)?;
+    let options = cx.dict(0)?;
+    let info = info(cx, options)?;
+    let state = match cx.member(options, "state")?.map(|state| store(cx, state)).transpose() {
+        Ok(state) => state.or_else(|| window.navigable.entries.current().and_then(|entry| entry.own)),
+        Err(error) => return failed(cx, error),
+    };
+    if let Some(reason) = objection(&window) {
+        return refuse(cx, "InvalidStateError", reason);
+    }
+    let tracker = Tracker::new(cx, &window, info);
+    *window.navigation.upcoming.borrow_mut() = Some(tracker.clone());
+    cx.in_realm(window.realm, |cx| location::reload_with(cx, state));
+    if is_waiting(&window, &tracker) {
+        window.navigation.upcoming.take();
+        return refuse(cx, "AbortError", "The navigation did not start");
+    }
+    tracker.result(cx)
+}
+
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-navigation-traverseto>
+pub fn traverse_to(cx: &mut Cx) -> JsResult {
+    let window = own(cx)?;
+    let key = cx.string(0)?;
+    let options = cx.dict(1)?;
+    let info = info(cx, options)?;
+    let Some(entry) = current(cx, &window) else {
+        return refuse(cx, "InvalidStateError", "There is no current entry");
+    };
+    let (entries, at) = known(&window);
+    if entries[at].key == key {
+        let result = cx.vm.new_object();
+        for name in ["committed", "finished"] {
+            let promise = resolved(cx, entry);
+            cx.put(result, name, promise);
+        }
+        return Ok(result.into());
+    }
+    if !entries.iter().any(|entry| entry.key == key) {
+        return refuse(cx, "InvalidStateError", "There is no entry with this key");
+    }
+    traverse(cx, &window, key, info)
+}
+
+/// `back()` and `forward()`
+pub fn go(cx: &mut Cx, is_forward: bool) -> JsResult {
+    let window = own(cx)?;
+    let options = cx.dict(0)?;
+    let info = info(cx, options)?;
+    let (entries, at) = known(&window);
+    let next = if is_forward { at.checked_add(1) } else { at.checked_sub(1) };
+    match next.and_then(|next| entries.get(next)).filter(|_| is_enabled(&window)) {
+        Some(entry) => traverse(cx, &window, entry.key.clone(), info),
+        None => refuse(cx, "InvalidStateError", "There is no entry in that direction"),
+    }
+}
+
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#performing-a-navigation-api-traversal>
+fn traverse(cx: &mut Cx, window: &Rc<Window>, key: String, info: Value) -> JsResult {
+    if let Some(reason) = objection(window) {
+        return refuse(cx, "InvalidStateError", reason);
+    }
+    let api = &window.navigation;
+    let known = api.traversing.borrow().iter().find(|(of, _)| *of == key).map(|(_, tracker)| tracker.clone());
+    if let Some(tracker) = known {
+        return tracker.result(cx);
+    }
+    let tracker = Tracker::new(cx, window, info);
+    api.traversing.borrow_mut().push((key.clone(), tracker.clone()));
+    let own = window.clone();
+    cx.world.clone().queue_for(None, Vec::new(), move |cx, _| {
+        let is_there = is_active(&own) && session::traverse_to(cx, &own.navigable, &key);
+        if !is_there {
+            super::ongoing::not_there(cx, &own, &key, "InvalidStateError");
+        }
+    });
+    tracker.result(cx)
+}

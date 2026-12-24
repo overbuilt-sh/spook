@@ -260,7 +260,7 @@ impl Page {
         if let Some(SignIn { url, .. }) = self.shown.sign_in.take_if(|now| now == asked) {
             self.session.services.browser.sign_in(&url, name, password);
             if self.history.is_empty() {
-                self.start(navigation_to(url), NavigationKind::New);
+                self.start(navigation_to(url), NavigationKind::New(None));
             } else {
                 self.reload();
             }
