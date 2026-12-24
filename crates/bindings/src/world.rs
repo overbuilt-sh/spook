@@ -141,6 +141,8 @@ pub struct World {
     /// Requests whose answers scripts get in parts.
     pub streams: Streams,
     next_request: Cell<u64>,
+    /// The step that the page itself is at in its history.
+    pub step: Cell<u64>,
     pub started: Instant,
     /// How many natives are running that a script called.
     pub depth: Cell<u32>,
@@ -302,6 +304,7 @@ impl World {
             pending: RefCell::default(),
             streams: Streams::default(),
             next_request: Cell::new(1),
+            step: Cell::new(0),
             started: Instant::now(),
             depth: Cell::new(0),
             deadline: Cell::new(None),

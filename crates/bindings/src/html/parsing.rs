@@ -1,11 +1,12 @@
 //! Turning markup into nodes and back:
 //! <https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html>
 
+use super::history;
 use super::policy;
 use super::script::{self, AnyParser};
 use super::trusted_types::{self, Kind};
 use crate::dom::{document::new_document, mutation};
-use crate::embedder::Navigation;
+use crate::embedder;
 use crate::webidl::Member::{self, Attr, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_dom::{Element, NodeData, NodeId};
@@ -403,7 +404,8 @@ fn take_address(cx: &mut Cx, node: NodeId) {
         *info.base.borrow_mut() = None;
         let state = info.state.borrow().clone();
         cx.in_realm(window.realm, |cx| {
-            cx.view().navigate(Navigation::SameDocument { url, replace: true, state });
+            let own = cx.window().navigable.entries.current().and_then(|entry| entry.own);
+            history::update(cx, url, &embedder::Kind::Replace, state, own, false);
         });
     }
 }

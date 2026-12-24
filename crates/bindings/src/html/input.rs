@@ -94,6 +94,8 @@ pub struct Input {
     /// Whether a link that is clicked now opens in another tab, and whether that
     /// is in front.
     pub beside: Cell<Option<bool>>,
+    /// Whether what a click does now is because of the user.
+    pub is_by_user: Cell<bool>,
     pub submitting: RefCell<Vec<NodeId>>,
     pub collecting: RefCell<Vec<NodeId>>,
     /// What an input method changes outside of controls.

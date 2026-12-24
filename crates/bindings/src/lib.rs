@@ -39,9 +39,9 @@ pub use dom::range::{LiveRange, Point, compare_composed as compare_points};
 pub use editing::host_of as editing_host;
 pub use embedder::FontState;
 pub use embedder::{
-    Alignment, Behavior, BlobLoader, Connect, Credentials, Embedder, Loader, Mode, Navigation, Picture,
-    PictureChoice, PictureSource, Pixels, Policies, Rect, Redirect, Request, Response, ResponseKind,
-    Scrolling, Side, State, SvgLetter, credentials,
+    Alignment, Behavior, BlobLoader, Connect, Credentials, Embedder, Entry, Kind, Loader, Mode, Navigation,
+    Past, Picture, PictureChoice, PictureSource, Pixels, Policies, Rect, Redirect, Request, Response,
+    ResponseKind, Scrolling, Side, State, SvgLetter, credentials,
 };
 pub use embedder::{Clip, Dialog, NewTab, TextPlace, TextStep, TextUnit};
 pub use html::assist::{Assist, assist};
@@ -63,6 +63,7 @@ pub use html::reflect::linked as linked_elements;
 pub use html::rendering::blocks as blocks_rendering;
 pub use html::reporting::test as report_test;
 pub use html::script::ReadyState;
+pub use html::session::{Coming, next_serial};
 pub use html::storage::{SessionAreas, StorageArea};
 pub use html::tabs::{Errand, Tab};
 pub use html::{access_keys, input, pointer_lock, speculation, user_activation};
@@ -70,7 +71,7 @@ pub use post::{Post, Rest};
 pub use region::Region;
 pub use service_workers::{Home, Reserved, ServiceWorkers};
 pub use webidl::Cx;
-pub use window::{Origin, may_object, objects, open, printing, shown, traversed};
+pub use window::{Origin, may_object, may_traverse, objects, open, printing, shown, traversed};
 pub use world::World;
 
 use std::sync::LazyLock;
@@ -300,6 +301,14 @@ const MAIN: &[&Interface] = &[
     &html::custom_elements::INTERNALS,
     &html::location::LOCATION,
     &html::history::HISTORY,
+    &html::navigation::NAVIGATION,
+    &html::navigation::ENTRY,
+    &html::navigation::DESTINATION,
+    &html::navigation::TRANSITION,
+    &html::navigation::ACTIVATION,
+    &html::navigation::NAVIGATE_EVENT,
+    &html::navigation::CHANGE_EVENT,
+    &html::navigation::CONTROLLER,
     &html::navigator::NAVIGATOR,
     &html::plugins::PLUGIN_ARRAY,
     &html::plugins::MIME_TYPE_ARRAY,

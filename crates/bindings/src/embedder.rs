@@ -91,6 +91,66 @@ pub enum FontState {
     Failed,
 }
 
+/// A place that a window was at:
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#session-history-entry>
+#[derive(Clone, Debug)]
+pub struct Entry {
+    /// What names its place, also after something else is there.
+    pub key: String,
+    pub id: String,
+    pub url: Url,
+    /// The [`crate::next_serial`] of the document that it was last shown with.
+    pub document: u64,
+    pub origin: url::Origin,
+    /// What `history` stores with it.
+    pub state: Option<State>,
+    /// What `navigation` stores with it.
+    pub own: Option<State>,
+    /// When it came, compared to those of other windows in the page.
+    pub step: u64,
+    pub referrer_policy: ReferrerPolicy,
+}
+
+impl Entry {
+    pub fn new(url: Url, document: u64) -> Self {
+        let id = || crate::crypto::random_uuid().unwrap_or_default();
+        Self {
+            key: id(),
+            id: id(),
+            origin: url.origin(),
+            url,
+            document,
+            state: None,
+            own: None,
+            step: 0,
+            referrer_policy: ReferrerPolicy::Unset,
+        }
+    }
+}
+
+/// What a navigation does to the entries of a window.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    New,
+    #[default]
+    Replace,
+    Reload,
+    /// Goes to the entry with this ID.
+    Traverse(String),
+}
+
+/// The history that a new document of the page itself is in. It has its own
+/// entry already.
+#[derive(Clone, Debug)]
+pub struct Past {
+    /// Those of the page, but not of what is inside.
+    pub entries: Vec<Entry>,
+    pub at: usize,
+    pub step: u64,
+    /// The one before this.
+    pub from: Option<Entry>,
+}
+
 /// A change to what the window shows, asked for by a script.
 #[derive(Clone, Debug)]
 #[expect(clippy::large_enum_variant, reason = "there is hardly ever more than one")]
@@ -99,16 +159,38 @@ pub enum Navigation {
     To {
         request: Request,
         replace: bool,
+        /// What `navigation` stores with the entry.
+        own: Option<State>,
     },
-    Reload,
+    Reload {
+        own: Option<State>,
+    },
     /// Goes this many entries forward, or back if negative.
     Traverse(i32),
-    /// The document's address changed without loading anything.
-    SameDocument {
-        url: Url,
-        replace: bool,
-        state: Option<State>,
+    /// Goes to the nearest entry of the page with this key.
+    TraverseTo(String),
+    /// Goes to the nearest step from this one on, or before it.
+    TraverseToStep {
+        step: u64,
+        before: bool,
     },
+    /// The document has another entry without loading anything.
+    SameDocument {
+        entry: Entry,
+        replace: bool,
+        /// Whether to show what the fragment names.
+        scrolls: bool,
+    },
+    /// Something in the page has a new entry.
+    Inside {
+        step: u64,
+    },
+    /// What `navigation` stores with the current entry.
+    Note {
+        own: State,
+    },
+    /// Scrolls to where the current entry was.
+    RestoreScroll,
 }
 
 /// What scripts can ask, while everything on the page waits.
@@ -491,9 +573,11 @@ pub trait Embedder {
         false
     }
 
-    /// Reveals an element by scrolling.
+    /// Reveals an element that gets the focus by scrolling. Unlike what
+    /// <https://html.spec.whatwg.org/multipage/interaction.html#dom-focus> says,
+    /// but like in other browsers, what is seen already stays where it is.
     fn reveal(&self, node: NodeId) {
-        self.scroll_into_view(node, [Alignment::Nearest; 2], Behavior::Instant);
+        self.scroll_into_view(node, [Alignment::CenterIfHidden; 2], Behavior::Auto);
     }
 
     /// The same, but says where it should be in all that scrolls it, across
@@ -740,6 +824,12 @@ pub trait Embedder {
     }
 
     fn scroll_to(&self, scrolling: Scrolling);
+
+    /// The document has another address now.
+    fn set_address(&self, _: &Url) {}
+
+    /// Shows what a fragment names.
+    fn scroll_to_fragment(&self, _: &str) {}
 
     /// How far the content of an element is scrolled.
     fn scroll_offset(&self, _node: NodeId) -> [f64; 2] {

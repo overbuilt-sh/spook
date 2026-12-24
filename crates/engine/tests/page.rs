@@ -1068,6 +1068,16 @@ fn scrolling_brings_elements_into_view() {
 }
 
 #[test]
+fn what_gets_the_focus_comes_to_the_center_unless_it_is_seen() {
+    let mut page = Page::new(200.0, 200.0);
+    let html = "<style>body { margin: 0; height: 2000px } a { position: absolute; height: 20px }</style>
+        <a id=a tabindex=0 style='top: 990px'>a</a><a id=b tabindex=0 style='top: 1050px'>b</a>";
+    page.load_html(html, None);
+    let script = "[a, b].map(link => (link.focus(), scrollY)).join()";
+    assert_eq!(page.evaluate(script).unwrap(), "900,900");
+}
+
+#[test]
 fn scripts_hear_of_scrolling_once_a_frame() {
     let mut page = Page::new(200.0, 200.0);
     let script = "<script>log = []; for (const kind of ['scroll', 'scrollend'])

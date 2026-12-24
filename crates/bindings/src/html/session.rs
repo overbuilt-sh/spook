@@ -1,0 +1,340 @@
+//! Where windows were, for going back and forward: <https://html.spec.whatwg.org/multipage/browsing-the-web.html#session-history>
+//!
+//! A page and all of its frames share one history. Each step in it is a change
+//! of one of them, and every window has the entry of the last step that was
+//! about it. The host has the steps of the page itself, as they outlive it.
+
+use super::navigable::{self, Navigable, Trip};
+use super::{history, navigation};
+use crate::embedder::{Entry, Kind, Navigation, Past, State};
+use crate::webidl::Cx;
+use crate::window::Window;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The entries of one window.
+#[derive(Default)]
+pub struct Entries {
+    pub all: RefCell<Vec<Entry>>,
+    /// Which one it shows.
+    pub at: Cell<usize>,
+    /// The steps of a window that a script opened, and the current one.
+    steps: RefCell<(Vec<u64>, usize)>,
+}
+
+/// How a new document gets its entry.
+#[derive(Clone, Debug, Default)]
+pub struct Coming {
+    pub kind: Kind,
+    /// What `navigation` stores with it.
+    pub own: Option<State>,
+    /// For a page, whose host knows its entries.
+    pub past: Option<Past>,
+}
+
+impl Entries {
+    pub fn current(&self) -> Option<Entry> {
+        self.all.borrow().get(self.at.get()).cloned()
+    }
+
+    /// The place of the entry with an ID.
+    fn place_of(&self, id: &str) -> Option<usize> {
+        self.all.borrow().iter().position(|entry| entry.id == id)
+    }
+}
+
+/// A number that no other document has, in any page.
+pub fn next_serial() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn is_page(cx: &Cx, top: &Rc<Navigable>) -> bool {
+    Rc::ptr_eq(top, &cx.world.main())
+}
+
+/// The step that a page or an opened window is at, with all of its frames.
+fn step_of(cx: &Cx, top: &Rc<Navigable>) -> u64 {
+    if is_page(cx, top) {
+        return cx.world.step.get();
+    }
+    let steps = top.entries.steps.borrow();
+    steps.0.get(steps.1).copied().unwrap_or(0)
+}
+
+/// How many steps there are, for `history.length`.
+pub fn length(cx: &Cx, navigable: &Rc<Navigable>) -> usize {
+    let top = navigable.top();
+    if is_page(cx, &top) {
+        return cx.world.embedder.history_length();
+    }
+    top.entries.steps.borrow().0.len().max(1)
+}
+
+/// The windows of a page, itself first.
+fn all_in(cx: &Cx, top: &Rc<Navigable>) -> Vec<Rc<Navigable>> {
+    let all = cx.world.navigables.borrow();
+    let mut inside: Vec<_> = all.iter().filter(|other| Rc::ptr_eq(&other.top(), top)).cloned().collect();
+    inside.sort_by_key(|navigable| navigable.around().count());
+    inside
+}
+
+/// Gives a new document its entry.
+pub fn enter(cx: &mut Cx, window: &Rc<Window>, coming: Coming) {
+    let (navigable, Coming { kind, own, past }) = (&window.navigable, coming);
+    let from = match past {
+        Some(Past { entries, at, step, from }) => {
+            cx.world.step.set(step);
+            navigable.entries.at.set(at);
+            let mut entries = entries;
+            if let Some(entry) = entries.get_mut(at) {
+                entry.origin.clone_from(&window.origin);
+            }
+            navigable.entries.all.replace(entries);
+            from
+        }
+        None => {
+            let from = navigable.entries.current();
+            let info = cx.world.info(window.document.get());
+            let entry = Entry {
+                origin: window.origin.clone(),
+                own,
+                referrer_policy: info.policies().referrer(),
+                ..Entry::new(info.url.borrow().clone(), window.serial)
+            };
+            commit(cx, navigable, &kind, entry);
+            from
+        }
+    };
+    let state = navigable.entries.current().and_then(|entry| entry.state);
+    *cx.world.info(window.document.get()).state.borrow_mut() = state;
+    window.navigation.began(&kind, from.filter(|from| from.origin == window.origin));
+}
+
+/// Adds or replaces the entry of a window: `entry` has everything but its step.
+/// Returns what it became.
+pub fn commit(cx: &mut Cx, navigable: &Rc<Navigable>, kind: &Kind, mut entry: Entry) -> Entry {
+    let (top, entries) = (navigable.top(), &navigable.entries);
+    let now = step_of(cx, &top);
+    let is_empty = entries.all.borrow().is_empty();
+    let is_new = *kind == Kind::New && !is_empty;
+    let place = match kind {
+        Kind::New if is_new => {
+            // What was ahead is gone, in all windows.
+            let inside = all_in(cx, &top);
+            for other in &inside {
+                let kept = if Rc::ptr_eq(other, navigable) { entries.at.get() + 1 } else { usize::MAX };
+                let mut all = other.entries.all.borrow_mut();
+                let shown =
+                    all.iter().filter(|entry| entry.step <= now).count().max(other.entries.at.get() + 1);
+                all.truncate(shown.min(kept));
+            }
+            entry.step = now + 1;
+            if is_page(cx, &top) {
+                cx.world.step.set(entry.step);
+            } else {
+                let mut steps = top.entries.steps.borrow_mut();
+                let at = steps.1;
+                steps.0.truncate(at + 1);
+                steps.0.push(entry.step);
+                steps.1 = at + 1;
+            }
+            for other in inside.iter().filter(|other| !Rc::ptr_eq(other, navigable)) {
+                if let Some(window) = other.window() {
+                    navigation::forget(cx, &window);
+                }
+            }
+            entries.at.get() + 1
+        }
+        Kind::Traverse(id) => entries.place_of(id).unwrap_or(entries.at.get()),
+        _ => entries.at.get(),
+    };
+    let mut all = entries.all.borrow_mut();
+    if let Some(old) = all.get(place).cloned() {
+        entry.step = old.step;
+        entry.key.clone_from(&old.key);
+        if matches!(kind, Kind::Traverse(_) | Kind::Reload) {
+            // Other entries of the same document now mean the new one.
+            for other in all.iter_mut().filter(|other| other.document == old.document) {
+                other.document = entry.document;
+            }
+            (entry.id, entry.state) = (old.id, old.state);
+            entry.own = entry.own.or(old.own);
+        }
+        all[place] = entry.clone();
+    } else {
+        if is_empty {
+            entry.step = now;
+            if !is_page(cx, &top) && Rc::ptr_eq(navigable, &top) {
+                *entries.steps.borrow_mut() = (vec![now], 0);
+            }
+        }
+        all.push(entry.clone());
+    }
+    entries.at.set(place.min(all.len() - 1));
+    drop(all);
+    if is_new && is_page(cx, &top) && !Rc::ptr_eq(navigable, &top) {
+        cx.world.embedder.navigate(Navigation::Inside { step: entry.step });
+    }
+    entry
+}
+
+/// The step that is some steps away from now, if the page knows it.
+fn known_step(cx: &Cx, top: &Rc<Navigable>, by: i32) -> Option<u64> {
+    let mut steps: Vec<u64> = Vec::new();
+    for navigable in all_in(cx, top) {
+        steps.extend(navigable.entries.all.borrow().iter().map(|entry| entry.step));
+    }
+    steps.sort_unstable();
+    steps.dedup();
+    let now = step_of(cx, top);
+    let at = steps.iter().rposition(|step| *step <= now)?;
+    steps.get(at.checked_add_signed(isize::try_from(by).ok()?)?).copied()
+}
+
+/// Whether a window is in no sandbox that keeps it from changing what others
+/// show, as going to a step would.
+fn lets_out(cx: &Cx, source: &Rc<Window>, top: &Rc<Navigable>, step: u64) -> bool {
+    source.sandbox.is_open()
+        || all_in(cx, top).iter().all(|navigable| {
+            let place = navigable.entries.all.borrow().iter().rposition(|entry| entry.step <= step);
+            place.is_none_or(|place| place == navigable.entries.at.get())
+                || navigable::may_navigate(source, navigable, None)
+        })
+}
+
+/// Goes some steps back or forward:
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#traverse-the-history-by-a-delta>
+pub fn traverse_by(cx: &mut Cx, navigable: &Rc<Navigable>, by: i32) {
+    let (top, source) = (navigable.top(), cx.window());
+    if is_page(cx, &top) {
+        if !source.sandbox.is_open() {
+            let target = known_step(cx, &top, by);
+            if !target.is_some_and(|step| lets_out(cx, &source, &top, step)) {
+                return;
+            }
+        }
+        return cx.world.embedder.navigate(Navigation::Traverse(by));
+    }
+    cx.world.clone().queue_for(None, Vec::new(), move |cx, _| {
+        let target = {
+            let steps = top.entries.steps.borrow();
+            let place = isize::try_from(by).ok().and_then(|by| steps.1.checked_add_signed(by));
+            place.and_then(|place| Some((place, *steps.0.get(place)?)))
+        };
+        if let Some((_, step)) = target.filter(|_| !top.is_closed.get())
+            && lets_out(cx, &source, &top, step)
+        {
+            go_to(cx, &top, step);
+        }
+    });
+}
+
+/// Goes to the entry of a window with a key, by as few steps as possible.
+/// Returns whether there is one.
+pub fn traverse_to(cx: &mut Cx, navigable: &Rc<Navigable>, key: &str) -> bool {
+    let top = navigable.top();
+    let step = {
+        let all = navigable.entries.all.borrow();
+        let Some(place) = all.iter().position(|entry| entry.key == key) else { return false };
+        // Going back, the last step at which this window was there is nearest.
+        let next = all.get(place + 1).map(|next| next.step);
+        next.filter(|_| place < navigable.entries.at.get())
+            .map_or((all[place].step, true), |next| (next, false))
+    };
+    if is_page(cx, &top) {
+        let is_own = Rc::ptr_eq(navigable, &top);
+        let target = if is_own {
+            Navigation::TraverseTo(key.to_owned())
+        } else {
+            Navigation::TraverseToStep { step: step.0, before: !step.1 }
+        };
+        cx.world.embedder.navigate(target);
+        return true;
+    }
+    let (at, is_exact) = step;
+    let step = {
+        let steps = top.entries.steps.borrow();
+        let mut known = steps.0.iter().copied();
+        if is_exact { known.find(|step| *step >= at) } else { known.take_while(|step| *step < at).last() }
+    };
+    if let Some(step) = step {
+        go_to(cx, &top, step);
+    }
+    step.is_some()
+}
+
+/// Shows in every window what it showed at a step:
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#apply-the-history-step>
+///
+/// Returns whether that is allowed. The page itself, whose documents the host
+/// has, is there already.
+pub fn go_to(cx: &mut Cx, top: &Rc<Navigable>, step: u64) -> bool {
+    let changes: Vec<(Rc<Navigable>, Entry)> = {
+        let inside = all_in(cx, top).into_iter().filter(|other| !is_page(cx, other));
+        let target = |navigable: Rc<Navigable>| {
+            let entry = {
+                let all = navigable.entries.all.borrow();
+                let place = all.iter().rposition(|entry| entry.step <= step)?;
+                (place != navigable.entries.at.get()).then(|| all[place].clone())?
+            };
+            Some((navigable, entry))
+        };
+        inside.filter_map(target).collect()
+    };
+    // The one around decides for all, and only it can object.
+    for (navigable, entry) in &changes {
+        if !navigation::may_traverse(cx, navigable, entry) && navigable.is_top() {
+            return false;
+        }
+    }
+    if is_page(cx, top) {
+        cx.world.step.set(step);
+    } else {
+        let mut steps = top.entries.steps.borrow_mut();
+        if let Some(place) = steps.0.iter().position(|known| *known == step) {
+            steps.1 = place;
+        }
+    }
+    for (navigable, entry) in changes {
+        let Some(window) = navigable.window().filter(|_| !navigable.is_closed.get()) else { continue };
+        if !navigation::is_wanted(&window, &entry.id) {
+            continue;
+        }
+        if entry.document == window.serial {
+            let from = navigable.entries.current();
+            navigable.entries.at.set(navigable.entries.place_of(&entry.id).unwrap_or(0));
+            cx.in_realm(window.realm, |cx| history::traversed(cx, &entry, from.as_ref()));
+        } else {
+            let trip = Trip { kind: Some(Kind::Traverse(entry.id.clone())), ..Trip::default() };
+            cx.in_realm(window.realm, |cx| navigable::load_entry(cx, &navigable, entry.url, trip));
+        }
+    }
+    true
+}
+
+/// Whether the listeners of the page itself let it go to an entry.
+pub fn may_traverse(cx: &mut Cx, entry: &Entry) -> bool {
+    let main = cx.world.main();
+    let is_current = main.entries.current().is_some_and(|current| current.id == entry.id);
+    is_current
+        || (navigation::may_traverse(cx, &main, entry)
+            && main.window().is_none_or(|window| navigation::is_wanted(&window, &entry.id)))
+}
+
+/// The host went to another entry of the page itself, or of something in it.
+pub fn traversed(cx: &mut Cx, past: Past) {
+    let main = cx.world.main();
+    let from = main.entries.current();
+    let Past { entries, at, step, .. } = past;
+    main.entries.all.replace(entries);
+    main.entries.at.set(at);
+    let current = main.entries.current();
+    let window = cx.window();
+    navigation::forget(cx, &window);
+    if let Some(entry) = current.filter(|entry| from.as_ref().is_none_or(|from| from.id != entry.id)) {
+        history::traversed(cx, &entry, from.as_ref());
+    }
+    go_to(cx, &main, step);
+}
