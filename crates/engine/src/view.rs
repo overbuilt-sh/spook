@@ -1923,12 +1923,13 @@ impl View {
             let along = |axis: usize, start: f64, size: f64, from: f64, length: f64, margins: [f64; 2]| {
                 let (start, end) = (start - margins[0], start + size + margins[1]);
                 let (from, to) = (from + padding[axis][0], from + length - padding[axis][1]);
+                // Something larger than the space is fine where it covers all of it.
+                let is_seen = (start >= from) == (end <= to);
                 let by = match place[axis] {
+                    Alignment::Nearest | Alignment::CenterIfHidden if is_seen => 0.0,
                     Alignment::Start => start - from,
                     Alignment::End => end - to,
-                    Alignment::Center => (start + end - from - to) / 2.0,
-                    // Something larger than the space is fine where it covers all of it.
-                    Alignment::Nearest if (start >= from) == (end <= to) => 0.0,
+                    Alignment::Center | Alignment::CenterIfHidden => (start + end - from - to) / 2.0,
                     Alignment::Nearest if (start < from) == (end - start <= to - from) => start - from,
                     Alignment::Nearest => end - to,
                 };
@@ -1955,6 +1956,16 @@ impl View {
 
     /// Scrolls to the element that an address names. Returns whether there is one.
     pub fn show_fragment(&self, name: &str, behavior: Behavior) -> bool {
+        // In pictures inside of pages, a fragment names a view and not a place:
+        // <https://github.com/w3c/svgwg/issues/1219>
+        let is_picture = {
+            let document = self.document.borrow();
+            let mut elements = document.children(self.root).filter_map(|node| document.element(node));
+            elements.next().is_some_and(|root| root.namespace == Namespace::Svg && root.name == "svg")
+        };
+        if is_picture && self.around.is_some() {
+            return true;
+        }
         let find = |name: &str| {
             let document = self.document.borrow();
             document.descendants(self.root).find(|n| {
