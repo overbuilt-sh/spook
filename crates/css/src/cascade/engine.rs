@@ -26,7 +26,7 @@ use crate::syntax::{
     PageRule, Stylesheet, parse_declarations, parse_stylesheet,
 };
 use crate::values::font::{FontFace, FontPalette};
-use crate::values::{Color, Declaration, Language, Longhand};
+use crate::values::{Color, Declaration, Language, Longhand, Value};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
