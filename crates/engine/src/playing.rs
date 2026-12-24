@@ -336,9 +336,14 @@ mod tests {
                 scene.play(start + Duration::from_millis(step * 47));
                 assert!(rasterizer.redraw(&old, &scene, &mut pixels, 60, 60, 1.0));
                 let whole = draw(&mut page, &scene);
-                // Edges of clips are rounded a little differently in a smaller picture.
-                let most = pixels.iter().zip(&whole).map(|(one, other)| one.abs_diff(*other)).max();
-                assert!(most <= Some(5), "step {step} of {css}: {most:?}");
+                // At edges, one of the 16 samples of a pixel can be on the other
+                // side in a smaller picture.
+                let apart = pixels.iter().zip(&whole).map(|(one, other)| one.abs_diff(*other));
+                let wrong: Vec<u8> = apart.filter(|apart| *apart > 1).collect();
+                assert!(
+                    wrong.len() <= 16 && wrong.iter().all(|apart| *apart <= 16),
+                    "step {step} of {css}: {wrong:?}"
+                );
             }
         }
     }
