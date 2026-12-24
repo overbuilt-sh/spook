@@ -87,6 +87,27 @@ What a header with `backdrop-filter: blur()` lies on changes with every step, so
 We do not keep the part of a blur that only moved, nor blur only some rows: headers are rarely much higher than the
 blur reaches, so nearly all of it is new each time.
 
+## Pictures
+
+A decoded picture takes four bytes for each pixel, often a hundred times as much
+as its file. So all pictures together have a budget of 128 MB, and can be decoded
+again from their files, which stay in memory:
+
+- Those drawn smaller only keep a copy of that size, two seconds after the
+  original was last needed.
+- Those that no window shows go after a minute, such as those of hidden tabs.
+- If there is still too much, those go that were not drawn for the longest time.
+
+Decoding takes 10 to 15 ms for a large photo, which is too long while a page
+scrolls. So a thread of its own (`keeper.rs`) makes what is up to two windows away
+from the visible part, nearest first, in the size it will have. These pictures are
+never forgotten, even if they take more than the budget. The thread that draws
+only tells it which pictures there are, after each frame is on its way. If a
+page scrolls faster than pictures can be decoded, a frame waits for its own.
+
+Headless pages never forget pictures. Frames and display lists belong to a window
+and not to a tab, so hidden tabs have none.
+
 ## Scrolling that takes a moment
 
 Keys, `scroll-behavior` and scripts that ask for it scroll bit by bit (`engine/src/glide.rs`). It moves like something

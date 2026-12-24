@@ -22,6 +22,12 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// The pictures in it, for a [`crate::Keeper`]. `size` is that of what is
+    /// drawn, in device pixels.
+    pub fn pictures(&self, size: [u32; 2], scale: f32) -> Vec<crate::Shown> {
+        crate::keeper::pictures(self, size, scale)
+    }
+
     /// How many bytes of its own it keeps. Pages have to copy these before they
     /// change them, for as long as the scene is there.
     pub fn weight(&self) -> usize {

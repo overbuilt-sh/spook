@@ -76,7 +76,7 @@ pub use spook_bindings::{
 };
 pub use spook_css::MouseCursor;
 pub use spook_dom::NodeId;
-pub use spook_graphics::{Rasterizer, Scene};
+pub use spook_graphics::{Keeper, Rasterizer, Scene, has_new_pictures};
 /// Where the sound of pages goes.
 pub mod media {
     pub use spook_media::{Mixer, Output, RATE};

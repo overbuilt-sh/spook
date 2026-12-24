@@ -1209,6 +1209,9 @@ impl Host {
     }
 
     fn draw(&mut self) {
+        if spook_engine::has_new_pictures() {
+            let _ = self.jobs.send(Job::Tidy);
+        }
         let panes: Vec<PaneId> = self.panes.keys().copied().collect();
         for id in panes {
             let Some(pane) = self.panes.get_mut(&id) else { continue };

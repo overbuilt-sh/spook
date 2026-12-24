@@ -62,6 +62,31 @@ pub fn backdrops(scene: &Scene, scale: f32) -> Vec<Bounds> {
     Placed::new(scene, scale).backdrops().collect()
 }
 
+/// Calls something for all that is drawn and can have pictures, with what turns
+/// its coordinates into device pixels.
+pub fn each_place<'a>(scene: &'a Scene, scale: f32, mut call: impl FnMut(&'a DisplayItem, Transform)) {
+    let has_pictures = |item: &DisplayItem| {
+        matches!(item, DisplayItem::Image { .. } | DisplayItem::Drawing { .. } | DisplayItem::PushMask(_))
+    };
+    if !scene.list.items.iter().any(has_pictures) {
+        return;
+    }
+    let placed = Placed::new(scene, scale);
+    for thing in &placed.contents.things {
+        let item = placed.item(thing);
+        if has_pictures(item) {
+            call(item, placed.place(thing).transform);
+        }
+    }
+    for (group, place) in placed.contents.groups.iter().zip(&placed.places) {
+        if let Some(item) = group.item.map(|item| &scene.list.items[item as usize])
+            && has_pictures(item)
+        {
+            call(item, place.transform);
+        }
+    }
+}
+
 /// Where a group is.
 #[derive(Clone, Copy)]
 struct Place {

@@ -11,10 +11,11 @@
 //! `run=script`, `idle=seconds` and `shot=name`.
 //!
 //! With `SPOOK_WHOLE=1`, nothing of earlier frames is used again. With
-//! `SPOOK_THREADS=6`, that many threads draw.
+//! `SPOOK_THREADS=6`, that many threads draw. With `SPOOK_KEEP=1`, no decoded
+//! pictures are forgotten.
 
 use spook_engine::timing::{self, Stage, Timings, measure};
-use spook_engine::{Key, Modifiers, Page, Rasterizer, Scene, parse_address};
+use spook_engine::{Keeper, Key, Modifiers, Page, Rasterizer, Scene, parse_address};
 use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt::Write as _;
@@ -45,6 +46,8 @@ struct Replay {
     scenes: [Option<(Scene, u32)>; 2],
     rasterizer: Rasterizer,
     is_whole: bool,
+    /// Forgets pictures, unless they are all kept.
+    keeper: Option<Keeper>,
     /// Which share of the pixels was drawn, for each frame of a step.
     drawn: Vec<f32>,
     directory: Option<PathBuf>,
@@ -72,6 +75,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         scenes: Default::default(),
         rasterizer,
         is_whole: std::env::var_os("SPOOK_WHOLE").is_some(),
+        keeper: if std::env::var_os("SPOOK_KEEP").is_none() { Some(Keeper::start()?) } else { None },
         drawn: Vec::new(),
         directory,
         csv: "step,time,scroll,late,script,style,layout,paint,draw,total\n".into(),
@@ -263,6 +267,9 @@ impl Replay {
             None => rasterizer.draw(&scene, pixels, width, height, SCALE),
         });
         self.drawn.push(rasterizer.drawn() as f32 / (width * height) as f32);
+        if let Some(keeper) = &self.keeper {
+            keeper.show(0, scene.pictures([width, height], SCALE));
+        }
         self.scenes[0] = Some((scene, width));
     }
 

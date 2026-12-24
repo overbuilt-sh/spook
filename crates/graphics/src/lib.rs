@@ -12,6 +12,7 @@ mod display_list;
 pub mod effects;
 mod filter;
 mod gradient;
+mod keeper;
 mod line;
 mod rasterizer;
 mod scene;
@@ -22,13 +23,14 @@ pub mod surface;
 mod trim;
 pub mod vector;
 
-pub use bitmap::Bitmap;
+pub use bitmap::{Bitmap, has_new_pictures};
 pub use brush::{Brush, GradientShape, ShapeGradient, ShapePattern, Spread};
 pub use display_list::{
     DisplayItem, DisplayList, LineCap, LineJoin, MaskLayer, Radii, Shift, Stroke, StrokeShape, TextRun,
     Tiling,
 };
 pub use gradient::{Gradient, GradientLine};
+pub use keeper::{Keeper, Shown};
 pub use rasterizer::Rasterizer;
 pub use scene::{Moment, Scene};
 pub use stroke::outline as stroke_outline;

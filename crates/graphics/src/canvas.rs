@@ -56,6 +56,33 @@ pub fn shifted(t: Transform, [x, y]: [f32; 2], undo: bool) -> Transform {
     if undo { t.post_translate(-x, -y) } else { t.post_translate(x, y) }
 }
 
+/// Whether horizontal and vertical lines stay that way.
+fn is_upright(t: Transform) -> bool {
+    t.kx == 0.0 && t.ky == 0.0 && t.sx > 0.0 && t.sy > 0.0
+}
+
+/// Where the edges of a rectangle go if they can be lined up with pixels.
+pub fn align(transform: Transform, rect: [f32; 4]) -> Option<Bounds> {
+    is_upright(transform).then(|| aligned(transform, rect))
+}
+
+fn aligned(t: Transform, [x, y, width, height]: [f32; 4]) -> Bounds {
+    // Halves always go the same way, so that nothing changes its size when
+    // it moves past the edge.
+    let round = |at: f32| (at + 0.5).floor();
+    let device = |x: f32, y: f32| [t.sx * x + t.kx * y + t.tx, t.ky * x + t.sy * y + t.ty];
+    let [left, top] = device(x, y).map(round);
+    let [mut right, mut bottom] = device(x + width, y + height).map(round);
+    // Thin lines never disappear.
+    if width > 0.0 {
+        right = right.max(left + 1.0);
+    }
+    if height > 0.0 {
+        bottom = bottom.max(top + 1.0);
+    }
+    [left, top, right, bottom]
+}
+
 struct Clip {
     /// Nothing outside shows.
     bounds: Bounds,
@@ -177,8 +204,7 @@ impl<'a> Canvas<'a> {
     /// Whether horizontal and vertical lines stay that way, and rectangles can
     /// be lined up with pixels.
     pub fn is_upright(&self) -> bool {
-        let t = &self.transform;
-        t.kx == 0.0 && t.ky == 0.0 && t.sx > 0.0 && t.sy > 0.0
+        is_upright(self.transform)
     }
 
     pub fn device(&self, x: f32, y: f32) -> [f32; 2] {
@@ -212,20 +238,8 @@ impl<'a> Canvas<'a> {
     }
 
     /// The same, however far away the rectangle is.
-    pub fn align(&self, [x, y, width, height]: [f32; 4]) -> Bounds {
-        // Halves always go the same way, so that nothing changes its size when
-        // it moves past the edge.
-        let round = |at: f32| (at + 0.5).floor();
-        let [left, top] = self.device(x, y).map(round);
-        let [mut right, mut bottom] = self.device(x + width, y + height).map(round);
-        // Thin lines never disappear.
-        if width > 0.0 {
-            right = right.max(left + 1.0);
-        }
-        if height > 0.0 {
-            bottom = bottom.max(top + 1.0);
-        }
-        [left, top, right, bottom]
+    pub fn align(&self, rect: [f32; 4]) -> Bounds {
+        aligned(self.transform, rect)
     }
 
     /// The outline of a rounded rectangle, in device pixels.

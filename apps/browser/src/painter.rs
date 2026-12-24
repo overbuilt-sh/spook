@@ -6,7 +6,7 @@
 //! says later replaces it.
 
 use crate::pages::{Area, Frame, News, Order, PaneId, TabId, Turn, Waker, Wheel};
-use spook_engine::{Ahead, Rasterizer, Scene};
+use spook_engine::{Ahead, Keeper, Rasterizer, Scene};
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -35,6 +35,8 @@ pub enum Job {
     Turned(PaneId, u64),
     /// A page is gone.
     Forget(TabId),
+    /// There are new pictures, which may not be shown.
+    Tidy,
 }
 
 pub struct Shot {
@@ -154,6 +156,7 @@ struct Painter {
     pages: Sender<Order>,
     window: Sender<News>,
     wake: Waker,
+    keeper: Keeper,
 }
 
 /// How many threads draw at once. Pages and the system need some room as well.
@@ -169,7 +172,8 @@ pub fn start(
     wake: Waker,
 ) -> std::io::Result<Sender<Job>> {
     let (jobs, inbox) = channel();
-    let painter = Painter { rasterizer, easels: HashMap::new(), pages, window, wake };
+    let painter =
+        Painter { rasterizer, easels: HashMap::new(), pages, window, wake, keeper: Keeper::start()? };
     std::thread::Builder::new()
         .name("painter".into())
         .stack_size(STACK)
@@ -206,6 +210,7 @@ impl Painter {
             Job::Return(pane, buffer) => self.easels.entry(pane).or_default().buffers.push(buffer),
             Job::Wheel(pane, turn) => self.easels.entry(pane).or_default().turns.push_back(turn),
             Job::Turned(pane, until) => self.easels.entry(pane).or_default().turned(until),
+            Job::Tidy => self.keeper.look(),
             Job::Forget(tab) => {
                 let of_tab = |easel: &Easel| easel.shot.as_ref().is_some_and(|shot| shot.tab == tab);
                 for (pane, easel) in self.easels.iter_mut().filter(|(_, easel)| of_tab(easel)) {
@@ -215,6 +220,7 @@ impl Painter {
                     (easel.shot, easel.is_new, easel.guess) = (None, false, None);
                     easel.turns.clear();
                     easel.pictures.clear();
+                    self.keeper.show(*pane, Vec::new());
                 }
             }
         }
@@ -272,11 +278,8 @@ impl Painter {
             let painted = Painted { scene: shot.scene.clone(), scale: shot.scale, size: (width, height) };
             easel.pictures.insert(pixels.as_ptr().addr(), painted);
         }
-        let has_films = shot.scene.moment.has_films();
-        if is_broken || !has_films && (shot.ahead.is_none() || is_heavy) {
-            easel.shot = None;
-        }
         if is_broken {
+            easel.shot = None;
             easel.buffers.push(pixels);
             self.rasterizer = self.rasterizer.fresh();
             let _ = self.pages.send(Order::Broke(tab));
@@ -284,6 +287,11 @@ impl Painter {
         }
         let _ = self.window.send(News::Frame(pane, Frame { tab, area, pixels }));
         (self.wake)();
+        // The frame does not wait for this.
+        self.keeper.show(pane, shot.scene.pictures([width, height], shot.scale));
+        if !shot.scene.moment.has_films() && (shot.ahead.is_none() || is_heavy) {
+            easel.shot = None;
+        }
     }
 }
 
