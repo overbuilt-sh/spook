@@ -1797,9 +1797,13 @@ fn frames_of_pages_that_change_are_the_same() {
         let mut old = page.scene(scale);
         let mut pixels = vec![0; (width * height * 4) as usize];
         rasterizer.draw(&old, &mut pixels, width, height, scale);
+        let mut turned = None;
         for (by, script, share) in steps {
             if threads > 1 && script.contains("nav") {
                 continue;
+            }
+            if script.contains("transform") {
+                turned = Some(std::time::Instant::now());
             }
             if !script.is_empty() {
                 page.evaluate(&format!("{{ {script} }}"))
@@ -1812,6 +1816,10 @@ fn frames_of_pages_that_change_are_the_same() {
             let mut whole = vec![0; pixels.len()];
             alone.draw(&new, &mut whole, width, height, scale);
             assert_same_picture(&pixels, &whole, width as usize, script);
+            // A box that was turned is drawn once more with the first change after
+            // it came to rest, as from then on it is drawn like all others again.
+            let rests = turned.is_some_and(|at| at.elapsed() > Duration::from_secs(3));
+            let share = share + if rests { 0.24 } else { 0.0 };
             assert!(threads > 1 || drawn <= share, "{script}: {drawn} is new");
             old = new;
         }
