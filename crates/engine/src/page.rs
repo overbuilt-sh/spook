@@ -1,11 +1,13 @@
 mod asks;
 mod find;
 mod host;
+mod print;
 mod tabs;
 
 pub use asks::{Asker, NoticeOrder, Permits, SignIn, realm};
 pub use find::Finding;
 pub use host::{Context, Failure, FailureKind, Picture, Visit};
+use print::Printing;
 pub use tabs::{Tabs, Wish};
 
 mod accessible;
@@ -24,7 +26,7 @@ use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::user_activation;
 use spook_bindings::{
     Behavior, Clip, Connect, Embedder, Home, Input, Navigation as Wanted, Origin, Region, Rest, SessionAreas,
-    State, World, open, printing, shown, speculation, traversed,
+    State, World, open, shown, speculation, traversed,
 };
 use spook_css::{MouseCursor, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
@@ -97,6 +99,9 @@ pub struct Page {
     loading: Option<Navigation>,
     /// Where the link under the mouse leads, and since when it is there.
     pointed: Option<(Url, Instant)>,
+    printing: Option<Printing>,
+    /// What came out of that.
+    printed: Option<Vec<crate::Sheet>>,
 }
 
 /// The mouse selects text of the page.
@@ -291,6 +296,8 @@ impl Page {
             current: 0,
             loading: None,
             pointed: None,
+            printing: None,
+            printed: None,
         }
     }
 
@@ -584,6 +591,7 @@ impl Page {
         self.turn();
         self.follow();
         self.settle();
+        self.go_on_printing();
         self.needs_drawing()
     }
 
@@ -979,59 +987,6 @@ impl Page {
     /// it.
     pub fn set_prefers_dark(&mut self, dark: bool) {
         self.set_viewport(Viewport { dark, ..self.viewport });
-    }
-
-    /// Draws the page as it is on paper of this size, unless it asks for
-    /// another one. Waits for what is only needed for that.
-    ///
-    /// There are at most 1000 pages, and what does not fit on them is missing.
-    pub fn print(&mut self, paper: [f32; 2]) -> Vec<crate::Sheet> {
-        /// How often to look for pictures that only pages need.
-        const MAX_TRIES: usize = 3;
-        self.tell_of_print(false);
-        let screen = self.viewport;
-        let view = self.shown.view.clone();
-        let on_screen = view.put_away();
-        view.window.set(Some([screen.width, screen.height]));
-        // The right styles are only known once this is not a screen. Browsers
-        // leave half an inch, and tell media queries about the rest.
-        let [width, height] = paper.map(|side| (side - 96.0).max(1.0));
-        view.viewport.set(Viewport { width, height, paper: Some([width, height]), ..screen });
-        self.viewport = view.print_viewport(paper);
-        view.viewport.set(self.viewport);
-        let scripts = self.shown.scripts.as_ref();
-        let is_watched = scripts.is_some_and(|scripts| scripts.world.watchers.is_any());
-        let mut has_to_wait = is_watched || self.loading.is_some() || !self.shown.is_complete();
-        let mut sheets = Vec::new();
-        for _ in 0..MAX_TRIES {
-            if has_to_wait {
-                self.wait();
-            }
-            sheets = view.print(paper);
-            if !view.is_loading() {
-                break;
-            }
-            has_to_wait = true;
-        }
-        // Waiting may have led to another page.
-        self.viewport = screen;
-        self.shown.view.viewport.set(screen);
-        view.viewport.set(screen);
-        view.window.set(None);
-        if let Some(on_screen) = on_screen {
-            view.take_back(on_screen);
-        }
-        self.signal.wake();
-        self.tell_of_print(true);
-        sheets
-    }
-
-    /// Lets scripts prepare the page for paper, and undo that afterwards.
-    fn tell_of_print(&mut self, is_over: bool) {
-        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
-            printing(vm, world, is_over);
-            self.after_scripts();
-        }
     }
 
     fn screen(&self) -> Screen {

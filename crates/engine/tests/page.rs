@@ -1,6 +1,7 @@
 use spook_engine::{Key, Modifiers, MouseCursor, Page, Url, parse_address};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
+use std::time::Duration;
 
 /// Serves canned responses by path until the test process ends.
 fn serve(routes: &'static [(&'static str, &'static str, &'static str)]) -> Url {
@@ -1847,6 +1848,69 @@ fn pages_are_printed() {
     assert_eq!(pixel(&mut page, 15, 50), [255; 4]);
     page.wait();
     assert_eq!(page.evaluate("sizes + ' ' + innerWidth").unwrap(), "0 200");
+}
+
+/// The page stays usable while a picture loads that only shows on paper.
+#[test]
+fn printing_does_not_keep_the_page_waiting() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (ask, asked) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let (mut line, mut path) = (String::new(), String::new());
+            while reader.read_line(&mut line).unwrap() > 2 {
+                if path.is_empty() {
+                    path = line.split(' ').nth(1).unwrap().to_owned();
+                }
+                line.clear();
+            }
+            let (head, body) = if path == "/a.svg" {
+                let _ = ask.send(());
+                let _ = held.recv_timeout(Duration::from_secs(60));
+                let picture = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='350'/>";
+                ("200 OK\r\nContent-Type: image/svg+xml", picture)
+            } else {
+                (
+                    HTML,
+                    "<style>@page{size:100px;margin:0} body{margin:0} @media print{p::after{display:block;content:url(a.svg)}}</style><p>x</p>
+                    <script>let told = 0; onbeforeprint = () => told++; onafterprint = () => told--</script>",
+                )
+            };
+            let length = body.len();
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 {head}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+            );
+        }
+    });
+    let mut page = Page::new(200.0, 100.0);
+    page.navigate(url);
+    page.wait();
+    assert!(asked.try_recv().is_err());
+    page.start_printing([300.0, 300.0]);
+    for _ in 0..5 {
+        page.poll();
+        assert!(page.printed().is_none());
+        let seen = "told + ' ' + matchMedia('print').matches + ' ' + (document.querySelector('p').offsetHeight < 50)";
+        assert_eq!(page.evaluate(seen).unwrap(), "0 false true");
+    }
+    // The first try found that this is needed.
+    asked.recv_timeout(Duration::from_secs(10)).unwrap();
+    release.send(()).unwrap();
+    let mut sheets = None;
+    page.run_until(Duration::from_secs(60), &mut |page| {
+        sheets = sheets.take().or_else(|| page.printed());
+        sheets.is_some()
+    });
+    assert!(sheets.is_some_and(|sheets| sheets.len() >= 4));
+    assert!(page.printed().is_none());
+    // Nothing more is needed, so this is done at once.
+    page.start_printing([300.0, 300.0]);
+    page.poll();
+    assert!(page.printed().is_some());
 }
 
 #[test]
