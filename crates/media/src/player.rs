@@ -1743,6 +1743,27 @@ mod tests {
     }
 
     #[test]
+    #[ignore]
+    fn frozen() {
+        let bytes = std::fs::read(std::env::var("FILE").unwrap()).unwrap();
+        let (tell, news) = channel();
+        let player = Player::new(false, Arc::new(move |new| _ = tell.send(new))).unwrap();
+        player.add_source(1);
+        for part in bytes.chunks(300_000) {
+            player.append(1, part.to_vec(), Append::default());
+            wait_for_done(&news);
+        }
+        player.set_complete(true);
+        println!("RESULT buffered {:?}", player.buffered());
+        std::thread::sleep(Duration::from_millis(1500));
+        player.play();
+        for _ in 0..8 {
+            for _ in 0..40 { std::thread::sleep(Duration::from_millis(10)); player.screen().picture(Instant::now()); }
+            println!("RESULT at {:.2}, {:?} next {:?}", player.position() as f64 / 1e9, player.screen().counts(), player.screen().next(Instant::now()).map(|n| n - Instant::now()));
+        }
+    }
+
+    #[test]
     fn broken_files_fail() {
         let (_player, news) = player(b"<!DOCTYPE html>");
         assert!(matches!(wait_for_failure(&news), Failure::Unsupported(_)));

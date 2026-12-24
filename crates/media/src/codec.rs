@@ -38,6 +38,8 @@ pub fn pictures(track: &Track) -> Result<Box<dyn Pictures>, Broken> {
         Codec::Vp9 => Ok(Box::new(Vp9 { look, ..Vp9::default() })),
         #[cfg(target_os = "macos")]
         Codec::H264 => Ok(Box::new(H264::new(&track.private)?)),
+        #[cfg(all(test, not(target_os = "macos")))]
+        Codec::H264 => Ok(Box::new(Fake)),
         _ => Err(Broken("no decoder knows these pictures")),
     }
 }
@@ -49,6 +51,8 @@ pub fn sounds(track: &Track) -> Result<Box<dyn Sounds>, Broken> {
         Codec::Vorbis => Ok(Box::new(Vorbis::new(&track.private)?)),
         #[cfg(target_os = "macos")]
         Codec::Aac => Ok(Box::new(Aac::new(&track.private)?)),
+        #[cfg(all(test, not(target_os = "macos")))]
+        Codec::Aac => Ok(Box::new(Fake)),
         _ => Err(Broken("no decoder knows this sound")),
     }
 }
@@ -574,3 +578,10 @@ mod tests {
         assert_eq!(vorbis_headers(&[2, 255]), None);
     }
 }
+
+#[cfg(all(test, not(target_os = "macos")))]
+struct Fake;
+#[cfg(all(test, not(target_os = "macos")))]
+impl Pictures for Fake { fn decode(&mut self, _: &[u8]) -> Result<Vec<Arc<Picture>>, Broken> { std::thread::sleep(std::time::Duration::from_millis(3)); Ok(vec![Picture { width: 16, height: 16, planes: [Plane { data: vec![50; 256], stride: 16 }, Plane { data: vec![128; 64], stride: 8 }, Plane { data: vec![128; 64], stride: 8 }], halved: [true; 2], ..Picture::default() }.into()]) } }
+#[cfg(all(test, not(target_os = "macos")))]
+impl Sounds for Fake { fn shape(&self) -> (u32, usize) { (44100, 2) } fn decode(&mut self, _: &[u8], out: &mut Vec<f32>) -> Result<(), Broken> { out.extend([0.0; 2048]); Ok(()) } }
