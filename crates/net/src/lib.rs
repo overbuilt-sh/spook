@@ -65,21 +65,15 @@ use std::borrow::Cow;
 use std::fmt;
 use std::io::Read;
 
-/// Many sites send their page for old browsers to all that do not mention
+// Many sites send their page for old browsers to all that do not mention
 /// `AppleWebKit` and `Safari`, as every browser but Firefox does. The versions
 /// are the ones that never change in others.
-#[cfg(target_os = "macos")]
-pub const USER_AGENT: &str = concat!(
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Spook/",
-    env!("CARGO_PKG_VERSION"),
-    " Safari/537.36"
-);
-#[cfg(not(target_os = "macos"))]
-pub const USER_AGENT: &str = concat!(
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Spook/",
-    env!("CARGO_PKG_VERSION"),
-    " Safari/537.36"
-);
+pub static USER_AGENT: std::sync::LazyLock<&'static str> = std::sync::LazyLock::new(|| {
+    std::env::var("SPOOK_UA").map_or(
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Spook/0.1.0 Safari/537.36",
+        |name| &*name.leak(),
+    )
+});
 
 /// The largest response body accepted.
 const MAX_BODY: u64 = 32 * 1024 * 1024;

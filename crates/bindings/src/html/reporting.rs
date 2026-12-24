@@ -136,7 +136,7 @@ pub fn send(cx: &mut Cx, subject: Subject<'_>, kind: &str, endpoint: Option<&str
             "[{{\"type\":{},\"age\":0,\"url\":{},\"user_agent\":{},\"body\":{}}}]",
             quote(kind),
             quote(&place(url)),
-            quote(spook_net::USER_AGENT),
+            quote(*spook_net::USER_AGENT),
             to_json(entries)
         );
         post(cx, target, client, referrer, "application/reports+json", body);
