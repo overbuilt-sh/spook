@@ -146,10 +146,18 @@ struct Margins {
 /// place them, so without this the work would double with each nested one.
 #[derive(Default)]
 pub struct Cache {
-    intrinsic: [Cell<Option<f32>>; 2],
+    intrinsic: [Cell<Option<Known>>; 2],
     margins: Cell<Option<(Situation, Margins)>>,
     pub measured: RefCell<Vec<(Space, Measured)>>,
     laid: RefCell<Vec<Kept>>,
+}
+
+/// The natural width of a box, along with the height of its content area if
+/// that made a difference.
+#[derive(Clone, Copy)]
+struct Known {
+    width: f32,
+    height: Option<Option<f32>>,
 }
 
 /// More are not worth their memory.
@@ -208,6 +216,12 @@ pub struct Layout<'a> {
     /// Whether to leave out what is above the text of the first line in the box
     /// that is laid out next, and below that of the last one.
     pub trims: Cell<[bool; 2]>,
+    /// While natural widths are measured: the height that percentages refer to,
+    /// if it is known, and whether anything asked for it.
+    pub basis: Cell<Option<f32>>,
+    pub relied: Cell<bool>,
+    /// Whether percentages look for a height beyond blocks without one.
+    pub quirks: bool,
 }
 
 /// Lays out one box's contents: fragments relative to its content box, plus
@@ -424,9 +438,7 @@ impl Layout<'_> {
             }
         };
         let mut bottom = MarginStrut::new(margin.bottom);
-        // Anonymous boxes are transparent to percentages.
-        let transparent = node.node.is_none() && style.display == Display::Block;
-        let height_basis = if transparent { containing_height } else { fixed_height };
+        let height_basis = if self.is_open(node) { containing_height } else { fixed_height };
         let columns = columns_of(node);
         let room = self.room.get();
         self.room.set(
@@ -693,6 +705,24 @@ impl Layout<'_> {
         available: f32,
         sizing: Sizing,
     ) -> f32 {
+        let (inner, _) = self.inner_height(node, basis, false);
+        self.content_width_in(node, basis, available, sizing, inner)
+    }
+
+    /// The same if the height of its content area is `inner`.
+    pub fn content_width_in(
+        &self,
+        node: &BoxNode,
+        basis: (f32, Option<f32>),
+        available: f32,
+        sizing: Sizing,
+        inner: Option<f32>,
+    ) -> f32 {
+        let height = if node.replaced.is_some() { basis.1 } else { inner };
+        self.within(height, false, || self.sized_width(node, basis, available, sizing))
+    }
+
+    fn sized_width(&self, node: &BoxNode, basis: (f32, Option<f32>), available: f32, sizing: Sizing) -> f32 {
         let style = &node.style;
         let inset = inset(style, basis.0);
         let is_filled = sizing == Sizing::Fill && style.width == Size::Auto;
@@ -707,7 +737,9 @@ impl Layout<'_> {
                 let sizing = if style.is_item || is_filled { sizing } else { Sizing::ShrinkToFit };
                 let edges = crate::block::inset(&inner.style, basis.0);
                 let horizontal = edges.left + edges.right;
-                return self.content_width(inner, basis, available - horizontal, sizing) + horizontal;
+                let height = self.basis.get();
+                return self.content_width_in(inner, basis, available - horizontal, sizing, height)
+                    + horizontal;
             }
         }
         if let BoxContent::Captioned(parts) = &node.content {
@@ -792,7 +824,7 @@ impl Layout<'_> {
         match &node.content {
             BoxContent::Blocks(blocks) if !isolated && inset.top == 0.0 => {
                 let available = (width - inset.left - inset.right).max(0.0);
-                let inner = self.content_width(node, (width, None), available, Sizing::Stretch);
+                let inner = self.content_width(node, (width, height), available, Sizing::Stretch);
                 let inner_height = content_size(&style.height, height, 0.0, style);
                 for block in blocks.iter().filter(|b| !b.style.position.leaves_flow()) {
                     if block.style.float != Float::None {
@@ -973,7 +1005,7 @@ impl Layout<'_> {
             _ => false,
         };
         let needed = match stretches {
-            true => self.intrinsic(block, Intrinsic::Min),
+            true => self.within_box(block, (width, height), || self.intrinsic(block, Intrinsic::Min)),
             false => self.content_width(block, (width, height), width, space.sizing),
         };
         // The floats further down only matter once the height is known. Trying
@@ -1075,9 +1107,14 @@ impl Layout<'_> {
     /// The natural width of a box's content.
     pub fn intrinsic(&self, node: &BoxNode, intrinsic: Intrinsic) -> f32 {
         let cached = &node.cache.intrinsic[intrinsic as usize];
-        if let Some(width) = cached.get() {
-            return width;
+        let height = self.basis.get();
+        if let Some(known) = cached.get()
+            && known.height.is_none_or(|own| own == height)
+        {
+            self.relied.set(self.relied.get() || known.height.is_some());
+            return known.width;
         }
+        let relied = self.relied.replace(false);
         let widest = |boxes: &[Rc<BoxNode>]| {
             boxes
                 .iter()
@@ -1087,6 +1124,7 @@ impl Layout<'_> {
         };
         let is_turned = node.across().is_some();
         let emptied = node.replaced.is_none() && !is_turned && node.style.containment(false).width;
+        let alone = |measure: &dyn Fn() -> f32| self.within(None, false, measure);
         let width = match (&node.content, node.replaced) {
             _ if emptied => node.style.contain_intrinsic[0].unwrap_or_else(|| match &node.content {
                 BoxContent::Grid(_) => self.grid_width(&[], &node.style, intrinsic),
@@ -1096,22 +1134,25 @@ impl Layout<'_> {
                 columns as f32 * self.shaper.unit(&node.style.font(), FontUnit::Zero)
             }
             (_, Some(natural)) => {
-                natural.used_width(&node.style, (None, None), &inset(&node.style, 0.0), None)
+                self.relied.set(asks_for_height(&node.style));
+                natural.used_width(&node.style, (None, height), &inset(&node.style, 0.0), None)
             }
             (BoxContent::Inlines(items), _) => self.intrinsic_inline(items, &node.style, intrinsic),
             (BoxContent::Blocks(blocks), _) => match intrinsic {
                 Intrinsic::Min => widest(blocks),
                 Intrinsic::Max => self.widest_with_floats(blocks),
             },
-            (BoxContent::Table(table), _) => self.table_intrinsic(table, intrinsic, node.style.is_item),
-            (BoxContent::Captioned(parts), _) => self.captioned_intrinsic(parts, intrinsic),
+            (BoxContent::Table(table), _) => {
+                alone(&|| self.table_intrinsic(table, intrinsic, node.style.is_item))
+            }
+            (BoxContent::Captioned(parts), _) => alone(&|| self.captioned_intrinsic(parts, intrinsic)),
             (BoxContent::Turned(inner, _), _) => match is_turned {
-                true => self.turned_width(node, inner),
+                true => alone(&|| self.turned_width(node, inner)),
                 false => self.turned_length(inner, intrinsic),
             },
             (BoxContent::Parts(_) | BoxContent::Foreign(_), _) => 0.0,
-            (BoxContent::Math(formula), _) => self.formula_width(node, formula, intrinsic),
-            (BoxContent::Grid(items), _) => self.grid_width(items, &node.style, intrinsic),
+            (BoxContent::Math(formula), _) => alone(&|| self.formula_width(node, formula, intrinsic)),
+            (BoxContent::Grid(items), _) => alone(&|| self.grid_width(items, &node.style, intrinsic)),
             (BoxContent::Flex(items), _) => {
                 let flex = &node.style.flex;
                 if flex.column || (intrinsic == Intrinsic::Min && flex.wrap != FlexWrap::NoWrap) {
@@ -1119,7 +1160,8 @@ impl Layout<'_> {
                 } else {
                     let items = || items.iter().filter(|item| !item.style.position.leaves_flow());
                     let gaps = flex.column_gap.resolve(0.0) * items().count().saturating_sub(1) as f32;
-                    items().map(|item| self.flex_contribution(item, intrinsic)).sum::<f32>() + gaps
+                    items().map(|item| self.flex_contribution(item, &node.style, intrinsic)).sum::<f32>()
+                        + gaps
                 }
             }
         };
@@ -1127,8 +1169,78 @@ impl Layout<'_> {
             Some(own) => self.columns_intrinsic(own, &node.style, width, intrinsic),
             None => width,
         };
-        cached.set(Some(width));
+        cached.set(Some(Known { width, height: self.relied.get().then_some(height) }));
+        self.relied.set(relied || self.relied.get());
         width
+    }
+
+    /// Measures something while percentages refer to `height`. `depends` is
+    /// whether that comes from the height that is known now.
+    pub fn within<T>(&self, height: Option<f32>, depends: bool, measure: impl FnOnce() -> T) -> T {
+        let (basis, relied) = (self.basis.replace(height), self.relied.replace(false));
+        let result = measure();
+        self.basis.set(basis);
+        self.relied.set(relied || depends && self.relied.get());
+        result
+    }
+
+    /// Measures a box that is in one of size `around`.
+    pub fn within_box<T>(
+        &self,
+        node: &BoxNode,
+        around: (f32, Option<f32>),
+        measure: impl FnOnce() -> T,
+    ) -> T {
+        let height =
+            if node.replaced.is_some() { around.1 } else { self.inner_height(node, around, false).0 };
+        self.within(height, false, measure)
+    }
+
+    /// Whether percentages in a box refer to the height around it, as they do in
+    /// anonymous ones.
+    fn is_open(&self, node: &BoxNode) -> bool {
+        let style = &node.style;
+        // <https://quirks.spec.whatwg.org/#the-percentage-height-calculation-quirk>
+        let is_skipped = self.quirks
+            && node.replaced.is_none()
+            && !style.is_item
+            && !style.position.leaves_flow()
+            && style.height == Size::Auto
+            && matches!(
+                style.display,
+                Display::Block | Display::ListItem | Display::FlowRoot | Display::InlineBlock
+            );
+        is_skipped || node.node.is_none() && style.display == Display::Block
+    }
+
+    /// The height of a box's content area if it is known before the content is
+    /// laid out, and whether that depends on what is around it. `fills` is
+    /// whether the box gets all of that if it has no height of its own.
+    pub fn inner_height(
+        &self,
+        node: &BoxNode,
+        (width, height): (f32, Option<f32>),
+        fills: bool,
+    ) -> (Option<f32>, bool) {
+        let style = &node.style;
+        if self.is_open(node) {
+            return (height, true);
+        }
+        let fills = fills && style.height == Size::Auto;
+        if style.height == Size::Auto && !fills {
+            return (None, false);
+        }
+        let inset = inset(style, width);
+        let specified = |size: &Size| match (size, height) {
+            (Size::Stretch, Some(height)) => Some(stretched(style, width, height, &inset)),
+            _ => content_size(size, height, inset.top + inset.bottom, style),
+        };
+        let own = if fills { specified(&Size::Stretch) } else { specified(&style.height) };
+        let own = own.map(|own| {
+            own.min(specified(&style.max_height).unwrap_or(f32::INFINITY))
+                .max(specified(&style.min_height).unwrap_or(0.0))
+        });
+        (own, fills || asks_for_height(style))
     }
 
     /// The natural width of blocks if no float has to move below another.
@@ -1153,6 +1265,21 @@ impl Layout<'_> {
 
     /// [`Self::intrinsic`] including margins, borders and padding.
     pub fn outer_intrinsic(&self, node: &BoxNode, intrinsic: Intrinsic) -> f32 {
+        self.contribution(node, intrinsic, false)
+    }
+
+    /// The same for one that may fill the height around it.
+    pub fn contribution(&self, node: &BoxNode, intrinsic: Intrinsic, fills: bool) -> f32 {
+        let around = self.basis.get();
+        let (inner, depends) = match node.replaced {
+            Some(_) => (around, true),
+            None => self.inner_height(node, (0.0, around), fills),
+        };
+        let depends = depends || asks_for_height(&node.style);
+        self.within(inner, depends, || self.contribution_in(node, intrinsic, around))
+    }
+
+    fn contribution_in(&self, node: &BoxNode, intrinsic: Intrinsic, around: Option<f32>) -> f32 {
         let style = &node.style;
         // Pictures do not keep a box from getting narrow if they follow its width:
         // https://drafts.csswg.org/css-sizing/#min-content-zero
@@ -1191,7 +1318,8 @@ impl Layout<'_> {
                 }
                 let inset = inset(style, 0.0);
                 let transferred =
-                    transferred(style, Proportion::new(style, None, &inset), (None, None), &inset);
+                    transferred(style, Proportion::new(style, None, &inset), (None, around), &inset);
+                self.relied.set(self.relied.get() || asks_for_height(style));
                 let grows = style.min_width == Size::Auto && !style.overflow_x.scrolls();
                 let least = if grows { self.intrinsic(node, Intrinsic::Min) } else { 0.0 };
                 transferred
@@ -1222,6 +1350,13 @@ impl Layout<'_> {
             .max(self.least_width(node));
         width + inset + margin.left + margin.right
     }
+}
+
+/// Whether the height of a box is about the one around it.
+fn asks_for_height(style: &ComputedStyle) -> bool {
+    [&style.height, &style.min_height, &style.max_height]
+        .iter()
+        .any(|size| **size == Size::Stretch || size.has_percentage())
 }
 
 fn is_in_flow(block: &BoxNode) -> bool {

@@ -52,7 +52,7 @@ pub fn layout_pages(input: &Input, size: &dyn Fn(PageFacts) -> [f32; 2]) -> Vec<
     };
     fill_window(&mut root, viewport);
     let writing = root.style.writing;
-    let layout = start(&root, [viewport.width, viewport.height], sources);
+    let layout = start(&root, [viewport.width, viewport.height], input);
     layout.cutting.set(true);
     layout.fills.set(MAX_FILLS);
     let seen = |size: [f32; 2]| turn_size(size, WritingMode::HorizontalTb, writing);

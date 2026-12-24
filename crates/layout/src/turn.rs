@@ -237,6 +237,13 @@ impl Layout<'_> {
             }
             size => content_size(size, Some(space.width), horizontal, style),
         };
+        let width = match space.exact_width {
+            Some(exact) => Some((exact - horizontal).max(0.0)),
+            None if self.fills(node, space.sizing) => across(&Size::Stretch),
+            None => across(&style.width),
+        };
+        // This is what percentages across the lines are of.
+        let length = |intrinsic| self.within(width, false, || self.turned_length(inner, intrinsic));
         // Lines are not longer than what fits on the screen.
         let screen = self.window[usize::from(inner.style.writing.is_vertical())].min(self.room.get());
         let room = space.height.unwrap_or(screen);
@@ -244,20 +251,15 @@ impl Layout<'_> {
         let room = (room - margin.top - margin.bottom - vertical).max(0.0).min(most.unwrap_or(f32::INFINITY));
         let basis = Some(space.height.unwrap_or(screen));
         let fitting = || {
-            let longest = self.turned_length(inner, Intrinsic::Max);
-            if longest <= room { longest } else { self.turned_length(inner, Intrinsic::Min).max(room) }
+            let longest = length(Intrinsic::Max);
+            if longest <= room { longest } else { length(Intrinsic::Min).max(room) }
         };
         let down = |size: &Size| match size {
-            Size::MinContent => Some(self.turned_length(inner, Intrinsic::Min)),
-            Size::MaxContent => Some(self.turned_length(inner, Intrinsic::Max)),
+            Size::MinContent => Some(length(Intrinsic::Min)),
+            Size::MaxContent => Some(length(Intrinsic::Max)),
             Size::FitContent => Some(fitting()),
             Size::Stretch => space.height.map(|_| room),
             size => content_size(size, basis, vertical, style),
-        };
-        let width = match space.exact_width {
-            Some(exact) => Some((exact - horizontal).max(0.0)),
-            None if self.fills(node, space.sizing) => across(&Size::Stretch),
-            None => across(&style.width),
         };
         let height = match space.exact_height {
             Some(exact) => (exact - vertical).max(0.0),
@@ -265,9 +267,7 @@ impl Layout<'_> {
                 let own = down(&style.height).filter(|_| !space.ignore_height);
                 let by_ratio = proportion.zip(width).filter(|_| own.is_none());
                 let least = match (&style.min_height, by_ratio) {
-                    (Size::Auto, Some(_)) if !style.overflow_y.scrolls() => {
-                        self.turned_length(inner, Intrinsic::Min)
-                    }
+                    (Size::Auto, Some(_)) if !style.overflow_y.scrolls() => length(Intrinsic::Min),
                     (size, _) => down(size).unwrap_or(0.0),
                 };
                 own.or(by_ratio.map(|(proportion, width)| proportion.down(width)))
