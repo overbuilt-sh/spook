@@ -55,7 +55,7 @@ pub struct Key {
 /// What is going on between events, and algorithms that must not nest.
 #[derive(Default)]
 pub struct Input {
-    pointer: Cell<Option<(f64, f64)>>,
+    pub(super) pointer: Cell<super::pointer_lock::Pointer>,
     buttons: Cell<u16>,
     pub capture: Capture,
     /// Whether the page wants no mouse events until the mouse is released, as
@@ -157,7 +157,7 @@ fn target_of(cx: &mut Cx, mouse: Mouse) -> Option<NodeId> {
 pub fn send(cx: &mut Cx, target: NodeId, kind: &str, mouse: Mouse, extra: &[(&'static str, Value)]) -> bool {
     let Some(window) = cx.world.window_for(target) else { return true };
     let [x, y] = place_of(cx, &window);
-    let before = cx.world.input.pointer.get().filter(|_| kind.ends_with("move"));
+    let before = cx.world.input.pointer.get().position().filter(|_| kind.ends_with("move"));
     let moved = before.map_or([0.0; 2], |before| [mouse.x - before.0, mouse.y - before.1]);
     let mouse = Mouse { x: mouse.x - x, y: mouse.y - y, ..mouse };
     cx.in_realm(window.realm, |cx| send_here(cx, target, kind, mouse, moved, extra))
@@ -266,12 +266,38 @@ fn hover(cx: &mut Cx, mouse: Mouse, new: Option<NodeId>) {
     }
 }
 
+pub fn relative_motion(vm: &mut Vm, world: &Rc<World>, delta: (f64, f64), modifiers: Modifiers) {
+    let pointer = world.input.pointer.get();
+    let Some(target) = pointer.target() else { return };
+    let (x, y) = pointer.position().unwrap_or_default();
+    let mouse = Mouse { x, y, modifiers, ..Mouse::default() };
+    let moved = [delta.0, delta.1];
+    world.task(vm, |cx| {
+        send_here(cx, target, "pointermove", mouse, moved, &[("button", (-1.0).into())]);
+        if world.input.pointer.get().target() == Some(target) && !world.input.is_handled.get() {
+            send_here(cx, target, "mousemove", mouse, moved, &[]);
+        }
+    });
+}
+
+fn button_target(cx: &mut Cx, mouse: Mouse) -> (Option<NodeId>, Mouse) {
+    let pointer = cx.world.input.pointer.get();
+    if let Some(target) = pointer.target() {
+        let (x, y) = pointer.position().unwrap_or_default();
+        return (Some(target), Mouse { x, y, ..mouse });
+    }
+    (target_of(cx, mouse), mouse)
+}
+
 pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) {
+    if world.input.pointer.get().target().is_some() {
+        return;
+    }
     world.task(vm, |cx| {
         let target = target_of(cx, mouse);
         hover(cx, mouse, target);
         if let Some(target) = target
-            && cx.world.input.pointer.get() != Some((mouse.x, mouse.y))
+            && cx.world.input.pointer.get().position() != Some((mouse.x, mouse.y))
         {
             let none = [("button", (-1.0).into())];
             send(cx, target, "pointermove", mouse, &none);
@@ -279,7 +305,7 @@ pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) {
                 send(cx, target, "mousemove", mouse, &[]);
             }
         }
-        cx.world.input.pointer.set(Some((mouse.x, mouse.y)));
+        cx.world.input.pointer.get().update(&cx.world, mouse);
     });
 }
 
@@ -288,7 +314,10 @@ pub fn mouse_left(vm: &mut Vm, world: &Rc<World>) {
     if world.input.is_pressed() {
         return;
     }
-    let (x, y) = world.input.pointer.take().unwrap_or_default();
+    if !world.input.pointer.get().free() {
+        return;
+    }
+    let (x, y) = world.input.pointer.take().position().unwrap_or_default();
     world.task(vm, |cx| hover(cx, Mouse { x, y, ..Mouse::default() }, None));
 }
 
@@ -300,9 +329,11 @@ fn button_bit(button: u8) -> u16 {
 pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Option<u32>) -> bool {
     world.task(vm, |cx| {
         let input = &cx.world.clone().input;
-        let target = target_of(cx, mouse);
-        hover(cx, mouse, target);
-        input.pointer.set(Some((mouse.x, mouse.y)));
+        let (target, mouse) = button_target(cx, mouse);
+        if input.pointer.get().target().is_none() {
+            hover(cx, mouse, target);
+        }
+        input.pointer.get().update(&cx.world, mouse);
         let others = input.buttons.get() & !button_bit(mouse.button);
         input.buttons.set(others | button_bit(mouse.button));
         if others == 0 {
@@ -635,7 +666,7 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
         let input = &cx.world.clone().input;
         let captured = capture::settle(cx, mouse);
         let under = cx.world.embedder.target_at(mouse.x, mouse.y);
-        let target = target_of(cx, mouse);
+        let (target, mouse) = button_target(cx, mouse);
         input.buttons.set(input.buttons.get() & !button_bit(mouse.button));
         if mouse.button == 0 {
             input.selecting.set(None);

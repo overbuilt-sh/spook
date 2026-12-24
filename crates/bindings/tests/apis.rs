@@ -30,6 +30,23 @@ fn fullscreen_requires_input_and_escape_always_exits() {
 }
 
 #[test]
+fn pointer_lock_waits_for_the_browser_and_keeps_coordinates_fixed() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    let world = page.world.clone();
+    assert_eq!(
+        page.run("document.body.requestPointerLock().catch(e => console.log(e.name))"),
+        "NotAllowedError"
+    );
+    page.run("onkeydown = () => document.body.requestPointerLock(); let moves = []; document.body.onmousemove = e => moves.push(e.clientX, e.movementX)");
+    input::key_pressed(&mut page.vm, &world, &Key { key: "a".into(), ..Key::default() });
+    assert_eq!(page.eval("document.pointerLockElement"), "null");
+    spook_bindings::pointer_lock::answer(&mut page.vm, &world, true);
+    input::relative_motion(&mut page.vm, &world, (7.0, 0.0), Default::default());
+    assert_eq!(page.eval("moves"), "0,7");
+    assert_eq!(page.eval("(document.exitPointerLock(), document.pointerLockElement)"), "null");
+}
+
+#[test]
 fn addresses_and_queries() {
     check(&[
         ("new URL('../x?a=1#h', location).href", "https://example.org/x?a=1#h"),
