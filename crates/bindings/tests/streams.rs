@@ -112,6 +112,21 @@ fn texts_are_coded_in_pieces() {
 }
 
 #[test]
+fn bytes_are_compressed() {
+    check(&[
+        (
+            "Promise.all(['deflate', 'deflate-raw', 'gzip', 'brotli'].map(f => new Response(new Blob(['ab'.repeat(50000)]).stream().pipeThrough(new CompressionStream(f)).pipeThrough(new DecompressionStream(f))).text().then(t => t === 'ab'.repeat(50000))))",
+            "true,true,true,true",
+        ),
+        (
+            "all(bytes([1, 2, 3]).pipeThrough(new DecompressionStream('gzip'))).catch(e => e.name)",
+            "TypeError",
+        ),
+        ("(() => { try { new CompressionStream('zip') } catch (e) { return e.name } })()", "TypeError"),
+    ]);
+}
+
+#[test]
 fn bodies_are_streams() {
     check(&[
         ("new Response().body", "null"),

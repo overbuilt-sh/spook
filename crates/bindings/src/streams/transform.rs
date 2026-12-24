@@ -1,6 +1,7 @@
 //! <https://streams.spec.whatwg.org/#ts-class> and
 //! <https://streams.spec.whatwg.org/#ts-default-controller-class>
 
+use super::compression::{self, Compress};
 use super::controller::{self, Controller as ReadableController};
 use super::readable::{self, Readable};
 use super::source::Source;
@@ -50,6 +51,7 @@ pub enum Transformer {
     },
     Encode(Rc<Encode>),
     Decode(Rc<Decode>),
+    Compress(Rc<Compress>),
 }
 
 impl Transformer {
@@ -215,6 +217,7 @@ fn perform(cx: &mut Cx, stream: Value, chunk: Value) -> Value {
             let result = text::decode(cx, stream, &state, chunk);
             promise_of(cx, result)
         }
+        Transformer::Compress(state) => compression::write(cx, stream, &state, chunk),
         Transformer::None => resolved(cx, Value::Undefined),
     };
     react(cx, result, &[stream], |cx, values, result| match result {
@@ -253,6 +256,10 @@ pub fn close(cx: &mut Cx, stream: Value) -> Value {
         }
         Transformer::Decode(state) => {
             let result = text::flush_decoder(cx, stream, state);
+            promise_of(cx, result)
+        }
+        Transformer::Compress(state) => {
+            let result = compression::flush(cx, stream, state);
             promise_of(cx, result)
         }
         Transformer::None => resolved(cx, Value::Undefined),

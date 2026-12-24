@@ -4,7 +4,7 @@
 use super::transform::{self, Transformer, create, sides};
 use crate::html::encoding::{TextDecoder, new_bytes};
 use crate::webidl::Member::Get;
-use crate::webidl::{Cx, Interface, State, interface};
+use crate::webidl::{Cx, Interface, Member, State, interface};
 use spook_js::{JsResult, Tracer, Value};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -82,17 +82,20 @@ fn decoder(cx: &mut Cx) -> JsResult<Rc<Decode>> {
     }
 }
 
+/// Makes the object that is being constructed one with both sides of this.
+pub fn around(cx: &mut Cx, transformer: Transformer) -> JsResult {
+    let transform = create(cx, transformer)?;
+    cx.construct(Text { transform, decoder: None })
+}
+
+/// <https://streams.spec.whatwg.org/#generictransformstream>
+pub const SIDES: &[Member] = &[Get("readable", readable), Get("writable", writable)];
+
 pub const TEXT_ENCODER_STREAM: Interface = interface("TextEncoderStream")
     .everywhere()
-    .constructor(0, |cx| {
-        let transform = create(cx, Transformer::Encode(Rc::default()))?;
-        cx.construct(Text { transform, decoder: None })
-    })
-    .members(&[
-        Get("encoding", |cx| cx.new_string("utf-8")),
-        Get("readable", readable),
-        Get("writable", writable),
-    ]);
+    .constructor(0, |cx| around(cx, Transformer::Encode(Rc::default())))
+    .members(&[Get("encoding", |cx| cx.new_string("utf-8"))])
+    .mixins(&[SIDES]);
 
 pub const TEXT_DECODER_STREAM: Interface = interface("TextDecoderStream")
     .everywhere()

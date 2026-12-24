@@ -388,6 +388,8 @@ const MAIN: &[&Interface] = &[
     &streams::strategy::COUNT,
     &streams::text::TEXT_ENCODER_STREAM,
     &streams::text::TEXT_DECODER_STREAM,
+    &streams::compression::COMPRESSION_STREAM,
+    &streams::compression::DECOMPRESSION_STREAM,
     &performance::PERFORMANCE,
     &performance::PERFORMANCE_NAVIGATION,
     &performance::entries::ENTRY,

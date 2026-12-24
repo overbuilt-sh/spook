@@ -8,6 +8,7 @@
 pub mod byob;
 pub mod bytes;
 pub mod collect;
+pub mod compression;
 pub mod controller;
 mod iterable;
 pub mod iterator;

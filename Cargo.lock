@@ -3415,6 +3415,9 @@ dependencies = [
 name = "spook-bindings"
 version = "0.1.0"
 dependencies = [
+ "brotli",
+ "brotli-decompressor",
+ "flate2",
  "getrandom 0.4.4",
  "indexmap",
  "rustix 1.1.7",
