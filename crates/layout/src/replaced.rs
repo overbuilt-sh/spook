@@ -2,7 +2,7 @@
 //! <https://drafts.csswg.org/css2/visudet.html#inline-replaced-width>
 
 use crate::block::content_size;
-use spook_css::{AspectRatio, ComputedStyle, Edges, Size};
+use spook_css::{ComputedStyle, Edges, Size};
 use spook_dom::Element;
 
 /// What a picture says about its own size.
@@ -74,7 +74,7 @@ pub struct Proportion {
 
 impl Proportion {
     pub fn new(style: &ComputedStyle, natural: Option<&Natural>, inset: &Edges<f32>) -> Option<Self> {
-        let AspectRatio { auto, ratio } = style.aspect_ratio;
+        let auto = style.aspect_ratio.is_auto();
         let own = natural.and_then(|natural| natural.ratio).filter(|_| auto);
         if own.is_none() && (style.display.is_table() || style.display.is_table_part()) {
             return None;
@@ -83,7 +83,7 @@ impl Proportion {
             true => [inset.left + inset.right, inset.top + inset.bottom],
             false => [0.0; 2],
         };
-        Some(Self { ratio: own.or(ratio)?, around })
+        Some(Self { ratio: own.or(style.aspect_ratio.value())?, around })
     }
 
     /// The width of the content that goes with a height.

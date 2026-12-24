@@ -797,3 +797,24 @@ fn zoom() {
     is(b, "border-top-width", "3px");
     is(c, "transform", "matrix(1, 0, 0, 1, 5, 0)");
 }
+
+#[test]
+fn aspect_ratio_is_written_as_given() {
+    for (css, expected) in [
+        ("auto", "auto"),
+        ("1.5", "1.5 / 1"),
+        ("16 / 9", "16 / 9"),
+        ("16/ 9", "16 / 9"),
+        ("0 / 9", "0 / 9"),
+        ("16 / 0", "16 / 0"),
+        ("auto 16", "auto 16 / 1"),
+    ] {
+        let style = style_of(&format!("#t{{aspect-ratio:{css}}}"), "<div id=t>");
+        assert_eq!(style.value_text("aspect-ratio").as_deref(), Some(expected), "{css}");
+    }
+    // A degenerate ratio says nothing about the box.
+    let style = style_of("#t{aspect-ratio:0 / 9}", "<div id=t>");
+    assert_eq!(style.value_text("aspect-ratio").as_deref(), Some("0 / 9"));
+    assert_eq!(style.aspect_ratio.value(), None);
+    assert!(style.aspect_ratio.is_auto());
+}

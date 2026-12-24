@@ -34,9 +34,9 @@ use crate::values::svg::{self, SvgProperty, SvgValue};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, WordBreak};
 use crate::values::writing::{Combine, Orientation};
 use crate::values::{
-    BorderStyle, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage,
-    LineHeight, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, WritingMode, longhands,
-    parse_property, placed,
+    AspectRatio, BorderStyle, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle,
+    LengthPercentage, LineHeight, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, WritingMode,
+    longhands, parse_property, placed,
 };
 use std::fmt::Write;
 
@@ -232,6 +232,11 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
                 return Some(format!("path({})", quoted(data)));
             }
         }
+        "aspect-ratio" => {
+            if let Some(Declaration { value: Value::AspectRatio(ratio), .. }) = declarations.first() {
+                return Some(aspect_ratio_text(*ratio));
+            }
+        }
         _ => {}
     }
     if own.starts_with("animation") || own.starts_with("transition") {
@@ -399,6 +404,16 @@ pub(crate) fn write_tokens(tokens: &[Token]) -> String {
         }
     }
     out.trim().to_owned()
+}
+
+/// An aspect ratio as scripts see it: `auto 16 / 9`, with the numbers as written.
+fn aspect_ratio_text(ratio: AspectRatio) -> String {
+    let (auto, ratio) = (ratio.auto, ratio.ratio);
+    match (auto, ratio) {
+        (_, None) => "auto".to_owned(),
+        (true, Some(ratio)) => format!("auto {} / {}", number(ratio.width), number(ratio.height)),
+        (false, Some(ratio)) => format!("{} / {}", number(ratio.width), number(ratio.height)),
+    }
 }
 
 /// At most six digits after the point, and no more than needed.
@@ -914,11 +929,7 @@ impl ComputedStyle {
             "max-width" => limit(&self.max_width, "none"),
             "max-height" => limit(&self.max_height, "none"),
             "box-sizing" => on(self.border_box, "border-box", "content-box"),
-            "aspect-ratio" => match (self.aspect_ratio.auto, self.aspect_ratio.ratio) {
-                (_, None) => word("auto"),
-                (true, Some(ratio)) => format!("auto {} / 1", number(ratio)),
-                (false, Some(ratio)) => format!("{} / 1", number(ratio)),
-            },
+            "aspect-ratio" => aspect_ratio_text(self.aspect_ratio),
             "position" => word(match self.position {
                 Position::Static => "static",
                 Position::Relative => "relative",
@@ -1185,6 +1196,38 @@ mod tests {
         assert_eq!(value_text("width", "red"), None);
         assert_eq!(value_text("font-family", "Own Font, serif").as_deref(), Some("Own Font, serif"));
         assert!(is_property("margin-top") && !is_property("margin-middle"));
+    }
+
+    #[test]
+    fn aspect_ratios_keep_their_numbers() {
+        for (input, expected) in [
+            ("auto", "auto"),
+            ("1", "1 / 1"),
+            ("16 / 9", "16 / 9"),
+            ("16.3 / 9.5", "16.3 / 9.5"),
+            ("16/ 9", "16 / 9"),
+            ("0 / 9", "0 / 9"),
+            ("16 / 0", "16 / 0"),
+            ("0 / 0", "0 / 0"),
+            ("0", "0 / 1"),
+            ("auto 16", "auto 16 / 1"),
+            ("16 auto", "auto 16 / 1"),
+        ] {
+            assert_eq!(value_text("aspect-ratio", input).as_deref(), Some(expected), "{input}");
+        }
+        for bad in [
+            "auto / 5",
+            "16 9",
+            "16px / 9px",
+            "16 / -9",
+            "auto 1 / 1 auto",
+            "16 /",
+            "auto 16 /",
+            "16 / auto",
+            "-3",
+        ] {
+            assert_eq!(value_text("aspect-ratio", bad), None, "{bad}");
+        }
     }
 
     #[test]
