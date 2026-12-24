@@ -161,7 +161,7 @@ impl View {
         }
         // What scrolls in there has to know where it is.
         let turns = styles.iter().any(|style| style.transform != first.transform);
-        if turns && holds_movers(&document, movers, target.0) {
+        if turns && (holds_movers(&document, movers, target.0) || movers.holds_anchors(&document, target.0)) {
             return None;
         }
         let track = |group: &Group| {

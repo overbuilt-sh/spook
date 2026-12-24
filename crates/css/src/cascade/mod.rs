@@ -1,5 +1,6 @@
 //! <https://drafts.csswg.org/css-cascade/>
 
+mod anchored;
 mod computed;
 mod containers;
 mod counters;
@@ -15,13 +16,15 @@ mod pages;
 mod presentation;
 mod rollback;
 mod styles;
+mod tactics;
 mod zoom;
 
+pub use anchored::AnchorUse;
 pub use computed::{ComputedStyle, Edges, FontRequest, FontUnits, Outline, Parts, TableStyle};
 pub use counters::CounterStyles;
 pub(crate) use custom::Substitutions;
 pub use effects::{Effect, Effects, Keyframe};
-pub use engine::{Needs, Owned, PARTS, StyleEngine, Viewport};
+pub use engine::{Needs, Owned, PARTS, StyleEngine, Viewport, tree_at};
 pub use functions::{has_references, is_valid};
 pub(crate) use functions::{waits, with_counts};
 pub use mix::Mixed;

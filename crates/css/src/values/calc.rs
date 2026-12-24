@@ -4,6 +4,7 @@
 //! in it is known, which for percentages is during layout.
 
 use super::Length;
+use super::anchor::AnchorFunction;
 use crate::syntax::{Cursor, Token};
 
 /// How deeply math functions and parentheses may nest.
@@ -47,7 +48,10 @@ impl Calc {
     pub fn map(&self, leaf: &impl Fn(&Length) -> Length) -> Self {
         let all = |list: &[Self]| list.iter().map(|c| c.map(leaf)).collect();
         match self {
-            Self::Length(length) => Self::Length(leaf(length)),
+            Self::Length(length) => match leaf(length) {
+                Length::Calc(inner) => (*inner).clone(),
+                length => Self::Length(length),
+            },
             Self::Sum(list) => Self::Sum(all(list)),
             Self::Min(list) => Self::Min(all(list)),
             Self::Max(list) => Self::Max(all(list)),
@@ -61,12 +65,22 @@ impl Calc {
     pub fn zoomed(&self, by: f32) -> Self {
         self.map(&|leaf| match leaf {
             Length::Px(px) => Length::Px(px * by),
+            Length::Anchor(function) => Length::Anchor(function.zoomed(by).into()),
             other => other.clone(),
         })
     }
 
     pub fn has_percentage(&self) -> bool {
-        !self.all(&|length| !matches!(length, Length::Percent(_)))
+        !self.all(&|length| !matches!(length, Length::Percent(_) | Length::Anchor(_)))
+    }
+
+    pub fn has_anchor(&self) -> bool {
+        !self.all(&|length| !matches!(length, Length::Anchor(_)))
+    }
+
+    /// Whether it has percentages and nothing else.
+    pub fn is_percentage(&self) -> bool {
+        self.all(&|length| matches!(length, Length::Percent(_)))
     }
 
     /// Whether something is true for every leaf.
@@ -279,6 +293,10 @@ fn parse(cursor: &mut Cursor) -> Option<Term> {
 fn function(name: &str, mut body: Cursor, depth: usize) -> Option<Term> {
     if depth > MAX_DEPTH {
         return None;
+    }
+    if matches!(name, "anchor" | "anchor-size") {
+        let function = AnchorFunction::parse(name, body)?;
+        return Some(Term::Length(Calc::Length(Length::Anchor(function.into()))));
     }
     let mut how = Rounding::Nearest;
     if name == "round" {

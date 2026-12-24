@@ -81,6 +81,7 @@ pub fn inner_style(style: &Rc<ComputedStyle>) -> Rc<ComputedStyle> {
     inner.border_width = Edges::all(0.0);
     inner.inset = Edges::all(Size::Auto);
     inner.position = Position::Static;
+    inner.is_on_top = false;
     inner.float = Float::None;
     for size in [&mut inner.width, &mut inner.height, &mut inner.min_width, &mut inner.min_height] {
         *size = Size::Auto;

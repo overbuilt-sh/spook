@@ -1136,6 +1136,7 @@ impl World {
                 self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::html::loads::look_around);
             }
         }
+        self.embedder.settle_places();
         if self.watchers.has_observers() {
             self.task(vm, crate::cssom::observers::run);
         }
