@@ -401,12 +401,14 @@ impl Pages {
             first.set_mixer(speakers);
             first.set_awaited(awaited.clone());
             // This only fails if the window gave up.
+            let is_urgent = Arc::<AtomicBool>::default();
             let drawn = painter::start(
                 first.rasterizer().on_threads(painter::threads()).for_frames(),
                 own.clone(),
                 outbox.clone(),
                 wake.clone(),
                 awaited.clone(),
+                is_urgent.clone(),
             );
             let jobs = match drawn {
                 Ok(jobs) => jobs,
@@ -429,6 +431,7 @@ impl Pages {
                 wake,
                 has_news: false,
                 is_awaited: awaited,
+                is_urgent,
                 asked: None,
                 answer: None,
                 zooms: Default::default(),
@@ -536,6 +539,9 @@ struct Host {
     has_news: bool,
     /// Whether the user did something that is not followed yet.
     is_awaited: Arc<AtomicBool>,
+    /// Tells the painter that there is something more important than what it
+    /// draws.
+    is_urgent: Arc<AtomicBool>,
     /// The first thing that the user did that does not show yet.
     asked: Option<Asked>,
     /// Until when scripts wait for something that the user did to show.
@@ -1374,7 +1380,8 @@ impl Host {
             if pane.area.scale <= 0.0 {
                 continue;
             }
-            if pane.is_full {
+            // What the user did replaces what waits.
+            if pane.is_full && !is_answer {
                 is_done &= !needs_drawing;
                 continue;
             }
@@ -1406,7 +1413,7 @@ impl Host {
             let scene = self.with(tab, |Tab { page, zoom, .. }| {
                 let scale = area.scale * *zoom;
                 let scene = page.scene(scale);
-                Shot { tab, area, scale, zoom: *zoom, scene, ahead: page.ahead(), turned, asked }
+                Shot { tab, area, scale, zoom: *zoom, scene, ahead: page.ahead(), turned, asked, is_answer }
             });
             let Some(pane) = self.panes.get_mut(&id) else { continue };
             pane.frames.drawn(start);
@@ -1415,6 +1422,9 @@ impl Host {
                 pane.look = pane.look.or_else(|| pane.mouse.map(|_| Instant::now() + LOOK));
                 // This only fails along with the whole browser.
                 let _ = self.jobs.send(Job::Show(id, shot.into()));
+                if is_answer {
+                    self.is_urgent.store(true, Ordering::Relaxed);
+                }
             }
         }
         is_done
