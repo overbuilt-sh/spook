@@ -108,7 +108,7 @@ pub struct Clip {
 }
 
 /// The fragments in another one. Copies share them until one is changed.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Fragments {
     list: Rc<Vec<Fragment>>,
     /// Whether there are placeholders anywhere inside.
@@ -118,6 +118,15 @@ pub struct Fragments {
     pub is_simple: bool,
     /// The left, upper, right and lower edges of all inside, if that is simple.
     pub reach: [f32; 4],
+}
+
+/// Edges around nothing.
+const NOTHING: [f32; 4] = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+
+impl Default for Fragments {
+    fn default() -> Self {
+        Self { list: Rc::default(), is_open: false, is_simple: true, reach: NOTHING }
+    }
 }
 
 impl Fragments {
@@ -133,7 +142,6 @@ impl Fragments {
     }
 
     fn sum_up(&mut self) {
-        const NOTHING: [f32; 4] = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
         (self.is_open, self.is_simple, self.reach) = (false, true, NOTHING);
         for child in &*self.list {
             let (rect, inside) = (child.rect, &child.children);

@@ -818,7 +818,7 @@ impl Layout<'_> {
             trims[0].then(|| blocks.iter().position(|block| is_in_flow(block))).flatten(),
             trims[1].then(|| blocks.iter().rposition(|block| is_in_flow(block))).flatten(),
         ];
-        let mut contents = Contents::default();
+        let mut contents = Contents { fragments: Vec::with_capacity(blocks.len()), ..Contents::default() };
         let mut y = 0.0;
         let mut pending = MarginStrut::default();
         // Whether nothing so far separates `pending` from the parent's top.

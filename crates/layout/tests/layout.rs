@@ -1199,3 +1199,14 @@ fn floats_move_to_another_column_alone() {
         "<div id=m><p></p><b></b><div id=t style='display:flow-root;width:200px;height:9px'></div></div>";
     assert_eq!(boxes(&css, html, "t")[0][1], 50.0);
 }
+
+/// Nobody has to look at every box to know how far plain text reaches.
+#[test]
+fn plain_content_is_simple() {
+    let (_, tree) = run("", "<p>one <b>two</b></p><p>three<p><p></p>");
+    let root = tree.root.unwrap();
+    assert!(root.children.is_simple);
+    assert_eq!(root.children.reach[3], 40.0);
+    let (_, tree) = run("", "<p>one <i style='display: inline-block; transform: scale(2)'>two</i></p>");
+    assert!(!tree.root.unwrap().children.is_simple);
+}
