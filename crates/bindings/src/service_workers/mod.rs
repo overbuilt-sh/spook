@@ -645,7 +645,7 @@ impl ServiceWorkers {
     /// What all workers wait for.
     pub fn rest(&self) -> Rest {
         let inside = self.inside();
-        if !inside.tickets.is_empty() || inside.life.has_jobs() || self.cookies.has_news() {
+        if !inside.tickets.is_empty() || inside.life.has_jobs() || self.cookies.is_busy() {
             return Rest::Never;
         }
         let updates = inside.updating.values().map(|due| Rest::Until(*due));

@@ -277,17 +277,29 @@ fn workers_hear_of_cookies_but_not_of_secret_ones() {
     ] {
         assert!(cookies.set(&url, cookie, &server), "{cookie}");
     }
-    // The page does not know that the worker is about to hear of them.
-    let mut log = run(&mut page, "console.log((await globalThis.heard).data)");
-    for _ in 0..500 {
-        if !log.is_empty() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        page.settle();
-        log = page.log();
-    }
+    let log = run(&mut page, "console.log((await globalThis.heard).data)");
     assert_eq!(log, "shown=1 last=1 -lastundefined");
+}
+
+#[test]
+fn pages_do_not_rest_before_workers_heard_of_cookies() {
+    let worker = "oncookiechange = async e => {
+            for (const client of await clients.matchAll({ includeUncontrolled: true }))
+                client.postMessage(e.changed[0].value);
+        }";
+    let mut page = page(&[("sw.js", worker)]);
+    run(
+        &mut page,
+        "const own = await sw.register('sw.js'); await until(own.installing, 'activated');
+         await own.cookies.subscribe([{}]); sw.onmessage = e => console.log(e.data);",
+    );
+    let url = Url::parse("https://example.org/dir/").unwrap();
+    let (cookies, server) = (page.host.resources.2.cookies.clone(), Access::user(&url));
+    for value in 0..300 {
+        assert!(cookies.set(&url, &format!("a={value}"), &server));
+        page.settle();
+        assert_eq!(page.log().lines().last(), Some(value.to_string().as_str()));
+    }
 }
 
 #[test]
