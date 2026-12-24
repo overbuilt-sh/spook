@@ -182,3 +182,68 @@ fn sound_is_heard_when_its_picture_shows() {
     assert!(mixer.is_silent());
     assert_eq!(run(&mut page, "return document.querySelector('video').paused"), "false");
 }
+
+/// Gives the film of a page its data piece by piece.
+const PIECES: &str = "const film = document.querySelector('video'), source = new MediaSource, log = [];
+    const next = (target, name) => new Promise(done => target.addEventListener(name, done, { once: true }));
+    const bytes = await (await fetch('vp9.webm')).arrayBuffer();
+    film.src = URL.createObjectURL(source);
+    await next(source, 'sourceopen');
+    const buffer = source.addSourceBuffer('video/webm; codecs=\"vp9, opus\"');
+    const add = async data => { buffer.appendBuffer(data); await next(buffer, 'updateend'); };";
+
+#[test]
+fn scripts_can_give_films_piece_by_piece() {
+    let mut page = load(serve("<video></video>"), None);
+    let script = format!(
+        "{PIECES}
+        for (const name of ['updatestart', 'update', 'updateend'])
+            buffer.addEventListener(name, () => log.push(name));
+        log.push(source.readyState, source.duration, film.readyState);
+        // Pieces end anywhere.
+        const half = bytes.byteLength >> 1;
+        buffer.appendBuffer(bytes.slice(0, half)); log.push(buffer.updating);
+        try {{ buffer.appendBuffer(bytes) }} catch (error) {{ log.push(error.name) }}
+        await next(buffer, 'updateend');
+        log.push(source.activeSourceBuffers.length, source.duration.toFixed(1));
+        await add(new Uint8Array(bytes, half));
+        log.push(buffer.buffered.length, buffer.buffered.end(0).toFixed(1));
+        source.endOfStream(); log.push(source.readyState, film.buffered.end(0) === film.duration);
+        film.playbackRate = 4;
+        await film.play(); await next(film, 'ended');
+        log.push(film.currentTime === film.duration);
+        film.removeAttribute('src'); film.load(); log.push(source.readyState, source.sourceBuffers.length);
+        return log.join()"
+    );
+    assert_eq!(
+        run(&mut page, &script),
+        "open,NaN,0,true,InvalidStateError,updatestart,update,updateend,1,2.0,updatestart,update,updateend,\
+         1,2.0,ended,true,true,closed,0"
+    );
+}
+
+#[test]
+fn scripts_say_where_pieces_go() {
+    let mut page = load(serve("<video></video>"), None);
+    let script = format!(
+        "{PIECES}
+        const show = () => log.push([...Array(buffer.buffered.length).keys()].map(index =>
+            buffer.buffered.start(index).toFixed(1) + '-' + buffer.buffered.end(index).toFixed(1)).join('+'));
+        buffer.timestampOffset = 4; await add(bytes); show();
+        log.push(source.duration.toFixed(1));
+        buffer.timestampOffset = 0; await add(bytes); show();
+        film.currentTime = 5.1; await next(film, 'seeked');
+        const canvas = new OffscreenCanvas(10, 10).getContext('2d');
+        canvas.drawImage(film, 0, 0);
+        log.push(canvas.getImageData(5, 5, 1, 1).data[1] > 250);
+        // It waits where nothing is.
+        film.currentTime = 3; await next(film, 'waiting').catch(() => 0, film.play().catch(() => 0));
+        log.push(film.seeking, film.readyState);
+        buffer.remove(0, 10); await next(buffer, 'updateend'); show();
+        buffer.appendBuffer(new TextEncoder().encode('This is something else.'));
+        await next(film, 'error');
+        log.push(film.error.code, source.readyState);
+        return log.join()"
+    );
+    assert_eq!(run(&mut page, &script), "4.0-6.0,6.0,0.0-2.0+4.0-6.0,true,true,1,,3,ended");
+}

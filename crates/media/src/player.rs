@@ -5,9 +5,9 @@ use crate::buffer::{Buffer, Range};
 use crate::clock::{Clock, RATE, Sound};
 use crate::codec::{Pictures, Sounds, pictures, sounds};
 use crate::resample::{Moment, Resampler, to_two};
-use crate::webm::{Event, Reader};
+use crate::webm::{Event, Reader, Start};
 use crate::{Broken, Coded, Look, Nanos, Picture, SECOND, Track, Use, lock};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::Builder;
@@ -21,6 +21,12 @@ const SOUND: Duration = Duration::from_millis(200);
 const REFILL: Duration = Duration::from_millis(50);
 /// How much has to be there to say that it will play to the end.
 const ENOUGH: Nanos = 3 * SECOND;
+/// The same for what scripts add piece by piece, which often is not more.
+const ENOUGH_PIECES: Nanos = SECOND;
+/// How many bytes of pictures and of sound scripts can add before the first of
+/// them go. Players are made for these numbers of Chromium.
+const MAX_PICTURES: usize = 150 << 20;
+const MAX_SOUND: usize = 12 << 20;
 /// Sound that is off by less stays where it is.
 const TOLERANCE: Nanos = SECOND / 20;
 /// How long pictures that come too late are left out before one is shown.
@@ -76,8 +82,8 @@ pub enum News {
     /// How long it is, or `None` if nobody knows.
     Duration(Option<Nanos>),
     Ready(Ready),
-    /// All of what was given for a source is read.
-    Read(usize, Result<(), Broken>),
+    /// What a source was asked for is done.
+    Done(Done),
     /// There is something else to show, or it began or stopped to play.
     Picture,
     Seeked,
@@ -90,10 +96,55 @@ pub enum News {
 /// Told on any thread. It must not call the player.
 pub type Tell = Arc<dyn Fn(News) + Send + Sync>;
 
+/// How to add frames:
+/// <https://w3c.github.io/media-source/#sourcebuffer-coded-frame-processing>
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Append {
+    /// Told once it is done.
+    pub ticket: u64,
+    /// What is added to all times.
+    pub offset: Nanos,
+    /// Frames that are not completely in here are left out.
+    pub window: Range,
+    /// Whether frames follow each other whatever their times are.
+    pub is_sequence: bool,
+    /// Where the next frame goes then, if not where the last one ended.
+    pub start: Option<Nanos>,
+    /// Where the last one ended.
+    pub end: Nanos,
+}
+
+impl Default for Append {
+    fn default() -> Self {
+        let window = [Nanos::MIN, Nanos::MAX];
+        Self { ticket: 0, offset: 0, window, is_sequence: false, start: None, end: 0 }
+    }
+}
+
+/// How something ended that a source was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Done {
+    pub source: usize,
+    pub ticket: u64,
+    pub result: Result<(), Broken>,
+    /// What these are for the next time.
+    pub offset: Nanos,
+    pub start: Option<Nanos>,
+    pub end: Nanos,
+    /// Whether it is in the middle of something.
+    pub is_inside: bool,
+    /// Whether it is known what the source has.
+    pub has_started: bool,
+}
+
 enum Input {
-    Bytes(usize, Vec<u8>),
-    /// Forgets what was not complete.
-    Reset(usize),
+    Bytes(usize, Vec<u8>, Append),
+    /// Forgets what was not complete, and the tracks, too, if something else
+    /// comes.
+    Reset(usize, bool),
+    Remove(usize, u64, Range),
+    /// There is no such source anymore.
+    Gone(usize),
     /// Nothing more comes.
     End,
 }
@@ -125,6 +176,8 @@ struct State {
     /// Counts what threads have to look at.
     version: u64,
     inbox: VecDeque<Input>,
+    /// The sources, and whether it is known what they have.
+    sources: BTreeMap<usize, bool>,
     pictures: Option<Lane>,
     sound: Option<Lane>,
     has_started: bool,
@@ -147,6 +200,104 @@ struct State {
     is_running: bool,
     has_ended: bool,
     has_failed: bool,
+}
+
+impl State {
+    /// The tracks of a source that play.
+    fn lanes(&mut self, source: usize) -> impl Iterator<Item = &mut Lane> {
+        let lanes = [&mut self.pictures, &mut self.sound].into_iter().flatten();
+        lanes.filter(move |lane| lane.source == source)
+    }
+
+    /// What comes next for a source is not related to what came before.
+    fn restart(&mut self, source: usize) {
+        self.lanes(source).for_each(|lane| lane.buffer.start_group());
+    }
+
+    /// It is known what a source has, for the first time or again:
+    /// <https://w3c.github.io/media-source/#sourcebuffer-init-segment-received>
+    fn start(&mut self, source: usize, start: &Start) -> Result<(), Broken> {
+        let had: Vec<bool> = [&self.pictures, &self.sound]
+            .map(|lane| lane.as_ref().is_some_and(|l| l.source == source))
+            .into();
+        let mut found = [false; 2];
+        let mut unknown = None;
+        for track in &start.tracks {
+            let (kind, lane, is_known) = match track.kind {
+                Use::Pictures(_) => (0, &mut self.pictures, guard(|| pictures(track)).map(|_| ())),
+                Use::Sound { .. } => (1, &mut self.sound, guard(|| sounds(track)).map(|_| ())),
+                Use::Other => continue,
+            };
+            if let Err(why) = is_known {
+                unknown = Some(why);
+                continue;
+            }
+            // Only the first of each kind plays.
+            if std::mem::replace(&mut found[kind], true) {
+                continue;
+            }
+            match lane {
+                Some(lane) if lane.source == source => lane.track = track.clone(),
+                Some(_) => {}
+                None => *lane = Some(Lane { source, track: track.clone(), buffer: Buffer::default() }),
+            }
+        }
+        if found == [false; 2] {
+            return Err(unknown.unwrap_or(Broken("nothing in it can be played")));
+        }
+        if !self.is_file {
+            if let Some(why) = unknown {
+                return Err(why);
+            }
+            if self.sources.get(&source) == Some(&true) && had != found {
+                return Err(Broken("it has other kinds of tracks than before"));
+            }
+            self.restart(source);
+        }
+        self.sources.insert(source, true);
+        Ok(())
+    }
+
+    /// Adds a frame where the script wants it:
+    /// <https://w3c.github.io/media-source/#sourcebuffer-coded-frame-processing>
+    fn place(&mut self, source: usize, mut frame: Coded, append: &mut Append) {
+        let number = frame.track.number;
+        if self.is_file {
+            if let Some(lane) = self.lanes(source).find(|lane| lane.track.number == number) {
+                lane.buffer.add(frame);
+            }
+            return;
+        }
+        loop {
+            if append.is_sequence
+                && let Some(start) = append.start.take()
+            {
+                append.offset = start.saturating_sub(frame.time);
+                append.end = start;
+                self.restart(source);
+            }
+            let order = frame.order.saturating_add(append.offset);
+            let Some(lane) = self.lanes(source).find(|lane| lane.track.number == number) else { return };
+            if !lane.buffer.is_apart(order) {
+                break;
+            }
+            self.restart(source);
+            if append.is_sequence {
+                append.start = Some(append.end);
+            } else {
+                append.end = frame.time.saturating_add(append.offset);
+            }
+        }
+        frame.time = frame.time.saturating_add(append.offset);
+        frame.order = frame.order.saturating_add(append.offset);
+        let end = frame.time.saturating_add(frame.duration);
+        let Some(lane) = self.lanes(source).find(|lane| lane.track.number == number) else { return };
+        if frame.time < append.window[0] || end > append.window[1] {
+            return lane.buffer.start_group();
+        }
+        lane.buffer.add(frame);
+        append.end = append.end.max(end);
+    }
 }
 
 struct Shared {
@@ -228,7 +379,8 @@ impl Drop for Player {
 impl Player {
     /// `is_file` tells whether all of it comes from one file, from the start.
     pub fn new(is_file: bool, tell: Tell) -> std::io::Result<Self> {
-        let state = State { is_file, rate: 1.0, is_watched: true, ..State::default() };
+        let sources = is_file.then_some((0, false)).into_iter().collect();
+        let state = State { is_file, sources, rate: 1.0, is_watched: true, ..State::default() };
         let shared = Arc::new(Shared {
             state: Mutex::new(state),
             changed: Condvar::new(),
@@ -247,13 +399,64 @@ impl Player {
     }
 
     /// Adds bytes for a source. A file only has source 0.
-    pub fn append(&self, source: usize, bytes: Vec<u8>) {
-        self.shared.change(|state| state.inbox.push_back(Input::Bytes(source, bytes)));
+    pub fn append(&self, source: usize, bytes: Vec<u8>, append: Append) {
+        self.shared.change(|state| state.inbox.push_back(Input::Bytes(source, bytes, append)));
     }
 
-    /// What comes next for a source starts anew.
-    pub fn reset(&self, source: usize) {
-        self.shared.change(|state| state.inbox.push_back(Input::Reset(source)));
+    /// What comes next for a source starts anew, with other tracks if
+    /// `forgets`.
+    pub fn reset(&self, source: usize, forgets: bool) {
+        self.shared.change(|state| state.inbox.push_back(Input::Reset(source, forgets)));
+    }
+
+    /// Adds a source. Nothing plays before it is known what all of them have.
+    pub fn add_source(&self, source: usize) {
+        self.shared.change(|state| state.sources.insert(source, false));
+    }
+
+    pub fn remove_source(&self, source: usize) {
+        self.shared.change(|state| {
+            state.sources.remove(&source);
+            for lane in [&mut state.pictures, &mut state.sound] {
+                lane.take_if(|lane| lane.source == source);
+            }
+            state.inbox.push_back(Input::Gone(source));
+        });
+    }
+
+    /// Removes what is in a range, and what needs it.
+    pub fn remove(&self, source: usize, ticket: u64, range: Range) {
+        self.shared.change(|state| state.inbox.push_back(Input::Remove(source, ticket, range)));
+    }
+
+    /// Whether there is room for more bytes, for which old ones go.
+    pub fn make_room(&self, source: usize, more: usize) -> bool {
+        let time = self.position();
+        self.shared.change(|state| {
+            let lanes = [(&mut state.pictures, MAX_PICTURES), (&mut state.sound, MAX_SOUND)];
+            let lanes = lanes.into_iter().filter_map(|(lane, limit)| Some((lane.as_mut()?, limit)));
+            let mut lanes: Vec<_> = lanes.filter(|(lane, _)| lane.source == source).collect();
+            let limit = lanes.iter().map(|(_, limit)| limit).sum::<usize>().max(MAX_SOUND);
+            let Some(wanted) = limit.checked_sub(more) else { return false };
+            let used = |lanes: &[(&mut Lane, usize)]| {
+                lanes.iter().map(|(lane, _)| lane.buffer.bytes()).sum::<usize>()
+            };
+            let too_many = used(&lanes).saturating_sub(wanted);
+            if too_many > 0 {
+                let all = used(&lanes);
+                for (lane, _) in &mut lanes {
+                    // Each gives as much as it has.
+                    let own = lane.buffer.bytes();
+                    lane.buffer.shrink(own - (too_many * own).div_ceil(all).min(own), time);
+                }
+            }
+            used(&lanes) <= wanted
+        })
+    }
+
+    /// Whether nothing more comes, for what scripts add.
+    pub fn set_complete(&self, is_complete: bool) {
+        self.shared.change(|state| state.is_complete = is_complete);
     }
 
     /// Nothing more comes.
@@ -305,10 +508,36 @@ impl Player {
         self.shared.clock.now(Instant::now()).max(0)
     }
 
+    /// When the last frame ends.
+    pub fn end(&self) -> Nanos {
+        let state = lock(&self.shared.state);
+        [&state.pictures, &state.sound].into_iter().flatten().map(|lane| lane.buffer.end()).max().unwrap_or(0)
+    }
+
+    /// When the last frame begins.
+    pub fn last(&self) -> Nanos {
+        let state = lock(&self.shared.state);
+        [&state.pictures, &state.sound]
+            .into_iter()
+            .flatten()
+            .map(|lane| lane.buffer.last())
+            .max()
+            .unwrap_or(0)
+    }
+
     /// What can play.
     pub fn buffered(&self) -> Vec<Range> {
+        self.buffered_for(|_| true)
+    }
+
+    /// What is there of a source.
+    pub fn buffered_in(&self, source: usize) -> Vec<Range> {
+        self.buffered_for(|lane| lane.source == source)
+    }
+
+    fn buffered_for(&self, is_wanted: impl Fn(&Lane) -> bool) -> Vec<Range> {
         let state = lock(&self.shared.state);
-        let lanes = [&state.pictures, &state.sound].into_iter().flatten();
+        let lanes = [&state.pictures, &state.sound].into_iter().flatten().filter(|lane| is_wanted(lane));
         let ends = lanes.clone().map(|lane| lane.buffer.end()).max().unwrap_or(0);
         let ranges = lanes.map(|lane| {
             let mut ranges = lane.buffer.ranges().to_vec();
@@ -328,7 +557,7 @@ impl Player {
     pub fn bytes(&self) -> usize {
         let state = lock(&self.shared.state);
         let waiting = state.inbox.iter().map(|input| match input {
-            Input::Bytes(_, bytes) => bytes.len(),
+            Input::Bytes(_, bytes, _) => bytes.len(),
             _ => 0,
         });
         let lanes = [&state.pictures, &state.sound].into_iter().flatten();
@@ -461,14 +690,44 @@ impl Main {
     }
 
     fn take(&mut self, input: Input) {
-        let source = match &input {
-            Input::Bytes(source, _) | Input::Reset(source) => *source,
+        let (source, bytes, mut append) = match input {
+            Input::Bytes(source, bytes, append) => (source, bytes, append),
+            Input::Reset(source, forgets) => {
+                let mut events = Vec::new();
+                let reader = self.readers.entry(source).or_default();
+                reader.finish(&mut |event| events.push(event));
+                if forgets {
+                    *reader = Reader::default();
+                }
+                self.shared.change(|state| state.restart(source));
+                return;
+            }
+            Input::Gone(source) => {
+                self.readers.remove(&source);
+                return;
+            }
+            Input::Remove(source, ticket, [from, until]) => {
+                self.shared
+                    .change(|state| state.lanes(source).for_each(|lane| lane.buffer.remove(from, until)));
+                let (result, has_started) = (Ok(()), true);
+                let done = Done {
+                    source,
+                    ticket,
+                    result,
+                    offset: 0,
+                    start: None,
+                    end: 0,
+                    is_inside: false,
+                    has_started,
+                };
+                return (self.shared.tell)(News::Done(done));
+            }
             Input::End => {
                 let sources: Vec<_> = self.readers.keys().copied().collect();
                 for source in sources {
                     let mut events = Vec::new();
                     self.readers.entry(source).or_default().finish(&mut |event| events.push(event));
-                    self.apply(source, events);
+                    _ = self.apply(source, events, &mut Append::default());
                 }
                 let has_started = self.shared.change(|state| {
                     state.is_complete = true;
@@ -482,83 +741,62 @@ impl Main {
         };
         let reader = self.readers.entry(source).or_default();
         let mut events = Vec::new();
-        let result = guard(|| match &input {
-            Input::Bytes(_, bytes) => reader.push(bytes, &mut |event| events.push(event)),
-            _ => {
-                reader.finish(&mut |event| events.push(event));
-                Ok(())
-            }
-        });
-        let had_started = lock(&self.shared.state).has_started;
-        self.apply(source, events);
-        if matches!(input, Input::Reset(_)) {
-            return;
-        }
-        (self.shared.tell)(News::Read(source, result));
-        if let Err(error) = result {
+        let result = guard(|| reader.push(&bytes, &mut |event| events.push(event)));
+        let is_inside = reader.is_inside();
+        let (had_started, is_file) = {
+            let state = lock(&self.shared.state);
+            (state.has_started, state.is_file)
+        };
+        let result = self.apply(source, events, &mut append).and(result);
+        let has_started = lock(&self.shared.state).sources.get(&source).copied().unwrap_or(false);
+        let Append { ticket, offset, start, end, .. } = append;
+        let done = Done { source, ticket, result, offset, start, end, is_inside, has_started };
+        (self.shared.tell)(News::Done(done));
+        // Scripts hear of it, and the film ends if it is theirs.
+        if let Err(error) = result
+            && is_file
+        {
             self.shared.fail(if had_started { Failure::Decode(error) } else { Failure::Unsupported(error) });
         }
     }
 
-    fn apply(&self, source: usize, events: Vec<Event>) {
+    /// Takes in what was read. Fails if none of it can be played, or if it is
+    /// not what the source had before.
+    fn apply(&self, source: usize, events: Vec<Event>, append: &mut Append) -> Result<(), Broken> {
         if events.is_empty() {
-            return;
+            return Ok(());
         }
         let mut news = Vec::new();
         let mut needs_pictures = false;
-        let mut unknown = None;
-        self.shared.change(|state| {
+        let result = self.shared.change(|state| {
             for event in events {
                 match event {
                     Event::Start(start) => {
-                        for track in &start.tracks {
-                            let (lane, is_known) = match track.kind {
-                                Use::Pictures(_) => (&mut state.pictures, pictures(track).map(|_| ())),
-                                Use::Sound { .. } => (&mut state.sound, guard(|| sounds(track)).map(|_| ())),
-                                Use::Other => continue,
-                            };
-                            match (lane, is_known) {
-                                (_, Err(why)) => unknown = Some(why),
-                                (lane @ None, _) => {
-                                    let buffer = Buffer::default();
-                                    *lane = Some(Lane { source, track: track.clone(), buffer });
-                                }
-                                (Some(lane), _)
-                                    if lane.source == source && !start.tracks.contains(&lane.track) =>
-                                {
-                                    lane.track = track.clone();
-                                }
-                                _ => {}
-                            }
+                        state.start(source, &start)?;
+                        if !state.is_file {
+                            news.push(News::Duration(start.duration));
                         }
-                        if state.has_started || state.pictures.is_none() && state.sound.is_none() {
+                        if state.has_started || !state.sources.values().all(|is_known| *is_known) {
                             continue;
                         }
                         state.has_started = true;
-                        state.duration = start.duration;
-                        let look = state.pictures.as_ref().map(|lane| match lane.track.kind {
+                        if state.is_file {
+                            state.duration = start.duration;
+                            news.push(News::Duration(state.duration));
+                        }
+                        let size = state.pictures.as_ref().map(|lane| match lane.track.kind {
                             Use::Pictures(Look { shown, .. }) => shown,
                             _ => [0; 2],
                         });
-                        needs_pictures = look.is_some();
-                        news.push(News::Duration(state.duration));
-                        news.push(News::Started { size: look, has_sound: state.sound.is_some() });
+                        needs_pictures = size.is_some();
+                        news.push(News::Started { size, has_sound: state.sound.is_some() });
                     }
-                    Event::Frame(frame) => {
-                        let lanes = [&mut state.pictures, &mut state.sound].into_iter().flatten();
-                        let mut lanes = lanes.filter(|lane| lane.source == source);
-                        if let Some(lane) = lanes.find(|lane| lane.track.number == frame.track.number) {
-                            lane.buffer.add(frame);
-                        }
-                    }
+                    Event::Frame(frame) => state.place(source, frame, append),
                     Event::Cluster | Event::Index(_) => {}
                 }
             }
+            Ok(())
         });
-        let has_started = lock(&self.shared.state).has_started;
-        if let Some(why) = unknown.filter(|_| !has_started) {
-            self.shared.fail(Failure::Unsupported(why));
-        }
         news.into_iter().for_each(|news| (self.shared.tell)(news));
         if needs_pictures {
             let seeing = Seeing { shared: self.shared.clone(), decoder: None };
@@ -566,6 +804,7 @@ impl Main {
                 self.shared.fail(Failure::Decode(Broken("there are too many threads")));
             }
         }
+        result
     }
 
     /// Finds out what can be done, and does it. Returns how long nothing else
@@ -584,17 +823,18 @@ impl Main {
         let until = lanes().map(until).reduce(|a, b| a.zip(b).map(|(a, b)| a.min(b))).flatten();
         let end = lanes().map(|lane| lane.buffer.end()).max().unwrap_or(0);
         let has_picture = state.pictures.is_none() || !state.is_watched || state.has_picture;
-        if state.is_complete && state.duration != Some(end) {
+        if state.is_file && state.is_complete && state.duration != Some(end) {
             // The file may have promised something else.
             state.duration = Some(end);
             news.push(News::Duration(Some(end)));
         }
         let is_over = state.is_complete && at >= end;
+        let enough = if state.is_file { ENOUGH } else { ENOUGH_PIECES };
         let ready = match until {
             // After a jump, the old one shows until the new one is there.
             _ if !has_picture && !state.had_picture => Ready::Metadata,
             Some(_) if is_over => Ready::Current,
-            Some(until) if until >= at.saturating_add(ENOUGH) => Ready::Enough,
+            Some(until) if until >= at.saturating_add(enough) => Ready::Enough,
             Some(until) if until > at + SECOND / 50 => Ready::Future,
             Some(_) => Ready::Current,
             // It ran out of something.
@@ -769,6 +1009,10 @@ impl Seeing {
         let mut jumps = None;
         // What was decoded last: its place in the order, and its time.
         let mut last: Option<(Nanos, Nanos)> = None;
+        let mut run = 0;
+        // Until when there were pictures before others came in place of them, and
+        // the frame at which that was noticed.
+        let (mut after, mut noticed) = (Nanos::MIN, None);
         let mut target = 0;
         // The last picture, in case nothing comes after it.
         let mut newest: Option<Arc<Picture>> = None;
@@ -791,6 +1035,7 @@ impl Seeing {
             if jumps != Some(state.jumps) {
                 jumps = Some(state.jumps);
                 (last, newest) = (None, None);
+                (after, noticed) = (Nanos::MIN, None);
                 target = time;
                 shown_at = time;
                 lock(&self.shared.shown).later.clear();
@@ -831,6 +1076,16 @@ impl Seeing {
                 self.shared.wait(version, IDLE);
                 continue;
             };
+            if let Some((_, time)) = last
+                && frame.run != run
+                && !frame.is_key
+                && noticed.replace(frame.order) != Some(frame.order)
+            {
+                // Decoding has to start with the new ones.
+                (last, after, target) = (None, after.max(time), frame.time);
+                continue;
+            }
+            run = frame.run;
             let (has_picture, is_file) = (state.has_picture, state.is_file);
             drop(state);
             last = Some((frame.order, frame.time));
@@ -840,6 +1095,9 @@ impl Seeing {
             };
             let end = frame.time.saturating_add(frame.duration.max(1));
             for picture in pictures {
+                if frame.time <= after {
+                    continue;
+                }
                 lock(&self.shared.shown).total += 1;
                 if !has_picture {
                     // The first one is there from the start, even if it begins later.
@@ -902,7 +1160,7 @@ mod tests {
     fn player(bytes: &[u8]) -> (Player, Receiver<News>) {
         let (tell, news) = channel();
         let player = Player::new(true, Arc::new(move |new| _ = tell.send(new))).unwrap();
-        bytes.chunks(1000).for_each(|part| player.append(0, part.to_vec()));
+        bytes.chunks(1000).for_each(|part| player.append(0, part.to_vec(), Append::default()));
         player.finish();
         (player, news)
     }
@@ -989,12 +1247,69 @@ mod tests {
         let player = Player::new(false, Arc::new(move |new| _ = tell.send(new))).unwrap();
         player.play();
         let half = VP9.len() / 2;
-        player.append(0, VP9[..half].to_vec());
+        player.add_source(0);
+        player.append(0, VP9[..half].to_vec(), Append::default());
         wait_for(&news, &News::Ready(Ready::Current));
         let there = player.buffered()[0][1];
         assert!((player.position() - there).abs() < SECOND / 10);
-        player.append(0, VP9[half..].to_vec());
+        player.append(0, VP9[half..].to_vec(), Append::default());
         player.finish();
+        wait_for(&news, &News::Ended);
+    }
+
+    fn wait_for_done(news: &Receiver<News>) -> Done {
+        loop {
+            if let News::Done(done) = news.recv_timeout(Duration::from_secs(20)).unwrap() {
+                return done;
+            }
+        }
+    }
+
+    #[test]
+    fn scripts_say_where_frames_go() {
+        let (tell, news) = channel();
+        let player = Player::new(false, Arc::new(move |new| _ = tell.send(new))).unwrap();
+        player.add_source(3);
+        let end = |time: Nanos| (time + SECOND / 20) / (SECOND / 10);
+        let ranges = || -> Vec<_> { player.buffered_in(3).into_iter().map(|range| range.map(end)).collect() };
+        let add = |append: Append| {
+            player.append(3, VP9.to_vec(), append);
+            wait_for_done(&news)
+        };
+        let done = add(Append { ticket: 7, offset: 5 * SECOND, ..Append::default() });
+        assert_eq!((done.ticket, done.result, done.has_started, done.is_inside), (7, Ok(()), true, false));
+        assert_eq!(ranges(), [[50, 70]]);
+        // One after the other, whatever their times are.
+        let done =
+            add(Append { is_sequence: true, end: done.end, start: Some(done.end), ..Append::default() });
+        assert_eq!(ranges(), [[50, 90]]);
+        assert_eq!(end(done.offset), 70);
+        add(Append { window: [0, SECOND], ..Append::default() });
+        assert_eq!(ranges(), [[0, 10], [50, 90]]);
+        player.remove(3, 8, [6 * SECOND, 8 * SECOND]);
+        assert_eq!(wait_for_done(&news).ticket, 8);
+        assert_eq!(ranges()[..2], [[0, 10], [50, 60]]);
+        player.append(3, b"something else".to_vec(), Append::default());
+        assert!(wait_for_done(&news).result.is_err());
+    }
+
+    #[test]
+    fn pictures_can_be_replaced_while_they_play() {
+        let (tell, news) = channel();
+        let player = Player::new(false, Arc::new(move |new| _ = tell.send(new))).unwrap();
+        player.add_source(0);
+        player.append(0, VP9.to_vec(), Append::default());
+        player.play();
+        while player.position() < SECOND / 2 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        player.append(0, VP9.to_vec(), Append::default());
+        while player.position() < 1100 * SECOND / 1000 {
+            player.screen().picture(Instant::now());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(is_white(&player, Instant::now()));
+        player.set_complete(true);
         wait_for(&news, &News::Ended);
     }
 

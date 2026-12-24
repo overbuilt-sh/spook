@@ -1,6 +1,7 @@
 //! `<audio>` and `<video>`: <https://html.spec.whatwg.org/multipage/media.html>
 
 mod playing;
+pub mod source;
 pub mod tracks;
 
 use super::custom_elements;
@@ -55,10 +56,17 @@ pub const AUDIO_VIDEO: Interface = interface("HTMLMediaElement").extends("HTMLEl
     Reflect("src", "src", Url),
     Attr(
         "srcObject",
-        |_| Ok(Value::Null),
-        |cx| match cx.arg(0).is_nullish() {
-            true => Ok(Value::Undefined),
-            false => cx.type_error("That is not something to play"),
+        |cx| known(cx, Value::Null, |media| media.given.get().unwrap_or(Value::Null)),
+        |cx| {
+            let given = cx.arg(0);
+            if !given.is_nullish() && !cx.is(given, "MediaSource") {
+                return cx.type_error("That is not something to play");
+            }
+            let media = media(cx)?;
+            cx.set_cached("srcObject", given);
+            media.given.set(Some(given).filter(|given| !given.is_nullish()));
+            playing::load(cx, &media);
+            Ok(Value::Undefined)
         },
     ),
     CROSS_ORIGIN,

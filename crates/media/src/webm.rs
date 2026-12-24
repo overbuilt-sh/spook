@@ -621,6 +621,7 @@ impl Reader {
                 duration: exact.unwrap_or(0),
                 is_key,
                 discard: if is_last { discard } else { 0 },
+                run: 0,
                 data: data.into(),
             };
             if let Some(mut held) = lane.held.take() {

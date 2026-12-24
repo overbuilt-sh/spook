@@ -6,6 +6,7 @@ mod subtle;
 mod supports;
 
 pub use key::{CRYPTO_KEY, CryptoKey};
+pub use request::bytes;
 pub use subtle::SUBTLE_CRYPTO;
 
 use crate::webidl::Member::{Get, Method, Secure};
