@@ -45,15 +45,15 @@ use spook_css::scroll::Overscroll;
 use spook_css::svg::SvgProperty;
 use spook_css::{
     ComputedStyle, CounterStyles, Display, Edges, FontRequest, LengthPercentage, MouseCursor, PointerEvents,
-    PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners, join_sides, media_matches,
-    side_names,
+    Position, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners, join_sides,
+    media_matches, side_names,
 };
 use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Shift, Surface, surface};
 use spook_layout::{
-    Boxes, FlowPicture, FragmentContent, Input as LayoutInput, LayoutTree, Pending, Picture, Sources, layout,
-    layout_again,
+    Boxes, FlowPicture, FragmentContent, Input as LayoutInput, LayoutTree, Pending, Picture, Remembered,
+    Scrolls, Sources, layout, layout_again,
 };
 use spook_media::Sound;
 use spook_net::policies::{Cause, Policies};
@@ -140,6 +140,8 @@ pub struct View {
     pub scroll: Cell<[f32; 2]>,
     /// How far the boxes in the page are scrolled.
     offsets: RefCell<Offsets>,
+    /// How far anchors had scrolled when the boxes next to them first showed.
+    remembered: RefCell<Remembered>,
     /// Counts all scrolling, and changes of what is searched.
     scrolls: Cell<u64>,
     search: RefCell<Option<Search>>,
@@ -344,6 +346,7 @@ impl View {
             scale: Cell::new(scale),
             scroll: Cell::default(),
             offsets: RefCell::default(),
+            remembered: RefCell::default(),
             scrolls: Cell::default(),
             search: RefCell::default(),
             selection: RefCell::default(),
@@ -1010,6 +1013,8 @@ impl View {
                     Some(drawn)
                 })
             };
+            let offset = |node| self.offsets.borrow().get(&node).copied().unwrap_or_default();
+            let scrolls = Scrolls { page: self.scroll.get(), offset: &offset, remembered: &self.remembered };
             let input = LayoutInput {
                 document,
                 root: self.root,
@@ -1017,6 +1022,7 @@ impl View {
                 counter_styles: &self.counter_styles.borrow(),
                 viewport,
                 sources: Sources { shaper: &*self.fonts, pictures: &sizes, foreign: &foreign, draw: &draw },
+                scrolls: Some(scrolls).filter(|_| viewport.paper.is_none()),
             };
             if let Some(laid) = &*self.laid.borrow()
                 && pending.is_only_pictures()
@@ -2018,6 +2024,9 @@ impl View {
         if !is_layout || matches!(style.display, Display::None | Display::Contents) {
             return None;
         }
+        if matches!(property, "top" | "right" | "bottom" | "left") {
+            return self.used_inset(node, style, property).map(|inset| used_pixels(inset / style.scale));
+        }
         let place = self.laid().place(&self.document.borrow(), node)?;
         let resolve = |length: &LengthPercentage| length.resolve(place.around);
         let (padding, margin) = (&style.padding, &style.margin);
@@ -2048,6 +2057,80 @@ impl View {
 }
 
 impl View {
+    /// The style of a box with lengths in place of all that is about anchors.
+    fn anchored_style(&self, node: NodeId, style: &Rc<ComputedStyle>) -> Option<Rc<ComputedStyle>> {
+        style.anchor.as_ref().filter(|anchor| anchor.is_placed())?;
+        let laid = self.laid();
+        if let Some(anchored) = laid.anchored(&self.document.borrow(), node, style) {
+            return Some(anchored.style.clone());
+        }
+        let mut style = ComputedStyle::clone(style);
+        style.resolve_anchors(|_, _| None);
+        Some(style.into())
+    }
+
+    /// How far a box is from a side of its containing block, or from where it
+    /// would be: <https://drafts.csswg.org/cssom/#resolved-values>
+    fn used_inset(&self, node: NodeId, style: &ComputedStyle, property: &str) -> Option<f32> {
+        let side = ["top", "right", "bottom", "left"].iter().position(|side| *side == property)?;
+        let (axis, is_end) = (usize::from(side % 2 == 0), matches!(side, 1 | 2));
+        let inset = style.inset.get(side as u8);
+        if style.position == Position::Static {
+            return None;
+        }
+        let laid = self.laid();
+        let document = self.document.borrow();
+        let place = laid.place(&document, node)?;
+        let is_out = style.position.leaves_flow();
+        let contains = |style: &ComputedStyle| match style.position {
+            _ if !is_out => !matches!(style.display, Display::Inline | Display::Contents),
+            _ => style.contains_absolute(),
+        };
+        let styles = self.styles.borrow();
+        let around = document.flat_ancestors(node).skip(1).find_map(|node| {
+            let own = styles.map().get(&node)?;
+            let is_it = if style.position == Position::Fixed { own.contains_fixed() } else { contains(own) };
+            is_it.then(|| Some((own, laid.place(&document, node)?)))?
+        });
+        // Where the area for the box starts and how long it is.
+        let (start, length) = match around {
+            Some((own, around)) => {
+                let border = [around.border.left, around.border.top][axis];
+                let ends = [around.border.right, around.border.bottom][axis];
+                let mut length = around.size[axis] - border - ends;
+                if !is_out {
+                    let padding = &own.padding;
+                    let [a, b] = [[&padding.left, &padding.right], [&padding.top, &padding.bottom]][axis];
+                    length -= a.resolve(around.around) + b.resolve(around.around);
+                }
+                (around.corner[axis] + border, length)
+            }
+            None => {
+                let window = <Self as Embedder>::viewport(self);
+                (0.0, window[axis] as f32)
+            }
+        };
+        let resolve = |inset: &Size| match inset {
+            Size::Fixed(inset) => Some(inset.resolve(length)),
+            _ => None,
+        };
+        if let Some(inset) = resolve(inset) {
+            return Some(inset);
+        }
+        match style.position {
+            Position::Relative => {
+                let other = style.inset.get((side as u8 + 2) % 4);
+                Some(resolve(other).map_or(0.0, |other| -other))
+            }
+            Position::Sticky => None,
+            _ => {
+                let margin = style.margin.get(side as u8).resolve(place.around).unwrap_or(0.0);
+                let before = place.corner[axis] - start;
+                Some(if is_end { length - before - place.size[axis] } else { before } - margin)
+            }
+        }
+    }
+
     /// The size of the box that transforms refer to, if there is one.
     fn reference_size(&self, node: NodeId, style: &ComputedStyle) -> Option<[f32; 2]> {
         let (is_svg, is_movable) = {
@@ -2849,11 +2932,14 @@ impl Embedder for View {
                 (part, _) => part,
             };
             let part = part.unwrap_or_else(|| Rc::new(ComputedStyle::inheriting(style)));
+            let part = self.anchored_style(node, &part).unwrap_or(part);
             return part.without_zoom().value_text(property);
         }
         if property == "transform-origin" {
             return Some(self.origin(node, style));
         }
+        let anchored = self.anchored_style(node, style);
+        let style = anchored.as_ref().unwrap_or(style);
         let used = self.used_value(node, style, property).or_else(|| self.svg_size(node, style, property));
         let value = used.or_else(|| style.without_zoom().value_text(property))?;
         Some(if value.contains("url(") { self.with_whole_addresses(&value) } else { value })

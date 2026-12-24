@@ -22,8 +22,9 @@ use crate::syntax::{
     ContainerQueries, CounterStyleRule, FontFaceRule, FontPaletteRule, KeyframesRule, MediaQueryList,
     PageRule, Stylesheet, parse_declarations, parse_stylesheet,
 };
+use crate::values::anchor::{AnchorPart, Depths};
 use crate::values::font::{FontFace, FontPalette};
-use crate::values::{Color, Declaration, Longhand};
+use crate::values::{Color, Declaration, Longhand, Value};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -681,7 +682,10 @@ impl StyleEngine {
                 let cascaded = Cascaded { declarations, keys: matched, containers: Some(&units_of) };
                 ComputedStyle::compute(cascaded, parent, root, viewport, substitutions, units, overlay)
             };
-            let base = style(&declarations, None);
+            let mut base = style(&declarations, None);
+            if document.has_shadow_roots() {
+                note_depths(&mut base, matched);
+            }
             if effects.is_empty() {
                 return (base, None);
             }
@@ -689,7 +693,11 @@ impl StyleEngine {
                 let all: Vec<&Declaration> = declarations.iter().copied().chain(more).collect();
                 style(&all, None)
             });
-            (style(&declarations, Some(&overlay)), Some(base))
+            let mut style = style(&declarations, Some(&overlay));
+            if document.has_shadow_roots() {
+                note_depths(&mut style, matched);
+            }
+            (style, Some(base))
         };
         let own_effects = effects.map_or(&[][..], |effects| &effects.own);
         let (mut style, mut base) = compute(&mut matched, None, around, root, own_effects);
@@ -804,6 +812,41 @@ fn is_part(document: &Document, id: NodeId, element: &Element) -> bool {
 }
 
 /// How many shadow trees a tree is in, counting itself.
+/// Notes from which trees the names of anchors in a style are.
+fn note_depths(style: &mut ComputedStyle, matched: &[(Key, &Declaration)]) {
+    let Some(anchor) = &mut style.anchor else { return };
+    let depth = |is_it: &dyn Fn(&Declaration) -> bool| {
+        let winner = matched.iter().rev().find(|(_, declaration)| is_it(declaration));
+        // The order of trees is the other way around without importance.
+        winner.map_or(0, |((origin, tree, ..), _)| if *origin == 1 { u32::MAX - tree } else { *tree })
+    };
+    let of = |part| depth(&|declaration| declaration.property == Longhand::Anchor(part));
+    let depths = Depths {
+        names: of(AnchorPart::Name),
+        scope: of(AnchorPart::Scope),
+        anchor: of(AnchorPart::Default),
+        functions: depth(&|declaration| match &declaration.value {
+            Value::Length(length) => length.has_anchor(),
+            _ => false,
+        }),
+    };
+    if depths != anchor.depths {
+        Rc::make_mut(anchor).depths = depths;
+    }
+}
+
+/// The shadow root, or the document, that is this deep in others and has rules
+/// for an element.
+pub fn tree_at(document: &Document, node: NodeId, wanted: u32) -> NodeId {
+    let mut root = document.shadow_root(node).unwrap_or_else(|| document.root_of(node));
+    while depth(document, root) > wanted
+        && let Some(host) = document.host(root)
+    {
+        root = document.root_of(host);
+    }
+    root
+}
+
 fn depth(document: &Document, root: NodeId) -> u32 {
     let around = std::iter::successors(document.host(root), |host| document.host(document.root_of(*host)));
     around.count() as u32

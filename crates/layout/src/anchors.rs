@@ -1,0 +1,690 @@
+//! Boxes that are placed next to others:
+//! <https://drafts.csswg.org/css-anchor-position/>
+//!
+//! These wait until all others have their place. Then the ones that others can
+//! refer to are collected, and the waiting ones follow in the order of the
+//! document. When one of those is an anchor itself, all after it wait for
+//! another round. Everything here is as it is on the page, whatever the writing
+//! mode, and as if nothing was scrolled: those who draw move a box along with
+//! its anchor.
+
+use crate::block::Layout;
+use crate::boxes::BoxNode;
+use crate::fragment::{Anchored, Fragment, FragmentContent, Rect};
+use crate::position::{Containing, Hold, Surroundings};
+use spook_css::align::Place;
+use spook_css::anchor::{
+    AnchorAsk, AnchorFunction, AnchorLength, AnchorScope, AnchorSide, AnchorStyle, Base, DefaultAnchor, Flow,
+    Names, Track,
+};
+use spook_css::{AnchorUse, ComputedStyle, LengthPercentage, Position, Size, WritingMode, tree_at};
+use spook_dom::{Document, NodeId};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// More rounds than this are not worth it.
+const MAX_ROUNDS: usize = 32;
+
+/// The page as boxes in some writing mode see it, from the corner that their
+/// places are relative to.
+#[derive(Clone, Copy)]
+pub struct Frame {
+    pub page: Rect,
+    pub writing: WritingMode,
+}
+
+impl Frame {
+    fn to_page(self, rect: Rect) -> Rect {
+        let Rect { x, y, width, height } = self.page;
+        rect.translate(-x, -y).turned([width, height], self.writing, WritingMode::HorizontalTb)
+    }
+
+    fn from_page(self, rect: Rect) -> Rect {
+        let Rect { x, y, width, height } = self.page;
+        let size = crate::turn::turn_size([width, height], self.writing, WritingMode::HorizontalTb);
+        rect.turned(size, WritingMode::HorizontalTb, self.writing).translate(x, y)
+    }
+
+    /// The same from the corner of a box with another writing mode.
+    pub fn turned(self, corner: Rect, writing: WritingMode) -> Self {
+        let page = self.page.translate(-corner.x, -corner.y);
+        Self { page: page.turned([corner.width, corner.height], self.writing, writing), writing }
+    }
+
+    /// Which part of a length on the page is before something here.
+    fn part(self, axis: usize, part: f32) -> f32 {
+        let mut point = Rect::default();
+        *(if axis == 0 { &mut point.x } else { &mut point.y }) = part;
+        let turned = point.turned([1.0; 2], WritingMode::HorizontalTb, self.writing);
+        if self.axis(axis) == 0 { turned.x } else { turned.y }
+    }
+
+    /// What an axis of the page is here.
+    fn axis(self, axis: usize) -> usize {
+        if self.writing.is_vertical() { 1 - axis } else { axis }
+    }
+}
+
+/// How far each box in question had scrolled away from what it is next to when
+/// it first showed, by its element, by whether it is a part of that, and by the
+/// anchor.
+pub type Remembered = HashMap<(NodeId, bool), Vec<(NodeId, [f32; 2])>>;
+
+/// How far everything is scrolled.
+#[derive(Clone, Copy)]
+pub struct Scrolls<'a> {
+    pub page: [f32; 2],
+    pub offset: &'a dyn Fn(NodeId) -> [f32; 2],
+    pub remembered: &'a RefCell<Remembered>,
+}
+
+/// A box that others can be placed next to.
+struct Anchor {
+    node: NodeId,
+    style: Rc<ComputedStyle>,
+    rect: Rect,
+    around: Trail,
+    /// The tree of the rule that gave it its names.
+    tree: Option<NodeId>,
+    scopes: Vec<Scope>,
+}
+
+/// An element with `anchor-scope`, and the tree of the rule that says so.
+type Scope = (NodeId, AnchorScope, Option<NodeId>);
+
+/// What is around a box, from the outside in.
+#[derive(Clone, Default)]
+struct Trail {
+    /// Those that contain absolutely positioned boxes, and whether they contain
+    /// fixed ones.
+    containing: Vec<(Option<NodeId>, bool)>,
+    /// Transforms of boxes, by how many of those are around each.
+    transforms: Vec<(usize, [f32; 6])>,
+    /// Boxes that scroll, by the same, and in which axes.
+    scrollers: Vec<(usize, NodeId, [bool; 2])>,
+    /// Whether it stays where it is when the page scrolls.
+    is_pinned: bool,
+    /// Absolutely positioned boxes, by the same, and when they come in the
+    /// document.
+    absolute: Vec<(usize, usize)>,
+}
+
+/// All that is known about anchors in a document.
+#[derive(Default)]
+pub struct Anchors {
+    /// Whether they are collected.
+    is_ready: Cell<bool>,
+    /// Whether something still waits.
+    is_awaited: Cell<bool>,
+    /// Whether nothing may wait any longer.
+    is_last: Cell<bool>,
+    found: RefCell<Vec<Anchor>>,
+    /// When each box that waits comes in the document.
+    waiting: RefCell<Vec<(NodeId, usize)>>,
+    /// Elements that are anchors without a name.
+    wanted: RefCell<Vec<NodeId>>,
+    /// What to know for the next layout.
+    remembered: RefCell<Remembered>,
+    /// The anchors that boxes move along with.
+    pub used: RefCell<Vec<NodeId>>,
+}
+
+/// What says which anchor to take.
+enum Specifier {
+    None,
+    Name(Rc<str>, Option<NodeId>),
+    Element(Option<NodeId>),
+}
+
+/// The box to place, and what it is in.
+struct Asking<'a> {
+    style: &'a AnchorStyle,
+    own: Flow,
+    around: Flow,
+    /// The element that makes its containing block, unless it is the window.
+    containing: Option<NodeId>,
+    area: Rect,
+    default: Option<(NodeId, Rect)>,
+    /// The tree of the rule that has functions.
+    tree: Option<NodeId>,
+    /// When it comes in the document.
+    order: Option<usize>,
+    /// Its element, whether it is a part of that and whether it stays where it
+    /// is when the page scrolls.
+    key: Option<(NodeId, bool)>,
+    is_pinned: bool,
+    /// The elements around it, from the inside out.
+    ancestors: Vec<NodeId>,
+    scrolls: Option<Scrolls<'a>>,
+    scopes: Vec<Scope>,
+}
+
+/// The tree that a rule for an element is from, if there is more than one.
+fn tree_of(document: &Document, node: Option<NodeId>, depth: u32) -> Option<NodeId> {
+    node.filter(|_| document.has_shadow_roots()).map(|node| tree_at(document, node, depth))
+}
+
+fn end(rect: Rect, axis: usize) -> f32 {
+    start(rect, axis) + size(rect, axis)
+}
+
+fn start(rect: Rect, axis: usize) -> f32 {
+    if axis == 0 { rect.x } else { rect.y }
+}
+
+fn size(rect: Rect, axis: usize) -> f32 {
+    if axis == 0 { rect.width } else { rect.height }
+}
+
+fn between(x: [f32; 2], y: [f32; 2]) -> Rect {
+    Rect { x: x[0], y: y[0], width: (x[1] - x[0]).max(0.0), height: (y[1] - y[0]).max(0.0) }
+}
+
+fn join(a: Rect, b: Rect) -> Rect {
+    let along = |axis| [start(a, axis).min(start(b, axis)), end(a, axis).max(end(b, axis))];
+    between(along(0), along(1))
+}
+
+/// The box around a rectangle after a transform.
+fn transformed(rect: Rect, [a, b, c, d, e, f]: [f32; 6]) -> Rect {
+    let corners = [[0, 0], [0, 1], [1, 0], [1, 1]].map(|[across, down]| {
+        let x = [rect.x, rect.x + rect.width][across];
+        let y = [rect.y, rect.y + rect.height][down];
+        [a * x + c * y + e, b * x + d * y + f]
+    });
+    let along = |axis: usize| {
+        let all = corners.map(|corner| corner[axis]);
+        [all.into_iter().fold(f32::INFINITY, f32::min), all.into_iter().fold(f32::NEG_INFINITY, f32::max)]
+    };
+    between(along(0), along(1))
+}
+
+impl Anchors {
+    /// Notes that a box has no place yet.
+    pub fn wait(&self) {
+        self.is_ready.set(false);
+        self.is_awaited.set(true);
+    }
+
+    /// Finds all anchors. `corner` is where the parent of a fragment is.
+    fn collect(
+        &self,
+        layout: &Layout,
+        fragment: &Fragment,
+        ([x, y], mut frame): ([f32; 2], Frame),
+        trail: &mut Trail,
+    ) {
+        let count = self.waiting.borrow().len() + self.found.borrow().len();
+        if let FragmentContent::OutOfFlow(waiting) = &fragment.content {
+            if let Some(node) = waiting.node.node {
+                self.waiting.borrow_mut().push((node, count));
+            }
+            return;
+        }
+        let style = &fragment.style;
+        let rect = fragment.rect.translate(x, y);
+        let is_box = fragment.is_box() || fragment.is_replaced();
+        let mut outer = None;
+        if is_box {
+            outer = Some(trail.clone());
+            if style.position == Position::Fixed {
+                let kept = trail.containing.iter().rposition(|(_, fixed)| *fixed).map_or(0, |at| at + 1);
+                trail.containing.truncate(kept);
+                trail.is_pinned |= kept == 0;
+            }
+            let depth = trail.containing.len();
+            if style.position.leaves_flow() {
+                trail.absolute.push((depth, count));
+                trail.scrollers.retain(|(own, ..)| *own < depth);
+            }
+            if let Some([a, b, c, d, e, f]) = fragment.transform().filter(|_| !frame.writing.is_vertical()) {
+                let corner = frame.to_page(rect);
+                let (x, y) = (corner.x, corner.y);
+                trail.transforms.push((depth, [a, b, c, d, x + e - a * x - c * y, y + f - b * x - d * y]));
+            }
+            let has_name = style.anchor.as_ref().is_some_and(|anchor| anchor.names.is_some());
+            if let Some(node) = fragment.node
+                && (has_name || self.wanted.borrow().contains(&node))
+            {
+                let mut found = self.found.borrow_mut();
+                let rect = frame.to_page(rect);
+                match found.iter_mut().find(|own| own.node == node && Rc::ptr_eq(&own.style, style)) {
+                    Some(known) => known.rect = join(known.rect, rect),
+                    None => {
+                        let depth = style.anchor.as_ref().map_or(0, |anchor| anchor.depths.names);
+                        let tree = tree_of(layout.document, Some(node), depth);
+                        let scopes = layout.scopes(Some(node));
+                        let style = style.clone();
+                        found.push(Anchor { node, style, rect, around: trail.clone(), tree, scopes });
+                    }
+                }
+            }
+            let scrolls = [style.overflow_x, style.overflow_y].map(|overflow| overflow.scrolls());
+            if let Some(node) = fragment.node.filter(|_| scrolls.contains(&true)) {
+                trail.scrollers.push((depth, node, scrolls));
+            }
+            if style.contains_absolute() {
+                trail.containing.push((fragment.node, style.contains_fixed()));
+            }
+        }
+        let mut corner = [rect.x, rect.y];
+        if style.writing != frame.writing && !fragment.children.is_empty() {
+            frame = frame.turned(rect, style.writing);
+            corner = [0.0; 2];
+        }
+        for child in &fragment.children {
+            self.collect(layout, child, (corner, frame), trail);
+        }
+        if let Some(outer) = outer {
+            *trail = outer;
+        }
+    }
+
+    /// The place of an anchor for a box, if it can be one for that.
+    fn accept(&self, anchor: &Anchor, asking: &Asking) -> Option<Rect> {
+        let around = &anchor.around;
+        // How many of those around the anchor are not in the containing block.
+        let outside = match asking.containing {
+            Some(node) => around.containing.iter().rposition(|(own, _)| *own == Some(node))? + 1,
+            None => 0,
+        };
+        let absolute = around.absolute.iter().find(|(depth, _)| *depth == outside);
+        if absolute.is_some_and(|(_, at)| asking.order.is_some_and(|order| *at > order)) {
+            return None;
+        }
+        let transforms = around.transforms.iter().rev().filter(|(depth, _)| *depth >= outside);
+        let rect = transforms.fold(anchor.rect, |rect, (_, matrix)| transformed(rect, *matrix));
+        let [x, y] = self.moved(anchor, asking, outside);
+        Some(rect.translate(x, y))
+    }
+
+    /// How far an anchor had moved away from where layout puts it, as seen from
+    /// the containing block of a box, when that box first showed.
+    fn moved(&self, anchor: &Anchor, asking: &Asking, outside: usize) -> [f32; 2] {
+        let (Some(scrolls), Some(key)) = (asking.scrolls, asking.key) else { return [0.0; 2] };
+        let find = |known: &Remembered| {
+            let (_, moved) = known.get(&key)?.iter().find(|(node, _)| *node == anchor.node)?;
+            Some(*moved)
+        };
+        if let Some(moved) = find(&self.remembered.borrow()) {
+            return moved;
+        }
+        let moved = find(&scrolls.remembered.borrow()).unwrap_or_else(|| {
+            let inside = anchor.around.scrollers.iter().filter(|(depth, ..)| *depth >= outside);
+            let [mut x, mut y] = inside.fold([0.0; 2], |[x, y], (_, node, _)| {
+                let [across, down] = (scrolls.offset)(*node);
+                [x - across, y - down]
+            });
+            if asking.containing.is_none() {
+                let page = f32::from(asking.is_pinned) - f32::from(anchor.around.is_pinned);
+                (x, y) = (x - page * scrolls.page[0], y - page * scrolls.page[1]);
+            }
+            [x, y]
+        });
+        self.remembered.borrow_mut().entry(key).or_default().push((anchor.node, moved));
+        moved
+    }
+
+    /// Whether two anchors scroll with the same box in an axis.
+    fn scroll_together(&self, one: NodeId, other: NodeId, axis: usize) -> bool {
+        let found = self.found.borrow();
+        let scroller = |node: NodeId| {
+            let around = &found.iter().find(|anchor| anchor.node == node)?.around;
+            let inner = around.scrollers.iter().rev().find(|(.., axes)| axes[axis]);
+            Some((inner.map(|(_, node, _)| *node), around.is_pinned))
+        };
+        one == other || scroller(one) == scroller(other)
+    }
+
+    /// The nearest element around a box with a name, or else the last one.
+    fn named(
+        &self,
+        document: &Document,
+        name: &str,
+        tree: Option<NodeId>,
+        asking: &Asking,
+    ) -> Option<(NodeId, Rect)> {
+        let scope_of = |scopes: &[Scope], tree: Option<NodeId>| {
+            let applies = |(_, scope, from): &&Scope| {
+                *from == tree
+                    && match scope {
+                        AnchorScope::None => false,
+                        AnchorScope::All => true,
+                        AnchorScope::Names(names) => names.iter().any(|own| **own == *name),
+                    }
+            };
+            scopes.iter().find(applies).map(|(node, ..)| *node)
+        };
+        // Rules in shadow trees also know the names from around those.
+        let outer = |tree: NodeId| document.host(tree).map(|host| document.root_of(host));
+        let trees: Vec<NodeId> = std::iter::successors(tree, |tree| outer(*tree)).collect();
+        let mut best: Option<(usize, NodeId, Rect)> = None;
+        for anchor in self.found.borrow().iter().rev() {
+            let has = |names: &Names| names.iter().any(|own| **own == *name);
+            let names = anchor.style.anchor.as_ref().and_then(|anchor| anchor.names.as_ref());
+            let is_known = anchor.tree.is_none_or(|tree| trees.contains(&tree));
+            if !is_known || !names.is_some_and(has) {
+                continue;
+            }
+            // Both have to be in the same one.
+            if scope_of(&anchor.scopes, anchor.tree) != scope_of(&asking.scopes, anchor.tree) {
+                continue;
+            }
+            let far = asking.ancestors.iter().position(|node| *node == anchor.node).unwrap_or(usize::MAX);
+            if best.is_none_or(|(known, ..)| far < known)
+                && let Some(rect) = self.accept(anchor, asking)
+            {
+                best = Some((far, anchor.node, rect));
+            }
+        }
+        best.map(|(_, node, rect)| (node, rect))
+    }
+}
+
+impl Layout<'_> {
+    /// Gives everything on a page its place.
+    pub fn settle_all(&self, root: &mut Fragment, mut around: Surroundings) {
+        around.reach([root.rect.x + root.rect.width, root.rect.y + root.rect.height]);
+        for round in 0..=MAX_ROUNDS {
+            self.anchors.is_awaited.set(false);
+            self.anchors.is_last.set(round == MAX_ROUNDS);
+            self.settle(root, 0.0, 0.0, around);
+            if !self.anchors.is_awaited.get() {
+                break;
+            }
+            self.anchors.found.borrow_mut().clear();
+            self.anchors.waiting.borrow_mut().clear();
+            if let Some(frame) = around.frame() {
+                self.anchors.collect(self, root, ([0.0; 2], frame), &mut Trail::default());
+            }
+            self.anchors.is_ready.set(true);
+        }
+        self.anchors.is_ready.set(false);
+        self.anchors.is_last.set(false);
+        // Those that do not show any more start over the next time.
+        if let Some(scrolls) = self.scrolls {
+            scrolls.remembered.replace(self.anchors.remembered.take());
+        }
+    }
+
+    /// Which elements around an element keep names to themselves, from the
+    /// inside out.
+    fn scopes(&self, node: Option<NodeId>) -> Vec<Scope> {
+        let around = node.into_iter().flat_map(|node| self.document.flat_ancestors(node));
+        let scope = |node| {
+            let anchor = self.styles.get(&node)?.anchor.as_ref()?;
+            let is_one = anchor.scope != AnchorScope::None;
+            let tree = || tree_of(self.document, Some(node), anchor.depths.scope);
+            is_one.then(|| (node, anchor.scope.clone(), tree()))
+        };
+        around.filter_map(scope).collect()
+    }
+
+    /// The default anchor of an element, or of a pseudo-element of it, by its
+    /// name or by itself.
+    fn default_anchor(&self, node: Option<NodeId>, is_pseudo: bool, style: &AnchorStyle) -> Specifier {
+        match &style.anchor {
+            DefaultAnchor::Normal if style.area.is_none() => Specifier::None,
+            DefaultAnchor::None => Specifier::None,
+            DefaultAnchor::Normal | DefaultAnchor::Auto if is_pseudo => Specifier::Element(node),
+            DefaultAnchor::Normal | DefaultAnchor::Auto => {
+                Specifier::Element(node.and_then(|node| self.document.implicit_anchor(node)))
+            }
+            DefaultAnchor::Name(name) => {
+                Specifier::Name(name.clone(), tree_of(self.document, node, style.depths.anchor))
+            }
+            DefaultAnchor::Parent => {
+                let parent = if is_pseudo { node } else { node.and_then(|id| self.document.flat_parent(id)) };
+                let style = parent.and_then(|node| self.styles.get(&node)?.anchor.as_ref());
+                style.map_or(Specifier::None, |style| self.default_anchor(parent, false, style))
+            }
+        }
+    }
+
+    /// Whether a box is of a pseudo-element, which has the node of its element.
+    fn is_pseudo(&self, node: &BoxNode) -> bool {
+        let own = node.style.upright.as_ref().unwrap_or(&node.style);
+        let element = node.node.and_then(|id| self.styles.get(&id));
+        element.and_then(|style| style.parts.as_ref()).is_some_and(|parts| {
+            [&parts.before, &parts.after, &parts.backdrop, &parts.marker]
+                .into_iter()
+                .flatten()
+                .any(|part| Rc::ptr_eq(part, own))
+        })
+    }
+
+    /// Lays out a box that depends on others. `None` if it has to wait.
+    #[inline(never)]
+    pub fn anchored(
+        &self,
+        node: &BoxNode,
+        (containing, frame): (&Containing, Frame),
+        place: Rect,
+        align: [f32; 2],
+    ) -> Option<Fragment> {
+        let upright = node.style.upright.as_ref().unwrap_or(&node.style);
+        let anchor_style = upright.anchor.clone().unwrap_or_default();
+        let is_pseudo = self.is_pseudo(node);
+        let default = self.default_anchor(node.node, is_pseudo, &anchor_style);
+        let mut is_new = false;
+        if let Specifier::Element(Some(node)) = default {
+            let mut wanted = self.anchors.wanted.borrow_mut();
+            is_new = !wanted.contains(&node);
+            wanted.extend(Some(node).filter(|_| is_new));
+        }
+        if (is_new || !self.anchors.is_ready.get()) && !self.anchors.is_last.get() {
+            self.anchors.wait();
+            return None;
+        }
+
+        let mut asking = Asking {
+            style: &anchor_style,
+            own: Flow { writing: upright.writing, rtl: upright.rtl },
+            around: containing.flow,
+            containing: containing.node,
+            area: frame.to_page(containing.area),
+            default: None,
+            order: node.node.and_then(|node| {
+                let waiting = self.anchors.waiting.borrow();
+                waiting.iter().find(|(own, _)| *own == node).map(|(_, order)| *order)
+            }),
+            ancestors: match node.node {
+                Some(node) => self.document.flat_ancestors(node).skip(usize::from(!is_pseudo)).collect(),
+                None => Vec::new(),
+            },
+            key: node.node.map(|node| (node, is_pseudo)),
+            is_pinned: upright.position == Position::Fixed,
+            scrolls: self.scrolls,
+            scopes: self.scopes(node.node),
+            tree: tree_of(self.document, node.node, anchor_style.depths.functions),
+        };
+        asking.default = match default {
+            Specifier::Name(name, tree) => self.anchors.named(self.document, &name, tree, &asking),
+            Specifier::Element(Some(node)) => {
+                let found = self.anchors.found.borrow();
+                let anchor = found.iter().find(|anchor| anchor.node == node);
+                anchor.and_then(|anchor| Some((node, self.anchors.accept(anchor, &asking)?)))
+            }
+            _ => None,
+        };
+        let fragment = self.next_to(node, upright, &asking, (containing, frame), (place, align));
+        if has_names(&fragment) {
+            // Those after this one may be placed next to it.
+            self.anchors.is_ready.set(false);
+        }
+        Some(fragment)
+    }
+
+    /// Lays out a box, given its default anchor.
+    fn next_to(
+        &self,
+        node: &BoxNode,
+        upright: &Rc<ComputedStyle>,
+        asking: &Asking,
+        (containing, frame): (&Containing, Frame),
+        (place, align): (Rect, [f32; 2]),
+    ) -> Fragment {
+        let default = asking.default;
+        let mut style = ComputedStyle::clone(upright);
+        let mut containing = *containing;
+        let mut block = asking.area;
+        // The page is just as wide and high as what is on it.
+        if containing.node.is_none() && upright.position == Position::Absolute {
+            containing.scrolls = [true; 2];
+        }
+        if default.is_some() && containing.scrolls.contains(&true) {
+            // All that can be scrolled to is there for it.
+            containing.area.width = containing.area.width.max(containing.reach[0] - containing.area.x);
+            containing.area.height = containing.area.height.max(containing.reach[1] - containing.area.y);
+            block = frame.to_page(containing.area);
+        }
+        let mut follows = [false; 2];
+        let mut hold = Hold { limits: Some(containing.area), ..Hold::default() };
+        let mut area = block;
+        if let (Some(tracks), Some((_, anchor))) =
+            (asking.style.area.map(|area| area.tracks(asking.around, asking.own)), default)
+        {
+            follows = [true; 2];
+            let along = |axis: usize| {
+                let lines = [start(block, axis), start(anchor, axis), end(anchor, axis), end(block, axis)];
+                let [first, near, far, last] = lines;
+                let (first, last) = (first.min(near), last.max(far));
+                match tracks[axis] {
+                    Track::Start => [first, near],
+                    Track::SpanStart => [first, far],
+                    Track::Center => [near, far],
+                    Track::SpanEnd => [near, last],
+                    Track::End => [far, last],
+                    Track::All => [first, last],
+                }
+            };
+            area = between(along(0), along(1));
+            for (axis, track) in tracks.into_iter().enumerate() {
+                let own = frame.axis(axis);
+                let [near, far] = if axis == 0 { [3, 1] } else { [0, 2] };
+                let is_auto = [near, far].map(|side| *style.inset.get(side) == Size::Auto);
+                hold.parts[own] = match (is_auto, track) {
+                    ([true, false], _) => Some((frame.part(axis, 1.0), true)),
+                    ([false, true], _) => Some((frame.part(axis, 0.0), true)),
+                    (_, Track::Start | Track::SpanStart) => Some((frame.part(axis, 1.0), false)),
+                    (_, Track::End | Track::SpanEnd) => Some((frame.part(axis, 0.0), false)),
+                    (_, Track::Center) => Some((0.5, false)),
+                    (_, Track::All) => None,
+                };
+                hold.is_centered[own] = hold.parts[own].is_none();
+            }
+        }
+        if let Some((_, anchor)) = default {
+            let local = frame.from_page(anchor);
+            hold.centers = Some([local.x + local.width / 2.0, local.y + local.height / 2.0]);
+        }
+
+        // The functions are about the containing block that all this leaves.
+        let follow = Cell::new([false; 2]);
+        style.resolve_anchors(|of, function| {
+            let (found, anchor) = match &function.name {
+                Some(name) => self.anchors.named(self.document, name, asking.tree, asking)?,
+                None => default?,
+            };
+            if let AnchorUse::Inset(side) = of
+                && matches!(function.ask, AnchorAsk::Place(_))
+                && let axis = usize::from(side % 2 == 0)
+                && default.is_some_and(|(default, _)| self.anchors.scroll_together(default, found, axis))
+            {
+                let mut axes = follow.get();
+                axes[axis] = true;
+                follow.set(axes);
+            }
+            measure(of, function, asking, area, anchor)
+        });
+        for axis in 0..2 {
+            follows[axis] |= follow.get()[axis];
+            let is_block = (axis == 0) == asking.around.writing.is_vertical();
+            let how = if is_block { style.flex.align_self } else { style.flex.justify_self };
+            let centers = how.place == Place::AnchorCenter && default.is_some();
+            follows[axis] |= centers;
+            if centers || asking.style.area.is_some() && default.is_some() {
+                let sides: [u8; 2] = if axis == 0 { [3, 1] } else { [0, 2] };
+                for side in sides {
+                    for size in [style.inset.side(side), style.margin.side(side)] {
+                        if *size == Size::Auto {
+                            *size = Size::Fixed(LengthPercentage::ZERO);
+                        }
+                    }
+                }
+            }
+        }
+        containing.area = frame.from_page(area);
+
+        let style = Rc::new(style);
+        let placed = node.with_style(style.turned(frame.writing));
+        let mut fragment = self.absolute(&placed, (&containing, frame.writing), place, align, &hold);
+        if Rc::ptr_eq(&fragment.style, &placed.style) {
+            fragment.style = node.style.clone();
+        }
+        let anchor = default.map(|(anchor, _)| anchor).filter(|_| follows.contains(&true));
+        let mut used = self.anchors.used.borrow_mut();
+        if let Some(anchor) = anchor.filter(|anchor| !used.contains(anchor)) {
+            used.push(anchor);
+        }
+        let around = [area.width, area.height];
+        let moved = default.zip(asking.key).map_or([0.0; 2], |((anchor, _), key)| {
+            let remembered = self.anchors.remembered.borrow();
+            let known = remembered.get(&key).and_then(|known| known.iter().find(|(node, _)| *node == anchor));
+            known.map_or([0.0; 2], |(_, moved)| *moved)
+        });
+        fragment.scrolling.get_or_insert_default().anchored =
+            Some(Anchored { anchor, axes: follows, moved, style, around });
+        fragment
+    }
+}
+
+/// Whether others could be placed next to something in here.
+fn has_names(fragment: &Fragment) -> bool {
+    fragment.style.anchor.as_ref().is_some_and(|anchor| anchor.names.is_some())
+        || fragment.children.iter().any(has_names)
+}
+
+/// What a function comes to, given the containing block and the anchor.
+fn measure(
+    of: AnchorUse,
+    function: &AnchorFunction,
+    asking: &Asking,
+    block: Rect,
+    anchor: Rect,
+) -> Option<f32> {
+    let axis = usize::from(of.is_vertical());
+    let flow = |base| if base == Base::Own { asking.own } else { asking.around };
+    match function.ask {
+        AnchorAsk::Size(length) => {
+            let axis = match length {
+                None => axis,
+                Some(AnchorLength::Width) => 0,
+                Some(AnchorLength::Height) => 1,
+                Some(AnchorLength::Block(base)) => usize::from(!flow(base).writing.is_vertical()),
+                Some(AnchorLength::Inline(base)) => usize::from(flow(base).writing.is_vertical()),
+            };
+            Some(size(anchor, axis))
+        }
+        AnchorAsk::Place(side) => {
+            let AnchorUse::Inset(property) = of else { return None };
+            let is_end = matches!(property, 1 | 2);
+            let part = match side {
+                AnchorSide::Inside => f32::from(is_end),
+                AnchorSide::Outside => f32::from(!is_end),
+                AnchorSide::Side(side) if side % 2 == property % 2 => f32::from(matches!(side, 1 | 2)),
+                AnchorSide::Side(_) => return None,
+                AnchorSide::Part(part, base) => {
+                    if flow(base).ends()[axis] {
+                        1.0 - part
+                    } else {
+                        part
+                    }
+                }
+            };
+            let line = start(anchor, axis) + size(anchor, axis) * part;
+            Some(if is_end { end(block, axis) - line } else { line - start(block, axis) })
+        }
+    }
+}

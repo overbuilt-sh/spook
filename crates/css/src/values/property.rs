@@ -3,6 +3,7 @@
 
 use super::MouseCursor;
 use super::align::{Alignment, Kind, Place};
+use super::anchor::{self, AnchorPart, AnchorValue};
 use super::background::{self, LayerPart, LayerValues, ShadowValue};
 use super::border_image::{self, BorderImagePart, BorderImageValue};
 use super::calc;
@@ -113,6 +114,7 @@ pub enum Longhand {
     /// Corners count from the top left, clockwise.
     BorderRadius(u8),
     BorderImage(BorderImagePart),
+    Anchor(AnchorPart),
     OverflowX,
     OverflowY,
     TextOverflow,
@@ -337,6 +339,7 @@ pub enum Value {
     Spacing([Length; 2]),
     ObjectPosition(Rc<[Length; 2]>),
     BorderImage(Rc<BorderImageValue>),
+    Anchor(Rc<AnchorValue>),
     /// `None` for `none`.
     ClipPath(Option<Rc<ClipPath<Length>>>),
     LinkParameters(Option<Rc<[LinkParameter]>>),
@@ -534,6 +537,9 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         return;
     }
 
+    if !anchor::may_have(name, cursor.tokens()) {
+        return;
+    }
     if scheme::has_two_sides(name, cursor.tokens()) {
         // Both sides have to be right.
         let is_valid = |dark: bool| {
@@ -878,6 +884,10 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "counter-reset" => vec![Longhand::CounterReset],
         "counter-increment" => vec![Longhand::CounterIncrement],
         "counter-set" => vec![Longhand::CounterSet],
+        "anchor-name" => vec![Longhand::Anchor(AnchorPart::Name)],
+        "anchor-scope" => vec![Longhand::Anchor(AnchorPart::Scope)],
+        "position-anchor" => vec![Longhand::Anchor(AnchorPart::Default)],
+        "position-area" => vec![Longhand::Anchor(AnchorPart::Area)],
         "border-image" | "-webkit-border-image" => BorderImagePart::ALL.map(Longhand::BorderImage).to_vec(),
         "border-image-source" => vec![Longhand::BorderImage(BorderImagePart::Source)],
         "border-image-slice" => vec![Longhand::BorderImage(BorderImagePart::Slice)],
@@ -1106,6 +1116,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
                 ],
             )?
         }
+        Longhand::Anchor(part) => anchor::longhand(&mut cursor, part)?,
         Longhand::BorderImage(part) => border_image::longhand(&mut cursor, part)?,
         Longhand::ObjectPosition => Value::ObjectPosition(image::position(&mut cursor)?.into()),
         Longhand::BoxShadow => return background::shadows(cursor, false).map(Value::Shadows),
