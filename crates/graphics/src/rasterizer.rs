@@ -482,7 +482,8 @@ impl Rasterizer {
         let Some(kept) = self.kept.as_ref().filter(|_| !self.is_keeping && canvas.depth < MAX_DEPTH) else {
             return false;
         };
-        let Some(Place { bounds: [left, top, right, bottom], picture }) = kept.find(canvas, items, part)
+        let Some(Place { bounds: [left, top, right, bottom], picture }) =
+            kept.find(canvas, &self.moment, items, part)
         else {
             return false;
         };
@@ -1253,7 +1254,41 @@ fn draw_border(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::GradientLine;
+    use crate::{GradientLine, Live, Look, LookPart};
+
+    #[test]
+    fn what_may_move_is_kept_while_it_rests() {
+        let live = Arc::new(Live::new(Look { transform: [1.0, 0.0, 0.0, 1.0, 5.0, 0.0], ..Look::default() }));
+        let mut list = DisplayList::default();
+        list.items = vec![
+            DisplayItem::PushFilters([Filter::Blur(6.0)].into()),
+            DisplayItem::PushLive(LookPart::Transform, live.clone()),
+            DisplayItem::Rect {
+                rect: [20.0, 20.0, 30.0, 30.0],
+                radii: Radii::default(),
+                color: Color::BLACK,
+            },
+            DisplayItem::Pop,
+            DisplayItem::Pop,
+        ];
+        list.finish();
+        let list = Arc::new(list);
+        let mut rasterizer = Rasterizer::default().for_frames();
+        let mut draw = |frames: usize| {
+            let scene = Scene::new(list.clone(), Color::WHITE, [0.0; 2]);
+            let (mut found, mut expected) = (vec![0; 100 * 100 * 4], vec![0; 100 * 100 * 4]);
+            Rasterizer::default().draw(&scene, &mut expected, 100, 100, 1.0);
+            for _ in 0..frames {
+                rasterizer.draw(&scene, &mut found, 100, 100, 1.0);
+                let most = found.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(most <= Some(1), "{most:?}");
+            }
+            rasterizer.kept.as_ref().unwrap().count()
+        };
+        assert_eq!((draw(1), draw(3)), (0, 1));
+        live.set(Look { transform: [1.0, 0.0, 0.0, 1.0, 25.0, 0.0], ..Look::default() });
+        assert_eq!((draw(1), draw(3)), (1, 2));
+    }
 
     #[test]
     fn what_floats_is_drawn_when_it_reaches_the_next_pixel() {
