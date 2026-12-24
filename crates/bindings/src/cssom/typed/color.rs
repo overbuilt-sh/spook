@@ -8,7 +8,7 @@ use crate::webidl::Member::{Attr, InWindows, Static};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_css::{ColorChannel, ColorExpr, NumericType, parse_color};
 use spook_js::{JsResult, Tracer, Value};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,6 +51,22 @@ impl ColorTag {
 pub struct ColorValue {
     pub tag: ColorTag,
     pub channels: [Cell<Value>; 4],
+}
+
+pub struct NamedColor {
+    pub color_space: Cell<Value>,
+    pub channels: RefCell<Vec<Value>>,
+    pub alpha: Cell<Value>,
+}
+
+impl State for NamedColor {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.value(self.color_space.get());
+        for channel in self.channels.borrow().iter() {
+            tracer.value(*channel);
+        }
+        tracer.value(self.alpha.get());
+    }
 }
 
 impl State for ColorValue {
@@ -277,6 +293,79 @@ pub const CSSOKLCH: Interface =
         Attr("c", get_oklch_c, set_oklch_c),
         Attr("h", get_oklch_h, set_oklch_h),
         Attr("alpha", get_oklch_alpha, set_oklch_alpha),
+    ]);
+
+fn keywordish(cx: &mut Cx, value: Value) -> JsResult<Value> {
+    if value.is_object() && cx.is(value, "CSSKeywordValue") {
+        Ok(value)
+    } else {
+        let text = cx.text(value)?;
+        new_keyword(cx, &text)
+    }
+}
+
+fn named_construct(cx: &mut Cx) -> JsResult {
+    let color_space = keywordish(cx, cx.arg(0))?;
+    let values = cx.vm.values_of(cx.arg(1))?;
+    let mut channels = Vec::with_capacity(values.len());
+    for value in values {
+        channels.push(rectify(cx, value, Role::Percent)?);
+    }
+    let alpha = if cx.has(2) {
+        let arg = cx.arg(2);
+        rectify(cx, arg, Role::Percent)?
+    } else {
+        numeric::new_unit(cx, 100.0, "percent")?
+    };
+    cx.construct(NamedColor {
+        color_space: Cell::new(color_space),
+        channels: RefCell::new(channels),
+        alpha: Cell::new(alpha),
+    })
+}
+
+fn named_space_get(cx: &mut Cx) -> JsResult {
+    Ok(cx.state::<NamedColor>()?.color_space.get())
+}
+
+fn named_space_set(cx: &mut Cx) -> JsResult {
+    let arg = cx.arg(0);
+    let value = keywordish(cx, arg)?;
+    cx.state::<NamedColor>()?.color_space.set(value);
+    Ok(Value::Undefined)
+}
+
+fn named_channels_get(cx: &mut Cx) -> JsResult {
+    let channels = cx.state::<NamedColor>()?.channels.borrow().clone();
+    Ok(cx.vm.new_array(channels).into())
+}
+
+fn named_channels_set(cx: &mut Cx) -> JsResult {
+    let values = cx.vm.values_of(cx.arg(0))?;
+    let mut channels = Vec::with_capacity(values.len());
+    for value in values {
+        channels.push(rectify(cx, value, Role::Percent)?);
+    }
+    cx.state::<NamedColor>()?.channels.replace(channels);
+    Ok(Value::Undefined)
+}
+
+fn named_alpha_get(cx: &mut Cx) -> JsResult {
+    Ok(cx.state::<NamedColor>()?.alpha.get())
+}
+
+fn named_alpha_set(cx: &mut Cx) -> JsResult {
+    let arg = cx.arg(0);
+    let value = rectify(cx, arg, Role::Percent)?;
+    cx.state::<NamedColor>()?.alpha.set(value);
+    Ok(Value::Undefined)
+}
+
+pub const CSSCOLOR: Interface =
+    interface("CSSColor").extends("CSSColorValue").everywhere().constructor(2, named_construct).members(&[
+        Attr("colorSpace", named_space_get, named_space_set),
+        Attr("channels", named_channels_get, named_channels_set),
+        Attr("alpha", named_alpha_get, named_alpha_set),
     ]);
 
 fn expression_channel(cx: &mut Cx, channel: &ColorChannel) -> JsResult<Value> {
