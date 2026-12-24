@@ -42,13 +42,13 @@ use std::time::{Duration, Instant};
 use url::Url;
 
 /// How long one task may compute before it is stopped. Waiting is free.
-const TASK_BUDGET: Duration = Duration::from_secs(5);
-/// The same, once a page had to be stopped before.
+const TASK_BUDGET: Duration = Duration::from_secs(10);
+/// The same, once a window had to be stopped before.
 const REDUCED_BUDGET: Duration = Duration::from_millis(500);
 /// Workers may take as long as they like, until they are ended.
 const WORKER_BUDGET: Duration = Duration::from_secs(60 * 60 * 24 * 365);
-/// How often a page may be stopped before it gets no more turns.
-const MAX_STOPS: u32 = 5;
+/// How often a window may be stopped before it gets no more turns.
+pub const MAX_STOPS: u32 = 5;
 
 /// How long one task may wait for the network on top of that.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -143,7 +143,6 @@ pub struct World {
     deadline: Cell<Option<Duration>>,
     /// How long this task may still wait for the network.
     patience: Cell<Duration>,
-    stops: Cell<u32>,
 
     pub observers: Observers,
     /// Whether a script changes single properties of a `style` attribute.
@@ -286,7 +285,6 @@ impl World {
             depth: Cell::new(0),
             deadline: Cell::new(None),
             patience: Cell::default(),
-            stops: Cell::new(0),
             blocks_wheel: Cell::new(false),
             hears_styles: Cell::new(false),
             frame_time: Cell::new(Instant::now()),
@@ -764,9 +762,10 @@ impl World {
         self.frame_time.get()
     }
 
-    /// Whether the page had to be stopped too often.
+    /// Whether the page itself had to be stopped too often. Frames only stop
+    /// by themselves.
     pub fn is_stopped(&self) -> bool {
-        self.stops.get() >= MAX_STOPS
+        self.window_of(0).is_stopped()
     }
 
     fn is_late(&self) -> bool {
@@ -777,7 +776,7 @@ impl World {
     pub fn task<T>(self: &Rc<Self>, vm: &mut Vm, f: impl FnOnce(&mut Cx) -> T) -> T {
         let outermost = self.deadline.get().is_none();
         if outermost {
-            let budget = match self.stops.get() {
+            let budget = match self.window_of(vm.current_realm()).stops.get() {
                 // Nobody waits for these.
                 _ if self.is_worker() => WORKER_BUDGET,
                 0 => TASK_BUDGET,
@@ -795,12 +794,12 @@ impl World {
         });
         if outermost {
             let ran_out = vm.take_ran_out();
-            let place = vm.take_stopped_at().filter(|place| !place.is_empty());
-            let place = place.map(|place| format!("\n{place}")).unwrap_or_default();
+            let (realm, place) = vm.take_stopped_at().unwrap_or_default();
+            let place = if place.is_empty() { place } else { format!("\n{place}") };
             let tell =
                 |why| self.embedder.console("error", &format!("A script was stopped because {why}{place}"));
             if self.is_late() {
-                self.stops.set(self.stops.get() + 1);
+                self.window_of(realm).stops.update(|count| count + 1);
                 tell("it took too long");
             } else if ran_out {
                 tell("the page uses too much memory");
@@ -892,7 +891,7 @@ impl World {
     ) {
         let window = match window.map(Weak::upgrade) {
             None => self.window_of(0),
-            Some(Some(window)) if !window.is_closed.get() => window,
+            Some(Some(window)) if !window.is_closed.get() && !window.is_stopped() => window,
             Some(_) => return,
         };
         vm.in_realm(window.realm, |vm| {
@@ -1034,7 +1033,7 @@ impl World {
 
     /// Lets the parser and waiting scripts go on.
     pub fn scripts_progress(self: &Rc<Self>, vm: &mut Vm) {
-        for window in self.open_windows() {
+        for window in self.open_windows().into_iter().filter(|window| !window.is_stopped()) {
             if window.timeline.has_news(&window) {
                 self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::performance::collect);
             }
@@ -1172,6 +1171,7 @@ impl World {
             || self
                 .open_windows()
                 .iter()
+                .filter(|window| !window.is_stopped())
                 .any(|window| window.scripts.has_work(self, window) || window.timeline.has_news(window));
         if is_busy {
             return Some(Rest::Never);

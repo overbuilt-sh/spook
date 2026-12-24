@@ -28,7 +28,7 @@ use crate::performance::Timeline;
 use crate::service_workers::{self, Reserved, Services};
 use crate::webidl::Member::{self, Attr, Get, Method, Secure};
 use crate::webidl::{Cx, Interface, Platform, interface, world_of};
-use crate::world::World;
+use crate::world::{MAX_STOPS, World};
 use spook_dom::{Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_js::{Flags, HostClass, HostData, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
@@ -66,6 +66,8 @@ pub struct Window {
     /// The origins of the documents around it that it may know, from the inside out.
     pub ancestors: Vec<String>,
     pub is_closed: Cell<bool>,
+    /// How often its scripts had to be stopped, as they took too long.
+    pub stops: Cell<u32>,
     prototypes: Vec<ObjectId>,
     constructors: Vec<Value>,
     pub platform: Rc<Platform>,
@@ -114,6 +116,11 @@ impl HostData for Kept {
 }
 
 impl Window {
+    /// Whether its scripts get no more turns.
+    pub fn is_stopped(&self) -> bool {
+        self.stops.get() >= MAX_STOPS
+    }
+
     /// The time that its scripts have: `performance.now()`.
     pub fn now(&self) -> f64 {
         self.timeline.time_of(Instant::now())
@@ -595,6 +602,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         address: parts.address,
         ancestors: parts.ancestors,
         is_closed: Cell::new(false),
+        stops: Cell::new(0),
         animations: Objects::default(),
         close_watchers: Manager::default(),
         elements: Default::default(),

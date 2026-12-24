@@ -153,7 +153,9 @@ impl Navigable {
 
     /// Whether the load event of what is around it has to wait.
     fn is_loading(&self, world: &World) -> bool {
-        let is_complete = |w: Rc<Window>| world.info(w.document.get()).ready.get() == ReadyState::Complete;
+        let is_complete = |w: Rc<Window>| {
+            w.is_stopped() || world.info(w.document.get()).ready.get() == ReadyState::Complete
+        };
         let is_loaded = self.navigation.get().is_none() && self.window().is_none_or(is_complete);
         !self.is_late.get() && !is_loaded
     }

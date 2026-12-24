@@ -249,3 +249,18 @@ fn windows_stop_going_elsewhere() {
             setTimeout(() => console.log(stopped.location.href, written.document.body.textContent), 100) }</script>";
     assert_eq!(output(markup, &[("child.html", "other")]), "about:blank own");
 }
+
+#[test]
+fn frames_that_take_too_long_only_stop_themselves() {
+    let mut page = Page::new("<iframe src=child.html></iframe>", &[("child.html", "text")]);
+    let frame = page.world.open_windows()[1].clone();
+    frame.stops.set(3);
+    page.run(
+        "frames[0].setInterval('for (;;);', 0); let turns = 0;
+        const own = setInterval(() => ++turns == 200 && clearInterval(own), 1)",
+    );
+    page.settle();
+    assert!(frame.is_stopped() && !page.world.is_stopped());
+    assert_eq!(page.log().matches("took too long").count(), 2, "{}", page.log());
+    assert_eq!(page.run("console.log(turns)"), "200");
+}
