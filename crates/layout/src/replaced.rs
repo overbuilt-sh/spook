@@ -159,6 +159,8 @@ pub fn embedded_size(element: &Element) -> Option<Natural> {
     match element.name.as_str() {
         "svg" => Some(svg_size(element)),
         "iframe" => Some(Natural { width: Some(300.0), height: Some(150.0), ratio: None }),
+        // Only shows with controls.
+        "audio" => Some(Natural { width: Some(300.0), height: Some(40.0), ratio: None }),
         "video" | "canvas" => {
             Some(Natural::exact(number("width").unwrap_or(300.0), number("height").unwrap_or(150.0)))
         }

@@ -6,6 +6,7 @@
 
 use crate::backgrounds::{self, Areas};
 use crate::controls::{self, Editing};
+use crate::deck::Decks;
 use crate::find::{self, Finds};
 use crate::first_paint::{self, Seen};
 use crate::geometry::invert;
@@ -50,9 +51,12 @@ pub struct Painting {
     drawings: Vec<Drawing>,
 }
 
-/// Where the drawing of an outermost `<svg>` is in the list.
+/// Where the drawing of an outermost `<svg>` is in the list, or the controls of a
+/// film or sound.
 struct Drawing {
     node: NodeId,
+    /// For controls, which look like it.
+    deck: Option<Rc<ComputedStyle>>,
     area: [f32; 4],
     items: Range<usize>,
 }
@@ -70,9 +74,9 @@ impl Painting {
         if self.is_clear { seen } else { seen.max(Seen::Something) }
     }
 
-    /// Draws some `<svg>` elements again, or all. Returns whether that could be
+    /// Draws some `<svg>` elements again, or all, and the controls of films. Returns whether that could be
     /// done without the rest of the page.
-    pub fn redraw(&mut self, scene: &Scene, nodes: Option<&[NodeId]>) -> bool {
+    pub fn redraw(&mut self, scene: &Scene, nodes: Option<&[NodeId]>, decks: &Decks, fonts: &Fonts) -> bool {
         // Another thread can still be drawing the old list.
         let list = Arc::make_mut(&mut self.list);
         let mut moved = 0;
@@ -80,11 +84,20 @@ impl Painting {
             let old =
                 drawing.items.start.wrapping_add_signed(moved)..drawing.items.end.wrapping_add_signed(moved);
             drawing.items = old.clone();
-            if nodes.is_some_and(|nodes| !nodes.contains(&drawing.node)) {
+            if drawing.deck.is_none() && nodes.is_some_and(|nodes| !nodes.contains(&drawing.node)) {
                 continue;
             }
             let mut items = Vec::with_capacity(old.len());
-            spook_svg::draw(scene, drawing.node, drawing.area, [spook_svg::IDENTITY; 2], &mut items);
+            match &drawing.deck {
+                Some(style) => {
+                    if let Some(deck) = decks.get(&drawing.node) {
+                        deck.draw(drawing.area, style, fonts, &mut items);
+                    }
+                }
+                None => {
+                    spook_svg::draw(scene, drawing.node, drawing.area, [spook_svg::IDENTITY; 2], &mut items)
+                }
+            }
             if blends(&items) != blends(&list.items[old.clone()]) {
                 return false;
             }
@@ -108,6 +121,8 @@ pub struct Source<'a> {
     /// What has changed a moment ago.
     pub turning: Option<&'a Turning>,
     pub paper: Option<Paper<'a>>,
+    /// The controls of films.
+    pub decks: &'a Decks,
 }
 
 /// What is special about printed pages.
@@ -133,7 +148,7 @@ pub fn canvas_source<'a>(document: &Document, root: &'a Fragment) -> Option<&'a 
 
 pub fn paint(
     document: &Document,
-    Source { tree, movers, finds, selected, turning, paper }: Source,
+    Source { tree, movers, finds, selected, turning, paper, decks }: Source,
     viewport: Viewport,
     pictures: Pictures,
     fonts: &Fonts,
@@ -189,6 +204,8 @@ pub fn paint(
         filled: false,
         outlines: Vec::new(),
         drawings: Vec::new(),
+        decks,
+        fonts,
         editing: controls::editing(document, root, fonts),
         root,
         tops: tops.iter().map(|top| std::ptr::from_ref(top.fragment)).collect(),
@@ -319,6 +336,8 @@ struct Painter<'a, 's> {
     /// These go on top of the group they are found in, each with its clip.
     outlines: Vec<(Option<u32>, DisplayItem)>,
     drawings: Vec<Drawing>,
+    decks: &'a Decks,
+    fonts: &'a Fonts,
     editing: Option<Editing>,
     /// These are painted on their own, after the page.
     tops: Vec<*const Fragment>,
@@ -962,12 +981,22 @@ impl<'a> Painter<'a, '_> {
             self.blends |= blends(&items[start..]);
             self.backdrops |= items[start..].iter().any(|item| matches!(item, DisplayItem::Backdrop { .. }));
             if fragment.children.is_empty() {
-                self.drawings.push(Drawing { node, area, items: start..items.len() });
+                self.drawings.push(Drawing { node, deck: None, area, items: start..items.len() });
             } else {
                 self.strangers(placed, start);
             }
             let items = &mut self.list.items;
             items.extend((0..clips).map(|_| DisplayItem::Pop));
+        }
+        if self.document.element(node).is_some_and(|e| e.is_html("video") || e.is_html("audio")) {
+            let items = &mut self.list.items;
+            let start = items.len();
+            if let Some(deck) = self.decks.get(&node) {
+                deck.draw(area, &fragment.style, self.fonts, items);
+            }
+            // Even without any, as they can come later.
+            let deck = Some(fragment.style.clone());
+            self.drawings.push(Drawing { node, deck, area, items: start..items.len() });
         }
     }
 

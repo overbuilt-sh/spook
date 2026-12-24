@@ -131,7 +131,7 @@ allocated.
 1. `spook-media` with WebM, VP9, Opus, VP8 and Vorbis, and `<video>` and `<audio>` with files. Done.
 2. Media Source Extensions for WebM, with throwing away from the start. Done, except in workers. Then YouTube.
 3. MP4, which is done for VP9 and Opus. Then H.264 and AAC on macOS.
-4. Simple controls.
+4. Simple controls, painted with the element: `deck.rs` in the engine. Done.
 5. AV1 in MP4, then loading long files in parts, MP3, Ogg, FLAC and WAV.
 6. Sound and muting for tabs, media keys, full screen.
 

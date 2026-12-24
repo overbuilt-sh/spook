@@ -1,6 +1,7 @@
 //! What a click on an element does:
 //! <https://dom.spec.whatwg.org/#eventtarget-activation-behavior>
 
+use super::media::controls;
 use super::navigable::Trip;
 use super::navigation::Cause;
 use super::overlays::{command, popover};
@@ -90,6 +91,7 @@ pub fn has_behavior(cx: &Cx, node: NodeId) -> bool {
         "area" => element.is_html("area") && element.attr("href").is_some(),
         "button" | "input" | "label" => element.namespace == spook_dom::Namespace::Html,
         "summary" => focus::is_details_summary(&document, node),
+        "audio" | "video" => element.attr("controls").is_some(),
         _ => false,
     }
 }
@@ -202,6 +204,7 @@ fn activate(cx: &mut Cx, node: NodeId, event: Value, is_user: bool) {
                 synthetic_click(cx, control, Some(event), is_user);
             }
         }
+        "audio" | "video" if is_user => controls::run(cx, node, controls::Act::Toggle),
         "summary" => {
             let details = cx.world.document.borrow().parent(node);
             if let Some(details) = details {

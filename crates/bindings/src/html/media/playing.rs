@@ -3,6 +3,7 @@
 //! threads reads and decodes. This asks for files, and tells scripts.
 
 use super::Failure as Error;
+use super::controls::Look;
 use super::source::{self, Source};
 use crate::cssom::observers;
 use crate::dom::{events, mutation};
@@ -114,6 +115,10 @@ struct File {
 pub struct Players(RefCell<HashMap<NodeId, Rc<Media>>>, RefCell<HashMap<String, (Value, u32)>>);
 
 impl Players {
+    pub fn all(&self) -> Vec<(NodeId, Rc<Media>)> {
+        self.0.borrow().iter().map(|(node, media)| (*node, media.clone())).collect()
+    }
+
     pub fn of(&self, node: NodeId) -> Option<Rc<Media>> {
         self.0.borrow().get(&node).cloned()
     }
@@ -275,6 +280,21 @@ impl Media {
 
     pub fn is_muted(&self) -> bool {
         self.muted.get().unwrap_or(self.starts_muted.get())
+    }
+
+    /// What its controls show.
+    pub fn look(&self) -> Look {
+        let position = self.position();
+        let known = self.buffered().into_iter().find(|range| range[0] <= position && position <= range[1]);
+        Look {
+            is_film: self.is_seen.get(),
+            is_playing: !self.is_paused.get() && !self.has_ended(),
+            has_sound: self.has_sound.get() != Some(false),
+            position,
+            range: self.seekable().last().copied().unwrap_or_default(),
+            buffered: known.map_or(position, |range| range[1]),
+            volume: if self.is_muted() { 0.0 } else { self.volume.get() },
+        }
     }
 
     fn is_silent(&self) -> bool {
@@ -1150,6 +1170,16 @@ pub fn play(cx: &mut Cx, media: &Rc<Media>) -> JsResult {
     media.promises.borrow_mut().push(promise);
     start(cx, media);
     Ok(promise)
+}
+
+/// Plays it, or pauses it if it plays.
+pub fn toggle(cx: &mut Cx, media: &Rc<Media>) {
+    if media.is_paused.get() || media.has_ended() {
+        wake(cx, media);
+        start(cx, media);
+    } else {
+        pause(cx, media);
+    }
 }
 
 /// <https://html.spec.whatwg.org/multipage/media.html#internal-play-steps>

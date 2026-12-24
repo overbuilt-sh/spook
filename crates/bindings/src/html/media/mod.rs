@@ -1,5 +1,6 @@
 //! `<audio>` and `<video>`: <https://html.spec.whatwg.org/multipage/media.html>
 
+pub mod controls;
 mod playing;
 pub mod source;
 pub mod tracks;
