@@ -9,7 +9,7 @@ pub use decomposed::is_flat;
 
 use super::image::{angle, fraction, position};
 use super::mix::How;
-use super::property::{keyword, length, number};
+use super::property::{Longhand, keyword, length, number};
 use super::{Length, LengthPercentage};
 use crate::syntax::{Cursor, Token};
 
@@ -278,6 +278,20 @@ fn translation([x, y, z]: [f32; 3]) -> Matrix {
     let mut matrix = IDENTITY;
     matrix[3] = [x, y, z, 1.0];
     matrix
+}
+
+/// How many times as large something gets by this, if it stays around its place.
+pub fn largest<L>(list: &[Transform<L>]) -> Option<f32> {
+    list.iter().try_fold(1.0, |most, one| match one {
+        Transform::Rotate(..) => Some(most),
+        Transform::Scale(by) => Some(most * by.iter().fold(1.0f32, |most, by| most.max(by.abs()))),
+        _ => None,
+    })
+}
+
+/// The same for a property that only changes how a box looks.
+pub fn is_only_a_look(property: Longhand) -> bool {
+    matches!(property, Longhand::Opacity | Longhand::Color | Longhand::BackgroundColor)
 }
 
 impl TransformStyle {

@@ -45,14 +45,14 @@ fn animations_start_pause_and_end() {
 #[test]
 fn only_what_goes_on_needs_frames() {
     let mut animations = Animations::default();
-    assert!(animations.is_empty() && animations.next_change().is_none());
+    assert!(animations.is_empty() && animations.next_change(&|_| false).is_none());
     playing(&mut animations, 50.0);
-    assert!(animations.next_change().is_some());
+    assert!(animations.next_change(&|_| false).is_some());
     for time in [10.0, 20.0, 100.0, 200.0] {
         animations.advance(time);
         animations.take_news();
     }
-    assert!(animations.next_change().is_none());
+    assert!(animations.next_change(&|_| false).is_none());
 }
 
 #[test]
@@ -82,4 +82,20 @@ fn events_need_an_owner() {
         [10.0, 100.0].iter().flat_map(|t| animations.advance(*t)).map(|e| e.kind).collect();
     assert!(events.is_empty(), "those of scripts have no events for elements: {events:?}");
     assert_eq!(handle.borrow().moment(100.0).phase, Phase::After);
+}
+
+#[test]
+fn hidden_animations_need_few_frames() {
+    let mut animations = Animations::default();
+    playing(&mut animations, 1000.0);
+    // It starts at once either way.
+    assert_eq!(animations.next_change(&|_| true), Some(0.0));
+    animations.advance(10.0);
+    animations.take_news();
+    assert_eq!(animations.next_change(&|_| false), Some(10.0));
+    assert_eq!(animations.next_change(&|_| true), Some(210.0));
+    // But it ends in time.
+    animations.advance(900.0);
+    let end = animations.next_change(&|_| true).expect("it ends");
+    assert!(end > 900.0 && end <= 1010.0, "{end}");
 }
