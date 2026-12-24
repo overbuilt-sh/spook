@@ -68,7 +68,7 @@ impl Compiler<'_> {
             }
             depth += u16::from(scope.has_environment());
             if scope.kind == ScopeKind::Function && scope.function != OUTSIDE {
-                hoisted |= ast[scope.function].is_hoisted;
+                hoisted |= ast[scope.function].is_hoisted.get();
             }
             next = scope.parent;
         }

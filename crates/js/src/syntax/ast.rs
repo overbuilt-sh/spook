@@ -1,7 +1,9 @@
 //! The syntax tree: flat arenas addressed by small ids, so that neither
 //! dropping nor sharing a deeply nested program recurses.
 
+use std::cell::Cell;
 use std::ops::{Index, IndexMut};
+use std::rc::Rc;
 
 use super::names::{Name, Names};
 use super::scope::{Scope, ScopeId};
@@ -20,13 +22,136 @@ pub struct Ast {
     exprs: Vec<(Expr, u32)>,
     stmts: Vec<(Stmt, u32)>,
     patterns: Vec<(Pattern, u32)>,
-    pub functions: Vec<Function>,
+    functions: Vec<Function>,
     pub classes: Vec<Class>,
-    pub scopes: Vec<Scope>,
+    scopes: Vec<Scope>,
     pub module: ModuleInfo,
+    /// For a function that was parsed again: the tree of the whole source,
+    /// which has the scopes, and the functions around this one.
+    whole: Option<Rc<Ast>>,
+    first_function: u32,
+    first_scope: u32,
+}
+
+/// How to parse a function again after its tree is gone.
+#[derive(Clone, Copy, Debug)]
+pub struct Again {
+    /// Where its parameter list starts. Arrow functions are read from their start.
+    pub params_at: u32,
+    pub before: Counts,
+    /// An `in` would not belong to its body.
+    pub no_in: bool,
+}
+
+/// How many things of a kind the parser had made at some place.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Counts {
+    pub functions: u32,
+    pub scopes: u32,
+    pub synthetic_names: u32,
 }
 
 impl Ast {
+    /// An empty tree for a piece of `whole`.
+    pub fn part_of(whole: Rc<Ast>, before: Counts) -> Self {
+        Self {
+            first_function: before.functions,
+            first_scope: before.scopes,
+            whole: Some(whole),
+            ..Self::default()
+        }
+    }
+
+    pub fn counts(&self) -> Counts {
+        Counts {
+            functions: self.first_function + self.functions.len() as u32,
+            scopes: self.first_scope + self.scopes.len() as u32,
+            synthetic_names: 0,
+        }
+    }
+
+    pub fn whole(&self) -> Option<&Rc<Ast>> {
+        self.whole.as_ref()
+    }
+
+    pub fn add_function(&mut self, function: Function) -> FunctionId {
+        self.functions.push(function);
+        FunctionId(self.first_function + self.functions.len() as u32 - 1)
+    }
+
+    pub fn add_scope(&mut self, scope: Scope) -> ScopeId {
+        self.scopes.push(scope);
+        ScopeId(self.first_scope + self.scopes.len() as u32 - 1)
+    }
+
+    pub fn functions(&self) -> &[Function] {
+        &self.functions
+    }
+
+    /// For the resolver, which changes them while it looks at the rest.
+    pub fn take_scopes(&mut self) -> Vec<Scope> {
+        std::mem::take(&mut self.scopes)
+    }
+
+    pub fn put_scopes(&mut self, scopes: Vec<Scope>) {
+        self.scopes = scopes;
+    }
+
+    /// The innermost function that can be parsed by itself and has `id` in it,
+    /// or the whole program.
+    pub fn again_from(&self, mut id: FunctionId) -> FunctionId {
+        while self[id].again.is_none() {
+            let mut next = self[self[id].scope].parent;
+            while let Some(scope) = next
+                && self[scope].function == id
+            {
+                next = self[scope].parent;
+            }
+            let Some(scope) = next else { return FunctionId(0) };
+            id = self[scope].function;
+        }
+        id
+    }
+
+    /// Lets go of everything that parsing again can bring back.
+    pub fn forget_nodes(&mut self) {
+        self.exprs = Vec::new();
+        self.stmts = Vec::new();
+        self.patterns = Vec::new();
+        self.classes = Vec::new();
+        for function in &mut self.functions {
+            function.params = Vec::new();
+            function.rest = None;
+            function.body = Body::Statements(Vec::new());
+        }
+    }
+
+    /// Takes what is known of names from the whole tree.
+    pub fn finish_part(&mut self) {
+        let Some(whole) = &self.whole else { return };
+        debug_assert!(
+            self.scopes
+                .iter()
+                .enumerate()
+                .all(|(index, scope)| { whole.scopes[self.first_scope as usize + index].kind == scope.kind })
+        );
+        for (index, function) in self.functions.iter_mut().enumerate() {
+            let known = &whole.functions[self.first_function as usize + index];
+            debug_assert!(known.start == function.start && known.scope == function.scope);
+            function.is_hoisted.set(known.is_hoisted.get());
+            function.eval_vars.set(known.eval_vars.get());
+        }
+        self.scopes = Vec::new();
+        self.shrink();
+    }
+
+    fn shrink(&mut self) {
+        self.exprs.shrink_to_fit();
+        self.stmts.shrink_to_fit();
+        self.patterns.shrink_to_fit();
+        self.functions.shrink_to_fit();
+    }
+
     pub fn add_expr(&mut self, expr: Expr, at: u32) -> ExprId {
         self.exprs.push((expr, at));
         ExprId(self.exprs.len() as u32 - 1)
@@ -45,10 +170,7 @@ impl Ast {
     /// Lets go of what is only needed until names are resolved.
     pub fn finish(&mut self) {
         self.names.finish();
-        self.exprs.shrink_to_fit();
-        self.stmts.shrink_to_fit();
-        self.patterns.shrink_to_fit();
-        self.functions.shrink_to_fit();
+        self.shrink();
         self.scopes.shrink_to_fit();
         self.scopes.iter_mut().for_each(|scope| scope.hoisted = Vec::new());
     }
@@ -60,7 +182,7 @@ impl Ast {
             + size_of_val(&*self.patterns)
             + size_of_val(&*self.functions)
             + size_of_val(&*self.scopes)
-            + self.names.len() * 48
+            + if self.whole.is_none() { self.names.len() * 48 } else { 0 }
     }
 
     /// Source offsets of nodes.
@@ -108,9 +230,31 @@ index! {
     ExprId, Expr, exprs, 0;
     StmtId, Stmt, stmts, 0;
     PatternId, Pattern, patterns, 0;
-    FunctionId, Function, functions;
     ClassId, Class, classes;
-    ScopeId, Scope, scopes;
+}
+
+macro_rules! index_part {
+    ($($id:ident, $out:ty, $field:ident, $first:ident;)*) => { $(
+        impl Index<$id> for Ast {
+            type Output = $out;
+            fn index(&self, id: $id) -> &$out {
+                match (self.$field.get(id.0.wrapping_sub(self.$first) as usize), &self.whole) {
+                    (Some(own), _) => own,
+                    (None, Some(whole)) => &whole.$field[id.0 as usize],
+                    (None, None) => unreachable!("ids come from the tree"),
+                }
+            }
+        }
+        impl IndexMut<$id> for Ast {
+            fn index_mut(&mut self, id: $id) -> &mut $out {
+                &mut self.$field[(id.0 - self.$first) as usize]
+            }
+        }
+    )* };
+}
+index_part! {
+    FunctionId, Function, functions, first_function;
+    ScopeId, Scope, scopes, first_scope;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -523,9 +667,11 @@ pub struct Function {
     pub start: u32,
     pub end: u32,
     /// A declaration, which exists before the statements around it have run.
-    pub is_hoisted: bool,
+    pub is_hoisted: Cell<bool>,
     /// Where a sloppy direct `eval` in the function puts its variables.
-    pub eval_vars: Option<ScopeId>,
+    pub eval_vars: Cell<Option<ScopeId>>,
+    /// Unless only what is around it can be parsed again.
+    pub again: Option<Again>,
 }
 
 impl Function {

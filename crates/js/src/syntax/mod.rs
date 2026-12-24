@@ -7,7 +7,7 @@ mod parser;
 mod resolve;
 pub mod scope;
 
-pub use parser::{Goal, ParseOptions, parse, parse_function};
+pub use parser::{Goal, ParseOptions, parse, parse_again, parse_function};
 pub use resolve::{OUTSIDE, lives_elsewhere, resolve};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

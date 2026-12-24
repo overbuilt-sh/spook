@@ -130,7 +130,7 @@ impl Parser<'_> {
             class.used.push((name, at));
             return Ok(());
         }
-        if self.options.private_names.contains(self.lexer.names.get(name)) {
+        if self.is_again || self.options.private_names.contains(self.lexer.names.get(name)) {
             return Ok(());
         }
         let name = self.lexer.names.get(name);

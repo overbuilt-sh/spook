@@ -145,7 +145,10 @@ impl Compiler<'_> {
             // The code around an `eval` is only known now.
             LazyCode::from(self.compiled(id, name, has_fields)?)
         } else {
-            LazyCode::new(self.info(id, name), Origin { program: Rc::clone(self.program), id, has_fields })
+            LazyCode::new(
+                self.info(id, name),
+                Origin { program: Rc::clone(self.program), tree: Rc::clone(self.tree), id, has_fields },
+            )
         };
         self.unit.functions.push(Rc::new(function));
         Ok(self.unit.functions.len() as u32 - 1)
@@ -182,7 +185,7 @@ impl Compiler<'_> {
         let ast = self.ast;
         let function = &ast[id];
         self.at(function.start);
-        if let Some(vars) = function.eval_vars {
+        if let Some(vars) = function.eval_vars.get() {
             self.enter_scope(vars)?;
             self.emit(Op::NewObject(0));
             self.emit(Op::Null);

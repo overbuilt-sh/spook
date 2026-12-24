@@ -270,8 +270,7 @@ fn add_outer_scopes(ast: &mut Ast, context: &EvalContext) -> Option<ScopeId> {
             scope.bindings[index].captured = true;
             scope.bindings[index].slot = *slot;
         }
-        ast.scopes.push(scope);
-        parent = Some(ScopeId(ast.scopes.len() as u32 - 1));
+        parent = Some(ast.add_scope(scope));
     }
     parent
 }
