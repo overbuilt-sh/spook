@@ -365,7 +365,7 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
             Some(match name.as_str() {
                 "root" => PseudoClass::Root,
                 "empty" => PseudoClass::Empty,
-                "link" | "any-link" => PseudoClass::Link,
+                "link" | "any-link" | "-webkit-any-link" => PseudoClass::Link,
                 "first-child" => nth(0, 1, false, false),
                 "last-child" => nth(0, 1, true, false),
                 "first-of-type" => nth(0, 1, false, true),
@@ -390,6 +390,8 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "read-only" => PseudoClass::State(State::ReadOnly),
                 "required" => PseudoClass::State(State::Required),
                 "optional" => PseudoClass::State(State::Optional),
+                // No element can fill the screen or have a window of its own yet.
+                "fullscreen" | "-webkit-full-screen" | "picture-in-picture" => PseudoClass::Never,
                 "popover-open" => PseudoClass::State(State::PopoverOpen),
                 "modal" => PseudoClass::State(State::Modal),
                 "open" => PseudoClass::State(State::Open),
@@ -437,6 +439,7 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 }
                 "not" => PseudoClass::Not(parse_nested(body, inside)?),
                 "is" => PseudoClass::Is(parse_forgiving(body, inside)?),
+                "-webkit-any" => PseudoClass::Is(parse_nested(body, inside)?),
                 "where" => PseudoClass::Where(parse_forgiving(body, inside)?),
                 "has" if !place.in_has => {
                     let inside = Place { in_has: true, ..inside };
