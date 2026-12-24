@@ -2,8 +2,9 @@
 //! another one decodes pictures. Whoever has the player only gives orders.
 
 use crate::buffer::{Buffer, Range};
-use crate::clock::{Clock, RATE, Sound};
+use crate::clock::{Clock, RATE};
 use crate::codec::{Pictures, Sounds, pictures, sounds};
+use crate::mixer::Sound;
 use crate::resample::{Moment, Resampler, to_two};
 use crate::webm::{Event, Reader, Start};
 use crate::{Broken, Coded, Look, Nanos, Picture, SECOND, Track, Use, lock};
@@ -603,7 +604,7 @@ impl Player {
     }
 
     pub fn sound(&self) -> Sound {
-        Sound(self.shared.clock.clone())
+        Sound::new(self.shared.clock.clone())
     }
 }
 
