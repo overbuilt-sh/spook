@@ -1175,7 +1175,11 @@ fn elements_animate() {
 
 #[test]
 fn interpolate_size_uses_the_current_contents() {
-    let url = serve(&[("/", HTML, "<body style='interpolate-size:allow-keywords'><div><p style='height:80px;margin:0'></p></div>")]);
+    let url = serve(&[(
+        "/",
+        HTML,
+        "<body style='interpolate-size:allow-keywords'><div><p style='height:80px;margin:0'></p></div>",
+    )]);
     let mut page = load(url);
     page.evaluate("const box = document.querySelector('div'); const grow = box.animate({height:['0px','auto']},1000); grow.pause(); grow.currentTime = 500").unwrap();
     assert_eq!(page.evaluate("box.offsetHeight").as_deref(), Ok("40"));

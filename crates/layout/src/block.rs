@@ -480,7 +480,8 @@ impl Layout<'_> {
             height = height.max(contents.height.min(max_height));
         }
         if let Size::Interpolated(mix) = &style.height
-            && space.exact_height.is_none() && !space.ignore_height
+            && space.exact_height.is_none()
+            && !space.ignore_height
             && let Some(fixed) = specified(&mix.1)
         {
             let natural = natural_height.unwrap_or(contents.height);
@@ -755,7 +756,9 @@ impl Layout<'_> {
             _ => self.fit_content(node, available),
         });
         let width = match &style.width {
-            Size::Interpolated(mix) => specified(&mix.1).map_or(width, |fixed| width + (fixed - width) * mix.2),
+            Size::Interpolated(mix) => {
+                specified(&mix.1).map_or(width, |fixed| width + (fixed - width) * mix.2)
+            }
             _ => width,
         };
         width.min(most).max(least).max(self.least_width(node))

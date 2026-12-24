@@ -448,7 +448,13 @@ fn size(value: &Size, auto: &str) -> String {
     match value {
         Size::Interpolated(mix) => {
             let (basis, fixed, share) = &**mix;
-            format!("calc-size({}, size * {} + {} * {})", size(basis, auto), 1.0 - share, size(fixed, auto), share)
+            format!(
+                "calc-size({}, size * {} + {} * {})",
+                size(basis, auto),
+                1.0 - share,
+                size(fixed, auto),
+                share
+            )
         }
         Size::Auto => auto.to_owned(),
         Size::MinContent => "min-content".to_owned(),

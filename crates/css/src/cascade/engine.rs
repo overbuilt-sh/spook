@@ -659,10 +659,13 @@ impl StyleEngine {
             let mut base = style(&declarations, None);
             // The default textarea height and rows hint size a fixed field only.
             if base.field_sizing_content && element.is_html("textarea") {
-                declarations = matched.iter().filter_map(|(key, d)| {
-                    let rows = d.property == Longhand::Height && (key.0 == 0 || *key == weakest);
-                    (!rows).then_some(*d)
-                }).collect();
+                declarations = matched
+                    .iter()
+                    .filter_map(|(key, d)| {
+                        let rows = d.property == Longhand::Height && (key.0 == 0 || *key == weakest);
+                        (!rows).then_some(*d)
+                    })
+                    .collect();
                 base = style(&declarations, None);
             }
             if effects.is_empty() {

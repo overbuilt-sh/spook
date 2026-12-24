@@ -105,7 +105,9 @@ impl ComputedStyle {
         let keywords = b.interpolate_size && matches!(property, L::Width | L::Height);
         let extent = |a: &Size, b: &Size| {
             if keywords && let How::Between(at) = how {
-                let keyword = |s: &Size| matches!(s, Size::Auto | Size::MinContent | Size::MaxContent | Size::FitContent);
+                let keyword = |s: &Size| {
+                    matches!(s, Size::Auto | Size::MinContent | Size::MaxContent | Size::FitContent)
+                };
                 let pair = match (a, b) {
                     (Size::Fixed(_), other) if keyword(other) => Some((b, a, 1.0 - at)),
                     (other, Size::Fixed(_)) if keyword(other) => Some((a, b, at)),
