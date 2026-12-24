@@ -6,17 +6,59 @@ use crate::commands::Command;
 use crate::spaces::Color;
 
 /// White letters can be read on all of these.
-fn background(color: Color) -> &'static str {
+fn background(color: Color) -> [u8; 3] {
     match color {
-        Color::Blue => "#2f6fdb",
-        Color::Purple => "#7a55d8",
-        Color::Pink => "#c43d80",
-        Color::Red => "#cb4238",
-        Color::Orange => "#b85c14",
-        Color::Yellow => "#8c6d0f",
-        Color::Green => "#2c7f54",
-        Color::Gray => "#686873",
+        Color::Blue => [0x2f, 0x6f, 0xdb],
+        Color::Purple => [0x7a, 0x55, 0xd8],
+        Color::Pink => [0xc4, 0x3d, 0x80],
+        Color::Red => [0xcb, 0x42, 0x38],
+        Color::Orange => [0xb8, 0x5c, 0x14],
+        Color::Yellow => [0x8c, 0x6d, 0x0f],
+        Color::Green => [0x2c, 0x7f, 0x54],
+        Color::Gray => [0x68, 0x68, 0x73],
     }
+}
+
+fn css([red, green, blue]: [u8; 3]) -> String {
+    format!("#{red:02x}{green:02x}{blue:02x}")
+}
+
+/// A color of what is around the page, with a little of that of the space.
+fn tinted(theme: Theme, base: [u8; 3], tint: Option<Color>) -> [u8; 3] {
+    let Some(color) = tint.map(background) else { return base };
+    let percent = if theme.is_dark() { 14 } else { 8 };
+    std::array::from_fn(|at| {
+        ((u32::from(base[at]) * (100 - percent) + u32::from(color[at]) * percent + 50) / 100) as u8
+    })
+}
+
+/// What is around the page.
+pub fn chrome(theme: Theme, tint: Option<Color>) -> [u8; 3] {
+    tinted(theme, theme.chrome(), tint)
+}
+
+/// The strip's colors in a space, as CSS. Small letters are a bit stronger, so
+/// that they can be read as well as without it.
+pub fn strip(theme: Theme, tint: Option<Color>) -> String {
+    if tint.is_none() {
+        return String::new();
+    }
+    let [track, hover, down] = if theme.is_dark() {
+        [[0x26, 0x26, 0x2b], [0x34, 0x34, 0x3a], [0x41, 0x41, 0x49]]
+    } else {
+        [[0xee, 0xee, 0xf1], [0xe9, 0xe9, 0xed], [0xde, 0xde, 0xe3]]
+    };
+    let dim = match theme {
+        Theme::Light => "#5c5c63",
+        Theme::Dark => "#a6a6af",
+        Theme::SharpLight => "#3f3f45",
+        Theme::SharpDark => "#d2d2d9",
+    };
+    let [track, hover, down] = [track, hover, down].map(|base| css(tinted(theme, base, tint)));
+    let chrome = css(chrome(theme, tint));
+    format!(
+        "<style>:root{{--chrome:{chrome};--track:{track};--hover:{hover};--down:{down};--dim:{dim}}}</style>"
+    )
 }
 
 /// What stands for a space with this name: a letter, or a symbol that the user
@@ -27,7 +69,7 @@ pub fn initial(name: &str) -> String {
 }
 
 pub fn badge(color: Color, initial: &str) -> String {
-    let (color, initial) = (background(color), escape(initial));
+    let (color, initial) = (css(background(color)), escape(initial));
     format!("<div class=badge aria-hidden=true style='background:{color}'>{initial}</div>")
 }
 
@@ -65,7 +107,7 @@ pub fn naming(out: &mut Html, theme: Theme, naming: &Naming, can_delete: bool) {
         let class = if is_chosen { "color on" } else { "color" };
         let more = format!("role=radio aria-checked={is_chosen} aria-label={}", color.name());
         out.start(class, &more, Command::SpaceColor(color));
-        out.add(&format!("<div class=dot style='background:{}'></div>", background(color))).end();
+        out.add(&format!("<div class=dot style='background:{}'></div>", css(background(color)))).end();
     }
     out.end().add("<div class='row end'>");
     if can_delete {
@@ -83,5 +125,41 @@ mod tests {
     fn letters_and_symbols_stand_for_spaces() {
         assert_eq!(["work", "“home”", "🏠 Home", "--"].map(initial), ["W", "“", "🏠", ""]);
         assert!(!badge(Color::Red, "<").contains("><<"));
+    }
+
+    /// <https://www.w3.org/TR/WCAG22/#dfn-contrast-ratio>
+    fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+        let light = |color: [u8; 3]| {
+            let [red, green, blue] = color.map(|value| {
+                let value = f64::from(value) / 255.0;
+                if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+            });
+            0.2126 * red + 0.7152 * green + 0.0722 * blue + 0.05
+        };
+        let (a, b) = (light(a), light(b));
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn letters_can_be_read_in_all_colors() {
+        for theme in [Theme::Light, Theme::Dark, Theme::SharpLight, Theme::SharpDark] {
+            let least = if theme == theme.sharp() { 7.0 } else { 4.5 };
+            assert_eq!((chrome(theme, None), strip(theme, None)), (theme.chrome(), String::new()));
+            for color in Color::ALL {
+                let style = strip(theme, Some(color));
+                let value = |name: &str| -> [u8; 3] {
+                    let start = style.find(&format!("--{name}:#")).unwrap() + name.len() + 4;
+                    std::array::from_fn(|at| {
+                        u8::from_str_radix(&style[start + 2 * at..start + 2 * at + 2], 16).unwrap()
+                    })
+                };
+                assert_eq!(value("chrome"), chrome(theme, Some(color)));
+                // The number of tabs is on these, and turns up nowhere else.
+                for ground in ["chrome", "hover"] {
+                    let contrast = contrast(value("dim"), value(ground));
+                    assert!(contrast >= least, "{theme:?} {color:?} on {ground}: {contrast:.2}");
+                }
+            }
+        }
     }
 }

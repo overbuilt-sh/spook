@@ -13,7 +13,7 @@ use crate::platform::title_bar::TitleBar;
 use crate::powers::Said;
 use crate::printing::{self, Purpose};
 use crate::settings::{self, Settings};
-use crate::spaces::{self, FIRST, Look, Space};
+use crate::spaces::{self, Color, FIRST, Look, Space};
 use crate::store::Store;
 use crate::tabs::{Saved, Tab, Tabs, name_of};
 use crate::trace::Asked;
@@ -67,6 +67,9 @@ const PATIENCE: Duration = Duration::from_millis(60);
 const NOTICE: Duration = Duration::from_secs(4);
 const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 const ZOOMS: [f32; 15] = [0.3, 0.5, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
+
+/// What decides how the empty window looks: its size, scale and colors.
+type Basis = ([u32; 2], u32, TitleBar, Theme, Option<Color>);
 
 /// What all windows have in common.
 pub struct Shared {
@@ -412,9 +415,6 @@ pub struct Browser {
     pub seekers: Vec<Seeker>,
     pub effects: Vec<Effect>,
 }
-
-/// The size in pixels, the bits of the scale, and what else is behind it all.
-type Basis = ([u32; 2], u32, TitleBar, Theme);
 
 impl Browser {
     pub fn new(shared: Rc<Shared>, space: Rc<Space>, is_private: bool) -> Self {
@@ -1590,12 +1590,13 @@ impl Browser {
         let shadow = |canvas: &mut dyn Canvas, theme: Theme, rows| {
             canvas.shadow(pane, RADIUS * scale, 7.0 * scale, theme.shadow(), rows);
         };
-        let basis = Some(([width, height], scale.to_bits(), self.title_bar, self.theme));
+        let tint = self.tint();
+        let basis = Some(([width, height], scale.to_bits(), self.title_bar, self.theme, tint));
         if self.basis.1 != basis {
             self.basis = (self.basis.0 + 1, basis);
         }
         if canvas.begin(self.basis.0) {
-            canvas.fill([0.0, 0.0, width as f32, height as f32], self.theme.chrome());
+            canvas.fill([0.0, 0.0, width as f32, height as f32], crate::ui::spaces::chrome(self.theme, tint));
             shadow(canvas, self.theme, 0..height as usize);
             canvas.frame(pane, RADIUS * scale, BORDER * scale, self.theme.border(), self.theme.pane());
             canvas.based();
@@ -1777,6 +1778,7 @@ impl Browser {
             down: self.down(),
             turn: loading.map_or(0, |since| (since.elapsed().as_millis() / 80 * 30 % 360) as u32),
             space: (!self.is_private).then_some(&space),
+            tint: self.tint(),
         };
         let html = strip::html(&look);
         self.strip.set(html, [0.0, 0.0, self.size.0, self.title_bar.height], self.scale);
@@ -1788,6 +1790,12 @@ impl Browser {
             Some(Held::Control(id)) => Some(id),
             _ => self.menu.as_ref().and_then(|(menu, _)| menu.button),
         }
+    }
+
+    /// The color that tells spaces apart, once there are some.
+    fn tint(&self) -> Option<Color> {
+        let is_one_of_many = !self.is_private && self.shared.spaces.borrow().len() > 1;
+        is_one_of_many.then(|| self.space.look.borrow().color)
     }
 
     fn draw_header(&mut self, canvas: &mut dyn Canvas) {
