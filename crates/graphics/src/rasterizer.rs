@@ -6,6 +6,7 @@ use crate::effects::Effects;
 use crate::filter::{self, Edge};
 use crate::kept::{Kept, Place};
 use crate::line;
+use crate::painted;
 use crate::shadow::blurred;
 use crate::shapes::{Border, rounded};
 use crate::stroke;
@@ -18,7 +19,7 @@ use spook_css::decoration::LineStyle;
 use spook_css::filter::Filter;
 use spook_css::{BorderStyle, Color};
 use spook_media::Picture;
-use spook_text::{ColorGlyph, FaceId, Glyphs, Layer, OutlineCommand, ShapedText};
+use spook_text::{ColorGlyph, FaceId, Glyphs, Layer, OutlineCommand, ShapedText, Step, Tint};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -33,6 +34,10 @@ const HELPER_STACK: usize = 64 << 20;
 /// The size up to which glyphs are fitted to pixels.
 const MAX_FITTED: f32 = 100.0;
 const MAX_CACHED_GLYPHS: usize = 20_000;
+/// The most pictures of glyphs that are kept.
+const MAX_PAINTED: usize = 1000;
+/// How many pixels there are in an em of those at most.
+const MAX_PAINTED_SIZE: f32 = 512.0;
 /// How deep filters can be nested.
 const MAX_DEPTH: usize = 16;
 /// The most copies of a picture that are drawn one by one.
@@ -62,12 +67,18 @@ pub struct Rasterizer {
     glyphs: HashMap<(FaceId, u32, Option<u32>), Option<Path>>,
     /// Those with colors of their own.
     colored: HashMap<(FaceId, u32), Option<Arc<Colored>>>,
+    /// What those looked like that take the longest.
+    painted: HashMap<PaintedKey, Option<Arc<painted::Picture>>>,
 }
+
+/// A glyph, how many pixels are in an em, and the color of the text.
+type PaintedKey = (FaceId, u32, u32, [u8; 3]);
 
 /// A glyph with colors of its own, in ems.
 enum Colored {
     /// `None` is the color of the text, which is multiplied by the alpha.
-    Layers(Vec<(Path, Option<Color>, f32)>),
+    Layers(Vec<(Path, Tint)>),
+    Painted(Vec<Step>, [f32; 4]),
     Picture(Bitmap, [f32; 4]),
 }
 
@@ -692,13 +703,79 @@ impl Rasterizer {
         let load = || {
             Some(Arc::new(match self.source.color_glyph(face, glyph)? {
                 ColorGlyph::Layers(layers) => {
-                    let layer = |layer: &Layer| Some((path(&layer.outline)?, layer.color, layer.alpha));
+                    let layer = |layer: &Layer| Some((path(&layer.outline)?, layer.tint));
                     Colored::Layers(layers.iter().filter_map(layer).collect())
                 }
+                ColorGlyph::Painted(steps, area) => Colored::Painted(steps, area),
                 ColorGlyph::Picture(data, place) => Colored::Picture(Bitmap::decode(&data)?, place),
             }))
         };
         self.colored.entry((face, glyph)).or_insert_with(load).clone()
+    }
+
+    /// Draws a glyph that starts at a point. `color` is that of the text, whose
+    /// alpha applies to all colors.
+    fn draw_colored(
+        &mut self,
+        canvas: &mut Canvas,
+        glyph: &Colored,
+        id: (FaceId, u32),
+        [x, y]: [f32; 2],
+        size: f32,
+        color: Color,
+    ) {
+        let own = canvas.replace_alpha(canvas.alpha() * f32::from(color.a) / 255.0);
+        let color = Color { a: 255, ..color };
+        match glyph {
+            Colored::Layers(layers) => {
+                let place = canvas.transform.pre_translate(x, y).pre_scale(size, size);
+                for (outline, tint) in layers {
+                    let fill = tint.color.unwrap_or(color);
+                    let fill = Color { a: (f32::from(fill.a) * tint.alpha).round() as u8, ..fill };
+                    let paint = canvas.paint(fill, true);
+                    canvas.fill_path(outline, &paint, FillRule::Winding, place);
+                }
+            }
+            Colored::Painted(steps, area) => {
+                // Pictures of it are made for the size that they are shown in,
+                // as far as there is one.
+                let pixels = (size * device_scale(canvas)).min(MAX_PAINTED_SIZE);
+                if self.painted.len() >= MAX_PAINTED {
+                    self.painted.clear();
+                }
+                let key = (id.0, id.1, pixels.to_bits(), [color.r, color.g, color.b]);
+                let picture = self
+                    .painted
+                    .entry(key)
+                    .or_insert_with(|| painted::paint(steps, *area, pixels, color).map(Arc::new));
+                if let Some((picture, [left, top])) = picture.as_deref() {
+                    let is_plain = canvas.is_upright() && canvas.transform.sx == canvas.transform.sy;
+                    let [across, down] = canvas.device(x, y).map(f32::round);
+                    if is_plain && pixels < MAX_PAINTED_SIZE && across.abs().max(down.abs()) < 1e6 {
+                        canvas.draw_pixmap(picture, [across as i32 + left, down as i32 + top]);
+                    } else {
+                        let scale = size / pixels;
+                        let place = canvas.transform.pre_translate(x, y).pre_scale(scale, scale);
+                        let place = place.pre_translate(*left as f32, *top as f32);
+                        let whole = [0.0, 0.0, picture.width() as f32, picture.height() as f32];
+                        canvas.fill_shader(whole, place, |alpha| {
+                            let quality = FilterQuality::Bilinear;
+                            let own = Transform::identity();
+                            Some(Pattern::new(picture.as_ref(), SpreadMode::Pad, quality, alpha, own))
+                        });
+                    }
+                }
+            }
+            Colored::Picture(bitmap, [left, top, width, height]) => {
+                let rect = [x + left * size, y + top * size, width * size, height * size];
+                if let Some(place) = Placement::new(canvas, rect, &Tiling::once(rect)) {
+                    let [width, height] = place.size;
+                    let scale = (width / bitmap.width()).max(height / bitmap.height());
+                    place.fill(canvas, bitmap.level(scale));
+                }
+            }
+        }
+        canvas.replace_alpha(own);
     }
 
     /// Where letters cross a line.
@@ -767,14 +844,16 @@ impl Rasterizer {
                             soft.extend(layers.iter().map(|(outline, ..)| (outline.clone(), place)));
                         }
                         // Known gap: pictures have no shadow.
-                        Colored::Picture(..) if shadow.is_some() => {}
+                        Colored::Picture(..) | Colored::Painted(..) if shadow.is_some() => {}
                         colored if run.upright => {
                             let quarter = Transform::from_row(0.0, -1.0, 1.0, 0.0, 0.0, 0.0);
                             canvas.transform = t.pre_translate(at[0], at[1]).pre_concat(quarter);
-                            draw_colored(canvas, colored, [0.0; 2], size, color);
+                            self.draw_colored(canvas, colored, (run.face, glyph.id), [0.0; 2], size, color);
                             canvas.transform = t;
                         }
-                        colored => draw_colored(canvas, colored, at, size, color),
+                        colored => {
+                            self.draw_colored(canvas, colored, (run.face, glyph.id), at, size, color);
+                        }
                     }
                     continue;
                 }
@@ -850,33 +929,6 @@ pub fn group(items: &[DisplayItem]) -> usize {
         false
     });
     end.unwrap_or(items.len())
-}
-
-/// Draws a glyph that starts at a point. `color` is that of the text, whose
-/// alpha applies to all colors.
-fn draw_colored(canvas: &mut Canvas, glyph: &Colored, [x, y]: [f32; 2], size: f32, color: Color) {
-    let own = canvas.replace_alpha(canvas.alpha() * f32::from(color.a) / 255.0);
-    let color = Color { a: 255, ..color };
-    match glyph {
-        Colored::Layers(layers) => {
-            let place = canvas.transform.pre_translate(x, y).pre_scale(size, size);
-            for (outline, fill, alpha) in layers {
-                let fill = fill.unwrap_or(color);
-                let fill = Color { a: (f32::from(fill.a) * alpha).round() as u8, ..fill };
-                let paint = canvas.paint(fill, true);
-                canvas.fill_path(outline, &paint, FillRule::Winding, place);
-            }
-        }
-        Colored::Picture(bitmap, [left, top, width, height]) => {
-            let rect = [x + left * size, y + top * size, width * size, height * size];
-            if let Some(place) = Placement::new(canvas, rect, &Tiling::once(rect)) {
-                let [width, height] = place.size;
-                let scale = (width / bitmap.width()).max(height / bitmap.height());
-                place.fill(canvas, bitmap.level(scale));
-            }
-        }
-    }
-    canvas.replace_alpha(own);
 }
 
 fn draw_rect(canvas: &mut Canvas, rect: [f32; 4], radii: Radii, color: Color) {
