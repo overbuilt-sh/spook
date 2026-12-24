@@ -22,6 +22,7 @@ mod property;
 mod rare;
 mod realm;
 mod scope;
+mod sites;
 
 use frames::Frames;
 use std::any::Any;
@@ -43,6 +44,7 @@ pub(crate) use operator::{power, wrap_bigint};
 pub use property::{Property, Slot};
 pub(crate) use realm::{Intrinsics, Lexical, Realm, RealmStatus};
 
+use self::sites::SharedSites;
 use crate::compiler::Code;
 use crate::heap::{EnvironmentId, Flags, Heap, Kind, Marker, ObjectId, Trace};
 use crate::host::{CodeGuard, Hooks};
@@ -189,6 +191,9 @@ pub struct Vm {
     pub(crate) waker: Option<crate::heap::Waker>,
     /// Objects being converted to strings by `join`, to stop at cycles.
     pub(crate) joining: Vec<ObjectId>,
+    /// Where properties were read, and where they were written.
+    loads: SharedSites,
+    stores: SharedSites,
     pub(crate) intl: crate::intl::Defaults,
     /// Resizes buffers over memory of the host's.
     pub(crate) resizer: Option<Resizer>,
@@ -229,6 +234,8 @@ impl Vm {
             waiters: Vec::new(),
             waker: None,
             joining: Vec::new(),
+            loads: SharedSites::new(),
+            stores: SharedSites::new(),
             intl: crate::intl::Defaults::default(),
             resizer: None,
         };
@@ -411,6 +418,8 @@ impl Vm {
             self.realms[index as usize] = Realm { status: RealmStatus::Gone, ..Realm::new() };
             self.modules.forget(index);
         }
+        self.loads.clear();
+        self.stores.clear();
         let objects = &self.heap.objects;
         self.hooks.collected(&|object| objects.contains(object));
         self.collect_at = MIN_COLLECT.max(self.heap.live / 2);

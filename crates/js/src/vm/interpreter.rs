@@ -798,16 +798,15 @@ impl Vm {
             None => self.lookup_start(value.get())?,
         };
         let object = &self.heap.objects[start];
-        let cache = site.cache.get();
+        let mut cache = site.cache.get();
         if object.shape != cache.shape {
-            return match object.kind {
-                Kind::Array { length, .. }
-                    if site.key == self.names.length && value.as_object().is_some() =>
-                {
-                    Some(Packed::number(length.into()))
-                }
-                _ => None,
-            };
+            if let Kind::Array { length, .. } = object.kind
+                && site.key == self.names.length
+                && value.as_object().is_some()
+            {
+                return Some(Packed::number(length.into()));
+            }
+            cache = self.loads.find(object.shape, site.key)?;
         }
         let found = match cache.holder {
             None if cache.slot != Cache::MISSING => object.slots[cache.slot as usize],
@@ -840,33 +839,40 @@ impl Vm {
                 if found.is_empty() {
                     found = self.materialize(object, slot);
                 }
-                site.cache.set(Cache {
+                let cache = Cache {
                     shape: self.heap[start].shape,
                     holder: (object != start).then_some(object),
                     slot: slot as u32,
                     epoch: self.heap.prototype_epoch,
                     ..Cache::EMPTY
-                });
+                };
+                site.cache.set(cache);
+                self.loads.insert(key, cache);
                 return Ok(found);
             }
             next = self.heap.prototype(object);
         }
-        site.cache.set(Cache {
+        let cache = Cache {
             shape: self.heap[start].shape,
             slot: Cache::MISSING,
             epoch: self.heap.prototype_epoch,
             ..Cache::EMPTY
-        });
+        };
+        site.cache.set(cache);
+        self.loads.insert(key, cache);
         Ok(Value::Undefined)
     }
 
     #[inline(always)]
     pub(super) fn cached_set(&mut self, target: Packed, site: &Site, value: Packed) -> bool {
         let Some(id) = target.as_object() else { return false };
-        let cache = site.cache.get();
+        let mut cache = site.cache.get();
         let object = &mut self.heap.objects[id];
         if object.shape != cache.shape {
-            return false;
+            match self.stores.find(object.shape, site.key) {
+                Some(found) => cache = found,
+                None => return false,
+            }
         }
         if cache.next == crate::heap::ShapeId::DANGLING {
             object.slots[cache.slot as usize] = value;
@@ -924,14 +930,18 @@ impl Vm {
         }
         let after = self.heap[object].shape;
         let epoch = self.heap.prototype_epoch;
-        if after == before {
-            site.cache.set(Cache { shape: after, slot: slot as u32, epoch, ..Cache::EMPTY });
+        let cache = if after == before {
+            Cache { shape: after, slot: slot as u32, epoch, ..Cache::EMPTY }
         } else if self.heap.shapes.contains(before)
             && self.heap.shapes[before].is_shared
             && self.heap.shapes[before].transitions.get(&(site.key, flags)) == Some(&after)
         {
-            site.cache.set(Cache { shape: before, next: after, slot: slot as u32, epoch, holder: None });
-        }
+            Cache { shape: before, next: after, slot: slot as u32, epoch, holder: None }
+        } else {
+            return;
+        };
+        site.cache.set(cache);
+        self.stores.insert(site.key, cache);
     }
 
     /// Assigns to a property of a primitive or of nothing.
