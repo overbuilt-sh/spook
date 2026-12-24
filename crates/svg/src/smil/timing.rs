@@ -351,10 +351,16 @@ impl Timing {
         if self.current.is_some_and(|current| current.begin <= now) {
             return;
         }
+        while self.past.last().is_some_and(|past| past.begin > now) {
+            self.past.pop();
+        }
+        if let Some(past) = self.past.pop() {
+            (self.current, self.is_active) = (Some(past), true);
+            return;
+        }
         for list in [&mut self.begins, &mut self.ends] {
             list.retain(|(_, origin)| *origin == Origin::Attribute);
         }
-        self.past.clear();
         self.is_active = false;
         self.current = None;
         self.current = self.next();

@@ -96,7 +96,7 @@ impl View<'_> {
 /// The square root of the mean of the squares, which lengths without a
 /// direction are relative to.
 pub fn diagonal([width, height]: [f32; 2]) -> f32 {
-    width.hypot(height) / std::f32::consts::SQRT_2
+    ((width * width + height * height) / 2.0).sqrt()
 }
 
 /// What lengths are relative to if they are percentages.
@@ -272,6 +272,27 @@ impl<'a> Scene<'a> {
 
     /// The place of what is in an outermost `<svg>`, which is in `area`.
     pub fn outer_viewport(&self, svg: NodeId, element: &Element, area: Area) -> Option<Viewport> {
+        // What `currentScale` and `currentTranslate` of it say.
+        if let Some([scale, dx, dy]) = element.extra.as_ref().and_then(|extra| extra.zoom)
+            && self.is_whole(svg)
+        {
+            let mut viewport = self.zoomed(svg, element, area)?;
+            let [x, y, ..] = area;
+            let own = multiply([scale, 0.0, 0.0, scale, x + dx, y + dy], translation(-x, -y));
+            let back = invert(multiply(invert(viewport.matrix)?, multiply(own, viewport.matrix)))?;
+            viewport.area = transform_area(back, viewport.area);
+            viewport.matrix = multiply(own, viewport.matrix);
+            return Some(viewport);
+        }
+        self.zoomed(svg, element, area)
+    }
+
+    /// Whether an `<svg>` is a document by itself.
+    pub fn is_whole(&self, svg: NodeId) -> bool {
+        self.document.parent(svg) == Some(self.document.owner(svg))
+    }
+
+    fn zoomed(&self, svg: NodeId, element: &Element, area: Area) -> Option<Viewport> {
         let zoom = self.zoom(svg);
         if zoom == 1.0 {
             return self.shown(svg, element, area);
