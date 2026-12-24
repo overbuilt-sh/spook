@@ -1,0 +1,227 @@
+//! Finds the containers that `@container` and units such as `cqw` ask about:
+//! <https://drafts.csswg.org/css-conditional-5/#container-queries>
+
+use super::custom::{has_references, substitute};
+use super::engine::Context;
+use super::styles::StyleMap;
+use super::{ComputedStyle, FontUnits};
+use crate::hash::{FastMap, FastSet};
+use crate::syntax::{Container, ContainerQueries, Cursor, Token};
+use crate::values::container::ContainerType;
+use crate::values::{Length, wide_keyword};
+use spook_dom::NodeId;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// What is known about containers.
+#[derive(Default)]
+pub(super) struct Containers {
+    /// The sizes of content boxes in the last layout.
+    sizes: FastMap<NodeId, [f32; 2]>,
+    /// Those that something asked about.
+    asked: RefCell<FastSet<NodeId>>,
+    /// How often that were others than before.
+    asks: Cell<u64>,
+    /// Those with another size than the styles in them know.
+    resized: Vec<NodeId>,
+    /// Those that had no size before.
+    fresh: FastSet<NodeId>,
+}
+
+impl Containers {
+    /// Whether anything ever looked for a container.
+    pub fn is_used(&self) -> bool {
+        self.asks.get() > 0
+    }
+
+    pub fn asks(&self) -> u64 {
+        self.asks.get()
+    }
+
+    pub fn asked(&self) -> Vec<NodeId> {
+        self.asked.borrow().iter().copied().collect()
+    }
+
+    pub fn is_asked(&self, node: NodeId) -> bool {
+        self.asked.borrow().contains(&node)
+    }
+
+    fn ask(&self, node: Option<NodeId>) {
+        let is_new = node.is_some_and(|node| self.asked.borrow_mut().insert(node));
+        if is_new || !self.is_used() {
+            self.asks.set(self.asks.get() + 1);
+        }
+    }
+
+    pub fn forget(&mut self, node: NodeId) {
+        if self.is_used() {
+            self.asked.get_mut().remove(&node);
+            self.sizes.remove(&node);
+            self.fresh.remove(&node);
+        }
+    }
+
+    /// Takes in the sizes in a layout. Returns whether any are different.
+    pub fn resize(&mut self, sizes: FastMap<NodeId, [f32; 2]>) -> bool {
+        for node in self.asked.get_mut().iter() {
+            let (before, now) = (self.sizes.get(node), sizes.get(node));
+            if before != now {
+                self.resized.push(*node);
+                if before.is_none() {
+                    self.fresh.insert(*node);
+                }
+            }
+        }
+        self.sizes = sizes;
+        !self.resized.is_empty()
+    }
+
+    pub fn take_resized(&mut self) -> Vec<NodeId> {
+        std::mem::take(&mut self.resized)
+    }
+
+    /// Nothing in a container could know how it looks before that had a size.
+    pub fn is_fresh(&self, mut around: impl Iterator<Item = NodeId>) -> bool {
+        !self.fresh.is_empty() && around.any(|node| self.fresh.contains(&node))
+    }
+
+    pub fn settle(&mut self) {
+        self.fresh.clear();
+    }
+
+    /// The same sizes for another set of styles.
+    pub fn copy(&self) -> Self {
+        Self { sizes: self.sizes.clone(), ..Self::default() }
+    }
+}
+
+/// Looks for the containers of an element.
+#[derive(Clone, Copy)]
+pub(super) struct Lookup<'a> {
+    pub context: &'a Context<'a>,
+    pub styles: &'a StyleMap,
+    pub node: NodeId,
+    /// The style of the element itself, for its pseudo-elements.
+    pub own: Option<&'a ComputedStyle>,
+}
+
+impl<'a> Lookup<'a> {
+    /// The elements around, the closest first.
+    fn around(self) -> impl Iterator<Item = Found<'a>> {
+        let found = move |node, style| Found { lookup: Self { node, own: None, ..self }, style };
+        let own = self.own.map(|style| found(self.node, style));
+        let ancestors = self.context.document.flat_ancestors(self.node).skip(1);
+        own.into_iter().chain(ancestors.filter_map(move |node| Some(found(node, self.styles.get(&node)?))))
+    }
+
+    /// Whether what is in these rules applies.
+    pub fn matches(self, rules: &[Rc<ContainerQueries>]) -> bool {
+        let containers = self.context.containers;
+        rules.iter().all(|queries| {
+            queries.matches(&|is_wanted: &dyn Fn(&Found<'a>) -> bool| {
+                let found = self.around().find(|container| is_wanted(container));
+                containers.ask(found.as_ref().map(|container| container.lookup.node));
+                found
+            })
+        })
+    }
+
+    /// The width and height that units are parts of, before any zoom.
+    pub fn units(self) -> [f32; 2] {
+        let mut sides = [None; 2];
+        self.context.containers.ask(None);
+        for container in self.around().filter(|container| container.style.containment(false).width) {
+            let mut has = container.has_size();
+            if container.is_vertical() {
+                has.reverse();
+            }
+            for side in 0..2 {
+                if has[side] && sides[side].is_none() {
+                    let viewport = self.context.viewport;
+                    let known = container.size().map(|size| size[side] / container.style.scale);
+                    sides[side] = Some(known.unwrap_or([viewport.width, viewport.height][side]));
+                }
+            }
+            if sides.iter().all(Option::is_some) {
+                break;
+            }
+        }
+        let viewport = self.context.viewport;
+        [sides[0].unwrap_or(viewport.width), sides[1].unwrap_or(viewport.height)]
+    }
+}
+
+/// An element that may be a container.
+struct Found<'a> {
+    lookup: Lookup<'a>,
+    style: &'a ComputedStyle,
+}
+
+impl Container for Found<'_> {
+    fn is_named(&self, name: &str) -> bool {
+        self.style.container_name.iter().any(|names| names.iter().any(|own| **own == *name))
+    }
+
+    fn is_vertical(&self) -> bool {
+        self.style.writing.is_vertical()
+    }
+
+    fn has_size(&self) -> [bool; 2] {
+        [self.style.container_type != ContainerType::Normal, self.style.container_type == ContainerType::Size]
+    }
+
+    fn size(&self) -> Option<[f32; 2]> {
+        let containers = self.lookup.context.containers;
+        containers.ask(Some(self.lookup.node));
+        containers.sizes.get(&self.lookup.node).copied()
+    }
+
+    fn length(&self, length: &Length) -> f32 {
+        let Context { viewport, .. } = *self.lookup.context;
+        let units: FontUnits = self.lookup.context.units;
+        let root = self.lookup.around().last();
+        let root_font_size = root
+            .map_or(self.style.font_size, |root| root.style.font_size / root.style.scale * self.style.scale);
+        self.style.own_length(length, root_font_size, viewport, units, Some(&|| self.lookup.units()))
+    }
+
+    fn is_set(&self, property: &str, value: Option<&[Token]>) -> bool {
+        let own = self.style.custom.get(property);
+        match value {
+            None => own.is_some(),
+            // Of the keywords only this one can be told from others here.
+            Some([Token::Ident(word)]) if word.eq_ignore_ascii_case("initial") => own.is_none(),
+            Some(value) => {
+                let replaced;
+                let mut value = value;
+                if has_references(value) {
+                    let known = substitute(value, &mut |name| self.style.custom.get(name).cloned());
+                    let Some(known) = known else { return own.is_none() };
+                    replaced = known;
+                    value = trimmed(&replaced);
+                }
+                let is_wide = wide_keyword(Cursor::new(value)).is_some();
+                !is_wide && own.is_some_and(|own| trimmed(own) == value)
+            }
+        }
+    }
+}
+
+fn trimmed(mut tokens: &[Token]) -> &[Token] {
+    while let [Token::Whitespace, rest @ ..] | [rest @ .., Token::Whitespace] = tokens {
+        tokens = rest;
+    }
+    tokens
+}
+
+/// Whether other queries may match in an element since it had another style.
+pub(super) fn is_other(before: &ComputedStyle, now: &ComputedStyle, is_asked: bool) -> bool {
+    before.container_type != now.container_type
+        || before.container_name != now.container_name
+        || is_asked
+            && (before.writing != now.writing
+                || before.custom != now.custom
+                || before.scale != now.scale
+                || before.font() != now.font()
+                || before.line_height != now.line_height)
+}

@@ -1,6 +1,7 @@
 //! The styles of a document over time. After a change only those that may
 //! depend on it are worked out again.
 
+use super::containers::{self, Containers, Lookup};
 use super::custom::Substitutions;
 use super::effects::{Effect, Effects};
 use super::engine::{Context, Matches, PARTS, Samples, Shared};
@@ -290,6 +291,7 @@ pub struct Styles {
     effects: FastMap<NodeId, Effects>,
     /// Elements with other effects than their styles have.
     affected: Vec<NodeId>,
+    containers: Containers,
 }
 
 /// All that has to happen to an element before anything is matched.
@@ -438,6 +440,7 @@ impl Styles {
         let input = &StyleInput { engine: &engine, ..*input };
         let mut fresh = Self { engine: Some(input.engine.clone()), ..Self::default() };
         fresh.effects.clone_from(&self.effects);
+        fresh.containers = self.containers.copy();
         (fresh.viewport, fresh.fonts, fresh.margins) = (self.viewport, self.fonts, self.margins.clone());
         fresh.active = input.engine.active(input.viewport);
         fresh.learn(input.engine, document, root);
@@ -514,6 +517,7 @@ impl Styles {
             units,
             shared: &self.shared,
             effects: &self.effects,
+            containers: &self.containers,
             instead: None,
             samples: None,
         };
@@ -521,8 +525,9 @@ impl Styles {
         let mut open = vec![(node, parent.clone())];
         while let Some((id, parent)) = open.pop() {
             let (Some(element), Some(facts)) = (document.element(id), self.facts_of(id)) else { continue };
-            let matches = engine.find(&context, id, element, facts).into();
-            let (style, base) = engine.compute(&context, id, &matches, &parent, top.map(|top| &**top));
+            let matches = engine.find((&context, &self.map), id, element, facts).into();
+            let (style, base) =
+                engine.compute((&context, &self.map), id, &matches, &parent, top.map(|top| &**top));
             open.extend(document.flat_children(id).map(|child| (child, style.clone())));
             styles.insert(Entry { node: id, style, base, matches });
         }
@@ -590,10 +595,11 @@ impl Styles {
             units,
             shared: &shared,
             effects: &effects,
+            containers: &self.containers,
             instead: None,
             samples: None,
         };
-        let matches = engine.find(&context, node, document.element(node)?, self.facts_of(node)?);
+        let matches = engine.find((&context, &self.map), node, document.element(node)?, self.facts_of(node)?);
         if matches == *entry.matches {
             return None;
         }
@@ -601,7 +607,7 @@ impl Styles {
         let parent = document.flat_parent(node).filter(|parent| *parent != root);
         let parent = parent.map_or(Some(&initial), |parent| self.map.get(&parent))?;
         let top = self.top.filter(|top| *top != node).and_then(|top| self.map.get(&top));
-        Some(engine.compute(&context, node, &matches.into(), parent, top.map(|top| &**top)).0)
+        Some(engine.compute((&context, &self.map), node, &matches.into(), parent, top.map(|top| &**top)).0)
     }
 
     fn computed_instead(
@@ -627,11 +633,12 @@ impl Styles {
             units,
             shared: &self.shared,
             effects,
+            containers: &self.containers,
             instead,
             samples,
         };
         let top = self.top.filter(|top| *top != node).and_then(|top| self.map.get(&top));
-        Some(engine.compute(&context, node, &entry.matches, parent, top.map(|top| &**top)).0)
+        Some(engine.compute((&context, &self.map), node, &entry.matches, parent, top.map(|top| &**top)).0)
     }
 
     /// How selected text in an element looks if the page says so: the color
@@ -639,11 +646,25 @@ impl Styles {
     pub fn selection(&self, document: &Document, node: NodeId, units: FontUnits) -> Option<[Color; 2]> {
         let (engine, viewport) = (self.engine.as_ref()?, self.viewport?);
         let top = self.top.and_then(|top| self.map.get(&top));
+        let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
+        let context = Context {
+            document: &Tree::with(document, known),
+            container: None,
+            viewport,
+            active: &self.active,
+            substitutions: &self.substitutions,
+            units,
+            shared: &self.shared,
+            effects: &self.effects,
+            containers: &self.containers,
+            instead: None,
+            samples: None,
+        };
         let mut found = [None; 2];
         for node in document.flat_ancestors(node) {
             let Some(entry) = self.map.entry(node) else { continue };
-            let how = (viewport, &self.substitutions, units);
-            let own = engine.selection(&entry.matches, &entry.style, top.map(|top| &**top), how);
+            let lookup = Lookup { context: &context, styles: &self.map, node, own: Some(&entry.style) };
+            let own = engine.selection(&entry.matches, lookup, &entry.style, top.map(|top| &**top));
             found = [found[0].or(own[0]), found[1].or(own[1])];
             if found.iter().all(Option::is_some) {
                 break;
@@ -688,6 +709,23 @@ impl Styles {
             self.effects.insert(node, effects);
         }
         self.affected.push(node);
+    }
+
+    /// A number that changes when styles depend on the size of other elements
+    /// than before. It is 0 if they never did on any.
+    pub fn container_asks(&self) -> u64 {
+        self.containers.asks()
+    }
+
+    /// The elements whose size matters to styles.
+    pub fn containers(&self) -> Vec<NodeId> {
+        self.containers.asked()
+    }
+
+    /// Takes in the size of their content boxes. Returns whether that is
+    /// another one, so that styles need an update.
+    pub fn resize_containers(&mut self, sizes: Vec<(NodeId, [f32; 2])>) -> bool {
+        self.containers.resize(sizes.into_iter().collect())
     }
 
     /// Whether effects wait for an update.
@@ -791,6 +829,7 @@ impl Styles {
             self.lost_slots.extend(facts.slot_of);
         }
         self.marks.clear(id);
+        self.containers.forget(id);
         self.map.remove(id);
     }
 
@@ -1352,6 +1391,11 @@ impl Styles {
         for id in std::mem::take(&mut self.affected) {
             self.ask(document, root, id, Task::Style);
         }
+        for id in self.containers.take_resized() {
+            // Its pseudo-elements are in it as well.
+            self.ask(document, root, id, Task::Style);
+            self.ask_inside(document, root, id, &Keys::ALL);
+        }
         self.fire(engine, document, root, events.features, events.places);
         if has_news {
             self.ask_matching(input);
@@ -1372,6 +1416,7 @@ impl Styles {
             units,
             shared: &self.shared,
             effects: &self.effects,
+            containers: &self.containers,
             instead: None,
             samples: None,
         };
@@ -1522,6 +1567,7 @@ impl Styles {
             units,
             shared: &self.shared,
             effects: &self.effects,
+            containers: &self.containers,
             instead: None,
             samples: None,
         };
@@ -1550,7 +1596,7 @@ impl Styles {
                     Some(before) if task != Task::Rules => before.matches.clone(),
                     _ => {
                         self.marks.subject.set(Subject::One(id));
-                        let matches = engine.find(&context, id, element, facts);
+                        let matches = engine.find((&context, &self.map), id, element, facts);
                         self.marks.subject.set(Subject::Nobody);
                         match &before {
                             Some(before) if *before.matches == matches => before.matches.clone(),
@@ -1567,7 +1613,8 @@ impl Styles {
                     // Styles do not say how selected text looks.
                     result.elements.push(id);
                 }
-                let (mut style, base) = engine.compute(&context, id, &matches, parent, top.as_deref());
+                let (mut style, base) =
+                    engine.compute((&context, &self.map), id, &matches, parent, top.as_deref());
                 let before =
                     before.map(|before| (before.base.unwrap_or_else(|| before.style.clone()), before.style));
                 let after = base.as_ref().unwrap_or(&style);
@@ -1575,7 +1622,9 @@ impl Styles {
                 if (after.moves() || old.is_some_and(|old| old.moves()))
                     && (is_new || old.is_none_or(|old| *old != *after))
                 {
-                    let (before, after) = (old.cloned(), after.clone());
+                    // What it was without the size of a container never showed.
+                    let is_first = self.containers.is_fresh(document.flat_ancestors(id));
+                    let (before, after) = (old.filter(|_| !is_first).cloned(), after.clone());
                     result.moving.push(Moving { node: id, before, after });
                 }
                 let before = before.map(|(_, style)| style);
@@ -1595,11 +1644,27 @@ impl Styles {
                 {
                     // Lengths anywhere may be relative to it.
                     self.shared.clear();
+                    let task = if self.containers.is_used() { Task::Rules } else { Task::Style };
                     let mut open = vec![(id, depth + 1)];
                     while let Some((id, depth)) = open.pop() {
                         for child in document.flat_children(id) {
                             if document.element(child).is_some() {
-                                self.queue.add(child, depth, Task::Style);
+                                self.queue.add(child, depth, task);
+                                open.push((child, depth + 1));
+                            }
+                        }
+                    }
+                }
+                if !is_new
+                    && self.containers.is_used()
+                    && let Some(before) = &before
+                    && containers::is_other(before, &style, self.containers.is_asked(id))
+                {
+                    let mut open = vec![(id, depth + 1)];
+                    while let Some((id, depth)) = open.pop() {
+                        for child in document.flat_children(id) {
+                            if document.element(child).is_some() {
+                                self.queue.add(child, depth, Task::Rules);
                                 open.push((child, depth + 1));
                             }
                         }
@@ -1624,5 +1689,6 @@ impl Styles {
             depth += 1;
         }
         self.queue.levels.clear();
+        self.containers.settle();
     }
 }

@@ -238,6 +238,7 @@ impl StyleEngine {
                     selector,
                     declarations: rule.declarations.clone(),
                     media: rule.media.clone(),
+                    containers: rule.containers.clone(),
                     scope: rule.scope.clone(),
                     owner: owner.filter(|_| rule.scope.is_some()),
                     origin,
