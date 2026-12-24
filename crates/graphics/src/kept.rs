@@ -24,6 +24,10 @@ const MAX_AREA: f32 = 8e6;
 const OFTEN: u32 = 2;
 /// What has no picture yet is forgotten after this many frames without it.
 const SOON: u64 = 8;
+/// But what takes the longest stays for this long, and up to so many of them. It
+/// may be behind something that only changes now and then.
+const A_WHILE: Duration = Duration::from_secs(5);
+const MAX_WAITING: usize = 64;
 /// How long they stay without being drawn.
 const PATIENCE: Duration = Duration::from_secs(30);
 
@@ -42,6 +46,7 @@ struct Entry {
     last: u64,
     count: u32,
     used: Instant,
+    is_slow: bool,
     /// How many bytes the picture has, once somebody makes it.
     size: usize,
     picture: Arc<OnceLock<Option<Pixmap>>>,
@@ -63,7 +68,12 @@ impl Kept {
         state.frame += 1;
         let frame = state.frame;
         // Most of what changes all the time never comes back.
-        let is_hopeful = |entry: &Entry| entry.size > 0 || entry.last + SOON >= frame;
+        let is_slow = |entry: &Entry| entry.size == 0 && entry.is_slow;
+        let may_wait = state.all.values().filter(|entry| is_slow(entry)).count() <= MAX_WAITING;
+        let is_hopeful = |entry: &Entry| {
+            let waits = may_wait && is_slow(entry) && entry.used.elapsed() < A_WHILE;
+            entry.size > 0 || entry.last + SOON >= frame || waits
+        };
         state.all.retain(|_, entry| is_hopeful(entry) && entry.used.elapsed() < PATIENCE);
         let mut size: usize = state.all.values().map(|entry| entry.size).sum();
         while size > BUDGET {
@@ -128,6 +138,7 @@ impl Kept {
             last: frame,
             count: 0,
             used: Instant::now(),
+            is_slow: matches!(items.first(), Some(DisplayItem::PushFilters(_) | DisplayItem::PushMask(_))),
             size: 0,
             picture: Arc::default(),
             _items: items.to_vec(),

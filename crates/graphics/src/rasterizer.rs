@@ -1257,6 +1257,37 @@ mod tests {
     use crate::{GradientLine, Live, Look, LookPart};
 
     #[test]
+    fn a_blur_that_is_rarely_drawn_is_kept_as_well() {
+        let scene = |colors: [u8; 2]| {
+            let rect = |x: f32, r| {
+                let color = Color { r, g: 0, b: 0, a: 255 };
+                DisplayItem::Rect { rect: [x, 10.0, 20.0, 20.0], radii: Radii::default(), color }
+            };
+            let mut list = DisplayList::default();
+            list.items = vec![
+                DisplayItem::PushFilters([Filter::Blur(3.0)].into()),
+                rect(10.0, 200),
+                DisplayItem::Pop,
+                rect(5.0, colors[0]),
+                rect(70.0, colors[1]),
+            ];
+            list.finish();
+            Scene::new(Arc::new(list), Color::WHITE, [0.0; 2])
+        };
+        let mut rasterizer = Rasterizer::default().for_frames();
+        let mut pixels = vec![0; 100 * 40 * 4];
+        let mut old = scene([0; 2]);
+        assert!(rasterizer.draw(&old, &mut pixels, 100, 40, 1.0));
+        for step in 1..=60u8 {
+            // What is in front of it only changes in every twentieth frame.
+            let new = scene([step / 20, step]);
+            rasterizer.redraw(&old, &new, &mut pixels, 100, 40, 1.0);
+            old = new;
+        }
+        assert_eq!(rasterizer.kept.as_ref().unwrap().count(), 1);
+    }
+
+    #[test]
     fn pages_scroll_under_a_dialog_without_being_drawn_again() {
         let color = |r, a| Color { r, g: 40, b: 90, a };
         let row = |y: f32, r| DisplayItem::Rect {
