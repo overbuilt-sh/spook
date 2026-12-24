@@ -1,7 +1,7 @@
 //! Elements drawn as a picture, whose size does not come from their children:
 //! <https://drafts.csswg.org/css2/visudet.html#inline-replaced-width>
 
-use crate::block::content_size;
+use crate::block::{content_size, is_by_content};
 use spook_css::{AspectRatio, ComputedStyle, Edges, Size};
 use spook_dom::Element;
 
@@ -40,18 +40,20 @@ impl Natural {
         available: Option<f32>,
     ) -> f32 {
         let proportion = Proportion::new(style, Some(self), inset);
-        let across = |size: &Size| match size {
-            Size::Stretch => available,
-            size => content_size(size, basis.0, inset.left + inset.right, style),
-        };
         let transferred = transferred(style, proportion, basis, inset);
-        let width = across(&style.width).or(transferred.width).unwrap_or_else(|| {
+        let own = transferred.width.unwrap_or_else(|| {
             let natural = self.width.or(self.height.zip(proportion).map(|(h, p)| p.across(h)));
             let natural =
                 natural.or(available.filter(|_| proportion.is_some())).unwrap_or(300.0 * style.scale);
             natural.min(transferred.max).max(transferred.min)
         });
-        width
+        let across = |size: &Size| match size {
+            Size::Stretch => available,
+            size if is_by_content(size) => Some(own),
+            size => content_size(size, basis.0, inset.left + inset.right, style),
+        };
+        across(&style.width)
+            .unwrap_or(own)
             .min(across(&style.max_width).unwrap_or(f32::INFINITY))
             .max(across(&style.min_width).unwrap_or(0.0))
     }

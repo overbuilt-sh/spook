@@ -435,13 +435,13 @@ impl Layout<'_> {
                     let auto = |size: &Size| *size == Size::Auto || size.has_percentage();
                     if !auto(&style.width) || !auto(&style.min_width) || node.replaced.is_some() {
                         let set = !auto(&style.width) || node.replaced.is_some();
-                        return self.outer_width(node, |inset| match set {
+                        return self.outer_width(node, Intrinsic::Min, |inset| match set {
                             true => content_size(&style.width, None, inset, style)
                                 .unwrap_or_else(|| self.intrinsic(node, Intrinsic::Min)),
                             false => 0.0,
                         });
                     }
-                    let nothing = self.outer_width(node, |_| 0.0);
+                    let nothing = self.outer_width(node, Intrinsic::Min, |_| 0.0);
                     if style.overflow_x.scrolls() || !needs_content(&tracks, &spans[index]) {
                         return nothing;
                     }

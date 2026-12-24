@@ -464,8 +464,9 @@ impl Layout<'_> {
             && ![&margin.top, &margin.bottom].contains(&&Size::Auto);
         let own = self.contribution(node, intrinsic, fills);
         let Some(Size::Fixed(LengthPercentage::Px(_))) = Some(&flex.basis) else { return own };
-        let basis = self
-            .outer_width(node, |inset| content_size(&flex.basis, None, inset, &node.style).unwrap_or(0.0));
+        let basis = self.outer_width(node, intrinsic, |inset| {
+            content_size(&flex.basis, None, inset, &node.style).unwrap_or(0.0)
+        });
         // The basis is a limit in whichever direction the item cannot flex.
         let own = if flex.grow == 0.0 { own.min(basis) } else { own };
         if flex.shrink == 0.0 { own.max(basis) } else { own }

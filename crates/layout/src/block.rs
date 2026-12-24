@@ -398,8 +398,12 @@ impl Layout<'_> {
             Some(natural) => Some(natural.height_for(style, width, proportion)),
             None => proportion.filter(|_| !space.ignore_height).map(|proportion| proportion.down(width)),
         };
-        let min_height = specified(&style.min_height).unwrap_or(0.0);
-        let max_height = specified(&style.max_height).unwrap_or(f32::INFINITY);
+        // The height of the content may be a limit, which pictures know already.
+        let is_picture = node.replaced.is_some();
+        let limit =
+            |size: &Size| specified(size).or(natural_height.filter(|_| is_picture && is_by_content(size)));
+        let min_height = limit(&style.min_height).unwrap_or(0.0);
+        let max_height = limit(&style.max_height).unwrap_or(f32::INFINITY);
         let fixed_height = match space.exact_height {
             Some(exact) => Some((exact - vertical).max(0.0)),
             None => specified(&style.height)
@@ -415,11 +419,15 @@ impl Layout<'_> {
             && specified(&style.height).is_none()
             && style.min_height == Size::Auto
             && !style.overflow_y.scrolls();
+        let is_limited = |size: &Size| !is_picture && space.exact_height.is_none() && is_by_content(size);
+        let grows = grows || is_limited(&style.min_height);
+        let shrinks = is_limited(&style.max_height);
         let emptied = self.emptied_height(node, width, (min_height, max_height));
         let fixed_height = fixed_height.or(emptied);
         // The same for contents that only take a definite height or limits.
         let (item_height, limits) = match fixed_height {
             Some(height) if grows => (None, (height, max_height)),
+            Some(height) if shrinks => (None, (min_height, height)),
             _ => (fixed_height, (min_height, max_height)),
         };
 
@@ -494,6 +502,8 @@ impl Layout<'_> {
         let mut height = fixed_height.unwrap_or_else(|| contents.height.min(max_height).max(min_height));
         if grows && emptied.is_none() {
             height = height.max(contents.height.min(max_height));
+        } else if shrinks && emptied.is_none() {
+            height = height.min(contents.height.max(min_height));
         }
         if matches!(node.content, BoxContent::Table(_)) {
             // Rows are never cut off.
@@ -1289,7 +1299,7 @@ impl Layout<'_> {
             let basis = basis.filter(|_| size.has_percentage())?;
             content_size(size, Some(basis), horizontal, style)
         };
-        self.outer_width(node, |horizontal| match &style.width {
+        self.outer_width(node, intrinsic, |horizontal| match &style.width {
             size if let Some(width) = squeezed(size, horizontal) => width,
             _ if let Some(most) = squeezed(&style.max_width, horizontal) => {
                 self.intrinsic(node, intrinsic).min(most)
@@ -1334,7 +1344,7 @@ impl Layout<'_> {
     /// Adds margins, borders and padding to the content width that `content`
     /// returns. Percentages count as nothing, as there is no width to take them
     /// of yet.
-    pub fn outer_width(&self, node: &BoxNode, content: impl Fn(f32) -> f32) -> f32 {
+    pub fn outer_width(&self, node: &BoxNode, intrinsic: Intrinsic, content: impl Fn(f32) -> f32) -> f32 {
         let style = &node.style;
         let padding = style.padding.map(|p| p.resolve(0.0));
         let margin = style.margin.map(|m| m.resolve(0.0).unwrap_or(0.0));
@@ -1342,6 +1352,7 @@ impl Layout<'_> {
         let specified = |size: &Size| match size {
             Size::MinContent => Some(self.intrinsic(node, Intrinsic::Min)),
             Size::MaxContent => Some(self.intrinsic(node, Intrinsic::Max)),
+            Size::FitContent => Some(self.intrinsic(node, intrinsic)),
             size => content_size(size, None, inset, style),
         };
         let width = content(inset)
@@ -1350,6 +1361,11 @@ impl Layout<'_> {
             .max(self.least_width(node));
         width + inset + margin.left + margin.right
     }
+}
+
+/// Whether a height is that of the content.
+pub fn is_by_content(size: &Size) -> bool {
+    matches!(size, Size::MinContent | Size::MaxContent | Size::FitContent)
 }
 
 /// Whether the height of a box is about the one around it.
