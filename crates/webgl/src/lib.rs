@@ -17,11 +17,14 @@ pub const MAX_SIZE: usize = 4096;
 pub const MAX_ATTRIBUTES: usize = 8;
 const PAGE_BYTES: usize = 128 << 20;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
 pub enum Error {
-    InvalidValue,
-    InvalidOperation,
-    OutOfMemory,
+    InvalidEnum = 0x0500,
+    InvalidValue = 0x0501,
+    InvalidOperation = 0x0502,
+    OutOfMemory = 0x0505,
+    InvalidFramebufferOperation = 0x0506,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -78,6 +81,7 @@ impl Drop for Storage {
 }
 
 pub struct Context {
+    errors: Vec<Error>,
     pub state: State,
     aux: state::Auxiliary,
     attributes: Attributes,
@@ -102,6 +106,7 @@ impl Context {
         let width = width.max(1);
         let height = height.max(1);
         let mut context = Self {
+            errors: Vec::new(),
             state: State::new(width, height),
             aux: state::Auxiliary {
                 depth: attributes.depth.then(|| budget.allocate(width * height * 2)).transpose()?,
@@ -126,6 +131,14 @@ impl Context {
     pub fn attributes(&self) -> Attributes {
         self.attributes
     }
+    pub fn record(&mut self, error: Error) {
+        if !self.errors.contains(&error) {
+            self.errors.push(error);
+        }
+    }
+    pub fn get_error(&mut self) -> u32 {
+        if self.errors.is_empty() { 0 } else { self.errors.remove(0) as u32 }
+    }
 
     pub fn size(&self) -> (usize, usize) {
         (self.width, self.height)
@@ -137,6 +150,15 @@ impl Context {
         }
         self.color.bytes.as_chunks_mut::<4>().0.fill(rgba);
     }
+}
+
+#[test]
+fn error_flags() {
+    let mut gl = Context::new(&Budget::default(), 1, 1, Attributes::default()).unwrap();
+    gl.record(Error::InvalidEnum);
+    gl.record(Error::InvalidValue);
+    gl.record(Error::InvalidEnum);
+    assert_eq!([gl.get_error(), gl.get_error(), gl.get_error()], [0x500, 0x501, 0]);
 }
 
 #[test]
