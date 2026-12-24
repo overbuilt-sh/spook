@@ -1169,7 +1169,7 @@ fn private_windows_leave_nothing_on_disk() {
         };
     </script>";
     let directory = std::path::PathBuf::from(page("profile/file", "")).parent().unwrap().to_owned();
-    let pages = Pages::start(Arc::new(|| {}), Some(directory.clone())).unwrap();
+    let pages = Pages::start(Arc::new(|| {}), Some(directory.clone()), None).unwrap();
     let shared = Shared::new(pages, Settings::default(), History::default(), Bookmarks::default());
     let url = server(|_| answer("200 OK", TEXT));
     let mut usual = browser_with(shared.clone());
