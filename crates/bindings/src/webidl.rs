@@ -966,6 +966,13 @@ impl<'a> Cx<'a> {
         Ok(value)
     }
 
+    /// What another object keeps for a name.
+    pub fn cached_in(&self, object: Value, name: &str) -> Option<Value> {
+        let platform = self.world.platform(self.vm, object)?;
+        let cache = platform.cache.borrow();
+        cache.iter().find(|(known, _)| *known == name).map(|(_, value)| *value)
+    }
+
     pub fn set_cached(&mut self, name: &'static str, value: Value) {
         self.set_cached_in(self.this, name, value);
     }

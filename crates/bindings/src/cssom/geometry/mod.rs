@@ -6,7 +6,7 @@ mod rect;
 mod shared;
 
 pub use matrix::{MATRIX, MATRIX_READ_ONLY, flat, new_flat};
-pub use rect::{RECT, RECT_READ_ONLY, new_rect};
+pub use rect::{DomRect, RECT, RECT_READ_ONLY, new_rect};
 pub use shared::{home, put, raw, set_home};
 
 use crate::embedder::Rect;
@@ -14,7 +14,6 @@ use crate::svg::Home;
 use crate::webidl::Member::{Attr, Get, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
 use matrix::{DomMatrix, Matrix};
-use rect::DomRect;
 use spook_js::{JsResult, ObjectId, Tracer, Value};
 use std::cell::Cell;
 

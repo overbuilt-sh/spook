@@ -268,7 +268,12 @@ pub const HTML_ELEMENT: Interface = interface("HTMLElement")
             Enum(&["none", "text", "tel", "url", "email", "numeric", "decimal", "search"], "", ""),
         ),
     ])
-    .mixins(&[COMMON, handlers::GLOBAL_HANDLERS, view::HTML_GEOMETRY]);
+    .mixins(&[
+        COMMON,
+        handlers::GLOBAL_HANDLERS,
+        view::HTML_GEOMETRY,
+        crate::editing::context::ATTRIBUTE,
+    ]);
 
 pub fn is_editable(document: &Document, node: NodeId) -> bool {
     let set = std::iter::once(node)

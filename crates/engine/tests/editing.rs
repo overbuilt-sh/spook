@@ -449,3 +449,62 @@ fn a_selected_control_goes_as_a_whole() {
     keys(&mut page, "Delete");
     assert_eq!(run(&mut page, "e.innerHTML"), "ac");
 }
+
+/// An editor that keeps its own text, and what it is told about it.
+const CONTEXT: &str = "<script>said = []; c = new EditContext({ text: 'some words', selectionStart: 10, selectionEnd: 10 });\
+    e.addEventListener('beforeinput', x => said.push(x.inputType));\
+    c.ontextupdate = x => said.push(`${x.updateRangeStart}-${x.updateRangeEnd} '${x.text}' ${x.selectionStart}`);\
+    c.ontextformatupdate = x => said.push(x.getTextFormats().map(f => f.rangeStart + '-' + f.rangeEnd + ' ' + f.underlineThickness).join());\
+    c.oncharacterboundsupdate = x => said.push(x.rangeStart + ':' + x.rangeEnd);\
+    c.oncompositionstart = c.oncompositionend = x => said.push(x.type + ' ' + x.data);\
+    e.editContext = c; e.focus(); told = () => said.splice(0).join()</script>";
+
+#[test]
+fn pages_can_keep_the_text_themselves() {
+    for element in ["<div id=e></div>", "<canvas id=e></canvas>"] {
+        let mut page = load(&format!("{element}<p>text{CONTEXT}"));
+        write(&mut page, "x");
+        assert_eq!(run(&mut page, "told()"), "insertText,10-10 'x' 11");
+        keys(&mut page, "Backspace");
+        assert_eq!(run(&mut page, "told()"), "deleteContentBackward,10-11 '' 10");
+        press(&mut page, "Backspace", if cfg!(target_os = "macos") {
+            Modifiers { alt: true, ..Modifiers::default() }
+        } else {
+            COMMAND
+        });
+        assert_eq!(run(&mut page, "told()"), "deleteWordBackward,5-10 '' 5");
+        // What only the page can do.
+        keys(&mut page, "Enter");
+        press(&mut page, "b", COMMAND);
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "told()"), "insertParagraph,formatBold,historyUndo");
+        page.paste(&Clip::from("new\n".to_owned()));
+        assert_eq!(run(&mut page, "told()"), "insertFromPaste,5-5 'new\n' 9");
+        assert_eq!(run(&mut page, "c.text + e.childNodes.length"), "some new\n0");
+        // Nothing comes anymore once it is gone.
+        run(&mut page, "e.editContext = null");
+        write(&mut page, "x");
+        assert_eq!(run(&mut page, "told() + c.attachedElements().length"), "0");
+    }
+}
+
+#[test]
+fn input_methods_change_text_that_a_page_keeps() {
+    let mut page = load(&format!("<canvas id=e width=50 height=40></canvas><input id=i>{CONTEXT}"));
+    assert_eq!(caret(&page), Some((0, 0)));
+    run(&mut page, "c.updateControlBounds(new DOMRect(1, 2, 30, 40)); c.updateSelection(0, 4)");
+    assert_eq!(caret(&page), Some((1, 2)));
+    run(&mut page, "c.updateSelectionBounds(new DOMRect(7, 8, 1, 20))");
+    assert_eq!(caret(&page), Some((7, 8)));
+    page.compose("に", Some((3, 3)), false);
+    assert_eq!(run(&mut page, "told()"), "compositionstart に,insertCompositionText,0-4 'に' 1,0-1 thin,0:1");
+    page.compose("にほん", Some((3, 9)), false);
+    assert_eq!(run(&mut page, "told()"), "insertCompositionText,0-1 'にほん' 1,0-1 thin,1-3 thick,0:3");
+    page.compose("日本", None, true);
+    assert_eq!(run(&mut page, "told()"), "insertCompositionText,0-3 '日本' 2,,0:2,compositionend 日本");
+    assert_eq!(run(&mut page, "c.text"), "日本 words");
+    // The focus goes elsewhere before it is done.
+    page.compose("x", None, false);
+    run(&mut page, "told(); i.focus()");
+    assert_eq!(run(&mut page, "told() + c.text"), "compositionend x日本x words");
+}

@@ -127,6 +127,14 @@ pub fn is_custom_element_name(name: &str) -> bool {
         )
 }
 
+/// What the engine knows of the text that a page keeps for an element:
+/// <https://w3c.github.io/edit-context/>
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EditContext {
+    /// Where the page shows the caret, or the text, in its window.
+    pub area: Option<[f32; 4]>,
+}
+
 /// What animation elements make of an element:
 /// <https://svgwg.org/specs/animations/>
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -177,6 +185,7 @@ pub struct Extra {
     pub selection: (u32, u32),
     /// The part of the text in a control that an input method still changes.
     pub composing: Option<(u32, u32)>,
+    pub edit_context: Option<EditContext>,
     /// The form a control belongs to because of where the parser found it.
     pub form: Option<NodeId>,
     /// Whether scripts will not run this `<script>` again.

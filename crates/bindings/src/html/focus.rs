@@ -63,6 +63,7 @@ fn is_control(document: &Document, node: NodeId) -> bool {
         "button" | "select" | "textarea" | "iframe" => true,
         "audio" | "video" => element.attr("controls").is_some(),
         "summary" => is_details_summary(document, node),
+        _ if element.extra.as_ref().is_some_and(|extra| extra.edit_context.is_some()) => true,
         _ => element.attr("contenteditable").is_some_and(|v| !v.eq_ignore_ascii_case("false")),
     }
 }
@@ -265,6 +266,7 @@ pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
     let targets = [old, new].map(|n| n.and_then(|n| cx.wrap(n).ok()));
     cx.hold(&targets.iter().flatten().copied().collect::<Vec<_>>());
     super::input::commit(cx);
+    crate::editing::context::focus_moves(cx, new);
     cx.world.document.borrow_mut().set_interaction(Interaction { focused: None, ..before });
     let send = |cx: &mut Cx, target: Option<Value>, related: Option<Value>, kinds: [(&str, bool); 2]| {
         let Some(target) = target else { return };

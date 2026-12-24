@@ -4,7 +4,7 @@
 use super::{activation, choices, focus, forms, input, user_activation};
 use crate::dom::events;
 use crate::dom::range::{self, Point};
-use crate::editing::{host_of, typing};
+use crate::editing::{context, host_of, typing};
 use crate::webidl::Cx;
 use crate::world::World;
 use spook_dom::NodeId;
@@ -84,6 +84,10 @@ fn write(cx: &mut Cx, node: NodeId, text: &str) {
     };
     match end {
         Some(_) => _ = input::type_in(cx, node, input::Typed::Text(text)),
+        None if let Some(active) = context::of(cx, node) => {
+            active.select_all();
+            typing::insert(cx, node, text);
+        }
         None => {
             let document = cx.window().document.get();
             typing::select_all(cx, document);

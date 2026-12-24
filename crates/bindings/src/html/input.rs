@@ -10,7 +10,7 @@ use super::{access_keys, activation, choices, focus, forms, user_activation};
 use crate::dom::range::{self, Point};
 use crate::dom::text::length;
 use crate::dom::{events, mutation};
-use crate::editing::typing;
+use crate::editing::{context, typing};
 use crate::embedder::{Clip, TextStep, TextUnit};
 use crate::fetch::blob::Blob;
 use crate::webidl::Cx;
@@ -100,6 +100,8 @@ pub struct Input {
     pub collecting: RefCell<Vec<NodeId>>,
     /// What an input method changes outside of controls.
     pub composing: RefCell<Option<typing::Composing>>,
+    /// The element whose `EditContext` has text that an input method changes.
+    pub composing_in: Cell<Option<NodeId>>,
 }
 
 impl Input {
@@ -929,6 +931,9 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
     if let Some(node) = focused.filter(|node| is_text(cx, *node)) {
         return edit(cx, node, key);
     }
+    if let Some(host) = context::in_use(cx).map(|active| active.host) {
+        return edit_host(cx, host, key) || !context::is_canvas(cx, host) && select_with_key(cx, key);
+    }
     if let Some(host) = typing::host_in_use(cx)
         && edit_host(cx, host, key)
     {
@@ -998,7 +1003,7 @@ fn edit_host(cx: &mut Cx, host: NodeId, key: &Key) -> bool {
         "z" | "Z" if is_command && !alt => return typing::replay(cx, document, shift, true),
         "y" if is_command && !is_mac => return typing::replay(cx, document, true, true),
         "a" | "A" if is_command && !shift && !alt => {
-            if may_select_all(cx, document, host) {
+            if !context::is_canvas(cx, host) && may_select_all(cx, document, host) {
                 typing::select_all(cx, document);
             }
         }
@@ -1022,6 +1027,9 @@ fn edit_host(cx: &mut Cx, host: NodeId, key: &Key) -> bool {
 fn move_caret(cx: &mut Cx, document: NodeId, host: NodeId, key: &Key) -> bool {
     let Some((anchor, focus)) = range::ends_of(cx, document) else { return false };
     let Some((step, forward)) = step_of(key) else { return false };
+    if !cx.world.document.borrow().is_inclusive_descendant(focus.0, host) {
+        return false;
+    }
     if anchor != focus && step == TextStep::Letter {
         let is_reversed = range::compare(&cx.world.document.borrow(), anchor, focus).is_gt();
         let to = if forward == is_reversed { anchor } else { focus };
@@ -1351,9 +1359,11 @@ pub fn compose(vm: &mut Vm, world: &Rc<World>, text: &str, selected: Option<(usi
     world.task(vm, |cx| {
         let focused = cx.world.document.borrow().interaction().focused;
         if !focused.is_some_and(|node| is_text(cx, node)) {
-            if let Some(host) = typing::host_in_use(cx) {
-                let units = |at: usize| length(text.get(..at).unwrap_or(text));
-                let selected = selected.map(|(from, to)| (units(from), units(to)));
+            let units = |at: usize| length(text.get(..at).unwrap_or(text));
+            let selected = selected.map(|(from, to)| (units(from), units(to)));
+            if let Some(active) = context::in_use(cx) {
+                active.compose(cx, text, selected, is_final);
+            } else if let Some(host) = typing::host_in_use(cx) {
                 typing::compose(cx, host, text, selected, is_final);
             }
             return;
@@ -1396,6 +1406,7 @@ pub fn finish_composing(vm: &mut Vm, world: &Rc<World>) {
             end_composing(cx, node);
         }
         typing::finish_composing(cx);
+        context::finish_composing(cx);
     });
 }
 

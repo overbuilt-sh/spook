@@ -1333,6 +1333,10 @@ impl Styles {
                     self.turn(document, id, events);
                 }
             }
+            if before.edit_context.is_some() != after.edit_context.is_some() {
+                self.controls_changed(document, id, events);
+            }
+            before.edit_context.clone_from(&after.edit_context);
             before.value.clone_from(&after.value);
             before.selection = after.selection;
             before.animated.clone_from(&after.animated);

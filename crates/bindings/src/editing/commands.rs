@@ -2,7 +2,7 @@
 
 use super::blocks::ListState;
 use super::inline::{Look, legacy_size, parse_size};
-use super::{Editor, selected};
+use super::{Editor, context, selected};
 use crate::dom::range;
 use crate::html::{clipboard, parsing};
 use crate::webidl::Cx;
@@ -146,6 +146,18 @@ pub fn supported(name: &str) -> bool {
 }
 
 fn is_enabled(cx: &mut Cx, document: NodeId, command: Command) -> bool {
+    let is_harmless = matches!(
+        command,
+        Command::Copy
+            | Command::Cut
+            | Command::SelectAll
+            | Command::WithCss
+            | Command::WithoutCss
+            | Command::Separator
+    );
+    if !is_harmless && context::is_around(cx, document) {
+        return false;
+    }
     match command {
         Command::Copy => clipboard::can_write(cx),
         Command::Cut if !clipboard::can_write(cx) => false,
@@ -351,6 +363,9 @@ impl Editor<'_, '_> {
 
 /// Asks about the selection of a document, or nothing if there is none.
 fn ask<T: Default>(cx: &mut Cx, document: NodeId, question: impl FnOnce(&Editor) -> T) -> T {
+    if context::is_around(cx, document) {
+        return T::default();
+    }
     Editor::new(cx, document).map(|editor| question(&editor)).unwrap_or_default()
 }
 

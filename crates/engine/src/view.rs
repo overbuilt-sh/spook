@@ -1398,10 +1398,26 @@ impl View {
         let node = self.document.borrow().interaction().focused?;
         let view = self.view_of(node);
         let laid = view.laid();
+        let context = {
+            let document = view.document.borrow();
+            let around = std::iter::once(node).chain(document.ancestors(node));
+            let context = |id| Some((id, document.element(id)?.extra.as_ref()?.edit_context.clone()?));
+            let is_field = document.element(node).is_some_and(|element| element.is_text_control());
+            around.filter_map(context).last().filter(|_| !is_field)
+        };
+        if let Some([x, y, width, height]) = context.as_ref().and_then(|(_, context)| context.area) {
+            let corner = view.corner();
+            return Some([x + corner[0], y + corner[1], width, height]);
+        }
         if let Some(caret) = view.caret() {
             let (rect, corner) = (view.text_rect(&laid, caret)?.0, view.corner());
             let [x, y, height] = [rect.x, rect.y, rect.height].map(|side| side as f32);
             return Some([x + corner[0], y + corner[1], 1.0, height]);
+        }
+        if let Some((host, _)) = context {
+            let (rect, corner) = (*view.boxes(host).first()?, view.corner());
+            let [x, y, width, height] = [rect.x, rect.y, rect.width, rect.height].map(|side| side as f32);
+            return Some([x + corner[0], y + corner[1], width, height]);
         }
         let editing = {
             let document = view.document.borrow();

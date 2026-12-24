@@ -3,6 +3,7 @@
 
 mod blocks;
 mod commands;
+pub mod context;
 mod delete;
 mod inline;
 mod insert;

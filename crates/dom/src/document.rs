@@ -422,8 +422,12 @@ impl Document {
                     ["", "true", "plaintext-only"].iter().any(|word| value.eq_ignore_ascii_case(word))
                 })
         };
+        let has_context =
+            |element: &Element| element.extra.as_ref().is_some_and(|extra| extra.edit_context.is_some());
         self.element(id).is_some_and(|element| {
-            is_set(element) || self.parent(id).is_some_and(|parent| self.is_design(parent))
+            is_set(element)
+                || has_context(element)
+                || self.parent(id).is_some_and(|parent| self.is_design(parent))
         })
     }
 

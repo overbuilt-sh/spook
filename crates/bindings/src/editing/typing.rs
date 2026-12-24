@@ -3,7 +3,7 @@
 
 use super::commands::{host_around, is_within};
 use super::delete::{KEEPING, PLAIN};
-use super::{Editor, follow, selected};
+use super::{Editor, context, follow, selected};
 use crate::dom::range::{self, LiveRange, Point};
 use crate::dom::{events, text};
 use crate::embedder::TextStep;
@@ -59,7 +59,8 @@ pub fn send(cx: &mut Cx, host: NodeId, name: &str, input: &Input) -> bool {
 pub fn enter(cx: &mut Cx, host: NodeId) {
     let place = {
         let tree = cx.world.document.borrow();
-        if super::nodes::host_of(&tree, host) != Some(host) {
+        let is_canvas = tree.element(host).is_some_and(|element| element.is_html("canvas"));
+        if super::nodes::host_of(&tree, host) != Some(host) || is_canvas {
             return;
         }
         let is_open = |node: NodeId| {
@@ -159,7 +160,11 @@ fn reveal(cx: &mut Cx, document: NodeId) {
 }
 
 pub fn insert(cx: &mut Cx, host: NodeId, text: &str) {
-    edit(cx, host, "insertText", Input { data: Some(text), ..Input::default() }, |editor| {
+    let input = Input { kind: "insertText", data: Some(text), ..Input::default() };
+    if let Some(active) = context::of(cx, host) {
+        return active.insert(cx, text, input);
+    }
+    edit(cx, host, "insertText", input, |editor| {
         editor.insert_text(text)
     });
 }
@@ -167,6 +172,9 @@ pub fn insert(cx: &mut Cx, host: NodeId, text: &str) {
 pub fn insert_line(cx: &mut Cx, host: NodeId, is_paragraph: bool) {
     let is_paragraph = is_paragraph && !is_plain(cx, host);
     let kind = if is_paragraph { "insertParagraph" } else { "insertLineBreak" };
+    if let Some(active) = context::of(cx, host) {
+        return active.offer(cx, kind);
+    }
     edit(cx, host, kind, Input::default(), |editor| {
         if is_paragraph { editor.insert_paragraph() } else { editor.insert_line_break() }
     });
@@ -180,8 +188,6 @@ fn is_plain(cx: &Cx, host: NodeId) -> bool {
 
 /// Deletes what is selected, or as much as `step` says.
 pub fn delete(cx: &mut Cx, host: NodeId, step: TextStep, forward: bool) {
-    let document = cx.world.document.borrow().owner(host);
-    let Some((start, end)) = selected(cx, document) else { return };
     let kind = match (step, forward) {
         (TextStep::Word, true) => "deleteWordForward",
         (TextStep::Word, false) => "deleteWordBackward",
@@ -190,6 +196,11 @@ pub fn delete(cx: &mut Cx, host: NodeId, step: TextStep, forward: bool) {
         (_, true) => "deleteContentForward",
         (_, false) => "deleteContentBackward",
     };
+    if let Some(active) = context::of(cx, host) {
+        return active.delete(cx, kind, step, forward);
+    }
+    let document = cx.world.document.borrow().owner(host);
+    let Some((start, end)) = selected(cx, document) else { return };
     let is_caret = start == end;
     let mut range = (start, end);
     if is_caret {
@@ -217,13 +228,25 @@ pub fn format(cx: &mut Cx, host: NodeId, command: &'static str) -> bool {
         "italic" => "formatItalic",
         _ => "formatUnderline",
     };
+    if let Some(active) = context::of(cx, host) {
+        active.offer(cx, kind);
+        return true;
+    }
     edit(cx, host, kind, Input::default(), |editor| editor.switch_look(command));
     true
 }
 
 /// Undoes the last thing that was done, or does it again.
-pub fn replay(cx: &mut Cx, document: NodeId, forward: bool, is_typed: bool) -> bool {
+pub fn replay(cx: &mut Cx, document: NodeId, forward: bool, mut is_typed: bool) -> bool {
     let kind = if forward { "historyRedo" } else { "historyUndo" };
+    if let Some(active) = context::in_use(cx).filter(|_| is_typed) {
+        let goes_on = send(cx, active.host, "beforeinput", &Input { kind, ..Input::default() });
+        if !goes_on || context::in_use(cx).is_some() {
+            return true;
+        }
+        // The page takes no part in it anymore.
+        is_typed = false;
+    }
     let Some(window) = cx.world.window_for(document) else { return false };
     let state = window.editing.clone();
     let Some(host) = state.history.next_host(forward) else { return false };
@@ -267,7 +290,12 @@ fn clipboard_event(cx: &mut Cx, document: NodeId, name: &str, transfer: Value) -
         let is_control = focused.is_some_and(|node| tree.element(node).is_some_and(Element::is_text_control));
         focused.filter(|_| is_control)
     };
-    let target = target.or_else(|| {
+    // The selection may be anywhere.
+    let host = context::in_use(cx).map(|active| active.host).filter(|_| target.is_none());
+    let host = host.filter(|host| cx.world.document.borrow().owner(*host) == document);
+    let is_inside =
+        |cx: &mut Cx, host| selected(cx, document).is_some_and(|ends| is_within(cx, host, ends));
+    let target = target.or(host.filter(|host| !is_inside(cx, *host))).or_else(|| {
         let (start, _) = selected(cx, document)?;
         let tree = cx.world.document.borrow();
         if tree.element(start.0).is_some() { Some(start.0) } else { tree.parent_element(start.0) }
@@ -295,6 +323,9 @@ fn take(cx: &mut Cx, document: NodeId, name: &str) -> Option<bool> {
         return None;
     }
     data_transfer::close(cx, transfer);
+    if name == "cut" && context::is_around(cx, document) {
+        return None;
+    }
     let text = input::selected_text(&cx.world);
     if let Some(text) = text {
         clipboard::put(cx, vec![("text/plain".to_owned(), text)]);
@@ -349,6 +380,11 @@ pub fn paste(cx: &mut Cx, items: &[(String, String)]) {
     if let Some(node) = focused.filter(|_| is_control) {
         input::type_in(cx, node, input::Typed::Pasted(text));
         return;
+    }
+    if let Some(active) = context::in_use(cx) {
+        let transfer = data_transfer::new(cx, false, items);
+        cx.hold(&[transfer]);
+        return active.insert(cx, text, Input { kind: "insertFromPaste", transfer, ..Input::default() });
     }
     let Some(host) = host_in_use(cx) else { return };
     let markup = find("text/html").filter(|_| !is_plain(cx, host)).map(str::to_owned);
