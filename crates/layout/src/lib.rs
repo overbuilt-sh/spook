@@ -56,11 +56,20 @@ pub enum Picture<'a> {
     Element(NodeId),
     /// One from a style sheet.
     Address(&'a str),
+    /// The same, but not turned the way that the camera says.
+    Unturned(&'a str),
     /// The same if it changes where things are, which tells the page what is in
     /// it: <https://drafts.csswg.org/css-shapes/#valdef-shape-outside-image>
     Shared(&'a str),
     /// A document with elements that others refer to.
     Document(&'a str),
+}
+
+impl<'a> Picture<'a> {
+    /// One from a style sheet, which may turn the way that the camera says.
+    pub fn of_style(address: &'a str, turns: bool) -> Self {
+        if turns { Self::Address(address) } else { Self::Unturned(address) }
+    }
 }
 
 /// The natural size of a picture, if it has loaded.

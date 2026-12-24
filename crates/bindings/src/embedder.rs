@@ -833,9 +833,15 @@ pub trait Embedder {
 
     fn fonts(&self) -> Rc<spook_text::Fonts>;
 
-    /// The pixels of a picture that has loaded. `scale` says how large one of a
+    /// The pixels of a picture that has loaded. With an element, that decides
+    /// whether it turns the way that the camera says. `scale` says how large one of a
     /// size is going to be drawn, for those that are sharp at any size.
-    fn pixels(&self, _source: &PictureSource, _scale: &dyn Fn([f64; 2]) -> f64) -> Option<Pixels> {
+    fn pixels(
+        &self,
+        _node: Option<NodeId>,
+        _source: &PictureSource,
+        _scale: &dyn Fn([f64; 2]) -> f64,
+    ) -> Option<Pixels> {
         None
     }
 

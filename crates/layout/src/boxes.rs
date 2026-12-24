@@ -548,7 +548,12 @@ impl Builder<'_> {
             }
         };
         if let Some([ContentItem::Image(address)]) = style.generated.content.as_ref().map(|c| &*c.items)
-            && let Some(natural) = self.boxes.picture(self.pictures, self.document, id, Some(address))
+            && let Some(natural) = self.boxes.picture(
+                self.pictures,
+                self.document,
+                id,
+                Some((address.clone(), style.turns_pictures())),
+            )
         {
             return Some((contained(natural), Some(address.clone())));
         }
@@ -570,7 +575,7 @@ impl Builder<'_> {
         // Whoever has these loads them now, even if nothing of the box shows yet.
         for image in &style.background.images {
             if let Image::Url(address) = image {
-                (self.pictures)(Picture::Address(address));
+                (self.pictures)(Picture::of_style(address, style.turns_pictures()));
             }
         }
         let first = items.len();
@@ -781,7 +786,12 @@ impl Builder<'_> {
 
     /// A box for a picture that is not an element of its own.
     fn picture(&self, id: NodeId, address: &Rc<str>, parent: &ComputedStyle) -> Option<BoxNode> {
-        let natural = self.boxes.picture(self.pictures, self.document, id, Some(address))?;
+        let natural = self.boxes.picture(
+            self.pictures,
+            self.document,
+            id,
+            Some((address.clone(), parent.turns_pictures())),
+        )?;
         let mut style = ComputedStyle::inheriting(parent);
         style.display = Display::InlineBlock;
         let mut node = BoxNode::new(Some(id), style.into(), BoxContent::Blocks(Vec::new()));

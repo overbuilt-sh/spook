@@ -595,6 +595,12 @@ impl ComputedStyle {
         }
     }
 
+    /// Whether pictures turn the way that the camera says:
+    /// <https://drafts.csswg.org/css-images-3/#the-image-orientation>
+    pub fn turns_pictures(&self) -> bool {
+        self.svg.word(crate::svg::SvgProperty::ImageOrientation) != "none"
+    }
+
     /// Whether boxes come out the same with both, though they may look
     /// different.
     pub fn takes_same_room(&self, other: &Self) -> bool {

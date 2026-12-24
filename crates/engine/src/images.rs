@@ -133,6 +133,15 @@ impl Image {
         Some(loaded.finish(None, url.fragment().unwrap_or(""), fonts))
     }
 
+    /// The same as the camera took it.
+    pub fn unturned(self) -> Self {
+        match self {
+            Self::Bitmap(bitmap) => Self::Bitmap(bitmap.unturned()),
+            Self::Dense(image, density) => Self::Dense((*image).clone().unturned().into(), density),
+            other => other,
+        }
+    }
+
     pub fn natural_size(&self) -> Natural {
         match self {
             Self::Bitmap(bitmap) => Natural::exact(bitmap.width(), bitmap.height()),
@@ -240,7 +249,7 @@ impl<'a> Pictures<'a> {
                 let address = if has_choice { "" } else { source(element)? };
                 load(Picture::Address(address), Some((node, element)))
             }
-            Picture::Shared(_) | Picture::Document(_) => load(picture, None),
+            Picture::Unturned(_) | Picture::Shared(_) | Picture::Document(_) => load(picture, None),
             Picture::Address(address) => {
                 if let Some(image) = self.addresses.borrow().get(address) {
                     return image.clone();

@@ -1184,7 +1184,7 @@ impl View {
         let mut images = self.images.borrow_mut();
         let pictures = Pictures::new(document, &mut images, |images, picture, element| {
             let (address, is_shared, is_document) = match picture {
-                Picture::Address(address) => (address, false, false),
+                Picture::Address(address) | Picture::Unturned(address) => (address, false, false),
                 Picture::Shared(address) => (address, true, false),
                 Picture::Document(address) => (address, true, true),
                 Picture::Element(_) => return None,
@@ -1211,6 +1211,17 @@ impl View {
             let is_lazy = element.is_some_and(|(_, element)| responsive::is_lazy(element));
             let status = if is_lazy { images.known(&source) } else { Some(images.get(&source)) };
             let image = match status.unwrap_or(Status::Loading) {
+                // How it is turned is not for sites to know that may not see it.
+                Status::Loaded(image @ Image::Bitmap(_), true)
+                    if matches!(picture, Picture::Unturned(_))
+                        || element.is_some_and(|(node, _)| {
+                            let styles = self.styles.borrow();
+                            let style = detached.unwrap_or(styles.map()).get(&node);
+                            style.is_some_and(|style| !style.turns_pictures())
+                        }) =>
+                {
+                    Some(image.unturned())
+                }
                 Status::Loaded(image, _) if is_document || !matches!(image, Image::Vector(_)) => Some(image),
                 Status::Loaded(image, _) => {
                     let Some((node, _)) = element else {
@@ -2846,8 +2857,19 @@ impl Embedder for View {
         self.fonts.clone()
     }
 
-    fn pixels(&self, source: &PictureSource, scale: &dyn Fn([f64; 2]) -> f64) -> Option<Pixels> {
-        let Status::Loaded(image, is_shared) = self.images.borrow_mut().get(source) else { return None };
+    fn pixels(
+        &self,
+        node: Option<NodeId>,
+        source: &PictureSource,
+        scale: &dyn Fn([f64; 2]) -> f64,
+    ) -> Option<Pixels> {
+        let Status::Loaded(mut image, is_shared) = self.images.borrow_mut().get(source) else { return None };
+        if let Some(node) = node.filter(|_| is_shared)
+            && matches!(&image, Image::Bitmap(bitmap) if bitmap.is_turned())
+            && self.computed_value(node, None, "image-orientation").as_deref() == Some("none")
+        {
+            image = image.unturned();
+        }
         let (picture, size) = match &image {
             Image::Bitmap(bitmap) => {
                 let picture = surface::Picture::of(bitmap);

@@ -756,7 +756,7 @@ impl<'a> Painter<'a, '_> {
                     (Rect { x: 0.0, y: 0.0, width, height }, Rect { x: 0.0, y: 0.0, width, height });
                 items.push(DisplayItem::PushFixed);
             }
-            backgrounds::layer(&layer, source.fragment.style.scale, origin, clip, self.pictures, items);
+            backgrounds::layer(&layer, &source.fragment.style, origin, clip, self.pictures, items);
             items.extend(
                 (0..usize::from(clipped)
                     + usize::from(layer.fixed)
@@ -799,7 +799,7 @@ impl<'a> Painter<'a, '_> {
                     items.push(DisplayItem::PushClip { rect: sides(clip), radii });
                     backgrounds::layer(
                         &layer,
-                        areas.fragment.style.scale,
+                        &areas.fragment.style,
                         origin,
                         clip,
                         self.pictures,
@@ -879,7 +879,9 @@ impl<'a> Painter<'a, '_> {
         let area = [content.x, content.y, content.width, content.height];
         self.use_link(around.flow);
         let items = &mut self.list.items;
-        if let Some(image) = (self.pictures)(address.map_or(Picture::Element(node), Picture::Address)) {
+        if let Some(image) = (self.pictures)(address.map_or(Picture::Element(node), |address| {
+            Picture::of_style(address, fragment.style.turns_pictures())
+        })) {
             let object = {
                 let natural = image.natural_size().zoomed(fragment.style.scale);
                 backgrounds::object_area(&fragment.style, natural, content)
