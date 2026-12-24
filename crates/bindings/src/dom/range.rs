@@ -449,6 +449,9 @@ fn contained<'a>(document: &'a Document, range: &LiveRange) -> impl Iterator<Ite
         None if document.first_child(end.0).is_some() => document.next_outside(end.0),
         None => Some(end.0),
     };
+    // Nothing is between two places in the same text.
+    let first =
+        first.filter(|_| start.0 != end.0 || start.1 < end.1 && document.first_child(end.0).is_some());
     std::iter::successors(first, |n| document.next_in_tree(*n))
         .take_while(move |n| Some(*n) != last)
         // Those around the end are only partly in it.
@@ -649,7 +652,16 @@ fn rects(cx: &mut Cx) -> JsResult<Vec<Rect>> {
         nodes.dedup();
         nodes
     };
-    Ok(nodes.into_iter().flat_map(|n| cx.view_of(n).boxes(n)).collect())
+    let (start, end) = (range.start.get(), range.end.get());
+    let boxes = |node: NodeId| {
+        if !is_text(&cx.world.document.borrow(), node) {
+            return cx.view_of(node).boxes(node);
+        }
+        let first = if start.0 == node { start.1 } else { 0 };
+        let last = if end.0 == node { end.1 } else { length(&cx.world.document.borrow(), node) };
+        cx.view_of(node).text_boxes(node, first..last)
+    };
+    Ok(nodes.into_iter().flat_map(boxes).collect())
 }
 
 // Ranges follow changes of the tree.

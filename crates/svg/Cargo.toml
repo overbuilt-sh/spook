@@ -15,3 +15,4 @@ spook-dom.workspace = true
 spook-graphics.workspace = true
 spook-layout.workspace = true
 spook-text.workspace = true
+unicode-segmentation.workspace = true

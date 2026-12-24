@@ -2,8 +2,8 @@
 //! <https://svgwg.org/svg2-draft/interact.html#PointerEventsProp>
 
 use crate::clip;
-use crate::matrix::Matrix;
-use crate::measure::{Area, contains};
+use crate::matrix::{Matrix, place, scale_of, transform_path};
+use crate::measure::{Area, touches};
 use crate::paint::{is_drawn, stroke_shape};
 use crate::scene::{Scene, View, is_wanted};
 use crate::shapes;
@@ -14,7 +14,8 @@ use spook_dom::NodeId;
 /// The topmost element at a point that is drawn as [`crate::draw`] does.
 pub fn hit(scene: &Scene, svg: NodeId, area: Area, matrix: Matrix, point: [f32; 2]) -> Option<NodeId> {
     let viewport = scene.fitted(scene.svg(svg)?, area)?;
-    let view = View { matrix, viewport: viewport.size, styles: scene.styles };
+    let around = View { matrix, viewport: viewport.size, styles: scene.styles };
+    let view = around.then(viewport.matrix);
     let point = clip::into(viewport.matrix, clip::into(matrix, point)?)?;
     children(scene, svg, view, point, 0)
 }
@@ -22,6 +23,14 @@ pub fn hit(scene: &Scene, svg: NodeId, area: Area, matrix: Matrix, point: [f32; 
 fn children(scene: &Scene, node: NodeId, view: View, point: [f32; 2], depth: usize) -> Option<NodeId> {
     let children: Vec<NodeId> = scene.document.children(node).collect();
     children.into_iter().rev().find_map(|child| element(scene, child, view, point, None, depth + 1))
+}
+
+/// Whether an element that is hit by its bounding box is hit by that.
+fn in_box(scene: &Scene, node: NodeId, view: View, style: &ComputedStyle, [x, y]: [f32; 2]) -> bool {
+    style.pointer_events == PointerEvents::BoundingBox
+        && scene.bounds(node, view, false).is_some_and(|area| {
+            x >= area[0] && y >= area[1] && x <= area[0] + area[2] && y <= area[1] + area[3]
+        })
 }
 
 fn inside([x, y, width, height]: Area, point: [f32; 2]) -> bool {
@@ -32,7 +41,7 @@ fn inside([x, y, width, height]: Area, point: [f32; 2]) -> bool {
 fn element(
     scene: &Scene,
     node: NodeId,
-    view: View,
+    mut view: View,
     mut point: [f32; 2],
     used: Option<[Option<f32>; 2]>,
     depth: usize,
@@ -45,14 +54,16 @@ fn element(
     }
     if let Some(own) = scene.transform(node, style, view) {
         point = clip::into(own, point)?;
+        view = view.then(own);
     }
     if let Some(clip) = &style.clip_path
         && clip::of_shape(scene, clip, node, view).is_some_and(|clip| !clip.contains(point))
     {
         return None;
     }
+    let boxed = || in_box(scene, node, view, style, point).then_some(node);
     match element.name.as_str() {
-        "g" | "a" => children(scene, node, view, point, depth),
+        "g" | "a" => children(scene, node, view, point, depth).or_else(boxed),
         "switch" => self::element(scene, scene.chosen(node)?, view, point, None, depth + 1),
         "svg" | "symbol" => {
             let viewport = scene.viewport(element, style, view.viewport, used.unwrap_or_default())?;
@@ -60,22 +71,26 @@ fn element(
             if style.overflow_x != Overflow::Visible && !inside(viewport.area, point) {
                 return None;
             }
-            children(scene, node, View { viewport: viewport.size, ..view }, point, depth)
+            let view = View { viewport: viewport.size, ..view.then(viewport.matrix) };
+            children(scene, node, view, point, depth)
         }
         "use" => {
             let shown = scene.instance(node, element, style, view.viewport)?;
             let point = clip::into(shown.matrix, point)?;
-            let view = View { styles: &shown.styles, ..view };
+            let view = View { styles: &shown.styles, ..view.then(shown.matrix) };
             // What it stands for is not part of the document.
             self::element(scene, shown.node, view, point, Some(shown.size), depth + 1).map(|_| node)
         }
         "text" => {
             let layout = scene.text_layout(node, view)?;
-            let piece = layout.at(point)?;
+            let Some(piece) = layout.at(point) else { return boxed() };
             wants(&piece.style, || true, || true).then_some(piece.node)
         }
         "image" => {
             let area = scene.bounds(node, view, false)?;
+            if style.pointer_events == PointerEvents::BoundingBox {
+                return boxed();
+            }
             wants(style, || inside(area, point), || false).then_some(node)
         }
         // The boxes in it are found like all others.
@@ -83,14 +98,19 @@ fn element(
         _ => {
             let path = shapes::outline(scene, element, style, view.viewport)?;
             if style.pointer_events == PointerEvents::BoundingBox {
-                return inside(crate::bounds(&path)?, point).then_some(node);
+                return boxed();
             }
-            let filled = || contains(&path, style.svg.word(P::FillRule) == "evenodd", point);
+            let filled = || touches(&path, style.svg.word(P::FillRule) == "evenodd", point);
             let lined = || {
                 let track = || crate::Track::new(&path).length();
                 let shape = stroke_shape(scene, element, style, view.viewport, track);
+                let (path, point) = match style.svg.word(P::VectorEffect) == "non-scaling-stroke" {
+                    true => (&transform_path(view.matrix, &path), place(view.matrix, point)),
+                    false => (&path, point),
+                };
+                let scale = scale_of(view.matrix).max(1.0);
                 shape.is_some_and(|shape| {
-                    contains(&spook_graphics::stroke_outline(&path, &shape, 1.0), false, point)
+                    touches(&spook_graphics::stroke_outline(path, &shape, scale), false, point)
                 })
             };
             wants(style, filled, lined).then_some(node)

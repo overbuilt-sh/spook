@@ -1357,3 +1357,46 @@ fn pages_do_not_rest_before_scripts_hear_of_scrolling() {
     page.run_until(std::time::Duration::from_secs(5), &mut |page| page.is_at_rest());
     assert_eq!(page.evaluate("heard").unwrap(), "1");
 }
+
+#[test]
+fn svg_pictures_draw_the_pictures_in_them() {
+    let mut page = Page::new(200.0, 100.0);
+    let svg = |content: &str| {
+        format!("<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'>{content}</svg>")
+    };
+    let inner = svg("<rect width='20' height='20' fill='lime'/>").replace('\'', "%27").replace('<', "%3C");
+    let outer = svg(&format!("<image href='data:image/svg+xml,{inner}' width='10' height='20'/>"))
+        .replace('%', "%25");
+    page.load_html(&format!("<body style='margin:0'><img src=\"data:image/svg+xml,{outer}\">"), None);
+    page.wait();
+    assert_eq!(pixel(&mut page, 5, 10), [0, 255, 0, 255]);
+    assert_eq!(pixel(&mut page, 15, 10), [255, 255, 255, 255]);
+}
+
+#[test]
+fn svg_letters_have_places_of_their_own() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<body style='margin:0'><svg width=200 height=100 style='display:block'>
+         <text id=a x='10' y=50>abcd</text>
+         <text id=b x='10' y=50 style='direction:rtl;unicode-bidi:bidi-override;text-anchor:end'>abcd</text>
+         <text id=c x='10' y=50 dx='0 5 7'>abcd</text></svg>
+         <script>
+         const near = (a, b) => Math.abs(a - b) < 0.1;
+         const start = (t, n) => t.getStartPositionOfChar(n).x, end = (t, n) => t.getEndPositionOfChar(n).x;
+         const range = document.createRange();
+         range.setStart(a.firstChild, 1);
+         range.setEnd(a.firstChild, 3);
+         const box = range.getBoundingClientRect();
+         const good = [
+             near(start(a, 1), end(a, 0)), end(a, 3) > start(a, 3),
+             near(start(b, 1), end(b, 0)), end(b, 3) < start(b, 3), near(end(b, 3), 10),
+             near(start(c, 1), start(a, 1) + 5), near(start(c, 3), start(a, 3) + 12),
+             near(box.left, start(a, 1)), near(box.right, start(a, 3)),
+         ];
+         </script>",
+        None,
+    );
+    page.wait();
+    assert_eq!(page.evaluate("good.map(Number).join('')").unwrap(), "111111111");
+}

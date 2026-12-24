@@ -43,6 +43,7 @@ fn is_control(document: &Document, node: NodeId) -> bool {
         "area" => element.attr("href").is_some(),
         "input" => element.input_type() != "hidden",
         "button" | "select" | "textarea" | "iframe" => true,
+        "audio" | "video" => element.attr("controls").is_some(),
         "summary" => is_details_summary(document, node),
         _ => element.attr("contenteditable").is_some_and(|v| !v.eq_ignore_ascii_case("false")),
     }
@@ -72,6 +73,30 @@ pub fn tab_index(cx: &mut Cx) -> JsResult {
     Ok(index_of(&document, node).unwrap_or(default).into())
 }
 
+/// Whether something is part of what SVG only draws by reference, or not at all:
+/// <https://svgwg.org/svg2-draft/interact.html#Focus>
+fn is_never_drawn(document: &Document, node: NodeId) -> bool {
+    document.flat_ancestors(node).filter_map(|n| document.element(n)).any(|element| {
+        const NAMES: [&str; 14] = [
+            "clipPath",
+            "defs",
+            "desc",
+            "filter",
+            "linearGradient",
+            "marker",
+            "mask",
+            "metadata",
+            "pattern",
+            "radialGradient",
+            "script",
+            "style",
+            "symbol",
+            "title",
+        ];
+        element.namespace == Namespace::Svg && NAMES.contains(&element.name.as_str())
+    })
+}
+
 /// <https://html.spec.whatwg.org/multipage/interaction.html#focusable-area>
 pub fn is_focusable(cx: &Cx, node: NodeId) -> bool {
     !cx.world.document.borrow().is_disabled(node) && can_keep_focus(cx, node)
@@ -87,6 +112,7 @@ fn can_keep_focus(cx: &Cx, node: NodeId) -> bool {
             || document.element(node).is_some_and(|e| e.is_html("dialog") && e.attr("open").is_some());
         if !(is_control(&document, node) || index_of(&document, node).is_some() || is_dialog())
             || document.is_inert(node)
+            || is_never_drawn(&document, node)
         {
             return false;
         }

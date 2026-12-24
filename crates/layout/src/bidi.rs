@@ -30,6 +30,19 @@ impl Unit {
     }
 }
 
+/// The levels of letters without boxes around them. With each goes the direction
+/// that it is made to have, if any.
+pub fn letter_levels(letters: impl Iterator<Item = (char, Option<bool>)>, rtl: bool) -> Vec<u8> {
+    let units: Vec<Unit> = letters
+        .map(|(c, forced)| match forced {
+            Some(true) => Unit { c, class: Class::RightToLeft },
+            Some(false) => Unit { c, class: Class::LeftToRight },
+            None => Unit::new(c),
+        })
+        .collect();
+    levels(&units, Some(rtl), rtl).1
+}
+
 /// Whether a text may have anything that runs from right to left.
 pub fn is_mixed(text: &str) -> bool {
     // No such character has a shorter encoding.

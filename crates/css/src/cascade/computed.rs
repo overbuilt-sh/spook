@@ -195,6 +195,8 @@ pub struct ComputedStyle {
     pub overflow_y: Overflow,
     /// Whether lines that do not fit end in an ellipsis.
     pub ellipsis: bool,
+    /// The same, whether or not anything is cut off.
+    pub wants_ellipsis: bool,
     pub width: Size,
     pub height: Size,
     pub min_width: Size,
@@ -380,6 +382,7 @@ impl Default for ComputedStyle {
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
             ellipsis: false,
+            wants_ellipsis: false,
             width: Size::Auto,
             height: Size::Auto,
             min_width: Size::Auto,
@@ -665,7 +668,7 @@ impl ComputedStyle {
         };
         style.decorate();
         // It takes both properties, and the lines may be in an anonymous block.
-        style.ellipsis &= style.overflow_x != Overflow::Visible;
+        style.ellipsis = style.wants_ellipsis && style.overflow_x != Overflow::Visible;
         // Scrolling in one direction rules out plain overflow in the other.
         if style.overflow_x.scrolls() != style.overflow_y.scrolls() {
             for overflow in [&mut style.overflow_x, &mut style.overflow_y] {
@@ -1152,7 +1155,7 @@ impl ComputedStyle {
             }
             (Longhand::OverflowX, Value::Overflow(overflow)) => self.overflow_x = *overflow,
             (Longhand::OverflowY, Value::Overflow(overflow)) => self.overflow_y = *overflow,
-            (Longhand::TextOverflow, Value::Flag(ellipsis)) => self.ellipsis = *ellipsis,
+            (Longhand::TextOverflow, Value::Flag(ellipsis)) => self.wants_ellipsis = *ellipsis,
             (Longhand::Visibility, value) => {
                 self.visible = *value == Value::Flag(true);
                 self.table.collapsed = *value == Value::Auto;
@@ -1563,7 +1566,7 @@ impl ComputedStyle {
             }
             Longhand::OverflowX => self.overflow_x = from.overflow_x,
             Longhand::OverflowY => self.overflow_y = from.overflow_y,
-            Longhand::TextOverflow => self.ellipsis = from.ellipsis,
+            Longhand::TextOverflow => self.wants_ellipsis = from.wants_ellipsis,
             Longhand::Visibility => {
                 self.visible = from.visible;
                 self.table.collapsed = from.table.collapsed;

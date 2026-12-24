@@ -21,6 +21,7 @@ pub fn letter(letter: Letter) -> SvgLetter {
         start: letter.start.map(f64::from),
         end: letter.end.map(f64::from),
         area: rect(letter.area),
+        corners: letter.corners.map(|corner| corner.map(f64::from)),
         // The steps to radians and back are not exact.
         angle: (f64::from(letter.angle).to_degrees() * 1e4).round() / 1e4,
         advance: letter.advance.into(),

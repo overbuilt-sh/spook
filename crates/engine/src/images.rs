@@ -32,9 +32,12 @@ pub enum Image {
 /// A picture as it comes from the thread that loads it.
 enum Loaded {
     Bitmap(Bitmap),
-    /// An SVG document and its root element.
-    Vector(Box<Document>, NodeId),
+    /// An SVG document, its root element, and the pictures in it by address.
+    Vector(Box<Document>, NodeId, HashMap<String, Loaded>),
 }
+
+/// How deep pictures can be in others.
+const MAX_DEPTH: usize = 8;
 
 impl Loaded {
     fn load(url: &Url, response: Response) -> Option<(Self, bool)> {
@@ -42,14 +45,47 @@ impl Loaded {
         if response.status >= 400 {
             return None;
         }
+        Self::read(url, &response, 0).map(|loaded| (loaded, is_shared))
+    }
+
+    fn read(url: &Url, response: &Response, depth: usize) -> Option<Self> {
         if response.mime_type() != "image/svg+xml" && !url.path().ends_with(".svg") {
-            return Some((Self::Bitmap(Bitmap::decode(&response.body)?), is_shared));
+            return Some(Self::Bitmap(Bitmap::decode(&response.body)?));
         }
         let (text, _) = spook_html::decode_xml(&response.body, response.charset().as_deref());
         let document = spook_html::parse_xml(&text);
         let is_svg = |n: &NodeId| document.element(*n).is_some_and(|e| e.name == "svg");
         let root = document.children(document.root()).find(is_svg)?;
-        Some((Self::Vector(document.into(), root), is_shared))
+        // Nothing else is loaded for a picture:
+        // <https://svgwg.org/svg2-draft/conform.html#secure-static-mode>
+        let mut inner = HashMap::new();
+        for element in document.descendants(root).filter_map(|n| document.element(n)) {
+            let Some(address) = source(element).filter(|_| depth < MAX_DEPTH) else { continue };
+            if inner.contains_key(address) || inner.len() >= MAX_IMAGES {
+                continue;
+            }
+            let read = |url: Url| Self::read(&url, &spook_net::read_data(&url).ok()?, depth + 1);
+            let url = Url::parse(address).ok().filter(|url| url.scheme() == "data");
+            if let Some(picture) = url.and_then(read) {
+                inner.insert(address.to_owned(), picture);
+            }
+        }
+        Some(Self::Vector(document.into(), root, inner))
+    }
+
+    fn finish(self, fragment: &str, fonts: &Rc<Fonts>) -> Image {
+        match self {
+            Self::Bitmap(bitmap) => Image::Bitmap(bitmap.into()),
+            Self::Vector(document, root, inner) => {
+                let inner = inner.into_iter().map(|(address, picture)| {
+                    let fragment = address.split_once('#').map_or("", |(_, fragment)| fragment);
+                    let picture = picture.finish(fragment, fonts);
+                    (address, picture)
+                });
+                let inner = inner.collect();
+                Image::Vector(Rc::new(Vector::new(*document, root, fragment, fonts.clone(), inner)))
+            }
+        }
     }
 }
 
@@ -132,7 +168,7 @@ impl<'a> Pictures<'a> {
 }
 
 /// The address of the picture an element shows.
-fn source(element: &Element) -> Option<&str> {
+pub fn source(element: &Element) -> Option<&str> {
     let attribute = match element.name.as_str() {
         "img" | "embed" => "src",
         "feImage" => {
@@ -299,17 +335,13 @@ impl Images {
             self.pending -= 1;
             self.generation += u64::from(image.is_some());
             let status = image.map_or(Status::Failed, |(image, is_shared)| {
-                let image = match image {
-                    Loaded::Bitmap(bitmap) => Image::Bitmap(bitmap.into()),
-                    Loaded::Vector(document, root) => {
-                        let fragment = source.url.fragment().unwrap_or("");
-                        let is_animated = document.has_animations();
-                        let vector = Rc::new(Vector::new(*document, root, fragment, self.fonts.clone()));
-                        self.animated.extend(is_animated.then(|| vector.clone()));
-                        self.due = self.due.filter(|_| !is_animated);
-                        Image::Vector(vector)
-                    }
-                };
+                let image = image.finish(source.url.fragment().unwrap_or(""), &self.fonts);
+                if let Image::Vector(vector) = &image
+                    && vector.is_animated()
+                {
+                    self.animated.push(vector.clone());
+                    self.due = None;
+                }
                 Status::Loaded(image, is_shared)
             });
             self.known.insert(source, status);

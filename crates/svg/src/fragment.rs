@@ -90,8 +90,7 @@ fn region(fragment: &str) -> Option<(Area, bool)> {
             None => (value.strip_prefix("pixel:").unwrap_or(&value), false),
         };
         let number = |text: &str| {
-            let plain = text.starts_with(|c: char| c.is_ascii_digit())
-                && text.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+            let plain = text.bytes().all(|b| b.is_ascii_digit());
             text.parse::<f32>().ok().filter(|_| plain)
         };
         let sides: Option<Vec<f32>> = value.split(',').map(number).collect();

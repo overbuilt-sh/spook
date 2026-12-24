@@ -28,6 +28,7 @@ mod shapes;
 mod table;
 mod turn;
 
+pub use bidi::{is_mixed, letter_levels, visual_order};
 pub use controls::{ControlText, control_text, shown_offset, value_offset};
 pub use fragment::{Clip, Cut, Fragment, FragmentContent, Rect, TextLine, TextLines};
 pub use inline::transform::push as push_transformed;
@@ -84,12 +85,20 @@ pub fn layout(
     sources: Sources,
 ) -> LayoutTree {
     let Sources { shaper, pictures, foreign } = sources;
-    let Some((root, has_vertical, has_foreign, overflow)) =
+    let Some((mut root, has_vertical, has_foreign, overflow)) =
         boxes::build(document, root, styles, counter_styles, pictures)
     else {
         let overflow = [Overflow::Auto; 2];
         return LayoutTree { root: None, height: viewport.height, overflow, has_foreign: false };
     };
+    // An SVG document without a size fills the window.
+    if let Some(natural) = &mut root.replaced
+        && (natural.ratio.is_none() || natural.width.is_none() && natural.height.is_none())
+    {
+        natural.width.get_or_insert(viewport.width);
+        natural.height.get_or_insert(viewport.height);
+        natural.ratio = None;
+    }
     let writing = root.style.writing;
     let window = [viewport.width, viewport.height];
     let layout = block::Layout {

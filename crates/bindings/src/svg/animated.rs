@@ -151,6 +151,7 @@ impl Animated {
             Kind::Angle => text.and_then(values::angle).unwrap_or(Data::Angle(0.0, 0)),
             Kind::Rect => {
                 let sides = text.and_then(numbers).and_then(|n| <[f32; 4]>::try_from(n).ok());
+                let sides = sides.filter(|sides| sides[2] >= 0.0 && sides[3] >= 0.0);
                 let [x, y, width, height] = sides.unwrap_or_default().map(f64::from);
                 Data::Rect(Rect { x, y, width, height })
             }

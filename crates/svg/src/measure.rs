@@ -21,6 +21,11 @@ pub fn transform_area(matrix: Matrix, [x, y, width, height]: Area) -> Area {
         .unwrap_or_default()
 }
 
+/// The box around some points.
+pub fn bounds_of(points: [Point; 4]) -> Area {
+    around(points).unwrap_or_default()
+}
+
 fn around(points: impl IntoIterator<Item = Point>) -> Option<Area> {
     let mut points = points.into_iter();
     let first = points.next()?;
@@ -238,6 +243,27 @@ pub fn contains(path: &[OutlineCommand], even_odd: bool, [x, y]: Point) -> bool 
     }
     line(at, start);
     if even_odd { turns % 2 != 0 } else { turns != 0 }
+}
+
+/// The same, or whether it is on the outline itself.
+pub fn touches(path: &[OutlineCommand], even_odd: bool, point: Point) -> bool {
+    // Far from the origin, there are fewer digits left.
+    let near = point.map(|n| (n.abs() * 2e-7).max(5e-4));
+    let edge = [point[0] - near[0], point[1] - near[1], 2.0 * near[0], 2.0 * near[1]];
+    let corners = path.iter().flat_map(|command| match *command {
+        OutlineCommand::Move(a) | OutlineCommand::Line(a) => [a, a, a],
+        OutlineCommand::Quad(a, b) => [a, b, b],
+        OutlineCommand::Cubic(a, b, c) => [a, b, c],
+        OutlineCommand::Close => [[f32::NAN; 2]; 3],
+    });
+    let (mut min, mut max) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for corner in corners {
+        for axis in 0..2 {
+            (min[axis], max[axis]) = (min[axis].min(corner[axis]), max[axis].max(corner[axis]));
+        }
+    }
+    (0..2).all(|axis| edge[axis] <= max[axis] && edge[axis] + 2.0 * near[axis] >= min[axis])
+        && (contains(path, even_odd, point) || Track::new(path).crosses(edge))
 }
 
 #[cfg(test)]

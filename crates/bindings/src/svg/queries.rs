@@ -110,7 +110,7 @@ pub fn letter_count(cx: &mut Cx) -> JsResult {
 }
 
 fn advance(letters: &[Option<SvgLetter>]) -> Value {
-    f64::from(letters.iter().flatten().map(|letter| letter.advance).sum::<f64>() as f32).into()
+    f64::from(letters.iter().flatten().map(|letter| letter.advance).fold(0.0, |a, b| a + b) as f32).into()
 }
 
 pub fn text_length(cx: &mut Cx) -> JsResult {
@@ -156,9 +156,13 @@ pub fn letter_at(cx: &mut Cx) -> JsResult {
     let [x, y] = point(cx)?;
     // Later ones are on top.
     let found = letters(cx)?.iter().rposition(|letter| {
-        letter.is_some_and(|SvgLetter { area, advance, .. }| {
-            let inside = x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height;
-            inside && advance > 0.0
+        letter.is_some_and(|SvgLetter { corners, advance, .. }| {
+            // On which side of each edge it is.
+            let sides = [0, 1, 2, 3].map(|n| {
+                let ([ax, ay], [bx, by]) = (corners[n], corners[(n + 1) % 4]);
+                (bx - ax) * (y - ay) - (by - ay) * (x - ax)
+            });
+            advance > 0.0 && (sides.iter().all(|side| *side >= 0.0) || sides.iter().all(|side| *side <= 0.0))
         })
     });
     Ok(found.map_or(-1.0, |index| index as f64).into())

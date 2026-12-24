@@ -4,8 +4,8 @@ use crate::glyphs::{Drawn, Glyphs};
 use crate::math::{Growth, Ink, MathConstant, Stretched};
 use crate::web::{self, WebFace};
 use crate::{
-    Baselines, FaceId, FontData, FontMetrics, FontRequest, Glyph, GlyphRun, OutlineCommand, ShapedText,
-    TextShaper,
+    Baselines, Cluster, Clustered, FaceId, FontData, FontMetrics, FontRequest, Glyph, GlyphRun,
+    OutlineCommand, ShapedText, TextShaper,
 };
 use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag, shape};
 use icu_properties::CodePointMapData;
@@ -24,6 +24,9 @@ use std::sync::Arc;
 
 /// Words kept before the cache starts over.
 const MAX_CACHED_WORDS: usize = 50_000;
+
+/// The same for those with clusters.
+const MAX_CLUSTERED: usize = 5_000;
 
 /// How large the capitals are that stand in for small ones.
 const SMALL_CAPS: f32 = 0.7;
@@ -75,6 +78,8 @@ pub(crate) struct Cache {
     /// The last one used, which text nearly always stays with.
     recent_words: Option<(WordKey, usize)>,
     word_count: usize,
+    /// The same for texts of which more has to be known.
+    clustered: HashMap<(WordKey, Box<str>), Rc<Clustered>>,
 
     /// Those of the current page, and how many of them have loaded.
     web: Vec<Rc<WebFace>>,
@@ -239,6 +244,7 @@ impl Cache {
         self.word_lists.clear();
         self.recent_words = None;
         self.word_count = 0;
+        self.clustered.clear();
     }
 
     pub(crate) fn selection(&mut self, database: &FontDatabase, request: &FontRequest) -> usize {
@@ -359,6 +365,7 @@ impl Cache {
         request: &FontRequest,
         text: &str,
         rtl: Option<bool>,
+        mut origins: Option<&mut Vec<Cluster>>,
     ) -> ShapedText {
         let Some(primary) = self.primary(selection) else { return ShapedText::default() };
         // Split where the face changes. Marks and joiners stay with their base.
@@ -401,11 +408,16 @@ impl Cache {
             // Glyphs go from left to right, wherever the text starts.
             let index = if rtl == Some(true) { runs.len() - 1 - step } else { step };
             let (id, start, upright) = &runs[index];
-            let text = &text[*start..runs.get(index + 1).map_or(text.len(), |r| r.1)];
+            let base = *start;
+            let text = &text[base..runs.get(index + 1).map_or(text.len(), |r| r.1)];
             let Some(face) = self.get(*id) else { continue };
             let first = shaped.runs.len();
             match options.and_then(|options| made_up_caps(face, options)) {
-                None => shape_run(face, *id, request, (text, rtl, *upright), 1.0, &mut shaped),
+                None => {
+                    let mut out = Output { shaped: &mut shaped, origins: origins.as_deref_mut() };
+                    shape_run(face, *id, request, (text, rtl, *upright), 1.0, &mut out);
+                    out.move_origins(first, base);
+                }
                 Some(capitals) => {
                     let is_small = |c: char| is_mark(c) || c.is_lowercase() || (capitals && c.is_uppercase());
                     let mut rest = text;
@@ -414,18 +426,16 @@ impl Cache {
                         let end = rest.find(|c| is_small(c) != small).unwrap_or(rest.len());
                         let (part, after) = rest.split_at(end);
                         rest = after;
+                        let first = shaped.runs.len();
+                        let mut out = Output { shaped: &mut shaped, origins: origins.as_deref_mut() };
                         if small {
-                            shape_run(
-                                face,
-                                *id,
-                                request,
-                                (&part.to_uppercase(), rtl, *upright),
-                                SMALL_CAPS,
-                                &mut shaped,
-                            );
+                            let large = part.to_uppercase();
+                            shape_run(face, *id, request, (&large, rtl, *upright), SMALL_CAPS, &mut out);
+                            out.shrink_origins(first, part);
                         } else {
-                            shape_run(face, *id, request, (part, rtl, *upright), 1.0, &mut shaped);
+                            shape_run(face, *id, request, (part, rtl, *upright), 1.0, &mut out);
                         }
+                        out.move_origins(first, base + text.len() - after.len() - part.len());
                     }
                 }
             }
@@ -612,6 +622,40 @@ fn features(face: &Face, request: &FontRequest) -> Vec<Feature> {
     features
 }
 
+/// Where shaped text goes, with what is known about each glyph if anyone asks.
+struct Output<'a> {
+    shaped: &'a mut ShapedText,
+    origins: Option<&'a mut Vec<Cluster>>,
+}
+
+impl Output<'_> {
+    /// Those of the glyphs in the runs from `first` on.
+    fn origins_since(&mut self, first: usize) -> &mut [Cluster] {
+        let count: usize = self.shaped.runs.iter().skip(first).map(|run| run.glyphs.len()).sum();
+        let origins = self.origins.as_deref_mut().map_or(&mut [][..], |origins| origins);
+        let start = origins.len().saturating_sub(count);
+        &mut origins[start..]
+    }
+
+    fn move_origins(&mut self, first: usize, by: usize) {
+        self.origins_since(first).iter_mut().for_each(|origin| origin.start += by);
+    }
+
+    /// Makes places in the large letters of a text places in the text itself.
+    fn shrink_origins(&mut self, first: usize, text: &str) {
+        if self.origins.is_none() {
+            return;
+        }
+        let mut places = Vec::new();
+        for (at, c) in text.char_indices() {
+            places.extend(c.to_uppercase().flat_map(|c| std::iter::repeat_n(at, c.len_utf8())));
+        }
+        for origin in self.origins_since(first) {
+            origin.start = places.get(origin.start).copied().unwrap_or(0);
+        }
+    }
+}
+
 /// Shapes text in one font, and adds it at the end.
 fn shape_run(
     face: &Face,
@@ -619,8 +663,9 @@ fn shape_run(
     request: &FontRequest,
     (text, rtl, upright): (&str, Option<bool>, bool),
     scale: f32,
-    shaped: &mut ShapedText,
+    out: &mut Output,
 ) {
+    let Output { shaped, origins } = out;
     let mut buffer = Buffer::new();
     buffer.push_str(text);
     buffer.guess_segment_properties();
@@ -649,6 +694,7 @@ fn shape_run(
             let c = text.get(info.cluster as usize..).and_then(|rest| rest.chars().next());
             extra = c.map_or(0.0, |c| spacing(request, c));
         }
+        let left = shaped.width;
         if is_reversed {
             shaped.width += std::mem::take(&mut extra);
         }
@@ -660,6 +706,9 @@ fn shape_run(
         };
         glyphs.push(Glyph { id: info.glyph_id, x: shaped.width + x, y });
         shaped.width += advance as f32 * scale + extra;
+        if let Some(origins) = origins {
+            origins.push(Cluster { start: info.cluster as usize, left, right: shaped.width, upright });
+        }
     }
     shaped.runs.push(GlyphRun { face: id, scale: run_scale, upright, glyphs });
 }
@@ -680,6 +729,34 @@ fn is_mark(c: char) -> bool {
     matches!(c, '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{591}'..='\u{5bd}'
         | '\u{610}'..='\u{61a}' | '\u{64b}'..='\u{65f}' | '\u{1ab0}'..='\u{1aff}'
         | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
+}
+
+impl Fonts {
+    /// Shapes text, and tells which letters each glyph is for.
+    pub fn clusters(&self, request: &FontRequest, text: &str, rtl: Option<bool>) -> Rc<Clustered> {
+        let mut cache = self.cache.borrow_mut();
+        let selection = cache.selection(self.database, request);
+        let spacing = [request.size, request.letter_spacing, request.word_spacing].map(f32::to_bits);
+        let key = ((selection, spacing, rtl, request.vertical), text.into());
+        if let Some(known) = cache.clustered.get(&key) {
+            return known.clone();
+        }
+        let mut origins = Vec::new();
+        let shaped = cache.shape(self.database, selection, request, text, rtl, Some(&mut origins));
+        // All glyphs of a cluster have to say the same.
+        let same = |a: &Cluster, b: &Cluster| a.start == b.start && a.upright == b.upright;
+        for cluster in origins.chunk_by_mut(same) {
+            let right = cluster.last().map_or(0.0, |last| last.right);
+            let left = cluster[0].left;
+            cluster.iter_mut().for_each(|origin| (origin.left, origin.right) = (left, right));
+        }
+        let new = Rc::new((Arc::new(shaped), origins));
+        if cache.clustered.len() >= MAX_CLUSTERED {
+            cache.clustered.clear();
+        }
+        cache.clustered.insert(key, new.clone());
+        new
+    }
 }
 
 impl TextShaper for Fonts {
@@ -744,7 +821,7 @@ impl TextShaper for Fonts {
         if let Some(shaped) = cache.words[list].get(text) {
             return shaped.clone();
         }
-        let shaped = Arc::new(cache.shape(self.database, selection, request, text, rtl));
+        let shaped = Arc::new(cache.shape(self.database, selection, request, text, rtl, None));
         if cache.word_count >= MAX_CACHED_WORDS {
             cache.forget_words();
         }

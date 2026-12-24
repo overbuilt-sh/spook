@@ -3,7 +3,7 @@
 //! References: <https://svgwg.org/svg2-draft/>,
 //! <https://drafts.fxtf.org/css-masking/>
 //!
-//! Known gaps: vertical text, elements in other documents that `<use>` and
+//! Known gaps: elements in other documents that `<use>` and
 //! the like refer to, and `shape-rendering`.
 
 mod clip;
@@ -27,7 +27,7 @@ pub use filter::push_filters;
 pub use fragment::Fragment;
 pub use hits::hit;
 pub use matrix::{IDENTITY, Matrix, invert, multiply, place};
-pub use measure::{Area, Track, bounds, transform_area, union};
+pub use measure::{Area, Track, bounds, bounds_of, transform_area, union};
 pub use paint::draw;
 pub use path::{normalized, parse_path, segment_at};
 pub use queries::{Letter, Placed, outermost};

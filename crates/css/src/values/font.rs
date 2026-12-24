@@ -144,6 +144,20 @@ impl Variants {
     }
 }
 
+/// Writes one of the longhands of `font-variant`.
+pub fn features_text(group: FeatureGroup, features: &[Setting<u32>]) -> String {
+    if group == FeatureGroup::Ligatures && features == NO_LIGATURES {
+        return "none".to_owned();
+    }
+    let all = |wanted: &&(&str, &[Setting<u32>])| wanted.1.iter().all(|one| features.contains(one));
+    // Some words say all that others do, and more.
+    let words = WORDS[group as usize].iter().filter_map(|choices| {
+        choices.iter().filter(all).max_by_key(|(_, features)| features.len()).map(|(word, _)| *word)
+    });
+    let words: Vec<&str> = words.collect();
+    if words.is_empty() { "normal".to_owned() } else { words.join(" ") }
+}
+
 const NO_LIGATURES: [Setting<u32>; 5] =
     [(*b"liga", 0), (*b"clig", 0), (*b"dlig", 0), (*b"hlig", 0), (*b"calt", 0)];
 

@@ -8,7 +8,7 @@ use crate::values::{Declaration, Longhand, Value, longhands, parse_property};
 use spook_dom::Element;
 
 /// Properties that are not only about SVG but have an attribute there.
-const OTHERS: [&str; 34] = [
+const OTHERS: [&str; 36] = [
     "clip-path",
     "color",
     "cursor",
@@ -23,6 +23,7 @@ const OTHERS: [&str; 34] = [
     "font-style",
     "font-variant",
     "font-weight",
+    "glyph-orientation-vertical",
     "letter-spacing",
     "line-height",
     "mask",
@@ -33,6 +34,7 @@ const OTHERS: [&str; 34] = [
     "text-decoration-color",
     "text-decoration-line",
     "text-decoration-style",
+    "text-orientation",
     "text-overflow",
     "transform-origin",
     "unicode-bidi",
@@ -109,7 +111,10 @@ pub fn attributes(element: &Element) -> Vec<Declaration> {
                     "pattern" => name == "patternTransform",
                     _ => name == "transform",
                 };
-                if applies && let Some([a, b, c, d, e, f]) = transform_attribute(value) {
+                if applies
+                    && !value.trim().is_empty()
+                    && let Some([a, b, c, d, e, f]) = transform_attribute(value)
+                {
                     let matrix = [[a, b, 0.0, 0.0], [c, d, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [e, f, 0.0, 1.0]];
                     let list = [Transform::Matrix(matrix.into())];
                     push(Longhand::Transform, Value::Transforms(list.into()));
@@ -131,6 +136,14 @@ pub fn attributes(element: &Element) -> Vec<Declaration> {
 
 /// Whether plain numbers are lengths in the attribute, unlike in style sheets.
 fn takes_plain_numbers(name: &str) -> bool {
-    matches!(name, "width" | "height" | "font-size" | "letter-spacing" | "word-spacing" | "transform-origin")
-        || matches!(longhands(name).as_deref(), Some([Longhand::Svg(property)]) if property.is_length())
+    matches!(
+        name,
+        "width"
+            | "height"
+            | "font-size"
+            | "letter-spacing"
+            | "word-spacing"
+            | "transform-origin"
+            | "baseline-shift"
+    ) || matches!(longhands(name).as_deref(), Some([Longhand::Svg(property)]) if property.is_length())
 }

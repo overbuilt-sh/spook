@@ -74,6 +74,20 @@ pub struct ShapedText {
     pub kept: OnceLock<f32>,
 }
 
+/// Glyphs that belong together, and the letters they stand for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cluster {
+    /// Where its first letter is in the text, in bytes.
+    pub start: usize,
+    pub left: f32,
+    pub right: f32,
+    pub upright: bool,
+}
+
+/// Shaped text, and the clusters in it from left to right. There is one for
+/// each glyph; those of the same cluster are the same.
+pub type Clustered = (Arc<ShapedText>, Vec<Cluster>);
+
 pub trait TextShaper {
     fn metrics(&self, font: &FontRequest) -> FontMetrics;
     fn baselines(&self, font: &FontRequest) -> Baselines {

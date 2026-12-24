@@ -75,6 +75,8 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+pub use data::fetch as read_data;
+
 /// Loads something, blocking until it is complete.
 /// <https://fetch.spec.whatwg.org/#main-fetch>
 pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {

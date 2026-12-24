@@ -11,6 +11,7 @@ use spook_graphics::{Bitmap, DisplayList};
 use spook_net::policies::Destination;
 use spook_net::{Error, Mode, Request, Response, Url};
 use spook_text::{FontRequest, TextShaper};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -299,7 +300,7 @@ impl Page {
             Found::Bitmap(bitmap) => Image::Bitmap(bitmap.into()),
             Found::Vector(document) => {
                 let root = root_of(&document)?;
-                Image::Vector(Vector::new(*document, root, "", self.fonts.clone()).into())
+                Image::Vector(Vector::new(*document, root, "", self.fonts.clone(), HashMap::new()).into())
             }
         };
         let size = pixels as f32;

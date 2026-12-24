@@ -40,6 +40,7 @@ use spook_text::{Fonts, OutlineCommand, TextShaper};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 use std::rc::{self, Rc};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -1212,6 +1213,40 @@ impl View {
 }
 
 impl View {
+    /// Where transforms start from, in pixels if there is a box.
+    fn origin(&self, node: NodeId, style: &ComputedStyle) -> String {
+        let origin = style.transform.as_ref().and_then(|transform| transform.origin.clone());
+        let is_svg = self
+            .document
+            .borrow()
+            .element(node)
+            .is_some_and(|element| element.namespace == Namespace::Svg && element.name != "svg");
+        let size = if is_svg {
+            use spook_css::svg::SvgProperty::TransformBox;
+            let part = style.svg.word(TransformBox);
+            let sides = |area: [f32; 4]| [area[2], area[3]];
+            self.ask(node, |scene, placed| match part {
+                "fill-box" | "content-box" => sides(scene.script_bounds(node, placed.view, false)),
+                "stroke-box" | "border-box" => sides(scene.script_bounds(node, placed.view, true)),
+                _ => placed.view.viewport,
+            })
+        } else {
+            self.frame().places().get(&node).and_then(|boxes| Some(boxes.first()?.size))
+        };
+        let usual = || {
+            let share = if is_svg { 0.0 } else { 0.5 };
+            [LengthPercentage::Percent(share), LengthPercentage::Percent(share), LengthPercentage::ZERO]
+        };
+        let [x, y, z] = origin.unwrap_or_else(usual);
+        let [width, height] = size.unwrap_or_default();
+        let sides = [(x, width), (y, height)].map(|(side, whole)| match side {
+            LengthPercentage::Percent(share) if size.is_none() => format!("{}%", plain(share * 100.0)),
+            side => used_pixels(side.resolve(whole)),
+        });
+        let z = z.resolve(0.0);
+        if z == 0.0 { sides.join(" ") } else { format!("{} {}", sides.join(" "), used_pixels(z)) }
+    }
+
     /// The used size of an SVG element that `width` and `height` have an effect
     /// on: <https://svgwg.org/svg2-draft/geometry.html#Sizing>
     fn svg_size(&self, node: NodeId, style: &ComputedStyle, property: &str) -> Option<String> {
@@ -1259,8 +1294,12 @@ impl View {
 }
 
 fn used_pixels(value: f32) -> String {
-    let text = format!("{value:.4}");
-    format!("{}px", text.trim_end_matches('0').trim_end_matches('.'))
+    format!("{}px", plain(value))
+}
+
+fn plain(value: f32) -> String {
+    let text = format!("{:.4}", value + 0.0);
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 /// Whether to compare all that is kept between changes to what comes out from
@@ -1583,6 +1622,39 @@ impl Embedder for View {
         boxes.iter().map(|place| frame.on_window(place, self.scroll.get())).collect()
     }
 
+    fn text_boxes(&self, node: NodeId, part: Range<u32>) -> Vec<Rect> {
+        let parent = {
+            let document = self.document.borrow();
+            let is_svg = |n: &NodeId| document.element(*n).is_some_and(|e| e.namespace == Namespace::Svg);
+            document.parent(node).filter(is_svg)
+        };
+        let Some(parent) = parent else { return self.boxes(node) };
+        let letters =
+            self.ask(parent, |scene, placed| scene.letters(parent, placed.view)).unwrap_or_default();
+        let matrix = self.svg_matrix_of(parent, true);
+        let mut found: Vec<[f32; 4]> = Vec::new();
+        for letter in letters.iter().flatten() {
+            if letter.origin.0 != node || !part.contains(&(letter.origin.1 as u32)) {
+                continue;
+            }
+            let area = spook_svg::bounds_of(letter.corners.map(|corner| spook_svg::place(matrix, corner)));
+            // Those that are next to each other on a line share a box.
+            match found.last_mut() {
+                Some(last)
+                    if (last[1] - area[1]).abs() < 0.01
+                        && (last[3] - area[3]).abs() < 0.01
+                        && ((last[0] + last[2] - area[0]).abs() < 0.01
+                            || (area[0] + area[2] - last[0]).abs() < 0.01
+                            || (last[0] - area[0]).abs() < 0.01) =>
+                {
+                    *last = spook_svg::union(Some(*last), Some(area)).unwrap_or(area);
+                }
+                _ => found.push(area),
+            }
+        }
+        found.into_iter().map(svg_queries::rect).collect()
+    }
+
     fn borders(&self, node: NodeId) -> [f64; 4] {
         let frame = self.frame();
         let Some(place) = frame.places().get(&node).and_then(|boxes| boxes.first()) else { return [0.0; 4] };
@@ -1715,6 +1787,9 @@ impl Embedder for View {
             };
             let part = part.unwrap_or_else(|| Rc::new(ComputedStyle::inheriting(style)));
             return part.value_text(property);
+        }
+        if property == "transform-origin" {
+            return Some(self.origin(node, style));
         }
         let used = self.used_value(node, style, property).or_else(|| self.svg_size(node, style, property));
         let value = used.or_else(|| style.value_text(property))?;

@@ -1,7 +1,7 @@
 //! What SVG elements need from the page around them, and SVG documents that
 //! are pictures.
 
-use crate::images::Image;
+use crate::images::{Image, source};
 use crate::paint::Pictures;
 use crate::sheets;
 use spook_css::{ComputedStyle, StyleEngine, StyleInput, StyleMap, Styles, Viewport};
@@ -86,8 +86,11 @@ impl Host for Surroundings<'_> {
     }
 
     fn draw_picture(&self, node: NodeId, area: Area, out: &mut Vec<DisplayItem>) {
-        if let Some(image) = (self.pictures)(Picture::Element(node)) {
-            image.draw(area, out);
+        match (self.pictures)(Picture::Element(node)) {
+            // The element has its own say in how they fit.
+            Some(Image::Vector(vector)) => vector.draw_as(area, Some("none"), out),
+            Some(image) => image.draw(area, out),
+            None => {}
         }
     }
 }
@@ -105,6 +108,8 @@ pub struct Vector {
     fonts: Rc<Fonts>,
     /// What its address says about how to show it.
     fragment: Fragment,
+    /// The pictures in it, by address.
+    pictures: HashMap<String, Image>,
     /// By the size that media queries see.
     styled: RefCell<Vec<Styled>>,
 }
@@ -116,12 +121,16 @@ struct Styled {
 }
 
 impl Vector {
-    pub fn new(mut document: Document, root: NodeId, fragment: &str, fonts: Rc<Fonts>) -> Self {
+    pub fn new(
+        mut document: Document,
+        root: NodeId,
+        fragment: &str,
+        fonts: Rc<Fonts>,
+        pictures: HashMap<String, Image>,
+    ) -> Self {
         let fragment = Fragment::parse(fragment, &document);
         document.set_interaction(Interaction { target: fragment.target, ..document.interaction() });
-        let natural = document.element(root).map(svg_size).unwrap_or_default();
         if let Some(element) = document.element_mut(root) {
-            let own = view_box(element);
             let mut set =
                 |name: &str, value: String| match element.attributes.iter_mut().find(|a| a.name == name) {
                     Some(attribute) => attribute.value = value,
@@ -132,19 +141,29 @@ impl Vector {
             }
             if let Some(view) = &fragment.view_box {
                 set("viewBox", view.clone());
-            } else if let (None, Some(width), Some(height)) = (own, natural.width, natural.height) {
-                // One that has a size gets larger or smaller as a whole.
-                set("viewBox", format!("0 0 {width} {height}"));
             }
         }
         let engine = Rc::new(StyleEngine::new(&sheets::inline(&document)));
         let timeline = document.has_animations().then(|| (RefCell::new(Timeline::new(root)), Instant::now()));
         let styled = RefCell::default();
         let is_shown = Cell::new(false);
-        let new =
-            Self { document: document.into(), root, timeline, is_shown, engine, fonts, fragment, styled };
+        let new = Self {
+            document: document.into(),
+            root,
+            timeline,
+            is_shown,
+            engine,
+            fonts,
+            fragment,
+            pictures,
+            styled,
+        };
         new.advance();
         new
+    }
+
+    pub fn is_animated(&self) -> bool {
+        self.timeline.is_some()
     }
 
     /// Moves what is animated. Returns whether that changed anything, and when
@@ -203,23 +222,54 @@ impl Vector {
     fn with_scene<T>(&self, styled: &Styled, run: impl FnOnce(&Scene) -> T) -> T {
         let document = &*self.document.borrow();
         let Styled { styles, instances, .. } = styled;
-        let host =
-            Surroundings { document, styles, instances, fonts: &self.fonts, pictures: &|_| None::<Image> };
+        let pictures = |picture: Picture| match picture {
+            Picture::Element(node) => self.pictures.get(source(document.element(node)?)?).cloned(),
+            Picture::Address(_) => None,
+        };
+        let host = Surroundings { document, styles, instances, fonts: &self.fonts, pictures: &pictures };
         run(&Scene::new(document, styles.map(), &self.fonts, &host))
     }
 
     pub fn natural_size(&self) -> Natural {
-        self.document.borrow().element(self.root).map(svg_size).unwrap_or_default()
+        let size = self.document.borrow().element(self.root).map(svg_size).unwrap_or_default();
+        // Many are off by a rounding error of the program that wrote them.
+        let even = |n: f32| if (n - n.round()).abs() < 1e-3 { n.round() } else { n };
+        Natural { width: size.width.map(even), height: size.height.map(even), ..size }
     }
 
-    /// The transform that makes part of the picture fill all of it.
-    fn enlarged(&self, size: [f32; 2]) -> Option<Matrix> {
-        let ([mut x, mut y, mut width, mut height], percent) = self.fragment.region?;
+    /// The size that one without a `viewBox` is laid out for before it is made
+    /// to fill its area, in the directions that its size is known for.
+    fn own_size(&self, area: [f32; 2]) -> [f32; 2] {
+        let document = self.document.borrow();
+        let Some(element) = document.element(self.root).filter(|e| view_box(e).is_none()) else {
+            return area;
+        };
+        let natural = self.natural_size();
+        let side = |name: &str, natural: Option<f32>, area: f32| {
+            let share = || element.attr(name)?.trim().strip_suffix('%')?.parse::<f32>().ok();
+            let size = natural.or_else(|| share().map(|share| share / 100.0 * area));
+            size.filter(|size| *size > 0.0 && size.is_finite()).unwrap_or(area)
+        };
+        [side("width", natural.width, area[0]), side("height", natural.height, area[1])]
+    }
+
+    /// The transform that makes part of the picture fill all of it, or that
+    /// makes it fit in another way than it says.
+    fn enlarged(&self, size: [f32; 2], ratio: Option<&str>) -> Option<Matrix> {
         let document = self.document.borrow();
         let element = document.element(self.root)?;
-        let all = view_box(element).unwrap_or([0.0, 0.0, size[0], size[1]]);
+        let whole = [0.0, 0.0, size[0], size[1]];
+        let own_ratio = element.shown_attr("preserveAspectRatio").unwrap_or("");
+        let all = view_box(element);
+        let usual = all.map_or(Some(IDENTITY), |all| invert(fit(own_ratio, all, whole)))?;
+        let ratio = ratio.unwrap_or(own_ratio);
+        let Some(([mut x, mut y, mut width, mut height], percent)) = self.fragment.region else {
+            return Some(multiply(usual, fit(ratio, all?, whole)));
+        };
         let natural = self.natural_size();
-        let own = natural.width.zip(natural.height).map_or([all[2], all[3]], |(w, h)| [w, h]);
+        let own = natural.width.zip(natural.height).map(|(w, h)| [w, h]);
+        let own = own.or(all.map(|all| [all[2], all[3]])).unwrap_or([300.0, 150.0]);
+        let all = all.unwrap_or([0.0, 0.0, own[0], own[1]]);
         if percent {
             [x, width] = [x, width].map(|n| n * own[0] / 100.0);
             [y, height] = [y, height].map(|n| n * own[1] / 100.0);
@@ -230,15 +280,20 @@ impl Vector {
         (width, height) = (width.min(own[0] - x), height.min(own[1] - y));
         let units = [all[2] / own[0], all[3] / own[1]];
         let part = [all[0] + x * units[0], all[1] + y * units[1], width * units[0], height * units[1]];
-        let ratio = element.attr("preserveAspectRatio").unwrap_or("");
-        let whole = [0.0, 0.0, size[0], size[1]];
-        let usual = invert(fit(ratio, all, whole))?;
         Some(multiply(usual, fit(ratio, part, whole)))
     }
 
     /// Draws the whole picture into an area.
-    pub fn draw(&self, [x, y, width, height]: Area, out: &mut Vec<DisplayItem>) {
+    pub fn draw(&self, area: Area, out: &mut Vec<DisplayItem>) {
+        self.draw_as(area, None, out);
+    }
+
+    /// The same with another `preserveAspectRatio`.
+    fn draw_as(&self, [x, y, width, height]: Area, ratio: Option<&str>, out: &mut Vec<DisplayItem>) {
         self.is_shown.set(true);
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
         let natural = self.natural_size();
         let size = natural.width.zip(natural.height).map_or([width, height], |(w, h)| [w, h]);
         let index = self.style(size);
@@ -248,12 +303,20 @@ impl Vector {
         out.push(DisplayItem::PushClip { rect, radii });
         let color = styles.get(&self.root).map(|style| style.background_color).filter(|c| c.a > 0);
         out.extend(color.map(|color| DisplayItem::Rect { rect, radii, color }));
-        let inner = self.fragment.transform.or_else(|| self.enlarged([width, height])).unwrap_or(IDENTITY);
+        let size = [width, height];
+        // Part of it is fitted instead.
+        let [across, down] = if self.fragment.region.is_some() { size } else { self.own_size(size) };
+        let outer = [width / across, 0.0, 0.0, height / down, x, y];
+        let inner = self.fragment.transform.or_else(|| {
+            let is_other = ratio.is_some() || self.fragment.region.is_some();
+            is_other.then(|| self.enlarged([across, down], ratio)).flatten()
+        });
+        let inner = inner.unwrap_or(IDENTITY);
         let style = styles.get(&self.root);
         let filters = style.and_then(|style| style.filters.as_ref());
         let pushed = self.with_scene(&all[index], |scene| {
             let pushed = filters.map_or(0, |filters| spook_svg::push_filters(scene, filters, rect, out));
-            spook_svg::draw(scene, self.root, rect, [IDENTITY, inner], out);
+            spook_svg::draw(scene, self.root, [0.0, 0.0, across, down], [outer, inner], out);
             pushed
         });
         out.extend((0..pushed).map(|_| DisplayItem::Pop));

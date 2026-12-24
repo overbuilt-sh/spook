@@ -141,7 +141,7 @@ pub fn svg_size(element: &Element) -> Natural {
         (width > 0.0 && height > 0.0).then_some(width / height)
     });
     match (length("width"), length("height")) {
-        (Some(width), Some(height)) => Natural::exact(width, height),
+        (Some(width), Some(height)) if width > 0.0 && height > 0.0 => Natural::exact(width, height),
         (width, height) => Natural { width, height, ratio },
     }
 }

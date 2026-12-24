@@ -3022,6 +3022,7 @@ dependencies = [
  "spook-graphics",
  "spook-layout",
  "spook-text",
+ "unicode-segmentation",
 ]
 
 [[package]]

@@ -170,6 +170,8 @@ pub struct SvgLetter {
     pub start: [f64; 2],
     pub end: [f64; 2],
     pub area: Rect,
+    /// The corners of the same as it is turned.
+    pub corners: [[f64; 2]; 4],
     /// In degrees.
     pub angle: f64,
     /// How far it is to the next letter. Zero for what is part of the letter
@@ -349,6 +351,12 @@ pub trait Embedder {
 
     /// The border boxes of an element, relative to the viewport.
     fn boxes(&self, node: NodeId) -> Vec<Rect>;
+
+    /// The boxes around part of a text, given in UTF-16 units.
+    // Known gap: this is all of the text outside of SVG.
+    fn text_boxes(&self, node: NodeId, _part: std::ops::Range<u32>) -> Vec<Rect> {
+        self.boxes(node)
+    }
 
     /// The widths of an element's borders: top, right, bottom and left.
     fn borders(&self, node: NodeId) -> [f64; 4];

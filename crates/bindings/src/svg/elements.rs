@@ -4,6 +4,7 @@ use super::Side::{self, Both, Height, Width};
 use super::animated::{self, Kind};
 use super::list::{self, ListKind};
 use super::{path, queries, smil, values};
+use crate::cssom::sheets;
 use crate::html::elements::{COMMON, CROSS_ORIGIN, LINK_PARTS, REFERRER_POLICY, REL_LIST};
 use crate::html::handlers;
 use crate::webidl::Member::{self, Animated, Attr, Const, Get, Method, Reflect};
@@ -214,8 +215,8 @@ pub const STYLE: Interface = interface("SVGStyleElement").extends("SVGElement").
     Reflect("type", "type", Str),
     Reflect("media", "media", Str),
     Reflect("title", "title", Str),
-    Attr("disabled", |_| Ok(Value::FALSE), |_| Ok(Value::Undefined)),
-    Get("sheet", |_| Ok(Value::Null)),
+    Attr("disabled", sheets::is_disabled, sheets::set_disabled),
+    Get("sheet", sheets::of_element),
 ]);
 
 pub const SCRIPT: Interface = interface("SVGScriptElement")

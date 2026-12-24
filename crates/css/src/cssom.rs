@@ -20,6 +20,7 @@ use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize}
 use crate::values::background::{BackgroundStyle, Shadow};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap, Rule};
 use crate::values::decoration::LineStyle;
+use crate::values::font::FeatureGroup;
 use crate::values::grid::{Breadth, GridLine, Template, Track};
 use crate::values::image::{Image, ObjectFit};
 use crate::values::inline::write as inline;
@@ -675,6 +676,11 @@ impl ComputedStyle {
                 Orientation::Upright => "upright",
                 Orientation::Sideways => "sideways",
             }),
+            "glyph-orientation-vertical" => word(match self.text.orientation {
+                Orientation::Mixed => "auto",
+                Orientation::Upright => "0deg",
+                Orientation::Sideways => "90deg",
+            }),
             "text-combine-upright" => match self.text.combines {
                 Combine::None => word("none"),
                 Combine::All => word("all"),
@@ -781,7 +787,7 @@ impl ComputedStyle {
             "text-justify" => on(text.justifies, "auto", "none"),
             "text-indent" => length(&self.text_indent),
             "text-shadow" => shadows(self.text_shadows.as_deref(), self.color, true),
-            "text-overflow" => on(self.ellipsis, "ellipsis", "clip"),
+            "text-overflow" => on(self.wants_ellipsis, "ellipsis", "clip"),
             "list-style-type" => match &self.list_style {
                 ListStyle::None => word("none"),
                 ListStyle::Named(name) => name.to_string(),
@@ -889,6 +895,22 @@ impl ComputedStyle {
             "outline-style" => word(self.outline.as_ref().map_or("none", |o| border_style(o.style))),
             "outline-color" => color_text(self.outline.as_ref().and_then(|o| o.color).unwrap_or(self.color)),
             "outline-offset" => px(self.outline.as_ref().map_or(0.0, |o| o.offset)),
+            "font-stretch" => match self.font_stretch {
+                // Some have half a percent more.
+                n @ (62 | 87 | 112) => format!("{n}.5%"),
+                n => format!("{n}%"),
+            },
+            "font-variant" => {
+                let words = FeatureGroup::VARIANTS.map(|group| self.features_text(group));
+                let words: Vec<String> = words.into_iter().filter(|word| word != "normal").collect();
+                if words.is_empty() { word("normal") } else { words.join(" ") }
+            }
+            "font-variant-ligatures" => self.features_text(FeatureGroup::Ligatures),
+            "font-variant-caps" => self.features_text(FeatureGroup::Caps),
+            "font-variant-alternates" => self.features_text(FeatureGroup::Alternates),
+            "font-variant-numeric" => self.features_text(FeatureGroup::Numeric),
+            "font-variant-east-asian" => self.features_text(FeatureGroup::EastAsian),
+            "font-variant-position" => self.features_text(FeatureGroup::Position),
             "transform" => match &self.transform {
                 Some(transform) if !transform.list.is_empty() => {
                     let only = crate::values::transform::TransformStyle {
@@ -1000,6 +1022,11 @@ impl ComputedStyle {
             .or_else(|| sides("border", "color", &|side| color_text(*self.border_color.get(side))))
     }
 
+    fn features_text(&self, group: FeatureGroup) -> String {
+        let features = self.font_options.as_ref().map(|options| options.features[group as usize].as_slice());
+        crate::values::font::features_text(group, features.unwrap_or_default())
+    }
+
     /// Properties that are parsed or known but have no effect, so far.
     fn initial_text(&self, name: &str) -> Option<String> {
         Some(
@@ -1017,7 +1044,7 @@ impl ComputedStyle {
                 "transition-duration" | "transition-delay" | "animation-duration" | "animation-delay" => "0s",
                 "transition-timing-function" | "animation-timing-function" => "ease",
                 "animation-iteration-count" => "1",
-                "animation-direction" | "mix-blend-mode" | "font-variant" | "font-stretch" => "normal",
+                "animation-direction" | "mix-blend-mode" => "normal",
                 "animation-play-state" => "running",
                 "user-select" | "will-change" | "scroll-behavior" | "touch-action" | "caret-color"
                 | "accent-color" | "columns" | "column-count" | "column-width" => "auto",

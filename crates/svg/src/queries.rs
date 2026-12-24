@@ -4,7 +4,7 @@
 use crate::clip;
 use crate::hits;
 use crate::matrix::{IDENTITY, Matrix, multiply, place, transform_path, translation};
-use crate::measure::{Area, Track, contains};
+use crate::measure::{Area, Track, contains, touches};
 use crate::paint::{is_drawn, stroke_shape};
 use crate::scene::{Scene, View, Viewport, is_wanted, view_box};
 use crate::shapes;
@@ -39,6 +39,8 @@ pub struct Letter {
     pub start: [f32; 2],
     pub end: [f32; 2],
     pub area: Area,
+    /// The corners of the same as it is turned.
+    pub corners: [[f32; 2]; 4],
     /// In radians.
     pub angle: f32,
     /// How far the next one is. Zero for a part of the letter before it.
@@ -166,11 +168,7 @@ impl Scene<'_> {
         let Some((element, style)) = self.svg(node).zip(self.styles.get(&node)) else { return false };
         let path = self.outline(node, view);
         if !on_line {
-            // The outline itself counts too.
-            let [x, y] = point;
-            let edge = [x - 5e-4, y - 5e-4, 1e-3, 1e-3];
-            return contains(&path, style.svg.word(P::FillRule) == "evenodd", point)
-                || Track::new(&path).crosses(edge);
+            return touches(&path, style.svg.word(P::FillRule) == "evenodd", point);
         }
         let length = || Track::new(&path).length();
         let shape = stroke_shape(self, element, style, view.viewport, length);
@@ -194,20 +192,17 @@ impl Scene<'_> {
             let piece = layout.pieces.iter().find(|piece| piece.letters.contains(&index));
             let letter = |is_first: bool| {
                 let piece = piece?;
-                let [first, last] = [piece.letters.start, piece.letters.end];
-                let width = |n: usize| piece.stops[n + 1 - first] - piece.stops[n - first];
-                // Marks do not take any space after what they belong to.
-                let start = (first..=index).rev().find(|n| *n == first || width(*n) != 0.0)?;
-                let end = (index + 1..last).find(|n| width(*n) != 0.0).unwrap_or(last);
-                let ((from, _, angle), (_, to, _)) = (piece.letter(start), piece.letter(end - 1));
-                let is_first = is_first && start == index;
+                let cell = piece.cells[index - piece.letters.start];
+                let (from, to, angle) = piece.letter(index);
+                let is_first = is_first && cell.first == index;
                 Some(Letter {
                     start: from,
                     end: to,
-                    area: piece.area(start..end)?,
+                    area: piece.area(index..index + 1)?,
+                    corners: piece.corners(index),
                     angle,
                     origin: layout.origins[index],
-                    advance: if is_first { width(index) * piece.stretch() } else { 0.0 },
+                    advance: if is_first { (cell.right - cell.left) * piece.stretch() } else { 0.0 },
                 })
             };
             let units = layout.units[index + 1] - layout.units[index];
