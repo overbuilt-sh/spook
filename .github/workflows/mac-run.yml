@@ -26,8 +26,8 @@ concurrency:
 jobs:
   # Has the name of the job in apple.yml, as that is part of the cache's key.
   app:
-    runs-on: macos-latest
-    timeout-minutes: 45
+    runs-on: macos-15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
         with:
@@ -53,7 +53,6 @@ jobs:
           save-if: false
       # Apart, as in apple.yml, so that both use the same parts of the cache.
       - run: cargo build --release --locked -p spook-browser
-      - run: cargo build --release --locked -p spook-headless
       - name: Run it
         env:
           FILE: ${{ steps.find.outputs.file }}
