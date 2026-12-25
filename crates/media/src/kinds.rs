@@ -33,6 +33,14 @@ pub fn can_play(kind: &str) -> Answer {
         "audio/webm" => (false, false),
         "video/mp4" => (true, true),
         "audio/mp4" => (false, true),
+        "audio/wav" | "audio/wave" | "audio/x-wav" | "audio/x-pn-wav" | "audio/vnd.wave" => {
+            // The numbers of its formats.
+            return match codecs {
+                None => Answer::Maybe,
+                Some("1" | "3" | "6" | "7") => Answer::Probably,
+                Some(_) => Answer::No,
+            };
+        }
         _ => return Answer::No,
     };
     // Without a word about it, MP4 has H.264 or AAC in it.
@@ -167,6 +175,9 @@ mod tests {
             ("audio/mpeg", Answer::Maybe),
             ("audio/mpeg; codecs=mp3", Answer::Probably),
             ("audio/mpeg; codecs=\"opus\"", Answer::No),
+            ("audio/wav", Answer::Maybe),
+            ("audio/wav; codecs=1", Answer::Probably),
+            ("audio/wav; codecs=2", Answer::No),
             ("audio/mp4; codecs=\"mp4a.6B\"", Answer::Probably),
             ("audio/webm; codecs=mp3", Answer::No),
             ("", Answer::No),

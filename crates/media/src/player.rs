@@ -1873,11 +1873,14 @@ mod tests {
     }
 
     /// Two seconds that beep from the first one on, for 200 ms, and nothing else.
-    const SOUNDS: &[(&str, &[u8])] = &[
-        ("steady.mp3", include_bytes!("../tests/beep-steady.mp3")),
-        ("uneven.mp3", include_bytes!("../tests/beep-uneven.mp3")),
-        ("in.mp4", include_bytes!("../tests/beep-mp3.mp4")),
-    ];
+    fn sounds() -> Vec<(&'static str, Vec<u8>)> {
+        vec![
+            ("steady.mp3", include_bytes!("../tests/beep-steady.mp3").to_vec()),
+            ("uneven.mp3", include_bytes!("../tests/beep-uneven.mp3").to_vec()),
+            ("in.mp4", include_bytes!("../tests/beep-mp3.mp4").to_vec()),
+            (".wav", crate::wav::tests::beep()),
+        ]
+    }
 
     /// Plays from some time on, and tells when something is heard, and when it is
     /// over.
@@ -1904,7 +1907,7 @@ mod tests {
 
     #[test]
     fn sounds_are_heard_when_they_should_be() {
-        for (name, bytes) in SOUNDS {
+        for (name, bytes) in &sounds() {
             let (player, news) = player(bytes);
             let all = wait_for(&news, &News::Ready(Ready::Enough));
             assert!(all.contains(&News::Started { size: None, has_sound: true }), "{name}: {all:?}");
@@ -1924,7 +1927,7 @@ mod tests {
 
     #[test]
     fn sounds_play_in_parts() {
-        for (name, bytes) in SOUNDS {
+        for (name, bytes) in &sounds() {
             for (limit, piece) in [(SEEN, usize::MAX), (SEEN, 1500)] {
                 let Loader { player, news, .. } = loader(bytes.to_vec(), limit, piece, false);
                 wait_for(&news, &News::Ready(Ready::Enough));

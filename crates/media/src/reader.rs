@@ -1,7 +1,7 @@
 //! What all kinds of files have in common.
 
 use crate::webm::Event;
-use crate::{Broken, Nanos, mp3, mp4, webm};
+use crate::{Broken, Nanos, mp3, mp4, wav, webm};
 
 /// More than this is not loaded just to pass over it.
 pub const FAR: u64 = if cfg!(test) { 300 } else { 1 << 20 };
@@ -113,6 +113,7 @@ impl Reader {
             }
             0 if is_strict => Box::new(mp4::Reader::strict()),
             0 => Box::new(mp4::Reader::new(self.kind == Kind::Parts)),
+            b'R' if !is_strict => Box::new(wav::Reader::new(self.length)),
             _ if is_strict => Box::new(webm::Reader::strict()),
             _ => Box::new(webm::Reader::default()),
         })

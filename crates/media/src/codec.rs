@@ -17,7 +17,7 @@ pub const MAX_PIXELS: usize = 4096 * 2304;
 /// More speakers than this are not told apart.
 pub const MAX_CHANNELS: usize = 8;
 /// Moments in a second, as in other browsers. With few, a small file is hours long.
-const RATES: std::ops::RangeInclusive<u32> = 3000..=768_000;
+pub const RATES: std::ops::RangeInclusive<u32> = 3000..=768_000;
 
 pub trait Pictures: Send {
     /// Decodes a frame, and gives the pictures that it shows.
@@ -49,6 +49,7 @@ pub fn sounds(track: &Track) -> Result<Box<dyn Sounds>, Broken> {
     match track.codec {
         Codec::Opus => Ok(Box::new(Opus::new(&track.private, channels)?)),
         Codec::Vorbis => Ok(Box::new(Vorbis::new(&track.private)?)),
+        Codec::Wav => Ok(Box::new(crate::wav::Decoder::new(&track.private, &track.kind)?)),
         Codec::Mp3 => Ok(Box::new(Mp3::new(&track.kind)?)),
         #[cfg(target_os = "macos")]
         Codec::Aac => Ok(Box::new(Aac::new(&track.private)?)),
