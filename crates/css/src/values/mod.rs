@@ -34,6 +34,7 @@ pub mod shape;
 pub mod svg;
 pub mod text;
 pub mod transform;
+pub mod typed;
 pub mod writing;
 
 pub use color::Color;
@@ -200,6 +201,32 @@ pub(crate) fn length_in(cursor: &mut Cursor, [width, height]: [f32; 2]) -> Optio
         Length::Calc(calc) => calc.compute(&absolute),
         Length::Percent(_) => return None,
         length => absolute(&length),
+    })
+}
+
+/// A length that says nothing about an element, in a window of this size. Units
+/// of anything else come to nothing.
+pub(crate) fn viewport_length(length: &Length, [width, height]: [f32; 2]) -> LengthPercentage {
+    LengthPercentage::Px(match length {
+        Length::Px(n) => *n,
+        Length::Vw(n) | Length::Vi(n) => n / 100.0 * width,
+        Length::Vh(n) | Length::Vb(n) => n / 100.0 * height,
+        Length::Vmin(n) => n / 100.0 * width.min(height),
+        Length::Vmax(n) => n / 100.0 * width.max(height),
+        Length::Percent(n) => return LengthPercentage::Percent(*n),
+        Length::Calc(calc) => {
+            let calc = calc.map(&|leaf| match viewport_length(leaf, [width, height]) {
+                LengthPercentage::Px(n) => Length::Px(n),
+                LengthPercentage::Percent(n) => Length::Percent(n),
+                LengthPercentage::Calc(calc) => Length::Calc(calc),
+            });
+            if calc.is_nan() {
+                return LengthPercentage::ZERO;
+            }
+            let calc = LengthPercentage::Calc(calc.into());
+            return if calc.has_percentage() { calc } else { LengthPercentage::Px(calc.resolve(0.0)) };
+        }
+        _ => 0.0,
     })
 }
 

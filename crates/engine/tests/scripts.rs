@@ -1564,3 +1564,45 @@ fn hidden_pages_know_and_have_no_frames() {
     page.set_hidden(false);
     until(&mut page, "frames == 1 && seen.join() == 'hidden,true,visible,false'");
 }
+
+/// <https://drafts.css-houdini.org/css-properties-values-api/>
+#[test]
+fn scripts_register_custom_properties() {
+    let url = serve(&[(
+        "/",
+        "text/html",
+        "<style>
+        @property --r { syntax: '<number>'; inherits: false; initial-value: 1 }
+        @property --i { syntax: '<image>'; initial-value: url(x.png) }
+        @keyframes k { to { --r: 11 } }
+        p { --l: 2em; font-size: 10px; transition: --l 1s linear; opacity: var(--r) }
+        p.on { --l: 4em } b { animation: k 100s linear; order: var(--r) }
+        </style><p id=p>a</p><b id=b>b</b><script>
+        const get = (e, name) => getComputedStyle(e).getPropertyValue(name);
+        const error = own => { try { CSS.registerProperty(own); return '-' } catch (e) { return e.name } };
+        </script>",
+    )]);
+    let mut page = load(url.clone());
+    let image = format!("url(\"{}\")", url.join("x.png").unwrap());
+    for (script, expected) in [
+        ("[1, {}, { name: 'x' }, { name: '--x', syntax: '' }, { name: '--x', syntax: '<length>', initialValue: '1em' }]
+            .map(error).join()", "TypeError,TypeError,SyntaxError,SyntaxError,SyntaxError"),
+        ("get(p, '--l')", "2em"),
+        ("error({ name: '--l', syntax: '<length>', initialValue: '0px' })", "-"),
+        ("get(p, '--l') + get(b, '--l')", "20px0px"),
+        ("p.getAnimations().length", "0"),
+        ("error({ name: '--l' })", "InvalidModificationError"),
+        // Scripts are stronger than rules.
+        ("error({ name: '--r', syntax: '<integer>', initialValue: '0', inherits: false })", "-"),
+        ("get(p, 'opacity')", "0"),
+        ("get(p, '--i')", image.as_str()),
+        ("p.className = 'on'; get(p, '--l'); t = p.getAnimations()[0]; t.pause(); t.currentTime = 250; get(p, '--l')",
+            "25px"),
+        ("t.transitionProperty + t.effect.getKeyframes().map(f => f['--l'])", "--l20px,40px"),
+        ("k = b.getAnimations()[0]; k.pause(); k.currentTime = 50000; get(b, '--r') + get(b, 'order')", "66"),
+        ("r = document.styleSheets[0].cssRules[0]; [r.constructor.name, r.name, r.syntax, r.inherits, r.initialValue].join()",
+            "CSSPropertyRule,--r,<number>,false,1"),
+    ] {
+        assert_eq!(page.evaluate(script).as_deref(), Ok(expected), "{script}");
+    }
+}

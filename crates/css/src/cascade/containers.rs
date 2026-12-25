@@ -9,6 +9,7 @@ use super::{ComputedStyle, FontUnits};
 use crate::hash::{FastMap, FastSet};
 use crate::syntax::{Container, ContainerQueries, Cursor, Token};
 use crate::values::container::ContainerType;
+use crate::values::typed::Measure;
 use crate::values::{Length, wide_keyword};
 use spook_dom::NodeId;
 use std::cell::{Cell, RefCell};
@@ -188,10 +189,11 @@ impl Container for Found<'_> {
 
     fn is_set(&self, property: &str, value: Option<&[Token]>) -> bool {
         let own = self.style.custom.get(property);
+        let initial = self.style.custom.registry().and_then(|registry| registry.initial(property));
         match value {
-            None => own.is_some(),
+            None => own.is_some() && own != initial,
             // Of the keywords only this one can be told from others here.
-            Some([Token::Ident(word)]) if word.eq_ignore_ascii_case("initial") => own.is_none(),
+            Some([Token::Ident(word)]) if word.eq_ignore_ascii_case("initial") => own == initial,
             Some(value) => {
                 let replaced;
                 let mut value = value;
@@ -202,8 +204,23 @@ impl Container for Found<'_> {
                     replaced = known;
                     value = trimmed(&replaced);
                 }
-                let is_wide = wide_keyword(Cursor::new(value)).is_some();
-                !is_wide && own.is_some_and(|own| trimmed(own) == value)
+                if wide_keyword(Cursor::new(value)).is_some() {
+                    return false;
+                }
+                let registered = self.style.custom.registered(property);
+                if let Some(typed) = registered.filter(|registered| registered.is_typed()) {
+                    let Context { viewport, .. } = *self.lookup.context;
+                    let units: FontUnits = self.lookup.context.units;
+                    let root = self.lookup.around().last().map(|root| root.style);
+                    let sizes = || self.lookup.units();
+                    let length = |length: &Length| {
+                        self.style.plain_length(length, root, viewport, units, Some(&sizes))
+                    };
+                    let measure = Measure { length: &length, is_dark: self.style.dark };
+                    let value = typed.syntax.compute(value, &measure);
+                    return value.is_some_and(|value| own.is_some_and(|own| **own == *value));
+                }
+                own.is_some_and(|own| trimmed(own) == value)
             }
         }
     }

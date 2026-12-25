@@ -40,6 +40,7 @@ pub fn interface_name(kind: RuleKind) -> &'static str {
         RuleKind::FontFace => "CSSFontFaceRule",
         RuleKind::CounterStyle => "CSSCounterStyleRule",
         RuleKind::FontPaletteValues => "CSSFontPaletteValuesRule",
+        RuleKind::Property => "CSSPropertyRule",
         RuleKind::Keyframes => "CSSKeyframesRule",
         RuleKind::Keyframe => "CSSKeyframeRule",
         RuleKind::NestedDeclarations => "CSSNestedDeclarations",
@@ -93,9 +94,14 @@ fn set_prelude(cx: &mut Cx, text: String) -> JsResult {
 
 /// The value of a descriptor.
 fn descriptor(cx: &mut Cx, name: &str) -> JsResult {
+    let value = descriptor_text(cx, name)?;
+    cx.new_string(&value.unwrap_or_default())
+}
+
+fn descriptor_text(cx: &mut Cx, name: &str) -> JsResult<Option<String>> {
     let state = cx.state::<RuleObject>()?;
     let value = state.rule.declarations.borrow().iter().find(|d| d.name == name).map(|d| d.value.clone());
-    cx.new_string(&value.unwrap_or_default())
+    Ok(value)
 }
 
 fn rules(cx: &mut Cx) -> JsResult {
@@ -327,6 +333,20 @@ pub const FONT_PALETTE_RULE: Interface = interface("CSSFontPaletteValuesRule").e
     Get("fontFamily", |cx| descriptor(cx, "font-family")),
     Get("basePalette", |cx| descriptor(cx, "base-palette")),
     Get("overrideColors", |cx| descriptor(cx, "override-colors")),
+]);
+
+/// <https://drafts.css-houdini.org/css-properties-values-api/#the-css-property-rule-interface>
+pub const PROPERTY_RULE: Interface = interface("CSSPropertyRule").extends("CSSRule").members(&[
+    Get("name", prelude),
+    Get("syntax", |cx| {
+        let text = descriptor_text(cx, "syntax")?.unwrap_or_default();
+        cx.new_string(&spook_css::unquoted(&text))
+    }),
+    Get("inherits", |cx| Ok((descriptor_text(cx, "inherits")?.as_deref() == Some("true")).into())),
+    Get("initialValue", |cx| {
+        let text = descriptor_text(cx, "initial-value")?;
+        cx.nullable(text.as_deref())
+    }),
 ]);
 
 pub const KEYFRAME_RULE: Interface = interface("CSSKeyframeRule").extends("CSSRule").members(&[

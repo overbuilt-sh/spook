@@ -694,7 +694,7 @@ impl ComputedStyle {
             decorations: parent.decorations.clone(),
             text_shadows: parent.text_shadows.clone(),
             scrollbar_color: parent.scrollbar_color.clone(),
-            custom: parent.custom.clone(),
+            custom: parent.custom.inherited(),
             scale: parent.scale,
             outer_scale: parent.outer_scale,
             svg: parent.svg.inherit(),
@@ -803,6 +803,12 @@ impl ComputedStyle {
             && Self::inheriting(self) == Self::inheriting(other)
     }
 
+    /// The custom properties that are not the same in another style and may
+    /// have transitions: registered ones, or all if `any` may.
+    pub fn custom_changes(&self, other: &Self, any: bool) -> Vec<Rc<str>> {
+        self.custom.changes(&other.custom, any)
+    }
+
     /// `root` is `None` when computing the root element itself.
     pub(crate) fn compute(
         cascaded: Cascaded,
@@ -828,11 +834,23 @@ impl ComputedStyle {
         }
         let mut style = Self::inheriting(parent);
         style.flex.justify_items = legacy(parent);
-        style.custom = custom::compute(declarations, &parent.custom, facts);
         let outer = &parent.custom;
-        if let Some(overlay) = overlay {
-            overlay.set_custom(&mut style);
-        }
+        let ground = custom::Ground {
+            declarations,
+            parent,
+            is_root: root.is_none(),
+            style: &|declarations| {
+                let cascaded = Cascaded { declarations, keys: &[], containers, facts };
+                let mut own = Self::compute(cascaded, parent, root, viewport, substitutions, units, None);
+                if let Some(overlay) = overlay {
+                    overlay.apply(&mut own, |p| custom::is_in_stage(p) || p == Longhand::LineHeight);
+                }
+                own
+            },
+            length: &|style, length| style.plain_length(length, root, viewport, units, containers),
+        };
+        let own = custom::compute(&ground, facts, overlay);
+        (style.custom, style.copies_parent) = (own.custom, own.copies_parent);
         // Colors depend on this.
         if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::ColorScheme) {
             match &substitutions
@@ -847,7 +865,7 @@ impl ComputedStyle {
         let zoomed;
         let mut parent = parent;
         let root_font_size = root.map_or(16.0, |root| root.font_size / root.scale);
-        let mut copies_zoom = false;
+        let mut copies_zoom = style.copies_parent;
         if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::Zoom) {
             let resolved = substitutions.resolve(
                 winner,
@@ -906,7 +924,13 @@ impl ComputedStyle {
         let substituted: Vec<_>;
         if declarations.iter().any(|d| matches!(d.value, Value::Unparsed(_))) {
             let known = custom::Known { custom: &style.custom, parent: Some(outer), facts };
-            resolved = declarations.iter().map(|d| substitutions.resolve(d, &known, style.dark)).collect();
+            let all = declarations.iter().map(|d| match &d.value {
+                Value::Unparsed(_) if own.invalid.contains(&d.property) => {
+                    Cow::Owned(Declaration { value: Value::Unset, ..**d })
+                }
+                _ => substitutions.resolve(d, &known, style.dark),
+            });
+            resolved = all.collect();
             // Only now some may turn out to go back.
             substituted = if resolved.iter().any(|d| rollback::is_special(d)) {
                 let place = |at: usize| places.map_or(at, |places| places[at].0);
@@ -1208,6 +1232,32 @@ impl ComputedStyle {
             containers,
         };
         context.length(length, self.font_size).resolve(0.0)
+    }
+
+    /// A length in this element before any zoom, which is how registered custom
+    /// properties have it. `root` is `None` for the root element itself.
+    pub(super) fn plain_length(
+        &self,
+        length: &Length,
+        root: Option<&Self>,
+        viewport: Viewport,
+        units: FontUnits,
+        containers: Option<&dyn Fn() -> [f32; 2]>,
+    ) -> LengthPercentage {
+        let context = Context {
+            parent: self,
+            font: self.font(),
+            line_height: self.line_height,
+            units,
+            root_font_size: root.map_or(self.font_size, |root| root.font_size / root.scale * self.scale),
+            zoom: self.scale,
+            root,
+            viewport,
+            is_vertical: self.writing.is_vertical(),
+            containers,
+        };
+        let length = context.length(length, self.font_size);
+        if self.scale == 1.0 { length } else { length.zoomed(1.0 / self.scale) }
     }
 
     pub fn font(&self) -> FontRequest {
@@ -2065,6 +2115,12 @@ impl ComputedStyle {
             Longhand::CounterSet => self.generated_mut().set = from.generated.set.clone(),
             Longhand::Margin(side) => *self.margin.side(side) = from.margin.get(side).clone(),
             Longhand::Inset(side) => *self.inset.side(side) = from.inset.get(side).clone(),
+            Longhand::Named(id) => {
+                if let Some(name) = id.name() {
+                    let value = from.custom.get(&name).cloned();
+                    self.custom = self.custom.with([(name, value)].into_iter().collect());
+                }
+            }
             Longhand::Custom | Longhand::All => {}
             Longhand::Svg(property) => self.svg.set(property, from.svg.get(property).cloned()),
             Longhand::Scroll(ScrollPart::BarColor) => {

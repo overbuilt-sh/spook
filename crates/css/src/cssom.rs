@@ -16,9 +16,11 @@ pub use motion::easing as easing_text;
 pub use parts::{find_sided, join_sides, part_names, remove_declaration, side_names};
 pub use rules::{
     ImportText, PAGED, RuleKind, RuleText, SCOPED, container_text, import_text, inner_rule_text,
-    keyframe_selector_text, page_selector_text, rule_text, rule_texts, scope_text, selector_text,
+    keyframe_selector_text, page_selector_text, rule_text, rule_texts, scope_text, selector_text, unquoted,
     write_declarations, write_rule,
 };
+pub(crate) use sums::simplify as simplify_sums;
+pub(crate) use transforms::functions as transform_functions;
 
 use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
@@ -36,6 +38,7 @@ use crate::values::shape::ShapeBox;
 use crate::values::svg::{self, SvgProperty, SvgValue};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, TextWrapStyle, WhiteSpaceTrim, WordBreak};
 use crate::values::transform::{Transform, TransformStyle, is_only_a_look, largest};
+use crate::values::typed::resolved;
 use crate::values::writing::{Combine, Orientation};
 use crate::values::{
     BorderStyle, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage,
@@ -479,7 +482,7 @@ pub(crate) fn write_tokens(tokens: &[Token]) -> String {
     for token in tokens {
         match token {
             Token::Ident(name) => write_ident(name, &mut out),
-            Token::Function(name) => _ = write!(out, "{name}("),
+            Token::Function(name) => _ = write!(out, "{}(", function_name(name)),
             Token::AtKeyword(name) => _ = write!(out, "@{name}"),
             Token::Hash(name) => _ = write!(out, "#{name}"),
             Token::String(text) => write_string(text, &mut out),
@@ -549,6 +552,32 @@ pub fn color_text(Color { r, g, b, a }: Color) -> String {
 
 fn px(n: f32) -> String {
     format!("{}px", number(n))
+}
+
+/// The name of a function as scripts see it. Tokens have it in lower case.
+fn function_name(name: &str) -> &str {
+    const AXES: [&str; 11] = [
+        "rotateX",
+        "rotateY",
+        "rotateZ",
+        "scaleX",
+        "scaleY",
+        "scaleZ",
+        "skewX",
+        "skewY",
+        "translateX",
+        "translateY",
+        "translateZ",
+    ];
+    if !name.ends_with(['x', 'y', 'z']) {
+        return name;
+    }
+    AXES.into_iter().find(|known| known.eq_ignore_ascii_case(name)).unwrap_or(name)
+}
+
+/// A length in a computed value.
+pub(crate) fn length_text(value: &LengthPercentage) -> String {
+    length(value)
 }
 
 fn length(length: &LengthPercentage) -> String {
@@ -820,7 +849,10 @@ impl ComputedStyle {
     /// layout has to tell. `None` for properties that do not exist.
     pub fn value_text(&self, name: &str) -> Option<String> {
         if name.starts_with("--") {
-            return self.custom.get(name).map(|tokens| write_tokens(tokens));
+            let tokens = self.custom.get(name)?;
+            let syntax = self.custom.registered(name).map(|registered| &registered.syntax);
+            let resolved = syntax.and_then(|syntax| resolved(syntax, tokens, self.color));
+            return Some(write_tokens(resolved.as_deref().unwrap_or(tokens)));
         }
         if let Some(value) = self.sided(name) {
             return Some(value);

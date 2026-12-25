@@ -26,7 +26,7 @@ pub use cssom::{
     declaration_texts, declarations_for, easing_text, find_sided, font_style, import_text, inner_rule_text,
     is_property, join_sides, keyframe_selector_text, lone_style, media_matches, media_text,
     page_selector_text, part_names, remove_declaration, rule_text, rule_texts, scope_text, selector_text,
-    share, side_names, value_text, write_declarations, write_rule,
+    share, side_names, unquoted, value_text, write_declarations, write_rule,
 };
 pub use selectors::{
     PseudoElement, SelectorList, Specificity, Tree as SelectorTree, parse_selector_list, valid_view_type,
@@ -41,5 +41,5 @@ pub use values::{
     MouseCursor, Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, UserSelect,
     VerticalAlign, WhiteSpace, WritingMode, align, background, clamp, color_space, columns, container,
     content, decoration, easing, filter, font, grid, image, inline, link, longhands, math, mix, motion,
-    names, page, path, scheme, scroll, shape, svg, text, transform, writing,
+    names, page, path, registered, scheme, scroll, shape, svg, text, transform, writing,
 };

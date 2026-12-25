@@ -396,7 +396,7 @@ fn commands_of(data: &str) -> Vec<Command<LengthPercentage>> {
 }
 
 /// The pixels and percents of a length that is just their sum.
-fn sum(length: &LengthPercentage) -> Option<[f32; 2]> {
+pub(super) fn sum(length: &LengthPercentage) -> Option<[f32; 2]> {
     fn of(calc: &Calc) -> Option<[f32; 2]> {
         Some(match calc {
             Calc::Length(Length::Px(px)) => [*px, 0.0],

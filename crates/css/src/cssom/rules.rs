@@ -10,6 +10,7 @@ use crate::syntax::{
 };
 use crate::values::container::is_container_name;
 use crate::values::page::{MarginBox, PageSelector, page_orientation, page_selectors, page_size};
+use crate::values::registered::{PropertyRule, short_property};
 use std::fmt::Write;
 use std::rc::Rc;
 
@@ -31,6 +32,8 @@ pub enum RuleKind {
     FontFace,
     CounterStyle,
     FontPaletteValues,
+    /// `@property`
+    Property,
     Keyframes,
     Keyframe,
     Page,
@@ -92,6 +95,14 @@ pub const SCOPED: &str = "@scope";
 
 /// The same for a rule that is in an `@page`.
 pub const PAGED: &str = "@page";
+
+/// The text of a string without its quotes.
+pub fn unquoted(text: &str) -> String {
+    match tokenize(text).as_slice() {
+        [Token::String(text)] => text.clone(),
+        _ => text.to_owned(),
+    }
+}
 
 /// The rules of a style sheet that are valid.
 pub fn rule_texts(css: &str) -> Vec<RuleText> {
@@ -183,6 +194,12 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
     let depth = around.depth + 1;
     if let Some(Token::AtKeyword(name)) = cursor.peek() {
         cursor.next();
+        if name == "property"
+            && let Some(statement) = short_property(cursor)
+        {
+            let is_allowed = !is_nested && !around.is_paged && depth <= MAX_DEPTH;
+            return PropertyRule::short(statement).filter(|_| is_allowed).map(property_rule);
+        }
         let mut prelude = cursor.take_until(|t| matches!(t, Token::Semicolon | Token::OpenCurly));
         prelude.trim();
         if cursor.next() != Some(&Token::OpenCurly) {
@@ -220,6 +237,7 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
             | "counter-style"
             | "font-palette-values"
             | "page"
+            | "property"
             | "keyframes"
             | "-webkit-keyframes"
                 if is_nested =>
@@ -230,6 +248,9 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
             "counter-style" => (RuleKind::CounterStyle, text),
             "page" => (RuleKind::Page, write_page_selectors(prelude)?),
             "font-palette-values" => (RuleKind::FontPaletteValues, text),
+            "property" => {
+                return Some(property_rule(PropertyRule::parse(prelude, block)?));
+            }
             "keyframes" | "-webkit-keyframes" => match prelude.tokens() {
                 [Token::Ident(name) | Token::String(name)] => (RuleKind::Keyframes, name.clone()),
                 _ => return None,
@@ -279,6 +300,20 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
         &Around { parent: Some(selectors.into()), has, is_scoped: false, is_paged: false, depth },
     );
     Some(found)
+}
+
+fn property_rule(PropertyRule { registration, syntax }: PropertyRule) -> RuleText {
+    let initial = registration.initial.as_deref();
+    let initial = initial.map(|tokens| ("initial-value", write_tokens(tokens).trim().to_owned()));
+    let declarations =
+        [("syntax", write_tokens(&[Token::String(syntax)])), ("inherits", registration.inherits.to_string())];
+    let declarations = declarations.into_iter().chain(initial);
+    RuleText {
+        declarations: declarations
+            .map(|(name, value)| DeclarationText { name: name.to_owned(), value, important: false })
+            .collect(),
+        ..rule(RuleKind::Property, registration.name.to_string())
+    }
 }
 
 /// The queries of an `@container`.
@@ -752,6 +787,7 @@ pub fn write_rule(
         RuleKind::FontFace => "@font-face",
         RuleKind::CounterStyle => "@counter-style",
         RuleKind::FontPaletteValues => "@font-palette-values",
+        RuleKind::Property => "@property",
         RuleKind::Keyframes => "@keyframes",
         RuleKind::Page => "@page",
         RuleKind::Margin => "@",
@@ -761,7 +797,9 @@ pub fn write_rule(
         let space = if matches!(name, "" | "@") { "" } else { " " };
         out.push_str(space);
         match kind {
-            RuleKind::Keyframes => out.push_str(&write_tokens(&[Token::Ident(prelude.to_owned())])),
+            RuleKind::Keyframes | RuleKind::Property => {
+                out.push_str(&write_tokens(&[Token::Ident(prelude.to_owned())]))
+            }
             _ => out.push_str(prelude),
         }
     }
@@ -844,6 +882,15 @@ mod tests {
             ("a:not( .b , .c ):nth-child( 2n + 1 ) {}", "a:not(.b, .c):nth-child(2n + 1) { }"),
             ("@media (MIN-width:1px){a{top:0}}", "@media (min-width: 1px) {\n  a { top: 0px; }\n}"),
             ("@layer a,b;", "@layer a, b;"),
+            (
+                "@property --a type(b | c):b;",
+                "@property --a { syntax: \"b | c\"; inherits: true; initial-value: b; }",
+            ),
+            ("@property --a <length>;", "@property --a { syntax: \"<length>\"; inherits: true; }"),
+            (
+                "@property --a{initial-value:1PX;syntax:'<length>'}",
+                "@property --a { syntax: \"<length>\"; inherits: true; initial-value: 1px; }",
+            ),
             ("@import 'x' layer(a) print;", "@import url(\"x\") layer(a) print;"),
             (
                 "@keyframes k{from{top:0}50%,to{top:1px}}",

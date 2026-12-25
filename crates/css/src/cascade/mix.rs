@@ -92,6 +92,9 @@ impl Longhand {
 impl ComputedStyle {
     /// Whether two styles have the same value for a property.
     pub fn agrees(&self, other: &Self, property: Longhand) -> bool {
+        if let Longhand::Named(id) = property {
+            return id.name().is_none_or(|name| self.custom.get(&name) == other.custom.get(&name));
+        }
         let mut copy = self.clone();
         copy.copy(property, other);
         copy == *self
@@ -412,6 +415,21 @@ impl ComputedStyle {
                 put(grid_edge(self.grid_mut(), edge), &a, &b, how, |_, _| None)
             }
             L::FontVariations => self.mix_variations(a, b, how),
+            L::Named(id) => {
+                let Some(name) = id.name() else { return Mixed::Same };
+                let (from, to) = (a.custom.get(&name), b.custom.get(&name));
+                if from == to && matches!(how, How::Between(_)) {
+                    self.copy(property, a);
+                    return Mixed::Same;
+                }
+                let syntax = b.custom.registered(&name).map(|registered| &registered.syntax);
+                let ends = from.zip(to).zip(syntax);
+                let mixed = ends.and_then(|((a, b), syntax)| syntax.mix(a, b, currents, how));
+                let is_smooth = mixed.is_some();
+                let value = mixed.map(Into::into).or_else(|| how.either(from, to).cloned());
+                self.custom = self.custom.with([(name, value)].into_iter().collect());
+                if is_smooth { Mixed::Smooth } else { Mixed::Discrete }
+            }
             L::Svg(property) => self.mix_svg(property, a, b, how),
             L::Scroll(ScrollPart::BarColor) => {
                 put(&mut self.scrollbar_color, &a.scrollbar_color, &b.scrollbar_color, how, |a, b| {
@@ -419,11 +437,17 @@ impl ComputedStyle {
                     Some(Some([how.color(a[0], b[0]), how.color(a[1], b[1])].into()))
                 })
             }
-            L::Scroll(ScrollPart::Margin(side)) if !Rc::ptr_eq(&a.scroll, &b.scroll) => {
+            L::Scroll(part)
+                if let Some(side) = part.margin()
+                    && !Rc::ptr_eq(&a.scroll, &b.scroll) =>
+            {
                 let own = Rc::make_mut(&mut self.scroll).margin.side(side);
                 put(own, a.scroll.margin.get(side), b.scroll.margin.get(side), how, length)
             }
-            L::Scroll(ScrollPart::Padding(side)) if !Rc::ptr_eq(&a.scroll, &b.scroll) => {
+            L::Scroll(part)
+                if let Some(side) = part.padding()
+                    && !Rc::ptr_eq(&a.scroll, &b.scroll) =>
+            {
                 let own = Rc::make_mut(&mut self.scroll).padding.side(side);
                 put(own, a.scroll.padding.get(side), b.scroll.padding.get(side), how, |a, b| {
                     Some(Some(positive(how.length(a.as_ref()?, b.as_ref()?))))

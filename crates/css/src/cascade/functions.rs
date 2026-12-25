@@ -7,7 +7,7 @@ use crate::syntax::container::{Feature, OwnStyle, style_query};
 use crate::syntax::{Condition, Cursor, MediaQueryList, Token, is_supported, tokenize};
 use crate::values::registered::Syntax;
 use crate::values::wide_keyword;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The most tokens a value may grow to. A few properties that each use the
@@ -34,12 +34,12 @@ pub trait Properties {
     /// What the element around has.
     fn inherited(&self, name: &str) -> Option<Tokens>;
     fn facts(&self) -> Facts<'_>;
-}
-
-/// The custom property that notes that the value of another is from an
-/// attribute. No page can set it.
-pub fn note(name: &str) -> String {
-    format!("attr({name}")
+    /// The initial value of a property, if it is registered with one.
+    fn initial(&self, name: &str) -> Option<Tokens>;
+    /// What a value comes to for a property. `None` if it does not fit.
+    fn compared(&mut self, name: &str, value: &[Token]) -> Option<Tokens>;
+    /// Whether the value that `get` gave is from an attribute.
+    fn is_from_attribute(&self, name: &str) -> bool;
 }
 
 /// Which functions there are, without the ones that only `content` has.
@@ -49,6 +49,11 @@ fn is_function(name: &str) -> bool {
 
 fn is_count(name: &str) -> bool {
     name.eq_ignore_ascii_case("sibling-index") || name.eq_ignore_ascii_case("sibling-count")
+}
+
+/// Whether a value counts siblings.
+pub fn has_counts(tokens: &[Token]) -> bool {
+    tokens.iter().any(|token| matches!(token, Token::Function(name) if is_count(name)))
 }
 
 pub fn has_references(tokens: &[Token]) -> bool {
@@ -183,6 +188,11 @@ pub fn substitute(tokens: &[Token], properties: &mut dyn Properties) -> Option<(
     Some((out.tokens, out.has_attributes))
 }
 
+/// Whether there are any addresses in a value.
+fn names_addresses(tokens: &[Token]) -> bool {
+    tokens.iter().any(|token| matches!(token, Token::Url(_))) || has_addresses(tokens)
+}
+
 /// Whether strings in a value are addresses.
 fn has_addresses(tokens: &[Token]) -> bool {
     let mut cursor = Cursor::new(tokens);
@@ -266,6 +276,7 @@ impl Substitution<'_> {
             name = Cursor::new(&replaced);
             name.trim();
         }
+        let mut is_from_attribute = false;
         let value = match name.tokens() {
             // What a page passes to its pictures is kept with a name that no
             // property has.
@@ -273,9 +284,7 @@ impl Substitution<'_> {
                 .or_else(|| self.properties.get(&format!("env({name}")).filter(|_| name.starts_with("--"))),
             [Token::Ident(name)] if name.starts_with("--") => {
                 let value = self.properties.get(name);
-                if value.as_ref().is_some_and(|value| value.iter().any(|t| matches!(t, Token::String(_)))) {
-                    self.has_attributes |= self.properties.get(&note(name)).is_some();
-                }
+                is_from_attribute = self.properties.is_from_attribute(name);
                 value
             }
             _ => None,
@@ -286,7 +295,7 @@ impl Substitution<'_> {
         let usable = !fallback || self.expand(body, depth + 1);
         let Some(value) = value else { return fallback && usable };
         self.tokens.truncate(start);
-        self.has_attributes = had_attributes;
+        self.has_attributes = had_attributes || is_from_attribute;
         let place = self.properties.facts().place;
         match place.filter(|_| value.iter().any(|t| matches!(t, Token::Function(name) if is_count(name)))) {
             Some(place) => {
@@ -308,14 +317,20 @@ impl Substitution<'_> {
 
     /// <https://drafts.csswg.org/css-values-5/#if-notation>
     fn choose(&mut self, body: Cursor, depth: usize) -> bool {
+        let had_attributes = std::mem::take(&mut self.has_attributes);
         for branch in branches(body) {
             let Some((condition, value)) = branch else { return false };
             let is_else =
                 matches!(condition.tokens(), [Token::Ident(word)] if word.eq_ignore_ascii_case("else"));
             if is_else || self.is_so(condition, depth) {
-                return self.expand(value, depth);
+                let (start, is_from_attribute) = (self.tokens.len(), self.has_attributes);
+                let is_valid = self.expand(value, depth);
+                self.has_attributes |= had_attributes;
+                // Which address a page asks for could tell what is in the attribute.
+                return is_valid && !(is_from_attribute && names_addresses(&self.tokens[start..]));
             }
         }
+        self.has_attributes |= had_attributes;
         true
     }
 
@@ -338,13 +353,15 @@ impl Substitution<'_> {
                 _ => None,
             }
         };
-        let own = Own(RefCell::new(&mut *self.properties));
+        let own = Own { properties: RefCell::new(&mut *self.properties), has_attributes: Cell::new(false) };
         let decide = |test: &Test| match test {
             Test::Known(is_so) => Some(*is_so),
             Test::Style(feature) => feature.decide(&own),
         };
-        Condition::parse(Cursor::new(&tokens), &test).and_then(|condition| condition.decide(&decide))
-            == Some(true)
+        let condition = Condition::parse(Cursor::new(&tokens), &test);
+        let is_so = condition.and_then(|condition| condition.decide(&decide)) == Some(true);
+        self.has_attributes |= own.has_attributes.get();
+        is_so
     }
 
     /// <https://drafts.csswg.org/css-values-5/#attr-notations>
@@ -450,30 +467,40 @@ enum Test {
 }
 
 /// The element itself, for `style()` in an `if()`.
-struct Own<'a>(RefCell<&'a mut dyn Properties>);
+struct Own<'a> {
+    properties: RefCell<&'a mut dyn Properties>,
+    /// Whether anything that was asked for is from an attribute.
+    has_attributes: Cell<bool>,
+}
 
 impl OwnStyle for Own<'_> {
     fn is_set(&self, property: &str, value: Option<&[Token]>) -> bool {
-        let own = self.0.borrow_mut().get(property);
-        let Some(value) = value else { return own.is_some() };
+        let own = self.properties.borrow_mut().get(property);
+        if self.properties.borrow().is_from_attribute(property) {
+            self.has_attributes.set(true);
+        }
+        let initial = self.properties.borrow().initial(property);
+        let Some(value) = value else { return own.is_some() && own != initial };
         let mut value = Cursor::new(value);
         value.trim();
         if let [Token::Ident(word)] = value.tokens() {
             let is = |other: &str| word.eq_ignore_ascii_case(other);
             if is("initial") {
-                return own.is_none();
+                return own == initial;
             }
             if is("inherit") || is("unset") {
-                return own == self.0.borrow().inherited(property);
+                return own == self.properties.borrow().inherited(property);
             }
             if wide_keyword(value).is_some() {
                 return false;
             }
         }
-        own.is_some_and(|own| {
+        let Some(own) = own else { return false };
+        let value = self.properties.borrow_mut().compared(property, value.tokens());
+        value.is_some_and(|value| {
             let mut own = Cursor::new(&own);
             own.trim();
-            own.tokens() == value.tokens()
+            own.tokens() == &*value
         })
     }
 }

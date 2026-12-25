@@ -353,7 +353,8 @@ impl Styles {
         let has_news = seen == Some((now.0, now.1.wrapping_sub(1)));
         let is_new = seen != Some(now) && !has_news;
         let is_moved = self.viewport != Some(viewport) || self.margins != margins;
-        let is_other = self.fonts != fonts || has_news && engine.news.is_reordered;
+        let has_properties = has_news && engine.news.has_properties;
+        let is_other = self.fonts != fonts || has_properties || has_news && engine.news.is_reordered;
         if is_new || is_moved || is_other {
             (self.shared, self.substitutions) = Default::default();
         }
@@ -377,7 +378,11 @@ impl Styles {
                     events.whole.extend(trees.iter().filter_map(|tree| document.host(*tree)));
                 }
                 if is_moved || is_other {
-                    self.ask_all(document, root, if is_moved { Task::Rules } else { Task::Style });
+                    self.ask_all(
+                        document,
+                        root,
+                        if is_moved || has_properties { Task::Rules } else { Task::Style },
+                    );
                 }
                 self.run(input, events, has_news, &mut result);
                 if has_news && engine.news.has_keyframes {
@@ -607,7 +612,7 @@ impl Styles {
         if matches == *entry.matches {
             return None;
         }
-        let initial = Rc::default();
+        let initial = engine.outermost(viewport);
         let parent = document.flat_parent(node).filter(|parent| *parent != root);
         let parent = parent.map_or(Some(&initial), |parent| self.map.get(&parent))?;
         let top = self.top.filter(|top| *top != node).and_then(|top| self.map.get(&top));
@@ -625,7 +630,7 @@ impl Styles {
     ) -> Option<Rc<ComputedStyle>> {
         let (engine, viewport) = (self.engine.as_ref()?, self.viewport?);
         let entry = self.map.entry(node)?;
-        let initial = Rc::default();
+        let initial = engine.outermost(viewport);
         let parent = document.flat_parent(node).and_then(|parent| self.map.get(&parent)).unwrap_or(&initial);
         let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
         let context = Context {
@@ -1648,7 +1653,7 @@ impl Styles {
             instead: None,
             samples: None,
         };
-        let initial = Rc::new(ComputedStyle::default());
+        let initial = engine.outermost(viewport);
         self.top = document.children(root).find(|id| document.element(*id).is_some());
         let mut depth = 0;
         while depth < self.queue.levels.len() {

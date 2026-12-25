@@ -226,6 +226,8 @@ pub enum Longhand {
     Scroll(ScrollPart),
     /// Any custom property. The value holds its name.
     Custom,
+    /// One of them, for what is on its way from one value to another.
+    Named(super::names::CustomId),
     /// Everything but custom properties and the direction of text.
     All,
 }
@@ -411,6 +413,14 @@ pub struct Declaration {
 }
 
 impl Declaration {
+    /// The name of the custom property that this is for, if it is for one.
+    pub fn custom_name(&self) -> Option<&str> {
+        match &self.value {
+            Value::Custom(name, _) => Some(name),
+            _ => None,
+        }
+    }
+
     /// See [`crate::ComputedStyle::largest`].
     pub fn largest(&self) -> Option<f32> {
         match &self.value {
@@ -443,8 +453,7 @@ impl Declaration {
             Longhand::BorderStyle(at) => Longhand::BorderStyle(side(at)),
             Longhand::BorderColor(at) => Longhand::BorderColor(side(at)),
             Longhand::Inset(at) => Longhand::Inset(side(at)),
-            Longhand::Scroll(ScrollPart::Margin(at)) => Longhand::Scroll(ScrollPart::Margin(side(at))),
-            Longhand::Scroll(ScrollPart::Padding(at)) => Longhand::Scroll(ScrollPart::Padding(side(at))),
+            Longhand::Scroll(part) => Longhand::Scroll(part.moved(side)),
             Longhand::BorderRadius(at) => Longhand::BorderRadius(corner(at)),
             property if writing.is_vertical() => across(property),
             property => property,
@@ -888,7 +897,9 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "overflow-wrap" | "word-wrap" => vec![Longhand::OverflowWrap],
         "word-break" => vec![Longhand::WordBreak],
         "line-break" => vec![Longhand::LineBreak],
-        "hyphens" | "-webkit-hyphens" => vec![Longhand::Hyphens],
+        // The old name of this is one of the things by which Tailwind tells that a
+        // browser does not know `@property`, and then sets all on each element.
+        "hyphens" => vec![Longhand::Hyphens],
         "hyphenate-character" | "-webkit-hyphenate-character" => vec![Longhand::HyphenateCharacter],
         "text-justify" => vec![Longhand::TextJustify],
         "text-align-last" => vec![Longhand::TextAlignLast],
@@ -1233,7 +1244,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::FontStyle => font_style(&mut cursor)?,
         Longhand::LineHeight => line_height(&mut cursor)?,
         Longhand::Margin(_) | Longhand::Inset(_) => length_or_auto(&mut cursor)?,
-        Longhand::Custom | Longhand::All => return None,
+        Longhand::Custom | Longhand::Named(_) | Longhand::All => return None,
         Longhand::Svg(property) => return svg::value(cursor, property).map(Value::Svg),
         Longhand::Position => position(&mut cursor)?,
         Longhand::ZIndex => {
@@ -1668,8 +1679,8 @@ pub(super) fn simple_length(cursor: &mut Cursor) -> Option<Length> {
             "vh" | "svh" | "lvh" | "dvh" => Length::Vh(*n),
             "vi" | "svi" | "lvi" | "dvi" => Length::Vi(*n),
             "vb" | "svb" | "lvb" | "dvb" => Length::Vb(*n),
-            "vmin" => Length::Vmin(*n),
-            "vmax" => Length::Vmax(*n),
+            "vmin" | "svmin" | "lvmin" | "dvmin" => Length::Vmin(*n),
+            "vmax" | "svmax" | "lvmax" | "dvmax" => Length::Vmax(*n),
             "in" => Length::Px(n * 96.0),
             "q" => Length::Px(n * 96.0 / 101.6),
             "cm" => Length::Px(n * 96.0 / 2.54),

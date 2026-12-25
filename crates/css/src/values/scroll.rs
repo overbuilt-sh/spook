@@ -9,21 +9,50 @@ use crate::cascade::Edges;
 use crate::syntax::Cursor;
 use std::rc::Rc;
 
-/// The properties here. Sides count from the top, clockwise.
+/// The properties here. Sides count from the top, clockwise. This has one byte,
+/// so that a [`Longhand`] has only two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ScrollPart {
-    /// 0 is horizontal and 1 vertical.
-    Overscroll(u8),
+    OverscrollX,
+    OverscrollY,
     Behavior,
     BarWidth,
     BarColor,
     Gutter,
-    Margin(u8),
-    Padding(u8),
+    MarginTop,
+    MarginRight,
+    MarginBottom,
+    MarginLeft,
+    PaddingTop,
+    PaddingRight,
+    PaddingBottom,
+    PaddingLeft,
     SnapType,
     SnapAlign,
     SnapStop,
     Anchor,
+}
+
+impl ScrollPart {
+    const OVERSCROLL: [Self; 2] = [Self::OverscrollX, Self::OverscrollY];
+    const MARGIN: [Self; 4] = [Self::MarginTop, Self::MarginRight, Self::MarginBottom, Self::MarginLeft];
+    const PADDING: [Self; 4] = [Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft];
+
+    /// The side of a margin.
+    pub fn margin(self) -> Option<u8> {
+        (self as u8).checked_sub(Self::MarginTop as u8).filter(|side| *side < 4)
+    }
+
+    pub fn padding(self) -> Option<u8> {
+        (self as u8).checked_sub(Self::PaddingTop as u8).filter(|side| *side < 4)
+    }
+
+    /// The same for another side, if it is about sides.
+    pub fn moved(self, to: impl Fn(u8) -> u8) -> Self {
+        let sides = |all: [Self; 4], side: u8| all[usize::from(to(side) % 4)];
+        let margin = self.margin().map(|side| sides(Self::MARGIN, side));
+        margin.or_else(|| self.padding().map(|side| sides(Self::PADDING, side))).unwrap_or(self)
+    }
 }
 
 /// What happens at the end of a box that is scrolled further.
@@ -126,20 +155,20 @@ const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 
 /// Finds the properties that a name stands for. Names are physical ones.
 pub(crate) fn longhands(name: &str) -> Option<Vec<ScrollPart>> {
-    let sides = |rest: &str, part: fn(u8) -> ScrollPart| match rest {
-        "" => Some((0..4).map(part).collect()),
-        "-inline" => Some(vec![part(3), part(1)]),
-        "-block" => Some(vec![part(0), part(2)]),
+    let sides = |rest: &str, all: [ScrollPart; 4]| match rest {
+        "" => Some(all.into()),
+        "-inline" => Some(vec![all[3], all[1]]),
+        "-block" => Some(vec![all[0], all[2]]),
         rest => {
             let side = rest.strip_prefix('-')?;
-            SIDES.iter().position(|s| *s == side).map(|side| vec![part(side as u8)])
+            SIDES.iter().position(|s| *s == side).map(|side| vec![all[side]])
         }
     };
     Some(match name {
         "overflow-anchor" => vec![ScrollPart::Anchor],
-        "overscroll-behavior" => vec![ScrollPart::Overscroll(0), ScrollPart::Overscroll(1)],
-        "overscroll-behavior-x" | "overscroll-behavior-inline" => vec![ScrollPart::Overscroll(0)],
-        "overscroll-behavior-y" | "overscroll-behavior-block" => vec![ScrollPart::Overscroll(1)],
+        "overscroll-behavior" => ScrollPart::OVERSCROLL.into(),
+        "overscroll-behavior-x" | "overscroll-behavior-inline" => vec![ScrollPart::OverscrollX],
+        "overscroll-behavior-y" | "overscroll-behavior-block" => vec![ScrollPart::OverscrollY],
         "scroll-behavior" => vec![ScrollPart::Behavior],
         "scroll-snap-type" => vec![ScrollPart::SnapType],
         "scroll-snap-align" => vec![ScrollPart::SnapAlign],
@@ -149,9 +178,9 @@ pub(crate) fn longhands(name: &str) -> Option<Vec<ScrollPart>> {
         "scrollbar-gutter" => vec![ScrollPart::Gutter],
         _ => {
             if let Some(rest) = name.strip_prefix("scroll-margin") {
-                return sides(rest, ScrollPart::Margin);
+                return sides(rest, ScrollPart::MARGIN);
             }
-            return sides(name.strip_prefix("scroll-padding")?, ScrollPart::Padding);
+            return sides(name.strip_prefix("scroll-padding")?, ScrollPart::PADDING);
         }
     })
 }
@@ -160,21 +189,17 @@ type Shorthand = Option<Vec<(Longhand, Value)>>;
 
 /// Parses a shorthand, or returns `None` if the name is not one.
 pub(crate) fn shorthand(name: &str, cursor: Cursor) -> Option<Shorthand> {
-    type Kind = (fn(u8) -> ScrollPart, fn(&mut Cursor) -> Option<Value>);
-    let (part, parse): Kind = match name {
-        "scroll-margin" | "scroll-margin-inline" | "scroll-margin-block" => (ScrollPart::Margin, margin),
-        "scroll-padding" | "scroll-padding-inline" | "scroll-padding-block" => (ScrollPart::Padding, padding),
-        "overscroll-behavior" => (ScrollPart::Overscroll, overscroll),
+    let parse: fn(&mut Cursor) -> Option<Value> = match name {
+        "scroll-margin" | "scroll-margin-inline" | "scroll-margin-block" => margin,
+        "scroll-padding" | "scroll-padding-inline" | "scroll-padding-block" => padding,
+        "overscroll-behavior" => overscroll,
         _ => return None,
     };
     let targets = longhands(name)?;
-    Some(repeated(cursor, targets.len(), parse).map(|values| {
-        let order: Vec<Longhand> = match targets.len() {
-            4 => (0..4).map(|side| Longhand::Scroll(part(side))).collect(),
-            _ => targets.into_iter().map(Longhand::Scroll).collect(),
-        };
-        order.into_iter().zip(values).collect()
-    }))
+    Some(
+        repeated(cursor, targets.len(), parse)
+            .map(|values| targets.into_iter().map(Longhand::Scroll).zip(values).collect()),
+    )
 }
 
 /// Values for two or four sides, of which the last ones can be left out.
@@ -223,12 +248,10 @@ pub(crate) fn single(cursor: &mut Cursor, part: ScrollPart) -> Option<Value> {
     let flag =
         |cursor: &mut Cursor, off, on| keyword(cursor, &[(off, Value::Flag(false)), (on, Value::Flag(true))]);
     Some(match part {
-        ScrollPart::Overscroll(_) => overscroll(cursor)?,
+        ScrollPart::OverscrollX | ScrollPart::OverscrollY => overscroll(cursor)?,
         ScrollPart::Behavior => flag(cursor, "auto", "smooth")?,
         ScrollPart::SnapStop => flag(cursor, "normal", "always")?,
         ScrollPart::Anchor => flag(cursor, "none", "auto")?,
-        ScrollPart::Margin(_) => margin(cursor)?,
-        ScrollPart::Padding(_) => padding(cursor)?,
         ScrollPart::BarWidth => {
             let widths = [("auto", BarWidth::Auto), ("thin", BarWidth::Thin), ("none", BarWidth::None)];
             Value::Scroll(ScrollValue::BarWidth(keyword(cursor, &widths)?))
@@ -287,6 +310,8 @@ pub(crate) fn single(cursor: &mut Cursor, part: ScrollPart) -> Option<Value> {
             let inline = if cursor.is_empty() { block } else { align(cursor)? };
             Value::Scroll(ScrollValue::SnapAlign([block, inline]))
         }
+        _ if part.margin().is_some() => margin(cursor)?,
+        _ => padding(cursor)?,
     })
 }
 
@@ -302,13 +327,15 @@ impl ScrollStyle {
             (ScrollPart::Behavior, Value::Flag(on)) => self.is_smooth = *on,
             (ScrollPart::SnapStop, Value::Flag(on)) => self.snap_always = *on,
             (ScrollPart::Anchor, Value::Flag(on)) => self.can_anchor = *on,
-            (ScrollPart::Margin(side), Value::Length(given)) => *self.margin.side(side) = length(given),
-            (ScrollPart::Padding(side), Value::Length(given)) => {
+            (_, Value::Length(given)) if let Some(side) = part.margin() => {
+                *self.margin.side(side) = length(given)
+            }
+            (_, Value::Length(given)) if let Some(side) = part.padding() => {
                 *self.padding.side(side) = Some(length(given));
             }
-            (ScrollPart::Padding(side), _) => *self.padding.side(side) = None,
-            (ScrollPart::Overscroll(axis), Value::Scroll(ScrollValue::Overscroll(value))) => {
-                self.overscroll[usize::from(axis)] = *value;
+            (_, Value::Auto) if let Some(side) = part.padding() => *self.padding.side(side) = None,
+            (_, Value::Scroll(ScrollValue::Overscroll(value))) => {
+                self.overscroll[usize::from(part == ScrollPart::OverscrollY)] = *value;
             }
             (_, Value::Scroll(ScrollValue::BarWidth(width))) => self.bar_width = *width,
             (_, Value::Scroll(ScrollValue::Gutter(gutter))) => self.gutter = *gutter,
@@ -320,19 +347,23 @@ impl ScrollStyle {
 
     pub(crate) fn copy(&mut self, part: ScrollPart, from: &Self) {
         match part {
-            ScrollPart::Overscroll(axis) => {
-                self.overscroll[usize::from(axis)] = from.overscroll[usize::from(axis)];
-            }
+            ScrollPart::OverscrollX => self.overscroll[0] = from.overscroll[0],
+            ScrollPart::OverscrollY => self.overscroll[1] = from.overscroll[1],
             ScrollPart::Behavior => self.is_smooth = from.is_smooth,
             ScrollPart::BarWidth => self.bar_width = from.bar_width,
             ScrollPart::BarColor => {}
             ScrollPart::Gutter => self.gutter = from.gutter,
-            ScrollPart::Margin(side) => *self.margin.side(side) = from.margin.get(side).clone(),
-            ScrollPart::Padding(side) => *self.padding.side(side) = from.padding.get(side).clone(),
             ScrollPart::SnapType => self.snap_type = from.snap_type,
             ScrollPart::SnapAlign => self.snap_align = from.snap_align,
             ScrollPart::SnapStop => self.snap_always = from.snap_always,
             ScrollPart::Anchor => self.can_anchor = from.can_anchor,
+            _ => {
+                if let Some(side) = part.margin() {
+                    *self.margin.side(side) = from.margin.get(side).clone();
+                } else if let Some(side) = part.padding() {
+                    *self.padding.side(side) = from.padding.get(side).clone();
+                }
+            }
         }
     }
 
@@ -346,12 +377,14 @@ impl ScrollStyle {
         four: &dyn Fn([String; 4]) -> String,
     ) -> Option<String> {
         let one = |part: ScrollPart| match part {
-            ScrollPart::Overscroll(axis) => match self.overscroll[usize::from(axis)] {
-                Overscroll::Auto => "auto",
-                Overscroll::Contain => "contain",
-                Overscroll::None => "none",
+            ScrollPart::OverscrollX | ScrollPart::OverscrollY => {
+                match self.overscroll[usize::from(part == ScrollPart::OverscrollY)] {
+                    Overscroll::Auto => "auto",
+                    Overscroll::Contain => "contain",
+                    Overscroll::None => "none",
+                }
+                .to_owned()
             }
-            .to_owned(),
             ScrollPart::Behavior => if self.is_smooth { "smooth" } else { "auto" }.to_owned(),
             ScrollPart::BarWidth => match self.bar_width {
                 BarWidth::Auto => "auto",
@@ -367,10 +400,6 @@ impl ScrollStyle {
                 (true, true) => "stable both-edges",
             }
             .to_owned(),
-            ScrollPart::Margin(side) => length(self.margin.get(side)),
-            ScrollPart::Padding(side) => {
-                self.padding.get(side).as_ref().map_or_else(|| "auto".to_owned(), length)
-            }
             ScrollPart::SnapType => self.snap_type.map_or_else(
                 || "none".to_owned(),
                 |SnapType { axis, is_mandatory }| {
@@ -396,6 +425,13 @@ impl ScrollStyle {
             }
             ScrollPart::SnapStop => if self.snap_always { "always" } else { "normal" }.to_owned(),
             ScrollPart::Anchor => if self.can_anchor { "auto" } else { "none" }.to_owned(),
+            _ => match part.margin() {
+                Some(side) => length(self.margin.get(side)),
+                None => {
+                    let side = part.padding().and_then(|side| self.padding.get(side).as_ref());
+                    side.map_or_else(|| "auto".to_owned(), length)
+                }
+            },
         };
         let texts: Vec<String> = longhands(name)?.into_iter().map(one).collect();
         Some(match <[String; 4]>::try_from(texts) {

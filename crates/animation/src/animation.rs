@@ -258,7 +258,7 @@ impl Animation {
     /// The name of the property that a transition is for.
     pub fn transitioned(&self) -> Option<String> {
         match &self.source {
-            Source::Transition(Reversing { property, .. }) => property.name().map(str::to_owned),
+            Source::Transition(Reversing { property, .. }) => property.full_name().map(Into::into),
             _ => None,
         }
     }
@@ -271,8 +271,10 @@ impl Animation {
             Content::Keyframes { frames, .. } => {
                 let mut all: Vec<Longhand> = Vec::new();
                 for declaration in frames.iter().flat_map(|frame| &*frame.declarations) {
-                    if !all.contains(&declaration.property) {
-                        all.push(declaration.property);
+                    let own = declaration.custom_name().and_then(Longhand::custom);
+                    let property = own.unwrap_or(declaration.property);
+                    if !all.contains(&property) {
+                        all.push(property);
                     }
                 }
                 all
@@ -781,12 +783,12 @@ impl Animation {
     }
 
     /// When it may look different next, if it only ever jumps from one value to
-    /// another, as custom properties do.
-    pub fn next_jump(&self, now: f64) -> Option<f64> {
+    /// another, as custom properties do unless a page `registered` them.
+    pub fn next_jump(&self, now: f64, registered: &dyn Fn(&str) -> bool) -> Option<f64> {
         const STEP: f64 = 1000.0 / 60.0;
         // It is looked at again after a second, so that this takes no time.
         const STEPS: u32 = 60;
-        let stands = |time: f64| self.effect(time).and_then(|effect| effect.stands());
+        let stands = |time: f64| self.effect(time).and_then(|effect| effect.stands(registered));
         let own = stands(now)?;
         let mut times = (1..=STEPS).map(|step| now + f64::from(step) * STEP);
         let jump = times.find(|time| stands(*time).as_ref() != Some(&own));

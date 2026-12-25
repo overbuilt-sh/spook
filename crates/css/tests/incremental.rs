@@ -46,7 +46,7 @@ const SHADOW: &str = "
     :host:has(.d) { top: 2px } ::slotted(p:first-child) { top: 3px }
 ";
 /// Style sheets that come and go.
-const SHEETS: [&str; 12] = [
+const SHEETS: [&str; 14] = [
     ".a { color: orange } .new { top: 1px } .b > p { left: 9px } .a::selection { color: red }",
     "* { word-spacing: 1px } .c:hover { left: 8px } p:nth-child(2) { left: 7px } ::slotted(p) { left: 5px }",
     "@layer one, two; @layer two { .a { left: 3px } } @layer one { .a { left: 4px } .b { left: 1px !important } }",
@@ -58,6 +58,10 @@ const SHEETS: [&str; 12] = [
     ".d { --a: 9px } :root { --b: green } .d::after { content: 'new' } [slot] { bottom: 8px }",
     "x-a::part(p) { bottom: 4px } input:checked { bottom: 3px } .e + .d ~ .a { bottom: 2px } :lang(ar) { bottom: 1px }",
     ".a { .b & { min-height: 5px } &:has(+ .c) { min-height: 6px } } .b:first-child { min-height: 7px }",
+    "@property --a { syntax: '<length>'; inherits: false; initial-value: 4px }
+    .c { --a: 1em; font-size: 9px } .d { --a: inherit; top: var(--a) } @container style(--a: 9px) { p { left: 2px } }",
+    "@property --a { syntax: '<length>' } @property --b { syntax: '<color>'; inherits: false; initial-value: teal }
+    .a { background: var(--b); --b: currentcolor } .b { font-size: var(--a); --a: 2em }",
     "",
 ];
 const VIEWPORT: Viewport = Viewport::screen(800.0, 600.0);
@@ -76,7 +80,7 @@ fn run(seed: u64) -> Result<(), (usize, String)> {
     let mut loose_sheets: Vec<Rc<Stylesheet>> = SHEETS.map(|css| parse_stylesheet(css).into()).into();
     loose_sheets.push(parse_stylesheet(CSS).into());
     // Some start with next to no names that selectors ask for.
-    let first = loose_sheets[if seed.is_multiple_of(2) { 11 } else { 12 }].clone();
+    let first = loose_sheets[if seed.is_multiple_of(2) { SHEETS.len() - 1 } else { SHEETS.len() }].clone();
     let mut sheets: Vec<Owned> = vec![(first, None)];
     let mut engine = Rc::new(StyleEngine::new([sheets[0].0.clone()]));
     let (mut roots, mut loose, mut log) = (Vec::new(), Vec::new(), Vec::new());
