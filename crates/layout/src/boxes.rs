@@ -20,6 +20,7 @@ use spook_css::{
     Size, StyleMap, TextAlign, UnicodeBidi, WhiteSpace, WritingMode,
 };
 use spook_dom::{Document, Element, Namespace, NodeId};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -44,8 +45,9 @@ pub struct BoxNode {
     pub is_centered: bool,
     /// Whether this is text in the place of one letter.
     pub is_combined: bool,
-    /// Whether this block is a piece of the inline box that it splits.
+    /// Whether this block is a piece of the inline box that it splits, or in one.
     pub is_piece: bool,
+    pub is_in_inline: Cell<bool>,
     pub cache: Cache,
 }
 
@@ -274,6 +276,7 @@ impl BoxNode {
             is_centered: false,
             is_combined: false,
             is_piece: false,
+            is_in_inline: Cell::new(false),
             cache: Cache::default(),
         }
     }
@@ -579,6 +582,7 @@ impl Builder<'_> {
             is_centered: !flex && matches!(source, Source::Element(id) if is_centered(self.document, id)),
             is_combined: false,
             is_piece: false,
+            is_in_inline: Cell::new(false),
             cache: Cache::default(),
         }
     }
@@ -948,6 +952,8 @@ fn place(node: Rc<BoxNode>, style: &ComputedStyle, (open, rtl): (&OpenBoxes, boo
         display if is_atomic(display) => Item::Inline(InlineItem::Atomic(node)),
         display if display.is_table_part() => Item::Part(node),
         _ => {
+            // The box may be one from before, which others still have.
+            node.is_in_inline.set(!open.is_empty());
             items.extend(open.iter().map(|_| Item::Inline(InlineItem::Close { end: false })));
             items.push(Item::Block(open.iter().rev().fold(node, |node, inline| carry(node, inline, rtl))));
             items.extend(open.iter().map(|(node, style)| {

@@ -2370,3 +2370,14 @@ fn only_controls_have_an_appearance_of_their_own() {
     let script = "[...document.body.children].map((e) => getComputedStyle(e).appearance).join()";
     assert_eq!(page.evaluate(script).as_deref(), Ok("none,auto,none,auto,auto"));
 }
+
+#[test]
+fn blocks_in_inline_boxes_fill_the_line() {
+    let mut page = Page::new(800.0, 600.0);
+    let html = "<!doctype html><div style='width: 200px; justify-items: right'><span id=around
+        style='justify-items: center'> <div id=t style='min-width: 50px; height: 9px'></div> </span></div>";
+    page.load_html(html, None);
+    for script in ["t.offsetWidth + ''", "around.style.color = 'red'; t.offsetWidth + ''"] {
+        assert_eq!(page.evaluate(script).as_deref(), Ok("200"), "{script}");
+    }
+}

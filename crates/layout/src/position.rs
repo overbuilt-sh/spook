@@ -7,13 +7,14 @@
 //! `sticky` boxes stay in their place here. How far they move depends on the
 //! scrolling, so that is up to those who draw.
 
-use crate::block::{Intrinsic, Layout, Sizing, Space, content_size, inset};
+use crate::align::{Ends, own_ends, part, turn_ends};
+use crate::block::{Intrinsic, Layout, Sizing, Space, content_size, inset, is_by_content};
 use crate::boxes::BoxNode;
 use crate::fragment::OutOfFlow;
 use crate::replaced::Proportion;
-use crate::turn::turn;
 use crate::{Fragment, FragmentContent, Fragments, Rect};
-use spook_css::{ComputedStyle, Edges, Position, Size, WritingMode};
+use spook_css::align::{Alignment, Place};
+use spook_css::{ComputedStyle, Display, Edges, Position, Size, WritingMode};
 use spook_dom::NodeId;
 use std::rc::Rc;
 
@@ -51,58 +52,63 @@ pub fn placeholder(node: &Rc<BoxNode>, area: Rect, align: [f32; 2]) -> Fragment 
     }
 }
 
-/// What applies to a fragment because of those around it. Rectangles are in
-/// page coordinates.
+/// A containing block. Rectangles are in page coordinates.
+#[derive(Clone, Copy)]
+pub struct Containing {
+    area: Rect,
+    /// Whether lines in it start on the right, and blocks at the bottom.
+    ends: [bool; 2],
+    /// Whether it scrolls to what is after its end.
+    scrolls: [bool; 2],
+    writing: WritingMode,
+    /// Whether all this is known yet.
+    is_known: bool,
+}
+
+/// What applies to a fragment because of those around it.
 #[derive(Clone, Copy)]
 pub struct Surroundings {
-    /// Containing blocks for `position: absolute` and `fixed`.
-    absolute: Rect,
-    fixed: Rect,
-    /// Whether lines in those two start on the right, and blocks at the bottom.
-    absolute_ends: [bool; 2],
-    fixed_ends: [bool; 2],
-    /// Whether the two are known yet.
-    is_known: [bool; 2],
+    /// For `position: absolute` and `fixed`.
+    absolute: Containing,
+    fixed: Containing,
     /// How the boxes here see the page.
     writing: WritingMode,
 }
 
 impl Surroundings {
     pub fn new(window: Rect, writing: WritingMode) -> Self {
-        Self {
-            absolute: window,
-            fixed: window,
-            absolute_ends: [false; 2],
-            fixed_ends: [false; 2],
-            is_known: [true; 2],
-            writing,
-        }
+        let window =
+            Containing { area: window, ends: [false; 2], scrolls: [false; 2], writing, is_known: true };
+        Self { absolute: window, fixed: window, writing }
     }
 
     /// For content whose place on the page is not known yet. What is not
     /// positioned in one of its own boxes stays a placeholder.
     pub fn unknown(writing: WritingMode) -> Self {
-        Self { is_known: [false; 2], ..Self::new(Rect::default(), writing) }
+        let mut around = Self::new(Rect::default(), writing);
+        (around.absolute.is_known, around.fixed.is_known) = (false, false);
+        around
     }
 
     /// For content that is yet to be cut into pages, the first of which is
     /// `page`. Fixed boxes stay placeholders, as they are on all pages.
     pub fn first_page(page: Rect, writing: WritingMode) -> Self {
-        Self { is_known: [true, false], ..Self::new(page, writing) }
+        let mut around = Self::new(page, writing);
+        around.fixed.is_known = false;
+        around
     }
 
     /// Makes a box the containing block. `is_same` is whether its own writing
     /// mode is the one here.
     fn contain(&mut self, area: Rect, style: &ComputedStyle, is_same: bool) {
-        let ends = match is_same {
-            true => [style.rtl, false],
-            false => turn_ends([style.rtl, false], style.writing, self.writing),
+        let (ends, writing) = match is_same {
+            true => ([style.rtl, false], self.writing),
+            false => (own_ends(style, self.writing), style.writing),
         };
-        (self.absolute, self.absolute_ends) = (area, ends);
-        self.is_known[0] = true;
+        let scrolls = [style.overflow_x.scrolls(), style.overflow_y.scrolls()];
+        self.absolute = Containing { area, ends, scrolls, writing, is_known: true };
         if style.contains_fixed() {
-            (self.fixed, self.fixed_ends) = (area, ends);
-            self.is_known[1] = true;
+            self.fixed = Containing { scrolls: [false; 2], ..self.absolute };
         }
     }
 
@@ -110,26 +116,18 @@ impl Surroundings {
     #[inline(never)]
     fn turned(self, corner: Rect, writing: WritingMode) -> Self {
         let from = self.writing;
-        let turned = |rect: Rect| {
-            let rect = rect.translate(-corner.x, -corner.y);
-            rect.turned([corner.width, corner.height], from, writing)
+        let is_across = from.is_vertical() != writing.is_vertical();
+        let turned = |mut containing: Containing| {
+            let area = containing.area.translate(-corner.x, -corner.y);
+            containing.area = area.turned([corner.width, corner.height], from, writing);
+            containing.ends = turn_ends(containing.ends, from, writing);
+            if is_across {
+                containing.scrolls.reverse();
+            }
+            containing
         };
-        let ends = |ends: [bool; 2]| turn_ends(ends, from, writing);
-        Self {
-            absolute: turned(self.absolute),
-            fixed: turned(self.fixed),
-            absolute_ends: ends(self.absolute_ends),
-            fixed_ends: ends(self.fixed_ends),
-            is_known: self.is_known,
-            writing,
-        }
+        Self { absolute: turned(self.absolute), fixed: turned(self.fixed), writing }
     }
-}
-
-/// Whether each axis starts at its end, as another writing mode sees it.
-fn turn_ends([right, bottom]: [bool; 2], from: WritingMode, to: WritingMode) -> [bool; 2] {
-    let ends = turn(Edges { top: bottom, right: !right, bottom: !bottom, left: right }, from, to);
-    [ends.left, ends.top]
 }
 
 /// What the end of a page depends on. Rectangles are in page coordinates.
@@ -194,16 +192,24 @@ pub fn end(fragment: &Fragment, x: f32, y: f32, mut around: Reach) -> f32 {
 
 impl Layout<'_> {
     /// Replaces the placeholders in `fragment`, whose parent is at `x`, `y`.
-    pub fn settle(&self, fragment: &mut Fragment, x: f32, y: f32, mut around: Surroundings) {
+    pub fn settle(&self, fragment: &mut Fragment, x: f32, y: f32, around: Surroundings) {
+        self.settle_in(fragment, [x, y], around, &[]);
+    }
+
+    /// The same in a block with the inline boxes of `split`.
+    fn settle_in(
+        &self,
+        fragment: &mut Fragment,
+        [x, y]: [f32; 2],
+        mut around: Surroundings,
+        mut split: &[Split],
+    ) {
         if let FragmentContent::OutOfFlow(OutOfFlow { node, align, area }) = &fragment.content {
-            if !around.is_known[usize::from(node.style.position == Position::Fixed)] {
+            let is_fixed = node.style.position == Position::Fixed;
+            let mut containing = if is_fixed { around.fixed } else { around.absolute };
+            if !containing.is_known {
                 return;
             }
-            let (mut containing, ends) = if node.style.position == Position::Fixed {
-                (around.fixed, around.fixed_ends)
-            } else {
-                (around.absolute, around.absolute_ends)
-            };
             let mut place = fragment.rect.translate(x, y);
             if let Some([across, down]) = area.as_deref() {
                 let edges = |origin: f32, [start, end]: [Option<f32>; 2], from: f32, length: f32| {
@@ -211,11 +217,12 @@ impl Layout<'_> {
                     let end = end.map_or(from + length, |at| origin + at);
                     (start, (end - start).max(0.0))
                 };
-                (containing.x, containing.width) = edges(place.x, *across, containing.x, containing.width);
-                (containing.y, containing.height) = edges(place.y, *down, containing.y, containing.height);
-                place = containing;
+                let area = &mut containing.area;
+                (area.x, area.width) = edges(place.x, *across, area.x, area.width);
+                (area.y, area.height) = edges(place.y, *down, area.y, area.height);
+                place = *area;
             }
-            let mut laid = self.absolute(node, (containing, ends), place, *align);
+            let mut laid = self.absolute(node, (&containing, around.writing), place, *align);
             laid.shift([-x, -y]);
             if let Some(breaking) = &mut laid.breaking {
                 breaking.is_fresh = true;
@@ -224,8 +231,17 @@ impl Layout<'_> {
             self.placed.set(self.placed.get() + 1);
         }
         let rect = fragment.rect.translate(x, y);
+        let mut is_part = false;
+        let mut whole = None;
+        if fragment.is_box()
+            && let Some(own) = split.iter().position(|own| fragment.node == Some(own.node))
+        {
+            // Those in this one come after it. Its `::before` has the same node.
+            (whole, split) = (Some(split[own].area()), &split[own + 1..]);
+            is_part = true;
+        }
         if fragment.is_box() && fragment.style.contains_absolute() {
-            let area = padding_box(fragment).translate(x, y);
+            let area = whole.unwrap_or_else(|| padding_box(fragment).translate(x, y));
             around.contain(area, &fragment.style, fragment.style.writing == around.writing);
         }
         let mut corner = [rect.x, rect.y];
@@ -234,32 +250,15 @@ impl Layout<'_> {
             corner = [0.0; 2];
         }
         if fragment.children.summary().is_open {
-            let split = split_boxes(&fragment.children);
-            fragment.children.edit(|children| self.settle_all(children, &split, corner, around));
-        }
-    }
-
-    #[inline(never)]
-    fn settle_all(
-        &self,
-        children: &mut [Fragment],
-        split: &[(NodeId, Rect)],
-        [x, y]: [f32; 2],
-        around: Surroundings,
-    ) {
-        for child in children {
-            let mut around = around;
-            if let Some((_, area)) = split.iter().find(|(node, _)| child.node == Some(*node)) {
-                around.contain(area.translate(x, y), &child.style, true);
-                let [x, y] = [x + child.rect.x, y + child.rect.y];
-                if child.children.summary().is_open {
-                    child.children.edit(|inner| {
-                        inner.iter_mut().for_each(|inner| self.settle(inner, x, y, around));
-                    });
-                }
-                continue;
+            let mut found = Vec::new();
+            is_part = is_part || Self::is_split(fragment);
+            if !is_part {
+                Self::find_split(&fragment.children, corner, fragment.style.rtl, &mut found);
             }
-            self.settle(child, x, y, around);
+            let split = if is_part { split } else { &found };
+            fragment.children.edit(|children| {
+                children.iter_mut().for_each(|child| self.settle_in(child, corner, around, split));
+            });
         }
     }
 
@@ -269,11 +268,12 @@ impl Layout<'_> {
     fn absolute(
         &self,
         node: &BoxNode,
-        (containing, ends): (Rect, [bool; 2]),
+        (containing_block, writing): (&Containing, WritingMode),
         place: Rect,
         align: [f32; 2],
     ) -> Fragment {
         let style = &node.style;
+        let Containing { area: containing, ends, .. } = *containing_block;
         let Rect { width, height, .. } = containing;
         let Edges { top, right, bottom, left } = &style.inset;
         let (left, right) = (left.resolve(width), right.resolve(width));
@@ -287,13 +287,22 @@ impl Layout<'_> {
             (None, None) => match align[0] {
                 0.0 => place.x - containing.x,
                 1.0 => containing.x + width - place.x - place.width,
-                _ => 0.0,
+                _ => {
+                    // As far as it goes to both sides.
+                    let middle = place.x + place.width / 2.0 - containing.x;
+                    (width - 2.0 * middle.min(width - middle)).max(0.0)
+                }
             },
             _ => left.unwrap_or(0.0) + right.unwrap_or(0.0),
         };
         let given = width - taken - margin.left - margin.right - horizontal;
-        let sizing = if left.is_some() && right.is_some() { Sizing::Stretch } else { Sizing::ShrinkToFit };
-        let mut content = self.content_width(node, (width, Some(height)), given.max(0.0), sizing);
+        let [across, down] = containing_block.alignment(style, writing);
+        let sizing = match across.how.place {
+            _ if left.is_none() || right.is_none() => Sizing::ShrinkToFit,
+            Place::Auto | Place::Normal => Sizing::Stretch,
+            Place::Stretch => Sizing::Fill,
+            _ => Sizing::ShrinkToFit,
+        };
         let size = |size: &Size| match size {
             Size::Stretch => Some(height).map(|height| {
                 let ends = top.unwrap_or(0.0) + bottom.unwrap_or(0.0);
@@ -306,11 +315,19 @@ impl Layout<'_> {
             content.max(size(&style.min_height).unwrap_or(0.0))
         };
         let proportion = Proportion::new(style, node.replaced.as_ref(), &inset);
-        let mut filled = match (top, bottom, &style.height, node.replaced) {
-            (.., Size::Stretch, _) => size(&Size::Stretch).map(clamp),
-            (Some(_), Some(_), Size::Auto, None) => size(&Size::Stretch).map(clamp),
+        let is_told = down.how.place == Place::Stretch;
+        let stretches = match down.how.place {
+            Place::Auto | Place::Normal => node.replaced.is_none() && !style.display.is_table(),
+            _ => is_told,
+        };
+        let mut filled = match (top, bottom, &style.height) {
+            (.., Size::Stretch) => size(&Size::Stretch).map(clamp),
+            (Some(_), Some(_), Size::Auto) if stretches => size(&Size::Stretch).map(clamp),
             _ => None,
         };
+        let basis = (width, Some(height));
+        let inner = filled.or_else(|| self.inner_height(node, basis, false).0);
+        let mut content = self.content_width_in(node, basis, given.max(0.0), sizing, inner);
         if let Some(proportion) = proportion
             && let Some(height) = filled
         {
@@ -318,17 +335,28 @@ impl Layout<'_> {
                 let across = |size: &Size| content_size(size, Some(width), horizontal, style);
                 let least = across(&style.min_width).unwrap_or_else(|| match style.overflow_x.scrolls() {
                     true => 0.0,
-                    false => self.intrinsic(node, Intrinsic::Min),
+                    false => self.within(inner, false, || self.intrinsic(node, Intrinsic::Min)),
                 });
                 let most = across(&style.max_width).unwrap_or(f32::INFINITY);
                 content = proportion.across(height).min(most).max(least);
-            } else if style.height == Size::Auto {
+            } else if style.height == Size::Auto && !is_told {
                 // The width is known, so the ratio decides.
                 filled = None;
             }
         }
         let mut space = Space::new(width, Some(height), Sizing::ShrinkToFit, true);
         space.exact_width = Some(content + horizontal);
+        if let Some(filled) = &mut filled
+            && [&style.min_height, &style.max_height].into_iter().any(is_by_content)
+        {
+            let natural = self.measure(node, Space { ignore_height: true, ..space }).natural - vertical;
+            if is_by_content(&style.max_height) {
+                *filled = filled.min(natural);
+            }
+            if is_by_content(&style.min_height) {
+                *filled = filled.max(natural);
+            }
+        }
         space.exact_height = filled.map(|filled| filled + vertical);
         let mut fragment = self.block(node, space).fragment;
 
@@ -343,6 +371,9 @@ impl Layout<'_> {
             basis: width,
             keep_start: true,
             reverse: ends[0],
+            part: across.part(),
+            is_unsafe: across.how.safe == Some(false),
+            scrolls: containing_block.scrolls[0],
         };
         let y = Line {
             start: top,
@@ -355,9 +386,42 @@ impl Layout<'_> {
             basis: width,
             keep_start: false,
             reverse: ends[1],
+            part: down.part(),
+            is_unsafe: down.how.safe == Some(false),
+            scrolls: containing_block.scrolls[1],
         };
         (fragment.rect.x, fragment.rect.y) = (x.position(), y.position());
         fragment
+    }
+}
+
+/// How an absolutely positioned box is aligned in one axis.
+struct Aligned {
+    how: Alignment,
+    ends: Ends,
+}
+
+impl Aligned {
+    fn part(&self) -> Option<f32> {
+        part(self.how, self.ends)
+    }
+}
+
+impl Containing {
+    /// How a box in here is aligned, from left to right and from top to bottom
+    /// for those who see it in `writing`.
+    fn alignment(&self, style: &ComputedStyle, writing: WritingMode) -> [Aligned; 2] {
+        let mut how = [style.flex.justify_self, style.flex.align_self];
+        if self.writing.is_vertical() != writing.is_vertical() {
+            how.reverse();
+        }
+        let item = own_ends(style, writing);
+        let left = turn_ends([false; 2], self.writing, writing);
+        let aligned = |axis: usize| Aligned {
+            how: how[axis],
+            ends: Ends { around: self.ends[axis], item: item[axis], left: left[axis] },
+        };
+        [aligned(0), aligned(1)]
     }
 }
 
@@ -377,6 +441,12 @@ struct Line<'a> {
     keep_start: bool,
     /// Whether the start gives way if there is too much of everything.
     reverse: bool,
+    /// How much of the free room goes before the box, if its style says so.
+    part: Option<f32>,
+    /// Whether it does so even if the box ends up outside.
+    is_unsafe: bool,
+    /// Whether the containing block scrolls to what is after its end.
+    scrolls: bool,
 }
 
 impl Line<'_> {
@@ -386,6 +456,25 @@ impl Line<'_> {
         let [origin, length] = self.containing;
         let (first, last) = (before.unwrap_or(0.0), after.unwrap_or(0.0));
         match (self.start, self.end) {
+            (Some(start), Some(end)) if self.part.is_some() && before.is_some() && after.is_some() => {
+                let outer = self.size + first + last;
+                let spare = length - start - end - outer;
+                let mut at = start + spare * self.part.unwrap_or(0.0);
+                if spare < 0.0 && !self.is_unsafe {
+                    // <https://drafts.csswg.org/css-align/#auto-safety-position>
+                    let mut least = start.min(0.0);
+                    let mut most = length.max(length - end);
+                    if self.scrolls {
+                        *(if self.reverse { &mut least } else { &mut most }) =
+                            if self.reverse { f32::NEG_INFINITY } else { f32::INFINITY };
+                    }
+                    at = match self.reverse {
+                        true => at.max(least).min(most - outer),
+                        false => at.min(most - outer).max(least),
+                    };
+                }
+                origin + at + first
+            }
             (Some(start), Some(end)) => {
                 let spare = length - start - end - self.size - first - last;
                 let before = match (before, after) {
@@ -423,23 +512,75 @@ fn padding_box(fragment: &Fragment) -> Rect {
     }
 }
 
-/// Inline boxes that contain absolutely positioned ones and take up several
-/// lines, each with the area from its start to its end.
-fn split_boxes(lines: &[Fragment]) -> Vec<(NodeId, Rect)> {
-    let mut found: Vec<(NodeId, Rect)> = Vec::new();
-    for fragment in lines {
-        let inline = matches!(fragment.content, FragmentContent::Box) && fragment.ends != [true; 2];
-        let Some(node) = fragment.node.filter(|_| inline && fragment.style.contains_absolute()) else {
-            continue;
-        };
-        let area = padding_box(fragment);
-        match found.iter_mut().find(|(other, _)| *other == node) {
-            Some((_, whole)) => {
-                whole.width = (area.x + area.width - whole.x).max(0.0);
-                whole.height = (area.y + area.height - whole.y).max(0.0);
-            }
-            None => found.push((node, area)),
+/// An inline box in several pieces that contains absolutely positioned ones.
+struct Split {
+    node: NodeId,
+    /// Whether the lines start on the right. The direction of the box itself
+    /// doesn't matter: <https://github.com/w3c/csswg-drafts/issues/8284>
+    rtl: bool,
+    /// Its parts of the first and the last line that it is on.
+    first: Rect,
+    last: Rect,
+}
+
+impl Split {
+    /// From where it starts to where it ends:
+    /// <https://drafts.csswg.org/css-position/#def-cb>
+    fn area(&self) -> Rect {
+        let (from, to) = if self.rtl { (self.last, self.first) } else { (self.first, self.last) };
+        Rect {
+            x: from.x,
+            y: self.first.y,
+            width: (to.x + to.width - from.x).max(0.0),
+            height: (self.last.y + self.last.height - self.first.y).max(0.0),
         }
     }
-    found
+}
+
+impl Layout<'_> {
+    /// Whether an inline box around this one can go on after it: this is an
+    /// inline box too, a block that splits one, or an anonymous block with a part
+    /// of what is in the one around.
+    fn is_split(fragment: &Fragment) -> bool {
+        fragment.is_box()
+            && match fragment.style.display {
+                Display::Inline => true,
+                Display::Block => fragment.node.is_none() || fragment.ends == [false; 2],
+                _ => false,
+            }
+    }
+
+    /// Finds the inline boxes in a block that `Split` is about.
+    fn find_split(fragments: &[Fragment], [x, y]: [f32; 2], rtl: bool, found: &mut Vec<Split>) {
+        for fragment in fragments.iter().filter(|fragment| Self::is_split(fragment)) {
+            let style = &fragment.style;
+            if let Some(node) = fragment.node
+                && style.display == Display::Inline
+                && fragment.ends != [true; 2]
+                && style.contains_absolute()
+            {
+                let area = padding_box(fragment).translate(x, y);
+                // Text in both directions can cut it on one line.
+                let join = |other: &mut Rect| {
+                    let is_same = other.y == area.y;
+                    if is_same {
+                        let end = (other.x + other.width).max(area.x + area.width);
+                        other.x = other.x.min(area.x);
+                        other.width = end - other.x;
+                    }
+                    is_same
+                };
+                match found.iter_mut().find(|other| other.node == node) {
+                    Some(split) => {
+                        join(&mut split.first);
+                        if !join(&mut split.last) {
+                            split.last = area;
+                        }
+                    }
+                    None => found.push(Split { node, rtl, first: area, last: area }),
+                }
+            }
+            Self::find_split(&fragment.children, [x + fragment.rect.x, y + fragment.rect.y], rtl, found);
+        }
+    }
 }
