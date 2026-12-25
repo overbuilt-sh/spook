@@ -632,7 +632,8 @@ impl Player {
     }
 
     /// Adds bytes of a part. Returns `false` if nobody needs them, or if there
-    /// are too many: more than the limit never waits here, however fast they come.
+    /// are too many: only what comes at once can wait here above the limit, however
+    /// fast they come.
     pub fn append_part(&self, run: u64, bytes: Vec<u8>) -> bool {
         self.shared.change(|state| {
             let kept = state.kept();
@@ -644,7 +645,9 @@ impl Player {
                 Input::Bytes(_, bytes, _) => bytes.len(),
                 _ => 0,
             });
-            if kept + waiting.sum::<usize>() + bytes.len() > parts.most + parts.most / 8 {
+            let waiting: usize = waiting.sum();
+            // The first bytes always fit. It would ask for them again otherwise.
+            if waiting > 0 && kept + waiting + bytes.len() > parts.most + parts.most / 8 {
                 parts.is_cut = true;
                 return false;
             }
@@ -2276,6 +2279,18 @@ mod tests {
                 assert!(piece > film.len() || asked.len() > film.len() / piece, "{asked:?}");
             }
         }
+    }
+
+    #[test]
+    fn first_bytes_of_parts_always_fit() {
+        let (tell, news) = channel();
+        let player = Player::new(true, Arc::new(move |new| _ = tell.send(new))).unwrap();
+        player.set_watched(true);
+        player.set_parts(VP9.len() as u64);
+        player.set_limit(10);
+        assert!(player.append_part(0, VP9.to_vec()));
+        player.end_part(0);
+        wait_for(&news, &News::Picture);
     }
 
     #[test]
