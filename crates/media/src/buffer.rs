@@ -165,11 +165,15 @@ impl Buffer {
         self.came_until().is_some_and(|until| until.saturating_add(ROUNDING) >= end)
     }
 
-    /// Throws away what is not needed to go on from some time.
+    /// Throws away what is not needed to go on from some time. What came last stays
+    /// up to its key, as what comes next may need it.
     pub fn forget_before(&mut self, time: Nanos) {
-        let Some(key) = self.key_before(time).map(|key| key.order) else {
-            return self.remove(Nanos::MIN, time);
+        let came = self.group.as_ref().filter(|group| group.end <= time).map(|group| group.order);
+        let key = match came {
+            Some(last) => self.frames.range(..=last).rev().find(|(_, frame)| frame.is_key).map(|(at, _)| *at),
+            None => self.key_before(time).map(|key| key.order),
         };
+        let Some(key) = key else { return self.remove(Nanos::MIN, time) };
         let gone: Vec<Nanos> = self.frames.range(..key).map(|(order, _)| *order).collect();
         self.is_unsettled |= !gone.is_empty();
         gone.into_iter().for_each(|order| self.take(order));
@@ -177,17 +181,16 @@ impl Buffer {
     }
 
     /// Throws away what comes last, until about so many bytes are left. A
-    /// second after `time` stays. Returns whether there was anything to throw
-    /// away.
-    pub fn cut(&mut self, bytes: usize, time: Nanos) -> bool {
+    /// second after `time` stays.
+    pub fn cut(&mut self, bytes: usize, time: Nanos) {
         let mut sum = 0;
         let from = self.frames.values().find(|frame| {
             sum += frame.data.len() + OVERHEAD;
             sum > bytes && frame.is_key && frame.time > time.saturating_add(SECOND)
         });
-        let Some(from) = from.map(|frame| frame.time) else { return false };
-        self.remove(from, Nanos::MAX);
-        true
+        if let Some(from) = from.map(|frame| frame.time) {
+            self.remove(from, Nanos::MAX);
+        }
     }
 
     fn take(&mut self, order: Nanos) {
@@ -392,6 +395,22 @@ mod tests {
     }
 
     /// Some films have their frames decoded long before they are shown.
+    #[test]
+    fn what_comes_next_can_follow_what_was_played() {
+        let mut buffer = Buffer::default();
+        buffer.add_part(frame(0, true, 0));
+        for part in 1..20 {
+            buffer.add_part(frame(part * 40, part == 10, 0));
+        }
+        buffer.settle();
+        // It played all that is there, and waits for more.
+        buffer.forget_before(800 * MS);
+        assert_eq!(buffer.ranges(), [[400 * MS, 800 * MS]]);
+        buffer.add_part(frame(800, false, 0));
+        buffer.settle();
+        assert_eq!(buffer.ranges(), [[400 * MS, 840 * MS]]);
+    }
+
     #[test]
     fn nobody_skips_to_what_is_still_to_come() {
         let mut buffer = Buffer::default();
