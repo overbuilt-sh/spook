@@ -13,6 +13,7 @@ mod mathml;
 mod mix;
 mod pages;
 mod presentation;
+mod registry;
 mod rollback;
 mod styles;
 mod zoom;

@@ -3,6 +3,9 @@
 use super::background::LayerPart;
 use super::{Longhand, longhands};
 use crate::hash::FastMap;
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 pub const LONGHANDS: &[&str] = &[
     "-webkit-font-smoothing",
@@ -314,8 +317,69 @@ thread_local! {
     };
 }
 
+/// Stands for the name of a custom property. This way a [`Longhand`] has two
+/// bytes, as styles are made by comparing lots of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CustomId(Bank, u8);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Bank {
+    A,
+    B,
+    C,
+    D,
+    E,
+    F,
+    G,
+    H,
+}
+
+const BANKS: [Bank; 8] = [Bank::A, Bank::B, Bank::C, Bank::D, Bank::E, Bank::F, Bank::G, Bank::H];
+const BANK: usize = 256;
+
+/// Names by their numbers, and the other way around.
+type CustomNames = (Vec<Rc<str>>, FastMap<Rc<str>, CustomId>);
+
+thread_local! {
+    /// Only those that something animates are here, so that there are few.
+    static CUSTOM: RefCell<CustomNames> = RefCell::default();
+}
+
+impl CustomId {
+    /// `None` once there are 2048 of them.
+    fn new(name: &str) -> Option<Self> {
+        CUSTOM.with_borrow_mut(|(names, numbers)| {
+            if let Some(id) = numbers.get(name) {
+                return Some(*id);
+            }
+            let id = Self(*BANKS.get(names.len() / BANK)?, (names.len() % BANK) as u8);
+            let name: Rc<str> = name.into();
+            names.push(name.clone());
+            numbers.insert(name, id);
+            Some(id)
+        })
+    }
+
+    pub fn name(self) -> Option<Rc<str>> {
+        CUSTOM.with_borrow(|(names, _)| names.get(self.0 as usize * BANK + usize::from(self.1)).cloned())
+    }
+}
+
 impl Longhand {
-    /// The name of the property, if it has one.
+    /// One custom property. `None` if pages animated too many others already.
+    pub fn custom(name: &str) -> Option<Self> {
+        CustomId::new(name).map(Self::Named)
+    }
+
+    /// The name of the property, which can be a custom one.
+    pub fn full_name(self) -> Option<Cow<'static, str>> {
+        match self {
+            Self::Named(id) => id.name().map(|name| name.to_string().into()),
+            property => property.name().map(Cow::Borrowed),
+        }
+    }
+
+    /// The name of the property, if it has one that is always the same.
     pub fn name(self) -> Option<&'static str> {
         KNOWN.with(|(_, names)| names.get(&self).copied())
     }
@@ -329,6 +393,18 @@ impl Longhand {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_names_have_numbers() {
+        assert_eq!(size_of::<Longhand>(), 2);
+        let name = |n: usize| format!("--{n}");
+        let all: Vec<_> = (0..2049).map(|n| Longhand::custom(&name(n))).collect();
+        for (n, property) in all.iter().enumerate().take(2048) {
+            assert_eq!(property.and_then(Longhand::full_name).as_deref(), Some(&*name(n)));
+            assert_eq!(*property, Longhand::custom(&name(n)));
+        }
+        assert_eq!(all[2048], None);
+    }
 
     #[test]
     fn names_belong_to_one_property() {

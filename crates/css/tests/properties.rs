@@ -1,0 +1,173 @@
+//! Registered custom properties:
+//! <https://drafts.css-houdini.org/css-properties-values-api/>
+
+use spook_css::mix::How;
+use spook_css::*;
+use spook_dom::{Document, NodeId};
+
+const VIEWPORT: Viewport = Viewport::screen(800.0, 600.0);
+
+fn find(document: &Document, id: &str) -> NodeId {
+    let mut all = document.descendants(document.root());
+    all.find(|node| document.element(*node).is_some_and(|e| e.attr("id") == Some(id))).unwrap()
+}
+
+/// Styles with these rules, with fonts half as wide as they are high.
+fn styles(css: &str, html: &str) -> (Document, StyleMap) {
+    let document = spook_html::parse(html);
+    let engine = StyleEngine::new([parse_stylesheet(css).into()]);
+    let styles = engine.style(&document, (document.root(), None), VIEWPORT, &|font, _| font.size / 2.0);
+    (document, styles)
+}
+
+/// The values of properties of `#t`, which is in `#p`.
+fn texts(css: &str, names: &str) -> String {
+    let (document, styles) = styles(css, "<div id=p><div id=t></div></div>");
+    let style = &styles[&find(&document, "t")];
+    let text = |name| style.value_text(name).unwrap_or_else(|| "-".to_owned());
+    names.split(' ').map(text).collect::<Vec<_>>().join(" | ")
+}
+
+fn property(name: &str, syntax: &str, rest: &str) -> String {
+    format!("@property {name} {{ syntax: '{syntax}'; {rest} }}")
+}
+
+#[test]
+fn values_are_computed() {
+    for (syntax, value, computed) in [
+        ("<length>", "2em", "20px"),
+        ("<length>", "calc(10vw + 1in)", "176px"),
+        ("<length>", "2rem", "32px"),
+        ("<length>", "3lh", "60px"),
+        ("<length>", "red", "7px"),
+        ("<length>", "var(--none)", "7px"),
+        ("<length>", "var(--none, 1em)", "10px"),
+        ("<length>", "", "7px"),
+        ("<length-percentage>", "calc(1em + 10%)", "calc(10% + 10px)"),
+        ("<length>+", "1em   2em", "10px 20px"),
+        ("<length>#", "1em,2em", "10px, 20px"),
+        ("<color>", "#f00", "rgb(255, 0, 0)"),
+        ("<color>", "currentcolor", "rgb(0, 0, 255)"),
+        ("<angle>", "0.5turn", "180deg"),
+        ("<time>", "250ms", "0.25s"),
+        ("<integer>", "calc(1.6)", "2"),
+        ("auto | <length>", "auto", "auto"),
+        ("<transform-function>", "translateX(1em)", "translateX(10px)"),
+        ("*", "calc(1em)  x", "calc(1em) x"),
+    ] {
+        let initial = match syntax {
+            "<length>" => "initial-value: 7px",
+            _ => "",
+        };
+        let css = format!(
+            "{} #t {{ font: 10px/20px x; color: blue; --a: {value} }}",
+            property("--a", syntax, initial)
+        );
+        assert_eq!(texts(&css, "--a"), computed, "{syntax} {value}");
+    }
+}
+
+#[test]
+fn initial_values_and_inheritance() {
+    let own = property("--a", "<length>", "inherits: false; initial-value: 7px")
+        + &property("--b", "<length>", "inherits: true; initial-value: 8px")
+        + "#p { --a: 1px; --b: 2px }";
+    for (css, values) in [
+        ("#t { width: var(--a) }", "7px | 2px | 7px"),
+        ("#t { --a: inherit; width: var(--a) }", "1px | 2px | 1px"),
+        ("#t { --b: initial; width: var(--b, 9px) }", "7px | 8px | 8px"),
+        ("#t { --a: 3px; --b: unset; width: calc(var(--a) + var(--b)) }", "3px | 2px | 5px"),
+        ("#t { --a: 3px; --b: wrong; width: var(--b) }", "3px | 2px | 2px"),
+        ("#t { --b: var(--c, initial); width: var(--b) }", "7px | 8px | 8px"),
+        ("#t { width: 1px } @supports (--a: wrong) { #t { width: 4px } }", "7px | 2px | 4px"),
+    ] {
+        assert_eq!(texts(&format!("{own} {css}"), "--a --b width"), values, "{css}");
+    }
+    // What children get is the computed value, not what was written.
+    let em = property("--a", "<length>", "");
+    assert_eq!(
+        texts(&format!("{em} #p {{ font-size: 9px; --a: 2em }} #t {{ font-size: 1px }}"), "--a"),
+        "18px"
+    );
+}
+
+#[test]
+fn rules_that_are_not_valid_do_nothing() {
+    for (rule, value) in [
+        ("@property --a { syntax: '<length>'; inherits: false; initial-value: 7px }", "7px"),
+        ("@property --a { syntax: '<length>'; initial-value: 7em }", "-"),
+        ("@property --a { syntax: '<length>'; initial-value: red }", "-"),
+        ("@property a { syntax: '<length>'; initial-value: 7px }", "-"),
+        ("@property --a { syntax: <length>; initial-value: red }", "red"),
+        ("@property --a { syntax: '<what>'; initial-value: red }", "red"),
+        ("@property --a { initial-value: 1px } @property --a { initial-value: 2px }", "2px"),
+        (
+            "@layer x, y; @layer y { @property --a { initial-value: 1px } } @layer x { @property --a { initial-value: 2px } }",
+            "1px",
+        ),
+        ("@media print { @property --a { initial-value: 2px } }", "-"),
+        ("p { @property --a { initial-value: 2px } }", "-"),
+    ] {
+        assert_eq!(texts(rule, "--a"), value, "{rule}");
+    }
+}
+
+#[test]
+fn cycles_through_units() {
+    let own = property("--a", "<length>", "initial-value: 0px")
+        + &property("--b", "<length>", "initial-value: 3px");
+    for (css, values) in [
+        ("#t { --a: 2em; font-size: var(--a) }", "0px | 16px"),
+        ("#t { --a: 2lh; line-height: var(--a) }", "0px | 16px"),
+        ("#t { --a: 2em; font-size: 10px }", "20px | 10px"),
+        ("#t { --a: 2em; --b: 11px; font-size: var(--b) }", "22px | 11px"),
+        ("#t { --a: var(--b); --b: 1em; font-size: var(--a, 5px) }", "0px | 16px"),
+        ("#t { --a: 2em; --c: var(--a); font-size: var(--c) }", "0px | 16px"),
+    ] {
+        assert_eq!(texts(&format!("{own} {css}"), "--a font-size"), values, "{css}");
+    }
+    // Without a syntax they are just text.
+    assert_eq!(texts("#p { font-size: 10px } #t { --a: 2em; font-size: var(--a) }", "font-size"), "20px");
+}
+
+#[test]
+fn containers_compare_computed_values() {
+    let own = property("--a", "<length>", "initial-value: 0px");
+    for (query, matches) in [
+        ("--a: 20px", true),
+        ("--a: calc(10px * 2)", true),
+        ("--a: 2em", true),
+        ("--a: 1em", false),
+        ("--a", true),
+        ("--a: initial", false),
+    ] {
+        let css = format!(
+            "{own} #p {{ font-size: 10px; --a: 2em }} @container style({query}) {{ #t {{ width: 1px }} }}"
+        );
+        assert_eq!(texts(&css, "width") == "1px", matches, "{query}");
+    }
+}
+
+#[test]
+fn values_are_mixed() {
+    let css = property("--a", "<length>", "initial-value: 0px")
+        + &property("--c", "<color>", "initial-value: black; inherits: false")
+        + "#p { --a: 10px; --b: x; --c: red } #t { --a: 20px; --b: y; --c: blue }";
+    let (document, styles) = styles(&css, "<div id=p></div><div id=t></div>");
+    let [from, to] = ["p", "t"].map(|id| styles[&find(&document, id)].clone());
+    for (name, mixed, text) in [
+        ("--a", Mixed::Smooth, "15px"),
+        ("--b", Mixed::Discrete, "y"),
+        ("--c", Mixed::Smooth, "rgb(128, 0, 128)"),
+        ("--none", Mixed::Same, "-"),
+    ] {
+        let mut style = (*from).clone();
+        let property = Longhand::custom(name).unwrap();
+        assert_eq!(property.full_name().as_deref(), Some(name));
+        assert_eq!(style.mix(property, &from, &to, How::Between(0.5)), mixed, "{name}");
+        assert_eq!(style.value_text(name).unwrap_or_else(|| "-".to_owned()), text, "{name}");
+    }
+    let changes = |any| from.custom_changes(&to, any).iter().map(|name| name.to_string()).collect::<Vec<_>>();
+    assert_eq!(changes(false), ["--a", "--c"]);
+    assert_eq!(changes(true), ["--a", "--b", "--c"]);
+}

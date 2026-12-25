@@ -2,14 +2,20 @@
 //! and <https://drafts.csswg.org/cssom/#utility-apis>
 
 use crate::webidl::{Cx, world_of};
-use spook_js::{Flags, JsResult, Vm};
+use spook_css::registered::{Registration, Syntax, is_custom_name};
+use spook_js::{Flags, JsResult, Value, Vm};
 
 pub fn install(vm: &mut Vm) {
     let object = vm.new_object();
     let tag = vm.new_string("CSS");
     let key = vm.symbol_to_string_tag();
     vm.define_value(object, key, tag, Flags::CONFIGURABLE);
-    for (name, method) in [("escape", escape as fn(&mut Cx) -> JsResult), ("supports", supports)] {
+    let methods = [
+        ("escape", escape as fn(&mut Cx) -> JsResult),
+        ("supports", supports),
+        ("registerProperty", register),
+    ];
+    for (name, method) in methods {
         let function = vm.new_function_from(name, 1, move |vm, call| {
             let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
             if call.is_empty() {
@@ -34,6 +40,44 @@ fn supports(cx: &mut Cx) -> JsResult {
     let value = cx.string(1)?;
     let name = if first.starts_with("--") { first } else { first.to_ascii_lowercase() };
     Ok(spook_css::value_text(&name, &value).is_some().into())
+}
+
+/// <https://drafts.css-houdini.org/css-properties-values-api/#the-registerproperty-function>
+fn register(cx: &mut Cx) -> JsResult {
+    let Some(definition) = cx.arg(0).as_object() else {
+        return cx.vm.throw_type("The definition is not an object");
+    };
+    let definition = Some(definition);
+    // In the order of their names.
+    let inherits = match cx.member(definition, "inherits")? {
+        Some(value) => cx.vm.to_boolean(value),
+        None => true,
+    };
+    let initial = cx.member_string(definition, "initialValue")?;
+    let Some(name) = cx.member_string(definition, "name")? else {
+        return cx.vm.throw_type("The definition has no name");
+    };
+    let syntax = cx.member_string(definition, "syntax")?;
+    if !is_custom_name(&name) {
+        return cx.throw("SyntaxError", "The name does not start with two dashes");
+    }
+    let Some(syntax) = Syntax::parse(syntax.as_deref().unwrap_or("*")) else {
+        return cx.throw("SyntaxError", "The syntax is not valid");
+    };
+    let document = cx.window().document.get();
+    let base = cx.world.base_url(document);
+    let absolute = |address: &str| base.join(address).ok().map(String::from);
+    let Some(own) = Registration::parse(&name, syntax, inherits, initial.as_deref(), &absolute) else {
+        return cx.throw(
+            "SyntaxError",
+            "The initial value does not fit the syntax, or is not the same everywhere",
+        );
+    };
+    if cx.view().register_property(own) {
+        Ok(Value::Undefined)
+    } else {
+        cx.throw("InvalidModificationError", "The property is registered already")
+    }
 }
 
 fn escape(cx: &mut Cx) -> JsResult {

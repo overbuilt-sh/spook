@@ -68,6 +68,13 @@ fn addresses_never_come_from_attributes() {
     check(&mut page, "look('a', 'background-image', 'list-style-image')", "none none");
     check(&mut page, "'' + look('b', 'background-image').includes('y.png')", "true");
     check(&mut page, "'' + [...getComputedStyle(a)].some((name) => name.includes('('))", "false");
+    // Nor does a number tell which address to load.
+    let mut page = self::page(
+        "<style>p { --n: attr(data-n type(<number>)); --m: var(--n);
+        background-image: if(style(--m: 7): url(x.png); else: none) }
+        </style><p id=a data-n=7></p>",
+    );
+    assert_eq!(page.evaluate("getComputedStyle(a).backgroundImage").as_deref(), Ok("none"));
 }
 
 #[test]

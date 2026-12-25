@@ -48,6 +48,7 @@ use spook_bindings::{
 };
 use spook_css::font::FontFace;
 use spook_css::link;
+use spook_css::registered::Registration;
 use spook_css::scroll::Overscroll;
 use spook_css::svg::SvgProperty;
 use spook_css::{
@@ -770,6 +771,12 @@ impl View {
     }
 
     // Style and layout.
+
+    /// Whether the page says what a custom property may be. Not knowing it
+    /// counts as that.
+    pub(crate) fn is_registered(&self, name: &str) -> bool {
+        self.sheets.try_borrow().map_or(true, |sheets| sheets.is_registered(name))
+    }
 
     fn update_sheets(&self) {
         let document = self.document.borrow();
@@ -2973,6 +2980,10 @@ impl Embedder for View {
 
     fn adopt_sheets(&self, root: NodeId, sheets: Vec<Rc<ScriptSheet>>) {
         self.sheets.borrow_mut().adopt(root, sheets);
+    }
+
+    fn register_property(&self, registration: Registration) -> bool {
+        self.sheets.borrow_mut().register(registration)
     }
 
     fn viewport(&self) -> [f64; 2] {

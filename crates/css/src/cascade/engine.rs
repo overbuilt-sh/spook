@@ -3,7 +3,7 @@ mod view_transition;
 pub use view_transition::ViewGroup;
 
 use self::blocks::{Block, Forms, News, Shadow};
-use super::custom::Substitutions;
+use super::custom::{CustomProperties, Substitutions};
 use super::hints::hints;
 use super::{ComputedStyle, FontUnits, StyleInput, StyleMap, Styles};
 
@@ -12,6 +12,7 @@ use super::computed::Parts;
 use super::containers::{Containers, Lookup};
 use super::effects::{Effect, Effects, Keyframe, Overlay};
 use super::functions::Facts as OwnFacts;
+use super::registry::Registry;
 use super::rollback::{self, Cascaded};
 use crate::hash::{FastMap, FastSet};
 use crate::selectors::dependencies::Dependencies;
@@ -23,9 +24,10 @@ use crate::selectors::{
 };
 use crate::syntax::{
     ContainerQueries, CounterStyleRule, FontFaceRule, FontPaletteRule, KeyframesRule, MediaQueryList,
-    PageRule, Stylesheet, parse_declarations, parse_stylesheet,
+    PageRule, PropertyRule, Stylesheet, parse_declarations, parse_stylesheet,
 };
 use crate::values::font::{FontFace, FontPalette};
+use crate::values::registered::Registration;
 use crate::values::{Color, Declaration, Language, Longhand};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use std::cell::{Cell, RefCell};
@@ -191,6 +193,12 @@ pub struct StyleEngine {
     counter_styles: Vec<CounterStyleRule>,
     font_faces: Vec<FontFaceRule>,
     font_palettes: Vec<FontPaletteRule>,
+    /// What style sheets say about custom properties, the strongest last.
+    properties: Vec<PropertyRule>,
+    /// What scripts said about others, which is stronger.
+    registrations: Vec<Rc<Registration>>,
+    /// What is around the root element in a window of some size.
+    outermost: RefCell<Option<(Viewport, Rc<ComputedStyle>)>>,
     /// Each with how strong its layer is.
     pub(super) pages: Vec<(u32, PageRule)>,
     /// With the shadow root whose style sheet has them, if any.
@@ -347,6 +355,9 @@ impl StyleEngine {
             counter_styles: Vec::new(),
             font_faces: Vec::new(),
             font_palettes: Vec::new(),
+            properties: Vec::new(),
+            registrations: Vec::new(),
+            outermost: RefCell::default(),
             pages: Vec::new(),
             keyframes: Vec::new(),
             dead: 0,
@@ -403,6 +414,53 @@ impl StyleEngine {
     pub(super) fn selects(&self, matches: &Matches) -> bool {
         let part = |rule: &Match| self.rules[rule.0 as usize].selector.subject.pseudo_element;
         matches.parts.iter().any(|rule| part(rule) == Some(PseudoElement::Selection))
+    }
+
+    /// Sets what scripts registered. The next style is the first to have it.
+    pub fn register(&mut self, all: &[Rc<Registration>]) {
+        if self.registrations != all {
+            self.registrations = all.to_vec();
+            self.news.has_properties = true;
+            self.outermost.take();
+        }
+    }
+
+    /// Whether a custom property may be registered in some window.
+    pub fn is_registered(&self, name: &str) -> bool {
+        self.registrations
+            .iter()
+            .chain(self.properties.iter().map(|rule| &rule.registration))
+            .any(|own| *own.name == *name)
+    }
+
+    /// The style that root elements inherit from. It has the initial values of
+    /// registered properties.
+    pub(super) fn outermost(&self, viewport: Viewport) -> Rc<ComputedStyle> {
+        if self.properties.is_empty() && self.registrations.is_empty() {
+            return Rc::default();
+        }
+        let mut known = self.outermost.borrow_mut();
+        if let Some((_, style)) = known.as_ref().filter(|(other, _)| *other == viewport) {
+            return style.clone();
+        }
+        let applies = |rule: &&PropertyRule| rule.media.iter().all(|media| media.matches(viewport));
+        let rules = self.properties.iter().filter(applies).map(|rule| &rule.registration);
+        let registry = Registry::new(rules.chain(&self.registrations).cloned(), viewport);
+        // Most windows make no difference.
+        let same = known.take().filter(|(_, style)| match style.custom.registry() {
+            Some(old) => **old == registry,
+            None => registry.is_empty(),
+        });
+        let make = || {
+            let mut style = ComputedStyle::default();
+            if !registry.is_empty() {
+                style.custom = CustomProperties::initial(registry.into());
+            }
+            style.into()
+        };
+        let style = same.map_or_else(make, |(_, style)| style);
+        *known = Some((viewport, style.clone()));
+        style
     }
 
     /// The counter styles that apply in a window of this size.

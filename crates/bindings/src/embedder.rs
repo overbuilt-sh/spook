@@ -680,6 +680,12 @@ pub trait Embedder {
     /// Applies style sheets to a tree after those of its elements.
     fn adopt_sheets(&self, _root: NodeId, _sheets: Vec<std::rc::Rc<crate::ScriptSheet>>) {}
 
+    /// Registers a custom property. Returns whether no script had done so
+    /// already.
+    fn register_property(&self, _registration: spook_css::registered::Registration) -> bool {
+        true
+    }
+
     // Animations.
 
     /// Brings styles up to date, along with the animations that they ask for.

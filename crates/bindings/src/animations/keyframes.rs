@@ -254,6 +254,7 @@ pub fn frames(given: &[Given]) -> Rc<[Keyframe]> {
 /// The name of the attribute for a property.
 fn attribute(name: &str) -> String {
     match name {
+        _ if name.starts_with("--") => return name.to_owned(),
         "float" => return "cssFloat".to_owned(),
         "offset" => return "cssOffset".to_owned(),
         _ => {}
@@ -284,7 +285,7 @@ pub fn of_style(view: &dyn Embedder, animation: &Animation, is_whole: bool) -> V
     let (frames, usual) = match &animation.content {
         Content::None => return Vec::new(),
         Content::Transition { property, from, to } => {
-            let Some(name) = property.name() else { return Vec::new() };
+            let Some(name) = &property.full_name() else { return Vec::new() };
             let end = |offset, style: &ComputedStyle| {
                 let value = style.value_text(name).unwrap_or_default();
                 given(offset, &Easing::Linear, vec![(attribute(name), value)])

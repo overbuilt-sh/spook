@@ -5,6 +5,7 @@ use crate::network::{Network, Signal};
 use crate::parsed::ParsedSheets;
 use spook_bindings::ScriptSheet;
 use spook_css::font::FontFace;
+use spook_css::registered::Registration;
 use spook_css::{Owned, StyleEngine, Stylesheet, Viewport, imports, media_matches, parse_stylesheet};
 use spook_dom::{Document, Namespace, NodeData, NodeId};
 use spook_encoding::Encoding;
@@ -315,6 +316,8 @@ pub struct Sheets {
     sheets: Vec<Sheet>,
     /// Those that scripts gave to a document or a shadow root.
     adopted: Vec<(NodeId, Vec<Rc<ScriptSheet>>)>,
+    /// The custom properties that scripts registered.
+    registrations: Vec<Rc<Registration>>,
     loading: Loading,
     signal: Arc<Signal>,
     parsed: Rc<ParsedSheets>,
@@ -347,6 +350,7 @@ impl Sheets {
         Self {
             sheets,
             adopted: Vec::new(),
+            registrations: Vec::new(),
             loading: Loading { network, encoding, is_lax: false, blocks_for: None, budget: budget() },
             signal,
             parsed,
@@ -518,6 +522,21 @@ impl Sheets {
         }
     }
 
+    /// Registers a custom property for a script, unless one did that already.
+    pub fn register(&mut self, registration: Registration) -> bool {
+        if self.registrations.iter().any(|known| known.name == registration.name) {
+            return false;
+        }
+        self.registrations.push(registration.into());
+        self.changed();
+        true
+    }
+
+    /// Whether a page says what a custom property may be.
+    pub fn is_registered(&self, name: &str) -> bool {
+        self.engine.as_ref().is_some_and(|engine| engine.is_registered(name))
+    }
+
     pub fn adopt(&mut self, root: NodeId, sheets: Vec<Rc<ScriptSheet>>) {
         match self.adopted.iter_mut().find(|(known, _)| *known == root) {
             Some((_, old)) => {
@@ -578,9 +597,12 @@ impl Sheets {
             && let Some(engine) = Rc::get_mut(own).filter(|engine| !engine.is_worn())
         {
             engine.update(page, shadows);
+            engine.register(&self.registrations);
             return own.clone();
         }
-        let engine = Rc::new(StyleEngine::with_shadows(page, shadows));
+        let mut engine = StyleEngine::with_shadows(page, shadows);
+        engine.register(&self.registrations);
+        let engine = Rc::new(engine);
         self.engine = Some(engine.clone());
         engine
     }

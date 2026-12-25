@@ -55,6 +55,8 @@ pub struct News {
     /// Whether selectors ask for names that they did not ask for.
     pub has_names: bool,
     pub has_keyframes: bool,
+    /// Whether other custom properties are registered, or in another way.
+    pub has_properties: bool,
     /// The shadow roots with other style sheets than before.
     pub trees: Vec<NodeId>,
 }
@@ -101,7 +103,9 @@ impl StyleEngine {
     pub(in crate::cascade) fn anew(&self) -> Self {
         let owned = |blocks: &[Block]| -> Vec<Owned> { blocks.iter().map(Block::owned).collect() };
         let trees = self.trees.iter().map(|(root, index)| (*root, owned(&self.shadows[*index].blocks)));
-        Self::with_shadows(owned(&self.blocks), trees)
+        let mut engine = Self::with_shadows(owned(&self.blocks), trees);
+        engine.register(&self.registrations);
+        engine
     }
 
     /// The blocks for these style sheets, and those that are left over.
@@ -197,6 +201,20 @@ impl StyleEngine {
         let mut keyframes: Vec<_> = keyframes.into_iter().map(|rule| (None, rule)).collect();
         let has_some =
             |index: usize| self.shadows[index].blocks.iter().any(|block| !block.sheet.keyframes.is_empty());
+        // These are the same for all trees. Those of the document are stronger.
+        let has_properties =
+            |index: usize| self.shadows[index].blocks.iter().any(|block| !block.sheet.properties.is_empty());
+        let mut inner: Vec<_> = self.trees.values().copied().filter(|index| has_properties(*index)).collect();
+        inner.sort_unstable();
+        inner.dedup();
+        let mut properties = Vec::new();
+        for index in inner {
+            let blocks = &self.shadows[index].blocks;
+            let ranks = layer_ranks(blocks);
+            let sheets = blocks.iter().map(|block| &*block.sheet).zip(&ranks);
+            properties.extend(layered(sheets, |sheet| &sheet.properties, |rule| rule.layer));
+        }
+        properties.extend(layered(sheets(), |sheet| &sheet.properties, |rule| rule.layer));
         let trees = self.trees.iter().filter(|(_, index)| has_some(**index));
         let mut trees: Vec<_> = trees.map(|(root, index)| (*root, *index)).collect();
         // The same order each time.
@@ -207,6 +225,12 @@ impl StyleEngine {
             let sheets = blocks.iter().map(|block| &*block.sheet).zip(&ranks);
             let own = layered(sheets, |sheet| &sheet.keyframes, |rule| rule.layer);
             keyframes.extend(own.into_iter().map(|rule| (Some(root), rule)));
+        }
+        news.has_properties = self.properties.len() != properties.len()
+            || self.properties.iter().zip(&properties).any(|(a, b)| !a.is_same(b));
+        if news.has_properties {
+            self.properties = properties;
+            self.outermost.take();
         }
         let old = std::mem::replace(&mut self.keyframes, keyframes);
         news.has_keyframes = old.len() != self.keyframes.len()

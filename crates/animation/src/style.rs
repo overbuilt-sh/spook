@@ -7,7 +7,7 @@ use crate::timing::{Phase, Timing};
 use crate::{Animations, Fault};
 use spook_css::easing::Easing;
 use spook_css::mix::How;
-use spook_css::motion::{Fill, MotionStyle, cycled};
+use spook_css::motion::{self, Fill, MotionStyle, cycled};
 use spook_css::{ComputedStyle, Display, Keyframe, Longhand, Mixed, PARTS, PseudoElement};
 use spook_dom::NodeId;
 use std::rc::Rc;
@@ -34,7 +34,11 @@ struct Course {
 
 /// How to get to the value of a property, if its style has a transition.
 fn course(style: &MotionStyle, property: Longhand) -> Option<Course> {
-    let index = style.targets.iter().rposition(|target| target.covers(property))?;
+    course_of(style, |target| target.covers(property))
+}
+
+fn course_of(style: &MotionStyle, covers: impl Fn(&motion::Target) -> bool) -> Option<Course> {
+    let index = style.targets.iter().rposition(covers)?;
     let course = Course {
         duration: cycled(&style.target_durations, index).flatten().unwrap_or(0.0).max(0.0),
         delay: cycled(&style.target_delays, index).flatten().unwrap_or(0.0),
@@ -333,19 +337,30 @@ impl Animations {
         }
         let Some(before) = before.filter(|before| has_any && before.display != Display::None) else { return };
         let covered = self.covered(target);
+        let mut start = |property: Longhand, own: Course| {
+            if !known.contains(&property)
+                && !covered.contains(&property)
+                && probe.can_go(property, before, after, &own)
+            {
+                let ends = [before.clone(), after.clone()];
+                let next = self.transition(target, property, ends, own, before.clone(), 1.0);
+                styled.transitions.push((property, next));
+            }
+        };
         Longhand::with_all(|all| {
-            for property in all {
-                if property.is_fixed() || known.contains(property) || covered.contains(property) {
-                    continue;
-                }
-                let Some(own) = course(motion, *property) else { continue };
-                if probe.can_go(*property, before, after, &own) {
-                    let ends = [before.clone(), after.clone()];
-                    let next = self.transition(target, *property, ends, own, before.clone(), 1.0);
-                    styled.transitions.push((*property, next));
+            for property in all.iter().filter(|property| !property.is_fixed()) {
+                if let Some(own) = course(motion, *property) {
+                    start(*property, own);
                 }
             }
         });
+        let is_discrete = motion.discrete.contains(&true);
+        for name in before.custom_changes(after, is_discrete) {
+            let own = course_of(motion, |target| target.covers_custom(&name));
+            if let Some((own, property)) = own.zip(Longhand::custom(&name)) {
+                start(property, own);
+            }
+        }
     }
 
     /// What other animations change, so that it does not matter what a style

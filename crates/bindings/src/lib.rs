@@ -383,6 +383,7 @@ const MAIN: &[&Interface] = &[
     &cssom::sheets::MARGIN_RULE,
     &cssom::sheets::COUNTER_STYLE_RULE,
     &cssom::sheets::FONT_PALETTE_RULE,
+    &cssom::sheets::PROPERTY_RULE,
     &cssom::sheets::KEYFRAME_RULE,
     &cssom::sheets::KEYFRAMES_RULE,
     &cssom::media::MEDIA_QUERY_LIST,

@@ -49,7 +49,7 @@ impl View {
             Some(true) => Watch::Rarely,
             _ if is_played => {
                 let now = self.motion.animations.borrow().now();
-                let jump = animation.next_jump(now);
+                let jump = animation.next_jump(now, &|name| self.is_registered(name));
                 self.motion.waits.set(self.motion.waits.get() || jump.is_some());
                 jump.map_or(Watch::Closely, Watch::Until)
             }
