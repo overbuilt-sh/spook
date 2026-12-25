@@ -2,6 +2,7 @@
 //!
 //! If a page scrolled, most of the last frame moves by whole pixels. The rest is
 //! what came into view, what does not move along with the page, and what changed.
+//! Solid parts that stay where they are, such as a header, are left there.
 
 use crate::canvas::{Bounds, aligned, base_transform, contains, intersect, is_empty, shifted, union};
 use crate::contents::{Contents, Thing, matching};
@@ -21,12 +22,20 @@ const MAX_SPLITS: usize = 16;
 /// If more of the picture than this changes, all of it is drawn.
 const MOST: f32 = 0.9;
 
+/// Smaller parts that stay are drawn again, as looking for them takes time too.
+const LEAST_STILL: f32 = 10_000.0;
+/// How many of them there can be, and in how many pieces each.
+const MAX_STILL: usize = 8;
+const MAX_PIECES: usize = 16;
+
 const NOTHING: Bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
 const EVERYTHING: Bounds = [f32::NEG_INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::INFINITY];
 
 pub struct Damage {
     /// How far the old picture moves, in pixels.
     pub by: [i32; 2],
+    /// What stays where it is meanwhile, as `[left, top, width, height]`.
+    pub still: Vec<[u32; 4]>,
     /// What to draw afterwards, as `[left, top, width, height]`.
     pub parts: Vec<[u32; 4]>,
 }
@@ -79,6 +88,7 @@ struct Placed<'a> {
     scene: &'a Scene,
     contents: &'a Contents,
     places: Vec<Place>,
+    scale: f32,
 }
 
 impl<'a> Placed<'a> {
@@ -121,7 +131,7 @@ impl<'a> Placed<'a> {
                 _ => around,
             });
         }
-        Self { scene, contents, places }
+        Self { scene, contents, places, scale }
     }
 
     fn item(&self, thing: &Thing) -> &'a DisplayItem {
@@ -130,6 +140,33 @@ impl<'a> Placed<'a> {
 
     fn place(&self, thing: &Thing) -> &Place {
         &self.places[thing.group as usize]
+    }
+
+    /// The pixels that something gives a single color, whatever is below it.
+    fn solid(&self, thing: &Thing) -> Bounds {
+        let DisplayItem::Rect { rect, radii, color } = self.item(thing) else { return NOTHING };
+        let place = self.place(thing);
+        if color.a != 255 || *radii != Radii::default() || !is_upright(place.transform) {
+            return NOTHING;
+        }
+        let mut group = &self.contents.groups[thing.group as usize];
+        while let Some(item) = group.item {
+            let is_plain = match &self.scene.list.items[item as usize] {
+                DisplayItem::PushClip { radii, .. } => *radii == Radii::default(),
+                DisplayItem::PushFixed
+                | DisplayItem::PushShift(_)
+                | DisplayItem::PushUnshift(_)
+                | DisplayItem::PushTransform(_) => true,
+                _ => false,
+            };
+            if !is_plain {
+                return NOTHING;
+            }
+            group = &self.contents.groups[group.parent as usize];
+        }
+        // Clips are given one pixel larger.
+        let [left, top, right, bottom] = grown(place.limit, -1.0);
+        intersect(aligned(place.transform, *rect), [left.ceil(), top.ceil(), right.floor(), bottom.floor()])
     }
 
     /// Everything that a change of something may have an effect on. `None` if
@@ -190,6 +227,31 @@ struct Pair {
     plain: bool,
 }
 
+/// Which things of the old and the new picture are the same.
+enum Partners {
+    /// All at the same place.
+    Same,
+    Of([Vec<Option<usize>>; 2]),
+}
+
+impl Partners {
+    fn new(matches: &[(usize, usize)], counts: [usize; 2]) -> Self {
+        let mut all = counts.map(|count| vec![None; count]);
+        for (old, new) in matches {
+            (all[0][*old], all[1][*new]) = (Some(*new), Some(*old));
+        }
+        Self::Of(all)
+    }
+
+    /// What a thing of the old (0) or the new (1) picture is in the other.
+    fn find(&self, side: usize, index: usize) -> Option<usize> {
+        match self {
+            Self::Same => Some(index),
+            Self::Of(all) => all[side][index],
+        }
+    }
+}
+
 struct Comparison<'a> {
     glyphs: &'a Glyphs,
     /// The picture, in device pixels.
@@ -202,7 +264,71 @@ struct Comparison<'a> {
     partners: [FastMap<u32, u32>; 2],
 }
 
-impl Comparison<'_> {
+impl<'a> Comparison<'a> {
+    fn new(glyphs: &'a Glyphs, whole: Bounds, [old, new]: [Placed<'a>; 2], by: [f32; 2]) -> Self {
+        Self { glyphs, whole, old, new, by, pairs: FastMap::default(), partners: Default::default() }
+    }
+
+    /// Parts that look as before at the same place, though the page moved. This
+    /// is for a comparison without a move. `solid` are things of a single color in
+    /// both pictures: such a part stays if whatever is above it does as well.
+    fn still(&mut self, solid: &[(usize, usize)], partners: &Partners) -> Option<Vec<Bounds>> {
+        let things = [&self.old.contents.things, &self.new.contents.things];
+        let mut found = Vec::new();
+        for (old, new) in solid {
+            let (one, other) = (&things[0][*old], &things[1][*new]);
+            let part = intersect(self.new.solid(other), self.whole);
+            if area(&part) >= LEAST_STILL && !is_empty(part) && self.is_same(one, other)? {
+                found.push(([*old, *new], part));
+            }
+        }
+        found.sort_by(|(_, a), (_, b)| area(b).total_cmp(&area(a)));
+        found.truncate(MAX_STILL);
+        let mut parts: Vec<([usize; 2], Vec<Bounds>)> =
+            found.into_iter().map(|(from, part)| (from, vec![part])).collect();
+        // What else is above them.
+        for side in [0, 1] {
+            let first = parts.iter().map(|(from, _)| from[side]).min()?;
+            for (index, thing) in things[side].iter().enumerate().skip(first + 1) {
+                let placed = if side == 0 { &self.old } else { &self.new };
+                let effect = outwards(placed.effect(thing)?);
+                let is_above = |(from, pieces): &([usize; 2], Vec<Bounds>)| {
+                    from[side] < index && pieces.iter().any(|piece| !is_empty(intersect(*piece, effect)))
+                };
+                if !parts.iter().any(is_above) {
+                    continue;
+                }
+                // Filters look at more than what is right below them.
+                let is_simple = placed.place(thing).carried.is_none()
+                    && !matches!(placed.item(thing), DisplayItem::Backdrop { .. });
+                let is_still = is_simple
+                    && match partners.find(side, index) {
+                        Some(other) if side == 0 => self.is_same(thing, &things[1][other])?,
+                        Some(other) => self.is_same(&things[0][other], thing)?,
+                        None => false,
+                    };
+                if !is_still {
+                    let below = parts.iter_mut().filter(|part| is_above(part));
+                    below.for_each(|(_, pieces)| cut(pieces, effect));
+                }
+            }
+        }
+        // Bars that show how far the page is are above everything.
+        let fixed = |placed: &Placed| base_transform(placed.scale, [0.0; 2]);
+        for placed in [&self.old, &self.new] {
+            for item in placed.scene.over.items.iter().filter(|item| !shrinks(item)) {
+                let bar = outwards(drawn(item, fixed(placed))?);
+                parts.iter_mut().for_each(|(_, pieces)| cut(pieces, bar));
+            }
+        }
+        let mut still: Vec<Bounds> = Vec::new();
+        for (_, mut pieces) in parts {
+            still.iter().for_each(|other| cut(&mut pieces, *other));
+            still.extend(pieces.into_iter().filter(|piece| area(piece) >= LEAST_STILL));
+        }
+        Some(still)
+    }
+
     fn pair(&mut self, groups: [u32; 2]) -> Pair {
         if let Some(pair) = self.pairs.get(&groups) {
             return *pair;
@@ -408,14 +534,12 @@ pub fn between(
         [0.0, 0.0, whole[2], by[1]],
         [0.0, whole[3] + by[1], whole[2], whole[3]],
     ];
-    let mut comparison = Comparison {
-        glyphs,
-        whole,
-        old: Placed::new(old, scale),
-        new: Placed::new(new, scale),
-        by,
-        pairs: FastMap::default(),
-        partners: Default::default(),
+    let placed = [Placed::new(old, scale), Placed::new(new, scale)];
+    let mut comparison = Comparison::new(glyphs, whole, placed, by);
+    // What does not move along and hides what is below it.
+    let mut solid = Vec::new();
+    let is_solid = |placed: &Placed, thing: &Thing| {
+        by != [0.0; 2] && matches!(placed.item(thing), DisplayItem::Rect { color, .. } if color.a == 255)
     };
     let things = [&comparison.old.contents.things, &comparison.new.contents.things];
     let is_same_list = Arc::ptr_eq(&old.list, &new.list);
@@ -430,18 +554,26 @@ pub fn between(
             })
             .collect();
         let contents = comparison.new.contents;
-        for thing in &contents.things {
+        for (index, thing) in contents.things.iter().enumerate() {
             if are_same[thing.group as usize]
                 && !(contents.has_pictures && has_picture(&comparison.new, thing))
             {
                 continue;
             }
             if !comparison.is_same(thing, thing)? {
+                if is_solid(&comparison.new, thing) {
+                    solid.push((index, index));
+                }
                 parts.extend(comparison.old.effects(thing)?.into_iter().map(|part| moved(part, by)));
                 parts.extend(comparison.new.effects(thing)?);
             }
         }
     }
+    let partners = if is_same_list {
+        Partners::Same
+    } else {
+        Partners::new(&matches, things.map(|things| things.len()))
+    };
     let ends = (!is_same_list).then_some((things[0].len(), things[1].len()));
     let mut next = [0; 2];
     for (one, other) in matches.into_iter().chain(ends) {
@@ -451,9 +583,13 @@ pub fn between(
         for thing in &things[1][next[1]..other] {
             parts.extend(comparison.new.effects(thing)?);
         }
+        let (next_old, next_new) = (one, other);
         if let (Some(one), Some(other)) = (things[0].get(one), things[1].get(other))
             && !comparison.is_same(one, other)?
         {
+            if is_solid(&comparison.new, other) {
+                solid.push((next_old, next_new));
+            }
             parts.extend(comparison.old.effects(one)?.into_iter().map(|part| moved(part, by)));
             parts.extend(comparison.new.effects(other)?);
         }
@@ -464,21 +600,59 @@ pub fn between(
     let fixed = base_transform(scale, [0.0; 2]);
     for (scene, by) in [(old, by), (new, [0.0; 2])] {
         for item in &scene.over.items {
-            // These never make anything larger.
-            let shrinks =
-                matches!(item, DisplayItem::PushClip { .. } | DisplayItem::PushOpacity(_) | DisplayItem::Pop);
-            if !shrinks {
+            if !shrinks(item) {
                 parts.push(moved(drawn(item, fixed)?, by));
             }
         }
     }
+    let still = if solid.is_empty() {
+        Vec::new()
+    } else {
+        let placed = [comparison.old, comparison.new];
+        // If it is not known what stays, all of it is drawn.
+        Comparison::new(glyphs, whole, placed, [0.0; 2]).still(&solid, &partners).unwrap_or_default()
+    };
+    for piece in &still {
+        parts = parts.into_iter().flat_map(|part| rest(part, *piece)).collect();
+    }
     let parts = merged(parts, &backdrops, whole);
     let area: f32 = parts.iter().map(area).sum();
-    let parts = parts.iter().map(|[left, top, right, bottom]| {
-        [*left as u32, *top as u32, (right - left) as u32, (bottom - top) as u32]
-    });
-    (area <= MOST * whole[2] * whole[3])
-        .then(|| Damage { by: by.map(|along| along as i32), parts: parts.collect() })
+    let pixels = |parts: Vec<Bounds>| {
+        let part = |[left, top, right, bottom]: Bounds| {
+            [left as u32, top as u32, (right - left) as u32, (bottom - top) as u32]
+        };
+        parts.into_iter().map(part).collect()
+    };
+    (area <= MOST * whole[2] * whole[3]).then(|| Damage {
+        by: by.map(|along| along as i32),
+        still: pixels(still),
+        parts: pixels(parts),
+    })
+}
+
+/// Whether something in a list only takes away from what is drawn.
+fn shrinks(item: &DisplayItem) -> bool {
+    matches!(item, DisplayItem::PushClip { .. } | DisplayItem::PushOpacity(_) | DisplayItem::Pop)
+}
+
+/// All pixels that a part touches.
+fn outwards([left, top, right, bottom]: Bounds) -> Bounds {
+    [left.floor(), top.floor(), right.ceil(), bottom.ceil()]
+}
+
+/// The same as [`without`] for parts that may not touch at all.
+fn rest(part: Bounds, hole: Bounds) -> Vec<Bounds> {
+    if is_empty(part) || is_empty(intersect(part, hole)) { vec![part] } else { without(part, hole).collect() }
+}
+
+/// Takes something out of a part that is in pieces.
+fn cut(pieces: &mut Vec<Bounds>, hole: Bounds) {
+    if pieces.iter().any(|piece| !is_empty(intersect(*piece, hole))) {
+        *pieces = pieces.iter().flat_map(|piece| rest(*piece, hole)).collect();
+        if pieces.len() > MAX_PIECES {
+            pieces.clear();
+        }
+    }
 }
 
 fn grown([left, top, right, bottom]: Bounds, by: f32) -> Bounds {

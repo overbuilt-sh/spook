@@ -164,7 +164,7 @@ impl Rasterizer {
     /// pixel. Returns false if the buffer has the wrong size.
     pub fn draw(&mut self, scene: &Scene, pixels: &mut [u8], width: u32, height: u32, scale: f32) -> bool {
         if !self.helpers.is_empty() && pixels.len() == width as usize * height as usize * 4 {
-            let all = Damage { by: [0; 2], parts: vec![[0, 0, width, height]] };
+            let all = Damage { by: [0; 2], still: Vec::new(), parts: vec![[0, 0, width, height]] };
             self.parts(scene, &all, pixels, width, scale);
             return width > 0 && height > 0;
         }
@@ -227,13 +227,33 @@ impl Rasterizer {
 
     /// Moves what is there, draws parts of a scene and puts them where they belong.
     fn parts(&mut self, scene: &Scene, damage: &Damage, pixels: &mut [u8], width: u32, scale: f32) {
-        let Damage { by, parts } = damage;
+        let Damage { by, still, parts } = damage;
+        let scroll = |pixels: &mut [u8]| {
+            let width = width.max(1) as usize;
+            let rows = |[left, top, across, down]: [u32; 4]| {
+                (top..top + down).map(move |y| {
+                    let start = (y as usize * width + left as usize) * 4;
+                    start..start + across as usize * 4
+                })
+            };
+            let kept: Vec<Vec<u8>> = still
+                .iter()
+                .map(|part| rows(*part).flat_map(|row| &pixels[row]).copied().collect())
+                .collect();
+            let height = pixels.len() / 4 / width;
+            damage::scroll(pixels, [width as u32, height as u32], *by);
+            for (part, kept) in still.iter().zip(kept) {
+                let across = part[2] as usize * 4;
+                rows(*part)
+                    .zip(kept.chunks_exact(across))
+                    .for_each(|(row, kept)| pixels[row].copy_from_slice(kept));
+            }
+        };
         if parts.is_empty() {
             // This does not count as a frame, or else pictures of what changes
             // now and then would be forgotten before they are of use.
             (self.drawn, self.was_stopped) = (0, false);
-            let height = pixels.len() / 4 / width.max(1) as usize;
-            return damage::scroll(pixels, [width, height as u32], *by);
+            return scroll(pixels);
         }
         self.begin();
         self.drawn = parts.iter().map(|[_, _, width, height]| u64::from(*width) * u64::from(*height)).sum();
@@ -244,10 +264,6 @@ impl Rasterizer {
                 let start = ((top as usize + index) * width as usize + left as usize) * 4;
                 pixels[start..start + length].copy_from_slice(row);
             }
-        };
-        let scroll = |pixels: &mut [u8]| {
-            let height = (pixels.len() / 4 / width.max(1) as usize) as u32;
-            damage::scroll(pixels, [width, height], *by);
         };
         let bands = match self.helpers.len() {
             0 => parts.clone(),

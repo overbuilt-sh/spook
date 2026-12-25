@@ -1644,6 +1644,65 @@ fn frames_that_reuse_the_last_one_are_the_same() {
 }
 
 #[test]
+fn solid_parts_that_stay_are_not_drawn_again() {
+    let mut page = Page::new(600.0, 500.0);
+    let rows: String = (0..60).map(|row| format!("<p>Row {row} with some words</p><hr>")).collect();
+    let files: String = (0..40).map(|file| format!("<li id=f{file}>file {file}</li>")).collect();
+    page.load_html(
+        &format!(
+            "<style>body {{ margin: 0; font: 14px/20px serif }} hr {{ margin: 0; height: 9px; background: teal }}
+            header, footer {{ position: fixed; left: 0; width: 100%; height: 40px; background: white; z-index: 2 }}
+            header {{ top: 0; border-bottom: 1px solid }} footer {{ bottom: 0; background: #323232; color: white }}
+            main {{ display: flex }} nav {{ position: sticky; top: 41px; width: 180px; height: 400px; overflow: auto;
+            background: #f6f8fa }} li {{ list-style: none }} li.on {{ background: gold }}
+            article {{ flex: 1; padding-top: 60px }} .high {{ position: absolute; z-index: 5; left: 90px; top: 700px;
+            width: 200px; height: 90px; background: #f008 }} .soft {{ position: absolute; z-index: 6; left: 20px;
+            top: 1100px; width: 90px; height: 50px; backdrop-filter: blur(4px) }} aside {{ position: fixed; z-index: 3;
+            right: 40px; bottom: 60px; width: 160px; height: 120px; background: white; border: 1px solid }}
+            aside b {{ position: absolute; inset: 20px; background: #0f08; filter: blur(2px) }}</style>
+            <header>A title</header><main><nav>{files}</nav><article>{rows}</article></main>
+            <div class=high></div><div class=soft></div><aside>Note<b></b></aside><footer>Below</footer>"
+        ),
+        None,
+    );
+    page.wait();
+    page.set_shows_scrollbars(true);
+    for (scale, threads) in [(1.0, 1), (2.0, 3), (1.5, 1)] {
+        let (width, height) = ((600.0 * scale) as u32, (500.0 * scale) as u32);
+        let (mut rasterizer, mut alone) = (page.rasterizer().on_threads(threads), page.rasterizer());
+        let mut old = page.scene(scale);
+        let mut pixels = vec![0; (width * height * 4) as usize];
+        rasterizer.draw(&old, &mut pixels, width, height, scale);
+        let mut plain = Vec::new();
+        for turn in 0..60 {
+            let by = [60.0, 7.3, -40.0, 90.0, 0.4, 25.0][turn % 6];
+            page.wheel_turned(400.0, 200.0, [0.0, by], Modifiers::default());
+            let change = match turn % 10 {
+                3 => format!("f{}.classList.toggle('on')", turn % 7),
+                5 => "document.querySelector('nav').scrollTop += 13".to_owned(),
+                7 => "document.querySelector('header').firstChild.data += '.'".to_owned(),
+                9 => "document.querySelector('footer').hidden ^= true".to_owned(),
+                _ => String::new(),
+            };
+            page.evaluate(&change).unwrap();
+            let new = page.scene(scale);
+            assert!(rasterizer.redraw(&old, &new, &mut pixels, width, height, scale));
+            if change.is_empty() {
+                plain.push(rasterizer.drawn() as f32 / (width * height) as f32);
+            }
+            let mut whole = vec![0; pixels.len()];
+            alone.draw(&new, &mut whole, width, height, scale);
+            assert_same_picture(&pixels, &whole, width as usize, &format!("turn {turn} at {scale}"));
+            old = new;
+        }
+        // The header, the list, the note and the footer are half of the page.
+        plain.sort_by(f32::total_cmp);
+        assert!(plain[plain.len() / 2] < 0.3, "{plain:?}");
+        page.scroll_to(0.0);
+    }
+}
+
+#[test]
 fn pages_do_not_rest_before_scripts_hear_of_scrolling() {
     let mut page = Page::new(200.0, 200.0);
     page.load_html(&format!("{TALL}<script>let heard = 0; box.onscroll = () => heard++</script>"), None);
