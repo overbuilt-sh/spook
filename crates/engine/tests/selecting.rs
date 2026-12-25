@@ -332,6 +332,20 @@ fn colors_of_selected_text_come_from_around_it() {
     assert_eq!(pixel(&mut page, 30, 15), [255, 0, 0, 255]);
 }
 
+#[test]
+fn colors_of_selected_text_can_change() {
+    let mut page = load(
+        "<style>:root{--back:#f00} ::selection{background:var(--back)}</style><div id=d><p>&nbsp;<b>x</b></p></div>",
+    );
+    page.evaluate("getSelection().selectAllChildren(document.body)").unwrap();
+    assert_eq!(pixel(&mut page, 6, 15), [255, 0, 0, 255]);
+    page.evaluate("document.documentElement.style.setProperty('--back', '#0f0')").unwrap();
+    assert!(page.needs_drawing());
+    assert_eq!(pixel(&mut page, 6, 15), [0, 255, 0, 255]);
+    page.evaluate("d.style.setProperty('--back', '#00f')").unwrap();
+    assert_eq!(pixel(&mut page, 6, 15), [0, 0, 255, 255]);
+}
+
 /// Says how long it takes to draw another selection in a long page.
 #[test]
 #[ignore = "only measures"]

@@ -305,6 +305,8 @@ pub struct Frame {
     search: Option<Search>,
     finds: Option<Finds>,
     selected: Shown,
+    /// See [`View::restyled`]. Unset if nothing is selected.
+    marked: Option<u64>,
     pub painting: Painting,
 }
 
@@ -1303,12 +1305,14 @@ impl View {
         };
         let (moves, images) = (self.images.borrow().moves, self.shown_images.get());
         let shown = self.shown_selection();
+        // The colors of a selection can change without any box.
+        let marked = shown.range.is_some().then(|| self.restyled.get());
         if let Some(frame) = &*self.frame.borrow()
             && Rc::ptr_eq(&frame.laid, &laid)
             && (frame.animated, frame.moves, frame.images) == (animated, moves, images)
             && (frame.focused, frame.decks) == (focused, self.decks_version.get())
             && frame.search == *self.search.borrow()
-            && frame.selected == shown
+            && (frame.selected == shown && frame.marked == marked)
         {
             return frame.clone();
         }
@@ -1318,7 +1322,7 @@ impl View {
             Rc::ptr_eq(&old.laid, &laid)
                 && (old.moves, old.images, old.focused) == (moves, images, focused)
                 && old.search == *self.search.borrow()
-                && old.selected == shown
+                && (old.selected == shown && old.marked == marked)
         }) && let Some(old) = last.take()
             && let Some(frame) = self.redrawn(old)
         {
@@ -1372,6 +1376,7 @@ impl View {
             search,
             finds,
             selected: shown,
+            marked,
             painting,
         });
         *self.frame.borrow_mut() = Some(frame.clone());
