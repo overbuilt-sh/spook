@@ -214,28 +214,39 @@ pub fn start(
 impl Painter {
     fn run(mut self, inbox: &Receiver<Job>) {
         // Ends when both the window and the pages are gone.
-        loop {
-            // Without memory for it, a frame waits for the window.
-            let is_busy = self.is_awaited.load(Ordering::Relaxed);
-            let ready = || self.easels.values().filter(|easel| easel.has_room());
-            let due = ready().filter_map(|easel| easel.due(is_busy)).min();
-            // One that was stopped has to be drawn after all if nothing replaces it.
-            let due = if ready().any(|easel| easel.is_new) { Some(Instant::now()) } else { due };
-            let first = match due {
-                None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                Some(due) => inbox.recv_timeout(due.saturating_duration_since(Instant::now())),
-            };
-            if matches!(first, Err(RecvTimeoutError::Disconnected)) {
-                return;
-            }
-            for job in first.ok().into_iter().chain(inbox.try_iter()) {
-                self.follow(job);
-            }
-            let panes: Vec<PaneId> = self.easels.keys().copied().collect();
-            for pane in panes {
-                self.draw(pane);
-            }
+        while self.round(inbox) {}
+    }
+
+    /// When there is something to do without any job.
+    fn due(&self) -> Option<Instant> {
+        // Without memory for it, a frame waits for the window.
+        let is_busy = self.is_awaited.load(Ordering::Relaxed);
+        let ready = || self.easels.values().filter(|easel| easel.has_room());
+        let due = ready().filter_map(|easel| easel.due(is_busy)).min();
+        // One that was stopped has to be drawn after all if nothing replaces it.
+        let due = if ready().any(|easel| easel.is_new) { Some(Instant::now()) } else { due };
+        // What is kept has to go even if nothing is drawn anymore.
+        due.into_iter().chain(self.rasterizer.kept_until()).min()
+    }
+
+    /// Waits for something to do, and does it. Returns false at the end.
+    fn round(&mut self, inbox: &Receiver<Job>) -> bool {
+        let first = match self.due() {
+            None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(due) => inbox.recv_timeout(due.saturating_duration_since(Instant::now())),
+        };
+        if matches!(first, Err(RecvTimeoutError::Disconnected)) {
+            return false;
         }
+        for job in first.ok().into_iter().chain(inbox.try_iter()) {
+            self.follow(job);
+        }
+        let panes: Vec<PaneId> = self.easels.keys().copied().collect();
+        for pane in panes {
+            self.draw(pane);
+        }
+        self.rasterizer.end_unused(Instant::now());
+        true
     }
 
     fn follow(&mut self, job: Job) {
@@ -448,6 +459,35 @@ mod tests {
         jobs.send(Job::Forget(1)).unwrap();
         wheel(3, 50.0);
         assert!(news.recv_timeout(PATIENCE * 5).is_err());
+    }
+
+    #[test]
+    fn unused_pictures_wake_the_painter_once() {
+        let mut page = Page::new(40.0, 40.0);
+        let ((pages, _orders), (window, news), (jobs, inbox)) = (channel(), channel(), channel());
+        let mut painter = Painter {
+            rasterizer: page.rasterizer().for_frames(),
+            easels: HashMap::new(),
+            pages,
+            window,
+            wake: Arc::new(|| {}),
+            is_awaited: Arc::default(),
+            is_urgent: Arc::default(),
+        };
+        assert_eq!(painter.due(), None);
+        for color in ["red", "lime", "blue", "red"] {
+            let shadow = "<p style='width: 9px; height: 9px; box-shadow: 0 0 9px black'>";
+            page.load_html(&format!("<body style='background: {color}'>{shadow}"), None);
+            jobs.send(Job::Show(7, shot(&mut page, None))).unwrap();
+            assert!(painter.round(&inbox));
+            next(&jobs, &news);
+        }
+        assert!(painter.round(&inbox));
+        // Nothing else is left to wait for, and then nothing at all.
+        let due = painter.due().unwrap();
+        assert!(due > Instant::now() + Duration::from_secs(1));
+        painter.rasterizer.end_unused(due);
+        assert_eq!(painter.due(), None);
     }
 
     #[test]

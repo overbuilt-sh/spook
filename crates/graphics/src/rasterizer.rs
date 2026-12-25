@@ -25,6 +25,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
+use std::time::Instant;
 use tiny_skia::{
     FillRule, FilterQuality, IntSize, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapMut, SpreadMode,
     Transform,
@@ -123,6 +124,18 @@ impl Rasterizer {
         let kept = Some(Arc::<Kept>::default());
         let helpers = self.helpers.into_iter().map(|helper| Self { kept: kept.clone(), ..helper }).collect();
         Self { kept, helpers, ..self }
+    }
+
+    /// When to call [`Self::end_unused`], if anything is kept.
+    pub fn kept_until(&self) -> Option<Instant> {
+        self.kept.as_ref()?.end()
+    }
+
+    /// Lets go of what was not needed for a while by then.
+    pub fn end_unused(&self, by: Instant) {
+        if let Some(kept) = &self.kept {
+            kept.end_unused(by);
+        }
     }
 
     /// One for the same fonts that remembers nothing.
@@ -1278,6 +1291,31 @@ fn draw_border(
 mod tests {
     use super::*;
     use crate::{GradientLine, Live, Look, LookPart};
+
+    #[test]
+    fn what_is_kept_ends_without_another_frame() {
+        let color = Color { r: 9, g: 0, b: 0, a: 255 };
+        let rect =
+            |x, color| DisplayItem::Rect { rect: [x, 10.0, 20.0, 20.0], radii: Radii::default(), color };
+        let blur = DisplayItem::PushFilters([Filter::Blur(3.0)].into());
+        let mut list = DisplayList::default();
+        list.items = vec![blur, rect(10.0, color), DisplayItem::Pop];
+        list.finish();
+        let scene = Scene::new(Arc::new(list), Color::WHITE, [0.0; 2]);
+        let mut rasterizer = Rasterizer::default().for_frames();
+        assert_eq!(rasterizer.kept_until(), None);
+        let mut pixels = vec![0; 100 * 40 * 4];
+        for _ in 0..5 {
+            assert!(rasterizer.draw(&scene, &mut pixels, 100, 40, 1.0));
+        }
+        let count = |rasterizer: &Rasterizer| rasterizer.kept.as_ref().unwrap().count();
+        let end = rasterizer.kept_until().unwrap();
+        rasterizer.end_unused(end - std::time::Duration::from_secs(5));
+        assert_eq!(count(&rasterizer), 1);
+        // Then nobody has to come back.
+        rasterizer.end_unused(end);
+        assert_eq!((count(&rasterizer), rasterizer.kept_until()), (0, None));
+    }
 
     #[test]
     fn a_blur_that_is_rarely_drawn_is_kept_as_well() {
