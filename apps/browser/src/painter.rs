@@ -78,6 +78,8 @@ struct Easel {
     next_look: Option<Instant>,
     /// What was drawn last, while something moves by itself.
     last: Option<Painted>,
+    /// Whether the page is about to go, and nothing is kept for it.
+    is_leaving: bool,
 }
 
 /// What a buffer has on it.
@@ -109,6 +111,7 @@ impl Easel {
             self.turns.retain(|turn| turn.id > turned);
         }
         // What was shown ahead of the page stays there.
+        self.is_leaving = false;
         let was_ahead = self.guess.take().is_some();
         (self.shot, self.is_new) = (Some(shot), true);
         if was_ahead {
@@ -214,28 +217,39 @@ pub fn start(
 impl Painter {
     fn run(mut self, inbox: &Receiver<Job>) {
         // Ends when both the window and the pages are gone.
-        loop {
-            // Without memory for it, a frame waits for the window.
-            let is_busy = self.is_awaited.load(Ordering::Relaxed);
-            let ready = || self.easels.values().filter(|easel| easel.has_room());
-            let due = ready().filter_map(|easel| easel.due(is_busy)).min();
-            // One that was stopped has to be drawn after all if nothing replaces it.
-            let due = if ready().any(|easel| easel.is_new) { Some(Instant::now()) } else { due };
-            let first = match due {
-                None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                Some(due) => inbox.recv_timeout(due.saturating_duration_since(Instant::now())),
-            };
-            if matches!(first, Err(RecvTimeoutError::Disconnected)) {
-                return;
-            }
-            for job in first.ok().into_iter().chain(inbox.try_iter()) {
-                self.follow(job);
-            }
-            let panes: Vec<PaneId> = self.easels.keys().copied().collect();
-            for pane in panes {
-                self.draw(pane);
-            }
+        while self.round(inbox) {}
+    }
+
+    /// When there is something to do without any job.
+    fn due(&self) -> Option<Instant> {
+        // Without memory for it, a frame waits for the window.
+        let is_busy = self.is_awaited.load(Ordering::Relaxed);
+        let ready = || self.easels.values().filter(|easel| easel.has_room());
+        let due = ready().filter_map(|easel| easel.due(is_busy)).min();
+        // One that was stopped has to be drawn after all if nothing replaces it.
+        let due = if ready().any(|easel| easel.is_new) { Some(Instant::now()) } else { due };
+        // What is kept has to go even if nothing is drawn anymore.
+        due.into_iter().chain(self.rasterizer.backdrops_end()).min()
+    }
+
+    /// Waits for something to do, and does it. Returns false at the end.
+    fn round(&mut self, inbox: &Receiver<Job>) -> bool {
+        let first = match self.due() {
+            None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(due) => inbox.recv_timeout(due.saturating_duration_since(Instant::now())),
+        };
+        if matches!(first, Err(RecvTimeoutError::Disconnected)) {
+            return false;
         }
+        for job in first.ok().into_iter().chain(inbox.try_iter()) {
+            self.follow(job);
+        }
+        let panes: Vec<PaneId> = self.easels.keys().copied().collect();
+        for pane in panes {
+            self.draw(pane);
+        }
+        self.rasterizer.end_backdrops(Some(Instant::now()));
+        true
     }
 
     fn follow(&mut self, job: Job) {
@@ -245,12 +259,15 @@ impl Painter {
             Job::Wheel(pane, turn) => self.easels.entry(pane).or_default().turns.push_back(turn),
             Job::Turned(pane, until) => self.easels.entry(pane).or_default().turned(until),
             Job::Rest(pane) => {
+                self.rasterizer.end_backdrops(None);
                 if let Some(easel) = self.easels.get_mut(&pane) {
+                    easel.is_leaving = true;
                     (easel.next_look, easel.last) = (None, None);
                     easel.shot.iter_mut().for_each(|shot| shot.scene.tracks.clear());
                 }
             }
             Job::Forget(tab) => {
+                self.rasterizer.end_backdrops(None);
                 let of_tab = |easel: &Easel| easel.shot.as_ref().is_some_and(|shot| shot.tab == tab);
                 for (pane, easel) in self.easels.iter_mut().filter(|(_, easel)| of_tab(easel)) {
                     if easel.is_new {
@@ -347,6 +364,9 @@ impl Painter {
             return;
         }
         crate::trace::drew(start, self.rasterizer.drawn());
+        if easel.is_leaving {
+            self.rasterizer.end_backdrops(None);
+        }
         let is_heavy = shot.scene.is_heavy();
         if !is_broken && !is_heavy {
             // Buffers that never came back are not worth much.
@@ -448,6 +468,48 @@ mod tests {
         jobs.send(Job::Forget(1)).unwrap();
         wheel(3, 50.0);
         assert!(news.recv_timeout(PATIENCE * 5).is_err());
+    }
+
+    #[test]
+    fn backdrops_go_without_another_frame() {
+        let mut page = Page::new(40.0, 40.0);
+        let ((pages, _orders), (window, news), (jobs, inbox)) = (channel(), channel(), channel());
+        let mut painter = Painter {
+            rasterizer: page.rasterizer().for_frames(),
+            easels: HashMap::new(),
+            pages,
+            window,
+            wake: Arc::new(|| {}),
+            is_awaited: Arc::default(),
+            is_urgent: Arc::default(),
+        };
+        let mut show = |painter: &mut Painter, pane, color| {
+            let glass = "<p style='height: 20px; backdrop-filter: blur(4px)'>";
+            page.load_html(&format!("<body style='background: {color}'>{glass}"), None);
+            jobs.send(Job::Show(pane, shot(&mut page, None))).unwrap();
+            assert!(painter.round(&inbox));
+            next(&jobs, &news);
+            assert!(painter.rasterizer.backdrop_bytes() > 0);
+        };
+        show(&mut painter, 7, "red");
+        // Takes the buffer back, and then nothing comes anymore.
+        assert!(painter.round(&inbox));
+        assert!(painter.due().is_some());
+        assert!(painter.round(&inbox));
+        assert_eq!(painter.rasterizer.backdrop_bytes(), 0);
+        assert!(news.try_recv().is_err());
+        // It does not wake up again.
+        assert_eq!(painter.due(), None);
+        // They go at once with the page, whether it is hidden or closed.
+        for (job, color) in [(Job::Rest(7), "lime"), (Job::Forget(1), "blue")] {
+            show(&mut painter, 7, color);
+            jobs.send(job).unwrap();
+            assert!(painter.round(&inbox));
+            assert_eq!((painter.rasterizer.backdrop_bytes(), painter.due()), (0, None));
+        }
+        // Other panes go on as before while one shows nothing.
+        jobs.send(Job::Rest(7)).unwrap();
+        show(&mut painter, 8, "red");
     }
 
     #[test]

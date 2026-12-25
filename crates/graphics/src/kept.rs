@@ -7,13 +7,15 @@
 use crate::DisplayItem;
 use crate::canvas::{Bounds, Canvas};
 use crate::contents::within;
+use crate::filter::{self, Edge};
 use crate::scene::Moment;
+use spook_css::filter::Filter;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
-use tiny_skia::Pixmap;
+use tiny_skia::{Pixmap, Transform};
 
 /// How many bytes all of them can have.
 const BUDGET: usize = 96 << 20;
@@ -30,6 +32,10 @@ const A_WHILE: Duration = Duration::from_secs(5);
 const MAX_WAITING: usize = 64;
 /// How long they stay without being drawn.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// How many backdrops there can be, and how many bytes these can have. That is
+/// enough for one behind a dialog that covers a large window.
+const MAX_BACKDROPS: usize = 8;
+const BACKDROP_BUDGET: usize = 48 << 20;
 
 /// Shared by all threads that draw the same scenes.
 #[derive(Default)]
@@ -39,6 +45,26 @@ pub struct Kept(Mutex<State>);
 struct State {
     frame: u64,
     all: HashMap<u64, Entry>,
+    /// The one that was used last is at the end.
+    backdrops: Vec<Backdrop>,
+}
+
+/// What was behind something, and what filters made of it. As the first is
+/// compared, it does not matter how it came to look like that.
+#[derive(Clone)]
+struct Backdrop {
+    used: Instant,
+    filters: Arc<[Filter<f32>]>,
+    /// Without where it is, which makes no difference.
+    transform: [f32; 4],
+    behind: Arc<Pixmap>,
+    result: Arc<Pixmap>,
+}
+
+impl Backdrop {
+    fn size(&self) -> usize {
+        self.behind.data().len() + self.result.data().len()
+    }
 }
 
 struct Entry {
@@ -82,6 +108,69 @@ impl Kept {
             let key = *key;
             size -= state.all.remove(&key).map_or(0, |entry| entry.size);
         }
+    }
+
+    /// What filters make of what is behind something. That is often the same
+    /// while something in front of it changes, such as the text of a field.
+    pub fn backdrop(&self, behind: Pixmap, filters: &[Filter<f32>], transform: Transform) -> Arc<Pixmap> {
+        let key = [transform.sx, transform.kx, transform.ky, transform.sy];
+        let is_like = |one: &Backdrop| {
+            (one.behind.width(), one.behind.height()) == (behind.width(), behind.height())
+                && one.transform == key
+                && *one.filters == *filters
+        };
+        let lock = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        // Others do not have to wait until all pixels are compared.
+        let likely: Vec<Backdrop> =
+            lock().backdrops.iter().rev().filter(|one| is_like(one)).cloned().collect();
+        let found = likely.into_iter().find(|one| one.behind.data() == behind.data());
+        let new = match found {
+            Some(one) => Backdrop { used: Instant::now(), ..one },
+            None => Backdrop {
+                used: Instant::now(),
+                filters: filters.into(),
+                transform: key,
+                behind: Arc::new(behind.clone()),
+                result: Arc::new(filter::apply(behind, filters, transform, Edge::Mirror)),
+            },
+        };
+        let result = new.result.clone();
+        if new.size() > BACKDROP_BUDGET {
+            return result;
+        }
+        let mut state = lock();
+        state.backdrops.retain(|one| !Arc::ptr_eq(&one.behind, &new.behind));
+        state.backdrops.push(new);
+        while state.backdrops.len() > MAX_BACKDROPS
+            || state.backdrops.iter().map(Backdrop::size).sum::<usize>() > BACKDROP_BUDGET
+        {
+            state.backdrops.remove(0);
+        }
+        result
+    }
+
+    /// When the first backdrop was not used for long enough to let go of it.
+    pub fn backdrops_end(&self) -> Option<Instant> {
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.backdrops.iter().map(|one| one.used + A_WHILE).min()
+    }
+
+    /// Lets go of the backdrops whose time has come by then, or of all.
+    pub fn end_backdrops(&self, by: Option<Instant>) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.backdrops.retain(|one| by.is_some_and(|by| by < one.used + A_WHILE));
+    }
+
+    /// How many bytes the backdrops have.
+    pub fn backdrop_bytes(&self) -> usize {
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.backdrops.iter().map(Backdrop::size).sum()
+    }
+
+    /// How many backdrops there are.
+    #[cfg(test)]
+    pub fn backdrops(&self) -> usize {
+        self.0.lock().unwrap().backdrops.len()
     }
 
     /// How many pictures there are.
@@ -188,5 +277,72 @@ fn is_steady(item: &DisplayItem) -> bool {
         DisplayItem::Drawing { items, .. } => items.iter().all(is_steady),
         DisplayItem::PushMask(layers) => layers.iter().all(|layer| layer.items.iter().all(is_steady)),
         _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture(width: u32, shade: u8) -> Pixmap {
+        let mut picture = Pixmap::new(width, 40).unwrap();
+        for (at, pixel) in picture.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            pixel.copy_from_slice(&[if at % 7 < 3 { shade } else { 0 }, shade / 2, 0, 255]);
+        }
+        picture
+    }
+
+    #[test]
+    fn backdrops_are_only_made_again_if_they_change() {
+        let kept = Kept::default();
+        let blur = [Filter::Blur(4.0)];
+        let (here, there) =
+            (Transform::from_scale(2.0, 2.0), Transform::from_row(2.0, 0.0, 0.0, 2.0, 9.0, 5.0));
+        let fresh = |shade| filter::apply(picture(60, shade), &blur, here, Edge::Mirror);
+        let first = kept.backdrop(picture(60, 200), &blur, here);
+        assert_eq!(first.data(), fresh(200).data());
+        assert!(Arc::ptr_eq(&first, &kept.backdrop(picture(60, 200), &blur, there)));
+        // Other pixels, filters and sizes are something else.
+        assert_eq!(kept.backdrop(picture(60, 90), &blur, here).data(), fresh(90).data());
+        assert!(!Arc::ptr_eq(&first, &kept.backdrop(picture(60, 200), &[Filter::Blur(5.0)], here)));
+        assert!(!Arc::ptr_eq(&first, &kept.backdrop(picture(60, 200), &blur, Transform::identity())));
+        assert!(Arc::ptr_eq(&first, &kept.backdrop(picture(60, 200), &blur, here)));
+        assert_eq!(kept.backdrops(), 4);
+    }
+
+    #[test]
+    fn backdrops_end_after_a_while() {
+        let kept = Kept::default();
+        assert_eq!(kept.backdrops_end(), None);
+        let blur = [Filter::Blur(1.0)];
+        kept.backdrop(picture(20, 10), &blur, Transform::identity());
+        kept.backdrop(picture(20, 20), &blur, Transform::identity());
+        let first = kept.backdrops_end().unwrap();
+        kept.end_backdrops(Some(first - Duration::from_millis(1)));
+        assert_eq!(kept.backdrops(), 2);
+        // The other one has its own time.
+        kept.backdrop(picture(20, 10), &blur, Transform::identity());
+        assert!(kept.backdrops_end().unwrap() >= first);
+        kept.end_backdrops(Some(first + A_WHILE));
+        assert_eq!((kept.backdrops_end(), kept.backdrop_bytes()), (None, 0));
+        kept.backdrop(picture(20, 10), &blur, Transform::identity());
+        kept.end_backdrops(None);
+        assert_eq!(kept.backdrops(), 0);
+    }
+
+    #[test]
+    fn backdrops_have_a_limit() {
+        let kept = Kept::default();
+        let blur = [Filter::Blur(1.0)];
+        for shade in 0..20 {
+            kept.backdrop(picture(20, 10 * shade), &blur, Transform::identity());
+        }
+        assert_eq!(kept.backdrops(), MAX_BACKDROPS);
+        // One that is too large by itself is not kept at all.
+        kept.backdrop(Pixmap::new(3000, 2200).unwrap(), &blur, Transform::identity());
+        assert_eq!(kept.backdrops(), MAX_BACKDROPS);
+        // Large ones take the place of several others.
+        kept.backdrop(Pixmap::new(3000, 2097).unwrap(), &blur, Transform::identity());
+        assert_eq!(kept.backdrops(), 1);
     }
 }

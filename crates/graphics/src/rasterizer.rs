@@ -25,6 +25,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
+use std::time::Instant;
 use tiny_skia::{
     FillRule, FilterQuality, IntSize, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapMut, SpreadMode,
     Transform,
@@ -123,6 +124,24 @@ impl Rasterizer {
         let kept = Some(Arc::<Kept>::default());
         let helpers = self.helpers.into_iter().map(|helper| Self { kept: kept.clone(), ..helper }).collect();
         Self { kept, helpers, ..self }
+    }
+
+    /// When to call [`Self::end_backdrops`], if there is anything to let go of.
+    pub fn backdrops_end(&self) -> Option<Instant> {
+        self.kept.as_ref()?.backdrops_end()
+    }
+
+    /// Lets go of what is kept of backdrops and was not used for a while by then,
+    /// or of all of it.
+    pub fn end_backdrops(&self, by: Option<Instant>) {
+        if let Some(kept) = &self.kept {
+            kept.end_backdrops(by);
+        }
+    }
+
+    /// How many bytes are kept of backdrops.
+    pub fn backdrop_bytes(&self) -> usize {
+        self.kept.as_ref().map_or(0, |kept| kept.backdrop_bytes())
     }
 
     /// One for the same fonts that remembers nothing.
@@ -523,11 +542,15 @@ impl Rasterizer {
         rect: [f32; 4],
         (filters, groups): (&[Filter<f32>], &[DisplayItem]),
         own: usize,
-    ) -> Option<(Pixmap, [i32; 2])> {
+    ) -> Option<(Arc<Pixmap>, [i32; 2])> {
         let b = canvas.outline(rect, Radii::default())?.bounds();
         let (picture, at) = canvas.backdrop([b.left(), b.top(), b.right(), b.bottom()], own)?;
         if groups.is_empty() {
-            return Some((filter::apply(picture, filters, canvas.transform, Edge::Mirror), at));
+            let result = match &self.kept {
+                Some(kept) => kept.backdrop(picture, filters, canvas.transform),
+                None => Arc::new(filter::apply(picture, filters, canvas.transform, Edge::Mirror)),
+            };
+            return Some((result, at));
         }
         if canvas.depth >= MAX_DEPTH {
             return None;
@@ -544,7 +567,7 @@ impl Rasterizer {
         let mut result = Pixmap::new(width, height)?;
         let mut inner = canvas.apart(result.as_mut(), [place[0], place[1]]);
         self.items(&mut inner, &items, &[]);
-        Some((result, at))
+        Some((Arc::new(result), at))
     }
 
     /// Draws a group by itself, applies filters, and adds the result.
