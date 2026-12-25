@@ -4,10 +4,12 @@
 //! process uses it. See `docs/decisions/0021-graphics-card.md`.
 
 mod card;
+mod parts;
 mod screen;
 mod software;
 
 pub use card::{Card, Recording};
+pub use parts::{Area, Parts, Past};
 pub use screen::{Report, Screen};
 pub use software::Software;
 
@@ -38,6 +40,9 @@ pub struct Picture<'a> {
     pub version: u64,
     pub size: (u32, u32),
     pub pixels: &'a [u8],
+    /// Where it is different from a version before, as `[left, top, width,
+    /// height]`, if that is known.
+    pub changed: Option<(u64, &'a [[u32; 4]])>,
 }
 
 impl Picture<'_> {

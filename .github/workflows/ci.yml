@@ -37,6 +37,10 @@ jobs:
         env:
           # Mesa stands in for a graphics card on Linux.
           SPOOK_NEEDS_CARD: ${{ runner.os == 'Linux' && '1' || '' }}
+      - name: Look at a window
+        if: runner.os == 'macOS'
+        timeout-minutes: 20
+        run: cargo build --locked -p spook-browser && sh apps/browser/macos/look.sh target/debug/spook-browser
       # The engine must build on its own, without the applications.
       - run: cargo build -p spook-engine --locked
 

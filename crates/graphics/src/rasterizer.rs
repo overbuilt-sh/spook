@@ -198,10 +198,23 @@ impl Rasterizer {
         true
     }
 
+    /// Where two scenes look different, as `[left, top, width, height]`, unless
+    /// that is nearly everywhere.
+    pub fn difference(
+        &self,
+        old: &Scene,
+        new: &Scene,
+        [width, height]: [u32; 2],
+        scale: f32,
+    ) -> Option<Vec<[u32; 4]>> {
+        damage::between(old, new, scale, [width, height], &self.source)
+            .filter(|damage| damage.by == [0; 2])
+            .map(|damage| damage.parts)
+    }
+
     /// Whether two scenes surely look the same.
     pub fn is_same(&self, old: &Scene, new: &Scene, [width, height]: [u32; 2], scale: f32) -> bool {
-        damage::between(old, new, scale, [width, height], &self.source)
-            .is_some_and(|damage| damage.by == [0; 2] && damage.parts.is_empty())
+        self.difference(old, new, [width, height], scale).is_some_and(|parts| parts.is_empty())
     }
 
     fn begin(&mut self) {
