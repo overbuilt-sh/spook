@@ -6,6 +6,7 @@
 //!
 //! Known gaps: hyphenation without soft hyphens, and `line-break` other than `anywhere`.
 
+mod align;
 mod bidi;
 mod block;
 mod boxes;
@@ -45,7 +46,7 @@ pub use table::Segment;
 use spook_css::image::Image;
 use spook_css::{CounterStyles, Overflow, StyleMap, Viewport, WritingMode};
 use spook_css::{LengthPercentage, Size};
-use spook_dom::{Document, NodeId};
+use spook_dom::{Document, Mode, NodeId};
 use spook_text::TextShaper;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -183,8 +184,9 @@ fn fill_window(root: &mut boxes::BoxNode, viewport: Viewport) {
     }
 }
 
-fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], sources: Sources<'a>) -> block::Layout<'a> {
-    let Sources { shaper, foreign, draw, .. } = sources;
+fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], input: &Input<'a>) -> block::Layout<'a> {
+    let Sources { shaper, foreign, draw, .. } = input.sources;
+    let quirks = input.document.kind(input.root).mode == Mode::Quirks;
     block::Layout {
         shaper,
         foreign,
@@ -200,6 +202,10 @@ fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], sources: Sources<'a>) -> b
         stretch: Default::default(),
         measuring: Default::default(),
         trims: Default::default(),
+        basis: Default::default(),
+        relied: Default::default(),
+        quirks,
+        borrows: Default::default(),
     }
 }
 
@@ -223,7 +229,7 @@ pub fn layout_again(input: &Input, boxes: &mut Boxes, pending: &Pending) -> Layo
     fill_window(&mut root, viewport);
     let writing = root.style.writing;
     let window = [viewport.width, viewport.height];
-    let layout = start(&root, window, sources);
+    let layout = start(&root, window, input);
     let page = Rect { x: 0.0, y: 0.0, width: viewport.width, height: viewport.height };
     let page = page.turned(window, WritingMode::HorizontalTb, writing);
     let (mut root, bottom) = layout.root(&root, [page.width, page.height]);

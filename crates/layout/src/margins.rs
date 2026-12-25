@@ -314,7 +314,7 @@ pub fn layout_margins(
         found.push(Candidate { sides, order, z_index, axes, around, node, has_vertical });
     }
     let Some(first) = found.first() else { return Vec::new() };
-    let layout = Layout { root_font_size: page.style.font_size, ..start(&first.node, paper, input.sources) };
+    let layout = Layout { root_font_size: page.style.font_size, ..start(&first.node, paper, input) };
 
     // First across the side of the page that a box is at, then along it.
     let mut places = vec![[[0.0; 2]; 2]; found.len()];
