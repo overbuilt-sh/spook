@@ -96,6 +96,11 @@ impl Frames {
         self.is_asked
     }
 
+    /// Has the next frame come as soon as there is something new.
+    pub fn hurry(&mut self) {
+        self.last = None;
+    }
+
     /// Notes that everything was drawn, from `start` until now.
     pub fn drawn(&mut self, start: Instant) {
         (self.is_stale, self.is_asked) = (false, false);

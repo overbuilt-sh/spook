@@ -386,6 +386,12 @@ pub struct Browser {
     frames: u64,
     /// Where it is different from the one with this number, which was drawn last.
     changed: Option<(u64, Vec<[u32; 4]>)>,
+    /// Whether a page is what the window shows now.
+    has_page: bool,
+    /// The tab that the window waits for, and until when.
+    awaited: Option<(TabId, Instant)>,
+    /// Whether the page before it is shown meanwhile.
+    is_held: bool,
     /// Memory of frames before it. The pages get it back once the window is
     /// drawn, so they stop drawing while nobody sees it.
     spent: Vec<Vec<u8>>,
@@ -461,6 +467,9 @@ impl Browser {
             is_hidden: false,
             frames: 0,
             changed: None,
+            has_page: false,
+            awaited: None,
+            is_held: false,
             spent: Vec::new(),
             basis: (0, None),
             mouse: (0.0, 0.0),
@@ -1588,7 +1597,8 @@ impl Browser {
         let progress = self.shared.downloads.borrow().seen(self.whose()).any(|item| item.is_running());
         let progress = progress.then_some(Duration::from_millis(250));
         let turning = turning.then_some(Duration::from_millis(80));
-        [turning, notice, progress, self.closing_until().map(left)].into_iter().flatten().min()
+        let awaited = self.awaited.filter(|_| self.is_held).map(|(_, end)| left(end));
+        [turning, notice, progress, awaited, self.closing_until().map(left)].into_iter().flatten().min()
     }
 
     pub fn go_on(&mut self) {
@@ -1596,15 +1606,32 @@ impl Browser {
         self.is_stale = true;
     }
 
-    /// Waits a moment for the page to be drawn at its new size, or for that of
-    /// another tab, so that the window does not flicker.
+    /// Whether the window shows the page of another tab until its own comes.
+    pub fn is_held(&self) -> bool {
+        self.is_held
+    }
+
+    /// Waits a moment for the page to be drawn at its new size, so that the window
+    /// does not flicker. If it is that of another tab, the one before stays for so
+    /// long, and everything else is shown at once.
     fn await_frame(&mut self) {
         let (tab, area) = (self.tabs.active().id, self.area());
         let fits = |frame: &Frame| frame.tab == tab && frame.area == area;
+        self.is_held = false;
         if !self.shows_page() || self.frame.as_ref().is_some_and(fits) {
+            self.awaited = None;
             return;
         }
-        let end = Instant::now() + PATIENCE;
+        let now = Instant::now();
+        let known = self.awaited.filter(|(awaited, _)| *awaited == tab);
+        let is_other = |frame: &Frame| frame.tab != tab && frame.area == area;
+        let can_hold = self.has_page && self.frame.as_ref().is_some_and(is_other);
+        if known.is_some() || can_hold {
+            let (_, end) = *self.awaited.insert(known.unwrap_or((tab, now + PATIENCE)));
+            self.is_held = can_hold && now < end;
+            return;
+        }
+        let end = now + PATIENCE;
         while let Some(news) = self.shared.pages.wait(end.saturating_duration_since(Instant::now())) {
             match news {
                 News::Frame(pane, frame) if pane == self.id => {
@@ -1974,12 +2001,14 @@ impl Browser {
         let rect = self.page_rect();
         let scale = self.scale;
         let corners = Corners { top: 0.0, bottom: (RADIUS - BORDER) * scale };
+        self.has_page = false;
         if let Some(html) = self.screen_html() {
             self.screen.show(html, rect, scale);
             self.screen.draw(canvas, corners);
         } else if let Some(frame) = &self.frame
-            && frame.tab == self.tabs.active().id
+            && (frame.tab == self.tabs.active().id || self.is_held)
         {
+            self.has_page = true;
             // One from before the window was resized may be too large.
             let (size, part) = (frame.area.pixels(), self.area().pixels());
             let changed = self.changed.as_ref().map(|(since, parts)| (*since, &parts[..]));

@@ -849,6 +849,10 @@ impl Window {
         })?;
         crate::trace::put_together(start);
         self.frames.drawn(start);
+        if self.browser.is_held() {
+            // The page itself is still to come.
+            self.frames.hurry();
+        }
         Ok(())
     }
 }

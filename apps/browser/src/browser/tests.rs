@@ -757,6 +757,51 @@ fn zoom_belongs_to_sites() {
     assert!(browser.space.sites.borrow().zooms.is_empty());
 }
 
+/// The color in the middle of the page, as the window is drawn now.
+fn color(browser: &mut Browser) -> [u8; 3] {
+    let mut canvas = spook_compositor::Software::default();
+    canvas.start((900, 600));
+    browser.draw(&mut canvas, (900, 600));
+    let at = (400 * 900 + 450) * 4;
+    canvas.pixels()[at..at + 3].try_into().unwrap()
+}
+
+#[test]
+fn the_page_before_stays_until_the_next_one_comes() {
+    let mut browser = browser();
+    let colored = |name: &str, color: &str| {
+        page(&format!("held-{name}.html"), &format!("<title>{name}</title><body style='background:{color}'>"))
+    };
+    let shows = |browser: &Browser| browser.frame.as_ref().is_some_and(|f| f.tab == browser.tabs.active().id);
+    go(&mut browser, &colored("red", "#f00"), "red");
+    let first = browser.tabs.active().id;
+    browser.new_tab();
+    // Nothing of a page is left behind one of the browser's own.
+    assert_ne!(color(&mut browser), [255, 0, 0]);
+    go(&mut browser, &colored("blue", "#00f"), "blue");
+    until(&mut browser, |b| shows(b));
+    while color(&mut browser) != [0, 0, 255] {
+        let end = Instant::now() + Duration::from_millis(20);
+        until(&mut browser, |_| Instant::now() > end);
+    }
+    browser.select(first);
+    assert_eq!(color(&mut browser), [0, 0, 255]);
+    assert!(browser.is_held() && browser.next_frame().is_some());
+    // It may still be one from before the page was painted.
+    while color(&mut browser) != [255, 0, 0] {
+        browser.awaited = None;
+        let end = Instant::now() + Duration::from_millis(20);
+        until(&mut browser, |_| Instant::now() > end);
+    }
+    assert!(!browser.is_held());
+    // One that takes too long is not waited for again.
+    let second = browser.tabs.iter().find(|tab| tab.id != first).unwrap().id;
+    browser.select(second);
+    browser.awaited = Some((second, Instant::now()));
+    let shown = color(&mut browser);
+    assert!(!browser.is_held() && shown != [255, 0, 0], "{shown:?}");
+}
+
 /// Draws the window in a few sizes, as files.
 fn save(directory: &std::path::Path, browser: &mut Browser, name: &str, sizes: &[(f32, f32, f32)]) {
     for (width, height, scale) in sizes {
