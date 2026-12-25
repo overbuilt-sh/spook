@@ -640,6 +640,16 @@ fn percentages_of_stretched_items_reach_inline_blocks() {
     for display in ["flex", "grid"] {
         let css = format!("{css} #a{{display:{display}}}");
         assert_eq!(boxes(&css, "<div id=a><div><b id=t></b></div></div>", "t")[0][3], 30.0, "{display}");
+        // These are in boxes that no element makes, or in pieces of inline ones.
+        let css = format!(
+            "#a{{display:{display};grid-auto-flow:column}} i{{display:block;height:100%}} b{{height:30px}}"
+        );
+        for inside in ["<u><i id=t></i></u>", "a<i id=t></i>", "<u>a<u><i id=t></i></u></u>"] {
+            for height in ["auto", "30px"] {
+                let html = format!("<div id=a style=height:{height}><b></b><div>{inside}</div></div>");
+                assert_eq!(boxes(&css, &html, "t")[0][3], 30.0, "{display} {inside} {height}");
+            }
+        }
     }
 }
 

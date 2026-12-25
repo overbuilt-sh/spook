@@ -145,16 +145,22 @@ fn static_alignment(node: &BoxNode, container: &ComputedStyle) -> [f32; 2] {
 
 /// Whether being given a height changes anything inside a box.
 pub fn height_matters(node: &BoxNode) -> bool {
-    let is_relative = |style: &ComputedStyle| {
+    let is_relative = |node: &BoxNode| {
+        let style = &node.style;
         [&style.height, &style.min_height, &style.max_height].iter().any(|size| size.has_percentage())
+            || match &node.content {
+                BoxContent::Captioned(captioned) => captioned.table.style.height.has_percentage(),
+                // Anonymous boxes let percentages through.
+                _ => node.is_anonymous() && height_matters(node),
+            }
     };
     match &node.content {
         _ if node.is_centered || !node.style.flex.align_content.is_normal() => true,
-        BoxContent::Inlines(items) => {
-            items.iter().any(|item| matches!(item, InlineItem::Atomic(node) | InlineItem::Float(node) if is_relative(&node.style)))
-        }
+        BoxContent::Inlines(items) => items.iter().any(
+            |item| matches!(item, InlineItem::Atomic(node) | InlineItem::Float(node) if is_relative(node)),
+        ),
         BoxContent::Blocks(blocks) => {
-            blocks.iter().any(|block| !block.style.position.leaves_flow() && is_relative(&block.style))
+            blocks.iter().any(|block| !block.style.position.leaves_flow() && is_relative(block))
         }
         _ => true,
     }
