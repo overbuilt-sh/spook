@@ -336,6 +336,12 @@ impl Fragment {
         }
     }
 
+    /// Whether this is a block that stands for a piece of the inline box that it
+    /// splits.
+    pub fn is_piece(&self) -> bool {
+        self.ends == [false; 2] && self.style.display == Display::Block
+    }
+
     /// The same box without anything in it.
     pub fn shell(&self) -> Self {
         let mut shell = Self { content: self.content.clone(), ..Self::plain(self.style.clone(), self.rect) };

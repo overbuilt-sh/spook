@@ -675,7 +675,9 @@ fn with_imports(style: StyleText, loading: &Loading, around: &[Url]) -> Vec<Styl
             .iter()
             .take(loading.budget.load(Relaxed).max(0) as usize)
             .filter_map(|import| {
-                let target = resolve(style.base.as_ref(), &import.url)?;
+                // An empty address would be that of the style sheet itself.
+                let address = Some(&import.url).filter(|address| !address.is_empty())?;
+                let target = resolve(style.base.as_ref(), address)?;
                 // Sheets that others import come from those.
                 let mut request = loading.network.request(target);
                 if let Some((referrer, policy)) = &style.referrer {

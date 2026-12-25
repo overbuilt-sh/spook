@@ -199,7 +199,8 @@ pub fn parse_stylesheet_at(css: &str, absolute: &dyn Fn(&str) -> Option<String>)
 
 /// Makes the addresses in a value absolute.
 pub(crate) fn resolve_addresses(tokens: &mut [Token], absolute: &dyn Fn(&str) -> Option<String>) {
-    let absolute = |address: &str| if address.starts_with('#') { None } else { absolute(address) };
+    let absolute =
+        |address: &str| if address.is_empty() || address.starts_with('#') { None } else { absolute(address) };
     let mut after_url = false;
     for token in tokens {
         if let Token::Url(address) = token
@@ -616,6 +617,26 @@ pub fn supports(condition: &str) -> bool {
         || is_supported(Cursor::new(&tokenize(&format!("({condition})"))))
 }
 
+/// The rules that do something here.
+const AT_RULES: [&str; 16] = [
+    "container",
+    "counter-style",
+    "font-face",
+    "font-palette-values",
+    "import",
+    "keyframes",
+    "-webkit-keyframes",
+    "layer",
+    "media",
+    "namespace",
+    "page",
+    "position-try",
+    "property",
+    "scope",
+    "starting-style",
+    "supports",
+];
+
 /// <https://drafts.csswg.org/css-conditional/#at-supports>
 pub(crate) fn is_supported(prelude: Cursor) -> bool {
     let test = |function: Option<&str>, mut body: Cursor| match function {
@@ -630,7 +651,12 @@ pub(crate) fn is_supported(prelude: Cursor) -> bool {
         }
         Some("font-tech") => Some(font::is_known_tech(body)),
         Some("font-format") => Some(font::is_known_format(body)),
-        Some("at-rule") => Some(false),
+        // <https://drafts.csswg.org/css-conditional-5/#typedef-supports-at-rule-fn>
+        Some("at-rule") => {
+            body.trim();
+            let is_known = |name: &str| AT_RULES.iter().any(|own| name.eq_ignore_ascii_case(own));
+            Some(matches!(body.tokens(), [Token::AtKeyword(name)] if is_known(name)))
+        }
         // <https://drafts.csswg.org/css-conditional-5/#support-definition-named-features>
         Some("named-feature") => {
             body.trim();

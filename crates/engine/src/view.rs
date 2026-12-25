@@ -1587,6 +1587,9 @@ impl View {
             };
             let address = choice.as_ref().map_or(address, |choice| &choice.address);
             let (plain, ..) = link::split(address);
+            if plain.is_empty() && element.is_none() {
+                return None;
+            }
             let url = loader::resolve(base.as_ref(), plain)?;
             let mut source = match (element, &choice) {
                 (Some((_, element)), Some(choice)) => PictureSource::chosen(element, url, choice),

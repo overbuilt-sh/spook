@@ -498,7 +498,10 @@ pub(crate) fn write_tokens(tokens: &[Token]) -> String {
         match token {
             Token::Ident(name) => write_ident(name, &mut out),
             Token::Function(name) => _ = write!(out, "{}(", function_name(name)),
-            Token::AtKeyword(name) => _ = write!(out, "@{name}"),
+            Token::AtKeyword(name) => {
+                out.push('@');
+                write_ident(name, &mut out);
+            }
             Token::Hash(name) => _ = write!(out, "#{name}"),
             Token::String(text) => write_string(text, &mut out),
             Token::Url(address) => {
