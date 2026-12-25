@@ -78,6 +78,8 @@ struct Easel {
     next_look: Option<Instant>,
     /// What was drawn last, while something moves by itself.
     last: Option<Painted>,
+    /// What the window got last.
+    sent: Option<Painted>,
 }
 
 /// What a buffer has on it.
@@ -268,6 +270,7 @@ impl Painter {
                         let _ = self.pages.send(Order::Taken(*pane));
                     }
                     (easel.shot, easel.is_new, easel.guess, easel.next_look) = (None, false, None, None);
+                    easel.sent = None;
                     easel.turns.clear();
                     easel.pictures.clear();
                 }
@@ -367,6 +370,14 @@ impl Painter {
             let painted = Painted { scene: shot.scene.clone(), scale: shot.scale, size: (width, height) };
             easel.pictures.insert(pixels.as_ptr().addr(), painted);
         }
+        let size = (width, height);
+        let is_same_size = |old: &Painted| (old.scale, old.size) == (shot.scale, size);
+        let changed =
+            easel.sent.take().filter(is_same_size).and_then(|old| {
+                self.rasterizer.difference(&old.scene, &shot.scene, [width, height], shot.scale)
+            });
+        // Those with a lot in them are not kept for this either.
+        easel.sent = (!is_heavy).then(|| Painted { scene: shot.scene.clone(), scale: shot.scale, size });
         let has_films = shot.scene.moment.has_films();
         let plays = easel.next_look.is_some();
         easel.last = (plays && !is_broken).then(|| Painted {
@@ -378,12 +389,13 @@ impl Painter {
             (easel.shot, easel.next_look) = (None, None);
         }
         if is_broken {
+            easel.sent = None;
             easel.buffers.push(pixels);
             self.rasterizer = self.rasterizer.fresh();
             let _ = self.pages.send(Order::Broke(tab));
             return;
         }
-        let _ = self.window.send(News::Frame(pane, Frame { tab, area, pixels, asked }));
+        let _ = self.window.send(News::Frame(pane, Frame { tab, area, pixels, changed, asked }));
         (self.wake)();
     }
 }

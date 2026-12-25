@@ -219,6 +219,11 @@ impl Panel {
         }
         let place = [self.rect[0] * self.scale, self.rect[1] * self.scale];
         let Self { surface: id, version, size, pixels, .. } = self;
-        canvas.put(Picture { id: *id, version: *version, size: *size, pixels }, place, *size, corners);
+        canvas.put(
+            Picture { id: *id, version: *version, size: *size, pixels, changed: None },
+            place,
+            *size,
+            corners,
+        );
     }
 }

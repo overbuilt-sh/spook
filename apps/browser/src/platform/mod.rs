@@ -12,6 +12,8 @@ mod needs;
 mod notices;
 #[cfg(target_os = "macos")]
 mod print;
+#[cfg(target_os = "macos")]
+pub mod surfaces;
 pub mod title_bar;
 
 use crate::commands::Command;

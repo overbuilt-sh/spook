@@ -380,8 +380,12 @@ pub struct Browser {
     stops: Stops,
     /// The page as it was drawn last.
     frame: Option<Frame>,
+    /// Whether nobody can see the window.
+    is_hidden: bool,
     /// How many there were.
     frames: u64,
+    /// Where it is different from the one with this number, which was drawn last.
+    changed: Option<(u64, Vec<[u32; 4]>)>,
     /// Memory of frames before it. The pages get it back once the window is
     /// drawn, so they stop drawing while nobody sees it.
     spent: Vec<Vec<u8>>,
@@ -454,7 +458,9 @@ impl Browser {
             typing: None,
             stops: Stops::default(),
             frame: None,
+            is_hidden: false,
             frames: 0,
+            changed: None,
             spent: Vec::new(),
             basis: (0, None),
             mouse: (0.0, 0.0),
@@ -576,12 +582,29 @@ impl Browser {
             tab.is_loaded = true;
             self.shared.pages.send(Order::Reload(id));
         }
-        let shown = self.shows_page().then_some(id);
-        self.send(Order::Show(self.id, shown));
+        self.show_page();
         if self.tabs.active().screen == Some(Screen::Settings) {
             self.ask_for_sites();
         }
         self.start_sign_in();
+    }
+
+    fn show_page(&mut self) {
+        let is_shown = self.shows_page() && !self.is_hidden;
+        self.send(Order::Show(self.id, is_shown.then_some(self.tabs.active().id)));
+    }
+
+    /// Notes whether anyone can see the window. Nothing goes on in its page if
+    /// not, as in a tab in the background.
+    pub fn set_hidden(&mut self, is_hidden: bool) {
+        if std::mem::replace(&mut self.is_hidden, is_hidden) != is_hidden {
+            self.show_page();
+            self.is_stale = true;
+        }
+    }
+
+    pub fn is_hidden(&self) -> bool {
+        self.is_hidden
     }
 
     /// Whether the page itself is seen, and not something of the browser.
@@ -807,6 +830,10 @@ impl Browser {
             self.spent.push(old.pixels);
         }
         self.frames += 1;
+        self.changed = self.changed.take().zip(frame.changed.take()).map(|((since, mut all), new)| {
+            all.extend(new);
+            (since, all)
+        });
         (self.frame, self.is_stale) = (Some(frame), true);
     }
 
@@ -1955,8 +1982,10 @@ impl Browser {
         {
             // One from before the window was resized may be too large.
             let (size, part) = (frame.area.pixels(), self.area().pixels());
-            let picture = Picture { id: self.id, version: self.frames, size, pixels: &frame.pixels };
+            let changed = self.changed.as_ref().map(|(since, parts)| (*since, &parts[..]));
+            let picture = Picture { id: self.id, version: self.frames, size, pixels: &frame.pixels, changed };
             canvas.put(picture, [rect[0] * scale, rect[1] * scale], part, corners);
+            self.changed = Some((self.frames, Vec::new()));
         }
         if let Some(link) = self.link.as_ref().filter(|_| self.shows_page()) {
             let text = without_scheme(link);

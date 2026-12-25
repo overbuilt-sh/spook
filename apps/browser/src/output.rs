@@ -3,11 +3,12 @@
 
 use crate::settings::Settings;
 use softbuffer::{Context, Surface};
-use spook_compositor::{Card, Report, Screen, Software};
+use spook_compositor::{Area, Card, Parts, Past, Report, Screen, Software};
 use spook_engine::trace;
 use std::error::Error;
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
@@ -20,8 +21,27 @@ pub struct Outputs {
 
 pub enum Output {
     Card(Arc<Card>, Screen),
-    Pixels(Surface<OwnedDisplayHandle, Arc<Window>>, Software),
+    Pixels(Pixels),
 }
+
+/// A window without the card.
+pub struct Pixels {
+    surface: Surface<OwnedDisplayHandle, Arc<Window>>,
+    /// Used instead of the surface if the system has them.
+    #[cfg(target_os = "macos")]
+    shared: Option<crate::platform::surfaces::Surfaces>,
+    canvas: Software,
+    past: Past,
+    /// Whether each frame is drawn and copied as a whole. `SPOOK_WHOLE=1` asks for
+    /// that, in case something goes wrong with parts.
+    is_whole: bool,
+    /// When the system was last told that everything is new.
+    renewed: Option<Instant>,
+}
+
+/// How often everything is shown again while parts of the window are. X11 forgets
+/// what others were in front of, and says so in ways that can get lost.
+const RENEWAL: Duration = Duration::from_secs(1);
 
 impl Outputs {
     pub fn new(display: OwnedDisplayHandle) -> Result<Self, Box<dyn Error>> {
@@ -51,7 +71,21 @@ impl Outputs {
     }
 
     fn pixels(&self, window: &Arc<Window>) -> Result<Output, Box<dyn Error>> {
-        Ok(Output::Pixels(Surface::new(&self.context, window.clone())?, Software::default()))
+        let surface = Surface::new(&self.context, window.clone())?;
+        let is_whole = std::env::var("SPOOK_WHOLE").is_ok_and(|value| value == "1");
+        #[cfg(target_os = "macos")]
+        let shared = if is_whole { None } else { crate::platform::surfaces::Surfaces::new(window) };
+        #[cfg(target_os = "macos")]
+        trace::note(format_args!("surfaces {}", shared.is_some()));
+        Ok(Output::Pixels(Pixels {
+            #[cfg(target_os = "macos")]
+            shared,
+            surface,
+            canvas: Software::default(),
+            past: Past::default(),
+            is_whole,
+            renewed: None,
+        }))
     }
 
     fn card(&mut self, may_be_slow: bool) -> Option<Arc<Card>> {
@@ -89,12 +123,15 @@ fn screen(card: &Arc<Card>, window: &Arc<Window>) -> Option<Screen> {
 
 impl Output {
     /// Calls `draw` with something to draw on, and shows the result. Then calls
-    /// what that returned, maybe on another thread.
+    /// what that returned, maybe on another thread. `draw` is called once more if
+    /// everything has to be drawn after all. `is_asked` is false if the system
+    /// wants the frame, as it may have lost what was there.
     pub fn draw<Shown: FnOnce() + Send + 'static>(
         &mut self,
         window: &Window,
         size: (NonZeroU32, NonZeroU32),
-        draw: impl FnOnce(&mut dyn spook_compositor::Canvas) -> Shown,
+        is_asked: bool,
+        mut draw: impl FnMut(&mut dyn spook_compositor::Canvas) -> Shown,
     ) -> Result<(), Box<dyn Error>> {
         let pixels = (size.0.get(), size.1.get());
         match self {
@@ -107,19 +144,110 @@ impl Output {
                 }
                 screen.show(shown);
             }
-            Self::Pixels(surface, canvas) => {
-                canvas.start(pixels);
-                let shown = draw(canvas);
-                surface.resize(size.0, size.1)?;
-                let mut buffer = surface.buffer_mut()?;
-                for (to, [r, g, b, _]) in buffer.iter_mut().zip(canvas.pixels().as_chunks::<4>().0) {
-                    *to = u32::from_be_bytes([0, *r, *g, *b]);
+            Self::Pixels(output) => {
+                if output.is_whole {
+                    output.canvas.forget();
                 }
-                window.pre_present_notify();
-                buffer.present()?;
+                output.canvas.start(pixels);
+                let mut shown = draw(&mut output.canvas);
+                if !output.canvas.finish() {
+                    output.canvas.start(pixels);
+                    shown = draw(&mut output.canvas);
+                    // This time it was drawn as a whole.
+                    let _ = output.canvas.finish();
+                }
+                output.show(window, size, is_asked)?;
                 shown();
             }
         }
         Ok(())
     }
+}
+
+impl Output {
+    /// Has the next frame shown as a whole, as others were in front of the window,
+    /// and gives memory back while nobody sees it.
+    pub fn renew(&mut self, is_hidden: bool) {
+        let Self::Pixels(output) = self else { return };
+        output.renewed = None;
+        #[cfg(target_os = "macos")]
+        if let Some(shared) = output.shared.as_mut().filter(|_| is_hidden) {
+            shared.rest();
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = is_hidden;
+    }
+}
+
+impl Pixels {
+    fn show(
+        &mut self,
+        window: &Window,
+        size: (NonZeroU32, NonZeroU32),
+        is_asked: bool,
+    ) -> Result<(), Box<dyn Error>> {
+        let changed = self.canvas.changed();
+        // A frame without anything new is for something that we do not know of.
+        let is_partial = is_asked
+            && !changed.is_empty()
+            && self.renewed.is_some_and(|renewed| renewed.elapsed() < RENEWAL);
+        self.past.note((size.0.get(), size.1.get()), changed.clone());
+        let news = if is_partial { self.past.since(1) } else { self.past.since(0) };
+        if !is_partial {
+            self.renewed = Some(Instant::now());
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(shared) = &mut self.shared {
+            let (width, height) = (size.0.get() as usize, size.1.get() as usize);
+            window.pre_present_notify();
+            let is_shown = shared.show((width, height), |age, stride, pixels| {
+                let lacks = self.past.since(age);
+                lacks
+                    .iter()
+                    .for_each(|part| copy(self.canvas.pixels(), (width, pixels), (stride, 255), part));
+            });
+            if is_shown {
+                return Ok(());
+            }
+            // The system has none for this size, so it gets pictures as a whole.
+            self.shared = None;
+            trace::note(format_args!("surfaces false"));
+        }
+        self.surface.resize(size.0, size.1)?;
+        let mut buffer = self.surface.buffer_mut()?;
+        let width = size.0.get() as usize;
+        let lacks = self.past.since(buffer.age().into());
+        for part in lacks.iter() {
+            copy(self.canvas.pixels(), (width, &mut buffer), (width, 0), part);
+        }
+        window.pre_present_notify();
+        buffer.present_with_damage(&rects(&news))?;
+        Ok(())
+    }
+}
+
+/// Copies a part of a window of some width to what systems want to have, where
+/// rows can be further apart. `alpha` is what they get for that.
+pub(crate) fn copy(
+    from: &[u8],
+    (width, to): (usize, &mut [u32]),
+    (stride, alpha): (usize, u8),
+    [left, top, right, bottom]: Area,
+) {
+    let from = from.as_chunks::<4>().0;
+    for y in top..bottom {
+        let to = &mut to[y * stride + left..y * stride + right];
+        for (to, [r, g, b, _]) in to.iter_mut().zip(&from[y * width + left..y * width + right]) {
+            *to = u32::from_be_bytes([alpha, *r, *g, *b]);
+        }
+    }
+}
+
+fn rects(parts: &Parts) -> Vec<softbuffer::Rect> {
+    let side = |from: usize, to: usize| NonZeroU32::new((to - from) as u32);
+    let rect = |[left, top, right, bottom]: Area| {
+        let (width, height) = (side(left, right)?, side(top, bottom)?);
+        Some(softbuffer::Rect { x: left as u32, y: top as u32, width, height })
+    };
+    parts.iter().filter_map(rect).collect()
 }
