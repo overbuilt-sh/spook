@@ -60,7 +60,7 @@ What else we know of it and the others:
   `lewton` take gigabytes for the code books of Vorbis, so we look at their sizes first. It found additions that overflow in
   the inverse transform with broken films, which wrap in a release build, as in C.
 - **Limits:** no pictures larger than 4096x2304, which is checked for every frame before the decoder sees it. A film fails if
-  a frame takes longer than 5 seconds. Files stop loading after 150 MB, so longer ones only play their start for now.
+  a frame takes longer than 5 seconds. Files stop loading after 150 MB if their server cannot send parts of them.
 
 `rusty_vp9` is young, as all of them are, so each decoder is behind a trait of ours and can be replaced.
 
@@ -121,6 +121,26 @@ to whoever embeds the engine: a sandbox must not open devices, and tests must be
 A decoder that panics ends its player with `MEDIA_ERR_DECODE`, and nothing else. Sizes have a limit before anything is
 allocated.
 
+## Long files come in parts
+
+If a server answers `Range` with 206 and says how long the file is, the player decides which part it needs, as only it
+knows the lists of frames and what it has: `plan` in `player.rs`. Files of up to 4 MB still come as a whole.
+
+- MP4 files that have their lists at the end start with those. WebM files only need their index for jumps.
+- A film keeps 64 MB, and 16 MB in a tab that nobody sees. What a server sends beyond that is thrown away as it
+  comes, even if the page has no time to stop it. Lists of frames, of 32 MB at most, are not counted.
+- Some files have all their pictures before all their sound. While they play, they may have 150 MB.
+- All parts have to be of one file: each says where it starts, and origin, kind of answer, length, `ETag` and
+  `Last-Modified` stay the same. Otherwise the film ends with an error. `If-Range` asks for that, too, but never goes along
+  to where a redirect leads, as it would tell one server what another one has.
+- The network code hands on `Content-Range` and `ETag` in `Response::part`, which scripts never see, as servers of
+  other origins do not allow that by themselves.
+
+With a film of 330 seconds and 191 MB over 40 Mbit/s, the most memory went from 272 to 187 MB. With the lists at its end, the
+first picture came after 0.2 seconds; before, all 191 MB had to come first.
+
+**Missing:** the index of films in fragments (`sidx`), and jumps in WebM files without an index, which read all in between.
+
 ## Rules that pages meet
 
 - Sound needs a click or key press first. Films without sound may start by themselves.
@@ -136,8 +156,8 @@ allocated.
 4. Simple controls, painted with the element: `deck.rs` in the engine. Done.
 5. AV1 in WebM and MP4. Done for files. Media Source Extensions say no to it: YouTube then takes it in place of VP9, and
    with 1080p and 60 pictures a second we lost 9% of them, and 0.6% with VP9 (4 processors, no graphics card).
-6. Loading long files in parts, MP3, Ogg, FLAC and WAV.
-6. Sound and muting for tabs, media keys, full screen.
+6. Loading long files in parts. Done, see below. Then MP3, Ogg, FLAC and WAV.
+7. Sound and muting for tabs, media keys, full screen.
 
 Web Audio is built next to this and uses the same way to the sound card.
 

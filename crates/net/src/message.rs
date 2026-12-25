@@ -164,6 +164,10 @@ pub struct Request {
     /// The last thing heard, if this is for a stream of messages, which can take
     /// as long as it wants. Without anything heard this is empty.
     pub events: Option<String>,
+    /// Of which version of a file a part has to be: what the server said about
+    /// it before. If there is another one by now, it sends all of that. Only the
+    /// address asked for hears it, and no other that it leads to.
+    pub version: Option<String>,
     /// Which answers are files to save. Their body is left in
     /// [`Response::rest`], as it can be of any size.
     pub files: Files,
@@ -206,6 +210,7 @@ impl Request {
             around: None,
             asks_first: false,
             events: None,
+            version: None,
             files: Files::Never,
             client,
         }
@@ -455,6 +460,9 @@ pub struct Response {
     pub space: Space,
     /// Whether the server answered without knowing who asks.
     pub is_anonymous: bool,
+    /// What it says about the file that this is a part of, if parts were asked
+    /// for. Scripts must not see it: `headers` has what they can.
+    pub part: Vec<(String, String)>,
     /// The body, if this is a file that the request left to be read later.
     ///
     /// This does not go to other processes, which get it piece by piece.
@@ -480,6 +488,7 @@ impl Response {
             before: Vec::new(),
             space: Space::default(),
             is_anonymous: false,
+            part: Vec::new(),
             rest: None,
         }
     }

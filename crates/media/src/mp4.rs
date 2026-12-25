@@ -5,6 +5,7 @@
 //! that each say so for a few seconds. Everything that is counted in a file is
 //! checked against the bytes that are there before room is made for it.
 
+use crate::reader::FAR;
 use crate::webm::{Event, Start};
 use crate::{Broken, Codec, Coded, Look, Nanos, SECOND, Track, Use};
 use std::collections::VecDeque;
@@ -21,6 +22,8 @@ const MAX_FRAGMENT: usize = 1 << 18;
 const USUAL_LENGTH: Nanos = SECOND / 30;
 /// No time is further from the start than this, as in WebM.
 const MAX_TIME: Nanos = 1 << 60;
+/// How many frames are looked at to find one, which is more than a day of film.
+const MAX_LOOKS: usize = 1 << 22;
 
 type Kind = [u8; 4];
 
@@ -173,44 +176,53 @@ struct Sample {
     is_key: bool,
 }
 
-/// Lists that say something for so many frames each.
-struct Steps {
-    rows: std::vec::IntoIter<[u32; 2]>,
-    now: [u32; 2],
+/// Where it is in a list that says something for so many frames each.
+#[derive(Clone, Copy, Default)]
+struct Step {
+    row: usize,
+    left: u32,
+    value: u32,
 }
 
-impl Steps {
-    fn new(rows: Vec<[u32; 2]>) -> Self {
-        Self { rows: rows.into_iter(), now: [0; 2] }
-    }
-
-    fn next(&mut self) -> u32 {
-        while self.now[0] == 0 {
-            match self.rows.next() {
-                Some(row) => self.now = row,
+impl Step {
+    fn next(&mut self, rows: &[[u32; 2]]) -> u32 {
+        while self.left == 0 {
+            match rows.get(self.row) {
+                Some([count, value]) => (self.left, self.value) = (*count, *value),
                 None => return 0,
             }
+            self.row += 1;
         }
-        self.now[0] -= 1;
-        self.now[1]
+        self.left -= 1;
+        self.value
     }
 }
 
-/// Where the frames of a track are in a whole file. They are only looked up one
-/// after the other, as a few bytes can stand for very many.
-struct Table {
-    durations: Steps,
-    delays: Steps,
+/// Where the frames of a track are in a whole file.
+struct Lists {
+    durations: Vec<[u32; 2]>,
+    delays: Vec<[u32; 2]>,
     /// `None` if decoding can start with each.
-    keys: Option<VecDeque<[u32; 1]>>,
+    keys: Option<Vec<[u32; 1]>>,
     /// The size of all, unless that is 0.
     size: u32,
     sizes: Vec<[u32; 1]>,
     count: u32,
     chunks: Vec<u64>,
     /// From which chunk on, how many frames are in each, and their description.
-    runs: VecDeque<[u32; 3]>,
-    run: [u32; 3],
+    runs: Vec<[u32; 3]>,
+}
+
+/// Where it is in those lists.
+#[derive(Clone, Copy, Default)]
+struct Cursor {
+    duration: Step,
+    delay: Step,
+    /// The next row of these.
+    key: usize,
+    run: usize,
+    /// The row that counts now.
+    now: [u32; 3],
     /// How many frames and chunks there were.
     at: u32,
     chunk: usize,
@@ -218,6 +230,13 @@ struct Table {
     left: u32,
     place: u64,
     order: i64,
+}
+
+/// The frames of a track. They are only looked up one after the other, as a few
+/// bytes can stand for very many.
+struct Table {
+    lists: Arc<Lists>,
+    at: Cursor,
 }
 
 impl Table {
@@ -248,22 +267,13 @@ impl Table {
             }
         };
         let runs = list(b"stsc")?.ok_or(missing)?.rows()?;
-        Ok(Self {
-            durations: Steps::new(durations),
-            delays: Steps::new(delays),
-            keys: keys.map(VecDeque::from),
-            size,
-            sizes,
-            count,
-            chunks,
-            runs: runs.into(),
-            run: [0; 3],
-            at: 0,
-            chunk: 0,
-            left: 0,
-            place: 0,
-            order: 0,
-        })
+        let lists = Lists { durations, delays, keys, size, sizes, count, chunks, runs };
+        Ok(Self { lists: lists.into(), at: Cursor::default() })
+    }
+
+    /// The same from the start on.
+    fn anew(&self) -> Self {
+        Self { lists: self.lists.clone(), at: Cursor::default() }
     }
 }
 
@@ -271,42 +281,43 @@ impl Iterator for Table {
     type Item = Sample;
 
     fn next(&mut self) -> Option<Sample> {
-        if self.at >= self.count {
+        let (lists, at) = (&*self.lists, &mut self.at);
+        if at.at >= lists.count {
             return None;
         }
-        while self.left == 0 {
-            self.place = *self.chunks.get(self.chunk)?;
-            self.chunk += 1;
-            while let Some(run) = self.runs.front().filter(|run| run[0] as usize <= self.chunk) {
-                self.run = *run;
-                self.runs.pop_front();
+        while at.left == 0 {
+            at.place = *lists.chunks.get(at.chunk)?;
+            at.chunk += 1;
+            while let Some(run) = lists.runs.get(at.run).filter(|run| run[0] as usize <= at.chunk) {
+                at.now = *run;
+                at.run += 1;
             }
-            self.left = self.run[1];
+            at.left = at.now[1];
         }
-        let size = if self.size > 0 { self.size } else { self.sizes.get(self.at as usize)?[0] };
-        self.at += 1;
-        self.left -= 1;
-        let is_key = match &mut self.keys {
+        let size = if lists.size > 0 { lists.size } else { lists.sizes.get(at.at as usize)?[0] };
+        at.at += 1;
+        at.left -= 1;
+        let is_key = match &lists.keys {
             Some(keys) => {
-                while keys.front().is_some_and(|key| key[0] < self.at) {
-                    keys.pop_front();
+                while keys.get(at.key).is_some_and(|key| key[0] < at.at) {
+                    at.key += 1;
                 }
-                keys.front() == Some(&[self.at])
+                keys.get(at.key) == Some(&[at.at])
             }
             None => true,
         };
-        let duration = self.durations.next();
+        let duration = at.duration.next(&lists.durations);
         let sample = Sample {
-            place: self.place,
+            place: at.place,
             size,
-            look: self.run[2].saturating_sub(1) as usize,
-            order: self.order,
-            later: self.delays.next() as i32,
+            look: at.now[2].saturating_sub(1) as usize,
+            order: at.order,
+            later: at.delay.next(&lists.delays) as i32,
             duration,
             is_key,
         };
-        self.place = self.place.saturating_add(size.into());
-        self.order = self.order.saturating_add(duration.into());
+        at.place = at.place.saturating_add(size.into());
+        at.order = at.order.saturating_add(duration.into());
         Some(sample)
     }
 }
@@ -359,6 +370,37 @@ impl Lane {
         self.next = self.table.as_mut().and_then(|table| table.find(|sample| sample.size > 0));
     }
 
+    /// When a frame is shown.
+    fn time(&self, sample: &Sample) -> Nanos {
+        let order = sample.order.saturating_add(self.shift);
+        nanos(order.saturating_add(sample.later.into()), self.scale)
+    }
+
+    fn is_key(&self, sample: &Sample) -> bool {
+        // Some say otherwise for sound, where it makes no difference.
+        sample.is_key || self.tracks.first().is_some_and(|track| matches!(track.kind, Use::Sound { .. }))
+    }
+
+    /// Where in the table the frame is that decoding starts with to be right at
+    /// some time, and where that is in the file. `None` without any frames.
+    fn find(&self, time: Nanos) -> Option<(Cursor, u64)> {
+        let mut table = self.table.as_ref()?.anew();
+        let mut found = None;
+        for _ in 0..MAX_LOOKS {
+            let before = table.at;
+            let Some(sample) = table.next() else { break };
+            if sample.size == 0 || !self.is_key(&sample) {
+                continue;
+            }
+            let start = self.time(&sample);
+            if found.is_some() && start > time {
+                break;
+            }
+            found = Some((before, sample.place));
+        }
+        found
+    }
+
     fn frame(&self, sample: &Sample, data: &[u8]) -> Result<Coded, Broken> {
         let Some(track) = self.tracks.get(sample.look) else {
             return broken("nothing says what a frame is");
@@ -372,8 +414,7 @@ impl Lane {
             time,
             order: nanos(order, self.scale),
             duration: if end > time { end - time } else { USUAL_LENGTH },
-            // Some say otherwise for sound, where it makes no difference.
-            is_key: sample.is_key || matches!(track.kind, Use::Sound { .. }),
+            is_key: self.is_key(sample),
             discard: 0,
             run: 0,
             data: data.into(),
@@ -398,9 +439,17 @@ pub struct Reader {
     lanes: Vec<Lane>,
     /// Whether it comes from a script, which may only add fragments.
     is_strict: bool,
+    /// Whether any part of the file can be had, and not just one after the other.
+    has_parts: bool,
+    /// Whether it passed over frames for that reason.
+    has_passed: bool,
 }
 
 impl Reader {
+    pub fn new(has_parts: bool) -> Self {
+        Self { has_parts, ..Self::default() }
+    }
+
     pub fn strict() -> Self {
         Self { is_strict: true, ..Self::default() }
     }
@@ -435,6 +484,62 @@ impl Reader {
         result
     }
 
+    /// Where the next byte that it needs is.
+    pub fn next_place(&self) -> u64 {
+        self.place.saturating_add(self.skip).saturating_add(self.waiting.len() as u64)
+    }
+
+    /// Goes on with the byte at some place of the file.
+    pub fn jump(&mut self, place: u64) {
+        self.finish();
+        self.has_passed = false;
+        self.place = place;
+    }
+
+    /// Goes to where decoding can start to be right at some time, and returns
+    /// where that is. `None` if nothing says that.
+    pub fn find(&mut self, time: Nanos) -> Option<u64> {
+        // Decoders of sound need a little from before it.
+        let early = |lane: &Lane| match lane.tracks.first().map(|track| &track.kind) {
+            Some(Use::Sound { .. }) => time.saturating_sub(SECOND / 5),
+            _ => time,
+        };
+        let found: Vec<_> = self.lanes.iter().map(|lane| lane.find(early(lane))).collect();
+        let place = found.iter().flatten().map(|(_, place)| *place).min()?;
+        self.jump(place);
+        // The lists say where everything is, whatever boxes it is in.
+        self.data = Some(u64::MAX);
+        for (lane, found) in self.lanes.iter_mut().zip(found) {
+            if let (Some(table), Some((at, _))) = (&mut lane.table, found) {
+                table.at = at;
+                lane.look_up();
+            }
+        }
+        Some(place)
+    }
+
+    /// What is to be passed over does not come.
+    pub fn pass(&mut self) {
+        self.place = self.place.saturating_add(std::mem::take(&mut self.skip));
+    }
+
+    /// Whether the lists have no more frames of a track.
+    pub fn is_over(&self, number: u64) -> bool {
+        let lane = self.lanes.iter().find(|lane| u64::from(lane.number) == number);
+        lane.is_some_and(|lane| lane.next.is_none() && lane.table.as_ref().is_some_and(|t| t.at.at > 0))
+    }
+
+    pub fn has_passed(&self) -> bool {
+        self.has_passed
+    }
+
+    /// When the first frame of a track is shown.
+    pub fn begins(&self, number: u64) -> Option<Nanos> {
+        let lane = self.lanes.iter().find(|lane| u64::from(lane.number) == number)?;
+        let first = lane.table.as_ref()?.anew().take(MAX_LOOKS).find(|sample| sample.size > 0)?;
+        Some(lane.time(&first))
+    }
+
     /// Whether it is in the middle of a fragment, or of something smaller.
     pub fn is_inside(&self) -> bool {
         !self.waiting.is_empty()
@@ -463,6 +568,11 @@ impl Reader {
             return broken("a box of a stream has no end");
         }
         if kind == *b"mdat" {
+            if let Some(size) = size.filter(|size| self.has_parts && !self.has_started && *size > FAR) {
+                // What it is comes after it.
+                self.has_passed = true;
+                return Ok(size);
+            }
             self.data = Some(size.map_or(u64::MAX, |size| self.place.saturating_add(size)));
             if !self.has_started {
                 if self.is_strict {

@@ -226,6 +226,7 @@ impl Blobs {
             times: spook_net::Times::default(),
             space: spook_net::policies::Space::default(),
             is_anonymous: false,
+            part: Vec::new(),
             rest: None,
         })
     }

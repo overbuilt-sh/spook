@@ -224,6 +224,7 @@ impl Resources {
             times: Default::default(),
             space: Default::default(),
             is_anonymous: false,
+            part: Vec::new(),
             rest: None,
         }
     }

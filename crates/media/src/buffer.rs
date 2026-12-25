@@ -129,6 +129,67 @@ impl Buffer {
         self.frames.insert(frame.order, frame);
     }
 
+    /// Adds a frame of a file, of which parts can come more than once. What is
+    /// there already stays as it is.
+    pub fn add_part(&mut self, mut frame: Coded) {
+        if self.needs_key && !frame.is_key {
+            return;
+        }
+        self.needs_key = false;
+        if let Some(group) = &self.group {
+            frame.order = frame.order.max(group.order + 1);
+        }
+        let end = frame.time.saturating_add(frame.duration);
+        let last = self.group.as_ref().map_or(end, |group| group.end.max(end));
+        self.group = Some(Group { order: frame.order, duration: frame.duration, end: last });
+        self.longest = self.longest.max(frame.duration.min(SECOND));
+        if self.frames.contains_key(&frame.order) {
+            return;
+        }
+        if !self.is_unsettled {
+            self.widen([frame.time, end]);
+        }
+        self.bytes += frame.data.len() + OVERHEAD;
+        self.times.insert((frame.time, frame.order));
+        self.frames.insert(frame.order, frame);
+    }
+
+    /// Until when the frames go that came last. `None` if none came since it
+    /// went elsewhere.
+    pub fn came_until(&self) -> Option<Nanos> {
+        self.group.as_ref().map(|group| group.end)
+    }
+
+    /// Whether what comes next goes on where a range ends.
+    pub fn grows_at(&self, end: Nanos) -> bool {
+        self.came_until().is_some_and(|until| until.saturating_add(ROUNDING) >= end)
+    }
+
+    /// Throws away what is not needed to go on from some time.
+    pub fn forget_before(&mut self, time: Nanos) {
+        let Some(key) = self.key_before(time).map(|key| key.order) else {
+            return self.remove(Nanos::MIN, time);
+        };
+        let gone: Vec<Nanos> = self.frames.range(..key).map(|(order, _)| *order).collect();
+        self.is_unsettled |= !gone.is_empty();
+        gone.into_iter().for_each(|order| self.take(order));
+        self.settle();
+    }
+
+    /// Throws away what comes last, until about so many bytes are left. A
+    /// second after `time` stays. Returns whether there was anything to throw
+    /// away.
+    pub fn cut(&mut self, bytes: usize, time: Nanos) -> bool {
+        let mut sum = 0;
+        let from = self.frames.values().find(|frame| {
+            sum += frame.data.len() + OVERHEAD;
+            sum > bytes && frame.is_key && frame.time > time.saturating_add(SECOND)
+        });
+        let Some(from) = from.map(|frame| frame.time) else { return false };
+        self.remove(from, Nanos::MAX);
+        true
+    }
+
     fn take(&mut self, order: Nanos) {
         if let Some(frame) = self.frames.remove(&order) {
             self.bytes -= frame.data.len() + OVERHEAD;
