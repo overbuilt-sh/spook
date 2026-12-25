@@ -26,6 +26,8 @@ pub struct Frames {
     is_asked: bool,
     /// When the last frame began, and how long it took.
     last: Option<(Instant, Duration)>,
+    /// When something that the user did was last drawn.
+    answered: Option<Instant>,
     /// Tells the time.
     now: fn() -> Instant,
 }
@@ -41,7 +43,7 @@ pub enum Next {
 impl Frames {
     /// Pages set `is_woken` when they have something to do.
     pub fn new(is_woken: Arc<AtomicBool>) -> Self {
-        Self { is_woken, is_stale: false, is_asked: false, last: None, now: Instant::now }
+        Self { is_woken, is_stale: false, is_asked: false, last: None, answered: None, now: Instant::now }
     }
 
     /// Notes that there is something to show, though not at once.
@@ -63,6 +65,19 @@ impl Frames {
             Some(due) => Next::Wait(Some(due)),
             None => {
                 self.is_asked = true;
+                Next::Draw
+            }
+        }
+    }
+
+    /// The same if what the user did is to be shown. That does not wait for other
+    /// frames, but only so many of these are drawn in a second.
+    pub fn answer(&mut self) -> Next {
+        let now = (self.now)();
+        match self.answered.map(|at| at + SHORTEST).filter(|due| *due > now) {
+            Some(due) => Next::Wait(Some(due)),
+            None => {
+                (self.answered, self.is_asked) = (Some(now), true);
                 Next::Draw
             }
         }
@@ -94,6 +109,23 @@ mod tests {
 
     fn pass(time: Duration) {
         CLOCK.set(CLOCK.get() + time);
+    }
+
+    #[test]
+    fn answers_only_wait_for_others() {
+        let is_woken = Arc::new(AtomicBool::new(true));
+        let mut frames = Frames { now: || CLOCK.get(), ..Frames::new(is_woken.clone()) };
+        // Something moves on a page with more to do.
+        assert_eq!(frames.turn(|| true), Next::Draw);
+        frames.drawn(CLOCK.get());
+        pass(Duration::from_millis(1));
+        is_woken.store(true, Ordering::Release);
+        assert_eq!(frames.answer(), Next::Draw);
+        frames.drawn(CLOCK.get());
+        pass(Duration::from_millis(3));
+        assert_eq!(frames.answer(), Next::Wait(Some(CLOCK.get() + Duration::from_millis(5))));
+        pass(Duration::from_millis(5));
+        assert_eq!(frames.answer(), Next::Draw);
     }
 
     #[test]

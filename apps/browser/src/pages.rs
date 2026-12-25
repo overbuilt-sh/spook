@@ -719,7 +719,10 @@ impl Host {
             self.tell();
             self.tell_readers();
             later.into_iter().for_each(|news| self.send(news));
-            self.draw(false);
+            // An answer that waits is drawn as one, and does so for less time.
+            if self.answer.is_none() {
+                self.draw(false);
+            }
             if std::mem::take(&mut self.has_news) {
                 (self.wake)();
             }
@@ -1462,10 +1465,13 @@ impl Host {
             }
             pane.frames.changed();
             pane.is_busy.store(true, Ordering::Relaxed);
-            let next = pane.frames.turn(|| {
-                pane.is_busy.store(is_busy, Ordering::Relaxed);
-                false
-            });
+            let next = match is_answer {
+                true => pane.frames.answer(),
+                false => pane.frames.turn(|| {
+                    pane.is_busy.store(is_busy, Ordering::Relaxed);
+                    false
+                }),
+            };
             // A new size or another tab does not wait.
             if let (Next::Wait(due), false) = (next, pane.is_stale) {
                 pane.due = due;
