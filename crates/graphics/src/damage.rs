@@ -15,7 +15,7 @@ use tiny_skia::Transform;
 /// How high a band is that one thread draws, in pixels.
 const BAND: u32 = 128;
 /// If there are more parts than this, some are drawn as one.
-const MAX_PARTS: usize = 8;
+const MAX_PARTS: usize = 16;
 /// How often parts are cut where a filter needs all of what is behind it. After
 /// that they grow instead, as filters that overlap would never be done.
 const MAX_SPLITS: usize = 16;
