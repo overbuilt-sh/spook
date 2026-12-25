@@ -704,7 +704,7 @@ impl Layout<'_> {
         fragment.is_box()
             && match fragment.style.display {
                 Display::Inline => true,
-                Display::Block => fragment.node.is_none() || fragment.ends == [false; 2],
+                Display::Block => fragment.node.is_none() || fragment.is_piece(),
                 _ => false,
             }
     }

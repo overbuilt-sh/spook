@@ -16,7 +16,7 @@ use crate::values::scroll::ScrollPart;
 use crate::values::svg::{SvgColor, SvgProperty, SvgValue};
 use crate::values::text::TabSize;
 use crate::values::transform::{self, TransformStyle};
-use crate::values::{AspectRatio, Display, LengthPercentage, LineHeight, Longhand, Size};
+use crate::values::{AspectRatio, Color, Display, LengthPercentage, LineHeight, Longhand, Size};
 use std::rc::Rc;
 
 /// What came of mixing a property.
@@ -51,6 +51,18 @@ fn put<T: Clone + PartialEq>(
             Mixed::Discrete
         }
     }
+}
+
+/// Mixes colors that are `currentcolor` if there is none. On both sides, that
+/// follows the color of the text by itself.
+fn put_color(slot: &mut Option<Color>, [a, b]: [Option<Color>; 2], currents: [Color; 2], how: How) -> Mixed {
+    let ends = [a.unwrap_or(currents[0]), b.unwrap_or(currents[1])];
+    if matches!(how, How::Between(_)) && (a.or(b).is_none() || ends[0] == ends[1]) {
+        *slot = a;
+        return Mixed::Same;
+    }
+    *slot = Some(how.color(ends[0], ends[1]));
+    Mixed::Smooth
 }
 
 /// Mixes values that have to be there on both sides, or on none.
@@ -137,16 +149,25 @@ impl ComputedStyle {
         let currents = [a.color, b.color];
         match property {
             L::Color => put(&mut self.color, &a.color, &b.color, how, color),
+            // They follow the color of the text by themselves.
+            L::BackgroundColor if a.background_follows && b.background_follows => {
+                (self.background_color, self.background_follows) = (self.color, true);
+                Mixed::Same
+            }
+            L::BorderColor(side) if *a.borders_follow.get(side) && *b.borders_follow.get(side) => {
+                *self.border_color.side(side) = self.color;
+                *self.borders_follow.side(side) = true;
+                Mixed::Same
+            }
             L::BackgroundColor => {
+                self.background_follows = false;
                 put(&mut self.background_color, &a.background_color, &b.background_color, how, color)
             }
-            L::BorderColor(side) => put(
-                self.border_color.side(side),
-                a.border_color.get(side),
-                b.border_color.get(side),
-                how,
-                color,
-            ),
+            L::BorderColor(side) => {
+                *self.borders_follow.side(side) = false;
+                let ends = [a.border_color.get(side), b.border_color.get(side)];
+                put(self.border_color.side(side), ends[0], ends[1], how, color)
+            }
             L::Opacity => put(&mut self.opacity, &a.opacity, &b.opacity, how, |a, b| {
                 Some(how.number(*a, *b).clamp(0.0, 1.0))
             }),
@@ -370,13 +391,7 @@ impl ComputedStyle {
                 match property {
                     L::OutlineWidth => put(&mut own.width, &a.width, &b.width, how, at_least_0),
                     L::OutlineOffset => put(&mut own.offset, &a.offset, &b.offset, how, number),
-                    _ => {
-                        let mixed = [a.color.unwrap_or(currents[0]), b.color.unwrap_or(currents[1])];
-                        let mut slot = mixed[0];
-                        let result = put(&mut slot, &mixed[0], &mixed[1], how, color);
-                        own.color = if result == Mixed::Same { a.color } else { Some(slot) };
-                        result
-                    }
+                    _ => put_color(&mut own.color, [a.color, b.color], currents, how),
                 }
             }
             L::Orphans => {
@@ -522,7 +537,7 @@ impl ComputedStyle {
     }
 
     fn mix_decoration(&mut self, property: Longhand, a: &Self, b: &Self, how: How) -> Mixed {
-        if a.decoration.is_none() && b.decoration.is_none() && a.color == b.color {
+        if a.decoration.is_none() && b.decoration.is_none() && matches!(how, How::Between(_)) {
             self.copy(property, a);
             return Mixed::Same;
         }
@@ -534,13 +549,7 @@ impl ComputedStyle {
                 _ => None,
             });
         }
-        let colors = [first.color.unwrap_or(a.color), second.color.unwrap_or(b.color)];
-        if colors[0] == colors[1] && matches!(how, How::Between(_)) {
-            own.color = first.color;
-            return Mixed::Same;
-        }
-        own.color = Some(how.color(colors[0], colors[1]));
-        Mixed::Smooth
+        put_color(&mut own.color, [first.color, second.color], [a.color, b.color], how)
     }
 
     fn mix_shape(&mut self, property: Longhand, a: &Self, b: &Self, how: How) -> Mixed {
@@ -695,7 +704,7 @@ fn mix_layers(
 fn mix_columns(
     own: &mut ColumnStyle,
     [a, b]: [&ColumnStyle; 2],
-    currents: [crate::Color; 2],
+    currents: [Color; 2],
     property: Longhand,
     how: How,
 ) -> Mixed {
@@ -709,15 +718,7 @@ fn mix_columns(
         Longhand::ColumnRuleWidth => put(&mut own.rule.width, &a.rule.width, &b.rule.width, how, |a, b| {
             Some(how.number(*a, *b).max(0.0))
         }),
-        _ => {
-            let colors = [a.rule.color.unwrap_or(currents[0]), b.rule.color.unwrap_or(currents[1])];
-            if colors[0] == colors[1] && matches!(how, How::Between(_)) {
-                own.rule.color = a.rule.color;
-                return Mixed::Same;
-            }
-            own.rule.color = Some(how.color(colors[0], colors[1]));
-            Mixed::Smooth
-        }
+        _ => put_color(&mut own.rule.color, [a.rule.color, b.rule.color], currents, how),
     }
 }
 

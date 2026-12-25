@@ -183,6 +183,10 @@ pub struct ComputedStyle {
     /// what is below.
     pub text_box_trim: [bool; 2],
     pub background_color: Color,
+    /// Whether the color of the background, and those of the borders, are
+    /// `currentcolor`.
+    pub(super) background_follows: bool,
+    pub(super) borders_follow: Edges<bool>,
     pub background: Rc<BackgroundStyle>,
     pub object_fit: ObjectFit,
     /// `None` is the center.
@@ -413,6 +417,8 @@ impl Default for ComputedStyle {
             vertical_align: VerticalAlign::default(),
             text_box_trim: [false; 2],
             background_color: Color::TRANSPARENT,
+            background_follows: false,
+            borders_follow: Edges::all(true),
             background,
             object_fit: ObjectFit::Fill,
             together: TogetherLines::default(),
@@ -752,6 +758,8 @@ impl ComputedStyle {
         like.background_color = other.background_color;
         like.background.clone_from(&other.background);
         like.border_color = other.border_color;
+        like.background_follows = other.background_follows;
+        like.borders_follow = other.borders_follow;
         like.visible = other.visible;
         like.opacity = other.opacity;
         like.z_index = other.z_index;
@@ -1063,6 +1071,7 @@ impl ComputedStyle {
         context.line_height = style.line_height;
         // Border colors follow `color` until something sets them.
         style.border_color = Edges::all(style.color);
+        style.borders_follow = Edges::all(true);
         style.border_width = Edges::all(MEDIUM_BORDER * style.scale);
         for declaration in declarations {
             let property = declaration.property;
@@ -1206,6 +1215,7 @@ impl ComputedStyle {
         style.border_width.turn(writing);
         style.border_style.turn(writing);
         style.border_color.turn(writing);
+        style.borders_follow.turn(writing);
         style.inset.turn(writing);
         std::mem::swap(&mut style.width, &mut style.height);
         std::mem::swap(&mut style.min_width, &mut style.min_height);
@@ -1503,8 +1513,14 @@ impl ComputedStyle {
             (Longhand::Color, Value::Color(color)) => self.color = *color,
             (Longhand::Color, Value::MixedColor(tokens)) => self.color = mixed(tokens, context.parent.color),
             (Longhand::Color, _) => self.color = context.parent.color,
-            (Longhand::BackgroundColor, _) => self.background_color = color(),
-            (Longhand::BorderColor(side), _) => *self.border_color.side(side) = color(),
+            (Longhand::BackgroundColor, _) => {
+                self.background_color = color();
+                self.background_follows = *value == Value::CurrentColor;
+            }
+            (Longhand::BorderColor(side), _) => {
+                *self.border_color.side(side) = color();
+                *self.borders_follow.side(side) = *value == Value::CurrentColor;
+            }
             (Longhand::FontSize, _) => {
                 let parent = context.parent.font_size;
                 self.keyword_size = match value {
@@ -2074,7 +2090,10 @@ impl ComputedStyle {
             }
             Longhand::Zoom => self.zoom = from.zoom,
             Longhand::Color => self.color = from.color,
-            Longhand::BackgroundColor => self.background_color = from.background_color,
+            Longhand::BackgroundColor => {
+                self.background_color = from.background_color;
+                self.background_follows = from.background_follows;
+            }
             Longhand::FontSize => {
                 self.font_size = from.font_size;
                 self.keyword_size = from.keyword_size;
@@ -2189,6 +2208,7 @@ impl ComputedStyle {
             }
             Longhand::BorderColor(side) => {
                 *self.border_color.side(side) = *from.border_color.get(side);
+                *self.borders_follow.side(side) = *from.borders_follow.get(side);
             }
             Longhand::BorderRadius(corner) => {
                 self.border_radius[usize::from(corner)] = from.border_radius[usize::from(corner)].clone();

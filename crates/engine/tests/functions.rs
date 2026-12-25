@@ -91,3 +91,21 @@ fn siblings_are_counted() {
     check(&mut page, "'' + CSS.supports('width: sibling-index()')", "false");
     check(&mut page, "'' + CSS.supports('z-index: sibling-index()')", "true");
 }
+
+#[test]
+fn colors_that_follow_the_text_do_not_change_on_their_own() {
+    let mut page = page(
+        "<style>p { color: red; border: 1px solid; background: currentcolor; transition: all 9s }
+        p.on { color: blue } p.own { border-left-color: lime }
+        i { display: block; animation: a 1s -.25s paused linear; scale: 1 2 3 }
+        @keyframes a { from { scale: 4 5 6; animation-composition: add } to { scale: 7 8 9 } }
+        @supports at-rule(@property) and (not at-rule(@nothing)) { i { order: 3 } }
+        </style><p id=a>a</p><i id=b></i>
+        <div id=s style='height:10px'><span><p style='border:0;position:relative;top:-90px;height:100px;margin:0'></p></span></div>",
+    );
+    let names = "a.getAnimations().map(a => a.transitionProperty).sort().join()";
+    check(&mut page, &format!("getComputedStyle(a).color; a.className = 'on'; {names}"), "color");
+    check(&mut page, &format!("a.className = 'on own'; {names}"), "border-left-color,color");
+    check(&mut page, "look('b', 'scale', 'order')", "4.75 9.5 15.75 3");
+    check(&mut page, "'' + s.scrollHeight", "10");
+}
