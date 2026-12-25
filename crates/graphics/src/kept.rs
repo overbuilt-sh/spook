@@ -30,6 +30,8 @@ const A_WHILE: Duration = Duration::from_secs(5);
 const MAX_WAITING: usize = 64;
 /// How long they stay without being drawn.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// What would go this soon goes as well, so that it is not one at a time.
+const TOGETHER: Duration = Duration::from_secs(1);
 
 /// Shared by all threads that draw the same scenes.
 #[derive(Default)]
@@ -81,6 +83,22 @@ impl Kept {
             let Some((key, _)) = oldest.min_by_key(|(_, entry)| entry.used) else { return };
             let key = *key;
             size -= state.all.remove(&key).map_or(0, |entry| entry.size);
+        }
+    }
+
+    /// When the first one was not used for long enough to let go of it.
+    pub fn end(&self) -> Option<Instant> {
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.all.values().map(|entry| entry.used + PATIENCE).min()
+    }
+
+    /// Lets go of what was not used for long enough by then. Frames do so as
+    /// well, but there may be none anymore.
+    pub fn end_unused(&self, by: Instant) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.all.retain(|_, entry| by + TOGETHER < entry.used + PATIENCE);
+        if state.all.is_empty() {
+            state.all = HashMap::new();
         }
     }
 
