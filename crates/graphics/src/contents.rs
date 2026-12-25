@@ -162,8 +162,33 @@ fn brush(brush: &Brush, hasher: &mut impl Hasher) {
     match brush {
         Brush::Color(it) => color(*it, hasher),
         Brush::Gradient(gradient) => details(gradient, hasher),
+        Brush::Pattern(pattern) if is_fixed(&pattern.items) => {
+            within(&pattern.items, hasher);
+            numbers(pattern.tile.iter().chain(&pattern.transform).chain([&pattern.opacity]), hasher);
+        }
         Brush::Pattern(pattern) => Arc::as_ptr(pattern).hash(hasher),
     }
+}
+
+/// Whether items look the same for as long as they are the same.
+fn is_fixed(items: &[DisplayItem]) -> bool {
+    items.iter().all(|item| match item {
+        DisplayItem::Surface { .. }
+        | DisplayItem::Film { .. }
+        | DisplayItem::Embedded(..)
+        | DisplayItem::PushFixed
+        | DisplayItem::PushShift(_)
+        | DisplayItem::PushUnshift(_)
+        | DisplayItem::PushLive(..) => false,
+        DisplayItem::Drawing { items, .. } => is_fixed(items),
+        DisplayItem::Backdrop { groups, .. } => is_fixed(groups),
+        DisplayItem::PushMask(layers) => layers.iter().all(|layer| is_fixed(&layer.items)),
+        DisplayItem::PushEffects(effects) => effects.steps.iter().all(|step| match &step.effect {
+            Effect::Image(items) => is_fixed(items),
+            _ => true,
+        }),
+        _ => true,
+    })
 }
 
 /// For what one thing is made of. Nothing in there is compared again.
@@ -314,6 +339,32 @@ fn look(item: &DisplayItem, hasher: &mut impl Hasher) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patterns_are_told_apart_by_what_is_in_them() {
+        let key = |red, width, more: Option<DisplayItem>| {
+            let color = Color { r: red, g: 0, b: 0, a: 255 };
+            let rect = DisplayItem::Rect { rect: [0.0, 0.0, 5.0, 5.0], radii: Default::default(), color };
+            let pattern = crate::ShapePattern {
+                items: [rect].into_iter().chain(more).collect(),
+                tile: [0.0, 0.0, width, 9.0],
+                transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                opacity: 1.0,
+            };
+            let pattern = Brush::Pattern(pattern.into());
+            let hasher = &mut DefaultHasher::new();
+            brush(&pattern, hasher);
+            // Another one must not get the same place in memory.
+            (hasher.finish(), pattern)
+        };
+        let first = key(255, 9.0, None);
+        assert_eq!(first.0, key(255, 9.0, None).0);
+        assert_ne!(first.0, key(254, 9.0, None).0);
+        assert_ne!(first.0, key(255, 8.0, None).0);
+        // What can look different by itself is never taken for the same.
+        let moving = key(255, 9.0, Some(DisplayItem::PushFixed));
+        assert_ne!(moving.0, key(255, 9.0, Some(DisplayItem::PushFixed)).0);
+    }
 
     #[test]
     fn things_match_in_order() {
