@@ -371,6 +371,9 @@ impl Painter {
             easel.pictures.insert(pixels.as_ptr().addr(), painted);
         }
         let size = (width, height);
+        if std::env::var_os("SPOOK_WHY").is_some() {
+            eprintln!("DREW {} own {}", self.rasterizer.drawn(), old.is_some());
+        }
         let is_same_size = |old: &Painted| (old.scale, old.size) == (shot.scale, size);
         let changed =
             easel.sent.take().filter(is_same_size).and_then(|old| {

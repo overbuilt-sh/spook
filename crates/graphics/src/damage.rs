@@ -399,6 +399,55 @@ pub fn between(
     let (before, after) = (base_transform(scale, old.scroll), base_transform(scale, new.scroll));
     let by = [after.tx - before.tx, after.ty - before.ty];
     let whole = [0.0, 0.0, width as f32, height as f32];
+    let mut why: Vec<(f32, String)> = Vec::new();
+    let note = |why: &mut Vec<(f32, String)>, what: &str, placed: &Placed, thing: &Thing, all: &[Bounds]| {
+        let size: f32 = all
+            .iter()
+            .map(|part| intersect(*part, whole))
+            .filter(|part| !is_empty(*part))
+            .map(|part| area(&part))
+            .sum();
+        if size > 20000.0 {
+            let kind = |item: &DisplayItem| match item {
+                DisplayItem::Rect { .. } => "Rect",
+                DisplayItem::Border { .. } => "Border",
+                DisplayItem::Image { .. } => "Image",
+                DisplayItem::Text { .. } => "Text",
+                DisplayItem::Gradient { .. } => "Gradient",
+                DisplayItem::Shadow { .. } => "Shadow",
+                DisplayItem::Backdrop { .. } => "BACKDROP",
+                DisplayItem::Path { .. } => "Path",
+                DisplayItem::Surface { .. } => "Surface",
+                DisplayItem::Film { .. } => "Film",
+                DisplayItem::Drawing { .. } => "Drawing",
+                DisplayItem::PushFixed => "fixed",
+                DisplayItem::PushShift(_) => "shift",
+                DisplayItem::PushUnshift(_) => "unshift",
+                DisplayItem::PushTransform(_) => "transform",
+                DisplayItem::PushClip { .. } => "clip",
+                DisplayItem::PushOpacity(_) => "opacity",
+                DisplayItem::PushFilters(_) => "filters",
+                DisplayItem::PushEffects(_) => "effects",
+                DisplayItem::PushMask(_) => "mask",
+                DisplayItem::PushBlend(_) => "blend",
+                _ => "other",
+            };
+            let mut item = kind(placed.item(thing)).to_owned();
+            if let DisplayItem::Rect { color, .. } = placed.item(thing) {
+                item += &format!(" {color:?}");
+            }
+            let around: Vec<&str> = {
+                let mut g = thing.group;
+                let mut v = Vec::new();
+                while let Some(i) = placed.contents.groups[g as usize].item {
+                    v.push(kind(&placed.scene.list.items[i as usize]));
+                    g = placed.contents.groups[g as usize].parent;
+                }
+                v
+            };
+            why.push((size, format!("{what} {item} in {around:?} at {:?}", all[0].map(|n| n as i32))));
+        }
+    };
     if by[0].abs() >= whole[2] || by[1].abs() >= whole[3] {
         return None;
     }
@@ -437,6 +486,7 @@ pub fn between(
                 continue;
             }
             if !comparison.is_same(thing, thing)? {
+                note(&mut why, "same-list", &comparison.new, thing, &comparison.new.effects(thing)?);
                 parts.extend(comparison.old.effects(thing)?.into_iter().map(|part| moved(part, by)));
                 parts.extend(comparison.new.effects(thing)?);
             }
@@ -446,14 +496,17 @@ pub fn between(
     let mut next = [0; 2];
     for (one, other) in matches.into_iter().chain(ends) {
         for thing in &things[0][next[0]..one] {
+            note(&mut why, "gone", &comparison.old, thing, &comparison.old.effects(thing)?);
             parts.extend(comparison.old.effects(thing)?.into_iter().map(|part| moved(part, by)));
         }
         for thing in &things[1][next[1]..other] {
+            note(&mut why, "new", &comparison.new, thing, &comparison.new.effects(thing)?);
             parts.extend(comparison.new.effects(thing)?);
         }
         if let (Some(one), Some(other)) = (things[0].get(one), things[1].get(other))
             && !comparison.is_same(one, other)?
         {
+            note(&mut why, "moved", &comparison.new, other, &comparison.new.effects(other)?);
             parts.extend(comparison.old.effects(one)?.into_iter().map(|part| moved(part, by)));
             parts.extend(comparison.new.effects(other)?);
         }
@@ -472,8 +525,38 @@ pub fn between(
             }
         }
     }
+    let exact = |parts: &[Bounds]| {
+        let mut seen = vec![false; (width.div_ceil(8) * height.div_ceil(8)) as usize];
+        for part in parts {
+            let part = intersect(*part, whole);
+            if is_empty(part) {
+                continue;
+            }
+            for y in part[1] as u32 / 8..(part[3] as u32).div_ceil(8).min(height.div_ceil(8)) {
+                for x in part[0] as u32 / 8..(part[2] as u32).div_ceil(8).min(width.div_ceil(8)) {
+                    seen[(y * width.div_ceil(8) + x) as usize] = true;
+                }
+            }
+        }
+        seen.iter().filter(|seen| **seen).count() as f32 * 64.0 / 1e6
+    };
+    let (raw, count, behind) = (exact(&parts), parts.len(), exact(&backdrops));
+    let list: Vec<String> = backdrops.iter().map(|part| format!("{:?}", part.map(|n| n as i32))).collect();
     let parts = merged(parts, &backdrops, whole);
     let area: f32 = parts.iter().map(area).sum();
+    if std::env::var_os("SPOOK_WHY").is_some() {
+        why.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let all: Vec<String> =
+            why.iter().take(12).map(|(size, what)| format!("{:.2}M {what}", size / 1e6)).collect();
+        eprintln!(
+            "DAMAGE by {} parts {} area {:.2} of {:.2} raw {raw:.2} from {count} behind {behind:.2} {list:?} | {}",
+            by[1],
+            parts.len(),
+            area / 1e6,
+            whole[2] * whole[3] / 1e6,
+            all.join(" | ")
+        );
+    }
     let parts = parts.iter().map(|[left, top, right, bottom]| {
         [*left as u32, *top as u32, (right - left) as u32, (bottom - top) as u32]
     });
