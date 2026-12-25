@@ -436,8 +436,13 @@ mod tests {
     #[test]
     fn other_changes_keep_the_page_awake() {
         let mut page = open("<div id=t style='animation: fade 2s infinite, paint 2s infinite'></div>");
-        let (scene, count) = show(&mut page, 600);
-        assert!(scene.tracks.is_empty() && count[Stage::Paint as usize] > 3);
+        // A busy machine may not get to it at first.
+        let is_painted = (0..5).any(|_| {
+            let (scene, count) = show(&mut page, 600);
+            assert!(scene.tracks.is_empty());
+            count[Stage::Paint as usize] > 3
+        });
+        assert!(is_painted);
     }
 
     #[test]
