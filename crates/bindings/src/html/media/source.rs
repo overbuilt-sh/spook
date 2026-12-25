@@ -9,7 +9,7 @@ use crate::webidl::Member::{ArrayLike, Attr, Get, Handler, Method, Static, Stati
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_dom::NodeId;
 use spook_js::{JsResult, Tracer, Value};
-use spook_media::{Answer, Append, Done, Nanos, Ready, can_append};
+use spook_media::{Answer, Append, Done, Nanos, Ready, can_append, has_no_times};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -58,6 +58,8 @@ struct Feed {
     /// Counts what is to be done. What is said about older things does not matter.
     ticket: Cell<u64>,
     is_sequence: Cell<bool>,
+    /// Whether what is in it has no times, so that it can only be in sequence.
+    has_no_times: Cell<bool>,
     offset: Cell<f64>,
     window: Cell<[f64; 2]>,
     /// Where the next frame goes, if they follow each other.
@@ -310,7 +312,8 @@ fn add_buffer(cx: &mut Cx) -> JsResult {
         is_active: Cell::new(false),
         work: Cell::new(None),
         ticket: Cell::new(0),
-        is_sequence: Cell::new(false),
+        is_sequence: Cell::new(has_no_times(&kind)),
+        has_no_times: Cell::new(has_no_times(&kind)),
         offset: Cell::new(0.0),
         window: Cell::new([0.0, f64::INFINITY]),
         start: Cell::new(None),
@@ -540,6 +543,11 @@ fn change_type(cx: &mut Cx) -> JsResult {
     if let Some(media) = source.media(cx) {
         media.with(|player| player.reset(feed.id, true));
     }
+    feed.has_no_times.set(has_no_times(&kind));
+    if feed.has_no_times.get() {
+        feed.start.set(Some(feed.end.get()));
+        feed.is_sequence.set(true);
+    }
     Ok(Value::Undefined)
 }
 
@@ -565,6 +573,9 @@ pub const BUFFER: Interface = interface("SourceBuffer").extends("EventTarget").m
                 _ => return Ok(Value::Undefined),
             };
             let (feed, source) = feed(cx)?;
+            if feed.has_no_times.get() && !is_sequence {
+                return cx.type_error("What is in it has no times");
+            }
             reopen(cx, &feed, &source);
             check_outside(cx, &feed)?;
             if is_sequence {

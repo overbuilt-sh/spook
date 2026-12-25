@@ -141,6 +141,25 @@ first picture came after 0.2 seconds; before, all 191 MB had to come first.
 
 **Missing:** the index of films in fragments (`sidx`), and jumps in WebM files without an index, which read all in between.
 
+## MP3
+
+We read the files, and [`nanomp3-core`](https://github.com/robbie01/nanomp3) 0.2.0 decodes the frames (MIT or Apache-2.0,
+no unsafe code, and no dependencies without its features). It is a port of minimp3. In the test files of that, which
+have those of the standard among them, it is off by no more than what 16 bits round, and `fabric_mp3` is as good. Damaged
+files (190,000 of them) made neither of them fail. Ten minutes take it 0.5 seconds.
+
+- **Times:** a frame does not say when it is heard. If all are as long as each other, that follows from the place, and
+  jumps are exact. For others, only reading from the start is. After a jump to what has not come yet, times are estimated
+  with the index that most files have: in an hour, they are off by up to 14 seconds, and by that the length changes, too, at the
+  end. As two counts cannot be there at once, what was loaded before such a jump is thrown away (`Event::Anew`).
+- **Length:** what Xing, LAME, FFmpeg and Fraunhofer's encoder write into the first frame, and otherwise the size of the
+  file, which is corrected while it loads. What LAME and FFmpeg added at both ends is not played.
+- **Tags** are passed over without keeping them, however large their pictures are.
+- **Media Source Extensions** take `audio/mpeg`, always in sequence, as the specification says.
+
+An hour with 192 kbit/s (86 MB) takes 36 MB of memory in a hidden tab and 92 MB otherwise, 15 MB of which are Spook with an empty
+page.
+
 ## Rules that pages meet
 
 - Sound needs a click or key press first. Films without sound may start by themselves.
@@ -156,7 +175,7 @@ first picture came after 0.2 seconds; before, all 191 MB had to come first.
 4. Simple controls, painted with the element: `deck.rs` in the engine. Done.
 5. AV1 in WebM and MP4. Done for files. Media Source Extensions say no to it: YouTube then takes it in place of VP9, and
    with 1080p and 60 pictures a second we lost 9% of them, and 0.6% with VP9 (4 processors, no graphics card).
-6. Loading long files in parts. Done, see below. Then MP3, Ogg, FLAC and WAV.
+6. Loading long files in parts, and MP3. Done, see below. Then WAV, FLAC and Ogg.
 7. Sound and muting for tabs, media keys, full screen.
 
 Web Audio is built next to this and uses the same way to the sound card.

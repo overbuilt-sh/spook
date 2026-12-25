@@ -9,6 +9,7 @@ mod clock;
 mod codec;
 mod kinds;
 mod mixer;
+mod mp3;
 mod mp4;
 mod mpeg;
 mod picture;
@@ -21,7 +22,7 @@ mod webm;
 
 pub use buffer::Buffer;
 pub use clock::RATE;
-pub use kinds::{Answer, can_append, can_play};
+pub use kinds::{Answer, can_append, can_play, has_no_times};
 pub use mixer::{Mixer, Output, Sound, Source};
 pub use picture::{Colors, Picture, Plane};
 pub use player::{Append, Done, Failure, Limits, News, Player, Ready, Screen, Tell};
@@ -58,6 +59,7 @@ pub enum Codec {
     Opus,
     Vorbis,
     Aac,
+    Mp3,
     /// Nothing that we decode.
     #[default]
     Unknown,

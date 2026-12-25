@@ -9,9 +9,10 @@
 //! does that in the same tab, `visit=count` goes to the addresses in turn,
 //! `back=count` goes back and forward again, `tabs=count` opens that many and
 //! closes them, `idle=seconds` lets the page run, `tidy=count` does what the
-//! browser does while nobody uses it, `run=script`, `close`, and
-//! `stop`, which ends the process with everything still there, for tools that
-//! list what a program did not free.
+//! browser does while nobody uses it, `hide=1` puts another tab in front of it
+//! and `hide=0` ends that, `run=script`, `close`, and `stop`, which ends the
+//! process with everything still there, for tools that list what a program did
+//! not free.
 //!
 //! Only Linux says how much memory a process has. With `SPOOK_TRUST_ONLY`, only
 //! that certificate authority is trusted, as in `benchmarks/`.
@@ -45,7 +46,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     if let Some(path) = std::env::var_os("SPOOK_TRUST_ONLY") {
         spook_engine::trust_only(&std::fs::read(path)?, Vec::new());
     }
-    let names = ["again", "reload", "visit", "back", "tabs", "idle", "tidy", "run", "close", "stop"];
+    let names = ["again", "reload", "visit", "back", "tabs", "idle", "tidy", "hide", "run", "close", "stop"];
     let (steps, addresses): (Vec<String>, Vec<String>) =
         std::env::args().skip(1).partition(|arg| names.contains(&arg.split('=').next().unwrap_or_default()));
     let addresses: Option<Vec<Url>> = addresses.iter().map(|text| parse_address(text)).collect();
@@ -94,6 +95,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     tabs.tell("tidy", &format!("took {:.0} ms", start.elapsed().as_secs_f64() * 1e3));
                 }
             }
+            "hide" => page.iter_mut().for_each(|page| page.set_hidden(count > 0)),
             "close" => {
                 page = None;
                 tabs.tell("close", "");

@@ -14,4 +14,11 @@ flash -c:v libx264 -g 20 -bf 3 -pix_fmt yuv420p -c:a aac -b:a 32k flash-h264-aac
 ffmpeg -f lavfi -i "color=black:s=64x48:r=25:d=1,format=yuv420p,geq=lum='16+N*8':cb=128:cr=128" \
   -c:v libx264 -g 13 -bf 3 -b_strategy 0 -qp 10 brighter-h264.mp4
 ffmpeg -f lavfi -i "sine=440:r=48000:d=0.5,volume=4,pan=5.1|FL=c0" -c:a aac -b:a 64k left-of-six-aac.mp4
+
+beep() {
+  ffmpeg -f lavfi -i "aevalsrc='if(between(t,1,1.2),sin(2*PI*440*t)/2,0)':s=48000:d=2" -map_metadata -1 "$@"
+}
+beep -c:a libmp3lame -b:a 32k -write_xing 0 -id3v2_version 0 beep-steady.mp3
+beep -c:a libmp3lame -q:a 9 -id3v2_version 0 beep-uneven.mp3
+beep -c:a libmp3lame -b:a 32k beep-mp3.mp4
 ```

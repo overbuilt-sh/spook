@@ -4,7 +4,7 @@
 //! Whole files and what scripts append for Media Source Extensions are read the
 //! same way.
 
-use crate::reader::Go;
+use crate::reader::{Format, Go};
 use crate::{Broken, Codec, Coded, Look, Nanos, SECOND, Track, Use};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,6 +19,8 @@ pub enum Event {
     Frame(Coded),
     /// Where to read on from for a time: the time, and the place in the file.
     Index(Vec<(Nanos, u64)>),
+    /// The times of all frames before this are not comparable with those after it.
+    Anew,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -321,11 +323,6 @@ impl Reader {
     /// Whether it is in the middle of a cluster, or of something smaller.
     pub fn is_inside(&self) -> bool {
         !self.waiting.is_empty() || self.skip > 0 || self.levels.iter().any(|level| level.id == id::CLUSTER)
-    }
-
-    /// Whether it knows what tracks there are.
-    pub fn has_started(&self) -> bool {
-        !self.lanes.is_empty()
     }
 
     /// Nothing more comes, or it goes on elsewhere. The tracks stay known.
@@ -848,6 +845,44 @@ fn opus_length(packet: &[u8]) -> Option<Nanos> {
 }
 
 /// Writes files for the tests here and elsewhere in this crate.
+impl Format for Reader {
+    fn push(&mut self, bytes: &[u8], tell: &mut dyn FnMut(Event)) -> Result<(), Broken> {
+        self.push(bytes, tell)
+    }
+
+    fn finish(&mut self, tell: &mut dyn FnMut(Event)) {
+        self.finish(tell);
+    }
+
+    fn is_inside(&self) -> bool {
+        self.is_inside()
+    }
+
+    fn next_place(&self) -> u64 {
+        self.next_place()
+    }
+
+    fn pass(&mut self) {
+        self.pass();
+    }
+
+    fn find(&mut self, time: Nanos) -> Option<Go> {
+        self.find(time)
+    }
+
+    fn restart(&mut self) -> u64 {
+        self.restart().unwrap_or(0)
+    }
+
+    fn has_index(&self) -> bool {
+        self.has_index()
+    }
+
+    fn forget_index(&mut self) {
+        self.forget_index();
+    }
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;

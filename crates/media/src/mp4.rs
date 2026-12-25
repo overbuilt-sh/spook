@@ -6,6 +6,7 @@
 //! checked against the bytes that are there before room is made for it.
 
 use crate::reader::FAR;
+use crate::reader::{Format, Go};
 use crate::webm::{Event, Start};
 use crate::{Broken, Codec, Coded, Look, Nanos, SECOND, Track, Use};
 use std::collections::VecDeque;
@@ -957,6 +958,7 @@ fn read_sound(track: &mut Track, entry: &Kind, bytes: &[u8]) -> Result<(), Broke
             track.delay = nanos(delay.into(), 48_000);
             track.preroll = SECOND * 8 / 100;
         }
+        b".mp3" => track.codec = Codec::Mp3,
         b"mp4a" => {
             if let Some(content) = find(fields.0, b"esds")? {
                 let (codec, private) = read_descriptor(content)?;
@@ -965,6 +967,9 @@ fn read_sound(track: &mut Track, entry: &Kind, bytes: &[u8]) -> Result<(), Broke
             }
         }
         _ => {}
+    }
+    if track.codec == Codec::Mp3 {
+        track.preroll = SECOND / 4;
     }
     Ok(())
 }
@@ -1002,8 +1007,52 @@ fn read_descriptor(bytes: &[u8]) -> Result<(Codec, &[u8]), Broken> {
     let kind = config.byte()?;
     config.take(12)?;
     match kind {
+        0x69 | 0x6B => Ok((Codec::Mp3, &[])),
         0x40 | 0x67 => Ok((Codec::Aac, part(&mut config, 5)?.0)),
         _ => Ok((Codec::Unknown, &[])),
+    }
+}
+
+impl Format for Reader {
+    fn push(&mut self, bytes: &[u8], tell: &mut dyn FnMut(Event)) -> Result<(), Broken> {
+        self.push(bytes, tell)
+    }
+
+    fn finish(&mut self, _: &mut dyn FnMut(Event)) {
+        self.finish();
+    }
+
+    fn is_inside(&self) -> bool {
+        self.is_inside()
+    }
+
+    fn next_place(&self) -> u64 {
+        self.next_place()
+    }
+
+    fn pass(&mut self) {
+        self.pass();
+    }
+
+    fn find(&mut self, time: Nanos) -> Option<Go> {
+        self.find(time).map(Go::Place)
+    }
+
+    fn restart(&mut self) -> u64 {
+        self.jump(0);
+        0
+    }
+
+    fn begins(&self, track: u64) -> Option<Nanos> {
+        Some(self.begins(track).unwrap_or(0))
+    }
+
+    fn is_over(&self, track: u64) -> bool {
+        self.is_over(track)
+    }
+
+    fn has_passed(&self) -> bool {
+        self.has_passed()
     }
 }
 

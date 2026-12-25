@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 /// Two seconds of 64 by 48 pixels. After the first of them, it is white and
 /// beeps for 200 ms.
 const VP9: &[u8] = include_bytes!("../../media/tests/flash-vp9-opus.webm");
+const MP3: &[u8] = include_bytes!("../../media/tests/beep-uneven.mp3");
 const VP8: &[u8] = include_bytes!("../../media/tests/flash-vp8-vorbis.webm");
 
 /// Serves a page, and films that start wherever they are asked to.
@@ -32,6 +33,7 @@ fn serve(page: &'static str) -> Url {
             let (status, kind, body) = match request.split(' ').nth(1).unwrap_or_default() {
                 "/" => ("200 OK", "text/html", page.as_bytes()),
                 "/vp9.webm" => ("206 Partial Content", "video/webm", VP9),
+                "/beep.mp3" => ("206 Partial Content", "audio/mpeg", MP3),
                 "/vp8.webm" => ("206 Partial Content", "video/webm", VP8),
                 // No more than some bytes for each request, and another film from the
                 // second on. Those are told apart by where they start.
@@ -155,6 +157,29 @@ fn films_come_in_parts_of_one_file() {
     // Whether it had begun to play by then or not.
     assert!(result.starts_with("null,true,"), "{result}");
     assert!(result[10..].split(',').all(|code| code == "2" || code == "4"), "{result}");
+}
+
+#[test]
+fn mp3_plays_from_files_and_scripts() {
+    let mut page = load(serve("<video>"), None);
+    let script = format!(
+        "{EVENTS} film.src = 'beep.mp3'; await next('canplaythrough');
+        const all = [film.duration, film.videoWidth, film.canPlayType('audio/mpeg')];
+        film.currentTime = 1.5; film.playbackRate = 4; film.play(); await next('ended');
+        const bytes = await (await fetch('beep.mp3')).arrayBuffer();
+        const source = new MediaSource; film.src = URL.createObjectURL(source);
+        await new Promise(done => source.onsourceopen = done);
+        const buffer = source.addSourceBuffer('audio/mpeg');
+        all.push(buffer.mode);
+        try {{ buffer.mode = 'segments' }} catch (error) {{ all.push(error.name) }}
+        for (const piece of [bytes.slice(0, 1000), bytes.slice(1000)]) {{
+            buffer.appendBuffer(piece);
+            buffer.updating && await new Promise(done => buffer.onupdateend = done);
+        }}
+        all.push(buffer.buffered.length);
+        return all.join()"
+    );
+    assert_eq!(run(&mut page, &script), "2,0,maybe,sequence,TypeError,1");
 }
 
 #[test]
