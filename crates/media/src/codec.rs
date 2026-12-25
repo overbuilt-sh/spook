@@ -49,6 +49,7 @@ pub fn sounds(track: &Track) -> Result<Box<dyn Sounds>, Broken> {
     match track.codec {
         Codec::Opus => Ok(Box::new(Opus::new(&track.private, channels)?)),
         Codec::Vorbis => Ok(Box::new(Vorbis::new(&track.private)?)),
+        Codec::Mp3 => Ok(Box::new(Mp3::new(&track.kind)?)),
         #[cfg(target_os = "macos")]
         Codec::Aac => Ok(Box::new(Aac::new(&track.private)?)),
         _ => Err(Broken("no decoder knows this sound")),
@@ -441,6 +442,51 @@ impl Sounds for Opus {
     fn decode(&mut self, data: &[u8], out: &mut Vec<f32>) -> Result<(), Broken> {
         let sound = self.decoder.decode(data).map_err(|_| Broken("a packet of Opus is broken"))?;
         out.extend(sound.into_iter().map(|value| value * self.gain));
+        Ok(())
+    }
+}
+
+struct Mp3 {
+    decoder: nanomp3_core::Decoder,
+    rate: u32,
+    channels: usize,
+}
+
+impl Mp3 {
+    fn new(kind: &Use) -> Result<Self, Broken> {
+        match *kind {
+            Use::Sound { rate, channels: channels @ 1..=2 } if RATES.contains(&rate) => {
+                Ok(Self { decoder: nanomp3_core::Decoder::new(), rate, channels: channels as usize })
+            }
+            _ => Err(Broken("there is no such MP3")),
+        }
+    }
+}
+
+impl Sounds for Mp3 {
+    fn shape(&self) -> (u32, usize) {
+        (self.rate, self.channels)
+    }
+
+    fn decode(&mut self, data: &[u8], out: &mut Vec<f32>) -> Result<(), Broken> {
+        let mut sound = [0.0; nanomp3_core::MAX_SAMPLES_PER_FRAME];
+        let Ok(info) = self.decoder.decode(data, &mut sound).1 else {
+            // Without those before it, a frame cannot be decoded. Broken ones are
+            // short, so nobody misses them.
+            let usual = if self.rate >= 32_000 { 1152 } else { 576 };
+            out.resize(out.len() + usual * self.channels, 0.0);
+            return Ok(());
+        };
+        if info.sample_rate != self.rate {
+            return Err(Broken("the sound is faster or slower than the file says"));
+        }
+        let own = usize::from(info.channels.num());
+        let sound = &sound[..info.samples_produced * own];
+        match (own, self.channels) {
+            (1, 2) => out.extend(sound.iter().flat_map(|value| [*value; 2])),
+            (2, 1) => out.extend(sound.as_chunks::<2>().0.iter().map(|[left, right]| (left + right) / 2.0)),
+            _ => out.extend(sound),
+        }
         Ok(())
     }
 }

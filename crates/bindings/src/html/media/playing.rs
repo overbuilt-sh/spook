@@ -886,6 +886,7 @@ fn request(cx: &mut Cx, media: &Rc<Media>, file: &mut File, part: u64, size: u64
             let Ok(mut response) = result else { return told(Progress::End(Err("it is not there"))) };
             let body = std::mem::take(&mut response.body);
             count.store(body.len() as u64, Ordering::Relaxed);
+            player.set_length(body.len() as u64);
             told(Progress::Start(response.into()));
             player.append(0, body, Append::default());
             player.finish();
@@ -906,6 +907,9 @@ fn request(cx: &mut Cx, media: &Rc<Media>, file: &mut File, part: u64, size: u64
             Ok(answer) => {
                 is_right = true;
                 (skip, left) = (answer.skip, answer.count);
+                if let Some(length) = answer.length {
+                    player.set_length(length);
+                }
                 if let Some(length) = answer.parts {
                     player.set_parts(length);
                     has_parts.store(true, Ordering::Release);

@@ -17,22 +17,29 @@ const HAS_SYSTEM: bool = cfg!(target_os = "macos");
 pub fn can_play(kind: &str) -> Answer {
     let mut parts = kind.split(';');
     let name = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+    let codecs = parts.find_map(|part| {
+        let (name, value) = part.split_once('=')?;
+        name.trim().eq_ignore_ascii_case("codecs").then(|| value.trim().trim_matches('"'))
+    });
     let (has_pictures, is_mp4) = match &*name {
+        "audio/mpeg" | "audio/mp3" | "audio/x-mp3" => {
+            return match codecs {
+                None => Answer::Maybe,
+                Some(codecs) if codecs.eq_ignore_ascii_case("mp3") => Answer::Probably,
+                Some(_) => Answer::No,
+            };
+        }
         "video/webm" => (true, false),
         "audio/webm" => (false, false),
         "video/mp4" => (true, true),
         "audio/mp4" => (false, true),
         _ => return Answer::No,
     };
-    let codecs = parts.find_map(|part| {
-        let (name, value) = part.split_once('=')?;
-        name.trim().eq_ignore_ascii_case("codecs").then(|| value.trim().trim_matches('"'))
-    });
     // Without a word about it, MP4 has H.264 or AAC in it.
     let Some(codecs) = codecs else { return if is_mp4 && !HAS_SYSTEM { Answer::No } else { Answer::Maybe } };
     let is_known = |codec: &str| match is_mp4 {
         true => {
-            matches!(codec, "opus" | "Opus")
+            matches!(codec, "opus" | "Opus" | "mp3" | "mp4a.69" | "mp4a.6B" | "mp4a.6b")
                 || HAS_SYSTEM && is_aac(codec)
                 || has_pictures
                     && (is_vp9(codec).unwrap_or(false)
@@ -51,10 +58,21 @@ pub fn can_play(kind: &str) -> Answer {
 /// between several types, and mostly take AV1 where they can. It needs more
 /// work than the others and loses many more pictures, so it is not offered.
 pub fn can_append(kind: &str) -> Answer {
-    match kind.to_ascii_lowercase().contains("av01") {
-        true => Answer::No,
-        false => can_play(kind),
+    if has_no_times(kind) {
+        // It has no codecs to name: <https://w3c.github.io/mse-byte-stream-format-mpeg-audio/>
+        return if kind.contains(';') { Answer::No } else { Answer::Probably };
     }
+    let lower = kind.to_ascii_lowercase();
+    // Only the containers that the specification knows.
+    let is_known =
+        ["video/webm", "audio/webm", "video/mp4", "audio/mp4"].iter().any(|name| lower.contains(name));
+    if is_known && !lower.contains("av01") { can_play(kind) } else { Answer::No }
+}
+
+/// Whether what scripts append has no times, so that all of it follows each
+/// other: <https://w3c.github.io/mse-byte-stream-format-registry/>
+pub fn has_no_times(kind: &str) -> bool {
+    kind.split(';').next().is_some_and(|name| name.trim().eq_ignore_ascii_case("audio/mpeg"))
 }
 
 fn is_sound(codec: &str) -> bool {
@@ -114,6 +132,9 @@ mod tests {
         for kind in ["video/webm; codecs=\"av01.0.08M.08\"", "video/mp4; codecs=\"opus, av01.0.08M.08\""] {
             assert_eq!((can_play(kind), can_append(kind)), (Answer::Probably, Answer::No), "{kind}");
         }
+        assert_eq!(can_append("audio/mpeg"), Answer::Probably);
+        assert_eq!(can_append("audio/mp3"), Answer::No);
+        assert_eq!(can_append("audio/mpeg; codecs=\"mp3\""), Answer::No);
         for kind in ["video/webm; codecs=\"vp9, opus\"", "video/webm", "video/mp4; codecs=\"vp09.00.41.08\""]
         {
             assert_eq!(can_append(kind), can_play(kind), "{kind}");
@@ -143,6 +164,11 @@ mod tests {
             ("video/mp4; codecs=\"vp09.00.41.08, opus\"", Answer::Probably),
             ("video/mp4; codecs=\"vp9\"", Answer::No),
             ("audio/mp4; codecs=\"vp09.00.41.08\"", Answer::No),
+            ("audio/mpeg", Answer::Maybe),
+            ("audio/mpeg; codecs=mp3", Answer::Probably),
+            ("audio/mpeg; codecs=\"opus\"", Answer::No),
+            ("audio/mp4; codecs=\"mp4a.6B\"", Answer::Probably),
+            ("audio/webm; codecs=mp3", Answer::No),
             ("", Answer::No),
         ] {
             assert_eq!(can_play(kind), answer, "{kind}");

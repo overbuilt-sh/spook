@@ -5,7 +5,7 @@ use crate::buffer::{Buffer, Range};
 use crate::clock::{Clock, RATE};
 use crate::codec::{Pictures, Sounds, pictures, sounds};
 use crate::mixer::Sound;
-use crate::reader::{Go, Reader};
+use crate::reader::{Go, Kind, Reader};
 use crate::resample::{Moment, Resampler, to_two};
 use crate::webm::{Event, Start};
 use crate::{Broken, Coded, Look, Nanos, Picture, SECOND, Track, Use, lock};
@@ -288,6 +288,8 @@ struct State {
     /// Whether everything is from one file, and not from scripts.
     is_file: bool,
     is_complete: bool,
+    /// How long the file is, if that is known.
+    length: Option<u64>,
     /// `None` if it comes from its start to its end.
     parts: Option<Parts>,
     /// Whether what comes is from the start of the file on.
@@ -315,6 +317,15 @@ struct State {
 }
 
 impl State {
+    /// One for what comes.
+    fn reader(&self) -> Reader {
+        match &self.parts {
+            Some(parts) => Reader::new(Kind::Parts, Some(parts.length)),
+            None if self.is_file => Reader::new(Kind::File, self.length),
+            None => Reader::strict(),
+        }
+    }
+
     /// The tracks of a source that play.
     fn lanes(&mut self, source: usize) -> impl Iterator<Item = &mut Lane> {
         let lanes = [&mut self.pictures, &mut self.sound].into_iter().flatten();
@@ -595,6 +606,11 @@ impl Player {
     /// Adds bytes for a source. A file only has source 0.
     pub fn append(&self, source: usize, bytes: Vec<u8>, append: Append) {
         self.shared.change(|state| state.inbox.push_back(Input::Bytes(source, bytes, append)));
+    }
+
+    /// Tells how long the file is, before anything of it comes.
+    pub fn set_length(&self, length: u64) {
+        self.shared.change(|state| state.length = Some(length));
     }
 
     /// Any part of the file can be had, which is so long. Has to be called before
@@ -1042,17 +1058,12 @@ impl Main {
                 return;
             }
         };
-        let (is_file, has_parts) = {
+        let (is_file, new) = {
             let state = lock(&self.shared.state);
-            (state.is_file, state.parts.is_some())
-        };
-        let new = || match is_file {
-            true if has_parts => Reader::with_parts(),
-            true => Reader::default(),
-            false => Reader::strict(),
+            (state.is_file, state.reader())
         };
         self.come = self.come.saturating_add(bytes.len() as u64);
-        let reader = self.readers.entry(source).or_insert_with(new);
+        let reader = self.readers.entry(source).or_insert(new);
         let mut events = Vec::new();
         let result = guard(|| reader.push(&bytes, &mut |event| events.push(event)));
         let is_inside = reader.is_inside();
@@ -1133,7 +1144,7 @@ impl Main {
         if state.has_failed || !state.inbox.is_empty() {
             return None;
         }
-        let reader = self.readers.entry(0).or_insert_with(Reader::with_parts);
+        let reader = self.readers.entry(0).or_insert_with(|| state.reader());
         // Where to go, if not on.
         let mut place = None;
         let mut needs_more = true;
@@ -1280,6 +1291,11 @@ impl Main {
                         if !state.is_file {
                             news.push(News::Duration(start.duration));
                         }
+                        if state.has_started && state.is_file && start.duration != state.duration {
+                            // It is known better now.
+                            state.duration = start.duration;
+                            news.push(News::Duration(state.duration));
+                        }
                         if state.has_started || !state.sources.values().all(|is_known| *is_known) {
                             continue;
                         }
@@ -1297,6 +1313,15 @@ impl Main {
                         news.push(News::Started { size, has_sound: state.sound.is_some() });
                     }
                     Event::Frame(frame) => state.place(source, frame, append),
+                    // Only one count can be there at a time.
+                    Event::Anew => {
+                        for lane in state.lanes(source) {
+                            lane.buffer.remove(Nanos::MIN, Nanos::MAX);
+                            lane.over = None;
+                        }
+                        state.is_complete = false;
+                        state.restart(source);
+                    }
                     Event::Cluster | Event::Index(_) => {}
                 }
             }
@@ -1458,8 +1483,9 @@ impl Main {
                     let preroll = hearing.track.preroll.max(SECOND / 12);
                     let from = hearing.from + hearing.track.delay - preroll;
                     let first = lane.buffer.key_before(hearing.from.max(0));
-                    let early = lane.buffer.key_before(from.max(0));
                     let start = lane.buffer.range_at(hearing.from.max(0)).map_or(0, |[start, _]| start);
+                    // Some of what is only there for the decoder may be before the start.
+                    let early = lane.buffer.key_before(from.max(start.min(0)));
                     early.filter(|early| early.time >= start).or(first)
                 }
             };
@@ -1843,6 +1869,74 @@ mod tests {
             assert!((heard - SECOND).abs() < SECOND / 50, "the sound came at {heard}");
             // Threads can be late on busy computers, but it is never early.
             assert!((SECOND..SECOND + SECOND / 5).contains(&seen), "the picture came at {seen}");
+        }
+    }
+
+    /// Two seconds that beep from the first one on, for 200 ms, and nothing else.
+    const SOUNDS: &[(&str, &[u8])] = &[
+        ("steady.mp3", include_bytes!("../tests/beep-steady.mp3")),
+        ("uneven.mp3", include_bytes!("../tests/beep-uneven.mp3")),
+        ("in.mp4", include_bytes!("../tests/beep-mp3.mp4")),
+    ];
+
+    /// Plays from some time on, and tells when something is heard, and when it is
+    /// over.
+    fn beeps(player: &Player, from: Nanos) -> (Option<Nanos>, Nanos) {
+        player.set_audible(true);
+        player.play();
+        let (mut at, mut heard) = (Instant::now(), None);
+        let start = at;
+        let mut last = from;
+        // As fast as it can decode, in the time of a sound card.
+        while !lock(&player.shared.state).has_ended && start.elapsed() < Duration::from_secs(20) {
+            let mut out = [[0.0; 2]; 480];
+            player.sound().mix_into(&mut out, at);
+            if let Some(first) = out.iter().position(|moment| moment[0].abs() > 0.05) {
+                let moment = at + Duration::from_secs_f64(first as f64 / f64::from(RATE));
+                heard = heard.or(Some(player.shared.clock.now(moment)));
+            }
+            last = player.shared.clock.now(at).max(last);
+            at += Duration::from_millis(10);
+            std::thread::sleep(at.saturating_duration_since(Instant::now()));
+        }
+        (heard, last)
+    }
+
+    #[test]
+    fn sounds_are_heard_when_they_should_be() {
+        for (name, bytes) in SOUNDS {
+            let (player, news) = player(bytes);
+            let all = wait_for(&news, &News::Ready(Ready::Enough));
+            assert!(all.contains(&News::Started { size: None, has_sound: true }), "{name}: {all:?}");
+            // Without a word about them, gaps that encoders add stay.
+            let end = player.end() - 2 * SECOND;
+            assert!((-SECOND / 1000..SECOND / 10).contains(&end), "{name}: {end}");
+            let late = if name.starts_with("steady") { SECOND / 40 } else { 0 };
+            for from in [0, 700 * SECOND / 1000] {
+                player.seek(from);
+                let (heard, _) = beeps(&player, from);
+                let off = heard.unwrap_or_else(|| panic!("{name}: silence")) - SECOND - late;
+                assert!(off.abs() < SECOND / 50, "{name} from {from}: off by {off}");
+                player.pause();
+            }
+        }
+    }
+
+    #[test]
+    fn sounds_play_in_parts() {
+        for (name, bytes) in SOUNDS {
+            for (limit, piece) in [(SEEN, usize::MAX), (SEEN, 1500)] {
+                let Loader { player, news, .. } = loader(bytes.to_vec(), limit, piece, false);
+                wait_for(&news, &News::Ready(Ready::Enough));
+                for to in [1700, 300, 1900, 900] {
+                    player.seek(to * SECOND / 1000);
+                    wait_for(&news, &News::Seeked);
+                }
+                let (heard, _) = beeps(&player, 0);
+                let off = heard.unwrap_or_else(|| panic!("{name}: silence")) - SECOND;
+                // Without a list of all frames, jumps are only about right.
+                assert!(off.abs() < SECOND / 4, "{name}: off by {off}");
+            }
         }
     }
 

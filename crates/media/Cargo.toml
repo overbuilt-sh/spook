@@ -14,6 +14,7 @@ av1oxide.workspace = true
 fabric_opus.workspace = true
 fabric_vp8.workspace = true
 lewton.workspace = true
+nanomp3-core.workspace = true
 rusty_vp9.workspace = true
 
 # The decoders that macOS has for H.264 and AAC.

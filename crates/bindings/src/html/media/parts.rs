@@ -30,6 +30,8 @@ pub struct Answer {
     pub count: u64,
     /// How long the file is, if any part of it can be had.
     pub parts: Option<u64>,
+    /// How long it is at all, if this is the first answer and it says so.
+    pub length: Option<u64>,
 }
 
 /// The first and the last byte, and how many the whole file has:
@@ -63,9 +65,9 @@ pub fn check(known: &mut Option<Known>, response: &Response, from: u64) -> Resul
         if first != from {
             return Err("the server sent another part");
         }
-        (Answer { skip: 0, count: last - first + 1, parts: None }, length)
+        (Answer { skip: 0, count: last - first + 1, parts: None, length: None }, length)
     } else {
-        (Answer { skip: from, count: u64::MAX, parts: None }, None)
+        (Answer { skip: from, count: u64::MAX, parts: None, length: None }, None)
     };
     let (etag, modified) = (find("etag"), find("last-modified"));
     // Another place must not hear what this one said.
@@ -92,9 +94,11 @@ pub fn check(known: &mut Option<Known>, response: &Response, from: u64) -> Resul
     let is_plain = find("content-encoding").is_none_or(|how| how.eq_ignore_ascii_case("identity"));
     // A server may send less than was asked for.
     let is_long = |length: u64| length > SHORT || answer.count < length;
+    let sent = find("content-length").and_then(|length| length.parse().ok()).filter(|_| !is_part);
+    let whole = length.or(sent).filter(|_| known.is_none() && from == 0 && is_plain);
     let parts = length.filter(|length| known.is_none() && from == 0 && is_plain && is_long(*length));
     known.get_or_insert(new);
-    Ok(Answer { parts, ..answer })
+    Ok(Answer { parts, length: whole, ..answer })
 }
 
 #[cfg(test)]
@@ -121,11 +125,17 @@ mod tests {
             assert_eq!(range(wrong), None, "{wrong}");
         }
         let first = check(&mut None, &answer(206, &[ALL]), 0).unwrap();
-        assert_eq!(first, Answer { skip: 0, count: 10_000_000, parts: Some(10_000_000) });
+        assert_eq!(
+            first,
+            Answer { skip: 0, count: 10_000_000, parts: Some(10_000_000), length: Some(10_000_000) }
+        );
         assert!(check(&mut None, &answer(206, &[]), 0).is_err());
         assert!(check(&mut None, &answer(206, &[REST]), 0).is_err());
         let piece = answer(206, &[("Content-Range", "bytes 0-4/10")]);
-        assert_eq!(check(&mut None, &piece, 0).unwrap(), Answer { skip: 0, count: 5, parts: Some(10) });
+        assert_eq!(
+            check(&mut None, &piece, 0).unwrap(),
+            Answer { skip: 0, count: 5, parts: Some(10), length: Some(10) }
+        );
         // Short, compressed, of unknown length, or never in parts.
         for headers in [
             &[("Content-Range", "bytes 0-9/10")][..],
@@ -135,7 +145,11 @@ mod tests {
             assert_eq!(check(&mut None, &answer(206, headers), 0).unwrap().parts, None);
         }
         let whole = check(&mut None, &answer(200, &[ALL]), 7).unwrap();
-        assert_eq!(whole, Answer { skip: 7, count: u64::MAX, parts: None });
+        assert_eq!(whole, Answer { skip: 7, count: u64::MAX, parts: None, length: None });
+        // One that comes as a whole says how long it is, unless it is compressed.
+        let length = |headers: &[(&str, &str)]| check(&mut None, &answer(200, headers), 0).unwrap().length;
+        assert_eq!(length(&[("content-length", "12")]), Some(12));
+        assert_eq!(length(&[("content-length", "12"), ("content-encoding", "gzip")]), None);
     }
 
     #[test]
