@@ -114,7 +114,7 @@ fn controls_are_for_the_user() {
         <video controls src=vp9.webm></video>";
     let mut page = load(serve(PAGE), None);
     let ready = "window.film = document.querySelector('video'); window.log = [];
-        for (const name of ['mousedown', 'click', 'play', 'pause', 'seeked', 'volumechange'])
+        for (const name of ['mousedown', 'click', 'play', 'pause', 'volumechange'])
             film.addEventListener(name, () => log.push(name));
         if (film.readyState < 4) await new Promise(done => film.oncanplaythrough = done);
         return film.paused";
@@ -124,6 +124,11 @@ fn controls_are_for_the_user() {
             page,
             &format!("const name = '{name}'; {wait} const all = log.join(); log.length = 0; return all"),
         )
+    };
+    let rests = |page: &mut Page| {
+        let wait =
+            "while (film.seeking) await new Promise(done => setTimeout(done, 5)); return film.currentTime";
+        assert_eq!(run(page, wait), "0");
     };
     assert_eq!(run(&mut page, ready), "true");
     // A white knob at the start of the line, on the dark bar.
@@ -144,7 +149,7 @@ fn controls_are_for_the_user() {
         ),
         "true"
     );
-    heard(&mut page, "seeked");
+    rests(&mut page);
     // The picture itself is a part of the page.
     page.click(100.0, 20.0);
     assert_eq!(heard(&mut page, "play"), "mousedown,click,play");
@@ -158,7 +163,7 @@ fn controls_are_for_the_user() {
         run(&mut page, "film.removeAttribute('controls'); film.currentTime = 0; return film.paused"),
         "true"
     );
-    heard(&mut page, "seeked");
+    rests(&mut page);
     page.poll();
     assert_eq!(pixel(&mut page, [50, 70]), [0; 3]);
     page.click(100.0, 20.0);
