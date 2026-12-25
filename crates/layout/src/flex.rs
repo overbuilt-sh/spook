@@ -415,7 +415,12 @@ impl Layout<'_> {
         let overflow = if row { style.overflow_x } else { style.overflow_y };
         if *min_size == Size::Auto && !overflow.scrolls() {
             // <https://drafts.csswg.org/css-flexbox/#min-size-auto>
-            let mut least = content(Intrinsic::Min);
+            // Fields that take a share of the width get as narrow as they have to:
+            // https://drafts.csswg.org/css-sizing/#min-content-zero
+            let is_squeezed = row
+                && node.columns.is_some()
+                && [&style.width, &style.max_width].iter().any(|size| size.has_percentage());
+            let mut least = if is_squeezed { inset } else { content(Intrinsic::Min) };
             if let Some(proportion) = proportion {
                 let bound = |cross: f32| match row {
                     true => proportion.across(cross - vertical) + horizontal,

@@ -1259,6 +1259,16 @@ fn pictures_fill_the_box_that_a_row_gives_them() {
 }
 
 #[test]
+fn fields_with_a_share_of_the_width_give_way() {
+    let width = |css: &str| {
+        let css = format!("div{{display:flex;width:300px}} b{{flex:none;width:250px}} #t{{border:0;padding:0;{css}}}");
+        boxes(&css, "<div><b></b><input id=t></div>", "t")[0][2]
+    };
+    assert_eq!(width("width:100%"), 50.0);
+    assert!(width("") > 60.0);
+}
+
+#[test]
 fn contained_boxes_are_sized_as_if_empty() {
     let html = "<div id=t><p style=width:90px;height:70px></p></div>";
     let size = |css: &str| {
