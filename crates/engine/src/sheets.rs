@@ -625,8 +625,9 @@ fn load_stylesheet(mut request: Request, loading: &Loading, around: &[Url]) -> O
     }
     let response = loading.network.fetch_and_tell(request).ok()?;
     let is_readable = response.kind != ResponseKind::Opaque;
+    let is_own = is_readable && response.kind != ResponseKind::Cors && url.scheme() != "data";
     // Old pages may call their own sheets anything.
-    let is_css = matches!(response.mime_type().as_str(), "" | "text/css") || loading.is_lax && is_readable;
+    let is_css = matches!(response.mime_type().as_str(), "" | "text/css") || loading.is_lax && is_own;
     if response.status >= 400 || !is_css {
         return None;
     }
