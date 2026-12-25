@@ -90,6 +90,12 @@ impl Frames {
         Some(start + if is_busy { FRAME.max(took + took.min(LONGEST)) } else { SHORTEST })
     }
 
+    /// Whether a frame was asked for that did not come yet. If not, it is the
+    /// system that wants one.
+    pub fn is_asked(&self) -> bool {
+        self.is_asked
+    }
+
     /// Notes that everything was drawn, from `start` until now.
     pub fn drawn(&mut self, start: Instant) {
         (self.is_stale, self.is_asked) = (false, false);

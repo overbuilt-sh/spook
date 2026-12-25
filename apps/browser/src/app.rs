@@ -840,9 +840,11 @@ impl Window {
         };
         let start = Instant::now();
         let browser = &mut self.browser;
-        self.output.draw(&self.window, (width, height), |canvas| {
+        let mut asked = None;
+        self.output.draw(&self.window, (width, height), self.frames.is_asked(), |canvas| {
             browser.draw(canvas, (size.width, size.height));
-            let asked = browser.answered();
+            // This can be called twice, but tells that only once.
+            asked = asked.or(browser.answered());
             move || crate::trace::shown(asked)
         })?;
         crate::trace::put_together(start);
@@ -994,6 +996,10 @@ impl ApplicationHandler<Wake> for App {
             if window.browser.needs_drawing() {
                 window.frames.changed();
             }
+            if window.browser.is_hidden() {
+                window.next_frame = None;
+                continue;
+            }
             let due = match window.frames.turn(|| false) {
                 Next::Draw => {
                     window.window.request_redraw();
@@ -1058,7 +1064,11 @@ impl ApplicationHandler<Wake> for App {
                 return;
             }
             // What was drawn while nobody could see it was not kept.
-            WindowEvent::Occluded(false) => window.frames.changed(),
+            WindowEvent::Occluded(is_hidden) => {
+                browser.set_hidden(is_hidden);
+                window.frames.changed();
+                window.output.renew(is_hidden);
+            }
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
                 return;
