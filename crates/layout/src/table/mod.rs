@@ -56,7 +56,10 @@ fn has_percentages(node: &BoxNode) -> bool {
             || match &node.content {
                 BoxContent::Captioned(captioned) => captioned.table.style.height.has_percentage(),
                 // Anonymous boxes let percentages through.
-                _ => node.node.is_none() && !node.style.display.is_table() && has_percentages(node),
+                _ => {
+                    (node.is_anonymous() || node.node.is_none() && !node.style.display.is_table())
+                        && has_percentages(node)
+                }
             }
     };
     match &node.content {
