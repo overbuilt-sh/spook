@@ -413,7 +413,8 @@ impl Tree {
             }
         }
 
-        let mut shown = bounds(rect);
+        // Pieces of inline boxes only stand for the blocks in them.
+        let mut shown = if fragment.is_piece() { NOTHING } else { bounds(rect) };
         if let Some(index) = scroller {
             let range = range(fragment, port, rect, content);
             if let Kind::Scroller(scroller) = &mut self.movers[index as usize].kind {

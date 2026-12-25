@@ -240,9 +240,13 @@ pub fn mix_single(
 ) -> Option<Option<Transform<LengthPercentage>>> {
     let Some(any) = a.or(b) else { return Some(None) };
     let nothing = any.nothing();
-    // There is just one of these, so adding is the same either way.
+    let (a, b) = (a.unwrap_or(&nothing), b.unwrap_or(&nothing));
+    if let (How::Add, Transform::Scale(a), Transform::Scale(b)) = (how, a, b) {
+        return Some(Some(Transform::Scale(std::array::from_fn(|at| a[at] * b[at]))));
+    }
+    // For the others, adding is the same either way.
     let how = if how == How::Add { How::Accumulate } else { how };
-    a.unwrap_or(&nothing).mix(b.unwrap_or(&nothing), how).map(Some)
+    a.mix(b, how).map(Some)
 }
 
 /// Everything that transforms an element.

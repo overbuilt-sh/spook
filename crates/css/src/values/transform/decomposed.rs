@@ -200,14 +200,16 @@ pub fn turn_around(both: [([f32; 3], f32); 2], how: How) -> ([f32; 3], f32) {
         let (sin, cos) = (angle / 2.0).sin_cos();
         let length = dot(axis, axis).sqrt();
         let [x, y, z] = if length > 0.0 { axis.map(|n| n / length * sin) } else { [0.0; 3] };
-        [x, y, z, if length > 0.0 { cos } else { 1.0 }]
+        // Whole turns are nothing, whichever axis they are around.
+        let is_whole = length == 0.0 || sin.abs() < 1e-6;
+        [x, y, z, if is_whole { 1.0 } else { cos }]
     });
     let [x, y, z, w] = turn(a, b, how);
     let length = dot([x, y, z], [x, y, z]).sqrt();
     if length == 0.0 {
         return (super::Z, 0.0);
     }
-    ([x, y, z].map(|n| n / length), 2.0 * w.clamp(-1.0, 1.0).acos())
+    ([x, y, z].map(|n| n / length), 2.0 * length.atan2(w))
 }
 
 /// The turn between two others.

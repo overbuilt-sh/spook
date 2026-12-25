@@ -326,7 +326,7 @@ pub fn scroll_size(fragment: &Fragment) -> [f32; 2] {
     for child in &fragment.children {
         reach(child, -border.left, -border.top, &mut size);
         let is_text = matches!(child.content, FragmentContent::Text { .. });
-        if !is_text && !child.style.position.leaves_flow() {
+        if !is_text && !child.is_piece() && !child.style.position.leaves_flow() {
             let width = fragment.rect.width;
             let (padding, margin) = (&fragment.style.padding, &child.style.margin);
             let (right, bottom) = (padding.right.resolve(width), padding.bottom.resolve(width));
@@ -345,8 +345,11 @@ fn reach(fragment: &Fragment, x: f32, y: f32, size: &mut [f32; 2]) {
         return;
     }
     let (x, y) = (x + fragment.rect.x, y + fragment.rect.y);
-    size[0] = size[0].max(x + fragment.rect.width);
-    size[1] = size[1].max(y + fragment.rect.height);
+    // Pieces of inline boxes only stand for the blocks in them.
+    if !fragment.is_piece() {
+        size[0] = size[0].max(x + fragment.rect.width);
+        size[1] = size[1].max(y + fragment.rect.height);
+    }
     if fragment.clip().is_some() {
         return;
     }
