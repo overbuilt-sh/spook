@@ -168,6 +168,7 @@ impl Entry {
             before: Vec::new(),
             is_anonymous: false,
             space: self.space,
+            part: Vec::new(),
             rest: None,
         }
     }

@@ -215,6 +215,12 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
             response.kind = match request.mode {
                 _ if is_redirect && request.redirect == Redirect::Manual => ResponseKind::OpaqueRedirect,
                 Mode::Cors if is_foreign => {
+                    if request.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("range")) {
+                        let names = ["content-range", "content-encoding", "etag", "last-modified"];
+                        let is_wanted = |name: &str| names.iter().any(|own| own.eq_ignore_ascii_case(name));
+                        let told = response.headers.iter().filter(|(name, _)| is_wanted(name));
+                        response.part = told.cloned().collect();
+                    }
                     cors::hide_headers(&request, &mut response);
                     ResponseKind::Cors
                 }
@@ -230,6 +236,7 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
         if count == MAX_REDIRECTS {
             return Err(Error::Network("the address leads in circles".to_owned()));
         }
+        request.version = None;
         let mut target = target.map_err(|e| Error::Network(e.to_string()))?;
         if !matches!(target.scheme(), "http" | "https") {
             return Err(Error::UnsupportedScheme(target.scheme().to_owned()));
@@ -362,6 +369,10 @@ async fn send(
     {
         headers.insert("last-event-id", id);
     }
+    // Neither is this, and the server said it itself.
+    if let Some(version) = request.version.as_ref().filter(|_| headers.contains_key(header::RANGE)) {
+        headers.insert(header::IF_RANGE, value_of(version)?);
+    }
     if with_credentials && !headers.contains_key(header::AUTHORIZATION) {
         let known = || {
             let mut login = HeaderValue::try_from(client.cookies.login(url)?).ok()?;
@@ -490,6 +501,7 @@ async fn send(
         before: Vec::new(),
         space: answer.space,
         is_anonymous: false,
+        part: Vec::new(),
         rest: None,
     };
     if response.status == 304

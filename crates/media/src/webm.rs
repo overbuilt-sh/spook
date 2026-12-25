@@ -4,6 +4,7 @@
 //! Whole files and what scripts append for Media Source Extensions are read the
 //! same way.
 
+use crate::reader::Go;
 use crate::{Broken, Codec, Coded, Look, Nanos, SECOND, Track, Use};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -102,8 +103,12 @@ pub mod id {
 
     pub const CUE: u32 = 0xBB;
     pub const CUE_TIME: u32 = 0xB3;
+    pub const SEEK: u32 = 0x4DBB;
+    pub const SEEK_ID: u32 = 0x53AB;
+    pub const SEEK_PLACE: u32 = 0x53AC;
     pub const CUE_PLACES: u32 = 0xB7;
     pub const CUE_CLUSTER: u32 = 0xF1;
+    pub const CUE_TRACK: u32 = 0xF7;
 }
 
 /// Reads one file or stream.
@@ -126,6 +131,11 @@ pub struct Reader {
     /// The time of the cluster, in ticks.
     cluster: Option<i64>,
     lanes: HashMap<u64, Lane>,
+    /// Where the index is, and the first cluster.
+    index_place: Option<u64>,
+    first: Option<u64>,
+    /// What the index says: times, and where to read on from for them.
+    index: Vec<(Nanos, u64)>,
     /// Whether anything unknown is a mistake. Files may have it, but what scripts
     /// add must not: <https://w3c.github.io/mse-byte-stream-format-webm/>
     is_strict: bool,
@@ -277,6 +287,9 @@ impl Default for Reader {
             duration: None,
             cluster: None,
             lanes: HashMap::new(),
+            index_place: None,
+            first: None,
+            index: Vec::new(),
             is_strict: false,
         }
     }
@@ -329,6 +342,50 @@ impl Reader {
         self.place = place;
     }
 
+    /// Where the next byte that it needs is.
+    pub fn next_place(&self) -> u64 {
+        // What waits begins at `place`.
+        self.place.saturating_add(self.skip).saturating_add(self.waiting.len() as u64)
+    }
+
+    /// Goes to where to read on from for some time. If the index has to be read
+    /// for that, it goes there instead, once. `None` if nothing says it.
+    pub fn find(&mut self, time: Nanos) -> Option<Go> {
+        if self.index.is_empty() {
+            let place = self.index_place.take()?;
+            self.jump(place);
+            return Some(Go::Index(place));
+        }
+        let after = self.index.partition_point(|(at, _)| *at <= time);
+        let place = match after.checked_sub(1) {
+            Some(last) => self.index[last].1,
+            None => self.first.unwrap_or(self.index[0].1),
+        };
+        self.jump(place);
+        Some(Go::Place(place))
+    }
+
+    /// What is to be passed over does not come.
+    pub fn pass(&mut self) {
+        self.place = self.place.saturating_add(std::mem::take(&mut self.skip));
+    }
+
+    /// What the index said was wrong.
+    pub fn forget_index(&mut self) {
+        self.index.clear();
+    }
+
+    pub fn has_index(&self) -> bool {
+        !self.index.is_empty()
+    }
+
+    /// Goes back to the first frames.
+    pub fn restart(&mut self) -> Option<u64> {
+        let place = self.first?;
+        self.jump(place);
+        Some(place)
+    }
+
     fn end_cluster(&mut self, tell: &mut dyn FnMut(Event)) {
         self.cluster = None;
         let mut held: Vec<_> = self.lanes.values_mut().filter_map(Lane::take_last).collect();
@@ -377,6 +434,9 @@ impl Reader {
             }
             match (id, size) {
                 (id::SEGMENT | id::CLUSTER, _) => {
+                    if id == id::CLUSTER {
+                        self.first.get_or_insert(self.place);
+                    }
                     self.read += start;
                     self.place += start as u64;
                     let end = size.map(|size| self.place.saturating_add(size));
@@ -394,7 +454,7 @@ impl Reader {
                 (_, None) => return broken("the length of something is missing"),
                 (_, Some(size)) => {
                     let limit = match (level, id) {
-                        (_, id::FILE | id::INFO | id::TRACKS | id::CUES) => MAX_LIST,
+                        (_, id::FILE | id::PLACES | id::INFO | id::TRACKS | id::CUES) => MAX_LIST,
                         (Some(id::CLUSTER), id::TIME) => 8,
                         (Some(id::CLUSTER), id::SIMPLE_BLOCK | id::GROUP) => MAX_FRAME,
                         _ => {
@@ -461,16 +521,22 @@ impl Reader {
             }
             id::CUES => {
                 let mut index = Vec::new();
+                // Pictures cannot start where only sound can.
+                let mut for_pictures = Vec::new();
                 for child in Children(content) {
                     let (id::CUE, cue) = child? else { continue };
-                    let (mut time, mut place) = (None, None);
+                    let (mut time, mut place, mut track) = (None, None, None);
                     for child in Children(cue) {
                         match child? {
                             (id::CUE_TIME, value) => time = Some(self.ticks(unsigned(value)? as i64)),
                             (id::CUE_PLACES, places) => {
                                 for child in Children(places) {
-                                    if let (id::CUE_CLUSTER, value) = child? {
-                                        place = Some(self.origin.saturating_add(unsigned(value)?));
+                                    match child? {
+                                        (id::CUE_CLUSTER, value) => {
+                                            place = Some(self.origin.saturating_add(unsigned(value)?));
+                                        }
+                                        (id::CUE_TRACK, value) => track = Some(unsigned(value)?),
+                                        _ => {}
                                     }
                                 }
                             }
@@ -478,9 +544,31 @@ impl Reader {
                         }
                     }
                     index.extend(time.zip(place));
+                    let lane = track.and_then(|track| self.lanes.get(&track));
+                    if lane.is_some_and(|lane| matches!(lane.track.kind, Use::Pictures(_))) {
+                        for_pictures.extend(time.zip(place));
+                    }
                 }
                 index.sort_unstable();
+                for_pictures.sort_unstable();
+                self.index = if for_pictures.is_empty() { index.clone() } else { for_pictures };
                 tell(Event::Index(index));
+            }
+            // Files may have mistakes in what we can do without.
+            id::PLACES => {
+                for (_, entry) in Children(content).map_while(Result::ok).filter(|(id, _)| *id == id::SEEK) {
+                    let (mut wanted, mut place) = (None, None);
+                    for (id, value) in Children(entry).map_while(Result::ok) {
+                        match id {
+                            id::SEEK_ID => wanted = unsigned(value).ok(),
+                            id::SEEK_PLACE => place = unsigned(value).ok(),
+                            _ => {}
+                        }
+                    }
+                    if wanted == Some(id::CUES.into()) {
+                        self.index_place = place.map(|place| self.origin.saturating_add(place));
+                    }
+                }
             }
             id::TIME => self.cluster = Some(unsigned(content)? as i64),
             id::SIMPLE_BLOCK => self.block(content, None, tell)?,

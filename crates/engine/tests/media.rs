@@ -33,16 +33,45 @@ fn serve(page: &'static str) -> Url {
                 "/" => ("200 OK", "text/html", page.as_bytes()),
                 "/vp9.webm" => ("206 Partial Content", "video/webm", VP9),
                 "/vp8.webm" => ("206 Partial Content", "video/webm", VP8),
+                // No more than some bytes for each request, and another film from the
+                // second on. Those are told apart by where they start.
+                "/pieces.webm" | "/changes.webm" | "/moves.webm" => {
+                    ("206 Partial Content", "video/webm", VP9)
+                }
                 "/other.webm" => ("200 OK", "video/webm", &b"This is something else."[..]),
                 _ => ("404 Not Found", "text/html", &b"missing"[..]),
             };
             let from = from.filter(|_| status.starts_with("206")).unwrap_or(0).min(body.len());
-            let head = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len() - from
-            );
+            let is_later = from > 0;
+            let path = request.split(' ').nth(1).unwrap_or_default();
+            let mut end = body.len();
+            let mut tag = "\"a\"";
             let mut stream = reader.into_inner();
-            let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body[from..]));
+            if matches!(path, "/pieces.webm" | "/changes.webm" | "/moves.webm") {
+                end = end.min(from + 3000);
+                // Only the address itself hears what it said before.
+                assert_eq!(request.contains("if-range: \"a\""), is_later, "{request}");
+            }
+            match path {
+                "/changes.webm" if is_later => tag = "\"b\"",
+                "/moves.webm" if is_later => {
+                    let place = format!("http://localhost:{}/vp9.webm", stream.local_addr().unwrap().port());
+                    let head = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {place}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    continue;
+                }
+                "/vp9.webm" => assert!(!request.contains("if-range"), "{request}"),
+                _ => {}
+            }
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nContent-Range: bytes {from}-{}/{}\r\nETag: {tag}\r\nConnection: close\r\n\r\n",
+                end - from,
+                end - 1,
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body[from..end]));
         }
     });
     url
@@ -106,6 +135,26 @@ fn films_play_to_the_end() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn films_come_in_parts_of_one_file() {
+    let mut page = load(serve("<video>"), None);
+    let script = format!(
+        "{EVENTS} film.src = 'pieces.webm'; await next('canplaythrough');
+        const seeked = next('seeked'); film.currentTime = 1.1; await seeked;
+        film.playbackRate = 4; film.play(); await next('ended');
+        const all = [film.error, film.currentTime === film.duration];
+        for (const name of ['changes', 'moves']) {{
+            film.src = name + '.webm'; film.play().catch(() => 0);
+            await next('error'); all.push(film.error.code);
+        }}
+        return all.map(String).join()"
+    );
+    let result = run(&mut page, &script);
+    // Whether it had begun to play by then or not.
+    assert!(result.starts_with("null,true,"), "{result}");
+    assert!(result[10..].split(',').all(|code| code == "2" || code == "4"), "{result}");
 }
 
 #[test]
