@@ -1192,6 +1192,39 @@ fn sandboxes_stay_closed_when_the_address_changes() {
 }
 
 #[test]
+fn old_pages_may_call_only_their_own_sheets_anything() {
+    const PAGE: &str = "<link rel=stylesheet href=/own><link rel=stylesheet href='data:text/plain,p{top:2px}'>
+        <link rel=stylesheet href='data:text/css,p{left:3px}'><p id=p>x</p>
+        <script>onload = () => { const s = getComputedStyle(p); document.title = [s.right, s.top, s.left] }</script>";
+    let new = format!("<!doctype html>{PAGE}");
+    let routes =
+        [("/", HTML, PAGE), ("/new", HTML, &*new.leak()), ("/own", "text/plain", "p { right: 1px }")];
+    let address = serve(Box::leak(Box::new(routes)));
+    let title = |path: &str| {
+        let mut page = Page::new(200.0, 100.0);
+        page.navigate(address.join(path).unwrap());
+        page.wait();
+        page.title().to_owned()
+    };
+    assert_eq!([title("/"), title("/new")], ["1px,auto,3px", "auto,auto,3px"]);
+}
+
+#[test]
+fn sheets_never_see_nonces() {
+    const STRICT: &str = "text/html\r\nContent-Security-Policy: script-src 'nonce-secret'";
+    let page = "<!doctype html><style>[nonce=secret] { top: 1px }</style><script nonce=secret>var seen = [];</script>
+        <html nonce=secret><body nonce=secret><p nonce=secret>x</p><script nonce=secret>
+        for (const e of [document.documentElement, document.body, document.querySelector('p')])
+            seen.push(getComputedStyle(e).top, e.nonce);
+        document.title = seen</script>";
+    let address = serve(Box::leak(Box::new([("/", STRICT, page)])));
+    let mut page = Page::new(200.0, 100.0);
+    page.navigate(address);
+    page.wait();
+    assert_eq!(page.title(), "auto,secret,auto,secret,auto,secret");
+}
+
+#[test]
 fn icons_are_held_to_the_policy_of_the_page() {
     const STRICT: &str = "text/html\r\nContent-Security-Policy: img-src 'none'";
     let markup = "<title>x</title><link rel=icon href=/icon>";
