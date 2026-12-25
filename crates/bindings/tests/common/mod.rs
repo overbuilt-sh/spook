@@ -304,7 +304,9 @@ impl Page {
 
     /// Runs until nothing is left to do but timers that are far away.
     pub fn settle(&mut self) {
-        let end = Instant::now() + Duration::from_secs(20);
+        // Only ends what hangs. The longest test takes 5 seconds, and machines
+        // that share their processors can be many times slower.
+        let end = Instant::now() + Duration::from_secs(120);
         loop {
             assert!(Instant::now() < end, "the page does not settle: {:?}", self.host.log.borrow());
             let (next, is_new) = self.step();
