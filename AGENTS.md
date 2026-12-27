@@ -1,5 +1,20 @@
 # Rules for agents
 
+## Track every change in Overbuilt
+
+Before starting work, find or create the task in the Spook project and claim it.
+Track each change separately, including fixes, tests, tooling, releases and follow-up work.
+Give **each changed button or other control its own subtask**, even for a small change
+to its appearance, wording, position, keyboard behavior or enabled state. Group related
+subtasks under the feature. Reuse an existing record for the same change.
+
+Record what changed, link the commit or pull request, and say what was verified and
+what remains untested. Update the record as checks, blockers and installation status
+change. Complete finished tasks and release claims when stopping. Keep sensitive
+diagnostics private. Pass these rules to every agent working on Spook.
+
+## Resource limits
+
 The internet connection of the laptop has a daily limit. Sending the source tree to sandboxes used 13.5 GB in one day, so
 these rules apply to every session and every subagent. Pass them on to each subagent you start.
 
