@@ -1714,6 +1714,24 @@ fn fragments_are_small() {
 }
 
 #[test]
+fn safe_absolute_alignment_uses_the_original_containing_block() {
+    let place = |container: &str, alignment: &str| {
+        let css = format!(
+            "#c{{position:relative;width:40px;height:40px;{container}}}
+             #t{{position:absolute;inset:5px;margin:10px;width:30px;height:30px;
+                 writing-mode:horizontal-tb;direction:ltr;place-self:{alignment}}}"
+        );
+        boxes(&css, "<div id=c><div id=t></div></div>", "t")[0]
+    };
+    assert_eq!(place("", "safe end")[..2], [10.0, 10.0]);
+    assert_eq!(place("", "unsafe end")[..2], [-5.0, -5.0]);
+    assert_eq!(place("writing-mode:vertical-rl;direction:rtl", "safe end")[..2], [0.0, 0.0]);
+    // The margin box fits the original block but exceeds the space between insets.
+    assert_eq!(place("width:55px;height:55px", "safe end")[..2], [10.0, 10.0]);
+    assert_eq!(place("width:55px;height:55px", "safe center")[..2], [12.5, 12.5]);
+}
+
+#[test]
 fn absolute_boxes_are_aligned() {
     let place = |container: &str, item: &str| {
         let css = format!(

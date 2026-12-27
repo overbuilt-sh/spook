@@ -477,8 +477,6 @@ impl Layout<'_> {
             let is_unsafe = aligned.how.safe == Some(false) || part.is_some_and(|(_, is_unsafe)| is_unsafe);
             (part.map(|(part, _)| part).or_else(|| aligned.part()), is_unsafe, center)
         };
-        // What an area says is safe in all of the containing block.
-        let is_strict = |aligned: &Aligned| aligned.how.safe == Some(true) && !is_usual(aligned.how.place);
         let limits = |axis: usize| {
             let limits = hold.limits.unwrap_or(containing);
             if axis == 0 { [limits.x, limits.x + limits.width] } else { [limits.y, limits.y + limits.height] }
@@ -497,10 +495,9 @@ impl Layout<'_> {
             reverse: ends[0],
             part,
             is_unsafe,
-            is_safe: is_strict(&across),
             center,
             limits: limits(0),
-            scrolls: containing_block.scrolls[0] && across.how.safe != Some(true),
+            scrolls: containing_block.scrolls[0],
         };
         let (part, is_unsafe, center) = held(1, &down);
         let y = Line {
@@ -516,10 +513,9 @@ impl Layout<'_> {
             reverse: ends[1],
             part,
             is_unsafe,
-            is_safe: is_strict(&down),
             center,
             limits: limits(1),
-            scrolls: containing_block.scrolls[1] && down.how.safe != Some(true),
+            scrolls: containing_block.scrolls[1],
         };
         (fragment.rect.x, fragment.rect.y) = (x.position(), y.position());
         fragment
@@ -590,8 +586,6 @@ struct Line<'a> {
     part: Option<f32>,
     /// Whether it does so even if the box ends up outside.
     is_unsafe: bool,
-    /// Whether it never leaves the room between its start and end.
-    is_safe: bool,
     /// Where its middle goes if there is an anchor there.
     center: Option<f32>,
     /// What it stays in, as a start and an end.
@@ -619,13 +613,19 @@ impl Line<'_> {
                 if (spare < 0.0 || self.center.is_some()) && !self.is_unsafe {
                     // <https://drafts.csswg.org/css-align/#auto-safety-position>
                     let [mut least, mut most] = [start, length - end];
-                    if !self.is_safe && spare < 0.0 {
+                    if spare < 0.0 {
+                        // Safe and default alignment both cover the inset box
+                        // as far as the original containing block allows.
+                        at = at.max(most - outer).min(least);
                         least = least.min(self.limits[0] - origin);
                         most = most.max(self.limits[1] - origin);
-                    }
-                    if self.scrolls {
-                        *(if self.reverse { &mut least } else { &mut most }) =
-                            if self.reverse { f32::NEG_INFINITY } else { f32::INFINITY };
+                        if self.scrolls {
+                            if self.reverse {
+                                least = f32::NEG_INFINITY;
+                            } else {
+                                most = f32::INFINITY;
+                            }
+                        }
                     }
                     at = match self.reverse {
                         true => at.max(least).min(most - outer),
