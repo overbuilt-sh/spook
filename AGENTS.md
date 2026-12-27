@@ -8,6 +8,16 @@ Give **each changed button or other control its own subtask**, even for a small 
 to its appearance, wording, position, keyboard behavior or enabled state. Group related
 subtasks under the feature. Reuse an existing record for the same change.
 
+Use a top-level task for each deliverable with a clear finish line. Create its
+subtasks before implementation. Move the parent and the work underway to
+`in_progress`. Mark each finished item `done` as soon as its checks pass.
+Mark blocked work `waiting` and record what will unblock it.
+
+Before reporting progress, compare the diff and CI results with Overbuilt.
+Fill gaps, close verified subtasks, and check the parent's status and counts.
+Complete the parent when its scope is met. Label historical backfills and
+distinguish them from work performed today.
+
 Record what changed, link the commit or pull request, and say what was verified and
 what remains untested. Update the record as checks, blockers and installation status
 change. Complete finished tasks and release claims when stopping. Keep sensitive
