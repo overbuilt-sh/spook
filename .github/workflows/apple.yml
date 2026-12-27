@@ -58,3 +58,6 @@ jobs:
           kill -0 $app
           grep -q "GET /drawn.txt" server.log
           kill $app
+      - name: Look at a window
+        if: ${{ !cancelled() }}
+        run: sh apps/browser/macos/look.sh target/Spook.app/Contents/MacOS/Spook

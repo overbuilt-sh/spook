@@ -43,10 +43,16 @@ gilrs = { version = "0.11.2", default-features = false, features = ["wgi"] }
 block2 = { version = "0.6", default-features = false, features = ["alloc"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
-  "std", "objc2-core-foundation", "NSAccessibility", "NSAccessibilityConstants", "NSApplication", "NSButton", "NSColorSpace", "NSControl", "NSEvent", "NSMenu",
+  "std", "objc2-core-foundation", "objc2-quartz-core", "NSAccessibility", "NSAccessibilityConstants", "NSApplication", "NSButton", "NSColorSpace", "NSControl", "NSEvent", "NSMenu",
   "NSMenuItem", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSScreen", "NSToolbar", "NSView", "NSWindow", "NSWindowRestoration",
   "NSWorkspace",
 ] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace"] }
+objc2-io-surface = { version = "0.3", default-features = false, features = [
+  "std", "IOSurfaceRef", "IOSurfaceTypes", "bitflags", "libc", "objc2", "objc2-core-foundation",
+] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CATransaction"] }
 objc2-core-location = { version = "0.3", default-features = false, features = [
   "std", "CLLocation", "CLLocationManager", "CLLocationManagerDelegate",
 ] }

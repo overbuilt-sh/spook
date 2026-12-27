@@ -323,6 +323,9 @@ pub struct Frame {
     pub area: Area,
     /// Tightly packed RGBA.
     pub pixels: Vec<u8>,
+    /// Where it is different from the frame before in the same pane, as `[left,
+    /// top, width, height]`, if that is known.
+    pub changed: Option<Vec<[u32; 4]>>,
     /// The first thing that the user did that this answers.
     pub asked: Option<Asked>,
 }

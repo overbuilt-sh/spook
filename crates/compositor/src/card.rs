@@ -427,7 +427,8 @@ mod tests {
         let mut software = Software::default();
         for version in 1..4 {
             let pixels = pixels(version);
-            let picture = Picture { id: 7, version: version.into(), size: (100, 80), pixels: &pixels };
+            let picture =
+                Picture { id: 7, version: version.into(), size: (100, 80), pixels: &pixels, changed: None };
             recording.start(SIZE);
             window(&mut recording, picture);
             let bytes = drawn(&card, &recording.finish());
@@ -447,7 +448,7 @@ mod tests {
         let mut frame = |version, size, shows| {
             recording.start(SIZE);
             if shows {
-                let picture = Picture { id: 1, version, size, pixels: &bytes };
+                let picture = Picture { id: 1, version, size, pixels: &bytes, changed: None };
                 recording.put(picture, [0.0; 2], size, Corners::default());
             }
             recording.finish();
