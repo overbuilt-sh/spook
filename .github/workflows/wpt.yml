@@ -12,6 +12,8 @@ on:
     paths:
       - .github/workflows/wpt.yml
       - tests/wpt/actions.py
+      - tests/wpt/actions-fonts.sh
+      - tests/wpt/fonts.txt
       - crates/engine/examples/wpt/main.rs
 
 permissions:
@@ -79,15 +81,19 @@ jobs:
           echo "WPT_WORK=$work" >> "$GITHUB_ENV"
           test "$(git -C "$work/wpt" rev-parse HEAD)" = "$revision"
           cargo +1.101.0 build --release --locked -p spook-engine --example wpt >/dev/null 2>&1
-      - name: Run tests and compare with checked-in passes
+      - name: Run tests and retries with baseline fonts
+        env:
+          WPT_RUNNER: ${{ runner.environment }}
         run: |
           case "$SUITE" in
             smoke)   set -- --minutes 10 url/ ;;
             full)    set -- --minutes 285 ;;
             *) exit 1 ;;
           esac
-          target/release/examples/wpt "$WPT_WORK/wpt" "$WPT_WORK/out" --shard "$SHARD" "$@" >/dev/null 2>&1
-          timeout 35m python3 tests/wpt/actions.py shard >/dev/null 2>&1
+          bash tests/wpt/actions-fonts.sh bash -ec '
+            target/release/examples/wpt "$WPT_WORK/wpt" "$WPT_WORK/out" --shard "$SHARD" "$@" >/dev/null 2>&1
+            timeout 35m python3 tests/wpt/actions.py shard >/dev/null 2>&1
+          ' wpt "$@"
       - uses: actions/upload-artifact@v4
         with:
           name: part-${{ matrix.part }}
