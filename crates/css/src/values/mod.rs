@@ -1,6 +1,7 @@
 //! Specified values and the properties they belong to.
 
 pub mod align;
+pub mod anchor;
 pub mod background;
 pub mod border_image;
 pub(crate) mod calc;
@@ -27,6 +28,7 @@ pub mod motion;
 pub mod names;
 pub mod page;
 pub mod path;
+pub mod position_try;
 mod property;
 pub mod registered;
 pub mod scheme;
@@ -75,6 +77,8 @@ pub enum Length {
     /// A part of the size of the closest container that has one.
     Container(f32, ContainerUnit),
     Percent(f32),
+    /// Something that depends on where another box is.
+    Anchor(Rc<anchor::AnchorFunction>),
     Calc(Rc<Calc>),
 }
 
@@ -131,6 +135,15 @@ impl ContainerUnit {
 }
 
 impl Length {
+    /// Whether this is about an anchor.
+    pub(crate) fn has_anchor(&self) -> bool {
+        match self {
+            Self::Anchor(_) => true,
+            Self::Calc(calc) => calc.has_anchor(),
+            _ => false,
+        }
+    }
+
     /// Reads a length that is no part of something else.
     pub(crate) fn without_percentages(cursor: &mut Cursor) -> Option<Self> {
         let mut ahead = *cursor;
@@ -196,11 +209,11 @@ pub(crate) fn length_in(cursor: &mut Cursor, [width, height]: [f32; 2]) -> Optio
         Length::Vmin(n) => n / 100.0 * width.min(height),
         Length::Vmax(n) => n / 100.0 * width.max(height),
         Length::Container(n, unit) => n / 100.0 * unit.of([width, height], false),
-        Length::Percent(_) | Length::Calc(_) => 0.0,
+        Length::Percent(_) | Length::Anchor(_) | Length::Calc(_) => 0.0,
     };
     Some(match property::length(cursor)? {
         Length::Calc(calc) => calc.compute(&absolute),
-        Length::Percent(_) => return None,
+        Length::Percent(_) | Length::Anchor(_) => return None,
         length => absolute(&length),
     })
 }

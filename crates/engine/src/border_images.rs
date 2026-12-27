@@ -31,10 +31,7 @@ pub fn draw(
 ) -> bool {
     let picture = match &style.source {
         image::Image::None => return false,
-        image::Image::Url(address) => match pictures(match turns {
-            true => Picture::Address(address),
-            false => Picture::Unturned(address),
-        }) {
+        image::Image::Url(address) => match pictures(Picture::of_style(address, turns)) {
             Some(Image::Awaited) | None => return false,
             picture => picture,
         },

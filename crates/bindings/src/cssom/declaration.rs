@@ -47,8 +47,9 @@ pub fn inline_style(cx: &mut Cx) -> JsResult {
 /// `style` of a rule
 pub fn rule_style(cx: &mut Cx) -> JsResult {
     let rule = cx.this;
-    cx.state::<RuleObject>()?;
-    cx.cached("style", |cx| cx.create("CSSStyleDeclaration", Declaration::new(rule, None)))
+    let is_try = cx.state::<RuleObject>()?.is_position_try();
+    let class = if is_try { "CSSPositionTryDescriptors" } else { "CSSStyleDeclaration" };
+    cx.cached("style", |cx| cx.create(class, Declaration::new(rule, None)))
 }
 
 /// `getComputedStyle(element, pseudo)`
@@ -67,6 +68,8 @@ const COMPUTED: &[&str] = &[
     "align-content",
     "align-items",
     "align-self",
+    "anchor-name",
+    "anchor-scope",
     "animation-delay",
     "animation-direction",
     "animation-duration",
@@ -202,6 +205,11 @@ const COMPUTED: &[&str] = &[
     "padding-top",
     "pointer-events",
     "position",
+    "position-anchor",
+    "position-area",
+    "position-try-fallbacks",
+    "position-try-order",
+    "position-visibility",
     "quotes",
     "right",
     "row-gap",
@@ -371,8 +379,7 @@ impl Declaration {
 
     fn write(&self, cx: &mut Cx, list: &[DeclarationText]) {
         if let Some(state) = cx.state_of::<RuleObject>(self.element) {
-            *state.rule.declarations.borrow_mut() = list.to_vec();
-            state.changed(cx);
+            state.set(cx, list.to_vec());
             return;
         }
         if let Some(node) = self.node(cx) {
@@ -415,6 +422,11 @@ fn name_argument(cx: &mut Cx) -> JsResult<String> {
     let name = cx.string(0)?;
     Ok(if name.starts_with("--") { name } else { name.to_ascii_lowercase() })
 }
+
+/// <https://drafts.csswg.org/css-anchor-position/#om-position-try>
+pub const POSITION_TRY_DESCRIPTORS: Interface = interface("CSSPositionTryDescriptors")
+    .extends("CSSStyleDeclaration")
+    .class(|| Rc::<Properties>::default());
 
 pub const STYLE_DECLARATION: Interface = interface("CSSStyleDeclaration")
     .aliases(&["CSSStyleProperties"])

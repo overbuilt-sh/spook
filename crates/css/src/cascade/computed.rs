@@ -8,9 +8,10 @@ use crate::corners::fit_corners;
 use crate::selectors::PseudoElement;
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
+use crate::values::anchor::AnchorStyle;
 use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
 use crate::values::border_image::{BorderImagePart, BorderImageStyle};
-use crate::values::calc::with_signs;
+use crate::values::calc::{Calc, with_signs};
 use crate::values::clamp::{Continue, LineClamp};
 use crate::values::columns::{Breaks, ColumnStyle, TogetherLines};
 use crate::values::contain::{Containment, ContentVisibility};
@@ -68,7 +69,7 @@ impl<T: Clone> Edges<T> {
     }
 
     /// Sides count from the top, clockwise.
-    pub(crate) fn get(&self, side: u8) -> &T {
+    pub fn get(&self, side: u8) -> &T {
         match side {
             0 => &self.top,
             1 => &self.right,
@@ -85,7 +86,7 @@ impl<T: Clone> Edges<T> {
         }
     }
 
-    pub(crate) fn side(&mut self, side: u8) -> &mut T {
+    pub fn side(&mut self, side: u8) -> &mut T {
         match side {
             0 => &mut self.top,
             1 => &mut self.right,
@@ -165,6 +166,8 @@ pub struct ComputedStyle {
     /// Whether this is for a pseudo-element like `::after`, which is not part of
     /// the element's own box, wherever it is.
     pub is_part: bool,
+    /// Whether this is on top of the page, where only the window is around it.
+    pub is_on_top: bool,
     pub position: Position,
     /// `None` is `auto`.
     pub z_index: Option<i32>,
@@ -180,11 +183,16 @@ pub struct ComputedStyle {
     /// what is below.
     pub text_box_trim: [bool; 2],
     pub background_color: Color,
+    /// Whether the color of the background, and those of the borders, are
+    /// `currentcolor`.
+    pub(super) background_follows: bool,
+    pub(super) borders_follow: Edges<bool>,
     pub background: Rc<BackgroundStyle>,
     pub object_fit: ObjectFit,
     /// `None` is the center.
     pub object_position: Option<Rc<[LengthPercentage; 2]>>,
     pub border_image: Option<Rc<BorderImageStyle>>,
+    pub anchor: Option<Rc<AnchorStyle>>,
     /// From the topmost to the lowest.
     pub shadows: Option<Rc<[Shadow]>>,
     pub outline: Option<Rc<Outline>>,
@@ -398,6 +406,7 @@ impl Default for ComputedStyle {
             is_item: false,
             was_inline: false,
             is_part: false,
+            is_on_top: false,
             position: Position::Static,
             z_index: None,
             clip: None,
@@ -408,11 +417,14 @@ impl Default for ComputedStyle {
             vertical_align: VerticalAlign::default(),
             text_box_trim: [false; 2],
             background_color: Color::TRANSPARENT,
+            background_follows: false,
+            borders_follow: Edges::all(true),
             background,
             object_fit: ObjectFit::Fill,
             together: TogetherLines::default(),
             object_position: None,
             border_image: None,
+            anchor: None,
             shadows: None,
             outline: None,
             transform: None,
@@ -540,6 +552,18 @@ impl Context<'_> {
     }
 
     /// Resolves everything but percentages.
+    /// The same as a part of something else.
+    fn leaf(&self, length: &Length, font_size: f32) -> Length {
+        match self.length(length, font_size) {
+            LengthPercentage::Px(n) => Length::Px(n),
+            LengthPercentage::Percent(n) => Length::Percent(n),
+            LengthPercentage::Calc(calc) => match &*calc {
+                Calc::Length(function @ Length::Anchor(_)) => function.clone(),
+                _ => Length::Calc(calc),
+            },
+        }
+    }
+
     fn length(&self, length: &Length, font_size: f32) -> LengthPercentage {
         let [width, height] = [self.viewport.width, self.viewport.height].map(|side| side * self.zoom);
         LengthPercentage::Px(match *length {
@@ -564,12 +588,12 @@ impl Context<'_> {
                 n * unit.of(size, self.is_vertical) / 100.0
             }
             Length::Percent(n) => return LengthPercentage::Percent(n),
+            Length::Anchor(ref function) => {
+                let function = function.with_fallback(|fallback| self.leaf(fallback, font_size));
+                return LengthPercentage::Calc(Calc::Length(Length::Anchor(function.into())).into());
+            }
             Length::Calc(ref calc) => {
-                let calc = calc.map(&|leaf| match self.length(leaf, font_size) {
-                    LengthPercentage::Px(n) => Length::Px(n),
-                    LengthPercentage::Percent(n) => Length::Percent(n),
-                    LengthPercentage::Calc(calc) => Length::Calc(calc),
-                });
+                let calc = calc.map(&|leaf| self.leaf(leaf, font_size));
                 if calc.is_nan() {
                     return LengthPercentage::ZERO;
                 }
@@ -734,6 +758,8 @@ impl ComputedStyle {
         like.background_color = other.background_color;
         like.background.clone_from(&other.background);
         like.border_color = other.border_color;
+        like.background_follows = other.background_follows;
+        like.borders_follow = other.borders_follow;
         like.visible = other.visible;
         like.opacity = other.opacity;
         like.z_index = other.z_index;
@@ -795,6 +821,17 @@ impl ComputedStyle {
         like.filters.clone_from(&other.filters);
         like.custom.clone_from(&other.custom);
         like.parts.clone_from(&other.parts);
+        // The places to try have all of the style in them.
+        if let (Some(own), Some(new)) = (&mut like.anchor, &other.anchor)
+            && let (Some(options), Some(others)) = (&own.options, &new.options)
+            && options.len() == others.len()
+            && options.iter().zip(others.iter()).all(|pair| match pair {
+                (Some(old), Some(new)) => old.is_only_turned(new),
+                (old, new) => old.is_none() && new.is_none(),
+            })
+        {
+            Rc::make_mut(own).options.clone_from(&new.options);
+        }
         like == *other
     }
 
@@ -1034,6 +1071,7 @@ impl ComputedStyle {
         context.line_height = style.line_height;
         // Border colors follow `color` until something sets them.
         style.border_color = Edges::all(style.color);
+        style.borders_follow = Edges::all(true);
         style.border_width = Edges::all(MEDIUM_BORDER * style.scale);
         for declaration in declarations {
             let property = declaration.property;
@@ -1088,6 +1126,10 @@ impl ComputedStyle {
         }
         if style.shows_pictures() {
             style.pass_parameters();
+        }
+        // Only absolutely positioned boxes know anchors.
+        if !style.position.leaves_flow() && style.has_anchor_functions() {
+            style.resolve_anchors(|_, _| None);
         }
         style
     }
@@ -1173,6 +1215,7 @@ impl ComputedStyle {
         style.border_width.turn(writing);
         style.border_style.turn(writing);
         style.border_color.turn(writing);
+        style.borders_follow.turn(writing);
         style.inset.turn(writing);
         std::mem::swap(&mut style.width, &mut style.height);
         std::mem::swap(&mut style.min_width, &mut style.min_height);
@@ -1391,6 +1434,7 @@ impl ComputedStyle {
     /// Makes this fit for a box on top of the page:
     /// <https://drafts.csswg.org/css-position-4/#top-styling>
     pub(super) fn lift(&mut self) {
+        self.is_on_top = true;
         if !self.position.leaves_flow() {
             self.position = Position::Absolute;
         }
@@ -1419,6 +1463,9 @@ impl ComputedStyle {
         match &declaration.value {
             Value::Inherit => {
                 self.copies_parent |= !inherited;
+                if context.parent.anchor.as_ref().is_some_and(|anchor| anchor.has_functions) {
+                    Rc::make_mut(self.anchor.get_or_insert_default()).has_functions = true;
+                }
                 self.copy(property, context.parent);
             }
             Value::Unset if inherited => self.copy(property, context.parent),
@@ -1440,6 +1487,11 @@ impl ComputedStyle {
 
     fn set(&mut self, property: Longhand, value: &Value, context: &Context) {
         let font_size = self.font_size;
+        if let Value::Length(length) = value
+            && length.has_anchor()
+        {
+            Rc::make_mut(self.anchor.get_or_insert_default()).has_functions = true;
+        }
         let size = || match value {
             Value::Length(length) => Size::Fixed(context.length(length, font_size)),
             Value::MinContent => Size::MinContent,
@@ -1461,8 +1513,14 @@ impl ComputedStyle {
             (Longhand::Color, Value::Color(color)) => self.color = *color,
             (Longhand::Color, Value::MixedColor(tokens)) => self.color = mixed(tokens, context.parent.color),
             (Longhand::Color, _) => self.color = context.parent.color,
-            (Longhand::BackgroundColor, _) => self.background_color = color(),
-            (Longhand::BorderColor(side), _) => *self.border_color.side(side) = color(),
+            (Longhand::BackgroundColor, _) => {
+                self.background_color = color();
+                self.background_follows = *value == Value::CurrentColor;
+            }
+            (Longhand::BorderColor(side), _) => {
+                *self.border_color.side(side) = color();
+                *self.borders_follow.side(side) = *value == Value::CurrentColor;
+            }
             (Longhand::FontSize, _) => {
                 let parent = context.parent.font_size;
                 self.keyword_size = match value {
@@ -1725,6 +1783,9 @@ impl ComputedStyle {
                 }
             }
             (Longhand::ObjectFit, Value::ObjectFit(fit)) => self.object_fit = *fit,
+            (Longhand::Anchor(_), Value::Anchor(value)) => {
+                Rc::make_mut(self.anchor.get_or_insert_default()).set(value);
+            }
             (Longhand::BorderImage(_), Value::BorderImage(value)) => {
                 let color = self.color;
                 Rc::make_mut(self.border_image.get_or_insert_default())
@@ -2029,7 +2090,10 @@ impl ComputedStyle {
             }
             Longhand::Zoom => self.zoom = from.zoom,
             Longhand::Color => self.color = from.color,
-            Longhand::BackgroundColor => self.background_color = from.background_color,
+            Longhand::BackgroundColor => {
+                self.background_color = from.background_color;
+                self.background_follows = from.background_follows;
+            }
             Longhand::FontSize => {
                 self.font_size = from.font_size;
                 self.keyword_size = from.keyword_size;
@@ -2144,6 +2208,7 @@ impl ComputedStyle {
             }
             Longhand::BorderColor(side) => {
                 *self.border_color.side(side) = *from.border_color.get(side);
+                *self.borders_follow.side(side) = *from.borders_follow.get(side);
             }
             Longhand::BorderRadius(corner) => {
                 self.border_radius[usize::from(corner)] = from.border_radius[usize::from(corner)].clone();
@@ -2174,6 +2239,12 @@ impl ComputedStyle {
                 Rc::make_mut(self.motion.get_or_insert_default()).set(part, &values);
             }
             Longhand::ObjectFit => self.object_fit = from.object_fit,
+            Longhand::Anchor(part) => {
+                if self.anchor.is_some() || from.anchor.is_some() {
+                    let from = from.anchor.clone().unwrap_or_default();
+                    Rc::make_mut(self.anchor.get_or_insert_default()).copy(part, &from);
+                }
+            }
             Longhand::BorderImage(BorderImagePart::All) => self.border_image.clone_from(&from.border_image),
             Longhand::BorderImage(part) => match &from.border_image {
                 Some(image) => Rc::make_mut(self.border_image.get_or_insert_default()).copy(part, image),

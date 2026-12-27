@@ -11,7 +11,7 @@ use crate::syntax::{Container, ContainerQueries, Cursor, Token};
 use crate::values::container::ContainerType;
 use crate::values::typed::Measure;
 use crate::values::{Length, wide_keyword};
-use spook_dom::NodeId;
+use spook_dom::{Namespace, NodeId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -173,6 +173,12 @@ impl Container for Found<'_> {
     }
 
     fn size(&self) -> Option<[f32; 2]> {
+        // What is within an SVG cannot be contained, so its size is nothing to go by.
+        let document = self.lookup.context.document;
+        let is_svg = |node| document.element(node).is_some_and(|element| element.namespace == Namespace::Svg);
+        if is_svg(self.lookup.node) && document.parent(self.lookup.node).is_some_and(is_svg) {
+            return None;
+        }
         let containers = self.lookup.context.containers;
         containers.ask(Some(self.lookup.node));
         containers.sizes.get(&self.lookup.node).copied()
