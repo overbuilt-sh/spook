@@ -12,6 +12,9 @@ on:
     paths:
       - .github/workflows/wpt.yml
       - tests/wpt/actions.py
+      - tests/wpt/actions-fonts.sh
+      - tests/wpt/fonts.txt
+      - crates/engine/examples/wpt/main.rs
 
 permissions:
   contents: read
@@ -32,7 +35,7 @@ jobs:
       - id: parts
         run: |
           if [[ $SUITE == smoke ]]; then
-            echo 'shards=[1]' >> "$GITHUB_OUTPUT"
+            echo 'shards=[1,2]' >> "$GITHUB_OUTPUT"
           else
             echo 'shards=[1,2,3,4]' >> "$GITHUB_OUTPUT"
           fi
@@ -57,7 +60,7 @@ jobs:
       matrix:
         part: ${{ fromJSON(needs.plan.outputs.shards) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ strategy.job-total == 1 && 75 || 330 }}
+    timeout-minutes: ${{ strategy.job-total == 2 && 75 || 350 }}
     env:
       SHARD: ${{ matrix.part }}/${{ strategy.job-total }}
     steps:
@@ -78,21 +81,51 @@ jobs:
           echo "WPT_WORK=$work" >> "$GITHUB_ENV"
           test "$(git -C "$work/wpt" rev-parse HEAD)" = "$revision"
           cargo +1.101.0 build --release --locked -p spook-engine --example wpt >/dev/null 2>&1
-      - name: Run tests and compare with checked-in passes
+      - name: Run tests and retries with baseline fonts
+        env:
+          WPT_RUNNER: ${{ runner.environment }}
         run: |
           case "$SUITE" in
             smoke)   set -- --minutes 10 url/ ;;
-            full)    set -- --minutes 285 --shard "$SHARD" ;;
+            full)    set -- --minutes 285 ;;
             *) exit 1 ;;
           esac
-          target/release/examples/wpt "$WPT_WORK/wpt" "$WPT_WORK/out" "$@" >/dev/null 2>&1
-          python3 tests/wpt/actions.py >/dev/null 2>&1
-          cat report/summary.md >> "$GITHUB_STEP_SUMMARY"
+          bash tests/wpt/actions-fonts.sh bash -ec '
+            target/release/examples/wpt "$WPT_WORK/wpt" "$WPT_WORK/out" --shard "$SHARD" "$@" >/dev/null 2>&1
+            timeout 35m python3 tests/wpt/actions.py shard >/dev/null 2>&1
+          ' wpt "$@"
       - uses: actions/upload-artifact@v4
         with:
-          name: wpt-${{ env.SUITE }}-${{ env.COMMIT }}-${{ matrix.part }}
+          name: part-${{ matrix.part }}
+          overwrite: true
+          retention-days: 1
+          if-no-files-found: error
+          path: part.json
+
+  aggregate:
+    needs: [plan, wpt]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          path: parts
+      - run: |
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          python3 tests/wpt/actions.py aggregate >/dev/null 2>&1
+          cat report/overview.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wpt-${{ env.SUITE }}-${{ env.COMMIT }}
+          overwrite: true
           retention-days: 7
           if-no-files-found: error
           path: |
+            report/overview.md
             report/summary.md
             report/results.json
