@@ -30,7 +30,7 @@ impl LinkParameter {
         let Some(Token::Ident(name)) = body.next() else { return None };
         let is_color = ["color", "accent-color"].iter().any(|own| name.eq_ignore_ascii_case(own));
         let name = if is_color { name.to_ascii_lowercase() } else { name.clone() };
-        if !is_color && name.len() < 3 || !is_color && !name.starts_with("--") {
+        if !is_color && !name.starts_with("--") {
             return None;
         }
         body.skip_whitespace();
@@ -44,7 +44,8 @@ impl LinkParameter {
             body.skip_whitespace();
         }
         let has_value = body.eat(&Token::Colon);
-        if !has_value && !body.is_empty() {
+        // <https://github.com/w3c/csswg-drafts/issues/14275>
+        if !has_value && !(is_color && body.is_empty()) {
             return None;
         }
         body.trim();
@@ -305,11 +306,10 @@ mod tests {
         let text = |css: &str| {
             link_parameters(Cursor::new(&tokenize(css))).map(|parameters| super::text(parameters.as_deref()))
         };
-        for css in ["none", "param(color)", "param(--a: red), param(--b <color>: 1px)", "param(--a)"] {
+        for css in ["none", "param(color)", "param(--a: red), param(--b <color>: 1px)", "param(--a: )"] {
             assert_eq!(text(css).as_deref(), Some(css));
         }
-        for css in ["param()", "param(red: 1)", "param(--a red)", "param(--a) param(--b)", "param(--a),", "1"]
-        {
+        for css in ["param()", "param(red: 1)", "param(--a red)", "param(--a)", "param(--a: 1),", "1"] {
             assert_eq!(text(css), None, "{css}");
         }
     }

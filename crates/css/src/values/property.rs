@@ -3,6 +3,7 @@
 
 use super::MouseCursor;
 use super::align::{Alignment, Kind, Place};
+use super::anchor::{self, AnchorPart, AnchorValue};
 use super::background::{self, LayerPart, LayerValues, ShadowValue};
 use super::border_image::{self, BorderImagePart, BorderImageValue};
 use super::calc;
@@ -21,6 +22,7 @@ use super::inline::{self, Baseline, BaselineSource, Shift, TextEdge};
 use super::link::{self, LinkParameter};
 use super::math::{self, MathDepth};
 use super::motion::{self, MotionPart, MotionValues};
+use super::position_try;
 use super::scheme::{self, ColorScheme};
 use super::scroll::{self, ScrollPart, ScrollValue};
 use super::shape::{self, ClipPath};
@@ -120,6 +122,7 @@ pub enum Longhand {
     /// Corners count from the top left, clockwise.
     BorderRadius(u8),
     BorderImage(BorderImagePart),
+    Anchor(AnchorPart),
     OverflowX,
     OverflowY,
     TextOverflow,
@@ -354,6 +357,7 @@ pub enum Value {
     Spacing([Length; 2]),
     ObjectPosition(Rc<[Length; 2]>),
     BorderImage(Rc<BorderImageValue>),
+    Anchor(Rc<AnchorValue>),
     /// `None` for `none`.
     ClipPath(Option<Rc<ClipPath<Length>>>),
     LinkParameters(Option<Rc<[LinkParameter]>>),
@@ -575,6 +579,9 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         return;
     }
 
+    if !anchor::may_have(name, cursor.tokens()) {
+        return;
+    }
     if scheme::has_two_sides(name, cursor.tokens()) {
         // Both sides have to be right.
         let is_valid = |dark: bool| {
@@ -594,6 +601,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "border-radius" => border_radius(cursor),
         "border-image" | "-webkit-border-image" => border_image::shorthand(cursor),
         "overflow" => start_and_end(cursor, &targets, overflow),
+        "position-try" => position_try::shorthand(cursor, &targets),
         "container" => {
             container::container(cursor).map(|values| targets.iter().copied().zip(values).collect())
         }
@@ -763,7 +771,7 @@ fn is_logical(name: &str, value: &[Token]) -> bool {
 
 /// Maps flow-relative names to physical ones, for text that runs from left to
 /// right in lines from top to bottom.
-fn physical(name: &str) -> Cow<'_, str> {
+pub(super) fn physical(name: &str) -> Cow<'_, str> {
     let corner = match name {
         "border-start-start-radius" => "border-top-left-radius",
         "border-start-end-radius" => "border-top-right-radius",
@@ -930,6 +938,16 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "view-transition-class" => vec![Longhand::ViewTransitionClass],
         "counter-increment" => vec![Longhand::CounterIncrement],
         "counter-set" => vec![Longhand::CounterSet],
+        "anchor-name" => vec![Longhand::Anchor(AnchorPart::Name)],
+        "anchor-scope" => vec![Longhand::Anchor(AnchorPart::Scope)],
+        "position-anchor" => vec![Longhand::Anchor(AnchorPart::Default)],
+        "position-area" => vec![Longhand::Anchor(AnchorPart::Area)],
+        "position-try-fallbacks" => vec![Longhand::Anchor(AnchorPart::Tries)],
+        "position-try-order" => vec![Longhand::Anchor(AnchorPart::Order)],
+        "position-visibility" => vec![Longhand::Anchor(AnchorPart::Hides)],
+        "position-try" => {
+            vec![Longhand::Anchor(AnchorPart::Order), Longhand::Anchor(AnchorPart::Tries)]
+        }
         "border-image" | "-webkit-border-image" => BorderImagePart::ALL.map(Longhand::BorderImage).to_vec(),
         "border-image-source" => vec![Longhand::BorderImage(BorderImagePart::Source)],
         "border-image-slice" => vec![Longhand::BorderImage(BorderImagePart::Slice)],
@@ -1173,6 +1191,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
                 ],
             )?
         }
+        Longhand::Anchor(part) => anchor::longhand(&mut cursor, part)?,
         Longhand::BorderImage(part) => border_image::longhand(&mut cursor, part)?,
         Longhand::ObjectPosition => Value::ObjectPosition(image::position(&mut cursor)?.into()),
         Longhand::BoxShadow => return background::shadows(cursor, false).map(Value::Shadows),
@@ -2130,7 +2149,8 @@ fn alignment(cursor: &mut Cursor, property: Longhand) -> Option<Alignment> {
         *cursor = ahead;
         return Some(legacy);
     }
-    Alignment::parse(cursor, Kind { content, inline })
+    let own = matches!(property, AlignSelf | JustifySelf);
+    Alignment::parse(cursor, Kind { content, inline, own })
 }
 
 /// Tells how much of a value of `place-content` and so on is about the first
@@ -2213,12 +2233,17 @@ fn display(mut cursor: Cursor) -> Option<Value> {
             _ => return None,
         }
     }
+    // What goes on outside of the box comes first, but nobody has to know.
+    let is_outside = |word: &String| matches!(word.as_str(), "block" | "inline");
+    if words.len() == 2 && is_outside(&words[1]) {
+        words.swap(0, 1);
+    }
     Some(Value::Display(match words.join(" ").as_str() {
         "-webkit-box" => return Some(Value::LegacyBox { inline: false }),
         "-webkit-inline-box" => return Some(Value::LegacyBox { inline: true }),
         "none" => Display::None,
         "contents" => Display::Contents,
-        "inline" => Display::Inline,
+        "inline" | "inline flow" => Display::Inline,
         "flex" | "block flex" => Display::Flex,
         "inline-flex" | "inline flex" => Display::InlineFlex,
         "grid" | "block grid" => Display::Grid,
@@ -2226,11 +2251,11 @@ fn display(mut cursor: Cursor) -> Option<Value> {
         "inline-block" | "inline flow-root" => Display::InlineBlock,
         "list-item" => Display::ListItem,
         "flow-root" | "block flow-root" => Display::FlowRoot,
-        "block" | "block flow" => Display::Block,
+        "block" | "flow" | "block flow" => Display::Block,
         "table" | "block table" => Display::Table,
         "inline-table" | "inline table" => Display::InlineTable,
-        "math" | "inline math" | "math inline" => Display::InlineMath,
-        "block math" | "math block" => Display::Math,
+        "math" | "inline math" => Display::InlineMath,
+        "block math" => Display::Math,
         "table-row-group" => Display::RowGroup,
         "table-header-group" => Display::HeaderGroup,
         "table-footer-group" => Display::FooterGroup,

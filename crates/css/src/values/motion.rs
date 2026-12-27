@@ -323,7 +323,7 @@ fn name(cursor: &mut Cursor) -> Option<Option<Rc<str>>> {
     let name = match cursor.peek()? {
         Token::Ident(word) if word.eq_ignore_ascii_case("none") => None,
         Token::Ident(word) if !is_reserved(word) => Some(word.as_str().into()),
-        Token::String(text) => Some(text.as_str().into()),
+        Token::String(text) if !text.is_empty() => Some(text.as_str().into()),
         _ => return None,
     };
     cursor.next();

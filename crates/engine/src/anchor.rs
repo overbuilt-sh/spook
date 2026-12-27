@@ -112,6 +112,7 @@ fn find(outer: &Fragment, at: [f32; 2], seen: Bounds, holds_absolute: bool, path
     outer.children.iter().find_map(|child| {
         let style = &child.style;
         let is_elsewhere = match style.position {
+            _ if style.is_on_top => true,
             Position::Fixed | Position::Sticky => true,
             Position::Absolute => !holds_absolute,
             _ => false,

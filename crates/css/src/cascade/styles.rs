@@ -354,7 +354,9 @@ impl Styles {
         let is_new = seen != Some(now) && !has_news;
         let is_moved = self.viewport != Some(viewport) || self.margins != margins;
         let has_properties = has_news && engine.news.has_properties;
-        let is_other = self.fonts != fonts || has_properties || has_news && engine.news.is_reordered;
+        let is_other = self.fonts != fonts
+            || has_properties
+            || has_news && (engine.news.is_reordered || engine.news.has_tries);
         if is_new || is_moved || is_other {
             (self.shared, self.substitutions) = Default::default();
         }
