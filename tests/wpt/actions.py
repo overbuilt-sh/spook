@@ -26,6 +26,7 @@ if not expected or not passing or not passing <= ran:
 results = {
     "commit": os.environ["COMMIT"],
     "suite": os.environ["SUITE"],
+    "shard": os.environ["SHARD"],
     "wpt": Path("tests/wpt/revision").read_text().strip(),
     "ran": len(ran),
     "outcomes": counts,
@@ -37,7 +38,7 @@ report = Path("report")
 report.mkdir()
 (report / "results.json").write_text(json.dumps(results, indent=2) + "\n")
 (report / "summary.md").write_text(
-    f"### WPT {results['suite']} at `{results['commit']}`\n\n"
+    f"### WPT {results['suite']} {results['shard']} at `{results['commit']}`\n\n"
     f"{len(passing)} of {len(ran)} passed. Among the same tests, "
     f"{len(expected)} passed in `tests/wpt/passing.txt`.\n\n"
     f"{results['lost']} lost, {results['gained']} gained (single run, no retries).\n"
