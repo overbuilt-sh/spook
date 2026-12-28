@@ -60,6 +60,10 @@ impl Needs {
     }
 }
 
+fn is_anchor_query(name: &str) -> bool {
+    name.eq_ignore_ascii_case("anchor") || name.eq_ignore_ascii_case("anchor-size")
+}
+
 /// Whether a value is the same for all elements of a document.
 pub fn is_independent(tokens: &[Token]) -> bool {
     let is_relative = |unit: &str| {
@@ -69,7 +73,8 @@ pub fn is_independent(tokens: &[Token]) -> bool {
     !tokens.iter().any(|token| match token {
         Token::Dimension(_, unit) => is_relative(unit),
         Token::Function(name) => {
-            ["sibling-index", "sibling-count"].iter().any(|own| name.eq_ignore_ascii_case(own))
+            is_anchor_query(name)
+                || ["sibling-index", "sibling-count"].iter().any(|own| name.eq_ignore_ascii_case(own))
         }
         _ => false,
     })
@@ -102,10 +107,18 @@ impl Syntax {
         }
         let replaced;
         let mut cursor = Cursor::new(tokens);
-        if tokens
-            .iter()
-            .any(|token| matches!(token, Token::Function(name) if name.eq_ignore_ascii_case("sign")))
-        {
+        // Typed custom properties cannot query anchors. Check after substitution
+        // and before reducing math functions that could hide a nested query.
+        let mut has_sign = false;
+        for token in tokens {
+            if let Token::Function(name) = token {
+                if is_anchor_query(name) {
+                    return None;
+                }
+                has_sign |= name.eq_ignore_ascii_case("sign");
+            }
+        }
+        if has_sign {
             replaced = with_signs(tokens, &|length| (measure.length)(length).resolve(1.0))?;
             cursor = Cursor::new(&replaced);
         }

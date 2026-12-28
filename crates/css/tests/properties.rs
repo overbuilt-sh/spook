@@ -68,6 +68,21 @@ fn values_are_computed() {
 }
 
 #[test]
+fn anchor_queries_require_a_property_that_accepts_them() {
+    let css = property("--a", "<length>", "inherits: false; initial-value: 7px")
+        + &property("--b", "<length-percentage>", "inherits: true; initial-value: 8px")
+        + &property("--n", "<number>", "inherits: false; initial-value: 2")
+        + &property("--raw", "*", "")
+        + "#p { --b: 4px }";
+    for query in ["anchor(--box left, 9px)", "anchor-size(--box width, 9px)"] {
+        let rules = format!(
+            "{css} #t {{ --raw: {query}; --a: var(--raw); --b: {query}; --n: sign({query}) }}"
+        );
+        assert_eq!(texts(&rules, "--a --b --n --raw"), format!("7px | 4px | 2 | {query}"));
+    }
+}
+
+#[test]
 fn initial_values_and_inheritance() {
     let own = property("--a", "<length>", "inherits: false; initial-value: 7px")
         + &property("--b", "<length>", "inherits: true; initial-value: 8px")

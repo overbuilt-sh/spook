@@ -1587,6 +1587,9 @@ fn scripts_register_custom_properties() {
     for (script, expected) in [
         ("[1, {}, { name: 'x' }, { name: '--x', syntax: '' }, { name: '--x', syntax: '<length>', initialValue: '1em' }]
             .map(error).join()", "TypeError,TypeError,SyntaxError,SyntaxError,SyntaxError"),
+        ("error({ name: '--l', syntax: '<length>', initialValue: 'anchor(--a top)' })", "SyntaxError"),
+        ("error({ name: '--l', syntax: '<length-percentage>', initialValue: 'calc(ANCHOR-SIZE(width, 3px) + 1px)' })",
+            "SyntaxError"),
         ("get(p, '--l')", "2em"),
         ("error({ name: '--l', syntax: '<length>', initialValue: '0px' })", "-"),
         ("get(p, '--l') + get(b, '--l')", "20px0px"),
