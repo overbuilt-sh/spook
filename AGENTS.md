@@ -32,8 +32,11 @@ diagnostics private. Pass these rules to every agent working on Spook.
    Check included time first, coordinate sandbox use, set a bounded lifetime
    and stop idle machines. No overages, billing changes, InstaBox or local runs.
    Batch checks. Use standard GitHub Actions for release CI, native Mac checks,
-   nightly WPT and checks requiring its environment. Check each push's CI and
-   keep the preview updater's release and startup checks enabled.
+   nightly WPT and checks requiring its environment. Main checks run in batches
+   every four hours. Track pushes until the next batch covers them. Do not
+   dispatch per push. For an urgent release, run `gh workflow run main-checks.yml
+   --ref main` once. Inspect failed runs before retrying. Keep the preview
+   updater's release and startup checks enabled.
 4. The laptop has a daily data limit. Never upload the whole working tree.
    Keep logs and screenshots on the runner; bring back short summaries.
 5. Use OpenAI models only. At most five agents may run at once, including the lead.

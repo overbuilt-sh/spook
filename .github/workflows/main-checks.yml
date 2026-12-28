@@ -1,0 +1,44 @@
+name: Batch main checks
+on:
+  schedule:
+    - cron: '17 */4 * * *'
+  workflow_dispatch:
+
+# Keep the scheduler separate: a no-op must never look like a green CI
+# release to the preview updater. Only dispatch the two fixed workflows.
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: batch-main-checks
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check the latest main revision once per workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          sha=$(gh api "$repo/git/ref/heads/main" --jq '.object.sha')
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          for workflow in ci.yml apple.yml; do
+            api="$repo/actions/workflows/$workflow"
+            # Count queued, failed and cancelled attempts too. Retry failures
+            # explicitly after diagnosis instead of rebuilding every four hours.
+            count=$(gh api "$api/runs?branch=main&head_sha=$sha&event=workflow_dispatch&per_page=1" --jq '.total_count')
+            [[ "$count" =~ ^[0-9]+$ ]]
+            if [[ "$count" == 0 ]]; then
+              gh api --method POST "$api/dispatches" -f ref=main
+              echo "Requested $workflow for main at $sha"
+            else
+              echo "$workflow already requested for $sha"
+            fi
+          done

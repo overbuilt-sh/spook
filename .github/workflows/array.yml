@@ -1,11 +1,6 @@
 name: Compare array joins
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - crates/js/src/builtins/array.rs
-      - benchmarks/concat.js
 
 permissions:
   contents: read

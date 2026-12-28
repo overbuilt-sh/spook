@@ -3,8 +3,6 @@ name: Apple silicon
 # The tests, and a page in the application, on the Macs that people have. CI does not wait for it, as it can take hours
 # until GitHub has such a Mac. A failure here is one of main all the same.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:

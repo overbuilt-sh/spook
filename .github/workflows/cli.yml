@@ -1,19 +1,6 @@
 name: Spook CLI
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/cli.yml
-      - benchmarks/cli*.py
-      - apps/browser/src/browser/cli.rs
-      - tools/spook
-  pull_request:
-    paths:
-      - .github/workflows/cli.yml
-      - benchmarks/cli.py
-      - apps/browser/src/browser/cli.rs
-      - tools/spook
 
 permissions:
   contents: read
