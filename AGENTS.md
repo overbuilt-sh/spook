@@ -28,8 +28,11 @@ diagnostics private. Pass these rules to every agent working on Spook.
 1. Use `lanes new` for worktrees. Only run `lanes clean` when asked.
 2. Push finished changes directly to `main` with a normal fast-forward push.
    Check the remote first. Never force-push or publish open security findings.
-3. Use standard GitHub Actions runners exclusively for builds, tests, page loads
-   and benchmarks. No local builds, Boat or InstaBox. Check each push's CI and
+3. Prefer Boat for routine Linux builds, tests, page loads and benchmarks.
+   Check included time first, coordinate sandbox use, set a bounded lifetime
+   and stop idle machines. No overages, billing changes, InstaBox or local runs.
+   Batch checks. Use standard GitHub Actions for release CI, native Mac checks,
+   nightly WPT and checks requiring its environment. Check each push's CI and
    keep the preview updater's release and startup checks enabled.
 4. The laptop has a daily data limit. Never upload the whole working tree.
    Keep logs and screenshots on the runner; bring back short summaries.
