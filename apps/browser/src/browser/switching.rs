@@ -14,6 +14,16 @@ use crate::ui::{Html, sheet, spaces as ui};
 use spook_engine::NoticeOrder;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub(super) struct Swipe {
+    last: Option<Instant>,
+    ended: bool,
+    phased: bool,
+    distance: Option<[f32; 2]>,
+    switched: bool,
+}
 
 /// Tabs of a space that the window does not show now.
 pub struct Away {
@@ -31,6 +41,52 @@ pub struct Naming {
 }
 
 impl Browser {
+    /// A precise scroll belongs to the control under the pointer when it starts.
+    /// Consume the rest of a successful swipe, even if the new name is shorter.
+    pub fn swipe_space(&mut self, [dx, dy]: [f32; 2], start: bool, end: bool) -> bool {
+        let now = Instant::now();
+        let elapsed = self.swipe.last.map_or(Duration::MAX, |last| now.duration_since(last));
+        // macOS reports the start of momentum as another start immediately
+        // after finger lift. Other trackpads may only send deltas.
+        let momentum = self.swipe.ended && elapsed < Duration::from_millis(50);
+        if (start && !momentum) || (!self.swipe.phased && elapsed > Duration::from_millis(220)) {
+            let (x, y) = self.mouse;
+            let over = !self.is_private
+                && self.strip.contains(x, y)
+                && self.strip.id_at(x, y).as_deref() == Some("spaces");
+            self.swipe = Swipe { phased: start, distance: over.then_some([0.0; 2]), ..Swipe::default() };
+        }
+        self.swipe.last = Some(now);
+        self.swipe.ended = end;
+        if self.swipe.distance.is_none() && !self.swipe.switched {
+            return false;
+        }
+        if self.menu.is_some() || self.held.is_some() || self.pressed != 0 || self.sheet().is_some() {
+            self.swipe.distance = None;
+            return false;
+        }
+        if self.swipe.switched {
+            return true;
+        }
+        let Some([x, y]) = &mut self.swipe.distance else { return false };
+        *x += dx;
+        *y += dy;
+        if y.abs() >= 8.0 && y.abs() >= x.abs() {
+            self.swipe.distance = None;
+            return false;
+        }
+        let horizontal = x.abs() > y.abs() * 1.5;
+        if horizontal && x.abs() >= 48.0 {
+            let command = if *x > 0.0 { Command::NextSpace } else { Command::PreviousSpace };
+            self.swipe.switched = true;
+            self.run(command);
+        }
+        if end {
+            self.swipe.distance = None;
+        }
+        horizontal
+    }
+
     /// Shows the tabs of another space, as they were.
     pub fn switch_to(&mut self, id: SpaceId) {
         if self.is_private || self.space.id == id {

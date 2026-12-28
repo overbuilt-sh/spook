@@ -1121,7 +1121,19 @@ impl ApplicationHandler<Wake> for App {
                     MouseScrollDelta::LineDelta(columns, lines) => [-columns * LINE, -lines * LINE],
                     MouseScrollDelta::PixelDelta(position) => {
                         let position = position.to_logical::<f32>(window.window.scale_factor());
-                        [-position.x, -position.y]
+                        let by = [-position.x, -position.y];
+                        let previous = browser.space.id;
+                        if browser.swipe_space(
+                            by,
+                            phase == TouchPhase::Started,
+                            matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled),
+                        ) {
+                            if browser.space.id != previous {
+                                return self.act(index, event_loop);
+                            }
+                            return window.refresh();
+                        }
+                        by
                     }
                 };
                 browser.wheel(by, modifiers);

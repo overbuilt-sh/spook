@@ -65,7 +65,8 @@ Mac only. Move it to Applications to choose it as the default browser in System 
 
 Use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `W` for tabs, Shift and `T` to reopen a tab, `R` to
 reload, `P` to print, `[` and `]` for history, and `1` to `9` to switch tabs. Cmd, Option and an arrow (Ctrl, Alt and
-`PageUp` or `PageDown` elsewhere) go to the next space or the one before.
+`PageUp` or `PageDown` elsewhere) go to the next space or the one before. On a trackpad, swipe left or right
+with two fingers over the space name in the tab bar or sidebar. Each swipe moves one space and wraps at the ends.
 
 ## How it fits together
 

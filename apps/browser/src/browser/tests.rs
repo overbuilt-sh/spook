@@ -2019,6 +2019,52 @@ fn new_space(browser: &mut Browser, name: &str) -> SpaceId {
 }
 
 #[test]
+fn swiping_the_spaces_control_switches_once_in_either_layout() {
+    let mut browser = browser();
+    let first = browser.space.id;
+    let tab = browser.tabs.active().id;
+    let work = new_space(&mut browser, "Work");
+    let last = new_space(&mut browser, "Other");
+    for column in [false, true] {
+        browser.shared.settings.borrow_mut().has_column = column;
+        let (x, y) = find(&mut browser, "spaces");
+        browser.mouse_moved(x, y, Modifiers::default());
+        assert!(browser.swipe_space([20.0, 2.0], true, false));
+        assert_eq!(browser.space.id, last);
+        assert!(browser.swipe_space([32.0, 0.0], false, false));
+        assert_eq!((browser.space.id, browser.tabs.active().id), (first, tab));
+        assert!(browser.swipe_space([180.0, 0.0], false, true));
+        // Momentum immediately following finger lift.
+        assert!(browser.swipe_space([100.0, 0.0], true, false));
+        assert_eq!(browser.space.id, first);
+        assert!(browser.swipe_space([60.0, 0.0], true, false));
+        assert_eq!(browser.space.id, work);
+        assert!(browser.swipe_space([60.0, 0.0], true, false));
+        assert_eq!(browser.space.id, last);
+        assert!(browser.swipe_space([-60.0, 0.0], true, false));
+        assert_eq!(browser.space.id, work);
+        assert!(browser.swipe_space([60.0, 0.0], true, false));
+        assert_eq!(browser.space.id, last);
+    }
+}
+
+#[test]
+fn vertical_scroll_and_swipes_started_elsewhere_leave_spaces_alone() {
+    let mut browser = browser();
+    let work = new_space(&mut browser, "Work");
+    let (x, y) = find(&mut browser, "spaces");
+    browser.mouse_moved(400.0, 300.0, Modifiers::default());
+    assert!(!browser.swipe_space([10.0, 0.0], true, false));
+    browser.mouse_moved(x, y, Modifiers::default());
+    assert!(!browser.swipe_space([90.0, 0.0], false, false));
+    assert!(!browser.swipe_space([12.0, 40.0], true, false));
+    assert!(!browser.swipe_space([90.0, 0.0], false, false));
+    open_spaces(&mut browser);
+    assert!(!browser.swipe_space([90.0, 0.0], true, false));
+    assert_eq!(browser.space.id, work);
+}
+
+#[test]
 fn spaces_are_made_and_chosen_from_the_strip() {
     let mut browser = browser();
     let first = browser.space.id;

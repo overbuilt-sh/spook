@@ -413,6 +413,7 @@ pub struct Browser {
     last_press: Option<(Instant, f32, f32, u32)>,
     /// How far the tabs are scrolled.
     scroll: f32,
+    swipe: switching::Swipe,
     /// The active tab when the tabs were scrolled so that it shows.
     revealed: Option<TabId>,
     /// How large sites are shown in a private window. Others share that.
@@ -483,6 +484,7 @@ impl Browser {
             held: None,
             last_press: None,
             scroll: 0.0,
+            swipe: switching::Swipe::default(),
             revealed: None,
             zooms: BTreeMap::new(),
             library: Library::default(),
@@ -1333,6 +1335,7 @@ impl Browser {
     }
 
     pub fn lost_focus(&mut self) {
+        self.swipe = switching::Swipe::default();
         self.is_stale |= self.menu.take().is_some();
         self.let_go_of_edge();
         self.is_stale |= self.held.take().is_some();
