@@ -40,7 +40,7 @@ impl Loads for Nowhere {
     }
 
     fn storage_to_clear(&self) -> Vec<String> {
-        Vec::new()
+        vec!["pending".into()]
     }
 }
 
@@ -49,6 +49,16 @@ fn services() -> Services {
         network: Arc::new(Nowhere::default()),
         cookies: Arc::new(Cookies::default()),
         ..Services::default()
+    }
+}
+
+#[test]
+fn networks_without_notifications_are_polled_each_time() {
+    let (own, other) = Channel::pair().unwrap();
+    std::thread::spawn(move || serve(own, services(), Rules::default()));
+    let pages = crate::connect(Channel::from_handle(other).unwrap(), |_| ()).unwrap();
+    for _ in 0..3 {
+        assert_eq!(pages.network.storage_to_clear(), ["pending"]);
     }
 }
 

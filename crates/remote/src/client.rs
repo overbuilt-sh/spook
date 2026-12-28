@@ -45,6 +45,7 @@ pub fn connect(
         questions: Mutex::new(Some(HashMap::new())),
         open: Mutex::default(),
         watchers: Mutex::default(),
+        check_storage: Mutex::new(None),
         keeps_data,
     });
     // What happens is told on another thread, as whoever hears of it may have a
@@ -75,7 +76,7 @@ pub fn connect(
     })?;
     let archive = |which| Arc::new(Remote { link: link.clone(), which }) as Arc<dyn Archive>;
     Ok(Services {
-        network: Arc::new(Network(link.clone())),
+        network: Arc::new(Network(link.clone(), Mutex::new(()))),
         cookies: link.clone(),
         areas: link.clone(),
         archives: has_archives.then(|| [0, 1, 2, 3].map(archive)),
@@ -98,6 +99,8 @@ struct Link {
     questions: Mutex<Option<HashMap<Id, Waiting>>>,
     open: Mutex<Open>,
     watchers: Mutex<Vec<Watcher>>,
+    /// None until the browser promises to announce future clears.
+    check_storage: Mutex<Option<bool>>,
     keeps_data: bool,
 }
 
@@ -175,7 +178,8 @@ impl Link {
 
     fn hear(self: &Arc<Self>, tell: Tell, body: Vec<u8>) {
         match tell {
-            Tell::Hello { .. } | Tell::Part(_) | Tell::Answer(..) | Tell::CookiesChanged => {}
+            Tell::Hello { .. } | Tell::Part(_) | Tell::Answer(..) | Tell::CookiesChanged
+            | Tell::CheckStorage => {}
             Tell::Start { id, mut response, is_file } => {
                 let Some(load) = self.load_side(id) else {
                     if is_file {
@@ -346,6 +350,12 @@ fn read(link: &Weak<Link>, receiver: &mut Receiver, events: &Events) -> spook_ip
         };
         match tell {
             Tell::Part(part) => body.extend(part),
+            // Set this before forwarding any subsequent response to the event thread.
+            Tell::CheckStorage => {
+                if let Some(link) = link.upgrade() {
+                    *lock(&link.check_storage) = Some(true);
+                }
+            }
             Tell::Answer(id, answer) => {
                 let body = std::mem::take(&mut body);
                 let link = link.upgrade();
@@ -375,7 +385,7 @@ fn text(bytes: Vec<u8>) -> String {
     String::from_utf8(bytes).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
-struct Network(Arc<Link>);
+struct Network(Arc<Link>, Mutex<()>);
 
 impl Loads for Network {
     fn load(&self, request: Request, done: Done) -> Loading {
@@ -506,6 +516,14 @@ impl Loads for Network {
     }
 
     fn storage_to_clear(&self) -> Vec<String> {
+        // Another caller must not see a clean flag while a drain is in flight.
+        let _drain = lock(&self.1);
+        // Reset before asking: a notification during the round trip must survive.
+        if let Some(check) = lock(&self.0.check_storage).as_mut()
+            && !std::mem::take(check)
+        {
+            return Vec::new();
+        }
         match self.0.ask(Question::StorageToClear) {
             Some((Answer::Names(names), ..)) => names,
             _ => Vec::new(),

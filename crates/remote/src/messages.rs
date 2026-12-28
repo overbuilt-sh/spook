@@ -171,6 +171,8 @@ pub enum Tell {
     StreamEnded(Id, Box<Load>),
     CookiesChanged,
     Answer(Id, Answer),
+    /// The browser will announce storage clears. Check for pending keys now.
+    CheckStorage,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
