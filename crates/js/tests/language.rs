@@ -19,6 +19,24 @@ fn computed_reads_follow_property_changes() {
 }
 
 #[test]
+fn cached_global_reads() {
+    check(&[
+        ("var g=1; function read(){return g} let a=read(); g=-0; [a,1/read()]", "1,-Infinity"),
+        ("let g='x'; function read(){return g} let a=read(); g=null; [a,read()===null]", "x,true"),
+        (
+            "globalThis.g=2; function read(){return g} let a=read();
+          Object.defineProperty(globalThis,'g',{get(){return ++a}});
+          [read(),read()]",
+            "3,4",
+        ),
+        (
+            "function read(){return g} read(); let g=1",
+            "throws ReferenceError: Cannot access 'g' before initialization",
+        ),
+    ]);
+}
+
+#[test]
 fn scopes_and_hoisting() {
     check(&[
         ("typeof f + typeof v; var v = 1; function f() {}", "functionundefined"),
