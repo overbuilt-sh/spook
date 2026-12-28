@@ -735,6 +735,8 @@ impl Window {
             return;
         }
         title_bar::update(&self.window);
+        #[cfg(target_os = "macos")]
+        self.output.update_glass(&self.window);
         self.browser.resize(size.width, size.height, scale as f32, title_bar::measure(&self.window));
         self.note_place();
         self.window.request_redraw();
@@ -1050,6 +1052,8 @@ impl ApplicationHandler<Wake> for App {
                     window.seen = Instant::now();
                     // Nothing tells when this changes, but that happens elsewhere.
                     browser.set_needs(platform::needs());
+                    #[cfg(target_os = "macos")]
+                    window.output.update_glass(&window.window);
                 } else if self.drag.is_none() {
                     // It moves between windows while a tab does.
                     browser.lost_focus();

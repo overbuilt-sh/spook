@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
+#[cfg(any(target_os = "macos", test))]
+mod rim;
+
 /// What all windows share.
 pub struct Outputs {
     context: Context<OwnedDisplayHandle>,
@@ -122,6 +125,15 @@ fn screen(card: &Arc<Card>, window: &Arc<Window>) -> Option<Screen> {
 }
 
 impl Output {
+    #[cfg(target_os = "macos")]
+    pub fn update_glass(&mut self, window: &Window) {
+        if let Self::Pixels(output) = self
+            && let Some(shared) = &mut output.shared
+        {
+            shared.update(window);
+        }
+    }
+
     /// Calls `draw` with something to draw on, and shows the result. Then calls
     /// what that returned, maybe on another thread. `draw` is called once more if
     /// everything has to be drawn after all. `is_asked` is false if the system
@@ -199,12 +211,16 @@ impl Pixels {
         #[cfg(target_os = "macos")]
         if let Some(shared) = &mut self.shared {
             let (width, height) = (size.0.get() as usize, size.1.get() as usize);
+            let glass = shared.glass_scale();
             window.pre_present_notify();
             let is_shown = shared.show((width, height), |age, stride, pixels| {
                 let lacks = self.past.since(age);
-                lacks
-                    .iter()
-                    .for_each(|part| copy(self.canvas.pixels(), (width, pixels), (stride, 255), part));
+                for part in lacks.iter() {
+                    copy(self.canvas.pixels(), (width, pixels), (stride, 255), part);
+                    if let Some(scale) = glass {
+                        rim::reveal(pixels, stride, (width, height), scale, part);
+                    }
+                }
             });
             if is_shown {
                 return Ok(());
