@@ -261,6 +261,7 @@ impl Order {
             | Self::AskToClose(tab)
             | Self::ExitFullscreen(tab)
             | Self::PointerLock(tab, _)
+            | Self::Gamepad(tab, ..)
             | Self::RelativeMotion(tab, ..)
             | Self::Broke(tab)
             | Self::Noticed(tab, ..)
@@ -287,6 +288,7 @@ impl Order {
             | Self::Grant(..)
             | Self::PrefersDark(_)
             | Self::Needs(_)
+            | Self::Caret(_)
             | Self::Listen(_)
             | Self::ForgetSite(..)
             | Self::Save(_)
@@ -651,6 +653,7 @@ struct Settings {
     permits: HashMap<Whose, Said>,
     prefers_dark: Option<bool>,
     needs: Option<Needs>,
+    has_caret: Option<bool>,
     is_heard: Option<bool>,
 }
 
@@ -662,6 +665,7 @@ impl Settings {
             Order::Permits(whose, said) => _ = self.permits.insert(*whose, said.clone()),
             Order::PrefersDark(dark) => self.prefers_dark = Some(*dark),
             Order::Needs(needs) => self.needs = Some(*needs),
+            Order::Caret(has_caret) => self.has_caret = Some(*has_caret),
             Order::Listen(is_heard) => self.is_heard = Some(*is_heard),
             _ => {}
         }
@@ -678,6 +682,7 @@ impl Settings {
         orders.extend(zooms);
         orders.extend(self.prefers_dark.map(Order::PrefersDark));
         orders.extend(self.needs.map(Order::Needs));
+        orders.extend(self.has_caret.map(Order::Caret));
         orders.extend(self.is_heard.map(Order::Listen));
         orders
     }
@@ -874,6 +879,7 @@ impl Pages {
                         Order::Listen(is_heard) => process.send(Order::Listen(*is_heard)),
                         Order::PrefersDark(dark) => process.send(Order::PrefersDark(*dark)),
                         Order::Needs(needs) => process.send(Order::Needs(*needs)),
+                        Order::Caret(has_caret) => process.send(Order::Caret(*has_caret)),
                         _ => {}
                     }
                 }
@@ -1570,7 +1576,7 @@ impl Host {
                 }
             }
             Order::Caret(has_caret) => {
-                self.unseen().for_each(|page| page.set_has_caret(has_caret));
+                self.first.set_has_caret(has_caret);
                 let tabs: Vec<TabId> = self.tabs.keys().copied().collect();
                 for tab in tabs {
                     self.with(tab, |tab| tab.page.set_has_caret(has_caret));

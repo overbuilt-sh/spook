@@ -584,13 +584,15 @@ mod tests {
     #[test]
     fn unused_pictures_wake_the_painter_once() {
         let mut page = Page::new(40.0, 40.0);
-        let ((pages, _orders), (window, news), (jobs, inbox)) = (channel(), channel(), channel());
+        let ((pages, _orders), (outbox, told), (jobs, inbox)) = (channel(), channel(), channel());
+        let memory = Memory::new(40 * 40 * 4).unwrap();
+        let same = Memory::from_handle(memory.handle().try_clone_to_owned().unwrap(), memory.size()).unwrap();
+        jobs.send(Job::Canvas(7, Canvas::new((40, 40), [(5, same)]))).unwrap();
         let mut painter = Painter {
             rasterizer: page.rasterizer().for_frames(),
             easels: HashMap::new(),
             pages,
-            window,
-            wake: Arc::new(|| {}),
+            outbox,
             is_awaited: Arc::default(),
             is_urgent: Arc::default(),
         };
@@ -600,7 +602,7 @@ mod tests {
             page.load_html(&format!("<body style='background: {color}'>{shadow}"), None);
             jobs.send(Job::Show(7, shot(&mut page, None))).unwrap();
             assert!(painter.round(&inbox));
-            next(&jobs, &news);
+            next(&jobs, &memory, &told);
         }
         assert!(painter.round(&inbox));
         // Nothing else is left to wait for, and then nothing at all.
