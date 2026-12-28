@@ -23,23 +23,14 @@ what remains untested. Update the record as checks, blockers and installation st
 change. Complete finished tasks and release claims when stopping. Keep sensitive
 diagnostics private. Pass these rules to every agent working on Spook.
 
-## Resource limits
+## Delivery and resource limits
 
-The internet connection of the laptop has a daily limit. Sending the source tree to sandboxes used 13.5 GB in one day, so
-these rules apply to every session and every subagent. Pass them on to each subagent you start.
-
-1. **Never send the whole repository from the laptop.** No `boat push`, `boat run --push`, `instabox push`,
-   `instabox run --push`, `scp`, `rsync` or tar of the tree.
-2. **Sync through GitHub.** Each sandbox has one clone that stays there with its `target` directory. Commit to a work
-   branch, push it, then fetch and check it out on the sandbox. Never push unfinished work to `main`.
-3. **Send uncommitted changes only as a compressed diff**, new files included.
-   `tools/sync.sh MACHINE DIR` does 2 and 3: run it in your worktree. It refuses diffs of more than 1 MB. Findings about
-   open security problems must not reach GitHub: put `PRIVATE=1` before it.
-4. **Reuse sandboxes and their build caches.** No new sandbox and no new clone for each task.
-5. **Batch edits**, then sync once before a build or test run, not after every edit.
-6. **Build and test on the sandbox**, not on the laptop: browser tests, Web Platform Tests and page loads too. Logs,
-   screenshots and binaries stay there. Bring back short summaries, or the one file you need.
-7. **Do not poll sandboxes in tight loops.** Use one command that waits until the job is done.
-8. **At most 3 agents run at once.** Keep the output of tools short.
-9. **Watch the InstaBox budget:** $5 a month, and the boxes stop when it runs out. Use 4 vCPU and 8 GB unless a job needs
-   more, pause boxes that nobody uses, and push work to GitHub often.
+1. Use `lanes new` for worktrees. Only run `lanes clean` when asked.
+2. Push finished changes directly to `main` with a normal fast-forward push.
+   Check the remote first. Never force-push or publish open security findings.
+3. Use standard GitHub Actions runners exclusively for builds, tests, page loads
+   and benchmarks. No local builds, Boat or InstaBox. Check each push's CI and
+   keep the preview updater's release and startup checks enabled.
+4. The laptop has a daily data limit. Never upload the whole working tree.
+   Keep logs and screenshots on the runner; bring back short summaries.
+5. Use OpenAI models only. At most three agents may run at once.

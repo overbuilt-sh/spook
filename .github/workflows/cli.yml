@@ -1,6 +1,13 @@
 name: Spook CLI
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/cli.yml
+      - benchmarks/cli*.py
+      - apps/browser/src/browser/cli.rs
+      - tools/spook
   pull_request:
     paths:
       - .github/workflows/cli.yml
@@ -34,3 +41,15 @@ jobs:
         env:
           SPOOK_BROWSER: target/release/spook-browser
         run: python3 benchmarks/cli.py
+      - name: Get the pinned Speedometer 3.1 benchmark
+        uses: actions/checkout@v5
+        with:
+          repository: WebKit/Speedometer
+          ref: 1386415be8fef2f6b6bbdbe1828872471c5d802a
+          path: speedometer-source
+          persist-credentials: false
+      - name: Measure all 20 workloads
+        timeout-minutes: 12
+        env:
+          SPOOK_BROWSER: target/release/spook-browser
+        run: python3 benchmarks/cli_speedometer.py speedometer-source
