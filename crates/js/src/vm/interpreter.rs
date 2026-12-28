@@ -380,9 +380,9 @@ impl Vm {
                         let site = &code.sites[site as usize];
                         let value = match self.cached_global(site) {
                             Some(value) => value,
-                            None => check!(self.load_defined_global(site)),
+                            None => check!(self.load_defined_global(site)).into(),
                         };
-                        set!(to, value.into());
+                        set!(to, value);
                     }
                     Op::StoreGlobalFrom { from, site } => {
                         let (key, value) = (code.sites[site as usize].key, get!(from).get());

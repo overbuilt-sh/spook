@@ -14,15 +14,15 @@ impl Vm {
     // Global variables.
 
     #[inline(always)]
-    pub(crate) fn cached_global(&self, site: &Site) -> Option<Value> {
+    pub(crate) fn cached_global(&self, site: &Site) -> Option<Packed> {
         let cache = site.cache.get();
         let realm = &self.realms[self.realm as usize];
         if cache.epoch == LEXICAL {
             let value = realm.lexicals[cache.slot as usize].value;
-            return (!value.is_empty()).then_some(value);
+            return (!value.is_empty()).then(|| value.into());
         }
         let global = &self.heap.objects[realm.global];
-        let value = (global.shape == cache.shape).then(|| global.slots[cache.slot as usize].get());
+        let value = (global.shape == cache.shape).then(|| global.slots[cache.slot as usize]);
         value.filter(|v| !v.is_empty())
     }
 
