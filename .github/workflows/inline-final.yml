@@ -1,0 +1,23 @@
+name: Inline final checks
+on:
+  push:
+    branches: [inline-final]
+permissions:
+  contents: read
+jobs:
+  layout:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy
+          rustup default 1.101.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - run: |
+          cargo fmt -p spook-layout --check
+          cargo test --locked -p spook-layout
+          cargo clippy --locked -p spook-layout --all-targets -- -D warnings
