@@ -1,0 +1,52 @@
+name: CPU sample ccc03dad
+on:
+  push:
+    branches: [verify-cpu-ccc03dad]
+permissions:
+  contents: read
+jobs:
+  sample:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-liberation fonts-dejavu-core libasound2-dev google-perftools libgoogle-perftools-dev
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release with stack frames
+        env:
+          RUSTFLAGS: -Cforce-frame-pointers=yes
+          CARGO_PROFILE_RELEASE_STRIP: none
+        run: cargo build --release --locked -p spook-browser
+      - uses: actions/checkout@v5
+        with:
+          repository: WebKit/Speedometer
+          ref: 1386415be8fef2f6b6bbdbe1828872471c5d802a
+          path: speedometer-source
+          persist-credentials: false
+      - name: Separate process per workload
+        env:
+          SPOOK_BROWSER: target/release/spook-browser
+        run: |
+          failed=0
+          for suite in TodoMVC-jQuery TodoMVC-JavaScript-ES5 Editor-TipTap React-Stockcharts-SVG all; do
+            if ! timeout 240 python3 -u benchmarks/cli_speedometer.py speedometer-source "$suite" > "$RUNNER_TEMP/$suite.log" 2>&1; then
+              echo "::error::Failed $suite"
+              tail -2 "$RUNNER_TEMP/$suite.log"
+              failed=1
+              continue
+            fi
+            grep '^CPU ' "$RUNNER_TEMP/$suite.log"
+            for mode in flat cum; do
+              opt=()
+              if [[ $mode == cum ]]; then opt=(--cum); fi
+              google-pprof --text "${opt[@]}" "$SPOOK_BROWSER" "$RUNNER_TEMP/$suite.prof" > "$RUNNER_TEMP/$suite.$mode" 2>"$RUNNER_TEMP/$suite.err"
+              head -12 "$RUNNER_TEMP/$suite.$mode" | cut -c1-170
+            done
+          done
+          exit "$failed"

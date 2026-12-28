@@ -15,7 +15,8 @@ import time
 
 from speedometer import Handler, suites
 
-ROUNDS = 10
+SUITE = sys.argv[2]
+ROUNDS = 3 if SUITE == "all" else 10
 
 
 def measure(process, url, told):
@@ -30,7 +31,8 @@ def measure(process, url, told):
     # Match the page size in the earlier comparison regardless of toolbar size.
     _, _, w, h = command("state")["page_rect"]
     command(f"resize {2560 - w} {1692 - h}")
-    command(f"open {url}/?startAutomatically&iterationCount={ROUNDS}")
+    query = "" if SUITE == "all" else f"&suites={SUITE}"
+    command(f"open {url}/?startAutomatically&iterationCount={ROUNDS}{query}")
     deadline = time.monotonic() + 540
     with told.open() as stream:
         while time.monotonic() < deadline:
@@ -54,7 +56,7 @@ def measure(process, url, told):
 
 
 def report(values, metrics, expected):
-    if len(expected) != 20 or len(values) != ROUNDS:
+    if not expected or len(values) != ROUNDS:
         raise ValueError("unexpected suite or iteration count")
     for result in values:
         if set(result["tests"]) != set(expected):
@@ -74,7 +76,7 @@ def report(values, metrics, expected):
         avg = statistics.mean(v["tests"][name]["total"] for v in values)
         lines.append(f"| {name} | {avg:.2f} |")
     text = "\n".join(lines)
-    print(text)
+    print("CPU", SUITE, ROUNDS, lines[2], *lines[5:], flush=True)
     if "GITHUB_STEP_SUMMARY" in os.environ:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
             print(text, file=summary)
@@ -87,7 +89,9 @@ if __name__ == "__main__":
         Handler.told = Path(folder) / "events"
         Handler.told.touch()
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        with subprocess.Popen(["tools/spook"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        env = dict(os.environ, LD_PRELOAD="libprofiler.so.0", CPUPROFILE_FREQUENCY="199",
+                   CPUPROFILE=f"{os.environ['RUNNER_TEMP']}/{SUITE}.prof")
+        with subprocess.Popen([os.environ["SPOOK_BROWSER"], "--cli"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True) as browser:
             try:
                 results, counters = measure(browser, f"http://127.0.0.1:{server.server_port}", Handler.told)
@@ -97,4 +101,4 @@ if __name__ == "__main__":
             finally:
                 if browser.poll() is None:
                     browser.kill()
-        report(results, counters, suites(source))
+        report(results, counters, suites(source) if SUITE == "all" else [SUITE])
