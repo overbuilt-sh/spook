@@ -1133,6 +1133,17 @@ impl Vm {
             return self.throw_type(&format!("Cannot read properties of {what} (reading '{name}')"));
         }
         let key = self.to_property_key(key)?;
+        // Computed names vary at a single instruction, but can still share
+        // the shape-and-name cache used by named reads.
+        if let (Value::Object(id), PropertyKey::Atom(name)) = (object, key)
+            && matches!(self.heap[id].kind, Kind::Ordinary)
+        {
+            let site = Site { key: name, cache: Cache::EMPTY.into() };
+            if let Some(value) = self.cached_get(object.into(), &site) {
+                return Ok(value.get());
+            }
+            return self.get_at_site(object, &site);
+        }
         self.get_value(object, key)
     }
 

@@ -4,6 +4,21 @@ mod common;
 use common::check;
 
 #[test]
+fn computed_reads_follow_property_changes() {
+    check(&[
+        ("let o = {x:1,y:2}; ['x','y','x'].map(k => o[k])", "1,2,1"),
+        ("let k = Symbol(), o = {[k]:3}; let a = o[k]; o[k]++; [a,o[k]]", "3,4"),
+        ("let p = {}, o = Object.create(p), k = 'x'; let a = o[k]; p.x = 3; [a,o[k]]", ",3"),
+        ("let p = {x:1}, o = Object.create(p), k = 'x'; let a = o[k]; o.x = 2; [a,o[k]]", "1,2"),
+        ("let o = {x:1}, k = 'x'; let a = o[k]; delete o.x; [a,o[k]]", "1,"),
+        ("let o = {n:0,get x(){return ++this.n}}, k = 'x'; [o[k],o[k]]", "1,2"),
+        ("let o = {x:4,f(){return this.x}}, k = 'f'; [o[k](),o[k]()]", "4,4"),
+        ("let n=0, k={toString(){n++; return 'x'}}, o={x:2}; [o[k],o[k],n]", "2,2,2"),
+        ("let n=0, p=new Proxy({}, {get(){return ++n}}), o=Object.create(p), k='x'; [o[k],o[k]]", "1,2"),
+    ]);
+}
+
+#[test]
 fn scopes_and_hoisting() {
     check(&[
         ("typeof f + typeof v; var v = 1; function f() {}", "functionundefined"),
