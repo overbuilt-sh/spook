@@ -1,0 +1,61 @@
+name: Compare Speedometer
+on:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Full main commit before the change (must support the CLI)
+        required: true
+      candidate:
+        description: Full main commit after the change
+        required: true
+  push:
+    branches: [main]
+    paths: [.github/workflows/compare-speedometer.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup toolchain install 1.101.0 --profile minimal && rustup default 1.101.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - run: sudo apt-get update && sudo apt-get install -y fonts-liberation fonts-dejavu-core libasound2-dev
+      - name: Build both releases with the same toolchain
+        shell: bash
+        env:
+          BEFORE: ${{ inputs.baseline || '1a27049ea4c6fd9c7e7bac2ef013168abe90992b' }}
+          AFTER: ${{ inputs.candidate || 'b4cce1d0b0069b184006c7b215b4d9b1fb429a18' }}
+        run: |
+          for rev in "$BEFORE" "$AFTER"; do
+            [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
+            git merge-base --is-ancestor "$rev" origin/main
+          done
+          for label in BEFORE AFTER; do
+            git switch --detach "${!label}"
+            cargo build --release --locked -p spook-browser
+            cp target/release/spook-browser "$RUNNER_TEMP/$label"
+            echo "$label: ${!label}" >> "$GITHUB_STEP_SUMMARY"
+          done
+          git switch --detach "$GITHUB_SHA"
+      - uses: actions/checkout@v5
+        with:
+          repository: WebKit/Speedometer
+          ref: 1386415be8fef2f6b6bbdbe1828872471c5d802a
+          path: speedometer-source
+          persist-credentials: false
+      - name: Run both orders with fresh browser processes
+        shell: bash
+        run: |
+          for label in BEFORE AFTER AFTER BEFORE; do
+            echo "### $label" | tee -a "$GITHUB_STEP_SUMMARY"
+            SPOOK_BROWSER="$RUNNER_TEMP/$label" python3 benchmarks/cli_speedometer.py speedometer-source
+          done
