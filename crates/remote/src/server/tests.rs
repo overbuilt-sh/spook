@@ -138,7 +138,38 @@ fn local_files_are_refused() {
     server.follow(load(1, "file:///etc/passwd", Controlled::Unknown)).unwrap();
     assert!(matches!(receiver.receive().unwrap().0, Tell::Hello { .. }));
     let answer = receiver.receive().unwrap().0;
-    assert!(matches!(answer, Tell::End(1, Err(Error::LocalFileBlocked))), "{answer:?}");
+    assert!(matches!(answer, Tell::End(1, Err(Error::LocalFileBlocked), None)), "{answer:?}");
+}
+
+#[test]
+fn encoded_size_is_final_before_the_load_ends() {
+    let network = Arc::new(Nowhere::default());
+    let services = Services { network: network.clone(), ..services() };
+    let (own, other) = Channel::pair().unwrap();
+    std::thread::spawn(move || serve(own, services, Rules::default()));
+    let far = crate::connect(Channel::from_handle(other).unwrap(), |_| ()).unwrap();
+    let (send, events) = channel();
+    let _loading = far.network.start(
+        *request("https://example.org/"),
+        Box::new(move |event| send.send(event).unwrap()),
+    );
+    // A round trip on the same channel ensures the server has started the load.
+    let _ = far.network.storage_to_clear();
+    let mut tell = lock(&network.0).pop().unwrap();
+    let mut response = empty();
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+    response.times.arrived = Some(count.clone());
+    tell(Event::Start(Box::new(response)));
+    let next = || events.recv_timeout(Duration::from_secs(5)).unwrap();
+    let Event::Start(response) = next() else { panic!("no response") };
+    let received = response.times.arrived.unwrap();
+    assert_eq!(received.load(Ordering::Relaxed), 1);
+    count.store(17, Ordering::Relaxed);
+    tell(Event::Data(b"decoded".as_slice().into()));
+    tell(Event::End(Ok(())));
+    assert!(matches!(next(), Event::Data(_)));
+    assert!(matches!(next(), Event::End(Ok(()))));
+    assert_eq!(received.load(Ordering::Relaxed), 17);
 }
 
 #[test]

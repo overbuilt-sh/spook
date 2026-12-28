@@ -439,7 +439,7 @@ impl Server {
         let mut request = self.placed(request);
         request.body = has_body.then(|| std::mem::take(&mut self.body));
         if !self.may_load(&request) {
-            self.out.say(Tell::End(id, Err(Error::LocalFileBlocked)));
+            self.out.say(Tell::End(id, Err(Error::LocalFileBlocked), None));
             return Ok(());
         }
         request.controller = match controlled {
@@ -457,6 +457,7 @@ impl Server {
         let (files, noted) = (self.files.clone(), Noted::of(&request));
         let is_page = request.mode == Mode::Navigate && request.place.is_none();
         let challenges = self.rules.challenges.clone();
+        let mut arrived = None;
         let tell = move |event| {
             // Nobody has to wait for what is found out while loading.
             noted.tell(id, &out);
@@ -467,6 +468,7 @@ impl Server {
                         challenges.note(&response);
                     }
                     let rest = response.rest.take();
+                    arrived = response.times.arrived.clone();
                     out.say(Tell::Start { id, response, is_file: rest.is_some() });
                     if let Some(rest) = rest {
                         send_file(id, &rest, &out, &files);
@@ -476,7 +478,8 @@ impl Server {
                     data.chunks(PIECE).for_each(|piece| _ = out.say(Tell::Data(id, piece.to_vec())));
                 }
                 Event::End(result) => {
-                    out.say(Tell::End(id, result));
+                    let count = arrived.as_ref().map(|bytes| bytes.load(Ordering::Relaxed));
+                    out.say(Tell::End(id, result, count));
                     let load = lock(&loads).remove(&id);
                     // This runs on what would be stopped.
                     if let Some(loading) = load.and_then(|load| load.loading) {
