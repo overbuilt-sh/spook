@@ -17,6 +17,8 @@ echo "Building instrumented WPT example" >&3
 sed -i '/^    Ok(Services { browser, \.\.far })/i\
     static CONNECTED: std::sync::Once = std::sync::Once::new();\
     CONNECTED.call_once(|| eprintln!("SERVICE_CONNECTED"));' crates/engine/examples/wpt/page.rs
+sed -i 's/path.starts_with(p.as_str())/path == p/' crates/engine/examples/wpt/main.rs
+if [[ $SUITE == smoke ]]; then git restore crates/engine/examples/wpt/main.rs; fi
 cargo +1.101.0 build --release --locked -p spook-engine --example wpt
 
 case "$SUITE" in
@@ -33,6 +35,20 @@ bash tests/wpt/actions-fonts.sh bash -ec '
   unset SPOOK_APART
   target/release/examples/wpt "$WPT_WORK/wpt" "$WPT_WORK/local" --shard "$SHARD" "$@" >"$WPT_WORK/local.log" 2>&1
   if grep -qx SERVICE_CONNECTED "$WPT_WORK/local.log"; then exit 1; fi
+  if [[ $SUITE == full ]]; then
+    cd "$WPT_WORK"
+    LC_ALL=C comm -23 <(LC_ALL=C sort local/passing.txt) <(LC_ALL=C sort apart/passing.txt) >targets
+    mapfile -t paths <targets
+    cd -
+    if (( ${#paths[@]} )); then
+      for mode in local1 apart1 apart2 local2; do
+        unset SPOOK_APART
+        if [[ $mode == apart* ]]; then export SPOOK_APART=1; fi
+        target/release/examples/wpt "$WPT_WORK/wpt" "$WPT_WORK/$mode" "${paths[@]}" >"$WPT_WORK/$mode.log" 2>&1
+        if [[ $mode == apart* ]]; then grep -qx SERVICE_CONNECTED "$WPT_WORK/$mode.log"; fi
+      done
+    fi
+  fi
 ' wpt "$@"
 
 python3 - >&3 <<'PY'
@@ -56,4 +72,16 @@ assert selected == control
 print("Connected marker only in apart; apart-only passes", len(a-b), "local-only passes", len(b-a))
 if os.environ["SUITE"] == "smoke":
     assert a == b
+elif b-a:
+    def load(mode):
+        rows = {p:(s,float(t)) for t,s,p in (line.split(" ",2) for line in
+                Path(os.environ["WPT_WORK"],mode,"times.txt").read_text().splitlines())}
+        assert rows.keys() == b-a
+        return rows
+    l,x,y,r = map(load, ["local1","apart1","apart2","local2"])
+    stable = [p for p in b-a if l[p][0]==r[p][0]=="pass" and "pass" not in (x[p][0],y[p][0])]
+    print("stable",len(stable),"both timeouts",sum(x[p][0]==y[p][0]=="timeout" for p in stable),
+          "ordinary unstable",sum(l[p][0]!="pass" or r[p][0]!="pass" for p in b-a),
+          "apart recovered twice",sum(x[p][0]==y[p][0]=="pass" for p in b-a),
+          "stable seconds",*[round(sum(d[p][1] for p in stable),1) for d in (l,x,y,r)])
 PY

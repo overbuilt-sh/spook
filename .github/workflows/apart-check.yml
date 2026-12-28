@@ -1,7 +1,7 @@
 name: Service comparison
 on:
   push:
-    branches: [check-apart-7d446c1a]
+    branches: [paired-apart-check]
 permissions:
   contents: read
 env:
