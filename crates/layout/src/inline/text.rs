@@ -587,6 +587,10 @@ fn line_break_adds(text: &str, at: usize, rules: &Rules) -> bool {
 
 /// Where lines may end, and whether they must.
 pub fn breaks(text: &str, events: &[Event], smallest: bool) -> Vec<(usize, bool)> {
+    line_breaks(text, events, smallest, true)
+}
+
+fn line_breaks(text: &str, events: &[Event], smallest: bool, direct: bool) -> Vec<(usize, bool)> {
     let ranges: Vec<(Range<usize>, Rules)> = events
         .iter()
         .filter_map(|event| match event {
@@ -621,6 +625,55 @@ pub fn breaks(text: &str, events: &[Event], smallest: bool) -> Vec<(usize, bool)
             .filter(|(at, kind)| allowed(*at, *kind))
             .map(|(at, kind)| (at, is_forced(at, kind)))
             .collect();
+    }
+
+    // With break-spaces alone CSS only adds opportunities. Merge them in
+    // source order without copying and remapping the paragraph.
+    if direct
+        && !has_atomics
+        && special.iter().all(|(_, rules)| {
+            rules.every_space
+                && !rules.every_letter
+                && rules.letter.is_none()
+                && rules.line_break == LineBreak::Auto
+        })
+    {
+        let mut extra = special
+            .iter()
+            .flat_map(|(range, _)| {
+                let part = &text[range.clone()];
+                part.match_indices(|c| c == '\t' || hangs(c)).filter_map(move |(at, space)| {
+                    // A preceding Prepend can absorb the space; following
+                    // combining marks can extend it. Only ASCII neighbours
+                    // guarantee both boundaries without segmentation.
+                    let after = at + space.len();
+                    let bytes = part.as_bytes();
+                    let end = if (at == 0 || bytes[at - 1].is_ascii())
+                        && (after == bytes.len() || bytes[after].is_ascii())
+                    {
+                        after
+                    } else {
+                        let mut cursor = unicode_segmentation::GraphemeCursor::new(at, part.len(), true);
+                        if !cursor.is_boundary(part, 0).unwrap() {
+                            return None;
+                        }
+                        cursor.next_boundary(part, 0).unwrap()?
+                    };
+                    let end = range.start + end;
+                    (end < text.len() && !text[end..].starts_with('\n')).then_some(end)
+                })
+            })
+            .peekable();
+        let mut found = Vec::with_capacity(text.len() / 5 + 1);
+        for (at, kind) in linebreaks(text) {
+            while let Some(end) = extra.next_if(|end| *end < at) {
+                found.push((end, false));
+            }
+            if extra.next_if_eq(&at).is_some() || allowed(at, kind) {
+                found.push((at, is_forced(at, kind)));
+            }
+        }
+        return found;
     }
 
     // The same text with other letters, and where those are in the real one.
@@ -722,4 +775,18 @@ pub fn breaks(text: &str, events: &[Event], smallest: bool) -> Vec<(usize, bool)
         same
     });
     found
+}
+
+#[test]
+fn space_breaks_match_mapped_breaks() {
+    for text in ["ab-  c\t\tde\n  f\n\nhi! z ", "é \u{301}a\u{600}  語\u{3000}文\t\u{2028}b"] {
+        let mut style = ComputedStyle::default();
+        style.white_space = WhiteSpace { spaces: Spaces::BreakSpaces, wraps: true };
+        for (at, _) in text.char_indices() {
+            let event = |range, style| Event::Text { range, style, node: None, origin: None };
+            let events =
+                [event(0..at, ComputedStyle::default().into()), event(at..text.len(), style.clone().into())];
+            assert_eq!(breaks(text, &events, false), line_breaks(text, &events, false, false));
+        }
+    }
 }
