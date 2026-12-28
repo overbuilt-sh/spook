@@ -11,7 +11,7 @@ use crate::dom::range::{self, Point};
 use crate::dom::text::length;
 use crate::dom::{events, mutation};
 use crate::editing::typing;
-use crate::embedder::{Clip, TextStep, TextUnit};
+use crate::embedder::{Alignment, Behavior, Clip, TextStep, TextUnit};
 use crate::fetch::blob::Blob;
 use crate::webidl::Cx;
 use crate::window::Window;
@@ -1504,6 +1504,11 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
     }
     drop(edited);
     send(cx, "input", false);
+    // The user may have scrolled since focusing the control. Reveal it after
+    // editing unless an input handler moved focus elsewhere.
+    if cx.world.document.borrow().interaction().focused == Some(node) {
+        cx.view_of(node).scroll_into_view(node, [Alignment::Nearest; 2], Behavior::Instant);
+    }
 }
 
 /// Remembers the value of the control that has the focus now.

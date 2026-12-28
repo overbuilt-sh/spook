@@ -1348,6 +1348,44 @@ fn sticky_boxes_scroll_to_where_they_belong() {
 }
 
 #[test]
+fn typing_reveals_a_sticky_input_at_its_normal_position() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        "<div id=port style='height:100px;overflow:auto;scroll-padding:20px'>
+         <input id=field style='position:sticky;top:0'><div style='height:500px'></div></div>",
+        None,
+    );
+    let script = "field.focus(); port.scrollTop = 300;
+        field.addEventListener('beforeinput', e => e.preventDefault(), {once:true});
+        port.scrollTop";
+    assert_eq!(page.evaluate(script).unwrap(), "300");
+    let key = Key { key: "A".into(), ..Key::default() };
+    page.key_pressed(&key);
+    assert_eq!(page.evaluate("[field.value, port.scrollTop].join()").unwrap(), ",300");
+    page.key_pressed(&key);
+    assert_eq!(page.evaluate("[field.value, port.scrollTop].join()").unwrap(), "A,0");
+}
+
+#[test]
+fn typing_reveals_a_textarea_only_while_it_keeps_focus() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        "<div id=port style='height:100px;overflow:auto'>
+         <textarea id=field style='display:block'></textarea><div style='height:500px'></div></div>
+         <button id=other>Next</button>",
+        None,
+    );
+    let script = "field.focus(); port.scrollTop = 300; port.scrollTop";
+    assert_eq!(page.evaluate(script).unwrap(), "300");
+    let key = Key { key: "a".into(), ..Key::default() };
+    page.key_pressed(&key);
+    assert_eq!(page.evaluate("[field.value, port.scrollTop].join()").unwrap(), "a,0");
+    page.evaluate("port.scrollTop = 300; field.oninput = () => other.focus()").unwrap();
+    page.key_pressed(&key);
+    assert_eq!(page.evaluate("[field.value, port.scrollTop].join()").unwrap(), "aa,300");
+}
+
+#[test]
 fn elements_come_into_view_if_needed() {
     let mut page = Page::new(200.0, 200.0);
     page.load_html(
