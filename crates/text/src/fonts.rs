@@ -49,6 +49,23 @@ type Options = Option<Rc<FontOptions>>;
 type WordKey = (usize, [u32; 3], Option<bool>, Option<Orientation>);
 type ListKey = (Rc<[FontFamily]>, Look, Options, Language);
 
+/// A small front cache for words that fit, including their length, in one
+/// integer. A collision just sends the lookup to the ordinary word list.
+const SHORT_SLOTS: usize = 1024;
+type ShortWord = (usize, u64, Arc<ShapedText>);
+
+fn short_word(text: &str) -> Option<(usize, u64)> {
+    if text.len() > 7 {
+        return None;
+    }
+    let mut bytes = [0; 8];
+    bytes[..text.len()].copy_from_slice(text.as_bytes());
+    bytes[7] = text.len() as u8;
+    let word = u64::from_le_bytes(bytes);
+    let slot = word.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - SHORT_SLOTS.ilog2());
+    Some((slot as usize, word))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Source {
     System(usize),
@@ -111,6 +128,7 @@ pub(crate) struct Cache {
     known: HashMap<(Look, Options, Language, Kind, Vec<Known>), usize>,
     /// Shaped words by selection, size, spacing and direction.
     words: Vec<HashMap<Box<str>, Arc<ShapedText>>>,
+    short: Vec<Option<ShortWord>>,
     word_lists: HashMap<WordKey, usize>,
     /// The last one used, which text nearly always stays with.
     recent_words: Option<(WordKey, usize)>,
@@ -394,6 +412,7 @@ impl Cache {
 
     /// Frees the words that were shaped without a font that is here now.
     fn forget_outdated(&mut self) {
+        self.short.clear();
         if self.selections.len() > MAX_SELECTIONS {
             self.selections.clear();
             self.known.clear();
@@ -410,6 +429,7 @@ impl Cache {
     }
 
     fn forget_words(&mut self) {
+        self.short.clear();
         self.words.clear();
         self.word_lists.clear();
         self.recent_words = None;
@@ -1050,19 +1070,64 @@ impl TextShaper for Fonts {
         let selection = cache.selection(self.database, request);
         let spacing = [request.size, request.letter_spacing, request.word_spacing].map(f32::to_bits);
         let key = (selection, spacing, rtl, request.vertical);
-        let list = cache.word_list(key);
-        if let Some(shaped) = cache.words[list].get(text) {
+        let mut list = cache.word_list(key);
+        let short = short_word(text);
+        if let Some((slot, word)) = short
+            && let Some(Some((last, saved, shaped))) = cache.short.get(slot)
+            && *last == list
+            && *saved == word
+        {
             return shaped.clone();
         }
-        let shaped = Arc::new(cache.shape(self.database, selection, request, text, rtl, None));
-        if cache.word_count >= MAX_CACHED_WORDS {
-            cache.forget_words();
+        let shaped = if let Some(shaped) = cache.words[list].get(text) {
+            shaped.clone()
+        } else {
+            let shaped = Arc::new(cache.shape(self.database, selection, request, text, rtl, None));
+            if cache.word_count >= MAX_CACHED_WORDS {
+                cache.forget_words();
+                list = cache.word_list(key);
+            }
+            cache.words[list].insert(text.into(), shaped.clone());
+            cache.word_count += 1;
+            shaped
+        };
+        if let Some((slot, word)) = short {
+            if cache.short.is_empty() {
+                cache.short.resize(SHORT_SLOTS, None);
+            }
+            cache.short[slot] = Some((list, word, shaped.clone()));
         }
-        let list = cache.word_list(key);
-        cache.words[list].insert(text.into(), shaped.clone());
-        cache.word_count += 1;
         shaped
     }
+}
+
+#[test]
+fn short_words_follow_their_word_list() {
+    let fonts = Fonts::new();
+    let mut request = spook_css::ComputedStyle::default().font();
+    let shape = |font: &FontRequest, text, rtl| fonts.shape_in(font, text, Some(rtl));
+    let word = shape(&request, "é ", false);
+    assert!(Arc::ptr_eq(&word, &shape(&request, "é ", false)));
+    assert!(!Arc::ptr_eq(&word, &shape(&request, "é ", true)));
+    request.letter_spacing += 1.0;
+    assert!(!Arc::ptr_eq(&word, &shape(&request, "é ", false)));
+    fonts.cache.borrow_mut().forget_words();
+    assert!(!Arc::ptr_eq(&word, &shape(&request, "é ", false)));
+}
+
+#[test]
+fn short_word_collisions_preserve_shapes() {
+    let fonts = Fonts::new();
+    let request = spook_css::ComputedStyle::default().font();
+    let first = fonts.shape(&request, "a");
+    let slot = short_word("a").unwrap().0;
+    let other = (0..100_000).map(|n| n.to_string()).find(|s| short_word(s).unwrap().0 == slot).unwrap();
+    assert!(!Arc::ptr_eq(&first, &fonts.shape(&request, &other)));
+    assert!(Arc::ptr_eq(&first, &fonts.shape(&request, "a")));
+    assert_ne!(short_word("a").unwrap().1, short_word("a\0").unwrap().1);
+    assert!(short_word("12345678").is_none());
+    fonts.cache.borrow_mut().forget_outdated();
+    assert!(fonts.cache.borrow().short.is_empty());
 }
 
 /// The outline of a glyph in ems, or `None` if it has nothing to draw.
