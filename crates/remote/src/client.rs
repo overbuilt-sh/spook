@@ -16,9 +16,9 @@ use spook_storage::Archive;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, channel};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
 type Watcher = Box<dyn Fn() -> bool + Send>;
@@ -115,6 +115,7 @@ struct Open {
 }
 
 struct LoadSide {
+    arrived: OnceLock<Arc<AtomicUsize>>,
     tell: Mutex<TellLoad>,
     controller: Option<Arc<dyn Controller>>,
     policies: Option<Arc<Policies>>,
@@ -196,6 +197,9 @@ impl Link {
                     lock(&self.open).files.insert(id, inlet);
                     response.rest = Some(Rest::new(file));
                 }
+                if let Some(count) = &response.times.arrived {
+                    let _ = load.arrived.set(count.clone());
+                }
                 (lock(&load.tell))(Event::Start(response));
             }
             Tell::Data(id, data) => {
@@ -203,9 +207,12 @@ impl Link {
                     (lock(&load.tell))(Event::Data(data.into()));
                 }
             }
-            Tell::End(id, result) => {
+            Tell::End(id, result, count) => {
                 let load = lock(&self.open).loads.remove(&id);
                 if let Some(load) = load {
+                    if let (Some(arrived), Some(count)) = (load.arrived.get(), count) {
+                        arrived.store(count, Ordering::Relaxed);
+                    }
                     (lock(&load.tell))(Event::End(result));
                 }
             }
@@ -413,7 +420,13 @@ impl Loads for Network {
         let id = link.id();
         let (policies, around) = (request.policies.clone(), request.around.clone());
         let is_kept = request.keepalive;
-        let side = Arc::new(LoadSide { tell: Mutex::new(tell), controller, policies, around });
+        let side = Arc::new(LoadSide {
+            arrived: OnceLock::new(),
+            tell: Mutex::new(tell),
+            controller,
+            policies,
+            around,
+        });
         {
             let mut open = lock(&link.open);
             if open.is_over {
@@ -461,7 +474,13 @@ impl Loads for Network {
         // Policies are asked before connecting, and what they do not allow is
         // told about these by the number of the socket.
         let (policies, around) = (request.policies.clone(), request.around.clone());
-        let noted = LoadSide { tell: Mutex::new(Box::new(|_| ())), controller: None, policies, around };
+        let noted = LoadSide {
+            arrived: OnceLock::new(),
+            tell: Mutex::new(Box::new(|_| ())),
+            controller: None,
+            policies,
+            around,
+        };
         {
             let mut open = lock(&link.open);
             open.sockets.insert(id, Arc::new(tell));
@@ -488,7 +507,13 @@ impl Loads for Network {
         let (link, id) = (&self.0, self.0.id());
         request.controller = Control::Nobody;
         let (policies, around) = (request.policies.clone(), request.around.clone());
-        let noted = LoadSide { tell: Mutex::new(Box::new(|_| ())), controller: None, policies, around };
+        let noted = LoadSide {
+            arrived: OnceLock::new(),
+            tell: Mutex::new(Box::new(|_| ())),
+            controller: None,
+            policies,
+            around,
+        };
         {
             let mut open = lock(&link.open);
             open.streams.insert(id, Arc::new(Mutex::new((ended, tell))));
