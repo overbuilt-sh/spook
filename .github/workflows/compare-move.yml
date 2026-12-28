@@ -25,6 +25,11 @@ jobs:
           test "$(git -C "$work/wpt" rev-parse HEAD)" = "$revision"
           echo "WPT_WORK=$work" >> "$GITHUB_ENV"
       - name: Compare identical pinned paths
+        env:
+          WPT_RUNNER: ${{ runner.environment }}
+          COMMIT: ${{ github.sha }}
+          SUITE: focused
+          SHARD: 1/1
         run: |
           for side in before after; do
             if [[ $side == before ]]; then git checkout "$BASE"; else git checkout "$GITHUB_SHA"; fi
