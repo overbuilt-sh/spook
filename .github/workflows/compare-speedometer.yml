@@ -45,7 +45,7 @@ jobs:
         shell: bash
         env:
           BEFORE: 16c73b9b90959b30d822505de47b38de575ef766
-          AFTER: HEAD^
+          AFTER: 1b798aa2
         run: |
           AFTER=$(git rev-parse "$AFTER")
           test "$(git rev-parse "$AFTER^")" = "$BEFORE"
@@ -61,7 +61,7 @@ jobs:
       - name: Global reads
         shell: bash
         run: |
-          for label in BEFORE AFTER AFTER BEFORE; do
+          for label in AFTER BEFORE BEFORE AFTER; do
             echo "$label"
             "$RUNNER_TEMP/$label-js" benchmarks/global-reads.js | tee "$RUNNER_TEMP/result"
             grep -qx complete "$RUNNER_TEMP/result"
@@ -75,7 +75,7 @@ jobs:
       - name: Run both orders with fresh browser processes
         shell: bash
         run: |
-          for label in BEFORE AFTER AFTER BEFORE; do
+          for label in AFTER BEFORE BEFORE AFTER; do
             echo "### $label" | tee -a "$GITHUB_STEP_SUMMARY"
             SPOOK_BROWSER="$RUNNER_TEMP/$label" python3 benchmarks/cli_speedometer.py speedometer-source
           done
