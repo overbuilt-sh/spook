@@ -105,6 +105,56 @@ pub fn pre_insert(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<Node
     Ok(())
 }
 
+/// <https://dom.spec.whatwg.org/#concept-node-move>
+pub fn move_before(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<NodeId>) -> JsResult<()> {
+    let (same_root, old, previous, next) = {
+        let document = cx.world.document.borrow();
+        (
+            document.shadow_including_root(node) == document.shadow_including_root(parent),
+            document.parent(node),
+            document.previous_sibling(node),
+            document.next_sibling(node),
+        )
+    };
+    let Some(old) = old.filter(|_| same_root) else {
+        return cx.throw("HierarchyRequestError", "The nodes must belong to the same tree");
+    };
+    ensure_valid(cx, parent, node, before, None)?;
+    // Unlike insertion, a move only accepts elements and character data.
+    if matches!(cx.world.document.borrow().data(node), Some(NodeData::Doctype { .. } | NodeData::Fragment)) {
+        return cx.throw("HierarchyRequestError", "The node cannot be moved");
+    }
+    let before = if before == Some(node) { next } else { before };
+
+    // Update positions as for removal and insertion, without disconnecting
+    // the subtree or running scripts between the two tree edits.
+    super::range::removing(&cx.world, node, old);
+    super::traversal::removing(cx, node);
+    super::shadow::slots_moved(cx, node);
+    cx.world.document.borrow_mut().detach(node);
+    if let Some(child) = before {
+        super::range::inserting(&cx.world, parent, child, 1);
+    }
+    cx.world.document.borrow_mut().insert_before(parent, node, before);
+    let new_previous = cx.world.document.borrow().previous_sibling(node);
+    observer::add_transient(cx, node, old);
+    observer::queue_tree_record(cx, old, &[], &[node], previous, next);
+    observer::queue_tree_record(cx, parent, &[node], &[], new_previous, before);
+    super::shadow::children_moved(cx, old, &[node]);
+    super::shadow::children_moved(cx, parent, &[node]);
+    super::shadow::slots_moved(cx, node);
+    if old == parent && crate::html::html_name(cx, node) == "source" {
+        if let Some(next) = next {
+            loads::offers_changed(cx, old, next);
+        }
+    } else if old != parent {
+        loads::offers_moved(cx, old, &[node], next);
+    }
+    loads::offers_moved(cx, parent, &[node], before);
+    crate::html::moved(cx, node, old, parent);
+    Ok(())
+}
+
 /// <https://dom.spec.whatwg.org/#concept-node-insert>
 pub fn insert(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<NodeId>, records: bool) {
     let is_fragment = matches!(cx.world.document.borrow().data(node), Some(NodeData::Fragment));
