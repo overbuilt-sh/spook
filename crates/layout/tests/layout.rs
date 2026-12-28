@@ -798,6 +798,26 @@ fn grid(css: &str, items: usize) -> Vec<[f32; 4]> {
 }
 
 #[test]
+fn orthogonal_grid_items_wrap_at_the_final_row_height() {
+    let body = "<div><p id=t>abc def</p></div>";
+    let place = |mode, row, rules| {
+        let css = format!(
+            "div{{display:grid;position:relative;grid:20px {row}px / 30px 120px;justify-items:start}}\
+             p{{grid-area:2/2/3/3;writing-mode:{mode};{rules}}}"
+        );
+        boxes(&css, body, "t")[0]
+    };
+    for mode in ["vertical-lr", "vertical-rl"] {
+        for (row, width) in [(60, 40.0), (100, 20.0)] {
+            let expected = [30.0, 25.0, width, row as f32 - 15.0];
+            assert_eq!(place(mode, row, "margin:5px 0 10px"), expected);
+            assert_eq!(place(mode, row, "position:absolute;top:5px;bottom:10px"), expected);
+        }
+        assert_eq!(place(mode, 60, "justify-self:stretch"), [30.0, 20.0, 120.0, 60.0]);
+    }
+}
+
+#[test]
 fn grid_tracks() {
     let columns = |css: &str, items| -> Vec<[f32; 2]> {
         grid(&format!("grid-template-columns:{css}}}"), items).iter().map(|b| [b[0], b[2]]).collect()

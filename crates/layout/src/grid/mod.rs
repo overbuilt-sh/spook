@@ -127,6 +127,15 @@ struct Item<'a> {
     safe: [bool; 2],
 }
 
+impl Item<'_> {
+    fn stretches_across(&self) -> bool {
+        let margin = &self.node.style.margin;
+        matches!(self.justify, Align::Stretch | Align::Normal)
+            && margin.left != Size::Auto
+            && margin.right != Size::Auto
+    }
+}
+
 /// Everything about a grid that does not depend on its size.
 struct Grid<'a> {
     items: Vec<Item<'a>>,
@@ -462,8 +471,7 @@ impl Layout<'_> {
         let margins = [&style.margin.left, &style.margin.right];
         let taken: f32 = margins.iter().filter_map(|m| m.resolve(width)).sum();
         let horizontal = inset.left + inset.right;
-        let stretch = matches!(item.justify, Align::Stretch | Align::Normal)
-            && margins.iter().all(|margin| **margin != Size::Auto);
+        let stretch = item.stretches_across();
         let sizing = if stretch { Sizing::Stretch } else { Sizing::ShrinkToFit };
         let available = (width - taken - horizontal).max(0.0);
         // Being told to stretch goes before a ratio.
@@ -509,6 +517,11 @@ impl Layout<'_> {
         {
             space.height = Some(area.height);
             space.exact_height = stretched;
+            // For orthogonal text the row determines the line length. Let
+            // the resulting line count decide the width now that rows are sized.
+            if style.width == Size::Auto && item.node.across().is_some() && !item.stretches_across() {
+                space.exact_width = None;
+            }
         }
         let mut laid = self.block(item.node, space);
         if let Some(height) = stretched {
