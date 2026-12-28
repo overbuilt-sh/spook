@@ -56,6 +56,61 @@ fn matrix_conversions() {
 }
 
 #[test]
+fn indexed_vector_writes() {
+    let shader = Shader::compile(
+        Stage::Fragment,
+        "precision mediump float;
+        void main(){
+            vec4 v=vec4(0.);
+            for(int i=0;i<4;i++) v[i]=float(i);
+            int j=int(v.z);
+            if(v.y>0.) v[j]+=v.w;
+            else v[j]=99.;
+            gl_FragColor=v;
+        }",
+    )
+    .unwrap();
+    let mut m = machine::Machine::new(&shader);
+    m.run(&mut 1000).unwrap();
+    assert_eq!(m.output(0), [0., 1., 5., 3.]);
+}
+
+#[test]
+fn indexed_matrix_writes() {
+    let shader = Shader::compile(
+        Stage::Vertex,
+        "void main(){
+            mat3 m=mat3(1.);
+            m[1]=vec3(2.,3.,4.);
+            int col=int(m[0].x);
+            m[col].yx=m[1].xy;
+            m[col][int(m[1].y)]*=2.;
+            gl_Position=vec4(m[1],m[2].z);
+        }",
+    )
+    .unwrap();
+    let mut m = machine::Machine::new(&shader);
+    m.run(&mut 1000).unwrap();
+    assert_eq!(m.output(0), [3., 2., 8., 1.]);
+}
+
+#[test]
+fn indexed_write_errors() {
+    for body in [
+        "vec2 v;v[2]=1.;",
+        "vec2 v;v[1.]=1.;",
+        "float x;x[0]=1.;",
+        "mat3 m;m[0]=vec2(1.);",
+        "mat2 m;m[1][2]=1.;",
+        "mat2 m;m[1].xx=vec2(0.);",
+        "const vec2 v=vec2(0.);v[1]=1.;",
+    ] {
+        let src = format!("void main(){{{body}}}");
+        assert!(Shader::compile(Stage::Vertex, &src).is_err(), "{src}");
+    }
+}
+
+#[test]
 fn optics() {
     let shader = Shader::compile(
         Stage::Fragment,

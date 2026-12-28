@@ -414,6 +414,30 @@ impl<'a> Compiler<'a> {
         }
         self.fail(&format!("unknown variable {name}"))
     }
+    // Each candidate is a component offset and the predicate selecting it.
+    fn index(&mut self, ty: &mut Type) -> Result<Vec<(usize, Reg)>> {
+        let index = self.expr(0)?;
+        self.expect("]")?;
+        if index.ty != INT || ty.1 == 1 {
+            return self.fail("invalid index");
+        }
+        let n = ty.1;
+        let width = if ty.0 == Kind::Matrix { n } else { 1 };
+        *ty = Type(ty.base(), width);
+        if let Op::Constant(i) = self.code[index.r[0] as usize] {
+            if i < 0. || i >= n as f32 {
+                return self.fail("index out of bounds");
+            }
+            return Ok(vec![(i as usize * width, 1)]);
+        }
+        let mut choices = Vec::with_capacity(n);
+        for i in 0..n {
+            let r = self.emit(Op::Constant(i as f32))?;
+            let yes = self.emit(Op::Binary(Binary::Eq, index.r[0], r))?;
+            choices.push((i * width, yes));
+        }
+        Ok(choices)
+    }
     fn assign(&mut self) -> Result<()> {
         let name = self.take()?;
         let (scope, var) = self.lookup(name)?;
@@ -422,32 +446,51 @@ impl<'a> Compiler<'a> {
             return self.fail("read-only variable");
         }
         let mut value = var.value;
-        let (mut lhs, mut indices) = (value, std::array::from_fn::<_, 16, _>(|i| i));
+        let mut ty = value.ty;
+        let mut targets = vec![(0, self.active)];
+        while self.eat("[") {
+            let choices = self.index(&mut ty)?;
+            let mut next = Vec::new();
+            for (base, active) in targets {
+                for &(offset, yes) in &choices {
+                    let mask = match (active, yes) {
+                        (1, r) | (r, 1) => r,
+                        _ => self.emit(Op::Binary(Binary::And, active, yes))?,
+                    };
+                    next.push((base + offset, mask));
+                }
+            }
+            targets = next;
+        }
+        let mut indices = std::array::from_fn::<_, 16, _>(|i| i);
         if self.eat(".") {
-            let fields = self.swizzle(value.ty)?;
-            lhs.ty.1 = fields.len();
+            let fields = self.swizzle(ty)?;
+            ty.1 = fields.len();
             for (i, &j) in fields.iter().enumerate() {
                 if fields[..i].contains(&j) {
                     return self.fail("repeated component");
                 }
-                lhs.r[i] = value.r[j];
                 indices[i] = j;
             }
         }
         let op = self.take()?;
-        let mut rhs = self.expr(0)?;
-        if op != "=" {
-            if !matches!(op, "*=" | "/=" | "+=" | "-=") {
-                return self.fail("expected assignment");
+        let rhs = self.expr(0)?;
+        if !matches!(op, "=" | "*=" | "/=" | "+=" | "-=") {
+            return self.fail("expected assignment");
+        }
+        for (base, mask) in targets {
+            let mut lhs = Value::scalar(ty, 0);
+            for (i, &j) in indices[..ty.len()].iter().enumerate() {
+                lhs.r[i] = value.r[base + j];
             }
-            rhs = self.binary(&op[..1], lhs, rhs)?;
-        }
-        if lhs.ty != rhs.ty {
-            return self.fail("assignment type mismatch");
-        }
-        for (i, &x) in rhs.regs().iter().enumerate() {
-            value.r[indices[i]] =
-                if self.active == 1 { x } else { self.emit(Op::Select(self.active, x, lhs.r[i]))? };
+            let result = if op == "=" { rhs } else { self.binary(&op[..1], lhs, rhs)? };
+            if ty != result.ty {
+                return self.fail("assignment type mismatch");
+            }
+            for (i, &x) in result.regs().iter().enumerate() {
+                let dst = base + indices[i];
+                value.r[dst] = if mask == 1 { x } else { self.emit(Op::Select(mask, x, lhs.r[i]))? };
+            }
         }
         self.scopes[scope].get_mut(name).unwrap().value = value;
         self.expect(";")
@@ -524,28 +567,13 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             if self.eat("[") {
-                let index = self.expr(0)?;
-                self.expect("]")?;
-                if index.ty != INT || v.ty.1 == 1 {
-                    return self.fail("invalid index");
-                }
-                let n = v.ty.1;
-                let width = if v.ty.0 == Kind::Matrix { n } else { 1 };
                 let old = v;
-                v = Value::scalar(Type(old.ty.base(), width), 0);
-                if let Op::Constant(i) = self.code[index.r[0] as usize] {
-                    if i < 0. || i >= n as f32 {
-                        return self.fail("index out of bounds");
-                    }
-                    let start = i as usize * width;
-                    v.r[..width].copy_from_slice(&old.r[start..start + width]);
-                } else {
-                    for i in 0..n {
-                        let r = self.emit(Op::Constant(i as f32))?;
-                        let yes = self.emit(Op::Binary(Binary::Eq, index.r[0], r))?;
-                        for k in 0..width {
-                            v.r[k] = self.emit(Op::Select(yes, old.r[i * width + k], v.r[k]))?;
-                        }
+                let choices = self.index(&mut v.ty)?;
+                v.r.fill(0);
+                for (offset, yes) in choices {
+                    for k in 0..v.ty.len() {
+                        let x = old.r[offset + k];
+                        v.r[k] = if yes == 1 { x } else { self.emit(Op::Select(yes, x, v.r[k]))? };
                     }
                 }
                 continue;
