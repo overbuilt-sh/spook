@@ -129,11 +129,17 @@ impl Vm {
     /// The elements of a plain array without holes, which can be read and
     /// changed directly.
     fn plain_elements(&mut self, object: ObjectId) -> Option<&mut Vec<Packed>> {
+        self.dense_elements(object).filter(|values| values.iter().all(|v| !v.is_empty()))
+    }
+
+    /// Appending does not need to read positions below the current length.
+    /// In particular, the prefix may contain holes.
+    fn dense_elements(&mut self, object: ObjectId) -> Option<&mut Vec<Packed>> {
         let data = &mut self.heap[object];
         let Kind::Array { length, length_writable: true } = data.kind else { return None };
         match &mut data.elements {
             Elements::Dense(values, Flags::ALL) if data.extensible && values.len() == length as usize => {
-                values.iter().all(|v| !v.is_empty()).then_some(values)
+                Some(values)
             }
             _ => None,
         }
@@ -433,8 +439,11 @@ fn concat(vm: &mut Vm, call: &Call) -> JsResult {
         if position + length > MAX_LENGTH {
             return vm.throw_type("Array is too long");
         }
+        // Only the source needs a hole check (an inherited value may be
+        // visible). Rescanning the growing output makes many inputs quadratic.
         if source != target
-            && let Some(out) = vm.plain_elements(target)
+            && position + length <= f64::from(u32::MAX)
+            && let Some(out) = vm.dense_elements(target)
             && out.len() as f64 == position
         {
             let mut out = std::mem::take(out);
