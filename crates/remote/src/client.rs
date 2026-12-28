@@ -505,12 +505,16 @@ impl Loads for Network {
 
     fn listen(&self, mut request: Request, ended: Ended, tell: TellStream) -> EventStream {
         let (link, id) = (&self.0, self.0.id());
-        request.controller = Control::Nobody;
+        // Keep the controller for every connection, including reconnects.
+        let controller = match std::mem::take(&mut request.controller) {
+            Control::By(controller) => Some(controller),
+            Control::Unknown | Control::Nobody => None,
+        };
         let (policies, around) = (request.policies.clone(), request.around.clone());
         let noted = LoadSide {
             arrived: OnceLock::new(),
             tell: Mutex::new(Box::new(|_| ())),
-            controller: None,
+            controller,
             policies,
             around,
         };

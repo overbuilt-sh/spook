@@ -342,7 +342,9 @@ impl Server {
                 let tell = move |news| hear_of_stream(id, news, &out, &unread, &noted);
                 let out = self.out.clone();
                 let ended = move |load| _ = out.say(Tell::StreamEnded(id, Box::new(load)));
-                let request = self.placed(Request { controller: Control::Nobody, ..*request });
+                // Listen has no controller field. The page replies Nobody when
+                // it has no controller for this stream.
+                let request = self.placed(Request { controller: self.controller(id), ..*request });
                 let stream = if self.may_load(&request) {
                     self.services.network.listen(request, Box::new(ended), Box::new(tell))
                 } else {
@@ -420,6 +422,15 @@ impl Server {
         request.url.scheme() != "file" || self.rules.files
     }
 
+    fn controller(&self, id: Id) -> Control {
+        Control::By(Arc::new(Elsewhere {
+            id,
+            out: self.out.clone(),
+            turns: self.turns.clone(),
+            next: self.next_turn.clone(),
+        }))
+    }
+
     /// The same request from where these pages can be.
     fn placed(&self, mut request: Request) -> Request {
         if request.url.scheme() != "file" {
@@ -445,12 +456,7 @@ impl Server {
         request.controller = match controlled {
             Controlled::Unknown => Control::Unknown,
             Controlled::Nobody => Control::Nobody,
-            Controlled::Here => Control::By(Arc::new(Elsewhere {
-                id,
-                out: self.out.clone(),
-                turns: self.turns.clone(),
-                next: self.next_turn.clone(),
-            })),
+            Controlled::Here => self.controller(id),
         };
         lock(&self.loads).insert(id, Load::default());
         let (out, loads) = (self.out.clone(), self.loads.clone());
