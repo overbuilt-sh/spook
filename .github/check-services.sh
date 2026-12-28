@@ -18,18 +18,14 @@ sed -i '/^    Ok(Services { browser, \.\.far })/i\
     static CONNECTED: std::sync::Once = std::sync::Once::new();\
     CONNECTED.call_once(|| eprintln!("SERVICE_CONNECTED"));' crates/engine/examples/wpt/page.rs
 sed -i 's/path.starts_with(p.as_str())/path == p/' crates/engine/examples/wpt/main.rs
+sed -i '/return harness(first/i\        eprintln!("HARNESS");' crates/engine/examples/wpt/page.rs
+sed -i '/let _ = page.evaluate("typeof timeout/i\            eprintln!("NO_REPORT {}", Instant::now() >= end);' crates/engine/examples/wpt/page.rs
+sed -i '/if !is_ready {/a\            eprintln!("NOT_READY");' crates/engine/examples/wpt/page.rs
+sed -i 's/error => eprintln!("{error}"),/_ => eprintln!("SERVICE_ERROR"),/' crates/engine/examples/wpt/page.rs
+sed -i '/let (policies, around) = (request.policies.clone(), request.around.clone());/i\        eprintln!("LOAD");' crates/remote/src/client.rs
+sed -i '/Tell::End(id, result) => {/a\                eprintln!("ENDED {}",result.is_err());' crates/remote/src/client.rs
 if [[ $SUITE == smoke ]]; then git restore crates/engine/examples/wpt/main.rs; fi
 cargo +1.101.0 build --release --locked -p spook-engine --example wpt
-cp target/release/examples/wpt "$work/base"
-git fetch --depth=1 origin 556929c20687a3d63b05bf776f35c300e1f32f0b
-git checkout FETCH_HEAD -- crates/net crates/remote crates/ipc
-echo "Building candidate" >&3
-cargo +1.101.0 build --release --locked -p spook-engine --example wpt
-if [[ $SUITE == smoke ]]; then
-  echo "Checking remote services" >&3
-  cargo +1.101.0 test --release --locked -p spook-remote -p spook-ipc -p spook-net
-  echo "Service tests passed" >&3
-fi
 
 case "$SUITE" in
   smoke) set -- --minutes 10 url/ webstorage/ ;;
@@ -40,27 +36,22 @@ echo "Running paired $SUITE $SHARD" >&3
 # sudo inside the font wrapper resets the environment. Select the mode here.
 bash tests/wpt/actions-fonts.sh bash -ec '
   export SPOOK_APART=1
-  "$WPT_WORK/base" "$WPT_WORK/wpt" "$WPT_WORK/apart" --shard "$SHARD" "$@" >"$WPT_WORK/apart.log" 2>&1
+  target/release/examples/wpt "$WPT_WORK/wpt" "$WPT_WORK/apart" --shard "$SHARD" "$@" >"$WPT_WORK/apart.log" 2>&1
   grep -qx SERVICE_CONNECTED "$WPT_WORK/apart.log"
   unset SPOOK_APART
-  "$WPT_WORK/base" "$WPT_WORK/wpt" "$WPT_WORK/local" --shard "$SHARD" "$@" >"$WPT_WORK/local.log" 2>&1
+  target/release/examples/wpt "$WPT_WORK/wpt" "$WPT_WORK/local" --shard "$SHARD" "$@" >"$WPT_WORK/local.log" 2>&1
   if grep -qx SERVICE_CONNECTED "$WPT_WORK/local.log"; then exit 1; fi
-  export SPOOK_APART=1
-  target/release/examples/wpt "$WPT_WORK/wpt" "$WPT_WORK/new" --shard "$SHARD" "$@" >"$WPT_WORK/new.log" 2>&1
-  grep -qx SERVICE_CONNECTED "$WPT_WORK/new.log"
   if [[ $SUITE == full ]]; then
     cd "$WPT_WORK"
     LC_ALL=C comm -23 <(LC_ALL=C sort local/passing.txt) <(LC_ALL=C sort apart/passing.txt) >targets
     mapfile -t paths <targets
     cd -
     if (( ${#paths[@]} )); then
-      for mode in local1 apart1 new1 new2 apart2 local2; do
+      for mode in local1 apart1 apart2 local2; do
         unset SPOOK_APART
-        binary="$WPT_WORK/base"
-        if [[ $mode == new* ]]; then binary=target/release/examples/wpt; fi
-        if [[ $mode != local* ]]; then export SPOOK_APART=1; fi
-        "$binary" "$WPT_WORK/wpt" "$WPT_WORK/$mode" "${paths[@]}" >"$WPT_WORK/$mode.log" 2>&1
-        if [[ $mode != local* ]]; then grep -qx SERVICE_CONNECTED "$WPT_WORK/$mode.log"; fi
+        if [[ $mode == apart* ]]; then export SPOOK_APART=1; fi
+        target/release/examples/wpt "$WPT_WORK/wpt" "$WPT_WORK/$mode" "${paths[@]}" >"$WPT_WORK/$mode.log" 2>&1
+        if [[ $mode == apart* ]]; then grep -qx SERVICE_CONNECTED "$WPT_WORK/$mode.log"; fi
       done
     fi
   fi
@@ -83,12 +74,10 @@ def outcomes(mode):
 
 a, selected = outcomes("apart")
 b, control = outcomes("local")
-c, candidate = outcomes("new")
-assert selected == control == candidate
-print("candidate only",len(c-b),"ordinary only",len(b-c),"new losses",len((a&b)-c))
+assert selected == control
 print("Connected marker only in apart; apart-only passes", len(a-b), "local-only passes", len(b-a))
 if os.environ["SUITE"] == "smoke":
-    assert a == b == c
+    assert a == b
 elif b-a:
     def load(mode):
         rows = {p:(s,float(t)) for t,s,p in (line.split(" ",2) for line in
@@ -97,10 +86,12 @@ elif b-a:
         return rows
     l,x,y,r = map(load, ["local1","apart1","apart2","local2"])
     stable = [p for p in b-a if l[p][0]==r[p][0]=="pass" and "pass" not in (x[p][0],y[p][0])]
-    u,v = map(load, ["new1","new2"])
-    print("stable recovered twice",sum(u[p][0]==v[p][0]=="pass" for p in stable),
-          "all three",sum(p in c and u[p][0]==v[p][0]=="pass" for p in stable),
-          "candidate seconds",*[round(sum(d[p][1] for p in stable),1) for d in (u,v)])
+    for mode in ("apart1","apart2"):
+        counts = Counter(Path(os.environ["WPT_WORK"],mode+".log").read_text(errors="replace").splitlines())
+        print(mode, *(f"{k}={counts[k]}" for k in ("HARNESS","NO_REPORT true","NO_REPORT false","NOT_READY","SERVICE_ERROR","LOAD","ENDED true","ENDED false")))
+    names = ("worker","socket","fetch","stream","event","cookie","storage","xhr","navigation","iframe","image","font","canvas","css","media","timing","cache","data","blob","script","html","file","audio","video","webmessaging","cors","resource","performance")
+    print("feature counts",*(f"{n}={sum(n in p.lower() for p in stable)}" for n in names))
+    print("areas",*(f"{n}={v}" for n,v in Counter(p.split("/")[0] for p in stable).items() if v>=3 and n.isascii() and n.replace("-","").isalnum()))
     print("stable",len(stable),"both timeouts",sum(x[p][0]==y[p][0]=="timeout" for p in stable),
           "ordinary unstable",sum(l[p][0]!="pass" or r[p][0]!="pass" for p in b-a),
           "apart recovered twice",sum(x[p][0]==y[p][0]=="pass" for p in b-a),
