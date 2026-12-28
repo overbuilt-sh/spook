@@ -26,6 +26,7 @@ pub mod filled;
 pub mod focus;
 pub mod form_data;
 pub mod forms;
+pub mod gamepad;
 pub mod geolocation;
 pub mod handlers;
 pub mod hints;
@@ -39,6 +40,7 @@ pub mod markup;
 pub mod media;
 pub mod messaging;
 pub mod navigable;
+pub mod navigation;
 pub mod navigator;
 pub mod notifications;
 pub mod overlays;
@@ -53,6 +55,7 @@ pub mod refresh;
 pub mod rendering;
 pub mod reporting;
 pub mod script;
+pub mod session;
 pub mod speculation;
 pub mod storage;
 pub mod storage_access;
@@ -267,7 +270,6 @@ pub fn children_changed(cx: &mut Cx, node: NodeId) {
         "audio" | "video" => media::children_changed(cx, node),
         _ => {}
     }
-    shadow::content_changed(cx, node, None);
 }
 
 pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new: Option<&str>) {
@@ -288,9 +290,12 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
         let host = cx.world.document.borrow().parent(node);
         if let Some(host) = host {
             for slot in [old, new] {
-                shadow::content_changed(cx, host, Some(slot.unwrap_or("")));
+                shadow::content_changed(cx, host, slot.unwrap_or(""));
             }
         }
+    }
+    if name == "name" && html_name(cx, node) == "slot" {
+        shadow::slot_renamed(cx, node, old.unwrap_or(""), new.unwrap_or(""));
     }
 }
 

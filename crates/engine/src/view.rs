@@ -2,6 +2,7 @@
 //! engine through this.
 
 mod print;
+mod transition;
 
 pub use print::Sheet;
 
@@ -10,6 +11,7 @@ use crate::anchor;
 use crate::backgrounds::{self, FlowPictures};
 use crate::bars::{Recent, intersect};
 use crate::controls;
+use crate::deck::{self, Deck, Decks};
 use crate::find::{self, Finds, Search};
 use crate::first_paint::Seen;
 use crate::geometry::{self, Placed};
@@ -31,38 +33,41 @@ use crate::sheets::{LoadedSheet, Sheets};
 use crate::snaps::{Aim, Snaps};
 use crate::svg_queries;
 use crate::timing::{Stage, measure};
-use crate::turning::Turning;
+use crate::turning::{Group, Turning};
 use crate::unseen::Unseen;
 use crate::vector::{Instances, Kind, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_animation::{Animations, Handle, Target};
+use spook_bindings::media_controls::{Act, Look};
 use spook_bindings::{
     Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, Connect, Dialog, Embedder, FileRequest, FontState,
-    LiveRange, Loader, Navigation, NewTab, Notice, Permission, Permit, Picture as PictureState,
+    LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission, Permit, Picture as PictureState,
     PictureChoice, PictureSource, Pixels, Point, Post, Rect, Region, Request, Response, ScriptSheet,
     Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab, Tell,
     TellPermit, TextPlace, TextStep, TextUnit,
 };
 use spook_css::font::FontFace;
 use spook_css::link;
+use spook_css::registered::Registration;
 use spook_css::scroll::Overscroll;
 use spook_css::svg::SvgProperty;
 use spook_css::{
     Changes, ComputedStyle, CounterStyles, Display, Edges, FontRequest, LengthPercentage, MouseCursor,
-    PointerEvents, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners, join_sides,
-    media_matches, side_names,
+    PointerEvents, Position, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners,
+    join_sides, media_matches, side_names,
 };
 use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Live, Shift, Surface, surface};
 use spook_layout::{
-    Boxes, FlowPicture, FragmentContent, Input as LayoutInput, LayoutTree, Pending, Picture, Sources, layout,
-    layout_again,
+    Boxes, FlowPicture, FragmentContent, Input as LayoutInput, Known, LayoutTree, Pending, Picture,
+    Remembered, Scrolls, Sources, layout, layout_again,
 };
 use spook_media::Sound;
-use spook_net::policies::{Cause, Policies};
+use spook_net::policies::{Cause, Policies, ReferrerPolicy};
 use spook_net::{
-    Control, Event, EventStream, Load, Loading, Place, ScriptCookies, Socket, StreamNews, TellSocket, Url,
+    Control, Credentials, Event, EventStream, Load, Loading, Place, ScriptCookies, Socket, StreamNews,
+    TellSocket, Url,
 };
 use spook_storage::Stores;
 use spook_svg::{Highlights, Scene, outermost};
@@ -146,6 +151,10 @@ pub struct View {
     pub scroll: Cell<[f32; 2]>,
     /// How far the boxes in the page are scrolled.
     offsets: RefCell<Offsets>,
+    /// How far anchors had scrolled when the boxes next to them first showed.
+    remembered: RefCell<Remembered>,
+    /// The state of scrolling in which boxes next to others were last looked at.
+    looked: Cell<(u64, bool)>,
     /// Counts all scrolling, and changes of what is searched.
     pub scrolls: Cell<u64>,
     search: RefCell<Option<Search>>,
@@ -160,6 +169,8 @@ pub struct View {
     scrolled: RefCell<[Vec<Option<NodeId>>; 2]>,
     /// Scrollbars that show, if any ever do.
     pub shows_bars: Cell<bool>,
+    /// Whether there is a caret in text that cannot be changed too.
+    pub has_caret: Cell<bool>,
     bars: RefCell<Vec<Recent>>,
     /// When the user will have stopped scrolling, unless there is more.
     rests_at: Cell<Option<Instant>>,
@@ -180,10 +191,14 @@ pub struct View {
     web_fonts: RefCell<WebFonts>,
     surfaces: RefCell<HashMap<NodeId, Weak<Mutex<Surface>>>>,
     films: RefCell<HashMap<NodeId, (spook_media::Screen, [u32; 2])>>,
+    /// The controls of films and sounds, and how often they changed.
+    decks: RefCell<Decks>,
+    decks_version: Cell<u64>,
     /// Counts changes to surfaces.
     drawings: Cell<u64>,
     /// The last drawing of several documents, and what it was made of.
-    drawing: RefCell<Option<(Vec<Source>, Arc<DisplayList>)>>,
+    drawing: RefCell<Option<Drawing>>,
+    transition: Cell<Option<Box<transition::Transition>>>,
     pub styles: RefCell<Styles>,
     /// What the styles were computed from.
     basis: Cell<Option<Basis>>,
@@ -276,6 +291,7 @@ struct Basis {
 
 /// The list of a document, and how far that is scrolled.
 type Source = (Arc<DisplayList>, [f32; 2]);
+type Drawing = (Box<[Source]>, Arc<DisplayList>);
 
 /// Where a selection starts and ends.
 type Selection = (Point, Point);
@@ -289,9 +305,13 @@ pub struct Frame {
     /// See [`View::shown_images`].
     images: u64,
     focused: Option<NodeId>,
+    /// See [`View::decks`].
+    decks: u64,
     search: Option<Search>,
     finds: Option<Finds>,
     selected: Shown,
+    /// See [`View::restyled`]. Unset if nothing is selected.
+    marked: Option<u64>,
     pub painting: Painting,
 }
 
@@ -361,6 +381,8 @@ impl View {
             scale: Cell::new(scale),
             scroll: Cell::default(),
             offsets: RefCell::default(),
+            remembered: RefCell::default(),
+            looked: Cell::default(),
             scrolls: Cell::default(),
             search: RefCell::default(),
             selection: RefCell::default(),
@@ -370,11 +392,15 @@ impl View {
             rests_at: Cell::default(),
             glides: RefCell::default(),
             shows_bars: Cell::default(),
+            has_caret: Cell::default(),
             bars: RefCell::default(),
             surfaces: RefCell::default(),
             films: RefCell::default(),
+            decks: RefCell::default(),
+            decks_version: Cell::default(),
             drawings: Cell::new(0),
             drawing: RefCell::default(),
+            transition: Cell::default(),
             styles: RefCell::default(),
             basis: Cell::new(None),
             unit_fonts: RefCell::default(),
@@ -565,7 +591,7 @@ impl View {
         self.draw(None, &mut drawing.items, &mut Vec::new());
         drawing.finish();
         let drawing = Arc::new(drawing);
-        *last = Some((sources, drawing.clone()));
+        *last = Some((sources.into_boxed_slice(), drawing.clone()));
         drawing
     }
 
@@ -751,6 +777,12 @@ impl View {
     }
 
     // Style and layout.
+
+    /// Whether the page says what a custom property may be. Not knowing it
+    /// counts as that.
+    pub(crate) fn is_registered(&self, name: &str) -> bool {
+        self.sheets.try_borrow().map_or(true, |sheets| sheets.is_registered(name))
+    }
 
     fn update_sheets(&self) {
         let document = self.document.borrow();
@@ -969,7 +1001,21 @@ impl View {
         }
         let document = self.document.borrow();
         let movers = &frame.laid.movers;
-        let is_around = |node: NodeId| holds_movers(&document, movers, node);
+        // The page scrolls at least as far as these reach.
+        let Viewport { width, height, .. } = self.current_viewport();
+        let window = spook_layout::Rect { x: 0.0, y: 0.0, width, height };
+        let areas: Vec<_> =
+            frame.laid.tree.root.iter().map(|root| root.rect).chain(std::iter::once(window)).collect();
+        // Something else that scrolls or turns can be around it.
+        let is_free = |(node, part): Target| {
+            let around = document.flat_ancestors(node).skip(usize::from(part.is_none()));
+            let is_plain = |around| {
+                movers.of_node(around).is_none()
+                    && styles.get(&around).is_none_or(|style| style.transform.is_none())
+            };
+            movers.snaps.is_none() && around.into_iter().all(is_plain)
+        };
+        let mut spreads = false;
         turned.retain(|node, targets| {
             let find = |(_, part): &Target| {
                 let own = styles.get(node)?;
@@ -979,14 +1025,21 @@ impl View {
             // Either all of an element is drawn like that, or none of it.
             let can_turn = |target: &Target| {
                 let (Some(groups), Some(style)) = (groups.get(target), find(target)) else { return false };
-                !groups.iter().any(|group| group.is_bent(style, movers)) || !is_around(*node)
+                let any = |is_so: &dyn Fn(&Group) -> bool| groups.iter().any(is_so);
+                (!any(&|group| group.is_bent(style, movers)) || !holds_movers(&document, movers, *target))
+                    && (!any(&|group| group.is_moved(style, movers))
+                        || !movers.holds_anchors(&document, target.0))
             };
             if !targets.iter().all(can_turn) {
                 return false;
             }
             for target in targets {
                 let (Some(groups), Some(style)) = (groups.get_mut(target), find(target)) else { continue };
+                let is_still = groups.iter().all(|group| group.is_still(style));
+                let is_in = |groups: &[Group]| groups.iter().all(|group| group.is_in(&areas));
+                let was_in = is_still || is_in(groups);
                 groups.iter_mut().for_each(|group| group.turn(style, movers));
+                spreads |= !is_still && !(was_in && is_in(groups) && is_free(*target));
             }
             true
         });
@@ -996,6 +1049,7 @@ impl View {
         frame.laid.forget_places();
         turning.count += 1;
         turning.stale.extend(turned.keys());
+        turning.spreads |= spreads;
         changes.styles.retain(|(node, _)| !turned.contains_key(node));
     }
 
@@ -1028,8 +1082,11 @@ impl View {
             own.iter_mut().for_each(|own| own.push(outer));
         }
         let mut frame = Rc::try_unwrap(old).ok()?;
-        frame.animated = document.animation_version();
-        let is_done = self.with_scene(document, |scene, _| frame.painting.redraw(scene, own.as_deref()));
+        (frame.animated, frame.decks) = (document.animation_version(), self.decks_version.get());
+        let decks = self.decks.borrow();
+        let is_done = self.with_scene(document, |scene, _| {
+            frame.painting.redraw(scene, own.as_deref(), &decks, &self.fonts)
+        });
         is_done.then(|| Rc::new(frame))
     }
 
@@ -1081,11 +1138,17 @@ impl View {
     /// scrolls does so far enough.
     pub fn settled(&self) -> Rc<Laid> {
         self.update_styles();
-        let stale = std::mem::take(&mut self.turning.borrow_mut().stale);
+        let stale = self.turning.borrow_mut().take_stale();
         if !stale.is_empty() {
             self.pending.borrow_mut().add_turned(&self.document.borrow(), stale);
         }
         self.laid()
+    }
+
+    /// The same if only how far things scroll matters.
+    pub fn ranged(&self) -> Rc<Laid> {
+        self.update_styles();
+        if self.turning.borrow().spreads { self.settled() } else { self.laid() }
     }
 
     fn lay_out(&self, is_shown: bool) -> Rc<Laid> {
@@ -1100,6 +1163,15 @@ impl View {
         let mut pending = self.pending.borrow_mut();
         pending.pictures = self.seen_images.get() != images;
         if let Some(laid) = &*self.laid.borrow()
+            && laid.movers.has_placed()
+            && self.looked.replace(self.scroll_state()) != self.scroll_state()
+        {
+            let [has_moved, has_none] =
+                laid.movers.have_moved(self.scroll.get(), &mut self.offsets.borrow_mut());
+            let is_new = || self.remembered.borrow().values().any(Known::is_new);
+            pending.moves |= has_none || self.is_at_rest() && (has_moved || is_new());
+        }
+        if let Some(laid) = &*self.laid.borrow()
             && !pending.pictures
             && !pending.moves
             && (!is_shown || pending.is_empty())
@@ -1109,7 +1181,7 @@ impl View {
         self.seen_images.set(images);
         #[cfg(test)]
         tests::LAID.set(tests::LAID.get() + 1);
-        let stale = std::mem::take(&mut self.turning.borrow_mut().stale);
+        let stale = self.turning.borrow_mut().take_stale();
         pending.add_turned(&self.document.borrow(), stale);
         let pending = std::mem::take(&mut *pending);
         let document = &*self.document.borrow();
@@ -1127,6 +1199,13 @@ impl View {
                     Some(drawn)
                 })
             };
+            let offset = |node| self.offsets.borrow().get(&node).copied().unwrap_or_default();
+            let scrolls = Scrolls {
+                page: self.scroll.get(),
+                offset: &offset,
+                is_at_rest: self.is_at_rest(),
+                remembered: &self.remembered,
+            };
             let input = LayoutInput {
                 document,
                 root: self.root,
@@ -1134,6 +1213,7 @@ impl View {
                 counter_styles: &self.counter_styles.borrow(),
                 viewport,
                 sources: Sources { shaper: &*self.fonts, pictures: &sizes, foreign: &foreign, draw: &draw },
+                scrolls: viewport.paper.is_none().then_some(scrolls),
             };
             if let Some(laid) = &*self.laid.borrow()
                 && pending.is_only_pictures()
@@ -1177,6 +1257,7 @@ impl View {
             }
         }
         laid.movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
+        self.looked.set(self.scroll_state());
         let laid = Rc::new(laid);
         *self.laid.borrow_mut() = Some(laid.clone());
         laid
@@ -1199,7 +1280,7 @@ impl View {
         self.update_styles();
         let laid = self.laid.take()?;
         // These boxes, not the others, have an older style.
-        let stale = std::mem::take(&mut self.turning.borrow_mut().stale);
+        let stale = self.turning.borrow_mut().take_stale();
         self.pending.borrow_mut().add_turned(&self.document.borrow(), stale);
         let everything = Pending { all: true, moves: true, ..Pending::default() };
         Some(Aside {
@@ -1251,27 +1332,32 @@ impl View {
     /// The boxes and how to draw them.
     pub fn frame(&self) -> Rc<Frame> {
         let mut laid = self.lay_out(true);
+        self.remembered.borrow_mut().values_mut().for_each(Known::show);
         let (focused, animated) = {
             let document = self.document.borrow();
             (document.interaction().focused, document.animation_version())
         };
         let (moves, images) = (self.images.borrow().moves, self.shown_images.get());
         let shown = self.shown_selection();
+        // The colors of a selection can change without any box.
+        let marked = shown.range.is_some().then(|| self.restyled.get());
         if let Some(frame) = &*self.frame.borrow()
             && Rc::ptr_eq(&frame.laid, &laid)
             && (frame.animated, frame.moves, frame.images) == (animated, moves, images)
-            && frame.focused == focused
+            && (frame.focused, frame.decks) == (focused, self.decks_version.get())
             && frame.search == *self.search.borrow()
-            && frame.selected == shown
+            && (frame.selected == shown && frame.marked == marked)
         {
             return frame.clone();
         }
         // A new one can have the memory of this.
-        if let Some(old) = self.frame.take()
-            && Rc::ptr_eq(&old.laid, &laid)
-            && (old.moves, old.images, old.focused) == (moves, images, focused)
-            && old.search == *self.search.borrow()
-            && old.selected == shown
+        let mut last = self.frame.take();
+        if last.as_ref().is_some_and(|old| {
+            Rc::ptr_eq(&old.laid, &laid)
+                && (old.moves, old.images, old.focused) == (moves, images, focused)
+                && old.search == *self.search.borrow()
+                && (old.selected == shown && old.marked == marked)
+        }) && let Some(old) = last.take()
             && let Some(frame) = self.redrawn(old)
         {
             *self.frame.borrow_mut() = Some(frame.clone());
@@ -1284,6 +1370,7 @@ impl View {
         self.turning.borrow_mut().tidy();
         let turning = self.turning.borrow();
         self.images.borrow_mut().forget_shown();
+        let loaded = (self.images.borrow().generation, self.scale.get());
         let document = &*self.document.borrow();
         self.web_fonts.borrow().activate();
         let viewport = self.current_viewport();
@@ -1291,16 +1378,26 @@ impl View {
         let mut selected = (shown != Shown::default()).then(|| self.selected(&laid, shown));
         let highlights = selected.as_mut().map(|selected| std::mem::take(&mut selected.highlights));
         self.highlights.replace(highlights.filter(|all| !all.is_empty()).map(Rc::new));
+        let decks = self.decks.borrow();
         let painting = self.with_scene(document, |scene, find| {
             let source = paint::Source {
+                decks: &decks,
                 tree: &laid.tree,
                 movers: &laid.movers,
                 finds: finds.as_ref(),
                 selected: selected.as_ref(),
                 turning: Some(&turning),
                 paper: None,
+                loaded,
+                old: last.as_deref().map(|old| &old.painting),
             };
-            measure(Stage::Paint, || paint::paint(document, source, viewport, find, &self.fonts, scene))
+            let paint = |source| paint::paint(document, source, viewport, find, &self.fonts, scene);
+            let painting = measure(Stage::Paint, || paint(source));
+            if is_checking() && source.old.is_some() {
+                let fresh = paint(paint::Source { old: None, ..source });
+                assert!(painting.is_like(&fresh), "what was kept of a painting is out of date");
+            }
+            painting
         });
         self.web_fonts.borrow_mut().start();
         let frame = Rc::new(Frame {
@@ -1309,9 +1406,11 @@ impl View {
             moves,
             images,
             focused,
+            decks: self.decks_version.get(),
             search,
             finds,
             selected: shown,
+            marked,
             painting,
         });
         *self.frame.borrow_mut() = Some(frame.clone());
@@ -1365,7 +1464,11 @@ impl View {
             (range.start.get() == range.end.get()).then(|| range.start.get())?
         };
         let document = self.document.borrow();
-        let host = spook_bindings::editing_host(&document, point.0)?;
+        let Some(host) = spook_bindings::editing_host(&document, point.0) else {
+            let focused = document.interaction().focused.and_then(|focused| document.element(focused));
+            let is_free = self.has_caret.get() && !focused.is_some_and(|field| field.is_text_control());
+            return is_free.then_some(point);
+        };
         let is_in_use = document.interaction().focused.is_none_or(|focused| {
             document.is_inclusive_descendant(host, focused)
                 || document.is_inclusive_descendant(focused, host)
@@ -1484,6 +1587,9 @@ impl View {
             };
             let address = choice.as_ref().map_or(address, |choice| &choice.address);
             let (plain, ..) = link::split(address);
+            if plain.is_empty() && element.is_none() {
+                return None;
+            }
             let url = loader::resolve(base.as_ref(), plain)?;
             let mut source = match (element, &choice) {
                 (Some((_, element)), Some(choice)) => PictureSource::chosen(element, url, choice),
@@ -1491,7 +1597,16 @@ impl View {
                 (None, _) => url.into(),
             };
             if is_shared {
-                source.cors = Some(Default::default());
+                source.cors = Some(Credentials::SameOrigin);
+            }
+            if element.is_none() {
+                let asked = link::modifiers(address);
+                source.cors = asked.cross_origin.as_deref().map(spook_bindings::credentials).or(source.cors);
+                source.referrer_policy = asked
+                    .referrer_policy
+                    .and_then(|name| ReferrerPolicy::from_name(&name))
+                    .unwrap_or_default();
+                source.integrity = (*asked.integrity).to_owned();
             }
             source.is_document = is_document;
             // Scripts ask for it once the user is near.
@@ -1626,6 +1741,41 @@ impl View {
             let is_hit = fragment.style.pointer_events != PointerEvents::None;
             inside.or(is_hit.then_some(node)).map(|node| (node, point))
         })
+    }
+
+    /// The controls at a point, and the point in the element that has them. Other
+    /// ones with the mouse on them have none there.
+    pub fn deck_at(&self, x: f32, y: f32) -> Option<(NodeId, Option<deck::Part>, [f32; 2])> {
+        if self.decks.borrow().is_empty() {
+            return None;
+        }
+        let (node, [left, top]) = self.hit_in(x, y)?;
+        let deck = self.decks.borrow().get(&node).copied()?;
+        let (size, zoom, [x, y]) = self.deck_size(node)?;
+        let point = [left - x, top - y];
+        Some((node, deck.part_at(size, zoom, point), point))
+    }
+
+    /// What using a part of controls does at a point.
+    pub fn deck_act(&self, node: NodeId, part: deck::Part, point: [f32; 2]) -> Option<Act> {
+        let deck = self.decks.borrow().get(&node).copied()?;
+        let (size, zoom, _) = self.deck_size(node)?;
+        Some(deck.act(part, size, zoom, point))
+    }
+
+    /// The size of an element with controls, its zoom, and where its content is.
+    fn deck_size(&self, node: NodeId) -> Option<([f32; 2], f32, [f32; 2])> {
+        let frame = self.frame();
+        let fragment = frame.laid.find(&self.document.borrow(), node)?;
+        let FragmentContent::Replaced { area, .. } = &fragment.content else { return None };
+        Some(([area.width, area.height], fragment.style.scale, [area.x, area.y]))
+    }
+
+    /// Notes that the mouse is over an element with controls, so that they show.
+    pub fn use_deck(&self, node: NodeId) {
+        if let Some(deck) = self.decks.borrow_mut().get_mut(&node) {
+            deck.used = Some(Instant::now());
+        }
     }
 
     /// The place in the text of a control under a point of the viewport.
@@ -1832,7 +1982,7 @@ impl View {
     }
 
     fn range_of(&self, node: Option<NodeId>) -> Option<[[f32; 2]; 2]> {
-        let laid = self.settled();
+        let laid = self.ranged();
         match node {
             Some(node) => laid.movers.of_node(node).map(|(_, scroller)| scroller.range),
             None => Some(laid.movers.range),
@@ -1841,7 +1991,7 @@ impl View {
 
     fn put_at(&self, node: Option<NodeId>, to: [f32; 2], by_user: bool) -> bool {
         // The wheel must not wait for a layout each time while things move.
-        let laid = if by_user && !self.turning.borrow().rests() { self.laid() } else { self.settled() };
+        let laid = if by_user && !self.turning.borrow().rests() { self.laid() } else { self.ranged() };
         let range = match node {
             Some(node) => laid.movers.of_node(node).map(|(_, scroller)| scroller.range),
             None => Some(laid.movers.range),
@@ -1937,6 +2087,11 @@ impl View {
             next = mover.around.mover;
         }
         Some((own, seen, scroller.range, self.offset(Some(node)), self.style_of(node)?))
+    }
+
+    /// Changes when something scrolls or stops.
+    fn scroll_state(&self) -> (u64, bool) {
+        (self.scrolls.get(), self.is_at_rest())
     }
 
     fn is_at_rest(&self) -> bool {
@@ -2043,7 +2198,7 @@ impl View {
 
     /// Where scrolling should end.
     fn aim(&self, node: Option<NodeId>, aim: Aim) -> [f32; 2] {
-        let laid = self.settled();
+        let laid = self.ranged();
         let (range, snaps) = match node.map(|node| laid.movers.of_node(node)) {
             Some(Some((_, scroller))) => (scroller.range, &scroller.snaps),
             Some(None) => return aim.to,
@@ -2147,7 +2302,8 @@ impl View {
         loop {
             let scroller = laid.movers.scroller_around(next);
             let target = scroller.and_then(|index| laid.movers.movers[index as usize].node);
-            if scroller.is_none() && link.is_pinned {
+            let follows = if scroller.is_none() { laid.movers.follows_page(link) } else { [true; 2] };
+            if follows == [false; 2] {
                 return;
             }
             let (port, style) = match target {
@@ -2200,6 +2356,8 @@ impl View {
                 along(0, rect.x, rect.width, port.x, port.width, [margin.left, margin.right]),
                 along(1, rect.y, rect.height, port.y, port.height, [margin.top, margin.bottom]),
             ];
+            // Scrolling brings nothing closer that does not move along.
+            let by = [0, 1].map(|axis| if follows[axis] { by[axis] } else { 0.0 });
             let [x, y] = self.offset(target);
             // What is fine where it is does not need to go to a better place.
             if by != [0.0; 2] || self.destination(target) != [x, y] {
@@ -2217,6 +2375,16 @@ impl View {
 
     /// Scrolls to the element that an address names. Returns whether there is one.
     pub fn show_fragment(&self, name: &str, behavior: Behavior) -> bool {
+        // In pictures inside of pages, a fragment names a view and not a place:
+        // <https://github.com/w3c/svgwg/issues/1219>
+        let is_picture = {
+            let document = self.document.borrow();
+            let mut elements = document.children(self.root).filter_map(|node| document.element(node));
+            elements.next().is_some_and(|root| root.namespace == Namespace::Svg && root.name == "svg")
+        };
+        if is_picture && self.around.is_some() {
+            return true;
+        }
         let find = |name: &str| {
             let document = self.document.borrow();
             document.descendants(self.root).find(|n| {
@@ -2251,6 +2419,9 @@ impl View {
         if !is_layout || matches!(style.display, Display::None | Display::Contents) {
             return None;
         }
+        if matches!(property, "top" | "right" | "bottom" | "left") {
+            return self.used_inset(node, style, property).map(|inset| used_pixels(inset / style.scale));
+        }
         let place = self.laid().place(&self.document.borrow(), node)?;
         let resolve = |length: &LengthPercentage| length.resolve(place.around);
         let (padding, margin) = (&style.padding, &style.margin);
@@ -2281,6 +2452,81 @@ impl View {
 }
 
 impl View {
+    /// The style of a box with lengths in place of all that is about anchors.
+    fn anchored_style(&self, node: NodeId, style: &Rc<ComputedStyle>) -> Option<Rc<ComputedStyle>> {
+        style.anchor.as_ref().filter(|anchor| anchor.is_placed())?;
+        let laid = self.laid();
+        if let Some(anchored) = laid.anchored(&self.document.borrow(), node, style) {
+            return Some(anchored.style.clone());
+        }
+        let mut style = ComputedStyle::clone(style);
+        style.resolve_anchors(|_, _| None);
+        Some(style.into())
+    }
+
+    /// How far a box is from a side of its containing block, or from where it
+    /// would be: <https://drafts.csswg.org/cssom/#resolved-values>
+    fn used_inset(&self, node: NodeId, style: &ComputedStyle, property: &str) -> Option<f32> {
+        let side = ["top", "right", "bottom", "left"].iter().position(|side| *side == property)?;
+        let (axis, is_end) = (usize::from(side % 2 == 0), matches!(side, 1 | 2));
+        let inset = style.inset.get(side as u8);
+        if style.position == Position::Static {
+            return None;
+        }
+        let laid = self.laid();
+        let document = self.document.borrow();
+        let place = laid.place(&document, node)?;
+        let is_out = style.position.leaves_flow();
+        let contains = |style: &ComputedStyle| match style.position {
+            _ if !is_out => !matches!(style.display, Display::Inline | Display::Contents),
+            _ => style.contains_absolute(),
+        };
+        let styles = self.styles.borrow();
+        let mut ancestors = document.flat_ancestors(node).skip(1).filter(|_| !style.is_on_top);
+        let around = ancestors.find_map(|node| {
+            let own = styles.map().get(&node)?;
+            let is_it = if style.position == Position::Fixed { own.contains_fixed() } else { contains(own) };
+            is_it.then(|| Some((own, laid.place(&document, node)?)))?
+        });
+        // Where the area for the box starts and how long it is.
+        let (start, length) = match around {
+            Some((own, around)) => {
+                let border = [around.border.left, around.border.top][axis];
+                let ends = [around.border.right, around.border.bottom][axis];
+                let mut length = around.size[axis] - border - ends;
+                if !is_out {
+                    let padding = &own.padding;
+                    let [a, b] = [[&padding.left, &padding.right], [&padding.top, &padding.bottom]][axis];
+                    length -= a.resolve(around.around) + b.resolve(around.around);
+                }
+                (around.corner[axis] + border, length)
+            }
+            None => {
+                let window = <Self as Embedder>::viewport(self);
+                (0.0, window[axis] as f32)
+            }
+        };
+        let resolve = |inset: &Size| match inset {
+            Size::Fixed(inset) => Some(inset.resolve(length)),
+            _ => None,
+        };
+        if let Some(inset) = resolve(inset) {
+            return Some(inset);
+        }
+        match style.position {
+            Position::Relative => {
+                let other = style.inset.get((side as u8 + 2) % 4);
+                Some(resolve(other).map_or(0.0, |other| -other))
+            }
+            Position::Sticky => None,
+            _ => {
+                let margin = style.margin.get(side as u8).resolve(place.around).unwrap_or(0.0);
+                let before = place.corner[axis] - start;
+                Some(if is_end { length - before - place.size[axis] } else { before } - margin)
+            }
+        }
+    }
+
     /// The size of the box that transforms refer to, if there is one.
     fn reference_size(&self, node: NodeId, style: &ComputedStyle) -> Option<[f32; 2]> {
         let (is_svg, is_movable) = {
@@ -2570,11 +2816,13 @@ impl Embedder for View {
         network.reserved = None;
         network.use_controller(Control::Unknown);
         let shows_bars = self.shows_bars.get();
+        let has_caret = self.has_caret.get();
         let mut view =
             Self::of(setup, self.document.clone(), document, Vec::new(), Some(url.clone()), network);
         view.around = container.map(|node| (Rc::downgrade(&self), node));
         view.is_parsing.set(true);
         view.shows_bars.set(shows_bars);
+        view.has_caret.set(has_caret);
         let view = Rc::new(view);
         let mut children = self.children.borrow_mut();
         children.retain(|(node, view)| view.strong_count() > 0 && (node.is_none() || *node != container));
@@ -2621,19 +2869,30 @@ impl Embedder for View {
     }
 
     fn navigate(&self, navigation: Navigation) {
-        if let Navigation::SameDocument { url, replace, .. } = &navigation {
-            self.set_url(url.clone());
+        if let Navigation::SameDocument { entry, scrolls, .. } = &navigation {
+            self.set_url(entry.url.clone());
             if self.around.is_some() {
-                self.show_fragment(url.fragment().unwrap_or(""), Behavior::Auto);
+                if *scrolls {
+                    self.scroll_to_fragment(entry.url.fragment().unwrap_or(""));
+                }
                 return;
             }
-            if !replace {
-                let (_, index) = self.history.get();
-                self.history.set((index + 2, index + 1));
-            }
+        }
+        if matches!(navigation, Navigation::SameDocument { replace: false, .. } | Navigation::Inside { .. }) {
+            let (_, index) = self.history.get();
+            let count = (index + 2).min(MAX_STEPS);
+            self.history.set((count, count - 1));
         }
         self.navigations.borrow_mut().push(navigation);
         self.signal.wake();
+    }
+
+    fn set_address(&self, url: &Url) {
+        self.set_url(url.clone());
+    }
+
+    fn scroll_to_fragment(&self, fragment: &str) {
+        self.show_fragment(fragment, Behavior::Auto);
     }
 
     fn print(&self) {
@@ -2839,6 +3098,10 @@ impl Embedder for View {
         self.sheets.borrow_mut().adopt(root, sheets);
     }
 
+    fn register_property(&self, registration: Registration) -> bool {
+        self.sheets.borrow_mut().register(registration)
+    }
+
     fn viewport(&self) -> [f64; 2] {
         if let Some([width, height]) = self.window.get() {
             return [width.into(), height.into()];
@@ -2869,6 +3132,10 @@ impl Embedder for View {
             return if is_svg { self.svg_box(node).into_iter().collect() } else { Vec::new() };
         }
         boxes.iter().map(|place| laid.on_window(place, self.scroll.get())).collect()
+    }
+
+    fn has_caret(&self) -> bool {
+        self.has_caret.get()
     }
 
     fn text_at(&self, x: f64, y: f64) -> Option<TextPlace> {
@@ -2997,7 +3264,7 @@ impl Embedder for View {
 
     fn page_size(&self) -> [f64; 2] {
         let Viewport { width, height, .. } = self.current_viewport();
-        let [across, down] = self.settled().movers.range.map(|[least, most]| most - least);
+        let [across, down] = self.ranged().movers.range.map(|[least, most]| most - least);
         [width + across, height + down].map(f64::from)
     }
 
@@ -3043,6 +3310,10 @@ impl Embedder for View {
     fn take_scrolled(&self) -> [Vec<Option<NodeId>>; 2] {
         let [scrolled, resting] = &mut *self.scrolled.borrow_mut();
         let ended = if self.is_at_rest() { std::mem::take(resting) } else { Vec::new() };
+        if !ended.is_empty() && self.laid.borrow().as_ref().is_some_and(|laid| laid.movers.has_placed()) {
+            // Boxes next to others may look different now.
+            self.scrolls.set(self.scrolls.get() + 1);
+        }
         [std::mem::take(scrolled), ended]
     }
 
@@ -3079,6 +3350,7 @@ impl Embedder for View {
                 "marker" => parts.and_then(|p| p.marker.clone()),
                 "backdrop" => parts.and_then(|p| p.backdrop.clone()),
                 "first-letter" => parts.and_then(|p| p.first_letter.clone()),
+                name if name.starts_with("view-transition") => self.transition_style(node, name),
                 _ => None,
             };
             let boxless = match pseudo.trim_start_matches(':') {
@@ -3093,11 +3365,14 @@ impl Embedder for View {
                 (part, _) => part,
             };
             let part = part.unwrap_or_else(|| Rc::new(ComputedStyle::inheriting(style)));
+            let part = self.anchored_style(node, &part).unwrap_or(part);
             return part.without_zoom().value_text(property);
         }
         if property == "transform-origin" {
             return Some(self.origin(node, style));
         }
+        let anchored = self.anchored_style(node, style);
+        let style = anchored.as_ref().unwrap_or(style);
         let used = self.used_value(node, style, property).or_else(|| self.svg_size(node, style, property));
         let value = used.or_else(|| style.without_zoom().value_text(property))?;
         Some(if value.contains("url(") { self.with_whole_addresses(&value) } else { value })
@@ -3109,6 +3384,18 @@ impl Embedder for View {
 
     fn settle_styles(&self) {
         self.update_styles();
+    }
+
+    fn settle_places(&self) {
+        if !self.remembered.borrow().is_empty() {
+            self.laid();
+            self.remembered.borrow_mut().values_mut().for_each(Known::show);
+        }
+        self.children().iter().for_each(|child| child.settle_places());
+    }
+
+    fn holds_absolute(&self, node: NodeId) -> bool {
+        self.style_of(node).is_some_and(|style| style.contains_absolute())
     }
 
     fn animations(&self) -> Option<&RefCell<Animations>> {
@@ -3134,6 +3421,22 @@ impl Embedder for View {
             .with_effects(&self.document.borrow(), node, effects, &units)
             .as_ref()
             .map(ComputedStyle::without_zoom)
+    }
+
+    fn capture_transition(&self) -> bool {
+        View::capture_transition(self)
+    }
+
+    fn activate_transition(&self) -> bool {
+        View::activate_transition(self)
+    }
+
+    fn transition_running(&self) -> bool {
+        View::transition_running(self)
+    }
+
+    fn end_transition(&self) {
+        View::end_transition(self);
     }
 
     fn animate(&self, now: f64) -> Vec<spook_animation::Event> {
@@ -3262,6 +3565,28 @@ impl Embedder for View {
         }
         drop(films);
         self.surface_resized();
+    }
+
+    fn show_controls(&self, node: NodeId, look: Option<Look>) {
+        let mut decks = self.decks.borrow_mut();
+        let old = decks.get(&node).copied();
+        let new = look.map(|look| {
+            let used = old.and_then(|deck| deck.used);
+            let is_used = used.is_some_and(|used| used.elapsed() < deck::STAY);
+            Deck { look, shows: !(look.is_film && look.is_playing) || is_used, used }
+        });
+        if new == old {
+            return;
+        }
+        match new {
+            Some(new) => _ = decks.insert(node, new),
+            None => _ = decks.remove(&node),
+        }
+        let is_seen = |deck: Option<Deck>| deck.filter(|deck| deck.shows).map(|deck| deck.look);
+        if is_seen(new) != is_seen(old) {
+            self.decks_version.set(self.decks_version.get() + 1);
+            self.surface_changed();
+        }
     }
 
     fn is_hidden(&self) -> bool {

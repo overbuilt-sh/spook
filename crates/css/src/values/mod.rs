@@ -1,7 +1,9 @@
 //! Specified values and the properties they belong to.
 
 pub mod align;
+pub mod anchor;
 pub mod background;
+pub mod border_image;
 pub(crate) mod calc;
 pub mod clamp;
 mod color;
@@ -26,6 +28,7 @@ pub mod motion;
 pub mod names;
 pub mod page;
 pub mod path;
+pub mod position_try;
 mod property;
 pub mod registered;
 pub mod scheme;
@@ -34,6 +37,7 @@ pub mod shape;
 pub mod svg;
 pub mod text;
 pub mod transform;
+pub mod typed;
 pub mod writing;
 
 pub use color::Color;
@@ -73,6 +77,8 @@ pub enum Length {
     /// A part of the size of the closest container that has one.
     Container(f32, ContainerUnit),
     Percent(f32),
+    /// Something that depends on where another box is.
+    Anchor(Rc<anchor::AnchorFunction>),
     Calc(Rc<Calc>),
 }
 
@@ -129,6 +135,15 @@ impl ContainerUnit {
 }
 
 impl Length {
+    /// Whether this is about an anchor.
+    pub(crate) fn has_anchor(&self) -> bool {
+        match self {
+            Self::Anchor(_) => true,
+            Self::Calc(calc) => calc.has_anchor(),
+            _ => false,
+        }
+    }
+
     /// Reads a length that is no part of something else.
     pub(crate) fn without_percentages(cursor: &mut Cursor) -> Option<Self> {
         let mut ahead = *cursor;
@@ -194,12 +209,38 @@ pub(crate) fn length_in(cursor: &mut Cursor, [width, height]: [f32; 2]) -> Optio
         Length::Vmin(n) => n / 100.0 * width.min(height),
         Length::Vmax(n) => n / 100.0 * width.max(height),
         Length::Container(n, unit) => n / 100.0 * unit.of([width, height], false),
-        Length::Percent(_) | Length::Calc(_) => 0.0,
+        Length::Percent(_) | Length::Anchor(_) | Length::Calc(_) => 0.0,
     };
     Some(match property::length(cursor)? {
         Length::Calc(calc) => calc.compute(&absolute),
-        Length::Percent(_) => return None,
+        Length::Percent(_) | Length::Anchor(_) => return None,
         length => absolute(&length),
+    })
+}
+
+/// A length that says nothing about an element, in a window of this size. Units
+/// of anything else come to nothing.
+pub(crate) fn viewport_length(length: &Length, [width, height]: [f32; 2]) -> LengthPercentage {
+    LengthPercentage::Px(match length {
+        Length::Px(n) => *n,
+        Length::Vw(n) | Length::Vi(n) => n / 100.0 * width,
+        Length::Vh(n) | Length::Vb(n) => n / 100.0 * height,
+        Length::Vmin(n) => n / 100.0 * width.min(height),
+        Length::Vmax(n) => n / 100.0 * width.max(height),
+        Length::Percent(n) => return LengthPercentage::Percent(*n),
+        Length::Calc(calc) => {
+            let calc = calc.map(&|leaf| match viewport_length(leaf, [width, height]) {
+                LengthPercentage::Px(n) => Length::Px(n),
+                LengthPercentage::Percent(n) => Length::Percent(n),
+                LengthPercentage::Calc(calc) => Length::Calc(calc),
+            });
+            if calc.is_nan() {
+                return LengthPercentage::ZERO;
+            }
+            let calc = LengthPercentage::Calc(calc.into());
+            return if calc.has_percentage() { calc } else { LengthPercentage::Px(calc.resolve(0.0)) };
+        }
+        _ => 0.0,
     })
 }
 
@@ -426,6 +467,10 @@ pub enum FontFamily {
     Fantasy,
     Math,
     SystemUi,
+    UiSerif,
+    UiSansSerif,
+    UiMonospace,
+    UiRounded,
 }
 
 /// Which parts of an element the mouse can hit:

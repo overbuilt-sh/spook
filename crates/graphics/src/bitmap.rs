@@ -12,6 +12,12 @@ const MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// The most pixels of a scaled copy that is kept.
 const MAX_SCALED: u64 = 4 * 1024 * 1024;
 
+/// Pictures with more pixels than this are nearly always shown smaller.
+const LARGE: u64 = 1024 * 1024;
+
+/// How many pieces of a picture to keep. A border has nine.
+const MAX_PIECES: usize = 18;
+
 /// A decoded picture.
 pub struct Bitmap {
     pub(crate) full: Arc<Pixmap>,
@@ -21,6 +27,8 @@ pub struct Bitmap {
     /// What turns it back to how the camera took it, and that picture.
     back: Orientation,
     unturned: OnceLock<Arc<Self>>,
+    /// Pieces that were cut out of it, as x, y, width and height.
+    pieces: Mutex<Vec<([u32; 4], Arc<Self>)>>,
 }
 
 /// The size that a picture was drawn at last, and a copy of that size if a later
@@ -74,7 +82,18 @@ impl Bitmap {
                 }
             }
         }
-        Some(Self::of(Pixmap::from_vec(pixels, size)?))
+        let back = match orientation {
+            Orientation::Rotate90 => Orientation::Rotate270,
+            Orientation::Rotate270 => Orientation::Rotate90,
+            // The others undo themselves.
+            other => other,
+        };
+        let bitmap = Self { back, ..Self::of(Pixmap::from_vec(pixels, size)?) };
+        if u64::from(size.width()) * u64::from(size.height()) > LARGE {
+            // The first frame that shows it would have to wait for this.
+            bitmap.level(0.5);
+        }
+        Some(bitmap)
     }
 
     /// Whether another one looks the same.
@@ -89,6 +108,7 @@ impl Bitmap {
             scaled: Mutex::default(),
             back: Orientation::NoTransforms,
             unturned: OnceLock::new(),
+            pieces: Mutex::default(),
         }
     }
 
@@ -136,7 +156,36 @@ impl Bitmap {
         let scaled = self.scaled.lock().unwrap_or_else(PoisonError::into_inner);
         let scaled = scaled.copy.as_ref().map_or(0, |copy| copy.data().len());
         let unturned = self.unturned.get().filter(|other| !std::ptr::eq(&***other, self));
-        self.full.data().len() + halves.sum::<usize>() + scaled + unturned.map_or(0, |other| other.bytes())
+        let pieces = self.pieces.lock().unwrap_or_else(PoisonError::into_inner);
+        let pieces: usize = pieces.iter().map(|(_, piece)| piece.bytes()).sum();
+        let unturned = unturned.map_or(0, |other| other.bytes());
+        self.full.data().len() + halves.sum::<usize>() + scaled + pieces + unturned
+    }
+
+    /// A piece of it, which does not blend with what is around that when it is
+    /// drawn larger.
+    pub fn piece(&self, area: [u32; 4]) -> Option<Arc<Self>> {
+        let [x, y, width, height] = area;
+        let is_inside =
+            x.checked_add(width)? <= self.full.width() && y.checked_add(height)? <= self.full.height();
+        if !is_inside {
+            return None;
+        }
+        let mut pieces = self.pieces.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, piece)) = pieces.iter().find(|(known, _)| *known == area) {
+            return Some(piece.clone());
+        }
+        let mut cut = Pixmap::new(width, height)?;
+        let rows = self.full.pixels().chunks_exact(self.full.width() as usize).skip(y as usize);
+        for (to, from) in cut.pixels_mut().chunks_exact_mut(width as usize).zip(rows) {
+            to.copy_from_slice(&from[x as usize..(x + width) as usize]);
+        }
+        let piece = Arc::new(Self::of(cut));
+        if pieces.len() >= MAX_PIECES {
+            pieces.clear();
+        }
+        pieces.push((area, piece.clone()));
+        Some(piece)
     }
 
     pub fn width(&self) -> f32 {
@@ -205,17 +254,18 @@ fn half(picture: &Pixmap) -> Option<Pixmap> {
         return None;
     }
     let mut out = Pixmap::new(width / 2, height / 2)?;
-    let row = out.width() as usize;
-    for (index, pixel) in out.pixels_mut().iter_mut().enumerate() {
-        let (x, y) = ((index % row) as u32 * 2, (index / row) as u32 * 2);
-        let block = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)].map(|(x, y)| picture.pixel(x, y));
-        let mean = |channel: fn(PremultipliedColorU8) -> u8| {
-            (block.iter().flatten().map(|p| u16::from(channel(*p))).sum::<u16>() / 4) as u8
-        };
-        let alpha = mean(PremultipliedColorU8::alpha);
-        let color = [PremultipliedColorU8::red, PremultipliedColorU8::green, PremultipliedColorU8::blue];
-        let [red, green, blue] = color.map(mean);
-        *pixel = PremultipliedColorU8::from_rgba(red, green, blue, alpha).unwrap_or(*pixel);
+    let (row, own) = (width as usize * 4, width as usize / 2 * 4);
+    let pairs = picture.data().chunks_exact(row * 2);
+    for (out, pair) in out.data_mut().chunks_exact_mut(own).zip(pairs) {
+        let (upper, lower) = pair.split_at(row);
+        let blocks = upper.as_chunks::<8>().0.iter().zip(lower.as_chunks::<8>().0);
+        for (out, (upper, lower)) in out.as_chunks_mut::<4>().0.iter_mut().zip(blocks) {
+            // Colors are never more than their alpha, and neither are their means.
+            *out = std::array::from_fn(|channel| {
+                let sum = [upper[channel], upper[channel + 4], lower[channel], lower[channel + 4]];
+                (sum.into_iter().map(u16::from).sum::<u16>() / 4) as u8
+            });
+        }
     }
     Some(out)
 }
@@ -223,7 +273,57 @@ fn half(picture: &Pixmap) -> Option<Pixmap> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How it was done one pixel after the other.
+    fn slow_half(picture: &Pixmap) -> Option<Pixmap> {
+        let (width, height) = (picture.width(), picture.height());
+        if width < 2 || height < 2 {
+            return None;
+        }
+        let mut out = Pixmap::new(width / 2, height / 2)?;
+        let row = out.width() as usize;
+        for (index, pixel) in out.pixels_mut().iter_mut().enumerate() {
+            let (x, y) = ((index % row) as u32 * 2, (index / row) as u32 * 2);
+            let block = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)].map(|(x, y)| picture.pixel(x, y));
+            let mean = |channel: fn(PremultipliedColorU8) -> u8| {
+                (block.iter().flatten().map(|p| u16::from(channel(*p))).sum::<u16>() / 4) as u8
+            };
+            let alpha = mean(PremultipliedColorU8::alpha);
+            let color = [PremultipliedColorU8::red, PremultipliedColorU8::green, PremultipliedColorU8::blue];
+            let [red, green, blue] = color.map(mean);
+            *pixel = PremultipliedColorU8::from_rgba(red, green, blue, alpha).unwrap_or(*pixel);
+        }
+        Some(out)
+    }
+
+    #[test]
+    fn halves_have_the_mean_of_four_pixels() {
+        for (width, height) in [(2, 2), (3, 5), (64, 7), (201, 90)] {
+            let mut picture = Pixmap::new(width, height).unwrap();
+            for (index, pixel) in picture.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let noise = (index as u32).wrapping_mul(2_654_435_761);
+                let alpha = (noise >> 24) as u8;
+                *pixel = [noise as u8, (noise >> 8) as u8, (noise >> 16) as u8, 255].map(|c| c.min(alpha));
+            }
+            assert_eq!(half(&picture).unwrap().data(), slow_half(&picture).unwrap().data());
+        }
+        let picture = Pixmap::new(3000, 2000).unwrap();
+        let time = |half: fn(&Pixmap) -> Option<Pixmap>| {
+            let start = std::time::Instant::now();
+            assert!(half(&picture).is_some());
+            start.elapsed()
+        };
+        println!("{:?} instead of {:?}", time(half), time(slow_half));
+    }
     use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+
+    #[test]
+    fn large_pictures_come_with_their_halves() {
+        for (side, is_ready) in [(1000, false), (1100, true)] {
+            let bitmap = Bitmap::decode(&Pixmap::new(side, side).unwrap().encode_png().unwrap()).unwrap();
+            assert_eq!(bitmap.halves.get().is_some(), is_ready);
+        }
+    }
 
     #[test]
     fn photos_are_turned_the_way_the_camera_says() {

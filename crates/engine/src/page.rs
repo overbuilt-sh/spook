@@ -21,6 +21,7 @@ mod accessible;
 
 use crate::ahead::Ahead;
 use crate::bars::{self, Bar};
+use crate::deck::Part;
 use crate::loader::{self, Content, Found, Loaded};
 use crate::network::{Network, Session, Signal};
 use crate::playing::Player;
@@ -31,10 +32,12 @@ use crate::site_data::SiteData;
 use crate::timing::{Stage, measure};
 use crate::view::{FirstLook, Frame, Message, Setup, View, background};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
+use spook_bindings::media_controls::Act;
 use spook_bindings::user_activation;
 use spook_bindings::{
-    Behavior, Clip, Connect, Embedder, Home, Input, Navigation as Wanted, Origin, Region, Rest, SessionAreas,
-    State, World, open, shown, speculation, traversed,
+    Behavior, Clip, Coming, Connect, Embedder, Entry as Place, Home, Input, Kind, MAX_STEPS,
+    Navigation as Wanted, Origin, Past, Region, Rest, SessionAreas, State, World, may_traverse, next_serial,
+    open, shown, speculation, traversed,
 };
 use spook_css::{MouseCursor, Needs, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
@@ -90,10 +93,12 @@ pub struct Page {
     /// How the scrollbars looked then.
     drawn_bars: Looks,
     shows_bars: bool,
+    has_caret: bool,
     keys_glide: bool,
     is_awaited: Arc<AtomicBool>,
     /// The scrollbar that the mouse holds, and where.
     dragged: Option<Dragged>,
+    held: Option<Held>,
     gesture: Option<Gesture<Target>>,
     /// Where the mouse was last pressed, for keys that scroll.
     pressed_at: Option<(Rc<View>, Option<NodeId>)>,
@@ -105,7 +110,6 @@ pub struct Page {
     history: Vec<Entry>,
     /// Documents that history entries refer to.
     kept: kept::Place,
-    next_id: u64,
     current: usize,
     loading: Option<Navigation>,
     borders: Borders,
@@ -148,9 +152,21 @@ struct Dragged {
     grab: f32,
 }
 
+/// The part of the controls of a film or sound that the mouse is pressed on.
+struct Held {
+    view: Rc<View>,
+    node: NodeId,
+    part: Part,
+    /// Where the content of the element is on the page.
+    corner: [f32; 2],
+}
+
 /// A document and what runs in it.
 struct Shown {
+    /// Different for all documents of all pages.
     id: u64,
+    /// The history when it was new, until its scripts start.
+    coming: Coming,
     view: Rc<View>,
     url: Option<Url>,
     /// Pages without scripts only get this once the user does something.
@@ -189,13 +205,14 @@ enum Goal {
     Position([f32; 2]),
 }
 
+/// A step in the history: the page came to another entry, or something in it did.
+#[derive(Clone)]
 struct Entry {
-    url: Url,
-    /// The [`Shown::id`] it was last shown with. Entries that only differ in
-    /// their fragment or state share one.
-    document: u64,
+    /// Where the page is then. Its document is the [`Shown::id`] it was last shown
+    /// with. Entries that only differ in their fragment or state share one.
+    place: Place,
+    step: u64,
     scroll: [f32; 2],
-    state: Option<State>,
     /// Of the document, once that is gone.
     remains: Rc<RefCell<Remains>>,
 }
@@ -207,10 +224,9 @@ struct Navigation {
     result: Receiver<Found>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum NavigationKind {
-    New,
-    Replace,
+    New(Option<State>),
+    Replace(Option<State>),
     /// To an existing history entry.
     Traverse(usize),
 }
@@ -220,7 +236,9 @@ const MAX_HEAP: usize = 1 << 30;
 
 /// What the scripts of a page may use.
 fn limits() -> Limits {
-    Limits { heap_bytes: MAX_HEAP, ..Limits::default() }
+    let usual = Limits::default();
+    let native_stack_bytes = crate::thread::space_for_scripts().unwrap_or(usual.native_stack_bytes);
+    Limits { heap_bytes: MAX_HEAP, native_stack_bytes, ..usual }
 }
 
 impl Page {
@@ -301,21 +319,22 @@ impl Page {
             wants_icons: false,
             wants_files: None,
             wants_choice: None,
-            shown: Shown::new(0, view, None),
+            shown: Shown::new(next_serial(), view, None, Coming::default()),
             previous: None,
             drawn: None,
             drawn_bars: Looks::new(),
             shows_bars: false,
+            has_caret: false,
             keys_glide: false,
             is_awaited: Arc::default(),
             dragged: None,
+            held: None,
             gesture: None,
             pressed_at: None,
             is_selecting: false,
             selecting: None,
             history: Vec::new(),
             kept: shelf.place(),
-            next_id: 1,
             current: 0,
             loading: None,
             borders: Borders::default(),
@@ -366,6 +385,7 @@ impl Page {
         self.set_scale(other.scale);
         self.set_prefers_dark(other.viewport.dark);
         self.set_shows_scrollbars(other.shows_bars);
+        self.set_has_caret(other.has_caret);
         self.set_needs(other.viewport.needs);
         self.keys_glide = other.keys_glide;
         self.borders = other.borders;
@@ -445,6 +465,16 @@ impl Page {
         self.set_viewport(Viewport { needs, ..self.viewport });
     }
 
+    /// Has the arrow keys move a caret through all text, and not scroll.
+    pub fn set_has_caret(&mut self, has_caret: bool) {
+        self.has_caret = has_caret;
+        let mut views = vec![self.shown.view.clone()];
+        while let Some(view) = views.pop() {
+            view.has_caret.set(has_caret);
+            views.extend(view.children());
+        }
+    }
+
     /// Shows scrollbars while something scrolls. Without this there are none.
     pub fn set_shows_scrollbars(&mut self, shows: bool) {
         self.shows_bars = shows;
@@ -464,7 +494,8 @@ impl Page {
         self.loading = None;
         let mut network = Network::new(&self.session);
         network.screen = Some(self.screen());
-        self.show(loader::parse(html.to_owned(), base, Encoding::Utf8, network), None);
+        let id = next_serial();
+        self.show(loader::parse(html.to_owned(), base, Encoding::Utf8, network), id, Coming::default());
         self.previous = None;
     }
 
@@ -473,8 +504,8 @@ impl Page {
     pub fn navigate(&mut self, url: Url) {
         // The same address again takes the place of what is there, so that the way
         // back does not lead to the same page: https://html.spec.whatwg.org/#navigate
-        let is_same = self.history.get(self.current).is_some_and(|entry| entry.url == url);
-        let kind = if is_same { NavigationKind::Replace } else { NavigationKind::New };
+        let is_same = self.history.get(self.current).is_some_and(|entry| entry.place.url == url);
+        let kind = if is_same { NavigationKind::Replace(None) } else { NavigationKind::New(None) };
         self.start(navigation_to(url), kind);
     }
 
@@ -483,7 +514,7 @@ impl Page {
             let request = Request {
                 cache: CacheMode::NoCache,
                 revisit: Revisit::Reload,
-                ..navigation_to(entry.url.clone())
+                ..navigation_to(entry.place.url.clone())
             };
             self.start(request, NavigationKind::Traverse(self.current));
         }
@@ -525,8 +556,14 @@ impl Page {
     }
 
     fn traverse(&mut self, index: usize) {
-        let Entry { url, document, scroll, state, .. } = &self.history[index];
-        let (url, document, scroll, state) = (url.clone(), *document, *scroll, state.clone());
+        let Entry { place, scroll, .. } = self.history[index].clone();
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts
+            && !may_traverse(vm, world, &place)
+        {
+            return;
+        }
+        let (url, document) = (place.url, place.document);
+        let is_same = self.history.get(self.current).is_some_and(|now| now.place.id == place.id);
         let is_kept = self.kept.has(document);
         if document != self.shown.id && !is_kept {
             // This should look as it did, and not as it does now.
@@ -540,6 +577,7 @@ impl Page {
         self.loading = None;
         self.save_scroll();
         self.current = index;
+        let past = self.past(None);
         if let Some(shown) = self.kept.take(document) {
             self.tabs.enter(&shown.view.policies(), shown.url.as_ref());
             self.replace(shown);
@@ -555,21 +593,23 @@ impl Page {
                 world.post.set_asleep(false);
                 measure(Stage::Script, || shown(vm, world, true));
             }
-            measure(Stage::Script, || traversed(vm, world, url, state));
+            measure(Stage::Script, || traversed(vm, world, past));
         }
-        self.shown.view.set_scroll(scroll);
+        if !is_same {
+            self.shown.view.set_scroll(scroll);
+        }
         self.signal.wake();
     }
 
     fn start(&mut self, mut request: Request, kind: NavigationKind) {
-        let way = self.borders.at(&request, kind);
+        let way = self.borders.at(&request, &kind);
         if way == Way::Closed || !self.may_leave() {
             return;
         }
         if way == Way::Out {
             // Nobody waits for where it went before.
             self.loading = None;
-            self.departure = Some(Departure { request: Box::new(request), kind });
+            self.departure = Some(Departure::new(request, kind));
             return self.signal.wake();
         }
         request.files = self.files_of_navigations();
@@ -640,6 +680,7 @@ impl Page {
         self.turn();
         self.follow();
         self.settle();
+        self.show_controls();
         self.go_on_printing();
         self.needs_drawing()
     }
@@ -654,6 +695,15 @@ impl Page {
         self.previous.is_none()
             && (self.drawn != Some(self.shown.stamp())
                 || (self.shows_bars && self.drawn_bars != bars::looks(&self.shown.view, Instant::now())))
+    }
+
+    /// Brings the controls of films and sounds up to date.
+    fn show_controls(&mut self) {
+        const NEXT: Duration = Duration::from_millis(250);
+        let Some(Scripts { world, .. }) = &self.shown.scripts else { return };
+        if spook_bindings::media_controls::show(world) && !self.shown.view.is_hidden() {
+            self.shown.view.wake_at(Instant::now() + NEXT);
+        }
     }
 
     /// Runs what scripts have to do now.
@@ -749,27 +799,68 @@ impl Page {
     fn follow(&mut self) {
         for wanted in self.shown.view.navigations() {
             match wanted {
-                Wanted::To { request, replace } => {
+                Wanted::To { request, replace, own } => {
                     // Pages may not make up others that look as if they had an address.
                     if matches!(request.url.scheme(), "http" | "https" | "file" | "about") {
-                        let kind = if replace { NavigationKind::Replace } else { NavigationKind::New };
+                        let kind = match replace {
+                            true => NavigationKind::Replace(own),
+                            false => NavigationKind::New(own),
+                        };
                         self.start(request, kind);
                     }
                 }
-                Wanted::Reload => self.reload(),
+                Wanted::Reload { own } => {
+                    if own.is_some() {
+                        self.note(own);
+                    }
+                    self.reload();
+                }
+                Wanted::Note { own } => self.note(Some(own)),
+                Wanted::RestoreScroll => {
+                    if let Some(entry) = self.history.get(self.current) {
+                        self.shown.view.set_scroll(entry.scroll);
+                    }
+                }
+                Wanted::TraverseTo(key) => {
+                    let places = 0..self.history.len();
+                    let has_key = |place: &usize| self.history[*place].place.key == key;
+                    let nearest = places.filter(has_key).min_by_key(|place| place.abs_diff(self.current));
+                    if let Some(nearest) = nearest {
+                        self.traverse(nearest);
+                    }
+                }
+                Wanted::TraverseToStep { step, before } => {
+                    let place = if before {
+                        self.history.iter().rposition(|entry| entry.step < step)
+                    } else {
+                        self.history.iter().position(|entry| entry.step >= step)
+                    };
+                    if let Some(place) = place {
+                        self.traverse(place);
+                    }
+                }
+                Wanted::Inside { step } => {
+                    self.save_scroll();
+                    if let Some(entry) = self.history.get(self.current).cloned() {
+                        self.push_history(Entry { step, ..entry });
+                        self.update_history();
+                    }
+                }
                 Wanted::Traverse(by) => {
                     let target = isize::try_from(by).ok().and_then(|by| self.current.checked_add_signed(by));
                     if let Some(target) = target.filter(|target| *target < self.history.len()) {
                         self.traverse(target);
                     }
                 }
-                Wanted::SameDocument { url, replace, state } => {
-                    let fragment = state.is_none().then(|| url.fragment().unwrap_or("").to_owned());
+                Wanted::SameDocument { entry: place, replace, scrolls } => {
+                    let fragment = scrolls.then(|| place.url.fragment().unwrap_or("").to_owned());
                     self.save_scroll();
-                    if replace && let Some(entry) = self.history.get_mut(self.current) {
-                        (entry.url, entry.state) = (url, state);
+                    if replace && !self.history.is_empty() {
+                        self.change_place(&place);
                     } else {
-                        self.push_history(url, state);
+                        let step = place.step;
+                        let remains = self.shown.remains.clone();
+                        self.push_history(Entry { place, step, scroll: [0.0; 2], remains });
                     }
                     self.update_history();
                     self.shown.goal = fragment.map(Goal::Fragment);
@@ -879,52 +970,106 @@ impl Page {
         }
         let Some(url) = loaded.url.clone() else { return };
         self.save_scroll();
-        let traversed = match navigation.kind {
-            NavigationKind::Traverse(index) => Some(index).filter(|index| *index < self.history.len()),
-            _ => None,
+        let from = self.history.get(self.current).map(|entry| entry.place.clone());
+        let id = next_serial();
+        let new = |own: Option<State>, step: u64| {
+            let referrer_policy = loaded.network.policies.referrer();
+            let place = Place { own, step, referrer_policy, ..Place::new(url.clone(), id) };
+            Entry { place, step, scroll: [0.0; 2], remains: Rc::default() }
         };
-        let state = traversed.and_then(|index| self.history[index].state.clone());
-        self.show(loaded, state);
-        match (navigation.kind, traversed) {
-            (_, Some(index)) => {
+        let step = self.history.get(self.current).map_or(0, |entry| entry.step);
+        let mut scroll = None;
+        let mut remains: Rc<RefCell<Remains>> = Rc::default();
+        let kind = match navigation.kind {
+            NavigationKind::Traverse(index) if index < self.history.len() => {
                 // Entries for other parts of this document now mean the new one.
-                let old = self.history[index].document;
-                // What the user left there is for this one now.
-                self.shown.remains = self.history[index].remains.clone();
-                for entry in self.history.iter_mut().filter(|e| e.document == old) {
-                    entry.document = self.shown.id;
+                let old = self.history[index].place.document;
+                for entry in self.history.iter_mut().filter(|e| e.place.document == old) {
+                    entry.place.document = id;
                 }
                 self.kept.retain(|document| document != old);
-                self.current = index;
-                self.shown.goal = Some(Goal::Position(self.history[index].scroll));
+                let is_again = std::mem::replace(&mut self.current, index) == index;
+                scroll = Some(self.history[index].scroll);
+                // What the user left there is for the new one now.
+                remains = self.history[index].remains.clone();
+                if is_again { Kind::Reload } else { Kind::Traverse(self.history[index].place.id.clone()) }
             }
-            (NavigationKind::Replace, _) if !self.history.is_empty() => {
-                let document = self.shown.id;
-                self.history[self.current] = Entry {
-                    url,
-                    document,
-                    scroll: [0.0; 2],
-                    state: None,
-                    remains: self.shown.remains.clone(),
-                };
-                self.forget_unused();
+            NavigationKind::Replace(own) if !self.history.is_empty() => {
+                let new = new(own, step);
+                // It has the same place in the history, but nothing else of the old one.
+                let place = Place { key: self.history[self.current].place.key.clone(), ..new.place };
+                self.change_place(&place);
+                for entry in self.history.iter_mut().filter(|entry| entry.place.document == id) {
+                    entry.remains = remains.clone();
+                }
+                Kind::Replace
             }
-            _ => self.push_history(url, None),
+            NavigationKind::New(own) | NavigationKind::Replace(own) => {
+                self.push_history(Entry { remains: remains.clone(), ..new(own, step + 1) });
+                Kind::New
+            }
+            NavigationKind::Traverse(_) => {
+                self.push_history(Entry { remains: remains.clone(), ..new(None, step + 1) });
+                Kind::New
+            }
+        };
+        let coming = Coming { kind, own: None, past: Some(self.past(from)) };
+        self.show(loaded, id, coming);
+        self.shown.remains = remains;
+        self.forget_unused();
+        if let Some(scroll) = scroll {
+            self.shown.goal = Some(Goal::Position(scroll));
         }
         self.update_history();
     }
 
-    fn push_history(&mut self, url: Url, state: Option<State>) {
+    fn push_history(&mut self, entry: Entry) {
         self.history.truncate(self.current + 1);
-        let (document, remains) = (self.shown.id, self.shown.remains.clone());
-        self.history.push(Entry { url, document, scroll: [0.0; 2], state, remains });
+        self.history.push(entry);
+        let over = self.history.len().saturating_sub(MAX_STEPS);
+        if over != 0 {
+            self.history.drain(..over);
+            // Where a page that is loading belongs moves too, or is gone.
+            if let Some(Navigation { kind: NavigationKind::Traverse(index), .. }) = &mut self.loading {
+                match index.checked_sub(over) {
+                    Some(place) => *index = place,
+                    None => self.loading = None,
+                }
+            }
+        }
         self.current = self.history.len() - 1;
         self.forget_unused();
     }
 
+    /// Puts something else where the page is now, for all steps at which it is
+    /// there.
+    fn change_place(&mut self, new: &Place) {
+        let id = self.history[self.current].place.id.clone();
+        for entry in self.history.iter_mut().filter(|entry| entry.place.id == id) {
+            entry.place = Place { step: entry.place.step, ..new.clone() };
+        }
+    }
+
+    /// Notes what a script stored with the current entry.
+    fn note(&mut self, own: Option<State>) {
+        if let Some(entry) = self.history.get(self.current) {
+            let place = Place { own, ..entry.place.clone() };
+            self.change_place(&place);
+        }
+    }
+
+    /// What the page may know of the history.
+    fn past(&self, from: Option<Place>) -> Past {
+        let mut entries: Vec<Place> = self.history.iter().map(|entry| entry.place.clone()).collect();
+        entries.dedup_by(|next, entry| next.id == entry.id);
+        let now = self.history.get(self.current);
+        let at = now.and_then(|now| entries.iter().position(|entry| entry.id == now.place.id));
+        Past { entries, at: at.unwrap_or(0), step: now.map_or(0, |now| now.step), from }
+    }
+
     fn forget_unused(&mut self) {
         let history = &self.history;
-        self.kept.retain(|document| history.iter().any(|entry| entry.document == document));
+        self.kept.retain(|document| history.iter().any(|entry| entry.place.document == document));
     }
 
     fn update_history(&self) {
@@ -937,7 +1082,7 @@ impl Page {
         }
     }
 
-    fn show(&mut self, loaded: Loaded, state: Option<State>) {
+    fn show(&mut self, loaded: Loaded, id: u64, coming: Coming) {
         let Loaded {
             url,
             content,
@@ -966,12 +1111,10 @@ impl Page {
             scale: self.scale,
             encoding,
         };
-        let id = self.next_id;
-        self.next_id += 1;
         let goal = url.as_ref().and_then(Url::fragment).map(|name| Goal::Fragment(name.to_owned()));
         let mut shown = match content {
             Content::Static(document, sheets) => {
-                Shown::new(id, View::new(setup, *document, sheets, url, network), goal)
+                Shown::new(id, View::new(setup, *document, sheets, url, network), goal, coming)
             }
             content @ (Content::Scripted(_) | Content::Arriving(_)) => {
                 let policies = network.policies.clone();
@@ -983,14 +1126,13 @@ impl Page {
                     encoding,
                     last_modified,
                     refresh,
-                    state,
                     load: navigated.map(Box::new),
                     ..origin(url.as_ref(), policies)
                 };
                 let view = View::new(setup, Document::new(), Vec::new(), url, network);
                 view.is_parsing.set(true);
                 view.opens_windows.set(self.opens_windows);
-                let mut shown = Shown::new(id, view, goal);
+                let mut shown = Shown::new(id, view, goal, coming);
                 let input = match content {
                     Content::Arriving(feed) => Input::Arriving(feed),
                     Content::Scripted(markup) => Input::Whole(markup),
@@ -1011,6 +1153,7 @@ impl Page {
             self.previous = None;
         }
         shown.view.shows_bars.set(self.shows_bars);
+        shown.view.has_caret.set(self.has_caret);
         self.replace(shown);
         self.note_challenge(realm);
         self.signal.wake();
@@ -1019,6 +1162,7 @@ impl Page {
     /// Shows a document, keeping the previous one if history may return to it.
     fn replace(&mut self, new: Shown) {
         (self.dragged, self.gesture, self.pressed_at) = (None, None, None);
+        self.held = None;
         let mut old = std::mem::replace(&mut self.shown, new);
         self.tabs.set_post(self.shown.scripts.as_ref().map(|scripts| scripts.world.post.clone()));
         if let Some(Scripts { vm, world }) = &mut old.scripts {
@@ -1026,7 +1170,7 @@ impl Page {
             world.post.set_asleep(true);
             old.view.navigations();
         }
-        if self.history.iter().any(|entry| entry.document == old.id)
+        if self.history.iter().any(|entry| entry.place.document == old.id)
             && let Some(due) = self.kept.put(old)
         {
             self.signal.wake_at(due);
@@ -1190,7 +1334,7 @@ impl Page {
     }
 
     pub fn mouse_moved(&mut self, x: f32, y: f32, modifiers: Modifiers) {
-        if self.bar_moved([x, y]) {
+        if self.bar_moved([x, y]) || self.deck_moved([x, y]) {
             return;
         }
         let hovered = |page: &Self| page.shown.view.document.borrow().interaction().hovered;
@@ -1300,7 +1444,7 @@ impl Page {
     /// `button` is 0 for the main button, 1 for the middle one and 2 for the
     /// other.
     pub fn mouse_pressed(&mut self, x: f32, y: f32, button: u8, modifiers: Modifiers) {
-        if button == 0 && self.bar_pressed([x, y]) {
+        if button == 0 && (self.bar_pressed([x, y]) || self.deck_pressed([x, y])) {
             return;
         }
         let (inside, left, top) = self.shown.view.view_at(x, y);
@@ -1319,7 +1463,7 @@ impl Page {
     /// Returns whether the host should show a menu for what is there, as the
     /// page has none of its own.
     pub fn mouse_released(&mut self, x: f32, y: f32, button: u8, modifiers: Modifiers) -> bool {
-        if button == 0 && self.dragged.take().is_some() {
+        if button == 0 && (self.dragged.take().is_some() || self.held.take().is_some()) {
             return false;
         }
         (self.is_selecting, self.selecting) = (false, None);
@@ -1328,6 +1472,46 @@ impl Page {
             measure(Stage::Script, || input::mouse_released(vm, world, mouse(x, y, button, modifiers)));
         self.after_scripts();
         shows_menu
+    }
+
+    /// Returns whether the controls of a film or sound take the mouse.
+    fn deck_moved(&mut self, [x, y]: [f32; 2]) -> bool {
+        if let Some(Held { view, node, part, corner }) = &self.held {
+            let (node, act) = (*node, view.deck_act(*node, *part, [x - corner[0], y - corner[1]]));
+            if let Some(act) = act.filter(|act| matches!(act, Act::Seek(_) | Act::Volume(_))) {
+                self.use_controls(node, act);
+            }
+            return true;
+        }
+        let (inside, left, top) = self.shown.view.view_at(x, y);
+        if let Some((node, ..)) = inside.deck_at(left, top) {
+            inside.use_deck(node);
+            self.signal.wake();
+        }
+        false
+    }
+
+    /// The page does not hear of it, as it knows nothing about the controls:
+    /// <https://html.spec.whatwg.org/multipage/media.html#user-interface>
+    fn deck_pressed(&mut self, [x, y]: [f32; 2]) -> bool {
+        let (inside, left, top) = self.shown.view.view_at(x, y);
+        let Some((node, Some(part), point)) = inside.deck_at(left, top) else { return false };
+        inside.use_deck(node);
+        let act = inside.deck_act(node, part, point);
+        self.held = Some(Held { view: inside, node, part, corner: [x - point[0], y - point[1]] });
+        if let Some(act) = act {
+            self.use_controls(node, act);
+        }
+        if part == Part::Fullscreen {
+            self.toggle_fullscreen(node);
+        }
+        true
+    }
+
+    fn use_controls(&mut self, node: NodeId, act: Act) {
+        let Scripts { vm, world } = self.shown.scripts();
+        measure(Stage::Script, || spook_bindings::media_controls::act(vm, world, node, act));
+        self.after_scripts();
     }
 
     fn bars(&self) -> Vec<Bar> {
@@ -1483,6 +1667,17 @@ impl Page {
         document.fullscreen_element(document.root())
     }
 
+    pub fn wants_gamepads(&self) -> bool {
+        self.shown.scripts.as_ref().is_some_and(|s| s.world.window(&s.vm).user.wants_gamepads.get())
+    }
+
+    pub fn gamepad(&mut self, index: usize, sample: Option<crate::Gamepad>) {
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
+            spook_bindings::gamepad::update(vm, world, index, sample);
+            self.after_scripts();
+        }
+    }
+
     pub fn wants_pointer_lock(&self) -> bool {
         self.shown.scripts.as_ref().is_some_and(|s| spook_bindings::pointer_lock::requested(&s.world))
     }
@@ -1535,7 +1730,8 @@ impl Page {
                     key,
                 )
         };
-        let needs_scripts = selects_all || (key.key == "Tab" && !is_command) || has_access_key();
+        let needs_scripts =
+            selects_all || (key.key == "Tab" && !is_command) || has_access_key() || self.has_caret;
         if self.shown.scripts.is_none() && !needs_scripts {
             return true;
         }
@@ -1624,6 +1820,11 @@ impl Page {
         measure(Stage::Draw, || rasterizer.draw(&scene, pixels, width, height, scale))
     }
 
+    #[cfg(test)]
+    pub(crate) fn frame(&self) -> Rc<Frame> {
+        self.shown.view.frame()
+    }
+
     /// Gives back the memory of where everything is on the page, while nobody
     /// sees it. Drawing the page or asking for places in it brings all of that
     /// back, which takes as long as laying it out for the first time. Without
@@ -1653,10 +1854,17 @@ impl Page {
         }
         let list = if view.has_embedded() { view.drawing() } else { frame.painting.list.clone() };
         let mut scene = Scene::new(list, frame.painting.background, view.page_scroll());
+        view.draw_transition(&mut scene.over);
         if self.shows_bars {
             let now = Instant::now();
             self.drawn_bars = bars::looks(view, now);
-            scene.over = bars::drawing(&self.bars(), now);
+            let bars = bars::drawing(&self.bars(), now);
+            if scene.over.items.is_empty() {
+                scene.over = bars;
+            } else {
+                scene.over.items.extend(bars.items);
+                scene.over.finish();
+            }
         }
         scene
     }
@@ -1725,6 +1933,33 @@ impl Page {
     }
 }
 
+#[test]
+fn view_transition_uses_css_animations() {
+    let mut page = Page::new(24.0, 24.0);
+    page.load_html(
+        "<style>html { background:red } ::view-transition-group(root) {
+         animation-duration: 1s; animation-timing-function: linear }</style>",
+        None,
+    );
+    let view = page.shown.view.clone();
+    assert!(view.capture_transition());
+    page.evaluate("document.documentElement.style.background = 'blue'").unwrap();
+    assert!(view.activate_transition());
+    let now = view.motion.animations.borrow().now();
+    view.motion.advance(now);
+    assert!(view.transition_running());
+    view.motion.advance(now + 500.0);
+    let mut pixels = [0; 24 * 24 * 4];
+    assert!(page.render(&mut pixels, 24, 24, 1.0));
+    assert!(pixels[0].abs_diff(128) <= 1, "{:?}", &pixels[..4]);
+    assert!(pixels[2].abs_diff(128) <= 1);
+    view.motion.advance(now + 1001.0);
+    assert!(!view.transition_running());
+    view.end_transition();
+    assert!(page.render(&mut pixels, 24, 24, 1.0));
+    assert_eq!(&pixels[..4], &[0, 0, 255, 255]);
+}
+
 impl Shown {
     /// What scripts wait for, here and in workers.
     fn rest(&self) -> Rest {
@@ -1736,9 +1971,10 @@ impl Shown {
         world.rest().min(timer).min(frame)
     }
 
-    fn new(id: u64, view: View, goal: Option<Goal>) -> Self {
+    fn new(id: u64, view: View, goal: Option<Goal>, coming: Coming) -> Self {
         let mut shown = Self {
             id,
+            coming,
             url: None,
             view: Rc::new(view),
             scripts: None,
@@ -1765,6 +2001,7 @@ impl Shown {
     fn start_scripts(&mut self, origin: Origin, input: Input) -> &mut Scripts {
         let document = self.view.document.clone();
         let (mut vm, world) = World::new(document, self.view.clone(), limits());
+        let origin = Origin { serial: self.id, coming: std::mem::take(&mut self.coming), ..origin };
         open(&mut vm, &world, origin, input);
         self.view.share_post(&world.post);
         self.scripts.insert(Scripts { vm, world })
@@ -1810,7 +2047,8 @@ fn origin(url: Option<&Url>, policies: Arc<Policies>) -> Origin {
         encoding: Encoding::Utf8,
         last_modified: None,
         refresh: None,
-        state: None,
+        serial: 0,
+        coming: Coming::default(),
         policies,
         client: None,
         load: None,

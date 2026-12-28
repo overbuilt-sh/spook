@@ -24,9 +24,6 @@ use std::time::{Duration, Instant};
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-/// Pages with deep trees need more than the main thread has.
-const STACK: usize = 256 << 20;
-
 const STEPS: [&str; 14] = [
     "click", "double", "menu", "move", "drag", "wheel", "type", "key", "scroll", "run", "wait", "scheme",
     "picture", "print",
@@ -36,7 +33,7 @@ const DRAG: (u8, Duration) = (12, Duration::from_millis(16));
 
 fn main() -> Result<(), Box<dyn Error>> {
     let work = || run().map_err(|error| error.to_string());
-    let thread = std::thread::Builder::new().name("page".into()).stack_size(STACK).spawn(work)?;
+    let thread = spook_engine::spawn_for_pages("page", work)?;
     match thread.join() {
         Ok(result) => Ok(result?),
         // The thread told about it already.

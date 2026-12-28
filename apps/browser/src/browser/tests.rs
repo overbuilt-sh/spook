@@ -7,7 +7,7 @@ use crate::settings::Appearance;
 use crate::spaces::Color;
 use crate::tabs::Saved;
 use crate::ui::menu::Item;
-use spook_engine::{FailureKind, Place, SiteData, parse_address};
+use spook_engine::{Distrust, Failure, FailureKind, Place, SiteData, parse_address};
 use std::io::Read as _;
 use std::sync::Arc;
 
@@ -271,12 +271,213 @@ fn tabs_can_be_dragged() {
     // A little is not meant.
     browser.mouse_moved(x + 22.0, y, none);
     assert_eq!(browser.dragged(), None);
-    browser.mouse_moved(x + 2000.0, y, none);
+    browser.mouse_moved(890.0, y, none);
     draw(&mut browser);
     browser.mouse_released(0, none);
     let order: Vec<_> = browser.tabs.iter().map(|tab| tab.id).collect();
     assert_eq!(order, [ids[1], ids[2], ids[0]]);
     assert_eq!(browser.tabs.active().id, ids[0]);
+}
+
+#[test]
+fn tabs_can_be_at_the_side() {
+    let mut browser = browser();
+    let none = Modifiers::default();
+    let first = browser.tabs.active().id;
+    let wide = browser.area().width;
+    browser.run(Command::Column(Some(true)));
+    let [left, top, width, _] = browser.page_rect();
+    assert!(left > 170.0 && top < 60.0 && width < wide);
+    click(&mut browser, "new-tab");
+    let second = browser.tabs.active().id;
+    browser.new_tab();
+    let third = browser.tabs.active().id;
+    let order = |browser: &Browser| browser.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>();
+
+    // They are dragged up and down.
+    let (x, y) = find(&mut browser, &format!("tab-{first}"));
+    browser.mouse_moved(x + 9.0, y + 9.0, none);
+    browser.mouse_pressed(0, none);
+    assert_eq!(browser.tabs.active().id, first);
+    browser.mouse_moved(x + 80.0, y + 9.0, none);
+    assert_eq!(browser.dragged(), None);
+    browser.mouse_moved(x + 9.0, y + 50.0, none);
+    draw(&mut browser);
+    assert_eq!(order(&browser), [second, first, third]);
+    browser.mouse_released(0, none);
+    click(&mut browser, &format!("close-{first}"));
+    assert_eq!(order(&browser), [second, third]);
+
+    // The edge is dragged as well, until only icons are left.
+    browser.effects.clear();
+    let edge = browser.pane()[0] - 3.0;
+    browser.mouse_moved(edge, 300.0, none);
+    assert_eq!(browser.cursor(), MouseCursor::ColumnResize);
+    browser.mouse_pressed(0, none);
+    browser.mouse_moved(edge + 40.0, 300.0, none);
+    assert_eq!(browser.page_rect()[0], left + 40.0);
+    assert!(browser.effects.is_empty());
+    browser.mouse_moved(60.0, 300.0, none);
+    browser.mouse_released(0, none);
+    assert!(matches!(browser.effects[..], [Effect::SettingsChanged]));
+    browser.effects.clear();
+    assert!(browser.page_rect()[0] < 100.0);
+    let (x, y) = find(&mut browser, &format!("tab-{second}"));
+    browser.mouse_moved(x + 9.0, y + 9.0, none);
+    draw(&mut browser);
+    assert!(browser.overlays.iter().any(|(kind, _)| *kind == Overlay::Name));
+    click(&mut browser, "column");
+    assert_eq!(browser.page_rect()[0], left + 40.0);
+
+    // New ones show, even if the mouse is there.
+    for _ in 0..30 {
+        click(&mut browser, "new-tab");
+    }
+    draw(&mut browser);
+    let places = browser.places();
+    assert_eq!(browser.scroll, places.width - places.room);
+    (0..30).for_each(|_| browser.run(Command::CloseTab(None)));
+    draw(&mut browser);
+
+    // The caret goes where the mouse is in the address.
+    browser.edit_address();
+    browser.replace_typed("example.org");
+    browser.typing.as_mut().unwrap().suggestions.clear();
+    let [start, _, _, _] = browser.caret_area().unwrap();
+    let word = browser.shared.text_width("example.org");
+    let half = browser.shared.text_width("example");
+    let [left, top, ..] = browser.pane();
+    browser.mouse_moved(start - word + half, top + 20.0, none);
+    assert!(start - word > left);
+    browser.mouse_pressed(0, none);
+    browser.mouse_released(0, none);
+    assert_eq!(browser.typing.as_ref().unwrap().edit.caret(), "example".len());
+    browser.run(Command::Done);
+
+    // What has no control moves the window.
+    browser.effects.clear();
+    browser.mouse_moved(100.0, 500.0, none);
+    browser.mouse_pressed(0, none);
+    assert!(matches!(browser.effects[..], [Effect::Drag]));
+    browser.mouse_released(0, none);
+    click(&mut browser, "spaces");
+    assert!(matches!(browser.effects[..], [Effect::Drag, Effect::SpacesMenu]));
+    browser.run(Command::Column(None));
+    assert_eq!(browser.area().width, wide);
+}
+
+/// `SPOOK_PICTURES=directory cargo test -p spook-browser -- --ignored picture_columns`
+#[test]
+#[ignore = "writes files for people to look at"]
+fn picture_columns() {
+    let directory = std::path::PathBuf::from(std::env::var("SPOOK_PICTURES").unwrap());
+    let save = |browser: &mut Browser, name: &str| {
+        save(&directory, browser, name, &[(1100.0, 720.0, 2.0)]);
+    };
+    let mut browser = browser();
+    let none = Modifiers::default();
+    browser.shared.settings.borrow_mut().has_column = true;
+    let welcome = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/pages/welcome.html");
+    go(&mut browser, welcome, "Hello from Spook");
+    let first = browser.tabs.active().id;
+    browser.run(Command::PinTab(first, true));
+    let mut second = first;
+    for name in ["Weather in Beirut and what comes after it", "Recipes", "Trains"] {
+        browser.new_tab();
+        let file = format!("column-{}.html", name.len());
+        go(&mut browser, &page(&file, &format!("<title>{name}</title><h1>{name}</h1>")), name);
+        second = browser.tabs.active().id;
+    }
+    browser.new_tab();
+    browser.select(first);
+    save(&mut browser, "column");
+    new_space(&mut browser, "Work");
+    for _ in 0..24 {
+        browser.new_tab();
+    }
+    save(&mut browser, "column-many");
+    browser.switch_to(FIRST);
+    let (x, y) = find(&mut browser, &format!("tab-{second}"));
+    browser.mouse_moved(x + 9.0, y + 9.0, none);
+    save(&mut browser, "column-hover");
+    browser.run(Command::ToggleIcons);
+    let (x, y) = find(&mut browser, &format!("tab-{second}"));
+    browser.mouse_moved(x + 9.0, y + 9.0, none);
+    save(&mut browser, "column-icons");
+    browser.run(Command::Screen(Screen::Settings));
+    browser.run(Command::ToggleIcons);
+    save(&mut browser, "column-settings");
+}
+
+#[test]
+fn tabs_go_from_window_to_window() {
+    let shared = shared();
+    let (mut one, mut other) = (browser_with(shared.clone()), browser_with(shared.clone()));
+    go(&mut one, &page("moves.html", "<title>Moves</title><input>"), "Moves");
+    let id = one.tabs.active().id;
+    let none = Modifiers::default();
+    let place = find(&mut one, &format!("tab-{id}"));
+    let press = |browser: &mut Browser, (x, y): (f32, f32)| {
+        browser.mouse_moved(x + 20.0, y, none);
+        browser.mouse_pressed(0, none);
+        browser.effects.clear();
+    };
+    // The window goes along with its only tab.
+    press(&mut one, place);
+    one.mouse_moved(place.0 + 40.0, place.1, none);
+    assert!(matches!(one.effects[..], [Effect::PullTab(grip)] if grip.tab == id));
+    one.new_tab();
+    let left = one.tabs.active().id;
+    one.select(id);
+    let place = find(&mut one, &format!("tab-{id}"));
+    press(&mut one, place);
+    one.mouse_moved(place.0 + 20.0, 60.0, none);
+    assert!(one.effects.is_empty());
+    one.mouse_moved(place.0 + 20.0, 90.0, none);
+    let Some(Effect::PullTab(grip)) = one.effects.pop() else { panic!("it stays") };
+
+    let tab = one.take_tab(id).unwrap();
+    assert_eq!((one.tabs.len(), one.tabs.active().id), (1, left));
+    assert!(!one.space.closed.borrow().iter().any(|(tab, _)| tab.visits.iter().any(|v| v.title == "Moves")));
+    assert_eq!((other.place_at(500.0, 90.0), other.place_at(5.0, 20.0)), (None, None));
+    assert_eq!(other.place_at(400.0, 20.0), Some(1));
+    let empty = other.tabs.active().id;
+    other.put_tab(tab, 0);
+    // It is the same page, and still held.
+    assert_eq!((other.tabs.active().id, other.tabs.active().title()), (id, "Moves"));
+    other.hold(grip, 200.0, 20.0);
+    draw(&mut other);
+    other.mouse_moved(800.0, 20.0, none);
+    assert_eq!(other.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(), [empty, id]);
+    other.mouse_released(0, none);
+    assert_eq!(other.dragged(), None);
+    click_page(&mut other);
+    type_text(&mut other, "x");
+    until(&mut other, |browser| browser.frame.as_ref().is_some_and(|frame| frame.tab == id));
+
+    // A window always has a tab, and one for a tab has no other.
+    let tab = other.take_tab(id).unwrap();
+    other.take_tab(empty).unwrap();
+    assert_eq!(other.tabs.len(), 1);
+    other.have_only(tab);
+    assert_eq!((other.tabs.len(), other.tabs.active().id), (1, id));
+    // In a column, they leave it sideways.
+    shared.settings.borrow_mut().has_column = true;
+    let width = one.pane()[0];
+    assert_eq!((one.place_at(20.0, 300.0), one.place_at(width + 9.0, 100.0)), (Some(1), None));
+    assert_eq!((one.place_at(20.0, 88.0), one.place_at(20.0, 125.0)), (Some(0), Some(1)));
+    let place = find(&mut one, &format!("tab-{left}"));
+    one.new_tab();
+    press(&mut one, place);
+    one.mouse_moved(width + 10.0, place.1, none);
+    assert!(one.effects.is_empty());
+    one.mouse_moved(width + 40.0, place.1, none);
+    let Some(Effect::PullTab(grip)) = one.effects.pop() else { panic!("it stays") };
+    assert_eq!(one.point_of(grip), (place.0 + 20.0, place.1));
+    one.run(Command::CloseOtherTabs(left));
+    assert_eq!((one.tabs.len(), one.tabs.active().id), (1, left));
+    one.put_all(other.take_all());
+    assert_eq!((one.tabs.len(), one.tabs.active().id), (2, left));
 }
 
 #[test]
@@ -423,6 +624,7 @@ fn titles_cannot_add_controls() {
     let places = browser.places();
     let space = Look::new("Work", Color::Red);
     let look = strip::Look {
+        column: None,
         theme: Theme::Light,
         tabs: &browser.tabs,
         places: &places,
@@ -554,6 +756,51 @@ fn zoom_belongs_to_sites() {
     go(&mut browser, &page("narrow.html", title), "705");
     click(&mut browser, "zoom");
     assert!(browser.space.sites.borrow().zooms.is_empty());
+}
+
+/// The color in the middle of the page, as the window is drawn now.
+fn color(browser: &mut Browser) -> [u8; 3] {
+    let mut canvas = spook_compositor::Software::default();
+    canvas.start((900, 600));
+    browser.draw(&mut canvas, (900, 600));
+    let at = (400 * 900 + 450) * 4;
+    canvas.pixels()[at..at + 3].try_into().unwrap()
+}
+
+#[test]
+fn the_page_before_stays_until_the_next_one_comes() {
+    let mut browser = browser();
+    let colored = |name: &str, color: &str| {
+        page(&format!("held-{name}.html"), &format!("<title>{name}</title><body style='background:{color}'>"))
+    };
+    let shows = |browser: &Browser| browser.frame.as_ref().is_some_and(|f| f.tab == browser.tabs.active().id);
+    go(&mut browser, &colored("red", "#f00"), "red");
+    let first = browser.tabs.active().id;
+    browser.new_tab();
+    // Nothing of a page is left behind one of the browser's own.
+    assert_ne!(color(&mut browser), [255, 0, 0]);
+    go(&mut browser, &colored("blue", "#00f"), "blue");
+    until(&mut browser, |b| shows(b));
+    while color(&mut browser) != [0, 0, 255] {
+        let end = Instant::now() + Duration::from_millis(20);
+        until(&mut browser, |_| Instant::now() > end);
+    }
+    browser.select(first);
+    assert_eq!(color(&mut browser), [0, 0, 255]);
+    assert!(browser.is_held() && browser.next_frame().is_some());
+    // It may still be one from before the page was painted.
+    while color(&mut browser) != [255, 0, 0] {
+        browser.awaited = None;
+        let end = Instant::now() + Duration::from_millis(20);
+        until(&mut browser, |_| Instant::now() > end);
+    }
+    assert!(!browser.is_held());
+    // One that takes too long is not waited for again.
+    let second = browser.tabs.iter().find(|tab| tab.id != first).unwrap().id;
+    browser.select(second);
+    browser.awaited = Some((second, Instant::now()));
+    let shown = color(&mut browser);
+    assert!(!browser.is_held() && shown != [255, 0, 0], "{shown:?}");
 }
 
 /// Draws the window in a few sizes, as files.
@@ -1490,6 +1737,18 @@ fn all_of_the_window_gets_more_contrast() {
 }
 
 #[test]
+fn a_key_gives_pages_a_caret() {
+    let mut browser = browser();
+    // The title comes last, as there is nothing to move through before.
+    let text = "<p>Text</p><script>document.onselectionchange = () => document.title = 'Moved';
+        document.title = 'Still'</script>";
+    go(&mut browser, &page("caret.html", text), "Still");
+    browser.run(Command::CaretBrowsing);
+    browser.key_pressed(&Key { key: "ArrowRight".into(), ..Key::default() }, None);
+    until(&mut browser, |b| b.tabs.active().title() == "Moved");
+}
+
+#[test]
 fn pages_hear_whether_the_user_likes_them_dark() {
     let mut browser = browser();
     browser.set_system_theme(Theme::Dark);
@@ -1515,6 +1774,27 @@ fn how_a_page_is_written_shows_in_a_tab() {
     browser.run(Command::ViewSource);
     assert_eq!(browser.tabs.len(), 2);
     assert!(!browser.space.history.borrow().to_text().contains("view-source"));
+}
+
+/// `SPOOK_PICTURES=directory cargo test -p spook-browser -- --ignored picture_failures`
+#[test]
+#[ignore = "writes files for people to look at"]
+fn picture_failures() {
+    let directory = std::path::PathBuf::from(std::env::var("SPOOK_PICTURES").unwrap());
+    let mut browser = browser();
+    let welcome = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/pages/welcome.html");
+    go(&mut browser, welcome, "Hello from Spook");
+    let id = browser.tabs.active().id;
+    for why in [Distrust::Expired, Distrust::WrongName, Distrust::UnknownIssuer] {
+        let failure = Failure {
+            kind: FailureKind::Insecure(why),
+            url: Url::parse("https://shop.example.com/").unwrap(),
+            detail: "invalid peer certificate".to_owned(),
+        };
+        browser.tabs.get_mut(id).unwrap().state.failure = Some(failure);
+        browser.is_stale = true;
+        save(&directory, &mut browser, &format!("failure-{why:?}"), &[(1100.0, 720.0, 1.0)]);
+    }
 }
 
 #[test]
@@ -1678,7 +1958,8 @@ fn private_windows_do_not_tell_what_a_space_allows() {
     until(&mut private, |b| b.tabs.active().title() == "0");
     click_page(&mut private);
     // The system would write down what notifications say.
-    until(&mut private, |b| b.tabs.active().title() == "0 denied error");
+    // The question may come after that on a busy machine.
+    until(&mut private, |b| b.tabs.active().title() == "0 denied error" && !b.tabs.active().wants.is_empty());
     assert!(private.seekers.is_empty());
     let wants: Vec<_> = private.tabs.active().wants.iter().map(|want| want.power).collect();
     assert_eq!(wants, [Power::Location]);

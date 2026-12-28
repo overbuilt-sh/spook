@@ -62,6 +62,16 @@ fn white_space_and_wrapping() {
         value_text("white-space-trim", "discard-inner discard-before").as_deref(),
         Some("discard-before discard-inner")
     );
+    let line = style_of("#t{line-break: loose}", "<div id=t lang=ja>");
+    assert_eq!(line.text.line_break, spook_css::text::LineBreak::Loose);
+    assert_eq!(line.text.language.name(), "ja");
+    assert_eq!(line.value_text("line-break").as_deref(), Some("loose"));
+    assert_eq!(value_text("line-break", "strict").as_deref(), Some("strict"));
+    assert_eq!(value_text("line-break", "nope"), None);
+    assert_eq!(
+        style_of("#t{line-break: anywhere}", "<div id=t>").text.line_break,
+        spook_css::text::LineBreak::Anywhere
+    );
     use spook_css::text::Spaces;
     let pre = style("white-space: pre-wrap");
     assert_eq!(pre.white_space.spaces, Spaces::Preserve);

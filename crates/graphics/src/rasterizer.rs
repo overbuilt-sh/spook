@@ -10,6 +10,7 @@ use crate::painted;
 use crate::shadow::blurred;
 use crate::shapes::{Border, rounded};
 use crate::stroke;
+use crate::thick;
 use crate::{
     Bitmap, Brush, DisplayItem, DisplayList, Gradient, MaskLayer, Moment, Radii, Scene, Stroke, TextRun,
     Tiling,
@@ -24,6 +25,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
+use std::time::Instant;
 use tiny_skia::{
     FillRule, FilterQuality, IntSize, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapMut, SpreadMode,
     Transform,
@@ -72,8 +74,11 @@ pub struct Rasterizer {
     kept: Option<Arc<Kept>>,
     /// Whether one of those is being drawn. What is in there needs none.
     is_keeping: bool,
-    /// By face, glyph, and the size that they are for if it matters.
-    glyphs: HashMap<(FaceId, u32, Option<u32>), Option<Path>>,
+    /// By face, glyph, the size that they are for if it matters, and how much
+    /// thicker they are in ems.
+    glyphs: HashMap<(FaceId, u32, Option<u32>, u32), Option<Path>>,
+    /// Whether text looks as on macOS.
+    like_mac: bool,
     /// Those with colors of their own.
     colored: HashMap<(FaceId, u32), Option<Arc<Colored>>>,
     /// What those looked like that take the longest.
@@ -94,13 +99,23 @@ enum Colored {
 impl Rasterizer {
     /// Draws text of the fonts that `source` is from.
     pub fn new(source: Glyphs) -> Self {
-        Self { source, ..Self::default() }
+        Self { source, like_mac: cfg!(target_os = "macos"), ..Self::default() }
+    }
+
+    /// Whether to draw text as macOS does, where letters are thicker and stay
+    /// between pixels, or as Linux does. By default it is that of the system.
+    pub fn like_mac(mut self, like_mac: bool) -> Self {
+        self.like_mac = like_mac;
+        self.helpers =
+            std::mem::take(&mut self.helpers).into_iter().map(|own| own.like_mac(like_mac)).collect();
+        self
     }
 
     /// One that draws on this many threads. Curves at the edges of what each of
     /// them draws can look very slightly different.
     pub fn on_threads(self, count: usize) -> Self {
-        let helper = || Self { kept: self.kept.clone(), ..Self::new(self.source.clone()) };
+        let (kept, like_mac) = (&self.kept, self.like_mac);
+        let helper = || Self { kept: kept.clone(), like_mac, ..Self::new(self.source.clone()) };
         let helpers = (1..count).map(|_| helper()).collect();
         Self { helpers, ..self }
     }
@@ -113,9 +128,21 @@ impl Rasterizer {
         Self { kept, helpers, ..self }
     }
 
+    /// When to call [`Self::end_unused`], if anything is kept.
+    pub fn kept_until(&self) -> Option<Instant> {
+        self.kept.as_ref()?.end()
+    }
+
+    /// Lets go of what was not needed for a while by then.
+    pub fn end_unused(&self, by: Instant) {
+        if let Some(kept) = &self.kept {
+            kept.end_unused(by);
+        }
+    }
+
     /// One for the same fonts that remembers nothing.
     pub fn fresh(&self) -> Self {
-        let new = Self::new(self.source.clone()).on_threads(self.helpers.len() + 1);
+        let new = Self::new(self.source.clone()).like_mac(self.like_mac).on_threads(self.helpers.len() + 1);
         if self.kept.is_some() { new.for_frames() } else { new }
     }
 
@@ -171,7 +198,8 @@ impl Rasterizer {
         scale: f32,
     ) -> bool {
         let is_whole = pixels.len() == width as usize * height as usize * 4;
-        let damage = is_whole.then(|| damage::between(old, scene, scale, [width, height])).flatten();
+        let damage =
+            is_whole.then(|| damage::between(old, scene, scale, [width, height], &self.source)).flatten();
         let Some(damage) = damage else {
             return self.draw(scene, pixels, width, height, scale);
         };
@@ -181,10 +209,23 @@ impl Rasterizer {
         true
     }
 
+    /// Where two scenes look different, as `[left, top, width, height]`, unless
+    /// that is nearly everywhere.
+    pub fn difference(
+        &self,
+        old: &Scene,
+        new: &Scene,
+        [width, height]: [u32; 2],
+        scale: f32,
+    ) -> Option<Vec<[u32; 4]>> {
+        damage::between(old, new, scale, [width, height], &self.source)
+            .filter(|damage| damage.by == [0; 2])
+            .map(|damage| damage.parts)
+    }
+
     /// Whether two scenes surely look the same.
-    pub fn is_same(old: &Scene, new: &Scene, [width, height]: [u32; 2], scale: f32) -> bool {
-        damage::between(old, new, scale, [width, height])
-            .is_some_and(|damage| damage.by == [0; 2] && damage.parts.is_empty())
+    pub fn is_same(&self, old: &Scene, new: &Scene, [width, height]: [u32; 2], scale: f32) -> bool {
+        self.difference(old, new, [width, height], scale).is_some_and(|parts| parts.is_empty())
     }
 
     fn begin(&mut self) {
@@ -198,6 +239,13 @@ impl Rasterizer {
     /// Moves what is there, draws parts of a scene and puts them where they belong.
     fn parts(&mut self, scene: &Scene, damage: &Damage, pixels: &mut [u8], width: u32, scale: f32) {
         let Damage { by, parts } = damage;
+        if parts.is_empty() {
+            // This does not count as a frame, or else pictures of what changes
+            // now and then would be forgotten before they are of use.
+            (self.drawn, self.was_stopped) = (0, false);
+            let height = pixels.len() / 4 / width.max(1) as usize;
+            return damage::scroll(pixels, [width, height as u32], *by);
+        }
         self.begin();
         self.drawn = parts.iter().map(|[_, _, width, height]| u64::from(*width) * u64::from(*height)).sum();
         let moment: Arc<Moment> = scene.moment.clone().into();
@@ -485,7 +533,8 @@ impl Rasterizer {
         let Some(kept) = self.kept.as_ref().filter(|_| !self.is_keeping && canvas.depth < MAX_DEPTH) else {
             return false;
         };
-        let Some(Place { bounds: [left, top, right, bottom], picture }) = kept.find(canvas, items, part)
+        let Some(Place { bounds: [left, top, right, bottom], picture }) =
+            kept.find(canvas, &self.moment, items, part)
         else {
             return false;
         };
@@ -736,13 +785,16 @@ impl Rasterizer {
             for run in &shaped.runs {
                 let size = size * run.scale;
                 let em = em(t, size, run.upright);
+                let is_thick = self.like_mac && !shaped.is_thin;
+                let growth =
+                    if is_thick { thick::growth(Color::BLACK, size * device_scale(canvas)) } else { 0.0 };
                 for glyph in &run.glyphs {
                     let [x, y] = canvas.device(origin[0] + glyph.x, origin[1] + glyph.y);
                     let y = if canvas.is_upright() { y.round() } else { y };
-                    let outline = self
-                        .glyphs
-                        .entry((run.face, glyph.id, None))
-                        .or_insert_with(|| path(&self.source.outline(run.face, glyph.id)?));
+                    let outline =
+                        self.glyphs.entry((run.face, glyph.id, None, growth.to_bits())).or_insert_with(
+                            || path(&thick::grown(self.source.outline(run.face, glyph.id)?, growth)),
+                        );
                     let place = Transform { tx: x, ty: y, ..em };
                     if let Some(outline) = outline.clone().and_then(|outline| outline.transform(place)) {
                         builder.push_path(&outline);
@@ -844,7 +896,7 @@ impl Rasterizer {
             for glyph in &run.glyphs {
                 let outline = self
                     .glyphs
-                    .entry((run.face, glyph.id, None))
+                    .entry((run.face, glyph.id, None, 0))
                     .or_insert_with(|| path(&self.source.outline(run.face, glyph.id)?));
                 let Some(outline) = outline else { continue };
                 let [left, baseline] = [origin[0] + glyph.x, origin[1] + glyph.y];
@@ -890,7 +942,11 @@ impl Rasterizer {
             let em = em(t, size, run.upright);
             // Large glyphs have no use for it.
             let pixels = (size * t.sy).abs();
-            let pixels = (upright && t.sx == t.sy && (4.0..=MAX_FITTED).contains(&pixels)).then_some(pixels);
+            let is_fitted = upright && !self.like_mac;
+            let pixels =
+                (is_fitted && t.sx == t.sy && (4.0..=MAX_FITTED).contains(&pixels)).then_some(pixels);
+            let is_thick = self.like_mac && !shaped.is_thin && blur == 0.0;
+            let growth = if is_thick { thick::growth(color, size * device_scale(canvas)) } else { 0.0 };
             let has_colors = self.source.has_colors(run.face);
             for glyph in &run.glyphs {
                 if has_colors && let Some(colored) = self.colored(run.face, glyph.id) {
@@ -916,8 +972,10 @@ impl Rasterizer {
                 }
                 let outline = self
                     .glyphs
-                    .entry((run.face, glyph.id, pixels.map(f32::to_bits)))
-                    .or_insert_with(|| path(&self.source.outline_for(run.face, glyph.id, pixels)?));
+                    .entry((run.face, glyph.id, pixels.map(f32::to_bits), growth.to_bits()))
+                    .or_insert_with(|| {
+                        path(&thick::grown(self.source.outline_for(run.face, glyph.id, pixels)?, growth))
+                    });
                 let Some(outline) = outline else { continue };
                 let [x, y] = canvas.device(origin[0] + glyph.x, origin[1] + glyph.y);
                 // Whole-pixel baselines keep a line of text evenly sharp.
@@ -1256,9 +1314,213 @@ fn draw_border(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::GradientLine;
+    use crate::{GradientLine, Live, Look, LookPart};
 
-    /// Pages and windows are on different threads.
+    #[test]
+    fn what_is_kept_ends_without_another_frame() {
+        let color = Color { r: 9, g: 0, b: 0, a: 255 };
+        let rect =
+            |x, color| DisplayItem::Rect { rect: [x, 10.0, 20.0, 20.0], radii: Radii::default(), color };
+        let blur = DisplayItem::PushFilters([Filter::Blur(3.0)].into());
+        let mut list = DisplayList::default();
+        list.items = vec![blur, rect(10.0, color), DisplayItem::Pop];
+        list.finish();
+        let scene = Scene::new(Arc::new(list), Color::WHITE, [0.0; 2]);
+        let mut rasterizer = Rasterizer::default().for_frames();
+        assert_eq!(rasterizer.kept_until(), None);
+        let mut pixels = vec![0; 100 * 40 * 4];
+        for _ in 0..5 {
+            assert!(rasterizer.draw(&scene, &mut pixels, 100, 40, 1.0));
+        }
+        let count = |rasterizer: &Rasterizer| rasterizer.kept.as_ref().unwrap().count();
+        let end = rasterizer.kept_until().unwrap();
+        rasterizer.end_unused(end - std::time::Duration::from_secs(5));
+        assert_eq!(count(&rasterizer), 1);
+        // Then nobody has to come back.
+        rasterizer.end_unused(end);
+        assert_eq!((count(&rasterizer), rasterizer.kept_until()), (0, None));
+    }
+
+    #[test]
+    fn a_blur_that_is_rarely_drawn_is_kept_as_well() {
+        let scene = |colors: [u8; 2]| {
+            let rect = |x: f32, r| {
+                let color = Color { r, g: 0, b: 0, a: 255 };
+                DisplayItem::Rect { rect: [x, 10.0, 20.0, 20.0], radii: Radii::default(), color }
+            };
+            let mut list = DisplayList::default();
+            list.items = vec![
+                DisplayItem::PushFilters([Filter::Blur(3.0)].into()),
+                rect(10.0, 200),
+                DisplayItem::Pop,
+                rect(5.0, colors[0]),
+                rect(70.0, colors[1]),
+            ];
+            list.finish();
+            Scene::new(Arc::new(list), Color::WHITE, [0.0; 2])
+        };
+        let mut rasterizer = Rasterizer::default().for_frames();
+        let mut pixels = vec![0; 100 * 40 * 4];
+        let mut old = scene([0; 2]);
+        assert!(rasterizer.draw(&old, &mut pixels, 100, 40, 1.0));
+        for step in 1..=60u8 {
+            // What is in front of it only changes in every twentieth frame.
+            let new = scene([step / 20, step]);
+            rasterizer.redraw(&old, &new, &mut pixels, 100, 40, 1.0);
+            old = new;
+        }
+        assert_eq!(rasterizer.kept.as_ref().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn pages_scroll_under_a_dialog_without_being_drawn_again() {
+        let color = |r, a| Color { r, g: 40, b: 90, a };
+        let row = |y: f32, r| DisplayItem::Rect {
+            rect: [10.0, y, 50.0, 9.0],
+            radii: Radii::default(),
+            color: color(r, 255),
+        };
+        let cover = |rect: [f32; 4]| {
+            let mut list = DisplayList::default();
+            list.items = (0..60u8).map(|index| row(f32::from(index) * 17.0, index * 4)).collect();
+            list.items.extend([
+                DisplayItem::PushFixed,
+                DisplayItem::PushClip { rect: [0.0, 0.0, 300.0, 300.0], radii: Radii::default() },
+                DisplayItem::Border {
+                    rect: [0.0, 0.0, 300.0, 300.0],
+                    radii: [[6.0; 2]; 4],
+                    widths: [1.0, 0.0, 3.0, 2.0],
+                    colors: [Color::BLACK; 4],
+                    styles: [BorderStyle::Solid; 4],
+                },
+                DisplayItem::PushOpacity(0.8),
+                DisplayItem::Rect { rect, radii: Radii::default(), color: color(0, 150) },
+                DisplayItem::Rect {
+                    rect: [40.0, 30.0, 20.0, 20.0],
+                    radii: [[3.0; 2]; 4],
+                    color: Color::WHITE,
+                },
+                DisplayItem::Pop,
+                DisplayItem::Pop,
+                DisplayItem::Pop,
+            ]);
+            list.finish();
+            Arc::new(list)
+        };
+        // One goes over the whole window, and one ends just before its edge.
+        for (rect, is_moved) in [([0.0, 0.0, 300.0, 300.0], true), ([0.0, 0.0, 300.0, 299.0], false)] {
+            let list = cover(rect);
+            let mut rasterizer = Rasterizer::default();
+            let mut old = Scene::new(list.clone(), Color::WHITE, [0.0; 2]);
+            let mut pixels = vec![0; 300 * 300 * 4];
+            assert!(rasterizer.draw(&old, &mut pixels, 300, 300, 1.0));
+            for scroll in [7.0, 30.0, 12.0, 0.0] {
+                let new = Scene::new(list.clone(), Color::WHITE, [0.0, scroll]);
+                rasterizer.redraw(&old, &new, &mut pixels, 300, 300, 1.0);
+                assert_eq!(rasterizer.drawn() < 30_000, is_moved, "{} at {scroll}", rasterizer.drawn());
+                let mut expected = vec![0; pixels.len()];
+                Rasterizer::default().draw(&new, &mut expected, 300, 300, 1.0);
+                // Round corners are smoothed a bit differently where a part ends.
+                let is_corner =
+                    |index: usize| [index % 300, index / 300].iter().all(|at| !(6..294).contains(at));
+                let pairs = pixels.as_chunks::<4>().0.iter().zip(expected.as_chunks::<4>().0);
+                let mut wrong = pairs.enumerate().filter(|(_, (found, expected))| found != expected);
+                assert!(wrong.all(|(index, _)| is_corner(index)), "at {scroll}");
+                old = new;
+            }
+        }
+    }
+
+    #[test]
+    fn what_may_move_is_kept_while_it_rests() {
+        let live = Arc::new(Live::new(Look { transform: [1.0, 0.0, 0.0, 1.0, 5.0, 0.0], ..Look::default() }));
+        let mut list = DisplayList::default();
+        list.items = vec![
+            DisplayItem::PushFilters([Filter::Blur(6.0)].into()),
+            DisplayItem::PushLive(LookPart::Transform, live.clone()),
+            DisplayItem::Rect {
+                rect: [20.0, 20.0, 30.0, 30.0],
+                radii: Radii::default(),
+                color: Color::BLACK,
+            },
+            DisplayItem::Pop,
+            DisplayItem::Pop,
+        ];
+        list.finish();
+        let list = Arc::new(list);
+        let mut rasterizer = Rasterizer::default().for_frames();
+        let mut draw = |frames: usize| {
+            let scene = Scene::new(list.clone(), Color::WHITE, [0.0; 2]);
+            let (mut found, mut expected) = (vec![0; 100 * 100 * 4], vec![0; 100 * 100 * 4]);
+            Rasterizer::default().draw(&scene, &mut expected, 100, 100, 1.0);
+            for _ in 0..frames {
+                rasterizer.draw(&scene, &mut found, 100, 100, 1.0);
+                let most = found.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(most <= Some(1), "{most:?}");
+            }
+            rasterizer.kept.as_ref().unwrap().count()
+        };
+        assert_eq!((draw(1), draw(3)), (0, 1));
+        live.set(Look { transform: [1.0, 0.0, 0.0, 1.0, 25.0, 0.0], ..Look::default() });
+        assert_eq!((draw(1), draw(3)), (1, 2));
+    }
+
+    #[test]
+    fn what_floats_is_drawn_when_it_reaches_the_next_pixel() {
+        let (rect, radii) = ([20.0, 20.0, 60.0, 40.0], [[9.0; 2]; 4]);
+        let (red, black) = (Color { r: 255, g: 0, b: 0, a: 255 }, Color { r: 0, g: 0, b: 0, a: 99 });
+        let scene = |y: f32, scroll: f32| {
+            let mut list = DisplayList::default();
+            list.items = vec![
+                DisplayItem::PushTransform([1.0, 0.0, 0.0, 1.0, 0.0, y]),
+                DisplayItem::Shadow {
+                    shape: (rect, radii),
+                    edge: (rect, radii),
+                    color: black,
+                    blur: 20.0,
+                    inset: false,
+                },
+                DisplayItem::PushOpacity(0.9),
+                DisplayItem::PushClip { rect, radii },
+                DisplayItem::Rect { rect, radii: Radii::default(), color: red },
+                DisplayItem::Pop,
+                DisplayItem::Border {
+                    rect,
+                    radii,
+                    widths: [1.0; 4],
+                    colors: [black; 4],
+                    styles: [BorderStyle::Solid; 4],
+                },
+                DisplayItem::Pop,
+                DisplayItem::Pop,
+            ];
+            list.finish();
+            Scene::new(Arc::new(list), Color::WHITE, [0.0, scroll])
+        };
+        let (width, height) = (220, 240);
+        let mut rasterizer = Rasterizer::default().for_frames();
+        let mut old = scene(0.0, 0.0);
+        let mut pixels = vec![0; width as usize * height as usize * 4];
+        assert!(rasterizer.draw(&old, &mut pixels, width, height, 2.0));
+        let mut changes = 0;
+        for step in 1..=60 {
+            // It scrolls as well in the end.
+            let new = scene(step as f32 * 0.05, if step > 50 { (step - 50) as f32 } else { 0.0 });
+            rasterizer.redraw(&old, &new, &mut pixels, width, height, 2.0);
+            changes += u32::from(step <= 50 && rasterizer.drawn() > 0);
+            let mut expected = vec![0; pixels.len()];
+            Rasterizer::default().draw(&new, &mut expected, width, height, 2.0);
+            let most = pixels.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b)).max();
+            // Wide shadows are blurred on larger pixels, which begin elsewhere.
+            assert!(most <= Some(2), "{most:?} in step {step}");
+            old = new;
+        }
+        // 2.5 CSS pixels are five of the screen.
+        assert_eq!(changes, 5);
+        // All of them had the same shadow, in up to four parts.
+        assert!((1..=4).contains(&rasterizer.kept.as_ref().unwrap().count()));
+    }
+
     #[test]
     fn stopped_frames_change_nothing() {
         let list = |color| {
@@ -1284,6 +1546,7 @@ mod tests {
         assert!(!rasterizer.was_stopped() && pixels[..4] == [0, 255, 0, 255]);
     }
 
+    /// Pages and windows are on different threads.
     #[test]
     fn drawing_works_on_any_thread() {
         fn check<T: Send>() {}

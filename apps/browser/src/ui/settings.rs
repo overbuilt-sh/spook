@@ -98,6 +98,15 @@ pub fn html(out: &mut Html, theme: Theme, look: &Look) {
     }
     out.end().end();
 
+    out.setting("Tabs", "").add("<div class='row choices' role=radiogroup aria-label=Tabs>");
+    for (label, is_column) in [("Along the top", false), ("At the side", true)] {
+        let is_chosen = is_column == settings.has_column;
+        let class = if is_chosen { "choice on" } else { "choice" };
+        let more = format!("role=radio aria-checked={is_chosen}");
+        out.start(class, &more, Command::Column(Some(is_column))).add(label).end();
+    }
+    out.end().end();
+
     out.setting("Search with", "For words that are typed in the address field.");
     out.start("button menu", "aria-haspopup=menu", Command::EngineMenu).say(settings.engine.name());
     out.add(&icon(icons::DOWN)).end().end();

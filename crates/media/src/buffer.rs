@@ -129,6 +129,70 @@ impl Buffer {
         self.frames.insert(frame.order, frame);
     }
 
+    /// Adds a frame of a file, of which parts can come more than once. What is
+    /// there already stays as it is.
+    pub fn add_part(&mut self, mut frame: Coded) {
+        if self.needs_key && !frame.is_key {
+            return;
+        }
+        self.needs_key = false;
+        if let Some(group) = &self.group {
+            frame.order = frame.order.max(group.order + 1);
+        }
+        let end = frame.time.saturating_add(frame.duration);
+        let last = self.group.as_ref().map_or(end, |group| group.end.max(end));
+        self.group = Some(Group { order: frame.order, duration: frame.duration, end: last });
+        self.longest = self.longest.max(frame.duration.min(SECOND));
+        if self.frames.contains_key(&frame.order) {
+            return;
+        }
+        if !self.is_unsettled {
+            self.widen([frame.time, end]);
+        }
+        self.bytes += frame.data.len() + OVERHEAD;
+        self.times.insert((frame.time, frame.order));
+        self.frames.insert(frame.order, frame);
+    }
+
+    /// Until when the frames go that came last. `None` if none came since it
+    /// went elsewhere.
+    pub fn came_until(&self) -> Option<Nanos> {
+        self.group.as_ref().map(|group| group.end)
+    }
+
+    /// Whether what comes next goes on where a range ends.
+    pub fn grows_at(&self, end: Nanos) -> bool {
+        self.came_until().is_some_and(|until| until.saturating_add(ROUNDING) >= end)
+    }
+
+    /// Throws away what is not needed to go on from some time. What came last stays
+    /// up to its key, as what comes next may need it.
+    pub fn forget_before(&mut self, time: Nanos) {
+        let came = self.group.as_ref().filter(|group| group.end <= time).map(|group| group.order);
+        let key = match came {
+            Some(last) => self.frames.range(..=last).rev().find(|(_, frame)| frame.is_key).map(|(at, _)| *at),
+            None => self.key_before(time).map(|key| key.order),
+        };
+        let Some(key) = key else { return self.remove(Nanos::MIN, time) };
+        let gone: Vec<Nanos> = self.frames.range(..key).map(|(order, _)| *order).collect();
+        self.is_unsettled |= !gone.is_empty();
+        gone.into_iter().for_each(|order| self.take(order));
+        self.settle();
+    }
+
+    /// Throws away what comes last, until about so many bytes are left. A
+    /// second after `time` stays.
+    pub fn cut(&mut self, bytes: usize, time: Nanos) {
+        let mut sum = 0;
+        let from = self.frames.values().find(|frame| {
+            sum += frame.data.len() + OVERHEAD;
+            sum > bytes && frame.is_key && frame.time > time.saturating_add(SECOND)
+        });
+        if let Some(from) = from.map(|frame| frame.time) {
+            self.remove(from, Nanos::MAX);
+        }
+    }
+
     fn take(&mut self, order: Nanos) {
         if let Some(frame) = self.frames.remove(&order) {
             self.bytes -= frame.data.len() + OVERHEAD;
@@ -187,7 +251,9 @@ impl Buffer {
     /// The frame to start decoding with, to be right at some time.
     pub fn key_before(&self, time: Nanos) -> Option<&Coded> {
         let range = self.range_at(time)?;
-        let key = self.frames.range(..=time).rev().map(|(_, frame)| frame).find(|frame| frame.is_key);
+        // Some are decoded long before they are shown.
+        let mut before = self.frames.range(..=time).rev().map(|(_, frame)| frame);
+        let key = before.find(|frame| frame.is_key && frame.time <= time);
         key.filter(|key| key.time >= range[0])
             .or_else(|| self.frames.range(range[0]..).next().map(|(_, f)| f))
     }
@@ -200,13 +266,20 @@ impl Buffer {
         (range.is_some_and(|[start, end]| (start..=end).contains(&frame.time))).then_some(frame)
     }
 
+    /// The earliest time that one of the next frames after another one has. They are
+    /// not decoded in the order of time, but none waits for more than 16 others.
+    pub fn earliest_after(&self, order: Nanos) -> Option<Nanos> {
+        let next = self.frames.range((Excluded(order), Unbounded)).take(16);
+        next.map(|(_, frame)| frame.time).min()
+    }
+
     /// The last frame between two others that decoding can start with.
     pub fn last_key(&self, after: Nanos, until: Nanos) -> Option<&Coded> {
         if after >= until {
             return None;
         }
         let between = self.frames.range((Excluded(after), std::ops::Bound::Included(until)));
-        between.rev().map(|(_, frame)| frame).find(|frame| frame.is_key)
+        between.rev().map(|(_, frame)| frame).find(|frame| frame.is_key && frame.time <= until)
     }
 
     /// When the last frame begins.
@@ -319,6 +392,35 @@ mod tests {
         assert_eq!(buffer.bytes(), 300 * EACH);
         buffer.shrink(100 * EACH, 0);
         assert_eq!(buffer.bytes(), 0);
+    }
+
+    /// Some films have their frames decoded long before they are shown.
+    #[test]
+    fn what_comes_next_can_follow_what_was_played() {
+        let mut buffer = Buffer::default();
+        buffer.add_part(frame(0, true, 0));
+        for part in 1..20 {
+            buffer.add_part(frame(part * 40, part == 10, 0));
+        }
+        buffer.settle();
+        // It played all that is there, and waits for more.
+        buffer.forget_before(800 * MS);
+        assert_eq!(buffer.ranges(), [[400 * MS, 800 * MS]]);
+        buffer.add_part(frame(800, false, 0));
+        buffer.settle();
+        assert_eq!(buffer.ranges(), [[400 * MS, 840 * MS]]);
+    }
+
+    #[test]
+    fn nobody_skips_to_what_is_still_to_come() {
+        let mut buffer = Buffer::default();
+        for (name, order, time) in [(b'a', 0, 80), (b'b', 40, 160), (b'c', 80, 120), (b'd', 120, 200)] {
+            let is_key = matches!(name, b'a' | b'd');
+            buffer.add(Coded { order: order * MS, ..frame(time, is_key, name) });
+        }
+        assert!(buffer.last_key(40 * MS, 160 * MS).is_none());
+        assert_eq!(buffer.last_key(40 * MS, 200 * MS).unwrap().time, 200 * MS);
+        assert_eq!(buffer.earliest_after(0), Some(120 * MS));
     }
 
     #[test]

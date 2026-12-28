@@ -351,7 +351,7 @@ fn boxes_that_move_alone() {
         let mut after = scene.clone();
         // The page knows of a jump at once, and a track with its next look.
         after.play(std::time::Instant::now() + std::time::Duration::from_millis(17));
-        if !spook_engine::Rasterizer::is_same(&scene, &after, SIZE, 1.0) {
+        if !spook_engine::Rasterizer::default().is_same(&scene, &after, SIZE, 1.0) {
             continue;
         }
         let mut pixels = vec![0; (SIZE[0] * SIZE[1] * 4) as usize];

@@ -147,7 +147,7 @@ pub struct Heap {
     layouts: [Option<(ObjectId, ShapeId)>; LAYOUTS],
     /// One-unit Latin-1 strings.
     units: Vec<StringId>,
-    /// How many collections there were.
+    /// How many full collections there were.
     pub collections: u32,
     /// Everything allocated since the last safe point of the running code.
     /// Native code may hold these without rooting them any other way.
@@ -156,8 +156,13 @@ pub struct Heap {
     pub allocated: usize,
     /// Approximate bytes that survived the last collection.
     pub live: usize,
+    /// Bytes allocated between the last full collection and the last one. Older
+    /// things may have grown by that much, which `live` does not know.
+    pub since_full: usize,
     /// Objects like `document.all`, which pass for `undefined` in conditions. Hardly any page has one.
     pub undetectable: Vec<ObjectId>,
+    /// Old objects of the host.
+    hosts: Vec<ObjectId>,
     /// Changes when an object that is someone's prototype changes its layout.
     pub prototype_epoch: u32,
 }

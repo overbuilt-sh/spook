@@ -33,6 +33,17 @@ fn arrays() {
         ("[...[1, 2, 3].toReversed(), ...[3, 1].toSorted(), ...[1, 2].with(0, 9)]", "3,2,1,1,3,9,2"),
         ("Array.from({ length: 3 }, (_, i) => i * i)", "0,1,4"),
         ("[[1, 2], [3]].reduce((a, b) => a.concat(b))", "1,2,3"),
+        ("const a = [, 2].concat([3], [4]); [0 in a, a.length, a[3]]", "false,4,4"),
+        (
+            "const a = [, 2]; Object.setPrototypeOf(a, {0: 7}); [1].concat(a, [3])",
+            "1,7,2,3",
+        ),
+        (
+            "const out = []; class A extends Array { static get [Symbol.species]() { return function(){return out} } }
+             const a = new A(1,2); const b = [3]; Object.defineProperty(b, Symbol.isConcatSpreadable,
+             {get(){delete out[0]; return true}}); a.concat(b,[4]); [0 in out, out.length, out[3]]",
+            "false,4,4",
+        ),
         ("Array.fromAsync([1, Promise.resolve(2)])", "1,2"),
         (
             "const a = []; for (let k = 2; k < 2 ** 32; k *= 2) a[k - 2] = k; [a.length, a[2 ** 30 - 2] === 2 ** 30, Object.keys(a).length]",
@@ -252,6 +263,14 @@ fn errors_and_globals() {
             "function a() { b() } function b() { throw new Error('x') } try { a() } catch (e) { e.stack.split('\\n').length >= 3 && /at b .*test.js:1:\\d+/.test(e.stack) }",
             "true",
         ),
+        // The first line says what happened.
+        ("new TypeError('m').stack.split('\\n')[0]", "TypeError: m"),
+        (
+            "class X extends Error { constructor() { super('m'); this.name = 'X' } } new X().stack.split('\\n')[0]",
+            "X: m",
+        ),
+        ("{ const o = { message: 'q' }; Error.captureStackTrace(o); o.stack.split('\\n')[0] }", "Error: q"),
+        ("{ const e = new Error(''); e.message = Symbol(); e.stack.split('\\n')[0] }", "Error"),
         ("[encodeURIComponent('a b&ü'), decodeURI('%41%2F'), escape('ü')]", "a%20b%26%C3%BC,A%2F,%FC"),
         ("decodeURIComponent('%')", "throws URIError: URI malformed"),
         ("[isNaN('x'), isFinite('1'), globalThis === this]", "true,true,true"),

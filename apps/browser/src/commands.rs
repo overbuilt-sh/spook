@@ -23,6 +23,10 @@ pub enum Command {
     ReopenTab,
     DuplicateTab(TabId),
     PinTab(TabId, bool),
+    /// Gives a tab a window of its own.
+    PartTab(Option<TabId>),
+    /// Puts the tabs of all windows into this one.
+    MergeWindows,
     SelectTab(TabId),
     /// By its place, from 0.
     SelectPlace(usize),
@@ -65,6 +69,7 @@ pub enum Command {
     /// Forgets what was seen since then, in seconds since 1970.
     ClearHistory(u64),
     MoreHistory,
+    ImportHistory,
     BookmarkPage,
     EditBookmark(BookmarkId),
     BookmarkMenu(BookmarkId),
@@ -96,6 +101,11 @@ pub enum Command {
     AskToDeleteSpace,
     // Settings.
     Appearance(Appearance),
+    /// Puts the tabs in a column at the side, or along the top, or where they
+    /// are not.
+    Column(Option<bool>),
+    /// Has the column show names, or only icons.
+    ToggleIcons,
     EngineMenu,
     Engine(Engine),
     ChooseDirectory,
@@ -118,6 +128,8 @@ pub enum Command {
     SavePages,
     /// Shows how the page is written, in another tab.
     ViewSource,
+    /// Goes through pages with a caret, or no longer.
+    CaretBrowsing,
     /// Saves what is at an address.
     Download(Url),
     /// Shows or hides the newest ones.
@@ -197,6 +209,7 @@ fn table() -> Vec<(Shortcut, Command)> {
         (shifted("t"), Command::ReopenTab),
         (primary("l"), Command::EditAddress),
         (primary("r"), Command::Reload),
+        (plain("f7"), Command::CaretBrowsing),
         (primary("f"), Command::Find),
         (primary("p"), Command::Print),
         (primary("g"), Command::FindNext),
@@ -220,6 +233,7 @@ fn table() -> Vec<(Shortcut, Command)> {
         (primary(","), Command::Screen(Screen::Settings)),
         (primary("d"), Command::BookmarkPage),
         (shifted("b"), Command::ToggleBookmarks),
+        (shifted("l"), Command::ToggleIcons),
         (primary("9"), Command::SelectLastTab),
     ];
     const DIGITS: [&str; 8] = ["1", "2", "3", "4", "5", "6", "7", "8"];

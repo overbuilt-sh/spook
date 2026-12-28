@@ -86,6 +86,16 @@ fn text_goes_where_one_clicks() {
 }
 
 #[test]
+fn inner_text_has_the_case_that_shows() {
+    let mut page = load(
+        "<p id=a style='text-transform: uppercase'>one <b>two</b></p>
+         <p id=b style='text-transform: capitalize'>it's o<i>ne</i> \"two\"</p>",
+    );
+    assert_eq!(run(&mut page, "a.innerText + '|' + b.innerText"), "ONE TWO|It's One \"Two\"");
+    assert_eq!(run(&mut page, "a.textContent"), "one two");
+}
+
+#[test]
 fn an_empty_host_has_a_line_to_write_on() {
     let mut page = load("<div id=e contenteditable></div><p>after");
     assert_eq!(run(&mut page, "e.offsetHeight"), "30");
@@ -438,4 +448,42 @@ fn a_selected_control_goes_as_a_whole() {
     run(&mut page, "getSelection().setBaseAndExtent(e, 1, e, 2)");
     keys(&mut page, "Delete");
     assert_eq!(run(&mut page, "e.innerHTML"), "ac");
+}
+
+#[test]
+fn the_outer_editor_says_whether_only_text_can_be_there() {
+    let cases = [
+        ("true", "plaintext-only", "<p>a</p><p>b</p> true"),
+        ("plaintext-only", "true", "<p>a<br>b</p> false"),
+    ];
+    for (outer, inner, after) in cases {
+        let html = format!(
+            "<div contenteditable={outer}><div id=e tabindex=0 contenteditable={inner}><p>ab</p></div></div>"
+        );
+        let mut page = load(&html);
+        run(&mut page, "getSelection().collapse(e.querySelector('p').firstChild, 1)");
+        keys(&mut page, "Enter");
+        let got = run(&mut page, "e.innerHTML + ' ' + document.queryCommandEnabled('bold')");
+        assert_eq!(got, after, "{html}");
+    }
+}
+
+#[test]
+fn lists_stay_in_items_of_another_kind() {
+    let mut page = load("<div id=e contenteditable><ul><li>a<ol><li>b</ol><li>c</ul></div>");
+    run(
+        &mut page,
+        "getSelection().selectAllChildren(e.querySelector('li')); getSelection().collapseToStart()",
+    );
+    run(&mut page, "document.execCommand('insertOrderedList')");
+    assert_eq!(run(&mut page, "e.innerHTML"), "<ol><li>a<ol><li>b</li></ol></li></ol><ul><li>c</li></ul>");
+}
+
+#[test]
+fn text_from_markup_has_the_lines_of_pre() {
+    let mut page = load("<div id=e contenteditable=plaintext-only></div>");
+    run(&mut page, "e.focus()");
+    let markup = "<pre>a\\nb</pre><noscript>c</noscript><span>d  e</span>";
+    run(&mut page, &format!("document.execCommand('insertHTML', false, '{markup}')"));
+    assert_eq!(run(&mut page, "e.innerHTML"), "a<br>bd e");
 }

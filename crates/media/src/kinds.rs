@@ -9,26 +9,70 @@ pub enum Answer {
     Probably,
 }
 
+/// Whether the system has decoders for H.264 and AAC that we use.
+const HAS_SYSTEM: bool = cfg!(target_os = "macos");
+
 /// Whether a file of some type can be played. The type is what
 /// `Content-Type` would say, `codecs` included.
 pub fn can_play(kind: &str) -> Answer {
     let mut parts = kind.split(';');
     let name = parts.next().unwrap_or("").trim().to_ascii_lowercase();
-    let has_pictures = match &*name {
-        "video/webm" => true,
-        "audio/webm" => false,
-        _ => return Answer::No,
-    };
     let codecs = parts.find_map(|part| {
         let (name, value) = part.split_once('=')?;
         name.trim().eq_ignore_ascii_case("codecs").then(|| value.trim().trim_matches('"'))
     });
-    let Some(codecs) = codecs else { return Answer::Maybe };
-    let is_known = |codec: &str| is_sound(codec) || has_pictures && is_film(codec);
+    let (has_pictures, is_mp4) = match &*name {
+        "audio/mpeg" | "audio/mp3" | "audio/x-mp3" => {
+            return match codecs {
+                None => Answer::Maybe,
+                Some(codecs) if codecs.eq_ignore_ascii_case("mp3") => Answer::Probably,
+                Some(_) => Answer::No,
+            };
+        }
+        "video/webm" => (true, false),
+        "audio/webm" => (false, false),
+        "video/mp4" => (true, true),
+        "audio/mp4" => (false, true),
+        _ => return Answer::No,
+    };
+    // Without a word about it, MP4 has H.264 or AAC in it.
+    let Some(codecs) = codecs else { return if is_mp4 && !HAS_SYSTEM { Answer::No } else { Answer::Maybe } };
+    let is_known = |codec: &str| match is_mp4 {
+        true => {
+            matches!(codec, "opus" | "Opus" | "mp3" | "mp4a.69" | "mp4a.6B" | "mp4a.6b")
+                || HAS_SYSTEM && is_aac(codec)
+                || has_pictures
+                    && (is_vp9(codec).unwrap_or(false)
+                        || is_av1(codec).unwrap_or(false)
+                        || HAS_SYSTEM && is_h264(codec).unwrap_or(false))
+        }
+        false => is_sound(codec) || has_pictures && is_film(codec),
+    };
     match codecs.split(',').map(str::trim).all(is_known) {
         true => Answer::Probably,
         false => Answer::No,
     }
+}
+
+/// Whether scripts can load a film of some type piece by piece. They choose
+/// between several types, and mostly take AV1 where they can. It needs more
+/// work than the others and loses many more pictures, so it is not offered.
+pub fn can_append(kind: &str) -> Answer {
+    if has_no_times(kind) {
+        // It has no codecs to name: <https://w3c.github.io/mse-byte-stream-format-mpeg-audio/>
+        return if kind.contains(';') { Answer::No } else { Answer::Probably };
+    }
+    let lower = kind.to_ascii_lowercase();
+    // Only the containers that the specification knows.
+    let is_known =
+        ["video/webm", "audio/webm", "video/mp4", "audio/mp4"].iter().any(|name| lower.contains(name));
+    if is_known && !lower.contains("av01") { can_play(kind) } else { Answer::No }
+}
+
+/// Whether what scripts append has no times, so that all of it follows each
+/// other: <https://w3c.github.io/mse-byte-stream-format-registry/>
+pub fn has_no_times(kind: &str) -> bool {
+    kind.split(';').next().is_some_and(|name| name.trim().eq_ignore_ascii_case("audio/mpeg"))
 }
 
 fn is_sound(codec: &str) -> bool {
@@ -36,7 +80,25 @@ fn is_sound(codec: &str) -> bool {
 }
 
 fn is_film(codec: &str) -> bool {
-    matches!(codec, "vp8" | "vp8.0" | "vp9" | "vp9.0") || is_vp9(codec).unwrap_or(false)
+    matches!(codec, "vp8" | "vp8.0" | "vp9" | "vp9.0")
+        || is_vp9(codec).unwrap_or(false)
+        || is_av1(codec).unwrap_or(false)
+}
+
+/// The simple form, and both that make more of less: <https://www.rfc-editor.org/rfc/rfc6381#section-3.3>
+fn is_aac(codec: &str) -> bool {
+    matches!(codec, "mp4a.40.2" | "mp4a.40.02" | "mp4a.40.5" | "mp4a.40.05" | "mp4a.40.29" | "mp4a.67")
+}
+
+/// The profile, what it is limited to, and the level, as in a file:
+/// <https://www.rfc-editor.org/rfc/rfc6381#section-3.3>
+fn is_h264(codec: &str) -> Option<bool> {
+    let numbers = codec.strip_prefix("avc1.").or(codec.strip_prefix("avc3."))?;
+    let is_right = numbers.len() == 6 && numbers.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let numbers = u32::from_str_radix(numbers, 16).ok().filter(|_| is_right)?;
+    let (profile, level) = (numbers >> 16, numbers & 0xFF);
+    // Others have more colors or bits. Level 5.2 is 4K with 60 pictures a second.
+    Some(matches!(profile, 66 | 77 | 100) && (9..=52).contains(&level))
 }
 
 /// <https://www.webmproject.org/vp9/mp4/#codecs-parameter-string>
@@ -52,9 +114,32 @@ fn is_vp9(codec: &str) -> Option<bool> {
     Some(profile <= 1 && depth == 8 && is_known_level && rest?.len() <= 5)
 }
 
+/// <https://aomediacodec.github.io/av1-isobmff/#codecsparam>
+fn is_av1(codec: &str) -> Option<bool> {
+    let mut parts = codec.strip_prefix("av01.")?.split('.');
+    let (profile, level, depth) = (parts.next()?, parts.next()?, parts.next()?);
+    let level = level.strip_suffix(['M', 'H']).filter(|level| level.len() == 2)?.parse::<u8>().ok()?;
+    // Level 13 is 5.1. More bits are for brighter pictures than we can show.
+    Some(profile == "0" && level <= 13 && depth == "08" && parts.count() <= 6)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scripts_are_not_offered_av1() {
+        for kind in ["video/webm; codecs=\"av01.0.08M.08\"", "video/mp4; codecs=\"opus, av01.0.08M.08\""] {
+            assert_eq!((can_play(kind), can_append(kind)), (Answer::Probably, Answer::No), "{kind}");
+        }
+        assert_eq!(can_append("audio/mpeg"), Answer::Probably);
+        assert_eq!(can_append("audio/mp3"), Answer::No);
+        assert_eq!(can_append("audio/mpeg; codecs=\"mp3\""), Answer::No);
+        for kind in ["video/webm; codecs=\"vp9, opus\"", "video/webm", "video/mp4; codecs=\"vp09.00.41.08\""]
+        {
+            assert_eq!(can_append(kind), can_play(kind), "{kind}");
+        }
+    }
 
     #[test]
     fn only_what_plays_is_promised() {
@@ -66,11 +151,46 @@ mod tests {
             ("video/webm; codecs=\"vp09.00.41.08.01.01.01.01.00\"", Answer::Probably),
             ("video/webm; codecs=\"vp09.02.41.10\"", Answer::No),
             ("video/webm; codecs=\"vp09.00\"", Answer::No),
+            ("video/webm; codecs=\"av01.0.08M.08\"", Answer::Probably),
+            ("video/mp4; codecs=\"av01.0.13M.08.0.110.01.01.01.0, opus\"", Answer::Probably),
+            ("video/mp4; codecs=\"av01.0.08M.10\"", Answer::No),
+            ("video/mp4; codecs=\"av01.0.16M.08\"", Answer::No),
+            ("video/mp4; codecs=\"av01.1.08M.08\"", Answer::No),
+            ("video/mp4; codecs=\"av01\"", Answer::No),
+            ("audio/mp4; codecs=\"av01.0.08M.08\"", Answer::No),
             ("video/webm; codecs=\"\"", Answer::No),
             ("audio/webm; codecs=opus", Answer::Probably),
             ("audio/webm; codecs=vp9", Answer::No),
-            ("video/mp4; codecs=\"avc1.42E01E\"", Answer::No),
+            ("video/mp4; codecs=\"vp09.00.41.08, opus\"", Answer::Probably),
+            ("video/mp4; codecs=\"vp9\"", Answer::No),
+            ("audio/mp4; codecs=\"vp09.00.41.08\"", Answer::No),
+            ("audio/mpeg", Answer::Maybe),
+            ("audio/mpeg; codecs=mp3", Answer::Probably),
+            ("audio/mpeg; codecs=\"opus\"", Answer::No),
+            ("audio/mp4; codecs=\"mp4a.6B\"", Answer::Probably),
+            ("audio/webm; codecs=mp3", Answer::No),
             ("", Answer::No),
+        ] {
+            assert_eq!(can_play(kind), answer, "{kind}");
+        }
+        let [maybe, probably] =
+            if HAS_SYSTEM { [Answer::Maybe, Answer::Probably] } else { [Answer::No, Answer::No] };
+        for (kind, answer) in [
+            ("video/mp4", maybe),
+            ("audio/mp4", maybe),
+            ("video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"", probably),
+            ("video/mp4; codecs=\"avc1.640033\"", probably),
+            ("audio/mp4; codecs=\"mp4a.40.2\"", probably),
+            ("audio/mp4; codecs=\"mp4a.40.5\"", probably),
+            ("audio/mp4; codecs=\"mp4a.40.29\"", probably),
+            // More bits, too large, and no such thing.
+            ("video/mp4; codecs=\"avc1.6E0033\"", Answer::No),
+            ("video/mp4; codecs=\"avc1.64003C\"", Answer::No),
+            ("video/mp4; codecs=\"avc1.+4001F\"", Answer::No),
+            ("video/mp4; codecs=\"avc1\"", Answer::No),
+            ("audio/mp4; codecs=\"avc1.42E01E\"", Answer::No),
+            ("video/webm; codecs=\"avc1.42E01E\"", Answer::No),
+            ("video/mp4; codecs=\"hvc1.1.6.L93.B0\"", Answer::No),
         ] {
             assert_eq!(can_play(kind), answer, "{kind}");
         }

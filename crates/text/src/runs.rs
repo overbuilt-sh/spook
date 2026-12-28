@@ -287,10 +287,10 @@ mod tests {
     }
 
     /// A language, text in it, and a font for that on macOS.
-    const SAMPLES: [(&str, &str, &str); 33] = [
+    const SAMPLES: [(&str, &str, &str); 36] = [
         ("ar", "الحقوق بِسْمِ", "Geeza Pro"),
         ("ur", "حقوق", "Noto Nastaliq Urdu"),
-        ("he", "שָׁלוֹם", "Arial Hebrew"),
+        ("he", "שָׁלוֹם", "Lucida Grande"),
         ("zh-Hans", "尊严和权利", ""),
         ("zh-Hant", "尊嚴和權利", ""),
         ("ja", "自由カタカナひらがな", "Hiragino Sans"),
@@ -308,11 +308,11 @@ mod tests {
         ("th", "ศักดิ์", "Thonburi"),
         ("lo", "ມະນຸດ", "Lao Sangam MN"),
         ("km", "សេរីភាព", "Khmer Sangam MN"),
-        ("my", "လွတ်လပ်", ""),
+        ("my", "လွတ်လပ်", "Noto Sans Myanmar"),
         ("bo", "རིགས", "Kailasa"),
         ("ka", "ადამიანი", ""),
-        ("hy", "մարդիկ", ""),
-        ("am", "የሰው", ""),
+        ("hy", "մարդիկ", "Noto Sans Armenian"),
+        ("am", "የሰው", "Kefa III"),
         ("el", "άνθρωποι", "Helvetica"),
         ("ru", "свободными", "Helvetica"),
         ("vi", "người", "Helvetica"),
@@ -320,6 +320,9 @@ mod tests {
         ("dv", "ދިވެހި", ""),
         ("", "😀👍🏽🇱🇧", "Apple Color Emoji"),
         ("", "→∑√∞♠✓⌘", ""),
+        ("", "✈\u{fe0f}❤\u{fe0f}", "Apple Color Emoji"),
+        ("", "❤✔✂", "Zapf Dingbats"),
+        ("", "★☎☀①", "Hiragino Sans"),
         ("", "𝒜𝔸", ""),
     ];
 
@@ -336,7 +339,13 @@ mod tests {
             let is_seen = |glyph: &Glyph| !text[glyph.start as usize..].starts_with(' ');
             let runs = shaped.runs.iter().filter(|run| run.glyphs.iter().any(is_seen));
             let found: Vec<_> = runs.map(|run| family(&fonts, run.face)).collect();
-            let is_wanted = wanted.is_empty() || found.iter().all(|name| name == wanted);
+            // What macOS 15 has instead.
+            let older = match wanted {
+                "Kefa III" => "Kefa",
+                "Zapf Dingbats" => "Hiragino Sans",
+                _ => wanted,
+            };
+            let is_wanted = wanted.is_empty() || found.iter().all(|name| name == wanted || name == older);
             // Some of the letters of these join into one.
             let joins = !matches!(tag, "hi" | "bn" | "te" | "ml") || glyphs().count() < text.chars().count();
             // Few fonts are sure to be there on Linux.

@@ -3,7 +3,7 @@
 
 use super::reporting::{self, Entries};
 use super::trusted_types::{self, Kind};
-use crate::dom::{events, mutation};
+use crate::dom::{document, events, mutation};
 use crate::embedder::{Policies, ReferrerPolicy, Request};
 use crate::webidl::{Cx, world_of};
 use crate::window::Window;
@@ -147,6 +147,12 @@ pub fn find_new(cx: &mut Cx, document: NodeId, new: &[NodeId]) {
         check_attributes(cx, node);
         hide_nonce(cx, node);
     }
+    // These get the attributes of later tags like them.
+    let outer = {
+        let tree = cx.world.document.borrow();
+        [document::root_element(&tree, document), document::body(&tree, document)]
+    };
+    outer.into_iter().flatten().for_each(|node| hide_nonce(cx, node));
 }
 
 /// Looks at the code and style in the attributes of an element that markup

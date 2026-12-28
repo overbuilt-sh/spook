@@ -323,7 +323,7 @@ fn name(cursor: &mut Cursor) -> Option<Option<Rc<str>>> {
     let name = match cursor.peek()? {
         Token::Ident(word) if word.eq_ignore_ascii_case("none") => None,
         Token::Ident(word) if !is_reserved(word) => Some(word.as_str().into()),
-        Token::String(text) => Some(text.as_str().into()),
+        Token::String(text) if !text.is_empty() => Some(text.as_str().into()),
         _ => return None,
     };
     cursor.next();
@@ -494,10 +494,21 @@ pub fn transition(cursor: Cursor) -> Parsed {
 }
 
 impl Target {
+    /// The same for a custom property.
+    pub fn covers_custom(&self, property: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Named(name) => **name == *property,
+        }
+    }
+
     /// Whether this names a property, or a shorthand for it.
     pub fn covers(&self, property: Longhand) -> bool {
         match self {
             Self::All => true,
+            Self::Named(name) if let Longhand::Named(id) = property => {
+                id.name().is_some_and(|own| own == *name)
+            }
             Self::Named(name) => {
                 longhands(&name.to_ascii_lowercase()).is_some_and(|all| all.contains(&property))
             }

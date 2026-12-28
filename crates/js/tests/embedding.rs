@@ -412,19 +412,18 @@ struct ForestHooks(Rc<Forest>);
 
 impl Hooks for ForestHooks {
     fn trace_roots(&self, tracer: &mut Tracer) {
+        self.0.traced.borrow_mut().clear();
         self.0.keep_tree(1, tracer);
     }
 
     fn collected(&mut self, is_live: &dyn Fn(ObjectId) -> bool) {
-        self.0.traced.borrow_mut().clear();
         self.0.wrappers.borrow_mut().retain(|_, object| is_live(*object));
     }
 }
 
-#[test]
-fn host_objects_live_as_long_as_their_tree() {
+fn plant(limits: Limits) -> (Rc<Forest>, Vm) {
     let forest = Rc::new(Forest::default());
-    let mut vm = Vm::new(Box::new(ForestHooks(forest.clone())), Limits::default());
+    let mut vm = Vm::new(Box::new(ForestHooks(forest.clone())), limits);
     let global = vm.global();
     let shared = forest.clone();
     vm.define_function(global, "node", 1, move |vm, call| {
@@ -442,6 +441,32 @@ fn host_objects_live_as_long_as_their_tree() {
         node.listeners.borrow_mut().push(call.arg(vm, 1));
         Ok(Value::Undefined)
     });
+    (forest, vm)
+}
+
+/// Most collections only look at what is new.
+#[test]
+fn new_host_objects_live_as_long_as_their_old_tree() {
+    let source = "var two = node(2), lost = 0;\
+        for (let i = 0; i < 50; i++) {\
+            two = null;\
+            for (let j = 0; j < 9; j++) ({});\
+            two = node(2);\
+            for (let j = 0; j < i % 7; j++) ({});\
+            node(3).mark = i;\
+            for (let j = 0; j < 9; j++) ({});\
+            if (node(3).mark !== i) lost++;\
+        }\
+        lost";
+    for stress_gc in 1..12 {
+        let (_, mut vm) = plant(Limits { stress_gc, ..Limits::default() });
+        assert_eq!(run_in(&mut vm, source), "0", "{stress_gc}");
+    }
+}
+
+#[test]
+fn host_objects_live_as_long_as_their_tree() {
+    let (forest, mut vm) = plant(Limits::default());
     let live = |vm: &mut Vm| {
         vm.collect_garbage();
         let mut ids: Vec<_> = forest.wrappers.borrow().keys().copied().collect();

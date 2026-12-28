@@ -1,6 +1,6 @@
 # 17. Video and audio
 
-`<video>` and `<audio>` play WebM, from files and piece by piece from scripts. This says with what, in which order we build
+`<video>` and `<audio>` play WebM, and MP4 with VP9 and Opus, and on macOS with H.264 and AAC, from files and piece by piece from scripts. This says with what, in which order we build
 the rest, and what stays out.
 
 ## What we play
@@ -60,7 +60,7 @@ What else we know of it and the others:
   `lewton` take gigabytes for the code books of Vorbis, so we look at their sizes first. It found additions that overflow in
   the inverse transform with broken films, which wrap in a release build, as in C.
 - **Limits:** no pictures larger than 4096x2304, which is checked for every frame before the decoder sees it. A film fails if
-  a frame takes longer than 5 seconds. Files stop loading after 150 MB, so longer ones only play their start for now.
+  a frame takes longer than 5 seconds. Files stop loading after 150 MB if their server cannot send parts of them.
 
 `rusty_vp9` is young, as all of them are, so each decoder is behind a trait of ours and can be replaced.
 
@@ -80,13 +80,15 @@ AAC seem to have expired everywhere, but Via LA still sells licences. This is wh
 
 These decoders are written in C and C++, get data from strangers, and had faults that were used for attacks. So:
 
-- **Our reader checks everything first:** the sizes of boxes, samples and parameter sets, and that each unit lies within its
-  sample. Pictures have the same limit in size as all others. The system never sees a file, only single frames.
+- **Our reader checks everything first**, in `mpeg.rs`: the sizes of boxes and frames, that each unit lies within its frame,
+  and what the parameters say. Only 8 bits, the usual colors and the size limit of all others pass. Of a frame, the system
+  gets the slices and nothing else, and never a file.
+- **`unsafe` stays in one module**, `system.rs`, as both have only a C interface. It gives one frame to the system and waits
+  for it, copies the picture, and decides nothing. Each call says why it is right. The bindings are those of `objc2`
+  (Zlib, Apache-2.0 or MIT), which the window uses as well.
 - **Pages must not reach them.** They are behind the same traits as the other decoders. Once pages have processes of their
   own ([0015](0015-process-isolation.md)), the sandbox of those allows neither framework, and frames go to a process that
-  only decodes.
-- **`unsafe` stays in one small module**, as both have only a C interface. It says for each call why it is right, and has no
-  logic of its own.
+  only decodes. Until then, they run in the process of the browser, like all decoders.
 
 ## No protected films
 
@@ -119,6 +121,45 @@ to whoever embeds the engine: a sandbox must not open devices, and tests must be
 A decoder that panics ends its player with `MEDIA_ERR_DECODE`, and nothing else. Sizes have a limit before anything is
 allocated.
 
+## Long files come in parts
+
+If a server answers `Range` with 206 and says how long the file is, the player decides which part it needs, as only it
+knows the lists of frames and what it has: `plan` in `player.rs`. Files of up to 4 MB still come as a whole.
+
+- MP4 files that have their lists at the end start with those. WebM files only need their index for jumps.
+- A film keeps 64 MB, and 16 MB in a tab that nobody sees. What a server sends beyond that is thrown away as it
+  comes, even if the page has no time to stop it. Lists of frames, of 32 MB at most, are not counted.
+- Some files have all their pictures before all their sound. While they play, they may have 150 MB.
+- All parts have to be of one file: each says where it starts, and origin, kind of answer, length, `ETag` and
+  `Last-Modified` stay the same. Otherwise the film ends with an error. `If-Range` asks for that, too, but never goes along
+  to where a redirect leads, as it would tell one server what another one has.
+- The network code hands on `Content-Range` and `ETag` in `Response::part`, which scripts never see, as servers of
+  other origins do not allow that by themselves.
+
+With a film of 330 seconds and 191 MB over 40 Mbit/s, the most memory went from 272 to 187 MB. With the lists at its end, the
+first picture came after 0.2 seconds; before, all 191 MB had to come first.
+
+**Missing:** the index of films in fragments (`sidx`), and jumps in WebM files without an index, which read all in between.
+
+## MP3
+
+We read the files, and [`nanomp3-core`](https://github.com/robbie01/nanomp3) 0.2.0 decodes the frames (MIT or Apache-2.0,
+no unsafe code, and no dependencies without its features). It is a port of minimp3. In the test files of that, which
+have those of the standard among them, it is off by no more than what 16 bits round, and `fabric_mp3` is as good. Damaged
+files (190,000 of them) made neither of them fail. Ten minutes take it 0.5 seconds.
+
+- **Times:** a frame does not say when it is heard. If all are as long as each other, that follows from the place, and
+  jumps are exact. For others, only reading from the start is. After a jump to what has not come yet, times are estimated
+  with the index that most files have: in an hour, they are off by up to 14 seconds, and by that the length changes, too, at the
+  end. As two counts cannot be there at once, what was loaded before such a jump is thrown away (`Event::Anew`).
+- **Length:** what Xing, LAME, FFmpeg and Fraunhofer's encoder write into the first frame, and otherwise the size of the
+  file, which is corrected while it loads. What LAME and FFmpeg added at both ends is not played.
+- **Tags** are passed over without keeping them, however large their pictures are.
+- **Media Source Extensions** take `audio/mpeg`, always in sequence, as the specification says.
+
+An hour with 192 kbit/s (86 MB) takes 36 MB of memory in a hidden tab and 92 MB otherwise, 15 MB of which are Spook with an empty
+page.
+
 ## Rules that pages meet
 
 - Sound needs a click or key press first. Films without sound may start by themselves.
@@ -130,10 +171,12 @@ allocated.
 
 1. `spook-media` with WebM, VP9, Opus, VP8 and Vorbis, and `<video>` and `<audio>` with files. Done.
 2. Media Source Extensions for WebM, with throwing away from the start. Done, except in workers. Then YouTube.
-3. MP4, then H.264 and AAC on macOS.
-4. Simple controls.
-5. AV1 in MP4, then loading long files in parts, MP3, Ogg, FLAC and WAV.
-6. Sound and muting for tabs, media keys, full screen.
+3. MP4 with VP9 and Opus, and on macOS with H.264 and AAC. Done.
+4. Simple controls, painted with the element: `deck.rs` in the engine. Done.
+5. AV1 in WebM and MP4. Done for files. Media Source Extensions say no to it: YouTube then takes it in place of VP9, and
+   with 1080p and 60 pictures a second we lost 9% of them, and 0.6% with VP9 (4 processors, no graphics card).
+6. Loading long files in parts, and MP3. Done, see below. Then WAV, FLAC and Ogg.
+7. Sound and muting for tabs, media keys, full screen.
 
 Web Audio is built next to this and uses the same way to the sound card.
 

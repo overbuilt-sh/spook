@@ -172,6 +172,12 @@ impl Fragments {
         self.0.as_ref().map_or(&NOTHING, |inside| &inside.summary)
     }
 
+    /// Where they are in memory, if there are any. As long as somebody shares
+    /// them, no others are there.
+    pub fn address(&self) -> Option<usize> {
+        self.0.as_ref().map(|inside| Rc::as_ptr(inside).addr())
+    }
+
     /// Changes them. All of them get copied if they are shared.
     pub(crate) fn edit<T>(&mut self, edit: impl FnOnce(&mut Vec<Fragment>) -> T) -> T {
         let Some(inside) = &mut self.0 else {
@@ -282,6 +288,26 @@ pub struct Scrolling {
     pub end: [f32; 2],
     /// The grid area that a `sticky` box stays in, from its own corner.
     pub area: Option<Rect>,
+    /// Set for boxes that are placed next to another one.
+    pub anchored: Option<Anchored>,
+}
+
+/// How a box was placed next to another one.
+#[derive(Clone, Debug)]
+pub struct Anchored {
+    /// What it moves along with when that scrolls.
+    pub anchor: Option<NodeId>,
+    /// Whether it does so across and down.
+    pub axes: [bool; 2],
+    /// How far that had already moved for this layout.
+    pub moved: [f32; 2],
+    /// Its style with lengths in place of all that is about anchors.
+    pub style: Rc<ComputedStyle>,
+    /// The size of what it was placed in, on the page.
+    pub around: [f32; 2],
+    /// How much room there is above, right, below and left, if it would go
+    /// somewhere else without that.
+    pub room: Option<[f32; 4]>,
 }
 
 /// The box that a fragment is a piece of.
@@ -308,6 +334,12 @@ impl Fragment {
             breaking: None,
             scrolling: None,
         }
+    }
+
+    /// Whether this is a block that stands for a piece of the inline box that it
+    /// splits.
+    pub fn is_piece(&self) -> bool {
+        self.ends == [false; 2] && self.style.display == Display::Block
     }
 
     /// The same box without anything in it.
@@ -369,6 +401,11 @@ impl Fragment {
     }
 
     /// Whether this is a whole box, which others can be positioned in.
+    /// How it was placed, if that was next to another box.
+    pub fn anchored(&self) -> Option<&Anchored> {
+        self.scrolling.as_ref()?.anchored.as_ref()
+    }
+
     pub fn is_box(&self) -> bool {
         matches!(self.content, FragmentContent::Box | FragmentContent::Track(_))
     }

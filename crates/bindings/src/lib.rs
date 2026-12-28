@@ -39,9 +39,9 @@ pub use dom::range::{LiveRange, Point, compare_composed as compare_points};
 pub use editing::host_of as editing_host;
 pub use embedder::FontState;
 pub use embedder::{
-    Alignment, Behavior, BlobLoader, Connect, Credentials, Embedder, Loader, Mode, Navigation, Picture,
-    PictureChoice, PictureSource, Pixels, Policies, Rect, Redirect, Request, Response, ResponseKind,
-    Scrolling, Side, State, SvgLetter, credentials,
+    Alignment, Behavior, BlobLoader, Connect, Credentials, Embedder, Entry, Kind, Loader, Mode, Navigation,
+    Past, Picture, PictureChoice, PictureSource, Pixels, Policies, Rect, Redirect, Request, Response,
+    ResponseKind, Scrolling, Side, State, SvgLetter, credentials,
 };
 pub use embedder::{Clip, Dialog, NewTab, TextPlace, TextStep, TextUnit};
 pub use html::assist::{Assist, assist};
@@ -56,6 +56,7 @@ pub use html::forms::{labeled as labeled_control, value as control_value};
 pub use html::geolocation::{NoPlace, Place, Seeker};
 pub use html::hints::{is_for_image, is_picture_type, preload_request};
 pub use html::markup::{Markup, encoding_so_far, escape, read as read_markup};
+pub use html::media::controls as media_controls;
 pub use html::notifications::{Notice, Noticed, noticed};
 pub use html::permission_status::{Permission, Permit, TellPermit, permits_changed};
 pub use html::policy::{nonce_of, read_meta};
@@ -63,14 +64,15 @@ pub use html::reflect::linked as linked_elements;
 pub use html::rendering::blocks as blocks_rendering;
 pub use html::reporting::test as report_test;
 pub use html::script::ReadyState;
+pub use html::session::{Coming, MAX_STEPS, next_serial};
 pub use html::storage::{SessionAreas, StorageArea};
 pub use html::tabs::{Errand, Tab};
-pub use html::{access_keys, input, pointer_lock, speculation, user_activation};
+pub use html::{access_keys, gamepad, input, pointer_lock, speculation, user_activation};
 pub use post::{Post, Rest};
 pub use region::Region;
 pub use service_workers::{Home, Reserved, ServiceWorkers};
 pub use webidl::Cx;
-pub use window::{Origin, may_object, objects, open, printing, shown, traversed};
+pub use window::{Origin, may_object, may_traverse, objects, open, printing, shown, traversed};
 pub use world::World;
 
 use std::sync::LazyLock;
@@ -169,6 +171,9 @@ const MAIN: &[&Interface] = &[
     &dom::traversal::NODE_FILTER,
     &dom::traversal::TREE_WALKER,
     &dom::traversal::NODE_ITERATOR,
+    &dom::xpath::XPATH_RESULT,
+    &dom::xpath::XPATH_EXPRESSION,
+    &dom::xpath::XPATH_EVALUATOR,
     &dom::abort::ABORT_SIGNAL,
     &dom::abort::ABORT_CONTROLLER,
     &html::parsing::DOM_PARSER,
@@ -200,6 +205,9 @@ const MAIN: &[&Interface] = &[
     &html::overlays::dialog::DIALOG,
     &html::overlays::close_watcher::CLOSE_WATCHER,
     &html::user_activation::USER_ACTIVATION,
+    &html::gamepad::GAMEPAD,
+    &html::gamepad::BUTTON,
+    &html::gamepad::EVENT,
     &html::idle::IDLE_DEADLINE,
     &html::clipboard::CLIPBOARD,
     &html::geolocation::GEOLOCATION,
@@ -300,6 +308,14 @@ const MAIN: &[&Interface] = &[
     &html::custom_elements::INTERNALS,
     &html::location::LOCATION,
     &html::history::HISTORY,
+    &html::navigation::NAVIGATION,
+    &html::navigation::ENTRY,
+    &html::navigation::DESTINATION,
+    &html::navigation::TRANSITION,
+    &html::navigation::ACTIVATION,
+    &html::navigation::NAVIGATE_EVENT,
+    &html::navigation::CHANGE_EVENT,
+    &html::navigation::CONTROLLER,
     &html::navigator::NAVIGATOR,
     &html::plugins::PLUGIN_ARRAY,
     &html::plugins::MIME_TYPE_ARRAY,
@@ -331,7 +347,10 @@ const MAIN: &[&Interface] = &[
     &workers::WORKER_LOCATION,
     &workers::WORKER_NAVIGATOR,
     &cssom::declaration::STYLE_DECLARATION,
+    &cssom::declaration::POSITION_TRY_DESCRIPTORS,
     &animations::TIMELINE,
+    &animations::transition::VIEW_TRANSITION,
+    &animations::transition::TYPE_SET,
     &animations::DOCUMENT_TIMELINE,
     &animations::effect::EFFECT,
     &animations::effect::KEYFRAME_EFFECT,
@@ -365,6 +384,8 @@ const MAIN: &[&Interface] = &[
     &cssom::sheets::MARGIN_RULE,
     &cssom::sheets::COUNTER_STYLE_RULE,
     &cssom::sheets::FONT_PALETTE_RULE,
+    &cssom::sheets::PROPERTY_RULE,
+    &cssom::sheets::POSITION_TRY_RULE,
     &cssom::sheets::KEYFRAME_RULE,
     &cssom::sheets::KEYFRAMES_RULE,
     &cssom::media::MEDIA_QUERY_LIST,

@@ -7,6 +7,15 @@ use std::rc::Rc;
 
 const MAX_NESTING: usize = 8;
 
+pub fn valid_view_type(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    !lower.starts_with("-ua-")
+        && !matches!(
+            lower.as_str(),
+            "" | "none" | "default" | "initial" | "inherit" | "unset" | "revert" | "revert-layer"
+        )
+}
+
 /// Parses a selector list. One invalid selector invalidates the whole list.
 pub fn parse_selector_list(css: &str) -> Option<SelectorList> {
     parse_selectors(Cursor::new(&tokenize(css)))
@@ -98,8 +107,14 @@ impl Place<'_> {
 }
 
 fn parse_nested(cursor: Cursor, place: Place) -> Option<SelectorList> {
-    let selectors = cursor.split_commas().into_iter().map(|c| parse_selector(c, place));
-    selectors.collect::<Option<Vec<_>>>().map(SelectorList)
+    let parts = cursor.split_commas();
+    // Pages have ten thousands of these, most with a single selector. Collecting
+    // them would leave room for four.
+    let mut selectors = Vec::with_capacity(parts.len());
+    for part in parts {
+        selectors.push(parse_selector(part, place)?);
+    }
+    Some(SelectorList(selectors))
 }
 
 /// The same, but leaves out what is not valid:
@@ -108,7 +123,10 @@ fn parse_forgiving(cursor: Cursor, place: Place) -> Option<SelectorList> {
     if place.is_strict {
         return parse_nested(cursor, place);
     }
-    Some(SelectorList(cursor.split_commas().into_iter().filter_map(|c| parse_selector(c, place)).collect()))
+    let selectors = cursor.split_commas().into_iter().filter_map(|c| parse_selector(c, place));
+    let mut selectors: Vec<_> = selectors.collect();
+    selectors.shrink_to_fit();
+    Some(SelectorList(selectors))
 }
 
 /// <https://drafts.csswg.org/selectors/#relative>
@@ -155,6 +173,7 @@ fn parse_selector(mut cursor: Cursor, place: Place) -> Option<Selector> {
         return None;
     }
     ancestry.reverse();
+    ancestry.shrink_to_fit();
     let specificity = ancestry.iter().fold(subject.specificity(), |sum, (_, c)| sum.plus(c.specificity()));
     Some(Selector { subject, ancestry, specificity })
 }
@@ -225,7 +244,13 @@ fn parse_compound(cursor: &mut Cursor, place: Place) -> Option<Compound> {
                     }
                 }
             }
-            _ => return any.then_some(compound),
+            _ => {
+                compound.ids.shrink_to_fit();
+                compound.classes.shrink_to_fit();
+                compound.attributes.shrink_to_fit();
+                compound.pseudo_classes.shrink_to_fit();
+                return any.then_some(compound);
+            }
         }
         any = true;
     }
@@ -449,6 +474,7 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "required" => PseudoClass::State(State::Required),
                 "optional" => PseudoClass::State(State::Optional),
                 "popover-open" => PseudoClass::State(State::PopoverOpen),
+                "active-view-transition" => PseudoClass::ViewTypes(None),
                 "modal" => PseudoClass::State(State::Modal),
                 "fullscreen" => PseudoClass::State(State::Fullscreen),
                 "open" => PseudoClass::State(State::Open),
@@ -463,6 +489,22 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
             Some(match name.to_ascii_lowercase().as_str() {
                 "host" => PseudoClass::Host(Some(parse_one_compound(body, inside)?)),
                 "host-context" => PseudoClass::HostContext(parse_one_compound(body, inside)?),
+                "active-view-transition-type" => {
+                    let mut args = body;
+                    args.trim();
+                    let mut types = Vec::new();
+                    if !matches!(args.tokens(), [Token::Delim('*')]) {
+                        for mut arg in args.split_commas() {
+                            arg.trim();
+                            let [Token::Ident(name)] = arg.tokens() else { return None };
+                            if !valid_view_type(name) {
+                                return None;
+                            }
+                            types.push(name.clone());
+                        }
+                    }
+                    PseudoClass::ViewTypes(Some(types))
+                }
                 "heading" => {
                     let level = |mut part: Cursor| {
                         part.trim();

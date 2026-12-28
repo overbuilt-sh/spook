@@ -2,7 +2,8 @@
 # Runs Web Platform Tests on Linux and compares with the tests that passed
 # before. From the repository root, on a temporary boat.dev machine:
 #
-#   boat run --no-env --type default --push . 'sh tests/wpt/run.sh' > run.log
+#   tools/sync.sh bx_... spook
+#   boat exec bx_... --detach 'cd ~/spook && sh tests/wpt/run.sh > ~/run.log 2>&1'
 #
 # Arguments limit the run to paths that start with them. A run of everything
 # takes hours on one machine, so share it: `--shard 1/4` to `--shard 4/4` on

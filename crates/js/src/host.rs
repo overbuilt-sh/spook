@@ -37,6 +37,12 @@ impl Tracer<'_, '_> {
         self.0.object(object);
     }
 
+    /// Whether this collection only frees objects that came since the last one.
+    /// The host then only has to mark such, and may leave out what is older.
+    pub fn is_partial(&self) -> bool {
+        self.0.is_partial
+    }
+
     /// Counts memory of the host's that scripts keep in use.
     pub fn add_bytes(&mut self, bytes: usize) {
         self.0.add_bytes(bytes);
@@ -102,7 +108,8 @@ pub trait Hooks {
     }
 
     /// Marks what the host needs whether or not scripts can reach it, such as
-    /// the callbacks of timers.
+    /// the callbacks of timers. Every collection starts with this, before it
+    /// traces any object of the host's.
     fn trace_roots(&self, _tracer: &mut Tracer) {}
 
     /// Called after a collection, to forget objects that are gone. Their

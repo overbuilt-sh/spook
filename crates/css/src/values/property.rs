@@ -3,7 +3,9 @@
 
 use super::MouseCursor;
 use super::align::{Alignment, Kind, Place};
+use super::anchor::{self, AnchorPart, AnchorValue};
 use super::background::{self, LayerPart, LayerValues, ShadowValue};
+use super::border_image::{self, BorderImagePart, BorderImageValue};
 use super::calc;
 use super::clamp::{self, Continue};
 use super::columns::{self, Break, ColumnFill, ColumnWrap};
@@ -13,18 +15,21 @@ use super::content::{self, Content, CounterChanges, CounterResets, Quotes};
 use super::counter_style;
 use super::decoration::{self, LineStyle, Lines, UnderlinePosition};
 use super::filter::{self, BlendMode, Filter};
-use super::font::{self, FeatureGroup, Palette, Setting, Synthesis};
+use super::font::{self, FeatureGroup, Palette, Setting, Smoothing, Synthesis};
 use super::grid::{self, Areas, GridLine, Template, Track};
 use super::image::{self, Image, ObjectFit};
 use super::inline::{self, Baseline, BaselineSource, Shift, TextEdge};
 use super::link::{self, LinkParameter};
 use super::math::{self, MathDepth};
 use super::motion::{self, MotionPart, MotionValues};
+use super::position_try;
 use super::scheme::{self, ColorScheme};
 use super::scroll::{self, ScrollPart, ScrollValue};
 use super::shape::{self, ClipPath};
 use super::svg::{self, SvgProperty, SvgValue};
-use super::text::{Case, OverflowWrap, Spaces, TextTransform, TextWrapStyle, WhiteSpaceTrim, WordBreak};
+use super::text::{
+    Case, LineBreak, OverflowWrap, Spaces, TextTransform, TextWrapStyle, WhiteSpaceTrim, WordBreak,
+};
 use super::transform::{self, Transform};
 use super::writing::{Combine, Orientation, WritingMode};
 use super::{
@@ -59,6 +64,8 @@ pub enum Longhand {
     FontPalette,
     FontLanguage,
     FontSynthesis(Synthesis),
+    FontOpticalSizing,
+    FontSmoothing,
     LineHeight,
     TextAlign,
     DecorationLine,
@@ -114,6 +121,8 @@ pub enum Longhand {
     BorderColor(u8),
     /// Corners count from the top left, clockwise.
     BorderRadius(u8),
+    BorderImage(BorderImagePart),
+    Anchor(AnchorPart),
     OverflowX,
     OverflowY,
     TextOverflow,
@@ -222,6 +231,8 @@ pub enum Longhand {
     Scroll(ScrollPart),
     /// Any custom property. The value holds its name.
     Custom,
+    /// One of them, for what is on its way from one value to another.
+    Named(super::names::CustomId),
     /// Everything but custom properties and the direction of text.
     All,
 }
@@ -272,6 +283,7 @@ pub enum Value {
     FontSettings(Vec<Setting<u32>>),
     FontPalette(Palette),
     FontLanguage(Option<[u8; 4]>),
+    FontSmoothing(Smoothing),
     Bolder,
     Lighter,
     Smaller,
@@ -294,6 +306,7 @@ pub enum Value {
     TextBoxEdge(Option<[TextEdge; 2]>),
     WhiteSpace(WhiteSpace),
     WhiteSpaceTrim(WhiteSpaceTrim),
+    LineBreak(LineBreak),
     TextTransform(TextTransform),
     TextWrapStyle(TextWrapStyle),
     OverflowWrap(OverflowWrap),
@@ -343,6 +356,8 @@ pub enum Value {
     /// Horizontal and vertical.
     Spacing([Length; 2]),
     ObjectPosition(Rc<[Length; 2]>),
+    BorderImage(Rc<BorderImageValue>),
+    Anchor(Rc<AnchorValue>),
     /// `None` for `none`.
     ClipPath(Option<Rc<ClipPath<Length>>>),
     LinkParameters(Option<Rc<[LinkParameter]>>),
@@ -405,6 +420,14 @@ pub struct Declaration {
 }
 
 impl Declaration {
+    /// The name of the custom property that this is for, if it is for one.
+    pub fn custom_name(&self) -> Option<&str> {
+        match &self.value {
+            Value::Custom(name, _) => Some(name),
+            _ => None,
+        }
+    }
+
     /// See [`crate::ComputedStyle::largest`].
     pub fn largest(&self) -> Option<f32> {
         match &self.value {
@@ -437,8 +460,7 @@ impl Declaration {
             Longhand::BorderStyle(at) => Longhand::BorderStyle(side(at)),
             Longhand::BorderColor(at) => Longhand::BorderColor(side(at)),
             Longhand::Inset(at) => Longhand::Inset(side(at)),
-            Longhand::Scroll(ScrollPart::Margin(at)) => Longhand::Scroll(ScrollPart::Margin(side(at))),
-            Longhand::Scroll(ScrollPart::Padding(at)) => Longhand::Scroll(ScrollPart::Padding(side(at))),
+            Longhand::Scroll(part) => Longhand::Scroll(part.moved(side)),
             Longhand::BorderRadius(at) => Longhand::BorderRadius(corner(at)),
             property if writing.is_vertical() => across(property),
             property => property,
@@ -557,6 +579,9 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         return;
     }
 
+    if !anchor::may_have(name, cursor.tokens()) {
+        return;
+    }
     if scheme::has_two_sides(name, cursor.tokens()) {
         // Both sides have to be right.
         let is_valid = |dark: bool| {
@@ -574,7 +599,9 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
     let parsed = match name {
         "inset" => sides(cursor, Longhand::Inset, length_or_auto),
         "border-radius" => border_radius(cursor),
+        "border-image" | "-webkit-border-image" => border_image::shorthand(cursor),
         "overflow" => start_and_end(cursor, &targets, overflow),
+        "position-try" => position_try::shorthand(cursor, &targets),
         "container" => {
             container::container(cursor).map(|values| targets.iter().copied().zip(values).collect())
         }
@@ -744,7 +771,7 @@ fn is_logical(name: &str, value: &[Token]) -> bool {
 
 /// Maps flow-relative names to physical ones, for text that runs from left to
 /// right in lines from top to bottom.
-fn physical(name: &str) -> Cow<'_, str> {
+pub(super) fn physical(name: &str) -> Cow<'_, str> {
     let corner = match name {
         "border-start-start-radius" => "border-top-left-radius",
         "border-start-end-radius" => "border-top-right-radius",
@@ -825,6 +852,8 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "font-synthesis-weight" => vec![Longhand::FontSynthesis(Synthesis::Weight)],
         "font-synthesis-style" => vec![Longhand::FontSynthesis(Synthesis::Style)],
         "font-synthesis-small-caps" => vec![Longhand::FontSynthesis(Synthesis::SmallCaps)],
+        "font-optical-sizing" => vec![Longhand::FontOpticalSizing],
+        "-webkit-font-smoothing" => vec![Longhand::FontSmoothing],
         "line-height" => vec![Longhand::LineHeight],
         "font" => [
             Longhand::FontStyle,
@@ -836,6 +865,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
             Longhand::FontVariations,
             Longhand::FontPalette,
             Longhand::FontLanguage,
+            Longhand::FontOpticalSizing,
         ]
         .into_iter()
         .chain(FeatureGroup::ALL.map(Longhand::FontFeatures))
@@ -879,7 +909,9 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "overflow-wrap" | "word-wrap" => vec![Longhand::OverflowWrap],
         "word-break" => vec![Longhand::WordBreak],
         "line-break" => vec![Longhand::LineBreak],
-        "hyphens" | "-webkit-hyphens" => vec![Longhand::Hyphens],
+        // The old name of this is one of the things by which Tailwind tells that a
+        // browser does not know `@property`, and then sets all on each element.
+        "hyphens" => vec![Longhand::Hyphens],
         "hyphenate-character" | "-webkit-hyphenate-character" => vec![Longhand::HyphenateCharacter],
         "text-justify" => vec![Longhand::TextJustify],
         "text-align-last" => vec![Longhand::TextAlignLast],
@@ -906,6 +938,22 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "view-transition-class" => vec![Longhand::ViewTransitionClass],
         "counter-increment" => vec![Longhand::CounterIncrement],
         "counter-set" => vec![Longhand::CounterSet],
+        "anchor-name" => vec![Longhand::Anchor(AnchorPart::Name)],
+        "anchor-scope" => vec![Longhand::Anchor(AnchorPart::Scope)],
+        "position-anchor" => vec![Longhand::Anchor(AnchorPart::Default)],
+        "position-area" => vec![Longhand::Anchor(AnchorPart::Area)],
+        "position-try-fallbacks" => vec![Longhand::Anchor(AnchorPart::Tries)],
+        "position-try-order" => vec![Longhand::Anchor(AnchorPart::Order)],
+        "position-visibility" => vec![Longhand::Anchor(AnchorPart::Hides)],
+        "position-try" => {
+            vec![Longhand::Anchor(AnchorPart::Order), Longhand::Anchor(AnchorPart::Tries)]
+        }
+        "border-image" | "-webkit-border-image" => BorderImagePart::ALL.map(Longhand::BorderImage).to_vec(),
+        "border-image-source" => vec![Longhand::BorderImage(BorderImagePart::Source)],
+        "border-image-slice" => vec![Longhand::BorderImage(BorderImagePart::Slice)],
+        "border-image-width" => vec![Longhand::BorderImage(BorderImagePart::Width)],
+        "border-image-outset" => vec![Longhand::BorderImage(BorderImagePart::Outset)],
+        "border-image-repeat" => vec![Longhand::BorderImage(BorderImagePart::Repeat)],
         "border-radius" => all(Longhand::BorderRadius),
         "border-top-left-radius" => vec![Longhand::BorderRadius(0)],
         "border-top-right-radius" => vec![Longhand::BorderRadius(1)],
@@ -1043,7 +1091,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "border-width" => all(Longhand::BorderWidth),
         "border-style" => all(Longhand::BorderStyle),
         "border-color" => all(Longhand::BorderColor),
-        "border" => (0..4).flat_map(line).collect(),
+        "border" => (0..4).flat_map(line).chain([Longhand::BorderImage(BorderImagePart::All)]).collect(),
         "inset" => all(Longhand::Inset),
         "inset-inline" => inline(Longhand::Inset),
         "inset-block" => block(Longhand::Inset),
@@ -1098,7 +1146,17 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::FontPalette => Value::FontPalette(font::palette(&mut cursor)?),
         Longhand::FontStretch => Value::FontStretch(font::stretch(&mut cursor)?),
         Longhand::FontVariations => font::variations(&mut cursor).map(Value::FontSettings)?,
-        Longhand::FontSynthesis(_) => {
+        Longhand::FontSmoothing => {
+            let smoothing = |name, smoothing| (name, Value::FontSmoothing(smoothing));
+            let all = [
+                smoothing("auto", Smoothing::Auto),
+                smoothing("none", Smoothing::None),
+                smoothing("antialiased", Smoothing::Antialiased),
+                smoothing("subpixel-antialiased", Smoothing::Subpixel),
+            ];
+            keyword(&mut cursor, &all)?
+        }
+        Longhand::FontSynthesis(_) | Longhand::FontOpticalSizing => {
             keyword(&mut cursor, &[("auto", true), ("none", false)]).map(Value::Flag)?
         }
         Longhand::DecorationLine => decoration::lines(&mut cursor)?,
@@ -1133,6 +1191,8 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
                 ],
             )?
         }
+        Longhand::Anchor(part) => anchor::longhand(&mut cursor, part)?,
+        Longhand::BorderImage(part) => border_image::longhand(&mut cursor, part)?,
         Longhand::ObjectPosition => Value::ObjectPosition(image::position(&mut cursor)?.into()),
         Longhand::BoxShadow => return background::shadows(cursor, false).map(Value::Shadows),
         Longhand::TextShadow => return background::shadows(cursor, true).map(Value::Shadows),
@@ -1214,7 +1274,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::FontStyle => font_style(&mut cursor)?,
         Longhand::LineHeight => line_height(&mut cursor)?,
         Longhand::Margin(_) | Longhand::Inset(_) => length_or_auto(&mut cursor)?,
-        Longhand::Custom | Longhand::All => return None,
+        Longhand::Custom | Longhand::Named(_) | Longhand::All => return None,
         Longhand::Svg(property) => return svg::value(cursor, property).map(Value::Svg),
         Longhand::Position => position(&mut cursor)?,
         Longhand::ZIndex => {
@@ -1337,11 +1397,11 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::LineBreak => keyword(
             &mut cursor,
             &[
-                ("anywhere", Value::Flag(true)),
-                ("auto", Value::Flag(false)),
-                ("loose", Value::Flag(false)),
-                ("normal", Value::Flag(false)),
-                ("strict", Value::Flag(false)),
+                ("anywhere", Value::LineBreak(LineBreak::Anywhere)),
+                ("auto", Value::LineBreak(LineBreak::Auto)),
+                ("loose", Value::LineBreak(LineBreak::Loose)),
+                ("normal", Value::LineBreak(LineBreak::Normal)),
+                ("strict", Value::LineBreak(LineBreak::Strict)),
             ],
         )?,
         Longhand::HyphenateCharacter => match cursor.next()? {
@@ -1649,8 +1709,8 @@ pub(super) fn simple_length(cursor: &mut Cursor) -> Option<Length> {
             "vh" | "svh" | "lvh" | "dvh" => Length::Vh(*n),
             "vi" | "svi" | "lvi" | "dvi" => Length::Vi(*n),
             "vb" | "svb" | "lvb" | "dvb" => Length::Vb(*n),
-            "vmin" => Length::Vmin(*n),
-            "vmax" => Length::Vmax(*n),
+            "vmin" | "svmin" | "lvmin" | "dvmin" => Length::Vmin(*n),
+            "vmax" | "svmax" | "lvmax" | "dvmax" => Length::Vmax(*n),
             "in" => Length::Px(n * 96.0),
             "q" => Length::Px(n * 96.0 / 101.6),
             "cm" => Length::Px(n * 96.0 / 2.54),
@@ -2089,7 +2149,8 @@ fn alignment(cursor: &mut Cursor, property: Longhand) -> Option<Alignment> {
         *cursor = ahead;
         return Some(legacy);
     }
-    Alignment::parse(cursor, Kind { content, inline })
+    let own = matches!(property, AlignSelf | JustifySelf);
+    Alignment::parse(cursor, Kind { content, inline, own })
 }
 
 /// Tells how much of a value of `place-content` and so on is about the first
@@ -2172,12 +2233,17 @@ fn display(mut cursor: Cursor) -> Option<Value> {
             _ => return None,
         }
     }
+    // What goes on outside of the box comes first, but nobody has to know.
+    let is_outside = |word: &String| matches!(word.as_str(), "block" | "inline");
+    if words.len() == 2 && is_outside(&words[1]) {
+        words.swap(0, 1);
+    }
     Some(Value::Display(match words.join(" ").as_str() {
         "-webkit-box" => return Some(Value::LegacyBox { inline: false }),
         "-webkit-inline-box" => return Some(Value::LegacyBox { inline: true }),
         "none" => Display::None,
         "contents" => Display::Contents,
-        "inline" => Display::Inline,
+        "inline" | "inline flow" => Display::Inline,
         "flex" | "block flex" => Display::Flex,
         "inline-flex" | "inline flex" => Display::InlineFlex,
         "grid" | "block grid" => Display::Grid,
@@ -2185,11 +2251,11 @@ fn display(mut cursor: Cursor) -> Option<Value> {
         "inline-block" | "inline flow-root" => Display::InlineBlock,
         "list-item" => Display::ListItem,
         "flow-root" | "block flow-root" => Display::FlowRoot,
-        "block" | "block flow" => Display::Block,
+        "block" | "flow" | "block flow" => Display::Block,
         "table" | "block table" => Display::Table,
         "inline-table" | "inline table" => Display::InlineTable,
-        "math" | "inline math" | "math inline" => Display::InlineMath,
-        "block math" | "math block" => Display::Math,
+        "math" | "inline math" => Display::InlineMath,
+        "block math" => Display::Math,
         "table-row-group" => Display::RowGroup,
         "table-header-group" => Display::HeaderGroup,
         "table-footer-group" => Display::FooterGroup,
@@ -2207,8 +2273,9 @@ pub(super) fn border_width(cursor: &mut Cursor) -> Option<Value> {
     if matches!(cursor.peek(), Some(Token::Percentage(_))) {
         return None;
     }
-    non_negative(cursor)
-        .or_else(|| keyword(cursor, &[("thin", px(1.0)), ("medium", px(3.0)), ("thick", px(5.0))]))
+    non_negative(cursor).or_else(|| {
+        keyword(cursor, &[("hairline", px(1.0)), ("thin", px(1.0)), ("medium", px(3.0)), ("thick", px(5.0))])
+    })
 }
 
 fn border_style(cursor: &mut Cursor) -> Option<Value> {
@@ -2306,6 +2373,7 @@ fn border(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
     let pick = |target: &Longhand| match target {
         Longhand::BorderWidth(_) | Longhand::OutlineWidth | Longhand::ColumnRuleWidth => width.clone(),
         Longhand::BorderStyle(_) | Longhand::OutlineStyle | Longhand::ColumnRuleStyle => style.clone(),
+        Longhand::BorderImage(_) => None,
         _ => line_color.clone(),
     };
     Some(targets.iter().map(|t| (*t, pick(t).unwrap_or(Value::Initial))).collect())
@@ -2383,6 +2451,7 @@ fn font(mut cursor: Cursor) -> Parsed {
         (Longhand::FontVariations, Value::Initial),
         (Longhand::FontPalette, Value::Initial),
         (Longhand::FontLanguage, Value::Initial),
+        (Longhand::FontOpticalSizing, Value::Initial),
     ];
     values.extend(FeatureGroup::ALL.map(|group| {
         let value = if group == FeatureGroup::Caps { caps.clone() } else { Value::Initial };
@@ -2480,9 +2549,13 @@ fn font_family(cursor: Cursor) -> Option<Value> {
             _ if quoted => FontFamily::Named(name),
             "default" => return None,
             _ if WIDE_KEYWORDS.contains(&&*name.to_ascii_lowercase()) => return None,
-            "serif" | "ui-serif" => FontFamily::Serif,
-            "sans-serif" | "ui-sans-serif" => FontFamily::SansSerif,
-            "monospace" | "ui-monospace" => FontFamily::Monospace,
+            "serif" => FontFamily::Serif,
+            "sans-serif" => FontFamily::SansSerif,
+            "monospace" => FontFamily::Monospace,
+            "ui-serif" => FontFamily::UiSerif,
+            "ui-sans-serif" => FontFamily::UiSansSerif,
+            "ui-monospace" => FontFamily::UiMonospace,
+            "ui-rounded" => FontFamily::UiRounded,
             "cursive" => FontFamily::Cursive,
             "fantasy" => FontFamily::Fantasy,
             "math" => FontFamily::Math,

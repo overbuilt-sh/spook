@@ -20,6 +20,7 @@ use spook_css::{
     Size, StyleMap, TextAlign, UnicodeBidi, WhiteSpace, WritingMode,
 };
 use spook_dom::{Document, Element, Namespace, NodeId};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -44,10 +45,14 @@ pub struct BoxNode {
     pub is_centered: bool,
     /// Whether this is text in the place of one letter.
     pub is_combined: bool,
+    /// Whether this block is a piece of the inline box that it splits, or in one.
+    pub is_piece: bool,
+    pub is_in_inline: Cell<bool>,
     pub cache: Cache,
 }
 
 /// What hangs beside a list item.
+#[derive(Clone)]
 pub struct Marker {
     pub style: Rc<ComputedStyle>,
     pub content: Vec<InlineItem>,
@@ -55,6 +60,7 @@ pub struct Marker {
 
 /// A block container holds either blocks or inline content, never both. A flex or
 /// grid container only holds items.
+#[derive(Clone)]
 pub enum BoxContent {
     Blocks(Vec<Rc<BoxNode>>),
     Inlines(Vec<InlineItem>),
@@ -64,7 +70,7 @@ pub enum BoxContent {
     Captioned(Box<Captioned>),
     /// The content of a box whose writing mode is not the one around it, which
     /// comes second.
-    Turned(Box<BoxNode>, WritingMode),
+    Turned(Rc<BoxNode>, WritingMode),
     /// What is in a part of a table, until it moves to the table itself.
     Parts(Vec<Rc<BoxNode>>),
     Math(Box<Formula>),
@@ -72,6 +78,7 @@ pub enum BoxContent {
     Foreign(Vec<Rc<BoxNode>>),
 }
 
+#[derive(Clone)]
 pub enum InlineItem {
     Text {
         text: String,
@@ -97,6 +104,13 @@ pub enum InlineItem {
     /// Absolutely positioned. Its place here only matters if it has no other.
     OutOfFlow(Rc<BoxNode>),
     Float(Rc<BoxNode>),
+}
+
+impl Clone for BoxNode {
+    /// The copy knows nothing about earlier layouts.
+    fn clone(&self) -> Self {
+        self.with_style(self.style.clone())
+    }
 }
 
 impl BoxNode {
@@ -271,6 +285,31 @@ impl BoxNode {
             columns: None,
             is_centered: false,
             is_combined: false,
+            is_piece: false,
+            is_in_inline: Cell::new(false),
+            cache: Cache::default(),
+        }
+    }
+
+    /// Whether no element asked for this block.
+    pub fn is_anonymous(&self) -> bool {
+        self.is_piece || self.node.is_none() && self.style.display == Display::Block
+    }
+
+    /// The same box with another style.
+    pub fn with_style(&self, style: Rc<ComputedStyle>) -> Self {
+        Self {
+            node: self.node,
+            style,
+            content: self.content.clone(),
+            replaced: self.replaced,
+            picture: self.picture.clone(),
+            marker: self.marker.clone(),
+            columns: self.columns,
+            is_centered: self.is_centered,
+            is_combined: self.is_combined,
+            is_piece: self.is_piece,
+            is_in_inline: self.is_in_inline.clone(),
             cache: Cache::default(),
         }
     }
@@ -570,6 +609,8 @@ impl Builder<'_> {
             },
             is_centered: !flex && matches!(source, Source::Element(id) if is_centered(self.document, id)),
             is_combined: false,
+            is_piece: false,
+            is_in_inline: Cell::new(false),
             cache: Cache::default(),
         }
     }
@@ -939,8 +980,10 @@ fn place(node: Rc<BoxNode>, style: &ComputedStyle, (open, rtl): (&OpenBoxes, boo
         display if is_atomic(display) => Item::Inline(InlineItem::Atomic(node)),
         display if display.is_table_part() => Item::Part(node),
         _ => {
+            // The box may be one from before, which others still have.
+            node.is_in_inline.set(!open.is_empty());
             items.extend(open.iter().map(|_| Item::Inline(InlineItem::Close { end: false })));
-            items.push(Item::Block(open.iter().rev().fold(node, |node, (_, style)| carry(node, style, rtl))));
+            items.push(Item::Block(open.iter().rev().fold(node, |node, inline| carry(node, inline, rtl))));
             items.extend(open.iter().map(|(node, style)| {
                 Item::Inline(InlineItem::Open { node: *node, style: style.clone(), start: false })
             }));
@@ -972,11 +1015,8 @@ fn replacement_text(element: &Element) -> Option<ControlText> {
     (element.name == "img").then_some(ControlText { text, is_placeholder: false })
 }
 
-/// Gives a block the effects of an inline box that it splits.
-fn carry(block: Rc<BoxNode>, inline: &Rc<ComputedStyle>, rtl: bool) -> Rc<BoxNode> {
-    if inline.position == Position::Static && !inline.is_stacking_context() {
-        return block;
-    }
+/// Gives a block the effects of an inline box that it splits, as a piece of it.
+fn carry(block: Rc<BoxNode>, (id, inline): &(NodeId, Rc<ComputedStyle>), rtl: bool) -> Rc<BoxNode> {
     let mut style = ComputedStyle::inheriting(inline);
     style.display = Display::Block;
     style.rtl = rtl;
@@ -986,7 +1026,9 @@ fn carry(block: Rc<BoxNode>, inline: &Rc<ComputedStyle>, rtl: bool) -> Rc<BoxNod
     style.opacity = inline.opacity;
     style.filters = inline.filters.clone();
     style.blend_mode = inline.blend_mode;
-    BoxNode::new(None, style.into(), BoxContent::Blocks(vec![block])).into()
+    let mut piece = BoxNode::new(Some(*id), style.into(), BoxContent::Blocks(vec![block]));
+    piece.is_piece = true;
+    piece.into()
 }
 
 pub fn contents(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle>) -> BoxContent {

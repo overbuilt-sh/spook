@@ -3,12 +3,14 @@
 //! threads reads and decodes. This asks for files, and tells scripts.
 
 use super::Failure as Error;
+use super::controls::Look;
+use super::parts::{self, Known};
 use super::source::{self, Source};
 use crate::cssom::observers;
 use crate::dom::{events, mutation};
 use crate::embedder::{Destination, Mode, Request, credentials};
 use crate::html::{loads, policy};
-use crate::post::Rest;
+use crate::post::{Rest, lock};
 use crate::streams::{new_promise, queue_microtask, reject, resolve};
 use crate::webidl::Cx;
 use crate::world::World;
@@ -19,8 +21,8 @@ use spook_net::{Event, Loading, Response, ResponseKind};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use url::Url;
 
@@ -101,6 +103,13 @@ pub struct Media {
 /// What it loads.
 struct File {
     url: Url,
+    /// What the answers said, for parts that come later.
+    known: Arc<Mutex<Option<Known>>>,
+    /// Whether the player says which parts it needs. That is known before the
+    /// first of the bytes.
+    has_parts: Arc<AtomicBool>,
+    /// Counts requests. News about old ones does not matter.
+    count: u64,
     /// Dropping it stops that.
     loading: Option<Loading>,
     /// How many bytes came.
@@ -114,6 +123,10 @@ struct File {
 pub struct Players(RefCell<HashMap<NodeId, Rc<Media>>>, RefCell<HashMap<String, (Value, u32)>>);
 
 impl Players {
+    pub fn all(&self) -> Vec<(NodeId, Rc<Media>)> {
+        self.0.borrow().iter().map(|(node, media)| (*node, media.clone())).collect()
+    }
+
     pub fn of(&self, node: NodeId) -> Option<Rc<Media>> {
         self.0.borrow().get(&node).cloned()
     }
@@ -168,7 +181,10 @@ impl Players {
     /// Whether anyone can see the page.
     pub fn watch(&self, is_watched: bool) {
         for media in self.0.borrow().values() {
-            media.with(|player| player.set_watched(is_watched && media.is_seen.get()));
+            media.with(|player| {
+                player.set_watched(is_watched && media.is_seen.get());
+                player.set_unseen(!is_watched);
+            });
         }
     }
 
@@ -275,6 +291,21 @@ impl Media {
 
     pub fn is_muted(&self) -> bool {
         self.muted.get().unwrap_or(self.starts_muted.get())
+    }
+
+    /// What its controls show.
+    pub fn look(&self) -> Look {
+        let position = self.position();
+        let known = self.buffered().into_iter().find(|range| range[0] <= position && position <= range[1]);
+        Look {
+            is_film: self.is_seen.get(),
+            is_playing: !self.is_paused.get() && !self.has_ended(),
+            has_sound: self.has_sound.get() != Some(false),
+            position,
+            range: self.seekable().last().copied().unwrap_or_default(),
+            buffered: known.map_or(position, |range| range[1]),
+            volume: if self.is_muted() { 0.0 } else { self.volume.get() },
+        }
     }
 
     fn is_silent(&self) -> bool {
@@ -692,7 +723,15 @@ fn open(cx: &mut Cx, media: &Rc<Media>, url: Url) {
     if !start_player(cx, media, true) {
         return;
     }
-    let file = File { url, loading: None, size: Arc::default(), is_complete: false };
+    let file = File {
+        url,
+        known: Arc::default(),
+        has_parts: Arc::default(),
+        count: 0,
+        loading: None,
+        size: Arc::default(),
+        is_complete: false,
+    };
     media.file.replace(Some(file));
     fetch_on(cx, media);
 }
@@ -738,6 +777,7 @@ fn start_player(cx: &mut Cx, media: &Rc<Media>, is_file: bool) -> bool {
     let is_seen = crate::html::html_name(cx, node) == "video";
     media.is_seen.set(is_seen);
     player.set_watched(is_seen && !cx.world.embedder.is_hidden());
+    player.set_unseen(cx.world.embedder.is_hidden());
     if !media.is_paused.get() {
         player.play();
     }
@@ -768,7 +808,11 @@ fn fetch_on(cx: &mut Cx, media: &Rc<Media>) {
     let mut file = media.file.borrow_mut();
     let Some(file) = file.as_mut().filter(|file| !file.is_complete) else { return };
     let size = file.size.load(Ordering::Relaxed);
-    if !wants_more || size > MAX_FILE {
+    let has_parts = file.has_parts.load(Ordering::Acquire);
+    if has_parts {
+        media.with(|player| player.set_loading(wants_more));
+    }
+    if !wants_more || !has_parts && size > MAX_FILE {
         if file.loading.take().is_some() || media.network.get() == LOADING {
             media.network.set(IDLE);
             media.delays_load.set(false);
@@ -776,9 +820,32 @@ fn fetch_on(cx: &mut Cx, media: &Rc<Media>) {
         }
         return;
     }
-    if file.loading.is_some() {
-        return;
+    if file.loading.is_none() && !has_parts {
+        request(cx, media, file, 0, size);
     }
+}
+
+/// The player needs another part, or none.
+fn load_part(cx: &mut Cx, media: &Rc<Media>, part: Option<(u64, u64)>) {
+    let wants_more = wants_more(cx, media);
+    let mut file = media.file.borrow_mut();
+    let Some(file) = file.as_mut() else { return };
+    file.loading = None;
+    match part {
+        Some((run, from)) if wants_more => request(cx, media, file, run, from),
+        Some(_) => _ = media.with(|player| player.set_loading(false)),
+        None if media.network.get() == LOADING => {
+            media.network.set(IDLE);
+            media.delays_load.set(false);
+            fire_soon(cx, media, "progress");
+            fire_soon(cx, media, "suspend");
+        }
+        None => {}
+    }
+}
+
+/// Asks for a file from some place on.
+fn request(cx: &mut Cx, media: &Rc<Media>, file: &mut File, part: u64, size: u64) {
     media.network.set(LOADING);
     let Some(player) = media.player.borrow().clone() else { return };
     let node = media.node;
@@ -793,14 +860,19 @@ fn fetch_on(cx: &mut Cx, media: &Rc<Media>) {
     request.cause = policy::cause(cx, Some(node));
     request.policies = Some(cx.world.info(window.document.get()).policies());
     request.headers.push(("Range".to_owned(), format!("bytes={size}-")));
+    let version = |known: &Known| known.version.clone();
+    request.version = lock(&file.known).as_ref().and_then(version).filter(|_| size > 0);
     window.sign(&mut request);
+    file.count += 1;
+    let turn = file.count;
     let (post, run, count) = (cx.world.post.clone(), media.run.get(), file.size.clone());
     let told = move |news: Progress| {
         post.send(move |world, _| {
             let known = world.players.of(node).filter(|media| media.run.get() == run);
             if let Some(media) = known {
                 later_in(world, &media, move |cx, media| {
-                    if media.run.get() == run {
+                    let is_last = media.file.borrow().as_ref().is_some_and(|file| file.count == turn);
+                    if media.run.get() == run && is_last {
                         progress(cx, media, news);
                     }
                 });
@@ -814,6 +886,7 @@ fn fetch_on(cx: &mut Cx, media: &Rc<Media>) {
             let Ok(mut response) = result else { return told(Progress::End(Err("it is not there"))) };
             let body = std::mem::take(&mut response.body);
             count.store(body.len() as u64, Ordering::Relaxed);
+            player.set_length(body.len() as u64);
             told(Progress::Start(response.into()));
             player.append(0, body, Append::default());
             player.finish();
@@ -824,17 +897,41 @@ fn fetch_on(cx: &mut Cx, media: &Rc<Media>) {
     let mut last = Instant::now();
     // What came already, if the server starts anew.
     let mut skip = 0;
+    // How many bytes may come after that.
+    let mut left = 0;
     let mut is_right = false;
+    let (known, has_parts) = (file.known.clone(), file.has_parts.clone());
     let tell = move |event| match event {
-        Event::Start(response) => {
-            is_right = response.status < 400;
-            skip = if response.status == 206 { 0 } else { size as usize };
-            told(Progress::Start(response));
-        }
+        Event::Start(response) if response.status >= 400 => told(Progress::Start(response)),
+        Event::Start(response) => match parts::check(&mut lock(&known), &response, size) {
+            Ok(answer) => {
+                is_right = true;
+                (skip, left) = (answer.skip, answer.count);
+                if let Some(length) = answer.length {
+                    player.set_length(length);
+                }
+                if let Some(length) = answer.parts {
+                    player.set_parts(length);
+                    has_parts.store(true, Ordering::Release);
+                }
+                told(Progress::Start(response));
+            }
+            Err(why) => told(Progress::End(Err(why))),
+        },
         // The page does not have to have time for this.
         Event::Data(bytes) if is_right => {
-            let new = &bytes[skip.min(bytes.len())..];
-            skip -= bytes.len() - new.len();
+            let passed = skip.min(bytes.len() as u64);
+            skip -= passed;
+            let new = &bytes[passed as usize..];
+            let new = &new[..left.min(new.len() as u64) as usize];
+            left -= new.len() as u64;
+            if has_parts.load(Ordering::Relaxed) {
+                if player.append_part(part, new.to_vec()) && last.elapsed() > PROGRESS {
+                    last = Instant::now();
+                    told(Progress::More);
+                }
+                return;
+            }
             let before = count.fetch_add(new.len() as u64, Ordering::Relaxed);
             player.append(0, new.to_vec(), Append::default());
             if last.elapsed() > PROGRESS || before <= MAX_FILE && before + new.len() as u64 > MAX_FILE {
@@ -843,6 +940,7 @@ fn fetch_on(cx: &mut Cx, media: &Rc<Media>) {
             }
         }
         Event::Data(_) => {}
+        Event::End(Ok(())) if is_right && has_parts.load(Ordering::Relaxed) => player.end_part(part),
         Event::End(Ok(())) if is_right => {
             player.finish();
             told(Progress::End(Ok(())));
@@ -870,6 +968,9 @@ fn progress(cx: &mut Cx, media: &Rc<Media>, news: Progress) {
             }
             if response.status >= 400 {
                 media.file.take();
+                if media.ready.get() > Ready::Nothing {
+                    return fail(cx, media, NETWORK, "The rest is not there");
+                }
                 unplayable(cx, media, "It is not there");
             }
         }
@@ -1056,6 +1157,8 @@ fn hear_player(cx: &mut Cx, media: &Rc<Media>, news: News) {
             fire(cx, media, "ended");
         }
         News::Failed(Failure::Unsupported(why)) => unplayable(cx, media, why.0),
+        News::Load(part) => load_part(cx, media, part),
+        News::Failed(Failure::Lost(why)) => fail(cx, media, NETWORK, why.0),
         News::Failed(Failure::Decode(why)) => fail(cx, media, DECODE, why.0),
     }
 }
@@ -1150,6 +1253,16 @@ pub fn play(cx: &mut Cx, media: &Rc<Media>) -> JsResult {
     media.promises.borrow_mut().push(promise);
     start(cx, media);
     Ok(promise)
+}
+
+/// Plays it, or pauses it if it plays.
+pub fn toggle(cx: &mut Cx, media: &Rc<Media>) {
+    if media.is_paused.get() || media.has_ended() {
+        wake(cx, media);
+        start(cx, media);
+    } else {
+        pause(cx, media);
+    }
 }
 
 /// <https://html.spec.whatwg.org/multipage/media.html#internal-play-steps>

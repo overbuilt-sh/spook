@@ -36,9 +36,12 @@ use std::time::{Duration, Instant};
 mod asking;
 mod assisted;
 mod choices;
+pub(crate) mod cli;
+mod column;
 mod finding;
 mod library;
 mod menus;
+mod moving;
 mod stepping;
 mod switching;
 mod typing;
@@ -47,6 +50,7 @@ pub use asking::Exit;
 use asking::{Closing, Sheet};
 use finding::Find;
 use library::Library;
+pub use moving::Grip;
 use stepping::Stops;
 pub use switching::Naming;
 use switching::{Away, remember_closed};
@@ -60,8 +64,6 @@ const BORDER: f32 = 1.0;
 const BAR_HEIGHT: f32 = 32.0;
 /// Closed tabs that can be opened again.
 const MAX_CLOSED: usize = 50;
-/// How far the mouse has to go before a tab follows it.
-const DRAG: f32 = 5.0;
 /// How long the window waits for a page before it is drawn without.
 const PATIENCE: Duration = Duration::from_millis(60);
 /// How long something is said.
@@ -69,8 +71,8 @@ const NOTICE: Duration = Duration::from_secs(4);
 const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 const ZOOMS: [f32; 15] = [0.3, 0.5, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
 
-/// What decides how the empty window looks: its size, scale and colors.
-type Basis = ([u32; 2], u32, TitleBar, Theme, Option<Color>);
+/// What decides how the empty window looks: its size, scale, pane and colors.
+type Basis = ([u32; 2], u32, [f32; 4], Theme, Option<Color>);
 
 /// What all windows have in common.
 pub struct Shared {
@@ -93,6 +95,8 @@ pub struct Shared {
     pub may_quit: RefCell<Vec<PaneId>>,
     /// Whether the user wants to quit although files are not complete.
     pub may_lose_downloads: Cell<bool>,
+    /// Whether arrow keys move a caret through pages.
+    has_caret: Cell<bool>,
     offset: OnceCell<i64>,
     /// News that came while waiting for something else.
     early: RefCell<VecDeque<News>>,
@@ -118,6 +122,7 @@ impl Shared {
             downloads: RefCell::default(),
             private_permits: RefCell::default(),
             may_quit: RefCell::default(),
+            has_caret: Cell::new(false),
             may_lose_downloads: Cell::default(),
             offset: OnceCell::new(),
             early: RefCell::default(),
@@ -268,6 +273,12 @@ pub enum Effect {
     },
     Close,
     Quit,
+    /// The mouse pulls a tab out of the window.
+    PullTab(Grip),
+    /// Gives a tab a window of its own.
+    PartTab(TabId),
+    /// Puts the tabs of all windows into this one.
+    MergeWindows,
     Minimize,
     FullScreen,
     Copy(Clip),
@@ -288,6 +299,8 @@ pub enum Effect {
     /// All windows have to look at them again.
     SettingsChanged,
     ImportBookmarks,
+    /// Asks for the file with the history of another browser.
+    ImportHistory,
     /// Has the user choose where to put a file.
     ExportBookmarks(String),
     /// Has the user choose files for a page.
@@ -311,13 +324,14 @@ enum Held {
     /// A control, which acts once the button is let go over it.
     Control(String),
     Action(Command),
-    /// A tab, where in it, and whether it moves already.
+    /// A tab, where the mouse was, and whether it moves already.
     Tab {
-        id: TabId,
-        grip: f32,
+        grip: Grip,
         from: f32,
         is_moving: bool,
     },
+    /// The edge of the column with the tabs, and how far from it the mouse is.
+    Edge(f32),
     /// The text of the address, which is being selected.
     Text,
 }
@@ -338,6 +352,8 @@ impl Pixels for Drawn<'_> {
 /// Parts that are over the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Overlay {
+    /// The name of a tab that only shows its icon.
+    Name,
     Notice,
     Bookmark,
     Space,
@@ -379,8 +395,18 @@ pub struct Browser {
     stops: Stops,
     /// The page as it was drawn last.
     frame: Option<Frame>,
+    /// Whether nobody can see the window.
+    is_hidden: bool,
     /// How many there were.
     frames: u64,
+    /// Where it is different from the one with this number, which was drawn last.
+    changed: Option<(u64, Vec<[u32; 4]>)>,
+    /// Whether a page is what the window shows now.
+    has_page: bool,
+    /// The tab that the window waits for, and until when.
+    awaited: Option<(TabId, Instant)>,
+    /// Whether the page before it is shown meanwhile.
+    is_held: bool,
     /// Memory of frames before it. The pages get it back once the window is
     /// drawn, so they stop drawing while nobody sees it.
     spent: Vec<u64>,
@@ -401,6 +427,8 @@ pub struct Browser {
     last_press: Option<(Instant, f32, f32, u32)>,
     /// How far the tabs are scrolled.
     scroll: f32,
+    /// The active tab when the tabs were scrolled so that it shows.
+    revealed: Option<TabId>,
     /// How large sites are shown in a private window. Others share that.
     zooms: BTreeMap<String, f32>,
     library: Library,
@@ -451,7 +479,12 @@ impl Browser {
             typing: None,
             stops: Stops::default(),
             frame: None,
+            is_hidden: false,
             frames: 0,
+            changed: None,
+            has_page: false,
+            awaited: None,
+            is_held: false,
             spent: Vec::new(),
             basis: (0, None),
             mouse: (0.0, 0.0),
@@ -464,6 +497,7 @@ impl Browser {
             held: None,
             last_press: None,
             scroll: 0.0,
+            revealed: None,
             zooms: BTreeMap::new(),
             library: Library::default(),
             editing: None,
@@ -572,12 +606,29 @@ impl Browser {
             tab.is_loaded = true;
             self.shared.pages.send(Order::Reload(id));
         }
-        let shown = self.shows_page().then_some(id);
-        self.send(Order::Show(self.id, shown));
+        self.show_page();
         if self.tabs.active().screen == Some(Screen::Settings) {
             self.ask_for_sites();
         }
         self.start_sign_in();
+    }
+
+    fn show_page(&mut self) {
+        let is_shown = self.shows_page() && !self.is_hidden;
+        self.send(Order::Show(self.id, is_shown.then_some(self.tabs.active().id)));
+    }
+
+    /// Notes whether anyone can see the window. Nothing goes on in its page if
+    /// not, as in a tab in the background.
+    pub fn set_hidden(&mut self, is_hidden: bool) {
+        if std::mem::replace(&mut self.is_hidden, is_hidden) != is_hidden {
+            self.show_page();
+            self.is_stale = true;
+        }
+    }
+
+    pub fn is_hidden(&self) -> bool {
+        self.is_hidden
     }
 
     /// Whether the page itself is seen, and not something of the browser.
@@ -803,6 +854,10 @@ impl Browser {
             self.spent.push(old.id);
         }
         self.frames += 1;
+        self.changed = self.changed.take().zip(frame.changed.take()).map(|((since, mut all), new)| {
+            all.extend(new);
+            (since, all)
+        });
         (self.frame, self.is_stale) = (Some(frame), true);
     }
 
@@ -848,6 +903,8 @@ impl Browser {
                     self.select(id);
                 }
             }
+            Command::PartTab(id) => self.effects.push(Effect::PartTab(id.unwrap_or(active))),
+            Command::MergeWindows => self.effects.push(Effect::MergeWindows),
             Command::PinTab(id, is_pinned) => self.tabs.set_pinned(id, is_pinned),
             Command::SelectPlace(place) => {
                 if let Some(id) = self.tabs.iter().nth(place).map(|tab| tab.id) {
@@ -896,6 +953,17 @@ impl Browser {
             }
             Command::Print => self.print(active, Purpose::Print),
             Command::SavePages => self.print(active, Purpose::Save),
+            Command::CaretBrowsing => {
+                let has_caret = !self.shared.has_caret.get();
+                self.shared.has_caret.set(has_caret);
+                self.send(Order::Caret(has_caret));
+                let is = if has_caret {
+                    "Arrow keys move a caret now. F7 ends that."
+                } else {
+                    "Arrow keys scroll again."
+                };
+                self.say(is.to_owned());
+            }
             Command::ViewSource => {
                 if let Some(url) = self.source() {
                     self.open(url, Some(active), true);
@@ -1172,14 +1240,24 @@ impl Browser {
     // The mouse.
 
     fn pane_width(&self) -> f32 {
-        (self.size.0 - 2.0 * (MARGIN + BORDER)).max(1.0)
+        (self.pane()[2] - 2.0 * BORDER).max(1.0)
+    }
+
+    /// The part of the window that holds the page and its controls.
+    fn pane(&self) -> [f32; 4] {
+        let (left, top) = match self.column() {
+            Some(column) => (column.width, MARGIN),
+            None => (MARGIN, self.title_bar.height),
+        };
+        [left, top, self.size.0 - left - MARGIN, self.size.1 - top - MARGIN]
     }
 
     /// Where the page is in the window.
     fn page_rect(&self) -> [f32; 4] {
         let bar = if self.shared.settings.borrow().shows_bookmarks { BAR_HEIGHT } else { 0.0 };
-        let top = self.title_bar.height + BORDER + header::HEIGHT + bar;
-        [MARGIN + BORDER, top, self.pane_width(), (self.size.1 - top - BORDER - MARGIN).max(1.0)]
+        let [left, top, ..] = self.pane();
+        let top = top + BORDER + header::HEIGHT + bar;
+        [left + BORDER, top, self.pane_width(), (self.size.1 - top - BORDER - MARGIN).max(1.0)]
     }
 
     /// Converts a point in the window to one in the page.
@@ -1215,12 +1293,10 @@ impl Browser {
             return;
         }
         match &mut self.held {
-            Some(Held::Tab { from, is_moving, .. }) => {
-                *is_moving |= (x - *from).abs() > DRAG;
-                if *is_moving {
-                    self.drag_tab();
-                }
-                return;
+            Some(Held::Tab { .. }) => return self.move_held(),
+            Some(Held::Edge(grip)) => {
+                let x = x - *grip;
+                return self.drag_edge(x);
             }
             Some(Held::Text) => {
                 let at = self.offset_at(x);
@@ -1253,6 +1329,11 @@ impl Browser {
         }
     }
 
+    /// Where the mouse was last.
+    pub fn mouse(&self) -> (f32, f32) {
+        self.mouse
+    }
+
     pub fn mouse_left(&mut self) {
         self.mouse = (-1.0, -1.0);
         if std::mem::take(&mut self.is_over_page) {
@@ -1266,7 +1347,9 @@ impl Browser {
     }
 
     pub fn lost_focus(&mut self) {
-        self.is_stale |= self.menu.take().is_some() || self.held.take().is_some();
+        self.is_stale |= self.menu.take().is_some();
+        self.let_go_of_edge();
+        self.is_stale |= self.held.take().is_some();
     }
 
     pub fn cursor(&mut self) -> MouseCursor {
@@ -1279,6 +1362,9 @@ impl Browser {
         }
         if self.overlay_at(x, y).is_some() {
             return MouseCursor::Default;
+        }
+        if self.is_at_edge(x, y) {
+            return MouseCursor::ColumnResize;
         }
         match self.control_at(x, y).as_deref() {
             Some(id) if Field::from_id(id).is_some() => MouseCursor::Text,
@@ -1345,6 +1431,9 @@ impl Browser {
                 return self.press(field, command, button, x, count, modifiers);
             }
         }
+        if button == 0 && self.is_at_edge(x, y) {
+            return self.press_edge(x, count);
+        }
         let control = self.control_at(x, y);
         let tab = control.as_deref().and_then(|id| id.strip_prefix("tab-")?.parse::<TabId>().ok());
         match (button, control, tab) {
@@ -1354,10 +1443,7 @@ impl Browser {
                 if self.tabs.active().id != id {
                     self.select(id);
                 }
-                let places = self.places();
-                let place = self.tabs.position(id).map_or(0.0, |at| places.tabs[at].0);
-                let grip = x - places.left + self.scroll - place;
-                self.held = Some(Held::Tab { id, grip, from: x, is_moving: false });
+                self.grip(id);
             }
             (0, Some(id), _) if id == "address" => {
                 self.press_field(Field::Address, x, count, modifiers.shift);
@@ -1366,7 +1452,7 @@ impl Browser {
             (0, Some(id), _) if id == "spaces" => self.run(Command::SpacesMenu),
             (0, Some(id), _) if id == "blocked" => self.run(Command::ShowBlocked),
             (0, Some(id), _) => self.held = Some(Held::Control(id)),
-            (0, None, _) if y < self.title_bar.height => {
+            (0, None, _) if self.moves_window(x, y) => {
                 self.typing = None;
                 self.effects.push(if count == 2 { Effect::Maximize } else { Effect::Drag });
             }
@@ -1432,6 +1518,7 @@ impl Browser {
             return;
         }
         self.is_stale |= self.held.is_some();
+        self.let_go_of_edge();
         match self.held.take() {
             Some(Held::Control(id)) if self.control_at(x, y).as_ref() == Some(&id) => self.control(&id),
             Some(Held::Action(command)) if self.command_at(x, y).as_ref() == Some(&command) => {
@@ -1445,6 +1532,7 @@ impl Browser {
     fn control(&mut self, id: &str) {
         let command = match id {
             "new-tab" => Command::NewTab,
+            "column" => Command::ToggleIcons,
             "menu" => Command::Menu,
             "blocked" => Command::ShowBlocked,
             "spaces" => Command::SpacesMenu,
@@ -1494,39 +1582,6 @@ impl Browser {
         }
     }
 
-    // Tabs in the strip.
-
-    fn places(&self) -> strip::Places {
-        strip::Places::new(&self.tabs, self.size.0, self.title_bar)
-    }
-
-    /// Where the tab that is dragged is.
-    fn dragged(&self) -> Option<(TabId, f32)> {
-        let Some(Held::Tab { id, grip, is_moving: true, .. }) = &self.held else { return None };
-        let places = self.places();
-        let (_, width) = places.tabs[self.tabs.position(*id)?];
-        let x = self.mouse.0 - places.left + self.scroll - grip;
-        Some((*id, x.clamp(self.scroll, (self.scroll + places.room.min(places.width) - width).max(0.0))))
-    }
-
-    fn drag_tab(&mut self) {
-        self.is_stale = true;
-        let Some((id, x)) = self.dragged() else { return };
-        let places = self.places();
-        let Some(at) = self.tabs.position(id) else { return };
-        // It takes the place of a neighbor once it covers half of it.
-        let width = places.tabs[at].1;
-        let is_over = |to: usize| {
-            let (left, wide) = places.tabs[to];
-            if to < at { x < left + wide / 2.0 } else { x + width > left + wide / 2.0 }
-        };
-        let left = (0..at).find(|to| is_over(*to));
-        let right = (at + 1..places.tabs.len()).rev().find(|to| is_over(*to));
-        if let Some(to) = left.or(right) {
-            self.tabs.move_to(id, to);
-        }
-    }
-
     // Drawing.
 
     pub fn resize(&mut self, width: f32, height: f32, scale: f32, title_bar: TitleBar) {
@@ -1557,7 +1612,8 @@ impl Browser {
         let progress = self.shared.downloads.borrow().seen(self.whose()).any(|item| item.is_running());
         let progress = progress.then_some(Duration::from_millis(250));
         let turning = turning.then_some(Duration::from_millis(80));
-        [turning, notice, progress, self.closing_until().map(left)].into_iter().flatten().min()
+        let awaited = self.awaited.filter(|_| self.is_held).map(|(_, end)| left(end));
+        [turning, notice, progress, awaited, self.closing_until().map(left)].into_iter().flatten().min()
     }
 
     pub fn go_on(&mut self) {
@@ -1565,15 +1621,32 @@ impl Browser {
         self.is_stale = true;
     }
 
-    /// Waits a moment for the page to be drawn at its new size, or for that of
-    /// another tab, so that the window does not flicker.
+    /// Whether the window shows the page of another tab until its own comes.
+    pub fn is_held(&self) -> bool {
+        self.is_held
+    }
+
+    /// Waits a moment for the page to be drawn at its new size, so that the window
+    /// does not flicker. If it is that of another tab, the one before stays for so
+    /// long, and everything else is shown at once.
     fn await_frame(&mut self) {
         let (tab, area) = (self.tabs.active().id, self.area());
         let fits = |frame: &Frame| frame.tab == tab && frame.area == area;
+        self.is_held = false;
         if !self.shows_page() || self.frame.as_ref().is_some_and(fits) {
+            self.awaited = None;
             return;
         }
-        let end = Instant::now() + PATIENCE;
+        let now = Instant::now();
+        let known = self.awaited.filter(|(awaited, _)| *awaited == tab);
+        let is_other = |frame: &Frame| frame.tab != tab && frame.area == area;
+        let can_hold = self.has_page && self.frame.as_ref().is_some_and(is_other);
+        if known.is_some() || can_hold {
+            let (_, end) = *self.awaited.insert(known.unwrap_or((tab, now + PATIENCE)));
+            self.is_held = can_hold && now < end;
+            return;
+        }
+        let end = now + PATIENCE;
         while let Some(news) = self.shared.pages.wait(end.saturating_duration_since(Instant::now())) {
             match news {
                 News::Frame(pane, frame) if pane == self.id => {
@@ -1599,13 +1672,13 @@ impl Browser {
         self.is_stale = false;
         self.asked = self.question_id();
         let scale = self.scale;
-        let top = self.title_bar.height;
-        let pane = [MARGIN, top, self.size.0 - 2.0 * MARGIN, self.size.1 - top - MARGIN].map(|n| n * scale);
+        let top = self.pane()[1];
+        let pane = self.pane().map(|n| n * scale);
         let shadow = |canvas: &mut dyn Canvas, theme: Theme, rows| {
             canvas.shadow(pane, RADIUS * scale, 7.0 * scale, theme.shadow(), rows);
         };
         let tint = self.tint();
-        let basis = Some(([width, height], scale.to_bits(), self.title_bar, self.theme, tint));
+        let basis = Some(([width, height], scale.to_bits(), self.pane(), self.theme, tint));
         if self.basis.1 != basis {
             self.basis = (self.basis.0 + 1, basis);
         }
@@ -1617,7 +1690,9 @@ impl Browser {
         }
 
         self.draw_strip(canvas);
-        shadow(canvas, self.theme, 0..(top * scale) as usize);
+        if self.column().is_none() {
+            shadow(canvas, self.theme, 0..(top * scale) as usize);
+        }
         self.draw_header(canvas);
         self.draw_bar(canvas);
         self.draw_page(canvas);
@@ -1675,9 +1750,10 @@ impl Browser {
             let mut html = self.new_html();
             self.naming_html(&mut html, naming);
             let wide = 300.0_f32.min(width - 16.0);
-            let x = self.title_bar.inset.max(left + 8.0) - 6.0;
-            wanted.push((Overlay::Space, html, [x, self.title_bar.height - 3.0, wide, 400.0]));
+            let (x, y) = self.below_space();
+            wanted.push((Overlay::Space, html, [x.max(6.0), y, wide, 400.0]));
         }
+        wanted.extend(self.name_of_icon());
         if self.shows_downloads {
             let mut html = self.new_html();
             downloads::few(&mut html, self.theme, &self.shared.downloads.borrow(), self.whose());
@@ -1775,7 +1851,11 @@ impl Browser {
     fn draw_strip(&mut self, canvas: &mut dyn Canvas) {
         let places = self.places();
         let dragged = self.dragged();
-        if dragged.is_none() && !self.strip.contains(self.mouse.0, self.mouse.1) {
+        let now = Some(self.tabs.active().id);
+        // They stay where they are under the mouse, unless another one is active.
+        let is_free = !self.strip.contains(self.mouse.0, self.mouse.1) || self.revealed != now;
+        if is_free && !matches!(self.held, Some(Held::Tab { .. })) {
+            self.revealed = now;
             let stop = self.stop().and_then(|stop| stop.id.strip_prefix("tab-")?.parse().ok());
             let shown = stop.and_then(|id| self.tabs.position(id));
             let active = shown.or_else(|| self.tabs.position(self.tabs.active().id)).unwrap_or(0);
@@ -1784,11 +1864,13 @@ impl Browser {
         let turning = self.tabs.iter().filter(|_| !self.needs.less_motion);
         let loading = turning.filter_map(|tab| tab.loading_since).min();
         let space = self.space.look.borrow();
+        // The shadow of the page's part is next to the column.
+        let width = self.column().map_or(self.size.0, |column| column.width - 6.0);
         let look = strip::Look {
             theme: self.theme,
             tabs: &self.tabs,
             places: &places,
-            width: self.size.0,
+            width,
             bar: self.title_bar,
             scroll: self.scroll,
             dragged,
@@ -1796,9 +1878,11 @@ impl Browser {
             turn: loading.map_or(0, |since| (since.elapsed().as_millis() / 80 * 30 % 360) as u32),
             space: (!self.is_private).then_some(&space),
             tint: self.tint(),
+            column: self.column(),
         };
         let html = strip::html(&look);
-        self.strip.set(html, [0.0, 0.0, self.size.0, self.title_bar.height], self.scale);
+        let height = if look.column.is_some() { self.size.1 } else { self.title_bar.height };
+        self.strip.set(html, [0.0, 0.0, width, height], self.scale);
         self.strip.draw(canvas, Corners::default());
     }
 
@@ -1832,8 +1916,8 @@ impl Browser {
             measure: &|text| self.shared.text_width(text),
         };
         let html = header::html(&look);
-        let top = self.title_bar.height + BORDER;
-        self.header.set(html, [MARGIN + BORDER, top, width, header::HEIGHT], self.scale);
+        let [left, top, ..] = self.pane();
+        self.header.set(html, [left + BORDER, top + BORDER, width, header::HEIGHT], self.scale);
         self.header.draw(canvas, Corners { top: (RADIUS - BORDER) * self.scale, bottom: 0.0 });
     }
 
@@ -1935,16 +2019,21 @@ impl Browser {
         let rect = self.page_rect();
         let scale = self.scale;
         let corners = Corners { top: 0.0, bottom: (RADIUS - BORDER) * scale };
+        self.has_page = false;
         if let Some(html) = self.screen_html() {
             self.screen.show(html, rect, scale);
             self.screen.draw(canvas, corners);
         } else if let Some(frame) = &self.frame
-            && frame.tab == self.tabs.active().id
+            && (frame.tab == self.tabs.active().id || self.is_held)
         {
+            self.has_page = true;
             // One from before the window was resized may be too large.
             let (size, part) = (frame.area.pixels(), self.area().pixels());
-            let picture = Picture { id: self.id, version: self.frames, size, pixels: &Drawn(&frame.pixels) };
+            let changed = self.changed.as_ref().map(|(since, parts)| (*since, &parts[..]));
+            let picture =
+                Picture { id: self.id, version: self.frames, size, pixels: &Drawn(&frame.pixels), changed };
             canvas.put(picture, [rect[0] * scale, rect[1] * scale], part, corners);
+            self.changed = Some((self.frames, Vec::new()));
         }
         if let Some(link) = self.link.as_ref().filter(|_| self.shows_page()) {
             let text = without_scheme(link);

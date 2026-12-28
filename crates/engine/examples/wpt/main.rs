@@ -46,6 +46,14 @@ struct Outcome {
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [flag, root] if flag == "--list" => {
+            let mut paths = list::find_tests(&Path::new(root).canonicalize()?)?;
+            paths.sort();
+            for path in paths {
+                println!("{path}");
+            }
+            Ok(())
+        }
         [flag, http, https, http2, certificate] if flag == "--worker" => {
             let certificate: Result<_, _> = certificate.split(',').map(str::parse).collect();
             let [http, https, http2] = [http, https, http2].map(|url| Url::parse(url));

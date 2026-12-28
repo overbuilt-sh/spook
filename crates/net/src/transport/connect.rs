@@ -4,7 +4,7 @@ use super::body::Once;
 use super::names::Names;
 use super::pool::{Key, Shareable};
 use super::{network, quic};
-use crate::Error;
+use crate::{Distrust, Error};
 use hyper::client::conn::{http1, http2};
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
@@ -183,8 +183,41 @@ pub async fn dial(
         return Ok((Wire::Plain(stream), address));
     }
     let name = ServerName::try_from(key.host.clone()).map_err(network)?;
-    let stream = TlsConnector::from(encryption).connect(name, stream).await.map_err(network)?;
+    let stream = TlsConnector::from(encryption).connect(name, stream).await.map_err(insecure)?;
     Ok((Wire::Secure(stream.into()), address))
+}
+
+/// Finds out why there is no encrypted connection.
+fn insecure(error: io::Error) -> Error {
+    use rustls::{AlertDescription as Alert, CertificateError as Certificate, Error as Encryption};
+    let why = match error.get_ref().and_then(|inner| inner.downcast_ref()) {
+        Some(Encryption::InvalidCertificate(certificate)) => match certificate {
+            Certificate::Expired | Certificate::ExpiredContext { .. } => Distrust::Expired,
+            Certificate::NotValidYet | Certificate::NotValidYetContext { .. } => Distrust::NotYetValid,
+            Certificate::NotValidForName | Certificate::NotValidForNameContext { .. } => Distrust::WrongName,
+            // With the wrong signature, only the name is that of someone trusted.
+            Certificate::UnknownIssuer | Certificate::BadSignature => Distrust::UnknownIssuer,
+            Certificate::Revoked => Distrust::Revoked,
+            // This is what those are that servers have signed themselves.
+            Certificate::Other(other) if other.to_string().contains("CaUsedAsEndEntity") => {
+                Distrust::UnknownIssuer
+            }
+            _ => Distrust::Other,
+        },
+        Some(
+            Encryption::PeerIncompatible(_)
+            | Encryption::AlertReceived(
+                Alert::ProtocolVersion | Alert::HandshakeFailure | Alert::InsufficientSecurity,
+            ),
+        ) => Distrust::OldEncryption,
+        Some(_) => Distrust::Other,
+        // The connection was lost, which says nothing about the server.
+        None => return network(error),
+    };
+    match network(error) {
+        Error::Network(text) => Error::Insecure(why, text),
+        error => error,
+    }
 }
 
 /// Connects to whichever address answers first:

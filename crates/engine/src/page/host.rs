@@ -1,6 +1,6 @@
 //! What browsers want to know of a page besides how it looks.
 
-use super::{Entry, NavigationKind, Page, Remains, navigation_to};
+use super::{Entry, NavigationKind, Page, Place, Remains, navigation_to, next_serial};
 use crate::images::Image;
 use crate::loader;
 use crate::network::Network;
@@ -13,7 +13,7 @@ use spook_css::{ComputedStyle, FontFamily};
 use spook_dom::Document;
 use spook_graphics::{Bitmap, DisplayList};
 use spook_net::policies::Destination;
-use spook_net::{Error, Mode, Request, Response, Url};
+use spook_net::{Distrust, Error, Mode, Request, Response, Url};
 use spook_text::{FontRequest, TextShaper};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -100,7 +100,7 @@ pub enum FailureKind {
     Closed,
     TimedOut,
     /// Whether this really is the site cannot be known.
-    Insecure,
+    Insecure(Distrust),
     TooLarge,
     /// There is no such file, or it may not be read.
     File,
@@ -128,11 +128,12 @@ impl Failure {
             Error::UnsupportedScheme(_) => FailureKind::Unsupported,
             Error::File(_) => FailureKind::File,
             Error::TooLarge => FailureKind::TooLarge,
+            Error::Insecure(why, _) => FailureKind::Insecure(*why),
             // The libraries below only say these in words.
             _ if has(&["host not found", "resolve", "lookup", "no such host", "dns"]) => {
                 FailureKind::NotFound
             }
-            _ if has(&["certificate", "tls", "handshake"]) => FailureKind::Insecure,
+            _ if has(&["certificate", "tls", "handshake"]) => FailureKind::Insecure(Distrust::Other),
             _ if has(&["timeout", "timed out"]) => FailureKind::TimedOut,
             _ if has(&["refused", "unreachable", "connection failed"]) => FailureKind::Refused,
             _ if has(&["reset", "closed", "aborted", "eof", "broken pipe"]) => FailureKind::Closed,
@@ -221,17 +222,17 @@ impl Page {
     /// The history of this page, and which one of it is shown.
     pub fn visits(&self) -> (Vec<Visit>, usize) {
         let visit = |entry: &Entry| {
-            let title = match entry.document == self.shown.id {
+            let title = match entry.place.document == self.shown.id {
                 true => self.shown.title.clone(),
                 false => {
-                    let kept = self.kept.title(entry.document);
+                    let kept = self.kept.title(entry.place.document);
                     kept.unwrap_or_else(|| entry.remains.borrow().title.clone())
                 }
             };
-            Visit { url: entry.url.clone(), title, scroll: entry.scroll[1] }
+            Visit { url: entry.place.url.clone(), title, scroll: entry.scroll[1] }
         };
         let mut visits: Vec<_> = self.history.iter().map(visit).collect();
-        if let Some(current) = self.history.get(self.current).filter(|e| e.document == self.shown.id) {
+        if let Some(current) = self.history.get(self.current).filter(|e| e.place.document == self.shown.id) {
             visits[self.current] = Visit { scroll: self.scroll(), ..visit(current) };
         }
         (visits, self.current)
@@ -242,21 +243,16 @@ impl Page {
     pub fn restore(&mut self, visits: Vec<Visit>, current: usize) {
         self.history = Vec::new();
         for Visit { url, title, scroll } in visits {
-            self.history.push(Entry {
-                url,
-                document: self.next_id,
-                scroll: [0.0, scroll],
-                state: None,
-                remains: Remains::titled(title),
-            });
-            self.next_id += 1;
+            let step = self.history.len() as u64;
+            let place = Place { step, ..Place::new(url, next_serial()) };
+            self.history.push(Entry { place, step, scroll: [0.0, scroll], remains: Remains::titled(title) });
         }
         self.current = current.min(self.history.len().saturating_sub(1));
     }
 
     /// Goes to an address without leaving a way back to the current one.
     pub fn navigate_instead(&mut self, url: Url) {
-        self.start(navigation_to(url), NavigationKind::Replace);
+        self.start(navigation_to(url), NavigationKind::Replace(None));
     }
 
     /// Finds the icon of the document once that is complete.

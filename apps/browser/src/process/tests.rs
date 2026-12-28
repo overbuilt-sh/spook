@@ -44,6 +44,29 @@ fn open_in(pages: &Pages, title: &str, space: SpaceId, is_private: bool) -> TabI
 }
 
 #[test]
+fn detached_link_streams_a_blob_from_the_page_process() {
+    let pages = Pages::start(Arc::new(|| {}), services(None), None).unwrap();
+    let tab = open(&pages, "save");
+    let process = pages.process_of(tab).unwrap();
+    let script = "const a = document.createElement('a');
+                  a.href = URL.createObjectURL(new Blob(['hello']));
+                  a.download = 'greeting.txt';
+                  a.click()";
+    pages.send(Order::Inspect(tab, 1, pages::Inspection::Evaluate(script.into())));
+    let mut file = wait_for(&pages, |news| match news {
+        News::Download(id, result) if id == tab => Some(result.unwrap()),
+        News::Inspected(_, _, Err(error)) => panic!("{error}"),
+        News::Broken(_) => panic!("page process ended"),
+        _ => None,
+    });
+    assert_eq!(file.name, "greeting.txt");
+    let mut text = String::new();
+    io::Read::read_to_string(&mut file.body, &mut text).unwrap();
+    assert_eq!(text, "hello");
+    assert_eq!(pages.process_of(tab), Some(process));
+}
+
+#[test]
 fn tabs_come_back_after_their_process_broke() {
     let pages = Pages::start(Arc::new(|| {}), services(None), None).unwrap();
     let tabs = [open(&pages, "one"), open(&pages, "two")];
@@ -417,7 +440,7 @@ fn frames_have_to_fit() {
     let ToPages::Canvas(7, (40, 20), ids) = message else { panic!() };
     assert_eq!((ids.len(), handles.len()), (2, 2));
     assert!(lock(&ear.known).canvas(7, area(20.0)).is_none());
-    let frame = |id, area| FromPages::Frame { pane: 7, tab: 1, area, id, asked: None };
+    let frame = |id, area| FromPages::Frame { pane: 7, tab: 1, area, id, changed: None, asked: None };
     ear.hear(frame(ids[1], area(20.0))).unwrap();
     assert!(matches!(inbox.recv().unwrap(), Event::News(3, News::Frame(7, frame)) if frame.id == ids[1]));
     // Those of an earlier size are only late.

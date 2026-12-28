@@ -7,6 +7,7 @@
 use crate::DisplayItem;
 use crate::canvas::{Bounds, Canvas};
 use crate::contents::within;
+use crate::scene::Moment;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -23,8 +24,14 @@ const MAX_AREA: f32 = 8e6;
 const OFTEN: u32 = 2;
 /// What has no picture yet is forgotten after this many frames without it.
 const SOON: u64 = 8;
+/// But what takes the longest stays for this long, and up to so many of them. It
+/// may be behind something that only changes now and then.
+const A_WHILE: Duration = Duration::from_secs(5);
+const MAX_WAITING: usize = 64;
 /// How long they stay without being drawn.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// What would go this soon goes as well, so that it is not one at a time.
+const TOGETHER: Duration = Duration::from_secs(1);
 
 /// Shared by all threads that draw the same scenes.
 #[derive(Default)]
@@ -41,6 +48,7 @@ struct Entry {
     last: u64,
     count: u32,
     used: Instant,
+    is_slow: bool,
     /// How many bytes the picture has, once somebody makes it.
     size: usize,
     picture: Arc<OnceLock<Option<Pixmap>>>,
@@ -62,7 +70,12 @@ impl Kept {
         state.frame += 1;
         let frame = state.frame;
         // Most of what changes all the time never comes back.
-        let is_hopeful = |entry: &Entry| entry.size > 0 || entry.last + SOON >= frame;
+        let is_slow = |entry: &Entry| entry.size == 0 && entry.is_slow;
+        let may_wait = state.all.values().filter(|entry| is_slow(entry)).count() <= MAX_WAITING;
+        let is_hopeful = |entry: &Entry| {
+            let waits = may_wait && is_slow(entry) && entry.used.elapsed() < A_WHILE;
+            entry.size > 0 || entry.last + SOON >= frame || waits
+        };
         state.all.retain(|_, entry| is_hopeful(entry) && entry.used.elapsed() < PATIENCE);
         let mut size: usize = state.all.values().map(|entry| entry.size).sum();
         while size > BUDGET {
@@ -70,6 +83,22 @@ impl Kept {
             let Some((key, _)) = oldest.min_by_key(|(_, entry)| entry.used) else { return };
             let key = *key;
             size -= state.all.remove(&key).map_or(0, |entry| entry.size);
+        }
+    }
+
+    /// When the first one was not used for long enough to let go of it.
+    pub fn end(&self) -> Option<Instant> {
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.all.values().map(|entry| entry.used + PATIENCE).min()
+    }
+
+    /// Lets go of what was not used for long enough by then. Frames do so as
+    /// well, but there may be none anymore.
+    pub fn end_unused(&self, by: Instant) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.all.retain(|_, entry| by + TOGETHER < entry.used + PATIENCE);
+        if state.all.is_empty() {
+            state.all = HashMap::new();
         }
     }
 
@@ -81,7 +110,21 @@ impl Kept {
 
     /// The picture of some items, or of a part of them, if they were there often
     /// enough. Whoever gets it first has to draw it.
-    pub fn find(&self, canvas: &Canvas, items: &[DisplayItem], part: Option<Bounds>) -> Option<Place> {
+    pub fn find(
+        &self,
+        canvas: &Canvas,
+        moment: &Moment,
+        items: &[DisplayItem],
+        part: Option<Bounds>,
+    ) -> Option<Place> {
+        // What can move by itself often rests, and looks the same while it does.
+        let now: Vec<DisplayItem>;
+        let items = if items.iter().any(|item| matches!(item, DisplayItem::PushLive(..))) {
+            now = items.iter().map(|item| moment.item(item).into_owned()).collect();
+            &now
+        } else {
+            items
+        };
         if !items.iter().all(is_steady) {
             return None;
         }
@@ -95,13 +138,15 @@ impl Kept {
         }
         let t = canvas.transform;
         let mut hasher = DefaultHasher::new();
-        within(items, &mut hasher);
-        // Pictures move by whole pixels only.
-        [t.sx, t.kx, t.ky, t.sy, t.tx - t.tx.floor(), t.ty - t.ty.floor()]
-            .map(f32::to_bits)
-            .hash(&mut hasher);
+        // Pictures move by whole pixels only. Shadows are drawn at those anyway.
+        let snapped = part.and_then(|part| snapped(canvas, items, part));
+        let within_pixel =
+            if snapped.is_some() { [0.0; 2] } else { [t.tx - t.tx.floor(), t.ty - t.ty.floor()] };
+        within(snapped.as_ref().map_or(items, std::slice::from_ref), &mut hasher);
+        [t.sx, t.kx, t.ky, t.sy, within_pixel[0], within_pixel[1]].map(f32::to_bits).hash(&mut hasher);
         if let Some([left, top, right, bottom]) = part {
-            let (x, y) = (t.tx.floor(), t.ty.floor());
+            // What was snapped is relative to the part.
+            let (x, y) = if snapped.is_some() { (left, top) } else { (t.tx.floor(), t.ty.floor()) };
             [left - x, top - y, right - x, bottom - y].map(f32::to_bits).hash(&mut hasher);
         }
         let key = hasher.finish();
@@ -111,6 +156,7 @@ impl Kept {
             last: frame,
             count: 0,
             used: Instant::now(),
+            is_slow: matches!(items.first(), Some(DisplayItem::PushFilters(_) | DisplayItem::PushMask(_))),
             size: 0,
             picture: Arc::default(),
             _items: items.to_vec(),
@@ -125,6 +171,22 @@ impl Kept {
         entry.size = (width * height) as usize * 4;
         Some(Place { bounds, picture: entry.picture.clone() })
     }
+}
+
+/// A shadow with the pixels that it is for, seen from the corner of a part.
+fn snapped(canvas: &Canvas, items: &[DisplayItem], [x, y, ..]: Bounds) -> Option<DisplayItem> {
+    let [DisplayItem::Shadow { shape, edge, color, blur, inset }] = items else { return None };
+    let from_part = |rect: [f32; 4]| {
+        let [left, top, right, bottom] = canvas.snap(rect);
+        [left - x, top - y, right - x, bottom - y]
+    };
+    canvas.is_upright().then(|| DisplayItem::Shadow {
+        shape: (from_part(shape.0), shape.1),
+        edge: (from_part(edge.0), edge.1),
+        color: *color,
+        blur: *blur,
+        inset: *inset,
+    })
 }
 
 /// Whether something only depends on itself, and not on what is around it or on

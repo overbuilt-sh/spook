@@ -2,6 +2,7 @@
 //! are pictures.
 
 use crate::backgrounds;
+use crate::deck::Decks;
 use crate::images::{Image, source};
 use crate::paint::{self, Pictures};
 use crate::scroll::Tree;
@@ -210,6 +211,7 @@ impl Surroundings<'_> {
         };
         let counters = CounterStyles::default();
         let tree = layout(&Input {
+            scrolls: None,
             document: self.document,
             root: node,
             styles: scene.styles,
@@ -218,13 +220,17 @@ impl Surroundings<'_> {
             sources,
         });
         let movers = Tree::new(self.document, &tree, viewport);
+        let decks = Decks::new();
         let source = paint::Source {
+            decks: &decks,
             tree: &tree,
             movers: &movers,
             finds: None,
             selected: None,
             turning: None,
             paper: None,
+            loaded: Default::default(),
+            old: None,
         };
         let painting = paint::paint(self.document, source, viewport, self.pictures, self.fonts, scene);
         let items = painting.list.items.iter().filter_map(|item| match item {

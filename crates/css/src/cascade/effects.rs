@@ -43,6 +43,34 @@ pub enum Effect {
     },
 }
 
+impl Effect {
+    /// Which keyframe each property has its value from, if none of them can be
+    /// on the way between two. Nothing changes while this stays the same.
+    pub fn stands(&self, registered: &dyn Fn(&str) -> bool) -> Option<Vec<usize>> {
+        let Self::Keyframes { frames, easing, at, is_before, .. } = self else { return None };
+        let mut places: Vec<(&Rc<str>, Vec<Place>)> = Vec::new();
+        for (index, frame) in frames.iter().enumerate() {
+            for declaration in &*frame.declarations {
+                let Value::Custom(name, _) = &declaration.value else { return None };
+                if registered(name) {
+                    return None;
+                }
+                let place = (frame.offset, index);
+                match places.iter_mut().find(|(known, _)| *known == name) {
+                    Some((_, places)) => places.push(place),
+                    None => places.push((name, vec![place])),
+                }
+            }
+        }
+        let stand = |(_, mut places): (_, Vec<Place>)| {
+            fill(&mut places);
+            let (ends, at) = way(&places, frames, easing, *at, *is_before);
+            ends[usize::from(at as f32 >= 0.5)].1
+        };
+        Some(places.into_iter().map(stand).collect())
+    }
+}
+
 /// The effects on an element and its pseudo-elements, the strongest last.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Effects {
@@ -70,8 +98,29 @@ enum End {
 /// The property that a layer is about, which for custom ones is a name.
 type Property = (Longhand, Option<Rc<str>>);
 
+/// One end of the way that a custom property is on.
+#[derive(Clone)]
+pub(crate) enum Side {
+    /// What is there without this effect.
+    Under,
+    /// What it is in a style.
+    Known(Rc<ComputedStyle>),
+    /// What a keyframe says, which can refer to other custom properties that
+    /// are on their way.
+    Declared(Rc<Value>, Composite),
+}
+
+/// What an effect does to a custom property.
+pub(crate) struct Move {
+    pub name: Rc<str>,
+    pub ends: [Side; 2],
+    pub at: f32,
+    /// The value at the end of an iteration, and how often to add it.
+    pub before: Option<(Side, u32)>,
+}
+
 struct Layer {
-    property: Property,
+    property: Longhand,
     ends: [End; 2],
     at: f32,
     /// The style at the end of an iteration, and how often to add it.
@@ -80,7 +129,10 @@ struct Layer {
 
 /// All that effects set, which goes into a style while that is worked out.
 #[derive(Default)]
-pub(crate) struct Overlay(Vec<Layer>);
+pub(crate) struct Overlay {
+    layers: Vec<Layer>,
+    moves: Vec<Move>,
+}
 
 fn property(declaration: &Declaration) -> Property {
     match &declaration.value {
@@ -101,6 +153,43 @@ fn between(places: &[(f64, usize)], at: f64) -> (usize, usize) {
     (from, (from + 1).min(last))
 }
 
+/// The offset of a keyframe, and its number.
+type Place = (f64, usize);
+
+/// Stands for a keyframe that is not there.
+const MISSING: usize = usize::MAX;
+
+/// Adds the start and the end where no keyframe says anything.
+fn fill(places: &mut Vec<Place>) {
+    if places[0].0 > 0.0 {
+        places.insert(0, (0.0, MISSING));
+    }
+    if places.last().is_some_and(|(offset, _)| *offset < 1.0) {
+        places.push((1.0, MISSING));
+    }
+}
+
+/// The two keyframes that a property is between, and how much of the way is
+/// over.
+fn way(
+    places: &[Place],
+    frames: &[Keyframe],
+    usual: &Easing,
+    progress: f64,
+    is_before: bool,
+) -> ([Place; 2], f64) {
+    let (from, to) = between(places, progress);
+    let (start, end) = (places[from].0, places[to].0);
+    let at = if start == end {
+        // Two at the same place, of which one is over.
+        f64::from(u8::from(progress >= end))
+    } else {
+        let own = frames.get(places[from].1).and_then(|frame| frame.easing.as_ref());
+        own.unwrap_or(usual).ease((progress - start) / (end - start), is_before)
+    };
+    ([places[from], places[to]], at)
+}
+
 impl Overlay {
     /// `compute` works out the style with some more declarations at the end.
     pub fn new(
@@ -109,7 +198,7 @@ impl Overlay {
         declarations: &[&Declaration],
         compute: &dyn Fn(&[Declaration]) -> ComputedStyle,
     ) -> Self {
-        let mut layers = Vec::new();
+        let (mut layers, mut moves) = (Vec::new(), Vec::new());
         let place = |declaration: &Declaration| match declaration.logical {
             true => declaration.placed(base.writing, base.rtl),
             false => declaration.clone(),
@@ -118,10 +207,19 @@ impl Overlay {
             declarations.iter().filter(|d| d.important).map(|d| property(&place(d))).collect();
         for effect in effects {
             let (frames, usual, composite, progress, iterations, is_before) = match effect {
+                Effect::Transition { property: Longhand::Named(id), from, to, at } => {
+                    moves.extend(id.name().map(|name| Move {
+                        name,
+                        ends: [from, to].map(|style| Side::Known(style.clone())),
+                        at: *at as f32,
+                        before: None,
+                    }));
+                    continue;
+                }
                 Effect::Transition { property, from, to, at } => {
                     let end = |style: &Rc<ComputedStyle>| End::Frame(style.clone(), Composite::Replace);
                     layers.push(Layer {
-                        property: (*property, None),
+                        property: *property,
                         ends: [end(from), end(to)],
                         at: *at as f32,
                         before: None,
@@ -156,54 +254,49 @@ impl Overlay {
             let mut style = |index: usize| {
                 styles[index].get_or_insert_with(|| compute(&frames[index].declarations).into()).clone()
             };
-            const MISSING: usize = usize::MAX;
             for property in order {
                 let Some(mut places) = places.remove(&property) else { continue };
-                if places[0].0 > 0.0 {
-                    places.insert(0, (0.0, MISSING));
+                fill(&mut places);
+                let (ends, at) = way(&places, frames, usual, progress, is_before);
+                let last = places.last().copied().filter(|(_, index)| *index != MISSING);
+                let last = last.filter(|_| iterations > 0);
+                if let Some(name) = property.1 {
+                    let find = |(_, index): Place| {
+                        let Some(frame) = frames.get(index) else { return Side::Under };
+                        let mut own = frame.declarations.iter().rev();
+                        let value = own.find_map(|declaration| match &declaration.value {
+                            Value::Custom(other, value) if *other == name => Some(value.clone()),
+                            _ => None,
+                        });
+                        let composite = frame.composite.unwrap_or(composite);
+                        value.map_or(Side::Under, |value| Side::Declared(value, composite))
+                    };
+                    let before = last.map(|place| (find(place), iterations));
+                    moves.push(Move { ends: ends.map(find), name, at: at as f32, before });
+                    continue;
                 }
-                if places.last().is_some_and(|(offset, _)| *offset < 1.0) {
-                    places.push((1.0, MISSING));
-                }
-                let (from, to) = between(&places, progress);
-                let (start, end) = (places[from].0, places[to].0);
-                let at = if start == end {
-                    // Two at the same place, of which one is over.
-                    f64::from(u8::from(progress >= end))
-                } else {
-                    let own = frames.get(places[from].1).and_then(|frame| frame.easing.as_ref());
-                    own.unwrap_or(usual).ease((progress - start) / (end - start), is_before)
-                };
                 let mut find = |(_, index): (f64, usize)| match frames.get(index) {
                     Some(frame) => End::Frame(style(index), frame.composite.unwrap_or(composite)),
                     None => End::Under,
                 };
-                let ends = [find(places[from]), find(places[to])];
-                let last = places.last().copied().filter(|(_, index)| *index != MISSING);
-                let before = last.filter(|_| iterations > 0).map(|(_, index)| (style(index), iterations));
-                layers.push(Layer { property, ends, at: at as f32, before });
+                let ends = ends.map(&mut find);
+                let before = last.map(|(_, index)| (style(index), iterations));
+                layers.push(Layer { property: property.0, ends, at: at as f32, before });
             }
         }
-        Self(layers)
+        Self { layers, moves }
     }
 
-    /// Sets custom properties, which others may refer to.
-    pub fn set_custom(&self, style: &mut ComputedStyle) {
-        for layer in &self.0 {
-            let Some(name) = &layer.property.1 else { continue };
-            let end = &layer.ends[usize::from(layer.at >= 0.5)];
-            if let End::Frame(from, _) = end {
-                let own = [(name.clone(), from.custom.get(name).cloned())];
-                style.custom = style.custom.with(own.into_iter().collect());
-            }
-        }
+    /// What to do to custom properties, which others may refer to.
+    pub fn moves(&self) -> &[Move] {
+        &self.moves
     }
 
     /// Boxes are as if `will-change` had said what changes, so that nothing
     /// else about them is different on the way:
     /// <https://drafts.csswg.org/web-animations/#side-effects-section>
     pub fn announce(&self, style: &mut ComputedStyle) {
-        for Layer { property: (property, _), .. } in &self.0 {
+        for Layer { property, .. } in &self.layers {
             let will = &mut style.will_change;
             match property {
                 Longhand::Opacity => (will.stacks, will.isolates) = (true, true),
@@ -219,8 +312,8 @@ impl Overlay {
 
     /// Sets some of the properties.
     pub fn apply(&self, style: &mut ComputedStyle, is_wanted: impl Fn(Longhand) -> bool) {
-        for Layer { property: (property, _), ends, at, before } in &self.0 {
-            if *property == Longhand::Custom || !is_wanted(*property) {
+        for Layer { property, ends, at, before } in &self.layers {
+            if !is_wanted(*property) {
                 continue;
             }
             let adds = |end: &End| !matches!(end, End::Frame(_, Composite::Replace));

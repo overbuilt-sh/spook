@@ -12,6 +12,8 @@ use crate::values::counter_style::{CounterStyle, counter_style};
 use crate::values::font::{self, FontFace, FontPalette};
 use crate::values::motion::{MotionPart, MotionValues};
 use crate::values::page::{MarginBox, PageSelector, PageSize, page_orientation, page_selectors, page_size};
+use crate::values::position_try;
+use crate::values::registered::{self, Registration};
 use crate::values::{Declaration, Longhand, Value, parse_property, wide_keyword};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -47,6 +49,35 @@ pub struct Stylesheet {
     pub(crate) font_palettes: Vec<FontPaletteRule>,
     pub(crate) pages: Vec<PageRule>,
     pub(crate) keyframes: Vec<KeyframesRule>,
+    pub(crate) position_tries: Vec<PositionTryRule>,
+    pub(crate) properties: Vec<PropertyRule>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PropertyRule {
+    /// Index into [`Stylesheet::layers`].
+    pub layer: Option<usize>,
+    pub media: Vec<Rc<MediaQueryList>>,
+    pub registration: Rc<Registration>,
+}
+
+impl PropertyRule {
+    /// Whether another one says the same in the same windows.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.registration == other.registration
+            && self.media.len() == other.media.len()
+            && self.media.iter().zip(&other.media).all(|(a, b)| Rc::ptr_eq(a, b))
+    }
+}
+
+/// <https://drafts.csswg.org/css-anchor-position/#fallback-rule>
+#[derive(Clone, Debug)]
+pub(crate) struct PositionTryRule {
+    /// Index into [`Stylesheet::layers`].
+    pub layer: Option<usize>,
+    pub media: Vec<Rc<MediaQueryList>>,
+    pub name: Rc<str>,
+    pub declarations: Rc<[Declaration]>,
 }
 
 /// <https://drafts.csswg.org/css-animations/#keyframes>
@@ -111,6 +142,12 @@ pub fn parse_font_face(css: &str, absolute: &dyn Fn(&str) -> Option<String>) -> 
 }
 
 impl Stylesheet {
+    fn register(&mut self, rule: registered::PropertyRule, around: &Surroundings) {
+        let layer = (!around.layer.is_empty()).then(|| self.layer(&around.layer));
+        let (media, registration) = (around.media.clone(), rule.registration.into());
+        self.properties.push(PropertyRule { layer, media, registration });
+    }
+
     pub fn rule_count(&self) -> usize {
         self.rules.len()
     }
@@ -153,10 +190,19 @@ pub fn parse_stylesheet(css: &str) -> Stylesheet {
 /// absolute, or leaves them alone. Those that are only a fragment always mean
 /// the document that uses them.
 pub fn parse_stylesheet_at(css: &str, absolute: &dyn Fn(&str) -> Option<String>) -> Stylesheet {
-    let absolute = |address: &str| if address.starts_with('#') { None } else { absolute(address) };
     let mut tokens = tokenize(css);
+    resolve_addresses(&mut tokens, absolute);
+    let mut sheet = Stylesheet::default();
+    parse_rules(Cursor::new(&tokens), &Surroundings::default(), &mut sheet);
+    sheet
+}
+
+/// Makes the addresses in a value absolute.
+pub(crate) fn resolve_addresses(tokens: &mut [Token], absolute: &dyn Fn(&str) -> Option<String>) {
+    let absolute =
+        |address: &str| if address.is_empty() || address.starts_with('#') { None } else { absolute(address) };
     let mut after_url = false;
-    for token in &mut tokens {
+    for token in tokens {
         if let Token::Url(address) = token
             && let Some(resolved) = absolute(address)
         {
@@ -174,9 +220,6 @@ pub fn parse_stylesheet_at(css: &str, absolute: &dyn Fn(&str) -> Option<String>)
             _ => false,
         };
     }
-    let mut sheet = Stylesheet::default();
-    parse_rules(Cursor::new(&tokens), &Surroundings::default(), &mut sheet);
-    sheet
 }
 
 impl Stylesheet {
@@ -258,6 +301,15 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
             Some(Token::HtmlComment) => _ = cursor.next(),
             Some(Token::AtKeyword(name)) => {
                 cursor.next();
+                if name == "property"
+                    && let Some(statement) = registered::short_property(&mut cursor)
+                {
+                    let rule = registered::PropertyRule::short(statement);
+                    if let Some(rule) = rule.filter(|_| around.parent.is_none()) {
+                        sheet.register(rule, around);
+                    }
+                    continue;
+                }
                 let prelude = cursor.take_until(|t| matches!(t, Token::Semicolon | Token::OpenCurly));
                 if cursor.next() != Some(&Token::OpenCurly) {
                     if name == "layer" {
@@ -282,8 +334,10 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                     | "font-palette-values"
                     | "font-face"
                     | "page"
+                    | "position-try"
                     | "keyframes"
                     | "-webkit-keyframes"
+                    | "property"
                         if is_nested =>
                     {
                         continue;
@@ -292,6 +346,15 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                         if let Some(name) = keyframes_name(prelude) {
                             let (media, frames) = (inner.media, keyframes(block).into());
                             sheet.keyframes.push(KeyframesRule { layer, media, name, frames });
+                        }
+                        continue;
+                    }
+                    "position-try" => {
+                        if let Some(name) = position_try::rule_name(prelude) {
+                            let mut declarations = parse_declaration_block(block);
+                            declarations.retain(|d| !d.important && position_try::is_allowed(d.property));
+                            let (media, declarations) = (inner.media, declarations.into());
+                            sheet.position_tries.push(PositionTryRule { layer, media, name, declarations });
                         }
                         continue;
                     }
@@ -320,6 +383,12 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                         if let Some(palette) = font::font_palette(prelude, block) {
                             let (media, palette) = (inner.media, palette.into());
                             sheet.font_palettes.push(FontPaletteRule { layer, media, palette });
+                        }
+                        continue;
+                    }
+                    "property" => {
+                        if let Some(rule) = registered::PropertyRule::parse(prelude, block) {
+                            sheet.register(rule, around);
                         }
                         continue;
                     }
@@ -548,6 +617,26 @@ pub fn supports(condition: &str) -> bool {
         || is_supported(Cursor::new(&tokenize(&format!("({condition})"))))
 }
 
+/// The rules that do something here.
+const AT_RULES: [&str; 16] = [
+    "container",
+    "counter-style",
+    "font-face",
+    "font-palette-values",
+    "import",
+    "keyframes",
+    "-webkit-keyframes",
+    "layer",
+    "media",
+    "namespace",
+    "page",
+    "position-try",
+    "property",
+    "scope",
+    "starting-style",
+    "supports",
+];
+
 /// <https://drafts.csswg.org/css-conditional/#at-supports>
 pub(crate) fn is_supported(prelude: Cursor) -> bool {
     let test = |function: Option<&str>, mut body: Cursor| match function {
@@ -562,7 +651,19 @@ pub(crate) fn is_supported(prelude: Cursor) -> bool {
         }
         Some("font-tech") => Some(font::is_known_tech(body)),
         Some("font-format") => Some(font::is_known_format(body)),
-        Some("at-rule") => Some(false),
+        // <https://drafts.csswg.org/css-conditional-5/#typedef-supports-at-rule-fn>
+        Some("at-rule") => {
+            body.trim();
+            let is_known = |name: &str| AT_RULES.iter().any(|own| name.eq_ignore_ascii_case(own));
+            Some(matches!(body.tokens(), [Token::AtKeyword(name)] if is_known(name)))
+        }
+        // <https://drafts.csswg.org/css-conditional-5/#support-definition-named-features>
+        Some("named-feature") => {
+            body.trim();
+            Some(
+                matches!(body.tokens(), [Token::Ident(name)] if name == "anchor-position-follows-transforms"),
+            )
+        }
         Some(_) => None,
     };
     Condition::parse(prelude, &test).and_then(|c| c.evaluate(&|supported| *supported)) == Some(true)

@@ -43,6 +43,11 @@ pub struct Settings {
     pub appearance: Appearance,
     /// Whether the bookmarks have a bar of their own.
     pub shows_bookmarks: bool,
+    /// Whether the tabs are in a column at the side, instead of along the top.
+    pub has_column: bool,
+    /// How wide that is, unless it only has icons.
+    pub column: Option<f32>,
+    pub has_icons_only: bool,
     /// Where new tabs go, instead of the start page.
     pub home: Option<String>,
     /// Where downloads go, instead of the usual directory.
@@ -117,6 +122,9 @@ impl Settings {
             engine,
             appearance,
             shows_bookmarks: take("bookmarks_bar").as_bool().unwrap_or(false),
+            has_column: take("tabs_at_side").as_bool().unwrap_or(false),
+            column: take("side_width").as_f64().map(|width| width as f32),
+            has_icons_only: take("side_icons").as_bool().unwrap_or(false),
             home: text(take("home")),
             downloads: text(take("downloads")).map(PathBuf::from),
             knows_risks: take("knows_risks").as_bool().unwrap_or(false),
@@ -140,6 +148,12 @@ impl Settings {
             all.extend(own);
         }
         all.extend(self.uses_card.map(|uses| ("graphics_card".to_owned(), json!(uses))));
+        // Only what was chosen once is there.
+        let column = [("tabs_at_side", self.has_column), ("side_icons", self.has_icons_only)];
+        all.extend(
+            column.into_iter().filter(|(_, is_so)| *is_so).map(|(name, _)| (name.to_owned(), json!(true))),
+        );
+        all.extend(self.column.map(|width| ("side_width".to_owned(), json!(width))));
         sites.put(&mut all);
         Value::Object(all).to_string()
     }
@@ -160,6 +174,9 @@ mod tests {
             engine: Engine::ALL[1],
             appearance: Appearance::Dark,
             shows_bookmarks: true,
+            has_column: true,
+            column: Some(250.0),
+            has_icons_only: true,
             home: Some("https://example.org/".into()),
             downloads: Some("/tmp/somewhere".into()),
             knows_risks: true,

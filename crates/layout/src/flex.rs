@@ -5,6 +5,7 @@
 //!
 //! Known gap: `start` and `end` mean `flex-start` and `flex-end`.
 
+use crate::align::own_ends;
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Measured, Sizing, Space, content_size, inset};
 use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use crate::breaks::{Groups, Row};
@@ -115,9 +116,10 @@ fn axes(style: &ComputedStyle, item: &ComputedStyle) -> [Direction; 2] {
     let flex = &style.flex;
     let (row, column) = (!flex.column, flex.column);
     let wrap_reverse = flex.wrap == FlexWrap::WrapReverse;
+    let item_rtl = own_ends(item, style.writing)[usize::from(row)];
     [
-        Direction { reversed: flex.reverse, rtl: row && style.rtl, item_rtl: row && item.rtl },
-        Direction { reversed: wrap_reverse, rtl: column && style.rtl, item_rtl: column && item.rtl },
+        Direction { reversed: flex.reverse, rtl: row && style.rtl, item_rtl: false },
+        Direction { reversed: wrap_reverse, rtl: column && style.rtl, item_rtl },
     ]
 }
 
@@ -145,16 +147,22 @@ fn static_alignment(node: &BoxNode, container: &ComputedStyle) -> [f32; 2] {
 
 /// Whether being given a height changes anything inside a box.
 pub fn height_matters(node: &BoxNode) -> bool {
-    let is_relative = |style: &ComputedStyle| {
+    let is_relative = |node: &BoxNode| {
+        let style = &node.style;
         [&style.height, &style.min_height, &style.max_height].iter().any(|size| size.has_percentage())
+            || match &node.content {
+                BoxContent::Captioned(captioned) => captioned.table.style.height.has_percentage(),
+                // Anonymous boxes let percentages through.
+                _ => node.is_anonymous() && height_matters(node),
+            }
     };
     match &node.content {
         _ if node.is_centered || !node.style.flex.align_content.is_normal() => true,
-        BoxContent::Inlines(items) => {
-            items.iter().any(|item| matches!(item, InlineItem::Atomic(node) | InlineItem::Float(node) if is_relative(&node.style)))
-        }
+        BoxContent::Inlines(items) => items.iter().any(
+            |item| matches!(item, InlineItem::Atomic(node) | InlineItem::Float(node) if is_relative(node)),
+        ),
         BoxContent::Blocks(blocks) => {
-            blocks.iter().any(|block| !block.style.position.leaves_flow() && is_relative(&block.style))
+            blocks.iter().any(|block| !block.style.position.leaves_flow() && is_relative(block))
         }
         _ => true,
     }
@@ -338,7 +346,7 @@ impl Layout<'_> {
             let content = match across(&style.width) {
                 Some(width) => width - horizontal,
                 None if stretch && !container.wraps => available,
-                None => self.fit_content(node, available),
+                None => self.within_box(node, (width, height), || self.fit_content(node, available)),
             };
             cross.size = cross.clamp(content + horizontal);
         }
@@ -357,7 +365,9 @@ impl Layout<'_> {
         });
         let content = |intrinsic| {
             if row {
-                self.intrinsic(node, intrinsic) + inset
+                let inner =
+                    if node.replaced.is_some() { height } else { known.map(|known| known - vertical) };
+                self.within(inner, false, || self.intrinsic(node, intrinsic)) + inset
             } else {
                 let space = Space {
                     exact_width: Some(cross.size),
@@ -451,12 +461,18 @@ impl Layout<'_> {
     }
 
     /// What an item adds to the natural width of a row.
-    pub fn flex_contribution(&self, node: &BoxNode, intrinsic: Intrinsic) -> f32 {
+    pub fn flex_contribution(&self, node: &BoxNode, container: &ComputedStyle, intrinsic: Intrinsic) -> f32 {
         let flex = &node.style.flex;
-        let own = self.outer_intrinsic(node, intrinsic);
+        let margin = &node.style.margin;
+        let align = container.flex.align_of(flex).item(axes(container, &node.style)[1], 0.0);
+        let fills = container.flex.wrap == FlexWrap::NoWrap
+            && matches!(align, Align::Stretch | Align::Normal)
+            && ![&margin.top, &margin.bottom].contains(&&Size::Auto);
+        let own = self.contribution(node, intrinsic, fills);
         let Some(Size::Fixed(LengthPercentage::Px(_))) = Some(&flex.basis) else { return own };
-        let basis = self
-            .outer_width(node, |inset| content_size(&flex.basis, None, inset, &node.style).unwrap_or(0.0));
+        let basis = self.outer_width(node, intrinsic, |inset| {
+            content_size(&flex.basis, None, inset, &node.style).unwrap_or(0.0)
+        });
         // The basis is a limit in whichever direction the item cannot flex.
         let own = if flex.grow == 0.0 { own.min(basis) } else { own };
         if flex.shrink == 0.0 { own.max(basis) } else { own }

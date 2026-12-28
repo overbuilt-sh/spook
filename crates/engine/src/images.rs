@@ -142,6 +142,16 @@ impl Image {
         }
     }
 
+    /// Whether it may look different some time later.
+    pub fn changes(&self) -> bool {
+        match self {
+            Self::Bitmap(_) | Self::Awaited => false,
+            Self::Vector(vector) => vector.is_animated(),
+            Self::Surface(_) | Self::Film(..) => true,
+            Self::Dense(image, _) => image.changes(),
+        }
+    }
+
     pub fn natural_size(&self) -> Natural {
         match self {
             Self::Bitmap(bitmap) => Natural::exact(bitmap.width(), bitmap.height()),
@@ -157,6 +167,15 @@ impl Image {
                 let surface = surface.lock().unwrap_or_else(PoisonError::into_inner);
                 Natural::exact(surface.width() as f32, surface.height() as f32)
             }
+        }
+    }
+
+    /// The pixels, if it has any that stay the same.
+    pub fn bitmap(&self) -> Option<&Arc<Bitmap>> {
+        match self {
+            Self::Bitmap(bitmap) => Some(bitmap),
+            Self::Dense(image, _) => image.bitmap(),
+            _ => None,
         }
     }
 

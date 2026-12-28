@@ -180,6 +180,7 @@ fn run(seed: u64, cuts: bool) -> Result<(), (usize, String)> {
                     counter_styles: &engine.counter_styles(viewport),
                     viewport,
                     sources,
+                    scrolls: None,
                 };
                 layout_pages(&input, &|page| [150.0, if page.is_left() { 60.0 } else { 80.0 }])
             };
@@ -210,6 +211,7 @@ fn run(seed: u64, cuts: bool) -> Result<(), (usize, String)> {
             counter_styles: &engine.counter_styles(viewport),
             viewport,
             sources,
+            scrolls: None,
         };
         let fresh = layout(&input);
         let tree = layout_again(&input, &mut boxes, &std::mem::take(&mut pending));
@@ -318,6 +320,7 @@ fn what_goes_on_after_a_box_is_not_laid_out_again() {
             counter_styles: &engine.counter_styles(viewport),
             viewport,
             sources: Sources { shaper: &shaper, pictures: &|_| None, foreign: &|_, _| None, draw: &|_| None },
+            scrolls: None,
         };
         shaper.0.set(0);
         layout_again(&input, &mut boxes, &pending);

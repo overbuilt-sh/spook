@@ -162,7 +162,10 @@ impl Page {
         for errand in errands {
             match errand {
                 Errand::Navigate { request, replace } => {
-                    let kind = if replace { NavigationKind::Replace } else { NavigationKind::New };
+                    let kind = match replace {
+                        true => NavigationKind::Replace(None),
+                        false => NavigationKind::New(None),
+                    };
                     if matches!(request.url.scheme(), "http" | "https" | "file") {
                         self.start(request, kind);
                     }

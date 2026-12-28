@@ -119,7 +119,9 @@ impl Keeping {
         Self { cache, key, entry, body: Vec::new(), arrived, _turn: turn }
     }
 
-    fn finish(self) {
+    fn finish(mut self) {
+        // It grew piece by piece, and is kept for long.
+        self.body.shrink_to_fit();
         let arrived = self.arrived.load(Ordering::Relaxed);
         self.cache.store(self.key, Entry { body: self.body.into(), arrived, ..self.entry });
     }
@@ -145,6 +147,8 @@ impl Content {
                 if let Some(keeping) = keeping {
                     keeping.body.extend_from_slice(bytes);
                 }
+                // Films can be larger than anything that is kept.
+                keeping.take_if(|keeping| keeping.body.len() as u64 > crate::MAX_BODY);
             }
             None => {
                 if let Some(keeping) = keeping.take() {
@@ -241,6 +245,10 @@ impl Client {
         let (mut response, mut content) = self.open(request).await?;
         while let Some(bytes) = content.next().await? {
             response.body.extend_from_slice(&bytes);
+            // Films may only be larger for those who take them in pieces.
+            if response.body.len() as u64 > crate::MAX_BODY {
+                return Err(Error::TooLarge);
+            }
         }
         Ok(response)
     }

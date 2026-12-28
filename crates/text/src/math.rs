@@ -236,7 +236,8 @@ impl Sign<'_> {
     fn shaped(&self, [width, above, below]: [f32; 3], glyphs: Vec<Glyph>) -> Arc<ShapedText> {
         let runs = vec![GlyphRun {
             face: self.id,
-            scale: self.face.adjust(),
+            // Emoji, the only ones where the size matters, are no signs.
+            scale: self.face.adjust(f32::INFINITY),
             upright: false,
             reversed: false,
             glyphs,
@@ -306,7 +307,7 @@ impl Fonts {
         let [GlyphRun { face, glyphs, .. }] = &shaped.runs[..] else { return None };
         let [glyph] = &glyphs[..] else { return None };
         self.with_first(request, |own, id| {
-            let scale = request.size * own.adjust() / f32::from(own.font.units_per_em());
+            let scale = request.size * own.adjust(request.size) / f32::from(own.font.units_per_em());
             let is_known = *face == id && glyph.id != 0;
             is_known.then(|| run(&Sign { face: own, id, letter: c, glyph: glyph.id.into(), scale }))?
         })?
@@ -315,7 +316,7 @@ impl Fonts {
     pub(crate) fn constant(&self, request: &FontRequest, constant: MathConstant) -> f32 {
         use MathConstant as C;
         let own = self.with_first(request, |face, _| {
-            let scale = request.size * face.adjust() / f32::from(face.font.units_per_em());
+            let scale = request.size * face.adjust(request.size) / f32::from(face.font.units_per_em());
             let percent = matches!(
                 constant,
                 C::ScriptPercentScaleDown

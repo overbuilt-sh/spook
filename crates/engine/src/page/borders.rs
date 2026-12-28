@@ -18,7 +18,7 @@ pub enum Borders {
 }
 
 impl Borders {
-    pub(super) fn at(self, request: &Request, kind: NavigationKind) -> Way {
+    pub(super) fn at(self, request: &Request, kind: &NavigationKind) -> Way {
         match (self, kind) {
             (Self::Web, NavigationKind::Traverse(_)) if is_file(&request.url) => Way::Out,
             (Self::Web, _) if is_file(&request.url) => Way::Closed,
@@ -51,10 +51,27 @@ pub fn is_web(url: &Url) -> bool {
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Departure {
     pub(super) request: Box<Request>,
-    pub(super) kind: NavigationKind,
+    kind: Crossing,
+}
+
+// Script state belongs to the originating document and stays in its process.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+enum Crossing {
+    New,
+    Replace,
+    Traverse(usize),
 }
 
 impl Departure {
+    pub(super) fn new(request: Request, kind: NavigationKind) -> Self {
+        let kind = match kind {
+            NavigationKind::New(_) => Crossing::New,
+            NavigationKind::Replace(_) => Crossing::Replace,
+            NavigationKind::Traverse(index) => Crossing::Traverse(index),
+        };
+        Self { request: Box::new(request), kind }
+    }
+
     pub fn url(&self) -> &Url {
         &self.request.url
     }
@@ -62,7 +79,7 @@ impl Departure {
     /// The entry of the history that this goes to, if that is there already.
     pub fn entry(&self) -> Option<usize> {
         match self.kind {
-            NavigationKind::Traverse(index) => Some(index),
+            Crossing::Traverse(index) => Some(index),
             _ => None,
         }
     }
@@ -81,8 +98,13 @@ impl Page {
     /// Goes on with what another page began. This one should have its history,
     /// see [`Page::restore`].
     pub fn arrive(&mut self, Departure { request, kind }: Departure) {
-        let is_there = !matches!(kind, NavigationKind::Traverse(index) if index >= self.history.len());
-        if is_there && self.borders.at(&request, kind) == Way::Inside {
+        let kind = match kind {
+            Crossing::New => NavigationKind::New(None),
+            Crossing::Replace => NavigationKind::Replace(None),
+            Crossing::Traverse(index) if index < self.history.len() => NavigationKind::Traverse(index),
+            Crossing::Traverse(_) => return,
+        };
+        if self.borders.at(&request, &kind) == Way::Inside {
             self.start(*request, kind);
         }
     }

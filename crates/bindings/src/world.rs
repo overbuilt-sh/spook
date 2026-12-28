@@ -122,6 +122,11 @@ pub struct World {
     pub tabs: RefCell<Vec<Rc<Navigable>>>,
     pub documents: RefCell<FastMap<NodeId, Rc<DocumentInfo>>>,
     wrappers: RefCell<Wrappers>,
+    /// Those made since the last collection. Collections of new objects keep
+    /// all of them, so that they need not look through whole documents.
+    new_wrappers: RefCell<Vec<ObjectId>>,
+    /// Whether the collection that goes on is one of new objects.
+    is_partial: Cell<bool>,
 
     // The event loop.
     pub tasks: RefCell<VecDeque<Task>>,
@@ -141,6 +146,8 @@ pub struct World {
     /// Requests whose answers scripts get in parts.
     pub streams: Streams,
     next_request: Cell<u64>,
+    /// The step that the page itself is at in its history.
+    pub step: Cell<u64>,
     pub started: Instant,
     /// How many natives are running that a script called.
     pub depth: Cell<u32>,
@@ -163,6 +170,8 @@ pub struct World {
     frame_time: Cell<Instant>,
     pub ranges: RefCell<Vec<Weak<LiveRange>>>,
     pub slot_signals: Signals,
+    /// How often scripts changed a tree, an attribute or text.
+    pub tree_changes: Cell<u64>,
     pub queries: Queries,
     /// What events of each interface have.
     pub event_fields: RefCell<FastMap<u16, Fields>>,
@@ -286,6 +295,8 @@ impl World {
             windows: RefCell::default(),
             documents: RefCell::default(),
             wrappers: RefCell::default(),
+            new_wrappers: RefCell::default(),
+            is_partial: Cell::default(),
             navigables: RefCell::default(),
             tabs: RefCell::default(),
             tasks: RefCell::default(),
@@ -302,6 +313,7 @@ impl World {
             pending: RefCell::default(),
             streams: Streams::default(),
             next_request: Cell::new(1),
+            step: Cell::new(0),
             started: Instant::now(),
             depth: Cell::new(0),
             deadline: Cell::new(None),
@@ -314,6 +326,7 @@ impl World {
             is_styling: Cell::new(false),
             ranges: RefCell::default(),
             slot_signals: Signals::default(),
+            tree_changes: Cell::default(),
             queries: Queries::default(),
             event_fields: RefCell::default(),
             iterators_over: RefCell::default(),
@@ -657,6 +670,7 @@ impl World {
             .unwrap_or_else(|| self.window_for(node).unwrap_or_else(|| self.window(vm)).prototype(interface));
         let object = self.create(vm, interface, Some(node), self.nothing.clone(), Some(prototype));
         self.wrappers.borrow_mut().insert(node, object);
+        self.new_wrappers.borrow_mut().push(object);
         // Handlers in the markup count from the start.
         crate::html::handlers::add_from_attributes(self, vm, node, object);
         object.into()
@@ -669,8 +683,17 @@ impl World {
     // Collection.
 
     fn trace_roots(&self, tracer: &mut Tracer) {
-        self.visited.borrow_mut().clear();
-        self.watchers.start_tracing();
+        self.is_partial.set(tracer.is_partial());
+        if tracer.is_partial() {
+            self.new_wrappers.borrow().iter().for_each(|object| tracer.object(*object));
+            // Trees are not looked through now, so nobody asks what belongs to a node.
+            self.reactions.trace_all(tracer);
+            self.observers.trace_all(tracer);
+            self.watchers.trace_all(tracer);
+        } else {
+            self.visited.borrow_mut().clear();
+            self.watchers.start_tracing();
+        }
         for window in self.windows.borrow().iter().flatten().filter(|w| !w.is_closed.get()) {
             window.trace(tracer);
         }
@@ -718,6 +741,9 @@ impl World {
     /// Marks the objects of every node in the tree that `node` is in, as
     /// scripts can get from one to all others.
     pub fn trace_tree(&self, node: NodeId, tracer: &mut Tracer) {
+        if tracer.is_partial() {
+            return;
+        }
         let Ok(document) = self.document.try_borrow() else { return };
         let mut roots = vec![document.shadow_including_root(node)];
         while let Some(root) = roots.pop() {
@@ -745,7 +771,11 @@ impl World {
     }
 
     fn collected(&self, is_live: &dyn Fn(ObjectId) -> bool) {
-        self.wrappers.borrow_mut().retain(is_live);
+        self.new_wrappers.borrow_mut().clear();
+        if !self.is_partial.get() {
+            self.reactions.collected(is_live);
+            self.wrappers.borrow_mut().retain(is_live);
+        }
         self.wasm.collected(is_live);
         self.databases.collected(is_live);
         self.sockets.collected(is_live);
@@ -761,6 +791,9 @@ impl World {
         self.observers.collected(is_live);
         self.ranges.borrow_mut().retain(|range| range.strong_count() > 0);
         self.iterators_over.borrow_mut().retain(|iterator| iterator.strong_count() > 0);
+        if self.is_partial.get() {
+            return;
+        }
         let Ok(mut document) = self.document.try_borrow_mut() else { return };
         let visited = self.visited.borrow();
         // An algorithm may have made nodes that nothing refers to yet, so trees
@@ -1056,6 +1089,7 @@ impl World {
         for window in self.open_windows() {
             let document = window.document.get();
             self.queue_for(Some(&window), Vec::new(), move |cx, _| {
+                crate::animations::transition::visibility_changed(cx);
                 crate::dom::events::fire_at(cx, document, "visibilitychange", true, false);
             });
         }
@@ -1136,6 +1170,7 @@ impl World {
                 self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::html::loads::look_around);
             }
         }
+        self.embedder.settle_places();
         if self.watchers.has_observers() {
             self.task(vm, crate::cssom::observers::run);
         }

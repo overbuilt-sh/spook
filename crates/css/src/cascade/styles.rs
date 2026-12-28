@@ -353,7 +353,10 @@ impl Styles {
         let has_news = seen == Some((now.0, now.1.wrapping_sub(1)));
         let is_new = seen != Some(now) && !has_news;
         let is_moved = self.viewport != Some(viewport) || self.margins != margins;
-        let is_other = self.fonts != fonts || has_news && engine.news.is_reordered;
+        let has_properties = has_news && engine.news.has_properties;
+        let is_other = self.fonts != fonts
+            || has_properties
+            || has_news && (engine.news.is_reordered || engine.news.has_tries);
         if is_new || is_moved || is_other {
             (self.shared, self.substitutions) = Default::default();
         }
@@ -377,7 +380,11 @@ impl Styles {
                     events.whole.extend(trees.iter().filter_map(|tree| document.host(*tree)));
                 }
                 if is_moved || is_other {
-                    self.ask_all(document, root, if is_moved { Task::Rules } else { Task::Style });
+                    self.ask_all(
+                        document,
+                        root,
+                        if is_moved || has_properties { Task::Rules } else { Task::Style },
+                    );
                 }
                 self.run(input, events, has_news, &mut result);
                 if has_news && engine.news.has_keyframes {
@@ -607,7 +614,7 @@ impl Styles {
         if matches == *entry.matches {
             return None;
         }
-        let initial = Rc::default();
+        let initial = engine.outermost(viewport);
         let parent = document.flat_parent(node).filter(|parent| *parent != root);
         let parent = parent.map_or(Some(&initial), |parent| self.map.get(&parent))?;
         let top = self.top.filter(|top| *top != node).and_then(|top| self.map.get(&top));
@@ -625,7 +632,7 @@ impl Styles {
     ) -> Option<Rc<ComputedStyle>> {
         let (engine, viewport) = (self.engine.as_ref()?, self.viewport?);
         let entry = self.map.entry(node)?;
-        let initial = Rc::default();
+        let initial = engine.outermost(viewport);
         let parent = document.flat_parent(node).and_then(|parent| self.map.get(&parent)).unwrap_or(&initial);
         let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
         let context = Context {
@@ -696,6 +703,64 @@ impl Styles {
             Some(part) if more.is_empty() => style.parts.as_ref()?.get(part).cloned(),
             _ => Some(style),
         }
+    }
+
+    /// The tree above the document, in parent-before-child order. It exists
+    /// only between capture and the end of the last animation.
+    pub fn view_group(
+        &self,
+        document: &Document,
+        target: &super::ViewGroup,
+        units: FontUnits,
+        animated: bool,
+    ) -> Option<Vec<(PseudoElement, Rc<ComputedStyle>)>> {
+        use super::effects::Overlay;
+        use PseudoElement::*;
+        let (engine, viewport, root) = (self.engine.as_ref()?, self.viewport?, self.top?);
+        let style = self.map.get(&root)?;
+        let mut group = Vec::new();
+        let mut parent = style.clone();
+        for (part, kind) in [
+            (ViewTransition, "view-transition"),
+            (ViewGroup(target.index), "view-transition-group"),
+            (ViewPair(target.index), "view-transition-image-pair"),
+            (ViewOld(target.index), "view-transition-old"),
+            (ViewNew(target.index), "view-transition-new"),
+        ] {
+            if matches!(part, ViewOld(_)) && !target.old || matches!(part, ViewNew(_)) && !target.new {
+                continue;
+            }
+            let rules = engine.view_rules(document, root, (&self.active, viewport), kind, target);
+            let declarations: Vec<_> = rules.iter().collect();
+            let compute = |list: &[&Declaration], overlay: Option<&Overlay>| {
+                ComputedStyle::compute(
+                    list.into(),
+                    &parent,
+                    Some(style),
+                    viewport,
+                    &self.substitutions,
+                    units,
+                    overlay,
+                )
+            };
+            let mut own = compute(&declarations, None);
+            if animated && let Some(effects) = self.effects.get(&root) {
+                let effects = effects.of(part);
+                if !effects.is_empty() {
+                    let overlay = Overlay::new(effects, &own, &declarations, &|more| {
+                        let all: Vec<_> = declarations.iter().copied().chain(more).collect();
+                        compute(&all, None)
+                    });
+                    own = compute(&declarations, Some(&overlay));
+                }
+            }
+            let own = Rc::new(own);
+            if !matches!(part, ViewOld(_) | ViewNew(_)) {
+                parent = own.clone();
+            }
+            group.push((part, own));
+        }
+        Some(group)
     }
 
     /// Sets what animates an element. The next update takes that in.
@@ -1260,6 +1325,10 @@ impl Styles {
         if old.extra != new.extra {
             let fields = |element: &Element| element.extra.as_deref().cloned().unwrap_or_default();
             let (mut before, after) = (fields(old), fields(new));
+            if before.view_types != after.view_types {
+                features.push(Feature::ViewTransition);
+                before.view_types.clone_from(&after.view_types);
+            }
             if before.shadow_root != after.shadow_root {
                 self.forget_tree(document, id);
                 self.learn(engine, document, id);
@@ -1586,7 +1655,7 @@ impl Styles {
             instead: None,
             samples: None,
         };
-        let initial = Rc::new(ComputedStyle::default());
+        let initial = engine.outermost(viewport);
         self.top = document.children(root).find(|id| document.element(*id).is_some());
         let mut depth = 0;
         while depth < self.queue.levels.len() {

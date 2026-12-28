@@ -43,6 +43,24 @@ pub fn contains(outer: Bounds, inner: Bounds) -> bool {
     outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3]
 }
 
+/// The whole pixels that a rectangle fills.
+pub fn aligned(t: Transform, [x, y, width, height]: [f32; 4]) -> Bounds {
+    // Halves always go the same way, so that nothing changes its size when it
+    // moves past the edge.
+    let round = |at: f32| (at + 0.5).floor();
+    let device = |x: f32, y: f32| [t.sx * x + t.kx * y + t.tx, t.ky * x + t.sy * y + t.ty].map(round);
+    let [left, top] = device(x, y);
+    let [mut right, mut bottom] = device(x + width, y + height);
+    // Thin lines never disappear.
+    if width > 0.0 {
+        right = right.max(left + 1.0);
+    }
+    if height > 0.0 {
+        bottom = bottom.max(top + 1.0);
+    }
+    [left, top, right, bottom]
+}
+
 /// From CSS pixels to device pixels, for a page that is scrolled. Pixels stay
 /// whole, or else edges and text would tremble.
 pub fn base_transform(scale: f32, [x, y]: [f32; 2]) -> Transform {
@@ -213,20 +231,8 @@ impl<'a> Canvas<'a> {
     }
 
     /// The same, however far away the rectangle is.
-    pub fn align(&self, [x, y, width, height]: [f32; 4]) -> Bounds {
-        // Halves always go the same way, so that nothing changes its size when
-        // it moves past the edge.
-        let round = |at: f32| (at + 0.5).floor();
-        let [left, top] = self.device(x, y).map(round);
-        let [mut right, mut bottom] = self.device(x + width, y + height).map(round);
-        // Thin lines never disappear.
-        if width > 0.0 {
-            right = right.max(left + 1.0);
-        }
-        if height > 0.0 {
-            bottom = bottom.max(top + 1.0);
-        }
-        [left, top, right, bottom]
+    pub fn align(&self, rect: [f32; 4]) -> Bounds {
+        aligned(self.transform, rect)
     }
 
     /// The outline of a rounded rectangle, in device pixels.
@@ -393,14 +399,14 @@ impl<'a> Canvas<'a> {
     }
 
     /// Where a group draws, with room around it, as far as that can show from
-    /// `reach` pixels away.
+    /// `reach` pixels away. That is nowhere if nothing of this shows itself.
     pub fn group_region(&self, items: &[DisplayItem], reach: f32) -> Option<Bounds> {
         let grow = |[left, top, right, bottom]: Bounds| {
             [(left - reach).floor(), (top - reach).floor(), (right + reach).ceil(), (bottom + reach).ceil()]
         };
         let region = intersect(grow(self.group(items).0), grow(self.visible()));
         let area = (region[2] - region[0]) * (region[3] - region[1]);
-        (!is_empty(region) && area < MAX_AREA).then_some(region)
+        (self.shows(region) && area < MAX_AREA).then_some(region)
     }
 
     /// Where items draw within so many pixels, however large this canvas is.
@@ -948,6 +954,23 @@ fn is_angular(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn groups_whose_blur_does_not_show_have_no_region() {
+        let mut picture = Pixmap::new(100, 100).unwrap();
+        let canvas = Canvas::new(picture.as_mut(), 1.0, [0.0; 2], Default::default());
+        let region = |x: f32| {
+            let color = Color { r: 0, g: 0, b: 0, a: 255 };
+            let rect = DisplayItem::Rect { rect: [x, 40.0, 10.0, 10.0], radii: Radii::default(), color };
+            canvas.group_region(&[rect], 30.0)
+        };
+        // It ends at 111 with the edges of the rectangle, and 30 further left.
+        assert_eq!(region(100.0), Some([69.0, 9.0, 130.0, 81.0]));
+        assert!(region(129.0).is_some());
+        // What is blurred could be seen from there, but not the blur.
+        assert_eq!(region(140.0), None);
+        assert_eq!(region(-60.0), None);
+    }
 
     #[test]
     fn many_pixels_mix_like_one() {

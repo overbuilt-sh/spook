@@ -3,10 +3,11 @@
 //! If a page scrolled, most of the last frame moves by whole pixels. The rest is
 //! what came into view, what does not move along with the page, and what changed.
 
-use crate::canvas::{Bounds, base_transform, contains, intersect, is_empty, shifted, union};
+use crate::canvas::{Bounds, aligned, base_transform, contains, intersect, is_empty, shifted, union};
 use crate::contents::{Contents, Thing, matching};
-use crate::{DisplayItem, Scene, filter};
+use crate::{DisplayItem, Radii, Scene, filter};
 use spook_css::hash::FastMap;
+use spook_text::Glyphs;
 use std::sync::Arc;
 use tiny_skia::Transform;
 
@@ -18,7 +19,7 @@ const MAX_PARTS: usize = 8;
 /// that they grow instead, as filters that overlap would never be done.
 const MAX_SPLITS: usize = 16;
 /// If more of the picture than this changes, all of it is drawn.
-const MOST: f32 = 0.7;
+const MOST: f32 = 0.9;
 
 const NOTHING: Bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
 const EVERYTHING: Bounds = [f32::NEG_INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::INFINITY];
@@ -141,6 +142,31 @@ impl<'a> Placed<'a> {
         Some(shown(drawn(self.item(thing), place.transform)?, place.limit, place.reach))
     }
 
+    /// The same as [`Self::effect`], in parts, as there is nothing in the middle of
+    /// a border.
+    fn effects(&self, thing: &Thing) -> Option<Vec<Bounds>> {
+        let all = self.effect(thing)?;
+        let place = self.place(thing);
+        let DisplayItem::Border { rect, radii, widths: [top, right, bottom, left], .. } = self.item(thing)
+        else {
+            return Some(vec![all]);
+        };
+        if place.carried.is_some() || !is_upright(place.transform) {
+            return Some(vec![all]);
+        }
+        // Between its corners, a side is as wide as it says.
+        let [first, second, third, fourth] = radii.map(|[_, y]| y);
+        let (top, bottom) = (top.max(first).max(second), bottom.max(third).max(fourth));
+        let [x, y, width, height] = *rect;
+        let inside = [x + left, y + top, width - left - right, height - top - bottom];
+        if inside[2] <= 0.0 || inside[3] <= 0.0 {
+            return Some(vec![all]);
+        }
+        // Lines may be a pixel wider, and edges move by a part of one.
+        let hole = grown(bounds_of(place.transform, inside), -2.0 - place.reach);
+        Some(if is_empty(hole) { vec![all] } else { without(all, hole).collect() })
+    }
+
     fn backdrops(&self) -> impl Iterator<Item = Bounds> {
         let things = if self.contents.has_backdrops { &self.contents.things[..] } else { &[] };
         things.iter().filter_map(|thing| match self.item(thing) {
@@ -157,9 +183,17 @@ struct Pair {
     follows: bool,
     /// Whether what clips leave did as well.
     same_limit: bool,
+    /// Whether it did so apart from parts of pixels. Most things are drawn at
+    /// whole ones, and look the same then.
+    nearly: bool,
+    /// Whether there are only groups around it that let a single color stay one.
+    plain: bool,
 }
 
 struct Comparison<'a> {
+    glyphs: &'a Glyphs,
+    /// The picture, in device pixels.
+    whole: Bounds,
     old: Placed<'a>,
     new: Placed<'a>,
     by: [f32; 2],
@@ -181,9 +215,10 @@ impl Comparison<'_> {
             other.item.map(|item| now.moment.item(&now.list.items[item as usize])),
         ];
         let items = [items[0].as_deref(), items[1].as_deref()];
-        let mut follows = items[1].is_none() || self.pair([one.parent, other.parent]).follows;
+        let around = items[1].is_some().then(|| self.pair([one.parent, other.parent]));
+        let mut follows = true;
         let (old, new) = (self.old.places[old], self.new.places[new]);
-        follows &= is_moved(old.transform, new.transform, self.by);
+        let is_moved = is_moved(old.transform, new.transform, self.by);
         // Others look the same if they have the same key.
         follows &= match items {
             [Some(DisplayItem::PushOpacity(old)), Some(DisplayItem::PushOpacity(new))] => old == new,
@@ -207,7 +242,32 @@ impl Comparison<'_> {
         }
         let limit = moved(old.limit, self.by);
         let is_near = |(old, new): (&f32, &f32)| old == new || (old - new).abs() < 0.02;
-        let pair = Pair { follows, same_limit: limit.iter().zip(&new.limit).all(is_near) };
+        let plain = follows
+            && around.is_none_or(|around| around.plain)
+            && [old, new].iter().all(|place| is_upright(place.transform))
+            && match items[1] {
+                Some(DisplayItem::PushClip { radii, .. }) => *radii == Radii::default(),
+                Some(DisplayItem::PushOpacity(_)) => true,
+                Some(DisplayItem::PushClipPath { .. }) => false,
+                Some(item) => !is_picture(item),
+                None => true,
+            };
+        let nearly = follows
+            && around.is_none_or(|around| around.nearly)
+            && [old, new].iter().all(|place| is_upright(place.transform))
+            && turns(old.transform) == turns(new.transform)
+            && match items {
+                [
+                    Some(DisplayItem::PushClip { rect: one, .. }),
+                    Some(DisplayItem::PushClip { rect: other, .. }),
+                ] => moved(aligned(old.transform, *one), self.by) == aligned(new.transform, *other),
+                [_, Some(DisplayItem::PushOpacity(_))] => true,
+                [_, Some(DisplayItem::PushClipPath { .. })] => is_moved,
+                [_, Some(item)] => !is_picture(item),
+                _ => true,
+            };
+        follows &= is_moved && around.is_none_or(|around| around.follows);
+        let pair = Pair { follows, same_limit: limit.iter().zip(&new.limit).all(is_near), nearly, plain };
         self.pairs.insert(groups, pair);
         pair
     }
@@ -216,7 +276,8 @@ impl Comparison<'_> {
     fn is_same(&mut self, old: &Thing, new: &Thing) -> Option<bool> {
         let pair = self.pair([old.group, new.group]);
         if !pair.follows {
-            return Some(false);
+            let is_alike = pair.nearly && self.is_alike(old, new);
+            return Some(is_alike || pair.plain && self.is_everywhere(old, new));
         }
         if let DisplayItem::Surface { surface, .. } = self.new.item(new) {
             let pixels = |placed: &Placed| placed.scene.moment.pixels(surface).map(|it| Arc::as_ptr(&it));
@@ -242,6 +303,55 @@ impl Comparison<'_> {
         let limits = [moved(self.old.place(old).limit, self.by), place.limit];
         Some(is_empty(all) || limits.into_iter().all(|limit| contains(limit, all)))
     }
+
+    /// Whether something gives the whole picture a color, as what is behind a
+    /// dialog often gets. Then it does not matter that it stays while the page
+    /// scrolls.
+    fn is_everywhere(&self, old: &Thing, new: &Thing) -> bool {
+        [(&self.old, old), (&self.new, new)].into_iter().all(|(placed, thing)| {
+            let DisplayItem::Rect { rect, radii, .. } = placed.item(thing) else { return false };
+            let place = placed.place(thing);
+            // Clips are given one pixel larger.
+            let shown = intersect(aligned(place.transform, *rect), grown(place.limit, -1.0));
+            *radii == Radii::default() && contains(shown, self.whole)
+        })
+    }
+
+    /// Whether something fills the same pixels, though it moved by a part of one.
+    fn is_alike(&self, old: &Thing, new: &Thing) -> bool {
+        let transforms = [self.old.place(old).transform, self.new.place(new).transform];
+        let fills = |one: [f32; 4], other: [f32; 4]| {
+            moved(aligned(transforms[0], one), self.by) == aligned(transforms[1], other)
+        };
+        match (self.old.item(old), self.new.item(new)) {
+            (DisplayItem::Rect { rect: one, .. }, DisplayItem::Rect { rect: other, .. })
+            | (DisplayItem::Border { rect: one, .. }, DisplayItem::Border { rect: other, .. }) => {
+                fills(*one, *other)
+            }
+            (
+                DisplayItem::Shadow { shape: (one, _), edge: (one_edge, _), .. },
+                DisplayItem::Shadow { shape: (other, _), edge: (other_edge, _), .. },
+            ) => fills(*one, *other) && fills(*one_edge, *other_edge),
+            (
+                DisplayItem::Image { rect: one, tiling: one_tiling, .. },
+                DisplayItem::Image { rect: other, tiling: other_tiling, .. },
+            ) => fills(*one, *other) && fills(one_tiling.tile, other_tiling.tile),
+            (DisplayItem::Text { shaped, origin: one, .. }, DisplayItem::Text { origin: other, .. }) => {
+                let [old, new] = transforms;
+                let across = |t: Transform, [x, _]: [f32; 2]| t.sx * x + t.tx;
+                let down = |t: Transform, [_, y]: [f32; 2], glyph: f32| (t.sy * (y + glyph) + t.ty).round();
+                (across(old, *one) + self.by[0] - across(new, *other)).abs() < 0.02
+                    && shaped.runs.iter().all(|run| {
+                        // Those with colors are drawn between pixels as well.
+                        !self.glyphs.has_colors(run.face)
+                            && run.glyphs.iter().all(|glyph| {
+                                down(old, *one, glyph.y) + self.by[1] == down(new, *other, glyph.y)
+                            })
+                    })
+            }
+            _ => false,
+        }
+    }
 }
 
 fn has_picture(placed: &Placed, thing: &Thing) -> bool {
@@ -261,15 +371,28 @@ fn is_picture(item: &DisplayItem) -> bool {
     )
 }
 
+fn turns(t: Transform) -> [f32; 4] {
+    [t.sx, t.kx, t.ky, t.sy]
+}
+
+fn is_upright(t: Transform) -> bool {
+    (t.kx, t.ky) == (0.0, 0.0) && t.sx > 0.0 && t.sy > 0.0
+}
+
 fn is_moved(old: Transform, new: Transform, [x, y]: [f32; 2]) -> bool {
     let old = old.post_translate(x, y);
-    let turns = |t: Transform| [t.sx, t.kx, t.ky, t.sy];
     // Large numbers are not exact.
     turns(old) == turns(new) && (old.tx - new.tx).abs().max((old.ty - new.ty).abs()) < 0.02
 }
 
 /// Returns `None` if everything has to be drawn.
-pub fn between(old: &Scene, new: &Scene, scale: f32, [width, height]: [u32; 2]) -> Option<Damage> {
+pub fn between(
+    old: &Scene,
+    new: &Scene,
+    scale: f32,
+    [width, height]: [u32; 2],
+    glyphs: &Glyphs,
+) -> Option<Damage> {
     if old.background != new.background {
         return None;
     }
@@ -286,6 +409,8 @@ pub fn between(old: &Scene, new: &Scene, scale: f32, [width, height]: [u32; 2]) 
         [0.0, whole[3] + by[1], whole[2], whole[3]],
     ];
     let mut comparison = Comparison {
+        glyphs,
+        whole,
         old: Placed::new(old, scale),
         new: Placed::new(new, scale),
         by,
@@ -312,8 +437,8 @@ pub fn between(old: &Scene, new: &Scene, scale: f32, [width, height]: [u32; 2]) 
                 continue;
             }
             if !comparison.is_same(thing, thing)? {
-                parts.push(moved(comparison.old.effect(thing)?, by));
-                parts.push(comparison.new.effect(thing)?);
+                parts.extend(comparison.old.effects(thing)?.into_iter().map(|part| moved(part, by)));
+                parts.extend(comparison.new.effects(thing)?);
             }
         }
     }
@@ -321,16 +446,16 @@ pub fn between(old: &Scene, new: &Scene, scale: f32, [width, height]: [u32; 2]) 
     let mut next = [0; 2];
     for (one, other) in matches.into_iter().chain(ends) {
         for thing in &things[0][next[0]..one] {
-            parts.push(moved(comparison.old.effect(thing)?, by));
+            parts.extend(comparison.old.effects(thing)?.into_iter().map(|part| moved(part, by)));
         }
         for thing in &things[1][next[1]..other] {
-            parts.push(comparison.new.effect(thing)?);
+            parts.extend(comparison.new.effects(thing)?);
         }
         if let (Some(one), Some(other)) = (things[0].get(one), things[1].get(other))
             && !comparison.is_same(one, other)?
         {
-            parts.push(moved(comparison.old.effect(one)?, by));
-            parts.push(comparison.new.effect(other)?);
+            parts.extend(comparison.old.effects(one)?.into_iter().map(|part| moved(part, by)));
+            parts.extend(comparison.new.effects(other)?);
         }
         next = [one + 1, other + 1];
     }

@@ -47,6 +47,24 @@ fn pointer_lock_waits_for_the_browser_and_keeps_coordinates_fixed() {
 }
 
 #[test]
+fn gamepad_buttons_and_disconnect() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    let world = page.world.clone();
+    assert_eq!(page.eval("navigator.getGamepads().every(p => p === null)"), "true");
+    page.run("let pad; window.addEventListener('gamepadconnected', e => pad = e.gamepad)");
+    let sample = spook_bindings::gamepad::Sample { axes: vec![0.5], buttons: vec![1.0], standard: false };
+    spook_bindings::gamepad::update(&mut page.vm, &world, 0, Some(sample));
+    assert_eq!(
+        page.eval(
+            "pad === navigator.getGamepads()[0] && pad.buttons[0].pressed && Object.isFrozen(pad.axes)"
+        ),
+        "true"
+    );
+    spook_bindings::gamepad::update(&mut page.vm, &world, 0, None);
+    assert_eq!(page.eval("!pad.connected && navigator.getGamepads()[0] === null"), "true");
+}
+
+#[test]
 fn addresses_and_queries() {
     check(&[
         ("new URL('../x?a=1#h', location).href", "https://example.org/x?a=1#h"),
@@ -423,4 +441,17 @@ fn documents_can_ask_for_their_cookies() {
         Page::new("", &[]).run(source),
         "true\nundefined\ngranted\nNotAllowedError\nInvalidStateError"
     );
+}
+
+#[test]
+fn canvases_show_emoji() {
+    let mut page = Page::new("<canvas id=c width=60 height=60></canvas>", &[]);
+    // Not every system has a font with them, and then there is a sign for that.
+    let source = "const x = document.getElementById('c').getContext('2d'); x.font = '30px sans-serif';
+        const count = () => { const { data } = x.getImageData(0, 0, 60, 60); let count = 0;
+            for (let i = 3; i < data.length; i += 4) count += data[i] > 0; x.clearRect(0, 0, 60, 60); return count };
+        for (const text of ['\u{1f36a}', '\u{2708}\u{fe0f}']) for (const way of ['fillText', 'strokeText']) {
+            x[way](text, 10, 40); const { width, actualBoundingBoxRight } = x.measureText(text);
+            console.log(count() > 60, width > 10, actualBoundingBoxRight > 10) }";
+    assert_eq!(page.run(source), ["true true true"; 4].join("\n"));
 }

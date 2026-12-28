@@ -57,11 +57,16 @@ impl Browser {
         let Some(tab) = self.tabs.get(id) else { return };
         let is_page = tab.screen.is_none();
         let (label, pin) = if tab.is_pinned { ("Unpin Tab", false) } else { ("Pin Tab", true) };
+        let is_column = self.column().is_some();
+        let place = if is_column { "Put Tabs Along the Top" } else { "Put Tabs at the Side" };
         let has_others = self.tabs.iter().any(|tab| tab.id != id && !tab.is_pinned);
         let items = vec![
             Item::new("Reload", Command::ReloadTab(id)).enabled(is_page),
             Item::new("Duplicate", Command::DuplicateTab(id)).enabled(is_page),
             Item::new(label, Command::PinTab(id, pin)),
+            Item::new(place, Command::Column(None)),
+            Item::new("Move to New Window", Command::PartTab(Some(id))).enabled(self.tabs.len() > 1),
+            Item::new("Merge All Windows", Command::MergeWindows),
             Item::Line,
             Item::new("Close Tab", Command::CloseTab(Some(id))),
             Item::new("Close Other Tabs", Command::CloseOtherTabs(id)).enabled(has_others),

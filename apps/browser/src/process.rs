@@ -114,6 +114,7 @@ enum FromPages {
         tab: TabId,
         area: Area,
         id: u64,
+        changed: Option<Vec<[u32; 4]>>,
         asked: Option<Asked>,
     },
     Asks {
@@ -388,7 +389,9 @@ fn tell(
 ) -> Result<(), Error> {
     let message = match told {
         Told::News(news) => FromPages::News(news),
-        Told::Frame { pane, tab, area, id, asked } => FromPages::Frame { pane, tab, area, id, asked },
+        Told::Frame { pane, tab, area, id, changed, asked } => {
+            FromPages::Frame { pane, tab, area, id, changed, asked }
+        }
         Told::Asks { tab, dialog, url, can_block, answer } => {
             let id = pages::next_id();
             let mut waiting = lock(waiting);
@@ -917,7 +920,7 @@ impl Ear {
                 Some(news) => news,
                 None => return Ok(()),
             },
-            FromPages::Frame { pane, tab, area, id, asked } => {
+            FromPages::Frame { pane, tab, area, id, changed, asked } => {
                 let known = lock(&self.known);
                 // The window may have another size by now.
                 let Some(slots) = known.slots.get(&pane) else { return Ok(()) };
@@ -931,7 +934,7 @@ impl Ear {
                     self.voice.say(ToPages::Return(pane, id));
                     return Ok(());
                 }
-                News::Frame(pane, Frame { tab, area, id, pixels: memory.clone(), asked })
+                News::Frame(pane, Frame { tab, area, id, pixels: memory.clone(), changed, asked })
             }
             FromPages::Asks { tab, id, dialog, url, can_block } => {
                 let voice = self.voice.clone();

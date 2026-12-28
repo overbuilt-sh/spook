@@ -5,7 +5,9 @@
 //! page come first, then their text, then whatever is positioned.
 
 use crate::backgrounds::{self, Areas};
+use crate::border_images;
 use crate::controls::{self, Editing};
+use crate::deck::Decks;
 use crate::find::{self, Finds};
 use crate::first_paint::{self, Seen};
 use crate::geometry::invert;
@@ -26,14 +28,20 @@ use spook_css::{
 };
 use spook_dom::{Document, NodeId};
 use spook_graphics::{
-    Brush, DisplayItem, DisplayList, Live, LookPart, MaskLayer, Radii, Stroke, StrokeShape, TextRun,
+    Brush, DisplayItem, DisplayList, Live, LookPart, MaskLayer, Radii, Rasterizer, Stroke, StrokeShape,
+    TextRun,
 };
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Painted, Picture, Rect, Segment, TextLine};
 use spook_svg::Scene;
 use spook_text::Fonts;
+use std::cell::Cell;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+
+use crate::kept_parts::{Parts, Pass, Places, Setting};
+use crate::responsive;
 
 /// Finds a picture, if it has loaded.
 pub type Pictures<'a> = &'a dyn Fn(Picture) -> Option<Image>;
@@ -48,11 +56,15 @@ pub struct Painting {
     /// What can look different without another list.
     pub groups: Groups,
     drawings: Vec<Drawing>,
+    parts: Parts,
 }
 
-/// Where the drawing of an outermost `<svg>` is in the list.
+/// Where the drawing of an outermost `<svg>` is in the list, or the controls of a
+/// film or sound.
 struct Drawing {
     node: NodeId,
+    /// For controls, which look like it.
+    deck: Option<Rc<ComputedStyle>>,
     area: [f32; 4],
     items: Range<usize>,
 }
@@ -70,29 +82,57 @@ impl Painting {
         if self.is_clear { seen } else { seen.max(Seen::Something) }
     }
 
-    /// Draws some `<svg>` elements again, or all. Returns whether that could be
+    #[cfg(test)]
+    pub fn kept_items(&self) -> usize {
+        self.parts.copied
+    }
+
+    /// Whether this looks the same as another one, to check one that has parts of
+    /// an older one.
+    pub fn is_like(&self, other: &Self) -> bool {
+        let scene = |one: &Self| spook_graphics::Scene::new(one.list.clone(), Color::WHITE, [0.0; 2]);
+        self.list.items.len() == other.list.items.len()
+            && self.hits.is_like(&other.hits)
+            && Rasterizer::default().is_same(&scene(self), &scene(other), [4096, 1 << 15], 1.0)
+    }
+
+    /// Draws some `<svg>` elements again, or all, and the controls of films. Returns whether that could be
     /// done without the rest of the page.
-    pub fn redraw(&mut self, scene: &Scene, nodes: Option<&[NodeId]>) -> bool {
+    pub fn redraw(&mut self, scene: &Scene, nodes: Option<&[NodeId]>, decks: &Decks, fonts: &Fonts) -> bool {
         // Another thread can still be drawing the old list.
         let list = Arc::make_mut(&mut self.list);
         let mut moved = 0;
+        let mut is_moved = false;
         for drawing in &mut self.drawings {
             let old =
                 drawing.items.start.wrapping_add_signed(moved)..drawing.items.end.wrapping_add_signed(moved);
             drawing.items = old.clone();
-            if nodes.is_some_and(|nodes| !nodes.contains(&drawing.node)) {
+            if drawing.deck.is_none() && nodes.is_some_and(|nodes| !nodes.contains(&drawing.node)) {
                 continue;
             }
             let mut items = Vec::with_capacity(old.len());
-            spook_svg::draw(scene, drawing.node, drawing.area, [spook_svg::IDENTITY; 2], &mut items);
+            match &drawing.deck {
+                Some(style) => {
+                    if let Some(deck) = decks.get(&drawing.node) {
+                        deck.draw(drawing.area, style, fonts, &mut items);
+                    }
+                }
+                None => {
+                    spook_svg::draw(scene, drawing.node, drawing.area, [spook_svg::IDENTITY; 2], &mut items)
+                }
+            }
             if blends(&items) != blends(&list.items[old.clone()]) {
                 return false;
             }
             moved += items.len() as isize - old.len() as isize;
+            is_moved |= items.len() != old.len();
             drawing.items = old.start..old.start + items.len();
             list.items.splice(old, items);
         }
         list.finish();
+        if is_moved {
+            self.parts.clear();
+        }
         true
     }
 }
@@ -108,6 +148,13 @@ pub struct Source<'a> {
     /// What has changed a moment ago.
     pub turning: Option<&'a Turning>,
     pub paper: Option<Paper<'a>>,
+    /// The controls of films.
+    pub decks: &'a Decks,
+    /// How many pictures have loaded, and how many pixels of the screen are in
+    /// one of the page.
+    pub loaded: (u64, f32),
+    /// The one before this, some of which may stay.
+    pub old: Option<&'a Painting>,
 }
 
 /// What is special about printed pages.
@@ -133,7 +180,7 @@ pub fn canvas_source<'a>(document: &Document, root: &'a Fragment) -> Option<&'a 
 
 pub fn paint(
     document: &Document,
-    Source { tree, movers, finds, selected, turning, paper }: Source,
+    Source { tree, movers, finds, selected, turning, paper, decks, loaded, old }: Source,
     viewport: Viewport,
     pictures: Pictures,
     fonts: &Fonts,
@@ -148,6 +195,7 @@ pub fn paint(
             hits: Arc::default(),
             groups: Groups::default(),
             drawings: Vec::new(),
+            parts: Parts::default(),
         };
     };
     let is_body = |f: &&Fragment| f.node.and_then(|n| document.element(n)).is_some_and(|e| e.name == "body");
@@ -164,20 +212,55 @@ pub fn paint(
             .filter_map(|body| body.node)
             .all(|body| document.children(body).next().is_none());
     let tops = on_top(document, root);
+    let editing = controls::editing(document, root, fonts);
+    // Only pages that somebody looks at get painted again.
+    let keeps = turning.is_some() && finds.is_none() && paper.is_none();
+    let setting = Setting {
+        viewport,
+        scale: loaded.1,
+        canvas: source.and_then(|source| source.node),
+        editing: editing.as_ref().map(|editing| editing.node),
+    };
+    let parts = Parts::new(keeps.then_some(setting), loaded.0);
+    let old = old.filter(|old| keeps && old.parts.setting == parts.setting);
+    let (odd, waiting) = (Cell::new(0), Cell::new(0));
+    let pictures = |picture: Picture| {
+        let image = pictures(picture);
+        let count = match &image {
+            None | Some(Image::Awaited) => &waiting,
+            Some(image) if image.changes() => &odd,
+            _ => return image,
+        };
+        count.set(count.get() + 1);
+        image
+    };
+    let mut hits = HitMap::default();
+    let mut list = list;
+    if let Some(old) = old {
+        list.items.reserve(old.list.items.len());
+        hits.reserve(&old.hits);
+    }
     let mut painter = Painter {
         document,
         scene,
         movers,
         turning,
         groups: Groups::default(),
-        pictures,
+        pictures: &pictures,
         viewport,
         finds,
         selected,
         canvas: source,
         canvas_area: paper.map_or(EVERYTHING, |paper| paper.area),
         list,
-        hits: HitMap::default(),
+        hits,
+        parts,
+        old: old.map(|old| (old, old.parts.places())),
+        marked: selected.map(|selected| holders(root, &selected.shown())).unwrap_or_default(),
+        loaded: loaded.0,
+        odd: &odd,
+        waiting: &waiting,
+        linked: 0,
         link_of: FastMap::default(),
         pushed: Vec::new(),
         used: None,
@@ -189,7 +272,9 @@ pub fn paint(
         filled: false,
         outlines: Vec::new(),
         drawings: Vec::new(),
-        editing: controls::editing(document, root, fonts),
+        decks,
+        fonts,
+        editing,
         root,
         tops: tops.iter().map(|top| std::ptr::from_ref(top.fragment)).collect(),
     };
@@ -201,9 +286,10 @@ pub fn paint(
     for top in tops {
         painter.stacking_context(top, &[]);
     }
-    let Painter { mut list, mut hits, groups, page_color, drawings, filled, .. } = painter;
+    let Painter { mut list, mut hits, mut parts, groups, page_color, drawings, filled, .. } = painter;
     list.finish();
     hits.finish();
+    parts.finish();
     Painting {
         background: page_color,
         // A page of another kind would not fit to what is around it, unless there
@@ -213,7 +299,27 @@ pub fn paint(
         hits: hits.into(),
         groups,
         drawings,
+        parts,
     }
+}
+
+/// The addresses of all fragments that have some others in them, however deep.
+fn holders(root: &Fragment, others: &HashSet<*const Fragment>) -> HashSet<usize> {
+    fn walk(fragment: &Fragment, others: &HashSet<*const Fragment>, found: &mut HashSet<usize>) -> bool {
+        let mut has_any = false;
+        for child in &fragment.children {
+            has_any |= walk(child, others, found) || others.contains(&std::ptr::from_ref(child));
+        }
+        if has_any {
+            found.extend(fragment.children.address());
+        }
+        has_any
+    }
+    let mut found = HashSet::new();
+    if !others.is_empty() {
+        walk(root, others, &mut found);
+    }
+    found
 }
 
 /// Larger than any window.
@@ -299,6 +405,18 @@ struct Painter<'a, 's> {
     viewport: Viewport,
     list: DisplayList,
     hits: HitMap,
+    parts: Parts,
+    /// What was there before, and where its parts are.
+    old: Option<(&'a Painting, Places)>,
+    /// The addresses of fragments with parts of the selection or the caret.
+    marked: HashSet<usize>,
+    /// Counts what cannot be copied from one painting to the next.
+    odd: &'a Cell<u32>,
+    /// Counts pictures that are missing, or may become others once more load.
+    waiting: &'a Cell<u32>,
+    loaded: u64,
+    /// How many items there were after the last change of the links in effect.
+    linked: usize,
     /// Links made so far, by the address of their fragment.
     link_of: FastMap<(*const Fragment, Part), u32>,
     /// What is in effect at the end of the display list. The first `kept` are
@@ -319,6 +437,8 @@ struct Painter<'a, 's> {
     /// These go on top of the group they are found in, each with its clip.
     outlines: Vec<(Option<u32>, DisplayItem)>,
     drawings: Vec<Drawing>,
+    decks: &'a Decks,
+    fonts: &'a Fonts,
     editing: Option<Editing>,
     /// These are painted on their own, after the page.
     tops: Vec<*const Fragment>,
@@ -376,6 +496,12 @@ impl<'a> Painter<'a, '_> {
     }
 
     fn content(&mut self, parent: Placed<'a>) -> impl Iterator<Item = Placed<'a>> + use<'a> {
+        let ([x, y], around) = self.inside(parent);
+        parent.fragment.children.iter().map(move |child| Placed { fragment: child, x, y, around })
+    }
+
+    /// Where the children of a fragment are placed from, and what applies to them.
+    fn inside(&mut self, parent: Placed<'a>) -> ([f32; 2], Around) {
         let Placed { fragment, x, y, mut around } = parent;
         if let Some(clip) = fragment.clip() {
             around.flow =
@@ -391,7 +517,53 @@ impl<'a> Painter<'a, '_> {
             }
         }
         let Rect { x, y, .. } = fragment.rect.translate(x, y);
-        fragment.children.iter().map(move |child| Placed { fragment: child, x, y, around })
+        ([x, y], around)
+    }
+
+    /// Notes that something was painted that depends on more than its fragment,
+    /// such as on a picture that may not have loaded, or that goes elsewhere.
+    fn note_odd(&mut self) {
+        self.odd.set(self.odd.get() + 1);
+    }
+
+    /// Paints the children of a box with `run`, or copies what that made the last
+    /// time.
+    fn part(&mut self, parent: Placed<'a>, pass: Pass, run: impl FnOnce(&mut Self)) {
+        let children = &parent.fragment.children;
+        let address = children.address().filter(|_| {
+            // Then all that is inside has the same links.
+            self.parts.setting.is_some() && children.summary().is_simple && !parent.fragment.is_replaced()
+        });
+        let Some(address) = address else { return run(self) };
+        let (at, Around { flow: link, .. }) = self.inside(parent);
+        if let Some((old, places)) = &self.old
+            && let Some(index) = places.get(&(address, pass)).copied()
+            && let Some([items, areas]) = old.parts.find(index, at, self.loaded)
+            && !self.marked.contains(&address)
+        {
+            let old = *old;
+            if !items.is_empty() {
+                self.use_link(link);
+            }
+            self.parts.copy(&old.parts, index, [self.list.items.len(), self.hits.count()]);
+            self.list.items.extend_from_slice(&old.list.items[items]);
+            self.hits.copy(&old.hits, areas, link, self.space);
+            return;
+        }
+        let open = self.parts.open(
+            at,
+            [self.list.items.len(), self.hits.count()],
+            [self.odd.get(), self.waiting.get()],
+        );
+        let is_linked = self.used == link;
+        run(self);
+        if self.odd.get() == open.odd {
+            let end = self.list.items.len();
+            // The links that the first item needed are not part of this.
+            let start = if is_linked || end == open.items { open.items } else { self.linked };
+            let areas = self.hits.count();
+            self.parts.close(&open, (children, pass), start..end, areas, self.waiting.get());
+        }
     }
 
     /// Works out which links apply to a positioned box.
@@ -401,13 +573,16 @@ impl<'a> Painter<'a, '_> {
             Position::Absolute => around.absolute,
             Position::Fixed => around.fixed,
             Position::Sticky => {
-                if let Some(sticky) = self.movers.sticky(fragment) {
+                if let Some(sticky) = self.movers.single(fragment) {
                     around.flow = Some(self.shift(fragment, Part::Stuck, around.flow, sticky));
                 }
                 return;
             }
             _ => return,
         };
+        if let Some(mover) = self.movers.single(fragment) {
+            around.flow = Some(self.shift(fragment, Part::Stuck, around.flow, mover));
+        }
         // What is transformed takes its clip along.
         if fragment.style.is_transformed() {
             return;
@@ -477,16 +652,35 @@ impl<'a> Painter<'a, '_> {
         self.space = Some(self.hits.spaces.len() as u32 - 1);
     }
 
+    /// The link around what moves a box to its anchor, if something does.
+    fn outside(&self, placed: &Placed<'a>) -> Option<u32> {
+        let flow = placed.around.flow;
+        let Some(own) = self.movers.single(placed.fragment) else { return flow };
+        let mut next = flow;
+        while let Some(link) = next.map(|index| &self.hits.links[index as usize]) {
+            if matches!(link.kind, LinkKind::Shift(mover, _) if mover == own) {
+                return link.parent;
+            }
+            next = link.parent;
+        }
+        flow
+    }
+
     /// `pieces` has all the parts of the same box, if it is in several lines.
     fn stacking_context(&mut self, placed: Placed<'a>, pieces: &[Placed<'a>]) {
         let style = &placed.fragment.style;
-        self.use_link(placed.around.flow);
+        let is_pinned = style.position == Position::Fixed && !placed.around.holds_fixed;
+        let outer = if is_pinned { self.outside(&placed) } else { placed.around.flow };
+        self.use_link(outer);
+        let pushed = self.pushed.len();
         let start = self.list.items.len();
         let space = self.space;
         let mut backdrop = None;
-        if style.position == Position::Fixed && !placed.around.holds_fixed {
-            self.enter(SpaceKind::Fixed, placed.around.flow);
+        if is_pinned {
+            self.enter(SpaceKind::Fixed, outer);
             self.list.items.push(DisplayItem::PushFixed);
+            // That undoes all that is around it.
+            self.use_link(placed.around.flow);
         }
         // This one is part of the group around it.
         if style.blend_mode != BlendMode::Normal {
@@ -516,6 +710,8 @@ impl<'a> Painter<'a, '_> {
                 self.list.items.truncate(start);
                 self.drawings.retain(|drawing| drawing.items.end <= start);
                 self.space = space;
+                self.pushed.truncate(pushed);
+                self.used = outer;
                 return;
             }
             if matches!(style.position, Position::Absolute | Position::Fixed)
@@ -608,7 +804,8 @@ impl<'a> Painter<'a, '_> {
         self.outlines = outlines;
 
         self.pop_links(self.kept);
-        self.used = placed.around.flow;
+        self.pushed.truncate(pushed);
+        self.used = outer;
         self.kept = kept;
         // Blending only sees what is in the same group.
         let mut isolates = std::mem::replace(&mut self.blends, blends);
@@ -623,6 +820,7 @@ impl<'a> Painter<'a, '_> {
             let before = self.list.items.len();
             self.list.items.splice(inside..inside, push.chain(color));
             let added = self.list.items.len() - before;
+            self.parts.shift(inside, added);
             for Drawing { items, .. } in
                 self.drawings.iter_mut().rev().take_while(|d| d.items.start >= inside)
             {
@@ -692,40 +890,49 @@ impl<'a> Painter<'a, '_> {
         if !parent.fragment.children.summary().has_blocks {
             return;
         }
-        for child in self.children(parent) {
-            if child.fragment.painted() == Painted::Block {
-                self.decorate(child);
-                self.blocks(child);
+        self.part(parent, Pass::Blocks, |painter| {
+            for child in painter.children(parent) {
+                if child.fragment.painted() == Painted::Block {
+                    painter.decorate(child);
+                    painter.blocks(child);
+                }
             }
-        }
+        });
     }
 
     fn floats(&mut self, parent: Placed<'a>) {
         if !parent.fragment.children.summary().has_floats {
             return;
         }
-        for child in self.children(parent) {
-            match child.fragment.painted() {
-                Painted::Block => self.floats(child),
-                Painted::Float => self.unit(child),
-                _ => {}
+        self.part(parent, Pass::Floats, |painter| {
+            for child in painter.children(parent) {
+                match child.fragment.painted() {
+                    Painted::Block => painter.floats(child),
+                    Painted::Float => painter.unit(child),
+                    _ => {}
+                }
             }
-        }
+        });
     }
 
     /// The text inside blocks, and what flows with it.
     fn inlines(&mut self, parent: Placed<'a>) {
-        for child in self.children(parent) {
-            match child.fragment.painted() {
-                Painted::Block => self.inlines(child),
-                Painted::Inline => {
-                    self.decorate(child);
-                    self.inlines(child);
-                }
-                Painted::Atomic => self.unit(child),
-                Painted::Float | Painted::Layer => {}
-            }
+        if parent.fragment.children.is_empty() {
+            return;
         }
+        self.part(parent, Pass::Inlines, |painter| {
+            for child in painter.children(parent) {
+                match child.fragment.painted() {
+                    Painted::Block => painter.inlines(child),
+                    Painted::Inline => {
+                        painter.decorate(child);
+                        painter.inlines(child);
+                    }
+                    Painted::Atomic => painter.unit(child),
+                    Painted::Float | Painted::Layer => {}
+                }
+            }
+        });
     }
 
     /// Fills the page with its color, if it has one, as part of what is drawn.
@@ -917,12 +1124,23 @@ impl<'a> Painter<'a, '_> {
             });
             self.pushed.push(pushed);
         }
+        self.linked = self.list.items.len();
     }
 
     /// Draws what an element shows in place of its children.
     fn picture(&mut self, placed: Placed<'a>, content: Rect, address: Option<&str>) {
         let Placed { fragment, around, .. } = placed;
         let Some(node) = fragment.node.filter(|_| !fragment.style.skips_content()) else { return };
+        if address.is_none() {
+            match self.document.element(node) {
+                Some(element) if element.is_html("img") => {
+                    if responsive::has_choice(self.document, node, element) {
+                        self.waiting.set(self.waiting.get() + 1);
+                    }
+                }
+                _ => self.note_odd(),
+            }
+        }
         let area = [content.x, content.y, content.width, content.height];
         self.use_link(around.flow);
         let items = &mut self.list.items;
@@ -962,12 +1180,22 @@ impl<'a> Painter<'a, '_> {
             self.blends |= blends(&items[start..]);
             self.backdrops |= items[start..].iter().any(|item| matches!(item, DisplayItem::Backdrop { .. }));
             if fragment.children.is_empty() {
-                self.drawings.push(Drawing { node, area, items: start..items.len() });
+                self.drawings.push(Drawing { node, deck: None, area, items: start..items.len() });
             } else {
                 self.strangers(placed, start);
             }
             let items = &mut self.list.items;
             items.extend((0..clips).map(|_| DisplayItem::Pop));
+        }
+        if self.document.element(node).is_some_and(|e| e.is_html("video") || e.is_html("audio")) {
+            let items = &mut self.list.items;
+            let start = items.len();
+            if let Some(deck) = self.decks.get(&node) {
+                deck.draw(area, &fragment.style, self.fonts, items);
+            }
+            // Even without any, as they can come later.
+            let deck = Some(fragment.style.clone());
+            self.drawings.push(Drawing { node, deck, area, items: start..items.len() });
         }
     }
 
@@ -997,6 +1225,7 @@ impl<'a> Painter<'a, '_> {
         let Placed { fragment, around, .. } = placed;
         let Some(node) = fragment.node else { return };
         if self.editing.as_ref().is_some_and(|editing| editing.node == node) {
+            self.note_odd();
             let clip = fragment.clip().map(|clip| {
                 self.clip(
                     fragment,
@@ -1030,6 +1259,7 @@ impl<'a> Painter<'a, '_> {
             }
         }
         if fragment.style.appearance {
+            self.note_odd();
             self.use_link(around.flow);
             controls::draw(self.document, node, rect, &fragment.style, &mut self.list.items);
         }
@@ -1043,6 +1273,7 @@ impl<'a> Painter<'a, '_> {
             && fragment.node == Some(editing.node)
         {
             (x, y) = (x - editing.shift[0], y - editing.shift[1]);
+            self.note_odd();
         }
         let rect = fragment.rect.translate(x, y);
         if !style.visible {
@@ -1113,7 +1344,16 @@ impl<'a> Painter<'a, '_> {
                 }
                 let (widths, colors, styles) = (fragment.border, style.border_color, style.border_style);
                 let widths = [widths.top, widths.right, widths.bottom, widths.left];
-                if widths.iter().any(|w| *w > 0.0) {
+                let mut has_picture = false;
+                if let Some(image) = &style.border_image
+                    && image.source != image::Image::None
+                {
+                    self.use_link(around.flow);
+                    let items = &mut self.list.items;
+                    let image = (&**image, style.turns_pictures());
+                    has_picture = border_images::draw(image, style.scale, rect, widths, self.pictures, items);
+                }
+                if !has_picture && widths.iter().any(|w| *w > 0.0) {
                     self.use_link(around.flow);
                     self.list.items.push(DisplayItem::Border {
                         rect: area,
@@ -1140,6 +1380,7 @@ impl<'a> Painter<'a, '_> {
                         styles: [outline.style; 4],
                     };
                     if outline.width > 0.0 {
+                        self.note_odd();
                         self.outlines.push((around.flow, item));
                     }
                 }
@@ -1217,6 +1458,9 @@ impl<'a> Painter<'a, '_> {
                 // On whole pixels, to be sharp.
                 let caret = caret.map(|along| [(rect.x + along).floor(), rect.y, 1.0, rect.height]);
                 let composing = self.selected.and_then(|selected| selected.composing(fragment));
+                if selected.is_some() || caret.is_some() || composing.is_some() {
+                    self.note_odd();
+                }
                 let composing =
                     composing.map(|[from, to]| [rect.x + from, rect.y + rect.height - 1.0, to - from, 1.0]);
                 let caret = caret.map(|rect| (rect, style.svg.color(SvgProperty::CaretColor, style.color)));

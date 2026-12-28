@@ -91,6 +91,66 @@ pub enum FontState {
     Failed,
 }
 
+/// A place that a window was at:
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#session-history-entry>
+#[derive(Clone, Debug)]
+pub struct Entry {
+    /// What names its place, also after something else is there.
+    pub key: String,
+    pub id: String,
+    pub url: Url,
+    /// The [`crate::next_serial`] of the document that it was last shown with.
+    pub document: u64,
+    pub origin: url::Origin,
+    /// What `history` stores with it.
+    pub state: Option<State>,
+    /// What `navigation` stores with it.
+    pub own: Option<State>,
+    /// When it came, compared to those of other windows in the page.
+    pub step: u64,
+    pub referrer_policy: ReferrerPolicy,
+}
+
+impl Entry {
+    pub fn new(url: Url, document: u64) -> Self {
+        let id = || crate::crypto::random_uuid().unwrap_or_default();
+        Self {
+            key: id(),
+            id: id(),
+            origin: url.origin(),
+            url,
+            document,
+            state: None,
+            own: None,
+            step: 0,
+            referrer_policy: ReferrerPolicy::Unset,
+        }
+    }
+}
+
+/// What a navigation does to the entries of a window.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    New,
+    #[default]
+    Replace,
+    Reload,
+    /// Goes to the entry with this ID.
+    Traverse(String),
+}
+
+/// The history that a new document of the page itself is in. It has its own
+/// entry already.
+#[derive(Clone, Debug)]
+pub struct Past {
+    /// Those of the page, but not of what is inside.
+    pub entries: Vec<Entry>,
+    pub at: usize,
+    pub step: u64,
+    /// The one before this.
+    pub from: Option<Entry>,
+}
+
 /// A change to what the window shows, asked for by a script.
 #[derive(Clone, Debug)]
 #[expect(clippy::large_enum_variant, reason = "there is hardly ever more than one")]
@@ -99,16 +159,38 @@ pub enum Navigation {
     To {
         request: Request,
         replace: bool,
+        /// What `navigation` stores with the entry.
+        own: Option<State>,
     },
-    Reload,
+    Reload {
+        own: Option<State>,
+    },
     /// Goes this many entries forward, or back if negative.
     Traverse(i32),
-    /// The document's address changed without loading anything.
-    SameDocument {
-        url: Url,
-        replace: bool,
-        state: Option<State>,
+    /// Goes to the nearest entry of the page with this key.
+    TraverseTo(String),
+    /// Goes to the nearest step from this one on, or before it.
+    TraverseToStep {
+        step: u64,
+        before: bool,
     },
+    /// The document has another entry without loading anything.
+    SameDocument {
+        entry: Entry,
+        replace: bool,
+        /// Whether to show what the fragment names.
+        scrolls: bool,
+    },
+    /// Something in the page has a new entry.
+    Inside {
+        step: u64,
+    },
+    /// What `navigation` stores with the current entry.
+    Note {
+        own: State,
+    },
+    /// Scrolls to where the current entry was.
+    RestoreScroll,
 }
 
 /// What scripts can ask, while everything on the page waits.
@@ -146,6 +228,8 @@ pub struct PictureSource {
     /// Of a request with CORS.
     pub cors: Option<Credentials>,
     pub referrer_policy: ReferrerPolicy,
+    /// The hashes that it may have, if that matters.
+    pub integrity: String,
     /// What it is for, which decides which policy allows it.
     pub destination: Destination,
     /// Whether it is one of those in a `srcset`.
@@ -192,6 +276,7 @@ impl From<Url> for PictureSource {
             url,
             cors: None,
             referrer_policy: ReferrerPolicy::Unset,
+            integrity: String::new(),
             destination: Destination::Image,
             is_from_set: false,
             is_from_style: true,
@@ -223,6 +308,7 @@ impl PictureSource {
                 _ => Destination::Image,
             },
             cors: element.attr("crossorigin").map(credentials),
+            integrity: String::new(),
             referrer_policy: element
                 .attr("referrerpolicy")
                 .and_then(ReferrerPolicy::from_name)
@@ -243,6 +329,7 @@ impl PictureSource {
             mode: if self.cors.is_some() { Mode::Cors } else { Mode::NoCors },
             credentials: self.cors.unwrap_or_default(),
             referrer_policy: self.referrer_policy.or(from.referrer_policy),
+            integrity: self.integrity.clone(),
             destination: self.destination,
             is_from_set: self.is_from_set,
             initiator: if self.initiator.is_empty() { from.initiator } else { self.initiator },
@@ -491,9 +578,11 @@ pub trait Embedder {
         false
     }
 
-    /// Reveals an element by scrolling.
+    /// Reveals an element that gets the focus by scrolling. Unlike what
+    /// <https://html.spec.whatwg.org/multipage/interaction.html#dom-focus> says,
+    /// but like in other browsers, what is seen already stays where it is.
     fn reveal(&self, node: NodeId) {
-        self.scroll_into_view(node, [Alignment::Nearest; 2], Behavior::Instant);
+        self.scroll_into_view(node, [Alignment::CenterIfHidden; 2], Behavior::Auto);
     }
 
     /// The same, but says where it should be in all that scrolls it, across
@@ -591,10 +680,35 @@ pub trait Embedder {
     /// Applies style sheets to a tree after those of its elements.
     fn adopt_sheets(&self, _root: NodeId, _sheets: Vec<std::rc::Rc<crate::ScriptSheet>>) {}
 
+    /// Registers a custom property. Returns whether no script had done so
+    /// already.
+    fn register_property(&self, _registration: spook_css::registered::Registration) -> bool {
+        true
+    }
+
     // Animations.
 
     /// Brings styles up to date, along with the animations that they ask for.
     fn settle_styles(&self) {}
+
+    /// Captures the old viewport before the update callback runs.
+    fn capture_transition(&self) -> bool {
+        false
+    }
+
+    fn activate_transition(&self) -> bool {
+        false
+    }
+
+    fn transition_running(&self) -> bool {
+        false
+    }
+
+    fn end_transition(&self) {}
+
+    /// Makes boxes next to others stay on the side where they are now, as this
+    /// is what the user gets to see.
+    fn settle_places(&self) {}
 
     /// The animations of the document, if it can have any.
     fn animations(&self) -> Option<&RefCell<Animations>> {
@@ -631,6 +745,11 @@ pub trait Embedder {
     /// The border boxes of an element, relative to the viewport.
     fn boxes(&self, node: NodeId) -> Vec<Rect>;
 
+    /// Whether absolutely positioned boxes in an element are placed in it.
+    fn holds_absolute(&self, _node: NodeId) -> bool {
+        false
+    }
+
     /// How much larger than its own pixels say an element is, which is what
     /// scripts count in. All else here is in pixels of the page.
     fn zoom(&self, _node: NodeId) -> f64 {
@@ -661,6 +780,11 @@ pub trait Embedder {
     /// Where the word or paragraph around a place starts and ends.
     fn text_unit(&self, _at: Point, _unit: TextUnit) -> Option<(Point, Point)> {
         None
+    }
+
+    /// Whether the user goes through text that cannot be changed with a caret.
+    fn has_caret(&self) -> bool {
+        false
     }
 
     fn text_step(&self, _from: Point, _step: TextStep, _forward: bool) -> Option<Point> {
@@ -740,6 +864,12 @@ pub trait Embedder {
     }
 
     fn scroll_to(&self, scrolling: Scrolling);
+
+    /// The document has another address now.
+    fn set_address(&self, _: &Url) {}
+
+    /// Shows what a fragment names.
+    fn scroll_to_fragment(&self, _: &str) {}
 
     /// How far the content of an element is scrolled.
     fn scroll_offset(&self, _node: NodeId) -> [f64; 2] {
@@ -861,6 +991,9 @@ pub trait Embedder {
 
     /// Says what a `<video>` shows from now on, and how large that is.
     fn show_film(&self, _node: NodeId, _film: Option<(spook_media::Screen, [u32; 2])>) {}
+
+    /// Says what the controls of a `<video>` or `<audio>` show, if it has any.
+    fn show_controls(&self, _node: NodeId, _look: Option<crate::media_controls::Look>) {}
 
     /// Whether nobody can see the page.
     fn is_hidden(&self) -> bool {

@@ -1,6 +1,7 @@
 //! What scripts ask for: declarations as text, computed values and media
 //! queries. <https://drafts.csswg.org/cssom/>
 
+mod border_image;
 mod filters;
 mod generated;
 mod gradients;
@@ -16,25 +17,31 @@ pub use motion::easing as easing_text;
 pub use parts::{find_sided, join_sides, part_names, remove_declaration, side_names};
 pub use rules::{
     ImportText, PAGED, RuleKind, RuleText, SCOPED, container_text, import_text, inner_rule_text,
-    keyframe_selector_text, page_selector_text, rule_text, rule_texts, scope_text, selector_text,
+    keyframe_selector_text, page_selector_text, rule_text, rule_texts, scope_text, selector_text, unquoted,
     write_declarations, write_rule,
 };
+pub(crate) use sums::simplify as simplify_sums;
+pub(crate) use transforms::functions as transform_functions;
 
 use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
+use crate::values::anchor;
 use crate::values::background::{BackgroundStyle, Shadow};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap, Rule};
 use crate::values::container::ContainerType;
 use crate::values::decoration::{LineStyle, Thickness};
 use crate::values::font::FeatureGroup;
+use crate::values::font::Smoothing;
 use crate::values::grid::{Breadth, GridLine, Template, Track};
 use crate::values::image::{Image, ObjectFit};
 use crate::values::inline::write as inline;
 use crate::values::link;
+use crate::values::position_try;
 use crate::values::shape::ShapeBox;
 use crate::values::svg::{self, SvgProperty, SvgValue};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, TextWrapStyle, WhiteSpaceTrim, WordBreak};
 use crate::values::transform::{Transform, TransformStyle, is_only_a_look, largest};
+use crate::values::typed::resolved;
 use crate::values::writing::{Combine, Orientation};
 use crate::values::{
     BorderStyle, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage,
@@ -296,13 +303,18 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             .any(|part| name.contains(part))
             || name == "page";
     let lower = |token: &Token| match token {
-        Token::Ident(word) if !has_names => Token::Ident(word.to_ascii_lowercase()),
+        Token::Ident(word) if !has_names && !word.starts_with("--") => {
+            Token::Ident(word.to_ascii_lowercase())
+        }
         other => other.clone(),
     };
     let mut tokens: Vec<Token> = value.tokens().iter().map(lower).collect();
     close(&mut tokens);
     tokens = sums::simplify(&tokens);
     simplify_alignment(name, &mut tokens);
+    if !has_references {
+        anchor::order_functions(&mut tokens);
+    }
     let is_list = ["margin", "padding", "inset", "gap", "border-radius", "border-width"].contains(&name);
     if takes_length(name)
         && (tokens.len() == 1 || is_list)
@@ -325,6 +337,12 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             let usual = if own == "clip-path" { "border-box" } else { "margin-box" };
             return Some(shapes::specified(&tokens, usual));
         }
+        "border-radius" => return Some(parts::order_corners(&text)),
+        "position-area" => return Some(anchor::area_text(&text).unwrap_or(text)),
+        "position-try" | "position-try-fallbacks" | "position-try-order" | "position-visibility" => {
+            return Some(position_try::specified(own, &text).unwrap_or(text));
+        }
+        _ if own.starts_with("border-image") => return Some(border_image::specified(own, &text)),
         "filter" | "backdrop-filter" => return Some(filters::specified(&tokens)),
         "font-language-override" => {
             if let [Token::String(tag)] = &tokens[..] {
@@ -420,6 +438,7 @@ fn close(tokens: &mut Vec<Token>) {
 /// Whether a bare zero for a property is a length.
 fn takes_length(name: &str) -> bool {
     let is_number = name.contains("grow")
+        || name.starts_with("border-image")
         || name.contains("shrink")
         || matches!(
             name,
@@ -478,8 +497,11 @@ pub(crate) fn write_tokens(tokens: &[Token]) -> String {
     for token in tokens {
         match token {
             Token::Ident(name) => write_ident(name, &mut out),
-            Token::Function(name) => _ = write!(out, "{name}("),
-            Token::AtKeyword(name) => _ = write!(out, "@{name}"),
+            Token::Function(name) => _ = write!(out, "{}(", function_name(name)),
+            Token::AtKeyword(name) => {
+                out.push('@');
+                write_ident(name, &mut out);
+            }
             Token::Hash(name) => _ = write!(out, "#{name}"),
             Token::String(text) => write_string(text, &mut out),
             Token::Url(address) => {
@@ -548,6 +570,32 @@ pub fn color_text(Color { r, g, b, a }: Color) -> String {
 
 fn px(n: f32) -> String {
     format!("{}px", number(n))
+}
+
+/// The name of a function as scripts see it. Tokens have it in lower case.
+fn function_name(name: &str) -> &str {
+    const AXES: [&str; 11] = [
+        "rotateX",
+        "rotateY",
+        "rotateZ",
+        "scaleX",
+        "scaleY",
+        "scaleZ",
+        "skewX",
+        "skewY",
+        "translateX",
+        "translateY",
+        "translateZ",
+    ];
+    if !name.ends_with(['x', 'y', 'z']) {
+        return name;
+    }
+    AXES.into_iter().find(|known| known.eq_ignore_ascii_case(name)).unwrap_or(name)
+}
+
+/// A length in a computed value.
+pub(crate) fn length_text(value: &LengthPercentage) -> String {
+    length(value)
 }
 
 fn length(length: &LengthPercentage) -> String {
@@ -689,6 +737,10 @@ fn family(family: &FontFamily) -> String {
         FontFamily::Fantasy => "fantasy".to_owned(),
         FontFamily::Math => "math".to_owned(),
         FontFamily::SystemUi => "system-ui".to_owned(),
+        FontFamily::UiSerif => "ui-serif".to_owned(),
+        FontFamily::UiSansSerif => "ui-sans-serif".to_owned(),
+        FontFamily::UiMonospace => "ui-monospace".to_owned(),
+        FontFamily::UiRounded => "ui-rounded".to_owned(),
     }
 }
 
@@ -815,7 +867,10 @@ impl ComputedStyle {
     /// layout has to tell. `None` for properties that do not exist.
     pub fn value_text(&self, name: &str) -> Option<String> {
         if name.starts_with("--") {
-            return self.custom.get(name).map(|tokens| write_tokens(tokens));
+            let tokens = self.custom.get(name)?;
+            let syntax = self.custom.registered(name).map(|registered| &registered.syntax);
+            let resolved = syntax.and_then(|syntax| resolved(syntax, tokens, self.color));
+            return Some(write_tokens(resolved.as_deref().unwrap_or(tokens)));
         }
         if let Some(value) = self.sided(name) {
             return Some(value);
@@ -877,6 +932,19 @@ impl ComputedStyle {
                 ObjectFit::None => "none",
                 ObjectFit::ScaleDown => "scale-down",
             }),
+            _ if let own = name.trim_start_matches("-webkit-")
+                && own.starts_with("border-image") =>
+            {
+                return border_image::computed(&self.border_image.clone().unwrap_or_default(), own);
+            }
+            _ if let Some((_, part)) = anchor::PROPERTIES.iter().find(|(own, _)| *own == name) => {
+                return Some(self.anchor.clone().unwrap_or_default().text(*part));
+            }
+            "position-try" => {
+                let anchor = self.anchor.clone().unwrap_or_default();
+                let order = anchor.order.map(|_| anchor.text(anchor::AnchorPart::Order) + " ");
+                return Some(order.unwrap_or_default() + &anchor.text(anchor::AnchorPart::Tries));
+            }
             "object-position" => match &self.object_position {
                 Some(at) => format!("{} {}", length(&at[0]), length(&at[1])),
                 None => word("50% 50%"),
@@ -1007,6 +1075,18 @@ impl ComputedStyle {
                 let tag = language.map(|tag| String::from_utf8_lossy(&tag).trim_end().to_owned());
                 tag.map_or_else(|| "normal".to_owned(), |tag| quoted(&tag))
             }
+            "font-optical-sizing" => {
+                let is_same = self.font_options.as_ref().is_some_and(|options| options.same_at_sizes);
+                word(if is_same { "none" } else { "auto" })
+            }
+            "-webkit-font-smoothing" => {
+                word(match self.font_options.as_ref().map(|options| options.smoothing).unwrap_or_default() {
+                    Smoothing::Auto => "auto",
+                    Smoothing::None => "none",
+                    Smoothing::Antialiased => "antialiased",
+                    Smoothing::Subpixel => "subpixel-antialiased",
+                })
+            }
             "overflow-wrap" | "word-wrap" => word(match text.overflow_wrap {
                 OverflowWrap::Normal => "normal",
                 OverflowWrap::BreakWord => "break-word",
@@ -1018,7 +1098,7 @@ impl ComputedStyle {
                 WordBreak::KeepAll => "keep-all",
                 WordBreak::BreakWord => "break-word",
             }),
-            "line-break" => on(text.breaks_anywhere, "anywhere", "auto"),
+            "line-break" => word(text.line_break.name()),
             "hyphens" => on(text.hyphens, "manual", "none"),
             "text-justify" => on(text.justifies, "auto", "none"),
             "text-indent" => length(&self.text_indent),
@@ -1295,6 +1375,19 @@ impl ComputedStyle {
             let side = side.trim_end_matches('-');
             SIDES.iter().position(|s| *s == side).map(|side| value(side as u8))
         };
+        let line = |side: u8| {
+            let (width, style) = (self.border_width.get(side), self.border_style.get(side));
+            [px(*width), border_style(*style).to_owned(), color_text(*self.border_color.get(side))].join(" ")
+        };
+        if name == "border" {
+            // Borders that are not all the same have no common text.
+            let is_same = (1..4).all(|side| line(side) == line(0)) && self.border_image.is_none();
+            return Some(if is_same { line(0) } else { String::new() });
+        }
+        if let Some(side) = name.strip_prefix("border-").and_then(|own| SIDES.iter().position(|s| *s == own))
+        {
+            return Some(line(side as u8));
+        }
         let inset = |side: u8| size(self.inset.get(side), "auto");
         if name == "inset" {
             return Some(four([0, 1, 2, 3].map(inset)));
@@ -1307,7 +1400,7 @@ impl ComputedStyle {
                 two(length(&self.border_radius[corner][0]), length(&self.border_radius[corner][1]))
             };
             if corner.is_empty() {
-                return Some(four([0, 1, 2, 3].map(one)));
+                return Some(parts::join_corners(&[0, 1, 2, 3].map(one)));
             }
             return CORNERS.iter().position(|c| *c == corner.trim_end_matches('-')).map(one);
         }

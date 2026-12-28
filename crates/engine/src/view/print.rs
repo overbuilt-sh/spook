@@ -1,6 +1,7 @@
 //! Draws a document on pages: <https://drafts.csswg.org/css-page-3/>
 
 use super::View;
+use crate::deck::Decks;
 use crate::images::Image;
 use crate::paint;
 use crate::scroll::Tree;
@@ -166,6 +167,7 @@ impl View {
             };
             let (styles, counters) = (self.styles.borrow(), self.counter_styles.borrow());
             let input = Input {
+                scrolls: None,
                 document,
                 root: self.root,
                 styles: styles.map(),
@@ -223,13 +225,17 @@ impl View {
                         let viewport = Viewport { width, height, ..viewport };
                         let movers = Tree::new(document, tree, viewport);
                         movers.place([0.0; 2], &mut Default::default());
+                        let decks = Decks::new();
                         let source = paint::Source {
+                            decks: &decks,
                             tree,
                             movers: &movers,
                             finds: None,
                             selected: None,
                             turning: None,
                             paper: Some(paper),
+                            loaded: Default::default(),
+                            old: None,
                         };
                         let painting = paint::paint(document, source, viewport, find, &self.fonts, scene);
                         if !painting.is_clear {

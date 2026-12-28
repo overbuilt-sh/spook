@@ -24,7 +24,9 @@ mod ahead;
 mod anchor;
 mod backgrounds;
 mod bars;
+mod border_images;
 mod controls;
+mod deck;
 mod downloads;
 mod find;
 mod first_paint;
@@ -32,6 +34,7 @@ mod geometry;
 mod glide;
 mod hits;
 mod images;
+mod kept_parts;
 mod laid;
 mod link_header;
 mod loader;
@@ -55,6 +58,7 @@ mod snaps;
 mod source;
 mod svg_queries;
 mod svg_selecting;
+mod thread;
 pub mod timing;
 mod turning;
 mod unseen;
@@ -74,6 +78,7 @@ pub use site_data::SiteData;
 pub use source::source_of;
 pub use spook_accessibility as accessibility;
 pub use spook_bindings::Assist;
+pub use spook_bindings::gamepad::Sample as Gamepad;
 pub use spook_bindings::input::{Key, Modifiers};
 pub use spook_bindings::{
     Choice, ChoiceRequest, ChosenFile, Clip, Dialog, FileRequest, NewTab, NoPlace, Notice, Noticed,
@@ -82,11 +87,12 @@ pub use spook_bindings::{
 pub use spook_css::{MouseCursor, Needs};
 pub use spook_dom::NodeId;
 pub use spook_graphics::{Rasterizer, Scene};
+pub use thread::spawn_for_pages;
 /// Where the sound of pages goes.
 pub mod media {
     pub use spook_media::{Mixer, Moment, Output, RATE, Sound, Source};
 }
-pub use spook_net::{Cookie, SameSite, Url, is_local, trace, trust_only, wire};
+pub use spook_net::{Cookie, Distrust, SameSite, Url, is_local, trace, trust_only, wire};
 pub use spook_text::font_paths;
 pub use view::{Message, Sheet};
 

@@ -22,6 +22,7 @@ pub mod text;
 pub mod token_list;
 pub mod traversal;
 pub mod ui_events;
+pub mod xpath;
 
 use spook_dom::{Namespace, NodeData, is_custom_element_name};
 

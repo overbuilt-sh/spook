@@ -40,7 +40,9 @@ mod system {
     use super::{TitleBar, Window, WindowAttributes};
     use objc2::rc::Retained;
     use objc2::{MainThreadMarker, MainThreadOnly, Message};
-    use objc2_app_kit::{NSColorSpace, NSToolbar, NSView, NSWindow, NSWindowButton, NSWindowToolbarStyle};
+    use objc2_app_kit::{
+        NSColorSpace, NSEvent, NSScreen, NSToolbar, NSView, NSWindow, NSWindowButton, NSWindowToolbarStyle,
+    };
     use winit::platform::macos::WindowAttributesExtMacOS;
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -88,6 +90,22 @@ mod system {
         }
     }
 
+    /// Where the mouse is on the screen, from the top left of the first one.
+    /// Events only tell where it was in a window, which may have moved since.
+    pub fn pointer() -> Option<(f64, f64)> {
+        let screens = NSScreen::screens(MainThreadMarker::new()?);
+        let at = NSEvent::mouseLocation();
+        Some((at.x, screens.firstObject()?.frame().size.height - at.y))
+    }
+
+    /// Whether anyone can see a window. It still hears of the mouse if not, as
+    /// long as a button is pressed.
+    pub fn set_seen(window: &Window, is_seen: bool) {
+        if let Some(window) = ns_window(window) {
+            window.setAlphaValue(if is_seen { 1.0 } else { 0.0 });
+        }
+    }
+
     pub fn measure(window: &Window) -> TitleBar {
         let fallback = TitleBar::default();
         // The buttons are hidden with the title bar in full screen.
@@ -111,4 +129,4 @@ mod system {
 
 pub use system::{attributes, install, measure, update};
 #[cfg(target_os = "macos")]
-pub use system::{ns_view, ns_window};
+pub use system::{ns_view, ns_window, pointer, set_seen};

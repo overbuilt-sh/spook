@@ -35,9 +35,9 @@ Spook is young and moving fast. It runs real React apps, and it is not ready to 
 | Suite | Passing | |
 |---|---|---|
 | [Test262](https://github.com/tc39/test262), for JavaScript | **99.9%** | 54,042 of 54,111 |
-| [Web Platform Tests](https://github.com/web-platform-tests/wpt), for everything else | **51.0%** | 37,533 of 73,600 |
+| [Web Platform Tests](https://github.com/web-platform-tests/wpt), for everything else | **66.7%** | 49,660 of 74,445 |
 
-From our own runners on 23 and 24 December 2026. They are not directly comparable with [wpt.fyi](https://wpt.fyi);
+From our own runners on 23 to 26 December 2026. They are not directly comparable with [wpt.fyi](https://wpt.fyi);
 [here is why](docs/decisions/0003-conformance.md), and here are the [results by area](tests/wpt/summary.md).
 
 > [!WARNING]
@@ -102,7 +102,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
 - **Motion:** CSS animations and transitions, Web Animations from scripts, SVG animation
 - **Drawing:** transforms, filters, blend modes, masks, clipping, shadows, gradients, SVG shapes, 2D canvas, and images
   that fit the screen (`srcset`, `<picture>`) and load when they are near
-- **Video and audio:** WebM files with VP9 or VP8 and Opus or Vorbis, with sound in time, and films that scripts load piece by
+- **Video and audio:** WebM files with VP9, VP8 or AV1 and Opus or Vorbis, MP4 files with VP9, AV1 and Opus, on macOS also with H.264 and AAC, MP3 files, with sound in time, long files in parts, and films that scripts load piece by
   piece (Media Source Extensions)
 - **Editing:** form fields, and rich text in `contenteditable` with its events, `execCommand`, undo, paste and input methods
 - **Scrolling:** boxes in boxes, sticky positioning, overlay scrollbars, by wheel, trackpad, keys and scripts
@@ -115,7 +115,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
 - **Policies:** CSP with reports, sandboxes, Trusted Types, referrers, mixed content, HSTS, subresource integrity,
   cross-origin isolation, and private networks out of reach of public sites
 - **Browser:** windows, private windows, spaces that each have their own tabs, logins, history and bookmarks, tabs that
-  can be moved, pinned and reopened, and tabs and logins that survive a restart; search from the address field and in
+  can be moved, pinned and reopened, along the top or at the side, and tabs and logins that survive a restart; search from the address field and in
   pages, history, bookmarks, downloads, uploads, zoom, the source of pages, printing and saving as PDF, and settings;
   light and dark, for pages too; pages have to ask before they read the clipboard, and on macOS before they see where
   the user is or show notifications; text is selected with the mouse or the keyboard, to copy it or search for it; and
@@ -123,7 +123,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
 
 ## Not yet
 
-Smooth scrolling and scroll snapping, MP4 and MP3, controls for films, extensions, and a
+Smooth scrolling and scroll snapping, MP3, H.264 and AAC on Linux, extensions, and a
 process for each site. Protected films (DRM) are not planned. Much of this is being built right now.
 
 ## Working on Spook

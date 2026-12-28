@@ -48,6 +48,11 @@ impl Style {
         }
     }
 
+    /// That of glyphs whose look depends on it. The others are drawn over.
+    pub fn color(&self) -> Color {
+        if let Self::Color(color) = self { *color } else { Color::BLACK }
+    }
+
     pub fn ink(&self) -> Ink {
         match self {
             Self::Color(color) => Ink::Color(*color),

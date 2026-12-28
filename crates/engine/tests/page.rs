@@ -43,6 +43,17 @@ fn pixel(page: &mut Page, x: usize, y: usize) -> [u8; 4] {
 }
 
 #[test]
+fn pages_do_not_ask_for_scripts_that_run() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<style>.cover { display: flex; position: fixed; inset: 0 }</style>
+        <noscript id=n class=cover>Enable scripts</noscript><p id=p>Hello</p>",
+        None,
+    );
+    assert!(page.element_rect("n").is_none() && page.element_rect("p").is_some());
+}
+
+#[test]
 fn draws_boxes_exactly() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(
@@ -390,6 +401,25 @@ fn draws_gradients() {
 }
 
 #[test]
+fn draws_pictures_as_borders() {
+    let image =
+        "border:20px solid lime;box-sizing:border-box;border-image:linear-gradient(to right,red 50%,blue 0)";
+    // The left third is red, the right one blue, and nothing is in the middle.
+    let mut page = styled(&format!("{image} 30"));
+    assert_eq!(pixel(&mut page, 22, 60), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 118, 60), [0, 0, 255, 255]);
+    assert_eq!(pixel(&mut page, 60, 60), [255; 4]);
+    let mut page = styled(&format!("{image} 30 fill / 10px / 5px"));
+    assert_eq!(pixel(&mut page, 16, 60), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 60, 60), [255, 0, 0, 255]);
+    // Without a picture the usual border is there, and `border` sets it back.
+    let mut page = styled("border:20px solid lime;border-image:url(nothing) 30");
+    assert_eq!(pixel(&mut page, 22, 60), [0, 255, 0, 255]);
+    let mut page = styled(&format!("{image} 30;border:20px solid lime"));
+    assert_eq!(pixel(&mut page, 22, 60), [0, 255, 0, 255]);
+}
+
+#[test]
 fn draws_shadows() {
     let mut page = styled("box-shadow:10px 10px red,inset 0 0 0 5px blue");
     assert_eq!(pixel(&mut page, 125, 90), [255, 0, 0, 255]);
@@ -431,6 +461,8 @@ fn absurd_values_do_no_harm() {
         "background:repeating-linear-gradient(red 0,blue 1e-30px) 0 0/1e-20px 1e-20px",
         "background:repeating-radial-gradient(red,blue 0) space 0 0/.001px .001px",
         "background:conic-gradient(at 1e30px,red,blue) 1e30px 0/1e30px",
+        "border:9px solid;border-image:linear-gradient(red,blue) 1e-30 / 1e30px / 1e30px round space",
+        "border:9px solid;border-image:linear-gradient(red,blue) 1e-9 fill / 1e-9px repeat",
         "text-shadow:0 0 1e9px red;outline:1e9px solid;outline-offset:-1e9px",
     ] {
         let mut page = styled(css);
@@ -1065,6 +1097,16 @@ fn scrolling_brings_elements_into_view() {
     let script = "b.style.scrollMarginTop = '5px'; box.style.scrollPaddingTop = '7px'; b.scrollIntoView();
         [box.scrollTop, scrollY].join()";
     assert_eq!(page.evaluate(script).unwrap(), "138,7");
+}
+
+#[test]
+fn what_gets_the_focus_comes_to_the_center_unless_it_is_seen() {
+    let mut page = Page::new(200.0, 200.0);
+    let html = "<style>body { margin: 0; height: 2000px } a { position: absolute; height: 20px }</style>
+        <a id=a tabindex=0 style='top: 990px'>a</a><a id=b tabindex=0 style='top: 1050px'>b</a>";
+    page.load_html(html, None);
+    let script = "[a, b].map(link => (link.focus(), scrollY)).join()";
+    assert_eq!(page.evaluate(script).unwrap(), "900,900");
 }
 
 #[test]
@@ -1776,9 +1818,13 @@ fn frames_of_pages_that_change_are_the_same() {
         let mut old = page.scene(scale);
         let mut pixels = vec![0; (width * height * 4) as usize];
         rasterizer.draw(&old, &mut pixels, width, height, scale);
+        let mut turned = None;
         for (by, script, share) in steps {
             if threads > 1 && script.contains("nav") {
                 continue;
+            }
+            if script.contains("transform") {
+                turned = Some(std::time::Instant::now());
             }
             if !script.is_empty() {
                 page.evaluate(&format!("{{ {script} }}"))
@@ -1791,6 +1837,10 @@ fn frames_of_pages_that_change_are_the_same() {
             let mut whole = vec![0; pixels.len()];
             alone.draw(&new, &mut whole, width, height, scale);
             assert_same_picture(&pixels, &whole, width as usize, script);
+            // A box that was turned is drawn once more with the first change after
+            // it came to rest, as from then on it is drawn like all others again.
+            let rests = turned.is_some_and(|at| at.elapsed() > Duration::from_secs(3));
+            let share = share + if rests { 0.24 } else { 0.0 };
             assert!(threads > 1 || drawn <= share, "{script}: {drawn} is new");
             old = new;
         }
@@ -2340,4 +2390,15 @@ fn only_controls_have_an_appearance_of_their_own() {
     page.load_html(html, None);
     let script = "[...document.body.children].map((e) => getComputedStyle(e).appearance).join()";
     assert_eq!(page.evaluate(script).as_deref(), Ok("none,auto,none,auto,auto"));
+}
+
+#[test]
+fn blocks_in_inline_boxes_fill_the_line() {
+    let mut page = Page::new(800.0, 600.0);
+    let html = "<!doctype html><div style='width: 200px; justify-items: right'><span id=around
+        style='justify-items: center'> <div id=t style='min-width: 50px; height: 9px'></div> </span></div>";
+    page.load_html(html, None);
+    for script in ["t.offsetWidth + ''", "around.style.color = 'red'; t.offsetWidth + ''"] {
+        assert_eq!(page.evaluate(script).as_deref(), Ok("200"), "{script}");
+    }
 }

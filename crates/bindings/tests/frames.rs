@@ -3,6 +3,7 @@
 mod common;
 
 use common::{Page, output};
+use spook_bindings::Navigation;
 
 const LOG: &str = "<script>var log = [];
     const frame = (attributes, then) => { const f = document.createElement('iframe');
@@ -138,7 +139,9 @@ fn links_and_forms_find_their_window() {
         ("text/html".to_owned(), "<script>parent.console.log('c', location.search)</script>".to_owned()),
     );
     assert_eq!(page.run("document.forms[0].submit()"), "c ?q=1");
-    assert!(page.host.navigations.borrow().is_empty());
+    // The page itself stays, but one can go back in it.
+    let navigations = page.host.navigations.borrow();
+    assert!(navigations.iter().all(|navigation| matches!(navigation, Navigation::Inside { .. })));
 }
 
 #[test]
@@ -190,6 +193,27 @@ fn frames_go_away_with_what_they_observe() {
         let documents = page.world.documents.borrow().len();
         assert!(windows <= 2 && documents <= 2, "{kind}: {windows} windows, {documents} documents");
     }
+}
+
+/// Most collections only look at what is new, and here all of these look at
+/// nodes and a window that are not.
+#[test]
+fn new_observers_of_old_nodes_stay() {
+    let mut page = Page::new("<p id=p>text</p>", &[]);
+    page.run("globalThis.loose = document.createElement('div'); p.title = ''");
+    page.vm.collect_garbage();
+    page.run(
+        "for (const node of [p, loose]) {
+            new MutationObserver(() => console.log(node.localName)).observe(node, { attributes: true });
+            node.appendChild(document.createElement('b')).mark = node.localName;
+        }
+        customElements.define('x-new', class extends HTMLElement { connectedCallback() { console.log('new') } });
+        for (let i = 0; i < 60; i++) new Array(2e4).fill({ i });",
+    );
+    let source = "for (let i = 0; i < 60; i++) new Array(2e4).fill({ i });
+        console.log(p.lastChild.mark, loose.lastChild.mark); document.body.append(document.createElement('x-new'));
+        p.title = loose.title = 'x'";
+    assert_eq!(page.run(source), "p div\nnew\np\ndiv");
 }
 
 #[test]

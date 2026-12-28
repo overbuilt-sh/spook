@@ -9,6 +9,7 @@ mod downloads;
 mod edit;
 mod files;
 mod frames;
+mod gamepads;
 mod history;
 mod instance;
 mod keys;
@@ -74,8 +75,11 @@ fn open(profile: Option<&Path>, addresses: &[String]) -> Result<Option<Services>
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--cli")) {
+        return browser::cli::run();
+    }
     // The browser starts this program again for its pages.
-    if std::env::args().any(|argument| process::ARGUMENTS == [argument.as_str()]) {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(process::ARGUMENTS[0])) {
         return process::main();
     }
     #[cfg(feature = "replay")]

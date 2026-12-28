@@ -12,6 +12,7 @@ pub use media::MediaQueryList;
 pub(crate) use parser::is_supported;
 pub(crate) use parser::{
     CounterStyleRule, FontFaceRule, FontPaletteRule, KeyframesRule, PageDeclarations, PageRule,
+    PositionTryRule, PropertyRule, resolve_addresses,
 };
 pub use parser::{
     Stylesheet, parse_counter_styles, parse_declarations, parse_font_face, parse_stylesheet,

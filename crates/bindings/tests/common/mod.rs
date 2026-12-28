@@ -94,6 +94,7 @@ pub struct Host {
     local: SessionAreas,
     session: Rc<SessionAreas>,
     stores: Arc<Stores>,
+    fonts: Rc<spook_text::Fonts>,
 }
 
 impl Embedder for Host {
@@ -144,7 +145,7 @@ impl Embedder for Host {
     fn wake_after(&self, _: Duration) {}
     fn wake_for_frame(&self) {}
     fn fonts(&self) -> Rc<spook_text::Fonts> {
-        Rc::default()
+        self.fonts.clone()
     }
     fn sheets_changed(&self) {}
     fn has_pending_sheets(&self) -> bool {
@@ -250,6 +251,7 @@ impl Resources {
             times: Default::default(),
             space: Default::default(),
             is_anonymous: false,
+            part: Vec::new(),
             rest: None,
         }
     }
@@ -301,7 +303,8 @@ impl Page {
             encoding: spook_encoding::Encoding::Utf8,
             last_modified: None,
             refresh: None,
-            state: None,
+            serial: spook_bindings::next_serial(),
+            coming: spook_bindings::Coming::default(),
             client: None,
             load: None,
             policies: Arc::default(),
@@ -328,7 +331,9 @@ impl Page {
 
     /// Runs until nothing is left to do but timers that are far away.
     pub fn settle(&mut self) {
-        let end = Instant::now() + Duration::from_secs(20);
+        // Only ends what hangs. The longest test takes 5 seconds, and machines
+        // that share their processors can be many times slower.
+        let end = Instant::now() + Duration::from_secs(120);
         loop {
             assert!(Instant::now() < end, "the page does not settle: {:?}", self.host.log.borrow());
             let (next, is_new) = self.step();

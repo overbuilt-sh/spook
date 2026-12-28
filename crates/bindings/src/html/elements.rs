@@ -302,6 +302,32 @@ fn lines(cx: &mut Cx, like: NodeId, text: &str) -> NodeId {
 }
 
 /// <https://html.spec.whatwg.org/multipage/dom.html#the-innertext-idl-attribute>
+/// Changes the case of text as `text-transform` says. `before` is the text in
+/// front of it.
+fn transformed(text: String, transform: &str, before: &str) -> String {
+    if transform.contains("uppercase") {
+        return text.to_uppercase();
+    }
+    if transform.contains("lowercase") {
+        return text.to_lowercase();
+    }
+    if !transform.contains("capitalize") {
+        return text;
+    }
+    let mut in_word = before.ends_with(char::is_alphanumeric);
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if in_word {
+            out.push(c)
+        } else {
+            out.extend(c.to_uppercase())
+        }
+        // An apostrophe does not end a word.
+        in_word = c.is_alphanumeric() || (in_word && matches!(c, '\'' | '’'));
+    }
+    out
+}
+
 fn inner_text(cx: &mut Cx) -> JsResult {
     let root = cx.this_node()?;
     let style = |cx: &Cx, node, property: &str| cx.view_of(node).computed_value(node, None, property);
@@ -365,7 +391,8 @@ fn inner_text(cx: &mut Cx) -> JsResult {
                     }
                     breaks = 0;
                 }
-                out.push_str(&text);
+                let transform = style(cx, parent, "text-transform").unwrap_or_default();
+                out.push_str(&transformed(text, &transform, &out));
             }
             continue;
         }

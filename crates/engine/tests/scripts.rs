@@ -70,6 +70,27 @@ fn load(url: Url) -> Page {
 }
 
 #[test]
+fn masks_come_from_origins_that_let_everybody_read() {
+    let other = serve(&[(
+        "/open.svg",
+        "image/svg+xml",
+        "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><path d='M0 0h9v9H0z'/></svg>",
+    )]);
+    let mut page = load(serve(&[(
+        "/",
+        HTML,
+        "<body style='margin: 0'><div id=d style='width: 9px; height: 9px; background: red'></div>",
+    )]));
+    page.evaluate(&format!("d.style.mask = 'url({other}open.svg)'")).unwrap();
+    let mut pixels = vec![0; 200 * 100 * 4];
+    page.render(&mut pixels, 200, 100, 1.0);
+    page.wait();
+    page.render(&mut pixels, 200, 100, 1.0);
+    let at = (4 * 200 + 4) * 4;
+    assert_eq!(pixels[at..at + 3], [255, 0, 0]);
+}
+
+#[test]
 fn sites_are_told_the_language_and_time_zone() {
     const SOURCE: &str = "<body><script>const get = async init => (await fetch('language', init)).text();
         (async () => document.body.textContent = [
@@ -1064,6 +1085,73 @@ fn deep_trees_are_shown_in_part() {
     assert_eq!(title, "done");
 }
 
+/// Frameworks call themselves through `map` and others for each level of a page.
+#[test]
+fn scripts_have_more_space_on_threads_for_pages() {
+    let count = || {
+        let mut page = Page::new(400.0, 300.0);
+        page.load_html("<p>x", None);
+        let run =
+            "let most = 0; const deeper = n => { most = Math.max(most, n); [0].map(() => deeper(n + 1)) };
+            try { deeper(1) } catch (e) { if (!(e instanceof RangeError)) throw e } String(most)";
+        page.evaluate(run).unwrap().parse::<usize>().unwrap()
+    };
+    let usual = std::thread::spawn(count).join().unwrap();
+    let more = spook_engine::spawn_for_pages("page", count).unwrap().join().unwrap();
+    assert!(usual > 10 && more > usual * 6, "{usual} {more}");
+}
+
+/// However scripts call themselves, they get an error in the end, and what
+/// they do at the deepest place still has enough space.
+#[test]
+fn endless_recursion_ends_with_an_error_on_threads_for_pages() {
+    const WAYS: [&str; 19] = [
+        "const f = () => f(); f()",
+        "const f = () => [0].map(f); f()",
+        "const f = () => [2, 1].sort(f); f()",
+        "const f = () => 'a'.replace(/a/, f); f()",
+        "const f = () => Reflect.apply(f, null, []); f()",
+        "const f = () => JSON.stringify({ toJSON: f }); f()",
+        "const f = () => JSON.parse('[1]', f); f()",
+        "const f = function* () { yield* f() }; [...f()]",
+        "const f = () => { for (const x of { [Symbol.iterator]: f }); }; f()",
+        "const f = () => eval('f()'); f()",
+        "class A { constructor() { new this.constructor } } new A",
+        "const o = { get x() { return this.x } }; o.x",
+        "const o = { toString() { return `${this}` } }; String(o)",
+        "let p = {}; for (let i = 0; i < 1e5; i++) p = new Proxy(p, {}); p.x",
+        "let a = []; for (let i = 0; i < 1e5; i++) a = [a]; JSON.stringify(a)",
+        "eval('['.repeat(1e6) + ']'.repeat(1e6))",
+        "new RegExp('('.repeat(1e6) + ')'.repeat(1e6))",
+        "new Function('return ' + '-('.repeat(1e6) + '1' + ')'.repeat(1e6))",
+        "JSON.parse('['.repeat(1e6))",
+    ];
+    let work = || {
+        let mut page = Page::new(400.0, 300.0);
+        page.load_html("<div id=d>x</div>", None);
+        for way in WAYS {
+            let run = format!("(() => {{ try {{ {way}; return 'none' }} catch (e) {{ return e.name }} }})()");
+            let end = page.evaluate(&run).unwrap();
+            assert!(end == "RangeError" || end == "SyntaxError", "{way}: {end}");
+        }
+        // Events report what goes wrong instead of throwing it.
+        let run = "let calls = 0; d.onclick = () => { calls++; d.click(); d.dispatchEvent(new Event('click')) };
+            const others = n => { d.addEventListener('a', () => { if (calls++ < 1e4) d.dispatchEvent(new Event('a')) }) };
+            others(); d.dispatchEvent(new Event('a')); String(calls > 10)";
+        assert_eq!(page.evaluate(run).as_deref(), Ok("true"));
+        // Layout, styles, parsing and copies from as deep as it gets.
+        let run = "let at = d; for (let i = 0; i < 500; i++) at = at.appendChild(document.createElement('div'));
+            at.append('deep'); let seen = 0, tried = 0;
+            const deeper = () => { try { [0].map(deeper) } catch (e) {
+                if (tried++ < 3) try { d.style.width = 50 + tried + 'px'; seen += d.offsetWidth;
+                    seen += getComputedStyle(at).width.length; d.cloneNode(true).innerHTML.length } catch (e) {}
+                if (tried < 9) throw e } };
+            deeper(); d.style.width = '70px'; [tried > 2, d.offsetWidth].join()";
+        assert_eq!(page.evaluate(run).as_deref(), Ok("true,70"));
+    };
+    spook_engine::spawn_for_pages("page", work).unwrap().join().unwrap();
+}
+
 #[test]
 fn sandboxes_stay_closed_when_the_address_changes() {
     const SANDBOXED: &str = "text/html\r\nContent-Security-Policy: sandbox allow-scripts";
@@ -1101,6 +1189,39 @@ fn sandboxes_stay_closed_when_the_address_changes() {
     let closed = "rgb(1, 2, 3)|#a|SecurityError|SecurityError|1|SecurityError";
     assert_eq!([title("/"), title("/sandboxed")], [closed, closed]);
     assert_eq!(title("/plain"), "rgb(1, 2, 3)|#a|1|1|1|255");
+}
+
+#[test]
+fn old_pages_may_call_only_their_own_sheets_anything() {
+    const PAGE: &str = "<link rel=stylesheet href=/own><link rel=stylesheet href='data:text/plain,p{top:2px}'>
+        <link rel=stylesheet href='data:text/css,p{left:3px}'><p id=p>x</p>
+        <script>onload = () => { const s = getComputedStyle(p); document.title = [s.right, s.top, s.left] }</script>";
+    let new = format!("<!doctype html>{PAGE}");
+    let routes =
+        [("/", HTML, PAGE), ("/new", HTML, &*new.leak()), ("/own", "text/plain", "p { right: 1px }")];
+    let address = serve(Box::leak(Box::new(routes)));
+    let title = |path: &str| {
+        let mut page = Page::new(200.0, 100.0);
+        page.navigate(address.join(path).unwrap());
+        page.wait();
+        page.title().to_owned()
+    };
+    assert_eq!([title("/"), title("/new")], ["1px,auto,3px", "auto,auto,3px"]);
+}
+
+#[test]
+fn sheets_never_see_nonces() {
+    const STRICT: &str = "text/html\r\nContent-Security-Policy: script-src 'nonce-secret'";
+    let page = "<!doctype html><style>[nonce=secret] { top: 1px }</style><script nonce=secret>var seen = [];</script>
+        <html nonce=secret><body nonce=secret><p nonce=secret>x</p><script nonce=secret>
+        for (const e of [document.documentElement, document.body, document.querySelector('p')])
+            seen.push(getComputedStyle(e).top, e.nonce);
+        document.title = seen</script>";
+    let address = serve(Box::leak(Box::new([("/", STRICT, page)])));
+    let mut page = Page::new(200.0, 100.0);
+    page.navigate(address);
+    page.wait();
+    assert_eq!(page.title(), "auto,secret,auto,secret,auto,secret");
 }
 
 #[test]
@@ -1442,4 +1563,46 @@ fn hidden_pages_know_and_have_no_frames() {
     assert_eq!(page.evaluate("frames").unwrap(), "0");
     page.set_hidden(false);
     until(&mut page, "frames == 1 && seen.join() == 'hidden,true,visible,false'");
+}
+
+/// <https://drafts.css-houdini.org/css-properties-values-api/>
+#[test]
+fn scripts_register_custom_properties() {
+    let url = serve(&[(
+        "/",
+        "text/html",
+        "<style>
+        @property --r { syntax: '<number>'; inherits: false; initial-value: 1 }
+        @property --i { syntax: '<image>'; initial-value: url(x.png) }
+        @keyframes k { to { --r: 11 } }
+        p { --l: 2em; font-size: 10px; transition: --l 1s linear; opacity: var(--r) }
+        p.on { --l: 4em } b { animation: k 100s linear; order: var(--r) }
+        </style><p id=p>a</p><b id=b>b</b><script>
+        const get = (e, name) => getComputedStyle(e).getPropertyValue(name);
+        const error = own => { try { CSS.registerProperty(own); return '-' } catch (e) { return e.name } };
+        </script>",
+    )]);
+    let mut page = load(url.clone());
+    let image = format!("url(\"{}\")", url.join("x.png").unwrap());
+    for (script, expected) in [
+        ("[1, {}, { name: 'x' }, { name: '--x', syntax: '' }, { name: '--x', syntax: '<length>', initialValue: '1em' }]
+            .map(error).join()", "TypeError,TypeError,SyntaxError,SyntaxError,SyntaxError"),
+        ("get(p, '--l')", "2em"),
+        ("error({ name: '--l', syntax: '<length>', initialValue: '0px' })", "-"),
+        ("get(p, '--l') + get(b, '--l')", "20px0px"),
+        ("p.getAnimations().length", "0"),
+        ("error({ name: '--l' })", "InvalidModificationError"),
+        // Scripts are stronger than rules.
+        ("error({ name: '--r', syntax: '<integer>', initialValue: '0', inherits: false })", "-"),
+        ("get(p, 'opacity')", "0"),
+        ("get(p, '--i')", image.as_str()),
+        ("p.className = 'on'; get(p, '--l'); t = p.getAnimations()[0]; t.pause(); t.currentTime = 250; get(p, '--l')",
+            "25px"),
+        ("t.transitionProperty + t.effect.getKeyframes().map(f => f['--l'])", "--l20px,40px"),
+        ("k = b.getAnimations()[0]; k.pause(); k.currentTime = 50000; get(b, '--r') + get(b, 'order')", "66"),
+        ("r = document.styleSheets[0].cssRules[0]; [r.constructor.name, r.name, r.syntax, r.inherits, r.initialValue].join()",
+            "CSSPropertyRule,--r,<number>,false,1"),
+    ] {
+        assert_eq!(page.evaluate(script).as_deref(), Ok(expected), "{script}");
+    }
 }

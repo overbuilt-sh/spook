@@ -101,8 +101,41 @@ pub enum Wheel {
     Turned(f32, f32, [f32; 2]),
 }
 
+/// Commands from the CLI, evaluated only in the process that owns the tab.
+#[derive(Serialize, Deserialize)]
+pub enum Inspection {
+    Evaluate(String),
+    Console,
+    Metrics,
+}
+
+impl Inspection {
+    fn run(self, page: &mut Page) -> Result<String, String> {
+        use serde_json::json;
+        use spook_engine::timing::{Stage, measure};
+        match self {
+            Self::Evaluate(source) => measure(Stage::Script, || page.evaluate(&source)),
+            Self::Console => {
+                let messages: Vec<_> =
+                    page.messages().into_iter().map(|m| json!({"level":m.level,"text":m.text})).collect();
+                Ok(json!(messages).to_string())
+            }
+            Self::Metrics => {
+                let times = spook_engine::timing::take();
+                let mut stages = json!({});
+                for (i, name) in ["script", "style", "layout", "paint", "draw"].iter().enumerate() {
+                    stages[*name] =
+                        json!({"ms": times.spent[i].as_secs_f64() * 1000.0, "count":times.count[i]});
+                }
+                Ok(json!({"page_thread":stages}).to_string())
+            }
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Order {
+    Inspect(TabId, u64, Inspection),
     /// Makes a page. Private ones have nothing of the space.
     Open {
         tab: TabId,
@@ -117,6 +150,7 @@ pub enum Order {
     Stop(TabId),
     ExitFullscreen(TabId),
     PointerLock(TabId, bool),
+    Gamepad(TabId, usize, Option<spook_engine::Gamepad>),
     RelativeMotion(TabId, (f64, f64), Modifiers),
     /// This many entries forward, or back if negative.
     Go(TabId, isize),
@@ -131,6 +165,8 @@ pub enum Order {
     /// Whether the user prefers dark pages.
     PrefersDark(bool),
     Needs(Needs),
+    /// Whether arrow keys move a caret.
+    Caret(bool),
     /// Whether something wants to hear [`News::Accessible`].
     Listen(bool),
     /// Does something for the user with an element.
@@ -207,7 +243,8 @@ enum For {
 impl Order {
     fn target(&self) -> For {
         match self {
-            Self::Open { tab, .. }
+            Self::Inspect(tab, ..)
+            | Self::Open { tab, .. }
             | Self::Close(tab)
             | Self::Navigate(tab, ..)
             | Self::Reload(tab)
@@ -275,11 +312,13 @@ impl Order {
     pub fn is_input(&self) -> bool {
         !matches!(
             self,
-            Self::Area(..)
+            Self::Inspect(..)
+                | Self::Area(..)
                 | Self::Zooms(..)
                 | Self::Permits(..)
                 | Self::PrefersDark(_)
                 | Self::Needs(_)
+                | Self::Caret(_)
                 | Self::Listen(_)
                 | Self::Taken(_)
                 | Self::Broke(_)
@@ -349,6 +388,7 @@ impl Area {
 
 #[derive(Serialize, Deserialize)]
 pub enum News {
+    Inspected(TabId, u64, Result<String, String>),
     State(TabId, Box<State>),
     Cursor(PaneId, MouseCursor),
     Copied(PaneId, Clip),
@@ -428,7 +468,8 @@ impl News {
     /// The tab that this is about, if it is about one.
     pub fn tab(&self) -> Option<TabId> {
         match self {
-            Self::State(tab, _)
+            Self::Inspected(tab, ..)
+            | Self::State(tab, _)
             | Self::Broken(tab)
             | Self::Opened { opener: tab, .. }
             | Self::Blocked(tab, _)
@@ -486,6 +527,7 @@ pub enum Told {
         tab: TabId,
         area: Area,
         id: u64,
+        changed: Option<Vec<[u32; 4]>>,
         /// The first thing that the user did that this answers.
         asked: Option<Asked>,
     },
@@ -518,6 +560,9 @@ pub struct Frame {
     pub id: u64,
     /// Tightly packed RGBA. The process of the pages can still change it.
     pub pixels: Arc<Memory>,
+    /// Where it is different from the frame before in the same pane, as `[left,
+    /// top, width, height]`, if that is known.
+    pub changed: Option<Vec<[u32; 4]>>,
     /// The first thing that the user did that this answers.
     pub asked: Option<Asked>,
 }
@@ -541,6 +586,7 @@ pub struct State {
     pub may_object: bool,
     pub fullscreen: bool,
     pub pointer_lock: bool,
+    pub gamepads: bool,
 }
 
 impl State {
@@ -1364,8 +1410,11 @@ impl Host {
             let later = self.open_tabs();
             self.tell();
             self.tell_readers();
-            later.into_iter().for_each(|told| self.send(told));
-            self.draw(false);
+            later.into_iter().for_each(|news| self.send(news));
+            // An answer that waits is drawn as one, and does so for less time.
+            if self.answer.is_none() {
+                self.draw(false);
+            }
             if let Some(round) = round {
                 round.end();
             }
@@ -1439,6 +1488,11 @@ impl Host {
                 let whose = if is_private { Whose::Private } else { Whose::Space(space) };
                 self.open(tab, whose, history);
             }
+            Order::Inspect(id, serial, inspection) => {
+                if let Some(reply) = self.with(id, |tab| inspection.run(&mut tab.page)) {
+                    self.send(News::Inspected(id, serial, reply));
+                }
+            }
             Order::Close(tab) => self.forget(tab),
             Order::Arrive(tab, departure) => {
                 self.with(tab, |tab| {
@@ -1456,6 +1510,7 @@ impl Host {
             Order::Stop(tab) => _ = self.with(tab, |tab| tab.page.stop()),
             Order::ExitFullscreen(tab) => _ = self.with(tab, |tab| tab.page.exit_fullscreen()),
             Order::PointerLock(tab, grant) => _ = self.with(tab, |tab| tab.page.set_pointer_lock(grant)),
+            Order::Gamepad(tab, index, sample) => _ = self.with(tab, |tab| tab.page.gamepad(index, sample)),
             Order::RelativeMotion(tab, delta, modifiers) => {
                 _ = self.with(tab, |tab| tab.page.relative_motion(delta, modifiers))
             }
@@ -1512,6 +1567,13 @@ impl Host {
                 let tabs: Vec<TabId> = self.tabs.keys().copied().collect();
                 for tab in tabs {
                     self.with(tab, |tab| tab.page.set_needs(needs));
+                }
+            }
+            Order::Caret(has_caret) => {
+                self.unseen().for_each(|page| page.set_has_caret(has_caret));
+                let tabs: Vec<TabId> = self.tabs.keys().copied().collect();
+                for tab in tabs {
+                    self.with(tab, |tab| tab.page.set_has_caret(has_caret));
                 }
             }
             Order::Listen(is_heard) => {
@@ -1723,7 +1785,7 @@ impl Host {
             // This only fails once the browser is gone.
             let _ = outbox.send(News::Printed(tab, purpose, file).into());
         };
-        if let Err(error) = std::thread::Builder::new().name("print".into()).stack_size(STACK).spawn(write) {
+        if let Err(error) = spook_engine::spawn_for_pages("print", write) {
             self.send(News::Printed(tab, purpose, Err(error.to_string())));
         }
     }
@@ -2026,10 +2088,13 @@ impl Host {
             }
             pane.frames.changed();
             pane.is_busy.store(true, Ordering::Relaxed);
-            let next = pane.frames.turn(|| {
-                pane.is_busy.store(is_busy, Ordering::Relaxed);
-                false
-            });
+            let next = match is_answer {
+                true => pane.frames.answer(),
+                false => pane.frames.turn(|| {
+                    pane.is_busy.store(is_busy, Ordering::Relaxed);
+                    false
+                }),
+            };
             // A new size or another tab does not wait.
             if let (Next::Wait(due), false) = (next, pane.is_stale) {
                 pane.due = due;
@@ -2130,6 +2195,7 @@ fn state(page: &mut Page, followed: u64, told: Option<&State>) -> Option<State> 
     let may_object = page.may_object();
     let fullscreen = page.fullscreen_element().is_some();
     let pointer_lock = page.wants_pointer_lock();
+    let gamepads = page.wants_gamepads();
     let page = &*page;
     let target = page.loading().map(|(url, _)| url);
     // The history only changes along with one of these.
@@ -2145,6 +2211,7 @@ fn state(page: &mut Page, followed: u64, told: Option<&State>) -> Option<State> 
         && told.may_object == may_object
         && told.fullscreen == fullscreen
         && told.pointer_lock == pointer_lock
+        && told.gamepads == gamepads
         && (told.can_go(-1), told.can_go(1)) == (page.can_go_back(), page.can_go_forward())
     {
         return None;
@@ -2164,6 +2231,7 @@ fn state(page: &mut Page, followed: u64, told: Option<&State>) -> Option<State> 
         may_object,
         fullscreen,
         pointer_lock,
+        gamepads,
     })
 }
 

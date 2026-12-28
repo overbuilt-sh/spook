@@ -79,6 +79,8 @@ struct Easel {
     next_look: Option<Instant>,
     /// What was drawn last, while something moves by itself.
     last: Option<Painted>,
+    /// What the window got last.
+    sent: Option<Painted>,
 }
 
 /// Memory that the browser sees. Pictures are only copied there, as nobody can
@@ -269,28 +271,39 @@ pub fn start(
 impl Painter {
     fn run(mut self, inbox: &Receiver<Job>) {
         // Ends when both the window and the pages are gone.
-        loop {
-            // Without memory for it, a frame waits for the window.
-            let is_busy = self.is_awaited.load(Ordering::Relaxed);
-            let ready = || self.easels.values().filter(|easel| easel.has_room());
-            let due = ready().filter_map(|easel| easel.due(is_busy)).min();
-            // One that was stopped has to be drawn after all if nothing replaces it.
-            let due = if ready().any(|easel| easel.is_new) { Some(Instant::now()) } else { due };
-            let first = match due {
-                None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                Some(due) => inbox.recv_timeout(due.saturating_duration_since(Instant::now())),
-            };
-            if matches!(first, Err(RecvTimeoutError::Disconnected)) {
-                return;
-            }
-            for job in first.ok().into_iter().chain(inbox.try_iter()) {
-                self.follow(job);
-            }
-            let panes: Vec<PaneId> = self.easels.keys().copied().collect();
-            for pane in panes {
-                self.draw(pane);
-            }
+        while self.round(inbox) {}
+    }
+
+    /// When there is something to do without any job.
+    fn due(&self) -> Option<Instant> {
+        // Without memory for it, a frame waits for the window.
+        let is_busy = self.is_awaited.load(Ordering::Relaxed);
+        let ready = || self.easels.values().filter(|easel| easel.has_room());
+        let due = ready().filter_map(|easel| easel.due(is_busy)).min();
+        // One that was stopped has to be drawn after all if nothing replaces it.
+        let due = if ready().any(|easel| easel.is_new) { Some(Instant::now()) } else { due };
+        // What is kept has to go even if nothing is drawn anymore.
+        due.into_iter().chain(self.rasterizer.kept_until()).min()
+    }
+
+    /// Waits for something to do, and does it. Returns false at the end.
+    fn round(&mut self, inbox: &Receiver<Job>) -> bool {
+        let first = match self.due() {
+            None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(due) => inbox.recv_timeout(due.saturating_duration_since(Instant::now())),
+        };
+        if matches!(first, Err(RecvTimeoutError::Disconnected)) {
+            return false;
         }
+        for job in first.ok().into_iter().chain(inbox.try_iter()) {
+            self.follow(job);
+        }
+        let panes: Vec<PaneId> = self.easels.keys().copied().collect();
+        for pane in panes {
+            self.draw(pane);
+        }
+        self.rasterizer.end_unused(Instant::now());
+        true
     }
 
     fn follow(&mut self, job: Job) {
@@ -327,6 +340,7 @@ impl Painter {
                         let _ = self.pages.send(Order::Taken(*pane));
                     }
                     (easel.shot, easel.is_new, easel.guess, easel.next_look) = (None, false, None, None);
+                    easel.sent = None;
                     easel.turns.clear();
                     easel.painted = None;
                 }
@@ -373,7 +387,7 @@ impl Painter {
         let (width, height) = shot.area.pixels();
         let is_seen = |old: &Painted| {
             (old.scale, old.size) != (shot.scale, (width, height))
-                || !Rasterizer::is_same(&old.scene, &shot.scene, [width, height], shot.scale)
+                || !self.rasterizer.is_same(&old.scene, &shot.scene, [width, height], shot.scale)
         };
         if is_due && !is_new && !is_moved && !easel.last.as_ref().is_none_or(is_seen) {
             return;
@@ -420,6 +434,14 @@ impl Painter {
             let (scene, scale) = (shot.scene.clone(), shot.scale);
             easel.painted = Some(Painted { scene, scale, size: (width, height) });
         }
+        let size = (width, height);
+        let is_same_size = |old: &Painted| (old.scale, old.size) == (shot.scale, size);
+        let changed =
+            easel.sent.take().filter(is_same_size).and_then(|old| {
+                self.rasterizer.difference(&old.scene, &shot.scene, [width, height], shot.scale)
+            });
+        // Those with a lot in them are not kept for this either.
+        easel.sent = (!is_heavy).then(|| Painted { scene: shot.scene.clone(), scale: shot.scale, size });
         let has_films = shot.scene.moment.has_films();
         let plays = easel.next_look.is_some();
         easel.last = (plays && !is_broken).then(|| Painted {
@@ -431,6 +453,7 @@ impl Painter {
             (easel.shot, easel.next_look) = (None, None);
         }
         if is_broken {
+            easel.sent = None;
             self.rasterizer = self.rasterizer.fresh();
             let _ = self.pages.send(Order::Broke(tab));
             return;
@@ -441,7 +464,8 @@ impl Painter {
         if let Err(error) = canvas.copy(index, pixels) {
             eprintln!("a frame was lost: {error}");
         }
-        let _ = self.outbox.send(Told::Frame { pane, tab, area, id: canvas.memories[index].0, asked });
+        let _ =
+            self.outbox.send(Told::Frame { pane, tab, area, id: canvas.memories[index].0, changed, asked });
     }
 }
 
@@ -563,6 +587,35 @@ mod tests {
             }
         }
         assert_eq!(used, [20, 20]);
+    }
+
+    #[test]
+    fn unused_pictures_wake_the_painter_once() {
+        let mut page = Page::new(40.0, 40.0);
+        let ((pages, _orders), (window, news), (jobs, inbox)) = (channel(), channel(), channel());
+        let mut painter = Painter {
+            rasterizer: page.rasterizer().for_frames(),
+            easels: HashMap::new(),
+            pages,
+            window,
+            wake: Arc::new(|| {}),
+            is_awaited: Arc::default(),
+            is_urgent: Arc::default(),
+        };
+        assert_eq!(painter.due(), None);
+        for color in ["red", "lime", "blue", "red"] {
+            let shadow = "<p style='width: 9px; height: 9px; box-shadow: 0 0 9px black'>";
+            page.load_html(&format!("<body style='background: {color}'>{shadow}"), None);
+            jobs.send(Job::Show(7, shot(&mut page, None))).unwrap();
+            assert!(painter.round(&inbox));
+            next(&jobs, &news);
+        }
+        assert!(painter.round(&inbox));
+        // Nothing else is left to wait for, and then nothing at all.
+        let due = painter.due().unwrap();
+        assert!(due > Instant::now() + Duration::from_secs(1));
+        painter.rasterizer.end_unused(due);
+        assert_eq!(painter.due(), None);
     }
 
     #[test]

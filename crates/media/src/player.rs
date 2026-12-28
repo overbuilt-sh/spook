@@ -5,8 +5,9 @@ use crate::buffer::{Buffer, Range};
 use crate::clock::{Clock, RATE};
 use crate::codec::{Pictures, Sounds, pictures, sounds};
 use crate::mixer::Sound;
+use crate::reader::{Go, Kind, Reader};
 use crate::resample::{Moment, Resampler, to_two};
-use crate::webm::{Event, Reader, Start};
+use crate::webm::{Event, Start};
 use crate::{Broken, Coded, Look, Nanos, Picture, SECOND, Track, Use, lock};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -43,6 +44,15 @@ const LONGEST: Duration = Duration::from_secs(5);
 /// How many bytes the frames of a film may take. Files are far smaller, unless
 /// they were made to have as many frames as possible.
 const MOST: usize = 600 << 20;
+/// The same for a film of which any part can be loaded again: if someone can see
+/// it, and if not.
+const SEEN: usize = 64 << 20;
+const UNSEEN: usize = 16 << 20;
+/// How much of that has to be free before it loads on.
+const FREE: usize = 4;
+/// Some files have all pictures before all sound, so that nothing plays until
+/// much more is there. It takes no more than this.
+const APART: usize = 150 << 20;
 /// Threads with nothing to do look around after this.
 const IDLE: Duration = Duration::from_secs(60);
 
@@ -76,6 +86,8 @@ pub enum Failure {
     Unsupported(Broken),
     /// It started well.
     Decode(Broken),
+    /// The rest of it cannot be had.
+    Lost(Broken),
 }
 
 /// What happens to a player.
@@ -101,6 +113,10 @@ pub enum News {
     Time,
     Ended,
     Failed(Failure),
+    /// Bytes from this place of the file on are needed now, and nothing of what
+    /// loads already. They belong to a run, see [`Player::append_part`]. `None` if
+    /// it has enough.
+    Load(Option<(u64, u64)>),
 }
 
 /// Told on any thread. It must not call the player.
@@ -157,6 +173,8 @@ enum Input {
     Gone(usize),
     /// Nothing more comes.
     End,
+    /// No more of this part comes.
+    PartEnd,
 }
 
 /// A track that plays.
@@ -164,25 +182,91 @@ struct Lane {
     source: usize,
     track: Arc<Track>,
     buffer: Buffer,
+    /// What is before the first frame is not missing if that is no later.
+    begins: Nanos,
+    /// When the track ends, once the file told that. It stays known if what is
+    /// there at the end is thrown away.
+    over: Option<Nanos>,
+}
+
+/// How a film loads of which any part can be had.
+struct Parts {
+    /// How long the file is.
+    length: u64,
+    /// What comes now, if anything does. Everything else is thrown away.
+    run: Option<u64>,
+    /// Whether some of it was thrown away, as too much came at once.
+    is_cut: bool,
+    /// How many runs there were.
+    runs: u64,
+    /// Whether the page wants that it loads.
+    is_wanted: bool,
+    /// How much it may keep, and how much that is now, see [`APART`].
+    limit: usize,
+    most: usize,
 }
 
 impl Lane {
     /// What plays from the start on, even if it begins later. What scripts add
     /// is not from the start if it begins much later.
-    fn first(&self, is_file: bool) -> Option<Range> {
-        self.buffer.ranges().first().copied().filter(|[start, _]| is_file || *start <= SECOND)
+    fn first(&self) -> Option<Range> {
+        self.buffer.ranges().first().copied().filter(|[start, _]| *start <= self.begins)
+    }
+
+    /// What it can play from some time on.
+    fn range(&self, time: Nanos) -> Option<Range> {
+        self.buffer.range_at(time).or(self.first().filter(|[start, _]| time < *start))
     }
 
     /// Until when it can play from some time on.
-    fn until(&self, time: Nanos, is_complete: bool, is_file: bool) -> Option<Nanos> {
-        let ranges = self.buffer.ranges();
-        let end = self.buffer.end();
-        if is_complete && time >= end && !ranges.is_empty() {
+    fn until(&self, time: Nanos, is_complete: bool) -> Option<Nanos> {
+        let end = self.end();
+        if is_complete && time >= end && !self.buffer.is_empty() || self.is_over_at(time) {
             return Some(Nanos::MAX);
         }
-        let first = self.first(is_file).filter(|[start, _]| time < *start);
-        let [_, until] = self.buffer.range_at(time).or(first)?;
-        Some(if is_complete && until == end { Nanos::MAX } else { until })
+        let [_, until] = self.range(time)?;
+        let is_last = (is_complete || self.over.is_some()) && until >= end;
+        Some(if is_last { Nanos::MAX } else { until })
+    }
+
+    /// When it ends, as far as is known.
+    fn end(&self) -> Nanos {
+        self.buffer.end().max(self.over.unwrap_or(0))
+    }
+
+    /// Throws away what is not needed from some time on. The last frame is, even at
+    /// the end.
+    fn forget_before(&mut self, time: Nanos) {
+        let end = self.end();
+        self.buffer.forget_before(time.min(end - 1));
+    }
+
+    fn is_over_at(&self, time: Nanos) -> bool {
+        self.over.is_some() && time >= self.end()
+    }
+
+    /// From when on something is needed to play from some time on. After the end,
+    /// the last picture stays.
+    fn needed(&self, time: Nanos) -> Nanos {
+        let is_last = self.over.is_some() && matches!(self.track.kind, Use::Pictures(_));
+        if is_last { time.min(self.end() - 1) } else { time }
+    }
+
+    /// Where something is missing next, from some time on.
+    fn missing(&self, time: Nanos) -> Option<Nanos> {
+        let time = self.needed(time);
+        match self.range(time) {
+            _ if self.is_over_at(time) => None,
+            Some([_, until]) => (self.over.is_none() || until < self.end()).then_some(until),
+            None => Some(time),
+        }
+    }
+
+    /// Whether what it needs from some time on is there or comes next.
+    fn goes_on(&self, time: Nanos) -> bool {
+        self.missing(time).is_none_or(|until| {
+            self.range(self.needed(time)).is_some_and(|[_, end]| end == until) && self.buffer.grows_at(until)
+        })
     }
 }
 
@@ -204,6 +288,14 @@ struct State {
     /// Whether everything is from one file, and not from scripts.
     is_file: bool,
     is_complete: bool,
+    /// How long the file is, if that is known.
+    length: Option<u64>,
+    /// `None` if it comes from its start to its end.
+    parts: Option<Parts>,
+    /// Whether what comes is from the start of the file on.
+    is_from_start: bool,
+    /// Whether anyone can see it, or hopes to.
+    is_unseen: bool,
     duration: Option<Nanos>,
     is_playing: bool,
     rate: f64,
@@ -225,6 +317,15 @@ struct State {
 }
 
 impl State {
+    /// One for what comes.
+    fn reader(&self) -> Reader {
+        match &self.parts {
+            Some(parts) => Reader::new(Kind::Parts, Some(parts.length)),
+            None if self.is_file => Reader::new(Kind::File, self.length),
+            None => Reader::strict(),
+        }
+    }
+
     /// The tracks of a source that play.
     fn lanes(&mut self, source: usize) -> impl Iterator<Item = &mut Lane> {
         let lanes = [&mut self.pictures, &mut self.sound].into_iter().flatten();
@@ -261,7 +362,20 @@ impl State {
             match lane {
                 Some(lane) if lane.source == source => lane.track = track.clone(),
                 Some(_) => {}
-                None => *lane = Some(Lane { source, track: track.clone(), buffer: Buffer::default() }),
+                None => {
+                    let begins = match () {
+                        () if !self.is_file => SECOND,
+                        () if self.parts.is_some() => Nanos::MIN,
+                        () => Nanos::MAX,
+                    };
+                    *lane = Some(Lane {
+                        source,
+                        track: track.clone(),
+                        buffer: Buffer::default(),
+                        begins,
+                        over: None,
+                    });
+                }
             }
         }
         if found == [false; 2] {
@@ -285,10 +399,15 @@ impl State {
     fn place(&mut self, source: usize, mut frame: Coded, append: &mut Append) {
         let number = frame.track.number;
         if self.is_file {
-            if let Some(lane) = self.lanes(source).find(|lane| lane.track.number == number) {
-                lane.buffer.add(frame);
+            let (has_parts, is_from_start) = (self.parts.is_some(), self.is_from_start);
+            let Some(lane) = self.lanes(source).find(|lane| lane.track.number == number) else { return };
+            if !has_parts {
+                return lane.buffer.add(frame);
             }
-            return;
+            if is_from_start && lane.begins == Nanos::MIN {
+                lane.begins = frame.time;
+            }
+            return lane.buffer.add_part(frame);
         }
         loop {
             if append.is_sequence
@@ -319,6 +438,57 @@ impl State {
         }
         lane.buffer.add(frame);
         append.end = append.end.max(end);
+    }
+
+    fn both(&mut self) -> impl Iterator<Item = &mut Lane> {
+        [&mut self.pictures, &mut self.sound].into_iter().flatten()
+    }
+
+    fn kept(&self) -> usize {
+        [&self.pictures, &self.sound].into_iter().flatten().map(|lane| lane.buffer.bytes()).sum()
+    }
+
+    /// Where something is missing next, from some time on.
+    fn missing(&self, time: Nanos) -> Option<Nanos> {
+        [&self.pictures, &self.sound].into_iter().flatten().filter_map(|lane| lane.missing(time)).min()
+    }
+
+    /// Throws away what is not in one piece with what plays at some time.
+    fn keep_only(&mut self, time: Nanos) {
+        for lane in self.both() {
+            let until = lane.range(time).map_or(time, |[_, until]| until);
+            lane.buffer.remove(until, Nanos::MAX);
+        }
+    }
+
+    /// Makes room for what comes, but keeps what plays soon. Returns whether
+    /// there is enough for now.
+    fn make_room(&mut self, time: Nanos, limit: usize, was_full: bool) -> bool {
+        let low = limit - limit / FREE;
+        let most = if was_full { low } else { limit };
+        if self.kept() > most {
+            // Users go back by some seconds. While it plays, it has to go on, so that
+            // counts for more if little is left.
+            let has_little = self.missing(time).is_some_and(|missing| missing < time + 10 * SECOND);
+            let backs = if self.is_playing && has_little { &[10, 3, 0][..] } else { &[10] };
+            for back in backs {
+                if self.kept() > low {
+                    self.both().for_each(|lane| lane.forget_before(time - back * SECOND));
+                }
+            }
+        }
+        // It may keep less than before.
+        if self.kept() > limit + limit / FREE {
+            self.both().for_each(|lane| lane.forget_before(time));
+            let kept = self.kept();
+            if kept > limit {
+                for lane in self.both() {
+                    let own = lane.buffer.bytes() as u128 * low as u128 / kept as u128;
+                    lane.buffer.cut(own as usize, time);
+                }
+            }
+        }
+        self.kept() > most
     }
 }
 
@@ -406,7 +576,8 @@ impl Player {
     /// `is_file` tells whether all of it comes from one file, from the start.
     pub fn new(is_file: bool, tell: Tell) -> std::io::Result<Self> {
         let sources = is_file.then_some((0, false)).into_iter().collect();
-        let state = State { is_file, sources, rate: 1.0, is_watched: true, ..State::default() };
+        let state =
+            State { is_file, sources, rate: 1.0, is_watched: true, is_from_start: true, ..State::default() };
         let shared = Arc::new(Shared {
             state: Mutex::new(state),
             changed: Condvar::new(),
@@ -420,6 +591,13 @@ impl Player {
             done: Vec::new(),
             decoder: None,
             told_time: Instant::now(),
+            // The start comes without asking for it.
+            aimed: Some((0, 0)),
+            is_full: false,
+            is_apart: false,
+            is_at_index: false,
+            come: 0,
+            from: 0,
         };
         Builder::new().name("media".to_owned()).spawn(move || main.run())?;
         Ok(Self { shared, limits: Limits::default() })
@@ -428,6 +606,93 @@ impl Player {
     /// Adds bytes for a source. A file only has source 0.
     pub fn append(&self, source: usize, bytes: Vec<u8>, append: Append) {
         self.shared.change(|state| state.inbox.push_back(Input::Bytes(source, bytes, append)));
+    }
+
+    /// Tells how long the file is, before anything of it comes.
+    pub fn set_length(&self, length: u64) {
+        self.shared.change(|state| state.length = Some(length));
+    }
+
+    /// Any part of the file can be had, which is so long. Has to be called before
+    /// anything comes. Then [`News::Load`] says what to load after the start of
+    /// it, which is run 0.
+    pub fn set_parts(&self, length: u64) {
+        self.shared.change(|state| {
+            let limit = if state.is_unseen { UNSEEN } else { SEEN };
+            state.parts = Some(Parts {
+                length,
+                run: Some(0),
+                is_cut: false,
+                runs: 0,
+                is_wanted: true,
+                limit,
+                most: limit,
+            });
+        });
+    }
+
+    /// Adds bytes of a part. Returns `false` if nobody needs them, or if there
+    /// are too many: only what comes at once can wait here above the limit, however
+    /// fast they come.
+    pub fn append_part(&self, run: u64, bytes: Vec<u8>) -> bool {
+        self.shared.change(|state| {
+            let kept = state.kept();
+            let Some(parts) = state.parts.as_mut().filter(|parts| parts.run == Some(run) && !parts.is_cut)
+            else {
+                return false;
+            };
+            let waiting = state.inbox.iter().map(|input| match input {
+                Input::Bytes(_, bytes, _) => bytes.len(),
+                _ => 0,
+            });
+            let waiting: usize = waiting.sum();
+            // The first bytes always fit. It would ask for them again otherwise.
+            if waiting > 0 && kept + waiting + bytes.len() > parts.most + parts.most / 8 {
+                parts.is_cut = true;
+                return false;
+            }
+            state.inbox.push_back(Input::Bytes(0, bytes, Append::default()));
+            true
+        })
+    }
+
+    /// No more of a part comes.
+    pub fn end_part(&self, run: u64) {
+        self.shared.change(|state| {
+            if state.parts.as_ref().is_some_and(|parts| parts.run == Some(run)) {
+                state.inbox.push_back(Input::PartEnd);
+            }
+        });
+    }
+
+    /// Whether it should load. If not, what still comes is thrown away.
+    pub fn set_loading(&self, is_wanted: bool) {
+        self.shared.change(|state| {
+            if let Some(parts) = &mut state.parts {
+                parts.is_wanted = is_wanted;
+                parts.run = parts.run.filter(|_| is_wanted);
+            }
+        });
+    }
+
+    /// Whether the page is one that nobody sees now. It keeps less then, if it
+    /// can load that again.
+    pub fn set_unseen(&self, is_unseen: bool) {
+        self.shared.change(|state| {
+            state.is_unseen = is_unseen;
+            if let Some(parts) = &mut state.parts {
+                parts.limit = if is_unseen { UNSEEN } else { SEEN };
+                parts.most = parts.limit;
+            }
+        });
+    }
+
+    #[cfg(test)]
+    fn set_limit(&self, bytes: usize) {
+        self.shared.change(|state| {
+            let parts = state.parts.as_mut().unwrap();
+            (parts.limit, parts.most) = (bytes, bytes);
+        });
     }
 
     /// What comes next for a source starts anew, with other tracks if
@@ -540,7 +805,7 @@ impl Player {
     /// When the last frame ends.
     pub fn end(&self) -> Nanos {
         let state = lock(&self.shared.state);
-        [&state.pictures, &state.sound].into_iter().flatten().map(|lane| lane.buffer.end()).max().unwrap_or(0)
+        [&state.pictures, &state.sound].into_iter().flatten().map(Lane::end).max().unwrap_or(0)
     }
 
     /// When the last frame begins.
@@ -567,10 +832,11 @@ impl Player {
     fn buffered_for(&self, is_wanted: impl Fn(&Lane) -> bool) -> Vec<Range> {
         let state = lock(&self.shared.state);
         let lanes = [&state.pictures, &state.sound].into_iter().flatten().filter(|lane| is_wanted(lane));
-        let ends = lanes.clone().map(|lane| lane.buffer.end()).max().unwrap_or(0);
+        let ends = lanes.clone().map(Lane::end).max().unwrap_or(0);
         let ranges = lanes.map(|lane| {
             let mut ranges = lane.buffer.ranges().to_vec();
-            if let Some(last) = ranges.last_mut().filter(|_| state.is_complete) {
+            let is_last = |last: &&mut Range| state.is_complete && last[1] >= lane.end();
+            if let Some(last) = ranges.last_mut().filter(is_last) {
                 // What ends early does not keep the rest from playing.
                 last[1] = ends;
             }
@@ -685,6 +951,17 @@ struct Main {
     done: Vec<(Done, Instant)>,
     decoder: Option<Hearing>,
     told_time: Instant,
+    /// What it loads for: after how many jumps, and where something was missing.
+    aimed: Option<(u64, Nanos)>,
+    /// Whether it stopped to load as it has enough.
+    is_full: bool,
+    /// Whether what belongs together is far apart in the file.
+    is_apart: bool,
+    /// Whether what comes is only there to say where the rest is.
+    is_at_index: bool,
+    /// Until where bytes came, and from where on.
+    come: u64,
+    from: u64,
 }
 
 /// Sound that is decoded from some place on.
@@ -722,6 +999,7 @@ impl Main {
                 self.shared.fail(Failure::Decode(error));
             }
             let longest = self.look();
+            self.steer();
             // What it led to is told by now, unless there is more since then.
             let mut state = lock(&self.shared.state);
             state.is_reading &= state.version != version;
@@ -765,6 +1043,7 @@ impl Main {
                 };
                 return self.done.push((done, Instant::now()));
             }
+            Input::PartEnd => return self.end_part(),
             Input::End => {
                 let sources: Vec<_> = self.readers.keys().copied().collect();
                 for source in sources {
@@ -782,9 +1061,12 @@ impl Main {
                 return;
             }
         };
-        let is_file = lock(&self.shared.state).is_file;
-        let new = || if is_file { Reader::default() } else { Reader::strict() };
-        let reader = self.readers.entry(source).or_insert_with(new);
+        let (is_file, new) = {
+            let state = lock(&self.shared.state);
+            (state.is_file, state.reader())
+        };
+        self.come = self.come.saturating_add(bytes.len() as u64);
+        let reader = self.readers.entry(source).or_insert(new);
         let mut events = Vec::new();
         let result = guard(|| reader.push(&bytes, &mut |event| events.push(event)));
         let is_inside = reader.is_inside();
@@ -799,6 +1081,195 @@ impl Main {
             && is_file
         {
             self.shared.fail(if had_started { Failure::Decode(error) } else { Failure::Unsupported(error) });
+        }
+    }
+
+    fn end_part(&mut self) {
+        let mut state = lock(&self.shared.state);
+        let Some(parts) = &mut state.parts else { return };
+        let length = parts.length;
+        parts.run = None;
+        drop(state);
+        if self.come < length {
+            // It may only be a piece of what was asked for. The rest comes next.
+            if self.come == self.from {
+                self.shared.fail(Failure::Lost(Broken("the server sent nothing")));
+            }
+            return;
+        }
+        if std::mem::take(&mut self.is_at_index) {
+            return;
+        }
+        let has_passed = self.readers.get(&0).is_some_and(Reader::has_passed);
+        let was_aimed = self.aimed.is_some() && !has_passed;
+        let mut events = Vec::new();
+        self.readers.entry(0).or_default().finish(&mut |event| events.push(event));
+        _ = self.apply(0, events, &mut Append::default());
+        let aimed = self.aimed.filter(|_| was_aimed).map(|(_, aimed)| aimed);
+        let has_frames = self.shared.change(|state| {
+            // If it did not come here for frames, there was just a list at the end.
+            let has_frames = state.both().any(|lane| lane.buffer.came_until().is_some());
+            for lane in state.both().filter(|lane| lane.over.is_none()) {
+                // Without any since it went there, it ended before that. If some were
+                // thrown away again, nobody knows.
+                lane.over = lane.buffer.came_until().or(aimed);
+            }
+            let is_over = state.both().all(|lane| lane.over.is_some());
+            state.is_complete |= is_over;
+            has_frames
+        });
+        if was_aimed && let Some(reader) = self.readers.get_mut(&0).filter(|reader| reader.has_index()) {
+            // It read to the end, and still misses what it came for.
+            reader.forget_index();
+            self.aimed = None;
+        }
+        if has_frames || was_aimed {
+            (self.shared.tell)(News::Load(None));
+        }
+    }
+
+    /// Goes on to load what is needed next, if any part of the file can be had.
+    fn steer(&mut self) {
+        match self.plan() {
+            Some(Ok(from)) => (self.shared.tell)(News::Load(from)),
+            Some(Err(failure)) => self.shared.fail(failure),
+            None => {}
+        }
+    }
+
+    fn plan(&mut self) -> Option<Result<Option<(u64, u64)>, Failure>> {
+        let now = self.shared.clock.now(Instant::now());
+        let mut state = lock(&self.shared.state);
+        let state = &mut *state;
+        let parts = state.parts.as_ref()?;
+        let (length, limit) = (parts.length, parts.limit);
+        let (is_wanted, is_going, is_cut) = (parts.is_wanted, parts.run.is_some(), parts.is_cut);
+        if state.has_failed || !state.inbox.is_empty() {
+            return None;
+        }
+        let reader = self.readers.entry(0).or_insert_with(|| state.reader());
+        // Where to go, if not on.
+        let mut place = None;
+        let mut needs_more = true;
+        if state.has_started {
+            for lane in state.both() {
+                if lane.begins == Nanos::MIN {
+                    lane.begins = reader.begins(lane.track.number).unwrap_or(Nanos::MIN);
+                }
+                if reader.is_over(lane.track.number) && lane.buffer.grows_at(lane.buffer.end()) {
+                    lane.over = lane.over.or(Some(lane.buffer.end()));
+                }
+            }
+            // What is behind the last frames does not matter.
+            if !state.is_complete && state.both().all(|lane| lane.over.is_some()) {
+                state.is_complete = true;
+                state.version += 1;
+                self.shared.changed.notify_all();
+            }
+            if reader.has_index() || state.both().any(|lane| lane.buffer.came_until().is_some()) {
+                self.is_at_index = false;
+            }
+            let at = state.seeking.unwrap_or(now).max(0);
+            // Pictures may be there for long, but none of the sound for them, or
+            // the other way around.
+            let is_needed = state.is_playing || state.seeking.is_some();
+            let soon = at.saturating_add(SECOND / 2);
+            let is_stuck = |state: &State| state.missing(at).is_some_and(|missing| missing < soon);
+            let limit = if self.is_apart && is_needed { APART } else { limit };
+            let mut ends = state.both().map(|lane| lane.buffer.end()).collect::<Vec<_>>().into_iter();
+            self.is_full = state.make_room(at, limit, self.is_full);
+            if self.is_full && is_needed && is_stuck(state) {
+                // What is elsewhere can be loaded again.
+                state.keep_only(at);
+                self.is_full = state.make_room(at, limit, true);
+                if self.is_full && self.is_apart {
+                    return Some(Err(Failure::Decode(Broken("it takes too much memory"))));
+                }
+                self.is_apart |= std::mem::take(&mut self.is_full);
+            }
+            // What it loaded for may be gone. What was before it is not needed.
+            if state.both().any(|lane| ends.next().is_some_and(|end| end > at && lane.buffer.end() < end)) {
+                self.aimed = None;
+            }
+            if let Some(parts) = &mut state.parts {
+                parts.most = if self.is_apart && is_needed { APART } else { parts.limit };
+            }
+            if reader.has_passed() {
+                self.aimed = None;
+            }
+            let missing = state.missing(at);
+            let goes_on = state.both().all(|lane| lane.goes_on(at));
+            if goes_on {
+                self.aimed = None;
+            }
+            needs_more = missing.is_some() && !self.is_full;
+            if let Some(missing) =
+                missing.filter(|_| needs_more && is_wanted && !goes_on && !self.is_at_index)
+            {
+                let near = |(jumps, aimed): (u64, Nanos)| {
+                    jumps == state.jumps && (aimed..=aimed.saturating_add(2 * SECOND)).contains(&missing)
+                };
+                if !self.aimed.is_some_and(near) {
+                    let came = state.both().filter_map(|lane| lane.buffer.came_until()).max();
+                    self.aimed = Some((state.jumps, missing));
+                    place = match reader.find(missing) {
+                        Some(Go::Place(place)) => Some(place),
+                        Some(Go::Index(place)) => {
+                            (self.is_at_index, self.aimed) = (true, None);
+                            Some(place)
+                        }
+                        // It can only go on from here, or from the start.
+                        None if came.is_none_or(|came| came > missing) => Some(reader.restart()),
+                        None => None,
+                    };
+                    if place.is_some() {
+                        state.is_from_start = missing <= 0;
+                        state.restart(0);
+                    }
+                }
+            }
+        }
+        let from = place.unwrap_or_else(|| reader.next_place());
+        if needs_more && is_wanted && from >= length {
+            // There is nothing more, whatever the file says.
+            if place.is_some() {
+                return Some(Err(Failure::Decode(Broken("a frame is not where it can be"))));
+            }
+            if is_going && from <= self.come {
+                // The last of it is on its way.
+                return None;
+            }
+            if !state.has_started {
+                return Some(Err(Failure::Unsupported(Broken("nothing in it can be played"))));
+            }
+            let at = state.seeking.unwrap_or(now).max(0);
+            for lane in state.both() {
+                let end = lane.range(at).map_or(at, |[_, until]| until);
+                lane.over = lane.over.or(Some(lane.buffer.came_until().unwrap_or(end)));
+            }
+            if !state.is_complete {
+                state.is_complete = true;
+                state.version += 1;
+                self.shared.changed.notify_all();
+            }
+            needs_more = false;
+        }
+        let parts = state.parts.as_mut()?;
+        if needs_more && is_wanted && (!is_going || is_cut || place.is_some() || reader.is_far(self.come)) {
+            if !state.has_started {
+                // What it is comes later, and what it has after that.
+                self.aimed = None;
+            }
+            parts.runs += 1;
+            (parts.run, parts.is_cut) = (Some(parts.runs), false);
+            reader.pass();
+            (self.come, self.from) = (from, from);
+            Some(Ok(Some((parts.runs, from))))
+        } else if !needs_more && is_going {
+            (parts.run, parts.is_cut) = (None, false);
+            Some(Ok(None))
+        } else {
+            None
         }
     }
 
@@ -823,6 +1294,11 @@ impl Main {
                         if !state.is_file {
                             news.push(News::Duration(start.duration));
                         }
+                        if state.has_started && state.is_file && start.duration != state.duration {
+                            // It is known better now.
+                            state.duration = start.duration;
+                            news.push(News::Duration(state.duration));
+                        }
                         if state.has_started || !state.sources.values().all(|is_known| *is_known) {
                             continue;
                         }
@@ -840,6 +1316,15 @@ impl Main {
                         news.push(News::Started { size, has_sound: state.sound.is_some() });
                     }
                     Event::Frame(frame) => state.place(source, frame, append),
+                    // Only one count can be there at a time.
+                    Event::Anew => {
+                        for lane in state.lanes(source) {
+                            lane.buffer.remove(Nanos::MIN, Nanos::MAX);
+                            lane.over = None;
+                        }
+                        state.is_complete = false;
+                        state.restart(source);
+                    }
                     Event::Cluster | Event::Index(_) => {}
                 }
             }
@@ -877,9 +1362,9 @@ impl Main {
         }
         let at = clock.now(now);
         let lanes = || [&state.pictures, &state.sound].into_iter().flatten();
-        let until = |lane: &Lane| lane.until(at, state.is_complete, state.is_file);
+        let until = |lane: &Lane| lane.until(at, state.is_complete);
         let until = lanes().map(until).reduce(|a, b| a.zip(b).map(|(a, b)| a.min(b))).flatten();
-        let end = lanes().map(|lane| lane.buffer.end()).max().unwrap_or(0);
+        let end = lanes().map(Lane::end).max().unwrap_or(0);
         let has_picture = state.pictures.is_none() || !state.is_watched || state.has_picture;
         if state.is_file && state.is_complete && state.duration != Some(end) {
             // The file may have promised something else.
@@ -1001,19 +1486,24 @@ impl Main {
                     let preroll = hearing.track.preroll.max(SECOND / 12);
                     let from = hearing.from + hearing.track.delay - preroll;
                     let first = lane.buffer.key_before(hearing.from.max(0));
-                    let early = lane.buffer.key_before(from.max(0));
                     let start = lane.buffer.range_at(hearing.from.max(0)).map_or(0, |[start, _]| start);
+                    // Some of what is only there for the decoder may be before the start.
+                    let early = lane.buffer.key_before(from.max(start.min(0)));
                     early.filter(|early| early.time >= start).or(first)
                 }
             };
-            let first = lane.first(state.is_file).map(|[start, _]| start);
+            let first = lane.first().map(|[start, _]| start);
             let next = next.cloned();
-            let end =
-                [&state.pictures, &state.sound].into_iter().flatten().map(|lane| lane.buffer.end()).max();
+            let end = [&state.pictures, &state.sound].into_iter().flatten().map(Lane::end).max();
             // Films can go on after their sound, and begin before it.
             let silence = match (first, end) {
                 (Some(first), _) if hearing.until < first && next.is_none() => first,
-                (_, Some(end)) if state.is_complete && hearing.until >= lane.buffer.end() - TOLERANCE => end,
+                (_, Some(end))
+                    if (state.is_complete || lane.over.is_some())
+                        && hearing.until >= lane.end() - TOLERANCE =>
+                {
+                    end
+                }
                 _ => 0,
             };
             drop(state);
@@ -1094,19 +1584,38 @@ struct Seeing {
     decoder: Option<(Arc<Track>, Box<dyn Pictures>)>,
 }
 
+/// A picture that is decoded, but may have to wait for others that are shown
+/// before it.
+struct Decoded {
+    time: Nanos,
+    end: Nanos,
+    size: [u32; 2],
+    picture: Arc<Picture>,
+}
+
+/// Where pictures are to be shown from.
+struct Aim {
+    jumps: Option<u64>,
+    target: Nanos,
+    /// Until when there were pictures before others came in place of them.
+    after: Nanos,
+    shown_at: Nanos,
+    waiting: Vec<Decoded>,
+    /// The last picture, in case nothing comes after it.
+    newest: Option<([u32; 2], Arc<Picture>)>,
+}
+
 impl Seeing {
     fn run(mut self) {
-        let mut jumps = None;
+        let mut aim =
+            Aim { jumps: None, target: 0, after: Nanos::MIN, shown_at: 0, waiting: Vec::new(), newest: None };
         // What was decoded last: its place in the order, and its time.
         let mut last: Option<(Nanos, Nanos)> = None;
         let mut run = 0;
-        // Until when there were pictures before others came in place of them, and
-        // the frame at which that was noticed.
-        let (mut after, mut noticed) = (Nanos::MIN, None);
-        let mut target = 0;
-        // The last picture, in case nothing comes after it.
-        let mut newest: Option<([u32; 2], Arc<Picture>)> = None;
-        let mut shown_at = 0;
+        // The frame at which others were noticed that came in place of them.
+        let mut noticed = None;
+        // When the frame is that decoding started with.
+        let mut start = Nanos::MIN;
         loop {
             let mut state = lock(&self.shared.state);
             if state.is_gone || state.has_failed {
@@ -1129,17 +1638,21 @@ impl Seeing {
             let version = state.version;
             let Some(lane) = state.pictures.as_ref().filter(|_| state.is_watched) else {
                 // Where it goes on is not known yet.
-                jumps = None;
+                aim.jumps = None;
                 drop(state);
                 self.shared.wait(version, IDLE);
                 continue;
             };
-            if jumps != Some(state.jumps) {
-                jumps = Some(state.jumps);
-                (last, newest) = (None, None);
-                (after, noticed) = (Nanos::MIN, None);
-                target = time;
-                shown_at = time;
+            if aim.jumps != Some(state.jumps) {
+                (last, noticed) = (None, None);
+                aim = Aim {
+                    jumps: Some(state.jumps),
+                    target: time,
+                    after: Nanos::MIN,
+                    shown_at: time,
+                    waiting: Vec::new(),
+                    newest: None,
+                };
                 lock(&self.shared.shown).later.clear();
             }
             let shown = lock(&self.shared.shown);
@@ -1160,18 +1673,23 @@ impl Seeing {
                     skipped.or_else(|| lane.buffer.after(order, at))
                 }
                 None => {
-                    let end = lane.buffer.end();
-                    let is_after = state.is_complete && target >= end;
-                    let first = lane.first(state.is_file).map_or(Nanos::MIN, |[start, _]| start);
-                    let at = if is_after { end - 1 } else { target };
+                    let end = lane.end();
+                    let is_after = state.is_complete && aim.target >= end;
+                    let first = lane.first().map_or(Nanos::MIN, |[start, _]| start);
+                    let at = if is_after { end - 1 } else { aim.target };
                     lane.buffer.key_before(at.max(first))
                 }
             };
             let Some(frame) = next.cloned() else {
                 let is_last = state.is_complete && !state.has_picture;
+                let is_file = state.is_file;
                 drop(state);
-                if let Some((size, picture)) = newest.take().filter(|_| is_last) {
-                    self.show(picture, size, jumps);
+                if !aim.waiting.is_empty() {
+                    self.release(&mut aim, Nanos::MAX, is_file);
+                    continue;
+                }
+                if let Some((size, picture)) = aim.newest.take().filter(|_| is_last) {
+                    self.show(picture, size, aim.jumps);
                     continue;
                 }
                 self.shared.wait(version, IDLE);
@@ -1183,49 +1701,71 @@ impl Seeing {
                 && noticed.replace(frame.order) != Some(frame.order)
             {
                 // Decoding has to start with the new ones.
-                (last, after, target) = (None, after.max(time), frame.time);
+                (last, aim.after, aim.target) = (None, aim.after.max(time), frame.time);
                 continue;
             }
+            let goes_on = last.is_some_and(|(order, at)| {
+                frame.run == run && lane.buffer.after(order, at).is_some_and(|next| next.order == frame.order)
+            });
+            if !goes_on {
+                start = frame.time;
+            }
             run = frame.run;
-            let (has_picture, is_file) = (state.has_picture, state.is_file);
+            let is_file = state.is_file;
             drop(state);
             last = Some((frame.order, frame.time));
+            if frame.time < start {
+                // It needs frames from before the one that decoding started with.
+                continue;
+            }
             let pictures = match self.decode(&frame) {
                 Ok(pictures) => pictures,
                 Err(error) => return self.shared.fail(Failure::Decode(error)),
             };
-            let end = frame.time.saturating_add(frame.duration.max(1));
             let size = match frame.track.kind {
                 Use::Pictures(look) => look.shown,
                 _ => [0; 2],
             };
-            for picture in pictures {
-                if frame.time <= after {
-                    continue;
-                }
-                lock(&self.shared.shown).total += 1;
-                if !has_picture {
-                    // The first one is there from the start, even if it begins later.
-                    if end > target || is_file && target <= 0 {
-                        self.show(picture, size, jumps);
-                    } else {
-                        newest = Some((size, picture));
-                    }
-                    continue;
-                }
-                let state = lock(&self.shared.state);
-                if jumps != Some(state.jumps) {
-                    break;
-                }
-                let now = self.shared.clock.now(Instant::now());
-                let mut shown = lock(&self.shared.shown);
-                if end < now && now - shown_at < PATIENCE {
-                    shown.dropped += 1;
-                    continue;
-                }
-                shown_at = frame.time.max(now);
-                shown.later.push_back((frame.time, size, picture));
+            let (time, end) = (frame.time, frame.time.saturating_add(frame.duration.max(1)));
+            aim.waiting.extend(pictures.into_iter().map(|picture| Decoded { time, end, size, picture }));
+            aim.waiting.sort_by_key(|decoded| decoded.time);
+            let state = lock(&self.shared.state);
+            let next = state.pictures.as_ref().and_then(|lane| lane.buffer.earliest_after(frame.order));
+            drop(state);
+            self.release(&mut aim, next.unwrap_or(Nanos::MAX), is_file);
+        }
+    }
+
+    /// Hands on the pictures from before some time, as no other comes before them.
+    fn release(&self, aim: &mut Aim, until: Nanos, is_file: bool) {
+        let count = aim.waiting.partition_point(|decoded| decoded.time < until || until == Nanos::MAX);
+        for Decoded { time, end, size, picture } in aim.waiting.drain(..count) {
+            if time <= aim.after {
+                continue;
             }
+            lock(&self.shared.shown).total += 1;
+            let state = lock(&self.shared.state);
+            if aim.jumps != Some(state.jumps) {
+                break;
+            }
+            if !state.has_picture {
+                drop(state);
+                // The first one is there from the start, even if it begins later.
+                if end > aim.target || is_file && aim.target <= 0 {
+                    self.show(picture, size, aim.jumps);
+                } else {
+                    aim.newest = Some((size, picture));
+                }
+                continue;
+            }
+            let now = self.shared.clock.now(Instant::now());
+            let mut shown = lock(&self.shared.shown);
+            if end < now && now - aim.shown_at < PATIENCE {
+                shown.dropped += 1;
+                continue;
+            }
+            aim.shown_at = time.max(now);
+            shown.later.push_back((time, size, picture));
         }
     }
 
@@ -1247,7 +1787,10 @@ impl Seeing {
     }
 
     fn decode(&mut self, frame: &Coded) -> Result<Vec<Arc<Picture>>, Broken> {
-        let is_same = |old: &Track| old.codec == frame.track.codec && old.kind == frame.track.kind;
+        let is_same = |old: &Track| {
+            (old.codec, &old.kind, &old.private)
+                == (frame.track.codec, &frame.track.kind, &frame.track.private)
+        };
         let decoder = match self.decoder.take() {
             Some((track, decoder)) if Arc::ptr_eq(&track, &frame.track) || is_same(&track) => decoder,
             _ => guard(|| pictures(&frame.track))?,
@@ -1267,6 +1810,14 @@ mod tests {
     /// See `tests/README.md`.
     const VP9: &[u8] = include_bytes!("../tests/flash-vp9-opus.webm");
     const VP8: &[u8] = include_bytes!("../tests/flash-vp8-vorbis.webm");
+
+    const AV1: &[u8] = include_bytes!("../tests/flash-av1-opus.mp4");
+    /// The same, for the decoders of macOS.
+    const H264: &[u8] = include_bytes!("../tests/flash-h264-aac.mp4");
+
+    fn films() -> impl Iterator<Item = &'static [u8]> {
+        [VP9, VP8, AV1].into_iter().chain(cfg!(target_os = "macos").then_some(H264))
+    }
 
     fn player(bytes: &[u8]) -> (Player, Receiver<News>) {
         let (tell, news) = channel();
@@ -1290,7 +1841,7 @@ mod tests {
 
     #[test]
     fn sound_and_pictures_are_there_at_the_same_time() {
-        for bytes in [VP9, VP8] {
+        for bytes in films() {
             let (player, news) = player(bytes);
             let all = wait_for(&news, &News::Ready(Ready::Enough));
             assert!(all.contains(&News::Started { size: Some([64, 48]), has_sound: true }), "{all:?}");
@@ -1321,6 +1872,74 @@ mod tests {
             assert!((heard - SECOND).abs() < SECOND / 50, "the sound came at {heard}");
             // Threads can be late on busy computers, but it is never early.
             assert!((SECOND..SECOND + SECOND / 5).contains(&seen), "the picture came at {seen}");
+        }
+    }
+
+    /// Two seconds that beep from the first one on, for 200 ms, and nothing else.
+    const SOUNDS: &[(&str, &[u8])] = &[
+        ("steady.mp3", include_bytes!("../tests/beep-steady.mp3")),
+        ("uneven.mp3", include_bytes!("../tests/beep-uneven.mp3")),
+        ("in.mp4", include_bytes!("../tests/beep-mp3.mp4")),
+    ];
+
+    /// Plays from some time on, and tells when something is heard, and when it is
+    /// over.
+    fn beeps(player: &Player, from: Nanos) -> (Option<Nanos>, Nanos) {
+        player.set_audible(true);
+        player.play();
+        let (mut at, mut heard) = (Instant::now(), None);
+        let start = at;
+        let mut last = from;
+        // As fast as it can decode, in the time of a sound card.
+        while !lock(&player.shared.state).has_ended && start.elapsed() < Duration::from_secs(20) {
+            let mut out = [[0.0; 2]; 480];
+            player.sound().mix_into(&mut out, at);
+            if let Some(first) = out.iter().position(|moment| moment[0].abs() > 0.05) {
+                let moment = at + Duration::from_secs_f64(first as f64 / f64::from(RATE));
+                heard = heard.or(Some(player.shared.clock.now(moment)));
+            }
+            last = player.shared.clock.now(at).max(last);
+            at += Duration::from_millis(10);
+            std::thread::sleep(at.saturating_duration_since(Instant::now()));
+        }
+        (heard, last)
+    }
+
+    #[test]
+    fn sounds_are_heard_when_they_should_be() {
+        for (name, bytes) in SOUNDS {
+            let (player, news) = player(bytes);
+            let all = wait_for(&news, &News::Ready(Ready::Enough));
+            assert!(all.contains(&News::Started { size: None, has_sound: true }), "{name}: {all:?}");
+            // Without a word about them, gaps that encoders add stay.
+            let end = player.end() - 2 * SECOND;
+            assert!((-SECOND / 1000..SECOND / 10).contains(&end), "{name}: {end}");
+            let late = if name.starts_with("steady") { SECOND / 40 } else { 0 };
+            for from in [0, 700 * SECOND / 1000] {
+                player.seek(from);
+                let (heard, _) = beeps(&player, from);
+                let off = heard.unwrap_or_else(|| panic!("{name}: silence")) - SECOND - late;
+                assert!(off.abs() < SECOND / 50, "{name} from {from}: off by {off}");
+                player.pause();
+            }
+        }
+    }
+
+    #[test]
+    fn sounds_play_in_parts() {
+        for (name, bytes) in SOUNDS {
+            for (limit, piece) in [(SEEN, usize::MAX), (SEEN, 1500)] {
+                let Loader { player, news, .. } = loader(bytes.to_vec(), limit, piece, false);
+                wait_for(&news, &News::Ready(Ready::Enough));
+                for to in [1700, 300, 1900, 900] {
+                    player.seek(to * SECOND / 1000);
+                    wait_for(&news, &News::Seeked);
+                }
+                let (heard, _) = beeps(&player, 0);
+                let off = heard.unwrap_or_else(|| panic!("{name}: silence")) - SECOND;
+                // Without a list of all frames, jumps are only about right.
+                assert!(off.abs() < SECOND / 4, "{name}: off by {off}");
+            }
         }
     }
 
@@ -1528,6 +2147,56 @@ mod tests {
         }
     }
 
+    /// The brightness of each picture tells which one it is. Many are decoded
+    /// after others that are shown later.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pictures_come_in_the_order_of_time() {
+        let (player, news) = player(include_bytes!("../tests/brighter-h264.mp4"));
+        wait_for(&news, &News::Ready(Ready::Enough));
+        let number = || {
+            let light = player.screen().picture(Instant::now()).unwrap().rgba()[0];
+            (f64::from(light) * 219.0 / 255.0 / 8.0).round() as i64
+        };
+        for at in (0..25).map(|at| at * 7 % 25) {
+            player.seek((at * 40 + 20) * SECOND / 1000);
+            wait_for(&news, &News::Seeked);
+            assert_eq!(number(), at);
+        }
+        player.seek(0);
+        wait_for(&news, &News::Seeked);
+        player.play();
+        let (mut seen, start) = (vec![0], Instant::now());
+        while start.elapsed() < Duration::from_millis(900) {
+            let now = number();
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(seen.is_sorted() && seen.len() > 12, "{seen:?}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn speakers_are_not_mixed_up() {
+        let mut out = Vec::new();
+        let mut decoder = None;
+        crate::Reader::default()
+            .push(include_bytes!("../tests/left-of-six-aac.mp4"), &mut |event| {
+                if let Event::Frame(frame) = event {
+                    let decoder = decoder.get_or_insert_with(|| sounds(&frame.track).unwrap());
+                    decoder.decode(&frame.data, &mut out).unwrap();
+                    assert_eq!(decoder.shape(), (48_000, 6));
+                }
+            })
+            .unwrap();
+        // Half a second, and what the encoder adds.
+        assert!((24_000..28_000).contains(&(out.len() / 6)), "{}", out.len());
+        let power = |at: usize| out.iter().skip(at).step_by(6).map(|value| value * value).sum::<f32>();
+        assert!((1..6).all(|at| power(0) > 100.0 * power(at)), "{:?}", [0, 1, 2, 3, 4, 5].map(power));
+    }
+
     #[test]
     fn broken_files_fail() {
         let (_player, news) = player(b"<!DOCTYPE html>");
@@ -1536,6 +2205,178 @@ mod tests {
         let blocks = webm::tests::cluster(0, &[webm::tests::block(1, 0, 0x80, b"nothing")]);
         let (_player, news) = player(&webm::tests::file(&[start, blocks]));
         assert!(matches!(wait_for_failure(&news), Failure::Decode(_)));
+    }
+
+    /// What a page does with a film of which any part can be had.
+    struct Loader {
+        player: Arc<Player>,
+        news: Receiver<News>,
+        /// Where each part began that it asked for.
+        asked: Arc<Mutex<Vec<u64>>>,
+        /// The most bytes that were there at once.
+        most: Arc<Mutex<usize>>,
+    }
+
+    /// Loads a film in small pieces. The server sends no more than `piece` bytes
+    /// for each request.
+    fn loader(bytes: Vec<u8>, limit: usize, piece: usize, is_seen: bool) -> Loader {
+        let (tell, all) = channel();
+        let player = Arc::new(Player::new(true, Arc::new(move |news| _ = tell.send(news))).unwrap());
+        player.set_watched(is_seen);
+        player.set_parts(bytes.len() as u64);
+        player.set_limit(limit);
+        let (pass, news) = channel();
+        let (asked, most) = (Arc::new(Mutex::new(vec![0])), Arc::new(Mutex::new(0)));
+        let (weak, own_asked, own_most) = (Arc::downgrade(&player), asked.clone(), most.clone());
+        std::thread::spawn(move || {
+            let mut part = Some((0, 0, piece));
+            while let Some(player) = weak.upgrade() {
+                match all.recv_timeout(Duration::from_millis(u64::from(part.is_none()))) {
+                    Ok(News::Load(next)) => {
+                        part = next.map(|(run, from)| (run, from as usize, piece));
+                        lock(&own_asked).extend(next.map(|(_, from)| from));
+                    }
+                    Ok(news) => _ = pass.send(news),
+                    Err(_) => {}
+                }
+                if let Some((run, from, left)) = &mut part {
+                    let end = bytes.len().min(*from + 500.min(*left));
+                    if *from < end {
+                        player.append_part(*run, bytes[*from..end].to_vec());
+                        (*left, *from) = (*left - (end - *from), end);
+                    } else {
+                        player.end_part(*run);
+                        part = None;
+                    }
+                }
+                let kept = player.bytes();
+                let mut most = lock(&own_most);
+                *most = kept.max(*most);
+            }
+        });
+        Loader { player, news, asked, most }
+    }
+
+    #[test]
+    fn films_play_in_parts() {
+        for (index, film) in films().enumerate() {
+            for (limit, piece) in [(SEEN, usize::MAX), (SEEN, 3000), (film.len() / 2, usize::MAX)] {
+                let Loader { player, news, asked, .. } = loader(film.to_vec(), limit, piece, true);
+                wait_for(&news, &News::Picture);
+                assert!(!is_white(&player, Instant::now()), "{index}");
+                for (to, white) in [(1100, true), (300, false), (1900, false), (1050, true), (9000, false)] {
+                    player.seek(to * SECOND / 1000);
+                    wait_for(&news, &News::Seeked);
+                    assert_eq!(is_white(&player, Instant::now()), white, "film {index}, {limit}, at {to}");
+                }
+                player.seek(0);
+                wait_for(&news, &News::Seeked);
+                player.set_rate(4.0);
+                player.play();
+                wait_for(&news, &News::Ended);
+                let asked = lock(&asked);
+                assert!(asked.len() < 200, "{index}: {asked:?}");
+                assert!(piece > film.len() || asked.len() > film.len() / piece, "{asked:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn first_bytes_of_parts_always_fit() {
+        let (tell, news) = channel();
+        let player = Player::new(true, Arc::new(move |new| _ = tell.send(new))).unwrap();
+        player.set_watched(true);
+        player.set_parts(VP9.len() as u64);
+        player.set_limit(10);
+        assert!(player.append_part(0, VP9.to_vec()));
+        player.end_part(0);
+        wait_for(&news, &News::Picture);
+    }
+
+    #[test]
+    fn lists_at_the_end_come_first() {
+        let start = AV1.windows(4).position(|kind| kind == b"moov").unwrap() - 4;
+        assert!(start > AV1.len() / 2);
+        let Loader { player, news, asked, .. } = loader(AV1.to_vec(), SEEN, usize::MAX, true);
+        wait_for(&news, &News::Ready(Ready::Enough));
+        let asked = lock(&asked).clone();
+        // The list may have come before anyone could say that it is needed first.
+        assert!(asked.len() == 2 || asked.len() == 3 && asked[1] == start as u64, "{asked:?}");
+        assert!(asked[asked.len() - 1] < 100, "{asked:?}");
+        drop(player);
+    }
+
+    #[test]
+    fn films_do_not_take_more_than_they_may() {
+        const LIMIT: usize = 200_000;
+        let mut parts = vec![webm::tests::start(&[webm::tests::film(1, "V_VP9", [64, 48])])];
+        // A minute, with a part of a second in each cluster.
+        parts.extend((0..240).map(|at| {
+            let blocks = (0..4).map(|part| webm::tests::block(1, part * 62, 0x80, &[0; 2000]));
+            webm::tests::cluster(at * 250, &blocks.collect::<Vec<_>>())
+        }));
+        let film = webm::tests::file(&parts);
+        let Loader { player, news, asked, most } = loader(film.clone(), LIMIT, usize::MAX, false);
+        // Nobody looks, so that it does not matter that nothing can be decoded.
+        wait_for(&news, &News::Ready(Ready::Enough));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(lock(&asked).len(), 1);
+        let kept = player.buffered();
+        assert!(kept.len() == 1 && kept[0][1] < 10 * SECOND, "{kept:?}");
+        player.set_rate(16.0);
+        player.play();
+        wait_for(&news, &News::Ended);
+        assert!(lock(&asked).len() > 3);
+        // Back to where nothing is anymore.
+        player.pause();
+        player.seek(SECOND);
+        wait_for(&news, &News::Seeked);
+        assert!(*lock(&most) < LIMIT * 3 / 2, "{}", lock(&most));
+        // Those in pages that nobody sees give some back.
+        player.set_limit(LIMIT / 4);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(player.bytes() < LIMIT / 2, "{}", player.bytes());
+    }
+
+    #[test]
+    fn what_was_thrown_away_is_missing_again() {
+        let mut state = State { is_file: true, is_complete: true, is_playing: true, ..State::default() };
+        let mut buffer = Buffer::default();
+        for part in 0..20 {
+            let time = SECOND + part * SECOND / 10;
+            let duration = SECOND / 10;
+            buffer.add_part(Coded {
+                track: Arc::default(),
+                time,
+                order: time,
+                duration,
+                is_key: true,
+                discard: 0,
+                run: 0,
+                data: [0; 100].into(),
+            });
+        }
+        buffer.settle();
+        let over = Some(3 * SECOND);
+        state.sound = Some(Lane { source: 0, track: Arc::default(), buffer, begins: 0, over });
+        assert_eq!(state.missing(2 * SECOND), None);
+        // Back to what is not there anymore, with no room for both.
+        state.make_room(SECOND / 2, 1000, false);
+        assert!(state.sound.as_ref().is_some_and(|lane| lane.buffer.end() < 2 * SECOND));
+        assert_eq!(state.missing(SECOND / 2), Some(SECOND / 2));
+        assert_eq!((state.missing(2 * SECOND), state.missing(3 * SECOND)), (Some(2 * SECOND), None));
+        // Pictures have to be there up to the last one.
+        std::mem::swap(&mut state.pictures, &mut state.sound);
+        let track = Track { kind: Use::Pictures(Look::default()), ..Track::default() };
+        state.pictures.as_mut().unwrap().track = track.into();
+        assert_eq!(state.missing(9 * SECOND), Some(3 * SECOND - 1));
+    }
+
+    #[test]
+    fn servers_that_send_nothing_end_it() {
+        let Loader { news, player, .. } = loader(VP9.to_vec(), SEEN, 0, true);
+        assert!(matches!(wait_for_failure(&news), Failure::Lost(_)));
+        drop(player);
     }
 
     fn wait_for_failure(news: &Receiver<News>) -> Failure {

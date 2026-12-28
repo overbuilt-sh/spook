@@ -1,0 +1,34 @@
+name: Compare array joins
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - crates/js/src/builtins/array.rs
+      - benchmarks/concat.js
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: rustup toolchain install 1.101.0 --profile minimal && rustup default 1.101.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Same fixture and runner for both revisions
+        shell: bash
+        run: |
+          cp benchmarks/concat.js "$RUNNER_TEMP/concat.js"
+          for revision in "$GITHUB_SHA^" "$GITHUB_SHA"; do
+            git switch --detach "$revision"
+            cargo build --release --locked -p spook-js --example run
+            git rev-parse --short HEAD
+            target/release/examples/run "$RUNNER_TEMP/concat.js" | tee "$RUNNER_TEMP/result"
+            grep -qx complete "$RUNNER_TEMP/result"
+          done
