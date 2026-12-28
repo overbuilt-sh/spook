@@ -78,8 +78,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--cli")) {
         return browser::cli::run();
     }
-    // The browser starts this program again for its pages.
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(process::ARGUMENTS[0])) {
+    // The browser may pass --no-sandbox before the page process argument.
+    if std::env::args().any(|argument| process::ARGUMENTS == [argument.as_str()]) {
         return process::main();
     }
     #[cfg(feature = "replay")]

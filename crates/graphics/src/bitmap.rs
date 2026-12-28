@@ -82,13 +82,7 @@ impl Bitmap {
                 }
             }
         }
-        let back = match orientation {
-            Orientation::Rotate90 => Orientation::Rotate270,
-            Orientation::Rotate270 => Orientation::Rotate90,
-            // The others undo themselves.
-            other => other,
-        };
-        let bitmap = Self { back, ..Self::of(Pixmap::from_vec(pixels, size)?) };
+        let bitmap = Self::of(Pixmap::from_vec(pixels, size)?);
         if u64::from(size.width()) * u64::from(size.height()) > LARGE {
             // The first frame that shows it would have to wait for this.
             bitmap.level(0.5);

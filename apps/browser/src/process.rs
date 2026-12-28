@@ -934,6 +934,14 @@ impl Ear {
                     self.voice.say(ToPages::Return(pane, id));
                     return Ok(());
                 }
+                // Damage is only a hint. Fall back to a full repaint if it doesn't fit.
+                let changed = changed.filter(|parts| {
+                    parts.len() <= crate::painter::MAX_PARTS
+                        && parts.iter().all(|&[x, y, w, h]| {
+                            x.checked_add(w).is_some_and(|end| end <= slots.size.0)
+                                && y.checked_add(h).is_some_and(|end| end <= slots.size.1)
+                        })
+                });
                 News::Frame(pane, Frame { tab, area, id, pixels: memory.clone(), changed, asked })
             }
             FromPages::Asks { tab, id, dialog, url, can_block } => {

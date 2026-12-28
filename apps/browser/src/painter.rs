@@ -79,8 +79,6 @@ struct Easel {
     next_look: Option<Instant>,
     /// What was drawn last, while something moves by itself.
     last: Option<Painted>,
-    /// What the window got last.
-    sent: Option<Painted>,
 }
 
 /// Memory that the browser sees. Pictures are only copied there, as nobody can
@@ -138,7 +136,7 @@ enum Stale {
 }
 
 /// How many parts are worth to be copied one by one.
-const MAX_PARTS: usize = 64;
+pub const MAX_PARTS: usize = 64;
 
 struct Painted {
     scene: Scene,
@@ -340,7 +338,6 @@ impl Painter {
                         let _ = self.pages.send(Order::Taken(*pane));
                     }
                     (easel.shot, easel.is_new, easel.guess, easel.next_look) = (None, false, None, None);
-                    easel.sent = None;
                     easel.turns.clear();
                     easel.painted = None;
                 }
@@ -434,14 +431,6 @@ impl Painter {
             let (scene, scale) = (shot.scene.clone(), shot.scale);
             easel.painted = Some(Painted { scene, scale, size: (width, height) });
         }
-        let size = (width, height);
-        let is_same_size = |old: &Painted| (old.scale, old.size) == (shot.scale, size);
-        let changed =
-            easel.sent.take().filter(is_same_size).and_then(|old| {
-                self.rasterizer.difference(&old.scene, &shot.scene, [width, height], shot.scale)
-            });
-        // Those with a lot in them are not kept for this either.
-        easel.sent = (!is_heavy).then(|| Painted { scene: shot.scene.clone(), scale: shot.scale, size });
         let has_films = shot.scene.moment.has_films();
         let plays = easel.next_look.is_some();
         easel.last = (plays && !is_broken).then(|| Painted {
@@ -453,12 +442,15 @@ impl Painter {
             (easel.shot, easel.next_look) = (None, None);
         }
         if is_broken {
-            easel.sent = None;
             self.rasterizer = self.rasterizer.fresh();
             let _ = self.pages.send(Order::Broke(tab));
             return;
         }
-        canvas.note(self.rasterizer.changed());
+        // Every finished draw goes to the window. Reuse the same damage for
+        // the shared buffers and for the window's compositor.
+        let parts = self.rasterizer.changed().filter(|parts| parts.len() <= MAX_PARTS);
+        canvas.note(parts);
+        let changed = parts.map(<[_]>::to_vec);
         let Some(index) = canvas.free.pop() else { return };
         // It has the size that was asked for.
         if let Err(error) = canvas.copy(index, pixels) {
