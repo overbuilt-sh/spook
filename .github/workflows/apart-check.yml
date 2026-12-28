@@ -1,11 +1,11 @@
 name: Service comparison
 on:
   push:
-    branches: [paired-apart-check]
+    branches: [apart-residual-check]
 permissions:
   contents: read
 env:
-  COMMIT: 7d446c1a97e7d435ed20f43dc85862d0b5453e51
+  COMMIT: f2568c591182e8132184d8099ba4fc9fe718583c
   CARGO_PROFILE_RELEASE_LTO: 'off'
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
 jobs:
@@ -71,7 +71,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - run: bash .github/check-services.sh
+      - run: bash .github/residual.sh
         env:
           WPT_RUNNER: ${{ runner.environment }}
           SUITE: full
