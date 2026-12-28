@@ -33,8 +33,9 @@ pub(crate) struct State {
     /// What it would like to be told about.
     embedder_reported: Asked,
     opener: Opener,
-    /// These only count where the document is, and do not go elsewhere.
-    #[serde(skip)]
+    /// Only the document origin is needed for loading elsewhere. It can
+    /// differ from the origin used for CSP above.
+    #[serde(with = "crate::wire::document")]
     permissions: Permissions,
     #[serde(skip)]
     permissions_reported: Permissions,

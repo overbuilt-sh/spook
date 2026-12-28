@@ -32,6 +32,21 @@ pub mod origin {
     }
 }
 
+pub mod document {
+    use super::{Deserializer, Serializer, origin};
+    use crate::permissions::Permissions;
+
+    pub fn serialize<S: Serializer>(permissions: &Permissions, serializer: S) -> Result<S::Ok, S::Error> {
+        origin::serialize(permissions.origin(), serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Permissions, D::Error> {
+        let mut permissions = Permissions::default();
+        permissions.enter(origin::deserialize(deserializer)?, None);
+        Ok(permissions)
+    }
+}
+
 pub mod origin_or_none {
     use super::{Deserialize, Deserializer, Host, Origin, Serialize, Serializer};
     use serde::de::Error;
@@ -124,6 +139,23 @@ mod tests {
         assert_eq!(found.len(), 1);
         let bytes = postcard::to_stdvec(&found).unwrap();
         assert_eq!(postcard::from_bytes::<Vec<crate::Violation>>(&bytes).unwrap(), found);
+    }
+
+    #[test]
+    fn copies_keep_the_origin_of_the_document() {
+        let own = Policies::from_response(&url("https://example.org/"), 200, &[]);
+        assert_eq!(elsewhere(&own).origin(), own.origin());
+
+        let inherited = own.inherit();
+        let document = url("https://example.net:8443/").origin();
+        inherited.enter(&document, None);
+        assert_eq!(elsewhere(&inherited).origin(), document);
+
+        let opaque = Origin::new_opaque();
+        inherited.enter(&opaque, None);
+        let copy = elsewhere(&inherited).origin();
+        assert!(matches!(copy, Origin::Opaque(_)));
+        assert_ne!(copy, opaque);
     }
 
     #[test]

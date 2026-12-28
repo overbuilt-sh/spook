@@ -26,13 +26,13 @@ sed -i 's/path.starts_with(p.as_str())/path == p/; /let total = queue.len();/i\
 sed -i 's/Err(_) => Err(Error::Broken("a message makes no sense")),/Err(_) => { eprintln!("DECODE_FAILED"); Err(Error::Broken("a message makes no sense")) },/' crates/ipc/src/wire.rs
 cargo +1.101.0 build --release --locked -p spook-engine --example wpt
 cp target/release/examples/wpt "$work/base"
-git fetch --depth=1 origin c79c6df79cbafd901ad70955ead587c6110fd3d6
-git checkout FETCH_HEAD -- crates/remote crates/ipc/src/lib.rs
+git fetch --depth=1 origin 0de4b8a64a9ee264e8cca26435c3f73d4373a46a
+git checkout FETCH_HEAD -- crates/remote crates/ipc/src/lib.rs crates/policy
 echo "Building candidate" >&3
 cargo +1.101.0 build --release --locked -p spook-engine --example wpt
 if [[ $SHARD == 1/8 ]]; then
   git restore crates/ipc/src/wire.rs
-  cargo +1.101.0 test --release --locked -p spook-net -p spook-ipc -p spook-remote
+  cargo +1.101.0 test --release --locked -p spook-net -p spook-ipc -p spook-remote -p spook-policy
   echo "Service tests passed" >&3
 fi
 echo "Comparing tracked passes" >&3
@@ -50,7 +50,9 @@ bash tests/wpt/actions-fonts.sh bash -ec '
   run apart --shard "$SHARD"
   run local --shard "$SHARD"
   run new --shard "$SHARD"
-  mapfile -t paths < <(LC_ALL=C comm -23 <(LC_ALL=C sort "$WPT_WORK/local/passing.txt") <(LC_ALL=C sort "$WPT_WORK/apart/passing.txt"))
+  export LC_ALL=C
+  comm -12 <(sort "$WPT_WORK/apart/passing.txt") <(sort "$WPT_WORK/new/passing.txt") >"$WPT_WORK/both"
+  mapfile -t paths < <(comm -23 <(sort "$WPT_WORK/local/passing.txt") "$WPT_WORK/both")
   if (( ${#paths[@]} )); then
     for mode in local1 apart1 new1 new2 apart2 local2; do
       run "$mode" "${paths[@]}"
@@ -67,14 +69,16 @@ a,b = map(read, ("local","apart"))
 c = read("new")
 assert a.keys()==b.keys()==c.keys() and a
 print("passes",*(sum(s=="pass" for s in d.values()) for d in (a,b,c)), "new losses",sum(a[p]==b[p]=="pass" and c[p]!="pass" for p in a))
-targets = {p for p in a if a[p]=="pass" and b[p]!="pass"}
+targets = {p for p in a if a[p]=="pass" and (b[p]!="pass" or c[p]!="pass")}
 print("paired",len(a),"losses",len(targets))
 if targets:
     pairs = {m:[read(m+i) for i in "12"] for m in ("local","apart","new")}
     assert all(d.keys()==targets for pair in pairs.values() for d in pair)
     def passes(m,p):
         return sum(d[p]=="pass" for d in pairs[m])
-    stable = [p for p in targets if passes("local",p)==2 and passes("apart",p)==0]
+    stable = [p for p in targets if b[p]!="pass" and passes("local",p)==2 and passes("apart",p)==0]
+    remaining = [p for p in targets if c[p]!="pass" and passes("local",p)==2 and passes("new",p)==0]
+    print("remaining",len(remaining),"new stable",sum(b[p]=="pass" and passes("apart",p)==2 for p in remaining))
     print("stable",len(stable),"timeouts",sum(b[p]=="timeout" for p in stable),
           "recovered all",sum(passes("new",p)==2 and c[p]=="pass" for p in stable),
           "failed twice",sum(passes("new",p)==0 for p in stable))
