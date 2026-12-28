@@ -14,6 +14,79 @@ fn check(body: &str, cases: &[(&str, &str)]) {
     }
 }
 
+#[test]
+fn move_before_validates_before_changing_the_tree() {
+    let mut page = page("");
+    let log = page.run(
+        "const root = document.createDocumentFragment(), a = document.createElement('div');
+         const b = document.createComment('b'), text = document.createTextNode('x');
+         root.append(a, b, text);
+         const errors = [];
+         for (const attempt of [
+             () => a.moveBefore(text),
+             () => document.body.moveBefore(a, null),
+             () => a.moveBefore(b, text),
+             () => a.moveBefore(a, null),
+             () => document.moveBefore(document.doctype, null)
+         ]) {
+             try { attempt() } catch (e) { errors.push(e.name) }
+         }
+         root.moveBefore(b, b);
+         errors.push(b.previousSibling === a && b.nextSibling === text);
+         root.moveBefore(text, a);
+         errors.push(root.firstChild === text, a.moveBefore(b, null) === undefined, b.parentNode === a);
+         console.log(errors.join());",
+    );
+    assert_eq!(
+        log,
+        "TypeError,HierarchyRequestError,NotFoundError,HierarchyRequestError,HierarchyRequestError,true,true,true,true"
+    );
+}
+
+#[test]
+fn move_before_updates_ranges_and_both_observed_parents() {
+    let mut page = page("<div><b>x</b></div><section><i></i></section>");
+    let log = page.run(
+        "const a = document.querySelector('div'), b = document.querySelector('section');
+         const node = a.firstChild, range = document.createRange();
+         range.setStart(node.firstChild, 1);
+         range.setEnd(b, 1);
+         const observer = new MutationObserver(() => {});
+         observer.observe(a, {subtree:true, childList:true});
+         observer.observe(b, {childList:true});
+         b.moveBefore(node, b.firstChild);
+         node.append('y');
+         const records = observer.takeRecords();
+         console.log([range.startContainer === a, range.startOffset, range.endOffset,
+             records.length, records[0].removedNodes[0] === node, records[1].addedNodes[0] === node,
+             records[1].nextSibling === b.lastChild, records[2].target === node].join());",
+    );
+    assert_eq!(log, "true,0,2,3,true,true,true,true");
+}
+
+#[test]
+fn move_before_preserves_focus_and_dispatches_move_reactions() {
+    let mut page = page("<div><input></div><section></section>");
+    let log = page.run(
+        "const events = [], box = document.querySelector('div'), input = box.firstChild;
+         customElements.define('x-modern', class extends HTMLElement {
+             connectedMoveCallback() { events.push('move') }
+             disconnectedCallback() { events.push('unexpected') }
+         });
+         customElements.define('x-legacy', class extends HTMLElement {
+             disconnectedCallback() { events.push('left') }
+             connectedCallback() { events.push('joined') }
+         });
+         box.append(document.createElement('x-modern'), document.createElement('x-legacy'));
+         input.focus();
+         events.length = 0;
+         document.querySelector('section').moveBefore(box, null);
+         events.push(document.activeElement === input);
+         console.log(events.join());",
+    );
+    assert_eq!(log, "move,left,joined,true");
+}
+
 /// Old pages send their forms with `document.name.submit()`.
 #[test]
 fn documents_know_elements_by_name() {

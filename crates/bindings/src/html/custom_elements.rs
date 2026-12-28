@@ -341,6 +341,18 @@ pub fn disconnected(cx: &mut Cx, node: NodeId) {
     call(cx, node, 1, Vec::new());
 }
 
+pub fn moved(cx: &mut Cx, node: NodeId) {
+    let callback = cx.world.reactions.custom.borrow().get(&node).map(|definition| definition.callbacks[4]);
+    let Some(callback) = callback else { return };
+    if callback.is_undefined() {
+        // Preserve the lifecycle expected by elements defined before moveBefore.
+        disconnected(cx, node);
+        connected(cx, node);
+    } else {
+        enqueue(cx, node, Reaction::Call(4, Vec::new()));
+    }
+}
+
 pub fn adopted(cx: &mut Cx, node: NodeId, old: NodeId, new: NodeId) {
     if is_defined(cx, node) {
         let arguments = [old, new].map(|n| cx.wrap(n).unwrap_or_default()).to_vec();

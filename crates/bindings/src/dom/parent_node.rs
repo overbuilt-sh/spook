@@ -45,6 +45,11 @@ pub const PARENT_NODE: &[Member] = &[
         let count = elements(&cx.world.document.borrow(), node).count();
         Ok((count as f64).into())
     }),
+    Method("moveBefore", 2, |cx| {
+        let (parent, node, before) = (cx.this_node()?, cx.node(0)?, cx.nullable_node(1)?);
+        mutation::move_before(cx, parent, node, before)?;
+        Ok(Value::Undefined)
+    }),
     Method("prepend", 0, |cx| {
         let parent = cx.this_node()?;
         let node = nodes_argument(cx, parent)?;
