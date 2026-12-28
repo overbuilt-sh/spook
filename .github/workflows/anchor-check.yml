@@ -1,0 +1,43 @@
+name: Verify registered anchor queries
+on:
+  push:
+    branches: [anchor-registered-check]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  focused:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.101.0 --profile minimal --component rustfmt && rustup default 1.101.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-liberation fonts-dejavu-core libasound2-dev
+      - run: cargo fmt --check
+      - if: '!cancelled()'
+        run: cargo test --locked -p spook-css --test properties
+      - if: '!cancelled()'
+        run: cargo test --locked -p spook-engine --test scripts scripts_register_custom_properties
+  results:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run watch 52271273867 --interval 60 --exit-status >/dev/null
+          gh run download 52271273867 -n wpt-full-5d1d3cd95ba1283fac6563354429e40c9ea379e5
+          python3 - <<'PY'
+          import hashlib, json
+          data = json.load(open('results.json'))
+          assert data['commit'] == '5d1d3cd95ba1283fac6563354429e40c9ea379e5'
+          for name in ['anchor-query-custom-property-registration', 'registered-custom-property-anchor']:
+              key = hashlib.sha256(f'css/css-anchor-position/{name}.html'.encode()).hexdigest()
+              assert key in data['passing']
+          print(open('overview.md').read())
+          PY
