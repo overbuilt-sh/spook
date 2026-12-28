@@ -1,0 +1,21 @@
+name: Text control checks
+on:
+  push:
+    branches: [sticky-input-check]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.101.0 --profile minimal --component clippy,rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-liberation fonts-dejavu-core libasound2-dev mesa-vulkan-drivers
+      - run: cargo +1.101.0 fmt --check
+      - run: cargo +1.101.0 test --locked -p spook-engine --test page --test composing --test selecting --test editing
+      - run: cargo +1.101.0 clippy --locked -p spook-engine --test page -- -D warnings
