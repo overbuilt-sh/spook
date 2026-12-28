@@ -1110,6 +1110,37 @@ fn what_gets_the_focus_comes_to_the_center_unless_it_is_seen() {
 }
 
 #[test]
+fn focus_reveals_the_box_after_styles_and_listeners_move_it() {
+    let mut page = Page::new(200.0, 200.0);
+    let html = "<style>body { margin: 0; height: 2000px }
+        #field { position: absolute; top: 0; height: 20px; width: 20px }
+        #field:focus-visible { top: 990px }</style><div id=field tabindex=0></div>";
+    page.load_html(html, None);
+    assert_eq!(page.evaluate("field.getBoundingClientRect().top").unwrap(), "0");
+    assert_eq!(page.evaluate("field.focus(); scrollY").unwrap(), "900");
+    let script = "field.style.top = '490px'; field.focus(); scrollY";
+    assert_eq!(page.evaluate(script).unwrap(), "400");
+    let script = "field.blur(); field.onfocus = () => field.style.top = '1490px';
+        field.focus({preventScroll:true}); scrollY";
+    assert_eq!(page.evaluate(script).unwrap(), "400");
+    let script = "field.blur(); field.style.top = '490px'; field.focus(); scrollY";
+    assert_eq!(page.evaluate(script).unwrap(), "1400");
+}
+
+#[test]
+fn focus_measures_again_after_scrolling_an_inner_box() {
+    let mut page = Page::new(200.0, 200.0);
+    let html = "<style>body { margin: 0; height: 2000px }
+        #port { position: absolute; top: 950px; height: 100px; width: 100px; overflow: auto }
+        #field { height: 20px; width: 20px }</style>
+        <div id=port><div style='height:490px'></div><div id=field tabindex=0></div>
+        <div style='height:500px'></div></div>";
+    page.load_html(html, None);
+    let script = "field.focus(); [port.scrollTop, scrollY, field.getBoundingClientRect().top].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "450,900,90");
+}
+
+#[test]
 fn scripts_hear_of_scrolling_once_a_frame() {
     let mut page = Page::new(200.0, 200.0);
     let script = "<script>log = []; for (const kind of ['scroll', 'scrollend'])

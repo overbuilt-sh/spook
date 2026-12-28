@@ -1549,7 +1549,8 @@ impl View {
             y >= space && y + high <= f64::from(height) - space && x >= 0.0 && x + wide <= f64::from(width)
         };
         let down = if is_seen { Alignment::Nearest } else { Alignment::Center };
-        self.bring(place.link, &rect, Edges::all(0.0), [Alignment::Nearest, down], Behavior::Instant);
+        let align = [Alignment::Nearest, down];
+        self.bring(&frame.laid, place.link, &rect, Edges::all(0.0), align, Behavior::Instant);
         if let Some((around, container)) = &self.around
             && let Some(around) = around.upgrade()
         {
@@ -2267,35 +2268,51 @@ impl View {
     /// <https://drafts.csswg.org/cssom-view/#scroll-a-target-into-view>
     fn bring_into_view(&self, node: NodeId, place: [Alignment; 2], behavior: Behavior) {
         let laid = self.laid();
-        let link = {
+        let boxes = laid.places(&self.document.borrow(), node);
+        let link = if let Some(first) = boxes.first() {
+            first.link
+        } else {
             // What is in an `<svg>` moves with that.
             let document = self.document.borrow();
             let is_svg = |n: NodeId| document.element(n).is_some_and(|e| e.namespace == Namespace::Svg);
-            let around = std::iter::successors(Some(node), |n| document.parent(*n).filter(|_| is_svg(*n)));
-            { around }.find_map(|node| Some(laid.place(&document, node)?.link))
+            let parent = |n: &NodeId| document.parent(*n).filter(|_| is_svg(*n));
+            let mut around = std::iter::successors(parent(&node), parent);
+            let Some(link) = around.find_map(|n| Some(laid.place(&document, n)?.link)) else { return };
+            link
         };
-        let Some(link) = link.filter(|_| !self.boxes(node).is_empty()) else { return };
-        let margin = self.style_of(node).map(|style| style.scroll.margin.map(|m| m.resolve(0.0)));
+        if boxes.is_empty() && self.svg_box(node).is_none() {
+            return;
+        }
+        let margin = self.styles.borrow().map().get(&node).map(|s| s.scroll.margin.map(|m| m.resolve(0.0)));
         let margin = margin.unwrap_or(Edges::all(0.0)).map(|length| f64::from(*length));
-        // A sticky box is wanted where it belongs, not where it sticks.
+        // Without an inner scroller there is only one measurement, before
+        // anything moves. Otherwise scrolling can change the layout itself.
+        let single = match boxes.as_slice() {
+            [one] if laid.movers.scroller_around(link.mover).is_none() => Some(one),
+            _ => None,
+        };
         let rect = || {
-            let rect = spook_bindings::union(&self.boxes(node));
+            let rect = match single {
+                Some(one) => laid.on_window(one, self.scroll.get()),
+                None => spook_bindings::union(&self.boxes(node)),
+            };
+            // A sticky box is wanted where it belongs, not where it sticks.
             let [x, y] = laid.movers.stuck_by(node, link).map(f64::from);
             Rect { x: rect.x - x, y: rect.y - y, ..rect }
         };
-        self.bring(link, &rect, margin, place, behavior);
+        self.bring(&laid, link, &rect, margin, place, behavior);
     }
 
     /// Scrolls everything around something that `link` moves.
     fn bring(
         &self,
+        laid: &Laid,
         link: Link,
         rect: &dyn Fn() -> Rect,
         margin: Edges<f64>,
         place: [Alignment; 2],
         behavior: Behavior,
     ) {
-        let laid = self.laid();
         let mut next = link.mover;
         // How much further it moves once what is further inside rests.
         let mut ahead = [0.0; 2];
@@ -3175,7 +3192,7 @@ impl Embedder for View {
         let laid = self.laid();
         if let Some((_, link)) = self.text_rect(&laid, at) {
             let rect = || self.text_rect(&laid, at).map_or(Rect::default(), |(rect, _)| rect);
-            self.bring(link, &rect, Edges::all(4.0), [Alignment::Nearest; 2], Behavior::Instant);
+            self.bring(&laid, link, &rect, Edges::all(4.0), [Alignment::Nearest; 2], Behavior::Instant);
         }
     }
 
