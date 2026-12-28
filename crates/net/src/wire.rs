@@ -146,7 +146,11 @@ pub mod names {
     use super::*;
 
     /// What asks for something, where an answer came from, and protocols.
+<<<<<<< HEAD
     const KNOWN: [&str; 27] = [
+=======
+    const KNOWN: [&str; 26] = [
+>>>>>>> 4d6b29459 (Carry audio request and timing initiators over the existing service wire format)
         "",
         "audio",
         "beacon",
@@ -206,6 +210,17 @@ mod tests {
 
     fn there<T: Serialize + DeserializeOwned>(what: &T) -> T {
         postcard::from_bytes(&postcard::to_stdvec(what).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn media_requests_keep_their_initiators() {
+        for (destination, initiator) in [(Destination::Audio, "audio"), (Destination::Video, "video")] {
+            let mut request = Request::get(url("https://example.org/media"), None);
+            request.destination = destination;
+            request.initiator = initiator;
+            assert_eq!(there(&request).initiator, initiator);
+            assert_eq!(there(&Load::start(&request)).initiator, initiator);
+        }
     }
 
     #[test]

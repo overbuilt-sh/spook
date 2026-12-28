@@ -231,6 +231,16 @@ impl Link {
                     let _ = file.push(piece);
                 }
             }
+            Tell::FileAgain(id, size) => {
+                if let Some(file) = lock(&self.open).files.get(&id) {
+                    file.again(size);
+                }
+            }
+            Tell::Uploaded(id, bytes) => {
+                if let Some(load) = self.load_side(id) {
+                    (lock(&load.tell))(Event::Sent(bytes));
+                }
+            }
             Tell::EndFile(id, result) => {
                 let file = lock(&self.open).files.remove(&id);
                 if let (Some(file), Err(error)) = (file, result) {
@@ -388,6 +398,7 @@ impl Loads for Network {
     fn load(&self, request: Request, done: Done) -> Loading {
         let (mut done, mut answer) = (Some(done), None::<Response>);
         let tell = move |event| match event {
+            Event::Sent(_) => {}
             Event::Start(response) => answer = Some(*response),
             Event::Data(data) => {
                 if let Some(answer) = &mut answer {
@@ -436,6 +447,17 @@ impl Loads for Network {
             }
             open.loads.insert(id, side);
         }
+        // Files of the user are in memory here already.
+        let body = match body.map(|body| body.read()).transpose() {
+            Ok(body) => body,
+            Err(error) => {
+                let side = lock(&link.open).loads.remove(&id);
+                if let Some(side) = side {
+                    (lock(&side.tell))(Event::End(Err(Error::Network(error.to_string()))));
+                }
+                return Loading::new(|| ());
+            }
+        };
         let has_body = body.is_some();
         let ask = Ask::Load { id, request: Box::new(request), has_body, controller: controlled };
         link.say_with(&body.unwrap_or_default(), &ask);

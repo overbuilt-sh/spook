@@ -153,6 +153,8 @@ pub enum Tell {
     Data(Id, #[serde(with = "wire::vec")] Vec<u8>),
     /// The last count of encoded bytes, which may have changed since Start.
     End(Id, Result<(), Error>, Option<usize>),
+    /// So many bytes of the body of the request were sent.
+    Uploaded(Id, usize),
     /// What the policies of a request did not allow, or those around it.
     Noted {
         id: Id,
@@ -160,6 +162,8 @@ pub enum Tell {
         found: (Vec<Violation>, Vec<Report>),
     },
     File(Id, #[serde(with = "wire::vec")] Vec<u8>),
+    /// It starts again, with this size if that is known.
+    FileAgain(Id, Option<u64>),
     EndFile(Id, Result<(), String>),
     /// Asks whoever answers instead of a server. The first number is that of
     /// the load, the second that of this question.

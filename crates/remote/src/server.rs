@@ -437,7 +437,7 @@ impl Server {
     ) -> Result<(), Failure> {
         is_full(&lock(&self.loads), id)?;
         let mut request = self.placed(request);
-        request.body = has_body.then(|| std::mem::take(&mut self.body));
+        request.body = has_body.then(|| std::mem::take(&mut self.body).into());
         if !self.may_load(&request) {
             self.out.say(Tell::End(id, Err(Error::LocalFileBlocked), None));
             return Ok(());
@@ -474,6 +474,7 @@ impl Server {
                         send_file(id, &rest, &out, &files);
                     }
                 }
+                Event::Sent(bytes) => _ = out.say(Tell::Uploaded(id, bytes)),
                 Event::Data(data) => {
                     data.chunks(PIECE).for_each(|piece| _ = out.say(Tell::Data(id, piece.to_vec())));
                 }
@@ -636,6 +637,7 @@ fn send_file(id: Id, rest: &Rest, out: &Outbox, files: &Shared<HashMap<Id, Arc<F
         state.send(&mut body, |piece| {
             outbox.say(match piece {
                 Piece::Data(data) => Tell::File(id, data),
+                Piece::Again(size) => Tell::FileAgain(id, size),
                 Piece::End(result) => Tell::EndFile(id, result),
             })
         });

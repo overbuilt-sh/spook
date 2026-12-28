@@ -1,18 +1,24 @@
 //! Files that go from one process to the other, as fast as that takes them.
 
 use crate::lock;
+use spook_net::StartsAgain;
 use std::io::{self, Read};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 /// How much of a file is on its way before the other side has to take it.
 const WINDOW: usize = 4 << 20;
 const PIECE: usize = 64 << 10;
+/// How long to wait for more before whoever reads can look whether to go on.
+const LOOK: Duration = Duration::from_millis(500);
 
 /// What the side that has the file says.
 pub enum Piece {
     Data(Vec<u8>),
+    /// See [`StartsAgain`].
+    Again(Option<u64>),
     End(Result<(), String>),
 }
 
@@ -58,7 +64,16 @@ impl Flow {
                         break Ok(());
                     }
                 }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    if lock(&self.0).1 {
+                        break Ok(());
+                    }
+                }
+                Err(error) if again(&error).is_some() => {
+                    if !again(&error).is_some_and(|size| say(Piece::Again(size))) {
+                        break Ok(());
+                    }
+                }
                 Err(error) => break Err(error.to_string()),
             }
         };
@@ -66,15 +81,20 @@ impl Flow {
     }
 }
 
+/// What size a file has now, if that is known, once it starts again.
+fn again(error: &io::Error) -> Option<Option<u64>> {
+    Some(error.get_ref()?.downcast_ref::<StartsAgain>()?.size)
+}
+
 /// Where the pieces of a file go to.
 pub struct Inlet {
-    pieces: mpsc::Sender<Result<Vec<u8>, String>>,
+    pieces: mpsc::Sender<Result<Vec<u8>, io::Error>>,
     unread: Arc<AtomicUsize>,
 }
 
 /// A file that arrives.
 pub struct Arriving {
-    pieces: mpsc::Receiver<Result<Vec<u8>, String>>,
+    pieces: mpsc::Receiver<Result<Vec<u8>, io::Error>>,
     unread: Arc<AtomicUsize>,
     piece: Vec<u8>,
     at: usize,
@@ -98,9 +118,14 @@ impl Inlet {
         unread <= 2 * WINDOW
     }
 
+    /// What comes next is the first of it again.
+    pub fn again(&self, size: Option<u64>) {
+        let _ = self.pieces.send(Err(io::Error::other(StartsAgain { size })));
+    }
+
     /// Dropping this without an error is the end as well.
     pub fn fail(self, reason: String) {
-        let _ = self.pieces.send(Err(reason));
+        let _ = self.pieces.send(Err(io::Error::other(reason)));
     }
 }
 
@@ -108,8 +133,12 @@ impl Read for Arriving {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         while self.at == self.piece.len() {
             // Nobody sends any more after the end.
-            let Ok(piece) = self.pieces.recv() else { return Ok(0) };
-            (self.piece, self.at) = (piece.map_err(io::Error::other)?, 0);
+            let piece = match self.pieces.recv_timeout(LOOK) {
+                Ok(piece) => piece,
+                Err(mpsc::RecvTimeoutError::Timeout) => return Err(io::ErrorKind::Interrupted.into()),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(0),
+            };
+            (self.piece, self.at) = (piece?, 0);
             self.unread.fetch_sub(self.piece.len(), Ordering::Relaxed);
             (self.tell)(Taken::Bytes(self.piece.len()));
         }
@@ -141,6 +170,7 @@ mod tests {
             let inlet = Mutex::new(Some(inlet));
             flow.send(&sent[..], |piece| match piece {
                 Piece::Data(data) => lock(&inlet).as_ref().is_some_and(|inlet| inlet.push(data)),
+                Piece::Again(_) => false,
                 Piece::End(_) => lock(&inlet).take().is_some(),
             });
         });
@@ -149,6 +179,38 @@ mod tests {
         let mut seen = Vec::new();
         file.read_to_end(&mut seen).unwrap();
         assert!(seen == all);
+    }
+
+    /// The server had another version once the connection was back.
+    #[test]
+    fn files_that_start_again_say_so_on_the_other_side() {
+        struct Broken(Vec<io::Result<&'static [u8]>>);
+        impl Read for Broken {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                let Some(next) = self.0.pop() else { return Ok(0) };
+                next.map(|part| {
+                    buffer[..part.len()].copy_from_slice(part);
+                    part.len()
+                })
+            }
+        }
+        let again = Err(io::Error::other(StartsAgain { size: Some(3) }));
+        let file = Broken(vec![Ok(b"new"), again, Err(io::ErrorKind::Interrupted.into()), Ok(b"old")]);
+        let (inlet, mut arrived) = arriving(|_| ());
+        Flow::default().send(file, |piece| match piece {
+            Piece::Data(data) => inlet.push(data),
+            Piece::Again(size) => {
+                inlet.again(size);
+                true
+            }
+            Piece::End(result) => result.is_ok(),
+        });
+        drop(inlet);
+        let mut buffer = [0; 8];
+        assert_eq!(arrived.read(&mut buffer).unwrap(), 3);
+        assert_eq!(super::again(&arrived.read(&mut buffer).unwrap_err()), Some(Some(3)));
+        assert_eq!((arrived.read(&mut buffer).unwrap(), &buffer[..3]), (3, &b"new"[..]));
+        assert_eq!(arrived.read(&mut buffer).unwrap(), 0);
     }
 
     #[test]

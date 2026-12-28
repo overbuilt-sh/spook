@@ -187,6 +187,8 @@ enum FromPages {
         file: Result<(Url, String, Option<u64>), String>,
     },
     File(u64, #[serde(with = "wire::vec")] Vec<u8>),
+    /// It starts again, with this size if that is known.
+    FileAgain(u64, Option<u64>),
     EndFile(u64, Result<(), String>),
     Saved(u64),
 }
@@ -579,6 +581,7 @@ impl Teller {
             let _ = has_begun.recv();
             flow.send(body, |piece| match piece {
                 Piece::Data(data) => mouth.say(&FromPages::File(id, data)),
+                Piece::Again(size) => mouth.say(&FromPages::FileAgain(id, size)),
                 Piece::End(result) => mouth.say(&FromPages::EndFile(id, result)),
             });
             lock(&waiting).files.remove(&id);
@@ -1339,6 +1342,12 @@ impl Ear {
                     Some(file) if !file.push(data) => Err(Error::Broken("a file comes too fast")),
                     _ => Ok(()),
                 };
+            }
+            FromPages::FileAgain(id, size) => {
+                if let Some(file) = self.files.get(&id) {
+                    file.again(size);
+                }
+                return Ok(());
             }
             FromPages::EndFile(id, result) => {
                 if let (Some(file), Err(error)) = (self.files.remove(&id), result) {

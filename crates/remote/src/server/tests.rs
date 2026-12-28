@@ -149,10 +149,8 @@ fn encoded_size_is_final_before_the_load_ends() {
     std::thread::spawn(move || serve(own, services, Rules::default()));
     let far = crate::connect(Channel::from_handle(other).unwrap(), |_| ()).unwrap();
     let (send, events) = channel();
-    let _loading = far.network.start(
-        *request("https://example.org/"),
-        Box::new(move |event| send.send(event).unwrap()),
-    );
+    let _loading =
+        far.network.start(*request("https://example.org/"), Box::new(move |event| send.send(event).unwrap()));
     // A round trip on the same channel ensures the server has started the load.
     let _ = far.network.storage_to_clear();
     let mut tell = lock(&network.0).pop().unwrap();
