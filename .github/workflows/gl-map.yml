@@ -1,0 +1,48 @@
+name: Matrix conversion checks
+on:
+  push:
+    branches: [gl-map]
+permissions:
+  contents: read
+jobs:
+  shaders:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - run: rustup toolchain install 1.101.0 --profile minimal --component clippy,rustfmt && rustup default 1.101.0
+      - name: Measure vertex shader acceptance
+        run: |
+          mkdir -p crates/webgl/examples
+          cat > crates/webgl/examples/probe.rs <<'RS'
+          use spook_webgl::{Shader, Stage};
+          fn main() {
+              let mut ok = 0;
+              for from in 2..=4 {
+                  for to in 2..=4 {
+                      let src = format!("uniform mat{from} model;
+                          void main() {{
+                              mat{to} basis = mat{to}(model);
+                              vec{to} dir = basis * vec{to}(1.);
+                              gl_Position = vec4(dir.x,dir.y,0.,1.);
+                          }}");
+                      ok += usize::from(Shader::compile(Stage::Vertex, &src).is_ok());
+                  }
+              }
+              println!("{ok}/9");
+          }
+          RS
+          file=crates/webgl/src/shader/math.rs
+          git show 4369fb4d:$file > "$file"
+          before=$(cargo run --locked -q -p spook-webgl --example probe)
+          git restore "$file"
+          after=$(cargo run --locked -q -p spook-webgl --example probe)
+          echo "before=$before after=$after"
+          rm crates/webgl/examples/probe.rs
+          test "$after" = 9/9
+      - run: cargo test -p spook-webgl --locked
+      - run: cargo fmt -p spook-webgl --check
+      - run: cargo clippy -p spook-webgl --locked --all-targets -- -D warnings
