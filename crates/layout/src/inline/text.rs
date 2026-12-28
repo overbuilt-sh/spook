@@ -587,6 +587,10 @@ fn line_break_adds(text: &str, at: usize, rules: &Rules) -> bool {
 
 /// Where lines may end, and whether they must.
 pub fn breaks(text: &str, events: &[Event], smallest: bool) -> Vec<(usize, bool)> {
+    line_breaks(text, events, smallest, true)
+}
+
+fn line_breaks(text: &str, events: &[Event], smallest: bool, direct: bool) -> Vec<(usize, bool)> {
     let ranges: Vec<(Range<usize>, Rules)> = events
         .iter()
         .filter_map(|event| match event {
@@ -621,6 +625,45 @@ pub fn breaks(text: &str, events: &[Event], smallest: bool) -> Vec<(usize, bool)
             .filter(|(at, kind)| allowed(*at, *kind))
             .map(|(at, kind)| (at, is_forced(at, kind)))
             .collect();
+    }
+
+    // In ASCII without CR, each byte is a grapheme. When CSS only adds
+    // opportunities, merge them with Unicode breaks in source order instead
+    // of copying the paragraph and mapping every character back to itself.
+    if direct
+        && !has_atomics
+        && special.iter().all(|(_, rules)| {
+            rules.letter.is_none() && matches!(rules.line_break, LineBreak::Auto | LineBreak::Anywhere)
+        })
+        && text.is_ascii()
+        && !text.contains('\r')
+    {
+        let bytes = text.as_bytes();
+        let mut extra = special
+            .iter()
+            .flat_map(|(range, rules)| {
+                range.clone().filter_map(move |at| {
+                    let next = *bytes.get(at + 1)?;
+                    let space = |c| matches!(c, b' ' | b'\t');
+                    let split = if rules.every_space {
+                        rules.every_letter || space(bytes[at])
+                    } else {
+                        rules.every_letter && !space(next)
+                    };
+                    (split && bytes[at] != b'\n' && next != b'\n').then_some(at + 1)
+                })
+            })
+            .peekable();
+        let mut found = Vec::with_capacity(text.len() / 5 + 1);
+        for (at, kind) in linebreaks(text) {
+            while let Some(end) = extra.next_if(|end| *end < at) {
+                found.push((end, false));
+            }
+            if extra.next_if_eq(&at).is_some() || allowed(at, kind) {
+                found.push((at, is_forced(at, kind)));
+            }
+        }
+        return found;
     }
 
     // The same text with other letters, and where those are in the real one.
@@ -722,4 +765,26 @@ pub fn breaks(text: &str, events: &[Event], smallest: bool) -> Vec<(usize, bool)
         same
     });
     found
+}
+
+#[test]
+fn added_ascii_breaks_match_mapped_breaks() {
+    let text = "ab-  c\t\tde\n  f\n\nhi! z ";
+    for spaces in [Spaces::Preserve, Spaces::BreakSpaces] {
+        for anywhere in [false, true] {
+            let mut style = ComputedStyle::default();
+            style.white_space = WhiteSpace { spaces, wraps: true };
+            if anywhere {
+                style.text.line_break = LineBreak::Anywhere;
+            }
+            for at in 1..text.len() {
+                let event = |range, style| Event::Text { range, style, node: None, origin: None };
+                let events = [
+                    event(0..at, style.clone().into()),
+                    event(at..text.len(), ComputedStyle::default().into()),
+                ];
+                assert_eq!(breaks(text, &events, false), line_breaks(text, &events, false, false));
+            }
+        }
+    }
 }

@@ -22,7 +22,7 @@ use spook_css::svg::SvgProperty;
 use spook_css::text::TabSize;
 use spook_css::{Clear, ComputedStyle, Display, Edges, LineHeight, TextAlign, VerticalAlign};
 use spook_dom::NodeId;
-use spook_text::{FontMetrics, ShapedText};
+use spook_text::{FontMetrics, FontRequest, ShapedText};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -305,6 +305,8 @@ impl Layout<'_> {
             }
             match event {
                 Event::Text { range, node, style, origin } => {
+                    let font = style.font();
+                    let run_style = (&style, &font);
                     let from = |at: usize| origin.map(|node| Origin { node, at: steps.source(at) });
                     let mut start = range.start;
                     // A space only depends on the element that it is in.
@@ -317,7 +319,7 @@ impl Layout<'_> {
                         let next = breaks.peek().copied().filter(|(at, _)| *at <= range.end);
                         let end = next.map_or(range.end, |(at, _)| at);
                         let forced = next.is_some_and(|(_, forced)| forced);
-                        self.runs(&mut chunk, order.as_deref(), &text, start..end, (node, &from), &style);
+                        self.runs(&mut chunk, order.as_deref(), &text, start..end, (node, &from), run_style);
                         chunk.solid = true;
                         chunk.forced |= forced;
                         let wraps = joint.filter(|_| end == range.end).unwrap_or(style.white_space.wraps);
@@ -383,7 +385,7 @@ impl Layout<'_> {
         text: &str,
         range: Range<usize>,
         source: Sourced,
-        style: &Style,
+        style: (&Style, &FontRequest),
     ) {
         let Some(order) = order else { return self.words(chunk, text, range, source, style, 0) };
         let Range { start: mut from, end } = range;
@@ -403,12 +405,11 @@ impl Layout<'_> {
         text: &str,
         range: Range<usize>,
         (node, origin): Sourced,
-        style: &Style,
+        (style, request): (&Style, &FontRequest),
         level: u8,
     ) {
         let (first, text) = (range.start, &text[range]);
-        let request = style.font();
-        let shape = |text: &str| self.shaper.shape_in(&request, text, Some(level % 2 == 1));
+        let shape = |text: &str| self.shaper.shape_in(request, text, Some(level % 2 == 1));
         let hangs = style.white_space.hangs();
         chunk.hyphen = None;
         let mut text = text.trim_end_matches('\n');
