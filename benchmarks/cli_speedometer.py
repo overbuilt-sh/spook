@@ -30,7 +30,7 @@ def measure(process, url, told):
     # Match the page size in the earlier comparison regardless of toolbar size.
     _, _, w, h = command("state")["page_rect"]
     command(f"resize {2560 - w} {1692 - h}")
-    command(f"open {url}/?startAutomatically&iterationCount={ROUNDS}")
+    command(f"open {url}/?startAutomatically&iterationCount={ROUNDS}&suites=TodoMVC-jQuery")
     deadline = time.monotonic() + 540
     with told.open() as stream:
         while time.monotonic() < deadline:
@@ -54,7 +54,7 @@ def measure(process, url, told):
 
 
 def report(values, metrics, expected):
-    if len(expected) != 20 or len(values) != ROUNDS:
+    if len(expected) != 1 or len(values) != ROUNDS:
         raise ValueError("unexpected suite or iteration count")
     for result in values:
         if set(result["tests"]) != set(expected):
@@ -97,4 +97,4 @@ if __name__ == "__main__":
             finally:
                 if browser.poll() is None:
                     browser.kill()
-        report(results, counters, suites(source))
+        report(results, counters, ["TodoMVC-jQuery"])

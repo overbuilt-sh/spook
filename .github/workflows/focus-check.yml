@@ -1,0 +1,62 @@
+name: Focus reveal comparison
+on:
+  push:
+    branches: [verify-focus-reveal-layout]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [page, compare]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          sudo apt-get update -qq
+          sudo apt-get install -y fonts-liberation fonts-dejavu-core libasound2-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - if: matrix.check == 'page'
+        run: |
+          cargo test --locked -p spook-engine --test page > "$RUNNER_TEMP/page" 2>&1 || {
+            tail -30 "$RUNNER_TEMP/page"
+            exit 1
+          }
+          tail -2 "$RUNNER_TEMP/page"
+          SPOOK_CHECK=1 cargo test --locked -p spook-engine --test page focus
+          cargo fmt --all --check
+      - if: matrix.check == 'compare'
+        run: |
+          for label in before after; do
+            if [[ $label == before ]]; then
+              git restore --source=ccc03dad9ef96d42bc1022d6f372c1920274a337 crates
+            else
+              git restore --source=HEAD crates
+            fi
+            cargo build --release --locked -p spook-browser
+            cp target/release/spook-browser "$RUNNER_TEMP/$label"
+          done
+      - if: matrix.check == 'compare'
+        uses: actions/checkout@v5
+        with:
+          repository: WebKit/Speedometer
+          ref: 1386415be8fef2f6b6bbdbe1828872471c5d802a
+          path: speedometer-source
+          persist-credentials: false
+      - if: matrix.check == 'compare'
+        run: |
+          for label in before after after before; do
+            export SPOOK_BROWSER="$RUNNER_TEMP/$label"
+            python3 benchmarks/cli_speedometer.py speedometer-source > "$RUNNER_TEMP/bench"
+            echo "$label"
+            grep -E '^(Speedometer|Page thread|\| TodoMVC-jQuery)' "$RUNNER_TEMP/bench"
+          done
