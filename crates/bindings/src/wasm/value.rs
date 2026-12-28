@@ -32,8 +32,8 @@ pub fn check_visible(vm: &mut Vm, types: &[ValType]) -> JsResult<()> {
 }
 
 /// <https://webassembly.github.io/spec/js-api/#tovaluetype>
-pub fn parse_type(cx: &mut Cx, value: Value) -> JsResult<ValType> {
-    let name = cx.text(value)?;
+pub fn parse_type(vm: &mut Vm, value: Value) -> JsResult<ValType> {
+    let name = String::from(&vm.to_js_string(value)?);
     Ok(match name.as_str() {
         "i32" => ValType::I32,
         "i64" => ValType::I64,
@@ -42,17 +42,16 @@ pub fn parse_type(cx: &mut Cx, value: Value) -> JsResult<ValType> {
         "v128" => ValType::V128,
         "externref" => ValType::EXTERN,
         "anyfunc" | "funcref" => ValType::FUNC,
-        _ => return cx.type_error(&format!("'{name}' is not a WebAssembly type")),
+        _ => return vm.throw_type(&format!("'{name}' is not a WebAssembly type")),
     })
 }
 
 /// A list of types in a descriptor.
 pub fn parse_types(cx: &mut Cx, descriptor: ObjectId, name: &str) -> JsResult<Vec<ValType>> {
-    let list = match cx.member(Some(descriptor), name)? {
-        Some(list) if list.is_object() => cx.vm.values_of(list)?,
-        _ => return cx.type_error(&format!("The descriptor has no list of '{name}'")),
-    };
-    list.into_iter().map(|ty| parse_type(cx, ty)).collect()
+    match cx.member(Some(descriptor), name)? {
+        Some(list) if list.is_object() => cx.vm.convert_sequence(list, parse_type),
+        _ => cx.type_error(&format!("The descriptor has no list of '{name}'")),
+    }
 }
 
 /// A list of types for scripts.

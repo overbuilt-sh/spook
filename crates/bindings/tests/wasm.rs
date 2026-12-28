@@ -170,6 +170,47 @@ fn modules_use_strings() {
 }
 
 #[test]
+fn builtin_names_are_converted_before_the_iterator_resumes() {
+    let mut page = page();
+    define(&mut page, "strings", STRINGS);
+    let log = page.run(
+        "function* names() {
+            let name = 'js-string';
+            yield { toString() { return name } };
+            name = 'unknown';
+        }
+        const options = { builtins: names(), importedStringConstants: 's' };
+        console.log(make(strings, {}, options).greet('world').join());",
+    );
+    assert_eq!(log.trim(), "hello world,11");
+}
+
+#[test]
+fn signature_types_are_converted_one_at_a_time() {
+    let mut page = page();
+    let log = page.run(
+        "function* types() {
+            let name = 'i32';
+            const item = { toString() { return name } };
+            yield item;
+            name = 'f64';
+            yield item;
+        }
+        console.log(new WebAssembly.Tag({ parameters: types() }).type().parameters.join());
+        const f = new WebAssembly.Function({ parameters: types(), results: types() }, (...args) => args);
+        console.log(f(3.5, 4.5).join());
+        function* bad() {
+            try {
+                yield { toString() { throw new RangeError('stop') } };
+                console.log('advanced');
+            } finally { console.log('closed') }
+        }
+        console.log(failure(() => new WebAssembly.Tag({ parameters: bad() })));",
+    );
+    assert_eq!(log.lines().collect::<Vec<_>>(), ["i32,f64", "3,4.5", "RangeError: stop"]);
+}
+
+#[test]
 fn promises_settle() {
     let mut page = page();
     define(&mut page, "values", VALUES);

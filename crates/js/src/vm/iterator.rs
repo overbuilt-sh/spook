@@ -151,11 +151,22 @@ impl Vm {
     }
 
     pub(crate) fn collect_iterable(&mut self, value: Value) -> JsResult<Vec<Value>> {
+        self.convert_sequence(value, |_, item| Ok(item))
+    }
+
+    /// Web IDL converts each item before requesting the next one. A conversion
+    /// error propagates directly, without invoking the iterator's `return`.
+    /// <https://webidl.spec.whatwg.org/#create-sequence-from-iterable>
+    pub fn convert_sequence<T>(
+        &mut self,
+        value: Value,
+        mut convert: impl FnMut(&mut Self, Value) -> JsResult<T>,
+    ) -> JsResult<Vec<T>> {
         let record = self.get_iterator(value)?;
         let mut list = Vec::new();
         while let Some(value) = self.iterator_step(record)? {
             self.tick()?;
-            list.push(value);
+            list.push(convert(self, value)?);
         }
         Ok(list)
     }

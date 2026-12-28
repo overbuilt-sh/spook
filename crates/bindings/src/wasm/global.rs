@@ -36,7 +36,7 @@ fn construct(cx: &mut Cx) -> JsResult {
     let Some(ty) = cx.member(Some(descriptor), "value")? else {
         return cx.type_error("The descriptor has no 'value'");
     };
-    let value = parse_type(cx, ty)?;
+    let value = parse_type(cx.vm, ty)?;
     if is_hidden(value) {
         return cx.type_error("Scripts cannot make globals of this type");
     }

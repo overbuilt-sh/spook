@@ -42,8 +42,7 @@ pub fn options(cx: &mut Cx, index: usize) -> JsResult<Options> {
     let builtins = match cx.member(dict, "builtins")? {
         None => Vec::new(),
         Some(list) if list.is_object() => {
-            let names = cx.vm.values_of(list)?;
-            names.into_iter().map(|name| cx.text(name)).collect::<JsResult<_>>()?
+            cx.vm.convert_sequence(list, |vm, name| Ok(String::from(&vm.to_js_string(name)?)))?
         }
         Some(_) => return cx.type_error("The builtins are not a list"),
     };
