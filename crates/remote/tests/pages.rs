@@ -78,6 +78,37 @@ fn ask(services: &Services, request: Request) -> Result<Vec<u8>, String> {
     answer.map_err(|error| error.to_string())
 }
 
+#[test]
+fn event_streams_consult_the_page_controller_on_reconnect() {
+    #[derive(Debug)]
+    struct Events;
+
+    impl spook_net::Controller for Events {
+        fn ask(&self, request: &Request, reply: spook_net::Reply) {
+            let response = Response::found(request.url.clone(), "text/event-stream", Vec::new());
+            let writer = reply.answer(response);
+            let id = request.events.as_deref().unwrap();
+            writer.push(format!("retry: 10\nid: next\ndata: seen-{id}\n\n"));
+            writer.end();
+        }
+    }
+
+    let url = server(&[]);
+    let (pages, _end) = remote(Services::default());
+    let mut request = Request::get(url.clone(), Some(url));
+    request.controller = spook_net::Control::By(Arc::new(Events));
+    let (send, messages) = channel();
+    let tell = Box::new(move |news| {
+        if let StreamNews::Message(message) = news {
+            _ = send.send(message.data);
+        }
+    });
+    let _stream = pages.network.listen(request, Box::new(|_| ()), tell);
+    for expected in ["seen-", "seen-next"] {
+        assert_eq!(messages.recv_timeout(Duration::from_secs(20)).unwrap(), expected);
+    }
+}
+
 /// Whoever took over the process asks the browser directly, and says about itself
 /// what it likes.
 #[test]
