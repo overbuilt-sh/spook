@@ -132,6 +132,7 @@ pub fn move_before(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<Nod
     super::traversal::removing(cx, node);
     super::shadow::slots_moved(cx, node);
     cx.world.document.borrow_mut().detach(node);
+    crate::html::forms::detached(&mut cx.world.document.borrow_mut(), node, old);
     if let Some(child) = before {
         super::range::inserting(&cx.world, parent, child, 1);
     }
@@ -255,6 +256,7 @@ pub fn remove(cx: &mut Cx, node: NodeId, records: bool) {
     }
     super::shadow::slots_moved(cx, node);
     cx.world.document.borrow_mut().detach(node);
+    crate::html::forms::detached(&mut cx.world.document.borrow_mut(), node, parent);
     for id in &removed {
         crate::html::custom_elements::disconnected(cx, *id);
         crate::html::disconnected(cx, *id);

@@ -256,24 +256,15 @@ pub fn moved(cx: &mut Cx, node: NodeId, old: NodeId, parent: NodeId) {
             children_changed(cx, id);
         }
     }
-    let connected = cx.world.document.borrow().is_connected(node);
+    if !cx.world.document.borrow().is_connected(node) {
+        return;
+    }
     let descendants = cx.world.document.borrow().shadow_including_descendants(node);
     for id in descendants {
-        // A parser-assigned owner can only travel with the control.
-        let mut document = cx.world.document.borrow_mut();
-        let owner = document.element(id).and_then(|element| element.extra.as_ref()?.form);
-        if owner.is_some_and(|form| !document.is_inclusive_descendant(form, node))
-            && let Some(extra) = document.element_mut(id).and_then(|element| element.extra.as_deref_mut())
-        {
-            extra.form = None;
-        }
-        drop(document);
-        if connected {
-            custom_elements::moved(cx, id);
-            sheet_instruction(cx, id);
-            if matches!(shared_name(cx, id).as_str(), "style" | "link") && cx.world.window_for(id).is_some() {
-                cx.view_of(id).sheets_changed();
-            }
+        custom_elements::moved(cx, id);
+        sheet_instruction(cx, id);
+        if matches!(shared_name(cx, id).as_str(), "style" | "link") && cx.world.window_for(id).is_some() {
+            cx.view_of(id).sheets_changed();
         }
     }
 }
