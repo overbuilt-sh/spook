@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [ubuntu-24.04, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 80
     defaults:
@@ -30,7 +30,7 @@ jobs:
             test "$(uname -m)" = arm64
           else
             sudo apt-get update >"$RUNNER_TEMP/apt.log" 2>&1
-            sudo apt-get install -y libasound2-dev fonts-liberation fonts-dejavu-core xvfb xauth >>"$RUNNER_TEMP/apt.log" 2>&1
+            sudo apt-get install -y libasound2-dev fonts-liberation fonts-dejavu-core xvfb xauth openbox dbus-x11 libxkbcommon-x11-0 libx11-xcb1 libxi6 libxrandr2 libxcursor1 libxcb-shm0 libxcb-xfixes0 >>"$RUNNER_TEMP/apt.log" 2>&1
           fi
           exec >"$RUNNER_TEMP/build.log" 2>&1
           rustup toolchain install 1.101.0 --profile minimal
@@ -47,7 +47,7 @@ jobs:
           class Fixture(http.server.BaseHTTPRequestHandler):
               def log_message(self, *args): pass
               def do_GET(self):
-                  body = b'<title>Fixture</title><script>document.body</script><img src="/ready">'
+                  body = b'<title>Fixture</title><body><script>var img = document.createElement("img"); img.src="/ready"; document.body.appendChild(img)</script>'
                   if self.path == '/ready':
                       seen.set()
                       body = b''
@@ -59,16 +59,25 @@ jobs:
           with tempfile.TemporaryDirectory() as folder, http.server.ThreadingHTTPServer(('127.0.0.1',0),Fixture) as server:
               threading.Thread(target=server.serve_forever,daemon=True).start()
               url = f'http://127.0.0.1:{server.server_port}/'
-              browser = subprocess.Popen(['target/release/spook-browser',url],
-                  env=dict(os.environ,SPOOK_PROFILE=folder),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+              cli = len(sys.argv)>1
+              log = tempfile.TemporaryFile()
+              browser = subprocess.Popen(['target/release/spook-browser','--cli' if cli else url],
+                  env=dict(os.environ,SPOOK_PROFILE=folder),stdin=subprocess.PIPE,
+                  stdout=subprocess.PIPE if cli else subprocess.DEVNULL,stderr=log,text=True)
               try:
+                  if cli:
+                      import json
+                      for line in ['open '+url, "until document.title === 'Fixture'"]:
+                          browser.stdin.write(line+'\n')
+                          browser.stdin.flush()
+                          assert json.loads(browser.stdout.readline())['ok']
                   for _ in range(90):
                       assert browser.poll() is None
                       if seen.wait(0.5): break
                   assert seen.is_set()
-                  print('Desktop fixture requested its subresource',flush=True)
+                  print('Fixture script requested its subresource',flush=True)
                   def children():
-                      rows = subprocess.check_output(['ps','-awwxo','pid=,ppid=,args='],text=True)
+                      rows = subprocess.check_output(['ps','-Aww','-o','pid=,ppid=,args='],text=True)
                       result = set()
                       for row in rows.splitlines():
                           fields = row.split()
@@ -87,15 +96,24 @@ jobs:
                           assert int(status['NoNewPrivs']) == 1 and int(status['Seccomp']) == 2
                       print('Page process: no_new_privs and seccomp filter mode observed')
               finally:
+                  if browser.poll() is not None:
+                      log.seek(0)
+                      errors = log.read().lower()
+                      print('Early exit:', browser.returncode, 'desktop dependencies mentioned:',
+                            [x for x in ['xkb','x11','wayland','display','dbus','winit','xcb'] if x.encode() in errors])
                   browser.terminate()
                   browser.wait(timeout=10)
                   server.shutdown()
           PY
           if [[ "$RUNNER_OS" == Linux ]]; then
-            xvfb-run -a python3 "$RUNNER_TEMP/smoke.py"
+            xvfb-run -a -s '-screen 0 1600x1100x24' dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & python3 "$RUNNER_TEMP/smoke.py"'
           else
             python3 "$RUNNER_TEMP/smoke.py"
           fi
+      - name: Linux software window DOM and page process
+        if: always() && runner.os == 'Linux' && steps.build.outcome == 'success'
+        timeout-minutes: 3
+        run: python3 "$RUNNER_TEMP/smoke.py" cli
       - name: Build browser tests
         if: always() && steps.build.outcome == 'success'
         id: tests
