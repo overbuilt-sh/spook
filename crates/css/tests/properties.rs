@@ -75,9 +75,8 @@ fn anchor_queries_require_a_property_that_accepts_them() {
         + &property("--raw", "*", "")
         + "#p { --b: 4px }";
     for query in ["anchor(--box left, 9px)", "anchor-size(--box width, 9px)"] {
-        let rules = format!(
-            "{css} #t {{ --raw: {query}; --a: var(--raw); --b: {query}; --n: sign({query}) }}"
-        );
+        let rules =
+            format!("{css} #t {{ --raw: {query}; --a: var(--raw); --b: {query}; --n: sign({query}) }}");
         assert_eq!(texts(&rules, "--a --b --n --raw"), format!("7px | 4px | 2 | {query}"));
     }
 }
