@@ -233,9 +233,12 @@ pub fn fire_input(cx: &mut Cx, node: NodeId) {
 pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
     let href = crate::svg::animated::address(cx, node);
     if let Some(url) = href.and_then(|href| cx.world.resolve(node, &href))
-        && super::is_shown(cx, node)
+        && let Some(window) = cx.world.window_for(node)
+        // A script can save a file with an HTML anchor it never inserted.
+        && (cx.world.document.borrow().is_connected(node)
+            || (html_name(cx, node) == "a" && mutation::attr(cx, node, "download").is_some()))
     {
-        let realm = cx.world.window_for(node).unwrap_or_else(|| cx.window()).realm;
+        let realm = window.realm;
         let target = target_of(cx, node, None);
         let rel = mutation::attr(cx, node, "rel").unwrap_or_default().to_ascii_lowercase();
         let has = |word: &str| rel.split_ascii_whitespace().any(|w| w == word);
