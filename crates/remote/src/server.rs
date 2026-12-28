@@ -159,7 +159,6 @@ struct Server {
     /// The parts of the next message.
     body: Vec<u8>,
     is_watching: bool,
-    _storage: Arc<dyn Fn() + Send + Sync>,
     loads: Shared<HashMap<Id, Load>>,
     files: Shared<HashMap<Id, Arc<Flow>>>,
     turns: Shared<Turns>,
@@ -212,14 +211,6 @@ impl Server {
         let out = Outbox(out);
         let has_archives = services.archives.is_some();
         out.say(Tell::Hello { version: VERSION, keeps_data: services.browser.keeps_data(), has_archives });
-        let changes = out.clone();
-        let storage: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            changes.say(Tell::CheckStorage);
-        });
-        // Subscribe before the initial check so a concurrent clear cannot be missed.
-        if rules.files || services.network.watch_storage(Arc::downgrade(&storage)) {
-            storage();
-        }
         std::thread::Builder::new().name("to pages".into()).spawn(move || write(sender, &inbox))?;
         let (disk, jobs) = channel();
         let (own, outbox, all) = (services.clone(), out.clone(), rules.clone());
@@ -233,7 +224,6 @@ impl Server {
             disk,
             body: Vec::new(),
             is_watching: false,
-            _storage: storage,
             loads: Arc::default(),
             files: Arc::default(),
             turns: Arc::default(),

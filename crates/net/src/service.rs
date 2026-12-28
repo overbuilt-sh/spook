@@ -48,12 +48,6 @@ pub trait Loads: Send + Sync {
     /// The storage keys that servers asked to clear, each once. Those of an
     /// answer are there before the answer.
     fn storage_to_clear(&self) -> Vec<String>;
-
-    /// If supported, notify before delivering each response that clears storage.
-    /// The callback must not block or call back into the network.
-    fn watch_storage(&self, _notify: std::sync::Weak<dyn Fn() + Send + Sync>) -> bool {
-        false
-    }
 }
 
 impl Loads for Client {
@@ -90,11 +84,6 @@ impl Loads for Client {
 
     fn storage_to_clear(&self) -> Vec<String> {
         self.cookies.storage_to_clear()
-    }
-
-    fn watch_storage(&self, notify: std::sync::Weak<dyn Fn() + Send + Sync>) -> bool {
-        self.cookies.watch_storage(notify);
-        true
     }
 }
 

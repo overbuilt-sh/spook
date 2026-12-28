@@ -68,23 +68,6 @@ fn remote_with(services: Services, rules: Rules) -> (Services, Receiver<String>)
     (connect(Channel::from_handle(other).unwrap(), |_| ()).unwrap(), end)
 }
 
-#[test]
-fn pending_and_later_clears_arrive_once_before_the_next_answer() {
-    let client = spook_net::Client::default();
-    let cookies = client.cookies.clone();
-    cookies.clear_storage("first".into());
-    let (pages, _end) = remote(Services { network: Arc::new(client), ..Services::default() });
-    assert_eq!(pages.network.storage_to_clear(), ["first"]);
-    assert!(pages.network.storage_to_clear().is_empty());
-    for key in ["second", "third"] {
-        cookies.clear_storage(key.into());
-        // The answer is ordered after the notification on the same channel.
-        let _ = pages.areas.sizes();
-        assert_eq!(pages.network.storage_to_clear(), [key]);
-        assert!(pages.network.storage_to_clear().is_empty());
-    }
-}
-
 /// What the browser gives to a process that asks without a page.
 fn ask(services: &Services, request: Request) -> Result<Vec<u8>, String> {
     let (done, answer) = channel();

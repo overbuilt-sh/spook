@@ -15,7 +15,7 @@ use crate::site::{self, Place};
 use crate::{Mode, Request, StrictHosts};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 use url::Url;
 
@@ -106,7 +106,6 @@ pub struct Cookies {
     version: AtomicU64,
     /// Storage keys whose data has to go, as [`Place::storage_key`] has them.
     cleared: Mutex<Vec<String>>,
-    clearing: Mutex<Vec<Weak<dyn Fn() + Send + Sync>>>,
     /// What hosts said that is not a cookie, but kept in the same way.
     pub strict: StrictHosts,
     /// What to send to servers that asked who the user is, by origin.
@@ -255,16 +254,6 @@ impl Cookies {
 
     pub fn clear_storage(&self, key: String) {
         self.cleared.lock().unwrap_or_else(PoisonError::into_inner).push(key);
-        let watchers = self.clearing.lock().unwrap_or_else(PoisonError::into_inner);
-        for notify in watchers.iter().filter_map(Weak::upgrade) {
-            notify();
-        }
-    }
-
-    pub(crate) fn watch_storage(&self, notify: Weak<dyn Fn() + Send + Sync>) {
-        let mut watchers = self.clearing.lock().unwrap_or_else(PoisonError::into_inner);
-        watchers.retain(|watcher| watcher.strong_count() > 0);
-        watchers.push(notify);
     }
 
     fn logins(&self) -> MutexGuard<'_, HashMap<url::Origin, String>> {
