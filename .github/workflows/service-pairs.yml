@@ -1,0 +1,26 @@
+name: Service pairs
+on:
+  push:
+    branches: [apart-v3-paired]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [5, 13, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: bash .github/service-pairs.sh
+        env:
+          WPT_RUNNER: ${{ runner.environment }}
+          SHARD: ${{ matrix.part }}/16
+          SUITE: full
+          COMMIT: ${{ github.sha }}
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
