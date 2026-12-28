@@ -15,7 +15,8 @@ import time
 
 from speedometer import Handler, suites
 
-ROUNDS = 10
+SUITE = sys.argv[2]
+ROUNDS = 20
 
 
 def measure(process, url, told):
@@ -30,7 +31,7 @@ def measure(process, url, told):
     # Match the page size in the earlier comparison regardless of toolbar size.
     _, _, w, h = command("state")["page_rect"]
     command(f"resize {2560 - w} {1692 - h}")
-    command(f"open {url}/?startAutomatically&iterationCount={ROUNDS}")
+    command(f"open {url}/?startAutomatically&iterationCount={ROUNDS}&suites={SUITE}")
     deadline = time.monotonic() + 540
     with told.open() as stream:
         while time.monotonic() < deadline:
@@ -54,7 +55,7 @@ def measure(process, url, told):
 
 
 def report(values, metrics, expected):
-    if len(expected) != 20 or len(values) != ROUNDS:
+    if len(expected) != 1 or len(values) != ROUNDS:
         raise ValueError("unexpected suite or iteration count")
     for result in values:
         if set(result["tests"]) != set(expected):
@@ -87,7 +88,7 @@ if __name__ == "__main__":
         Handler.told = Path(folder) / "events"
         Handler.told.touch()
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        with subprocess.Popen(["tools/spook"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        with subprocess.Popen([os.environ["SPOOK_BROWSER"], "--cli"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True) as browser:
             try:
                 results, counters = measure(browser, f"http://127.0.0.1:{server.server_port}", Handler.told)
@@ -97,4 +98,4 @@ if __name__ == "__main__":
             finally:
                 if browser.poll() is None:
                     browser.kill()
-        report(results, counters, suites(source))
+        report(results, counters, [SUITE])
