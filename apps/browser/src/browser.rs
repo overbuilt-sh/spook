@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 mod asking;
 mod assisted;
 mod choices;
+pub(crate) mod cli;
 mod column;
 mod finding;
 mod library;

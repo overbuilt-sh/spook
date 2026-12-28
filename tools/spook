@@ -1,0 +1,13 @@
+#!/bin/sh
+# Use the same engine as the installed preview. The session does not load its profile.
+set -eu
+browser=${SPOOK_BROWSER:-"$HOME/Applications/Spook.app/Contents/MacOS/Spook"}
+if [ ! -x "$browser" ]; then
+    echo "Set SPOOK_BROWSER to the path of the spook-browser executable." >&2
+    exit 1
+fi
+if [ -z "${SPOOK_BROWSER:-}" ] && ! /usr/bin/plutil -extract SpookCLI raw "$HOME/Applications/Spook.app/Contents/Info.plist" >/dev/null 2>&1; then
+    echo "The installed Spook preview doesn't have CLI support yet. Wait for an updated build." >&2
+    exit 1
+fi
+exec "$browser" --cli "$@"

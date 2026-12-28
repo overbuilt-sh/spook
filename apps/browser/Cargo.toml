@@ -17,6 +17,7 @@ replay = []
 arboard = { version = "3", default-features = false }
 cpal = "0.18"
 getrandom.workspace = true
+png.workspace = true
 iana-time-zone = "0.1"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 serde_json.workspace = true
@@ -26,9 +27,6 @@ spook-engine.workspace = true
 spook-pdf.workspace = true
 sys-locale = "0.3"
 winit.workspace = true
-
-[dev-dependencies]
-png.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix.workspace = true

@@ -29,6 +29,7 @@ cp "$built/spook-browser" "$app/Contents/MacOS/Spook"
 sed "s/VERSION/$version/" apps/browser/macos/Info.plist > "$app/Contents/Info.plist"
 # Which version somebody runs.
 plutil -insert SpookCommit -string "$(git rev-parse HEAD)" "$app/Contents/Info.plist"
+plutil -insert SpookCLI -integer 1 "$app/Contents/Info.plist"
 iconutil -c icns -o "$app/Contents/Resources/Spook.icns" "$icons"
 [ -n "${ARCH_TARGET:-}" ] || rm -r "$icons"
 plutil -lint -s "$app/Contents/Info.plist"
