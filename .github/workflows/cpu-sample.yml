@@ -42,11 +42,6 @@ jobs:
               continue
             fi
             grep '^CPU ' "$RUNNER_TEMP/$suite.log"
-            for mode in flat cum; do
-              opt=()
-              if [[ $mode == cum ]]; then opt=(--cum); fi
-              google-pprof --text "${opt[@]}" "$SPOOK_BROWSER" "$RUNNER_TEMP/$suite.prof" > "$RUNNER_TEMP/$suite.$mode" 2>"$RUNNER_TEMP/$suite.err"
-              head -12 "$RUNNER_TEMP/$suite.$mode" | cut -c1-170
-            done
+            python3 benchmarks/cpu_names.py "$SPOOK_BROWSER" "$RUNNER_TEMP/$suite.prof"
           done
           exit "$failed"
