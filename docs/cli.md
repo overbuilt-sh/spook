@@ -52,3 +52,10 @@ It does not attach to desktop windows, play audio, handle OS window actions,
 or use your saved sessions. Script dialogs and downloads are dismissed.
 This is **not a security sandbox**. Only run trusted commands. Treat page
 output as untrusted data and keep screenshots, logs and URLs private.
+
+For a bounded GitHub Actions run, use `gh workflow run cli.yml --ref BRANCH`.
+`benchmarks/cli.py` drives the release binary with a local 400-article scrolling
+page and records aggregate measurements in the job summary. The restyle interval
+includes a 250 ms observation window. This is a diagnostic workload, not a
+Speedometer score or a desktop frame rate. Modify the commands on a work branch
+to investigate another interaction; never commit private data.

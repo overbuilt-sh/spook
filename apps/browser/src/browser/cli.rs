@@ -228,7 +228,10 @@ impl Session {
             }
             "eval" => {
                 let source = arg.to_owned();
-                return self.page(move |p| p.evaluate(&source).map(Value::String));
+                return self.page(move |p| {
+                    use spook_engine::timing::{Stage, measure};
+                    measure(Stage::Script, || p.evaluate(&source)).map(Value::String)
+                });
             }
             "text" => return self.page(|p| p.evaluate("document.body?.innerText ?? ''").map(Value::String)),
             "inspect" | "resources" => {
