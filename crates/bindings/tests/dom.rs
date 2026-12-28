@@ -87,6 +87,63 @@ fn move_before_preserves_focus_and_dispatches_move_reactions() {
     assert_eq!(log, "move,left,joined,true");
 }
 
+#[test]
+fn move_before_retargets_focus_through_nested_shadow_roots() {
+    let mut page = page("<div></div><section></section><input>");
+    let log = page.run(
+        "const host = document.querySelector('div'), outer = host.attachShadow({mode:'open'});
+         const box = document.querySelector('section'), inner = box.attachShadow({mode:'closed'});
+         const field = document.querySelector('input');
+         field.focus();
+         const results = [outer.activeElement === null, inner.activeElement === null];
+         inner.moveBefore(field, null);
+         results.push(document.activeElement === box, inner.activeElement === field);
+         outer.moveBefore(box, null);
+         results.push(document.activeElement === host, outer.activeElement === box,
+             inner.activeElement === field);
+         document.body.moveBefore(field, null);
+         results.push(document.activeElement === field, outer.activeElement === null,
+             inner.activeElement === null);
+         console.log(results.join());",
+    );
+    assert_eq!(log, "true,true,true,true,true,true,true,true,true,true");
+}
+
+#[test]
+fn move_before_keeps_parser_associations_inside_a_subtree() {
+    let mut page = page(
+        "<table><form><tr><td><input><img name=pic></td></tr></table></form>
+         <form id=outer></form>",
+    );
+    let log = page.run(
+        "const table = document.querySelector('table'), form = table.querySelector('form');
+         const field = table.querySelector('input'), image = table.querySelector('img');
+         const destination = document.getElementById('outer');
+         destination.moveBefore(table, null);
+         const results = [field.form === form, form.pic === image, destination.pic === undefined];
+         destination.moveBefore(table.querySelector('td'), null);
+         results.push(field.form === destination, destination.pic === image, form.pic === undefined);
+         console.log(results.join());",
+    );
+    assert_eq!(log, "true,true,true,true,true,true");
+}
+
+#[test]
+fn moving_a_form_away_resets_controls_left_behind() {
+    let mut page = page("<table><form><tr><td><input type=image><img name=pic></td></tr></table></form>");
+    let log = page.run(
+        "const form = document.querySelector('form'), field = document.querySelector('input');
+         const results = [field.form === form, form.pic === document.querySelector('img')];
+         document.body.moveBefore(form, null);
+         results.push(field.form === null, form.pic === undefined);
+         form.append(field);
+         document.body.append(field);
+         results.push(field.form === null);
+         console.log(results.join());",
+    );
+    assert_eq!(log, "true,true,true,true,true");
+}
+
 /// Old pages send their forms with `document.name.submit()`.
 #[test]
 fn documents_know_elements_by_name() {
