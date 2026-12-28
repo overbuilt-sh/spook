@@ -1,0 +1,60 @@
+name: Service comparison
+on:
+  push:
+    branches: [check-apart-7d446c1a]
+permissions:
+  contents: read
+env:
+  COMMIT: 7d446c1a97e7d435ed20f43dc85862d0b5453e51
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+jobs:
+  apple:
+    if: contains(github.event.head_commit.message, '[check-apple]')
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+      - name: Build browser and headless for Apple silicon
+        run: |
+          test "$(uname -m)" = arm64
+          exec >"$RUNNER_TEMP/build.log" 2>&1
+          rustup toolchain install 1.101.0 --profile minimal
+          cargo +1.101.0 build --release --locked -p spook-browser -p spook-headless
+          for binary in target/release/spook-{browser,headless}; do
+            lipo "$binary" -verify_arch arm64
+          done
+  smoke:
+    if: contains(github.event.head_commit.message, '[check-services]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: bash .github/check-services.sh
+        env:
+          WPT_RUNNER: ${{ runner.environment }}
+          SUITE: smoke
+          SHARD: 1/1
+  full:
+    needs: smoke
+    if: contains(github.event.head_commit.message, '[check-full]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: bash .github/check-services.sh
+        env:
+          WPT_RUNNER: ${{ runner.environment }}
+          SUITE: full
+          SHARD: ${{ matrix.part }}/8
