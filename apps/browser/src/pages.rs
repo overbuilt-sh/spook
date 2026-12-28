@@ -95,6 +95,8 @@ pub enum Wheel {
 }
 
 pub enum Order {
+    /// Only the local command-line driver sends this, in its own session.
+    Inspect(TabId, Box<dyn FnOnce(&mut Page) + Send>),
     /// Has a space keep its data in a directory, or forget it without one. This
     /// comes before anything else about it. The first one is there from the start.
     Space(SpaceId, Option<PathBuf>),
@@ -802,6 +804,9 @@ impl Host {
 
     fn follow(&mut self, order: Order) {
         match order {
+            Order::Inspect(id, inspect) => {
+                self.with(id, |tab| inspect(&mut tab.page));
+            }
             Order::Space(space, directory) => self.open_space(space, directory),
             Order::CloseSpace(space) => self.close_space(space),
             Order::Open { tab, space, is_private, history } => self.open(tab, space, is_private, history),
