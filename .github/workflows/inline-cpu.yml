@@ -1,0 +1,103 @@
+name: Inline comparison
+on:
+  push:
+    branches: [inline-unicode]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [bench, wpt, layout, micro]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - run: |
+          rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy
+          rustup default 1.101.0
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-liberation fonts-dejavu-core libasound2-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - if: matrix.check == 'layout'
+        run: |
+          cargo test --locked -p spook-layout
+          cargo clippy --locked -p spook-layout --all-targets -- -D warnings
+          cargo fmt -p spook-layout --check
+      - if: matrix.check == 'micro'
+        run: |
+          cat >> crates/layout/src/inline/text.rs <<'EOF'
+          #[test]
+          fn timed_breaks() {
+              let mut style = ComputedStyle::default();
+              style.white_space = WhiteSpace { spaces: Spaces::BreakSpaces, wraps: true };
+              for line in ["Many words  on one long  line. ", "Words — café   au lait. ", "漢字　かな  한글 \u{301}\t\n"] {
+                  let text = line.repeat(40);
+                  let events = [Event::Text { range:0..text.len(), style:style.clone().into(), node:None, origin:None }];
+                  assert_eq!(breaks(&text, &events, false), line_breaks(&text, &events, false, false));
+                  for direct in [false,true,true,false] {
+                      let now = std::time::Instant::now();
+                      for _ in 0..10000 {
+                          std::hint::black_box(line_breaks(&text, &events, false, direct));
+                      }
+                      println!("TIME {line:?} {direct} {:?}", now.elapsed());
+                  }
+              }
+          }
+          EOF
+          CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --locked --release -p spook-layout --lib timed_breaks -- --nocapture
+      - if: matrix.check == 'bench' || matrix.check == 'wpt'
+        run: |
+          for label in base change; do
+            if [[ $label == base ]]; then
+              git switch --detach ccc03dad9ef96d42bc1022d6f372c1920274a337
+            else
+              git switch --detach "$GITHUB_SHA^"
+            fi
+            if [[ '${{ matrix.check }}' == bench ]]; then
+              cargo build --release --locked -p spook-browser
+              cp target/release/spook-browser "$RUNNER_TEMP/$label"
+            else
+              CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo build --release --locked -p spook-engine --example wpt
+              cp target/release/examples/wpt "$RUNNER_TEMP/$label"
+            fi
+          done
+          git switch --detach "$GITHUB_SHA"
+      - if: matrix.check == 'bench'
+        uses: actions/checkout@v5
+        with:
+          repository: WebKit/Speedometer
+          ref: 1386415be8fef2f6b6bbdbe1828872471c5d802a
+          path: speedometer-source
+          persist-credentials: false
+      - if: matrix.check == 'bench'
+        run: |
+          for label in base change change base; do
+            for suite in Editor-TipTap Editor-CodeMirror NewsSite-Next; do
+              echo "### $label $suite" >> "$GITHUB_STEP_SUMMARY"
+              SPOOK_BROWSER="$RUNNER_TEMP/$label" python3 benchmarks/cli_speedometer.py speedometer-source "$suite"
+            done
+          done
+      - if: matrix.check == 'wpt'
+        env:
+          WPT_RUNNER: ${{ runner.environment }}
+          SHARD: 1/1
+          SUITE: text
+          COMMIT: ${{ github.sha }}
+        run: |
+          source tests/wpt/prepare.sh
+          export WPT_WORK="$work"
+          bash tests/wpt/actions-fonts.sh bash -ec '
+            for label in base change; do
+              "$1/$label" "$WPT_WORK/wpt" "$WPT_WORK/$label" --minutes 16 css/css-text/ css/css-inline/ >"$1/$label.log" 2>&1
+            done
+          ' compare "$RUNNER_TEMP"
+          cd "$work"
+          wc -l */results.txt */passing.txt
+          diff -U0 base/results.txt change/results.txt | head -40
