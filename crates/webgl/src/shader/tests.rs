@@ -21,6 +21,41 @@ fn preprocessor() {
 }
 
 #[test]
+fn matrix_conversions() {
+    for src in 2..=4 {
+        let values = (1..=src * src).map(|i| format!("{i}.")).collect::<Vec<_>>().join(",");
+        for dst in 2..=4 {
+            let padding = match dst {
+                2 => ",0.,0.",
+                3 => ",0.",
+                _ => "",
+            };
+            for col in 0..dst {
+                let source = format!(
+                    "void main(){{
+                        mat{src} a=mat{src}({values});
+                        mat{dst} b=mat{dst}(a);
+                        gl_Position=vec4(b[{col}]{padding});
+                    }}"
+                );
+                let shader = Shader::compile(Stage::Vertex, &source).unwrap();
+                let mut m = machine::Machine::new(&shader);
+                m.run(&mut 1000).unwrap();
+                let mut expected = [0.; 4];
+                for (row, value) in expected.iter_mut().enumerate().take(dst) {
+                    if col < src && row < src {
+                        *value = (col * src + row + 1) as f32;
+                    } else if col == row {
+                        *value = 1.;
+                    }
+                }
+                assert_eq!(m.output(0), expected, "{source}");
+            }
+        }
+    }
+}
+
+#[test]
 fn optics() {
     let shader = Shader::compile(
         Stage::Fragment,
@@ -67,6 +102,8 @@ fn diagnostics() {
     for body in [
         "gl_FragColor=1.;",
         "float x=1;",
+        "mat3 x=mat3(mat2(1.),1.);",
+        "mat4 x=mat4(1.,mat3(1.));",
         "if(1.) discard;",
         "vec2 v;v.xx=vec2(0.);",
         "for(int i=0;i<1;--i){}",

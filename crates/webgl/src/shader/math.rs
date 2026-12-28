@@ -108,6 +108,20 @@ impl Compiler<'_> {
     fn construct(&mut self, ty: Type, args: &[Value]) -> Result<Value> {
         let mut v = Value::scalar(ty, 0);
         if let [a] = args
+            && ty.0 == Kind::Matrix
+            && a.ty.0 == Kind::Matrix
+        {
+            // Copy the common columns and rows, extending with the identity.
+            let common = ty.1.min(a.ty.1);
+            for col in 0..common {
+                let dst = col * ty.1;
+                let src = col * a.ty.1;
+                v.r[dst..dst + common].copy_from_slice(&a.r[src..src + common]);
+            }
+            for i in common..ty.1 {
+                v.r[i * (ty.1 + 1)] = 1;
+            }
+        } else if let [a] = args
             && a.ty.len() == 1
         {
             for (i, r) in v.r[..ty.len()].iter_mut().enumerate() {
