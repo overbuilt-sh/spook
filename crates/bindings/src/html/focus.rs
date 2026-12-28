@@ -11,22 +11,22 @@ use spook_dom::{Document, Interaction, Namespace, NodeData, NodeId};
 use spook_js::{JsResult, Value};
 use std::rc::Rc;
 
-/// `document.activeElement`
-pub fn active_in(cx: &Cx, document: NodeId) -> Option<NodeId> {
-    let focused = cx.world.document.borrow().interaction().focused;
-    let focused = focused.filter(|n| cx.world.document.borrow().owner(*n) == document);
-    if let Some(node) = focused {
-        return Some(events::retarget(cx, node, Some(document)));
-    }
-    cx.world.window_for(document)?;
-    // The element that shows the document with the focus.
+/// `DocumentOrShadowRoot.activeElement`
+pub fn active_in(cx: &Cx, root: NodeId) -> Option<NodeId> {
+    let document = cx.world.document.borrow().owner(root);
     let mut inside = cx.world.document.borrow().interaction().focused;
     while let Some(node) = inside {
-        inside = cx.world.window_for(node).and_then(|w| w.navigable.container);
-        if let Some(container) = inside.filter(|n| cx.world.document.borrow().owner(*n) == document) {
-            return Some(container);
+        if cx.world.document.borrow().owner(node) == document {
+            let target = events::retarget(cx, node, Some(root));
+            return (cx.world.document.borrow().root_of(target) == root).then_some(target);
         }
+        // In an ancestor document the focused area is the frame container.
+        inside = cx.world.window_for(node).and_then(|w| w.navigable.container);
     }
+    if root != document {
+        return None;
+    }
+    cx.world.window_for(document)?;
     let tree = cx.world.document.borrow();
     crate::dom::document::body(&tree, document)
         .or_else(|| crate::dom::document::root_element(&tree, document))

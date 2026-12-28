@@ -33,11 +33,49 @@ pub fn owner(document: &Document, node: NodeId) -> Option<NodeId> {
     if let Some(id) = element.attr("form").filter(|_| document.is_connected(node)) {
         return document.element_by_id(document.root_of(node), id).filter(is_form);
     }
-    let parsed = || {
-        let form = element.extra.as_ref()?.form?;
-        (document.contains(form) && document.root_of(form) == document.root_of(node)).then_some(form)
-    };
-    document.ancestors(node).find(is_form).or_else(parsed)
+    implicit_owner(document, node)
+}
+
+// The parser can associate controls and images with a non-ancestor form.
+fn implicit_owner(document: &Document, node: NodeId) -> Option<NodeId> {
+    if let Some(form) = document.element(node)?.extra.as_ref().and_then(|e| e.form)
+        && document.contains(form)
+        && document.root_of(form) == document.root_of(node)
+    {
+        return Some(form);
+    }
+    document.ancestors(node).find(|n| document.element(*n).is_some_and(|e| e.is_html("form")))
+}
+
+/// While the subtree is detached, discard parser associations crossing the
+/// cut in either direction. A form and its controls can travel together.
+pub fn detached(document: &mut Document, node: NodeId, parent: NodeId) {
+    let mut reset = Vec::new();
+    let mut has_form = false;
+    for id in std::iter::once(node).chain(document.descendants(node)) {
+        let Some(element) = document.element(id) else { continue };
+        has_form |= element.is_html("form");
+        if let Some(form) = element.extra.as_ref().and_then(|e| e.form)
+            && document.root_of(form) != node
+        {
+            reset.push(id);
+        }
+    }
+    if has_form {
+        let root = document.root_of(parent);
+        for id in std::iter::once(root).chain(document.descendants(root)) {
+            if let Some(form) = document.element(id).and_then(|e| e.extra.as_ref()?.form)
+                && document.root_of(form) == node
+            {
+                reset.push(id);
+            }
+        }
+    }
+    for id in reset {
+        if let Some(extra) = document.element_mut(id).and_then(|e| e.extra.as_deref_mut()) {
+            extra.form = None;
+        }
+    }
 }
 
 pub fn listed_with_images(document: &Document, form: NodeId) -> Vec<NodeId> {
@@ -1112,7 +1150,10 @@ impl HostClass for FormObject {
             let mut found: Vec<NodeId> = listed(&document, form).into_iter().filter(has_name).collect();
             if found.is_empty() {
                 let is_image = |n: &NodeId| document.element(*n).is_some_and(|e| e.is_html("img"));
-                found = document.descendants(form).filter(|n| is_image(n) && has_name(n)).collect();
+                found = document
+                    .descendants(document.root_of(form))
+                    .filter(|n| is_image(n) && has_name(n) && implicit_owner(&document, *n) == Some(form))
+                    .collect();
             }
             found
         };
