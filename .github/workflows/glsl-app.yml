@@ -1,0 +1,25 @@
+name: Indexed shader checks
+on:
+  push:
+    branches: [glsl-app]
+permissions:
+  contents: read
+jobs:
+  shaders:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 3
+      - run: rustup toolchain install 1.101.0 --profile minimal --component clippy,rustfmt && rustup default 1.101.0
+      - name: Baseline with identical regression tests
+        run: |
+          file=crates/webgl/src/shader/compiler.rs
+          git restore --source=13bd33c5 -- "$file"
+          cargo test --locked -p spook-webgl indexed_ >before.log 2>&1 && exit 1
+          grep 'test result: FAILED. 1 passed; 2 failed' before.log
+          git restore "$file"
+      - run: cargo test --locked -p spook-webgl indexed_
+      - run: cargo test --locked -p spook-webgl
+      - run: cargo clippy --locked -p spook-webgl --all-targets -- -D warnings
+      - run: cargo fmt -p spook-webgl --check
