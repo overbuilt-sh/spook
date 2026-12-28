@@ -151,7 +151,8 @@ pub enum Tell {
         is_file: bool,
     },
     Data(Id, #[serde(with = "wire::vec")] Vec<u8>),
-    End(Id, Result<(), Error>),
+    /// The last count of encoded bytes, which may have changed since Start.
+    End(Id, Result<(), Error>, Option<usize>),
     /// What the policies of a request did not allow, or those around it.
     Noted {
         id: Id,
