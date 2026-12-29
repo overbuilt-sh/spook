@@ -180,6 +180,7 @@ pub fn commit(cx: &mut Cx, navigable: &Rc<Navigable>, kind: &Kind, mut entry: En
                 other.document = entry.document;
             }
             (entry.id, entry.state) = (old.id, old.state);
+            entry.manual_scroll = old.manual_scroll;
             entry.own = entry.own.or(old.own);
         }
         all[place] = entry.clone();

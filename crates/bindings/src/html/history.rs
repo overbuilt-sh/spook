@@ -45,13 +45,22 @@ pub const HISTORY: Interface = interface("History").members(&[
     Get("length", |cx| in_own(cx, |cx| Ok(session::length(cx, &cx.window().navigable).into()))),
     Attr(
         "scrollRestoration",
-        |cx| in_own(cx, |cx| cx.cached("scrollRestoration", |cx| cx.new_string("auto"))),
+        |cx| {
+            in_own(cx, |cx| {
+                let entries = &cx.window().navigable.entries;
+                let manual =
+                    entries.all.borrow().get(entries.at.get()).is_some_and(|e| e.manual_scroll.get());
+                cx.new_string(if manual { "manual" } else { "auto" })
+            })
+        },
         |cx| {
             in_own(cx, |cx| {
                 let value = cx.string(0)?;
-                if matches!(value.as_str(), "auto" | "manual") {
-                    let value = cx.vm.new_string(&value);
-                    cx.set_cached("scrollRestoration", value);
+                let entries = &cx.window().navigable.entries;
+                if matches!(value.as_str(), "auto" | "manual")
+                    && let Some(entry) = entries.all.borrow().get(entries.at.get())
+                {
+                    entry.manual_scroll.set(value == "manual");
                 }
                 Ok(Value::Undefined)
             })
@@ -125,18 +134,20 @@ pub fn update(
     let entry = Entry {
         state,
         own,
+        manual_scroll: Rc::new(from.as_ref().is_some_and(|e| e.manual_scroll.get()).into()),
         origin: window.origin.clone(),
         referrer_policy: info.policies().referrer(),
         ..Entry::new(url.clone(), window.serial)
     };
     let entry = session::commit(cx, &window.navigable, kind, entry);
     let replace = *kind != Kind::New;
-    cx.view().navigate(Navigation::SameDocument { entry, replace, scrolls: is_fragment });
+    let previous_scroll = cx.view().scroll().map(|value| value as f32);
     if is_fragment {
         location::moved(cx, url);
     } else {
         *info.url.borrow_mut() = url;
     }
+    cx.view().navigate(Navigation::SameDocument { entry, replace, previous_scroll, scrolls: is_fragment });
     navigation::entry_changed(cx, &window, &before, from.as_ref(), kind);
 }
 

@@ -584,7 +584,7 @@ impl Page {
             }
             measure(Stage::Script, || traversed(vm, world, past));
         }
-        if !is_same {
+        if !is_same && !place.manual_scroll.get() {
             self.shown.view.set_scroll(scroll);
         }
         self.signal.wake();
@@ -799,7 +799,9 @@ impl Page {
                 }
                 Wanted::Note { own } => self.note(Some(own)),
                 Wanted::RestoreScroll => {
-                    if let Some(entry) = self.history.get(self.current) {
+                    if let Some(entry) =
+                        self.history.get(self.current).filter(|e| !e.place.manual_scroll.get())
+                    {
                         self.shown.view.set_scroll(entry.scroll);
                     }
                 }
@@ -834,9 +836,11 @@ impl Page {
                         self.traverse(target);
                     }
                 }
-                Wanted::SameDocument { entry: place, replace, scrolls } => {
+                Wanted::SameDocument { entry: place, replace, previous_scroll, scrolls } => {
                     let fragment = scrolls.then(|| place.url.fragment().unwrap_or("").to_owned());
-                    self.save_scroll();
+                    if let Some(entry) = self.history.get_mut(self.current) {
+                        entry.scroll = previous_scroll;
+                    }
                     if replace && !self.history.is_empty() {
                         self.change_place(&place);
                     } else {
@@ -960,7 +964,7 @@ impl Page {
             Entry { place, step, scroll: [0.0; 2], remains: Rc::default() }
         };
         let step = self.history.get(self.current).map_or(0, |entry| entry.step);
-        let mut scroll = None;
+        let mut restored = None;
         let mut remains: Rc<RefCell<Remains>> = Rc::default();
         let kind = match navigation.kind {
             NavigationKind::Traverse(index) if index < self.history.len() => {
@@ -971,7 +975,7 @@ impl Page {
                 }
                 self.kept.retain(|document| document != old);
                 let is_again = std::mem::replace(&mut self.current, index) == index;
-                scroll = Some(self.history[index].scroll);
+                restored = Some(self.history[index].scroll);
                 // What the user left there is for the new one now.
                 remains = self.history[index].remains.clone();
                 if is_again { Kind::Reload } else { Kind::Traverse(self.history[index].place.id.clone()) }
@@ -999,8 +1003,10 @@ impl Page {
         self.show(loaded, id, coming);
         self.shown.remains = remains;
         self.forget_unused();
-        if let Some(scroll) = scroll {
-            self.shown.goal = Some(Goal::Position(scroll));
+        if let Some(scroll) = restored {
+            // A manual traversal must also suppress the new load's fragment goal.
+            let manual = self.history[self.current].place.manual_scroll.get();
+            self.shown.goal = (!manual).then_some(Goal::Position(scroll));
         }
         self.update_history();
     }

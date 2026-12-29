@@ -700,8 +700,12 @@ pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>, was_leaving: bool) {
     let Some(container) = navigable.container else { return };
     if let Some(window) = navigable.window() {
         let url = cx.world.info(window.document.get()).url.borrow().clone();
-        if url.fragment().is_some() {
-            window.view.scroll_to_fragment(url.fragment().unwrap_or(""));
+        if let Some(fragment) = url.fragment() {
+            let manual = window.navigation.was_traversal()
+                && navigable.entries.current().is_some_and(|entry| entry.manual_scroll.get());
+            if !manual {
+                window.view.scroll_to_fragment(fragment);
+            }
         }
     }
     if let Some(around) = cx.world.window_for(container)
