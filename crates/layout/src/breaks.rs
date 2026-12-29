@@ -27,6 +27,8 @@ pub const SLACK: f32 = 0.02;
 pub struct Breaking {
     /// The lines in the box, or the rows of its columns, if it has any.
     pub lines: Vec<LineSpan>,
+    /// Baselines from the top border when the box stays in one piece.
+    pub baselines: [Option<f32>; 2],
     /// Whether those are rows, any of which can stand alone.
     pub has_rows: bool,
     /// Whether the children come one after the other.
@@ -159,6 +161,8 @@ pub struct LineSpan {
     pub children: Range<usize>,
     pub top: f32,
     pub bottom: f32,
+    /// From the line's top, so it follows the line through column breaks.
+    pub ascent: Option<f32>,
 }
 
 /// How tall the columns are that a strip is cut into, row by row. The last row
@@ -473,7 +477,7 @@ fn tail(fragment: &Fragment, end: f32, follower: f32) -> f32 {
 }
 
 /// Whether a child is in the flow.
-fn goes_on(child: &Fragment) -> bool {
+pub(super) fn goes_on(child: &Fragment) -> bool {
     !is_aside(child) && child.style.float == Float::None
 }
 

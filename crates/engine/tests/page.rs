@@ -2319,6 +2319,70 @@ fn what_scrolling_leads_to_does_not_wait() {
 }
 
 #[test]
+fn tab_moves_through_nested_frames_in_both_directions() {
+    let mut page = Page::new(700.0, 600.0);
+    let html = r#"
+        <input id=first>
+        <iframe hidden srcdoc="<input id=hidden>"></iframe>
+        <iframe inert srcdoc="<input id=inert>"></iframe>
+        <iframe tabindex="-1" srcdoc="<input id=skipped>"></iframe>
+        <iframe id=outer srcdoc="
+            <button id=last>OK</button>
+            <input id=high tabindex=1>
+            <iframe id=nested tabindex=2 srcdoc='<input id=deep>'></iframe>
+        "></iframe>
+        <iframe id=empty srcdoc="<p>Text only</p>"></iframe>
+        <input id=after>
+    "#;
+    page.load_html(html, Some(Url::parse("https://example.org/").unwrap()));
+    page.wait();
+    let press = |page: &mut Page, shift| {
+        let modifiers = Modifiers { shift, ..Modifiers::default() };
+        let key = Key { key: "Tab".into(), modifiers, ..Key::default() };
+        page.key_pressed(&key);
+        page.key_released(&key);
+        page.evaluate(
+            "(() => { let el = document.activeElement, path = [];
+             while (el?.id) { path.push(el.id); el = el.contentDocument?.activeElement }
+             return path.join('/') })()",
+        )
+        .unwrap()
+    };
+    let order = ["first", "outer/high", "outer/nested/deep", "outer/last", "empty", "after"];
+    for expected in order {
+        assert_eq!(press(&mut page, false), expected);
+    }
+    for expected in order.iter().rev().skip(1) {
+        assert_eq!(press(&mut page, true), *expected);
+    }
+}
+
+#[test]
+fn focus_events_belong_to_their_own_document() {
+    let mut page = Page::new(500.0, 400.0);
+    let html = r#"<input id=main><iframe id=frame srcdoc="<input id=a><input id=b>"></iframe>"#;
+    page.load_html(html, Some(Url::parse("https://example.org/").unwrap()));
+    page.wait();
+    let script = "
+        const child = frame.contentWindow, log = [];
+        for (const w of [window, child]) {
+            for (const kind of ['focus', 'blur']) w.document.addEventListener(kind, e => {
+                if (e.view !== w || !(e instanceof w.FocusEvent)) log.push('wrong window');
+                log.push([e.type, e.target.id, e.relatedTarget?.id || '-'].join(':'));
+            }, true);
+        }
+        main.focus();
+        child.document.getElementById('a').focus();
+        child.document.getElementById('b').focus();
+        main.focus();
+        log.join(',')";
+    assert_eq!(
+        page.evaluate(script).unwrap(),
+        "focus:main:-,blur:main:-,focus:a:-,blur:a:b,focus:b:a,blur:b:-,focus:main:-"
+    );
+}
+
+#[test]
 fn links_that_skip_something_do_so_for_the_keyboard() {
     let mut page = Page::new(400.0, 300.0);
     let html = "<a id=skip href=#main>Skip</a><a id=menu href=x>Menu</a><div id=main><p>Text</p>

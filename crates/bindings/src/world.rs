@@ -130,6 +130,7 @@ pub struct World {
 
     // The event loop.
     pub tasks: RefCell<VecDeque<Task>>,
+    pub scheduler: crate::html::scheduler::Tasks,
     pub timers: RefCell<Timers>,
     pub next_timer: Cell<u32>,
     pub timer_nesting: Cell<u32>,
@@ -300,6 +301,7 @@ impl World {
             navigables: RefCell::default(),
             tabs: RefCell::default(),
             tasks: RefCell::default(),
+            scheduler: crate::html::scheduler::Tasks::default(),
             timers: RefCell::default(),
             idle: Idle::default(),
             requests: Requests::default(),
@@ -394,6 +396,7 @@ impl World {
         self.navigables.take();
         self.tabs.take();
         self.tasks.take();
+        self.scheduler.clear();
         self.timers.take();
         self.idle.clear();
         self.requests.close(None);
@@ -518,6 +521,7 @@ impl World {
             of.as_ref().is_some_and(|of| of.upgrade().is_none_or(|of| Rc::ptr_eq(&of, window)))
         };
         self.tasks.borrow_mut().retain(|task| !is_own(&task.window));
+        self.scheduler.close(window.realm);
         self.pending.borrow_mut().retain(|id, pending| {
             let is_gone = is_own(&pending.window);
             if is_gone {
@@ -708,6 +712,7 @@ impl World {
             self.trace_tree(*node, tracer);
         }
         self.tasks.borrow().iter().flat_map(|t| &t.values).for_each(|v| tracer.value(*v));
+        self.scheduler.trace(tracer);
         for timer in self.timers.borrow().values() {
             tracer.value(timer.callback);
             timer.arguments.iter().for_each(|v| tracer.value(*v));
@@ -811,6 +816,9 @@ impl World {
         self.reactions.forget(&document);
         self.overlays.sweep(&document);
         self.linked.sweep(&document);
+        for window in self.windows.borrow().iter().flatten() {
+            window.loads.sweep(&document);
+        }
     }
 
     // Running scripts.
@@ -1054,12 +1062,11 @@ impl World {
                 self.task(vm, |cx| cx.vm.settle_waiters());
             }
             crate::html::policy::collect(self);
-            // What came first runs first.
+            // Within a priority, what came first runs first.
             let next = self.tasks.borrow().front().map(|task| task.since);
-            let ran_timer = crate::html::timers::run_due(self, vm, next);
-            let task = if ran_timer { None } else { self.tasks.borrow_mut().pop_front() };
-            let is_idle =
-                !ran_timer && task.is_none() && self.tasks.borrow().is_empty() && self.post.is_empty();
+            let ran = self.scheduler.run(self, vm, next) || crate::html::timers::run_due(self, vm, next);
+            let task = if ran { None } else { self.tasks.borrow_mut().pop_front() };
+            let is_idle = !ran && task.is_none() && self.tasks.borrow().is_empty() && self.post.is_empty();
             if let Some(Task { run, values, window, .. }) = task {
                 self.run_for(vm, window.as_ref(), &values, |cx| run(cx, &values));
             }
@@ -1075,7 +1082,7 @@ impl World {
                     next.map(|due| Duration::from_secs_f64((due - self.precise_now()).max(0.0) / 1000.0));
                 let timeout = vm.next_timeout().map(|end| end.saturating_duration_since(Instant::now()));
                 let idle = self.idle.next(self).map(|wait| Duration::from_secs_f64(wait / 1000.0));
-                return timer.into_iter().chain(timeout).chain(idle).min();
+                return timer.into_iter().chain(timeout).chain(idle).chain(self.scheduler.next(self)).min();
             }
             if is_enough() {
                 return Some(Duration::ZERO);
@@ -1273,6 +1280,7 @@ impl World {
             rest = rest.min(services.rest());
         }
         let is_busy = !self.tasks.borrow().is_empty()
+            || self.scheduler.next(self) == Some(Duration::ZERO)
             || !self.pending.borrow().is_empty()
             || self.streams.is_busy()
             || !self.post.is_empty()

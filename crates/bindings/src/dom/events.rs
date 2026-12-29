@@ -239,7 +239,7 @@ fn default_field(cx: &mut Cx, field: Field) -> Value {
         Field::Long(n) => f64::from(n).into(),
         Field::Double(n) => n.into(),
         Field::Str(text) => cx.vm.new_string(text),
-        Field::OneOf(words) => cx.vm.new_string(words[0]),
+        Field::OneOf(words) | Field::RequiredOneOf(words) => cx.vm.new_string(words[0]),
         Field::Time | Field::Any | Field::Promise | Field::Object | Field::Required => Value::Null,
     }
 }
@@ -302,7 +302,9 @@ pub fn construct(cx: &mut Cx) -> JsResult {
     let mut values = Vec::with_capacity(fields.len());
     for (name, field) in fields.iter().copied() {
         let value = match (cx.member(options, name)?, field) {
-            (None, Field::Required) => return cx.type_error(&format!("The option {name} is missing")),
+            (None, Field::Required | Field::RequiredOneOf(_)) => {
+                return cx.type_error(&format!("The option {name} is missing"));
+            }
             (None, field) => default_field(cx, field),
             (Some(value), Field::Bool) => cx.vm.to_boolean(value).into(),
             (Some(value), Field::Long(_)) => f64::from(cx.vm.to_int32(value)?).into(),
@@ -311,11 +313,12 @@ pub fn construct(cx: &mut Cx) -> JsResult {
                 let text = cx.vm.to_js_string(value)?;
                 cx.vm.new_js_string(text)
             }
-            (Some(value), Field::OneOf(words)) => {
-                if !words.contains(&cx.text(value)?.as_str()) {
+            (Some(value), Field::OneOf(words) | Field::RequiredOneOf(words)) => {
+                let word = cx.text(value)?;
+                if !words.contains(&word.as_str()) {
                     return cx.type_error(&format!("There is no such {name}"));
                 }
-                value
+                cx.vm.new_string(&word)
             }
             (Some(value), Field::Any | Field::Promise) => value,
             (Some(value), Field::Time) if value.is_nullish() => Value::Null,
@@ -342,6 +345,33 @@ pub const fn event(name: &'static str, members: &'static [Member]) -> Interface 
 }
 
 // Listeners.
+
+/// Owned by the signal's abort algorithm.
+struct RemoveOnAbort(Rc<Listener>);
+
+impl RemoveOnAbort {
+    fn run(self, cx: &Cx, target: Value) {
+        self.0.removed.set(true);
+        if let Some(platform) = cx.world.platform(cx.vm, target) {
+            platform.listeners.borrow_mut().retain(|l| !Rc::ptr_eq(l, &self.0));
+        }
+    }
+}
+
+impl Drop for RemoveOnAbort {
+    fn drop(&mut self) {
+        // The listener does not keep the signal alive. When GC drops the signal's
+        // algorithm, invalidate its handle without removing the listener.
+        self.0.signal.set(None);
+    }
+}
+
+fn remove_listener(cx: &Cx, listener: &Listener) {
+    listener.removed.set(true);
+    if let Some((signal, id)) = listener.signal.take() {
+        super::abort::forget(cx, signal.into(), id);
+    }
+}
 
 /// <https://dom.spec.whatwg.org/#concept-flatten-options>
 fn capture_option(cx: &mut Cx) -> JsResult<(bool, Option<ObjectId>)> {
@@ -389,7 +419,7 @@ fn add_event_listener(cx: &mut Cx) -> JsResult {
         removed: Cell::new(false),
         handler: false,
         source: RefCell::default(),
-        signal,
+        signal: Cell::new(None),
         current: Cell::new(Value::Undefined),
     });
     let mut listeners = platform.listeners.borrow_mut();
@@ -403,13 +433,10 @@ fn add_event_listener(cx: &mut Cx) -> JsResult {
     cx.world.note_listener(&listener, platform.node);
     drop(listeners);
     if let Some(signal) = signal {
-        let target = cx.this;
-        super::abort::on_abort(cx, signal.into(), vec![target], move |cx, values| {
-            listener.removed.set(true);
-            if let Some(platform) = cx.world.platform(cx.vm, values[0]) {
-                platform.listeners.borrow_mut().retain(|l| !Rc::ptr_eq(l, &listener));
-            }
-        });
+        let remove = RemoveOnAbort(listener.clone());
+        let run = move |cx: &mut Cx, values: &[Value]| remove.run(cx, values[0]);
+        let id = super::abort::on_abort(cx, signal.into(), vec![cx.this], run);
+        listener.signal.set(id.map(|id| (signal, id)));
     }
     Ok(Value::Undefined)
 }
@@ -421,7 +448,7 @@ fn remove_event_listener(cx: &mut Cx) -> JsResult {
         platform.listeners.borrow_mut().retain(|l| {
             let same = !l.handler && *l.kind == *kind && l.callback == callback && l.capture == capture;
             if same {
-                l.removed.set(true);
+                remove_listener(cx, l);
             }
             !same
         });
@@ -702,7 +729,7 @@ fn inner_invoke(
         if listener.once
             && let Some(platform) = cx.world.platform(cx.vm, current)
         {
-            listener.removed.set(true);
+            remove_listener(cx, listener);
             platform.listeners.borrow_mut().retain(|l| !Rc::ptr_eq(l, listener));
         }
         // `window.event`, unless a listener inside of a shadow tree asks.

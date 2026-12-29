@@ -8,7 +8,7 @@ mod order;
 mod text;
 pub mod transform;
 
-use crate::align::static_part;
+use crate::align::{clamp_baseline, static_part};
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, inset};
 use crate::boxes::{BoxNode, InlineItem};
 use crate::breaks::LineSpan;
@@ -221,22 +221,21 @@ fn as_atomic(
         laid.fragment.rect.y = outer - laid.fragment.rect.y - laid.fragment.rect.height;
     }
     // <https://drafts.csswg.org/css2/visudet.html#propdef-vertical-align>
-    let scrolls = node.style.overflow_y.scrolls() && node.style.display == Display::InlineBlock;
+    let scrolls = node.style.overflow_y.scrolls();
     let baseline = match (node.style.vertical_align.source, node.style.display) {
         (BaselineSource::First, _)
         | (
             BaselineSource::Auto,
-            Display::InlineTable
+            Display::InlineFlex
+            | Display::InlineTable
             | Display::InlineGrid
             | Display::InlineGridLanes
             | Display::InlineGridLanesPair,
         ) => laid.first_baseline,
         (BaselineSource::Last, _) => laid.last_baseline,
-        _ => laid.last_baseline.filter(|_| !scrolls),
+        _ => laid.last_baseline.filter(|_| !scrolls || node.style.display != Display::InlineBlock),
     };
-    // What is scrolled out of sight is not lined up with.
-    let limit = if scrolls { laid.fragment.rect.height } else { f32::INFINITY };
-    let baseline = baseline.map(|baseline| baseline.min(limit));
+    let baseline = baseline.map(|b| clamp_baseline(b, laid.fragment.rect.height, scrolls));
     Atomic {
         width: margin.left + laid.fragment.rect.width + margin.right,
         height: outer,
@@ -1442,7 +1441,8 @@ impl Lines<'_> {
         self.contents.fragments.append(&mut fragments);
         if self.layout.cutting.get() {
             let children = from..self.contents.fragments.len();
-            self.contents.lines.push(LineSpan { children, top, bottom });
+            let ascent = solid.then_some(own_baseline - top);
+            self.contents.lines.push(LineSpan { children, top, bottom, ascent });
         }
         self.contents.height = bottom;
         if solid {

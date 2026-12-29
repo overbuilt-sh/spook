@@ -2,19 +2,30 @@
 
 use super::trusted_types::{self, Kind};
 use crate::webidl::Cx;
+use crate::window::Window;
 use crate::world::World;
 use spook_js::{FastMap, JsResult, Value, Vm};
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 pub struct Timer {
     pub callback: Value,
     pub arguments: Vec<Value>,
-    interval: Option<f64>,
+    /// Delay in milliseconds and the window that asked for the interval.
+    interval: Option<(f64, Weak<Window>)>,
     nesting: u32,
     realm: u32,
     /// Whether scripts did not start it, and cannot stop it either.
     internal: bool,
+}
+
+impl Timer {
+    fn can_run(&self, world: &World) -> bool {
+        let Some((_, owner)) = &self.interval else { return !world.window_of(self.realm).is_stopped() };
+        // The replacement for a frame's initial document can keep its realm.
+        let Some(window) = world.window_in(self.realm) else { return false };
+        !window.is_closed.get() && !window.is_stopped() && owner.ptr_eq(&Rc::downgrade(&window))
+    }
 }
 
 /// All that were started and did not run yet.
@@ -99,7 +110,8 @@ fn add(cx: &mut Cx, callback: Value, arguments: Vec<Value>, delay: f64, repeat: 
     let delay = delay.max(0.0);
     let nesting = cx.world.timer_nesting.get() + 1;
     let realm = cx.vm.current_realm();
-    let timer = Timer { callback, arguments, interval: repeat.then_some(delay), nesting, realm, internal };
+    let interval = repeat.then(|| (delay, Rc::downgrade(&cx.window())));
+    let timer = Timer { callback, arguments, interval, nesting, realm, internal };
     schedule(&cx.world, id, timer, delay);
     id
 }
@@ -132,7 +144,7 @@ pub fn run_due(world: &Rc<World>, vm: &mut Vm, before: Option<f64>) -> bool {
     let first = world.timers.borrow().next().filter(|(due, _)| *due as f64 <= now);
     let Some((_, id)) = first else { return false };
     let Some(timer) = world.timers.borrow_mut().remove(id) else { return false };
-    if world.window_of(timer.realm).is_stopped() {
+    if !timer.can_run(world) {
         return true;
     }
     vm.in_realm(timer.realm, |vm| {
@@ -150,7 +162,11 @@ pub fn run_due(world: &Rc<World>, vm: &mut Vm, before: Option<f64>) -> bool {
                 cx.call_back(timer.callback, window, &timer.arguments);
             }
             world.timer_nesting.set(0);
-            if let Some(interval) = timer.interval.filter(|_| world.running_timer.get() == id) {
+            // Closing a frame clears its queued timers, but this one was running.
+            if let Some((interval, _)) = timer.interval
+                && world.running_timer.get() == id
+                && timer.can_run(world)
+            {
                 let nesting = timer.nesting + 1;
                 schedule(world, id, Timer { nesting, ..timer }, interval);
             }

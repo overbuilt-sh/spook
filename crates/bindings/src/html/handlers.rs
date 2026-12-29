@@ -159,7 +159,7 @@ fn new_listener(kind: &str, callback: Value, source: Option<&str>) -> Rc<Listene
         removed: Cell::new(false),
         handler: true,
         source: RefCell::new(source.map(Into::into)),
-        signal: None,
+        signal: Cell::new(None),
         current: Cell::new(callback),
     })
 }

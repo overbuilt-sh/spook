@@ -8,6 +8,8 @@ use crate::embedder::Rect;
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, Platform, State, interface};
 use crate::world::World;
+use spook_css::scroll::ObserverMargin;
+use spook_css::{Display, Overflow, Position};
 use spook_dom::NodeId;
 use spook_js::{JsResult, ObjectId, Tracer, Value, Vm};
 use std::any::Any;
@@ -379,8 +381,8 @@ struct IntersectionTarget {
 struct Intersection {
     callback: Value,
     root: Value,
-    /// Top, right, bottom and left; true for percentages.
-    margin: [(f64, bool); 4],
+    root_margin: ObserverMargin,
+    scroll_margin: ObserverMargin,
     thresholds: Vec<f64>,
     targets: RefCell<Vec<IntersectionTarget>>,
     entries: RefCell<Vec<Value>>,
@@ -409,26 +411,12 @@ impl State for IntersectionEntry {
     }
 }
 
-/// <https://w3c.github.io/IntersectionObserver/#parse-a-margin>
-fn parse_margin(text: &str) -> Option<[(f64, bool); 4]> {
-    let mut values = Vec::new();
-    for part in text.split_ascii_whitespace() {
-        let (number, is_percent) = match (part.strip_suffix("px"), part.strip_suffix('%')) {
-            (Some(number), _) => (number, false),
-            (_, Some(number)) => (number, true),
-            _ if part == "0" => (part, false),
-            _ => return None,
-        };
-        values.push((number.parse::<f64>().ok().filter(|n| n.is_finite())?, is_percent));
+fn margin(cx: &mut Cx, options: Option<ObjectId>, name: &str) -> JsResult<ObserverMargin> {
+    let text = cx.member_string(options, name)?.unwrap_or_default();
+    match ObserverMargin::parse(&text) {
+        Some(margin) => Ok(margin),
+        None => cx.throw("SyntaxError", &format!("{name} requires absolute lengths or percentages")),
     }
-    Some(match values[..] {
-        [] => [(0.0, false); 4],
-        [all] => [all; 4],
-        [y, x] => [y, x, y, x],
-        [top, x, bottom] => [top, x, bottom, x],
-        [top, right, bottom, left] => [top, right, bottom, left],
-        _ => return None,
-    })
 }
 
 pub const INTERSECTION_OBSERVER: Interface = interface("IntersectionObserver")
@@ -438,10 +426,8 @@ pub const INTERSECTION_OBSERVER: Interface = interface("IntersectionObserver")
         if root != Value::Null && !cx.is(root, "Element") && !cx.is(root, "Document") {
             return cx.type_error("The root is not an Element or Document");
         }
-        let margin = cx.member_string(options, "rootMargin")?.unwrap_or_default();
-        let Some(margin) = parse_margin(&margin) else {
-            return cx.throw("SyntaxError", "The margin is not made of pixels or percentages");
-        };
+        let root_margin = margin(cx, options, "rootMargin")?;
+        let scroll_margin = margin(cx, options, "scrollMargin")?;
         let mut thresholds = Vec::new();
         match cx.member(options, "threshold")? {
             Some(list @ Value::Object(_)) => {
@@ -461,18 +447,28 @@ pub const INTERSECTION_OBSERVER: Interface = interface("IntersectionObserver")
         }
         thresholds.sort_by(f64::total_cmp);
         let (targets, entries) = (RefCell::default(), RefCell::default());
-        let observer = cx.construct(Intersection { callback, root, margin, thresholds, targets, entries })?;
+        let observer = cx.construct(Intersection {
+            callback,
+            root,
+            root_margin,
+            scroll_margin,
+            thresholds,
+            targets,
+            entries,
+        })?;
         Watchers::add(&cx.world.watchers.observers, cx.vm, &cx.world, observer);
         Ok(observer)
     })
     .members(&[
         Get("root", |cx| Ok(cx.state::<Intersection>()?.root)),
         Get("rootMargin", |cx| {
-            let margin = cx.state::<Intersection>()?.margin;
-            let text = margin.map(|(n, is_percent)| format!("{n}{}", if is_percent { "%" } else { "px" }));
-            cx.new_string(&text.join(" "))
+            let state = cx.state::<Intersection>()?;
+            cx.new_string(&state.root_margin.text())
         }),
-        Get("scrollMargin", |cx| cx.new_string("0px 0px 0px 0px")),
+        Get("scrollMargin", |cx| {
+            let state = cx.state::<Intersection>()?;
+            cx.new_string(&state.scroll_margin.text())
+        }),
         Get("thresholds", |cx| {
             cx.cached("thresholds", |cx| {
                 let list = cx.state::<Intersection>()?.thresholds.iter().map(|t| (*t).into()).collect();
@@ -531,18 +527,22 @@ fn padding_box(cx: &Cx, node: NodeId) -> Rect {
     }
 }
 
+fn expanded(rect: Rect, [top, right, bottom, left]: [f64; 4]) -> Rect {
+    Rect {
+        x: rect.x - left,
+        y: rect.y - top,
+        width: (rect.width + left + right).max(0.0),
+        height: (rect.height + top + bottom).max(0.0),
+    }
+}
+
 /// Whether a box is less than `margin` away from where the user would see it.
 pub fn is_near(cx: &Cx, node: NodeId, margin: f64) -> bool {
     let boxes = if crate::html::is_shown(cx, node) { cx.view_of(node).boxes(node) } else { Vec::new() };
     if boxes.is_empty() {
         return false;
     }
-    let wider = |rect: Rect| Rect {
-        x: rect.x - margin,
-        y: rect.y - margin,
-        width: rect.width + 2.0 * margin,
-        height: rect.height + 2.0 * margin,
-    };
+    let wider = |rect| expanded(rect, [margin; 4]);
     let [width, height] = cx.view_of(node).viewport();
     let view = wider(Rect { x: 0.0, y: 0.0, width, height });
     // What is around it can only hide more, and takes longer to look at.
@@ -573,6 +573,80 @@ pub fn is_near(cx: &Cx, node: NodeId, margin: f64) -> bool {
     container.is_none_or(|container| is_near(cx, container, margin))
 }
 
+impl Intersection {
+    fn root_bounds(&self, bounds: Rect, zoom: f64, scrolls: bool) -> Rect {
+        let mut offsets = self.root_margin.resolve([bounds.width, bounds.height], zoom);
+        if scrolls {
+            // Both margins refer to the undilated box. Scrollport percentages
+            // use its width, including for the top and bottom.
+            let extra = self.scroll_margin.resolve([bounds.width; 2], zoom);
+            for (side, more) in offsets.iter_mut().zip(extra) {
+                *side += more;
+            }
+        }
+        expanded(bounds, offsets)
+    }
+
+    fn element_bounds(&self, cx: &Cx, root: NodeId) -> Rect {
+        let view = cx.view_of(root);
+        let style = view.layout_style(root);
+        let clips = style.as_ref().is_some_and(|s| s.clips_overflow());
+        let scrolls = style.is_some_and(|s| s.overflow_x.scrolls() || s.overflow_y.scrolls());
+        let bounds = if clips { padding_box(cx, root) } else { union(&view.boxes(root)) };
+        self.root_bounds(bounds, view.zoom(root), scrolls)
+    }
+}
+
+/// Clip along the containing block chain. A positioned descendant can bypass
+/// a scroller altogether, including the observer's explicit root.
+fn clip_to_ancestors(
+    cx: &Cx,
+    node: NodeId,
+    root: Option<NodeId>,
+    mut rect: Rect,
+    margin: Option<&ObserverMargin>,
+) -> Option<Rect> {
+    let view = cx.view_of(node);
+    let mut position = view.layout_style(node).map_or(Position::Static, |s| s.position);
+    let ancestors: Vec<NodeId> = {
+        let document = cx.world.document.borrow();
+        document.flat_ancestors(node).skip(1).filter(|n| document.element(*n).is_some()).collect()
+    };
+    for around in ancestors {
+        let Some(style) = view.layout_style(around) else { continue };
+        if style.display == Display::Contents
+            || position == Position::Absolute && !style.contains_absolute()
+            || position == Position::Fixed && !style.contains_fixed()
+        {
+            continue;
+        }
+        if Some(around) == root {
+            return Some(rect);
+        }
+        position = style.position;
+        if !style.clips_overflow()
+            || crate::window::scrolls_page(cx, around)
+            || crate::html::html_name(cx, around) == "body"
+        {
+            continue;
+        }
+        let mut clip = padding_box(cx, around);
+        if let Some(margin) = margin
+            && (style.overflow_x.scrolls() || style.overflow_y.scrolls())
+        {
+            clip = expanded(clip, margin.resolve([clip.width; 2], style.whole_zoom().into()));
+        }
+        if style.overflow_x == Overflow::Visible {
+            (clip.x, clip.width) = (rect.x, rect.width);
+        }
+        if style.overflow_y == Overflow::Visible {
+            (clip.y, clip.height) = (rect.y, rect.height);
+        }
+        rect = shared(rect, clip)?;
+    }
+    root.is_none().then_some(rect)
+}
+
 /// <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>
 fn intersect(cx: &mut Cx, observer: Value) {
     let Some(state) = cx.state_of::<Intersection>(observer) else { return };
@@ -590,47 +664,24 @@ fn intersect(cx: &mut Cx, observer: Value) {
         return;
     }
     let root = cx.node_of(state.root).filter(|_| cx.is(state.root, "Element"));
-    let mut bounds = match root {
-        Some(root) => padding_box(cx, root),
-        None => {
-            // What is in a frame shows in that.
-            let [width, height] = cx.view_of(nodes[0]).viewport();
-            Rect { x: 0.0, y: 0.0, width, height }
-        }
-    };
-    let margin = |side: usize, of: f64| {
-        let (n, is_percent) = state.margin[side];
-        let zoom = || root.map_or(1.0, |root| cx.view_of(root).zoom(root));
-        if is_percent { n / 100.0 * of } else { n * zoom() }
-    };
-    let [top, bottom] = [0, 2].map(|side| margin(side, bounds.height));
-    let [right, left] = [1, 3].map(|side| margin(side, bounds.width));
-    bounds.x -= left;
-    bounds.y -= top;
-    bounds.width = (bounds.width + left + right).max(0.0);
-    bounds.height = (bounds.height + top + bottom).max(0.0);
+    let element_bounds = root.map(|root| state.element_bounds(cx, root));
     for node in nodes {
+        let same_origin = state.root != Value::Null
+            || cx.world.window_for(node).is_some_and(|window| {
+                window.navigable.top().window().is_some_and(|top| top.origin == window.origin)
+            });
+        let bounds = element_bounds.unwrap_or_else(|| {
+            let [width, height] = cx.view_of(node).viewport();
+            let viewport = Rect { x: 0.0, y: 0.0, width, height };
+            if same_origin { state.root_bounds(viewport, 1.0, true) } else { viewport }
+        });
         let boxes = if crate::html::is_shown(cx, node) { cx.view_of(node).boxes(node) } else { Vec::new() };
         let target = union(&boxes);
-        let ancestors: Vec<NodeId> = {
-            let document = cx.world.document.borrow();
-            document.ancestors(node).filter(|n| document.element(*n).is_some()).collect()
-        };
-        let mut seen = (!boxes.is_empty()).then_some(target);
-        if root.is_some_and(|root| !ancestors.contains(&root)) {
-            seen = None;
-        }
-        // What is around it may hide some of it.
-        for around in ancestors.into_iter().take_while(|n| Some(*n) != root) {
-            let Some(rect) = seen else { break };
-            if !crate::window::scrolls_page(cx, around)
-                && !matches!(style(cx, around, "overflow-x").as_str(), "visible" | "")
-                && crate::html::html_name(cx, around) != "body"
-            {
-                seen = shared(rect, padding_box(cx, around));
-            }
-        }
-        let seen = seen.and_then(|rect| shared(rect, bounds));
+        let scroll_margin = same_origin.then_some(&state.scroll_margin);
+        let seen = (!boxes.is_empty())
+            .then_some(target)
+            .and_then(|rect| clip_to_ancestors(cx, node, root, rect, scroll_margin))
+            .and_then(|rect| shared(rect, bounds));
         let is_inside = seen.is_some();
         let seen = seen.unwrap_or_default();
         let area = target.width * target.height;
@@ -685,9 +736,11 @@ mod tests {
 
     #[test]
     fn margins_repeat_like_in_css() {
-        assert_eq!(parse_margin("1px 10%"), Some([(1.0, false), (10.0, true), (1.0, false), (10.0, true)]));
-        assert_eq!(parse_margin(""), Some([(0.0, false); 4]));
-        assert_eq!(parse_margin("1em"), None);
-        assert_eq!(parse_margin("1px 1px 1px 1px 1px"), None);
+        let margin = ObserverMargin::parse("1px 10%").unwrap();
+        assert_eq!(margin.text(), "1px 10% 1px 10%");
+        assert_eq!(margin.resolve([80.0, 40.0], 2.0), [2.0, 8.0, 2.0, 8.0]);
+        assert_eq!(ObserverMargin::parse("").unwrap().text(), "0px 0px 0px 0px");
+        assert!(ObserverMargin::parse("1em").is_none());
+        assert!(ObserverMargin::parse("1px 1px 1px 1px 1px").is_none());
     }
 }

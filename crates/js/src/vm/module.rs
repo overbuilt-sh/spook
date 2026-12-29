@@ -515,7 +515,8 @@ impl Vm {
         for (module, phase, capability) in waiting {
             let state = self.graph_state(module, phase);
             if state.is_complete {
-                self.jobs.push_back(Job::Import { module, phase, capability, error: state.error });
+                let job = Job::Import { module, phase, capability, error: state.error };
+                self.jobs.push_back((job, self.job_context()));
             } else {
                 self.modules.waiting.push((module, phase, capability));
             }

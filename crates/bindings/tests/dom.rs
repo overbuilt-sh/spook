@@ -360,6 +360,49 @@ fn a_node_keeps_the_tree_around_it() {
 }
 
 #[test]
+fn lazy_images_release_discarded_rows_and_load_after_reinsertion() {
+    let mut page = page(
+        "<div id=early><img loading=lazy><span></span></div>
+         <div id=late><img loading=lazy><span></span></div>
+         <div id=held><img loading=lazy><span></span></div>",
+    );
+    let discarded = ["early", "late"].map(|id| {
+        let document = page.world.document.borrow();
+        let row = document.element_by_id(document.root(), id).unwrap();
+        (row, document.first_child(row).unwrap())
+    });
+    // Remove one row before the image microtask and the others after it, before any frame.
+    let log = page.run(
+        "for (const img of document.images) img.src = img.parentNode.id + '.png';
+         document.getElementById('early').remove();
+         globalThis.sibling = document.getElementById('held').lastChild;
+         sibling.previousSibling.onload = () => console.log('loaded');
+         queueMicrotask(() => {
+             document.getElementById('late').remove();
+             sibling.parentNode.remove();
+         })",
+    );
+    assert_eq!(log, "");
+    let window = page.world.window_of(0);
+    for (_, image) in discarded {
+        assert!(window.loads.is_planned(image));
+    }
+    for _ in 0..3 {
+        page.vm.collect_garbage();
+    }
+    for (row, image) in discarded {
+        assert!(!page.world.document.borrow().contains(row));
+        assert!(!window.loads.is_planned(image));
+    }
+    assert_eq!(page.eval("sibling.previousSibling.complete"), "false");
+    // The test host uses the viewport width as its layout number.
+    page.host.width.set(801.0);
+    assert_eq!(page.run("document.body.append(sibling.parentNode)"), "loaded");
+    assert_eq!(page.eval("sibling.previousSibling.complete"), "true");
+    assert!(!window.loads.has_lazy());
+}
+
+#[test]
 fn the_content_of_a_template_outlives_it() {
     let mut page = page("");
     page.run(
