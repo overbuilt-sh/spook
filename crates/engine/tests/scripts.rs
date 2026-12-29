@@ -1458,6 +1458,22 @@ fn mouse_events_are_events_of_the_user_interface() {
 }
 
 #[test]
+fn empty_row_lanes_resolve_percentage_minimum_separately_from_tracks() {
+    const GRID: &str = "<div id=wrap style='height:0'><div id=g style='display:inline grid-lanes;\
+        width:100px;min-height:60%;grid-template-rows:repeat(auto-fill,50px)'></div></div>";
+    let mut page = load(serve(&[("/", HTML, GRID)]));
+    let read = "[g.offsetHeight,getComputedStyle(g).gridTemplateRows].join('|')";
+    assert_eq!(page.evaluate(read).unwrap(), "0|50px");
+    page.evaluate("wrap.style.height='100px'").unwrap();
+    assert_eq!(page.evaluate(read).unwrap(), "60|50px 50px");
+    page.evaluate("g.innerHTML='<div style=\"grid-row:-2;height:100%\"></div>'").unwrap();
+    assert_eq!(page.evaluate(read).unwrap(), "100|50px 50px");
+    page.evaluate("wrap.style.height='250px';g.style.minHeight='80%';g.style.position='relative'").unwrap();
+    assert_eq!(page.evaluate(read).unwrap(), "200|50px 50px 50px 50px");
+    assert_eq!(page.evaluate("String(g.firstChild.offsetTop)").unwrap(), "150");
+}
+
+#[test]
 fn grid_inheritance_follows_writing_axes() {
     const GRID: &str = "<div style='display:grid-lanes;writing-mode:vertical-rl;grid-template-rows:30px 50px'>\
         <div id=s style='display:grid;writing-mode:vertical-lr;grid-row:1/3;grid-template-rows:subgrid'></div>\

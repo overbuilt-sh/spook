@@ -526,7 +526,11 @@ impl Layout<'_> {
         };
         let mut rows = rows_in(height.map_or(Room::Open, Room::Exactly));
         let used_height = height.unwrap_or_else(|| {
-            let natural = total(&rows);
+            // Empty row lanes have no in-flow items contributing block size.
+            // Keep the explicit tracks for positioning and CSSOM, even when
+            // their combined size exceeds the container's minimum height.
+            let empty_lanes = across && grid.items.is_empty() && !inherited[0];
+            let natural = if empty_lanes { 0.0 } else { total(&rows) };
             let used = natural.min(limits.1).max(limits.0);
             // Flexible and relative rows can only settle now.
             let relative = |track: &Track<LengthPercentage>| {
