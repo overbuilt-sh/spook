@@ -529,7 +529,10 @@ impl Layout<'_> {
             // Empty row lanes have no in-flow items contributing block size.
             // Keep the explicit tracks for positioning and CSSOM, even when
             // their combined size exceeds the container's minimum height.
-            let empty_lanes = across && grid.items.is_empty() && !inherited[0];
+            // Size containment measures an explicit grid without its children;
+            // the track sizes and gutters still contribute in that pass.
+            let empty_lanes =
+                across && grid.items.is_empty() && !inherited[0] && !style.containment(false).height;
             let natural = if empty_lanes { 0.0 } else { total(&rows) };
             let used = natural.min(limits.1).max(limits.0);
             // Flexible and relative rows can only settle now.

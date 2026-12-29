@@ -1458,6 +1458,14 @@ fn mouse_events_are_events_of_the_user_interface() {
 }
 
 #[test]
+fn grid_lanes_size_containment_preserves_rows_and_gutters() {
+    const GRID: &str = "<div id=g style='display:grid-lanes;contain:size;\
+        grid-template-rows:repeat(2,35px);gap:5px'><div style='height:120px'></div></div>";
+    let mut page = load(serve(&[("/", HTML, GRID)]));
+    assert_eq!(page.evaluate("String(g.offsetHeight)").unwrap(), "75");
+}
+
+#[test]
 fn empty_row_lanes_resolve_percentage_minimum_separately_from_tracks() {
     const GRID: &str = "<div id=wrap style='height:0'><div id=g style='display:inline grid-lanes;\
         width:100px;min-height:60%;grid-template-rows:repeat(auto-fill,50px)'></div></div>";
