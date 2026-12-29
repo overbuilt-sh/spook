@@ -815,8 +815,7 @@ fn range(fragment: &Fragment, port: Rect, rect: Rect, mut content: Bounds) -> [[
     let style = &fragment.style;
     let padding = style.padding.map(|length| length.resolve(rect.width));
     let is_vertical = style.writing.is_vertical();
-    let has_items =
-        matches!(style.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid);
+    let has_items = matches!(style.display, Display::Flex | Display::InlineFlex) || style.display.is_grid();
     for child in &fragment.children {
         let style = &child.style;
         let is_text = matches!(child.content, FragmentContent::Text { .. });

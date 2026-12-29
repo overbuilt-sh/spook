@@ -798,6 +798,69 @@ fn grid(css: &str, items: usize) -> Vec<[f32; 4]> {
 }
 
 #[test]
+fn lanes_pack_short_columns_and_wait_for_every_spanned_track() {
+    let css = "display:grid-lanes;grid-template-columns:90px 90px;gap:10px;fit-tolerance:0} \
+               i{height:20px} #t0{height:80px} #t3{grid-column:span 2}";
+    assert_eq!(
+        grid(css, 4),
+        [
+            [0.0, 0.0, 90.0, 80.0],
+            [100.0, 0.0, 90.0, 20.0],
+            [100.0, 30.0, 90.0, 20.0],
+            [0.0, 90.0, 190.0, 20.0],
+        ]
+    );
+}
+
+#[test]
+fn reversed_lane_search_keeps_explicit_line_numbers() {
+    let css = "display:grid-lanes;grid-template-columns:repeat(3,50px);height:100px;fit-tolerance:0;\
+               grid-lanes-direction:column track-reverse fill-reverse;justify-content:flow-start} \
+               i{height:20px} #t1{grid-column:1}";
+    let items = grid(css, 3);
+    assert_eq!(items[0][..2], [150.0, 80.0]);
+    assert_eq!(items[1][..2], [50.0, 80.0]);
+    assert_eq!(items[2][..2], [100.0, 80.0]);
+}
+
+#[test]
+fn row_lanes_stack_horizontally_and_respect_infinite_tolerance() {
+    let css = "display:grid-lanes;grid-template-rows:30px 40px;gap:5px;fit-tolerance:infinite} \
+               i{width:25px} #t0{width:80px}";
+    let items = grid(css, 4);
+    assert_eq!(items[2], [85.0, 0.0, 25.0, 30.0]);
+    assert_eq!(items[3], [30.0, 35.0, 25.0, 40.0]);
+    let tight = grid(&css.replace("infinite", "0"), 4);
+    assert_eq!(tight[2], [30.0, 35.0, 25.0, 40.0]);
+}
+
+#[test]
+fn lane_tolerance_prefers_the_cursor_and_wraps_in_rtl() {
+    let css = "display:grid-lanes;direction:rtl;grid-template-columns:repeat(3,60px);fit-tolerance:6px} \
+               i{height:20px} #t0{height:25px} #t4{grid-column:span 2}";
+    let items = grid(css, 5);
+    assert_eq!(items[3][..2], [140.0, 25.0]);
+    assert_eq!(items[4][..3], [20.0, 20.0, 120.0]);
+}
+
+#[test]
+fn inline_lane_styles_serialize_and_blockify() {
+    let doc = spook_html::parse("<!doctype html><div><p id=t></p></div>");
+    let id = doc
+        .descendants(doc.root())
+        .find(|&n| doc.element(n).is_some_and(|e| e.attr("id") == Some("t")))
+        .unwrap();
+    let viewport = Viewport::screen(200.0, 100.0);
+    for (outer, expected) in [("block", "inline grid-lanes"), ("grid-lanes", "grid-lanes")] {
+        let css = format!("div{{display:{outer}}} p{{display:inline grid-lanes;fit-tolerance:0.5em}}");
+        let engine = StyleEngine::new([parse_stylesheet(&css).into()]);
+        let styles = engine.style(&doc, (doc.root(), None), viewport, &|font, _| font.size / 2.0);
+        assert_eq!(styles[&id].value_text("display").as_deref(), Some(expected));
+        assert_eq!(styles[&id].value_text("fit-tolerance").as_deref(), Some("8px"));
+    }
+}
+
+#[test]
 fn grid_last_baselines_share_descent_at_the_end_of_each_row() {
     let css = "grid-template-columns:repeat(2,100px);grid-auto-rows:60px;align-items:last baseline;\
                line-height:20px} #t0{padding-bottom:10px} #t3{margin-bottom:5px}";

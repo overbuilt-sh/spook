@@ -1,7 +1,8 @@
 //! Grids: <https://drafts.csswg.org/css-grid/>
 //!
-//! Known gaps: subgrids and masonry layout.
+//! Known gaps: subgrids and dense lane packing.
 
+mod packing;
 mod place;
 mod tracks;
 
@@ -139,6 +140,7 @@ impl Item<'_> {
 
 /// Everything about a grid that does not depend on its size.
 struct Grid<'a> {
+    row_lanes: bool,
     items: Vec<Item<'a>>,
     rows: Explicit,
     columns: Explicit,
@@ -155,8 +157,17 @@ impl<'a> Grid<'a> {
         let rows = Explicit::new(&grid.rows, repeats[0], &grid.areas, true);
         let columns = Explicit::new(&grid.columns, repeats[1], &grid.areas, false);
         let inside = || nodes.iter().enumerate().filter(|(_, node)| !node.style.position.leaves_flow());
-        let wanted: Vec<_> = inside().map(|(_, node)| lines(&node.style.grid)).collect();
-        let mut placement = place(&wanted, [&rows, &columns], grid.by_column, grid.dense);
+        let lanes = style.display.is_grid_lanes();
+        let across = lanes && grid.lane_direction.rows.unwrap_or(rows.count > 0 && columns.count == 0);
+        let reverse = lanes && grid.lane_direction.reverse_tracks;
+        let auto = [GridLine::Auto, GridLine::Auto];
+        let wanted: Vec<_> = inside()
+            .map(|(_, node)| {
+                let [row, column] = lines(&node.style.grid);
+                if across { [row, &auto] } else { [if lanes { &auto } else { row }, column] }
+            })
+            .collect();
+        let mut placement = place(&wanted, [&rows, &columns], across || !lanes && grid.by_column, grid.dense);
         let items = inside().zip(std::mem::take(&mut placement.places)).map(|((index, node), place)| {
             let own = &node.style.flex;
             let replaced = node.replaced.is_some();
@@ -164,6 +175,8 @@ impl<'a> Grid<'a> {
             let has_ratio = replaced || node.style.aspect_ratio.ratio.is_some();
             let used = |align, natural| if align == Align::Normal && natural { Align::Start } else { align };
             let (align, justify) = (style.flex.align_of(own), style.flex.justify_of(own));
+            let align = packing::flow(align, across && reverse);
+            let justify = packing::flow(justify, !across && reverse);
             let ends = own_ends(&node.style, style.writing);
             let down = Direction { item_rtl: ends[1], ..Direction::default() };
             let direction = Direction { rtl: style.rtl, item_rtl: ends[0], reversed: false };
@@ -175,12 +188,12 @@ impl<'a> Grid<'a> {
                 node,
                 place,
                 align: used(align.item(down, 0.0), has_ratio),
-                justify: used(justify.item(direction, 0.0), replaced),
+                justify: if across { Align::Start } else { used(justify.item(direction, 0.0), replaced) },
                 safe: [align, justify].map(|how| how.safe == Some(true)),
                 rtl: style.rtl,
             }
         });
-        Self { items: items.collect(), rows, columns, placement }
+        Self { items: items.collect(), rows, columns, placement, row_lanes: across }
     }
 
     fn collapsed(&self, axis: usize) -> Vec<bool> {
@@ -233,8 +246,18 @@ impl Layout<'_> {
         let Placement { before, count, .. } = grid.placement;
 
         let hidden = grid.collapsed(1);
-        let sizes = self.column_sizes(&grid, style, Room::Exactly(width), column_gap, &hidden);
-        let columns = Lanes::new(&sizes, &hidden, column_gap, (flex.justify_content, style.rtl), Some(width));
+        let across = grid.row_lanes;
+        let reverse = style.display.is_grid_lanes() && style.grid.lane_direction.reverse_tracks;
+        let sizes = if across {
+            vec![width; count[1]]
+        } else {
+            self.column_sizes(&grid, style, Room::Exactly(width), column_gap, &hidden)
+        };
+        let justify = packing::flow(flex.justify_content, reverse && !across);
+        let columns = Lanes::new(&sizes, &hidden, column_gap, (justify, style.rtl), Some(width));
+        if style.display.is_grid_lanes() && !across {
+            return self.pack(grid, &columns, nodes, style, (width, height), limits);
+        }
 
         // Rows follow from how high the items are at the width they got.
         let tracks = all_tracks(&grid.rows, &style.grid.auto_rows, before[0], count[0]);
@@ -330,7 +353,11 @@ impl Layout<'_> {
             used
         });
         let (sizes, row_gap) = rows;
-        let rows = Lanes::new(&sizes, &hidden, row_gap, (flex.align_content, false), Some(used_height));
+        let align = packing::flow(flex.align_content, reverse && across);
+        let rows = Lanes::new(&sizes, &hidden, row_gap, (align, false), Some(used_height));
+        if across {
+            return self.pack(grid, &rows, nodes, style, (width, Some(used_height)), limits);
+        }
 
         let end = |lanes: &Lanes| lanes.tracks.last().map_or(0.0, |track| track[1]);
         let across = if style.rtl { width - end(&columns) } else { end(&columns) };
@@ -473,6 +500,9 @@ impl Layout<'_> {
         let gap = style.flex.column_gap.resolve(0.0);
         let repeats = repetitions(&style.grid.columns, most.or(least), gap, most.is_none());
         let grid = Grid::new(nodes, style, [1, repeats]);
+        if grid.row_lanes {
+            return self.packed_width(&grid, style, gap, intrinsic);
+        }
         let hidden = grid.collapsed(1);
         let room = if intrinsic == Intrinsic::Min { Room::Min } else { Room::Max };
         let sizes = self.column_sizes(&grid, style, room, gap, &hidden);

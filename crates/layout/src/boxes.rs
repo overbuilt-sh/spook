@@ -590,7 +590,7 @@ impl Builder<'_> {
             let mut items = wrap_inlines(self.document, items, style);
             items.sort_by_key(|item| item.style.flex.order);
             match style.display {
-                Display::Grid | Display::InlineGrid => BoxContent::Grid(items),
+                display if display.is_grid() => BoxContent::Grid(items),
                 _ => BoxContent::Flex(items),
             }
         } else {
@@ -959,6 +959,8 @@ fn is_atomic(display: Display) -> bool {
         Display::InlineBlock
             | Display::InlineFlex
             | Display::InlineGrid
+            | Display::InlineGridLanes
+            | Display::InlineGridLanesPair
             | Display::InlineTable
             | Display::InlineMath
     )
@@ -1006,7 +1008,7 @@ fn is_centered(document: &Document, id: NodeId) -> bool {
 
 /// Whether all children of a box become items.
 fn holds_items(display: Display) -> bool {
-    matches!(display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
+    matches!(display, Display::Flex | Display::InlineFlex) || display.is_grid()
 }
 
 /// Stand-in text for pictures.

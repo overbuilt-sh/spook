@@ -173,6 +173,9 @@ impl ComputedStyle {
         change(&mut style.flex.column_gap);
         if *style.grid != GridStyle::default() {
             let grid = style.grid_mut();
+            if let crate::grid::FitTolerance::Length(tolerance) = &mut grid.fit_tolerance {
+                change(tolerance);
+            }
             grid.columns = grid.columns.map(&length);
             grid.rows = grid.rows.map(&length);
             for track in grid.auto_columns.iter_mut().chain(&mut grid.auto_rows) {

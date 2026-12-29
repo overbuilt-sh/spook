@@ -333,6 +333,9 @@ pub enum Display {
     InlineFlex,
     Grid,
     InlineGrid,
+    GridLanes,
+    InlineGridLanes,
+    InlineGridLanesPair,
     Table,
     InlineTable,
     RowGroup,
@@ -358,11 +361,20 @@ impl Display {
             Self::Inline | Self::InlineBlock => Self::Block,
             Self::InlineFlex => Self::Flex,
             Self::InlineGrid => Self::Grid,
+            Self::InlineGridLanes | Self::InlineGridLanesPair => Self::GridLanes,
             Self::InlineTable => Self::Table,
             Self::InlineMath => Self::Math,
             other if other.is_table_part() => Self::Block,
             other => other,
         }
+    }
+
+    pub fn is_grid_lanes(self) -> bool {
+        matches!(self, Self::GridLanes | Self::InlineGridLanes | Self::InlineGridLanesPair)
+    }
+
+    pub fn is_grid(self) -> bool {
+        matches!(self, Self::Grid | Self::InlineGrid) || self.is_grid_lanes()
     }
 
     /// Whether this only makes sense inside of a table.

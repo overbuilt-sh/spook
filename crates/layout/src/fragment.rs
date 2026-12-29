@@ -393,6 +393,8 @@ impl Fragment {
                 Display::InlineBlock
                 | Display::InlineFlex
                 | Display::InlineGrid
+                | Display::InlineGridLanes
+                | Display::InlineGridLanesPair
                 | Display::InlineTable
                 | Display::InlineMath,
             ) => Painted::Atomic,

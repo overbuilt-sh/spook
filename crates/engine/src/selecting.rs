@@ -1036,7 +1036,11 @@ impl View {
             }
             Some(match style.display {
                 Display::None | Display::Contents | Display::Inline => 0,
-                Display::InlineBlock | Display::InlineFlex | Display::InlineGrid => 0,
+                Display::InlineBlock
+                | Display::InlineFlex
+                | Display::InlineGrid
+                | Display::InlineGridLanes
+                | Display::InlineGridLanesPair => 0,
                 Display::InlineTable | Display::InlineMath | Display::Cell => 0,
                 _ if is_paragraph => 2,
                 _ => 1,

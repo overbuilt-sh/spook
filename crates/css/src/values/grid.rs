@@ -154,9 +154,60 @@ pub enum GridLine {
     Span(u16, Option<Rc<str>>),
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum FitTolerance {
+    #[default]
+    Normal,
+    Infinite,
+    Length(LengthPercentage),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LaneDirection {
+    pub rows: Option<bool>,
+    pub reverse_fill: bool,
+    pub reverse_tracks: bool,
+}
+
+impl LaneDirection {
+    pub fn parse(cursor: &mut Cursor) -> Option<Self> {
+        if word(cursor, "normal") {
+            return Some(Self::default());
+        }
+        let rows = if word(cursor, "row") {
+            true
+        } else if word(cursor, "column") {
+            false
+        } else {
+            return None;
+        };
+        cursor.skip_whitespace();
+        let first = word(cursor, "track-reverse");
+        cursor.skip_whitespace();
+        let reverse_fill = word(cursor, "fill-reverse");
+        cursor.skip_whitespace();
+        let reverse_tracks = first || word(cursor, "track-reverse");
+        Some(Self { rows: Some(rows), reverse_fill, reverse_tracks })
+    }
+
+    pub fn text(self) -> String {
+        let Some(rows) = self.rows else { return "normal".into() };
+        let mut text = String::from(if rows { "row" } else { "column" });
+        if self.reverse_fill {
+            text.push_str(" fill-reverse");
+        }
+        if self.reverse_tracks {
+            text.push_str(" track-reverse");
+        }
+        text
+    }
+}
+
 /// Properties of grid containers and their items.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GridStyle {
+    pub lane_direction: LaneDirection,
+    pub fit_tolerance: FitTolerance,
     pub columns: Template<LengthPercentage>,
     pub rows: Template<LengthPercentage>,
     /// Sizes of tracks outside the template, in turn. Empty means `auto`.

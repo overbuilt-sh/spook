@@ -156,6 +156,8 @@ pub enum Longhand {
     GridAutoColumns,
     GridAutoRows,
     GridAutoFlow,
+    GridLanesDirection,
+    FitTolerance,
     /// Row start and end, then column start and end.
     GridLine(u8),
     Inset(u8),
@@ -254,6 +256,8 @@ pub enum Value {
     /// Has a `var()`, or colors that are not the same in light and dark, so only
     /// an element can tell what it means.
     Unparsed(Rc<Unparsed>),
+    Infinite,
+    LaneDirection(grid::LaneDirection),
     Auto,
     MinContent,
     Stretch,
@@ -996,6 +1000,8 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "grid-auto-columns" => vec![Longhand::GridAutoColumns],
         "grid-auto-rows" => vec![Longhand::GridAutoRows],
         "grid-auto-flow" => vec![Longhand::GridAutoFlow],
+        "grid-lanes-direction" => vec![Longhand::GridLanesDirection],
+        "fit-tolerance" => vec![Longhand::FitTolerance],
         "grid-row-start" => vec![Longhand::GridLine(0)],
         "grid-row-end" => vec![Longhand::GridLine(1)],
         "grid-column-start" => vec![Longhand::GridLine(2)],
@@ -1531,6 +1537,9 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::Order => integer(&mut cursor)?,
         Longhand::FlexBasis => flex_basis(&mut cursor)?,
         Longhand::RowGap | Longhand::ColumnGap => gap_length(&mut cursor)?,
+        Longhand::FitTolerance => {
+            keyword(&mut cursor, &[("infinite", Value::Infinite)]).or_else(|| gap_length(&mut cursor))?
+        }
         Longhand::JustifyContent
         | Longhand::AlignContent
         | Longhand::AlignItems
@@ -1548,6 +1557,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             let (by_column, dense) = grid::flow(&mut cursor)?;
             Value::GridFlow { by_column, dense }
         }
+        Longhand::GridLanesDirection => Value::LaneDirection(grid::LaneDirection::parse(&mut cursor)?),
         Longhand::GridLine(_) => Value::GridLine(grid::grid_line(&mut cursor)?),
     };
     if property != Longhand::Display {
@@ -2248,6 +2258,9 @@ fn display(mut cursor: Cursor) -> Option<Value> {
         "inline-flex" | "inline flex" => Display::InlineFlex,
         "grid" | "block grid" => Display::Grid,
         "inline-grid" | "inline grid" => Display::InlineGrid,
+        "grid-lanes" | "block grid-lanes" => Display::GridLanes,
+        "inline-grid-lanes" => Display::InlineGridLanes,
+        "inline grid-lanes" => Display::InlineGridLanesPair,
         "inline-block" | "inline flow-root" => Display::InlineBlock,
         "list-item" => Display::ListItem,
         "flow-root" | "block flow-root" => Display::FlowRoot,

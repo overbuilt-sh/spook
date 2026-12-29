@@ -1107,7 +1107,8 @@ impl ComputedStyle {
             style.display = Display::InlineBlock;
         }
         style.blockifies = match style.display {
-            Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => true,
+            Display::Flex | Display::InlineFlex => true,
+            display if display.is_grid() => true,
             Display::Contents => parent.blockifies,
             _ => false,
         };
@@ -1930,6 +1931,17 @@ impl ComputedStyle {
             (Longhand::FlexShrink, Value::Number(n)) => self.flex.shrink = *n,
             (Longhand::FlexBasis, _) => self.flex.basis = size(),
             (Longhand::Order, Value::Number(n)) => self.flex.order = *n as i32,
+            (Longhand::GridLanesDirection, Value::LaneDirection(direction)) => {
+                self.grid_mut().lane_direction = *direction;
+            }
+            (Longhand::FitTolerance, value) => {
+                use crate::grid::FitTolerance;
+                self.grid_mut().fit_tolerance = match value {
+                    Value::Auto => FitTolerance::Normal,
+                    Value::Infinite => FitTolerance::Infinite,
+                    _ => FitTolerance::Length(length()),
+                };
+            }
             (Longhand::RowGap, value) => {
                 self.flex.normal_gap[0] = *value == Value::Auto;
                 self.flex.row_gap = if *value == Value::Auto { LengthPercentage::ZERO } else { length() };
@@ -2004,7 +2016,12 @@ impl ComputedStyle {
     fn decorate(&mut self) {
         let is_apart = match self.display {
             Display::Contents => return,
-            Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable => true,
+            Display::InlineBlock
+            | Display::InlineFlex
+            | Display::InlineGrid
+            | Display::InlineGridLanes
+            | Display::InlineGridLanesPair
+            | Display::InlineTable => true,
             _ => self.float != Float::None || self.position.leaves_flow(),
         };
         if is_apart {
@@ -2361,6 +2378,8 @@ impl ComputedStyle {
             Longhand::JustifyItems => self.flex.justify_items = from.flex.justify_items,
             Longhand::JustifySelf => self.flex.justify_self = from.flex.justify_self,
             Longhand::GridTemplateColumns => self.grid_mut().columns = from.grid.columns.clone(),
+            Longhand::FitTolerance => self.grid_mut().fit_tolerance = from.grid.fit_tolerance.clone(),
+            Longhand::GridLanesDirection => self.grid_mut().lane_direction = from.grid.lane_direction,
             Longhand::GridTemplateRows => self.grid_mut().rows = from.grid.rows.clone(),
             Longhand::GridTemplateAreas => self.grid_mut().areas = from.grid.areas.clone(),
             Longhand::GridAutoColumns => self.grid_mut().auto_columns = from.grid.auto_columns.clone(),
