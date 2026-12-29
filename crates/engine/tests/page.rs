@@ -2449,6 +2449,25 @@ fn tab_uses_slot_order_without_stopping_on_the_insertion_points() {
 }
 
 #[test]
+fn defining_a_component_reveals_its_editor_for_keyboard_input() {
+    let mut page = Page::new(500.0, 400.0);
+    page.load_html(
+        "<style>my-editor:not(:defined), my-editor:defined + span {display:none}</style>\
+         <button id=start>Start</button><my-editor><input id=edit></my-editor><span id=wait>Loading</span>",
+        None,
+    );
+    assert!(page.element_rect("edit").is_none());
+    assert!(page.element_rect("wait").is_some());
+    page.evaluate("start.focus(); customElements.define('my-editor', class extends HTMLElement {})").unwrap();
+    assert!(page.element_rect("edit").is_some());
+    assert!(page.element_rect("wait").is_none());
+    let tab = Key { key: "Tab".into(), ..Key::default() };
+    page.key_pressed(&tab);
+    page.key_released(&tab);
+    assert_eq!(page.evaluate("document.activeElement.id").unwrap(), "edit");
+}
+
+#[test]
 fn label_focus_forwards_only_if_the_label_cannot_take_focus() {
     let mut page = Page::new(500.0, 400.0);
     page.load_html(

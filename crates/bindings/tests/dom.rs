@@ -424,6 +424,54 @@ fn the_content_of_a_template_outlives_it() {
 }
 
 #[test]
+fn defined_changes_after_upgrade_and_before_connected_callbacks() {
+    let mut page = page("<my-item id=item></my-item><button is=my-button id=save>Save</button>");
+    let log = page.run(
+        "const defined = node => node.matches(':defined');
+         console.log(defined(item), defined(save));
+         class Item extends HTMLElement {
+           constructor() { super(); console.log('building', defined(this)) }
+           connectedCallback() { console.log('connected', defined(this)) }
+         }
+         customElements.define('my-item', Item);
+         console.log(defined(item), defined(new Item()), defined(document.createElement('my-item')));
+         class Save extends HTMLButtonElement {
+           constructor() { super(); console.log('button', defined(this)) }
+         }
+         customElements.define('my-button', Save, {extends:'button'});
+         const other = document.createElement('button', {is:'my-button'});
+         console.log(defined(save), defined(other), save instanceof Save, save.type);",
+    );
+    assert_eq!(
+        log,
+        "false false\nbuilding false\nconnected true\nbuilding true\nbuilding true\ntrue true true\n\
+         button false\nbutton false\ntrue true true submit"
+    );
+}
+
+#[test]
+fn a_clone_has_to_complete_its_own_upgrade_to_be_defined() {
+    let mut page = page("<x-card id=original></x-card>");
+    page.run(
+        "const during = [];
+         customElements.define('x-card', class extends HTMLElement {
+           constructor() {
+             super();
+             during.push(this.matches(':defined'));
+             if (during.length === 2) throw Error('failed clone');
+           }
+         });
+         const broken = original.cloneNode(true), copy = original.cloneNode(true);",
+    );
+    assert_eq!(
+        page.eval(
+            "[...during, original.matches(':defined'), broken.matches(':defined'), copy.matches(':defined')].join()"
+        ),
+        "false,false,false,true,false,true"
+    );
+}
+
+#[test]
 fn custom_elements_and_shadow_trees_work() {
     let mut page = page("<x-a n=1>light</x-a>");
     let log = page.run(

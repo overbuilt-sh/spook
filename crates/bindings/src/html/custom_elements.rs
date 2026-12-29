@@ -39,6 +39,14 @@ enum Reaction {
 }
 
 impl Definition {
+    /// A queued upgrade only becomes visible to selectors and collections
+    /// after the constructor returns the original element.
+    fn apply(&self, element: &mut spook_dom::Element) {
+        let extra = element.extra_mut();
+        extra.defined = true;
+        extra.form_associated = self.form_associated;
+    }
+
     fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.constructor);
         self.callbacks.iter().for_each(|v| tracer.value(*v));
@@ -459,12 +467,8 @@ fn upgrade(cx: &mut Cx, node: NodeId, element: Value, definition: &Rc<Definition
     definition.building.borrow_mut().pop();
     let problem = match result {
         Ok(made) if made == element => {
-            // A constructor can set a value through its internals, but the
-            // element only appears in live form collections once it succeeds.
-            if definition.form_associated
-                && let Some(field) = cx.world.document.borrow_mut().element_mut(node)
-            {
-                field.extra_mut().form_associated = true;
+            if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
+                definition.apply(element);
             }
             return Ok(element);
         }
@@ -564,9 +568,7 @@ pub fn construct(cx: &mut Cx) -> JsResult {
         None => {
             let document = cx.window().document.get();
             let mut data = spook_dom::Element::new(definition.local.as_str(), Vec::new());
-            if definition.form_associated {
-                data.extra_mut().form_associated = true;
-            }
+            definition.apply(&mut data);
             let node = mutation::create_in(cx, document, spook_dom::NodeData::Element(data));
             cx.world.reactions.custom.borrow_mut().insert(node, definition.clone());
             Ok(world.wrap_as(cx.vm, node, id, Some(prototype)))
