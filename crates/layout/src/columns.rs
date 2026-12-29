@@ -618,7 +618,7 @@ impl Layout<'_> {
                 .unwrap_or(0);
             if let Some(mut decorations) = crate::gaps::Decorations::new(style) {
                 let rows = place.rows.map_or(0., |[_, gap]| gap);
-                let edges = [row.checked_sub(1), Some(row).filter(|_| row < last_row)].map(|index| {
+                let edges = [row.checked_sub(1), (row < last_row).then_some(row)].map(|index| {
                     index
                         .map(|i| crate::gaps::Crossing::new(rows, &own.row_rule, i, last_row))
                         .unwrap_or_default()

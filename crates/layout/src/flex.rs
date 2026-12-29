@@ -306,19 +306,18 @@ impl Layout<'_> {
                     let [first, last] = if reverse { [&pair[1], &pair[0]] } else { [&pair[0], &pair[1]] };
                     let gap = [margin_box(first)[1], margin_box(last)[0]];
                     let at = (gap[0] + gap[1]) / 2.;
-                    let mut edges =
-                        [i.checked_sub(1), Some(i).filter(|_| i + 1 < lines.len())].map(|index| {
-                            index
-                                .map(|j| {
-                                    crate::gaps::Crossing::new(
-                                        cross_gap + between,
-                                        decorations.rules(row),
-                                        j,
-                                        lines.len() - 1,
-                                    )
-                                })
-                                .unwrap_or_default()
-                        });
+                    let mut edges = [i.checked_sub(1), (i + 1 < lines.len()).then_some(i)].map(|index| {
+                        index
+                            .map(|j| {
+                                crate::gaps::Crossing::new(
+                                    cross_gap + between,
+                                    decorations.rules(row),
+                                    j,
+                                    lines.len() - 1,
+                                )
+                            })
+                            .unwrap_or_default()
+                    });
                     if wrap_reverse {
                         edges.reverse();
                     }

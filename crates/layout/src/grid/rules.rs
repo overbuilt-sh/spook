@@ -136,7 +136,7 @@ pub(super) fn packed(
             }
             if follows {
                 let mut bounds = [lanes.tracks[i][0], lanes.end(i + 1)];
-                let mut edges = [i.checked_sub(1), Some(i).filter(|_| i + 1 < count)].map(|index| {
+                let mut edges = [i.checked_sub(1), (i + 1 < count).then_some(i)].map(|index| {
                     index
                         .map(|j| {
                             crate::gaps::Crossing::new(
