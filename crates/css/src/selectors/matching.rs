@@ -643,11 +643,20 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
 /// The language of an element's text, which is that of the nearest element
 /// that says so: <https://html.spec.whatwg.org/multipage/dom.html#language>
 pub fn language(document: &Document, id: NodeId) -> Option<&str> {
-    let declared = |id: NodeId| {
-        let element = document.element(id)?;
-        element.attr("xml:lang").or_else(|| element.attr("lang"))
-    };
+    let declared = |id: NodeId| document.element(id)?.declared_language();
     std::iter::once(id).chain(document.ancestors(id)).find_map(declared)
+}
+
+#[test]
+fn language_uses_the_xml_namespace() {
+    use spook_dom::{Attribute, Element, Namespace};
+    let mut p = Element::new("p", vec![Attribute::new("xml:lang", "en")]);
+    assert_eq!(p.declared_language(), None);
+    p.attributes.push(Attribute::new("lang", "nl"));
+    assert_eq!(p.declared_language(), Some("nl"));
+    let xml = Attribute { namespace: Some(Namespace::XML.into()), ..Attribute::new("xml:lang", "tr") };
+    p.attributes.push(xml);
+    assert_eq!(p.declared_language(), Some("tr"));
 }
 
 /// Whether a language is in a range:

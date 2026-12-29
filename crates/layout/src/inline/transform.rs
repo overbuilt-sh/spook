@@ -1,8 +1,97 @@
 //! Case mapping: <https://drafts.csswg.org/css-text/#text-transform>
-//!
-//! Known gaps: the rules of single languages, such as Turkish and Dutch.
 
+use icu_casemap::CaseMapper;
+use icu_locale_core::langid;
+use icu_properties::{CodePointSetData, props::SoftDotted};
+use spook_css::Language;
 use spook_css::text::{Case, TextTransform};
+use std::borrow::Cow;
+use unicode_segmentation::UnicodeSegmentation;
+
+/// An explicit script takes precedence over the language's usual writing
+/// system: <https://drafts.csswg.org/css-text-3/#script-tagging>
+pub fn casing_language(language: &Language) -> &str {
+    match (language.name(), language.script()) {
+        (name @ ("nl" | "tr" | "az" | "lt"), "" | "latn") => name,
+        ("el", "" | "grek") => "el",
+        _ => "",
+    }
+}
+
+/// Returns the source and replacement where a letter needs language-specific
+/// context. Leave whitespace, controls and word boundaries to the caller.
+pub fn tailored<'a>(
+    source: &'a str,
+    c: char,
+    case: Option<Case>,
+    language: &str,
+    in_word: bool,
+) -> Option<(&'a str, Cow<'a, str>)> {
+    let mapper = CaseMapper::new();
+    let case = case?;
+    let locale = match (language, case) {
+        ("nl", Case::Capitalize) if !in_word && matches!(c, 'i' | 'I' | 'í' | 'Í') => {
+            // Titlecase only the initial digraph, keeping the rest as written.
+            let mut letters = source.graphemes(true);
+            let (i, j) = (letters.next()?, letters.next()?);
+            if !j.starts_with('j') {
+                return None;
+            }
+            let pair = &source[..i.len() + j.len()];
+            let mapped = mapper.titlecase_segment_with_only_case_data_to_string(
+                pair,
+                &langid!("nl"),
+                Default::default(),
+            );
+            return mapped.contains('J').then_some((pair, mapped));
+        }
+        ("el", Case::Upper) if greek(c) => {
+            // A vowel can lose its accent and give the next a diaeresis.
+            // A standalone eta, on the other hand, keeps its tonos.
+            let end = source.find(|c| !greek(c) && !matches!(c, '\u{300}'..='\u{36f}'));
+            let word = &source[..end.unwrap_or(source.len())];
+            return Some((word, mapper.uppercase_to_string(word, &langid!("el"))));
+        }
+        ("tr", _) => langid!("tr"),
+        ("az", _) => langid!("az"),
+        ("lt", _) => langid!("lt"),
+        _ => return None,
+    };
+    // Dots above I and J may be inserted or removed depending on other
+    // combining marks on the same base letter.
+    if !matches!(c, 'I' | 'İ' | 'J' | 'Į' | 'Ì' | 'Í' | 'Ĩ')
+        && !CodePointSetData::new::<SoftDotted>().contains(c)
+    {
+        return None;
+    }
+    let cluster = source.graphemes(true).next()?;
+    let mapped = match case {
+        Case::Lower => mapper.lowercase_to_string(cluster, &locale),
+        Case::Upper => mapper.uppercase_to_string(cluster, &locale),
+        Case::Capitalize if !in_word => {
+            mapper.titlecase_segment_with_only_case_data_to_string(cluster, &locale, Default::default())
+        }
+        _ => return None,
+    };
+    Some((cluster, mapped))
+}
+
+fn greek(c: char) -> bool {
+    matches!(c, '\u{370}'..='\u{3ff}' | '\u{1f00}'..='\u{1fff}') && c.is_alphabetic()
+}
+
+/// Offsets for the graphemes of a tailored mapping. Changes to accents
+/// keep the same cluster, except that a Greek iota subscript becomes a
+/// separate capital iota. Both letters then belong to the same source.
+pub fn offsets(original: &str) -> impl Iterator<Item = usize> {
+    original.grapheme_indices(true).flat_map(|(offset, cluster)| {
+        let extra = cluster
+            .chars()
+            .filter(|&c| c == '\u{345}' || (greek(c) && c.to_uppercase().skip(1).any(|c| c == 'Ι')))
+            .count();
+        std::iter::repeat_n(offset, 1 + extra)
+    })
+}
 
 /// Half-width katakana and its punctuation, from U+FF61 on.
 const KATAKANA: &str = "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン\u{3099}\u{309a}";
