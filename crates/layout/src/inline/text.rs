@@ -392,6 +392,28 @@ fn drops_break(text: &str, next: char) -> bool {
         && before.next().is_some_and(|last| (is_wide(last) && is_wide(next)) || last == zero || next == zero)
 }
 
+/// A text-overflow string is always a single line. Apply segment break
+/// transformation without changing the specified value exposed to script.
+pub(super) fn overflow_marker(source: &str) -> String {
+    let mut result = String::with_capacity(source.len());
+    let mut pending = false;
+    for c in source.chars() {
+        if matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+            if !pending {
+                result.push(' ');
+            }
+            pending = true;
+        } else {
+            if pending && drops_break(&result, c) {
+                result.pop();
+            }
+            pending = false;
+            result.push(c);
+        }
+    }
+    result
+}
+
 /// Whether a character is a space that may stick out at the end of a line.
 pub fn hangs(c: char) -> bool {
     matches!(c, ' ' | '\u{1680}' | '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200a}' | '\u{205f}' | '\u{3000}')

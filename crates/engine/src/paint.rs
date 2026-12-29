@@ -497,7 +497,19 @@ impl<'a> Painter<'a, '_> {
 
     fn content(&mut self, parent: Placed<'a>) -> impl Iterator<Item = Placed<'a>> + use<'a> {
         let ([x, y], around) = self.inside(parent);
-        parent.fragment.children.iter().map(move |child| Placed { fragment: child, x, y, around })
+        let fragment = parent.fragment;
+        let mut children = &fragment.children;
+        if let Some(short) = fragment.scrolling.as_ref().and_then(|s| s.abbreviated.as_ref()) {
+            self.note_odd();
+            let at_start = self
+                .movers
+                .scroller(fragment)
+                .is_none_or(|index| self.movers.movers[index as usize].shift.get()[0] == 0.0);
+            if at_start && fragment.node != self.document.interaction().focused {
+                children = short;
+            }
+        }
+        children.iter().map(move |child| Placed { fragment: child, x, y, around })
     }
 
     /// Where the children of a fragment are placed from, and what applies to them.
@@ -507,7 +519,10 @@ impl<'a> Painter<'a, '_> {
             around.flow =
                 Some(self.clip(fragment, Part::Content, around.flow, clip.rect.translate(x, y), clip.radii));
         }
-        if let Some(scroller) = self.movers.scroller(fragment) {
+        // The editor positions the value and caret together.
+        if let Some(scroller) = self.movers.scroller(fragment)
+            && self.editing.as_ref().is_none_or(|edit| Some(edit.node) != fragment.node)
+        {
             around.flow = Some(self.shift(fragment, Part::Scrolled, around.flow, scroller));
         }
         if fragment.is_box() && fragment.style.contains_absolute() {

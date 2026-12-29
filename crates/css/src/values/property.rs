@@ -270,6 +270,7 @@ pub enum Value {
     /// Horizontal and vertical.
     Radius(Length, Length),
     Overflow(Overflow),
+    OverflowMarker(Rc<str>),
     Position(Position),
     Float(Float),
     Clear(Clear),
@@ -1316,7 +1317,12 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::OverflowX | Longhand::OverflowY => overflow(&mut cursor)?,
         Longhand::LinkParameters => return link::link_parameters(cursor).map(Value::LinkParameters),
         Longhand::TextOverflow => {
-            keyword(&mut cursor, &[("clip", Value::Flag(false)), ("ellipsis", Value::Flag(true))])?
+            if let Some(Token::String(text)) = cursor.peek() {
+                cursor.next();
+                Value::OverflowMarker(text.as_str().into())
+            } else {
+                keyword(&mut cursor, &[("clip", Value::Flag(false)), ("ellipsis", Value::Flag(true))])?
+            }
         }
         Longhand::Visibility => keyword(
             &mut cursor,

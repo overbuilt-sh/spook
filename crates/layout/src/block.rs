@@ -479,10 +479,26 @@ impl Layout<'_> {
             own_trims[0] || (trims[0] && inset.top == 0.0),
             own_trims[1] || (trims[1] && inset.bottom == 0.0),
         ]);
+        let mut abbreviated = None;
         let mut contents = match &node.content {
             _ if let Some(own) = columns => {
                 let limit = fixed_height.unwrap_or(max_height);
                 self.columns(node, own, (width, height_basis), limit)
+            }
+            BoxContent::Inlines(items)
+                if style.ellipsis
+                    && node
+                        .node
+                        .and_then(|id| self.document.element(id))
+                        .is_some_and(|e| e.is_text_control()) =>
+            {
+                let mut full = (**style).clone();
+                full.ellipsis = false;
+                let all = self.inline(items, width, height_basis, &Rc::new(full), flow);
+                if all.fragments.iter().any(|f| f.rect.x < 0.0 || f.rect.x + f.rect.width > width) {
+                    abbreviated = Some(self.inline(items, width, height_basis, style, &mut Flow::default()));
+                }
+                all
             }
             BoxContent::Inlines(items) => self.inline(items, width, height_basis, style, flow),
             BoxContent::Flex(items) => self.flex(items, style, width, item_height, limits),
@@ -539,6 +555,7 @@ impl Layout<'_> {
             height = height.max(contents.height);
         }
         let width = contents.width.filter(|_| is_formula).unwrap_or(width - contents.removed);
+        let before_alignment = contents.first_baseline;
         if node.is_centered && contents.height < height {
             // https://html.spec.whatwg.org/multipage/rendering.html#button-layout
             let offset = (height - contents.height) / 2.0;
@@ -551,6 +568,14 @@ impl Layout<'_> {
 
         for fragment in &mut contents.fragments {
             fragment.rect = fragment.rect.translate(inset.left, inset.top);
+        }
+        let mut scrolling = self.scrolling(style, width + horizontal, &inset, &border, &contents);
+        if let Some(mut short) = abbreviated {
+            let dy = contents.first_baseline.unwrap_or_default() - before_alignment.unwrap_or_default();
+            for fragment in &mut short.fragments {
+                fragment.rect = fragment.rect.translate(inset.left, inset.top + dy);
+            }
+            scrolling.get_or_insert_with(Default::default).abbreviated = Some(short.fragments.into());
         }
         let first_baseline = contents.first_baseline.map(|b| b + inset.top);
         if let Some(marker) = &node.marker {
@@ -603,7 +628,7 @@ impl Layout<'_> {
                 ends: [!node.is_piece; 2],
                 cut: None,
                 breaking: breaking.map(Box::new),
-                scrolling: self.scrolling(style, width + horizontal, &inset, &border, &contents),
+                scrolling,
                 content: match node.replaced {
                     Some(_) => FragmentContent::Replaced {
                         area: Rect { x: inset.left, y: inset.top, width, height },

@@ -309,6 +309,9 @@ pub struct Fragment {
 /// What layout knows about a box that scrolling needs.
 #[derive(Clone, Debug, Default)]
 pub struct Scrolling {
+    /// Alternate display for an idle text control. Its actual children
+    /// always retain the full value for scrolling and caret positioning.
+    pub abbreviated: Option<Fragments>,
     /// A point where the content ends that is in the flow, with margins and
     /// padding, from the corner of the box.
     pub end: [f32; 2],

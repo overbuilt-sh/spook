@@ -241,6 +241,8 @@ pub struct ComputedStyle {
     pub ellipsis: bool,
     /// The same, whether or not anything is cut off.
     pub wants_ellipsis: bool,
+    /// The specified string, including an explicitly empty marker.
+    pub overflow_marker: Option<Rc<str>>,
     pub link_parameters: Option<Rc<[LinkParameter]>>,
     pub width: Size,
     pub height: Size,
@@ -455,6 +457,7 @@ impl Default for ComputedStyle {
             overflow_y: Overflow::Visible,
             ellipsis: false,
             wants_ellipsis: false,
+            overflow_marker: None,
             link_parameters: None,
             width: Size::Auto,
             height: Size::Auto,
@@ -1735,7 +1738,14 @@ impl ComputedStyle {
             (Longhand::OverflowX, Value::Overflow(overflow)) => self.overflow_x = *overflow,
             (Longhand::OverflowY, Value::Overflow(overflow)) => self.overflow_y = *overflow,
             (Longhand::LinkParameters, Value::LinkParameters(all)) => self.link_parameters.clone_from(all),
-            (Longhand::TextOverflow, Value::Flag(ellipsis)) => self.wants_ellipsis = *ellipsis,
+            (Longhand::TextOverflow, Value::Flag(ellipsis)) => {
+                self.wants_ellipsis = *ellipsis;
+                self.overflow_marker = None;
+            }
+            (Longhand::TextOverflow, Value::OverflowMarker(marker)) => {
+                self.wants_ellipsis = true;
+                self.overflow_marker = Some(marker.clone());
+            }
             (Longhand::Visibility, value) => {
                 self.visible = *value == Value::Flag(true);
                 self.table.collapsed = *value == Value::Auto;
@@ -2216,7 +2226,10 @@ impl ComputedStyle {
             Longhand::OverflowX => self.overflow_x = from.overflow_x,
             Longhand::OverflowY => self.overflow_y = from.overflow_y,
             Longhand::LinkParameters => self.link_parameters.clone_from(&from.link_parameters),
-            Longhand::TextOverflow => self.wants_ellipsis = from.wants_ellipsis,
+            Longhand::TextOverflow => {
+                self.wants_ellipsis = from.wants_ellipsis;
+                self.overflow_marker.clone_from(&from.overflow_marker);
+            }
             Longhand::Visibility => {
                 self.visible = from.visible;
                 self.table.collapsed = from.table.collapsed;

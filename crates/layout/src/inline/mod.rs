@@ -1203,15 +1203,15 @@ impl Lines<'_> {
         let mut pieces = Vec::with_capacity(chunks.iter().map(|chunk| chunk.pieces.len()).sum());
         pieces.extend(chunks.into_iter().flat_map(|chunk| chunk.pieces));
         self.trim_end(&mut pieces);
-        // Other spaces hang past the edge.
-        let (hung, spaces) = self.trailing(&pieces);
-        let hung = if last { 0.0 } else { hung };
         if hyphen {
             self.hyphenate(&mut pieces);
         }
         if self.block.ellipsis {
             self.truncate(&mut pieces, base);
         }
+        // Truncation can remove entire runs of hanging spaces.
+        let (hung, spaces) = self.trailing(&pieces);
+        let hung = if last { 0.0 } else { hung };
         if let Some(shaped) = self.ellipsis.take() {
             // It is not part of any box on the line.
             let mut open = self.open.len();
@@ -1449,13 +1449,14 @@ impl Lines<'_> {
     /// Replaces the end of a line that is too long with an ellipsis:
     /// <https://drafts.csswg.org/css-overflow/#text-overflow>
     fn truncate(&self, pieces: &mut Vec<Piece>, base: u8) {
-        let shaper = self.layout.shaper;
         let width = self.edges.1 - self.edges.0;
         let mut used = self.indent;
         if used + pieces.iter().map(|piece| advance(piece, self.width)).sum::<f32>() <= width + 0.01 {
             return;
         }
-        let ellipsis = shaper.shape(&self.block.font(), "…");
+        let marker =
+            self.block.overflow_marker.as_deref().map_or_else(|| "…".to_owned(), text::overflow_marker);
+        let ellipsis = self.layout.shape(self.block, &marker, base);
         let limit = width - ellipsis.width;
         // The first letter or box stays, however little room there is.
         let mut first = true;
@@ -1465,7 +1466,7 @@ impl Lines<'_> {
             match piece {
                 Piece::Text { text, shaped, style, level, .. } if end > limit => {
                     let shape = |text: &str| self.layout.shape(style, text, *level);
-                    let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+                    let ends: Vec<usize> = text.grapheme_indices(true).map(|(at, _)| at).collect();
                     let fit = ends.partition_point(|at| used + shape(&text[..*at]).width <= limit);
                     let fit = fit.saturating_sub(1).max(usize::from(first));
                     text.truncate(ends.get(fit).copied().unwrap_or(text.len()));
@@ -1499,7 +1500,7 @@ impl Lines<'_> {
             _ => false,
         });
         pieces.push(Piece::Text {
-            text: "…".to_owned(),
+            text: marker,
             shaped: ellipsis,
             node: None,
             style: self.block.clone(),

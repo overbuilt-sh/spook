@@ -290,6 +290,20 @@ fn vertical_align_middle_centers_tall_boxes() {
 }
 
 #[test]
+fn overflow_strings_reserve_their_shaped_width() {
+    let css = "p{white-space:nowrap;overflow:hidden;text-overflow:'[...]'}";
+    let words = texts(css, "<p>abcdefghijklmnopqrstuvwxyz");
+    assert_eq!(words.last(), Some(&[150.0, 0.0, 50.0, 20.0]));
+    assert_eq!(texts(css, "<p>short").len(), 1);
+    let css = "p{white-space:nowrap;overflow:hidden;text-overflow:'x\\a\\2028 y'}";
+    let words = texts(css, "<p>abcdefghijklmnopqrstuvwxyz");
+    assert_eq!(words.last(), Some(&[170.0, 0.0, 30.0, 20.0]));
+    let css = "p{width:25px;white-space:pre-wrap;overflow:hidden;text-overflow:'*'}";
+    let words = texts(css, "<p>abcdef<span> </span><span> </span><span> </span>");
+    assert_eq!(words[1][2], 10.0);
+}
+
+#[test]
 fn long_lines_end_in_an_ellipsis() {
     // 200px hold 20 characters, one of which is the ellipsis.
     let css = "p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}";
