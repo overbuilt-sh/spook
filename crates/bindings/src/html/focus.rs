@@ -156,11 +156,8 @@ pub fn is_visible(cx: &Cx, node: NodeId) -> bool {
 /// its shadow tree.
 /// <https://html.spec.whatwg.org/multipage/interaction.html#get-the-focusable-area>
 pub fn delegate(cx: &Cx, node: NodeId) -> Option<NodeId> {
-    if is_focusable(cx, node) && !delegates_focus(cx, node) {
-        return Some(node);
-    }
     if !delegates_focus(cx, node) {
-        return None;
+        return is_focusable(cx, node).then_some(node);
     }
     let focused = cx.world.document.borrow().interaction().focused;
     let has_focus = |n: &NodeId| cx.world.document.borrow().is_shadow_including_ancestor(node, *n);
@@ -241,10 +238,26 @@ pub fn focus(cx: &mut Cx) -> JsResult {
 
 pub fn blur(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
-    if cx.world.document.borrow().interaction().focused == Some(node) {
-        set(cx, None, false);
+    let focused = cx.world.document.borrow().interaction().focused;
+    // The host can blur a delegate in its shadow tree. A slotted field
+    // still belongs to the light tree and keeps its own focus.
+    let delegated = || {
+        let document = cx.world.document.borrow();
+        delegates_focus(cx, node)
+            && document
+                .shadow_root(node)
+                .zip(focused)
+                .is_some_and(|(root, field)| document.is_shadow_including_ancestor(root, field))
+    };
+    if focused == Some(node) || delegated() {
+        focus_viewport(cx, node);
     }
     Ok(Value::Undefined)
+}
+
+fn focus_viewport(cx: &mut Cx, node: NodeId) {
+    let frame = cx.world.window_for(node).and_then(|window| window.navigable.container);
+    set(cx, frame, false);
 }
 
 /// The window that has the focus if an element of the page has it, or none.
@@ -352,8 +365,7 @@ pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
 pub fn fix(cx: &mut Cx) {
     let focused = cx.world.document.borrow().interaction().focused;
     if let Some(node) = focused.filter(|node| !can_keep_focus(cx, *node)) {
-        let frame = cx.world.window_for(node).and_then(|window| window.navigable.container);
-        set(cx, frame, false);
+        focus_viewport(cx, node);
     }
 }
 
@@ -518,12 +530,22 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
 fn is_stop(cx: &Cx, node: NodeId) -> bool {
     let index = {
         let document = cx.world.document.borrow();
+        // A shadow slot's tabindex orders its assigned or fallback contents.
+        // The insertion point itself adds no stop.
+        if is_shadow_slot(&document, node) {
+            return false;
+        }
         index_of(&document, node).or_else(|| is_control(&document, node).then_some(0))
     };
     index.is_some_and(|index| index >= 0)
         && !delegates_focus(cx, node)
         && is_focusable(cx, node)
         && !is_skipped(cx, node)
+}
+
+fn is_shadow_slot(document: &Document, node: NodeId) -> bool {
+    document.element(node).is_some_and(|e| e.is_html("slot"))
+        && matches!(document.data(document.root_of(node)), Some(NodeData::ShadowRoot { .. }))
 }
 
 /// Puts elements in the order that the tab key goes through them:
@@ -623,9 +645,7 @@ impl Order<'_, '_> {
     }
 
     fn owns_scope(document: &Document, node: NodeId) -> bool {
-        document.shadow_root(node).is_some()
-            || document.element(node).is_some_and(|e| e.is_html("slot"))
-                && matches!(document.data(document.root_of(node)), Some(NodeData::ShadowRoot { .. }))
+        document.shadow_root(node).is_some() || is_shadow_slot(document, node)
     }
 }
 

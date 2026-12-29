@@ -2436,6 +2436,90 @@ fn tab_moves_through_nested_frames_in_both_directions() {
 }
 
 #[test]
+fn tab_uses_slot_order_without_stopping_on_the_insertion_points() {
+    let html = "<input id=before><div id=host><input id=second slot=b><input id=first slot=a></div>\
+        <input id=after>";
+    let setup = "const root=host.attachShadow({mode:'open'});
+        root.innerHTML='<slot tabindex=2 name=b></slot><slot tabindex=1 name=a></slot>'";
+    check_tab_after(html, &format!("{setup}; first.focus()"), "before", "second");
+    check_tab_after(html, &format!("{setup}; second.focus()"), "first", "after");
+    let mut page = Page::new(500.0, 400.0);
+    page.load_html("<div id=wrap tabindex=0 style='display:contents'>Settings</div>", None);
+    assert_eq!(page.evaluate("wrap.focus(); document.activeElement.id").unwrap(), "wrap");
+}
+
+#[test]
+fn a_delegating_host_blurs_its_shadow_editor_but_not_slotted_fields() {
+    let mut page = Page::new(500.0, 400.0);
+    page.load_html("<div id=host><input id=light></div>", None);
+    let setup = "const root=host.attachShadow({mode:'open',delegatesFocus:true});
+        root.innerHTML='<span></span><slot></slot>';
+        const inner=root.firstChild.attachShadow({mode:'closed',delegatesFocus:true});
+        inner.innerHTML='<input>'; let count=0;
+        inner.firstChild.onblur=()=>count++;
+        host.focus(); [document.activeElement===host,inner.activeElement===inner.firstChild].join()";
+    assert_eq!(page.evaluate(setup).unwrap(), "true,true");
+    let blur =
+        "host.blur(); host.blur(); [document.activeElement===document.body,!root.activeElement,count].join()";
+    assert_eq!(page.evaluate(blur).unwrap(), "true,true,1");
+    assert_eq!(page.evaluate("light.focus(); host.blur(); document.activeElement.id").unwrap(), "light");
+}
+
+#[test]
+fn blurring_a_component_in_an_iframe_leaves_the_frame_active() {
+    let mut page = Page::new(500.0, 400.0);
+    page.load_html("<iframe id=f srcdoc='<div></div>'></iframe>", None);
+    page.wait();
+    let setup = "const d=f.contentDocument, host=d.querySelector('div');
+        const root=host.attachShadow({mode:'open',delegatesFocus:true});
+        root.innerHTML='<input>'; host.focus(); host.blur();
+        [document.activeElement===f,d.activeElement===d.body,!root.activeElement].join()";
+    assert_eq!(page.evaluate(setup).unwrap(), "true,true,true");
+}
+
+#[test]
+fn clicks_in_delegating_components_focus_the_field_without_moving_its_caret() {
+    for display in ["block", "contents"] {
+        let mut page = Page::new(600.0, 400.0);
+        let html = format!(
+            "<div id=host tabindex=0 style='display:{display}'><span id=here>Account</span>\
+             <input id=light></div>"
+        );
+        page.load_html(&html, None);
+        let setup = "const root=host.attachShadow({mode:'open',delegatesFocus:true});
+            root.innerHTML='<slot></slot><input value=draft>'; const field=root.lastChild;
+            field.setSelectionRange(1,3)";
+        page.evaluate(setup).unwrap();
+        page.wait();
+        click_here(&mut page);
+        let state = "[document.activeElement===host,root.activeElement===field,field.selectionStart,field.selectionEnd].join()";
+        assert_eq!(page.evaluate(state).unwrap(), "true,true,1,3", "{display}");
+        type_text(&mut page, "o");
+        assert_eq!(page.evaluate("field.value").unwrap(), "doft");
+        let pos = page.evaluate("const a=light.getBoundingClientRect(); [a.x+3,a.y+3].join()").unwrap();
+        let (x, y) = pos.split_once(',').unwrap();
+        page.click(x.parse().unwrap(), y.parse().unwrap());
+        assert_eq!(page.evaluate("document.activeElement.id").unwrap(), "light");
+    }
+}
+
+#[test]
+fn a_click_on_component_text_can_focus_a_select_without_opening_it() {
+    let mut page = Page::new(500.0, 400.0);
+    page.load_html("<div id=host></div>", None);
+    page.evaluate(
+        "const root=host.attachShadow({mode:'open',delegatesFocus:true});
+         root.innerHTML='<span>City</span><select><option>Paris<option>Oslo</select>';
+         const here=root.firstChild; 0",
+    )
+    .unwrap();
+    page.wait();
+    click_here(&mut page);
+    assert_eq!(page.evaluate("root.activeElement===root.lastChild").unwrap(), "true");
+    assert!(page.choice_request().is_none());
+}
+
+#[test]
 fn tab_continues_at_the_click_inside_a_focused_panel() {
     let html = "<button id=above>Above</button><section id=panel tabindex=0>\
         <button id=prev>Previous</button><span id=here>Help</span><input id=next>\

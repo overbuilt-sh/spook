@@ -414,14 +414,17 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
         let document = cx.world.document.borrow();
         document.flat_ancestors(target).collect()
     };
-    let new = around.into_iter().find(|n| focus::is_focusable(cx, *n));
+    let destination = around.into_iter().find_map(|n| focus::delegate(cx, n).map(|field| (n, field)));
+    let new = destination.map(|(_, field)| field);
     // A label gives the focus to its control only once it is clicked.
     let is_text = new.is_some_and(|n| is_text(cx, n));
     cx.world.input.focused_by_mouse.set(new.is_some());
     focus::set(cx, new, is_text);
-    // A focus handler may have sent the user to a different control. Do
-    // not move the caret, open a picker or replace that control's tab position.
-    if cx.world.document.borrow().interaction().focused != new {
+    // When a listener redirected focus or a component delegated it, the
+    // press was not in the new field's text or on its dropdown.
+    if cx.world.document.borrow().interaction().focused != new
+        || destination.is_some_and(|(owner, field)| owner != field)
+    {
         return;
     }
     if cx.world.document.borrow().is_connected(target) {
