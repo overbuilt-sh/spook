@@ -601,6 +601,7 @@ pub fn grid_lines(cursor: Cursor, count: usize) -> Option<Vec<GridLine>> {
     let mut rest = cursor;
     loop {
         let mut part = rest.take_until(|t| *t == Token::Delim('/'));
+        part.trim();
         lines.push(grid_line(&mut part).filter(|_| part.is_empty())?);
         if rest.next().is_none() {
             break;
