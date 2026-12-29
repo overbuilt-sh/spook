@@ -27,12 +27,44 @@ pub fn bounds_of(points: [Point; 4]) -> Area {
 }
 
 fn around(points: impl IntoIterator<Item = Point>) -> Option<Area> {
-    let mut points = points.into_iter();
-    let first = points.next()?;
-    let (min, max) = points.fold((first, first), |(min, max), p| {
-        ([min[0].min(p[0]), min[1].min(p[1])], [max[0].max(p[0]), max[1].max(p[1])])
-    });
-    Some([min[0], min[1], max[0] - min[0], max[1] - min[1]])
+    let mut extents = Extents::default();
+    for point in points {
+        extents.add(point);
+    }
+    extents.area()
+}
+
+/// Keep the extreme coordinates until the last point, then compute the size.
+#[derive(Default)]
+struct Extents {
+    corners: Option<[Point; 2]>,
+}
+
+impl Extents {
+    fn add(&mut self, point: Point) {
+        let Some([min, max]) = &mut self.corners else {
+            self.corners = Some([point; 2]);
+            return;
+        };
+        for axis in 0..2 {
+            min[axis] = min[axis].min(point[axis]);
+            max[axis] = max[axis].max(point[axis]);
+        }
+    }
+
+    fn curve(&mut self, curve: [Point; 4]) {
+        self.add(curve[3]);
+        for axis in 0..2 {
+            for t in turns(curve.map(|p| p[axis])).into_iter().flatten() {
+                self.add(cubic(curve, t));
+            }
+        }
+    }
+
+    fn area(self) -> Option<Area> {
+        let [min, max] = self.corners?;
+        Some([min[0], min[1], max[0] - min[0], max[1] - min[1]])
+    }
 }
 
 fn mix(from: Point, to: Point, t: f32) -> Point {
@@ -59,20 +91,13 @@ pub fn raise(from: Point, control: Point, to: Point) -> [Point; 4] {
 
 /// The exact area that an outline covers.
 pub fn bounds(path: &[OutlineCommand]) -> Option<Area> {
-    let mut points = Vec::with_capacity(path.len());
+    let mut extents = Extents::default();
     let (mut at, mut start) = ([0.0; 2], [0.0; 2]);
     // Points that nothing is drawn from do not count, unless they are alone.
     let mut lonely = None;
     for command in path {
-        let curve = |points: &mut Vec<Point>, curve: [Point; 4]| {
-            points.push(curve[3]);
-            for axis in 0..2 {
-                let turns = turns(curve.map(|p| p[axis]));
-                points.extend(turns.into_iter().flatten().map(|t| cubic(curve, t)));
-            }
-        };
         if !matches!(command, OutlineCommand::Move(_) | OutlineCommand::Close) && lonely.take().is_some() {
-            points.push(at);
+            extents.add(at);
         }
         match *command {
             OutlineCommand::Move(to) => {
@@ -80,28 +105,25 @@ pub fn bounds(path: &[OutlineCommand]) -> Option<Area> {
                 lonely = Some(to);
             }
             OutlineCommand::Line(to) => {
-                points.push(to);
+                extents.add(to);
                 at = to;
             }
             OutlineCommand::Quad(control, to) => {
-                curve(&mut points, raise(at, control, to));
+                extents.curve(raise(at, control, to));
                 at = to;
             }
             OutlineCommand::Cubic(a, b, to) => {
-                curve(&mut points, [at, a, b, to]);
+                extents.curve([at, a, b, to]);
                 at = to;
             }
             OutlineCommand::Close => {
-                points.push(start);
+                extents.add(start);
                 at = start;
                 lonely = None;
             }
         }
     }
-    if points.is_empty() {
-        points.extend(lonely);
-    }
-    around(points)
+    extents.area().or_else(|| around(lonely))
 }
 
 /// Where a curve changes direction along one axis.
@@ -276,7 +298,25 @@ mod tests {
         let area = bounds(&parse_path("M0 0 C0 100 100 100 100 0")).unwrap();
         assert_eq!(area[0..3], [0.0, 0.0, 100.0]);
         assert!((area[3] - 75.0).abs() < 1e-3);
+        assert_eq!(bounds(&parse_path("M0 0 Q12 6 0 12")), Some([0.0, 0.0, 6.0, 12.0]));
+    }
+
+    #[test]
+    fn bounds_of_isolated_moves_and_closed_subpaths() {
+        assert_eq!(bounds(&[]), None);
+        assert_eq!(bounds(&parse_path("M7 8 M3 4")), Some([3.0, 4.0, 0.0, 0.0]));
+        assert_eq!(bounds(&parse_path("M2 4Z M9 9")), Some([2.0, 4.0, 0.0, 0.0]));
         assert_eq!(bounds(&parse_path("M5 5 M0 0 L1 2")), Some([0.0, 0.0, 1.0, 2.0]));
+    }
+
+    #[test]
+    fn bounds_follow_changes_to_a_long_polyline() {
+        let mut path = vec![OutlineCommand::Move([0.0, 0.0])];
+        path.extend((1..=4096).map(|x| OutlineCommand::Line([x as f32, 1.0])));
+        path[2048] = OutlineCommand::Line([2048.0, -5.0]);
+        assert_eq!(bounds(&path), Some([0.0, -5.0, 4096.0, 6.0]));
+        path[2048] = OutlineCommand::Line([2048.0, 7.0]);
+        assert_eq!(bounds(&path), Some([0.0, 0.0, 4096.0, 7.0]));
     }
 
     #[test]
