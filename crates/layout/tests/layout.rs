@@ -1301,6 +1301,112 @@ fn flex_baselines() {
 }
 
 #[test]
+fn flex_last_baselines_size_the_line() {
+    let body = "<div id=a>aa aa</div><div id=b>b</div><div id=c>c</div>";
+    let css = "#f{display:flex;align-items:last baseline;width:60px} #a{flex:1}\
+               #b{padding-bottom:15px;margin-bottom:10px}\
+               #c{align-self:first baseline;font-size:40px}";
+    // When the label wraps, the group needs 35px above its baseline and 30px below.
+    let height = |css: &str| boxes(css, &format!("<div id=f>{body}</div>"), "f")[0][3];
+    assert_eq!(height(css), 65.0);
+    assert_eq!(height(&format!("{css} #f{{width:100px}}")), 45.0);
+    let tops = |css: &str| flex(css, body).iter().map(|b| b[1]).collect::<Vec<_>>();
+    assert_eq!(tops(css), [0.0, 20.0, 0.0]);
+    assert_eq!(tops(&format!("{css} #f{{height:85px}}")), [20.0, 40.0, 0.0]);
+}
+
+#[test]
+fn flex_baselines_follow_each_line_and_skip_auto_margins() {
+    let tops = |css| flex(css, THREE).iter().map(|b| b[1]).collect::<Vec<_>>();
+    let auto = "#f{align-items:baseline;height:60px} #b{font-size:40px;margin-top:auto}";
+    assert_eq!(tops(auto), [0.0, 20.0, 0.0]);
+    let reversed = "#f{align-items:baseline;flex-wrap:wrap-reverse;height:120px}\
+                    #f>*{width:50%} #b{font-size:40px}";
+    assert_eq!(tops(reversed), [95.0, 80.0, 30.0]);
+}
+
+#[test]
+fn flex_column_baselines_follow_the_items_writing_mode() {
+    let lefts = |rules| {
+        let css = format!("#f{{flex-direction:column;align-items:baseline;width:120px}} {rules}");
+        flex(&css, "<div id=a>a</div><div id=b>b</div>").iter().map(|b| b[0]).collect::<Vec<_>>()
+    };
+    let lr = "#f>*{writing-mode:vertical-lr} #a{margin-left:10px;padding-left:20px}";
+    let rl = "#f>*{writing-mode:vertical-rl} #a{margin-right:10px;padding-right:20px}";
+    assert_eq!(lefts(lr), [10.0, 30.0]);
+    assert_eq!(lefts(rl), [70.0, 70.0]);
+    // With no lines along the main axis, synthesize from the left border.
+    assert_eq!(lefts("#a{margin-left:10px;width:30px} #b{width:20px}"), [10.0, 10.0]);
+}
+
+#[test]
+fn flex_synthesized_baselines_use_a_compatible_writing_mode() {
+    let row = "#f{writing-mode:vertical-rl;align-items:baseline;width:120px;height:80px}\
+               #a{width:20px;margin-right:20px} #b{writing-mode:horizontal-tb;width:40px;height:20px}";
+    let items = flex(row, "<div id=a>a</div><div id=b></div>");
+    // The second item's center meets the first line, 15px from its right edge.
+    assert_eq!([items[0][0], items[1][0]], [80.0, 65.0]);
+    let column = "#f{writing-mode:vertical-rl;direction:rtl;flex-flow:column wrap-reverse;\
+                  align-items:baseline;width:100px;height:100px} #a{height:40px;width:20px}";
+    assert_eq!(flex(column, "<div id=a></div>")[0][1], 60.0);
+}
+
+#[test]
+fn nested_flex_baselines_use_the_outermost_lines() {
+    let body = "<div id=a>a</div><div id=b><p>1</p><p>2</p><p>3</p><p>4</p></div>";
+    let top = |align, rules| {
+        let css = format!(
+            "#f{{align-items:{align}}} #b{{display:flex;flex-wrap:wrap;width:60px}}\
+             p{{width:30px}} p:nth-child(2){{font-size:40px}} p:last-child{{font-size:32px}} {rules}"
+        );
+        flex(&css, body)[0][1]
+    };
+    assert_eq!(top("baseline", "#b{flex-direction:row-reverse}"), 15.0);
+    assert_eq!(top("baseline", "p:nth-child(2){align-self:last baseline}"), 15.0);
+    assert_eq!(top("last baseline", ""), 49.0);
+    assert_eq!(top("last baseline", "#b{flex-wrap:wrap-reverse}"), 47.0);
+}
+
+#[test]
+fn inline_flex_uses_the_first_baseline_by_default() {
+    let top = |source| {
+        let css = format!("i{{display:inline-flex;flex-direction:column;baseline-source:{source}}}");
+        texts(&css, "<p>a<i><span>b</span><span>c</span></i>")[0][1]
+    };
+    assert_eq!(top("auto"), 0.0);
+    assert_eq!(top("first"), 0.0);
+    assert_eq!(top("last"), 20.0);
+}
+
+#[test]
+fn inline_flex_scroll_containers_limit_the_exported_baseline() {
+    let height = |overflow, child| {
+        let css = format!(
+            "span{{display:inline-flex;height:40px;align-items:center;overflow:{overflow}}}\
+             i{{width:10px;height:{child}px}}"
+        );
+        boxes(&css, "<p id=t>x<span><i></i></span></p>", "t")[0][3]
+    };
+    let normal = height("visible", 40);
+    assert_eq!(normal, 45.0);
+    for overflow in ["hidden", "auto", "scroll"] {
+        assert_eq!(height(overflow, 100), normal);
+    }
+    assert_eq!(height("visible", 100), 75.0);
+}
+
+#[test]
+fn flex_scroll_container_baselines_stop_at_the_border() {
+    let tops = |align, margin| {
+        let css =
+            format!("#f{{align-items:{align}}} #b{{height:40px;overflow:hidden}} p{{margin-top:{margin}px}}");
+        flex(&css, "<div id=a>a</div><div id=b><p>b</p></div>").iter().map(|b| b[1]).collect::<Vec<_>>()
+    };
+    assert_eq!(tops("baseline", 100), [25.0, 0.0]);
+    assert_eq!(tops("last baseline", -100), [0.0, 15.0]);
+}
+
+#[test]
 fn flex_text_and_nesting() {
     let css = "#f{display:inline-flex;height:40px;align-items:center;padding:0 5px}";
     assert_eq!(boxes(css, "x<span id=f>ab<b>c</b></span>", "f")[0][2], 40.0);

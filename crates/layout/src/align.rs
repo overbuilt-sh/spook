@@ -24,6 +24,12 @@ pub fn own_ends(style: &ComputedStyle, writing: WritingMode) -> [bool; 2] {
     turn_ends([style.rtl, false], style.writing, writing)
 }
 
+/// Baselines outside a scroll container stop at its border edges.
+/// <https://drafts.csswg.org/css-align/#baseline-export>
+pub fn clamp_baseline(at: f32, size: f32, scrolls: bool) -> f32 {
+    if scrolls { at.clamp(0.0, size.max(0.0)) } else { at }
+}
+
 /// What starts at the right, or the bottom.
 #[derive(Clone, Copy, Default)]
 pub struct Ends {
