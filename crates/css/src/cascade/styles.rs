@@ -884,6 +884,9 @@ impl Styles {
 
     fn forget_facts(&mut self, id: NodeId) -> Option<Facts> {
         let facts = self.facts.get_mut(id.index())?.take_if(|facts| facts.node == id)?;
+        if self.sought.is_empty() {
+            return Some(facts);
+        }
         for name in &facts.names {
             if let Some(nodes) = self.sought.get_mut(&(*name, facts.tree)) {
                 nodes.remove(&id);
@@ -892,9 +895,11 @@ impl Styles {
         Some(facts)
     }
 
-    fn forget(&mut self, id: NodeId, names: &mut FastSet<Name>) {
+    fn forget(&mut self, id: NodeId, names: Option<&mut FastSet<Name>>) {
         if let Some(facts) = self.forget_facts(id) {
-            names.extend(facts.names);
+            if let Some(names) = names {
+                names.extend(facts.names);
+            }
             self.lost_slots.extend(facts.slot_of);
         }
         self.marks.clear(id);
@@ -902,14 +907,12 @@ impl Styles {
         self.map.remove(id);
     }
 
-    /// Lets go of what is no longer in the document. Returns the names there.
-    fn forget_tree(&mut self, document: &Document, top: NodeId) -> FastSet<Name> {
-        let mut names = FastSet::default();
+    /// Lets go of what is no longer in the document, collecting names for `:has()` if needed.
+    fn forget_tree(&mut self, document: &Document, top: NodeId, mut names: Option<&mut FastSet<Name>>) {
         for id in document.shadow_including_descendants(top) {
             document.set_styled(id, false);
-            self.forget(id, &mut names);
+            self.forget(id, names.as_deref_mut());
         }
-        names
     }
 
     // What changes mean.
@@ -946,11 +949,13 @@ impl Styles {
         result: &mut Changes,
     ) -> Events {
         let mut events = Events::default();
+        // Only `:has()` looks at the names in whole subtrees that came or went.
+        let uses_has = !engine.dependencies.having.is_empty();
         // First what is gone, as the same nodes may be somewhere else now.
-        let (mut gone, mut losers) = (FastSet::default(), Vec::new());
+        let (mut gone, mut losers) = (uses_has.then(FastSet::default), Vec::new());
         for change in &changes {
             if let Change::Gone(id) = change {
-                self.forget(*id, &mut gone);
+                self.forget(*id, gone.as_mut());
                 self.effects.remove(id);
                 result.gone.push(*id);
             }
@@ -965,23 +970,29 @@ impl Styles {
                     result.children.extend(Self::showers(document, *parent));
                     result.children.extend(slots_of(document, *parent));
                 }
-                gone.extend(self.forget_tree(document, *child));
-                losers.push(*parent);
+                self.forget_tree(document, *child, gone.as_mut());
+                if uses_has {
+                    losers.push(*parent);
+                }
             }
         }
         // Parts of what left may have left it before or since, so what is gone
         // may be gone from any of these.
-        let gone = Rc::new(gone);
-        events.places.extend(losers.into_iter().map(|id| (id, gone.clone())));
+        if let Some(gone) = gone {
+            let gone = Rc::new(gone);
+            events.places.extend(losers.into_iter().map(|id| (id, gone.clone())));
+        }
         for change in &changes {
             if let Change::Added { parent, child } = change
                 && document.parent(*child) == Some(*parent)
                 && self.is_known(document, *parent)
             {
                 self.learn(engine, document, *child);
-                let below = document.shadow_including_descendants(*child);
-                let names = below.iter().filter_map(|id| self.facts_of(*id)).flat_map(|f| f.names.iter());
-                events.places.push((*parent, Rc::new(names.copied().collect())));
+                if uses_has {
+                    let below = document.shadow_including_descendants(*child);
+                    let names = below.iter().filter_map(|id| self.facts_of(*id)).flat_map(|f| f.names.iter());
+                    events.places.push((*parent, Rc::new(names.copied().collect())));
+                }
                 events.tasks.push((*child, Task::Rules));
             }
         }
@@ -1330,7 +1341,7 @@ impl Styles {
                 before.view_types.clone_from(&after.view_types);
             }
             if before.shadow_root != after.shadow_root {
-                self.forget_tree(document, id);
+                self.forget_tree(document, id, None);
                 self.learn(engine, document, id);
                 events.tasks.push((id, Task::Rules));
             }

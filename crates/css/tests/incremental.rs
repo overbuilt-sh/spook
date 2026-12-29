@@ -143,6 +143,49 @@ fn incremental_styles_are_the_same() {
     changes::run_all(run);
 }
 
+#[test]
+fn moving_subtrees_before_and_after_adding_has_rules() {
+    let mut document = spook_html::parse(
+        "<div id=a><section id=x><span class=hit></span></section></div>\
+         <div id=b><section id=y><span class=other></span></section></div>",
+    );
+    let [a, b, x, y] = ["a", "b", "x", "y"].map(|id| document.element_by_id(document.root(), id).unwrap());
+    let first: Rc<Stylesheet> = parse_stylesheet("#a .hit { color: red } #b .other { color: blue }").into();
+    let mut engine = Rc::new(StyleEngine::new([first.clone()]));
+    let mut styles = Styles::default();
+    let mut check = |document: &Document, engine: &Rc<StyleEngine>| {
+        let input = StyleInput {
+            engine,
+            document,
+            root: document.root(),
+            container: None,
+            viewport: VIEWPORT,
+            units: &|font, _| font.size / 2.0,
+            fonts: 0,
+        };
+        styles.update(&input);
+        styles.check(&input).unwrap();
+        styles.release();
+        [a, b].map(|id| styles.map()[&id].z_index)
+    };
+    check(&document, &engine);
+    document.detach(x);
+    check(&document, &engine);
+    document.append(a, y);
+    document.append(b, x);
+    check(&document, &engine);
+
+    let later = parse_stylesheet("div:has(.hit) { z-index: 1 } div:has(.other) { z-index: 2 }");
+    Rc::get_mut(&mut engine).unwrap().update(vec![(first, None), (later.into(), None)], vec![]);
+    assert_eq!(check(&document, &engine), [Some(2), Some(1)]);
+    document.detach(x);
+    document.detach(y);
+    assert_eq!(check(&document, &engine), [None, None]);
+    document.append(a, x);
+    document.append(b, y);
+    assert_eq!(check(&document, &engine), [Some(1), Some(2)]);
+}
+
 /// `<meta name=color-scheme>` counts for the root element.
 #[test]
 fn pages_turn_dark() {
