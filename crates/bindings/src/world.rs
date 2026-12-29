@@ -1063,8 +1063,7 @@ impl World {
             let next = self.tasks.borrow().front().map(|task| task.since);
             let ran = self.scheduler.run(self, vm, next) || crate::html::timers::run_due(self, vm, next);
             let task = if ran { None } else { self.tasks.borrow_mut().pop_front() };
-            let is_idle =
-                !ran && task.is_none() && self.tasks.borrow().is_empty() && self.post.is_empty();
+            let is_idle = !ran && task.is_none() && self.tasks.borrow().is_empty() && self.post.is_empty();
             if let Some(Task { run, values, window, .. }) = task {
                 self.run_for(vm, window.as_ref(), &values, |cx| run(cx, &values));
             }
