@@ -578,11 +578,13 @@ impl Layout<'_> {
             scrolling.get_or_insert_with(Default::default).abbreviated = Some(short.fragments.into());
         }
         let first_baseline = contents.first_baseline.map(|b| b + inset.top);
+        let last_baseline = contents.last_baseline.map(|b| b + inset.top);
         if let Some(marker) = &node.marker {
             contents.fragments.push(self.marker(marker, first_baseline, side));
         }
         let breaking = self.cutting.get().then(|| Breaking {
             lines: std::mem::take(&mut contents.lines),
+            baselines: [first_baseline, last_baseline],
             stacks: node.is_plain(),
             groups: {
                 contents.groups.move_down(inset.top);
@@ -642,7 +644,7 @@ impl Layout<'_> {
             bottom,
             natural: emptied.unwrap_or(contents.height) + vertical,
             first_baseline,
-            last_baseline: contents.last_baseline.map(|b| b + inset.top),
+            last_baseline,
             formula: contents.formula,
         }
     }

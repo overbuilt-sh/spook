@@ -247,7 +247,7 @@ impl Cutter {
                 let (top, bottom) = (start + line.top - from, start + line.bottom - from);
                 match spans.last_mut().filter(|span| (span.top - top).abs() < SLACK / 2.0) {
                     Some(span) => span.children.end = count + 1,
-                    None => spans.push(LineSpan { children: count..count + 1, top, bottom }),
+                    None => spans.push(LineSpan { children: count..count + 1, top, bottom, ..*line }),
                 }
             }
         }

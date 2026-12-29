@@ -1441,7 +1441,8 @@ impl Lines<'_> {
         self.contents.fragments.append(&mut fragments);
         if self.layout.cutting.get() {
             let children = from..self.contents.fragments.len();
-            self.contents.lines.push(LineSpan { children, top, bottom });
+            let ascent = solid.then_some(own_baseline - top);
+            self.contents.lines.push(LineSpan { children, top, bottom, ascent });
         }
         self.contents.height = bottom;
         if solid {

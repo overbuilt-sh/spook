@@ -1368,6 +1368,24 @@ fn nested_flex_baselines_use_the_outermost_lines() {
 }
 
 #[test]
+fn flex_last_baseline_follows_the_deepest_column_or_spanner() {
+    let top = |rules: &str, content: &str| {
+        let css = format!(
+            "#f{{align-items:last baseline}} #b{{width:150px;column-gap:0;{rules}}}\
+             p{{break-inside:avoid;break-before:column;break-after:column}} p:nth-child(2){{font-size:30px}}"
+        );
+        flex(&css, &format!("<div id=a>a</div><div id=b>{content}</div>"))[0][1]
+    };
+    let columns = "<p>b</p><p>c<br>d</p><p>e</p>";
+    // The second column's last line is 52.5px down, the label's baseline is 15px down.
+    assert_eq!(top("columns:3", columns), 37.5);
+    let spanner = format!("{columns}<div style='column-span:all'>f</div>");
+    assert_eq!(top("columns:3", &spanner), 60.0);
+    let split = "columns:2;column-fill:auto;height:40px;orphans:1;widows:1";
+    assert_eq!(top(split, "b<br>c<br>d"), 20.0);
+}
+
+#[test]
 fn inline_flex_uses_the_first_baseline_by_default() {
     let top = |source| {
         let css = format!("i{{display:inline-flex;flex-direction:column;baseline-source:{source}}}");
