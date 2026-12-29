@@ -94,6 +94,35 @@ fn a_closed_page_leaves_nothing() {
 }
 
 #[test]
+fn a_reused_global_keeps_its_scheduler_but_not_the_old_documents_work() {
+    let mut page = Page::new("<iframe></iframe>", &[]);
+    let child = page.world.open_windows()[1].clone();
+    let log = page.run(
+        "const frame = document.querySelector('iframe');
+         const child = frame.contentWindow, schedulerBefore = child.scheduler;
+         const controller = new TaskController();
+         schedulerBefore.postTask(() => console.log('old'), {
+             signal: controller.signal, delay: 60000
+         }).catch(() => console.log('old abort'));
+         frame.srcdoc = '<input>';",
+    );
+    assert_eq!(log, "");
+    let current = page.world.open_windows()[1].clone();
+    assert_eq!(child.realm, current.realm);
+    assert!(!Rc::ptr_eq(&child, &current));
+    drop(child);
+    page.vm.collect_garbage();
+    assert_eq!(
+        page.run(
+            "controller.abort();
+             console.log(child.scheduler === schedulerBefore);
+             child.scheduler.postTask(() => console.log('new')).catch(e => console.log(e.name));",
+        ),
+        "true\nnew"
+    );
+}
+
+#[test]
 fn scheduled_continuations_keep_their_signal_across_collection() {
     for stress in [0, 1, 7] {
         STRESS.set(stress);
