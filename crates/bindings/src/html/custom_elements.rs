@@ -581,14 +581,16 @@ enum Submission {
     List(Entries),
 }
 
-struct Internals {
+pub(super) struct Internals {
     owner: Value,
     submission: RefCell<Option<Submission>>,
+    pub(super) validation: RefCell<forms::CustomValidity>,
 }
 
 impl State for Internals {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.owner);
+        self.validation.borrow().trace(tracer);
         match self.submission.borrow().as_ref() {
             Some(Submission::One(entry)) => entry.trace(tracer),
             Some(Submission::List(entries)) => {
@@ -609,7 +611,7 @@ pub fn internals_target(cx: &mut Cx) -> JsResult<NodeId> {
     }
 }
 
-fn form_control(cx: &mut Cx) -> JsResult<NodeId> {
+pub(super) fn form_control(cx: &mut Cx) -> JsResult<NodeId> {
     let node = internals_target(cx)?;
     if !cx.world.reactions.custom.borrow().get(&node).is_some_and(|d| d.form_associated) {
         return cx.throw("NotSupportedError", "The custom element is not form-associated");
@@ -634,12 +636,16 @@ fn set_form_value(cx: &mut Cx) -> JsResult {
     Ok(Value::Undefined)
 }
 
-pub(super) fn append_form_value(cx: &Cx, node: NodeId, name: String, entries: &mut Entries) {
-    let Some(object) = cx.world.wrapper(node) else { return };
-    let Some(platform) = cx.world.platform(cx.vm, object.into()) else { return };
+pub(super) fn internals_for(cx: &Cx, node: NodeId) -> Option<Rc<Internals>> {
+    let object = cx.world.wrapper(node)?;
+    let platform = cx.world.platform(cx.vm, object.into())?;
     let cache = platform.cache.borrow();
-    let Some((_, value)) = cache.iter().find(|(key, _)| *key == "internals") else { return };
-    let Some(state) = cx.state_of::<Internals>(*value) else { return };
+    let (_, value) = cache.iter().find(|(key, _)| *key == "internals")?;
+    cx.state_of::<Internals>(*value)
+}
+
+pub(super) fn append_form_value(cx: &Cx, node: NodeId, name: String, entries: &mut Entries) {
+    let Some(state) = internals_for(cx, node) else { return };
     match state.submission.borrow().as_ref() {
         Some(Submission::One(value)) if !name.is_empty() => entries.push((name, value.clone())),
         Some(Submission::List(values)) => entries.extend_from_slice(values),
@@ -664,11 +670,31 @@ pub const INTERNALS: Interface = interface("ElementInternals")
             forms::labels_for(cx, node)
         }),
         Method("setFormValue", 1, set_form_value),
-        Method("setValidity", 0, |_| Ok(Value::Undefined)),
-        Get("willValidate", |_| Ok(Value::TRUE)),
-        Get("validationMessage", |cx| cx.new_string("")),
-        Method("checkValidity", 0, |_| Ok(Value::TRUE)),
-        Method("reportValidity", 0, |_| Ok(Value::TRUE)),
+        Method("setValidity", 0, forms::set_validity),
+        Get("willValidate", |cx| {
+            let node = form_control(cx)?;
+            Ok(forms::is_candidate(&cx.world.document.borrow(), node).into())
+        }),
+        Get("validity", |cx| {
+            form_control(cx)?;
+            let owner = cx.state::<Internals>()?.owner;
+            forms::validity(cx, owner)
+        }),
+        Get("validationMessage", |cx| {
+            let node = form_control(cx)?;
+            let state = cx.state::<Internals>()?;
+            let checks = forms::is_candidate(&cx.world.document.borrow(), node);
+            let validation = state.validation.borrow();
+            cx.new_string(if checks { &validation.message } else { "" })
+        }),
+        Method("checkValidity", 0, |cx| {
+            let node = form_control(cx)?;
+            Ok(forms::check_control(cx, node, false).into())
+        }),
+        Method("reportValidity", 0, |cx| {
+            let node = form_control(cx)?;
+            Ok(forms::check_control(cx, node, true).into())
+        }),
     ])
     .mixins(&[crate::dom::aria::ARIA]);
 
@@ -683,6 +709,8 @@ pub fn attach_internals(cx: &mut Cx) -> JsResult {
         return cx.throw("NotSupportedError", "The internals are attached already");
     }
     cx.cached("internals", |cx| {
-        cx.create("ElementInternals", Internals { owner: cx.this, submission: RefCell::default() })
+        let state =
+            Internals { owner: cx.this, submission: RefCell::default(), validation: RefCell::default() };
+        cx.create("ElementInternals", state)
     })
 }

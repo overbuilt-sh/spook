@@ -2,7 +2,7 @@
 
 use super::navigable::Trip;
 use super::navigation::Cause;
-use super::{files, form_data, navigable, reflect};
+use super::{custom_elements, files, form_data, navigable, reflect};
 use crate::dom::collection;
 use crate::dom::text::{byte, length, replace};
 use crate::dom::{events, mutation};
@@ -243,12 +243,8 @@ pub fn try_submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     }
     cx.world.input.submitting.borrow_mut().push(form);
     let checks = !has(cx, form, "novalidate") && !submitter.is_some_and(|n| has(cx, n, "formnovalidate"));
-    let wrong = if checks { check_form(cx, form) } else { Vec::new() };
-    let mut goes_on = wrong.is_empty();
-    if let Some(first) = wrong.first() {
-        super::focus::set(cx, Some(*first), true);
-        cx.view_of(*first).reveal(*first);
-    } else if let Ok(target) = cx.wrap(form) {
+    let mut goes_on = !checks || check_form(cx, form, true);
+    if goes_on && let Ok(target) = cx.wrap(form) {
         let button = submitter.and_then(|n| cx.wrap(n).ok()).unwrap_or(Value::Null);
         let event =
             events::create(cx, "SubmitEvent", "submit", [true, true, false], &[("submitter", button)]);
@@ -1257,6 +1253,71 @@ impl Flaw {
 
 struct Validity(Value);
 
+pub(super) fn validity(cx: &mut Cx, owner: Value) -> JsResult {
+    cx.cached("validity", |cx| cx.create("ValidityState", Validity(owner)))
+}
+
+#[derive(Default)]
+pub(super) struct CustomValidity {
+    flags: Vec<Flaw>,
+    pub(super) message: String,
+    anchor: Option<Value>,
+}
+
+impl CustomValidity {
+    pub(super) fn trace(&self, tracer: &mut spook_js::Tracer) {
+        if let Some(anchor) = self.anchor {
+            tracer.value(anchor);
+        }
+    }
+}
+
+/// <https://html.spec.whatwg.org/multipage/custom-elements.html#dom-elementinternals-setvalidity>
+pub(super) fn set_validity(cx: &mut Cx) -> JsResult {
+    let node = custom_elements::form_control(cx)?;
+    let dict = cx.dict(0)?;
+    // Dictionary members are read in lexicographic order. Getters can run
+    // scripts; install the new state only after every conversion succeeds.
+    let mut flags = Vec::new();
+    for (name, flaw) in [
+        ("badInput", Flaw::BadInput),
+        ("customError", Flaw::CustomError),
+        ("patternMismatch", Flaw::PatternMismatch),
+        ("rangeOverflow", Flaw::RangeOverflow),
+        ("rangeUnderflow", Flaw::RangeUnderflow),
+        ("stepMismatch", Flaw::StepMismatch),
+        ("tooLong", Flaw::TooLong),
+        ("tooShort", Flaw::TooShort),
+        ("typeMismatch", Flaw::TypeMismatch),
+        ("valueMissing", Flaw::ValueMissing),
+    ] {
+        if cx.member_bool(dict, name)? {
+            flags.push(flaw);
+        }
+    }
+    let mut message = cx.string_or(1, "")?.replace("\r\n", "\n").replace('\r', "\n");
+    if flags.is_empty() {
+        message.clear();
+    } else if message.is_empty() {
+        return cx.type_error("An invalid control requires a validation message");
+    }
+    let anchor = if cx.has(2) {
+        let target = cx.node(2)?;
+        if !cx.is(cx.arg(2), "HTMLElement") {
+            return cx.type_error("The validation anchor must be an HTML element");
+        }
+        if !cx.world.document.borrow().is_shadow_including_ancestor(node, target) {
+            return cx.throw("NotFoundError", "The validation anchor is outside the control");
+        }
+        Some(cx.arg(2))
+    } else {
+        None
+    };
+    let state = cx.state::<custom_elements::Internals>()?;
+    state.validation.replace(CustomValidity { flags, message, anchor });
+    Ok(Value::Undefined)
+}
+
 impl State for Validity {
     fn trace(&self, tracer: &mut spook_js::Tracer) {
         tracer.value(self.0);
@@ -1296,7 +1357,7 @@ fn custom_message(cx: &mut Cx, node: NodeId) -> String {
 }
 
 /// Whether a control is checked at all.
-fn is_candidate(document: &Document, node: NodeId) -> bool {
+pub(super) fn is_candidate(document: &Document, node: NodeId) -> bool {
     let Some(element) = document.element(node) else { return false };
     let is_kind = match element.name.as_str() {
         "input" => !matches!(element.input_type(), "hidden" | "reset" | "button"),
@@ -1304,7 +1365,7 @@ fn is_candidate(document: &Document, node: NodeId) -> bool {
             !matches!(element.attr("type").map(str::to_ascii_lowercase).as_deref(), Some("reset" | "button"))
         }
         "select" | "textarea" => true,
-        _ => false,
+        _ => element.is_custom_control() && element.attr("readonly").is_none(),
     };
     let in_list =
         || document.ancestors(node).any(|n| document.element(n).is_some_and(|e| e.is_html("datalist")));
@@ -1344,6 +1405,11 @@ fn flaws(cx: &mut Cx, node: NodeId) -> Vec<Flaw> {
     {
         let document = cx.world.document.borrow();
         let Some(element) = document.element(node) else { return found };
+        if element.is_custom_control() {
+            return custom_elements::internals_for(cx, node)
+                .map(|state| state.validation.borrow().flags.clone())
+                .unwrap_or_default();
+        }
         let kind = if element.name == "input" { element.input_type() } else { element.name.as_str() };
         let text = if kind == "select" { String::new() } else { value(&document, node) };
         let is_required = element.attr("required").is_some();
@@ -1448,25 +1514,63 @@ fn fits_pattern(cx: &mut Cx, pattern: &str, text: &str, multiple_emails: bool) -
     Some(true)
 }
 
-/// Checks one control and tells it if something is wrong.
-fn check(cx: &mut Cx, node: NodeId) -> bool {
-    let is_candidate = is_candidate(&cx.world.document.borrow(), node);
-    if !is_candidate || flaws(cx, node).is_empty() {
+fn is_invalid(cx: &mut Cx, node: NodeId) -> bool {
+    let checks = is_candidate(&cx.world.document.borrow(), node);
+    checks && !flaws(cx, node).is_empty()
+}
+
+/// An anchor may have moved since the page set the validation message.
+fn correction(cx: &Cx, node: NodeId) -> Option<NodeId> {
+    let anchor = custom_elements::internals_for(cx, node)
+        .and_then(|state| state.validation.borrow().anchor)
+        .and_then(|value| cx.node_of(value))
+        .filter(|target| cx.world.document.borrow().is_shadow_including_ancestor(node, *target));
+    anchor.and_then(|target| super::focus::delegate(cx, target)).or_else(|| super::focus::delegate(cx, node))
+}
+
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#statically-validate-the-constraints>
+fn validate(cx: &mut Cx, form: Option<NodeId>, controls: &[NodeId], report: bool) -> bool {
+    // Determine the invalid controls before handlers can edit or remove them.
+    let invalid: Vec<_> = controls.iter().copied().filter(|node| is_invalid(cx, *node)).collect();
+    if invalid.is_empty() {
         return true;
     }
-    events::fire_at(cx, node, "invalid", false, true);
+    let targets: Vec<_> = invalid.iter().filter_map(|node| cx.wrap(*node).ok()).collect();
+    cx.hold(&targets);
+    let before = cx.world.document.borrow().interaction().focused;
+    let mut unhandled = Vec::new();
+    for node in invalid {
+        if events::fire_at(cx, node, "invalid", false, true) && report {
+            unhandled.push(node);
+        }
+    }
+    // Canceling an event suppresses reporting, but the form is still invalid.
+    if report && cx.world.document.borrow().interaction().focused == before {
+        for node in unhandled {
+            if form.is_some_and(|form| owner(&cx.world.document.borrow(), node) != Some(form))
+                || !is_invalid(cx, node)
+            {
+                continue;
+            }
+            if let Some(target) = correction(cx, node) {
+                super::focus::set(cx, Some(target), true);
+                if cx.world.document.borrow().interaction().focused == Some(target) {
+                    cx.view_of(target).reveal(target);
+                }
+                break;
+            }
+        }
+    }
     false
 }
 
-/// The controls of a form that are not valid.
-pub fn check_form(cx: &mut Cx, form: NodeId) -> Vec<NodeId> {
+pub fn check_form(cx: &mut Cx, form: NodeId, report: bool) -> bool {
     let controls = listed_with_images(&cx.world.document.borrow(), form);
-    controls.into_iter().filter(|node| !check(cx, *node)).collect()
+    validate(cx, Some(form), &controls, report)
 }
 
-fn check_this(cx: &mut Cx) -> JsResult {
-    let node = cx.this_node()?;
-    Ok(check(cx, node).into())
+pub(super) fn check_control(cx: &mut Cx, node: NodeId, report: bool) -> bool {
+    validate(cx, None, &[node], report)
 }
 
 pub const VALIDATION: &[Member] = &[
@@ -1474,10 +1578,7 @@ pub const VALIDATION: &[Member] = &[
         let node = cx.this_node()?;
         Ok(is_candidate(&cx.world.document.borrow(), node).into())
     }),
-    Get("validity", |cx| {
-        let owner = cx.this;
-        cx.cached("validity", |cx| cx.create("ValidityState", Validity(owner)))
-    }),
+    Get("validity", |cx| validity(cx, cx.this)),
     Get("validationMessage", |cx| {
         let node = cx.this_node()?;
         let is_candidate = is_candidate(&cx.world.document.borrow(), node);
@@ -1489,8 +1590,14 @@ pub const VALIDATION: &[Member] = &[
         };
         cx.new_string(&message)
     }),
-    Method("checkValidity", 0, check_this),
-    Method("reportValidity", 0, check_this),
+    Method("checkValidity", 0, |cx| {
+        let node = cx.this_node()?;
+        Ok(check_control(cx, node, false).into())
+    }),
+    Method("reportValidity", 0, |cx| {
+        let node = cx.this_node()?;
+        Ok(check_control(cx, node, true).into())
+    }),
     Method("setCustomValidity", 1, |cx| {
         let message = cx.string(0)?;
         let message = cx.vm.new_string(&message);

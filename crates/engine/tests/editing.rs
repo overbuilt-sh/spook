@@ -195,6 +195,83 @@ fn validation_can_stop_implicit_submission_by_leaving_or_disabling_the_field() {
 }
 
 #[test]
+fn submitting_an_invalid_component_focuses_the_correction_and_preserves_the_draft() {
+    let mut page = load(
+        "<form id=f><input id=draft><my-field id=field name=town></my-field><button id=save>Save</button></form>",
+    );
+    let setup = "const submits=[];
+        customElements.define('my-field', class extends HTMLElement {
+          static formAssociated=true;
+          constructor(){
+            super(); this.i=this.attachInternals();
+            const root=this.attachShadow({mode:'open',delegatesFocus:true});
+            root.innerHTML='<input><input>';
+            this.i.setValidity({valueMissing:true},'Choose a town',root.lastChild);
+            root.lastChild.oninput=()=>{
+              this.i.setFormValue(root.lastChild.value);
+              this.i.setValidity({});
+            };
+          }
+        });
+        const root=field.shadowRoot;
+        f.onsubmit=e=>{e.preventDefault(); submits.push(new FormData(f).get('town'))};
+        draft.focus()";
+    run(&mut page, setup);
+    write(&mut page, "draft");
+    keys(&mut page, "Enter");
+    let state = "[draft.value, submits.length, root.activeElement===root.lastChild].join()";
+    assert_eq!(run(&mut page, state), "draft,0,true");
+    write(&mut page, "Oslo");
+    keys(&mut page, "Tab Enter");
+    assert_eq!(run(&mut page, "[draft.value,...submits].join()"), "draft,Oslo");
+    let check = "field.i.setValidity({badInput:true},'Change'); field.i.reportValidity();
+        root.activeElement===root.firstChild";
+    assert_eq!(run(&mut page, check), "true");
+}
+
+#[test]
+fn reporting_an_error_respects_cancellation_removal_and_focus_changes() {
+    for action in [
+        "bad.remove()",
+        "bad.disabled=true",
+        "bad.setAttribute('form','other')",
+        "bad.value='fixed'",
+        "e.preventDefault()",
+        "bad.hidden=true",
+    ] {
+        let mut page = load(
+            "<form id=f><input id=bad required><textarea id=next required></textarea></form><form id=other></form>",
+        );
+        let setup = format!(
+            "const bad=document.getElementById('bad'); bad.oninvalid=e=>{{{action}}};
+             [f.reportValidity(),document.activeElement.id].join()"
+        );
+        assert_eq!(run(&mut page, &setup), "false,next", "{action}");
+    }
+    let mut page =
+        load("<form id=f><input id=bad required><button id=save>Submit</button></form><input id=correction>");
+    let script = "bad.oninvalid=()=>correction.focus(); save.click(); document.activeElement.id";
+    assert_eq!(run(&mut page, script), "correction");
+}
+
+#[test]
+fn reporting_a_builtin_error_moves_focus_only_for_interactive_checks() {
+    let mut page = load(
+        "<form id=f><input id=q required><textarea id=t required></textarea>\
+         <select id=s required><option value=''>Pick<option>One</select><button id=b>Submit</button></form>",
+    );
+    let setup = "const log=[]; b.setCustomValidity('Check');
+        for (const field of [q,t,s,b]) {
+          const before=document.activeElement;
+          log.push(!field.checkValidity() && document.activeElement===before);
+          log.push(!field.reportValidity() && document.activeElement===field);
+        }
+        b.type='button'; log.push(b.reportValidity()); log.join()";
+    assert_eq!(run(&mut page, setup), "true,true,true,true,true,true,true,true,true");
+    assert!(page.choice_request().is_none());
+}
+
+#[test]
 fn hidden_frame_fields_notify_their_own_document() {
     let mut page = load("<iframe id=f srcdoc='<input id=q>'></iframe>");
     let setup = "const w=f.contentWindow, q=w.document.querySelector('input'), log=[];

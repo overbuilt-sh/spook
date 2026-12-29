@@ -1499,11 +1499,11 @@ pub const FORM: Interface = html(
         }),
         Method("checkValidity", 0, |cx| {
             let node = cx.this_node()?;
-            Ok(forms::check_form(cx, node).is_empty().into())
+            Ok(forms::check_form(cx, node, false).into())
         }),
         Method("reportValidity", 0, |cx| {
             let node = cx.this_node()?;
-            Ok(forms::check_form(cx, node).is_empty().into())
+            Ok(forms::check_form(cx, node, true).into())
         }),
         Member::ArrayLike,
     ],

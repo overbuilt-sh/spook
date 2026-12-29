@@ -156,6 +156,109 @@ fn a_form_data_value_is_a_snapshot_in_place_even_without_a_name() {
 }
 
 #[test]
+fn validity_flags_and_messages_follow_a_custom_field() {
+    let mut page = fields("<form id=f><fieldset id=fs><my-field id=field></my-field></fieldset></form>");
+    let log = page.run(
+        "const i = field.i, state = i.validity;
+         i.setValidity({badInput:true, valueMissing:true}, 'Bad\\r\\naddress\\rhere');
+         console.log(i.willValidate, state === i.validity, state.valid, state.badInput, state.valueMissing,
+                     state.customError, JSON.stringify(i.validationMessage));
+         fs.disabled = true;
+         console.log(i.willValidate, i.validationMessage === '', state.valid, f.checkValidity());
+         fs.disabled = false;
+         field.setAttribute('readonly', '');
+         console.log(i.willValidate, i.checkValidity());
+         field.removeAttribute('readonly');
+         console.log(i.willValidate, f.checkValidity(), i.validationMessage.length);
+         i.setValidity({customError:true}, 'Check this');
+         console.log(state.badInput, state.valueMissing, state.customError);
+         i.setValidity({}, 'unused');
+         console.log(state.valid, i.validationMessage === '', f.checkValidity());
+         document.createElement('datalist').append(field);
+         console.log(i.willValidate);",
+    );
+    assert_eq!(
+        log,
+        "true true false true true false \"Bad\\naddress\\nhere\"\nfalse true false true\nfalse true\n\
+         true false 16\nfalse false true\ntrue true true\nfalse"
+    );
+}
+
+#[test]
+fn validation_errors_leave_the_previous_message_and_flags_intact() {
+    let mut page = fields("<form><my-field id=field></my-field><input id=other></form>");
+    let log = page.run(
+        "const i = field.i, flags = {valueMissing:true};
+         const child = field.attachShadow({mode:'closed'}).appendChild(document.createElement('div'));
+         const input = child.attachShadow({mode:'closed'}).appendChild(document.createElement('input'));
+         i.setValidity(flags, 'First', field);
+         i.setValidity(flags, 'Second', input);
+         for (const args of [[flags], [flags, ''], [{}, 'x', other], [flags, 'x', document]]) {
+           try { i.setValidity(...args) } catch (e) { console.log(e.name) }
+         }
+         console.log(i.validationMessage, i.validity.valueMissing);
+         class Plain extends HTMLElement {}
+         customElements.define('x-plain', Plain);
+         const p = new Plain().attachInternals();
+         const attempts = [() => p.validity, () => p.validationMessage, () => p.willValidate,
+           () => p.setValidity({}), () => p.checkValidity(), () => p.reportValidity()];
+         console.log(attempts.every(get => {
+           try { get() } catch (e) { return e.name === 'NotSupportedError' }
+         }));",
+    );
+    assert_eq!(log, "TypeError\nTypeError\nNotFoundError\nTypeError\nSecond true\ntrue");
+}
+
+#[test]
+fn replacing_a_validation_anchor_releases_it_and_never_focuses_a_moved_editor() {
+    let mut page = fields("<form><my-field id=field tabindex=0></my-field></form>");
+    let log = page.run(
+        "const anchor = (() => {
+            const editor = field.appendChild(document.createElement('input'));
+            field.i.setValidity({badInput:true}, 'Fix', editor);
+            document.body.append(editor);
+            field.i.reportValidity();
+            console.log(document.activeElement === field);
+            editor.remove();
+            return new WeakRef(editor);
+         })();",
+    );
+    assert_eq!(log, "true");
+    page.vm.collect_garbage();
+    assert_eq!(page.run("console.log(!!anchor.deref()); field.i.setValidity({})"), "true");
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("anchor.deref()"), "undefined");
+}
+
+#[test]
+fn invalid_custom_fields_block_submission_even_when_reporting_is_canceled() {
+    let mut page = fields(
+        "<form id=f><button id=save>Save</button><button id=skip formnovalidate>Skip</button></form>\
+         <my-field id=field form=f tabindex=0></my-field>",
+    );
+    let log = page.run(
+        "let invalid = 0, submitted = 0;
+         field.addEventListener('invalid', e => {
+           if (e.target === field && !e.bubbles && e.cancelable) invalid++;
+           e.preventDefault();
+         });
+         f.onsubmit = e => { e.preventDefault(); submitted++ };
+         field.i.setValidity({patternMismatch:true}, 'Fix');
+         save.focus();
+         console.log(field.i.checkValidity(), field.i.reportValidity(), f.checkValidity(), f.reportValidity());
+         save.click();
+         f.requestSubmit();
+         console.log(invalid, submitted, document.activeElement === save);
+         skip.click();
+         console.log(invalid, submitted, field.i.validity.valid);
+         field.i.setValidity({});
+         save.click();
+         console.log(invalid, submitted);",
+    );
+    assert_eq!(log, "false false false false\n6 0 true\n6 1 false\n6 2");
+}
+
+#[test]
 fn internals_keep_their_owner_and_accessibility_defaults() {
     let mut page = fields("<form><my-field id=field name=value></my-field></form>");
     let log = page.run(
