@@ -31,11 +31,12 @@ impl Layout<'_> {
         gap: f32,
         spans: &mut Vec<Range<usize>>,
         heights: &mut Vec<f32>,
+        packed: bool,
     ) {
         let BoxContent::Grid(children) = &item.node.content else { return };
         let span = &item.place[0];
         let style = &item.node.style;
-        if span.len() < 2 || style.containment(false).height || independent(style) {
+        if style.containment(false).height || independent(style) {
             return;
         }
         let mut inner = (**style).clone();
@@ -54,6 +55,8 @@ impl Layout<'_> {
         let top = edges.top + style.margin.top.resolve(space.width).unwrap_or(0.0);
         let bottom = edges.bottom + style.margin.bottom.resolve(space.width).unwrap_or(0.0);
         let half = if style.flex.normal_gap[0] { 0.0 } else { (style.flex.row_gap.resolve(0.0) - gap) / 2.0 };
+        let mut automatic_height = 0.0f32;
+        let auto_parent = packed && grid.rows.resolve(&style.grid.row).0.is_none();
         for child in &grid.items {
             let range = &child.place[0];
             let start = range.start.min(span.len() - 1);
@@ -64,8 +67,27 @@ impl Layout<'_> {
             let above = if start == 0 { top } else { half } + margin.top.resolve(width).unwrap_or(0.0);
             let below =
                 if end == span.len() { bottom } else { half } + margin.bottom.resolve(width).unwrap_or(0.0);
-            spans.push(span.start + start..span.start + end);
-            heights.push(measured.height + above + below);
+            let row = &child.node.style.grid.row;
+            if auto_parent && range.len() == 1 {
+                // Until the parent is packed, its single-row descendants
+                // contribute to each candidate lane, even with a local line.
+                automatic_height = automatic_height.max(measured.height + above + below);
+            } else if grid.row_lanes && grid.rows.resolve(row).0.is_none() && range.len() == 1 {
+                // An automatic child can touch either edge of its subgrid.
+                // A one-row subgrid contributes both edges at once.
+                let height = measured.height + above + below;
+                let extra = if end < span.len() { bottom - half } else { 0.0 };
+                automatic_height = automatic_height.max(height + extra);
+            } else {
+                spans.push(span.start + start..span.start + end);
+                heights.push(measured.height + above + below);
+            }
+        }
+        if automatic_height > 0.0 {
+            for row in span.clone() {
+                spans.push(row..row + 1);
+                heights.push(automatic_height);
+            }
         }
     }
 }
@@ -172,6 +194,21 @@ pub(super) fn inherit(
             template.before.tracks.reverse();
         }
         names.resize_with(count + 1, Vec::new);
+        // Areas crossing a subgrid boundary still define both of their
+        // implicit lines within the part of the area the subgrid covers.
+        let span = &item.place[axis];
+        for (name, [start, end]) in &explicit.areas {
+            let start = start + before_lines;
+            let end = end + before_lines;
+            if start < span.end && end > span.start {
+                if start < span.start {
+                    names[if reverse { count } else { 0 }].push(Rc::from(format!("{name}-start")));
+                }
+                if end > span.end {
+                    names[if reverse { 0 } else { count }].push(Rc::from(format!("{name}-end")));
+                }
+            }
+        }
         for (name, lines) in &explicit.names {
             for &line in lines {
                 let index = line as usize + before_lines;
@@ -184,5 +221,14 @@ pub(super) fn inherit(
         }
         template.before.names = names;
     }
-    Some(Rc::new(item.node.with_style(Rc::new(style))))
+    let mut bound = item.node.with_style(Rc::new(style));
+    if let BoxContent::Turned(inner, _) = &mut bound.content
+        && item.node.across().is_none()
+    {
+        let mut own = (*inner.style).clone();
+        own.grid = bound.style.grid.clone();
+        own.flex = bound.style.flex.clone();
+        *inner = Rc::new(inner.with_style(Rc::new(own)));
+    }
+    Some(Rc::new(bound))
 }

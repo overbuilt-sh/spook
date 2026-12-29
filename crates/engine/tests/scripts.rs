@@ -1458,6 +1458,17 @@ fn mouse_events_are_events_of_the_user_interface() {
 }
 
 #[test]
+fn grid_inheritance_follows_writing_axes() {
+    const GRID: &str = "<div style='display:grid-lanes;writing-mode:vertical-rl;grid-template-rows:30px 50px'>\
+        <div id=s style='display:grid;writing-mode:vertical-lr;grid-row:1/3;grid-template-rows:subgrid'></div>\
+        </div><div style='display:grid-lanes;grid-template-rows:30px 50px'>\
+        <div id=t style='display:grid;writing-mode:vertical-rl;grid-row:1/3;grid-template-rows:subgrid'></div></div>";
+    let mut page = load(serve(&[("/", HTML, GRID)]));
+    assert_eq!(page.evaluate("getComputedStyle(s).gridTemplateRows").unwrap(), "subgrid [] [] []");
+    assert_eq!(page.evaluate("getComputedStyle(t).gridTemplateRows").unwrap(), "none");
+}
+
+#[test]
 fn computed_grid_tracks_follow_layout_and_preserve_local_line_names() {
     const GRID: &str = "<div id=g style='display:grid;width:120px;grid-template-columns:repeat(auto-fit,[x] 40px)'>\
         <div id=s style='display:grid;grid-column:1/3;grid-template-columns:subgrid [a]'></div></div>";

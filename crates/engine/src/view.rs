@@ -2410,11 +2410,11 @@ impl View {
             let rows = property == "grid-template-rows";
             let laid = self.laid();
             let fragment = laid.find(&self.document.borrow(), node)?;
-            let (sizes, before, repeats) = fragment.children.grid_tracks(rows)?;
+            let (sizes, before, repeats, inherited) = fragment.children.grid_tracks(rows)?;
             let template = if rows { &style.grid.rows } else { &style.grid.columns };
             let mut parts = Vec::new();
             if let Some(names) = &template.subgrid {
-                if !fragment.style.grid.inherited_tracks[usize::from(!rows)] {
+                if !inherited {
                     return Some("none".into());
                 }
                 parts.push("subgrid".into());

@@ -142,6 +142,7 @@ pub(crate) struct UsedTracks {
     pub sizes: Vec<f32>,
     pub before: usize,
     pub repeats: usize,
+    pub inherited: bool,
 }
 
 /// What is known about fragments without looking at each.
@@ -176,6 +177,10 @@ static NOTHING: Summary = Summary {
 };
 
 impl Fragments {
+    pub(crate) fn used_grid(&self) -> Option<Rc<[UsedTracks; 2]>> {
+        self.0.as_ref()?.grid.clone()
+    }
+
     pub(crate) fn with_grid(list: Vec<Fragment>, grid: Option<Rc<[UsedTracks; 2]>>) -> Self {
         if grid.is_none() {
             return list.into();
@@ -185,9 +190,9 @@ impl Fragments {
     }
 
     /// Used sizes, implicit tracks before the template, and auto-repeat count.
-    pub fn grid_tracks(&self, rows: bool) -> Option<(&[f32], usize, usize)> {
+    pub fn grid_tracks(&self, rows: bool) -> Option<(&[f32], usize, usize, bool)> {
         let axis = &self.0.as_ref()?.grid.as_ref()?[usize::from(!rows)];
-        Some((&axis.sizes, axis.before, axis.repeats))
+        Some((&axis.sizes, axis.before, axis.repeats, axis.inherited))
     }
 
     pub fn summary(&self) -> &Summary {

@@ -798,6 +798,23 @@ fn grid(css: &str, items: usize) -> Vec<[f32; 4]> {
 }
 
 #[test]
+fn subgrid_area_crossing_an_edge_starts_at_the_first_inherited_line() {
+    let html = "<div><section><p id=t></p></section></div>";
+    let css = "div{display:grid;grid-template-rows:10px 20px 40px;grid-template-areas:'a' 'a' 'a'}\
+               section{display:grid;grid-template-rows:subgrid;grid-row:2/4}p{grid-row:a}";
+    assert_eq!(boxes(css, html, "t")[0][3], 60.0);
+}
+
+#[test]
+fn packed_subgrid_uses_resolved_intrinsic_rows_for_width() {
+    let html = "<div id=t><i></i><section><p></p></section></div>";
+    let css = "div{display:grid-lanes;grid-template-rows:min-content minmax(80px,max-content);\
+               fit-tolerance:0;width:max-content}i{grid-row:1;width:30px;height:20px}\
+               section{display:grid;grid-template-rows:subgrid}p{aspect-ratio:1;min-width:0}";
+    assert_eq!(boxes(css, html, "t")[0][2], 80.0);
+}
+
+#[test]
 fn subgrid_clamps_missing_lines_to_the_nearest_edge() {
     let html = "<div><section><i id=t></i></section></div>";
     for (line, expected) in [("missing", 30.0), ("8 / 10", 30.0), ("-6", 0.0)] {

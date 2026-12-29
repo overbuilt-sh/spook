@@ -180,10 +180,34 @@ impl Layout<'_> {
         fixed + largest * flexible as f32 + gap * repeated.len() as f32
     }
 
+    fn intrinsic_rows(&self, grid: &Grid, style: &ComputedStyle) -> Option<Lanes> {
+        if !grid.items.iter().any(|item| item.node.style.grid.rows.subgrid.is_some()) {
+            return None;
+        }
+        let count = grid.placement.count[0];
+        let tracks = super::all_tracks(&grid.rows, &style.grid.auto_rows, grid.placement.before[0], count);
+        let hidden = grid.collapsed(0);
+        let gap = style.flex.row_gap.resolve(0.0);
+        let mut spans = Vec::new();
+        let mut heights = Vec::new();
+        for item in &grid.items {
+            let width = self.outer_intrinsic(item.node, Intrinsic::Max);
+            let space = self.item_space(item, width);
+            if item.node.style.grid.rows.subgrid.is_some() {
+                self.subgrid_rows(item, &space, gap, &mut spans, &mut heights, true);
+            }
+            spans.push(item.place[0].clone());
+            heights.push(self.measure(item.node, space).height);
+        }
+        let sizes =
+            super::size_tracks(&tracks, &hidden, super::Room::Open, gap, false, &spans, &|i, _| heights[i]);
+        Some(Lanes::new(&sizes, &hidden, gap, (Alignment::START, false), None))
+    }
+
     pub(super) fn packed_width(&self, grid: &Grid, style: &ComputedStyle, gap: f32, kind: Intrinsic) -> f32 {
         let mut packing = Packing::new(style, grid.placement.count[0], 0.0);
         packing.skip_collapsed(grid, 0);
-        let rows = grid.fixed_rows(style);
+        let rows = grid.fixed_rows(style).or_else(|| self.intrinsic_rows(grid, style));
         for item in &grid.items {
             let (taken, at) = packing.next(item, 0);
             let inherited = rows.as_ref().and_then(|rows| {

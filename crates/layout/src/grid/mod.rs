@@ -34,9 +34,9 @@ struct Lanes {
 }
 
 impl Lanes {
-    fn used(&self, before: usize, repeats: usize) -> UsedTracks {
+    fn used(&self, before: usize, repeats: usize, inherited: bool) -> UsedTracks {
         let sizes = self.tracks.iter().map(|t| t[1].max(0.0)).collect();
-        UsedTracks { sizes, before, repeats }
+        UsedTracks { sizes, before, repeats, inherited }
     }
 
     fn new(
@@ -263,7 +263,8 @@ impl<'a> Grid<'a> {
         let columns = Explicit::new(&grid.columns, repeats[1], &grid.areas, false);
         let inside = || nodes.iter().enumerate().filter(|(_, node)| !node.style.position.leaves_flow());
         let lanes = style.display.is_grid_lanes();
-        let across = lanes && grid.lane_direction.rows.unwrap_or(rows.count > 0 && columns.count == 0);
+        let across =
+            lanes && grid.lane_direction.rows.unwrap_or(!rows.tracks.is_empty() && columns.tracks.is_empty());
         let reverse = lanes && grid.lane_direction.reverse_tracks;
         let auto = [GridLine::Auto, GridLine::Auto];
         let wanted: Vec<_> = inside()
@@ -389,6 +390,7 @@ impl Layout<'_> {
         });
         let mut inherited_columns = Vec::new();
         let mut grid = Grid::new(nodes, style, [row_repeats, column_repeats]);
+        let inherited = style.grid.inherited_tracks;
         let Placement { before, count, .. } = grid.placement;
 
         let hidden = grid.collapsed(1);
@@ -404,7 +406,8 @@ impl Layout<'_> {
             .inset(style.grid.subgrid_inset[1]);
         if style.display.is_grid_lanes() && !across {
             let mut result = self.pack(grid, &columns, nodes, style, (width, height), limits);
-            result.grid = Some(Rc::new([UsedTracks::default(), columns.used(before[1], column_repeats)]));
+            let used = columns.used(before[1], column_repeats, inherited[1]);
+            result.grid = Some(Rc::new([UsedTracks::default(), used]));
             return result;
         }
 
@@ -475,7 +478,7 @@ impl Layout<'_> {
         let mut extra = Vec::new();
         for (item, space) in grid.items.iter().zip(&spaces) {
             if item.node.style.grid.rows.subgrid.is_some() {
-                self.subgrid_rows(item, space, row_gap, &mut spans, &mut extra);
+                self.subgrid_rows(item, space, row_gap, &mut spans, &mut extra, across);
             }
         }
         let hidden = grid.collapsed(0);
@@ -540,15 +543,18 @@ impl Layout<'_> {
             .inset(style.grid.subgrid_inset[0]);
         if across {
             let mut result = self.pack(grid, &rows, nodes, style, (width, Some(used_height)), limits);
-            result.grid = Some(Rc::new([rows.used(before[0], row_repeats), UsedTracks::default()]));
+            let used = rows.used(before[0], row_repeats, inherited[0]);
+            result.grid = Some(Rc::new([used, UsedTracks::default()]));
             return result;
         }
 
         let across = if style.rtl { width - columns.last() } else { columns.last() };
         let tracks = Some([across, rows.last()]);
         let mut contents = Contents { height: used_height, tracks, ..Contents::default() };
-        contents.grid =
-            Some(Rc::new([rows.used(before[0], row_repeats), columns.used(before[1], column_repeats)]));
+        contents.grid = Some(Rc::new([
+            rows.used(before[0], row_repeats, inherited[0]),
+            columns.used(before[1], column_repeats, inherited[1]),
+        ]));
         let mut fragments = Vec::with_capacity(nodes.len());
         let mut groups: BTreeMap<usize, Row> = BTreeMap::new();
         let item_rows = &spans[..grid.items.len()];

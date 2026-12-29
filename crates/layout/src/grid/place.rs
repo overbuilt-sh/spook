@@ -14,6 +14,7 @@ pub struct Explicit {
     /// How many tracks there are, some of them only from named areas.
     pub count: i32,
     pub(super) names: HashMap<String, Vec<i32>>,
+    pub(super) areas: Vec<(std::rc::Rc<str>, [usize; 2])>,
 }
 
 impl Explicit {
@@ -43,8 +44,10 @@ impl Explicit {
                 }
             }
         }
+        let mut ranges = Vec::new();
         for area in &areas.named {
             let [start, end] = if by_row { area.rows } else { area.columns };
+            ranges.push((area.name.clone(), [start, end]));
             for (edge, line) in [("start", start), ("end", end)] {
                 let lines = names.entry(format!("{}-{edge}", area.name)).or_default();
                 lines.push(line as i32);
@@ -54,7 +57,7 @@ impl Explicit {
         }
         let from_areas = if by_row { areas.rows } else { areas.columns };
         let count = all.tracks.len().max(from_areas) as i32;
-        Self { tracks: all.tracks, collapsing, count, names }
+        Self { tracks: all.tracks, collapsing, count, names, areas: ranges }
     }
 
     fn named(&self, name: &str) -> &[i32] {
