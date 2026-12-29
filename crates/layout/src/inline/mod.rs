@@ -223,7 +223,9 @@ fn as_atomic(
     // <https://drafts.csswg.org/css2/visudet.html#propdef-vertical-align>
     let scrolls = node.style.overflow_y.scrolls() && node.style.display == Display::InlineBlock;
     let baseline = match (node.style.vertical_align.source, node.style.display) {
-        (BaselineSource::First, _) | (BaselineSource::Auto, Display::InlineTable) => laid.first_baseline,
+        (BaselineSource::First, _) | (BaselineSource::Auto, Display::InlineTable | Display::InlineGrid) => {
+            laid.first_baseline
+        }
         (BaselineSource::Last, _) => laid.last_baseline,
         _ => laid.last_baseline.filter(|_| !scrolls),
     };

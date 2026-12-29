@@ -798,6 +798,14 @@ fn grid(css: &str, items: usize) -> Vec<[f32; 4]> {
 }
 
 #[test]
+fn grid_last_baselines_share_descent_at_the_end_of_each_row() {
+    let css = "grid-template-columns:repeat(2,100px);grid-auto-rows:60px;align-items:last baseline;\
+               line-height:20px} #t0{padding-bottom:10px} #t3{margin-bottom:5px}";
+    let items = grid(css, 4);
+    assert_eq!(items.iter().map(|item| item[1]).collect::<Vec<_>>(), [30.0, 30.0, 95.0, 95.0]);
+}
+
+#[test]
 fn orthogonal_grid_items_wrap_at_the_final_row_height() {
     let body = "<div><p id=t>abc def</p></div>";
     let place = |mode, row, rules| {

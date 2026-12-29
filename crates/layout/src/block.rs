@@ -115,13 +115,14 @@ impl Space {
     }
 }
 
-/// The border box height a flex item took, and its first baseline.
+/// The border box height an item took, and its baselines.
 #[derive(Clone, Copy)]
 pub struct Measured {
     pub height: f32,
     /// What it would be without a given height.
     pub natural: f32,
     pub baseline: Option<f32>,
+    pub last_baseline: Option<f32>,
 }
 
 /// What the margins of a box depend on.

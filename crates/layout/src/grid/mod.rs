@@ -116,6 +116,7 @@ fn collapsed(explicit: &Explicit, before: usize, count: usize, places: &[Place],
 }
 
 struct Item<'a> {
+    last_baseline: bool,
     index: usize,
     node: &'a Rc<BoxNode>,
     place: Place,
@@ -167,6 +168,9 @@ impl<'a> Grid<'a> {
             let down = Direction { item_rtl: ends[1], ..Direction::default() };
             let direction = Direction { rtl: style.rtl, item_rtl: ends[0], reversed: false };
             Item {
+                last_baseline: align.place == spook_css::align::Place::LastBaseline
+                    && node.style.margin.top != Size::Auto
+                    && node.style.margin.bottom != Size::Auto,
                 index,
                 node,
                 place,
@@ -255,9 +259,27 @@ impl Layout<'_> {
             let row = &mut lowest[item.place[0].start];
             *row = row.max(baseline(index));
         }
-        let shims: Vec<f32> = (0..grid.items.len())
-            .map(|index| match grid.items[index].align {
-                Align::Baseline => lowest[grid.items[index].place[0].start] - baseline(index),
+        // Last baselines share the row where an item ends. Reserve the
+        // greatest descent in that group, measuring from the margin edge.
+        let descent = |index: usize| {
+            let size = measured[index];
+            margins[index][1] + size.height - size.last_baseline.unwrap_or(size.height)
+        };
+        let mut deepest = Vec::new();
+        for (index, item) in grid.items.iter().enumerate().filter(|(_, item)| item.last_baseline) {
+            if deepest.is_empty() {
+                deepest.resize(count[0], f32::NEG_INFINITY);
+            }
+            let group = &mut deepest[item.place[0].end - 1];
+            *group = group.max(descent(index));
+        }
+        let shims: Vec<f32> = grid
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| match item.align {
+                Align::Baseline => lowest[item.place[0].start] - baseline(index),
+                _ if item.last_baseline => deepest[item.place[0].end - 1] - descent(index),
                 _ => 0.0,
             })
             .collect();
@@ -318,11 +340,14 @@ impl Layout<'_> {
         let mut groups: BTreeMap<usize, Row> = BTreeMap::new();
         let first_row = spans.iter().map(|span| span.start).min();
         let mut first: Option<(bool, f32)> = None;
+        let last_row = spans.iter().map(|span| span.end).max();
+        let mut last: Option<(bool, f32)> = None;
         for (index, item) in grid.items.iter().enumerate() {
             let ([left, right], [top, bottom]) = (columns.span(&item.place[1]), rows.span(&item.place[0]));
             let x = if style.rtl { width - right } else { left };
             let area = Rect { x, y: top, width: right - left, height: bottom - top };
-            let laid = self.grid_item(item, spaces[index], area, shims[index]);
+            let shim = if item.last_baseline { -shims[index] } else { shims[index] };
+            let laid = self.grid_item(item, spaces[index], area, shim);
             if self.cutting.get() {
                 let start = item.place[0].start;
                 let [_, end] = rows.span(&(start..start + 1));
@@ -338,6 +363,12 @@ impl Layout<'_> {
                     first = Some((aligned, at));
                 }
             }
+            if Some(item.place[0].end) == last_row
+                && last.is_none_or(|(aligned, _)| !aligned || item.last_baseline)
+            {
+                let rect = laid.fragment.rect;
+                last = Some((item.last_baseline, rect.y + laid.last_baseline.unwrap_or(rect.height)));
+            }
             let mut fragment = laid.fragment;
             fragment.relate(relative_offset(&item.node.style, area.width, Some(area.height), style.rtl));
             if item.node.style.position == Position::Sticky {
@@ -347,7 +378,7 @@ impl Layout<'_> {
             fragments.push((item.index, fragment));
         }
         contents.first_baseline = first.map(|(_, baseline)| baseline);
-        contents.last_baseline = contents.first_baseline;
+        contents.last_baseline = last.map(|(_, baseline)| baseline);
 
         let whole = Rect { x: 0.0, y: 0.0, width, height: used_height };
         for (index, node) in nodes.iter().enumerate().filter(|(_, node)| node.style.position.leaves_flow()) {

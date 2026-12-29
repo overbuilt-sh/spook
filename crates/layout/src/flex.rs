@@ -434,6 +434,7 @@ impl Layout<'_> {
             height: laid.fragment.rect.height,
             natural: laid.natural,
             baseline: laid.first_baseline,
+            last_baseline: laid.last_baseline,
         };
         node.cache.measured.borrow_mut().push((space, measured));
         measured
