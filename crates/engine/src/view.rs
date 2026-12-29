@@ -760,6 +760,8 @@ impl View {
     }
 
     pub fn woken(&self) {
+        #[cfg(test)]
+        tests::WOKEN.set(tests::WOKEN.get() + 1);
         self.children().iter().for_each(|child| child.woken());
         if self.due.get().is_some_and(|due| due <= Instant::now()) {
             self.due.set(None);
@@ -773,7 +775,6 @@ impl View {
             }
         }
         self.follow_bars();
-        self.children().iter().for_each(|child| child.woken());
     }
 
     // Style and layout.
@@ -3676,6 +3677,8 @@ mod tests {
         pub static ASKED: Cell<u64> = const { Cell::new(0) };
         /// How often a document was laid out for the screen.
         pub static LAID: Cell<u64> = const { Cell::new(0) };
+        /// How often a document was woken.
+        pub static WOKEN: Cell<u64> = const { Cell::new(0) };
     }
 
     /// How often that is to print a page and to show it again, and how high an
@@ -3744,6 +3747,47 @@ mod tests {
         page.evaluate("document.querySelector('p').style.height = '40px'").unwrap();
         page.drop_boxes();
         assert_ne!(page.evaluate("state()").unwrap(), state);
+    }
+
+    #[test]
+    fn nested_views_wake_once_and_keep_pending_deadlines() {
+        use super::{Document, Encoding, Network, Session, Setup, Signal, View, Viewport};
+        use std::rc::Rc;
+        use std::time::{Duration, Instant};
+
+        let session = Rc::<Session>::default();
+        let signal = Arc::<Signal>::default();
+        let view = || {
+            let setup = Setup {
+                tabs: Rc::default(),
+                fonts: Rc::default(),
+                session: session.clone(),
+                storage: Rc::default(),
+                signal: signal.clone(),
+                viewport: Viewport::screen(100.0, 100.0),
+                scale: 1.0,
+                encoding: Encoding::Utf8,
+            };
+            Rc::new(View::new(setup, Document::new(), Vec::new(), None, Network::new(&session)))
+        };
+        let (page, frame, inner) = (view(), view(), view());
+        page.children.borrow_mut().push((None, Rc::downgrade(&frame)));
+        frame.children.borrow_mut().push((None, Rc::downgrade(&inner)));
+
+        // All three wake together, but only the outer frame has finished scrolling.
+        let now = Instant::now();
+        let later = now + Duration::from_secs(3600);
+        for view in [&page, &frame, &inner] {
+            view.due.set(Some(now));
+        }
+        frame.rests_at.set(Some(now));
+        inner.rests_at.set(Some(later));
+
+        let before = WOKEN.get();
+        page.woken();
+        assert_eq!(WOKEN.get() - before, 3);
+        assert!(frame.is_at_rest());
+        assert_eq!(page.due(), Some(later));
     }
 
     /// How often that is to draw this many frames in each other, and to draw
