@@ -365,6 +365,7 @@ pub fn reset(cx: &mut Cx, form: NodeId) {
         nodes.extend(selects.into_iter().flat_map(|n| document.options(n)));
         for node in nodes {
             if let Some(extra) = document.element_mut(node).and_then(|e| e.extra.as_deref_mut()) {
+                cx.world.input.forget_edits(node);
                 extra.value = None;
                 extra.checked = None;
                 extra.selection = (0, 0);
@@ -657,6 +658,7 @@ pub fn set_value(cx: &Cx, node: NodeId, text: &str) {
     };
     let extra = element.extra_mut();
     if new != old {
+        cx.world.input.forget_edits(node);
         let end = length(&new);
         extra.selection = (end, end);
         extra.composing = None;
@@ -855,6 +857,9 @@ pub const TEXT_SELECTION: &[Member] = &[
         let new_end = start + length(&text);
         let changed = replace(&value, start, end - start, &text);
         if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
+            if changed != value {
+                cx.world.input.forget_edits(node);
+            }
             element.extra_mut().value = Some(changed);
         }
         let (from, to) = match mode.as_str() {

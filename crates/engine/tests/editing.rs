@@ -57,6 +57,86 @@ fn is_dark(page: &mut Page, x: u32, y: u32) -> bool {
     drawn(page)[((y * WIDTH + x) * 4) as usize] < 128
 }
 
+#[test]
+fn text_controls_undo_and_redo_separate_edits_with_their_selection() {
+    let mut page = load(&format!("<input id=q><textarea id=t></textarea>{SCRIPT}"));
+    run(&mut page, "q.focus()");
+    write(&mut page, "draft");
+    page.paste(&Clip::from(" 🙂".to_owned()));
+    run(&mut page, "take()");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(
+        run(&mut page, "[q.value,q.selectionStart,q.selectionEnd,take()].join()"),
+        "draft,5,5,beforeinput historyUndo,input historyUndo"
+    );
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(
+        run(&mut page, "[q.value,q.selectionStart,take()].join()"),
+        "draft 🙂,8,beforeinput historyRedo,input historyRedo"
+    );
+    run(&mut page, "t.value='one\\ntwo'; t.focus(); t.setSelectionRange(4,7)");
+    assert_eq!(page.copy(true).unwrap().text, "two");
+    assert_eq!(run(&mut page, "t.value"), "one\n");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "[t.value,t.selectionStart,t.selectionEnd].join()"), "one\ntwo,4,7");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "[t.value,t.selectionStart,t.selectionEnd].join()"), "one\n,4,4");
+    run(&mut page, "q.focus()");
+    press(&mut page, "z", COMMAND);
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.value"), "");
+    write(&mut page, "new");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.value"), "new");
+}
+
+#[test]
+fn field_history_respects_cancellation_and_script_changes() {
+    let mut page = load(&format!("<form><input id=q value=script></form>{SCRIPT}"));
+    run(&mut page, "q.focus(); q.select()");
+    write(&mut page, "draft");
+    run(&mut page, "take(); q.onbeforeinput=e=>e.preventDefault(); 0");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.value + ':' + take()"), "draft:beforeinput historyUndo");
+    run(&mut page, "q.onbeforeinput=null; q.readOnly=true");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.value + take()"), "draft");
+    run(&mut page, "q.readOnly=false; q.onbeforeinput=()=>q.value='script'; 0");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.value + ':' + take()"), "script:beforeinput historyUndo");
+    run(&mut page, "q.onbeforeinput=null");
+    for (reset, expected) in [
+        ("q.value='script'", "script"),
+        ("q.setRangeText('',6,q.value.length)", "script"),
+        ("q.type='password'; q.type='text'", "scriptx"),
+        ("q.form.reset()", "script"),
+    ] {
+        run(&mut page, "q.value='script'; q.setSelectionRange(6,6)");
+        write(&mut page, "x");
+        run(&mut page, reset);
+        run(&mut page, "take()");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.value + take()"), expected, "{reset}");
+    }
+    run(&mut page, "q.type='password'; q.setSelectionRange(6,6)");
+    write(&mut page, "x");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.value"), "scriptx");
+}
+
+#[test]
+fn field_history_treats_one_composition_as_a_single_edit() {
+    let mut page = load("<textarea id=q>hello</textarea>");
+    run(&mut page, "q.focus(); q.setSelectionRange(0,5)");
+    page.compose("to", None, false);
+    page.compose("とう", None, false);
+    page.compose("東", None, true);
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "[q.value,q.selectionStart,q.selectionEnd].join()"), "hello,0,5");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "[q.value,q.selectionStart,q.selectionEnd].join()"), "東,1,1");
+}
+
 /// The caret as the browser is told: its left side and top.
 fn caret(page: &Page) -> Option<(i32, i32)> {
     page.caret_area().map(|[x, y, ..]| (x.round() as i32, y.round() as i32))

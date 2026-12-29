@@ -294,6 +294,9 @@ pub fn children_changed(cx: &mut Cx, node: NodeId) {
 }
 
 pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new: Option<&str>) {
+    if name == "type" && old != new && html_name(cx, node) == "input" {
+        cx.world.input.forget_edits(node);
+    }
     if let Some(kind) = name.strip_prefix("on") {
         handlers::attribute_changed(cx, node, kind, new);
         return;

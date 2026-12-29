@@ -4,6 +4,8 @@
 //! The engine calls these. Each returns whether the engine should do what it
 //! does by default, such as scrolling.
 
+mod undo;
+
 use super::capture::{self, Capture};
 use super::overlays::{self, close_watcher};
 use super::{access_keys, activation, choices, focus, forms, user_activation};
@@ -76,6 +78,7 @@ pub struct Input {
     before: RefCell<Option<(NodeId, String)>>,
     /// The end of a selection in a control that stays where it is.
     anchor: Cell<Option<u32>>,
+    history: RefCell<undo::History>,
     /// What an input method selects in its text, for the change it makes next,
     /// and whether that is its last.
     composed: RefCell<Option<(u32, u32)>>,
@@ -103,6 +106,10 @@ pub struct Input {
 }
 
 impl Input {
+    pub(super) fn forget_edits(&self, node: NodeId) {
+        self.history.borrow_mut().forget(node);
+    }
+
     pub fn is_pressed(&self) -> bool {
         self.buttons.get() != 0
     }
@@ -1271,6 +1278,16 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
         forms::select(cx, node, 0, u32::MAX);
         return true;
     }
+    let is_mac = cfg!(target_os = "macos");
+    let primary =
+        if is_mac { modifiers.meta && !modifiers.control } else { modifiers.control && !modifiers.meta };
+    if primary && !modifiers.alt && !readonly {
+        match key.key.as_str() {
+            "z" | "Z" => return undo::replay(cx, node, modifiers.shift),
+            "y" if !is_mac && !modifiers.shift => return undo::replay(cx, node, true),
+            _ => {}
+        }
+    }
     match key.key.as_str() {
         "Enter" if !is_area => {
             commit(cx);
@@ -1466,29 +1483,29 @@ pub fn selected_text(world: &World) -> Option<String> {
     text.get(start..end).filter(|t| !t.is_empty()).map(str::to_owned)
 }
 
+fn edit_event(cx: &mut Cx, target: Value, name: &str, kind: &str, new: &str) -> bool {
+    let is_composing = kind == COMPOSED;
+    let cancelable = name == "beforeinput" && !is_composing;
+    let data =
+        if (new.is_empty() && !is_composing) || new == "\n" { Value::Null } else { cx.vm.new_string(new) };
+    let view = cx.window().this.into();
+    let kind = cx.vm.new_string(kind);
+    let fields = [("data", data), ("inputType", kind), ("isComposing", is_composing.into()), ("view", view)];
+    let event = events::create(cx, "InputEvent", name, [true, cancelable, true], &fields);
+    events::dispatch(cx, target, event)
+}
+
 /// Replaces a part of a control's value for the user.
-fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: &str) {
+fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: &'static str) {
     let Ok(target) = cx.wrap(node) else { return };
     let is_composing = kind == COMPOSED;
-    let send = |cx: &mut Cx, name: &str, cancelable: bool| {
-        let data = if (new.is_empty() && !is_composing) || new == "\n" {
-            Value::Null
-        } else {
-            cx.vm.new_string(new)
-        };
-        let view = cx.window().this.into();
-        let kind = cx.vm.new_string(kind);
-        let fields =
-            [("data", data), ("inputType", kind), ("isComposing", is_composing.into()), ("view", view)];
-        let event = events::create(cx, "InputEvent", name, [true, cancelable, true], &fields);
-        events::dispatch(cx, target, event)
-    };
-    if !send(cx, "beforeinput", !is_composing) && !is_composing {
+    if !edit_event(cx, target, "beforeinput", kind, new) && !is_composing {
         return;
     }
     {
         let mut document = cx.world.document.borrow_mut();
         let old = forms::value(&document, node);
+        let owner = document.owner(node);
         let Some(element) = document.element_mut(node) else { return };
         // Letters that become one in the end may take more room until then.
         let is_limited = !is_composing || cx.world.input.is_final.get();
@@ -1501,7 +1518,10 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         }
         let caret = start + length(&new);
         let text = crate::dom::text::replace(&old, start, end - start, &new);
+        let keep = undo::allowed(element);
         let extra = element.extra_mut();
+        let before = extra.selection;
+        let continuing = is_composing && extra.composing.is_some();
         extra.value = Some(text);
         extra.selection = (caret, caret);
         extra.composing = is_composing.then_some((start, caret));
@@ -1510,13 +1530,21 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
             extra.selection = (within(from.min(to)), within(from.max(to)));
         }
         cx.world.input.anchor.set(Some(extra.selection.0));
+        if keep {
+            let step = undo::Step { node, owner, text: old, before, after: extra.selection, kind };
+            cx.world.input.history.borrow_mut().record(step, extra, continuing);
+        }
     }
     let mut edited = cx.world.input.edited.borrow_mut();
     if !edited.contains(&node) {
         edited.push(node);
     }
     drop(edited);
-    send(cx, "input", false);
+    changed(cx, node, target, kind, new);
+}
+
+fn changed(cx: &mut Cx, node: NodeId, target: Value, kind: &str, new: &str) {
+    edit_event(cx, target, "input", kind, new);
     // The user may have scrolled since focusing the control. Reveal it after
     // editing unless an input handler moved focus elsewhere.
     if cx.world.document.borrow().interaction().focused == Some(node) {
