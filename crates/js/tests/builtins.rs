@@ -55,6 +55,30 @@ fn arrays() {
 }
 
 #[test]
+fn sparse_array_mutations() {
+    check(&[
+        (
+            "const a = new Array(4);
+             Object.defineProperty(a, 0, {get() { a[2] = 7; a[4] = 9; return 1 }});
+             const b = a.concat(); [b.length, b[0], 1 in b, b[2], 4 in b]",
+            "4,1,false,7,false",
+        ),
+        (
+            "const a = new Array(4);
+             Object.defineProperty(a, 1, {get() { Object.setPrototypeOf(a, {0: 8, 3: 5}); return 2 }});
+             const b = a.concat(); [0 in b, b[1], b[3]]",
+            "false,2,5",
+        ),
+        (
+            "const a = new Array(6);
+             Object.defineProperty(a, 3, {configurable: true, get() { a[5] = 1; return 3 }});
+             a.sort(); [a.length, a[0], a[1], 3 in a, 5 in a]",
+            "6,1,3,false,false",
+        ),
+    ]);
+}
+
+#[test]
 fn strings() {
     check(&[
         ("'😀'.length + [...'😀'].length", "3"),

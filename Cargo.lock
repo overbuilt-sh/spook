@@ -4348,6 +4348,8 @@ dependencies = [
 name = "spook-layout"
 version = "0.1.0"
 dependencies = [
+ "icu_casemap",
+ "icu_locale_core",
  "icu_properties",
  "spook-css",
  "spook-dom",

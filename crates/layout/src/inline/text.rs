@@ -270,8 +270,10 @@ pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, V
                 let mut line_break = None;
                 let mut last_space = None;
                 let plain = transform == TextTransform::default();
+                let language = transform::casing_language(&style.text.language);
                 let first = origin.map_or(0, |origin| origin.at as usize + prefix as usize);
-                for (at, c) in source.char_indices() {
+                let mut chars = source.char_indices();
+                while let Some((at, c)) = chars.next() {
                     if origin.is_some() {
                         steps.note(text.len(), first + at);
                     }
@@ -335,6 +337,27 @@ pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, V
                             last_space = None;
                             if plain {
                                 text.push(c);
+                            } else if !language.is_empty()
+                                && let Some((original, mapped)) =
+                                    transform::tailored(&source[at..], c, transform.case, language, in_word)
+                            {
+                                // Keep source offsets at grapheme boundaries even when
+                                // casing inserts or removes combining marks.
+                                let width = TextTransform { case: None, ..transform };
+                                let mut offsets = transform::offsets(original);
+                                let mut offset = 0;
+                                for cluster in mapped.graphemes(true) {
+                                    offset = offsets.next().unwrap_or(offset);
+                                    if origin.is_some() {
+                                        steps.note(text.len(), first + at + offset);
+                                    }
+                                    for letter in cluster.chars() {
+                                        transform::push(&mut text, letter, width, true);
+                                    }
+                                }
+                                while chars.offset() < at + original.len() {
+                                    chars.next();
+                                }
                             } else {
                                 transform::push(&mut text, c, transform, in_word);
                             }
@@ -804,6 +827,61 @@ fn line_breaks(text: &str, events: &[Event], smallest: bool, direct: bool) -> Ve
         same
     });
     found
+}
+
+#[test]
+fn localized_case_keeps_source_positions() {
+    use crate::fragment::Origin;
+    use spook_css::text::Case;
+    use spook_dom::NodeId;
+
+    for (lang, case, source, expected) in [
+        ("tr-TR", Case::Lower, "I\u{307}Iİ", "iıi"),
+        ("tr-Cyrl", Case::Lower, "IСТАНБУЛ", "iстанбул"),
+        ("tr-Latn", Case::Lower, "ISTANBUL", "ıstanbul"),
+        ("az", Case::Upper, "iki", "İKİ"),
+        ("tr", Case::Capitalize, "istanbul izmir", "İstanbul İzmir"),
+        ("lt", Case::Lower, "I\u{301}J\u{300}", "i\u{307}\u{301}j\u{307}\u{300}"),
+        ("lt", Case::Upper, "i\u{307}\u{301}", "I\u{301}"),
+        ("en", Case::Upper, "iki", "IKI"),
+    ] {
+        let mut style = ComputedStyle::default();
+        style.text.language = Language::new(lang);
+        style.text.transform.case = Some(case);
+        let origin = Some(Origin { node: NodeId::from_bits(1), at: 0 });
+        let item = InlineItem::Text { text: format!("{source}!"), node: None, style: style.into(), origin };
+        let (text, _, steps) = collect(&[item], &ComputedStyle::default());
+        assert_eq!(text, format!("{expected}!"));
+        assert_eq!(steps.source(expected.len()) as usize, source.len());
+    }
+}
+
+#[test]
+fn greek_iota_subscript_expands_at_its_source() {
+    let mut style = ComputedStyle::default();
+    style.text.language = Language::new("el");
+    style.text.transform.case = Some(spook_css::text::Case::Upper);
+    let origin = Some(crate::fragment::Origin { node: spook_dom::NodeId::from_bits(1), at: 0 });
+    let item = InlineItem::Text { text: "ᾳβα\u{345}γ".into(), node: None, style: style.into(), origin };
+    let (text, _, steps) = collect(&[item], &ComputedStyle::default());
+    assert_eq!(text, "ΑΙΒΑΙΓ");
+    assert_eq!([0, 2, 4, 6, 8, 10].map(|at| steps.source(at)), [0, 0, 3, 5, 5, 9]);
+}
+
+#[test]
+fn case_uses_word_context() {
+    use spook_css::text::Case;
+    for (lang, case, source, expected) in [
+        ("NL", Case::Capitalize, "ijsLand mijn ij", "IJsLand Mijn IJ"),
+        ("en", Case::Capitalize, "ijsLand", "IjsLand"),
+        ("el", Case::Upper, "ήσουν ή εγώ Νεράιδα", "ΗΣΟΥΝ Ή ΕΓΩ ΝΕΡΑΪΔΑ"),
+    ] {
+        let mut style = ComputedStyle::default();
+        style.text.language = Language::new(lang);
+        style.text.transform.case = Some(case);
+        let item = InlineItem::Text { text: source.into(), node: None, style: style.into(), origin: None };
+        assert_eq!(collect(&[item], &ComputedStyle::default()).0, expected);
+    }
 }
 
 #[test]

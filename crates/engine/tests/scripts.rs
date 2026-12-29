@@ -826,6 +826,58 @@ fn what_loads_early_is_asked_for_again() {
 }
 
 #[test]
+fn load_sees_only_requested_backgrounds_even_when_decoding_fails() {
+    let page = load(serve(&[
+        (
+            "/",
+            HTML,
+            "<style>
+                div { background-image: url(/slow.bmp), url(/slow-broken.bmp) }
+                aside { display: none; background-image: url(/hidden.bmp) }
+            </style><div>First</div><div>Second</div><aside>Hidden</aside>
+            <script>
+                onload = () => {
+                    const loads = performance.getEntriesByType('resource');
+                    document.title = loads.map(e => new URL(e.name).pathname).sort().join();
+                };
+            </script>",
+        ),
+        ("/slow.bmp", "image/bmp", PICTURE),
+        ("/slow-broken.bmp", "image/bmp", "broken"),
+        ("/hidden.bmp", "image/bmp", PICTURE),
+    ]));
+    assert_eq!(page.title(), "/slow-broken.bmp,/slow.bmp");
+}
+
+#[test]
+fn load_waits_for_style_pictures_in_each_request_mode() {
+    let mut page = load(serve(&[
+        (
+            "/",
+            HTML,
+            "<style>
+            :root { --picture: url(/slow.bmp) }
+            p::before, p::after { content: ''; display: block; height: 10px }
+            p::before { background-image: var(--picture) }
+            p::after { mask-image: var(--picture) }
+            .changed { color: blue }
+        </style><p></p><script>
+            const entries = () => performance.getEntriesByName(new URL('/slow.bmp', location), 'resource');
+            onload = () => {
+                document.title = entries().map(e => e.initiatorType).join();
+                document.querySelector('p').className = 'changed';
+                document.body.offsetHeight;
+            };
+        </script>",
+        ),
+        ("/slow.bmp", "image/bmp", PICTURE),
+    ]));
+    page.run_until(Duration::from_secs(5), &mut |page| page.is_at_rest());
+    assert_eq!(page.title(), "css,css");
+    assert_eq!(page.evaluate("entries().length").unwrap(), "2");
+}
+
+#[test]
 fn pages_hear_how_long_things_took() {
     // The script comes first, as what is shown before it loads before it.
     let source = "<script>

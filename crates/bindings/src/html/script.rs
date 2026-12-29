@@ -1076,7 +1076,7 @@ fn finish(cx: &mut Cx) {
     if !window.view.font_faces().is_empty() && !window.view.has_fonts_for_text() {
         return;
     }
-    if !window.view.has_pictures_for_text() {
+    if !window.view.has_style_pictures() {
         return;
     }
     svg_loaded(cx, document);

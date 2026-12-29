@@ -26,7 +26,7 @@ use spook_net::{
 };
 use spook_storage::Stores;
 use spook_text::OutlineCommand;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -104,6 +104,9 @@ pub struct Entry {
     pub origin: url::Origin,
     /// What `history` stores with it.
     pub state: Option<State>,
+    /// Shared by the host and script views of this entry. A new entry
+    /// inherits the value, but later changes apply to that entry alone.
+    pub manual_scroll: Rc<Cell<bool>>,
     /// What `navigation` stores with it.
     pub own: Option<State>,
     /// When it came, compared to those of other windows in the page.
@@ -121,6 +124,7 @@ impl Entry {
             url,
             document,
             state: None,
+            manual_scroll: Rc::default(),
             own: None,
             step: 0,
             referrer_policy: ReferrerPolicy::Unset,
@@ -178,6 +182,8 @@ pub enum Navigation {
     SameDocument {
         entry: Entry,
         replace: bool,
+        /// Position before the script continues, or a fragment scrolls.
+        previous_scroll: [f32; 2],
         /// Whether to show what the fragment names.
         scrolls: bool,
     },
@@ -641,9 +647,9 @@ pub trait Embedder {
         true
     }
 
-    /// Whether all pictures that text flows around are there. Those only start
-    /// to load once the page is laid out.
-    fn has_pictures_for_text(&self) -> bool {
+    /// Whether pictures requested by style have finished loading. Layout
+    /// discovers which of the styled boxes actually need them.
+    fn has_style_pictures(&self) -> bool {
         true
     }
 

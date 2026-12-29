@@ -1317,6 +1317,18 @@ fn is_email(text: &str) -> bool {
     !local.is_empty() && local.chars().all(is_atom) && domain.split('.').all(is_label)
 }
 
+/// Only the first option can be a placeholder label, and only as a direct
+/// child of a single-selection dropdown.
+fn missing_selection(document: &Document, select: NodeId, element: &Element) -> bool {
+    let selected = document.selected_options(select);
+    let Some(&option) = selected.first() else { return true };
+    element.attr("multiple").is_none()
+        && element.attr("size").and_then(reflect::parse_integer).unwrap_or(1) <= 1
+        && document.parent(option) == Some(select)
+        && document.options(select).first() == Some(&option)
+        && option_value(document, option).is_empty()
+}
+
 fn flaws(cx: &mut Cx, node: NodeId) -> Vec<Flaw> {
     let mut found = Vec::new();
     let mut pattern = None;
@@ -1324,7 +1336,7 @@ fn flaws(cx: &mut Cx, node: NodeId) -> Vec<Flaw> {
         let document = cx.world.document.borrow();
         let Some(element) = document.element(node) else { return found };
         let kind = if element.name == "input" { element.input_type() } else { element.name.as_str() };
-        let text = value(&document, node);
+        let text = if kind == "select" { String::new() } else { value(&document, node) };
         let is_required = element.attr("required").is_some();
         let is_mutable =
             !document.is_disabled(node) && !(element.is_text_control() && element.attr("readonly").is_some());
@@ -1337,7 +1349,7 @@ fn flaws(cx: &mut Cx, node: NodeId) -> Vec<Flaw> {
                     && !group.iter().any(|n| is(*n, Element::is_checked))
             }
             "file" => is_required && element.extra.as_ref().is_none_or(|extra| extra.files.is_empty()),
-            "select" => is_required && text.is_empty(),
+            "select" => is_required && missing_selection(&document, node, element),
             "hidden" | "range" | "color" | "submit" | "image" | "reset" | "button" | "output"
             | "fieldset" | "object" => false,
             _ => is_required && is_mutable && text.is_empty(),
@@ -1345,9 +1357,10 @@ fn flaws(cx: &mut Cx, node: NodeId) -> Vec<Flaw> {
         if is_missing {
             found.push(Flaw::ValueMissing);
         }
+        let multiple_emails = kind == "email" && element.attr("multiple").is_some();
         let is_wrong = match kind {
             "url" => url::Url::parse(&text).is_err(),
-            "email" if element.attr("multiple").is_some() => !text.split(',').all(is_email),
+            "email" if multiple_emails => !text.split(',').all(is_email),
             "email" => !is_email(&text),
             _ => false,
         };
@@ -1355,7 +1368,7 @@ fn flaws(cx: &mut Cx, node: NodeId) -> Vec<Flaw> {
             found.push(Flaw::TypeMismatch);
         }
         if matches!(kind, "text" | "search" | "url" | "tel" | "email" | "password") && !text.is_empty() {
-            pattern = element.attr("pattern").map(|p| (p.to_owned(), text.clone()));
+            pattern = element.attr("pattern").map(|p| (p.to_owned(), text.clone(), multiple_emails));
         }
         // Lengths only count for what the user typed.
         if element.is_text_control() && cx.world.input.edited.borrow().contains(&node) {
@@ -1378,10 +1391,15 @@ fn flaws(cx: &mut Cx, node: NodeId) -> Vec<Flaw> {
             } else {
                 (read("min"), read("max"))
             };
-            if min.is_some_and(|min| number < min) {
+            // Time is periodic. In an overnight interval only the gap
+            // between max and min violates the bounds (both at once).
+            let reversed = kind == "time" && matches!((min, max), (Some(lo), Some(hi)) if lo > hi);
+            let below = min.is_some_and(|min| number < min);
+            let above = max.is_some_and(|max| number > max);
+            if below && (!reversed || above) {
                 found.push(Flaw::RangeUnderflow);
             }
-            if max.is_some_and(|max| number > max) {
+            if above && (!reversed || below) {
                 found.push(Flaw::RangeOverflow);
             }
             if let Some(step) = step_of(element) {
@@ -1392,8 +1410,8 @@ fn flaws(cx: &mut Cx, node: NodeId) -> Vec<Flaw> {
             }
         }
     }
-    if let Some((pattern, text)) = pattern
-        && fits_pattern(cx, &pattern, &text) == Some(false)
+    if let Some((pattern, text, multiple_emails)) = pattern
+        && fits_pattern(cx, &pattern, &text, multiple_emails) == Some(false)
     {
         found.push(Flaw::PatternMismatch);
     }
@@ -1404,7 +1422,7 @@ fn flaws(cx: &mut Cx, node: NodeId) -> Vec<Flaw> {
 }
 
 /// Whether text matches a `pattern`, or `None` if that is not a valid one.
-fn fits_pattern(cx: &mut Cx, pattern: &str, text: &str) -> Option<bool> {
+fn fits_pattern(cx: &mut Cx, pattern: &str, text: &str, multiple_emails: bool) -> Option<bool> {
     let constructor = cx.vm.builtin("RegExp").ok()?;
     let flags = cx.vm.new_string("v");
     let alone = cx.vm.new_string(pattern);
@@ -1412,8 +1430,13 @@ fn fits_pattern(cx: &mut Cx, pattern: &str, text: &str) -> Option<bool> {
     let whole = cx.vm.new_string(&format!("^(?:{pattern})$"));
     let expression = cx.vm.construct_object(constructor, &[whole, flags]).ok()?;
     let test = cx.vm.builtin("RegExp.prototype.test").ok()?;
-    let text = cx.vm.new_string(text);
-    cx.vm.call(test, expression, &[text]).ok()?.as_bool()
+    for part in text.split(|c| multiple_emails && c == ',') {
+        let value = cx.vm.new_string(part);
+        if !cx.vm.call(test, expression, &[value]).ok()?.as_bool()? {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 /// Checks one control and tells it if something is wrong.

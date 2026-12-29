@@ -769,7 +769,7 @@ impl StyleEngine {
         };
         let effects =
             context.effects.get(&id).filter(|effects| !effects.is_empty() && context.instead.is_none());
-        let declared = element.attr("xml:lang").or_else(|| element.attr("lang")).map(Language::new);
+        let declared = element.declared_language().map(Language::new);
         let language = declared.filter(|language| *language != parent.text.language);
         let is_shared = animated.is_empty()
             && language.is_none()

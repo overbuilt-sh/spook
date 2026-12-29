@@ -478,21 +478,20 @@ fn each_present(
     length: f64,
     mut body: impl FnMut(&mut Vm, f64, Value) -> JsResult<()>,
 ) -> JsResult<()> {
-    if let Elements::Sparse(map) = &vm.heap[source].elements
-        && matches!(vm.heap[source].kind, Kind::Array { .. })
-        && !vm.inherits_elements(source)
-    {
-        let indices: Vec<u32> = map.keys().copied().filter(|i| f64::from(*i) < length).collect();
-        for index in indices {
-            vm.tick()?;
-            if let Some(value) = vm.get_if_present(source, f64::from(index))? {
-                body(vm, f64::from(index), value)?;
-            }
-        }
-        return Ok(());
-    }
     let mut position = 0.0;
     while position < length {
+        // A getter or a write to the concat result can add later elements,
+        // including inherited ones. Skip only holes we can prove are still empty.
+        if let Elements::Sparse(map) = &vm.heap[source].elements
+            && matches!(vm.heap[source].kind, Kind::Array { .. })
+            && !vm.inherits_elements(source)
+        {
+            let Some((&index, _)) = map.range(position as u32..).next() else { break };
+            position = f64::from(index);
+            if position >= length {
+                break;
+            }
+        }
         vm.tick()?;
         if let Some(value) = vm.get_if_present(source, position)? {
             body(vm, position, value)?;

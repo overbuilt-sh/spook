@@ -45,6 +45,49 @@ fn expect(page: &mut Page, expression: &str, value: &str) {
 }
 
 #[test]
+fn fragment_scroll_is_visible_before_script_returns() {
+    let mut page = load("/top");
+    let script = "document.body.style.height='3000px';
+        document.body.innerHTML='<div id=part style=\"position:absolute;top:800px\">part</div>';
+        scrollTo(0,123);
+        location.hash='part';
+        let reached=scrollY;
+        history.pushState(1,'','/next');
+        scrollTo(0,500);
+        reached";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("800"));
+    page.wait();
+    assert_eq!(page.evaluate("scrollY").as_deref(), Ok("500"));
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("scrollY").as_deref(), Ok("800"));
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("scrollY").as_deref(), Ok("123"));
+}
+
+#[test]
+fn scroll_restoration_belongs_to_the_destination_entry() {
+    let mut page = load("/top");
+    page.evaluate("document.body.style.height='3000px'; history.scrollRestoration='manual'; scrollTo(0,120)")
+        .unwrap();
+    page.evaluate("history.pushState(1,'','/next')").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("history.scrollRestoration").as_deref(), Ok("manual"));
+    page.evaluate("history.scrollRestoration='auto'; history.replaceState(2,'','/edited')").unwrap();
+    page.wait();
+    page.evaluate("scrollTo(0,400)").unwrap();
+    page.go_back();
+    page.wait();
+    let state = "history.scrollRestoration + ':' + scrollY";
+    assert_eq!(page.evaluate(state).as_deref(), Ok("manual:400"));
+    page.evaluate("scrollTo(0,75)").unwrap();
+    page.go_forward();
+    page.wait();
+    assert_eq!(page.evaluate(state).as_deref(), Ok("auto:400"));
+}
+
+#[test]
 fn back_and_forward_move_frames() {
     let mut page = load("/top");
     page.evaluate(

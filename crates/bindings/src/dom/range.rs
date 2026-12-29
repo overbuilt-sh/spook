@@ -951,6 +951,48 @@ pub fn clear(cx: &mut Cx) -> JsResult {
     Ok(Value::Undefined)
 }
 
+/// <https://w3c.github.io/selection-api/#dom-selection-getcomposedranges>
+fn composed_ranges(cx: &mut Cx) -> JsResult {
+    let options = cx.dict(0)?;
+    let mut roots = Vec::new();
+    if let Some(list) = cx.member(options, "shadowRoots")? {
+        if !matches!(list, Value::Object(_)) {
+            return cx.type_error("shadowRoots must be a sequence of ShadowRoot objects");
+        }
+        for value in cx.vm.values_of(list)? {
+            let root = cx.node_of(value).filter(|n| cx.world.document.borrow().host(*n).is_some());
+            let Some(root) = root else { return cx.type_error("Expected a ShadowRoot") };
+            roots.push(root);
+        }
+    }
+    let Some(range) = selected(cx)? else { return Ok(cx.vm.new_array(Vec::new()).into()) };
+    // `selected` checks the start. A cross-tree end can leave the document
+    // independently, for example when an editor removes its shadow host.
+    let owner = cx.state::<Selection>()?.document;
+    if cx.world.document.borrow().shadow_including_root(range.end.get().0) != owner {
+        return Ok(cx.vm.new_array(Vec::new()).into());
+    }
+    // An unlisted shadow tree contributes its host as a whole. Supplying
+    // a nested root also grants access to the shadow trees enclosing it.
+    let rescope = |mut point: Point, end: bool| {
+        let document = cx.world.document.borrow();
+        loop {
+            let root = document.root_of(point.0);
+            let Some(host) = document.host(root) else { break };
+            if roots.iter().any(|r| document.is_shadow_including_ancestor(root, *r)) {
+                break;
+            }
+            let Some(parent) = document.parent(host) else { break };
+            point = (parent, document.index_of(host) + u32::from(end));
+        }
+        point
+    };
+    let start = rescope(range.start.get(), false);
+    let end = rescope(range.end.get(), true);
+    let snapshot = new_static(cx, start, end);
+    Ok(cx.vm.new_array(vec![snapshot]).into())
+}
+
 pub const SELECTION: Interface = interface("Selection").members(&[
     Get("anchorNode", |cx| {
         let point = end_point(cx, false)?;
@@ -989,6 +1031,7 @@ pub const SELECTION: Interface = interface("Selection").members(&[
         }
         Ok(cx.state::<Selection>()?.range.get())
     }),
+    Method("getComposedRanges", 0, composed_ranges),
     Method("addRange", 1, |cx| {
         let range = cx.arg(0);
         let Some(live) = cx.state_of::<RangeState>(range).map(|r| r.live.clone()) else {

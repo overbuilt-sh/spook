@@ -2881,13 +2881,15 @@ impl Embedder for View {
         self.network.use_blobs(blobs);
     }
 
-    fn navigate(&self, navigation: Navigation) {
-        if let Navigation::SameDocument { entry, scrolls, .. } = &navigation {
+    fn navigate(&self, mut navigation: Navigation) {
+        if let Navigation::SameDocument { entry, scrolls, .. } = &mut navigation {
             self.set_url(entry.url.clone());
+            // Script can read the new position before the host drains this
+            // queue. Only defer a fragment that has not been parsed yet.
+            if *scrolls {
+                *scrolls = !self.show_fragment(entry.url.fragment().unwrap_or(""), Behavior::Auto);
+            }
             if self.around.is_some() {
-                if *scrolls {
-                    self.scroll_to_fragment(entry.url.fragment().unwrap_or(""));
-                }
                 return;
             }
         }
@@ -3078,19 +3080,13 @@ impl Embedder for View {
         !self.web_fonts.borrow().is_pending()
     }
 
-    fn has_pictures_for_text(&self) -> bool {
+    fn has_style_pictures(&self) -> bool {
         self.update_styles();
-        let is_wanted = |style: &Rc<ComputedStyle>| {
-            style
-                .shape
-                .as_ref()
-                .is_some_and(|shape| matches!(shape.picture, Some(spook_css::image::Image::Url(_))))
-        };
-        if !self.styles.borrow().map().all().any(is_wanted) {
+        if !self.styles.borrow().map().all().any(|style| style.uses_picture_url()) {
             return true;
         }
         self.frame();
-        !self.images.borrow().is_pending()
+        !self.images.borrow().has_pending_style_pictures()
     }
 
     fn sheet(&self, node: NodeId) -> Option<Rc<ScriptSheet>> {

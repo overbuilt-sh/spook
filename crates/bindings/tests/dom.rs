@@ -508,6 +508,53 @@ fn forms_have_values() {
 }
 
 #[test]
+fn required_select_distinguishes_empty_options_from_placeholders() {
+    check(
+        "<form id=f><select required id=s><option value=''>Choose<option value=''>None</select></form>
+         <select required id=g><optgroup label='Items'><option value=''>None</optgroup></select>",
+        &[
+            (
+                "(f.onsubmit = e => { e.preventDefault(); console.log('sent') }, f.requestSubmit())",
+                "undefined",
+            ),
+            ("s.validity.valueMissing", "true"),
+            ("(s.selectedIndex = 1, f.requestSubmit())", "sent\nundefined"),
+            ("g.checkValidity()", "true"),
+            ("(s.selectedIndex = 0, s.size = 2, s.checkValidity())", "true"),
+            ("(s.size = 1, s.multiple = true, s.checkValidity())", "true"),
+            ("(s.selectedIndex = -1, s.validity.valueMissing)", "true"),
+        ],
+    );
+}
+
+#[test]
+fn multiple_email_pattern_checks_each_address() {
+    check(
+        "<input id=m type=email multiple pattern='[a-z]+@example[.]org'>
+         <input id=t multiple pattern='a,b' value='a,b'>",
+        &[
+            ("(m.value = 'a@example.org, b@example.org', m.checkValidity())", "true"),
+            ("(m.value = 'a@example.org,b@example.net', m.validity.patternMismatch)", "true"),
+            ("(m.pattern = '(', m.checkValidity())", "true"),
+            ("t.checkValidity()", "true"),
+        ],
+    );
+}
+
+#[test]
+fn time_range_wraps_at_midnight() {
+    check(
+        "<input id=t type=time min=22:00 max=06:00><input id=n type=number min=22 max=6 value=23>",
+        &[
+            ("['22:00','23:59','00:00','06:00'].every(v => (t.value = v, t.checkValidity()))", "true"),
+            ("(t.value = '12:00', t.validity.rangeUnderflow && t.validity.rangeOverflow)", "true"),
+            ("(t.min = '02:00', !t.validity.rangeUnderflow && t.validity.rangeOverflow)", "true"),
+            ("n.validity.rangeOverflow", "true"),
+        ],
+    );
+}
+
+#[test]
 fn ranges_follow_changes() {
     check(
         "<p id=p>Hello <b>big</b> world</p>",

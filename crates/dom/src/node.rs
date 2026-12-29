@@ -207,6 +207,23 @@ impl Element {
         self.attributes.iter().find(|a| a.name == name).map(|a| a.value.as_str())
     }
 
+    /// The local declaration before inheritance. A literal `xml:lang` in HTML
+    /// has no namespace and does not declare a language.
+    /// <https://html.spec.whatwg.org/multipage/dom.html#language>
+    pub fn declared_language(&self) -> Option<&str> {
+        let mut html = None;
+        for attribute in &self.attributes {
+            match attribute.namespace.as_deref() {
+                Some(Namespace::XML) if attribute.local_name() == "lang" => return Some(&attribute.value),
+                None if attribute.name == "lang" => {
+                    html = Some(attribute.value.as_str());
+                }
+                _ => {}
+            }
+        }
+        html
+    }
+
     /// Where a link goes. SVG has an older attribute for that as well:
     /// <https://svgwg.org/svg2-draft/linking.html#XLinkRefAttrs>
     pub fn link(&self) -> Option<&str> {

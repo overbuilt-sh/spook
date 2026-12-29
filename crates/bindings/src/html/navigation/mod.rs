@@ -69,6 +69,10 @@ impl Api {
     pub fn began(&self, kind: &Kind, from: Option<Entry>) {
         *self.activation.borrow_mut() = Some((name_of(kind), from));
     }
+
+    pub(super) fn was_traversal(&self) -> bool {
+        matches!(&*self.activation.borrow(), Some(("traverse", _)))
+    }
 }
 
 /// Who asks for a navigation, and what for.

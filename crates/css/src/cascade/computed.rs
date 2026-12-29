@@ -1155,6 +1155,27 @@ impl ComputedStyle {
             || !self.background.images.is_empty()
     }
 
+    /// Whether layout may start a picture request, including for a pseudo-element.
+    pub fn uses_picture_url(&self) -> bool {
+        let is_url = |image: &Image<LengthPercentage>| matches!(image, Image::Url(_));
+        self.background.images.iter().any(is_url)
+            || self.mask.as_ref().is_some_and(|mask| mask.images.iter().any(is_url))
+            || self.shape.as_ref().and_then(|shape| shape.picture.as_ref()).is_some_and(is_url)
+            || self.list_image.is_some()
+            || self
+                .generated
+                .content
+                .as_ref()
+                .is_some_and(|content| content.items.iter().any(|item| matches!(item, ContentItem::Image(_))))
+            || self.parts.as_ref().is_some_and(|parts| {
+                let Parts { before, after, marker, first_letter, placeholder, backdrop } = &**parts;
+                [before, after, marker, first_letter, placeholder, backdrop]
+                    .into_iter()
+                    .flatten()
+                    .any(|part| part.uses_picture_url())
+            })
+    }
+
     /// Notes what the element passes to its pictures in their addresses.
     #[inline(never)]
     fn pass_parameters(&mut self) {
