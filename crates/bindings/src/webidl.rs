@@ -298,8 +298,8 @@ pub struct Listener {
     pub handler: bool,
     /// The source of an event handler that has not been compiled yet.
     pub source: RefCell<Option<Rc<str>>>,
-    /// The signal that removes this.
-    pub signal: Option<ObjectId>,
+    /// The signal and its abort algorithm, cleared when the algorithm goes away.
+    pub signal: Cell<Option<(ObjectId, u64)>>,
     pub current: Cell<Value>,
 }
 
