@@ -151,8 +151,7 @@ impl Context {
         if !style.is_clean() {
             self.backing.set_clean(false);
         }
-        let ink = style.ink();
-        self.surface().fill(path, even_odd, &self.settings.borrow().pen(&ink));
+        style.with_ink(|ink| self.surface().fill(path, even_odd, &self.settings.borrow().pen(ink)));
         self.backing.changed(cx);
     }
 
@@ -1008,3 +1007,37 @@ pub const CONTEXT: Interface = interface("CanvasRenderingContext2D").members(CAN
 
 pub const OFFSCREEN_CONTEXT: Interface =
     interface("OffscreenCanvasRenderingContext2D").everywhere().members(CANVAS).mixins(&[MEMBERS, PATH]);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_styles_borrow_live_gradient_stops() {
+        let gradient = Rc::new(ink::Gradient(RefCell::new(Ink::Linear {
+            from: [0.0, 0.0],
+            to: [1.0, 0.0],
+            stops: vec![(0.0, Color::BLACK), (0.5, Color::BLACK)],
+        })));
+        let fill = Style::Gradient(Value::Undefined, gradient.clone());
+        let settings = Settings { fill, ..Settings::default() };
+        let saved = settings.clone();
+        let mut rect = Outline::default();
+        rect.rect([0.0, 0.0, 2.0, 1.0], IDENTITY);
+        let path = surface::filled(&rect.commands).unwrap();
+        let draw = |settings: &Settings| {
+            let mut surface = Surface::new(2, 1);
+            settings.fill.with_ink(|ink| {
+                assert!(std::ptr::eq(ink, &*gradient.0.borrow()));
+                surface.fill(&path, false, &settings.pen(ink));
+            });
+            // The second pixel lies past the gradient, so it takes the last stop's color.
+            surface.read(1, 0, 1, 1)
+        };
+        assert_eq!(draw(&settings), [0, 0, 0, 255]);
+        if let Ink::Linear { stops, .. } = &mut *gradient.0.borrow_mut() {
+            stops.push((1.0, Color::WHITE));
+        }
+        assert_eq!(draw(&saved), [255; 4]);
+    }
+}

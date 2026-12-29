@@ -53,15 +53,16 @@ impl Style {
         if let Self::Color(color) = self { *color } else { Color::BLACK }
     }
 
-    pub fn ink(&self) -> Ink {
+    /// Borrow a gradient just for the draw so its stops need no copy and can change between draws.
+    pub fn with_ink(&self, draw: impl FnOnce(&Ink)) {
         match self {
-            Self::Color(color) => Ink::Color(*color),
-            Self::Gradient(_, gradient) => gradient.0.borrow().clone(),
-            Self::Pattern(_, pattern) => Ink::Pattern {
+            Self::Color(color) => draw(&Ink::Color(*color)),
+            Self::Gradient(_, gradient) => draw(&gradient.0.borrow()),
+            Self::Pattern(_, pattern) => draw(&Ink::Pattern {
                 picture: pattern.picture.clone(),
                 repeats: pattern.repeats,
                 transform: pattern.transform.get().map(|n| n as f32),
-            },
+            }),
         }
     }
 

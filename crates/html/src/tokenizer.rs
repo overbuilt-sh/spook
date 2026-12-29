@@ -308,8 +308,7 @@ impl Tokenizer {
     /// Reads a tag from its name through `>`. A tag cut off by the end of the
     /// input is dropped, as the spec requires.
     fn tag(&mut self) -> Option<(String, Vec<Attribute>, bool)> {
-        let name = self.take_until(|b| is_space(b) || b == b'/' || b == b'>').to_owned();
-        let name = lower_name(&name);
+        let name = lower_name(self.take_until(|b| is_space(b) || b == b'/' || b == b'>'));
         let mut attributes: Vec<Attribute> = Vec::new();
         self.had_duplicates = false;
         loop {
@@ -356,14 +355,15 @@ impl Tokenizer {
         let value = match self.peek()? {
             quote @ (b'"' | b'\'') => {
                 self.position += 1;
-                let value = self.take_until(|b| b == quote).to_owned();
+                let value = replace_nul(self.take_until(|b| b == quote));
                 self.peek()?;
                 self.position += 1;
                 value
             }
-            _ => self.take_until(|b| is_space(b) || b == b'>').to_owned(),
+            _ => replace_nul(self.take_until(|b| is_space(b) || b == b'>')),
         };
-        Some(Attribute::new(name, decode(&replace_nul(&value), true)))
+        let value = if value.contains('&') { decode(&value, true) } else { value };
+        Some(Attribute::new(name, value))
     }
 
     fn markup_declaration(&mut self) -> Token {
@@ -506,7 +506,9 @@ fn is_space(byte: u8) -> bool {
 }
 
 fn lower_name(name: &str) -> String {
-    replace_nul(name).to_ascii_lowercase()
+    let mut name = replace_nul(name);
+    name.make_ascii_lowercase();
+    name
 }
 
 fn replace_nul(text: &str) -> String {
@@ -560,4 +562,32 @@ fn find_script_end(text: &str) -> Option<usize> {
         at += bytes[at..].iter().position(|b| matches!(b, b'<' | b'-')).unwrap_or(bytes.len() - at);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unicode_tag_and_attributes_across_chunks() {
+        let mut tokenizer = Tokenizer::new("<X-É\0Z D-Ü=東京 d-Ü=lost d-ü=\"👻\" T='a\0&amp");
+        tokenizer.keep_open();
+        assert_eq!(tokenizer.next_token(), None);
+        tokenizer.append(";β'></X-É\0Z>");
+        tokenizer.close();
+        assert_eq!(
+            tokenizer.next_token(),
+            Some(Token::StartTag {
+                name: "x-É\u{fffd}z".into(),
+                attributes: vec![
+                    Attribute::new("d-Ü", "東京"),
+                    Attribute::new("d-ü", "👻"),
+                    Attribute::new("t", "a\u{fffd}&β"),
+                ],
+                self_closing: false,
+            })
+        );
+        assert!(tokenizer.had_duplicates);
+        assert_eq!(tokenizer.next_token(), Some(Token::EndTag("x-É\u{fffd}z".into())));
+    }
 }

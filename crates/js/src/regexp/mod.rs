@@ -58,6 +58,25 @@ mod tests {
     }
 
     #[test]
+    fn noncapturing_loops_keep_their_counters() {
+        assert_eq!(find("(?:ab)+ab", "", "xxababab"), Some(vec![Some((2, 8))]));
+    }
+
+    #[test]
+    fn greedy_and_lazy_runs_backtrack_for_a_backreference() {
+        for source in [r"(a+)a\1$", r"(a+?)a\1$"] {
+            assert_eq!(find(source, "", "aaaaa"), Some(vec![Some((0, 5)), Some((0, 2))]));
+        }
+    }
+
+    #[test]
+    fn sticky_unicode_run_starts_at_the_surrogate_pair() {
+        let program = Program::new("😀+", "u").expect("valid");
+        let result = program.find(&"😀😀!".into(), 1, true, &mut || false);
+        assert_eq!(result, Ok(Some(vec![Some((0, 4))])));
+    }
+
+    #[test]
     fn groups_reset_in_each_round_of_a_loop() {
         let found = find("(z)((a+)?(b+)?(c))*", "", "zaacbbbcac").expect("matches");
         assert_eq!(found[0], Some((0, 10)));

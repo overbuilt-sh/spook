@@ -127,13 +127,16 @@ pub fn compile(pattern: &Pattern, flags: Flags) -> Result<Program, String> {
         name.iter().for_each(|p| text.push_code_point(*p));
         (text.finish().to_units().into(), groups.clone())
     });
+    let group_count = pattern.group_count as usize;
     let program = Program {
         insts: Vec::new(),
         sets: Vec::new(),
         references: Vec::new(),
         flags,
-        group_count: pattern.group_count as usize,
-        register_count: pattern.group_count as usize * 2,
+        group_count,
+        // The matcher knows group 0 from the match bounds. Only captures need
+        // group-indexed registers; loops allocate their counters separately.
+        register_count: if group_count == 1 { 0 } else { group_count * 2 },
         names: names.collect(),
         first: first_set(&pattern.node).map(FastSet::new),
     };
