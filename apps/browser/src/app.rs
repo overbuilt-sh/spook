@@ -75,6 +75,9 @@ pub struct App {
     shared: Rc<Shared>,
     has_news: Arc<AtomicBool>,
     windows: Vec<Window>,
+    /// X11 serves the selection from its owner until another program takes it.
+    /// Keep the owner even when the window that copied the text closes.
+    clipboard_owner: Option<arboard::Clipboard>,
     /// Addresses to open once there is a window.
     waiting: Vec<String>,
     modifiers: ModifiersState,
@@ -142,6 +145,7 @@ impl App {
             shared,
             has_news,
             windows: Vec::new(),
+            clipboard_owner: None,
             waiting,
             modifiers: ModifiersState::empty(),
             started: Instant::now(),
@@ -337,15 +341,10 @@ impl App {
                     let is_full = window.fullscreen().is_some();
                     window.set_fullscreen((!is_full).then_some(Fullscreen::Borderless(None)));
                 }
-                Effect::Copy(Clip { text, html }) => {
-                    let copy = |mut clipboard: arboard::Clipboard| match html {
-                        Some(html) => clipboard.set_html(html, Some(text)),
-                        None => clipboard.set_text(text),
-                    };
-                    if let Err(error) = arboard::Clipboard::new().and_then(copy) {
-                        eprintln!("could not copy: {error}");
-                    }
-                }
+                Effect::Copy(clip) => match copy(clip) {
+                    Ok(owner) => self.clipboard_owner = Some(owner),
+                    Err(error) => eprintln!("could not copy: {error}"),
+                },
                 Effect::CaretAt([x, y, width, height]) => {
                     window.set_ime_cursor_area(LogicalPosition::new(x, y), LogicalSize::new(width, height));
                 }
@@ -1196,6 +1195,15 @@ fn icon(cursor: MouseCursor) -> CursorIcon {
         MouseCursor::ZoomIn => CursorIcon::ZoomIn,
         MouseCursor::ZoomOut => CursorIcon::ZoomOut,
     }
+}
+
+fn copy(Clip { text, html }: Clip) -> Result<arboard::Clipboard, arboard::Error> {
+    let mut clipboard = arboard::Clipboard::new()?;
+    match html {
+        Some(html) => clipboard.set_html(html, Some(text))?,
+        None => clipboard.set_text(text)?,
+    }
+    Ok(clipboard)
 }
 
 /// What is in the clipboard of the system, if that is some text.
