@@ -58,23 +58,7 @@ pub const DOM_TOKEN_LIST: Interface = interface("DOMTokenList").class(|| Rc::new
         tokens.retain(|token| !old.contains(token));
         update(cx, &tokens)
     }),
-    Method("toggle", 1, |cx| {
-        let token = arguments(cx, 1)?.remove(0);
-        let force = cx.has(1).then(|| cx.bool(1));
-        let mut tokens = tokens(cx)?;
-        let known = tokens.contains(&token);
-        if known && force != Some(true) {
-            tokens.retain(|t| *t != token);
-            update(cx, &tokens)?;
-            return Ok(Value::FALSE);
-        }
-        if !known && force != Some(false) {
-            tokens.push(token);
-            update(cx, &tokens)?;
-            return Ok(Value::TRUE);
-        }
-        Ok(known.into())
-    }),
+    Method("toggle", 1, toggle),
     Method("replace", 2, |cx| {
         let both = arguments(cx, 2)?;
         let mut tokens = tokens(cx)?;
@@ -125,29 +109,65 @@ fn value(cx: &mut Cx) -> JsResult {
     cx.new_string(value.as_deref().unwrap_or(""))
 }
 
-/// The tokens, each once.
+fn toggle(cx: &mut Cx) -> JsResult {
+    let token = cx.string(0)?;
+    validate(cx, std::slice::from_ref(&token))?;
+    let force = cx.has(1).then(|| cx.bool(1));
+    let (element, attribute) = target(cx)?;
+    let mut tokens = {
+        let document = cx.world.document.borrow();
+        let value = document.element(element).and_then(|e| e.attr(attribute)).unwrap_or("");
+        // A matching force leaves even whitespace and duplicate tokens untouched.
+        if let Some(force) = force
+            && value.split_ascii_whitespace().any(|t| t == token) == force
+        {
+            return Ok(force.into());
+        }
+        parse(value)
+    };
+    let add = force.unwrap_or_else(|| !tokens.contains(&token));
+    if add {
+        tokens.push(token);
+    } else {
+        tokens.retain(|t| *t != token);
+    }
+    mutation::set_attr(cx, element, attribute, &tokens.join(" "));
+    Ok(add.into())
+}
+
 fn tokens(cx: &mut Cx) -> JsResult<Vec<String>> {
     let (element, attribute) = target(cx)?;
+    let document = cx.world.document.borrow();
+    let value = document.element(element).and_then(|e| e.attr(attribute)).unwrap_or("");
+    Ok(parse(value))
+}
+
+/// The tokens, each once.
+fn parse(value: &str) -> Vec<String> {
     let mut tokens: Vec<String> = Vec::new();
-    let value = mutation::attr(cx, element, attribute).unwrap_or_default();
     for token in value.split_ascii_whitespace() {
         if !tokens.iter().any(|known| known == token) {
             tokens.push(token.to_owned());
         }
     }
-    Ok(tokens)
+    tokens
 }
 
 /// Arguments that have to be single tokens.
 fn arguments(cx: &mut Cx, count: usize) -> JsResult<Vec<String>> {
     let tokens = (0..count).map(|index| cx.string(index)).collect::<JsResult<Vec<_>>>()?;
+    validate(cx, &tokens)?;
+    Ok(tokens)
+}
+
+fn validate(cx: &mut Cx, tokens: &[String]) -> JsResult<()> {
     if tokens.iter().any(String::is_empty) {
         return cx.throw("SyntaxError", "A token must not be empty");
     }
     if tokens.iter().any(|t| t.contains(|c: char| c.is_ascii_whitespace())) {
         return cx.throw("InvalidCharacterError", "A token must not contain spaces");
     }
-    Ok(tokens)
+    Ok(())
 }
 
 fn update(cx: &mut Cx, tokens: &[String]) -> JsResult {

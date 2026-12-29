@@ -243,6 +243,41 @@ fn trees_change() {
     );
 }
 
+#[test]
+fn class_list_toggle_only_writes_when_membership_changes() {
+    let mut page = page("<div></div>");
+    let log = page.run(
+        "const node = document.querySelector('div'), list = node.classList;
+         const observer = new MutationObserver(() => {});
+         observer.observe(node, {attributes:true, attributeOldValue:true});
+         console.log(list.toggle('x', false), node.hasAttribute('class'), observer.takeRecords().length);
+         console.log(list.toggle('x'), list.toggle('x', false), node.getAttribute('class') === '',
+             observer.takeRecords().length);
+         const raw = ' xx\\tx x  y ';
+         const token = { toString() { node.className = raw; return 'x' } };
+         console.log(list.toggle(token, true), list.toggle('z', false), list.value === raw,
+             observer.takeRecords().length);
+         const live = document.getElementsByClassName('x');
+         console.log(live.length, list.toggle('x', false), live.length, list.value);
+         console.log(list.toggle('x', true), live.length, list.value, document.querySelector('.x') === node);
+         const records = observer.takeRecords();
+         console.log(records.length, records[0].oldValue === raw, records[1].oldValue);
+         for (const bad of ['', 'a b']) {
+             try { list.toggle(bad, false) } catch (e) { console.log(e.name) }
+         }",
+    );
+    assert_eq!(
+        log,
+        "false false 0\n\
+         true false true 2\n\
+         true false true 1\n\
+         1 false 0 xx y\n\
+         true 1 xx y x true\n\
+         2 true xx y\n\
+         SyntaxError\nInvalidCharacterError"
+    );
+}
+
 /// Ids, tags and classes are looked up in other ways than the rest, which has
 /// to find the same.
 #[test]
