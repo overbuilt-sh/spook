@@ -861,6 +861,19 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         if !send_key(cx, "keydown", key) {
             return false;
         }
+        // Outside macOS, Alt+Left/Right are browser history shortcuts.
+        // Pages can cancel keydown, but a focused field must not move its
+        // caret instead of letting the browser navigate.
+        let Modifiers { alt, control, meta, shift } = key.modifiers;
+        if !cfg!(target_os = "macos")
+            && alt
+            && !control
+            && !meta
+            && !shift
+            && matches!(key.key.as_str(), "ArrowLeft" | "ArrowRight")
+        {
+            return true;
+        }
         if key.key == "Escape" && close_watcher::close_requested(cx, &window) {
             return false;
         }

@@ -2344,6 +2344,28 @@ fn links_that_skip_something_do_so_for_the_keyboard() {
 }
 
 #[test]
+#[cfg(not(target_os = "macos"))]
+fn history_shortcuts_leave_the_caret_alone_unless_cancelled() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html("<input id=q value=abcdef>", None);
+    page.wait();
+    page.evaluate("q.focus(); q.setSelectionRange(3,3)").unwrap();
+    let press = |page: &mut Page, key: &str, alt| {
+        let modifiers = Modifiers { alt, ..Modifiers::default() };
+        page.key_pressed(&Key { key: key.into(), modifiers, ..Key::default() })
+    };
+    for key in ["ArrowLeft", "ArrowRight"] {
+        assert!(press(&mut page, key, true));
+        assert_eq!(page.evaluate("q.selectionStart").unwrap(), "3");
+    }
+    assert!(!press(&mut page, "ArrowLeft", false));
+    assert_eq!(page.evaluate("q.selectionStart").unwrap(), "2");
+    page.evaluate("q.onkeydown = e => e.preventDefault(); 0").unwrap();
+    assert!(!press(&mut page, "ArrowRight", true));
+    assert_eq!(page.evaluate("q.selectionStart").unwrap(), "2");
+}
+
+#[test]
 fn pages_have_keys_for_what_is_in_them() {
     let mut page = Page::new(400.0, 300.0);
     let html = "<button accesskey='s x' onclick='this.title += 1'>Save</button><input id=q accesskey=Q>
