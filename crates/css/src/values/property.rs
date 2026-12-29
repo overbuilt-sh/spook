@@ -178,6 +178,15 @@ pub enum Longhand {
     ColumnRuleWidth,
     ColumnRuleStyle,
     ColumnRuleColor,
+    RowRuleWidth,
+    RowRuleStyle,
+    RowRuleColor,
+    ColumnRuleBreak,
+    RowRuleBreak,
+    ColumnRuleVisibility,
+    RowRuleVisibility,
+    RuleOverlap,
+    RuleInset(u8),
     BreakBefore,
     BreakAfter,
     BreakInside,
@@ -241,6 +250,8 @@ pub enum Longhand {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
+    RuleList(columns::List<Value>),
+    RuleKeyword(&'static str),
     Inherit,
     Initial,
     Unset,
@@ -601,6 +612,10 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
     }
 
     let parsed = match name {
+        _ if matches!(targets[0], Longhand::RuleInset(_)) => {
+            columns::gaps::inset_values(name, cursor, columns::gaps::inset)
+                .map(|v| targets.into_iter().zip(v).collect())
+        }
         "inset" => sides(cursor, Longhand::Inset, length_or_auto),
         "border-radius" => border_radius(cursor),
         "border-image" | "-webkit-border-image" => border_image::shorthand(cursor),
@@ -656,7 +671,22 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "mask" => background::mask(cursor),
         "animation" => motion::animation(cursor),
         "transition" => motion::transition(cursor),
-        "outline" | "column-rule" => border(cursor, &targets),
+        "outline" => border(cursor, &targets),
+        "rule-break" | "rule-visibility-items" => {
+            single(cursor, targets[0]).map(|v| targets.iter().map(|&t| (t, v.clone())).collect())
+        }
+        _ if matches!(
+            targets[0],
+            Longhand::ColumnRuleWidth
+                | Longhand::ColumnRuleStyle
+                | Longhand::ColumnRuleColor
+                | Longhand::RowRuleWidth
+                | Longhand::RowRuleStyle
+                | Longhand::RowRuleColor
+        ) =>
+        {
+            columns::gaps::rules(cursor, &targets)
+        }
         "-webkit-text-stroke" => text_stroke(cursor, &targets),
         "columns" | "-webkit-columns" => {
             columns::columns(cursor).map(|values| targets.into_iter().zip(values).collect())
@@ -800,6 +830,9 @@ pub(super) fn physical(name: &str) -> Cow<'_, str> {
 
 /// The longhands a property name covers.
 pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
+    if name.contains("rule-inset") {
+        return Some(columns::gaps::indices(name)?.into_iter().map(Longhand::RuleInset).collect());
+    }
     let all = |f: fn(u8) -> Longhand| (0..4).map(f).collect::<Vec<_>>();
     let inline = |f: fn(u8) -> Longhand| vec![f(3), f(1)];
     let block = |f: fn(u8) -> Longhand| vec![f(0), f(2)];
@@ -1025,6 +1058,28 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "column-fill" | "-webkit-column-fill" => vec![Longhand::ColumnFill],
         "box-decoration-break" | "-webkit-box-decoration-break" => vec![Longhand::DecorationBreak],
         "column-span" | "-webkit-column-span" => vec![Longhand::ColumnSpan],
+        "row-rule-width" => vec![Longhand::RowRuleWidth],
+        "row-rule-color" => vec![Longhand::RowRuleColor],
+        "row-rule-style" => vec![Longhand::RowRuleStyle],
+        "row-rule" => vec![Longhand::RowRuleWidth, Longhand::RowRuleStyle, Longhand::RowRuleColor],
+        "rule" => vec![
+            Longhand::ColumnRuleWidth,
+            Longhand::ColumnRuleStyle,
+            Longhand::ColumnRuleColor,
+            Longhand::RowRuleWidth,
+            Longhand::RowRuleStyle,
+            Longhand::RowRuleColor,
+        ],
+        "rule-width" => vec![Longhand::ColumnRuleWidth, Longhand::RowRuleWidth],
+        "rule-style" => vec![Longhand::ColumnRuleStyle, Longhand::RowRuleStyle],
+        "rule-color" => vec![Longhand::ColumnRuleColor, Longhand::RowRuleColor],
+        "rule-break" => vec![Longhand::ColumnRuleBreak, Longhand::RowRuleBreak],
+        "column-rule-break" => vec![Longhand::ColumnRuleBreak],
+        "row-rule-break" => vec![Longhand::RowRuleBreak],
+        "rule-visibility-items" => vec![Longhand::ColumnRuleVisibility, Longhand::RowRuleVisibility],
+        "column-rule-visibility-items" => vec![Longhand::ColumnRuleVisibility],
+        "row-rule-visibility-items" => vec![Longhand::RowRuleVisibility],
+        "rule-overlap" => vec![Longhand::RuleOverlap],
         "column-rule-width" | "-webkit-column-rule-width" => vec![Longhand::ColumnRuleWidth],
         "column-rule-style" | "-webkit-column-rule-style" => vec![Longhand::ColumnRuleStyle],
         "column-rule-color" | "-webkit-column-rule-color" => vec![Longhand::ColumnRuleColor],
@@ -1143,8 +1198,9 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
 type Parsed = Option<Vec<(Longhand, Value)>>;
 
 /// Parses a value that must use up the whole declaration.
-fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
+pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
     let value = match property {
+        Longhand::RuleInset(_) => columns::gaps::inset(&mut cursor)?,
         Longhand::Display => display(cursor)?,
         Longhand::FontFamily => return font_family(cursor),
         Longhand::FontFeatures(group) => font::features(&mut cursor, group).map(Value::FontSettings)?,
@@ -1205,9 +1261,21 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::OutlineColor => {
             keyword(&mut cursor, &[("auto", Value::CurrentColor)]).or_else(|| color(&mut cursor))?
         }
-        Longhand::OutlineWidth | Longhand::ColumnRuleWidth => border_width(&mut cursor)?,
-        Longhand::ColumnRuleStyle => border_style(&mut cursor)?,
-        Longhand::ColumnRuleColor => color(&mut cursor)?,
+        Longhand::OutlineWidth | Longhand::ColumnRuleWidth | Longhand::RowRuleWidth => {
+            border_width(&mut cursor)?
+        }
+        Longhand::ColumnRuleStyle | Longhand::RowRuleStyle => border_style(&mut cursor)?,
+        Longhand::ColumnRuleColor | Longhand::RowRuleColor => columns::gaps::color(&mut cursor)?,
+        Longhand::ColumnRuleBreak | Longhand::RowRuleBreak => {
+            keyword(&mut cursor, &["normal", "none", "intersection"].map(|s| (s, Value::RuleKeyword(s))))?
+        }
+        Longhand::ColumnRuleVisibility | Longhand::RowRuleVisibility => {
+            keyword(&mut cursor, &["normal", "all", "around", "between"].map(|s| (s, Value::RuleKeyword(s))))?
+        }
+        Longhand::RuleOverlap => keyword(
+            &mut cursor,
+            &[("column-over-row", Value::Flag(true)), ("row-over-column", Value::Flag(false))],
+        )?,
         Longhand::ColumnCount
         | Longhand::ColumnWidth
         | Longhand::ColumnHeight
@@ -2359,7 +2427,12 @@ fn will_change(cursor: Cursor) -> Option<Value> {
 
 /// `border` and its per-side forms: a width, style and color in any order.
 /// The same goes for `outline` and `column-rule`.
-fn border(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
+pub(super) fn border(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
+    let color = if matches!(targets[0], Longhand::ColumnRuleWidth | Longhand::RowRuleWidth) {
+        columns::gaps::color
+    } else {
+        color
+    };
     let (mut width, mut style, mut line_color) = (None, None, None);
     if cursor.is_empty() {
         return None;
@@ -2384,8 +2457,14 @@ fn border(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
         cursor.skip_whitespace();
     }
     let pick = |target: &Longhand| match target {
-        Longhand::BorderWidth(_) | Longhand::OutlineWidth | Longhand::ColumnRuleWidth => width.clone(),
-        Longhand::BorderStyle(_) | Longhand::OutlineStyle | Longhand::ColumnRuleStyle => style.clone(),
+        Longhand::BorderWidth(_)
+        | Longhand::OutlineWidth
+        | Longhand::ColumnRuleWidth
+        | Longhand::RowRuleWidth => width.clone(),
+        Longhand::BorderStyle(_)
+        | Longhand::OutlineStyle
+        | Longhand::ColumnRuleStyle
+        | Longhand::RowRuleStyle => style.clone(),
         Longhand::BorderImage(_) => None,
         _ => line_color.clone(),
     };

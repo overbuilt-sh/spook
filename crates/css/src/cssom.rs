@@ -27,7 +27,7 @@ use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
 use crate::values::anchor;
 use crate::values::background::{BackgroundStyle, Shadow};
-use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap, Rule};
+use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap};
 use crate::values::container::ContainerType;
 use crate::values::decoration::{LineStyle, Thickness};
 use crate::values::font::FeatureGroup;
@@ -300,7 +300,12 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     {
         return Some((*order).to_owned());
     }
-    if name.contains("color") || matches!(name, "fill" | "stroke") {
+    let functional_rule = name.ends_with("rule-color")
+        && value.tokens().iter().any(|t| {
+            matches!(t,Token::Function(s) if s=="color-mix"||s=="color")
+                || matches!(t,Token::Ident(s) if s=="from")
+        });
+    if !functional_rule && (name.contains("color") || matches!(name, "fill" | "stroke")) {
         let is_keyword = matches!(value.tokens(), [Token::Ident(_)]);
         let mut cursor = value;
         if let Some(color) = Color::parse(&mut cursor).filter(|_| cursor.is_empty() && !is_keyword) {
@@ -337,6 +342,14 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     }
     let text = write_tokens(&tokens);
     let own = name.strip_prefix("-webkit-").unwrap_or(name);
+    if own.contains("rule-inset")
+        && let Some(values) = parts::inset_parts(own, &tokens)
+    {
+        return Some(parts::join_insets(own, &values));
+    }
+    if matches!(own, "column-rule" | "row-rule" | "rule") && !WIDE_KEYWORDS.contains(&text.as_str()) {
+        return parts::rules(&text, None).or(Some(text));
+    }
     match own {
         "shape-outside"
             if matches!(declarations.first(), Some(Declaration { value: Value::FlowPicture(_), .. })) =>
@@ -1318,13 +1331,59 @@ impl ComputedStyle {
             }),
             "box-decoration-break" => on(self.breaks.clones, "clone", "slice"),
             "column-span" => word(if self.breaks.spans { "all" } else { "none" }),
-            "column-rule-width" => px(self.columns().rule.width),
-            "column-rule-style" => word(border_style(self.columns().rule.style)),
-            "column-rule-color" => color_text(self.columns().rule.color.unwrap_or(self.color)),
-            "column-rule" => {
-                let Rule { width, style, color } = self.columns().rule;
-                let color = color_text(color.unwrap_or(self.color));
-                format!("{} {} {color}", px(width), border_style(style))
+            _ if name.contains("rule-inset") => {
+                let columns = self.columns();
+                let values = crate::values::columns::gaps::indices(name)?
+                    .into_iter()
+                    .map(|i| columns.inset(i).as_ref().map_or_else(|| word("overlap-join"), length))
+                    .collect::<Vec<_>>();
+                parts::join_insets(name, &values)
+            }
+            "rule-overlap" => on(self.columns().column_over_row, "column-over-row", "row-over-column"),
+            "rule" | "rule-width" | "rule-color" | "rule-style" | "rule-visibility-items" | "rule-break" => {
+                let a = self.value_text(&format!("column-{name}"))?;
+                let b = self.value_text(&format!("row-{name}"))?;
+                if a == b { a } else { String::new() }
+            }
+            _ if name.starts_with("row-rule") || name.starts_with("column-rule") => {
+                let columns = self.columns();
+                let (axis, part) = name.split_once('-')?;
+                let rule = if axis == "row" { columns.row_rule } else { columns.rule };
+                let color = |c: &Option<crate::values::color_space::AnyColor>| {
+                    let Some(c) = c else {
+                        return color_text(self.color);
+                    };
+                    if !c.legacy && c.space == crate::values::color_space::Space::Srgb {
+                        let component =
+                            |v: f64| if v.is_nan() { "none".to_owned() } else { number(v as f32) };
+                        let [r, g, b] = c.values.map(component);
+                        let alpha =
+                            if c.alpha == 1. { String::new() } else { format!(" / {}", component(c.alpha)) };
+                        format!("color(srgb {r} {g} {b}{alpha})")
+                    } else {
+                        color_text(c.to_srgb())
+                    }
+                };
+                match part {
+                    "rule-width" => rule.width.text(|w| px(*w)),
+                    "rule-color" => rule.color.text(color),
+                    "rule-style" => rule.style.text(|s| word(border_style(*s))),
+                    "rule-break" => word(rule.breaks),
+                    "rule-visibility-items" => word(rule.visibility),
+                    "rule" => rule
+                        .width
+                        .zip(&rule.style, |w, s| {
+                            if *s == BorderStyle::None {
+                                px(*w)
+                            } else {
+                                format!("{} {}", px(*w), border_style(*s))
+                            }
+                        })
+                        .and_then(|both| both.zip(&rule.color, |line, c| format!("{line} {}", color(c))))
+                        .map(|list| list.text(Clone::clone))
+                        .unwrap_or_default(),
+                    _ => return None,
+                }
             }
             "break-before" | "page-break-before" => break_text(self.breaks.before),
             "break-after" | "page-break-after" => break_text(self.breaks.after),

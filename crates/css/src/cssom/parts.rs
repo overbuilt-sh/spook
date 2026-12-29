@@ -2,6 +2,7 @@
 //! <https://drafts.csswg.org/cssom/#serialize-a-css-value>
 
 use super::{DeclarationText, SIDES, border_image, four, layers, motion, two, value_text};
+use crate::values::columns::gaps;
 use crate::values::inline::write as inline;
 use crate::values::{WIDE_KEYWORDS, position_try};
 
@@ -43,7 +44,27 @@ const CORNERS: [&str; 4] = [
 
 /// The properties that a shorthand sets, if its value can be taken apart.
 pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
+    if shorthand.contains("rule-inset") {
+        let indices = gaps::indices(shorthand)?;
+        return (indices.len() > 1)
+            .then(|| indices.into_iter().map(|i| gaps::INSETS[usize::from(i)].to_owned()).collect());
+    }
     let names: &[&str] = match shorthand {
+        "column-rule" => &["column-rule-width", "column-rule-style", "column-rule-color"],
+        "row-rule" => &["row-rule-width", "row-rule-style", "row-rule-color"],
+        "rule" => &[
+            "column-rule-width",
+            "column-rule-style",
+            "column-rule-color",
+            "row-rule-width",
+            "row-rule-style",
+            "row-rule-color",
+        ],
+        "rule-width" => &["column-rule-width", "row-rule-width"],
+        "rule-style" => &["column-rule-style", "row-rule-style"],
+        "rule-color" => &["column-rule-color", "row-rule-color"],
+        "rule-break" => &["column-rule-break", "row-rule-break"],
+        "rule-visibility-items" => &["column-rule-visibility-items", "row-rule-visibility-items"],
         "grid-area" => &["grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"],
         "grid-row" => &["grid-row-start", "grid-row-end"],
         "grid-column" => &["grid-column-start", "grid-column-end"],
@@ -162,6 +183,74 @@ fn line_parts(value: &str) -> Option<[Option<&str>; 3]> {
     Some(parts)
 }
 
+fn gap_rule(parts: [&str; 3]) -> String {
+    let mut words = Vec::new();
+    for (part, initial) in parts.into_iter().zip(["medium", "none", "currentcolor"]) {
+        if part != initial {
+            words.push(part);
+        }
+    }
+    if words.is_empty() { "medium".into() } else { words.join(" ") }
+}
+
+pub(super) fn inset_parts(name: &str, tokens: &[crate::syntax::Token]) -> Option<Vec<String>> {
+    gaps::inset_values(name, crate::syntax::Cursor::new(tokens), |cursor| {
+        let before = cursor.tokens();
+        gaps::inset(cursor)?;
+        let text = super::write_tokens(&before[..before.len() - cursor.tokens().len()]);
+        Some(if text == "0" { "0px".into() } else { text })
+    })
+}
+
+pub(super) fn join_insets(name: &str, values: &[String]) -> String {
+    let values = if name.starts_with("rule-") {
+        let (a, b) = values.split_at(values.len() / 2);
+        if a != b {
+            return String::new();
+        }
+        a
+    } else {
+        values
+    };
+    if values.iter().all(|v| v == &values[0]) {
+        return values[0].clone();
+    }
+    match values {
+        [a, b, c, d] => format!("{a} {b} / {c} {d}"),
+        [a, b] if name.ends_with("-cap") || name.ends_with("-junction") => format!("{a} {b}"),
+        _ => String::new(),
+    }
+}
+
+pub(super) fn rules(value: &str, part: Option<usize>) -> Option<String> {
+    let tokens = crate::syntax::tokenize(value);
+    let parts = crate::values::columns::gaps::list(crate::syntax::Cursor::new(&tokens), |p| {
+        let text = super::write_tokens(p.tokens());
+        let [w, s, c] = line_parts(&text)?;
+        let parts = [w.unwrap_or("medium"), s.unwrap_or("none"), c.unwrap_or("currentcolor")];
+        Some(if let Some(i) = part { parts[i].to_owned() } else { gap_rule(parts) })
+    })?;
+    Some(parts.text(Clone::clone))
+}
+
+fn join_rules(values: &[String]) -> Option<String> {
+    let (first, second) = values.split_at(if values.len() == 2 { 1 } else { 3 });
+    if !second.is_empty() && first != second {
+        return None;
+    }
+    if first.len() == 1 {
+        return Some(first[0].clone());
+    }
+    let list = |text: &str| {
+        let tokens = crate::syntax::tokenize(text);
+        crate::values::columns::gaps::list(crate::syntax::Cursor::new(&tokens), |p| {
+            Some(super::write_tokens(p.tokens()))
+        })
+    };
+    let both = list(&first[0])?.zip(&list(&first[1])?, |w, s| (w.clone(), s.clone()))?;
+    Some(both.zip(&list(&first[2])?, |(w, s), c| gap_rule([w, s, c]))?.text(Clone::clone))
+}
+
 /// The two radii of each corner in a value of `border-radius`.
 fn corners(value: &str) -> Option<[String; 4]> {
     let spaced = border_image::spaced(value);
@@ -228,6 +317,23 @@ impl DeclarationText {
     /// The value of a property that this sets as well, if it is a border or a
     /// shorthand for sides.
     pub fn value_of(&self, name: &str) -> Option<Self> {
+        if self.name.contains("rule")
+            && let Some(parts) = part_names(&self.name)
+        {
+            let at = parts.iter().position(|p| p == name)?;
+            if !self.is_plain() {
+                return Some(self.undivided());
+            }
+            if self.name.contains("rule-inset") {
+                let tokens = crate::syntax::tokenize(&self.value);
+                return Some(self.with(&inset_parts(&self.name, &tokens)?[at]));
+            }
+            return Some(if parts.len() == 2 {
+                self.clone()
+            } else {
+                self.with(&rules(&self.value, Some(at % 3))?)
+            });
+        }
         if self.is_whole_of(name) {
             return Some(self.undivided());
         }
@@ -342,6 +448,8 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
     let is_changed = |at: usize| {
         list[at + 1..].iter().any(|d| {
             names.contains(&d.name)
+                || name.contains("rule")
+                    && part_names(&d.name).is_some_and(|v| v.iter().any(|n| names.contains(n)))
                 || name == "grid-area" && matches!(d.name.as_str(), "grid-row" | "grid-column")
         })
     };
@@ -360,6 +468,8 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
     }
     let values = sides.into_iter().map(|side| side.value);
     let value = match name {
+        _ if name.contains("rule-inset") => join_insets(name, &values.collect::<Vec<_>>()),
+        _ if name.contains("rule") => join_rules(&values.collect::<Vec<_>>()).unwrap_or_default(),
         "grid-row" | "grid-column" | "grid-area" => {
             value_text(name, &values.collect::<Vec<_>>().join(" / "))?
         }

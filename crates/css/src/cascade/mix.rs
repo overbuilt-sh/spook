@@ -373,7 +373,20 @@ impl ComputedStyle {
                 let [a, b] = [a, b].map(|style| style.mask.as_ref().unwrap_or(&none));
                 mix_layers(self.mask_mut(), a, b, part, how)
             }
-            L::ColumnCount | L::ColumnWidth | L::ColumnHeight | L::ColumnRuleWidth | L::ColumnRuleColor => {
+            L::RuleInset(i) => put(
+                self.columns_mut().inset_mut(i),
+                a.columns().inset(i),
+                b.columns().inset(i),
+                how,
+                |x, y| Some(Some(how.length(x.as_ref()?, y.as_ref()?))),
+            ),
+            L::ColumnCount
+            | L::ColumnWidth
+            | L::ColumnHeight
+            | L::ColumnRuleWidth
+            | L::ColumnRuleColor
+            | L::RowRuleWidth
+            | L::RowRuleColor => {
                 if a.columns.is_none() && b.columns.is_none() && a.color == b.color {
                     self.copy(property, a);
                     return Mixed::Same;
@@ -715,10 +728,28 @@ fn mix_columns(
         }
         Longhand::ColumnWidth => put(&mut own.width, &a.width, &b.width, how, extent),
         Longhand::ColumnHeight => put(&mut own.height, &a.height, &b.height, how, extent),
-        Longhand::ColumnRuleWidth => put(&mut own.rule.width, &a.rule.width, &b.rule.width, how, |a, b| {
-            Some(how.number(*a, *b).max(0.0))
-        }),
-        _ => put_color(&mut own.rule.color, [a.rule.color, b.rule.color], currents, how),
+        _ => {
+            let (own, a, b) = if matches!(property, Longhand::RowRuleWidth | Longhand::RowRuleColor) {
+                (&mut own.row_rule, &a.row_rule, &b.row_rule)
+            } else {
+                (&mut own.rule, &a.rule, &b.rule)
+            };
+            if matches!(property, Longhand::RowRuleWidth | Longhand::ColumnRuleWidth) {
+                put(&mut own.width, &a.width, &b.width, how, |a, b| {
+                    a.interpolate(b, how, |x, y| {
+                        crate::values::columns::gaps::animated_width(how.number(*x, *y))
+                    })
+                })
+            } else {
+                put(&mut own.color, &a.color, &b.color, how, |a, b| {
+                    a.interpolate(b, how, |x, y| {
+                        let mut color = None;
+                        put_color(&mut color, [*x, *y].map(|v| v.map(|c| c.to_srgb())), currents, how);
+                        color.map(Into::into)
+                    })
+                })
+            }
+        }
     }
 }
 

@@ -290,7 +290,77 @@ impl Layout<'_> {
         // Lines may be in reverse, but painting follows the order of the items.
         fragments.sort_by_key(|(index, _)| *index);
         contents.fragments = fragments.into_iter().map(|(_, fragment)| fragment).collect();
-        if self.cutting.get() {
+        if let Some(mut decorations) = crate::gaps::Decorations::new(style) {
+            let [reverse, wrap_reverse] = directions(style);
+            let mut previous: Option<&Row> = None;
+            let mut previous_gaps = Vec::new();
+            let count = lines.iter().map(|l| l.items.len().saturating_sub(1)).sum();
+            let mut assigned = 0;
+            for (i, (line, group)) in lines.iter().zip(&groups).enumerate() {
+                let mut gaps = Vec::new();
+                let margin_box = |item: &Item| {
+                    let start = item.main.position - item.main.margin[0];
+                    [start, start + item.main.outer()]
+                };
+                for pair in line.items.windows(2) {
+                    let [first, last] = if reverse { [&pair[1], &pair[0]] } else { [&pair[0], &pair[1]] };
+                    let gap = [margin_box(first)[1], margin_box(last)[0]];
+                    let at = (gap[0] + gap[1]) / 2.;
+                    let mut edges =
+                        [i.checked_sub(1), Some(i).filter(|_| i + 1 < lines.len())].map(|index| {
+                            index
+                                .map(|j| {
+                                    crate::gaps::Crossing::new(
+                                        cross_gap + between,
+                                        decorations.rules(row),
+                                        j,
+                                        lines.len() - 1,
+                                    )
+                                })
+                                .unwrap_or_default()
+                        });
+                    if wrap_reverse {
+                        edges.reverse();
+                    }
+                    decorations.between(
+                        !row,
+                        (assigned, count),
+                        at,
+                        [group.top, group.bottom],
+                        &mut [],
+                        edges,
+                    );
+                    assigned += 1;
+                    gaps.push(gap);
+                }
+                if let Some(before) = previous {
+                    let center = if wrap_reverse {
+                        (group.bottom + before.top) / 2.
+                    } else {
+                        (before.bottom + group.top) / 2.
+                    };
+                    if decorations.rules(row).breaks == "intersection" {
+                        previous_gaps.extend_from_slice(&gaps);
+                    } else {
+                        previous_gaps.clear();
+                    }
+                    decorations.line(
+                        row,
+                        i - 1,
+                        lines.len() - 1,
+                        center,
+                        [0., inner_main],
+                        &mut previous_gaps,
+                    );
+                }
+                previous_gaps = gaps;
+                previous = Some(group);
+            }
+            if self.cutting.get() {
+                contents.groups = grouped(groups, &contents.fragments, row);
+            }
+            decorations.paint(&mut contents);
+        } else if self.cutting.get() {
             contents.groups = grouped(groups, &contents.fragments, row);
         }
         contents

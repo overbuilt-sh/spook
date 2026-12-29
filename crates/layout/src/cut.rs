@@ -1,6 +1,6 @@
 //! Cuts boxes in pieces that go where a plan has made room for them.
 
-use crate::breaks::{Clones, LineSpan, Repeats, SLACK, is_across, is_section, is_solid};
+use crate::breaks::{Clones, Groups, LineSpan, Repeats, SLACK, is_across, is_section, is_solid};
 use crate::columns::{anonymous, reach, size};
 use crate::fragment::{Cut, FragmentContent};
 use crate::{Fragment, Rect};
@@ -99,6 +99,55 @@ impl Cutter {
         self.starts.partition_point(|start| *start <= y + SLACK).saturating_sub(1)
     }
 
+    /// A row gap disappears at a fragmentation break. Column rules are
+    /// clipped to each fragmentainer instead of overflowing the first one.
+    fn gap_lines(
+        &self,
+        child: &Fragment,
+        top: f32,
+        rows: &[([f32; 2], [f32; 2])],
+        out: &mut Vec<(usize, Fragment)>,
+    ) {
+        let FragmentContent::Lines(lines) = &child.content else {
+            return;
+        };
+        let mut pieces: BTreeMap<usize, Vec<crate::Segment>> = BTreeMap::new();
+        for line in lines.iter() {
+            let mut y = child.rect.y + line.rect.y;
+            if line.horizontal {
+                let center = y + line.rect.height / 2.;
+                let at = rows.partition_point(|(old, _)| old[1] <= center);
+                if at > 0 && at < rows.len() && center <= rows[at].0[0] {
+                    let before = rows[at - 1].1[1];
+                    let after = rows[at].1[0];
+                    if self.index(top + before - 3. * SLACK) != self.index(top + after) {
+                        continue;
+                    }
+                    y += (before + after) / 2. - center;
+                }
+            }
+            let start = top + y;
+            let end = start + line.rect.height;
+            let first = self.index(start);
+            let last = if line.horizontal { first } else { self.index(end - 3. * SLACK).max(first) };
+            for at in first..=last {
+                let mut part = line.clone();
+                let from = self.starts[at];
+                let a = if at == first { start } else { from };
+                let b = if at == last { end } else { self.starts[at + 1] };
+                part.rect.y = a - from;
+                part.rect.height = b - a;
+                pieces.entry(at).or_default().push(part);
+            }
+        }
+        for (at, lines) in pieces {
+            let mut piece = child.clone();
+            piece.rect.y = 0.;
+            piece.content = FragmentContent::Lines(lines.into());
+            out.push((at, piece));
+        }
+    }
+
     /// The pieces of a box whose parent starts at `top`, each with its index
     /// and relative to where that starts. `line` is where its line starts and
     /// ends.
@@ -149,6 +198,20 @@ impl Cutter {
         let room = next.map(|next| next - self.starts[first]);
         let repeated = room.and_then(|room| Repeated::new(&fragment, self.slices, room));
         let mut found = Vec::new();
+        let mut row_positions = Vec::new();
+        if first != last
+            && matches!(fragment.children.first().map(|f| &f.content), Some(FragmentContent::Lines(_)))
+            && let Groups::Rows(rows) = &groups
+        {
+            for row in rows {
+                let items = row.children.iter().map(|&i| fragment.children[i].rect);
+                let low = items.clone().map(|r| r.y).fold(f32::INFINITY, f32::min);
+                let high = items.map(|r| r.y + r.height).fold(f32::NEG_INFINITY, f32::max);
+                if low.is_finite() {
+                    row_positions.push(([row.top, row.bottom], [low, high]));
+                }
+            }
+        }
         for (index, child) in std::mem::take(&mut fragment.children).into_vec().into_iter().enumerate() {
             while lines.next_if(|line| line.children.end <= index).is_some() {}
             let line = lines.peek().filter(|line| line.children.contains(&index));
@@ -158,7 +221,9 @@ impl Cutter {
                 self.clones.push(edges, start + until);
             }
             let band = line.map(|line| [start + line.top, start + line.bottom]);
-            if is_across(&fragment, &child) {
+            if !row_positions.is_empty() && matches!(child.content, FragmentContent::Lines(_)) {
+                self.gap_lines(&child, start, &row_positions, &mut found);
+            } else if is_across(&fragment, &child) {
                 let cut = |cutter: &mut Self| cutter.cut(child, start, band, &mut found);
                 Clones::without_last(self, |cutter| &mut cutter.clones, cut);
             } else {
