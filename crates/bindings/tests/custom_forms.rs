@@ -49,6 +49,145 @@ fn only_successfully_upgraded_controls_join_live_collections() {
 }
 
 #[test]
+fn form_reactions_follow_upgrade_and_tree_order() {
+    let mut page = Page::new(
+        "<form id=f><fieldset disabled><div id=row><my-item id=a disabled></my-item>\
+         <my-item id=b></my-item></div></fieldset></form><form id=g></form>",
+        &[],
+    );
+    let log = page.run(
+        "const log = [], take = () => console.log(log.splice(0).join(' '));
+         customElements.define('my-item', class extends HTMLElement {
+           static formAssociated = true;
+           static observedAttributes = ['disabled'];
+           constructor() { super(); this.i = this.attachInternals() }
+           attributeChangedCallback() { log.push(this.id+'-attr') }
+           connectedCallback() { log.push(this.id+'-in') }
+           disconnectedCallback() { log.push(this.id+'-out') }
+           connectedMoveCallback() { log.push(this.id+'-move') }
+           formAssociatedCallback(form) { log.push(this.id+'-'+(form?.id || 'none')) }
+           formDisabledCallback(value) { log.push(this.id+'-'+value) }
+         });
+         take();
+         g.moveBefore(row, null);
+         take();
+         const container = row;
+         container.remove();
+         take();
+         const other = document.createElement('form');
+         other.id = 'other';
+         other.append(container);
+         take();
+         document.body.append(other);
+         take();",
+    );
+    assert_eq!(
+        log,
+        "a-attr a-in a-f a-true b-in b-f b-true\na-move a-g b-move b-g b-false\n\
+         a-out a-none b-out b-none\na-other b-other\na-in b-in"
+    );
+}
+
+#[test]
+fn a_custom_field_tracks_its_actual_owner_through_id_changes() {
+    let mut page = Page::new(
+        "<div><form id=f title=first></form></div><form id=f title=second></form>\
+         <my-item form=f id=field></my-item>",
+        &[],
+    );
+    let log = page.run(
+        "customElements.define('my-item', class extends HTMLElement {
+           static formAssociated = true;
+           formAssociatedCallback(form) { console.log(form?.title || 'none'); }
+         });
+         const [first, second] = document.forms;
+         first.parentElement.remove();
+         second.id = 'g';
+         field.setAttribute('form','g');
+         field.setAttribute('form','g');
+         const mask = document.createElement('span');
+         mask.id = 'g';
+         second.before(mask);
+         mask.remove();
+         field.removeAttribute('form');
+         second.id = 'f';",
+    );
+    assert_eq!(log, "first\nsecond\nnone\nsecond\nnone\nsecond\nnone");
+}
+
+#[test]
+fn only_effective_disabled_changes_reach_custom_fields() {
+    let mut page = Page::new("", &[]);
+    let log = page.run(
+        "let made = 0;
+         customElements.define('my-item', class extends HTMLElement {
+           static formAssociated = true;
+           constructor() { super(); ++made; }
+           formDisabledCallback(disabled) { console.log(this.id, disabled) }
+         });
+         const box = document.createElement('fieldset'), t = document.createElement('template');
+         t.innerHTML = '<my-item id=cloned></my-item>';
+         console.log(made);
+         box.innerHTML = '<legend><my-item id=inside></my-item></legend><fieldset><my-item id=outside></my-item></fieldset>';
+         console.log(made);
+         const legend = box.firstChild, outer = box.lastChild.firstChild;
+         box.disabled = true;
+         outer.toggleAttribute('disabled', true);
+         outer.toggleAttribute('disabled', false);
+         box.prepend(document.createElement('legend'));
+         box.moveBefore(legend, box.firstChild);
+         outer.remove();
+         box.lastChild.append(outer);
+         box.append(t.content.cloneNode(true));
+         document.body.append(box);
+         box.disabled = false;
+         outer.setAttribute('disabled', '');
+         outer.removeAttribute('disabled');",
+    );
+    assert_eq!(
+        log,
+        "0\n2\noutside true\ninside true\ninside false\noutside false\noutside true\ncloned true\n\
+         outside false\ncloned false\noutside true\noutside false"
+    );
+}
+
+#[test]
+fn form_callbacks_are_read_once_and_kept_alive_with_the_definition() {
+    let mut page = Page::new("<form id=f></form>", &[]);
+    let log = page.run(
+        "class Plain extends HTMLElement { get formDisabledCallback() { throw Error('unrelated') } }
+         customElements.define('my-plain', Plain);
+         class Bad extends HTMLElement { static formAssociated = true; formAssociatedCallback() {} }
+         Bad.prototype.formResetCallback = 1;
+         try { customElements.define('my-bad', Bad) } catch (e) { console.log(e.name) }
+         class Field extends HTMLElement {
+           static formAssociated = true;
+           get formAssociatedCallback() { console.log('owner'); return f => console.log(f?.id) }
+           get formResetCallback() { console.log('reset') }
+           get formDisabledCallback() { console.log('disabled'); return flag => console.log(flag) }
+           get formStateRestoreCallback() { console.log('restore') }
+         }
+         customElements.define('my-item', Field);
+         delete Field.prototype.formAssociatedCallback;
+         delete Field.prototype.formDisabledCallback;",
+    );
+    assert_eq!(log, "TypeError\nowner\nreset\ndisabled\nrestore");
+    page.vm.collect_garbage();
+    let log = page.run(
+        "const ref = (() => {
+            const x = new Field();
+            f.append(x);
+            x.toggleAttribute('disabled');
+            x.remove();
+            return new WeakRef(x);
+         })();",
+    );
+    assert_eq!(log, "f\ntrue\nundefined");
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("ref.deref()"), "undefined");
+}
+
+#[test]
 fn forms_ignore_unassociated_elements_and_failed_upgrades() {
     let mut page = Page::new("<form id=f><x-plain></x-plain><x-broken></x-broken></form>", &[]);
     page.run(

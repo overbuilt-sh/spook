@@ -133,6 +133,11 @@ pub fn parse_fragment(cx: &mut Cx, context: NodeId, markup: &str, shadow_roots: 
         let nodes = cx.world.document.borrow().shadow_including_descendants(fragment);
         nodes.into_iter().for_each(|node| policy::check_attributes(cx, node));
     }
+    // Connected insertions already enqueue upgrades. Markup parsed into an
+    // ordinary detached element also uses its document's registry.
+    if !element.is_html("template") {
+        super::custom_elements::parsed_fragment(cx, context, fragment);
+    }
     Ok(fragment)
 }
 

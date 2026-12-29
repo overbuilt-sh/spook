@@ -154,6 +154,7 @@ pub fn move_before(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<Nod
     }
     loads::offers_moved(cx, parent, &[node], before);
     crate::html::moved(cx, node, old, parent);
+    crate::html::custom_elements::tree_changed(cx, &[node], &[old, parent]);
     Ok(())
 }
 
@@ -210,7 +211,10 @@ pub fn insert(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<NodeId>,
         for id in &inserted {
             crate::html::custom_elements::connected(cx, *id);
         }
+        crate::html::custom_elements::tree_changed(cx, &nodes, &[parent]);
         crate::html::all_connected(cx, inserted);
+    } else {
+        crate::html::custom_elements::tree_changed(cx, &nodes, &[parent]);
     }
 }
 
@@ -262,6 +266,7 @@ pub fn remove(cx: &mut Cx, node: NodeId, records: bool) {
         crate::html::custom_elements::disconnected(cx, *id);
         crate::html::disconnected(cx, *id);
     }
+    crate::html::custom_elements::tree_changed(cx, &[node], &[parent]);
     observer::add_transient(cx, node, parent);
     if records {
         observer::queue_tree_record(cx, parent, &[], &[node], previous, next);

@@ -11,13 +11,29 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
-const CALLBACKS: [&str; 5] = [
+mod association;
+pub use association::{parser_added, tree_changed};
+
+// The order in which the registry reads properties is observable.
+const CALLBACKS: [&str; 9] = [
     "connectedCallback",
     "disconnectedCallback",
+    "connectedMoveCallback",
     "adoptedCallback",
     "attributeChangedCallback",
-    "connectedMoveCallback",
+    "formAssociatedCallback",
+    "formResetCallback",
+    "formDisabledCallback",
+    "formStateRestoreCallback",
 ];
+
+const CONNECTED: usize = 0;
+const DISCONNECTED: usize = 1;
+const MOVED: usize = 2;
+const ADOPTED: usize = 3;
+const ATTRIBUTE_CHANGED: usize = 4;
+const FORM_ASSOCIATED: usize = 5;
+const FORM_DISABLED: usize = 7;
 
 struct Definition {
     name: String,
@@ -90,6 +106,7 @@ pub struct Reactions {
     is_used: Cell<bool>,
     /// Elements whose constructor threw.
     failed: RefCell<FastSet<NodeId>>,
+    fields: RefCell<association::Fields>,
     /// What each element has to hear.
     queues: RefCell<FastMap<NodeId, VecDeque<Reaction>>>,
     /// Elements with something in their queue: for each native that a script
@@ -136,6 +153,7 @@ impl Reactions {
     pub fn forget(&self, document: &spook_dom::Document) {
         self.custom.borrow_mut().retain(|node, _| document.contains(*node));
         self.failed.borrow_mut().retain(|node| document.contains(*node));
+        self.fields.borrow_mut().forget(document);
     }
 }
 
@@ -227,14 +245,19 @@ fn read_definition(cx: &mut Cx, name: &str, local: &str, constructor: Value) -> 
     let Value::Object(prototype) = cx.vm.get_value(constructor, key)? else {
         return cx.type_error("The constructor has no prototype");
     };
-    let mut callbacks = [Value::Undefined; CALLBACKS.len()];
-    for (slot, name) in callbacks.iter_mut().zip(CALLBACKS) {
-        if let Some(callback) = cx.member(Some(prototype), name)? {
-            if !cx.vm.is_function(callback) {
-                return cx.type_error(&format!("{name} is not a function"));
-            }
-            *slot = callback;
+    cx.hold(&[prototype.into()]);
+    let read = |cx: &mut Cx, name: &str| -> JsResult {
+        let Some(callback) = cx.member(Some(prototype), name)? else { return Ok(Value::Undefined) };
+        if !cx.vm.is_function(callback) {
+            return cx.type_error(&format!("{name} is not a function"));
         }
+        // Getters can return fresh functions and run more script.
+        cx.hold(&[callback]);
+        Ok(callback)
+    };
+    let mut callbacks = [Value::Undefined; CALLBACKS.len()];
+    for i in 0..FORM_ASSOCIATED {
+        callbacks[i] = read(cx, CALLBACKS[i])?;
     }
     let list = |cx: &mut Cx, name: &str| match cx.member(constructor.as_object(), name)? {
         Some(value) => {
@@ -243,9 +266,19 @@ fn read_definition(cx: &mut Cx, name: &str, local: &str, constructor: Value) -> 
         }
         None => Ok(Vec::new()),
     };
-    let observed = if callbacks[3].is_undefined() { Vec::new() } else { list(cx, "observedAttributes")? };
+    let observed = if callbacks[ATTRIBUTE_CHANGED].is_undefined() {
+        Vec::new()
+    } else {
+        list(cx, "observedAttributes")?
+    };
     let disabled = list(cx, "disabledFeatures")?;
-    let form_associated = cx.member_bool(constructor.as_object(), "formAssociated")? && name == local;
+    let associated = cx.member_bool(constructor.as_object(), "formAssociated")?;
+    if associated {
+        for i in FORM_ASSOCIATED..CALLBACKS.len() {
+            callbacks[i] = read(cx, CALLBACKS[i])?;
+        }
+    }
+    let form_associated = associated && name == local;
     Ok(Definition {
         name: name.to_owned(),
         local: local.to_owned(),
@@ -347,29 +380,29 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
     if !cx.world.reactions.is_used.get() {
         return;
     }
-    if is_defined(cx, node) { call(cx, node, 0, Vec::new()) } else { try_upgrade(cx, node) }
+    if is_defined(cx, node) { call(cx, node, CONNECTED, Vec::new()) } else { try_upgrade(cx, node) }
 }
 
 pub fn disconnected(cx: &mut Cx, node: NodeId) {
-    call(cx, node, 1, Vec::new());
+    call(cx, node, DISCONNECTED, Vec::new());
 }
 
 pub fn moved(cx: &mut Cx, node: NodeId) {
-    let callback = cx.world.reactions.custom.borrow().get(&node).map(|definition| definition.callbacks[4]);
+    let callback = cx.world.reactions.custom.borrow().get(&node).map(|d| d.callbacks[MOVED]);
     let Some(callback) = callback else { return };
     if callback.is_undefined() {
         // Preserve the lifecycle expected by elements defined before moveBefore.
         disconnected(cx, node);
         connected(cx, node);
     } else {
-        enqueue(cx, node, Reaction::Call(4, Vec::new()));
+        enqueue(cx, node, Reaction::Call(MOVED, Vec::new()));
     }
 }
 
 pub fn adopted(cx: &mut Cx, node: NodeId, old: NodeId, new: NodeId) {
     if is_defined(cx, node) {
         let arguments = [old, new].map(|n| cx.wrap(n).unwrap_or_default()).to_vec();
-        call(cx, node, 2, arguments);
+        call(cx, node, ADOPTED, arguments);
     }
 }
 
@@ -388,7 +421,10 @@ pub fn attribute_changed(
     if is_observed {
         let arguments =
             [Some(local), old, new, namespace].map(|t| cx.nullable(t).unwrap_or(Value::Null)).to_vec();
-        call(cx, node, 3, arguments);
+        call(cx, node, ATTRIBUTE_CHANGED, arguments);
+    }
+    if namespace.is_none() && old != new && matches!(local, "form" | "id" | "disabled") {
+        association::attribute_changed(cx, node, local);
     }
 }
 
@@ -398,6 +434,13 @@ pub fn created(cx: &mut Cx, node: NodeId) {
         return;
     }
     try_upgrade(cx, node);
+}
+
+pub(super) fn parsed_fragment(cx: &mut Cx, context: NodeId, fragment: NodeId) {
+    if cx.world.reactions.is_used.get() && !cx.world.document.borrow().is_connected(context) {
+        let nodes = cx.world.document.borrow().shadow_including_descendants(fragment);
+        upgrade_all(cx, &nodes);
+    }
 }
 
 /// Runs what has to happen before a script goes on:
@@ -460,7 +503,7 @@ fn upgrade(cx: &mut Cx, node: NodeId, element: Value, definition: &Rc<Definition
         attribute_changed(cx, node, namespace, attribute.local_name(), None, Some(&attribute.value));
     }
     if connected {
-        call(cx, node, 0, Vec::new());
+        call(cx, node, CONNECTED, Vec::new());
     }
     definition.building.borrow_mut().push(Some(element));
     let result = cx.vm.construct_object(definition.constructor, &[]);
@@ -470,6 +513,7 @@ fn upgrade(cx: &mut Cx, node: NodeId, element: Value, definition: &Rc<Definition
             if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
                 definition.apply(element);
             }
+            association::track(cx, node, definition);
             return Ok(element);
         }
         Ok(_) => cx.type_error("The constructor returned another object"),
@@ -571,6 +615,7 @@ pub fn construct(cx: &mut Cx) -> JsResult {
             definition.apply(&mut data);
             let node = mutation::create_in(cx, document, spook_dom::NodeData::Element(data));
             cx.world.reactions.custom.borrow_mut().insert(node, definition.clone());
+            association::track(cx, node, &definition);
             Ok(world.wrap_as(cx.vm, node, id, Some(prototype)))
         }
     }

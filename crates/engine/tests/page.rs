@@ -2449,6 +2449,25 @@ fn tab_uses_slot_order_without_stopping_on_the_insertion_points() {
 }
 
 #[test]
+fn a_custom_field_can_find_a_form_parsed_after_its_upgrade() {
+    let mut page = Page::new(500.0, 400.0);
+    page.load_html(
+        "<address-field form=contact></address-field><script>
+         const seen = [];
+         customElements.define('address-field', class extends HTMLElement {
+            static formAssociated = true;
+            connectedCallback() { seen.push('connected') }
+            formAssociatedCallback(form) { seen.push(form?.id || 'none') }
+         });
+         seen.push('script');
+         </script><form id=contact></form><script>seen.push('done')</script>",
+        None,
+    );
+    page.wait();
+    assert_eq!(page.evaluate("seen.join()").unwrap(), "connected,script,contact,done");
+}
+
+#[test]
 fn defining_a_component_reveals_its_editor_for_keyboard_input() {
     let mut page = Page::new(500.0, 400.0);
     page.load_html(
