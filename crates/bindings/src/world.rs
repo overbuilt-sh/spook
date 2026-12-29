@@ -1175,13 +1175,17 @@ impl World {
             }
         }
         self.embedder.settle_places();
-        if self.watchers.has_observers() {
-            self.task(vm, crate::cssom::observers::run);
+        let observing = self.watchers.has_observers();
+        if observing {
+            self.task(vm, crate::cssom::observers::resize);
         }
         // Resize callbacks may make the focused control visible again, or
         // move focus to another control before this frame is painted.
         if self.document.borrow().interaction().focused.is_some() {
             self.task(vm, crate::html::focus::fix);
+        }
+        if observing {
+            self.task(vm, crate::cssom::observers::intersections);
         }
         // Not those that are held back.
         for window in &windows {

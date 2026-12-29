@@ -124,6 +124,97 @@ fn an_edit_stops_if_its_handler_locks_or_leaves_the_field() {
 }
 
 #[test]
+fn hiding_an_editor_commits_once_before_intersection_observation() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        let mut page = load(&format!("<section id=row>{field}</section><input id=other>"));
+        let setup = "const log=[];
+            for (const type of ['change', 'blur', 'focusout']) q.addEventListener(type, e=>log.push(type));
+            q.focus()";
+        run(&mut page, setup);
+        write(&mut page, "draft");
+        let hide = "requestAnimationFrame(()=>{
+            row.hidden=true;
+            const ro=new ResizeObserver(()=>{log.push('resize'); ro.disconnect()});
+            ro.observe(document.documentElement);
+            const io=new IntersectionObserver(()=>{log.push('intersect'); io.disconnect()});
+            io.observe(row);
+        })";
+        run(&mut page, hide);
+        page.wait();
+        assert_eq!(
+            run(&mut page, "[q.value,document.activeElement.nodeName,...log].join()"),
+            "draft,BODY,resize,change,blur,focusout,intersect",
+            "{field}"
+        );
+        assert_eq!(run(&mut page, "other.focus(); log.length"), "5");
+    }
+}
+
+#[test]
+fn removing_an_editor_does_not_commit_it_on_the_next_focus() {
+    let mut page = load("<input id=q><input id=other>");
+    run(&mut page, "const field=q, log=[]; q.onblur=q.onchange=e=>log.push(e.type); q.focus()");
+    write(&mut page, "draft");
+    assert_eq!(run(&mut page, "field.remove(); other.focus(); [field.value,...log].join()"), "draft");
+}
+
+#[test]
+fn validation_can_redirect_tab_without_selecting_or_revealing_the_wrong_field() {
+    for (event, mods) in [("change", Modifiers::default()), ("blur", SHIFT)] {
+        let mut page = load(
+            "<input id=prior value=prior><input id=q><input id=next value=next><input id=sink value=saved>
+             <style>#prior,#next { position:absolute; top:1500px }</style>",
+        );
+        let setup = format!(
+            "const log=[];
+             q.onblur=()=>log.push('blur');
+             q.addEventListener('{event}',()=>{{sink.focus(); sink.setSelectionRange(2,3)}});
+             prior.setSelectionRange(1,1); next.setSelectionRange(1,1); q.focus()"
+        );
+        run(&mut page, &setup);
+        write(&mut page, "x");
+        press(&mut page, "Tab", mods);
+        let state = "[document.activeElement.id, sink.selectionStart, sink.selectionEnd,
+            prior.selectionStart, next.selectionStart, scrollY, ...log].join()";
+        assert_eq!(run(&mut page, state), "sink,2,3,1,1,0,blur", "{event}");
+    }
+}
+
+#[test]
+fn validation_can_stop_implicit_submission_by_leaving_or_disabling_the_field() {
+    for change in ["other.focus()", "q.disabled=true"] {
+        let mut page = load("<form><input id=q><button>Submit</button></form><input id=other>");
+        let setup = format!(
+            "const log=[]; onsubmit=e=>{{ e.preventDefault(); log.push('submit') }};
+             q.onchange=()=>{{log.push('change'); {change}}}; q.focus()"
+        );
+        run(&mut page, &setup);
+        keys(&mut page, "x Enter");
+        assert_eq!(run(&mut page, "log.join()"), "change", "{change}");
+    }
+}
+
+#[test]
+fn hidden_frame_fields_notify_their_own_document() {
+    let mut page = load("<iframe id=f srcdoc='<input id=q>'></iframe>");
+    let setup = "const w=f.contentWindow, q=w.document.querySelector('input'), log=[];
+        for (const kind of ['blur','change']) {
+            document.addEventListener(kind,()=>log.push('outer'),true);
+            w.document.addEventListener(kind,e=>log.push(e instanceof w.Event && e.type),true);
+        }
+        q.focus()";
+    run(&mut page, setup);
+    write(&mut page, "x");
+    run(&mut page, "q.hidden=true; requestAnimationFrame(()=>{})");
+    page.wait();
+    assert_eq!(
+        run(&mut page, "document.activeElement===f && w.document.activeElement===w.document.body"),
+        "true"
+    );
+    assert_eq!(run(&mut page, "[q.value,...log].join()"), "x,change,blur");
+}
+
+#[test]
 fn text_controls_undo_and_redo_separate_edits_with_their_selection() {
     let mut page = load(&format!("<input id=q><textarea id=t></textarea>{SCRIPT}"));
     run(&mut page, "q.focus()");

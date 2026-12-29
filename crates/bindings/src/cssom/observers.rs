@@ -117,9 +117,8 @@ fn targets(platform: &Platform) -> Vec<NodeId> {
     observer.map_or_else(Vec::new, |o| o.targets.borrow().iter().map(|t| t.node).collect())
 }
 
-/// Looks at all targets once layout is up to date.
-pub fn run(cx: &mut Cx) {
-    resize(cx);
+/// Looks at intersections once layout and focus are up to date.
+pub fn intersections(cx: &mut Cx) {
     for observer in cx.world.watchers.all() {
         if let Some(state) = cx.state_of::<Intersection>(observer) {
             let realm = cx.vm.realm_of(state.callback).unwrap_or(0);
@@ -298,7 +297,7 @@ fn in_pixels(cx: &Cx, node: NodeId, content: Rect) -> [f64; 2] {
 }
 
 /// <https://drafts.csswg.org/resize-observer/#html-event-loop>
-fn resize(cx: &mut Cx) {
+pub fn resize(cx: &mut Cx) {
     // Each round only looks at what is deeper than in the round before, so
     // this ends.
     let mut above = 0;

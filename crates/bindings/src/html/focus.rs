@@ -279,7 +279,13 @@ pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
     let targets = [old, new].map(|n| n.and_then(|n| cx.wrap(n).ok()));
     cx.hold(&targets.iter().flatten().copied().collect::<Vec<_>>());
     super::input::commit(cx);
-    cx.world.document.borrow_mut().set_interaction(Interaction { focused: None, ..before });
+    // A change listener can already have moved focus, including to a field
+    // that needs correcting. It has also taken care of the old field's blur.
+    let current = cx.world.document.borrow().interaction();
+    if current.focused != old {
+        return;
+    }
+    cx.world.document.borrow_mut().set_interaction(Interaction { focused: None, ..current });
     let send = |cx: &mut Cx, target: Option<Value>, related: Option<Value>, kinds: [(&str, bool); 2]| {
         let Some(target) = target else { return };
         let Some(node) = cx.node_of(target) else { return };
@@ -341,12 +347,13 @@ pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
     send(cx, targets[1], targets[0], [("focus", false), ("focusin", true)]);
 }
 
-/// An element that is not there for the user anymore loses the focus:
-/// <https://html.spec.whatwg.org/multipage/interaction.html#focus-fixup-rule>
+/// An element hidden during rendering loses focus to its document's viewport.
+/// <https://html.spec.whatwg.org/multipage/webappapis.html#update-the-rendering>
 pub fn fix(cx: &mut Cx) {
-    let now = cx.world.document.borrow().interaction();
-    if now.focused.is_some_and(|n| !can_keep_focus(cx, n)) {
-        cx.world.document.borrow_mut().set_interaction(Interaction { focused: None, ..now });
+    let focused = cx.world.document.borrow().interaction().focused;
+    if let Some(node) = focused.filter(|node| !can_keep_focus(cx, *node)) {
+        let frame = cx.world.window_for(node).and_then(|window| window.navigable.container);
+        set(cx, frame, false);
     }
 }
 
@@ -428,6 +435,10 @@ pub fn removing(cx: &mut Cx, node: NodeId) {
         ..now
     };
     cx.world.document.borrow_mut().set_interaction(next);
+    if now.focused.is_some() && focused.is_none() {
+        // Removal is silent. Do not commit this edit on the next focus change.
+        super::input::remember(cx);
+    }
 }
 
 /// The element that the tab key goes to:

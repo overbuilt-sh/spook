@@ -943,7 +943,9 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
     if key.key == "Tab" && !is_shortcut && !key.modifiers.alt {
         let next = focus::next(cx, key.modifiers.shift);
         focus::set(cx, next, true);
-        if let Some(next) = next {
+        if let Some(next) = next
+            && cx.world.document.borrow().interaction().focused == Some(next)
+        {
             if is_text(cx, next) {
                 forms::select(cx, next, 0, u32::MAX);
             }
@@ -1306,8 +1308,12 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     match key.key.as_str() {
         "Enter" if !is_area => {
             commit(cx);
-            remember(cx);
-            submit_implicitly(cx, node);
+            if cx.world.document.borrow().interaction().focused == Some(node) {
+                remember(cx);
+                if !cx.world.document.borrow().is_disabled(node) {
+                    submit_implicitly(cx, node);
+                }
+            }
             true
         }
         _ if readonly => false,
