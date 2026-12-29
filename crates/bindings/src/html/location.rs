@@ -33,10 +33,17 @@ fn part(cx: &mut Cx, name: &str) -> JsResult {
 
 fn set_part(cx: &mut Cx, name: &str) -> JsResult {
     let (value, mut new) = (cx.string(0)?, url(cx));
-    let old = new.clone();
-    crate::url_api::set_part(&mut new, name, &value);
-    if name == "hash" && new.fragment() == old.fragment() {
-        return Ok(Value::Undefined);
+    if name == "hash" {
+        // Location keeps the trailing '#' when a fragment is cleared. A
+        // missing fragment would request a new document and lose page state.
+        // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-location-hash
+        let old = new.fragment().unwrap_or_default().to_owned();
+        new.set_fragment(Some(value.strip_prefix('#').unwrap_or(&value)));
+        if new.fragment() == Some(&old) {
+            return Ok(Value::Undefined);
+        }
+    } else {
+        crate::url_api::set_part(&mut new, name, &value);
     }
     navigate(cx, new, false);
     Ok(Value::Undefined)

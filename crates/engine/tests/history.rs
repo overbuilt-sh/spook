@@ -45,6 +45,63 @@ fn expect(page: &mut Page, expression: &str, value: &str) {
 }
 
 #[test]
+fn clearing_a_fragment_keeps_the_live_page_and_its_history() {
+    let mut page = load("/edit?q=1");
+    let setup = "const original=document, draft=document.createElement('input');
+        document.body.append(draft); draft.value='unsaved';
+        onhashchange=e=>log.push(e.newURL.split('/').pop());
+        location.hash='#section'; location.hash=''; location.hash='#'; location.hash='';
+        location.href.split('/').pop()";
+    assert_eq!(page.evaluate(setup).as_deref(), Ok("edit?q=1#"));
+    page.wait();
+    let state = "[original===document,draft.value,history.length,location.hash,log.join('|')].join()";
+    assert_eq!(page.evaluate(state).as_deref(), Ok("true,unsaved,3,,edit?q=1#section|edit?q=1#"));
+    page.go_back();
+    page.wait();
+    assert_eq!(
+        page.evaluate(state).as_deref(),
+        Ok("true,unsaved,3,#section,edit?q=1#section|edit?q=1#|edit?q=1#section")
+    );
+    page.go_forward();
+    page.wait();
+    assert_eq!(
+        page.evaluate(state).as_deref(),
+        Ok("true,unsaved,3,,edit?q=1#section|edit?q=1#|edit?q=1#section|edit?q=1#")
+    );
+}
+
+#[test]
+fn redundant_empty_fragments_and_url_hash_work_differently() {
+    let mut page = load("/edit");
+    let script = "const url=new URL('#details', location.href); url.hash='';
+        location.hash=''; location.hash='#';
+        [url.href===location.href, location.href.endsWith('/edit'), history.length].join()";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("true,true,1"));
+    let hash = "location.hash='##a b'; [location.hash,history.length].join()";
+    assert_eq!(page.evaluate(hash).as_deref(), Ok("##a%20b,2"));
+}
+
+#[test]
+fn clearing_a_frames_fragment_does_not_replace_its_document() {
+    let mut page = load("/top");
+    page.evaluate("const f=document.createElement('iframe'); f.src='/form'; document.body.append(f); 0")
+        .unwrap();
+    expect(&mut page, "f.contentDocument.title", "/form");
+    page.wait();
+    page.evaluate(
+        "const original=f.contentDocument, child=f.contentWindow;
+         child.location.hash='details'; child.location.hash=''; 0",
+    )
+    .unwrap();
+    page.wait();
+    let state = "[original===f.contentDocument, child.location.href.split('/').pop(), location.hash].join()";
+    assert_eq!(page.evaluate(state).as_deref(), Ok("true,form#,"));
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate(state).as_deref(), Ok("true,form#details,"));
+}
+
+#[test]
 fn fragment_scroll_is_visible_before_script_returns() {
     let mut page = load("/top");
     let script = "document.body.style.height='3000px';
