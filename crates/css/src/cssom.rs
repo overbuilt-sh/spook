@@ -834,6 +834,56 @@ const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 const CORNERS: [&str; 4] = ["top-left", "top-right", "bottom-right", "bottom-left"];
 
 impl ComputedStyle {
+    /// CSS Grid resolved values include implicit tracks and the names on
+    /// either side of each repeat boundary, in source order.
+    pub fn used_template(&self, rows: bool, sizes: &[f32], before: usize, repeats: usize) -> String {
+        if sizes.is_empty() {
+            return "none".into();
+        }
+        let template = if rows { &self.grid.rows } else { &self.grid.columns };
+        let mut text = String::new();
+        let mut sizes = sizes.iter();
+        for size in sizes.by_ref().take(before) {
+            text.push_str(&px(*size / self.scale));
+            text.push(' ');
+        }
+        let mut named = false;
+        let mut section = |section: &crate::grid::Section<LengthPercentage>| {
+            for (i, line) in section.names.iter().enumerate() {
+                if i > 0 {
+                    let Some(size) = sizes.next() else { break };
+                    if named {
+                        text.push_str("] ");
+                        named = false;
+                    }
+                    text.push_str(&px(*size / self.scale));
+                    text.push(' ');
+                }
+                for name in line {
+                    text.push(if named { ' ' } else { '[' });
+                    write_ident(name, &mut text);
+                    named = true;
+                }
+            }
+        };
+        section(&template.before);
+        if let Some(repeated) = &template.repeated {
+            for _ in 0..repeats {
+                section(&repeated.section);
+            }
+        }
+        section(&template.after);
+        if named {
+            text.push_str("] ");
+        }
+        for size in sizes {
+            text.push_str(&px(*size / self.scale));
+            text.push(' ');
+        }
+        text.pop();
+        text
+    }
+
     /// The names of all custom properties.
     pub fn custom_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.custom.all().keys().map(|name| name.to_string()).collect();

@@ -2406,6 +2406,15 @@ impl View {
 
     /// The used value of a property that depends on the layout.
     fn used_value(&self, node: NodeId, style: &ComputedStyle, property: &str) -> Option<String> {
+        if matches!(style.display, Display::Grid | Display::InlineGrid)
+            && matches!(property, "grid-template-rows" | "grid-template-columns")
+        {
+            let rows = property == "grid-template-rows";
+            let laid = self.laid();
+            let fragment = laid.find(&self.document.borrow(), node)?;
+            let (sizes, before, repeats) = fragment.children.grid_tracks(rows)?;
+            return Some(style.used_template(rows, sizes, before, repeats));
+        }
         if property == "transform" {
             let transform = style.transform.as_ref()?;
             let has_percentages = transform.list_matrix([0.0; 2]) != transform.list_matrix([100.0; 2]);

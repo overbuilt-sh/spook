@@ -261,6 +261,7 @@ pub struct Contents {
     pub formula: Metrics,
     /// Where the tracks of a grid end, even if nothing is in the last ones.
     pub tracks: Option<[f32; 2]>,
+    pub grid: Option<Rc<[crate::fragment::UsedTracks; 2]>>,
 }
 
 impl Layout<'_> {
@@ -610,7 +611,7 @@ impl Layout<'_> {
                     },
                     None => FragmentContent::Box,
                 },
-                children: contents.fragments.into(),
+                children: crate::fragment::Fragments::with_grid(contents.fragments, contents.grid),
             },
             margin,
             bottom,

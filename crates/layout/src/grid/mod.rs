@@ -11,6 +11,7 @@ use crate::block::{Contents, Intrinsic, Layout, Sizing, Space, content_size, ins
 use crate::boxes::BoxNode;
 use crate::breaks::{Groups, Row};
 use crate::flex::{distribute, height_matters};
+use crate::fragment::UsedTracks;
 use crate::position::{placeholder, relative_offset};
 use place::{Explicit, Place, Placement, place};
 use spook_css::align::{Alignment, Direction};
@@ -235,6 +236,7 @@ impl Layout<'_> {
         let hidden = grid.collapsed(1);
         let sizes = self.column_sizes(&grid, style, Room::Exactly(width), column_gap, &hidden);
         let columns = Lanes::new(&sizes, &hidden, column_gap, (flex.justify_content, style.rtl), Some(width));
+        let used_columns = UsedTracks { sizes, before: before[1], repeats: column_repeats };
 
         // Rows follow from how high the items are at the width they got.
         let tracks = all_tracks(&grid.rows, &style.grid.auto_rows, before[0], count[0]);
@@ -335,7 +337,9 @@ impl Layout<'_> {
         let end = |lanes: &Lanes| lanes.tracks.last().map_or(0.0, |track| track[1]);
         let across = if style.rtl { width - end(&columns) } else { end(&columns) };
         let tracks = Some([across, end(&rows)]);
-        let mut contents = Contents { height: used_height, tracks, ..Contents::default() };
+        let used_rows = UsedTracks { sizes, before: before[0], repeats: row_repeats };
+        let grid_tracks = Some(Rc::new([used_rows, used_columns]));
+        let mut contents = Contents { height: used_height, tracks, grid: grid_tracks, ..Contents::default() };
         let mut fragments = Vec::with_capacity(nodes.len());
         let mut groups: BTreeMap<usize, Row> = BTreeMap::new();
         let first_row = spans.iter().map(|span| span.start).min();
