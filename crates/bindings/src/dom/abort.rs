@@ -6,6 +6,8 @@ use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{JsResult, Tracer, Value};
 use std::cell::{Cell, RefCell};
 
+pub mod priority;
+
 #[derive(Default)]
 struct Signal {
     /// The reason, once aborted.
@@ -17,6 +19,7 @@ struct Signal {
     dependents: RefCell<Vec<Value>>,
     /// Signals that abort this one.
     sources: RefCell<Vec<Value>>,
+    task: Option<Box<priority::TaskSignal>>,
 }
 
 impl State for Signal {
@@ -25,6 +28,9 @@ impl State for Signal {
         self.algorithms.borrow().iter().flat_map(|(_, values, _)| values).for_each(|v| tracer.value(*v));
         self.dependents.borrow().iter().for_each(|v| tracer.value(*v));
         self.sources.borrow().iter().for_each(|v| tracer.value(*v));
+        if let Some(task) = &self.task {
+            task.trace(tracer);
+        }
     }
 }
 
@@ -76,22 +82,8 @@ pub const ABORT_SIGNAL: Interface = interface("AbortSignal").everywhere().extend
         Ok(signal)
     }),
     Static("any", 1, |cx| {
-        let sources = cx.vm.values_of(cx.arg(0))?;
-        if sources.iter().any(|s| cx.state_of::<Signal>(*s).is_none()) {
-            return cx.type_error("The argument is not a list of signals");
-        }
-        let aborted = sources.iter().find_map(|s| cx.state_of::<Signal>(*s)?.reason.get());
-        let state = Signal { reason: Cell::new(aborted), ..Signal::default() };
-        if aborted.is_none() {
-            state.sources.borrow_mut().extend(&sources);
-        }
-        let signal = cx.create("AbortSignal", state)?;
-        for source in sources.iter().filter(|_| aborted.is_none()) {
-            if let Some(source) = cx.state_of::<Signal>(*source) {
-                source.dependents.borrow_mut().push(signal);
-            }
-        }
-        Ok(signal)
+        let sources = sources(cx)?;
+        any(cx, sources, None)
     }),
     Get("aborted", |cx| Ok(cx.state::<Signal>()?.reason.get().is_some().into())),
     Get("reason", |cx| Ok(cx.state::<Signal>()?.reason.get().unwrap_or_default())),
@@ -101,6 +93,30 @@ pub const ABORT_SIGNAL: Interface = interface("AbortSignal").everywhere().extend
     }),
     Handler("onabort"),
 ]);
+
+fn sources(cx: &mut Cx) -> JsResult<Vec<Value>> {
+    let sources = cx.vm.values_of(cx.arg(0))?;
+    if sources.iter().any(|s| !is_signal(cx, *s)) {
+        return cx.type_error("The argument is not a list of signals");
+    }
+    Ok(sources)
+}
+
+fn any(cx: &mut Cx, sources: Vec<Value>, task: Option<Box<priority::TaskSignal>>) -> JsResult {
+    let aborted = sources.iter().find_map(|s| reason(cx, *s));
+    let interface = if task.is_some() { "TaskSignal" } else { "AbortSignal" };
+    let state = Signal { reason: Cell::new(aborted), task, ..Signal::default() };
+    if aborted.is_none() {
+        state.sources.borrow_mut().extend(&sources);
+    }
+    let signal = cx.create(interface, state)?;
+    for source in sources.iter().filter(|_| aborted.is_none()) {
+        if let Some(source) = cx.state_of::<Signal>(*source) {
+            source.dependents.borrow_mut().push(signal);
+        }
+    }
+    Ok(signal)
+}
 
 fn reason_argument(cx: &mut Cx) -> Value {
     if cx.has(0) { cx.arg(0) } else { cx.new_exception("AbortError", "The operation was aborted") }

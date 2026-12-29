@@ -92,8 +92,8 @@ impl Vm {
         if is_unhandled && !is_muted {
             self.rejections.push(id);
         }
-        for reaction in reactions {
-            self.jobs.push_back(Job::Reaction { reaction, state, argument: value });
+        for (reaction, context) in reactions {
+            self.jobs.push_back((Job::Reaction { reaction, state, argument: value }, context));
         }
     }
 
@@ -110,7 +110,8 @@ impl Vm {
         }
         match self.get(object, self.names.then) {
             Ok(then) if self.is_callable(then) => {
-                self.jobs.push_back(Job::ResolveThenable { promise: id, thenable: value, then });
+                let job = Job::ResolveThenable { promise: id, thenable: value, then };
+                self.jobs.push_back((job, self.job_context()));
             }
             Ok(_) => self.settle(id, PromiseState::Fulfilled, value),
             Err(Error::Exception(error)) => self.reject_promise(id, error),
@@ -172,17 +173,18 @@ impl Vm {
 
     /// `PerformPromiseThen`
     pub(crate) fn add_reaction(&mut self, id: ObjectId, reaction: Reaction) {
+        let context = self.job_context();
         let Some(promise) = self.promise(id) else { return };
         let (state, argument) = (promise.state, promise.result);
         let was_handled = std::mem::replace(&mut promise.is_handled, true);
         if state == PromiseState::Pending {
-            promise.reactions.push(reaction);
+            promise.reactions.push((reaction, context));
             return;
         }
         if !was_handled {
             self.rejections.retain(|r| *r != id);
         }
-        self.jobs.push_back(Job::Reaction { reaction, state, argument });
+        self.jobs.push_back((Job::Reaction { reaction, state, argument }, context));
     }
 
     /// `IfAbruptRejectPromise`: turns an exception into a rejection.
@@ -226,7 +228,11 @@ impl Vm {
         if self.should_collect() {
             self.safe_point()?;
         }
-        let Some(job) = self.jobs.pop_front() else { return Ok(()) };
+        let Some((job, context)) = self.jobs.pop_front() else { return Ok(()) };
+        self.with_job_context(context, |vm| vm.perform_job(job))
+    }
+
+    fn perform_job(&mut self, job: Job) -> JsResult<()> {
         // The job is no longer in the queue, so keep what it needs.
         match job {
             Job::Reaction { reaction: Reaction::Await(coroutine), state, argument } => {

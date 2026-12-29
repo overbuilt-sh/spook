@@ -70,7 +70,8 @@ fn remaining(world: &World, end: f64) -> f64 {
     // These are rounded up.
     let timer = world.timers.borrow().next().map(|(due, _)| due as f64 - 1.0);
     let end = timer.into_iter().chain(next_frame(world)).fold(end, f64::min);
-    (end - world.precise_now()).max(0.0)
+    let remaining = (end - world.precise_now()).max(0.0);
+    world.scheduler.next(world).map_or(remaining, |wait| remaining.min(wait.as_secs_f64() * 1000.0))
 }
 
 struct Deadline {
@@ -143,7 +144,9 @@ pub fn run(world: &Rc<World>, vm: &mut Vm, is_idle: bool) -> bool {
     world.task(vm, |cx| {
         cx.hold(&[callback]);
         cx.in_realm(realm, |cx| match cx.create("IdleDeadline", Deadline { end, has_expired }) {
-            Ok(deadline) => _ = cx.call_back(callback, Value::Undefined, &[deadline]),
+            Ok(deadline) => super::scheduler::idle(cx, |cx| {
+                cx.call_back(callback, Value::Undefined, &[deadline]);
+            }),
             Err(error) => _ = cx.check(Err(error)),
         });
     });

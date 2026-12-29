@@ -615,9 +615,24 @@ impl Vm {
 
     // Jobs and promises.
 
+    /// Host state inherited by promise reactions and microtasks, invisible to scripts.
+    pub fn job_context(&self) -> Option<ObjectId> {
+        self.job_contexts.last().copied().flatten()
+    }
+
+    pub fn with_job_context<T>(&mut self, context: Option<ObjectId>, run: impl FnOnce(&mut Self) -> T) -> T {
+        if self.job_context() == context {
+            return run(self);
+        }
+        self.job_contexts.push(context);
+        let result = run(self);
+        self.job_contexts.pop();
+        result
+    }
+
     /// Calls a function once the running script is finished, like `queueMicrotask`.
     pub fn queue_job(&mut self, function: Value, arguments: Vec<Value>) {
-        self.jobs.push_back(Job::Call { function, arguments });
+        self.jobs.push_back((Job::Call { function, arguments }, self.job_context()));
     }
 
     pub fn has_jobs(&self) -> bool {
