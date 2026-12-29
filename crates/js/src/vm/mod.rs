@@ -167,7 +167,8 @@ pub struct Vm {
     pub(crate) caller: u32,
     /// Realms that the host comes back to.
     pub(crate) outer_realms: Vec<u32>,
-    pub(crate) jobs: VecDeque<Job>,
+    pub(crate) jobs: VecDeque<(Job, Option<ObjectId>)>,
+    job_contexts: Vec<Option<ObjectId>>,
     pub(crate) modules: module::Modules,
     /// Values the host holds on to.
     pub(crate) persistent: Vec<Option<Value>>,
@@ -227,6 +228,7 @@ impl Vm {
             caller: 0,
             outer_realms: Vec::new(),
             jobs: VecDeque::new(),
+            job_contexts: Vec::new(),
             modules: module::Modules::default(),
             persistent: Vec::new(),
             free_persistent: Vec::new(),
@@ -452,6 +454,7 @@ impl Vm {
             frames,
             realms,
             jobs,
+            job_contexts,
             modules,
             persistent,
             rejections,
@@ -469,7 +472,11 @@ impl Vm {
                 realm.trace(m);
                 modules.trace(index as u32, m);
             }
-            jobs.iter().for_each(|j| j.trace(m));
+            jobs.iter().for_each(|(job, context)| {
+                job.trace(m);
+                context.iter().for_each(|id| m.object(*id));
+            });
+            job_contexts.iter().flatten().for_each(|id| m.object(*id));
             persistent.iter().flatten().for_each(|v| m.value(*v));
             rejections.iter().chain(joining.iter()).for_each(|p| m.object(*p));
             waiters.iter().for_each(|w| m.object(w.promise));
@@ -493,6 +500,7 @@ impl Vm {
             realm: current,
             outer_realms,
             jobs,
+            job_contexts,
             modules,
             persistent,
             rejections,
@@ -513,7 +521,11 @@ impl Vm {
                 realm.trace(m);
                 modules.trace(index as u32, m);
             }
-            jobs.iter().for_each(|j| j.trace(m));
+            jobs.iter().for_each(|(job, context)| {
+                job.trace(m);
+                context.iter().for_each(|id| m.object(*id));
+            });
+            job_contexts.iter().flatten().for_each(|id| m.object(*id));
             persistent.iter().flatten().for_each(|v| m.value(*v));
             rejections.iter().chain(joining.iter()).for_each(|p| m.object(*p));
             waiters.iter().for_each(|w| m.object(w.promise));
@@ -545,7 +557,7 @@ impl Vm {
         self.collect_at = YOUNG;
         self.collect_fully_at = self.heap.live + MIN_COLLECT.max(self.heap.live / 2);
         for registry in registries {
-            self.jobs.push_back(Job::Finalize(registry));
+            self.jobs.push_back((Job::Finalize(registry), None));
         }
     }
 

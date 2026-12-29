@@ -473,7 +473,10 @@ impl Trace for Kind {
             }
             Kind::Promise(p) => {
                 m.value(p.result);
-                p.reactions.iter().for_each(|r| r.trace(m));
+                for (reaction, context) in &p.reactions {
+                    reaction.trace(m);
+                    context.iter().for_each(|id| m.object(*id));
+                }
             }
             Kind::Proxy(p) => {
                 if let Some((target, handler)) = p.parts {

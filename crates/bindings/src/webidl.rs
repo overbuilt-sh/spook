@@ -120,6 +120,8 @@ pub enum Field {
     Str(&'static str),
     /// One of these words, the first if none is given.
     OneOf(&'static [&'static str]),
+    /// One of these words, with no default in the event initializer.
+    RequiredOneOf(&'static [&'static str]),
     Any,
     /// Its getter only returns promises, also for what goes wrong.
     Promise,

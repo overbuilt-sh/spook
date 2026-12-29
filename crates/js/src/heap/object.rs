@@ -422,7 +422,9 @@ pub enum PromiseState {
 pub struct Promise {
     pub state: PromiseState,
     pub result: Value,
-    pub reactions: Vec<Reaction>,
+    /// The host context belongs to the code that called `then` or `await`,
+    /// even when a different task settles the promise.
+    pub reactions: Vec<(Reaction, Option<ObjectId>)>,
     pub is_handled: bool,
 }
 

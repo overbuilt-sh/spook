@@ -242,7 +242,7 @@ fn default_field(cx: &mut Cx, field: Field) -> Value {
         Field::Long(n) => f64::from(n).into(),
         Field::Double(n) => n.into(),
         Field::Str(text) => cx.vm.new_string(text),
-        Field::OneOf(words) => cx.vm.new_string(words[0]),
+        Field::OneOf(words) | Field::RequiredOneOf(words) => cx.vm.new_string(words[0]),
         Field::Time | Field::Any | Field::Promise | Field::Object | Field::Required => Value::Null,
     }
 }
@@ -305,7 +305,9 @@ pub fn construct(cx: &mut Cx) -> JsResult {
     let mut values = Vec::with_capacity(fields.len());
     for (name, field) in fields.iter().copied() {
         let value = match (cx.member(options, name)?, field) {
-            (None, Field::Required) => return cx.type_error(&format!("The option {name} is missing")),
+            (None, Field::Required | Field::RequiredOneOf(_)) => {
+                return cx.type_error(&format!("The option {name} is missing"));
+            }
             (None, field) => default_field(cx, field),
             (Some(value), Field::Bool) => cx.vm.to_boolean(value).into(),
             (Some(value), Field::Long(_)) => f64::from(cx.vm.to_int32(value)?).into(),
@@ -314,11 +316,12 @@ pub fn construct(cx: &mut Cx) -> JsResult {
                 let text = cx.vm.to_js_string(value)?;
                 cx.vm.new_js_string(text)
             }
-            (Some(value), Field::OneOf(words)) => {
-                if !words.contains(&cx.text(value)?.as_str()) {
+            (Some(value), Field::OneOf(words) | Field::RequiredOneOf(words)) => {
+                let word = cx.text(value)?;
+                if !words.contains(&word.as_str()) {
                     return cx.type_error(&format!("There is no such {name}"));
                 }
-                value
+                cx.vm.new_string(&word)
             }
             (Some(value), Field::Any | Field::Promise) => value,
             (Some(value), Field::Time) if value.is_nullish() => Value::Null,
