@@ -307,11 +307,18 @@ pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, V
                         // Reserved for the boxes added below.
                         OBJECT_REPLACEMENT => text.push('\u{fffd}'),
                         '\r' => text.push(' '),
-                        '\0'..'\t' | '\u{b}'..' ' => {
-                            text.push(char::from_u32(0x2400 + u32::from(c)).unwrap_or(c));
+                        // CSS Text requires visible glyphs for controls other
+                        // than tab and segment breaks. C1 has no picture block.
+                        '\0'..'\t' | '\u{b}'..' ' | '\u{7f}'..='\u{9f}' => {
+                            text.push(match c {
+                                '\u{7f}' => '\u{2421}',
+                                '\u{80}'..='\u{9f}' => '\u{fffd}',
+                                _ => char::from_u32(0x2400 + u32::from(c)).unwrap_or('\u{fffd}'),
+                            });
+                            line_break = None;
+                            last_space = None;
                             (after_space, in_word) = (false, false);
                         }
-                        '\u{7f}' => text.push('\u{2421}'),
                         c if is_bidi_control(c) => text.push(c),
                         _ => {
                             if let Some(at) = line_break
