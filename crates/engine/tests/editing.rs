@@ -125,6 +125,40 @@ fn field_history_respects_cancellation_and_script_changes() {
 }
 
 #[test]
+fn undo_restores_a_backward_selection_and_cancelled_composition_keeps_redo() {
+    let mut page = load("<input id=q value=abcd>");
+    run(&mut page, "q.focus(); q.setSelectionRange(4,4)");
+    press(&mut page, "ArrowLeft", SHIFT);
+    write(&mut page, "x");
+    press(&mut page, "z", COMMAND);
+    press(&mut page, "ArrowLeft", SHIFT);
+    assert_eq!(run(&mut page, "[q.value,q.selectionStart,q.selectionEnd].join()"), "abcd,2,4");
+    keys(&mut page, "End");
+    page.compose("q", None, false);
+    page.compose("", None, true);
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.value"), "abcx");
+}
+
+#[test]
+fn scripts_query_and_replay_only_the_focused_fields_edits() {
+    let mut page = load(&format!("<input id=q><textarea id=t></textarea>{SCRIPT}"));
+    run(&mut page, "q.focus()");
+    write(&mut page, "word");
+    let enabled = "['undo','redo'].map(k=>document.queryCommandEnabled(k)).join()";
+    assert_eq!(run(&mut page, enabled), "true,false");
+    run(&mut page, "q.readOnly=true");
+    assert_eq!(run(&mut page, enabled), "false,false");
+    run(&mut page, "q.readOnly=false; t.focus()");
+    assert_eq!(run(&mut page, enabled), "false,false");
+    run(&mut page, "q.focus(); take(); q.oninput=()=>log.push(document.execCommand('redo')); 0");
+    assert_eq!(run(&mut page, "document.execCommand('undo')"), "true");
+    assert_eq!(run(&mut page, "q.value + ':' + take()"), ":input historyUndo,false");
+    assert_eq!(run(&mut page, enabled), "false,true");
+    assert_eq!(run(&mut page, "document.execCommand('redo') && q.value"), "word");
+}
+
+#[test]
 fn field_history_treats_one_composition_as_a_single_edit() {
     let mut page = load("<textarea id=q>hello</textarea>");
     run(&mut page, "q.focus(); q.setSelectionRange(0,5)");

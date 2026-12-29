@@ -150,10 +150,13 @@ fn is_enabled(cx: &mut Cx, document: NodeId, command: Command) -> bool {
         Command::Copy => clipboard::can_write(cx),
         Command::Cut if !clipboard::can_write(cx) => false,
         Command::WithCss | Command::WithoutCss => has_editor(&cx.world.document.borrow(), document),
-        Command::Undo | Command::Redo => cx
-            .world
-            .window_for(document)
-            .is_some_and(|window| !window.editing.history.is_empty(command == Command::Redo)),
+        Command::Undo | Command::Redo => {
+            let forward = command == Command::Redo;
+            if let Some(node) = focused_control(cx, document) {
+                return crate::html::input::undo::available(cx, node, forward).is_some();
+            }
+            cx.world.window_for(document).is_some_and(|window| !window.editing.history.is_empty(forward))
+        }
         _ if command.is_general() => true,
         _ => {
             let Some(host) = host_around(cx, document) else { return false };
@@ -240,15 +243,24 @@ fn data_of(command: Command, value: &str) -> Option<String> {
     }
 }
 
+fn focused_control(cx: &Cx, document: NodeId) -> Option<NodeId> {
+    let tree = cx.world.document.borrow();
+    let focused = tree.interaction().focused.filter(|node| tree.owner(*node) == document)?;
+    tree.element(focused).is_some_and(Element::is_text_control).then_some(focused)
+}
+
 /// Does it to the text control with the focus, if there is one.
 fn in_control(cx: &mut Cx, document: NodeId, command: Command, value: &str) -> Option<bool> {
-    let node = {
-        let tree = cx.world.document.borrow();
-        let focused = tree.interaction().focused.filter(|node| tree.owner(*node) == document)?;
-        tree.element(focused).is_some_and(Element::is_text_control).then_some(focused)?
-    };
+    let node = focused_control(cx, document)?;
     use crate::html::input::{Typed, type_in};
     let typed = match command {
+        Command::Undo | Command::Redo => {
+            let state = cx.world.window_for(document)?.editing.clone();
+            state.is_telling.set(true);
+            let done = crate::html::input::undo::replay(cx, node, command == Command::Redo, false);
+            state.is_telling.set(false);
+            return Some(done);
+        }
         Command::Text | Command::Html => Typed::Text(value),
         Command::LineBreak | Command::Paragraph => Typed::Text("\n"),
         Command::Delete => Typed::Backward,

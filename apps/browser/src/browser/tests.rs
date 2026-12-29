@@ -537,6 +537,83 @@ fn text_of_pages_is_selected_and_copied() {
 }
 
 #[test]
+fn clipboard_shortcuts_finish_before_later_keys() {
+    let mut browser = browser();
+    let html = format!("<input {BUTTON} value=seed oninput='document.title=event.inputType+value'>");
+    open_page(&mut browser, "ordered.html", &html);
+    click_page(&mut browser);
+    let mac = cfg!(target_os = "macos");
+    let modifiers = Modifiers { meta: mac, control: !mac, ..Modifiers::default() };
+    let press = |browser: &mut Browser, name| {
+        browser.key_pressed(&Key { modifiers, ..key(name) }, None);
+    };
+    press(&mut browser, "a");
+    press(&mut browser, "c");
+    press(&mut browser, "x");
+    press(&mut browser, "v");
+    press(&mut browser, "z");
+    let mut copied = Vec::new();
+    let shared = browser.shared.clone();
+    let end = Instant::now() + LIMIT;
+    loop {
+        assert!(Instant::now() < end);
+        match shared.next_news().or_else(|| shared.pages.wait(Duration::from_millis(20))) {
+            Some(News::Copied(_, clip)) => copied.push(clip.text),
+            Some(News::PasteRequested(request)) => {
+                assert_eq!(request.tab, browser.tabs.active().id);
+                request.reply.send("pasted".to_owned().into()).unwrap();
+                break;
+            }
+            Some(news) => _ = browser.receive(news),
+            None => {}
+        }
+    }
+    assert_eq!(copied, ["seed", "seed"]);
+    until(&mut browser, |b| b.tabs.active().title() == "historyUndo");
+    browser.run(Command::Redo);
+    until(&mut browser, |b| b.tabs.active().title() == "historyRedopasted");
+}
+
+#[test]
+fn edit_menu_replays_page_edits_without_sending_keys() {
+    let mut browser = browser();
+    let read = |browser: &Browser| {
+        let (send, reply) = std::sync::mpsc::channel();
+        browser.send(Order::Inspect(
+            browser.tabs.active().id,
+            Box::new(move |page| {
+                let state = page.evaluate("[document.activeElement.tagName,document.title].join()");
+                send.send(state.unwrap()).unwrap();
+            }),
+        ));
+        reply.recv_timeout(LIMIT).unwrap()
+    };
+    for (tag, field) in
+        [("INPUT", format!("<input {BUTTON}>")), ("DIV", format!("<div contenteditable {BUTTON}></div>"))]
+    {
+        let script = "<script>
+            const editor = document.body.firstElementChild;
+            let count = 0;
+            editor.addEventListener('keydown', () => count++);
+            editor.addEventListener('input', e => {
+                document.title = [e.inputType, editor.value || editor.textContent, count].join();
+            });
+            editor.focus();
+            document.title = editor.tagName;
+            </script>";
+        let address = page(&format!("undo-{tag}.html"), &format!("<!doctype html>{field}{script}"));
+        go(&mut browser, &address, tag);
+        assert!(browser.is_page_in_use());
+        browser.paste("draft".to_owned().into());
+        assert_eq!(read(&browser), format!("{tag},insertFromPaste,draft,0"));
+        browser.run(Command::Undo);
+        assert_eq!(read(&browser), format!("{tag},historyUndo,,0"));
+        browser.run(Command::Redo);
+        assert_eq!(read(&browser), format!("{tag},historyRedo,draft,0"));
+    }
+}
+
+#[test]
 fn input_methods_type_in_fields_and_pages() {
     let mut browser = browser();
     let is_caret = |effect: &Effect| matches!(effect, Effect::CaretAt(_));

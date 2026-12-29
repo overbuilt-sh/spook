@@ -6,8 +6,8 @@ use crate::downloads::{Downloads, Status};
 use crate::edit::Edit;
 use crate::history::History;
 use crate::pages::{
-    Answer, Area, Frame, LINE, News, Order, Pages, PaneId, SpaceId, State, TabId, Wheel, Whose, next_id,
-    site_key, system_region,
+    Answer, Area, ClipboardKey, Frame, LINE, News, Order, Pages, PaneId, SpaceId, State, TabId, Wheel, Whose,
+    next_id, site_key, system_region,
 };
 use crate::platform::title_bar::TitleBar;
 use crate::powers::Said;
@@ -1079,6 +1079,9 @@ impl Browser {
                 self.send(Order::Copy { pane: self.id, cut: command == Command::Cut });
             }
             Command::Paste => self.effects.push(Effect::Paste),
+            Command::Undo | Command::Redo if self.is_page_in_use() => {
+                self.send(Order::ReplayEdit { pane: self.id, forward: command == Command::Redo });
+            }
             // The page has this as a key, but it is in the menu bar too.
             Command::SelectAll => self.send(Order::SelectAll(self.id)),
             _ => {}
@@ -1183,7 +1186,13 @@ impl Browser {
             return self.run(Command::Done);
         }
         if self.is_page_in_use() {
-            return self.send(Order::KeyPressed(self.id, key.clone()));
+            let action = match command {
+                Some(Command::Copy) => ClipboardKey::Copy,
+                Some(Command::Cut) => ClipboardKey::Cut,
+                Some(Command::Paste) => ClipboardKey::Paste,
+                _ => return self.send(Order::KeyPressed(self.id, key.clone())),
+            };
+            return self.send(Order::ClipboardKey(self.id, key.clone(), action));
         }
         self.free_key(key);
     }
@@ -1191,6 +1200,10 @@ impl Browser {
     /// A key that no page wanted, or that there is no page for.
     fn free_key(&mut self, key: &Key) {
         if let Some(command) = Shortcut::command(key) {
+            // The page already had its chance to undo or redo this key.
+            if matches!(command, Command::Undo | Command::Redo) {
+                return;
+            }
             return self.run(command);
         }
         if key.key == "Escape" && self.find.is_some() {

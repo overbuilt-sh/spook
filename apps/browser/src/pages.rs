@@ -55,6 +55,17 @@ pub fn next_id() -> u64 {
 /// A window, or rather the part of it that shows a page.
 pub type PaneId = u64;
 
+pub enum ClipboardKey {
+    Copy,
+    Cut,
+    Paste,
+}
+
+pub struct PasteRequest {
+    pub tab: TabId,
+    pub reply: Sender<Clip>,
+}
+
 /// How far one arrow key press or wheel notch scrolls.
 pub const LINE: f32 = 40.0;
 /// Further than any page goes.
@@ -95,7 +106,7 @@ pub enum Wheel {
 }
 
 pub enum Order {
-    /// Only the local command-line driver sends this, in its own session.
+    /// Used by the local command-line driver and tests in their own sessions.
     Inspect(TabId, Box<dyn FnOnce(&mut Page) + Send>),
     /// Has a space keep its data in a directory, or forget it without one. This
     /// comes before anything else about it. The first one is there from the start.
@@ -146,6 +157,7 @@ pub enum Order {
     Released(PaneId, f32, f32, u8, Modifiers, Instant),
     Wheel(PaneId, Turn, Modifiers),
     KeyPressed(PaneId, Key),
+    ClipboardKey(PaneId, Key, ClipboardKey),
     KeyReleased(PaneId, Key),
     Paste(PaneId, Clip),
     /// Shows text of an input method, and which bytes of it are selected.
@@ -166,6 +178,10 @@ pub enum Order {
         cut: bool,
     },
     SelectAll(PaneId),
+    ReplayEdit {
+        pane: PaneId,
+        forward: bool,
+    },
     /// The files that the user chose for what the page asked last.
     Files(TabId, Vec<ChosenFile>),
     /// The option that the user chose for what the page asked last.
@@ -271,6 +287,7 @@ pub enum News {
     Frame(PaneId, Frame),
     Cursor(PaneId, MouseCursor),
     Copied(PaneId, Clip),
+    PasteRequested(PasteRequest),
     /// Where text is typed in the pane.
     Caret(PaneId, [f32; 4]),
     /// The page did not want a key.
@@ -802,6 +819,12 @@ impl Host {
         })
     }
 
+    fn copy_selection(&mut self, pane: PaneId, cut: bool) {
+        if let Some(clip) = self.in_pane(pane, |page, _| page.copy(cut)).flatten() {
+            self.send(News::Copied(pane, clip));
+        }
+    }
+
     fn follow(&mut self, order: Order) {
         match order {
             Order::Inspect(id, inspect) => {
@@ -962,14 +985,35 @@ impl Host {
                     self.send(News::FreeKey(pane, key));
                 }
             }
-            Order::KeyReleased(pane, key) => _ = self.in_pane(pane, |page, _| page.key_released(&key)),
-            Order::Paste(pane, clip) => _ = self.in_pane(pane, |page, _| page.paste(&clip)),
-            Order::Copy { pane, cut } => {
-                if let Some(clip) = self.in_pane(pane, |page, _| page.copy(cut)).flatten() {
-                    self.send(News::Copied(pane, clip));
+            Order::ClipboardKey(pane, key, action) => {
+                self.noticed(pane);
+                if self.in_pane(pane, |page, _| page.key_pressed(&key)) != Some(true) {
+                    return;
+                }
+                // Finish the edit before later keys in this batch. Only ask the
+                // window for a paste after an uncancelled keyboard shortcut.
+                match action {
+                    ClipboardKey::Copy | ClipboardKey::Cut => {
+                        self.copy_selection(pane, matches!(action, ClipboardKey::Cut));
+                    }
+                    ClipboardKey::Paste => {
+                        let Some(tab) = self.panes.get(&pane).and_then(|p| p.tab) else { return };
+                        let (reply, answer) = channel();
+                        self.send(News::PasteRequested(PasteRequest { tab, reply }));
+                        (self.wake)();
+                        if let Ok(clip) = answer.recv_timeout(Duration::from_secs(1)) {
+                            self.with(tab, |tab| tab.page.paste(&clip));
+                        }
+                    }
                 }
             }
+            Order::KeyReleased(pane, key) => _ = self.in_pane(pane, |page, _| page.key_released(&key)),
+            Order::Paste(pane, clip) => _ = self.in_pane(pane, |page, _| page.paste(&clip)),
+            Order::Copy { pane, cut } => self.copy_selection(pane, cut),
             Order::SelectAll(pane) => _ = self.in_pane(pane, |page, _| page.select_all()),
+            Order::ReplayEdit { pane, forward } => {
+                self.in_pane(pane, |page, _| page.replay_edit(forward));
+            }
             Order::Compose { pane, text, selected, is_final } => {
                 let caret = self.in_pane(pane, |page, zoom| {
                     page.compose(&text, selected, is_final);

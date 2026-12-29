@@ -85,7 +85,7 @@ impl Browser {
     }
 
     /// Whether the page gets the keys.
-    pub(super) fn is_page_in_use(&self) -> bool {
+    pub(crate) fn is_page_in_use(&self) -> bool {
         self.shows_page() && self.typing.is_none() && !self.has_front() && self.stop().is_none()
     }
 

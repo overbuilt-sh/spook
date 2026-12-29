@@ -22,7 +22,7 @@ fn kind(order: &Order) -> Option<&'static str> {
         Order::Released(..) => "release",
         Order::Moved(..) => "move",
         Order::Wheel(..) => "wheel",
-        Order::KeyPressed(..) => "key",
+        Order::KeyPressed(..) | Order::ClipboardKey(..) => "key",
         Order::Go(..) => "go",
         Order::Navigate(..) => "navigate",
         _ => return None,

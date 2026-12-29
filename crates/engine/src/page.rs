@@ -1736,6 +1736,14 @@ impl Page {
         self.after_scripts();
     }
 
+    /// Undoes or redoes an edit chosen from the menu.
+    pub fn replay_edit(&mut self, forward: bool) {
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
+            measure(Stage::Script, || input::replay_edit(vm, world, forward));
+            self.after_scripts();
+        }
+    }
+
     pub fn key_released(&mut self, key: &Key) {
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
             measure(Stage::Script, || input::key_released(vm, world, key));

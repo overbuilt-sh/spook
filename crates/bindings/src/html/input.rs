@@ -4,7 +4,7 @@
 //! The engine calls these. Each returns whether the engine should do what it
 //! does by default, such as scrolling.
 
-mod undo;
+pub(crate) mod undo;
 
 use super::capture::{self, Capture};
 use super::overlays::{self, close_watcher};
@@ -895,9 +895,19 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
 
 /// Selects all of the text control with the focus, or of the document.
 pub fn select_all(vm: &mut Vm, world: &Rc<World>) {
+    edit_command(vm, world, "a", false);
+}
+
+pub fn replay_edit(vm: &mut Vm, world: &Rc<World>, forward: bool) {
+    edit_command(vm, world, "z", forward);
+}
+
+/// Menu actions have the same default behavior as the corresponding shortcut,
+/// without dispatching keyboard events to the page.
+fn edit_command(vm: &mut Vm, world: &Rc<World>, key: &str, shift: bool) {
     let is_mac = cfg!(target_os = "macos");
-    let modifiers = Modifiers { meta: is_mac, control: !is_mac, ..Modifiers::default() };
-    let key = Key { key: "a".into(), modifiers, ..Key::default() };
+    let modifiers = Modifiers { meta: is_mac, control: !is_mac, shift, ..Modifiers::default() };
+    let key = Key { key: key.into(), modifiers, ..Key::default() };
     world.task(vm, |cx| _ = act(cx, &key));
 }
 
@@ -1283,8 +1293,8 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
         if is_mac { modifiers.meta && !modifiers.control } else { modifiers.control && !modifiers.meta };
     if primary && !modifiers.alt && !readonly {
         match key.key.as_str() {
-            "z" | "Z" => return undo::replay(cx, node, modifiers.shift),
-            "y" if !is_mac && !modifiers.shift => return undo::replay(cx, node, true),
+            "z" | "Z" => return undo::replay(cx, node, modifiers.shift, true),
+            "y" if !is_mac && !modifiers.shift => return undo::replay(cx, node, true, true),
             _ => {}
         }
     }
@@ -1463,8 +1473,9 @@ fn end_composing(cx: &mut Cx, node: NodeId) {
             return;
         }
         let text = forms::value(&document, node);
-        let part = document.element_mut(node).and_then(|element| element.extra_mut().composing.take());
-        let (start, end) = part.unwrap_or_default();
+        let Some(extra) = document.element_mut(node).and_then(|e| e.extra.as_deref_mut()) else { return };
+        let (start, end) = extra.composing.take().unwrap_or_default();
+        cx.world.input.history.borrow_mut().finish(node, extra);
         crate::dom::text::slice(&text, start, end.saturating_sub(start))
     };
     composition_event(cx, node, "compositionend", &text);
@@ -1521,6 +1532,7 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         let keep = undo::allowed(element);
         let extra = element.extra_mut();
         let before = extra.selection;
+        let anchor = cx.world.input.anchor.get().filter(|a| *a == before.1).unwrap_or(before.0);
         let continuing = is_composing && extra.composing.is_some();
         extra.value = Some(text);
         extra.selection = (caret, caret);
@@ -1531,7 +1543,7 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         }
         cx.world.input.anchor.set(Some(extra.selection.0));
         if keep {
-            let step = undo::Step { node, owner, text: old, before, after: extra.selection, kind };
+            let step = undo::Step { node, owner, text: old, before, after: extra.selection, anchor, kind };
             cx.world.input.history.borrow_mut().record(step, extra, continuing);
         }
     }

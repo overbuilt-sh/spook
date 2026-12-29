@@ -22,6 +22,7 @@ pub(super) struct Step {
     pub text: String,
     pub before: (u32, u32),
     pub after: (u32, u32),
+    pub anchor: u32,
     pub kind: &'static str,
 }
 
@@ -30,6 +31,7 @@ pub(super) struct History {
     done: VecDeque<Step>,
     undone: VecDeque<Step>,
     last: Option<Instant>,
+    composing: Option<Step>,
 }
 
 fn push(steps: &mut VecDeque<Step>, step: Step) {
@@ -44,15 +46,34 @@ impl History {
     pub(super) fn forget(&mut self, node: NodeId) {
         self.done.retain(|s| s.node != node);
         self.undone.retain(|s| s.node != node);
+        self.composing.take_if(|step| step.node == node);
+    }
+
+    pub(super) fn finish(&mut self, node: NodeId, extra: &Extra) {
+        if let Some(mut step) = self.composing.take_if(|step| step.node == node) {
+            step.after = extra.selection;
+            self.commit(step, extra);
+        }
     }
 
     pub(super) fn record(&mut self, step: Step, extra: &Extra, continuing: bool) {
+        if step.kind == COMPOSED {
+            // A preedit may be cancelled. Only commit the finished change.
+            if !continuing {
+                self.composing = (step.text.capacity() <= BYTES).then_some(step);
+            }
+        } else {
+            self.commit(step, extra);
+        }
+    }
+
+    fn commit(&mut self, step: Step, extra: &Extra) {
         let Some(value) = &extra.value else { return };
         if value.capacity() > BYTES || step.text.capacity() > BYTES {
             self.forget(step.node);
             return;
         }
-        if step.text == *value && !continuing {
+        if step.text == *value {
             return;
         }
         self.undone.retain(|s| s.node != step.node);
@@ -62,7 +83,9 @@ impl History {
             && last.node == step.node
             && last.owner == step.owner
             && last.kind == step.kind
-            && ((typing && quick && last.after == step.before) || (step.kind == COMPOSED && continuing))
+            && typing
+            && quick
+            && last.after == step.before
         {
             last.after = step.after;
             return;
@@ -75,9 +98,9 @@ impl History {
         steps.iter().rposition(|s| s.node == node && s.owner == owner)
     }
 
-    fn apply(&mut self, node: NodeId, owner: NodeId, forward: bool, extra: &mut Extra) -> bool {
-        let Some(index) = self.next(node, owner, forward) else { return false };
-        let Some(value) = &mut extra.value else { return false };
+    fn apply(&mut self, node: NodeId, owner: NodeId, forward: bool, extra: &mut Extra) -> Option<u32> {
+        let index = self.next(node, owner, forward)?;
+        let value = extra.value.as_mut()?;
         self.last = None;
         let (from, to) =
             if forward { (&mut self.undone, &mut self.done) } else { (&mut self.done, &mut self.undone) };
@@ -85,40 +108,43 @@ impl History {
         // The value we replace is exactly the one the opposite action needs.
         std::mem::swap(value, &mut step.text);
         extra.selection = if forward { step.after } else { step.before };
+        let anchor = if forward { step.after.0 } else { step.anchor };
         push(to, step);
-        true
+        Some(anchor)
     }
 }
 
-pub(super) fn replay(cx: &mut Cx, node: NodeId, forward: bool) -> bool {
-    let editable = |cx: &Cx| {
-        let tree = cx.world.document.borrow();
-        let element = tree.element(node)?;
-        (tree.interaction().focused == Some(node)
-            && allowed(element)
-            && !tree.is_disabled(node)
-            && element.attr("readonly").is_none()
-            && element.extra.as_ref()?.composing.is_none())
-        .then(|| tree.owner(node))
-    };
-    let Some(owner) = editable(cx) else { return false };
-    if cx.world.input.history.borrow().next(node, owner, forward).is_none() {
-        return false;
-    }
+pub(crate) fn available(cx: &Cx, node: NodeId, forward: bool) -> Option<NodeId> {
+    let tree = cx.world.document.borrow();
+    let element = tree.element(node)?;
+    let owner = tree.owner(node);
+    (tree.interaction().focused == Some(node)
+        && allowed(element)
+        && !tree.is_disabled(node)
+        && element.attr("readonly").is_none()
+        && element.extra.as_ref()?.composing.is_none()
+        && cx.world.input.history.borrow().next(node, owner, forward).is_some())
+    .then_some(owner)
+}
+
+pub(crate) fn replay(cx: &mut Cx, node: NodeId, forward: bool, user: bool) -> bool {
+    let Some(owner) = available(cx, node, forward) else { return false };
     let Ok(target) = cx.wrap(node) else { return false };
     let kind = if forward { "historyRedo" } else { "historyUndo" };
     // The handler may move focus, reset the form or replace the value.
-    if !edit_event(cx, target, "beforeinput", kind, "") || editable(cx) != Some(owner) {
+    if user
+        && (!edit_event(cx, target, "beforeinput", kind, "") || available(cx, node, forward) != Some(owner))
+    {
         return true;
     }
     {
         let mut tree = cx.world.document.borrow_mut();
         let Some(element) = tree.element_mut(node) else { return true };
         let extra = element.extra_mut();
-        if !cx.world.input.history.borrow_mut().apply(node, owner, forward, extra) {
+        let Some(anchor) = cx.world.input.history.borrow_mut().apply(node, owner, forward, extra) else {
             return true;
-        }
-        cx.world.input.anchor.set(Some(extra.selection.0));
+        };
+        cx.world.input.anchor.set(Some(anchor));
     }
     changed(cx, node, target, kind, "");
     true
@@ -137,6 +163,7 @@ mod tests {
             text: "a".repeat(size),
             before: (0, 0),
             after: (1, 1),
+            anchor: 0,
             kind: "insertText",
         };
         for n in 1..=STEPS + 1 {

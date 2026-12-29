@@ -9,7 +9,7 @@ use crate::downloads::Status;
 use crate::frames::{Frames, Next};
 use crate::instance::HandOver;
 use crate::output::{Output, Outputs};
-use crate::pages::{LINE, News, Order, SpaceId, TabId, Whose};
+use crate::pages::{LINE, News, Order, PasteRequest, SpaceId, TabId, Whose};
 use crate::platform::{self, Request, title_bar};
 use crate::printing;
 use crate::session::{Place, SavedWindow};
@@ -638,9 +638,14 @@ impl App {
         }
     }
 
-    fn take_news(&mut self) {
+    fn take_news(&mut self) -> Option<PasteRequest> {
         self.take_downloads();
+        let mut paste = None;
         while let Some(news) = self.shared.next_news() {
+            if let News::PasteRequested(request) = news {
+                paste = Some(request);
+                continue;
+            }
             if let News::Accessible(tab, updates) = news {
                 self.link.tell(Tell::Updates(tab, updates));
                 continue;
@@ -654,6 +659,7 @@ impl App {
                 self.shared.pages.send(Order::Close(tab));
             }
         }
+        paste
     }
 
     /// Tells the user which files are there now.
@@ -957,7 +963,7 @@ impl ApplicationHandler<Wake> for App {
         let notices = self.windows.iter().flat_map(|window| window.browser.notices());
         notices.for_each(|(tab, id)| platform::close_notice(tab, id));
         self.shared.pages.save();
-        self.take_news();
+        drop(self.take_news());
         self.save(false);
         // Dropping this waits until everything is written.
         self.shared.store.take();
@@ -967,9 +973,18 @@ impl ApplicationHandler<Wake> for App {
     /// otherwise sleeps.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.has_news.swap(false, Ordering::AcqRel) | self.shared.has_early_news() {
-            self.take_news();
+            let paste = self.take_news();
             for index in (0..self.windows.len()).rev() {
                 self.act(index, event_loop);
+            }
+            // Earlier copy effects have reached the system clipboard by now.
+            if let Some(request) = paste
+                && self.windows.iter().any(|w| {
+                    w.is_focused && w.browser.tabs.active().id == request.tab && w.browser.is_page_in_use()
+                })
+                && let Ok(clip) = clipboard()
+            {
+                let _ = request.reply.send(clip);
             }
         }
         if self.is_heard {
