@@ -212,7 +212,8 @@ impl Tasks {
         if self.ready.borrow().is_empty() && self.delayed.borrow().is_empty() {
             return false;
         }
-        let timer = world.timers.borrow().next().map(|(due, _)| due as f64).filter(|&at| at <= world.precise_now());
+        let timer =
+            world.timers.borrow().next().map(|(due, _)| due as f64).filter(|&at| at <= world.precise_now());
         let other = next.into_iter().chain(timer).min_by(f64::total_cmp);
         let Some(task) = self.take(&Cx::new(vm, world), other) else { return false };
         let Task { callback, context, promise, abort_id } = task;

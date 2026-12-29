@@ -123,7 +123,8 @@ pub const SIGNAL: Interface = interface("TaskSignal").everywhere().extends("Abor
         let options = cx.dict(1)?;
         let (priority, source) = match cx.member(options, "priority")? {
             None => (Priority::default(), None),
-            Some(value) => match cx.state_of::<Signal>(value).and_then(|s| s.task.as_ref().map(|t| t.source)) {
+            Some(value) => match cx.state_of::<Signal>(value).and_then(|s| s.task.as_ref().map(|t| t.source))
+            {
                 Some(source) => {
                     let root = source.unwrap_or(value);
                     (get(cx, root).unwrap_or_default(), Some(root))
