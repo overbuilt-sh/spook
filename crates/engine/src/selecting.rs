@@ -140,6 +140,8 @@ impl Run {
             0 => 0.0,
             at if at >= self.text.len() => self.sides()[0],
             at => {
+                #[cfg(test)]
+                tests::MEASURED.set(tests::MEASURED.get() + 1);
                 let (shaped, clusters) = &*fonts.clusters(&self.style.font(), &self.text, Some(self.rtl));
                 let start = clusters.iter().map(|own| own.start).filter(|start| *start <= at).max();
                 let next = clusters.iter().map(|own| own.start).filter(|start| *start > at).min();
@@ -165,7 +167,8 @@ impl Run {
 
     /// Where a part of it starts and ends along the line.
     fn extent(&self, fonts: &Fonts, part: Range<usize>) -> [f32; 2] {
-        let (from, to) = (self.until(fonts, part.start), self.until(fonts, part.end));
+        let from = self.until(fonts, part.start);
+        let to = if part.start == part.end { from } else { self.until(fonts, part.end) };
         let length = self.sides()[0];
         if self.rtl { [length - to, length - from] } else { [from, to] }
     }
@@ -1152,6 +1155,50 @@ impl Paragraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many times a position inside a run was measured from its glyphs.
+        pub static MEASURED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn collapsed_carets_measure_one_endpoint() {
+        let mut page = crate::Page::new(400.0, 120.0);
+        page.load_html(
+            "<div id=latin contenteditable>e\u{301}x</div><div id=arabic dir=rtl contenteditable>بِسم</div>
+            <script>
+                function check(element, at) {
+                    const text = element.firstChild, range = new Range();
+                    function rect(start, end) {
+                        range.setStart(text, start);
+                        range.setEnd(text, end);
+                        return range.getClientRects()[0];
+                    }
+                    const before = rect(0, at), after = rect(at, text.length), caret = rect(at, at);
+                    const [left, right] = element === arabic ? [after, before] : [before, after];
+                    return left.width > 0 && right.width > 0 && caret.width === 0 &&
+                        Math.abs(left.right - caret.x) < 0.01 && Math.abs(right.left - caret.x) < 0.01;
+                }
+            </script>",
+            None,
+        );
+        page.wait();
+        // Both first letters have a combining mark. The offsets here are UTF-16 units.
+        for script in [
+            "check(latin, 2)",
+            "check(arabic, 2)",
+            "latin.firstChild.insertData(2, 'y'); check(latin, 3)",
+            "arabic.firstChild.insertData(2, 'ن'); check(arabic, 3)",
+            "latin.firstChild.deleteData(2, 1); check(latin, 2)",
+            "arabic.firstChild.deleteData(2, 1); check(arabic, 2)",
+        ] {
+            MEASURED.set(0);
+            assert_eq!(page.evaluate(script).unwrap(), "true", "{script}");
+            // One interior endpoint per adjoining range, and one for the caret.
+            assert_eq!(MEASURED.get(), 3, "{script}");
+        }
+    }
 
     #[test]
     fn letters_know_where_they_come_from() {
