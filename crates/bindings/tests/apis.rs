@@ -198,6 +198,24 @@ fn observers_hear_of_changes() {
 }
 
 #[test]
+fn intersection_margins_accept_absolute_lengths_and_percentages() {
+    check(&[
+        ("new IntersectionObserver(() => {}).scrollMargin", "0px 0px 0px 0px"),
+        (
+            "new IntersectionObserver(() => {}, {scrollMargin: '1PC /* right */ -2.5% 1in'}).scrollMargin",
+            "16px -2.5% 96px -2.5%",
+        ),
+        ("new IntersectionObserver(() => {}, {rootMargin: '10mm 25%'}).rootMargin", "37px 25% 37px 25%"),
+        (
+            "['2em', 'calc(1px + 2px)', '1px 2px 3px 4px 5px', '1'].map(scrollMargin => {
+                try { new IntersectionObserver(() => {}, {scrollMargin}) } catch (e) { return e.name }
+            })",
+            "SyntaxError,SyntaxError,SyntaxError,SyntaxError",
+        ),
+    ]);
+}
+
+#[test]
 fn links_and_forms_navigate() {
     let mut page = Page::new(
         "<a id=a href=next.html>x</a><a id=h href=#top>y</a><form id=f method=post action=/go><input name=q value='1 2'></form>",

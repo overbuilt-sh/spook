@@ -751,6 +751,11 @@ pub trait Embedder {
     /// The border boxes of an element, relative to the viewport.
     fn boxes(&self, node: NodeId) -> Vec<Rect>;
 
+    /// The style used for positioning and clipping boxes in the current layout.
+    fn layout_style(&self, _node: NodeId) -> Option<Rc<ComputedStyle>> {
+        None
+    }
+
     /// Whether absolutely positioned boxes in an element are placed in it.
     fn holds_absolute(&self, _node: NodeId) -> bool {
         false
