@@ -94,6 +94,34 @@ fn a_closed_page_leaves_nothing() {
 }
 
 #[test]
+fn scheduled_continuations_keep_their_signal_across_collection() {
+    for stress in [0, 1, 7] {
+        STRESS.set(stress);
+        let mut page = Page::new("", &[]);
+        assert_eq!(
+            page.run(
+                r#"
+                const controller = new TaskController();
+                TaskSignal.any([], {priority: controller.signal}).onprioritychange =
+                    e => console.log(e.previousPriority);
+                const resumed = Promise.withResolvers();
+                scheduler.postTask(async () => {
+                    await resumed.promise;
+                    try { await scheduler.yield() } catch (e) { console.log(e) }
+                }, {signal: TaskSignal.any([controller.signal])});
+                "#
+            ),
+            ""
+        );
+        page.vm.collect_garbage();
+        assert_eq!(
+            page.run("controller.setPriority('background'); controller.abort('gone'); resumed.resolve()"),
+            "user-visible\ngone"
+        );
+    }
+}
+
+#[test]
 fn the_console_tells_when_memory_ends_a_script() {
     common::HEAP.set(32 << 20);
     let mut page = Page::new("", &[]);

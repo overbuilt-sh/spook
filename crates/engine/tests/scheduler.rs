@@ -57,6 +57,7 @@ fn aborts_cancel_pending_work_and_preserve_the_reason() {
         const reason = {};
         const later = scheduler.postTask(() => log.push('unexpected'), {signal, delay: 10000});
         const result = await scheduler.postTask(async () => {
+            await Promise.resolve();
             controller.abort(reason);
             try { await scheduler.yield(); } catch (e) { log.push(e === reason); }
             return Promise.resolve(42);
@@ -68,6 +69,50 @@ fn aborts_cancel_pending_work_and_preserve_the_reason() {
         return log;
         "#,
         "true,42,true,true,true",
+    );
+}
+
+#[test]
+fn aborting_in_the_callback_rejects_before_later_microtasks() {
+    check(
+        r#"
+        const log = [];
+        const controller = new TaskController();
+        const task = scheduler.postTask(() => {
+            controller.abort('stopped');
+            queueMicrotask(() => log.push('next'));
+            return {get then() { log.push('unexpected') }};
+        }, {signal: controller.signal});
+        await task.catch(reason => log.push(reason));
+        return log;
+        "#,
+        "stopped,next",
+    );
+}
+
+#[test]
+fn a_removed_frame_cannot_start_new_tasks_or_resume_queued_ones() {
+    check(
+        r#"
+        const log = [];
+        const frame = document.createElement('iframe');
+        document.documentElement.append(frame);
+        const other = frame.contentWindow.scheduler;
+        const Exception = frame.contentWindow.DOMException;
+        const controller = new AbortController();
+        const signal = controller.signal;
+        other.postTask(() => log.push('unexpected'), {signal, delay: Number.MAX_SAFE_INTEGER})
+            .catch(() => log.push('unexpected abort'));
+        other.yield().then(() => log.push('unexpected continuation'));
+        frame.remove();
+        controller.abort();
+        for (const p of [other.yield(), other.postTask(() => {})]) {
+            try { await p; } catch (e) { log.push(e.name, e instanceof Exception); }
+        }
+        await scheduler.postTask(() => log.push('end'), {priority: 'background'});
+        return log;
+        "#,
+        "NotSupportedError,true,NotSupportedError,true,end",
     );
 }
 
