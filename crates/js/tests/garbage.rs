@@ -17,6 +17,8 @@ fn everything_in_use_survives() {
         "[5, 3, 1].sort((a, b) => ({ d: a - b }).d).join('') === '135'",
         "'a1b2'.replace(/\\d/g, d => `<${[d]}>`) === 'a<1>b<2>'",
         "const p = new Proxy({}, { get: (t, k) => ({ k }) }); let ok = true; for (let i = 0; i < 30; i++) ok &&= p['x' + i].k === 'x' + i; ok",
+        // New values of an old object, both when adding and when replacing properties.
+        "const o = {}; for (let i = 0; i < 100; i++) o['k' + (i % 50)] = { i }; let ok = true; for (let i = 0; i < 50; i++) ok &&= o['k' + i].i === i + 50; ok",
         "const w = new WeakMap(); let k = {}; const first = k; for (let i = 0; i < 30; i++) { const next = {}; w.set(k, next); k = next } let n = 0; for (let at = first; at = w.get(at);) n++; n === 30",
         // Objects built the same way after all earlier ones were collected.
         "function make(i) { return { a: i, b: { c: i } } } let ok = true; for (let i = 0; i < 100; i++) ok &&= String(make(i)) === '[object Object]' && make(i).b.c === i; ok",

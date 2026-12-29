@@ -134,6 +134,59 @@ fn classes() {
     ]);
 }
 
+#[test]
+fn writing_computed_properties() {
+    check(&[
+        // An inherited writable property gets a new descriptor on the receiver.
+        // Replacing an own value keeps its attributes, even when sealed.
+        (
+            "const p = Object.defineProperty({}, 'x', { value: 1, writable: true });
+             const o = Object.create(p), s = Symbol();
+             Object.defineProperty(o, 'y', { value: 0, writable: true });
+             const source = { x: 2, y: 3 };
+             for (const k in source) o[k] = source[k];
+             o[s] = 4;
+             const x = Object.getOwnPropertyDescriptor(o, 'x');
+             Object.seal(o);
+             o[s] = 5;
+             [p.x, o.x, x.writable, x.enumerable, x.configurable, o.y, Object.keys(o), o[s]]",
+            "1,2,true,true,true,3,x,5",
+        ),
+        (
+            "const o = Object.create(Object.freeze({ x: 1 }));
+             function write(k) { 'use strict'; try { o[k] = 2 } catch (e) { return e.name } }
+             const blocked = write('x');
+             Object.preventExtensions(o);
+             [blocked, o.x, Object.hasOwn(o, 'x'), write('y'), Object.hasOwn(o, 'y')]",
+            "TypeError,1,false,TypeError,false",
+        ),
+        // Adding a key to a prototype must invalidate cached misses.
+        (
+            "const p = {}, o = Object.create(p), read = () => o.x, k = 'x';
+             const missing = read() === undefined;
+             p[k] = 1;
+             const inherited = read();
+             Object.defineProperty(p, k, { set(v) { this.seen = v } });
+             o[k] = 2;
+             [missing, inherited, o.seen, Object.hasOwn(o, k)]",
+            "true,1,2,false",
+        ),
+        (
+            "const log = [];
+             const p = new Proxy({}, { set(t, k, v, r) { log.push(k, v, r === o); return true } });
+             const o = Object.create(Object.create(p));
+             Object.assign(o, { x: 3 });
+             [log, Object.hasOwn(o, 'x')]",
+            "x,3,true,false",
+        ),
+        (
+            "const base = { x: 1 }, receiver = {};
+             [Reflect.set(base, 'x', 2, receiver), base.x, receiver.x, Reflect.set(Object.freeze(base), 'x', 3)]",
+            "true,1,2,false",
+        ),
+    ]);
+}
+
 /// Places in the code remember where they found a getter or setter.
 #[test]
 fn getters_and_setters_change_after_use() {

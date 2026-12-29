@@ -644,6 +644,44 @@ impl Vm {
         receiver: Value,
     ) -> JsResult<bool> {
         let mut next = Some(object);
+        // For ordinary data properties nothing can run between finding the
+        // slot and writing it. Keep that first lookup, even for computed keys.
+        if let PropertyKey::Atom(name) = key
+            && receiver == Value::Object(object)
+        {
+            while let Some(id) = next {
+                let data = &self.heap[id];
+                if !matches!(data.kind, Kind::Ordinary) {
+                    break;
+                }
+                let Some((slot, flags)) = self.heap.find_property(id, name) else {
+                    self.tick()?;
+                    next = self.heap.prototype(id);
+                    continue;
+                };
+                if flags.is_accessor() || data.slots[slot].is_empty() {
+                    break;
+                }
+                if !flags.writable() {
+                    return Ok(false);
+                }
+                if id == object {
+                    self.heap[object].slots[slot] = value.into();
+                    return Ok(true);
+                }
+                // A writable inherited property allows a new own one.
+                next = None;
+                break;
+            }
+            if next.is_none() {
+                if !self.heap[object].extensible && !self.heap.is_private(name) {
+                    return Ok(false);
+                }
+                self.heap.add_property(object, name, value, Flags::ALL);
+                return Ok(true);
+            }
+        }
+        // Resume at the first special object, accessor or lazy property.
         while let Some(object) = next {
             match &self.heap[object].kind {
                 Kind::Proxy(_) => return self.proxy_set(object, key, value, receiver),
