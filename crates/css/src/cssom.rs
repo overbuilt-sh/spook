@@ -1224,7 +1224,10 @@ impl ComputedStyle {
             "text-indent" => length(&self.text_indent),
             "text-shadow" => shadows(self.text_shadows.as_deref(), self.color, true),
             "link-parameters" => link::text(self.link_parameters.as_deref()),
-            "text-overflow" => on(self.wants_ellipsis, "ellipsis", "clip"),
+            "text-overflow" => match &self.overflow_marker {
+                Some(marker) => quoted(marker),
+                None => on(self.wants_ellipsis, "ellipsis", "clip"),
+            },
             "list-style-type" => generated::list_style(&self.list_style),
             "list-style-position" => on(self.list_inside, "inside", "outside"),
             "list-style-image" => self.list_image.as_ref().map_or_else(|| word("none"), |a| url_text(a)),

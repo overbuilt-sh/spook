@@ -2002,6 +2002,12 @@ impl View {
         if from == to {
             return false;
         }
+        if (from[0] == 0.0) != (to[0] == 0.0)
+            && let Some(id) = node
+            && self.document.borrow().element(id).is_some_and(|e| e.is_text_control())
+        {
+            self.frame.take();
+        }
         for axis in (0..2).filter(|axis| from[*axis] != to[*axis]) {
             self.show_bar(node, axis, false);
         }

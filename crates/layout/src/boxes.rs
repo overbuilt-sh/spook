@@ -1063,6 +1063,9 @@ fn wrap_inlines(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle
     anonymous.unicode_bidi = parent.unicode_bidi;
     anonymous.display = Display::Block;
     anonymous.ellipsis = parent.ellipsis && !holds_items(parent.display);
+    if anonymous.ellipsis {
+        anonymous.overflow_marker.clone_from(&parent.overflow_marker);
+    }
     let anonymous = Rc::new(anonymous);
     let mut blocks = Vec::new();
     let mut run = Vec::new();

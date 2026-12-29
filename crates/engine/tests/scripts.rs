@@ -1505,6 +1505,41 @@ fn computed_grid_tracks_follow_layout_and_preserve_local_line_names() {
 }
 
 #[test]
+fn overflow_controls_keep_their_full_value() {
+    const FIELDS: &str = "<style>input,textarea{width:60px;white-space:nowrap;text-overflow:'...'}</style>
+        <input value=abcdefghijklmnopqrstuvwxyz><textarea>abcdefghijklmnopqrstuvwxyz</textarea>";
+    let mut page = load(serve(&[("/", HTML, FIELDS)]));
+    for tag in ["input", "textarea"] {
+        let check = format!(
+            "(()=>{{
+            const field=document.querySelector('{tag}');
+            const width=field.scrollWidth;
+            field.scrollLeft=width;
+            if(field.scrollLeft<=0)return 'no scroll';
+            field.scrollLeft=0;
+            field.focus();
+            if(field.scrollWidth!==width)return 'focus';
+            field.blur();
+            field.style.textOverflow='clip';
+            return field.scrollWidth===width && field.scrollLeft===0;
+        }})()"
+        );
+        assert_eq!(page.evaluate(&check).unwrap(), "true", "{tag}");
+    }
+}
+
+#[test]
+fn overflow_marker_keeps_its_specified_string() {
+    let mut page = load(serve(&[("/", HTML, "<div id=g style=\"text-overflow:'more'\"></div>")]));
+    let read = "getComputedStyle(g).textOverflow";
+    assert_eq!(page.evaluate(read).unwrap(), "\"more\"");
+    page.evaluate("g.style.textOverflow='\"\"'").unwrap();
+    assert_eq!(page.evaluate(read).unwrap(), "\"\"");
+    page.evaluate("g.style.textOverflow='clip'").unwrap();
+    assert_eq!(page.evaluate(read).unwrap(), "clip");
+}
+
+#[test]
 fn grid_placement_defaults_round_trip_through_longhands() {
     let mut page = load(serve(&[("/", HTML, "<div id=g></div>")]));
     let read = "const s=g.style; s.gridArea='hero / span 1 text';\
