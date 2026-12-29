@@ -956,6 +956,11 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         return true;
     }
     let focused = cx.world.document.borrow().interaction().focused;
+    // A disabled control can keep the focus. Tab still leaves it, but keys
+    // must not change its value, open a picker or submit its form.
+    if focused.is_some_and(|node| cx.world.document.borrow().is_disabled(node)) {
+        return false;
+    }
     if let Some(node) = focused.filter(|node| is_text(cx, *node)) {
         return edit(cx, node, key);
     }
@@ -1413,14 +1418,14 @@ pub fn compose(vm: &mut Vm, world: &Rc<World>, text: &str, selected: Option<(usi
             let before = selected_text(&cx.world).unwrap_or_default();
             composition_event(cx, node, "compositionstart", &before);
             // Scripts may have changed something.
-            match editable_part(cx, node) {
-                Some((now, _)) if cx.world.document.borrow().interaction().focused == Some(node) => {
-                    range = now
-                }
-                _ => return,
-            }
+            let Some((now, _)) = editable_part(cx, node) else { return };
+            range = now;
         }
         composition_event(cx, node, "compositionupdate", text);
+        if editable_part(cx, node).is_none() {
+            end_composing(cx, node);
+            return;
+        }
         let units = |at: usize| length(text.get(..at).unwrap_or(text));
         *cx.world.input.composed.borrow_mut() = selected.map(|(from, to)| (units(from), units(to)));
         cx.world.input.is_final.set(is_final || text.is_empty());
@@ -1446,6 +1451,9 @@ pub fn finish_composing(vm: &mut Vm, world: &Rc<World>) {
 /// selected if none does that yet. Nothing if the user cannot change the text.
 fn editable_part(cx: &Cx, node: NodeId) -> Option<((u32, u32), bool)> {
     let document = cx.world.document.borrow();
+    if document.interaction().focused != Some(node) {
+        return None;
+    }
     let element = document.element(node)?;
     if !element.is_text_control() || element.attr("readonly").is_some() || document.is_disabled(node) {
         return None;
@@ -1511,6 +1519,11 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
     let Ok(target) = cx.wrap(node) else { return };
     let is_composing = kind == COMPOSED;
     if !edit_event(cx, target, "beforeinput", kind, new) && !is_composing {
+        return;
+    }
+    // A handler may have replaced the field, moved focus, or locked it
+    // (including by disabling an ancestor fieldset).
+    if editable_part(cx, node).is_none() {
         return;
     }
     {

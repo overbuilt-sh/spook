@@ -209,17 +209,30 @@ pub fn autofocus_delegate(cx: &Cx, node: NodeId) -> Option<NodeId> {
 /// <https://html.spec.whatwg.org/multipage/interaction.html#focusing-steps>
 pub fn run(cx: &mut Cx, node: NodeId) {
     if let Some(node) = delegate(cx, node) {
-        let is_text = cx.world.document.borrow().element(node).is_some_and(|e| e.is_text_control());
-        set(cx, Some(node), is_text || !cx.world.input.focused_by_mouse.get());
+        focus_target(cx, node, None);
     }
+}
+
+fn focus_target(cx: &mut Cx, node: NodeId, visible: Option<bool>) {
+    let visible = visible.unwrap_or_else(|| {
+        let document = cx.world.document.borrow();
+        !cx.world.input.focused_by_mouse.get()
+            || document.element(node).is_some_and(|e| e.is_text_control())
+            || document.is_editing_host(node)
+    });
+    set(cx, Some(node), visible);
 }
 
 pub fn focus(cx: &mut Cx) -> JsResult {
     let (node, options) = (cx.this_node()?, cx.dict(0)?);
+    let visible = cx.member(options, "focusVisible")?.map(|v| cx.vm.to_boolean(v));
     let stays = cx.member_bool(options, "preventScroll")?;
-    if let Some(node) = delegate(cx, node) {
-        run(cx, node);
-        if !stays {
+    if let Some(node) = delegate(cx, node)
+        && cx.world.document.borrow().interaction().focused != Some(node)
+    {
+        focus_target(cx, node, visible);
+        // A listener may have removed the target or focused another element.
+        if !stays && cx.world.document.borrow().interaction().focused == Some(node) {
             cx.view_of(node).reveal(node);
         }
     }

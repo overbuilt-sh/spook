@@ -1166,9 +1166,6 @@ impl World {
         if !self.frames.borrow().is_empty() {
             self.task(vm, crate::html::timers::run_frames);
         }
-        if self.document.borrow().interaction().focused.is_some() {
-            self.task(vm, crate::html::focus::fix);
-        }
         if self.players.has_lazy() {
             self.task(vm, crate::html::media::look);
         }
@@ -1180,6 +1177,11 @@ impl World {
         self.embedder.settle_places();
         if self.watchers.has_observers() {
             self.task(vm, crate::cssom::observers::run);
+        }
+        // Resize callbacks may make the focused control visible again, or
+        // move focus to another control before this frame is painted.
+        if self.document.borrow().interaction().focused.is_some() {
+            self.task(vm, crate::html::focus::fix);
         }
         // Not those that are held back.
         for window in &windows {

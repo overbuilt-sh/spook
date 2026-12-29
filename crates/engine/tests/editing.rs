@@ -58,6 +58,72 @@ fn is_dark(page: &mut Page, x: u32, y: u32) -> bool {
 }
 
 #[test]
+fn disabling_the_active_field_prevents_edits_but_tab_still_works() {
+    for field in ["<input id=q value=draft>", "<textarea id=q>draft</textarea>"] {
+        for (disable, modifiers, destination) in
+            [("q.disabled=true", Modifiers::default(), "after"), ("box.disabled=true", SHIFT, "prior")]
+        {
+            let mut page = load(&format!(
+                "<form><button id=prior>Prior</button><fieldset id=box>{field}</fieldset>
+                 <button id=after>After</button></form>{SCRIPT}"
+            ));
+            run(&mut page, "onsubmit=e=>{e.preventDefault(); log.push('submit')}; q.focus(); q.select()");
+            run(&mut page, disable);
+            page.wait();
+            keys(&mut page, "x Backspace Delete Enter");
+            page.compose("漢", None, false);
+            page.compose("漢字", None, true);
+            page.paste(&Clip::from("new".to_owned()));
+            assert_eq!(run(&mut page, "[document.activeElement.id,q.value,take()].join()"), "q,draft,");
+            press(&mut page, "Tab", modifiers);
+            assert_eq!(run(&mut page, "document.activeElement.id"), destination);
+        }
+    }
+}
+
+#[test]
+fn a_disabled_choice_does_not_accept_keys_or_submit() {
+    for field in [
+        "<select id=q><option>A<option>B</select>",
+        "<input id=q type=radio name=r checked><input type=radio name=r>",
+        "<input id=q type=checkbox>",
+        "<button id=q>Send</button>",
+    ] {
+        let mut page = load(&format!("<form>{field}<button>Submit</button></form>{SCRIPT}"));
+        let script = "onsubmit=e=>{e.preventDefault(); log.push('submit')};
+            onclick=()=>log.push('click'); q.focus(); q.disabled=true;
+            const state=()=>[document.activeElement.id,q.value,q.checked,take()].join(); state()";
+        let before = run(&mut page, script);
+        assert!(before.starts_with("q,"));
+        keys(&mut page, "ArrowDown Enter");
+        let space = Key { key: " ".into(), ..Key::default() };
+        page.key_pressed(&space);
+        page.key_released(&space);
+        assert_eq!(run(&mut page, "state()"), before, "{field}");
+    }
+}
+
+#[test]
+fn an_edit_stops_if_its_handler_locks_or_leaves_the_field() {
+    for action in ["q.disabled=true", "q.readOnly=true", "other.focus()", "q.remove()"] {
+        let mut page = load(&format!("<input id=q value=draft><input id=other>{SCRIPT}"));
+        let script =
+            format!("const saved=q; q.focus(); q.select(); q.onbeforeinput=()=>{{{action}}}; take()");
+        run(&mut page, &script);
+        page.paste(&Clip::from("new".to_owned()));
+        assert_eq!(
+            run(&mut page, "[saved.value,other.value,take()].join()"),
+            "draft,,beforeinput insertFromPaste new",
+            "{action}"
+        );
+    }
+    let mut page = load(&format!("<textarea id=q>draft</textarea>{SCRIPT}"));
+    run(&mut page, "q.focus(); q.select(); q.addEventListener('compositionupdate',()=>q.disabled=true)");
+    page.compose("漢", None, false);
+    assert_eq!(run(&mut page, "[q.disabled,q.value].join()"), "true,draft");
+}
+
+#[test]
 fn text_controls_undo_and_redo_separate_edits_with_their_selection() {
     let mut page = load(&format!("<input id=q><textarea id=t></textarea>{SCRIPT}"));
     run(&mut page, "q.focus()");

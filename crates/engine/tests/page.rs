@@ -1110,6 +1110,84 @@ fn what_gets_the_focus_comes_to_the_center_unless_it_is_seen() {
 }
 
 #[test]
+fn repeated_focus_leaves_the_reader_where_they_scrolled() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<style>body { height: 2000px } #field, #host { position: absolute; top: 1000px }</style>
+         <input id=field><div id=host></div><button id=other>Other</button>",
+        None,
+    );
+    let script = "
+        const root = host.attachShadow({mode:'open', delegatesFocus:true});
+        root.innerHTML = '<input><input>';
+        const last = root.lastChild, log = [];
+        for (const el of [field, last]) {
+            el.focus({preventScroll:true});
+            el.focus();
+            log.push(scrollY);
+            other.focus();
+            el.focus();
+            log.push(scrollY > 0);
+            scrollTo(0,0);
+            (el === last ? host : field).focus();
+            log.push(scrollY);
+        }
+        log.push(root.activeElement === last);
+        log.join()";
+    assert_eq!(page.evaluate(script).unwrap(), "0,true,0,0,true,0,true");
+}
+
+#[test]
+fn focus_options_apply_only_when_focus_moves() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<style>body { margin: 0 } button { width: 100px; height: 30px }</style>
+         <button id=reset>Reset</button><input id=field><div id=editor contenteditable></div>",
+        None,
+    );
+    page.mouse_pressed(5.0, 5.0, 0, Modifiers::default());
+    page.mouse_released(5.0, 5.0, 0, Modifiers::default());
+    let script = "
+        const log = [], ring = el => log.push(el.matches(':focus-visible'));
+        ring(reset);
+        editor.focus(); ring(editor);
+        field.focus({focusVisible:false}); ring(field);
+        field.focus({focusVisible:true}); ring(field);
+        reset.focus({focusVisible:true}); ring(reset);
+        reset.focus({focusVisible:false}); ring(reset);
+        editor.focus({focusVisible:false}); ring(editor);
+        editor.focus({get preventScroll(){log.push('scroll')}, get focusVisible(){log.push('ring')}});
+        log.join()";
+    assert_eq!(page.evaluate(script).unwrap(), "false,true,false,false,true,true,false,ring,scroll");
+}
+
+#[test]
+fn resize_observers_can_restore_or_move_focus_before_fixup() {
+    for (action, next) in [("", "BODY"), ("a.hidden=false", "a"), ("b.focus()", "b")] {
+        let mut page = Page::new(400.0, 300.0);
+        page.load_html("<input id=a><button id=b>Elsewhere</button>", None);
+        page.wait();
+        let script = format!(
+            "const log = [], active = () => document.activeElement.id || document.activeElement.nodeName;
+             a.focus();
+             requestAnimationFrame(() => {{
+                 a.hidden = true;
+                 const ro = new ResizeObserver(() => {{
+                     ro.disconnect();
+                     log.push(active());
+                     {action}
+                 }});
+                 ro.observe(document.documentElement);
+                 requestAnimationFrame(() => {{ log.push(active()); document.title='done' }});
+             }});"
+        );
+        page.evaluate(&script).unwrap();
+        page.run_until(Duration::from_secs(3), &mut |page| page.title() == "done");
+        assert_eq!(page.evaluate("log.join()").unwrap(), format!("a,{next}"), "{action}");
+    }
+}
+
+#[test]
 fn scripts_hear_of_scrolling_once_a_frame() {
     let mut page = Page::new(200.0, 200.0);
     let script = "<script>log = []; for (const kind of ['scroll', 'scrollend'])
