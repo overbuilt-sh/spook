@@ -859,6 +859,18 @@ fn block_select_uses_its_contained_width() {
 }
 
 #[test]
+fn grid_auto_placement_ignores_whitespace_around_slashes() {
+    let base = "grid-template-columns:repeat(4,50px);grid-auto-rows:20px} #t0{";
+    for rule in ["grid-column:auto / span 2", "grid-area:auto / auto / auto / span 2"] {
+        let items = grid(&format!("{base}{rule}}}"), 2);
+        assert_eq!(items[0][2], 100.0);
+        assert_eq!(items[1][0], 100.0);
+    }
+    let items = grid(&format!("{base}grid-column:auto invalid / span 2}}"), 2);
+    assert_eq!(items[0][2], 50.0);
+}
+
+#[test]
 fn grid_placement() {
     let base = "grid-template-columns:repeat(4,50px);grid-auto-rows:20px}";
     let place = |css: &str| {
