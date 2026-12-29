@@ -1,0 +1,5 @@
+Package {
+    name: "spook"
+    toolchain: "0.0.26"
+    caps: [.Stdio]
+}

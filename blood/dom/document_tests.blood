@@ -1,0 +1,47 @@
+namespace spook.dom
+
+test "moving a subtree keeps sibling links and text in document order" {
+    let doc = Document.new()
+    let root = doc.root()
+    let p = doc.create(.Element, "p")
+    let a = doc.create(.Text, "α")
+    let b = doc.create(.Text, "β")
+    let c = doc.create(.Comment, "hidden")
+    assert doc.append(root, p)
+    assert doc.append(p, a)
+    assert doc.append(p, c)
+    assert doc.insert_before(p, b, a)
+    assert doc.text_content(root) == "βα"
+    assert doc.insert_before(p, b, c)
+    assert doc.first_child(p) == a
+    assert doc.previous_sibling(c) == b
+    assert doc.next_sibling(a) == b
+    assert doc.append(root, b)
+    assert doc.text_content(p) == "α"
+    assert doc.text_content(root) == "αβ"
+    assert doc.detach(p)
+    assert doc.text_content(p) == "α"
+    assert doc.text_content(root) == "β"
+    assert doc.previous_sibling(b) == 0
+    assert doc.last_child(root) == b
+}
+
+test "invalid mutations leave the tree untouched" {
+    let doc = Document.new()
+    let root = doc.root()
+    let a = doc.create(.Element, "a")
+    let b = doc.create(.Element, "b")
+    let t = doc.create(.Text, "ok")
+    assert doc.append(root, a)
+    assert doc.append(a, b)
+    assert doc.append(b, t)
+    let version = doc.version
+    assert !doc.append(b, a)
+    assert !doc.append(t, b)
+    assert !doc.append(a, root)
+    assert !doc.insert_before(root, b, t)
+    assert !doc.append(0, b)
+    assert !doc.append(a, 999)
+    assert doc.version == version
+    assert doc.text_content(root) == "ok"
+}

@@ -1,0 +1,140 @@
+namespace spook.dom
+
+// Indices stay stable for the lifetime of a document. Zero is the null
+// link; detached subtrees remain available to callers holding a handle.
+@derive(Copy, Eq)
+pub enum Kind { Document, Element, Text, Comment }
+
+priv struct Node {
+    kind: Kind
+    data: str
+    parent: u64 = 0
+    first: u64 = 0
+    last: u64 = 0
+    previous: u64 = 0
+    next: u64 = 0
+}
+
+pub struct Document {
+    priv nodes: Vec<Node>
+    priv version: u64 = 0
+}
+
+pub fn Document.new() -> Document {
+    let nodes = Vec.new<Node>()
+    nodes.push(Node { kind: .Document, data: "" })
+    Document { nodes }
+}
+
+pub fn Document.root(doc: Document) -> u64 { 1 }
+
+pub fn Document.contains(doc: Document, id: u64) -> bool {
+    id > 0 && id <= doc.nodes.len()
+}
+
+pub fn Document.create(mut doc: Document, kind: Kind, data: str) -> u64 {
+    if kind == .Document { return 0 }
+    doc.nodes.push(Node { kind, data: data.clone() })
+    doc.nodes.len()
+}
+
+pub fn Document.parent(doc: Document, id: u64) -> u64 {
+    if doc.contains(id) { doc.nodes[id - 1].parent } else { 0 }
+}
+
+pub fn Document.first_child(doc: Document, id: u64) -> u64 {
+    if doc.contains(id) { doc.nodes[id - 1].first } else { 0 }
+}
+
+pub fn Document.last_child(doc: Document, id: u64) -> u64 {
+    if doc.contains(id) { doc.nodes[id - 1].last } else { 0 }
+}
+
+pub fn Document.next_sibling(doc: Document, id: u64) -> u64 {
+    if doc.contains(id) { doc.nodes[id - 1].next } else { 0 }
+}
+
+pub fn Document.previous_sibling(doc: Document, id: u64) -> u64 {
+    if doc.contains(id) { doc.nodes[id - 1].previous } else { 0 }
+}
+
+pub fn Document.detach(mut doc: Document, id: u64) -> bool {
+    let parent = doc.parent(id)
+    if parent == 0 { return false }
+    let before = doc.previous_sibling(id)
+    let after = doc.next_sibling(id)
+    if before == 0 {
+        doc.nodes[parent - 1].first = after
+    } else {
+        doc.nodes[before - 1].next = after
+    }
+    if after == 0 {
+        doc.nodes[parent - 1].last = before
+    } else {
+        doc.nodes[after - 1].previous = before
+    }
+    doc.nodes[id - 1].parent = 0
+    doc.nodes[id - 1].previous = 0
+    doc.nodes[id - 1].next = 0
+    doc.version += 1
+    true
+}
+
+pub fn Document.insert_before(mut doc: Document, parent: u64, child: u64, reference: u64) -> bool {
+    if !doc.contains(parent) || !doc.contains(child) || child == doc.root() { return false }
+    if doc.nodes[parent - 1].kind is .Text | .Comment { return false }
+    if child == reference || (reference != 0 && doc.parent(reference) != parent) { return false }
+    if parent == child { return false }
+    if doc.first_child(child) != 0 {
+        let ancestor = doc.parent(parent)
+        while ancestor != 0 {
+            if ancestor == child { return false }
+            ancestor = doc.parent(ancestor)
+        }
+    }
+    // Find the predecessor after unlinking: it may have been child itself.
+    doc.detach(child)
+    let before = if reference == 0 { doc.last_child(parent) } else { doc.previous_sibling(reference) }
+    doc.nodes[child - 1].parent = parent
+    doc.nodes[child - 1].previous = before
+    doc.nodes[child - 1].next = reference
+    if before == 0 {
+        doc.nodes[parent - 1].first = child
+    } else {
+        doc.nodes[before - 1].next = child
+    }
+    if reference == 0 {
+        doc.nodes[parent - 1].last = child
+    } else {
+        doc.nodes[reference - 1].previous = child
+    }
+    doc.version += 1
+    true
+}
+
+pub fn Document.append(mut doc: Document, parent: u64, child: u64) -> bool {
+    doc.insert_before(parent, child, 0)
+}
+
+// Walk without recursion, including when the requested subtree is detached.
+pub fn Document.text_content(doc: Document, id: u64) -> str {
+    if !doc.contains(id) { return "" }
+    let text = ""
+    let cursor = id
+    while cursor != 0 {
+        if doc.nodes[cursor - 1].kind == .Text {
+            text.push(doc.nodes[cursor - 1].data)
+        }
+        let first = doc.first_child(cursor)
+        if first != 0 {
+            cursor = first
+        } else {
+            while cursor != id && doc.next_sibling(cursor) == 0 {
+                cursor = doc.parent(cursor)
+            }
+            if cursor == id { break }
+            cursor = doc.next_sibling(cursor)
+        }
+    }
+    text
+}
