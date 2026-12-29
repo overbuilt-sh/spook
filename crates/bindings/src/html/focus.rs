@@ -368,6 +368,14 @@ enum Position {
     Gap { parent: NodeId, previous: Option<NodeId> },
 }
 
+impl Position {
+    fn node(self) -> NodeId {
+        match self {
+            Self::At(node) | Self::Gap { parent: node, .. } => node,
+        }
+    }
+}
+
 impl Start {
     pub(super) fn set(&self, node: Option<NodeId>) {
         self.0.set(node.map(Position::At));
@@ -415,11 +423,8 @@ pub fn removing(cx: &mut Cx, node: NodeId) {
     let now = cx.world.document.borrow().interaction();
     let start = &cx.world.input.start;
     let focused = now.focused.filter(|n| !contains_focus(cx, node, *n));
-    let lost = match (now.focused, start.0.get()) {
-        (Some(_), _) => focused.is_none(),
-        (_, Some(Position::At(n) | Position::Gap { parent: n, .. })) => contains_focus(cx, node, n),
-        _ => false,
-    };
+    let lost = focused != now.focused
+        || start.0.get().is_some_and(|at| Some(at.node()) != focused && contains_focus(cx, node, at.node()));
     if lost {
         start.removed(&cx.world.document.borrow(), node);
     } else {
@@ -445,8 +450,18 @@ pub fn removing(cx: &mut Cx, node: NodeId) {
 /// <https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation>
 pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
     let now = cx.world.document.borrow().interaction();
-    let start =
-        now.focused.map(Position::At).or(cx.world.input.start.0.get()).or(now.target.map(Position::At));
+    // A click can give a panel the focus without moving the user's place to
+    // its beginning. A later focus change or move out of the panel supersedes it.
+    let inside = |outer, node| cx.world.document.borrow().flat_ancestors(node).any(|n| n == outer);
+    let start = cx
+        .world
+        .input
+        .start
+        .0
+        .get()
+        .filter(|at| now.focused.is_none_or(|n| inside(n, at.node())))
+        .or(now.focused.map(Position::At))
+        .or(now.target.map(Position::At));
     let mut order = Order {
         cx,
         invoked: overlays::popover::invoked(cx),
@@ -462,10 +477,7 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
     }
     let from: Vec<NodeId> = {
         let document = cx.world.document.borrow();
-        let from = start.map(|position| match position {
-            Position::At(node) | Position::Gap { parent: node, .. } => node,
-        });
-        let mut from = from.filter(|from| document.is_connected(*from));
+        let mut from = start.map(Position::node).filter(|from| document.is_connected(*from));
         let mut ancestors = Vec::new();
         for _ in 0..=MOST_SCOPES {
             let Some(node) = from else { break };
@@ -484,8 +496,23 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
         Some(at) => at,
         None => places.into_iter().next().map_or(0, |at| at + 1),
     };
-    let (before, after) = found.split_at(at);
-    after.iter().chain(before).copied().find(|n| !order.entered.contains(n) && is_stop(cx, *n))
+    let stops = |at| {
+        let (before, after) = found.split_at(at);
+        after.iter().chain(before).copied().filter(|n| !order.entered.contains(n) && is_stop(cx, *n))
+    };
+    let Some(panel) = now.focused.filter(|n| !matches!(start, Some(Position::At(at)) if at == *n)) else {
+        return stops(at).next();
+    };
+    let next = stops(at).find(|n| *n != panel);
+    // A numbered panel can be far from its unnumbered contents in tab
+    // order. On leaving it, resume at the panel's own position.
+    if index_of(&cx.world.document.borrow(), panel).is_some_and(|index| index > 0)
+        && next.is_none_or(|n| !inside(panel, n))
+        && let Some(place) = found.iter().position(|n| *n == panel)
+    {
+        return stops(place + 1).find(|n| !inside(panel, *n));
+    }
+    next
 }
 
 fn is_stop(cx: &Cx, node: NodeId) -> bool {

@@ -2436,6 +2436,69 @@ fn tab_moves_through_nested_frames_in_both_directions() {
 }
 
 #[test]
+fn tab_continues_at_the_click_inside_a_focused_panel() {
+    let html = "<button id=above>Above</button><section id=panel tabindex=0>\
+        <button id=prev>Previous</button><span id=here>Help</span><input id=next>\
+        </section><button id=below>Below</button>";
+    for (change, previous, next) in [
+        ("", "prev", "next"),
+        ("here.remove()", "prev", "next"),
+        ("prev.remove()", "above", "next"),
+        ("next.remove()", "prev", "below"),
+        ("panel.moveBefore(here, prev)", "above", "prev"),
+        ("next.focus()", "prev", "below"),
+    ] {
+        check_tab_after_click(html, change, previous, next);
+    }
+}
+
+#[test]
+fn a_click_in_a_numbered_control_preserves_its_place_in_the_tab_order() {
+    let html = "<input tabindex=1 id=prev><input tabindex=2 id=other>\
+        <div tabindex=1 id=panel><span id=here>Pick a setting</span></div>\
+        <input tabindex=2 id=last><input id=next tabindex=1>";
+    check_tab_after_click(html, "", "prev", "next");
+}
+
+#[test]
+fn clicking_inside_a_panel_respects_focus_chosen_by_its_listener() {
+    let html = "<input id=prev><input id=correct><input id=next>\
+        <div tabindex=0 id=panel onfocus='correct.focus()'><span id=here>Help</span></div>";
+    check_tab_after_click(html, "correct.blur()", "prev", "next");
+}
+
+#[test]
+fn redirected_clicks_do_not_select_text_or_open_a_picker_in_the_old_control() {
+    for control in [
+        "<input id=here value=hello>",
+        "<textarea id=here>hello</textarea>",
+        "<select id=here><option>London<option>Paris</select>",
+    ] {
+        let mut page = Page::new(720.0, 600.0);
+        page.load_html(&format!("{control}<input id=other>"), None);
+        page.wait();
+        page.evaluate("here.onfocus=()=>other.focus(); here.setSelectionRange?.(2,4); 0").unwrap();
+        click_here(&mut page);
+        assert_eq!(page.evaluate("document.activeElement.id").unwrap(), "other");
+        assert!(page.choice_request().is_none());
+        let state = "here.tagName==='SELECT' ? here.selectedIndex : here.selectionEnd-here.selectionStart";
+        let expected = if control.starts_with("<select") { "0" } else { "2" };
+        assert_eq!(page.evaluate(state).unwrap(), expected, "{control}");
+    }
+}
+
+fn click_here(page: &mut Page) {
+    let pos = page.evaluate("const r=here.getBoundingClientRect(); [r.x+3,r.y+3].join()").unwrap();
+    let (x, y) = pos.split_once(',').unwrap();
+    page.click(x.parse().unwrap(), y.parse().unwrap());
+}
+
+#[track_caller]
+fn check_tab_after_click(html: &str, change: &str, previous: &str, next: &str) {
+    check_tab(html, change, previous, next, click_here);
+}
+
+#[test]
 fn tab_resumes_where_a_control_or_its_container_was_removed() {
     for (html, change) in [
         ("<input id=edit>", "edit.focus(); edit.remove()"),
@@ -2502,10 +2565,16 @@ fn removing_a_slotted_input_preserves_its_place_in_the_rendered_order() {
 
 #[track_caller]
 fn check_tab_after(html: &str, change: &str, previous: &str, next: &str) {
+    check_tab(html, change, previous, next, |_| {});
+}
+
+#[track_caller]
+fn check_tab(html: &str, change: &str, previous: &str, next: &str, setup: fn(&mut Page)) {
     for (shift, expected) in [(false, next), (true, previous)] {
         let mut page = Page::new(720.0, 600.0);
         page.load_html(html, Some(Url::parse("https://example.org/").unwrap()));
         page.wait();
+        setup(&mut page);
         page.evaluate(&format!("{change}; ''")).unwrap();
         let modifiers = Modifiers { shift, ..Modifiers::default() };
         let key = Key { key: "Tab".into(), modifiers, ..Key::default() };

@@ -71,7 +71,7 @@ pub struct Input {
     /// that move it on then show it no more than the mouse does, even if nothing
     /// has the focus in between.
     pub focused_by_mouse: Cell<bool>,
-    /// Where the tab key goes on from while nothing has the focus:
+    /// Where the tab key goes on from, including a click inside a focused panel:
     /// <https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation-starting-point>
     pub(super) start: focus::Start,
     /// The value of the focused control when it got the focus.
@@ -419,7 +419,14 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
     let is_text = new.is_some_and(|n| is_text(cx, n));
     cx.world.input.focused_by_mouse.set(new.is_some());
     focus::set(cx, new, is_text);
-    cx.world.input.start.set(new.or(Some(target)));
+    // A focus handler may have sent the user to a different control. Do
+    // not move the caret, open a picker or replace that control's tab position.
+    if cx.world.document.borrow().interaction().focused != new {
+        return;
+    }
+    if cx.world.document.borrow().is_connected(target) {
+        cx.world.input.start.set(Some(target));
+    }
     if let Some(select) = new.filter(|n| super::html_name(cx, *n) == "select") {
         let Modifiers { control, meta, .. } = mouse.modifiers;
         return choices::press(cx, select, target, control || meta);
