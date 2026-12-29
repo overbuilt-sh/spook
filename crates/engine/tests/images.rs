@@ -76,6 +76,93 @@ fn lazy_pictures_wait_until_the_user_comes_near() {
 }
 
 #[test]
+fn an_observer_can_load_a_picture_just_beyond_nested_scrollports() {
+    let mut page = Page::new(320.0, 260.0);
+    let picture = square("lime", 10);
+    page.load_html(
+        &format!(
+            "<!doctype html><body style='margin:0'>
+             <div style='overflow:auto;width:120px;height:100px'>
+               <div style='height:24px'></div>
+               <div id=tray style='overflow:auto;width:100px;height:80px'>
+                 <div style='height:112px'></div>
+                 <img id=tile width=40 height=40 style='display:block' data-src=\"{picture}\">
+               </div>
+             </div>
+             <script>
+             const seen = [];
+             new IntersectionObserver(([entry]) => {{
+                 seen.push([entry.isIntersecting, entry.intersectionRect.height, entry.intersectionRatio].join(':'));
+                 if (entry.isIntersecting && !tile.hasAttribute('src')) tile.src = tile.dataset.src;
+             }}, {{scrollMargin: '0px 0px 20px', threshold: [0, 0.5]}}).observe(tile);
+             </script>"
+        ),
+        None,
+    );
+    wait_for(&mut page, "seen.join()", "false:0:0");
+    assert_eq!(page.evaluate("tile.hasAttribute('src')").as_deref(), Ok("false"));
+    // At y=112 the picture is beyond both scrollports. The outer one limits it to 8px.
+    page.evaluate("tray.scrollTop = 24").unwrap();
+    wait_for(&mut page, "seen.join()", "false:0:0,true:8:0.2");
+    wait_for(&mut page, "tile.naturalWidth", "10");
+    page.evaluate("tray.scrollTop = 36").unwrap();
+    wait_for(&mut page, "seen.join()", "false:0:0,true:8:0.2,true:20:0.5");
+    page.evaluate("tray.scrollTop = 0").unwrap();
+    wait_for(&mut page, "seen.join()", "false:0:0,true:8:0.2,true:20:0.5,false:0:0");
+}
+
+#[test]
+fn only_scrolling_roots_combine_the_two_observer_margins() {
+    let mut page = Page::new(320.0, 400.0);
+    page.load_html(
+        "<!doctype html><style>
+         section { width:100px; height:100px; border:5px solid }
+         div { height:40px }
+         </style>
+         <section id=scrolling style='overflow:auto'><div style='height:110px'></div><div></div></section>
+         <section id=clipped style='overflow:clip'><div style='height:110px'></div><div></div></section>
+         <section id=visible><div style='height:100px'></div><div></div></section>
+         <script>
+         const seen = [];
+         for (const root of document.querySelectorAll('section')) {
+             const rootMargin = root.id === 'scrolling' ? '0px 0px 10%' : '0px';
+             new IntersectionObserver(([e]) => {
+                 seen.push([root.id, e.rootBounds.height, e.intersectionRect.height, e.isIntersecting].join(':'));
+             }, {root, rootMargin, scrollMargin: '0px 0px 20%'}).observe(root.lastElementChild);
+         }
+         </script>",
+        None,
+    );
+    wait_for(
+        &mut page,
+        "seen.toSorted().join()",
+        "clipped:100:0:false,scrolling:130:20:true,visible:110:5:true",
+    );
+}
+
+#[test]
+fn an_absolute_descendant_can_bypass_the_observer_root() {
+    let mut page = Page::new(320.0, 240.0);
+    page.load_html(
+        "<!doctype html><body style='margin:0'>
+         <div id=tray style='overflow:auto;width:100px;height:100px'>
+           <div style='position:absolute;top:105px;left:0'>
+             <div id=tile style='width:40px;height:40px'></div>
+           </div>
+         </div>
+         <script>
+         const seen = [];
+         new IntersectionObserver(([e]) => seen.push(e.isIntersecting),
+             {root: tray, scrollMargin: '10px'}).observe(tile);
+         </script>",
+        None,
+    );
+    wait_for(&mut page, "seen.join()", "false");
+    page.evaluate("tray.style.position = 'relative'").unwrap();
+    wait_for(&mut page, "seen.join()", "false,true");
+}
+
+#[test]
 fn lazy_frames_wait_until_the_user_comes_near() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(

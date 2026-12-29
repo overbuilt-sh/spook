@@ -3403,6 +3403,10 @@ impl Embedder for View {
         self.children().iter().for_each(|child| child.settle_places());
     }
 
+    fn layout_style(&self, node: NodeId) -> Option<Rc<ComputedStyle>> {
+        self.style_of(node)
+    }
+
     fn holds_absolute(&self, node: NodeId) -> bool {
         self.style_of(node).is_some_and(|style| style.contains_absolute())
     }

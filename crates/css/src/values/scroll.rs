@@ -3,10 +3,10 @@
 //! <https://drafts.csswg.org/css-scrollbars-1/>,
 //! <https://drafts.csswg.org/css-scroll-anchoring-1/> and `scroll-behavior`.
 
-use super::property::{Longhand, Value, color, keyword, length, non_negative};
+use super::property::{Longhand, Value, color, keyword, length, non_negative, simple_length};
 use super::{Color, Length, LengthPercentage};
 use crate::cascade::Edges;
-use crate::syntax::Cursor;
+use crate::syntax::{Cursor, Token, tokenize};
 use std::rc::Rc;
 
 /// The properties here. Sides count from the top, clockwise. This has one byte,
@@ -203,7 +203,11 @@ pub(crate) fn shorthand(name: &str, cursor: Cursor) -> Option<Shorthand> {
 }
 
 /// Values for two or four sides, of which the last ones can be left out.
-fn repeated(mut cursor: Cursor, count: usize, parse: fn(&mut Cursor) -> Option<Value>) -> Option<Vec<Value>> {
+fn repeated<T: Clone>(
+    mut cursor: Cursor,
+    count: usize,
+    parse: fn(&mut Cursor) -> Option<T>,
+) -> Option<Vec<T>> {
     let mut values = Vec::new();
     while !cursor.is_empty() {
         if values.len() == count {
@@ -218,6 +222,47 @@ fn repeated(mut cursor: Cursor, count: usize, parse: fn(&mut Cursor) -> Option<V
         values.push(values.get(like)?.clone());
     }
     Some(values)
+}
+
+/// The offsets an intersection observer applies to a root or a scrollport.
+/// <https://w3c.github.io/IntersectionObserver/#parse-a-margin>
+pub struct ObserverMargin([LengthPercentage; 4]);
+
+impl ObserverMargin {
+    pub fn parse(text: &str) -> Option<Self> {
+        let tokens = tokenize(text);
+        let mut cursor = Cursor::new(&tokens);
+        cursor.skip_whitespace();
+        if cursor.is_empty() {
+            return Some(Self([const { LengthPercentage::ZERO }; 4]));
+        }
+        let sides = repeated(cursor, 4, |cursor| {
+            // A dimension or a percentage, even for zero. Relative units need
+            // an element, which the observer does not have at construction.
+            if !matches!(cursor.peek(), Some(Token::Dimension(..) | Token::Percentage(_))) {
+                return None;
+            }
+            match simple_length(cursor)? {
+                Length::Px(n) => Some(LengthPercentage::Px(n.trunc())),
+                Length::Percent(n) => Some(LengthPercentage::Percent(n)),
+                _ => None,
+            }
+        })?;
+        Some(Self(sides.try_into().ok()?))
+    }
+
+    pub fn text(&self) -> String {
+        self.0.each_ref().map(crate::cssom::length_text).join(" ")
+    }
+
+    /// Resolve against the original clip, before any offsets have been applied.
+    pub fn resolve(&self, [width, height]: [f64; 2], zoom: f64) -> [f64; 4] {
+        let basis = [height, width, height, width];
+        std::array::from_fn(|i| match &self.0[i] {
+            LengthPercentage::Px(px) => f64::from(*px) * zoom,
+            side => f64::from(side.resolve(basis[i] as f32)),
+        })
+    }
 }
 
 fn margin(cursor: &mut Cursor) -> Option<Value> {
