@@ -530,16 +530,15 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
 fn is_stop(cx: &Cx, node: NodeId) -> bool {
     let index = {
         let document = cx.world.document.borrow();
-        // A shadow slot's tabindex orders its assigned or fallback contents.
-        // The insertion point itself adds no stop.
-        if is_shadow_slot(&document, node) {
-            return false;
-        }
         index_of(&document, node).or_else(|| is_control(&document, node).then_some(0))
     };
     index.is_some_and(|index| index >= 0)
         && !delegates_focus(cx, node)
         && is_focusable(cx, node)
+        // A slot orders its contents even when it has no box of its own.
+        // Only a slot that generates a box can itself be a tab stop.
+        && (!is_shadow_slot(&cx.world.document.borrow(), node)
+            || cx.view_of(node).computed_value(node, None, "display").as_deref() != Some("contents"))
         && !is_skipped(cx, node)
 }
 

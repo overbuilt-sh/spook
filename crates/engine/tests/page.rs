@@ -2449,6 +2449,17 @@ fn tab_uses_slot_order_without_stopping_on_the_insertion_points() {
 }
 
 #[test]
+fn a_slot_with_its_own_box_can_be_a_tab_stop_before_its_contents() {
+    let html = "<input id=before><div id=host><input id=field></div><input id=after>";
+    let setup = "const root=host.attachShadow({mode:'open'});
+        root.innerHTML='<style>slot { display:inline-block }</style><slot tabindex=0></slot>'";
+    check_tab_after(html, &format!("{setup}; before.focus()"), "after", "host");
+    check_tab_after(html, &format!("{setup}; field.focus()"), "host", "after");
+    let change = format!("{setup}; field.focus(); root.lastChild.style.display='contents'");
+    check_tab_after(html, &change, "before", "after");
+}
+
+#[test]
 fn a_delegating_host_blurs_its_shadow_editor_but_not_slotted_fields() {
     let mut page = Page::new(500.0, 400.0);
     page.load_html("<div id=host><input id=light></div>", None);
