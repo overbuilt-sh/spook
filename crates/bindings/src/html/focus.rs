@@ -276,7 +276,8 @@ pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
                 cx.node_of(*value).is_some_and(|n| cx.world.info_document(n) == window.document.get())
             });
             cx.in_realm(window.realm, |cx| {
-                let fields = [("relatedTarget", related.unwrap_or(Value::Null)), ("view", window.this.into())];
+                let fields =
+                    [("relatedTarget", related.unwrap_or(Value::Null)), ("view", window.this.into())];
                 let event = events::create(cx, "FocusEvent", kind, [bubbles, false, true], &fields);
                 events::dispatch(cx, target, event);
             });
@@ -353,12 +354,8 @@ pub fn removing(cx: &mut Cx, node: NodeId) {
 /// The element that the tab key goes to:
 /// <https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation>
 pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
-    let mut order = Order {
-        cx,
-        invoked: overlays::popover::invoked(cx),
-        found: Vec::new(),
-        entered: FastSet::default(),
-    };
+    let mut order =
+        Order { cx, invoked: overlays::popover::invoked(cx), found: Vec::new(), entered: FastSet::default() };
     order.add_scope(vec![cx.window().document.get()], None, 0);
     let mut found = order.found;
     if backwards {
