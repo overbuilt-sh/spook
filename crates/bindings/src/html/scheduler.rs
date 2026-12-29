@@ -5,7 +5,7 @@
 use crate::dom::abort::{self, priority, priority::Priority};
 use crate::streams;
 use crate::webidl::Member::Async;
-use crate::webidl::{Cx, Interface, State, interface};
+use crate::webidl::{Cx, Interface, Platform, State, interface};
 use crate::window::Window;
 use crate::world::World;
 use spook_js::{Error, HostData, JsResult, Tracer, Value, Vm};
@@ -14,12 +14,21 @@ use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-struct Scheduler(Weak<Window>);
+// Replacing an iframe's initial document can keep the global object. The
+// scheduler belongs to that global, while queued work belongs to the document.
+struct Scheduler {
+    realm: u32,
+    global: Weak<Platform>,
+}
 
 impl State for Scheduler {}
 
 pub fn own(cx: &mut Cx) -> JsResult {
-    cx.cached("scheduler", |cx| cx.create("Scheduler", Scheduler(Rc::downgrade(&cx.window()))))
+    cx.cached("scheduler", |cx| {
+        let window = cx.window();
+        let scheduler = Scheduler { realm: window.realm, global: Rc::downgrade(&window.platform) };
+        cx.create("Scheduler", scheduler)
+    })
 }
 
 pub const SCHEDULER: Interface = interface("Scheduler")
@@ -29,6 +38,7 @@ pub const SCHEDULER: Interface = interface("Scheduler")
 #[derive(Clone, Copy)]
 struct Context {
     realm: u32,
+    serial: u64,
     /// An explicit priority overrides a TaskSignal for scheduling only.
     fixed: Option<Priority>,
     signal: Option<Value>,
@@ -41,6 +51,10 @@ impl HostData for Context {
 }
 
 impl Context {
+    fn new(window: &Window, fixed: Option<Priority>, signal: Option<Value>) -> Self {
+        Self { realm: window.realm, serial: window.serial, fixed, signal }
+    }
+
     fn priority(self, cx: &Cx) -> Priority {
         self.fixed.or_else(|| self.signal.and_then(|s| priority::get(cx, s))).unwrap_or_default()
     }
@@ -53,14 +67,18 @@ impl Context {
 }
 
 pub fn idle(cx: &mut Cx, run: impl FnOnce(&mut Cx)) {
-    Context { realm: cx.vm.current_realm(), fixed: Some(Priority::Background), signal: None }.run(cx, run);
+    Context::new(&cx.window(), Some(Priority::Background), None).run(cx, run);
 }
 
 fn window(cx: &mut Cx) -> JsResult<Rc<Window>> {
-    match cx.state::<Scheduler>()?.0.upgrade() {
-        Some(window) if !window.is_closed.get() => Ok(window),
-        _ => cx.throw("NotSupportedError", "The scheduler's window is no longer active"),
+    let scheduler = cx.state::<Scheduler>()?;
+    if let Some(window) = cx.world.window_in(scheduler.realm)
+        && !window.is_closed.get()
+        && scheduler.global.ptr_eq(&Rc::downgrade(&window.platform))
+    {
+        return Ok(window);
     }
+    cx.throw("NotSupportedError", "The scheduler's window is no longer active")
 }
 
 fn post_task(cx: &mut Cx) -> JsResult {
@@ -75,19 +93,19 @@ fn post_task(cx: &mut Cx) -> JsResult {
     if signal.is_some_and(|value| !abort::is_signal(cx, value)) {
         return cx.type_error("Expected an AbortSignal");
     }
-    let realm = window(cx)?.realm;
-    enqueue(cx, Context { realm, fixed, signal }, Some(callback), delay)
+    let window = window(cx)?;
+    enqueue(cx, Context::new(&window, fixed, signal), Some(callback), delay)
 }
 
 fn yield_now(cx: &mut Cx) -> JsResult {
-    let realm = window(cx)?.realm;
+    let window = window(cx)?;
     let context = cx
         .vm
         .job_context()
         .and_then(|id| cx.vm.host_object::<Context>(id.into()))
         .copied()
-        .filter(|context| context.realm == realm)
-        .unwrap_or(Context { realm, fixed: None, signal: None });
+        .filter(|context| context.realm == window.realm && context.serial == window.serial)
+        .unwrap_or_else(|| Context::new(&window, None, None));
     enqueue(cx, context, None, 0)
 }
 
@@ -225,6 +243,9 @@ impl Tasks {
         let Some(task) = self.take(&Cx::new(vm, world), other) else { return false };
         let Task { callback, context, promise, registration } = task;
         let Some(window) = world.window_in(context.realm) else { return true };
+        if window.serial != context.serial {
+            return true;
+        }
         let values = [promise, callback.unwrap_or_default(), context.signal.unwrap_or_default()];
         world.run_for(vm, Some(&Rc::downgrade(&window)), &values, |cx| {
             if let Some(callback) = callback {
