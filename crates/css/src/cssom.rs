@@ -789,6 +789,15 @@ fn track(track: &Track<LengthPercentage>) -> String {
 }
 
 fn template(template: &Template<LengthPercentage>) -> String {
+    if let Some(lines) = &template.subgrid {
+        let mut text = String::from("subgrid");
+        for line in lines {
+            text.push_str(" [");
+            text.push_str(&line.iter().map(|name| name.as_ref()).collect::<Vec<_>>().join(" "));
+            text.push(']');
+        }
+        return text;
+    }
     let mut parts: Vec<String> = template.before.tracks.iter().map(track).collect();
     if let Some(repeated) = &template.repeated {
         let how = if repeated.collapses { "auto-fit" } else { "auto-fill" };

@@ -813,6 +813,54 @@ fn lanes_pack_short_columns_and_wait_for_every_spanned_track() {
 }
 
 #[test]
+fn a_large_subgrid_gap_does_not_expand_an_item_across_all_columns() {
+    let html = "<div><section><p id=t></p></section></div>";
+    let css = "div{display:grid;grid-template-columns:repeat(4,40px)}\
+               section{display:grid;grid-template-columns:subgrid;grid-column:1/-1;gap:100px}\
+               p{grid-column:1/-1;height:15px}";
+    assert_eq!(boxes(css, html, "t")[0][2], 160.0);
+}
+
+#[test]
+fn subgrid_rows_measure_wrapping_inside_padding() {
+    let html = "<div><section><p>abc<br>def</p><p id=t>footer</p></section></div>";
+    let css = "div{display:grid;grid-template-columns:180px;line-height:20px}\
+               section{display:grid;grid-template-rows:subgrid;grid-row:span 2;overflow:hidden;padding:0 30px}";
+    assert_eq!(boxes(css, html, "t")[0], [30.0, 40.0, 120.0, 20.0]);
+}
+
+#[test]
+fn row_subgrid_uses_the_auto_placed_track_for_percentage_height() {
+    let html = "<div><i></i><section><p id=t></p></section></div>";
+    let css = "div{display:inline-grid-lanes;grid-template-rows:40px 90px;fit-tolerance:0}\
+               i{grid-row:1;width:50px}section{display:grid;grid:subgrid / auto}\
+               p{height:100%;aspect-ratio:1}";
+    assert_eq!(boxes(css, html, "t")[0][2..], [90.0, 90.0]);
+}
+
+#[test]
+fn subgrid_children_size_named_parent_columns() {
+    let html = "<div><section><p></p><p id=t></p></section></div>";
+    let css = "div{display:inline-grid;grid-template-columns:auto [second] auto}\
+               section{display:grid;grid-template-columns:subgrid;grid-column:1/-1;padding:5px}\
+               p{width:30px;height:10px} #t{grid-column:second;width:70px}";
+    assert_eq!(boxes(css, html, "t")[0][0], 35.0);
+}
+
+#[test]
+fn subgrid_inherits_tracks_and_gap_at_its_resolved_position() {
+    let html = "<div><section><p id=t></p></section></div>";
+    for display in ["grid", "grid-lanes"] {
+        let css = format!(
+            "div{{display:{display};grid-template-columns:20px 50px 80px;gap:10px}}\
+             section{{display:grid;grid-column:2/4;grid-template-columns:subgrid [a] [b]}}\
+             p{{grid-column:b;height:15px}}"
+        );
+        assert_eq!(boxes(&css, html, "t")[0], [90.0, 0.0, 80.0, 15.0]);
+    }
+}
+
+#[test]
 fn reversed_lane_search_keeps_explicit_line_numbers() {
     let css = "display:grid-lanes;grid-template-columns:repeat(3,50px);height:100px;fit-tolerance:0;\
                grid-lanes-direction:column track-reverse fill-reverse;justify-content:flow-start} \

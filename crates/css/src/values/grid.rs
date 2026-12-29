@@ -89,6 +89,8 @@ impl<L: Clone> Section<L> {
 /// A value of `grid-template-columns` or `grid-template-rows`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Template<L> {
+    /// Additional line names on tracks inherited from the parent grid.
+    pub subgrid: Option<Vec<Names>>,
     pub before: Section<L>,
     pub repeated: Option<Repeated<L>>,
     pub after: Section<L>,
@@ -104,7 +106,7 @@ pub struct Repeated<L> {
 
 impl<L> Default for Template<L> {
     fn default() -> Self {
-        Self { before: Section::default(), repeated: None, after: Section::default() }
+        Self { subgrid: None, before: Section::default(), repeated: None, after: Section::default() }
     }
 }
 
@@ -115,6 +117,7 @@ impl<L> Template<L> {
             names: section.names.clone(),
         };
         Template {
+            subgrid: self.subgrid.clone(),
             before: section(&self.before),
             repeated: self
                 .repeated
@@ -206,6 +209,8 @@ impl LaneDirection {
 /// Properties of grid containers and their items.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GridStyle {
+    /// Difference at each internal edge when laying out inherited tracks.
+    pub subgrid_inset: [f32; 2],
     pub lane_direction: LaneDirection,
     pub fit_tolerance: FitTolerance,
     pub columns: Template<LengthPercentage>,
@@ -309,6 +314,23 @@ fn track(cursor: &mut Cursor) -> Option<Track<Length>> {
 pub fn template(cursor: &mut Cursor) -> Option<Template<Length>> {
     cursor.skip_whitespace();
     let mut template = Template::default();
+    if word(cursor, "subgrid") {
+        let mut lines = Vec::new();
+        cursor.skip_whitespace();
+        while cursor.eat(&Token::OpenSquare) {
+            let mut inner = cursor.block(&Token::CloseSquare);
+            let mut names = Names::new();
+            inner.skip_whitespace();
+            while !inner.is_empty() {
+                names.push(custom_name(&mut inner)?);
+                inner.skip_whitespace();
+            }
+            lines.push(names);
+            cursor.skip_whitespace();
+        }
+        template.subgrid = Some(lines);
+        return Some(template);
+    }
     if word(cursor, "none") {
         cursor.skip_whitespace();
         return Some(template);

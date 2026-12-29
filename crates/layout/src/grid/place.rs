@@ -13,7 +13,7 @@ pub struct Explicit {
     pub collapsing: Range<usize>,
     /// How many tracks there are, some of them only from named areas.
     pub count: i32,
-    names: HashMap<String, Vec<i32>>,
+    pub(super) names: HashMap<String, Vec<i32>>,
 }
 
 impl Explicit {

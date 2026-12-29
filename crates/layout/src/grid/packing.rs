@@ -103,9 +103,19 @@ impl Packing {
 impl Layout<'_> {
     pub(super) fn packed_width(&self, grid: &Grid, style: &ComputedStyle, gap: f32, kind: Intrinsic) -> f32 {
         let mut packing = Packing::new(style, grid.placement.count[0], 0.0);
+        let rows = grid.fixed_rows(style);
         for item in &grid.items {
             let (taken, at) = packing.next(item, 0);
-            packing.advance(taken, at, self.outer_intrinsic(item.node, kind), gap);
+            let inherited = rows.as_ref().and_then(|rows| {
+                let mut placed = item.clone();
+                let n = rows.tracks.len();
+                placed.place[0] =
+                    if packing.reverse { n - taken.end..n - taken.start } else { taken.clone() };
+                let axes = [Some((rows, &grid.rows, grid.placement.before[0])), None];
+                super::subgrid::inherit(&placed, 0.0, axes)
+            });
+            let node = inherited.as_ref().unwrap_or(item.node);
+            packing.advance(taken, at, self.outer_intrinsic(node, kind), gap);
         }
         packing.bottom
     }
@@ -130,12 +140,14 @@ impl Layout<'_> {
         let mut last = None;
         for mut item in grid.items {
             let (taken, at) = packing.next(&item, usize::from(!across));
-            let [start, end] = if packing.reverse {
+            let range = if packing.reverse {
                 let n = lanes.tracks.len();
-                lanes.span(&(n - taken.end..n - taken.start))
+                n - taken.end..n - taken.start
             } else {
-                lanes.span(&taken)
+                taken.clone()
             };
+            let [start, end] = lanes.span(&range);
+            item.place[usize::from(!across)] = range;
             let area = if across {
                 Rect { x: 0.0, y: start, width, height: end - start }
             } else {
@@ -143,8 +155,17 @@ impl Layout<'_> {
                 let x = if style.rtl { width - end } else { start };
                 Rect { x, y: at, width: end - start, height: basis }
             };
-            let space = self.item_space(&item, area.width);
-            let laid = self.grid_item(&item, space, area, 0.0);
+            let before = grid.placement.before;
+            let axes = if across {
+                [Some((lanes, &grid.rows, before[0])), None]
+            } else {
+                [None, Some((lanes, &grid.columns, before[1]))]
+            };
+            let inherited = super::subgrid::inherit(&item, area.width, axes);
+            let bound = inherited.as_ref().map(|node| Item { node, ..item.clone() });
+            let item = bound.as_ref().unwrap_or(&item);
+            let space = self.item_space(item, area.width);
+            let laid = self.grid_item(item, space, area, 0.0);
             let mut fragment = laid.fragment;
             let rect = &mut fragment.rect;
             let size = if across {
