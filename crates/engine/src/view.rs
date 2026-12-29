@@ -2411,37 +2411,7 @@ impl View {
             let laid = self.laid();
             let fragment = laid.find(&self.document.borrow(), node)?;
             let (sizes, before, repeats, inherited) = fragment.children.grid_tracks(rows)?;
-            let template = if rows { &style.grid.rows } else { &style.grid.columns };
-            let mut parts = Vec::new();
-            if let Some(names) = &template.subgrid {
-                if !inherited {
-                    return Some("none".into());
-                }
-                parts.push("subgrid".into());
-                for i in 0..=sizes.len() {
-                    let line = names.get(i).map(Vec::as_slice).unwrap_or_default();
-                    parts.push(format!("[{}]", line.join(" ")));
-                }
-            } else {
-                let mut section = template.before.clone();
-                if let Some(repeated) = &template.repeated {
-                    for _ in 0..repeats {
-                        section.append(&repeated.section);
-                    }
-                }
-                section.append(&template.after);
-                for i in 0..=sizes.len() {
-                    if let Some(line) = i.checked_sub(before).and_then(|n| section.names.get(n))
-                        && !line.is_empty()
-                    {
-                        parts.push(format!("[{}]", line.join(" ")));
-                    }
-                    if let Some(size) = sizes.get(i) {
-                        parts.push(used_pixels(size / style.scale));
-                    }
-                }
-            }
-            return Some(if parts.is_empty() { "none".into() } else { parts.join(" ") });
+            return Some(style.used_template(rows, sizes, before, repeats, inherited));
         }
         if property == "transform" {
             let transform = style.transform.as_ref()?;

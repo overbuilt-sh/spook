@@ -527,7 +527,8 @@ impl Cache {
         mut origins: Option<&mut Vec<Cluster>>,
     ) -> ShapedText {
         let Some(primary) = self.primary(selection) else { return ShapedText::default() };
-        let mut runs = self.runs(database, (selection, primary), request.vertical, text);
+        let mut substituted = None;
+        let mut runs = self.runs(database, (selection, primary), request.vertical, text, &mut substituted);
         for run in &mut runs {
             run.face = self.sized(database, run.face, request.size);
         }
@@ -539,6 +540,7 @@ impl Cache {
             Some(Smoothing::None | Smoothing::Antialiased)
         );
         let mut shaped = ShapedText { text: text.into(), is_thin, ..ShapedText::default() };
+        let text = substituted.as_deref().unwrap_or(text);
         for run in runs.iter().filter(|run| run.face != primary) {
             let Some(face) = self.get(run.face) else { continue };
             let metrics = placed_metrics(face, request);

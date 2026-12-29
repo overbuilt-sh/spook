@@ -224,6 +224,17 @@ fn text_wrap_value(wraps: bool, style: TextWrapStyle) -> String {
 /// The canonical form of a shorthand whose longhands are known, if they are.
 fn shorthand_text(name: &str, declarations: &[Declaration]) -> Option<String> {
     match name {
+        "grid-area" | "grid-row" | "grid-column" | "grid-row-start" | "grid-row-end"
+        | "grid-column-start" | "grid-column-end" => {
+            let lines = declarations
+                .iter()
+                .map(|declaration| match &declaration.value {
+                    Value::GridLine(line) => Some(line),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(placement(&lines))
+        }
         "white-space" => {
             let (mut spaces, mut wraps, mut trim) = (Spaces::Collapse, true, WhiteSpaceTrim::NONE);
             for declaration in declarations {
@@ -809,16 +820,37 @@ fn template(template: &Template<LengthPercentage>) -> String {
 }
 
 fn grid_line(line: &GridLine) -> String {
+    let ident = |name: &str| {
+        let mut text = String::new();
+        write_ident(name, &mut text);
+        text
+    };
     let named = |n: i32, name: &Option<std::rc::Rc<str>>| match name {
-        Some(name) => format!("{n} {name}"),
+        Some(name) => format!("{n} {}", ident(name)),
         None => n.to_string(),
     };
     match line {
         GridLine::Auto => "auto".to_owned(),
-        GridLine::Name(name) => name.to_string(),
+        GridLine::Name(name) => ident(name),
         GridLine::Line(n, name) => named(*n, name),
+        GridLine::Span(1, Some(name)) => format!("span {}", ident(name)),
         GridLine::Span(n, name) => format!("span {}", named(i32::from(*n), name)),
     }
+}
+
+/// An omitted end copies a bare name, but defaults to auto for a numbered
+/// line or a span. The column start in grid-area defaults from the row start.
+fn placement(lines: &[&GridLine]) -> String {
+    let mut count = lines.len();
+    while count > 1 {
+        let source = lines[count.saturating_sub(3)];
+        let default = if matches!(source, GridLine::Name(_)) { source } else { &GridLine::Auto };
+        if lines[count - 1] != default {
+            break;
+        }
+        count -= 1;
+    }
+    lines[..count].iter().map(|line| grid_line(line)).collect::<Vec<_>>().join(" / ")
 }
 
 /// One value if all sides are the same, and so on.
@@ -846,6 +878,82 @@ const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 const CORNERS: [&str; 4] = ["top-left", "top-right", "bottom-right", "bottom-left"];
 
 impl ComputedStyle {
+    /// CSS Grid resolved values include implicit tracks and the names on
+    /// either side of each repeat boundary, in source order.
+    pub fn used_template(
+        &self,
+        rows: bool,
+        sizes: &[f32],
+        before: usize,
+        repeats: usize,
+        inherited: bool,
+    ) -> String {
+        if sizes.is_empty() {
+            return "none".into();
+        }
+        let template = if rows { &self.grid.rows } else { &self.grid.columns };
+        if let Some(lines) = &template.subgrid {
+            if !inherited {
+                return "none".into();
+            }
+            let mut text = String::from("subgrid");
+            for i in 0..=sizes.len() {
+                text.push_str(" [");
+                if let Some(line) = lines.get(i) {
+                    for (j, name) in line.iter().enumerate() {
+                        if j > 0 {
+                            text.push(' ');
+                        }
+                        write_ident(name, &mut text);
+                    }
+                }
+                text.push(']');
+            }
+            return text;
+        }
+        let mut text = String::new();
+        let mut sizes = sizes.iter();
+        for size in sizes.by_ref().take(before) {
+            text.push_str(&px(*size / self.scale));
+            text.push(' ');
+        }
+        let mut named = false;
+        let mut section = |section: &crate::grid::Section<LengthPercentage>| {
+            for (i, line) in section.names.iter().enumerate() {
+                if i > 0 {
+                    let Some(size) = sizes.next() else { break };
+                    if named {
+                        text.push_str("] ");
+                        named = false;
+                    }
+                    text.push_str(&px(*size / self.scale));
+                    text.push(' ');
+                }
+                for name in line {
+                    text.push(if named { ' ' } else { '[' });
+                    write_ident(name, &mut text);
+                    named = true;
+                }
+            }
+        };
+        section(&template.before);
+        if let Some(repeated) = &template.repeated {
+            for _ in 0..repeats {
+                section(&repeated.section);
+            }
+        }
+        section(&template.after);
+        if named {
+            text.push_str("] ");
+        }
+        for size in sizes {
+            text.push_str(&px(*size / self.scale));
+            text.push(' ');
+        }
+        text.pop();
+        text
+    }
+
     /// The names of all custom properties.
     pub fn custom_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.custom.all().keys().map(|name| name.to_string()).collect();
@@ -1360,6 +1468,9 @@ impl ComputedStyle {
                 let direction = if grid.by_column { "column" } else { "row" };
                 if grid.dense { format!("{direction} dense") } else { word(direction) }
             }
+            "grid-area" => placement(&[&grid.row[0], &grid.column[0], &grid.row[1], &grid.column[1]]),
+            "grid-row" => placement(&[&grid.row[0], &grid.row[1]]),
+            "grid-column" => placement(&[&grid.column[0], &grid.column[1]]),
             "grid-row-start" => grid_line(&grid.row[0]),
             "grid-row-end" => grid_line(&grid.row[1]),
             "grid-column-start" => grid_line(&grid.column[0]),

@@ -189,6 +189,16 @@ fn white_space_trim_and_values() {
 }
 
 #[test]
+fn visible_controls_separate_collapsible_spaces() {
+    let css = "#t{display:inline-block;white-space:nowrap}";
+    for control in ['\u{1}', '\u{7f}', '\u{81}', '\u{85}', '\u{9f}'] {
+        let body = format!("<span id=t>a  {control}  b</span>");
+        assert_eq!(boxes(css, &body, "t")[0][2], 50.0);
+    }
+    assert_eq!(boxes(css, "<span id=t>a \t\n b</span>", "t")[0][2], 30.0);
+}
+
+#[test]
 fn white_space_ignores_bidi_controls() {
     let width = |body: &str| boxes("#t{display:inline-block;white-space:nowrap}", body, "t")[0][2];
     assert_eq!(width("<span id=t>a &#x202E; b</span>"), 40.0);

@@ -95,6 +95,7 @@ impl Cache {
         (selection, primary): (usize, FaceId),
         vertical: Option<Orientation>,
         text: &str,
+        substituted: &mut Option<String>,
     ) -> Vec<Run> {
         if vertical.is_none() && self.shows_plain(selection, primary, text) {
             return vec![Run { face: primary, start: 0, upright: false, script: Script::Common }];
@@ -130,7 +131,19 @@ impl Cache {
                 }
                 _ => None,
             };
-            let face = face.or_else(|| self.face_for(database, selection, c)).unwrap_or(primary);
+            let mut face = face.or_else(|| self.face_for(database, selection, c));
+            // Many fonts have a blank .notdef. Fall back to a visible
+            // replacement when no font covers the control picture. Both
+            // scalars occupy three UTF-8 bytes, preserving cluster offsets.
+            if face.is_none()
+                && matches!(c, '\u{2400}'..='\u{241f}' | '\u{2421}')
+                && let Some(found) = self.face_for(database, selection, '\u{fffd}')
+            {
+                let copy = substituted.get_or_insert_with(|| text.to_owned());
+                copy.replace_range(at..at + c.len_utf8(), "\u{fffd}");
+                face = Some(found);
+            }
+            let face = face.unwrap_or(primary);
             let upright = match (vertical, runs.last()) {
                 (None, _) => false,
                 (_, Some(run)) if is_mark => run.upright,
