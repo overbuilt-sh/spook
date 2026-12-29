@@ -816,6 +816,9 @@ impl World {
         self.reactions.forget(&document);
         self.overlays.sweep(&document);
         self.linked.sweep(&document);
+        for window in self.windows.borrow().iter().flatten() {
+            window.loads.sweep(&document);
+        }
     }
 
     // Running scripts.

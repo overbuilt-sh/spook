@@ -349,6 +349,33 @@ pub const fn event(name: &'static str, members: &'static [Member]) -> Interface 
 
 // Listeners.
 
+/// Owned by the signal's abort algorithm.
+struct RemoveOnAbort(Rc<Listener>);
+
+impl RemoveOnAbort {
+    fn run(self, cx: &Cx, target: Value) {
+        self.0.removed.set(true);
+        if let Some(platform) = cx.world.platform(cx.vm, target) {
+            platform.listeners.borrow_mut().retain(|l| !Rc::ptr_eq(l, &self.0));
+        }
+    }
+}
+
+impl Drop for RemoveOnAbort {
+    fn drop(&mut self) {
+        // The listener does not keep the signal alive. When GC drops the signal's
+        // algorithm, invalidate its handle without removing the listener.
+        self.0.signal.set(None);
+    }
+}
+
+fn remove_listener(cx: &Cx, listener: &Listener) {
+    listener.removed.set(true);
+    if let Some((signal, id)) = listener.signal.take() {
+        super::abort::forget(cx, signal.into(), id);
+    }
+}
+
 /// <https://dom.spec.whatwg.org/#concept-flatten-options>
 fn capture_option(cx: &mut Cx) -> JsResult<(bool, Option<ObjectId>)> {
     match cx.arg(2) {
@@ -395,7 +422,7 @@ fn add_event_listener(cx: &mut Cx) -> JsResult {
         removed: Cell::new(false),
         handler: false,
         source: RefCell::default(),
-        signal,
+        signal: Cell::new(None),
         current: Cell::new(Value::Undefined),
     });
     let mut listeners = platform.listeners.borrow_mut();
@@ -409,13 +436,10 @@ fn add_event_listener(cx: &mut Cx) -> JsResult {
     cx.world.note_listener(&listener, platform.node);
     drop(listeners);
     if let Some(signal) = signal {
-        let target = cx.this;
-        super::abort::on_abort(cx, signal.into(), vec![target], move |cx, values| {
-            listener.removed.set(true);
-            if let Some(platform) = cx.world.platform(cx.vm, values[0]) {
-                platform.listeners.borrow_mut().retain(|l| !Rc::ptr_eq(l, &listener));
-            }
-        });
+        let remove = RemoveOnAbort(listener.clone());
+        let run = move |cx: &mut Cx, values: &[Value]| remove.run(cx, values[0]);
+        let id = super::abort::on_abort(cx, signal.into(), vec![cx.this], run);
+        listener.signal.set(id.map(|id| (signal, id)));
     }
     Ok(Value::Undefined)
 }
@@ -427,7 +451,7 @@ fn remove_event_listener(cx: &mut Cx) -> JsResult {
         platform.listeners.borrow_mut().retain(|l| {
             let same = !l.handler && *l.kind == *kind && l.callback == callback && l.capture == capture;
             if same {
-                l.removed.set(true);
+                remove_listener(cx, l);
             }
             !same
         });
@@ -708,7 +732,7 @@ fn inner_invoke(
         if listener.once
             && let Some(platform) = cx.world.platform(cx.vm, current)
         {
-            listener.removed.set(true);
+            remove_listener(cx, listener);
             platform.listeners.borrow_mut().retain(|l| !Rc::ptr_eq(l, listener));
         }
         // `window.event`, unless a listener inside of a shadow tree asks.

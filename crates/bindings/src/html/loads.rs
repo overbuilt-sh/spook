@@ -8,7 +8,7 @@ use crate::embedder::{Picture, PictureChoice, PictureSource, Request};
 use crate::streams::queue_microtask;
 use crate::webidl::Cx;
 use crate::window::Window;
-use spook_dom::{Element, Namespace, NodeId};
+use spook_dom::{Document, Element, Namespace, NodeId};
 use spook_js::{JsResult, ObjectId, Tracer, Value};
 use spook_net::policies::{Cause, Inline};
 use std::cell::{Cell, RefCell};
@@ -61,10 +61,19 @@ struct Decoding {
 }
 
 impl Loads {
+    /// A deferred image has no request yet. Its document or a script that can
+    /// put it back keeps it alive. Pending requests and decodes still count.
     pub fn nodes(&self) -> Vec<NodeId> {
         let (decoding, lazy) = (self.decoding.borrow(), self.lazy.borrow());
-        let nodes = decoding.iter().map(|waiting| waiting.node).chain(lazy.iter().map(|(node, ..)| *node));
+        let lazy = lazy.iter().filter(|(_, what, _)| !matches!(what, Lazy::Image));
+        let nodes = decoding.iter().map(|waiting| waiting.node).chain(lazy.map(|(node, ..)| *node));
         self.waiting.borrow().iter().map(|(node, _)| *node).chain(nodes).collect()
+    }
+
+    /// Keep the original deferral and load history until the node itself is gone.
+    pub fn sweep(&self, document: &Document) {
+        self.lazy.borrow_mut().retain(|(node, ..)| document.contains(*node));
+        self.started.borrow_mut().retain(|node| document.contains(*node));
     }
 
     pub fn is_empty(&self) -> bool {
