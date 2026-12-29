@@ -1,8 +1,9 @@
 //! Grids: <https://drafts.csswg.org/css-grid/>
 //!
-//! Known gaps: subgrids and masonry layout.
+//! Known gaps: orthogonal subgrids and masonry layout.
 
 mod place;
+mod subgrid;
 mod tracks;
 
 use crate::Rect;
@@ -21,9 +22,11 @@ use std::ops::Range;
 use std::rc::Rc;
 use tracks::{Demand, Room, size_tracks};
 
-/// Tracks with their positions, each a start and an end.
+/// Store start and size separately so a subgrid far from the origin
+/// inherits the same track sizes as one at the origin.
 struct Lanes {
     tracks: Vec<[f32; 2]>,
+    gap: f32,
     /// From the first line to the last.
     size: f32,
 }
@@ -48,17 +51,49 @@ impl Lanes {
                 at += if started { gap + between } else { 0.0 };
                 started = true;
             }
-            tracks.push([at, at + size]);
+            tracks.push([at, *size]);
             at += size;
         }
-        Self { tracks, size }
+        Self { tracks, size, gap: gap + between }
+    }
+
+    fn end(&self, line: usize) -> f32 {
+        let [start, size] = self.tracks[line - 1];
+        start + size
+    }
+
+    fn last(&self) -> f32 {
+        self.tracks.last().map_or(0.0, |[start, size]| start + size)
+    }
+
+    /// A different subgrid gap moves only internal edges. A large gutter
+    /// may invert a single track but must not enlarge a multi-track span.
+    fn inset(mut self, half: f32) -> Self {
+        if half != 0.0 {
+            let count = self.tracks.len();
+            self.gap += 2.0 * half;
+            for (i, [start, length]) in self.tracks.iter_mut().enumerate() {
+                if i != 0 {
+                    *start += half;
+                    *length -= half;
+                }
+                if i + 1 != count {
+                    *length -= half;
+                }
+            }
+        }
+        self
     }
 
     fn span(&self, range: &Range<usize>) -> [f32; 2] {
-        [self.tracks[range.start][0], self.tracks[range.end - 1][1]]
+        let start = self.tracks[range.start][0];
+        [start, self.end(range.end).max(start)]
     }
 
     fn length(&self, range: &Range<usize>) -> f32 {
+        if range.len() == 1 {
+            return self.tracks[range.start][1].max(0.0);
+        }
         let [start, end] = self.span(range);
         end - start
     }
@@ -115,6 +150,7 @@ fn collapsed(explicit: &Explicit, before: usize, count: usize, places: &[Place],
     collapsed
 }
 
+#[derive(Clone)]
 struct Item<'a> {
     last_baseline: bool,
     index: usize,
@@ -150,6 +186,26 @@ fn lines(style: &GridStyle) -> [&[GridLine; 2]; 2] {
 }
 
 impl<'a> Grid<'a> {
+    /// Definite row sizes are available before measuring inline contributions.
+    fn fixed_rows(&self, style: &ComputedStyle) -> Option<Lanes> {
+        if !self.items.iter().any(|item| {
+            item.node.style.grid.rows.subgrid.is_some() || item.node.style.aspect_ratio.ratio.is_some()
+        }) {
+            return None;
+        }
+        let count = self.placement.count[0];
+        let tracks = all_tracks(&self.rows, &style.grid.auto_rows, self.placement.before[0], count);
+        let sizes = tracks
+            .iter()
+            .map(|track| match &track.min {
+                Breadth::Fixed(v) if !v.has_percentage() && track.min == track.max => Some(v.resolve(0.0)),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let gap = style.flex.row_gap.resolve(0.0);
+        Some(Lanes::new(&sizes, &vec![false; count], gap, (Alignment::START, false), None))
+    }
+
     fn new(nodes: &'a [Rc<BoxNode>], style: &ComputedStyle, repeats: [usize; 2]) -> Self {
         let grid = &style.grid;
         let rows = Explicit::new(&grid.rows, repeats[0], &grid.areas, true);
@@ -229,14 +285,30 @@ impl Layout<'_> {
         let fills = height.is_none() && most.is_none();
         let row_repeats = repetitions(&style.grid.rows, height.or(most).or(least), row_gap, fills);
         let column_repeats = repetitions(&style.grid.columns, Some(width), column_gap, false);
-        let grid = Grid::new(nodes, style, [row_repeats, column_repeats]);
+        let mut inherited_columns = Vec::new();
+        let mut grid = Grid::new(nodes, style, [row_repeats, column_repeats]);
         let Placement { before, count, .. } = grid.placement;
 
         let hidden = grid.collapsed(1);
         let sizes = self.column_sizes(&grid, style, Room::Exactly(width), column_gap, &hidden);
-        let columns = Lanes::new(&sizes, &hidden, column_gap, (flex.justify_content, style.rtl), Some(width));
+        let columns = Lanes::new(&sizes, &hidden, column_gap, (flex.justify_content, style.rtl), Some(width))
+            .inset(style.grid.subgrid_inset[1]);
 
         // Rows follow from how high the items are at the width they got.
+        // Bind columns before measuring line wrapping. Keep the same boxes
+        // and caches for final layout unless they also inherit rows.
+        for (index, item) in grid.items.iter().enumerate() {
+            if item.node.style.grid.columns.subgrid.is_some() {
+                let width = columns.length(&item.place[1]);
+                let axes = [None, Some((&columns, &grid.columns, before[1]))];
+                if let Some(node) = subgrid::inherit(item, width, axes) {
+                    inherited_columns.push((index, node));
+                }
+            }
+        }
+        for (index, node) in &inherited_columns {
+            grid.items[*index].node = node;
+        }
         let tracks = all_tracks(&grid.rows, &style.grid.auto_rows, before[0], count[0]);
         let spaces: Vec<Space> =
             grid.items.iter().map(|item| self.item_space(item, columns.length(&item.place[1]))).collect();
@@ -283,11 +355,20 @@ impl Layout<'_> {
                 _ => 0.0,
             })
             .collect();
-        let spans: Vec<Range<usize>> = grid.items.iter().map(|item| item.place[0].clone()).collect();
+        let mut spans: Vec<Range<usize>> = grid.items.iter().map(|item| item.place[0].clone()).collect();
+        let mut extra = Vec::new();
+        for (item, space) in grid.items.iter().zip(&spaces) {
+            if item.node.style.grid.rows.subgrid.is_some() {
+                self.subgrid_rows(item, space, row_gap, &mut spans, &mut extra);
+            }
+        }
         let hidden = grid.collapsed(0);
         let rows_in = |room: Room| {
             let known = if let Room::Exactly(size) = room { Some(size) } else { None };
             let demand = |index: usize, demand: Demand| {
+                if index >= grid.items.len() {
+                    return extra[index - grid.items.len()];
+                }
                 let node = &grid.items[index].node;
                 let around = margins[index][0] + margins[index][1] + shims[index];
                 let content = measured[index].height + around;
@@ -330,24 +411,33 @@ impl Layout<'_> {
             used
         });
         let (sizes, row_gap) = rows;
-        let rows = Lanes::new(&sizes, &hidden, row_gap, (flex.align_content, false), Some(used_height));
+        let rows = Lanes::new(&sizes, &hidden, row_gap, (flex.align_content, false), Some(used_height))
+            .inset(style.grid.subgrid_inset[0]);
 
-        let end = |lanes: &Lanes| lanes.tracks.last().map_or(0.0, |track| track[1]);
-        let across = if style.rtl { width - end(&columns) } else { end(&columns) };
-        let tracks = Some([across, end(&rows)]);
+        let across = if style.rtl { width - columns.last() } else { columns.last() };
+        let tracks = Some([across, rows.last()]);
         let mut contents = Contents { height: used_height, tracks, ..Contents::default() };
         let mut fragments = Vec::with_capacity(nodes.len());
         let mut groups: BTreeMap<usize, Row> = BTreeMap::new();
-        let first_row = spans.iter().map(|span| span.start).min();
+        let item_rows = &spans[..grid.items.len()];
+        let first_row = item_rows.iter().map(|span| span.start).min();
         let mut first: Option<(bool, f32)> = None;
-        let last_row = spans.iter().map(|span| span.end).max();
+        let last_row = item_rows.iter().map(|span| span.end).max();
         let mut last: Option<(bool, f32)> = None;
         for (index, item) in grid.items.iter().enumerate() {
-            let ([left, right], [top, bottom]) = (columns.span(&item.place[1]), rows.span(&item.place[0]));
+            let ([left, right], [top, _]) = (columns.span(&item.place[1]), rows.span(&item.place[0]));
             let x = if style.rtl { width - right } else { left };
-            let area = Rect { x, y: top, width: right - left, height: bottom - top };
+            let area = Rect {
+                x,
+                y: top,
+                width: columns.length(&item.place[1]),
+                height: rows.length(&item.place[0]),
+            };
             let shim = if item.last_baseline { -shims[index] } else { shims[index] };
-            let laid = self.grid_item(item, spaces[index], area, shim);
+            let axes = [Some((&rows, &grid.rows, before[0])), None];
+            let inherited = subgrid::inherit(item, area.width, axes);
+            let bound = inherited.as_ref().map(|node| Item { node, ..item.clone() });
+            let laid = self.grid_item(bound.as_ref().unwrap_or(item), spaces[index], area, shim);
             if self.cutting.get() {
                 let start = item.place[0].start;
                 let [_, end] = rows.span(&(start..start + 1));
@@ -416,11 +506,11 @@ impl Layout<'_> {
                 let at = |([start, end], lanes): ([Option<usize>; 2], &Lanes)| {
                     let start = start.map(|line| match lanes.tracks.get(line) {
                         Some(track) => track[0],
-                        None => lanes.tracks.last().map_or(0.0, |track| track[1]),
+                        None => lanes.last(),
                     });
                     let end = end.map(|line| match line {
                         0 => lanes.tracks.first().map_or(0.0, |track| track[0]),
-                        line => lanes.tracks[line - 1][1],
+                        line => lanes.end(line),
                     });
                     [start, end]
                 };
@@ -489,10 +579,24 @@ impl Layout<'_> {
     ) -> Vec<f32> {
         let Placement { before, count, .. } = grid.placement;
         let tracks = all_tracks(&grid.columns, &style.grid.auto_columns, before[1], count[1]);
-        let spans: Vec<Range<usize>> = grid.items.iter().map(|item| item.place[1].clone()).collect();
+        let mut contributions = Vec::new();
+        if grid.items.iter().any(|item| item.node.style.grid.columns.subgrid.is_some()) {
+            for item in &grid.items {
+                let span = item.place[1].clone();
+                subgrid::contribute(&mut contributions, item.node, span, [0.0; 2], gap, style.rtl);
+            }
+        }
+        let spans: Vec<Range<usize>> = if contributions.is_empty() {
+            grid.items.iter().map(|item| item.place[1].clone()).collect()
+        } else {
+            contributions.iter().map(|item| item.span.clone()).collect()
+        };
         let known = if let Room::Exactly(size) = room { Some(size) } else { None };
         let demand = |index: usize, demand: Demand| {
-            let node = grid.items[index].node;
+            let node = match contributions.get(index) {
+                Some(item) => item.node,
+                None => grid.items[index].node.as_ref(),
+            };
             match demand {
                 Demand::Min => self.outer_intrinsic(node, Intrinsic::Min),
                 Demand::Max => self.outer_intrinsic(node, Intrinsic::Max),
@@ -517,7 +621,33 @@ impl Layout<'_> {
             }
         };
         let stretch = style.flex.justify_content.stretches();
-        size_tracks(&tracks, hidden, room, gap, stretch, &spans, &demand)
+        let rows = contributions.is_empty().then(|| grid.fixed_rows(style)).flatten();
+        let inherited = rows.as_ref().map(|rows| {
+            let axes = [Some((rows, &grid.rows, before[0])), None];
+            grid.items.iter().map(|item| subgrid::inherit(item, 0.0, axes)).collect::<Vec<_>>()
+        });
+        let outer = |i: usize, kind| {
+            if let Some(rows) = &rows {
+                let item = &grid.items[i];
+                if let Some(node) = inherited.as_ref().and_then(|items| items[i].as_ref()) {
+                    let intrinsic = if kind == Demand::Max { Intrinsic::Max } else { Intrinsic::Min };
+                    let content = self.outer_intrinsic(node, intrinsic);
+                    if kind == Demand::Least {
+                        let nothing = self.outer_width(node, intrinsic, |_| 0.0);
+                        if node.style.overflow_x.scrolls() || !needs_content(&tracks, &spans[i]) {
+                            return nothing;
+                        }
+                        return content.min(fixed_limit(&tracks, &spans[i], known).max(nothing));
+                    }
+                    return content;
+                }
+                if item.node.style.aspect_ratio.ratio.is_some() {
+                    return self.within(Some(rows.length(&item.place[0])), false, || demand(i, kind));
+                }
+            }
+            demand(i, kind) + contributions.get(i).map_or(0.0, |item| item.extra)
+        };
+        size_tracks(&tracks, hidden, room, gap, stretch, &spans, &outer)
     }
 
     /// The width of an item in an area of this width, while its height is up

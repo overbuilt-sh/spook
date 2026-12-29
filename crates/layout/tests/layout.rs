@@ -798,6 +798,49 @@ fn grid(css: &str, items: usize) -> Vec<[f32; 4]> {
 }
 
 #[test]
+fn a_large_subgrid_gap_does_not_expand_an_item_across_all_columns() {
+    let html = "<div><section><p id=t></p></section></div>";
+    let css = "div{display:grid;grid-template-columns:repeat(4,40px)}\
+               section{display:grid;grid-template-columns:subgrid;grid-column:1/-1;gap:100px}\
+               p{grid-column:1/-1;height:15px}";
+    assert_eq!(boxes(css, html, "t")[0][2], 160.0);
+}
+
+#[test]
+fn subgrid_rows_measure_wrapping_inside_padding() {
+    let html = "<div><section><p>abc<br>def</p><p id=t>footer</p></section></div>";
+    let css = "div{display:grid;grid-template-columns:180px;line-height:20px}\
+               section{display:grid;grid-template-rows:subgrid;grid-row:span 2;overflow:hidden;padding:0 30px}";
+    assert_eq!(boxes(css, html, "t")[0], [30.0, 40.0, 120.0, 20.0]);
+}
+
+#[test]
+fn row_subgrid_uses_the_second_track_for_percentage_height() {
+    let html = "<div><section><p id=t></p></section></div>";
+    let css = "div{display:inline-grid;grid-template-rows:40px 90px}\
+               section{display:grid;grid:subgrid / auto;grid-row:2}p{height:100%;aspect-ratio:1}";
+    assert_eq!(boxes(css, html, "t")[0][2..], [90.0, 90.0]);
+}
+
+#[test]
+fn subgrid_children_size_named_parent_columns() {
+    let html = "<div><section><p></p><p id=t></p></section></div>";
+    let css = "div{display:inline-grid;grid-template-columns:auto [second] auto}\
+               section{display:grid;grid-template-columns:subgrid;grid-column:1/-1;padding:5px}\
+               p{width:30px;height:10px} #t{grid-column:second;width:70px}";
+    assert_eq!(boxes(css, html, "t")[0][0], 35.0);
+}
+
+#[test]
+fn subgrid_inherits_tracks_and_gap_at_its_resolved_position() {
+    let html = "<div><section><p id=t></p></section></div>";
+    let css = "div{display:grid;grid-template-columns:20px 50px 80px;gap:10px}\
+               section{display:grid;grid-column:2/4;grid-template-columns:subgrid [a] [b]}\
+               p{grid-column:b;height:15px}";
+    assert_eq!(boxes(css, html, "t")[0], [90.0, 0.0, 80.0, 15.0]);
+}
+
+#[test]
 fn grid_last_baselines_share_descent_at_the_end_of_each_row() {
     let css = "grid-template-columns:repeat(2,100px);grid-auto-rows:60px;align-items:last baseline;\
                line-height:20px} #t0{padding-bottom:10px} #t3{margin-bottom:5px}";
