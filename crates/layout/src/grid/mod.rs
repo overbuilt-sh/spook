@@ -13,6 +13,7 @@ use crate::block::{Contents, Intrinsic, Layout, Sizing, Space, content_size, ins
 use crate::boxes::BoxNode;
 use crate::breaks::{Groups, Row};
 use crate::flex::{distribute, height_matters};
+use crate::fragment::UsedTracks;
 use crate::position::{placeholder, relative_offset};
 use place::{Explicit, Place, Placement, place};
 use spook_css::align::{Alignment, Direction};
@@ -33,6 +34,11 @@ struct Lanes {
 }
 
 impl Lanes {
+    fn used(&self, before: usize, repeats: usize) -> UsedTracks {
+        let sizes = self.tracks.iter().map(|t| t[1].max(0.0)).collect();
+        UsedTracks { sizes, before, repeats }
+    }
+
     fn new(
         sizes: &[f32],
         collapsed: &[bool],
@@ -199,6 +205,35 @@ fn lines(style: &GridStyle) -> [&[GridLine; 2]; 2] {
 }
 
 impl<'a> Grid<'a> {
+    /// A single-track auto-placed item can land on any live lane. Combine
+    /// their demands once, avoiding a copy of every item for each track.
+    fn lane_demands(
+        &self,
+        axis: usize,
+        spans: &[Range<usize>],
+        hidden: &[bool],
+        demand: &dyn Fn(usize, Demand) -> f32,
+        size: impl FnOnce(&[Range<usize>], &dyn Fn(usize, Demand) -> f32) -> Vec<f32>,
+    ) -> Vec<f32> {
+        let mut largest = [0.0f32; 3];
+        for (i, item) in self.items.iter().enumerate() {
+            let auto = lines(&item.node.style.grid)[axis]
+                .iter()
+                .all(|line| matches!(line, GridLine::Auto | GridLine::Span(..)));
+            if auto && spans[i].len() == 1 {
+                for kind in [Demand::Least, Demand::Min, Demand::Max] {
+                    largest[kind as usize] = largest[kind as usize].max(demand(i, kind));
+                }
+            }
+        }
+        if largest == [0.0; 3] {
+            return size(spans, demand);
+        }
+        let mut all = spans.to_vec();
+        all.extend((0..hidden.len()).filter(|&i| !hidden[i]).map(|i| i..i + 1));
+        size(&all, &|i, kind| if i < spans.len() { demand(i, kind) } else { largest[kind as usize] })
+    }
+
     /// Definite row sizes are available before measuring inline contributions.
     fn fixed_rows(&self, style: &ComputedStyle) -> Option<Lanes> {
         if !self.items.iter().any(|item| {
@@ -216,7 +251,10 @@ impl<'a> Grid<'a> {
             })
             .collect::<Option<Vec<_>>>()?;
         let gap = style.flex.row_gap.resolve(0.0);
-        Some(Lanes::new(&sizes, &vec![false; count], gap, (Alignment::START, false), None))
+        Some(
+            Lanes::new(&sizes, &vec![false; count], gap, (Alignment::START, false), None)
+                .inset(style.grid.subgrid_inset[0]),
+        )
     }
 
     fn new(nodes: &'a [Rc<BoxNode>], style: &ComputedStyle, repeats: [usize; 2]) -> Self {
@@ -235,11 +273,26 @@ impl<'a> Grid<'a> {
             })
             .collect();
         let mut placement = place(&wanted, [&rows, &columns], across || !lanes && grid.by_column, grid.dense);
-        // In auto-fit lanes the automatic spans reserve consecutive tracks
+        // Subgrids have no implicit tracks. Resolve placement normally, then
+        // keep even completely out-of-range items on the nearest edge track.
+        for (axis, explicit) in [&rows, &columns].into_iter().enumerate() {
+            if grid.inherited_tracks[axis] && !explicit.tracks.is_empty() {
+                let count = explicit.tracks.len();
+                let before = placement.before[axis];
+                for place in &mut placement.places {
+                    let span = &mut place[axis];
+                    span.start = span.start.saturating_sub(before).min(count - 1);
+                    span.end = span.end.saturating_sub(before).clamp(span.start + 1, count);
+                }
+                placement.before[axis] = 0;
+                placement.count[axis] = count;
+            }
+        }
+        // During lane sizing automatic spans reserve consecutive tracks
         // from the search origin, independently of definite placements.
         let axis = usize::from(!across);
         let fit = if across { &rows } else { &columns };
-        if lanes && !fit.collapsing.is_empty() {
+        if lanes {
             let count = placement.count[axis];
             let mut cursor = 0;
             for (lines, place) in wanted.iter().zip(&mut placement.places) {
@@ -350,7 +403,9 @@ impl Layout<'_> {
         let columns = Lanes::new(&sizes, &hidden, column_gap, (justify, style.rtl), Some(width))
             .inset(style.grid.subgrid_inset[1]);
         if style.display.is_grid_lanes() && !across {
-            return self.pack(grid, &columns, nodes, style, (width, height), limits);
+            let mut result = self.pack(grid, &columns, nodes, style, (width, height), limits);
+            result.grid = Some(Rc::new([UsedTracks::default(), columns.used(before[1], column_repeats)]));
+            return result;
         }
 
         // Rows follow from how high the items are at the width they got.
@@ -453,7 +508,15 @@ impl Layout<'_> {
             };
             let gap = flex.row_gap.resolve(known.unwrap_or(0.0));
             let stretch = flex.align_content.stretches();
-            (size_tracks(&tracks, &hidden, room, gap, stretch, &spans, &demand), gap)
+            let size = |items: &[Range<usize>], ask: &dyn Fn(usize, Demand) -> f32| {
+                size_tracks(&tracks, &hidden, room, gap, stretch, items, ask)
+            };
+            let sizes = if across && tracks.iter().any(|t| t.max == Breadth::Auto) {
+                grid.lane_demands(0, &spans, &hidden, &demand, size)
+            } else {
+                size(&spans, &demand)
+            };
+            (sizes, gap)
         };
         let total = |(sizes, gap): &(Vec<f32>, f32)| {
             sizes.iter().sum::<f32>() + gap * hidden.iter().filter(|h| !**h).count().saturating_sub(1) as f32
@@ -476,12 +539,16 @@ impl Layout<'_> {
         let rows = Lanes::new(&sizes, &hidden, row_gap, (align, false), Some(used_height))
             .inset(style.grid.subgrid_inset[0]);
         if across {
-            return self.pack(grid, &rows, nodes, style, (width, Some(used_height)), limits);
+            let mut result = self.pack(grid, &rows, nodes, style, (width, Some(used_height)), limits);
+            result.grid = Some(Rc::new([rows.used(before[0], row_repeats), UsedTracks::default()]));
+            return result;
         }
 
         let across = if style.rtl { width - columns.last() } else { columns.last() };
         let tracks = Some([across, rows.last()]);
         let mut contents = Contents { height: used_height, tracks, ..Contents::default() };
+        contents.grid =
+            Some(Rc::new([rows.used(before[0], row_repeats), columns.used(before[1], column_repeats)]));
         let mut fragments = Vec::with_capacity(nodes.len());
         let mut groups: BTreeMap<usize, Row> = BTreeMap::new();
         let item_rows = &spans[..grid.items.len()];
@@ -502,7 +569,11 @@ impl Layout<'_> {
             let axes = [Some((&rows, &grid.rows, before[0])), None];
             let inherited = subgrid::inherit(item, area.width, axes);
             let bound = inherited.as_ref().map(|node| Item { node, ..item.clone() });
-            let laid = self.grid_item(bound.as_ref().unwrap_or(item), spaces[index], area, shim);
+            let space = match &bound {
+                Some(item) if !item.stretches_across() => self.item_space(item, area.width),
+                _ => spaces[index],
+            };
+            let laid = self.grid_item(bound.as_ref().unwrap_or(item), space, area, shim);
             if self.cutting.get() {
                 let start = item.place[0].start;
                 let [_, end] = rows.span(&(start..start + 1));
@@ -717,11 +788,37 @@ impl Layout<'_> {
                     return content;
                 }
                 if item.node.style.aspect_ratio.ratio.is_some() {
-                    return self.within(Some(rows.length(&item.place[0])), false, || demand(i, kind));
+                    let height = rows.length(&item.place[0]);
+                    let style = &item.node.style;
+                    let size = self.within(Some(height), false, || demand(i, kind));
+                    // With both dimensions automatic, a preferred ratio can
+                    // use the definite block space for its max-content width.
+                    if kind == Demand::Max && style.width == Size::Auto && style.height == Size::Auto {
+                        let edges = inset(style, 0.0);
+                        if let Some(ratio) = crate::replaced::Proportion::new(style, None, &edges) {
+                            let margins = [&style.margin.top, &style.margin.bottom];
+                            let taken: f32 = margins.iter().filter_map(|m| m.resolve(0.0)).sum();
+                            let vertical = edges.top + edges.bottom;
+                            let available = (height - vertical - taken).max(0.0);
+                            let limit = content_size(&style.max_height, Some(height), vertical, style);
+                            let width = ratio.across(available.min(limit.unwrap_or(available)));
+                            return size.max(self.outer_width(item.node, Intrinsic::Max, |_| width));
+                        }
+                    }
+                    return size;
                 }
             }
             demand(i, kind) + contributions.get(i).map_or(0.0, |item| item.extra)
         };
+        if style.display.is_grid_lanes()
+            && !grid.row_lanes
+            && contributions.is_empty()
+            && tracks.iter().any(|t| t.max == Breadth::Auto)
+        {
+            return grid.lane_demands(1, &spans, hidden, &outer, |items, ask| {
+                size_tracks(&tracks, hidden, room, gap, stretch, items, ask)
+            });
+        }
         size_tracks(&tracks, hidden, room, gap, stretch, &spans, &outer)
     }
 

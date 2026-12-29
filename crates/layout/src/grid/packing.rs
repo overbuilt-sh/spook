@@ -246,6 +246,10 @@ impl Layout<'_> {
             let bound = inherited.as_ref().map(|node| Item { node, ..item.clone() });
             let item = bound.as_ref().unwrap_or(&item);
             let space = self.item_space(item, area.width);
+            let mut area = area;
+            if !across && height.is_none() && item.node.across().is_some() {
+                area.height = self.measure(item.node, space).height;
+            }
             let laid = self.grid_item(item, space, area, 0.0);
             let mut fragment = laid.fragment;
             let rect = &mut fragment.rect;

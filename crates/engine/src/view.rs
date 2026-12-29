@@ -2406,6 +2406,43 @@ impl View {
 
     /// The used value of a property that depends on the layout.
     fn used_value(&self, node: NodeId, style: &ComputedStyle, property: &str) -> Option<String> {
+        if style.display.is_grid() && matches!(property, "grid-template-rows" | "grid-template-columns") {
+            let rows = property == "grid-template-rows";
+            let laid = self.laid();
+            let fragment = laid.find(&self.document.borrow(), node)?;
+            let (sizes, before, repeats) = fragment.children.grid_tracks(rows)?;
+            let template = if rows { &style.grid.rows } else { &style.grid.columns };
+            let mut parts = Vec::new();
+            if let Some(names) = &template.subgrid {
+                if !fragment.style.grid.inherited_tracks[usize::from(!rows)] {
+                    return Some("none".into());
+                }
+                parts.push("subgrid".into());
+                for i in 0..=sizes.len() {
+                    let line = names.get(i).map(Vec::as_slice).unwrap_or_default();
+                    parts.push(format!("[{}]", line.join(" ")));
+                }
+            } else {
+                let mut section = template.before.clone();
+                if let Some(repeated) = &template.repeated {
+                    for _ in 0..repeats {
+                        section.append(&repeated.section);
+                    }
+                }
+                section.append(&template.after);
+                for i in 0..=sizes.len() {
+                    if let Some(line) = i.checked_sub(before).and_then(|n| section.names.get(n))
+                        && !line.is_empty()
+                    {
+                        parts.push(format!("[{}]", line.join(" ")));
+                    }
+                    if let Some(size) = sizes.get(i) {
+                        parts.push(used_pixels(size / style.scale));
+                    }
+                }
+            }
+            return Some(if parts.is_empty() { "none".into() } else { parts.join(" ") });
+        }
         if property == "transform" {
             let transform = style.transform.as_ref()?;
             let has_percentages = transform.list_matrix([0.0; 2]) != transform.list_matrix([100.0; 2]);

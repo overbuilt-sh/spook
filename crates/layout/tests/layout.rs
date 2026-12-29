@@ -798,6 +798,32 @@ fn grid(css: &str, items: usize) -> Vec<[f32; 4]> {
 }
 
 #[test]
+fn subgrid_clamps_missing_lines_to_the_nearest_edge() {
+    let html = "<div><section><i id=t></i></section></div>";
+    for (line, expected) in [("missing", 30.0), ("8 / 10", 30.0), ("-6", 0.0)] {
+        let css = format!(
+            "div{{display:grid;grid-template-columns:30px 60px}}\
+             section{{display:grid;grid-template-columns:subgrid;grid-column:1/-1}}\
+             i{{grid-column:{line};height:10px}}"
+        );
+        assert_eq!(boxes(&css, html, "t")[0][0], expected);
+    }
+}
+
+#[test]
+fn packed_subgrid_transfers_the_selected_row_height_to_a_square() {
+    let html = "<div><i></i><section><p id=t></p></section></div>";
+    for placement in ["auto", "2"] {
+        let css = format!(
+            "div{{display:grid-lanes;grid-template-rows:30px 80px;fit-tolerance:0;width:max-content}}\
+             i{{grid-row:1;width:20px}}section{{display:grid;grid-template-rows:subgrid;grid-row:{placement}}}\
+             p{{aspect-ratio:1;min-width:0;min-height:0}}"
+        );
+        assert_eq!(boxes(&css, html, "t")[0], [0.0, 30.0, 80.0, 80.0]);
+    }
+}
+
+#[test]
 fn automatic_lanes_skip_collapsed_tracks_after_explicit_placement() {
     let css = "display:grid-lanes;grid-template-columns:repeat(auto-fit,40px);fit-tolerance:0}\
                i{height:20px} #t0{grid-column:4}";

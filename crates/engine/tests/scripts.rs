@@ -1458,6 +1458,18 @@ fn mouse_events_are_events_of_the_user_interface() {
 }
 
 #[test]
+fn computed_grid_tracks_follow_layout_and_preserve_local_line_names() {
+    const GRID: &str = "<div id=g style='display:grid;width:120px;grid-template-columns:repeat(auto-fit,[x] 40px)'>\
+        <div id=s style='display:grid;grid-column:1/3;grid-template-columns:subgrid [a]'></div></div>";
+    let mut page = load(serve(&[("/", HTML, GRID)]));
+    let tracks = "getComputedStyle(g).gridTemplateColumns";
+    assert_eq!(page.evaluate(tracks).unwrap(), "[x] 40px [x] 40px [x] 0px");
+    assert_eq!(page.evaluate("getComputedStyle(s).gridTemplateColumns").unwrap(), "subgrid [a] [] []");
+    page.evaluate("g.style.width='80px'").unwrap();
+    assert_eq!(page.evaluate(tracks).unwrap(), "[x] 40px [x] 40px");
+}
+
+#[test]
 fn computed_styles_have_counters_and_content() {
     let mut page = Page::new(100.0, 100.0);
     page.load_html(

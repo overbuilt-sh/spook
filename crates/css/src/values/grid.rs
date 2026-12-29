@@ -215,6 +215,8 @@ impl LaneDirection {
 pub struct GridStyle {
     /// Difference at each internal edge when laying out inherited tracks.
     pub subgrid_inset: [f32; 2],
+    /// Axes bound to a finite range of the parent during layout.
+    pub inherited_tracks: [bool; 2],
     pub lane_direction: LaneDirection,
     pub fit_tolerance: FitTolerance,
     pub columns: Template<LengthPercentage>,

@@ -141,8 +141,18 @@ pub(super) fn inherit(
         let grid = Rc::make_mut(&mut style.grid);
         let template = if axis == 0 { &mut grid.rows } else { &mut grid.columns };
         let Some(mut names) = template.subgrid.take() else { continue };
+        grid.inherited_tracks[axis] = true;
         let tracks = &lanes.tracks[item.place[axis].clone()];
         let count = tracks.len();
+        if axis == 0 {
+            grid.areas.rows = grid.areas.rows.min(count);
+        } else {
+            grid.areas.columns = grid.areas.columns.min(count);
+        }
+        for area in &mut grid.areas.named {
+            let lines = if axis == 0 { &mut area.rows } else { &mut area.columns };
+            *lines = lines.map(|line| line.min(count));
+        }
         let [before, after] = sides[axis].map(|(margin, edge)| edge + margin.resolve(width).unwrap_or(0.0));
         let (before, after) = if axis == 1 && item.rtl { (after, before) } else { (before, after) };
         let reverse = axis == 1 && item.rtl != style.rtl;
