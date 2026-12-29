@@ -11,7 +11,7 @@
 
 use crate::block::{Contents, Intrinsic, Layout};
 use crate::boxes::{BoxContent, BoxNode};
-use crate::breaks::{Breaking, Cuts, LineSpan, Planner, SLACK, apply, hoist, is_solid};
+use crate::breaks::{Breaking, Cuts, LineSpan, Planner, SLACK, apply, goes_on, hoist, is_solid};
 use crate::cut::Cutter;
 use crate::floats::Flow;
 use crate::position::Surroundings;
@@ -167,10 +167,48 @@ impl Strips {
 pub struct Filled {
     children: Vec<Fragment>,
     rows: Vec<LineSpan>,
+    first_baseline: Option<f32>,
+    last_baseline: Option<f32>,
     pub height: f32,
 }
 
+/// A whole block already knows its baselines. For a piece of a block, use
+/// the lines or in-flow children that actually made it into this column.
+fn piece_baseline(piece: &Fragment, last: bool) -> Option<f32> {
+    let breaking = piece.breaking.as_ref()?;
+    if piece.style.containment(false).layout {
+        return None;
+    }
+    let original = breaking.baselines[usize::from(last)];
+    let at = if !breaking.stacks || breaking.has_rows || (piece.cut.is_none() && original.is_some()) {
+        original
+    } else if !breaking.lines.is_empty() {
+        let mut lines = breaking.lines.iter().filter_map(|line| Some(line.top + line.ascent?));
+        let at = if last { lines.next_back() } else { lines.next() };
+        at.map(|b| b + breaking.edges[0])
+    } else {
+        let mut blocks = piece
+            .children
+            .iter()
+            .filter(|child| goes_on(child))
+            .filter_map(|child| piece_baseline(child, last));
+        if last { blocks.next_back() } else { blocks.next() }
+    };
+    at.map(|b| piece.rect.y + b)
+}
+
 impl Filled {
+    /// The highest first and lowest last baseline across columns and spanners.
+    /// <https://drafts.csswg.org/css-align/#baseline-export>
+    fn include_baselines(&mut self, piece: &Fragment, top: f32) {
+        if let Some(at) = piece_baseline(piece, false) {
+            self.first_baseline = Some(self.first_baseline.unwrap_or(f32::INFINITY).min(top + at));
+        }
+        if let Some(at) = piece_baseline(piece, true) {
+            self.last_baseline = Some(self.last_baseline.unwrap_or(f32::NEG_INFINITY).max(top + at));
+        }
+    }
+
     /// Adds the columns to the other children of their box.
     pub fn put(self, [x, y]: [f32; 2], children: &mut Vec<Fragment>, rows: &mut Vec<LineSpan>) {
         let first = children.len();
@@ -178,6 +216,7 @@ impl Filled {
             children: row.children.start + first..row.children.end + first,
             top: row.top + y,
             bottom: row.bottom + y,
+            ascent: None,
         }));
         children.extend(self.children.into_iter().map(|mut child| {
             child.shift([x, y]);
@@ -379,14 +418,18 @@ impl Layout<'_> {
         }
         self.cutting.set(was_cutting);
         self.fills.set(if was_cutting { MAX_MEASURES } else { MAX_FILLS });
-        let can_fill = self.can_fill(0);
+        let filled = self.can_fill(0).then(|| self.fill_strips(&strips, None));
+        if let Some(filled) = &filled {
+            contents.first_baseline = filled.first_baseline;
+            contents.last_baseline = filled.last_baseline;
+        }
         if was_cutting {
-            let height = if can_fill { self.fill_strips(&strips, None).height } else { strips.height() };
+            let height = filled.map_or_else(|| strips.height(), |filled| filled.height);
             contents.height = height.min(MAX_HEIGHT);
             strips.natural = contents.height;
             contents.columns = Some(Box::new(strips));
         } else {
-            let filled = if can_fill { self.fill_strips(&strips, None) } else { strips.in_one_piece() };
+            let filled = filled.unwrap_or_else(|| strips.in_one_piece());
             contents.height = filled.height.min(MAX_HEIGHT);
             filled.put([0.0; 2], &mut contents.fragments, &mut Vec::new());
             contents.fragments.iter_mut().for_each(|child| self.finish(child));
@@ -473,6 +516,7 @@ impl Layout<'_> {
                     }
                     fragment.rect.y = y;
                     filled.height = y + height + below;
+                    filled.include_baselines(&fragment, 0.0);
                     filled.children.push(fragment);
                 }
             }
@@ -660,13 +704,14 @@ impl Layout<'_> {
             }
             for (column, piece) in own_pieces {
                 let x = columns.start(column, *width, style.rtl);
+                filled.include_baselines(&piece, top);
                 filled.children.extend(piece.children.into_vec().into_iter().map(|mut child| {
                     child.shift([x, top + piece.rect.y]);
                     child
                 }));
             }
             let bottom = top + row_height;
-            filled.rows.push(LineSpan { children: first..filled.children.len(), top, bottom });
+            filled.rows.push(LineSpan { children: first..filled.children.len(), top, bottom, ascent: None });
             filled.height = bottom;
         }
     }

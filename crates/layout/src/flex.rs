@@ -5,15 +5,15 @@
 //!
 //! Known gap: `start` and `end` mean `flex-start` and `flex-end`.
 
-use crate::align::own_ends;
+use crate::align::{clamp_baseline, own_ends};
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Measured, Sizing, Space, content_size, inset};
 use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use crate::breaks::{Groups, Row};
 use crate::position::{placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched};
 use crate::{Fragment, Rect};
-use spook_css::align::Direction;
-use spook_css::{Align, ComputedStyle, Distribute, Edges, FlexWrap, LengthPercentage, Size};
+use spook_css::align::{Direction, Place};
+use spook_css::{Align, ComputedStyle, Distribute, Edges, FlexWrap, LengthPercentage, Size, WritingMode};
 use std::rc::Rc;
 
 /// Sizes and spaces along one axis of an item.
@@ -66,15 +66,87 @@ struct Item<'a> {
     tight: Align,
     /// Whether the item takes the height or width of its line.
     stretch: bool,
-    baseline: Option<f32>,
+    baseline: Option<Baseline>,
+}
+
+/// An item shares a baseline with others facing the same edge. In opposite
+/// writing modes, a first baseline can thus meet a last baseline.
+#[derive(Clone, Copy)]
+struct Baseline {
+    last: bool,
+    /// Whether the item's lines start at the bottom (right in a column).
+    reversed: bool,
+    /// From the top (left in a column) of the border box.
+    offset: f32,
+}
+
+impl Baseline {
+    fn new(container: &Container, item: &ComputedStyle, last: bool) -> Self {
+        // If the item's lines don't run along the main axis, assume a
+        // compatible writing mode for the baseline we synthesize.
+        // <https://drafts.csswg.org/css-align/#synthesize-baseline>
+        let around = container.style.writing;
+        let parallel = item.writing.is_vertical() == around.is_vertical();
+        let writing = match (container.row, parallel) {
+            (true, true) | (false, false) => item.writing,
+            (true, false) => around,
+            (false, true) if item.writing.is_vertical() => WritingMode::HorizontalTb,
+            (false, true) if item.rtl => WritingMode::VerticalRl,
+            (false, true) => WritingMode::VerticalLr,
+        };
+        let reversed = writing.side(0) == around.side(if container.row { 2 } else { 1 });
+        Self { last, reversed, offset: 0.0 }
+    }
+
+    fn group(self) -> usize {
+        usize::from(self.last != self.reversed)
+    }
+
+    fn select(self, measured: Measured) -> Option<f32> {
+        if self.last { measured.last_baseline } else { measured.baseline }
+    }
+}
+
+/// The largest distances from a shared baseline to the two margin edges.
+#[derive(Clone, Copy)]
+struct BaselineGroup {
+    before: f32,
+    after: f32,
 }
 
 #[derive(Default)]
 struct Line<'a> {
     items: Vec<Item<'a>>,
     cross: f32,
-    /// The furthest any baseline-aligned item reaches above its baseline.
-    ascent: f32,
+    groups: [Option<BaselineGroup>; 2],
+}
+
+impl Line<'_> {
+    /// <https://drafts.csswg.org/css-flexbox/#cross-sizing>
+    fn measure(&mut self, layout: &Layout, container: &Container) {
+        for item in &mut self.items {
+            layout.measure_cross(item, container);
+            let outer = item.cross.outer();
+            if let Some(baseline) = item.baseline {
+                let before = item.cross.margin[0] + baseline.offset;
+                let after = outer - before;
+                let group = self.groups[baseline.group()].get_or_insert(BaselineGroup { before, after });
+                group.before = group.before.max(before);
+                group.after = group.after.max(after);
+                self.cross = self.cross.max(group.before + group.after);
+            } else {
+                self.cross = self.cross.max(outer);
+            }
+        }
+    }
+
+    /// Positions in the line, after it has taken its share of any extra room.
+    fn baselines(&self, wrap_reverse: bool) -> [Option<f32>; 2] {
+        [false, true].map(|end| {
+            let group = self.groups[usize::from(end)]?;
+            Some(if end != wrap_reverse { self.cross - group.after } else { group.before })
+        })
+    }
 }
 
 /// The container, as its items need to know it.
@@ -85,6 +157,17 @@ struct Container<'a> {
     height: Option<f32>,
     row: bool,
     wraps: bool,
+}
+
+/// <https://drafts.csswg.org/css-align/#synthesize-baseline>
+fn synthesized(style: &ComputedStyle, row: bool, size: f32) -> f32 {
+    if style.writing.stacks_letters() && style.font().vertical.is_some() {
+        size / 2.0
+    } else if row && !style.writing.is_flipped() {
+        size
+    } else {
+        0.0
+    }
 }
 
 /// Space before the first of `count` things, and extra space between them.
@@ -216,15 +299,7 @@ impl Layout<'_> {
         for line in &mut lines {
             let available = inner_main - gaps(line);
             resolve_lengths(&mut line.items, available);
-            for item in &mut line.items {
-                self.measure_cross(item, &container);
-            }
-            let aligned = |item: &&Item| row && item.align == Align::Baseline;
-            let ascent = |item: &Item| item.cross.margin[0] + item.baseline.unwrap_or(item.cross.size);
-            line.ascent = line.items.iter().filter(aligned).map(ascent).fold(0.0, f32::max);
-            let below = line.items.iter().filter(aligned).map(|i| i.cross.outer() - ascent(i));
-            let below = below.fold(0.0, f32::max);
-            line.cross = line.items.iter().map(|i| i.cross.outer()).fold(line.ascent + below, f32::max);
+            line.measure(self, &container);
         }
 
         // Lines share the container's cross size.
@@ -247,19 +322,19 @@ impl Layout<'_> {
         let mut contents = Contents::default();
         let mut fragments = Vec::with_capacity(nodes.len());
         let mut groups = Vec::new();
-        for line in &mut lines {
-            let mut own = Row { top: line_start, ..Row::default() };
+        let wrap_reverse = flex.wrap == FlexWrap::WrapReverse;
+        let reverse_cross = directions(style)[1];
+        let last_line = lines.len() - 1;
+        let sources = if wrap_reverse { [last_line, 0] } else { [0, last_line] };
+        for (index, line) in lines.iter_mut().enumerate() {
+            let start = if reverse_cross { inner_cross - line_start - line.cross } else { line_start };
+            let mut own = Row { top: start, ..Row::default() };
             place_main(line, inner_main, main_gap, style);
+            let baselines = line.baselines(wrap_reverse);
+            let mut natural = [None; 2];
+            let mut edges = [None; 2];
             for item in &mut line.items {
-                align_cross(item, line.cross, line.ascent);
-                let mut start = line_start;
-                if directions(style)[1] {
-                    // Mirror the margin box within the line, and the line within the container.
-                    let before = item.cross.position - item.cross.margin[0];
-                    item.cross.position = line.cross - before - item.cross.outer() + item.cross.margin[0];
-                    start = inner_cross - line_start - line.cross;
-                    own.top = start;
-                }
+                align_cross(item, line.cross, baselines, reverse_cross);
                 item.cross.position += start;
 
                 let laid = self.flex_final(item, &container);
@@ -271,17 +346,50 @@ impl Layout<'_> {
                 };
                 fragment.rect = Rect { x, y, ..fragment.rect };
                 fragment.relate(relative_offset(&item.node.style, width, height, style.rtl));
-                if contents.first_baseline.is_none() {
-                    contents.first_baseline = laid.first_baseline.map(|b| b + y);
+                // The first and last items in visual order can differ from
+                // the first and last ones with a natural baseline.
+                for (side, at) in [laid.first_baseline, laid.last_baseline].into_iter().enumerate() {
+                    if sources[side] != index {
+                        continue;
+                    }
+                    let replace = (side == 1) != flex.reverse;
+                    let size = fragment.rect.height;
+                    let at = at.map(|b| clamp_baseline(b, size, item.node.style.overflow_y.scrolls()));
+                    if let Some(b) = at
+                        && (replace || natural[side].is_none())
+                    {
+                        natural[side] = Some(b + y);
+                    }
+                    if replace || edges[side].is_none() {
+                        edges[side] = Some(y + at.unwrap_or_else(|| synthesized(style, true, size)));
+                    }
                 }
                 own.children.push(item.index);
                 fragments.push((item.index, fragment));
+            }
+            // <https://drafts.csswg.org/css-flexbox/#flex-baselines>
+            // A row prefers a shared baseline. A column uses its edge item.
+            let export = |side: usize| {
+                if row {
+                    baselines[side]
+                        .or(baselines[1 - side])
+                        .map(|b| start + b)
+                        .or(natural[side])
+                        .or(edges[side])
+                } else {
+                    edges[side]
+                }
+            };
+            if index == sources[0] {
+                contents.first_baseline = export(0);
+            }
+            if index == sources[1] {
+                contents.last_baseline = export(1);
             }
             own.bottom = own.top + line.cross;
             groups.push(own);
             line_start += line.cross + cross_gap + between;
         }
-        contents.last_baseline = contents.first_baseline;
         contents.height = if row { inner_cross } else { inner_main };
         let area = Rect { x: 0.0, y: 0.0, width, height: contents.height };
         for (index, node) in nodes.iter().enumerate().filter(|(_, node)| node.style.position.leaves_flow()) {
@@ -471,26 +579,45 @@ impl Layout<'_> {
         }
         main.size = main.clamp(base);
         let tight = alignment.item(across_lines, -1.0);
-        Item { index, node, main, cross, base, inset, align, tight, stretch, baseline: None }
+        let last = alignment.place == Place::LastBaseline;
+        let baseline = (alignment.is_baseline() && cross.auto == [false; 2])
+            .then(|| Baseline::new(container, style, last));
+        Item { index, node, main, cross, base, inset, align, tight, stretch, baseline }
     }
 
     /// Finds the cross size an item would like, given its main size.
     fn measure_cross(&self, item: &mut Item, container: &Container) {
-        if container.row {
+        let style = &item.node.style;
+        let at = if container.row {
             let measured = self.measure(item.node, row_space(item, container));
             item.cross.size = measured.height;
-            item.baseline = measured.baseline;
-            return;
-        }
-        let style = &item.node.style;
-        let edges = inset(style, container.width);
-        let proportion = Proportion::new(style, item.node.replaced.as_ref(), &edges);
-        if let Some(proportion) = proportion.filter(|_| style.width == Size::Auto)
-            && (container.wraps || !item.stretch)
-        {
-            // The width follows the height that the item ended up with.
-            let width = proportion.across(item.main.size - edges.top - edges.bottom);
-            item.cross.size = item.cross.clamp(width + edges.left + edges.right);
+            item.baseline.and_then(|b| b.select(measured))
+        } else {
+            let edges = inset(style, container.width);
+            let proportion = Proportion::new(style, item.node.replaced.as_ref(), &edges);
+            if let Some(proportion) = proportion.filter(|_| style.width == Size::Auto)
+                && (container.wraps || !item.stretch)
+            {
+                // The width follows the height that the item ended up with.
+                let width = proportion.across(item.main.size - edges.top - edges.bottom);
+                item.cross.size = item.cross.clamp(width + edges.left + edges.right);
+            }
+            let Some(baseline) = item.baseline else { return };
+            // A column can use the lines of an orthogonal item. Measure them
+            // in their own writing mode, then count from the left border.
+            item.node.across().filter(|_| !style.containment(false).layout).and_then(|inner| {
+                let length = (item.main.size - edges.top - edges.bottom).max(0.0);
+                let extent = (item.cross.size - edges.left - edges.right).max(0.0);
+                let measured = self.measure(inner, crate::turn::inner_space(length, Some(extent)));
+                let at = baseline.select(measured)?;
+                Some(if baseline.reversed { item.cross.size - edges.right - at } else { edges.left + at })
+            })
+        };
+        if let Some(baseline) = &mut item.baseline {
+            let overflow = if container.row { style.overflow_y } else { style.overflow_x };
+            let size = item.cross.size;
+            let at = at.unwrap_or_else(|| synthesized(container.style, container.row, size));
+            baseline.offset = clamp_baseline(at, size, overflow.scrolls());
         }
     }
 
@@ -650,7 +777,13 @@ fn place_main(line: &mut Line, inner: f32, gap: f32, style: &ComputedStyle) {
     }
 }
 
-fn align_cross(item: &mut Item, line: f32, ascent: f32) {
+fn align_cross(item: &mut Item, line: f32, baselines: [Option<f32>; 2], reverse: bool) {
+    if let Some(baseline) = item.baseline
+        && let Some(at) = baselines[baseline.group()]
+    {
+        item.cross.position = at - baseline.offset;
+        return;
+    }
     if item.stretch {
         item.cross.size = item.cross.clamp(line - item.cross.margins());
     }
@@ -659,14 +792,11 @@ fn align_cross(item: &mut Item, line: f32, ascent: f32) {
         0.0
     } else {
         match if spare < 0.0 { item.tight } else { item.align } {
-            Align::Normal | Align::Stretch | Align::Start => 0.0,
+            Align::Normal | Align::Stretch | Align::Start | Align::Baseline => 0.0,
             Align::Center => spare / 2.0,
             Align::End => spare,
-            Align::Baseline => match ascent {
-                0.0 => 0.0,
-                _ => ascent - item.cross.margin[0] - item.baseline.unwrap_or(item.cross.size),
-            },
         }
     };
+    let offset = if reverse { line - item.cross.outer() - offset } else { offset };
     item.cross.position = offset + item.cross.margin[0];
 }
