@@ -817,10 +817,21 @@ impl Layout<'_> {
             (least, most) = (least.max(transferred.min), most.min(transferred.max));
         }
         // Tables only stretch as items, and text controls also between insets.
-        let is_wide = !style.display.is_table() && (node.columns.is_none() || style.position.leaves_flow());
+        let control = || {
+            node.columns.is_some()
+                || style.appearance
+                    && node.node.and_then(|id| self.document.element(id)).is_some_and(|e| e.is_html("select"))
+        };
+        let is_wide = || !style.display.is_table() && (style.position.leaves_flow() || !control());
         let width = own.or(by_height).unwrap_or_else(|| match sizing {
             Sizing::Fill => available,
-            Sizing::Stretch if is_wide || style.is_item => available,
+            Sizing::Stretch if style.is_item || is_wide() => available,
+            _ if style.min_width.has_percentage()
+                && style.grid.columns.repeated.is_some()
+                && let BoxContent::Grid(items) = &node.content =>
+            {
+                self.grid_fit_width(items, style, available, least, most)
+            }
             _ => self.fit_content(node, available),
         });
         let width = match &style.width {

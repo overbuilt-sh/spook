@@ -845,6 +845,20 @@ fn grid_tracks() {
 }
 
 #[test]
+fn inline_grid_repeats_cover_a_percentage_minimum() {
+    let html = "<div style='width:100px'><p id=t></p></div>";
+    let css = "p{display:inline-grid;min-width:60%;grid-template-columns:repeat(auto-fill,50px)}";
+    assert_eq!(boxes(css, html, "t")[0][2], 100.0);
+}
+
+#[test]
+fn block_select_uses_its_contained_width() {
+    let html = "<select multiple id=t></select>";
+    let css = "select{display:grid;contain:size;contain-intrinsic-size:55px 66px;padding:0;border:0}";
+    assert_eq!(boxes(css, html, "t")[0][2..], [55.0, 66.0]);
+}
+
+#[test]
 fn grid_placement() {
     let base = "grid-template-columns:repeat(4,50px);grid-auto-rows:20px}";
     let place = |css: &str| {

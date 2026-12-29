@@ -442,9 +442,35 @@ impl Layout<'_> {
 
     /// The natural width of a grid.
     pub fn grid_width(&self, nodes: &[Rc<BoxNode>], style: &ComputedStyle, intrinsic: Intrinsic) -> f32 {
-        let gap = style.flex.column_gap.resolve(0.0);
         let fixed = |size: &Size| content_size(size, None, 0.0, style);
         let (most, least) = (fixed(&style.max_width), fixed(&style.min_width));
+        self.grid_intrinsic(nodes, style, intrinsic, most, least)
+    }
+
+    /// Percentage constraints become definite once the containing block is sized.
+    pub(super) fn grid_fit_width(
+        &self,
+        nodes: &[Rc<BoxNode>],
+        style: &ComputedStyle,
+        available: f32,
+        least: f32,
+        most: f32,
+    ) -> f32 {
+        let most = most.is_finite().then_some(most);
+        let measure = |kind| self.grid_intrinsic(nodes, style, kind, most, Some(least));
+        let widest = measure(Intrinsic::Max);
+        if widest <= available { widest } else { measure(Intrinsic::Min).max(available) }
+    }
+
+    fn grid_intrinsic(
+        &self,
+        nodes: &[Rc<BoxNode>],
+        style: &ComputedStyle,
+        intrinsic: Intrinsic,
+        most: Option<f32>,
+        least: Option<f32>,
+    ) -> f32 {
+        let gap = style.flex.column_gap.resolve(0.0);
         let repeats = repetitions(&style.grid.columns, most.or(least), gap, most.is_none());
         let grid = Grid::new(nodes, style, [1, repeats]);
         let hidden = grid.collapsed(1);
