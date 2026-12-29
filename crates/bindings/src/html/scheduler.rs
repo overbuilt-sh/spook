@@ -59,7 +59,7 @@ pub fn idle(cx: &mut Cx, run: impl FnOnce(&mut Cx)) {
 fn window(cx: &mut Cx) -> JsResult<Rc<Window>> {
     match cx.state::<Scheduler>()?.0.upgrade() {
         Some(window) if !window.is_closed.get() => Ok(window),
-        _ => cx.throw("InvalidStateError", "The scheduler's window is no longer active"),
+        _ => cx.throw("NotSupportedError", "The scheduler's window is no longer active"),
     }
 }
 
@@ -96,11 +96,15 @@ type Key = (Duration, u64);
 /// An absent callback is a continuation. `false` sorts first.
 type Order = (Priority, bool, Key);
 
+// As with timers, do not add arbitrarily large script-provided delays to
+// platform clocks. Recheck the absolute deadline when this wakeup arrives.
+const MAX_WAIT: Duration = Duration::from_secs(1_000_000);
+
 struct Task {
     context: Context,
     callback: Option<Value>,
     promise: Value,
-    abort_id: Option<u64>,
+    registration: Option<abort::Registration>,
 }
 
 #[derive(Default)]
@@ -120,22 +124,23 @@ fn enqueue(cx: &mut Cx, context: Context, callback: Option<Value>, delay: u64) -
     let key = (cx.world.started.elapsed() + wait, tasks.last.get());
     tasks.last.set(key.1 + 1);
     let posted = callback.is_some();
-    let abort_id = context.signal.and_then(|signal| {
-        abort::on_abort(cx, signal, Vec::new(), move |cx, _| {
-            if let Some(task) = cx.world.scheduler.cancel(key, posted)
-                && let Some(reason) = task.context.signal.and_then(|s| abort::reason(cx, s))
-            {
-                streams::reject(cx, task.promise, reason);
+    let registration = context.signal.and_then(|signal| {
+        // Until the callback returns, the queue or the running task roots
+        // both values. Aborting inside the callback rejects immediately too.
+        abort::while_queued(cx, signal, move |cx| {
+            cx.world.scheduler.cancel(key, posted);
+            if let Some(reason) = abort::reason(cx, signal) {
+                streams::reject(cx, promise, reason);
             }
         })
     });
-    let task = Task { context, callback, promise, abort_id };
+    let task = Task { context, callback, promise, registration };
     if delay == 0 {
         tasks.ready.borrow_mut().insert((context.priority(cx), posted, key), task);
     } else {
         tasks.delayed.borrow_mut().insert(key, task);
     }
-    cx.world.embedder.wake_after(wait.min(Duration::from_secs(1_000_000)));
+    cx.world.embedder.wake_after(wait.min(MAX_WAIT));
     Ok(promise)
 }
 
@@ -171,6 +176,8 @@ impl Tasks {
     }
 
     pub fn trace(&self, tracer: &mut Tracer) {
+        tracer.add_bytes(self.ready.borrow().len() * size_of::<(Order, Task)>());
+        tracer.add_bytes(self.delayed.borrow().len() * size_of::<(Key, Task)>());
         for task in self.ready.borrow().values().chain(self.delayed.borrow().values()) {
             tracer.value(task.promise);
             task.callback.iter().for_each(|callback| tracer.value(*callback));
@@ -183,7 +190,7 @@ impl Tasks {
             return Some(Duration::ZERO);
         }
         let (&(at, _), _) = self.delayed.borrow().first_key_value()?;
-        Some(at.saturating_sub(world.started.elapsed()))
+        Some(at.saturating_sub(world.started.elapsed()).min(MAX_WAIT))
     }
 
     fn take(&self, cx: &Cx, other: Option<f64>) -> Option<Task> {
@@ -216,20 +223,27 @@ impl Tasks {
             world.timers.borrow().next().map(|(due, _)| due as f64).filter(|&at| at <= world.precise_now());
         let other = next.into_iter().chain(timer).min_by(f64::total_cmp);
         let Some(task) = self.take(&Cx::new(vm, world), other) else { return false };
-        let Task { callback, context, promise, abort_id } = task;
+        let Task { callback, context, promise, registration } = task;
         let Some(window) = world.window_in(context.realm) else { return true };
         let values = [promise, callback.unwrap_or_default(), context.signal.unwrap_or_default()];
         world.run_for(vm, Some(&Rc::downgrade(&window)), &values, |cx| {
-            if let Some((signal, id)) = context.signal.zip(abort_id) {
-                abort::forget(cx, signal, id);
-            }
             if let Some(callback) = callback {
-                context.run(cx, |cx| match cx.vm.call(callback, Value::Undefined, &[]) {
-                    Ok(value) => streams::resolve(cx, promise, value),
-                    Err(Error::Exception(reason)) => streams::reject(cx, promise, reason),
-                    Err(Error::Terminated) => {}
+                context.run(cx, |cx| {
+                    let result = cx.vm.call(callback, Value::Undefined, &[]);
+                    // The task stops being abortable when the callback returns,
+                    // even if its result is a promise that is still pending.
+                    drop(registration);
+                    if !streams::is_pending(cx, promise) {
+                        return;
+                    }
+                    match result {
+                        Ok(value) => streams::resolve(cx, promise, value),
+                        Err(Error::Exception(reason)) => streams::reject(cx, promise, reason),
+                        Err(Error::Terminated) => {}
+                    }
                 });
             } else {
+                drop(registration);
                 streams::resolve(cx, promise, Value::Undefined);
             }
         });
