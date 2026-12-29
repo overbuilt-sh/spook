@@ -241,6 +241,9 @@ impl Layout<'_> {
         let mut packing = Packing::new(style, lanes.tracks.len(), if across { width } else { basis });
         packing.skip_collapsed(&grid, usize::from(!across));
         let mut fragments = Vec::with_capacity(nodes.len());
+        let decorations = crate::gaps::Decorations::new(style);
+        let collapsed = decorations.as_ref().map(|_| grid.collapsed(usize::from(!across)));
+        let mut placed = Vec::new();
         let mut first = None;
         let mut last = None;
         for mut item in grid.items {
@@ -288,6 +291,13 @@ impl Layout<'_> {
                 rect.y = if reverse { -at - rect.height - laid.margin.bottom } else { at + laid.margin.top };
                 rect.height + laid.margin.top + laid.margin.bottom
             };
+            if decorations.is_some() {
+                placed.push(super::rules::Placed {
+                    tracks: item.place[usize::from(!across)].clone(),
+                    at,
+                    size,
+                });
+            }
             packing.advance(taken, at, size, gap);
             first.get_or_insert(rect.y + laid.first_baseline.unwrap_or(rect.height));
             last = Some(rect.y + laid.last_baseline.unwrap_or(rect.height));
@@ -320,13 +330,29 @@ impl Layout<'_> {
             fragments.push((index, placeholder(node, area, [f32::from(style.rtl), 0.0])));
         }
         fragments.sort_by_key(|(index, _)| *index);
-        Contents {
+        let mut contents = Contents {
             height,
             fragments: fragments.into_iter().map(|(_, fragment)| fragment).collect(),
             first_baseline: first.map(|v| v + dy),
             last_baseline: last.map(|v| v + dy),
             tracks: Some(if across { [bottom, lanes.size] } else { [lanes.size, bottom] }),
             ..Contents::default()
+        };
+        if let (Some(mut decorations), Some(collapsed)) = (decorations, collapsed) {
+            let stack = super::rules::Stack {
+                across,
+                rtl: style.rtl,
+                reverse: reverse ^ (across && style.rtl),
+                reverse_tracks: style.grid.lane_direction.reverse_tracks,
+                gap,
+                offset,
+                size: if across { width } else { height },
+                width,
+                extent: bottom,
+            };
+            super::rules::packed(&mut decorations, lanes, &placed, stack, &collapsed);
+            decorations.paint(&mut contents);
         }
+        contents
     }
 }

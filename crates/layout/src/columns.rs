@@ -14,12 +14,10 @@ use crate::boxes::{BoxContent, BoxNode};
 use crate::breaks::{Breaking, Cuts, LineSpan, Planner, SLACK, apply, hoist, is_solid};
 use crate::cut::Cutter;
 use crate::floats::Flow;
-use crate::fragment::FragmentContent;
 use crate::position::Surroundings;
-use crate::table::{Border, Segment};
 use crate::{Fragment, Rect};
 use spook_css::columns::{ColumnFill, ColumnStyle};
-use spook_css::{BorderStyle, Clear, ComputedStyle, Display, Overflow};
+use spook_css::{Clear, ComputedStyle, Display, Overflow};
 use std::rc::Rc;
 
 /// More columns than this are not told apart.
@@ -618,7 +616,48 @@ impl Layout<'_> {
                 .map(|(column, _)| *column)
                 .max()
                 .unwrap_or(0);
-            filled.children.extend(rules(strips, own, most, top, row_height));
+            if let Some(mut decorations) = crate::gaps::Decorations::new(style) {
+                let rows = place.rows.map_or(0., |[_, gap]| gap);
+                let edges = [row.checked_sub(1), (row < last_row).then_some(row)].map(|index| {
+                    index
+                        .map(|i| crate::gaps::Crossing::new(rows, &own.row_rule, i, last_row))
+                        .unwrap_or_default()
+                });
+                let available = columns.count.saturating_sub(1).max(most);
+                let count = match own.rule.visibility {
+                    "all" => available,
+                    "around" => (most + 1).min(available),
+                    _ => most,
+                };
+                let mut cuts = Vec::new();
+                for column in 1..=count {
+                    let x = columns.start(column, *width, style.rtl);
+                    let half = columns.gap / 2.;
+                    let center = if style.rtl { x + columns.width + half } else { x - half };
+                    if own.row_rule.breaks == "intersection" {
+                        cuts.push([center - half, center + half]);
+                    }
+                    decorations.between(
+                        false,
+                        (column - 1, count),
+                        center,
+                        [top, top + row_height],
+                        &mut [],
+                        edges,
+                    );
+                }
+                if row > 0 {
+                    decorations.line(
+                        true,
+                        row - 1,
+                        last_row,
+                        (filled.height + top) / 2.,
+                        [0., *width],
+                        &mut cuts,
+                    );
+                }
+                filled.children.extend(decorations.fragment());
+            }
             for (column, piece) in own_pieces {
                 let x = columns.start(column, *width, style.rtl);
                 filled.children.extend(piece.children.into_vec().into_iter().map(|mut child| {
@@ -648,25 +687,6 @@ impl Layout<'_> {
             (Intrinsic::Max, width) => content.max(width.unwrap_or(0.0)) * count + gaps,
         }
     }
-}
-
-/// The lines between the columns of a row.
-fn rules(strips: &Strips, own: &ColumnStyle, most: usize, y: f32, height: f32) -> Option<Fragment> {
-    let Strips { style, columns, width, .. } = strips;
-    let rule = &own.rule;
-    if rule.width <= 0.0 || matches!(rule.style, BorderStyle::None | BorderStyle::Hidden) || most == 0 {
-        return None;
-    }
-    let border = Border { width: rule.width, style: rule.style, color: rule.color.unwrap_or(style.color) };
-    let segments = (1..=most).map(|column| {
-        let x = columns.start(column, *width, style.rtl);
-        let half = columns.gap / 2.0;
-        let middle = if style.rtl { x + columns.width + half } else { x - half };
-        let rect = Rect { x: middle - rule.width / 2.0, y, width: rule.width, height };
-        Segment { rect, horizontal: false, border }
-    });
-    let content = FragmentContent::Lines(segments.collect());
-    Some(Fragment { content, ..Fragment::plain(anonymous(style).into(), Rect::default()) })
 }
 
 pub fn anonymous(style: &ComputedStyle) -> ComputedStyle {

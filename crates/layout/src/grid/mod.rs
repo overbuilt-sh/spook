@@ -4,6 +4,7 @@
 
 mod packing;
 mod place;
+mod rules;
 mod subgrid;
 mod tracks;
 
@@ -676,6 +677,10 @@ impl Layout<'_> {
         fragments.sort_by_key(|(index, _)| *index);
         contents.fragments = fragments.into_iter().map(|(_, fragment)| fragment).collect();
         contents.groups = Groups::Rows(groups.into_values().collect());
+        if let Some(mut decorations) = crate::gaps::Decorations::new(style) {
+            rules::grid(&mut decorations, &grid, [&rows, &columns], width, style.rtl);
+            decorations.paint(&mut contents);
+        }
         contents
     }
 

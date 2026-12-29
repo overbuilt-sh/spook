@@ -1,10 +1,12 @@
 //! Columns, and where content may be cut in pieces:
 //! <https://drafts.csswg.org/css-multicol-2/>, <https://drafts.csswg.org/css-break/>
 
+pub(crate) mod gaps;
 use super::counter_style::custom_ident;
 use super::property::{Longhand, Value, integer, keyword, non_negative_length};
 use super::{BorderStyle, Color, Length};
 use crate::syntax::{Cursor, Token};
+pub use gaps::{List, Rules};
 
 /// How the content of a box is split into columns.
 #[derive(Clone, Debug, PartialEq)]
@@ -15,7 +17,9 @@ pub struct ColumnStyle {
     pub height: Option<f32>,
     pub wrap: ColumnWrap,
     pub fill: ColumnFill,
-    pub rule: Rule,
+    pub rule: Rules,
+    pub row_rule: Rules,
+    pub column_over_row: bool,
 }
 
 /// The line between two columns.
@@ -35,12 +39,22 @@ impl Default for ColumnStyle {
             height: None,
             wrap: ColumnWrap::Auto,
             fill: ColumnFill::Balance,
-            rule: Rule { width: 3.0, style: BorderStyle::None, color: None },
+            rule: Rules::default(),
+            row_rule: Rules::default(),
+            column_over_row: false,
         }
     }
 }
 
 impl ColumnStyle {
+    pub fn inset(&self, i: u8) -> &Option<super::LengthPercentage> {
+        let rules = if i < 4 { &self.rule } else { &self.row_rule };
+        &rules.insets[usize::from(i % 4)]
+    }
+    pub(crate) fn inset_mut(&mut self, i: u8) -> &mut Option<super::LengthPercentage> {
+        let rules = if i < 4 { &mut self.rule } else { &mut self.row_rule };
+        &mut rules.insets[usize::from(i % 4)]
+    }
     pub fn makes_columns(&self) -> bool {
         self.count.is_some() || self.width.is_some()
     }

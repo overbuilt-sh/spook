@@ -814,6 +814,62 @@ fn clearance_and_new_contexts() {
     assert_eq!(texts(&css, html)[0][..2], [50.0, 15.0]);
 }
 
+fn gap_lines(css: &str, body: &str) -> Vec<[f32; 4]> {
+    fn lines(f: &Fragment, out: &mut Vec<[f32; 4]>) {
+        if let FragmentContent::Lines(items) = &f.content {
+            out.extend(items.iter().map(|item| {
+                let r = item.rect;
+                [r.x, r.y, r.width, r.height]
+            }));
+        }
+        for child in &f.children {
+            lines(child, out);
+        }
+    }
+    let (_, tree) = run(css, body);
+    let mut out = Vec::new();
+    lines(tree.root.as_ref().unwrap(), &mut out);
+    out
+}
+
+#[test]
+fn gap_rules_follow_tracks_and_wrapped_flex_lines() {
+    let body = "<div><p></p><p></p><p></p><p></p></div>";
+    let base = "width:90px;gap:10px;column-rule:4px solid;row-rule:2px solid";
+    let grid = format!("div{{display:grid;grid-template:30px 30px/40px 40px;{base};column-rule-inset:5px}}");
+    assert_eq!(gap_lines(&grid, body), [[43., 5., 4., 60.], [0., 34., 90., 2.]]);
+    let flex = format!("div{{display:flex;flex-wrap:wrap;{base}}} p{{width:40px;height:30px}}");
+    assert_eq!(gap_lines(&flex, body), [[43., 0., 4., 30.], [43., 40., 4., 30.], [0., 34., 90., 2.]]);
+}
+
+#[test]
+fn gap_rules_cycle_across_flex_lines_but_restart_in_packed_tracks() {
+    let body = "<div><p></p><p></p><p></p><p></p></div>";
+    let flex = "div{display:flex;width:90px;flex-wrap:wrap;gap:10px;column-rule:2px solid,4px solid} p{width:40px;height:30px}";
+    assert_eq!(gap_lines(flex, body), [[44., 0., 2., 30.], [43., 40., 4., 30.]]);
+    let lanes = "div{display:grid-lanes;grid-template-columns:40px 40px;gap:10px;row-rule:2px solid,4px solid} p{height:30px}p:nth-child(3){grid-column:span 2}";
+    let lines = gap_lines(lanes, body);
+    assert!(lines.contains(&[0., 34., 40., 2.]));
+    assert!(lines.contains(&[50., 34., 40., 2.]));
+}
+
+#[test]
+fn gap_rules_ignore_collapsed_lanes_and_fragmentation_breaks() {
+    let css =
+        "div{display:grid-lanes;grid-template-columns:repeat(auto-fit,40px);height:70px;gap:10px;rule:solid}";
+    assert!(gap_lines(css, "<div></div>").is_empty());
+    let css = "section{columns:2;column-fill:auto;height:50px;column-gap:0}div{display:grid;grid-template-rows:40px 40px;gap:20px;row-rule:solid}";
+    assert!(gap_lines(css, "<section><div><p></p><p></p></div></section>").is_empty());
+}
+
+#[test]
+fn gap_rules_follow_wrapped_columns() {
+    let css = "div{columns:2;column-gap:0;width:200px;column-height:20px;row-gap:10px;row-rule:4px solid;column-rule:repeat(auto,2px solid)}p{height:50px}";
+    let lines = gap_lines(css, "<div><p></p></div>");
+    assert!(lines.contains(&[99., 0., 2., 20.]));
+    assert!(lines.contains(&[0., 23., 200., 4.]));
+}
+
 /// The boxes of all `<i>` in a grid 200 pixels wide.
 fn grid(css: &str, items: usize) -> Vec<[f32; 4]> {
     let html: String = (0..items).map(|i| format!("<i id=t{i}>aa</i>")).collect();

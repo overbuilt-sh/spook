@@ -1510,6 +1510,43 @@ fn mouse_events_are_events_of_the_user_interface() {
 }
 
 #[test]
+fn gap_rule_lists_cascade_and_round_trip_through_cssom() {
+    let mut page = load(serve(&[("/", HTML, "<div id=g style='color:lime;font-size:20px'></div>")]));
+    page.evaluate("const s=g.style; s.rule='red solid .5em, repeat(auto, dashed, 2px blue)'").unwrap();
+    assert_eq!(page.evaluate("s.rowRuleWidth").unwrap(), "0.5em, repeat(auto, medium, 2px)");
+    assert_eq!(page.evaluate("s.columnRuleStyle").unwrap(), "solid, repeat(auto, dashed, none)");
+    assert_eq!(page.evaluate("getComputedStyle(g).ruleWidth").unwrap(), "10px, repeat(auto, 3px, 2px)");
+    assert_eq!(
+        page.evaluate("getComputedStyle(g).rowRuleColor").unwrap(),
+        "rgb(255, 0, 0), repeat(auto, rgb(0, 255, 0), rgb(0, 0, 255))"
+    );
+    page.evaluate("s.rowRuleWidth='7px';s.columnRuleWidth='repeat(0, 3px)'").unwrap();
+    assert_eq!(page.evaluate("getComputedStyle(g).ruleWidth").unwrap(), "");
+    assert_eq!(page.evaluate("s.columnRuleWidth").unwrap(), "0.5em, repeat(auto, medium, 2px)");
+    page.evaluate("s.ruleColor='color-mix(in srgb, red, blue)'").unwrap();
+    assert_eq!(page.evaluate("getComputedStyle(g).ruleColor").unwrap(), "color(srgb 0.5 0 0.5)");
+    for bad in
+        ["repeat(auto, solid), repeat(auto, dotted)", "repeat(3, repeat(2, red))", "red red", "5% solid"]
+    {
+        assert_eq!(page.evaluate(&format!("String(CSS.supports('row-rule','{bad}'))")).unwrap(), "false");
+    }
+}
+
+#[test]
+fn gap_rule_insets_are_independently_overridable() {
+    let mut page = load(serve(&[(
+        "/",
+        HTML,
+        "<div id=g style='font-size:20px;rule-inset:1em -5px / 30% overlap-join'></div>",
+    )]));
+    assert_eq!(page.evaluate("getComputedStyle(g).ruleInset").unwrap(), "20px -5px / 30% overlap-join");
+    page.evaluate("g.style.rowRuleInsetEnd='0'").unwrap();
+    assert_eq!(page.evaluate("g.style.rowRuleInsetJunctionEnd").unwrap(), "0px");
+    assert_eq!(page.evaluate("g.style.columnRuleInsetJunctionEnd").unwrap(), "overlap-join");
+    assert_eq!(page.evaluate("getComputedStyle(g).ruleInset").unwrap(), "");
+}
+
+#[test]
 fn grid_lanes_size_containment_preserves_rows_and_gutters() {
     const GRID: &str = "<div id=g style='display:grid-lanes;contain:size;\
         grid-template-rows:repeat(2,35px);gap:5px'><div style='height:120px'></div></div>";

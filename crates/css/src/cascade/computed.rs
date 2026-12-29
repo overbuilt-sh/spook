@@ -609,7 +609,8 @@ impl Context<'_> {
 
 fn initial_columns(zoom: f32) -> ColumnStyle {
     let mut columns = ColumnStyle::default();
-    columns.rule.width *= zoom;
+    columns.rule.width = columns.rule.width.map(|w| w * zoom);
+    columns.row_rule.width = columns.rule.width.clone();
     columns
 }
 
@@ -1846,13 +1847,51 @@ impl ComputedStyle {
             (Longhand::ColumnFill, Value::ColumnFill(fill)) => self.columns_mut().fill = *fill,
             (Longhand::DecorationBreak, Value::Flag(clones)) => self.breaks.clones = *clones,
             (Longhand::ColumnSpan, Value::Flag(spans)) => self.breaks.spans = *spans,
-            (Longhand::ColumnRuleWidth, _) => {
-                self.columns_mut().rule.width = length().resolve(0.0).max(0.0);
+            (Longhand::RuleInset(i), _) => {
+                *self.columns_mut().inset_mut(i) = matches!(value, Value::Length(_)).then(length)
             }
-            (Longhand::ColumnRuleStyle, Value::BorderStyle(style)) => self.columns_mut().rule.style = *style,
-            (Longhand::ColumnRuleColor, _) => {
-                self.columns_mut().rule.color = (*value != Value::CurrentColor).then(color);
+            (Longhand::ColumnRuleWidth | Longhand::RowRuleWidth, Value::RuleList(values)) => {
+                let widths = values.map(|v| {
+                    crate::values::columns::gaps::snapped(match v {
+                        Value::Length(l) => context.length(l, font_size).resolve(0.),
+                        _ => MEDIUM_BORDER * self.scale,
+                    })
+                });
+                let columns = self.columns_mut();
+                if property == Longhand::RowRuleWidth {
+                    columns.row_rule.width = widths;
+                } else {
+                    columns.rule.width = widths;
+                }
             }
+            (Longhand::ColumnRuleStyle | Longhand::RowRuleStyle, Value::RuleList(values)) => {
+                let styles = values.map(|v| match v {
+                    Value::BorderStyle(s) => *s,
+                    _ => BorderStyle::None,
+                });
+                let columns = self.columns_mut();
+                if property == Longhand::RowRuleStyle {
+                    columns.row_rule.style = styles;
+                } else {
+                    columns.rule.style = styles;
+                }
+            }
+            (Longhand::ColumnRuleColor | Longhand::RowRuleColor, Value::RuleList(values)) => {
+                let colors = values.map(|v| crate::values::columns::gaps::computed_color(v, self.color));
+                let columns = self.columns_mut();
+                if property == Longhand::RowRuleColor {
+                    columns.row_rule.color = colors;
+                } else {
+                    columns.rule.color = colors;
+                }
+            }
+            (Longhand::ColumnRuleBreak, Value::RuleKeyword(v)) => self.columns_mut().rule.breaks = v,
+            (Longhand::RowRuleBreak, Value::RuleKeyword(v)) => self.columns_mut().row_rule.breaks = v,
+            (Longhand::ColumnRuleVisibility, Value::RuleKeyword(v)) => self.columns_mut().rule.visibility = v,
+            (Longhand::RowRuleVisibility, Value::RuleKeyword(v)) => {
+                self.columns_mut().row_rule.visibility = v
+            }
+            (Longhand::RuleOverlap, Value::Flag(v)) => self.columns_mut().column_over_row = *v,
             (Longhand::BreakBefore, Value::Break(at)) => self.breaks.before = *at,
             (Longhand::BreakAfter, Value::Break(at)) => self.breaks.after = *at,
             (Longhand::BreakInside, Value::Break(at)) => self.breaks.inside = *at,
@@ -2323,9 +2362,22 @@ impl ComputedStyle {
             Longhand::ColumnFill => self.columns_mut().fill = from.columns().fill,
             Longhand::DecorationBreak => self.breaks.clones = from.breaks.clones,
             Longhand::ColumnSpan => self.breaks.spans = from.breaks.spans,
+            Longhand::RuleInset(i) => *self.columns_mut().inset_mut(i) = from.columns().inset(i).clone(),
             Longhand::ColumnRuleWidth => self.columns_mut().rule.width = from.columns().rule.width,
             Longhand::ColumnRuleStyle => self.columns_mut().rule.style = from.columns().rule.style,
             Longhand::ColumnRuleColor => self.columns_mut().rule.color = from.columns().rule.color,
+            Longhand::ColumnRuleBreak => self.columns_mut().rule.breaks = from.columns().rule.breaks,
+            Longhand::ColumnRuleVisibility => {
+                self.columns_mut().rule.visibility = from.columns().rule.visibility
+            }
+            Longhand::RowRuleWidth => self.columns_mut().row_rule.width = from.columns().row_rule.width,
+            Longhand::RowRuleStyle => self.columns_mut().row_rule.style = from.columns().row_rule.style,
+            Longhand::RowRuleColor => self.columns_mut().row_rule.color = from.columns().row_rule.color,
+            Longhand::RowRuleBreak => self.columns_mut().row_rule.breaks = from.columns().row_rule.breaks,
+            Longhand::RowRuleVisibility => {
+                self.columns_mut().row_rule.visibility = from.columns().row_rule.visibility
+            }
+            Longhand::RuleOverlap => self.columns_mut().column_over_row = from.columns().column_over_row,
             Longhand::BreakBefore => self.breaks.before = from.breaks.before,
             Longhand::BreakAfter => self.breaks.after = from.breaks.after,
             Longhand::BreakInside => self.breaks.inside = from.breaks.inside,

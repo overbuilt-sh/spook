@@ -158,7 +158,11 @@ impl ComputedStyle {
         if style.columns.is_some() {
             let columns = style.columns_mut();
             columns.width.iter_mut().chain(&mut columns.height).for_each(|own| *own *= by);
-            columns.rule.width *= by;
+            for value in columns.rule.insets.iter_mut().chain(&mut columns.row_rule.insets).flatten() {
+                change(value);
+            }
+            columns.rule.width = columns.rule.width.map(|w| w * by);
+            columns.row_rule.width = columns.row_rule.width.map(|w| w * by);
         }
         style.contain_intrinsic.iter_mut().flatten().for_each(|own| *own *= by);
         all(&mut style.margin, size);
