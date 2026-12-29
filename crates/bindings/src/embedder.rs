@@ -641,9 +641,9 @@ pub trait Embedder {
         true
     }
 
-    /// Whether all pictures that text flows around are there. Those only start
-    /// to load once the page is laid out.
-    fn has_pictures_for_text(&self) -> bool {
+    /// Whether pictures requested by style have finished loading. Layout
+    /// discovers which of the styled boxes actually need them.
+    fn has_style_pictures(&self) -> bool {
         true
     }
 

@@ -3074,19 +3074,13 @@ impl Embedder for View {
         !self.web_fonts.borrow().is_pending()
     }
 
-    fn has_pictures_for_text(&self) -> bool {
+    fn has_style_pictures(&self) -> bool {
         self.update_styles();
-        let is_wanted = |style: &Rc<ComputedStyle>| {
-            style
-                .shape
-                .as_ref()
-                .is_some_and(|shape| matches!(shape.picture, Some(spook_css::image::Image::Url(_))))
-        };
-        if !self.styles.borrow().map().all().any(is_wanted) {
+        if !self.styles.borrow().map().all().any(|style| style.uses_picture_url()) {
             return true;
         }
         self.frame();
-        !self.images.borrow().is_pending()
+        !self.images.borrow().has_pending_style_pictures()
     }
 
     fn sheet(&self, node: NodeId) -> Option<Rc<ScriptSheet>> {

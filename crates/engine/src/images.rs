@@ -479,6 +479,16 @@ impl Images {
         self.pending > 0
     }
 
+    /// Elements have their own load blockers. In particular, a lazy image
+    /// can be loading without delaying the window's load event.
+    pub fn has_pending_style_pictures(&self) -> bool {
+        self.is_pending()
+            && self
+                .known
+                .iter()
+                .any(|(source, status)| source.is_from_style && matches!(status, Status::Loading))
+    }
+
     /// Takes in what has loaded.
     pub fn poll(&mut self) {
         while let Ok((source, image)) = self.finished.try_recv() {
