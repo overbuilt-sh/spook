@@ -2096,39 +2096,6 @@ fn new_space(browser: &mut Browser, name: &str) -> SpaceId {
 }
 
 #[test]
-fn glass_shows_across_the_rendered_strip_and_sidebar() {
-    let mut browser = browser();
-    new_space(&mut browser, "Work");
-    for column in [false, true] {
-        browser.shared.settings.borrow_mut().has_column = column;
-        for scale in [1.0, 2.0] {
-            browser.resize(900.0, 600.0, scale, BAR);
-            let size = ((900.0 * scale) as u32, (600.0 * scale) as u32);
-            let mut canvas = spook_compositor::Software::default();
-            canvas.start(size);
-            browser.draw(&mut canvas, size);
-            assert!(canvas.finish());
-            let wrapper = browser.wrapper();
-            let (w, h) = (size.0 as usize, size.1 as usize);
-            let mut pixels = vec![0; w * h];
-            let area = [0, 0, w, h];
-            crate::output::copy(canvas.pixels(), (w, &mut pixels), (w, 255), area);
-            wrapper.reveal(&mut pixels, w, area);
-            let [left, top, ..] = wrapper.pane;
-            let (width, height) = if column { (left as usize, h) } else { (w, top as usize) };
-            let visible = pixels
-                .chunks_exact(w)
-                .take(height)
-                .flat_map(|row| &row[..width])
-                .filter(|p| **p >> 24 < 255)
-                .count();
-            assert!(visible > width * height / 5, "{column} {scale}: {visible} transparent pixels");
-            assert!(visible < width * height);
-        }
-    }
-}
-
-#[test]
 fn swiping_the_spaces_control_switches_once_in_either_layout() {
     let mut browser = browser();
     let first = browser.space.id;

@@ -740,8 +740,6 @@ impl Window {
             return;
         }
         title_bar::update(&self.window);
-        #[cfg(target_os = "macos")]
-        self.output.update_glass(&self.window);
         self.browser.resize(size.width, size.height, scale as f32, title_bar::measure(&self.window));
         self.note_place();
         self.window.request_redraw();
@@ -848,19 +846,12 @@ impl Window {
         let start = Instant::now();
         let browser = &mut self.browser;
         let mut asked = None;
-        self.output.draw(
-            &self.window,
-            (width, height),
-            self.frames.is_asked(),
-            #[cfg(target_os = "macos")]
-            browser.wrapper(),
-            |canvas| {
-                browser.draw(canvas, (size.width, size.height));
-                // This can be called twice, but tells that only once.
-                asked = asked.or(browser.answered());
-                move || crate::trace::shown(asked)
-            },
-        )?;
+        self.output.draw(&self.window, (width, height), self.frames.is_asked(), |canvas| {
+            browser.draw(canvas, (size.width, size.height));
+            // This can be called twice, but tells that only once.
+            asked = asked.or(browser.answered());
+            move || crate::trace::shown(asked)
+        })?;
         crate::trace::put_together(start);
         self.frames.drawn(start);
         if self.browser.is_held() {
@@ -1073,8 +1064,6 @@ impl ApplicationHandler<Wake> for App {
                     window.seen = Instant::now();
                     // Nothing tells when this changes, but that happens elsewhere.
                     browser.set_needs(platform::needs());
-                    #[cfg(target_os = "macos")]
-                    window.output.update_glass(&window.window);
                 } else if self.drag.is_none() {
                     // It moves between windows while a tab does.
                     browser.lost_focus();

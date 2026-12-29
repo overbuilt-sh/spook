@@ -1,8 +1,6 @@
 //! What differs between systems. Everything else goes through this.
 
 #[cfg(target_os = "macos")]
-mod glass;
-#[cfg(target_os = "macos")]
 mod location;
 #[cfg(target_os = "macos")]
 mod macos;

@@ -3,7 +3,6 @@
 //! A picture that a layer gets is taken in as a whole each time. These surfaces
 //! stay, so only what changed since each was last shown has to be written.
 
-use super::glass::Glass;
 use super::title_bar::ns_view;
 use objc2::rc::Retained;
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString};
@@ -22,8 +21,6 @@ const PATIENCE: usize = 60;
 
 pub struct Surfaces {
     layer: Retained<CALayer>,
-    glass: Option<Glass>,
-    scale: f32,
     size: (usize, usize),
     all: Vec<Shared>,
     /// How many frames there were.
@@ -44,39 +41,12 @@ impl Surfaces {
         // SAFETY: This only reads a list that belongs to this thread.
         #[allow(unsafe_code)]
         let layers = unsafe { root.sublayers() };
-        let mut surfaces = Self::on(layers?.lastObject()?);
-        surfaces.update(window);
-        Some(surfaces)
+        Some(Self::on(layers?.lastObject()?))
     }
 
     fn on(layer: Retained<CALayer>) -> Self {
         layer.setOpaque(true);
-        Self { layer, glass: None, scale: 1.0, size: (0, 0), all: Vec::new(), frame: 0 }
-    }
-
-    pub fn update(&mut self, window: &Window) {
-        let scale = window.scale_factor() as f32;
-        let enabled = Glass::allowed(window);
-        if enabled == self.glass.is_some() && scale == self.scale {
-            return;
-        }
-        CATransaction::begin();
-        CATransaction::setDisableActions(true);
-        if enabled && self.glass.is_none() {
-            self.glass = Glass::install(window);
-        } else if !enabled {
-            self.glass = None;
-        }
-        self.layer.setZPosition(if self.glass.is_some() { 1.0 } else { 0.0 });
-        self.layer.setOpaque(self.glass.is_none());
-        CATransaction::commit();
-        self.scale = scale;
-        // Even unchanged edges need a fresh copy with the new alpha.
-        self.all.clear();
-    }
-
-    pub fn has_glass(&self) -> bool {
-        self.glass.is_some()
+        Self { layer, size: (0, 0), all: Vec::new(), frame: 0 }
     }
 
     /// Has `write` bring a surface up to date, and shows it. That gets how many

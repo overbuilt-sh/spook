@@ -1253,14 +1253,6 @@ impl Browser {
         [left, top, self.size.0 - left - MARGIN, self.size.1 - top - MARGIN]
     }
 
-    #[cfg(any(target_os = "macos", test))]
-    pub fn wrapper(&self) -> crate::output::Wrapper {
-        crate::output::Wrapper {
-            pane: self.pane().map(|v| v * self.scale),
-            chrome: crate::ui::spaces::chrome(self.theme, self.tint()),
-        }
-    }
-
     /// Where the page is in the window.
     fn page_rect(&self) -> [f32; 4] {
         let bar = if self.shared.settings.borrow().shows_bookmarks { BAR_HEIGHT } else { 0.0 };
