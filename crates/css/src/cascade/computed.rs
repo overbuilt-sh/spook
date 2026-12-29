@@ -1106,6 +1106,14 @@ impl ComputedStyle {
         if style.display == Display::Inline && style.writing != parent.writing {
             style.display = Display::InlineBlock;
         }
+        if !style.display.is_grid_lanes() {
+            if style.grid.columns.repeats_intrinsic() {
+                style.grid_mut().columns = Default::default();
+            }
+            if style.grid.rows.repeats_intrinsic() {
+                style.grid_mut().rows = Default::default();
+            }
+        }
         style.blockifies = match style.display {
             Display::Flex | Display::InlineFlex => true,
             display if display.is_grid() => true,

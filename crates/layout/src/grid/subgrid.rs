@@ -4,10 +4,16 @@
 use super::{Explicit, Grid, Item, Lanes};
 use crate::block::{Layout, Space, inset};
 use crate::boxes::{BoxContent, BoxNode};
-use spook_css::LengthPercentage;
+use spook_css::container::ContainerType;
 use spook_css::grid::{Breadth, Track};
+use spook_css::{ComputedStyle, LengthPercentage};
 use std::ops::Range;
 use std::rc::Rc;
+
+fn independent(style: &ComputedStyle) -> bool {
+    let contain = style.containment(false);
+    contain.layout || contain.paint || style.container_type != ContainerType::Normal
+}
 
 pub(super) struct Contribution<'a> {
     pub node: &'a BoxNode,
@@ -29,7 +35,7 @@ impl Layout<'_> {
         let BoxContent::Grid(children) = &item.node.content else { return };
         let span = &item.place[0];
         let style = &item.node.style;
-        if span.len() < 2 || style.containment(false).height {
+        if span.len() < 2 || style.containment(false).height || independent(style) {
             return;
         }
         let mut inner = (**style).clone();
@@ -79,6 +85,7 @@ pub(super) fn contribute<'a>(
         && let BoxContent::Grid(children) = &node.content
         && !children.is_empty()
         && !style.containment(false).width
+        && !independent(style)
     {
         let mut inner = (**style).clone();
         let template = &mut Rc::make_mut(&mut inner.grid).columns;
@@ -116,7 +123,10 @@ pub(super) fn inherit(
 ) -> Option<Rc<BoxNode>> {
     let source = &item.node.style;
     let grid = &source.grid;
-    if !source.display.is_grid() || grid.rows.subgrid.is_none() && grid.columns.subgrid.is_none() {
+    if !source.display.is_grid()
+        || grid.rows.subgrid.is_none() && grid.columns.subgrid.is_none()
+        || independent(source)
+    {
         return None;
     }
     let mut style = (**source).clone();

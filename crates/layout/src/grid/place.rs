@@ -101,7 +101,7 @@ impl Explicit {
     }
 
     /// Where an item starts, unless that is automatic, and how far it spans.
-    fn resolve(&self, [start, end]: &[GridLine; 2]) -> (Option<i32>, i32) {
+    pub(super) fn resolve(&self, [start, end]: &[GridLine; 2]) -> (Option<i32>, i32) {
         let (first, last) = match (self.position(start, "start"), self.position(end, "end")) {
             (Some(a), Some(b)) if a == b => (a, a + 1),
             (Some(a), Some(b)) => (a.min(b), a.max(b)),

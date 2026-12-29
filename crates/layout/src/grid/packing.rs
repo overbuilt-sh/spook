@@ -2,12 +2,12 @@
 
 use super::{Grid, Item, Lanes};
 use crate::Rect;
-use crate::block::{Contents, Intrinsic, Layout};
+use crate::block::{Contents, Intrinsic, Layout, Sizing, Space};
 use crate::boxes::BoxNode;
 use crate::flex::distribute;
 use crate::position::{placeholder, relative_offset};
 use spook_css::align::{Alignment, Direction, Place};
-use spook_css::grid::FitTolerance;
+use spook_css::grid::{Breadth, FitTolerance};
 use spook_css::{Align, ComputedStyle};
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -52,7 +52,7 @@ fn choose(ends: &[f32], span: usize, cursor: usize, tolerance: f32) -> usize {
         &levels
     };
     let best = heights.iter().copied().fold(f32::INFINITY, f32::min);
-    let eligible = |i: &usize| heights[*i] <= best + tolerance;
+    let eligible = |i: &usize| heights[*i].is_finite() && heights[*i] <= best + tolerance;
     let count = heights.len();
     (cursor..count).chain(0..cursor.min(count)).find(eligible).unwrap_or(0)
 }
@@ -66,6 +66,19 @@ struct Packing {
 }
 
 impl Packing {
+    fn skip_collapsed(&mut self, grid: &Grid, axis: usize) {
+        let explicit = if axis == 0 { &grid.rows } else { &grid.columns };
+        if explicit.collapsing.is_empty() {
+            return;
+        }
+        let n = self.ends.len();
+        for (i, hidden) in grid.collapsed(axis).into_iter().enumerate() {
+            if hidden {
+                self.ends[if self.reverse { n - 1 - i } else { i }] = f32::INFINITY;
+            }
+        }
+    }
+
     fn new(style: &ComputedStyle, count: usize, basis: f32) -> Self {
         let tolerance = match &style.grid.fit_tolerance {
             FitTolerance::Normal => style.font_size,
@@ -101,8 +114,75 @@ impl Packing {
 }
 
 impl Layout<'_> {
+    /// Measure a single repetition. Spanning items contribute only the
+    /// portion not already covered by fixed tracks and intervening gutters.
+    pub(super) fn repeat_size(
+        &self,
+        nodes: &[Rc<BoxNode>],
+        style: &ComputedStyle,
+        axis: usize,
+        room: f32,
+        gap: f32,
+    ) -> f32 {
+        let template = if axis == 0 { &style.grid.rows } else { &style.grid.columns };
+        let explicit = super::Explicit::new(template, 1, &style.grid.areas, axis == 0);
+        let repeated = &template.repeated.as_ref().unwrap().section.tracks;
+        // Prefix sums let a span cross the repetition boundary without
+        // materializing more tracks or scanning each window separately.
+        let mut prefix = vec![(0.0, 0usize)];
+        let mut kind = Intrinsic::Min;
+        for track in repeated {
+            let (mut fixed, mut flexible) = *prefix.last().unwrap();
+            match (&track.max, &track.min) {
+                (Breadth::Fixed(v), _) | (_, Breadth::Fixed(v)) => fixed += v.resolve(room),
+                _ => {
+                    flexible += 1;
+                    if !matches!(track.max, Breadth::MinContent) {
+                        kind = Intrinsic::Max;
+                    }
+                }
+            }
+            prefix.push((fixed, flexible));
+        }
+        let (fixed, flexible) = prefix[repeated.len()];
+        let mut largest = 1.0f32;
+        for node in nodes.iter().filter(|n| !n.style.position.leaves_flow()) {
+            let (start, span) = explicit.resolve(super::lines(&node.style.grid)[axis]);
+            let size = if axis == 1 {
+                self.outer_intrinsic(node, kind)
+            } else {
+                let space =
+                    Space::new(self.outer_intrinsic(node, Intrinsic::Max), None, Sizing::ShrinkToFit, true);
+                let margin = &node.style.margin;
+                self.measure(node, space).height
+                    + margin.top.resolve(space.width).unwrap_or(0.0)
+                    + margin.bottom.resolve(space.width).unwrap_or(0.0)
+            };
+            let span = span as usize;
+            let cycles = span / repeated.len();
+            let part = span % repeated.len();
+            let remaining = size - gap * (span - 1) as f32 - cycles as f32 * fixed;
+            let n = repeated.len();
+            let first = start
+                .map_or(0, |line| (line - template.before.tracks.len() as i32).rem_euclid(n as i32) as usize);
+            let positions = if start.is_some() || part == 0 || flexible == n { 1 } else { n };
+            for i in first..first + positions {
+                let end = i + part;
+                let wrap = end / n;
+                let (width, count) = prefix[end % n];
+                let count = (cycles + wrap) * flexible + count - prefix[i].1;
+                if count > 0 {
+                    let taken = wrap as f32 * fixed + width - prefix[i].0;
+                    largest = largest.max((remaining - taken) / count as f32);
+                }
+            }
+        }
+        fixed + largest * flexible as f32 + gap * repeated.len() as f32
+    }
+
     pub(super) fn packed_width(&self, grid: &Grid, style: &ComputedStyle, gap: f32, kind: Intrinsic) -> f32 {
         let mut packing = Packing::new(style, grid.placement.count[0], 0.0);
+        packing.skip_collapsed(grid, 0);
         let rows = grid.fixed_rows(style);
         for item in &grid.items {
             let (taken, at) = packing.next(item, 0);
@@ -135,6 +215,7 @@ impl Layout<'_> {
         let gap =
             if across { style.flex.column_gap.resolve(width) } else { style.flex.row_gap.resolve(basis) };
         let mut packing = Packing::new(style, lanes.tracks.len(), if across { width } else { basis });
+        packing.skip_collapsed(&grid, usize::from(!across));
         let mut fragments = Vec::with_capacity(nodes.len());
         let mut first = None;
         let mut last = None;

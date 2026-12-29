@@ -102,7 +102,13 @@ impl Lanes {
 
 /// How often `repeat(auto-fill)` fits. `least` is whether to fill the space
 /// rather than stay inside it.
-fn repetitions(template: &Template<LengthPercentage>, room: Option<f32>, gap: f32, least: bool) -> usize {
+fn repetitions(
+    template: &Template<LengthPercentage>,
+    room: Option<f32>,
+    gap: f32,
+    least: bool,
+    intrinsic: impl FnOnce(f32) -> f32,
+) -> usize {
     let (Some(repeated), Some(room)) = (&template.repeated, room) else { return 1 };
     let size = |track: &Track<LengthPercentage>| {
         let fixed = |breadth: &Breadth<LengthPercentage>| match breadth {
@@ -113,7 +119,12 @@ fn repetitions(template: &Template<LengthPercentage>, room: Option<f32>, gap: f3
         max.map(|max| max.max(min.unwrap_or(0.0))).or(min).unwrap_or(0.0) + gap
     };
     let others = template.before.tracks.iter().chain(&template.after.tracks).map(size).sum::<f32>();
-    let one = repeated.section.tracks.iter().map(size).sum::<f32>().max(1.0);
+    let one = if template.repeats_intrinsic() {
+        intrinsic(room)
+    } else {
+        repeated.section.tracks.iter().map(size).sum::<f32>()
+    };
+    let one = one.max(1.0);
     let count = (room + gap - others) / one;
     let count = if least { (count - 0.001).ceil() } else { (count + 0.001).floor() };
     (count.max(1.0) as usize).min(MAX_TRACKS)
@@ -224,6 +235,26 @@ impl<'a> Grid<'a> {
             })
             .collect();
         let mut placement = place(&wanted, [&rows, &columns], across || !lanes && grid.by_column, grid.dense);
+        // In auto-fit lanes the automatic spans reserve consecutive tracks
+        // from the search origin, independently of definite placements.
+        let axis = usize::from(!across);
+        let fit = if across { &rows } else { &columns };
+        if lanes && !fit.collapsing.is_empty() {
+            let count = placement.count[axis];
+            let mut cursor = 0;
+            for (lines, place) in wanted.iter().zip(&mut placement.places) {
+                if fit.resolve(lines[axis]).0.is_some() {
+                    continue;
+                }
+                let span = place[axis].len();
+                if cursor + span > count {
+                    cursor = 0;
+                }
+                let start = if reverse { count - cursor - span } else { cursor };
+                place[axis] = start..start + span;
+                cursor += span;
+            }
+        }
         let items = inside().zip(std::mem::take(&mut placement.places)).map(|((index, node), place)| {
             let own = &node.style.flex;
             let replaced = node.replaced.is_some();
@@ -296,8 +327,13 @@ impl Layout<'_> {
         let most = Some(limits.1).filter(|most| most.is_finite());
         let least = Some(limits.0).filter(|least| *least > 0.0);
         let fills = height.is_none() && most.is_none();
-        let row_repeats = repetitions(&style.grid.rows, height.or(most).or(least), row_gap, fills);
-        let column_repeats = repetitions(&style.grid.columns, Some(width), column_gap, false);
+        let row_room = height.or(most).or(least);
+        let row_repeats = repetitions(&style.grid.rows, row_room, row_gap, fills, |room| {
+            self.repeat_size(nodes, style, 0, room, row_gap)
+        });
+        let column_repeats = repetitions(&style.grid.columns, Some(width), column_gap, false, |room| {
+            self.repeat_size(nodes, style, 1, room, column_gap)
+        });
         let mut inherited_columns = Vec::new();
         let mut grid = Grid::new(nodes, style, [row_repeats, column_repeats]);
         let Placement { before, count, .. } = grid.placement;
@@ -590,7 +626,9 @@ impl Layout<'_> {
         least: Option<f32>,
     ) -> f32 {
         let gap = style.flex.column_gap.resolve(0.0);
-        let repeats = repetitions(&style.grid.columns, most.or(least), gap, most.is_none());
+        let repeats = repetitions(&style.grid.columns, most.or(least), gap, most.is_none(), |room| {
+            self.repeat_size(nodes, style, 1, room, gap)
+        });
         let grid = Grid::new(nodes, style, [1, repeats]);
         if grid.row_lanes {
             return self.packed_width(&grid, style, gap, intrinsic);
@@ -598,7 +636,12 @@ impl Layout<'_> {
         let hidden = grid.collapsed(1);
         let room = if intrinsic == Intrinsic::Min { Room::Min } else { Room::Max };
         let sizes = self.column_sizes(&grid, style, room, gap, &hidden);
-        Lanes::new(&sizes, &hidden, gap, (Alignment::START, false), None).size
+        let size = Lanes::new(&sizes, &hidden, gap, (Alignment::START, false), None).size;
+        if repeats > 1 && style.grid.columns.repeats_intrinsic() && most.is_none() {
+            let per_repeat = self.repeat_size(nodes, style, 1, least.unwrap_or_default(), gap);
+            return size.max(per_repeat * repeats as f32 - gap);
+        }
+        size
     }
 
     fn column_sizes(

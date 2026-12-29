@@ -798,6 +798,46 @@ fn grid(css: &str, items: usize) -> Vec<[f32; 4]> {
 }
 
 #[test]
+fn automatic_lanes_skip_collapsed_tracks_after_explicit_placement() {
+    let css = "display:grid-lanes;grid-template-columns:repeat(auto-fit,40px);fit-tolerance:0}\
+               i{height:20px} #t0{grid-column:4}";
+    let items = grid(css, 3);
+    assert_eq!(items[0][..2], [80.0, 0.0]);
+    assert_eq!(items[1][..2], [0.0, 0.0]);
+    assert_eq!(items[2][..2], [40.0, 0.0]);
+}
+
+#[test]
+fn layout_containment_starts_an_independent_grid() {
+    let html = "<div><section><p id=t></p></section></div>";
+    let css = "div{display:grid;grid-template-columns:30px 70px}\
+               section{display:grid;grid-template-columns:subgrid;grid-column:1/3;contain:layout}";
+    assert_eq!(boxes(css, html, "t")[0][2], 100.0);
+}
+
+#[test]
+fn mixed_repetitions_account_for_a_span_crossing_a_fixed_track() {
+    let css = "display:grid-lanes;grid-template-columns:repeat(auto-fill,auto auto 20px);\
+               width:180px;fit-tolerance:0} i{width:60px;grid-column:span 2;height:20px}";
+    let items = grid(css, 2);
+    assert_eq!(items[1][1], 20.0);
+}
+
+#[test]
+fn intrinsic_repetitions_measure_the_items_before_packing() {
+    let css = "display:grid-lanes;grid-template-columns:repeat(auto-fill,auto);gap:10px;fit-tolerance:0}\
+               i{width:60px;height:20px}";
+    let items = grid(css, 4);
+    assert_eq!(items[2][..2], [140.0, 0.0]);
+    assert_eq!(items[3][..2], [0.0, 30.0]);
+    let css = "display:grid-lanes;grid-template-rows:repeat(auto-fill,auto);height:80px;gap:10px;\
+               fit-tolerance:0} i{width:60px;height:20px}";
+    let items = grid(css, 4);
+    assert_eq!(items[2][..2], [0.0, 60.0]);
+    assert_eq!(items[3][..2], [70.0, 0.0]);
+}
+
+#[test]
 fn lanes_pack_short_columns_and_wait_for_every_spanned_track() {
     let css = "display:grid-lanes;grid-template-columns:90px 90px;gap:10px;fit-tolerance:0} \
                i{height:20px} #t0{height:80px} #t3{grid-column:span 2}";

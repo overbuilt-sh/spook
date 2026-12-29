@@ -111,6 +111,10 @@ impl<L> Default for Template<L> {
 }
 
 impl<L> Template<L> {
+    pub fn repeats_intrinsic(&self) -> bool {
+        self.repeated.as_ref().is_some_and(|r| r.section.tracks.iter().any(|t| !t.is_fixed()))
+    }
+
     pub fn map<T>(&self, f: &impl Fn(&L) -> T) -> Template<T> {
         let section = |section: &Section<L>| Section {
             tracks: section.tracks.iter().map(|track| track.map(f)).collect(),
@@ -375,10 +379,10 @@ pub fn template(cursor: &mut Cursor) -> Option<Template<Length>> {
         }
     }
     if let Some(repeated) = &template.repeated {
-        // How often it fits must not depend on the content.
-        let mut all =
-            [&template.before, &repeated.section, &template.after].into_iter().flat_map(|s| &s.tracks);
-        if !all.all(Track::is_fixed) {
+        // Grid lanes can measure intrinsic tracks inside the repetition.
+        let mut outside = template.before.tracks.iter().chain(&template.after.tracks);
+        let allowed = |t: &Track<Length>| t.is_fixed() || !matches!(t.max, Breadth::Fraction(_));
+        if !outside.all(Track::is_fixed) || !repeated.section.tracks.iter().all(allowed) {
             return None;
         }
     }
