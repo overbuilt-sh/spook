@@ -1458,6 +1458,17 @@ fn mouse_events_are_events_of_the_user_interface() {
 }
 
 #[test]
+fn grid_placement_defaults_round_trip_through_longhands() {
+    let mut page = load(serve(&[("/", HTML, "<div id=g></div>")]));
+    let read = "const s=g.style; s.gridArea='hero / span 1 text';\
+                [s.gridArea,s.gridRow,s.gridColumn,s.gridRowEnd,s.gridColumnEnd].join('|')";
+    assert_eq!(page.evaluate(read).unwrap(), "hero / span text|hero|span text|hero|auto");
+    let update = "s.gridRow='2 / auto'; [s.gridArea,getComputedStyle(g).gridArea].join('|')";
+    assert_eq!(page.evaluate(update).unwrap(), "2 / span text|2 / span text");
+    assert_eq!(page.evaluate("s.gridRow=''; s.gridColumn").unwrap(), "span text");
+}
+
+#[test]
 fn resolved_grid_tracks_follow_resize_and_implicit_placement() {
     const GRID: &str = "<div id=g style='display:grid;width:120px;grid-template-columns:[a] repeat(auto-fit,[x] 40px [y]) [b]'>\
         <div style='grid-column:1/3'></div></div>";

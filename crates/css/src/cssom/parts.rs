@@ -44,6 +44,9 @@ const CORNERS: [&str; 4] = [
 /// The properties that a shorthand sets, if its value can be taken apart.
 pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
     let names: &[&str] = match shorthand {
+        "grid-area" => &["grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"],
+        "grid-row" => &["grid-row-start", "grid-row-end"],
+        "grid-column" => &["grid-column-start", "grid-column-end"],
         "position-try" => &["position-try-order", "position-try-fallbacks"],
         "text-box" => &["text-box-trim", "text-box-edge"],
         "vertical-align" => &["baseline-source", "alignment-baseline", "baseline-shift"],
@@ -274,6 +277,9 @@ impl DeclarationText {
         if matches!(
             self.name.as_str(),
             "text-box"
+                | "grid-area"
+                | "grid-row"
+                | "grid-column"
                 | "vertical-align"
                 | "marker"
                 | "mask"
@@ -286,6 +292,11 @@ impl DeclarationText {
                 return Some(self.undivided());
             }
             match self.name.as_str() {
+                "grid-area" | "grid-row" | "grid-column" => {
+                    let values = super::declarations_for(&self.name, &self.value);
+                    let super::Value::GridLine(line) = &values.get(at)?.value else { return None };
+                    return Some(self.with(&super::grid_line(line)));
+                }
                 "marker" => return Some(self.clone()),
                 "position-try" => return Some(self.with(position_try::part(&self.value, at))),
                 "border-radius" => return Some(self.with(&corners(&self.value)?[at])),
@@ -328,7 +339,12 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
     let whole = direct(name);
     let Some(names) = part_names(name) else { return whole.map(|(_, whole)| whole) };
     // Parts that are set later change what the whole is.
-    let is_changed = |at: usize| list[at + 1..].iter().any(|d| names.contains(&d.name));
+    let is_changed = |at: usize| {
+        list[at + 1..].iter().any(|d| {
+            names.contains(&d.name)
+                || name == "grid-area" && matches!(d.name.as_str(), "grid-row" | "grid-column")
+        })
+    };
     if let Some((_, whole)) = whole.as_ref().filter(|(at, _)| !is_changed(*at)) {
         return Some(whole.clone());
     }
@@ -344,6 +360,9 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
     }
     let values = sides.into_iter().map(|side| side.value);
     let value = match name {
+        "grid-row" | "grid-column" | "grid-area" => {
+            value_text(name, &values.collect::<Vec<_>>().join(" / "))?
+        }
         "text-box" | "position-try" => value_text(name, &values.collect::<Vec<_>>().join(" "))?,
         "vertical-align" => {
             let values: Vec<_> = values.collect();
