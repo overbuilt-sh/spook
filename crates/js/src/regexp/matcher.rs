@@ -269,13 +269,16 @@ impl<'a, I: Input> Matcher<'a, I> {
                         false
                     } else {
                         let next = pc as u32 + 1;
-                        if *greedy && taken > *min {
+                        // With just this run and Match, nothing can fail after the run.
+                        // Leave the stack unallocated and still count Match normally.
+                        let standalone = program.insts.len() == 2;
+                        if !standalone && *greedy && taken > *min {
                             self.stack.push(if *back {
                                 Entry::ShorterBack { pc: next, min: required, at: end }
                             } else {
                                 Entry::Shorter { pc: next, min: required, at: end }
                             });
-                        } else if !*greedy && *max > *min {
+                        } else if !standalone && !*greedy && *max > *min {
                             self.stack.push(Entry::Longer { pc: pc as u32, at: end, left: max - min });
                         }
                         at = end;
@@ -517,4 +520,30 @@ impl<'a, I: Input> Matcher<'a, I> {
 
 fn is_line_terminator(unit: u32) -> bool {
     matches!(unit, 0x0A | 0x0D | 0x2028 | 0x2029)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simple_separators_need_no_scratch_allocations() {
+        for (source, end) in [(r"\s", 2), (r"\s+", 4), (r"\s+?", 2)] {
+            let program = Program::new(source, "").expect("valid");
+            let mut interrupt = || false;
+            let mut matcher = Matcher::new(&program, b"x \t y".as_slice(), &mut interrupt);
+            assert_eq!(matcher.find(0, false), Ok(Some(vec![Some((1, end))])));
+            assert_eq!(matcher.registers.capacity(), 0);
+            assert_eq!(matcher.stack.capacity(), 0);
+        }
+    }
+
+    #[test]
+    fn standalone_run_charges_the_final_match_step() {
+        let program = Program::new("a+", "").expect("valid");
+        // Sticky skips the first-set scan. SetRun and Match cost one step each.
+        let input = "a".repeat(CHECK_EVERY as usize - 2);
+        let result = program.find(&input.as_str().into(), 0, true, &mut || true);
+        assert_eq!(result, Err(MatchError::Interrupted));
+    }
 }
