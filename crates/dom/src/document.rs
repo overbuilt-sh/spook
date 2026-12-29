@@ -613,7 +613,8 @@ impl Document {
                 .parent(id)
                 .and_then(|p| self.element(p))
                 .is_some_and(|e| e.name == "optgroup" && e.is_disabled()),
-            "button" | "input" | "select" | "textarea" | "fieldset" => {
+            "optgroup" => false,
+            _ if element.can_be_disabled() => {
                 let mut below = id;
                 self.ancestors(id).any(|around| {
                     let child = std::mem::replace(&mut below, around);

@@ -1,7 +1,7 @@
 //! What authors say about elements to those who do not see them:
 //! <https://w3c.github.io/aria/#ARIAMixin>
 
-use super::collection::Owner;
+use crate::html::custom_elements::internals_target;
 use crate::webidl::Member::{self, Reflect};
 use crate::webidl::Reflect::{Element, Elements, NullableStr};
 use crate::webidl::{Cx, Reflect as Kind};
@@ -37,17 +37,9 @@ pub fn default_of(world: &World, node: NodeId, attribute: &str) -> Option<String
     if texts.is_empty() { None } else { texts.get(&(node, attribute.to_owned())).cloned() }
 }
 
-fn owner(cx: &mut Cx) -> JsResult<NodeId> {
-    let owner = cx.state::<Owner>()?.0;
-    match cx.node_of(owner) {
-        Some(node) => Ok(node),
-        None => cx.type_error("Illegal invocation"),
-    }
-}
-
 /// Reads a member of an `ElementInternals`.
 pub fn get(cx: &mut Cx, attribute: &'static str, kind: Kind) -> JsResult {
-    let node = owner(cx)?;
+    let node = internals_target(cx)?;
     match kind {
         Kind::Element => {
             let found = cx.world.linked.defaults.elements(node, attribute);
@@ -64,7 +56,7 @@ pub fn get(cx: &mut Cx, attribute: &'static str, kind: Kind) -> JsResult {
 
 /// Changes a member of an `ElementInternals`.
 pub fn set(cx: &mut Cx, attribute: &'static str, kind: Kind) -> JsResult {
-    let key = (owner(cx)?, attribute.to_owned());
+    let key = (internals_target(cx)?, attribute.to_owned());
     let world = cx.world.clone();
     world.linked.note();
     let defaults = &world.linked.defaults;

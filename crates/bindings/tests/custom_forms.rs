@@ -1,0 +1,198 @@
+//! Form-associated custom elements, including their lifetime across collections.
+
+mod common;
+use common::Page;
+
+fn fields(html: &str) -> Page {
+    let mut page = Page::new(html, &[]);
+    let log = page.run(
+        "class Field extends HTMLElement {
+            static formAssociated = true;
+            constructor() { super(); this.i = this.attachInternals(); }
+         }
+         customElements.define('my-field', Field);
+         const data = () => new FormData(document.forms[0]);
+         const query = () => new URLSearchParams(data()).toString();",
+    );
+    assert_eq!(log, "");
+    page
+}
+
+#[test]
+fn only_successfully_upgraded_controls_join_live_collections() {
+    let mut page = Page::new(
+        "<form id=f><fieldset id=fs><my-field id=first name=group></my-field></fieldset></form>\
+         <my-field id=second name=group form=f></my-field><form id=other></form>",
+        &[],
+    );
+    let log = page.run(
+        "const items = fs.elements, all = f.elements;
+         let reads = 0;
+         console.log(items.length, all.length);
+         customElements.define('my-field', class extends HTMLElement {
+            static get formAssociated() { reads++; return true; }
+            constructor() {
+              super();
+              this.i = this.attachInternals();
+              this.i.setFormValue(this.id);
+              if (this === first) console.log(items.length, all.length);
+            }
+         });
+         console.log(reads, items.length, all.length, all.group.length, first.i.form === f);
+         console.log(new URLSearchParams(new FormData(f)).toString());
+         second.setAttribute('form', 'other');
+         console.log(all.group === first, second.i.form === other, other.group === second);
+         other.append(first);
+         console.log(items.length, all.length, first.i.form === other, other.group.length);",
+    );
+    assert_eq!(log, "0 1\n0 1\n1 1 3 2 true\ngroup=first&group=second\ntrue true true\n0 1 true 2");
+}
+
+#[test]
+fn forms_ignore_unassociated_elements_and_failed_upgrades() {
+    let mut page = Page::new("<form id=f><x-plain></x-plain><x-broken></x-broken></form>", &[]);
+    page.run(
+        "class Plain extends HTMLElement {}
+         customElements.define('x-plain', Plain);
+         const plain = f.firstChild.attachInternals();
+         let broken;
+         customElements.define('x-broken', class extends HTMLElement {
+            static formAssociated = true;
+            constructor() {
+              super();
+              broken = this.attachInternals();
+              throw new Error('upgrade failed');
+            }
+         })",
+    );
+    let log = page.run(
+        "console.log(f.elements.length);
+         for (const i of [plain, broken]) {
+           for (const get of [() => i.form, () => i.labels, () => i.setFormValue('no')]) {
+             try { get() } catch (e) { console.log(e.name) }
+           }
+         }",
+    );
+    assert_eq!(log, format!("0{}", "\nNotSupportedError".repeat(6)));
+}
+
+#[test]
+fn a_custom_control_can_be_labeled_and_receive_one_forwarded_click() {
+    let mut page = fields(
+        "<form id=f><label for=field id=explicit>Amount</label>\
+         <label id=wrap><span><my-field id=field></my-field></span></label></form>",
+    );
+    let log = page.run(
+        "const field = document.getElementById('field'), labels = field.i.labels;
+         console.log(labels === field.i.labels, labels.length, explicit.form === f, wrap.control === field);
+         const root = field.attachShadow({mode:'open', delegatesFocus:true});
+         root.innerHTML = '<input>';
+         let clicks = 0;
+         field.onclick = () => clicks++;
+         explicit.click();
+         console.log(clicks, document.activeElement === field, root.activeElement === root.firstChild);
+         field.blur();
+         field.setAttribute('disabled', '');
+         wrap.click();
+         console.log(clicks, document.activeElement === document.body);
+         field.id = 'renamed';
+         console.log(labels.length, labels[0] === wrap);
+         f.append(field);
+         console.log(labels.length, wrap.control);",
+    );
+    assert_eq!(log, "true 2 true true\n1 true true\n1 true\n1 true\n0 null");
+}
+
+#[test]
+fn scalar_values_follow_the_current_name_and_disabled_state() {
+    let mut page = fields(
+        "<form id=f><fieldset disabled id=fs><legend><my-field name=a id=inside></my-field></legend>\
+         <my-field name=b id=outside tabindex=0></my-field></fieldset></form>",
+    );
+    let log = page.run(
+        "inside.i.setFormValue(0);
+         outside.i.setFormValue('two');
+         outside.focus();
+         console.log(inside.matches(':enabled'), outside.matches(':disabled'), document.activeElement === outside, query());
+         fs.disabled = false;
+         const extra = new Field();
+         extra.i.setFormValue('third');
+         f.append(extra);
+         console.log(query());
+         extra.setAttribute('name', 'c');
+         inside.i.setFormValue(null);
+         outside.setAttribute('name', 'beta');
+         console.log(query());
+         outside.setAttribute('disabled', '');
+         extra.i.setFormValue(undefined);
+         console.log(outside.matches(':disabled'), data().has('beta'), data().has('c'));",
+    );
+    assert_eq!(log, "true true false a=0\na=0&b=two\nbeta=two&c=third\ntrue false false");
+}
+
+#[test]
+fn a_form_data_value_is_a_snapshot_in_place_even_without_a_name() {
+    let mut page = fields(
+        "<form id=f><input name=x value=before><my-field id=field></my-field>\
+         <input name=x value=after></form>",
+    );
+    let log = page.run(
+        "const list = new FormData(), file = new File(['abc'], 'test.txt', {type:'text/plain'});
+         list.append('x', 'a');
+         list.append('upload', file);
+         list.append('x', 'b');
+         field.i.setFormValue(list);
+         list.set('x', 'wrong');
+         list.delete('upload');
+         const result = data();
+         console.log([...result.keys()].join(), result.getAll('x').join(), result.get('upload') === file);
+         field.setAttribute('name', 'single');
+         field.i.setFormValue(file);
+         const sent = data().get('single');
+         console.log(sent === file, sent.name, sent.type, sent.size, data().has('upload'));
+         sent.text().then(s => console.log(s));",
+    );
+    assert_eq!(log, "x,x,upload,x,x before,a,b,after true\ntrue test.txt text/plain 3 false\nabc");
+}
+
+#[test]
+fn internals_keep_their_owner_and_accessibility_defaults() {
+    let mut page = fields("<form><my-field id=field name=value></my-field></form>");
+    let log = page.run(
+        "const root = field.attachShadow({mode:'closed'}), internals = field.i;
+         internals.ariaLabel = 'Amount';
+         internals.setFormValue('5');
+         console.log(internals.ariaLabel, internals.shadowRoot === root, field.shadowRoot, query());",
+    );
+    assert_eq!(log, "Amount true null value=5");
+}
+
+#[test]
+fn submission_files_live_with_their_field_and_do_not_leak_to_clones() {
+    let mut page = fields("<form id=f><my-field name=file id=field></my-field></form>");
+    let log = page.run(
+        "function put(control, multiple) {
+           const file = new File(['keep'], 'kept.txt');
+           const entries = new FormData();
+           entries.append('file', file);
+           control.i.setFormValue(multiple ? entries : file);
+           return new WeakRef(file);
+         }
+         const old = put(field, false), live = put(field, true), discarded = put(new Field(), true);
+         const single = new Field(), saved = put(single, false);
+         const copy = field.cloneNode();
+         copy.removeAttribute('id');
+         f.append(copy);",
+    );
+    assert_eq!(log, "");
+    page.vm.collect_garbage();
+    let log = page.run(
+        "console.log(old.deref(), discarded.deref(), live.deref()?.name, data().getAll('file').length);
+         console.log(saved.deref()?.name);
+         single.i.setFormValue('replaced');
+         field.i.setFormValue(null);",
+    );
+    assert_eq!(log, "undefined undefined kept.txt 1\nkept.txt");
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("!live.deref() && !saved.deref()"), "true");
+}

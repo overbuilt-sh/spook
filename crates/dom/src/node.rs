@@ -173,6 +173,8 @@ pub struct Extra {
     pub has_blocked_style: bool,
     /// Whether this custom element has its class.
     pub defined: bool,
+    /// Whether the element has a form-associated custom element definition.
+    pub form_associated: bool,
     /// Selected text in a control, in UTF-16 units.
     pub selection: (u32, u32),
     /// The part of the text in a control that an input method still changes.
@@ -387,14 +389,22 @@ impl Element {
         self.extra.as_ref().and_then(|e| e.checked).unwrap_or_else(|| self.attr("checked").is_some())
     }
 
-    /// Whether the element itself is disabled, not counting a `<fieldset>` around it.
-    pub fn is_disabled(&self) -> bool {
-        self.attr("disabled").is_some()
-            && self.namespace == Namespace::Html
-            && matches!(
+    pub fn is_custom_control(&self) -> bool {
+        self.extra.as_ref().is_some_and(|extra| extra.form_associated)
+    }
+
+    /// Which elements match either `:enabled` or `:disabled`.
+    pub fn can_be_disabled(&self) -> bool {
+        self.namespace == Namespace::Html
+            && (matches!(
                 self.name.as_str(),
                 "button" | "input" | "select" | "textarea" | "optgroup" | "option" | "fieldset"
-            )
+            ) || self.is_custom_control())
+    }
+
+    /// Whether the element itself is disabled, not counting a `<fieldset>` around it.
+    pub fn is_disabled(&self) -> bool {
+        self.attr("disabled").is_some() && self.can_be_disabled()
     }
 }
 

@@ -2449,6 +2449,25 @@ fn tab_uses_slot_order_without_stopping_on_the_insertion_points() {
 }
 
 #[test]
+fn label_focus_forwards_only_if_the_label_cannot_take_focus() {
+    let mut page = Page::new(500.0, 400.0);
+    page.load_html(
+        "<label id=titleText for=field>Address</label><input id=field>\
+         <label id=wrap tabindex=''><span><input id=inner></span></label>",
+        None,
+    );
+    let setup = "const ids = [];
+        function visit(label) { label.focus({focusVisible:true}); ids.push(document.activeElement.id) }
+        visit(titleText); visit(wrap); wrap.tabIndex=-1; visit(wrap);
+        titleText.tabIndex=0; visit(titleText);
+        titleText.hidden=true; visit(titleText);
+        wrap.removeAttribute('tabindex'); inner.disabled=true; visit(wrap);
+        titleText.htmlFor='missing'; visit(titleText);
+        ids.join()";
+    assert_eq!(page.evaluate(setup).unwrap(), "field,inner,wrap,titleText,field,field,field");
+}
+
+#[test]
 fn a_slot_with_its_own_box_can_be_a_tab_stop_before_its_contents() {
     let html = "<input id=before><div id=host><input id=field></div><input id=after>";
     let setup = "const root=host.attachShadow({mode:'open'});

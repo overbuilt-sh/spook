@@ -20,10 +20,10 @@ use std::rc::Rc;
 /// <https://html.spec.whatwg.org/multipage/forms.html#category-listed>
 pub fn is_listed(element: &Element) -> bool {
     element.namespace == Namespace::Html
-        && matches!(
+        && (matches!(
             element.name.as_str(),
             "button" | "fieldset" | "input" | "object" | "output" | "select" | "textarea"
-        )
+        ) || element.is_custom_control())
 }
 
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#form-owner>
@@ -154,7 +154,7 @@ fn is_labelable(element: &Element) -> bool {
         && match element.name.as_str() {
             "input" => element.input_type() != "hidden",
             "button" | "meter" | "output" | "progress" | "select" | "textarea" => true,
-            _ => false,
+            _ => element.is_custom_control(),
         }
 }
 
@@ -169,6 +169,10 @@ pub fn labeled(document: &Document, label: NodeId) -> Option<NodeId> {
 
 pub fn labels(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
+    labels_for(cx, node)
+}
+
+pub(super) fn labels_for(cx: &mut Cx, node: NodeId) -> JsResult {
     if cx
         .world
         .document

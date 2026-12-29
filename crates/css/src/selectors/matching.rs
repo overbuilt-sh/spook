@@ -578,8 +578,6 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
     let around = |inner: Option<NodeId>| inner.is_some_and(|n| document.flat_ancestors(n).any(|n| n == id));
     let is_html = element.namespace == Namespace::Html;
     let is_one = |names: &[&str]| is_html && names.contains(&element.name.as_str());
-    let can_be_disabled =
-        || is_one(&["button", "input", "select", "textarea", "optgroup", "option", "fieldset"]);
     let is_button = |kind: &str| is_one(&["input"]) && element.input_type() == kind;
     let is_read_write = || {
         if element.is_text_control() {
@@ -616,8 +614,8 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
             (is_button("checkbox") && element.extra.as_ref().is_some_and(|e| e.indeterminate))
                 || (is_one(&["progress"]) && element.attr("value").is_none())
         }
-        State::Enabled => can_be_disabled() && !document.is_disabled(id),
-        State::Disabled => can_be_disabled() && document.is_disabled(id),
+        State::Enabled => element.can_be_disabled() && !document.is_disabled(id),
+        State::Disabled => element.can_be_disabled() && document.is_disabled(id),
         State::PlaceholderShown => {
             element.is_text_control()
                 && element.attr("placeholder").is_some()

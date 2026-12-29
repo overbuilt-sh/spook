@@ -224,7 +224,17 @@ pub fn focus(cx: &mut Cx) -> JsResult {
     let (node, options) = (cx.this_node()?, cx.dict(0)?);
     let visible = cx.member(options, "focusVisible")?.map(|v| cx.vm.to_boolean(v));
     let stays = cx.member_bool(options, "preventScroll")?;
-    if let Some(node) = delegate(cx, node)
+    // Only an explicit focus request forwards through a non-focusable label.
+    // A pointer press waits for the label's uncancelled click.
+    let target = delegate(cx, node).or_else(|| {
+        let control = {
+            let document = cx.world.document.borrow();
+            document.element(node).filter(|e| e.is_html("label"))?;
+            super::forms::labeled(&document, node).filter(|n| !document.is_disabled(*n))?
+        };
+        delegate(cx, control)
+    });
+    if let Some(node) = target
         && cx.world.document.borrow().interaction().focused != Some(node)
     {
         focus_target(cx, node, visible);

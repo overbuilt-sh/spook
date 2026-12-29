@@ -1,5 +1,7 @@
 //! <https://html.spec.whatwg.org/multipage/custom-elements.html>
 
+use super::form_data::{Entries, Entry, FormData};
+use super::forms;
 use crate::dom::mutation;
 use crate::webidl::Member::{Async, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
@@ -26,6 +28,7 @@ struct Definition {
     callbacks: [Value; CALLBACKS.len()],
     observed: Vec<String>,
     disabled: Vec<String>,
+    form_associated: bool,
     /// Elements that are being upgraded. `None` marks one that is done.
     building: RefCell<Vec<Option<Value>>>,
 }
@@ -234,6 +237,7 @@ fn read_definition(cx: &mut Cx, name: &str, local: &str, constructor: Value) -> 
     };
     let observed = if callbacks[3].is_undefined() { Vec::new() } else { list(cx, "observedAttributes")? };
     let disabled = list(cx, "disabledFeatures")?;
+    let form_associated = cx.member_bool(constructor.as_object(), "formAssociated")? && name == local;
     Ok(Definition {
         name: name.to_owned(),
         local: local.to_owned(),
@@ -241,6 +245,7 @@ fn read_definition(cx: &mut Cx, name: &str, local: &str, constructor: Value) -> 
         callbacks,
         observed,
         disabled,
+        form_associated,
         building: RefCell::default(),
     })
 }
@@ -453,7 +458,16 @@ fn upgrade(cx: &mut Cx, node: NodeId, element: Value, definition: &Rc<Definition
     let result = cx.vm.construct_object(definition.constructor, &[]);
     definition.building.borrow_mut().pop();
     let problem = match result {
-        Ok(made) if made == element => return Ok(element),
+        Ok(made) if made == element => {
+            // A constructor can set a value through its internals, but the
+            // element only appears in live form collections once it succeeds.
+            if definition.form_associated
+                && let Some(field) = cx.world.document.borrow_mut().element_mut(node)
+            {
+                field.extra_mut().form_associated = true;
+            }
+            return Ok(element);
+        }
         Ok(_) => cx.type_error("The constructor returned another object"),
         Err(error) => Err(error),
     };
@@ -549,7 +563,10 @@ pub fn construct(cx: &mut Cx) -> JsResult {
         Some(None) => cx.type_error("The element was constructed already"),
         None => {
             let document = cx.window().document.get();
-            let data = spook_dom::Element::new(definition.local.as_str(), Vec::new());
+            let mut data = spook_dom::Element::new(definition.local.as_str(), Vec::new());
+            if definition.form_associated {
+                data.extra_mut().form_associated = true;
+            }
             let node = mutation::create_in(cx, document, spook_dom::NodeData::Element(data));
             cx.world.reactions.custom.borrow_mut().insert(node, definition.clone());
             Ok(world.wrap_as(cx.vm, node, id, Some(prototype)))
@@ -557,14 +574,96 @@ pub fn construct(cx: &mut Cx) -> JsResult {
     }
 }
 
+/// A scalar takes its name from the element at submission time. A FormData
+/// value brings its own names, including repeated and empty ones.
+enum Submission {
+    One(Entry),
+    List(Entries),
+}
+
+struct Internals {
+    owner: Value,
+    submission: RefCell<Option<Submission>>,
+}
+
+impl State for Internals {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.value(self.owner);
+        match self.submission.borrow().as_ref() {
+            Some(Submission::One(entry)) => entry.trace(tracer),
+            Some(Submission::List(entries)) => {
+                for (_, entry) in entries {
+                    entry.trace(tracer);
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+pub fn internals_target(cx: &mut Cx) -> JsResult<NodeId> {
+    let owner = cx.state::<Internals>()?.owner;
+    match cx.node_of(owner) {
+        Some(node) => Ok(node),
+        None => cx.type_error("Illegal invocation"),
+    }
+}
+
+fn form_control(cx: &mut Cx) -> JsResult<NodeId> {
+    let node = internals_target(cx)?;
+    if !cx.world.reactions.custom.borrow().get(&node).is_some_and(|d| d.form_associated) {
+        return cx.throw("NotSupportedError", "The custom element is not form-associated");
+    }
+    Ok(node)
+}
+
+/// <https://html.spec.whatwg.org/multipage/custom-elements.html#dom-elementinternals-setformvalue>
+fn set_form_value(cx: &mut Cx) -> JsResult {
+    form_control(cx)?;
+    let value = cx.arg(0);
+    let submission = if value.is_nullish() {
+        None
+    } else if let Some(data) = cx.state_of::<FormData>(value) {
+        Some(Submission::List(data.0.borrow().clone()))
+    } else if cx.is(value, "File") {
+        Some(Submission::One(Entry::File(value)))
+    } else {
+        Some(Submission::One(Entry::Text(cx.text(value)?)))
+    };
+    cx.state::<Internals>()?.submission.replace(submission);
+    Ok(Value::Undefined)
+}
+
+pub(super) fn append_form_value(cx: &Cx, node: NodeId, name: String, entries: &mut Entries) {
+    let Some(object) = cx.world.wrapper(node) else { return };
+    let Some(platform) = cx.world.platform(cx.vm, object.into()) else { return };
+    let cache = platform.cache.borrow();
+    let Some((_, value)) = cache.iter().find(|(key, _)| *key == "internals") else { return };
+    let Some(state) = cx.state_of::<Internals>(*value) else { return };
+    match state.submission.borrow().as_ref() {
+        Some(Submission::One(value)) if !name.is_empty() => entries.push((name, value.clone())),
+        Some(Submission::List(values)) => entries.extend_from_slice(values),
+        _ => {}
+    }
+}
+
 pub const INTERNALS: Interface = interface("ElementInternals")
     .members(&[
         Get("shadowRoot", |cx| {
-            let owner = cx.state::<crate::dom::collection::Owner>()?.0;
-            let root = cx.node_of(owner).and_then(|n| cx.world.document.borrow().shadow_root(n));
+            let node = internals_target(cx)?;
+            let root = cx.world.document.borrow().shadow_root(node);
             cx.wrap_opt(root)
         }),
-        Method("setFormValue", 1, |_| Ok(Value::Undefined)),
+        Get("form", |cx| {
+            let node = form_control(cx)?;
+            let form = forms::owner(&cx.world.document.borrow(), node);
+            cx.wrap_opt(form)
+        }),
+        Get("labels", |cx| {
+            let node = form_control(cx)?;
+            forms::labels_for(cx, node)
+        }),
+        Method("setFormValue", 1, set_form_value),
         Method("setValidity", 0, |_| Ok(Value::Undefined)),
         Get("willValidate", |_| Ok(Value::TRUE)),
         Get("validationMessage", |cx| cx.new_string("")),
@@ -584,7 +683,6 @@ pub fn attach_internals(cx: &mut Cx) -> JsResult {
         return cx.throw("NotSupportedError", "The internals are attached already");
     }
     cx.cached("internals", |cx| {
-        let owner = crate::dom::collection::Owner(cx.this);
-        cx.create("ElementInternals", owner)
+        cx.create("ElementInternals", Internals { owner: cx.this, submission: RefCell::default() })
     })
 }

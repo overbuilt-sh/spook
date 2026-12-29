@@ -19,6 +19,14 @@ pub enum Entry {
     File(Value),
 }
 
+impl Entry {
+    pub(super) fn trace(&self, tracer: &mut Tracer) {
+        if let Self::File(file) = self {
+            tracer.value(*file);
+        }
+    }
+}
+
 pub type Entries = Vec<(String, Entry)>;
 
 pub struct FormData(pub RefCell<Entries>);
@@ -26,9 +34,7 @@ pub struct FormData(pub RefCell<Entries>);
 impl State for FormData {
     fn trace(&self, tracer: &mut Tracer) {
         for (_, entry) in self.0.borrow().iter() {
-            if let Entry::File(file) = entry {
-                tracer.value(*file);
-            }
+            entry.trace(tracer);
         }
     }
 }
@@ -166,6 +172,10 @@ fn read(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) -> Entries {
             continue;
         }
         let name = element.attr("name").unwrap_or("").to_owned();
+        if element.is_custom_control() {
+            super::custom_elements::append_form_value(cx, node, name, &mut entries);
+            continue;
+        }
         if kind == "image" {
             let prefix = if name.is_empty() { String::new() } else { format!("{name}.") };
             entries.push((format!("{prefix}x"), Entry::Text("0".to_owned())));
