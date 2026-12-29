@@ -843,12 +843,19 @@ impl Window {
         let start = Instant::now();
         let browser = &mut self.browser;
         let mut asked = None;
-        self.output.draw(&self.window, (width, height), self.frames.is_asked(), |canvas| {
-            browser.draw(canvas, (size.width, size.height));
-            // This can be called twice, but tells that only once.
-            asked = asked.or(browser.answered());
-            move || crate::trace::shown(asked)
-        })?;
+        self.output.draw(
+            &self.window,
+            (width, height),
+            self.frames.is_asked(),
+            #[cfg(target_os = "macos")]
+            browser.wrapper(),
+            |canvas| {
+                browser.draw(canvas, (size.width, size.height));
+                // This can be called twice, but tells that only once.
+                asked = asked.or(browser.answered());
+                move || crate::trace::shown(asked)
+            },
+        )?;
         crate::trace::put_together(start);
         self.frames.drawn(start);
         if self.browser.is_held() {

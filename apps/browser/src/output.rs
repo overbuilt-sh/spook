@@ -13,7 +13,9 @@ use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
 #[cfg(any(target_os = "macos", test))]
-mod rim;
+mod wrapper;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) use wrapper::Wrapper;
 
 /// What all windows share.
 pub struct Outputs {
@@ -143,6 +145,7 @@ impl Output {
         window: &Window,
         size: (NonZeroU32, NonZeroU32),
         is_asked: bool,
+        #[cfg(target_os = "macos")] wrapper: Wrapper,
         mut draw: impl FnMut(&mut dyn spook_compositor::Canvas) -> Shown,
     ) -> Result<(), Box<dyn Error>> {
         let pixels = (size.0.get(), size.1.get());
@@ -168,7 +171,13 @@ impl Output {
                     // This time it was drawn as a whole.
                     let _ = output.canvas.finish();
                 }
-                output.show(window, size, is_asked)?;
+                output.show(
+                    window,
+                    size,
+                    is_asked,
+                    #[cfg(target_os = "macos")]
+                    wrapper,
+                )?;
                 shown();
             }
         }
@@ -197,6 +206,7 @@ impl Pixels {
         window: &Window,
         size: (NonZeroU32, NonZeroU32),
         is_asked: bool,
+        #[cfg(target_os = "macos")] wrapper: Wrapper,
     ) -> Result<(), Box<dyn Error>> {
         let changed = self.canvas.changed();
         // A frame without anything new is for something that we do not know of.
@@ -211,14 +221,14 @@ impl Pixels {
         #[cfg(target_os = "macos")]
         if let Some(shared) = &mut self.shared {
             let (width, height) = (size.0.get() as usize, size.1.get() as usize);
-            let glass = shared.glass_scale();
+            let glass = shared.has_glass();
             window.pre_present_notify();
             let is_shown = shared.show((width, height), |age, stride, pixels| {
                 let lacks = self.past.since(age);
                 for part in lacks.iter() {
                     copy(self.canvas.pixels(), (width, pixels), (stride, 255), part);
-                    if let Some(scale) = glass {
-                        rim::reveal(pixels, stride, (width, height), scale, part);
+                    if glass {
+                        wrapper.reveal(pixels, stride, part);
                     }
                 }
             });

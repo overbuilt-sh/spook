@@ -75,8 +75,8 @@ impl Surfaces {
         self.all.clear();
     }
 
-    pub fn glass_scale(&self) -> Option<f32> {
-        self.glass.as_ref().map(|_| self.scale)
+    pub fn has_glass(&self) -> bool {
+        self.glass.is_some()
     }
 
     /// Has `write` bring a surface up to date, and shows it. That gets how many

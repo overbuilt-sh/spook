@@ -3,7 +3,10 @@
 use super::title_bar::ns_view;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly, available, define_class, msg_send};
-use objc2_app_kit::{NSAutoresizingMaskOptions as Resize, NSColor, NSGlassEffectView, NSView, NSWorkspace};
+use objc2_app_kit::{
+    NSAutoresizingMaskOptions as Resize, NSColor, NSGlassEffectView, NSGlassEffectViewStyle, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectView, NSWorkspace,
+};
 use objc2_foundation::NSPoint;
 use winit::window::Window;
 
@@ -52,7 +55,15 @@ impl Glass {
         let resize = Resize::ViewWidthSizable | Resize::ViewHeightSizable;
         backdrop.setAutoresizingMask(resize);
         backdrop.setWantsLayer(true);
+        // Give the glass actual content from behind the window to refract.
+        // The opaque browser surface is above both views.
+        let desktop = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(main), backdrop.bounds());
+        desktop.setMaterial(NSVisualEffectMaterial::Sidebar);
+        desktop.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        desktop.setAutoresizingMask(resize);
+        backdrop.addSubview(&desktop);
         let glass = NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(main), backdrop.bounds());
+        glass.setStyle(NSGlassEffectViewStyle::Clear);
         glass.setCornerRadius(18.0);
         glass.setAutoresizingMask(resize);
         backdrop.addSubview(&glass);
