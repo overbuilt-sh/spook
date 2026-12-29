@@ -73,7 +73,7 @@ pub struct Input {
     pub focused_by_mouse: Cell<bool>,
     /// Where the tab key goes on from while nothing has the focus:
     /// <https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation-starting-point>
-    pub start: Cell<Option<NodeId>>,
+    pub(super) start: focus::Start,
     /// The value of the focused control when it got the focus.
     before: RefCell<Option<(NodeId, String)>>,
     /// The end of a selection in a control that stays where it is.

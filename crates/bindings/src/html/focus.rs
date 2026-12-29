@@ -2,13 +2,14 @@
 
 use super::navigable::Navigable;
 use super::overlays;
-use crate::dom::{events, mutation, shadow};
+use crate::dom::{events, mutation};
 use crate::service_workers;
 use crate::webidl::Cx;
 use crate::window::Window;
 use crate::world::World;
 use spook_dom::{Document, Interaction, Namespace, NodeData, NodeId};
 use spook_js::{FastSet, JsResult, Value};
+use std::cell::Cell;
 use std::rc::Rc;
 
 /// `DocumentOrShadowRoot.activeElement`
@@ -336,13 +337,78 @@ pub fn fix(cx: &mut Cx) {
     }
 }
 
+/// The starting point can outlive its node. A gap follows the preceding
+/// sibling, including any children it gains before the next key press.
+#[derive(Default)]
+pub(super) struct Start(Cell<Option<Position>>);
+
+#[derive(Clone, Copy)]
+enum Position {
+    At(NodeId),
+    Gap { parent: NodeId, previous: Option<NodeId> },
+}
+
+impl Start {
+    pub(super) fn set(&self, node: Option<NodeId>) {
+        self.0.set(node.map(Position::At));
+    }
+
+    fn removed(&self, document: &Document, node: NodeId) {
+        self.0.set(document.flat_parent(node).map(|parent| {
+            let previous = if document.slot_of(node).is_some() {
+                document.slotted(parent).into_iter().take_while(|n| *n != node).last()
+            } else {
+                document.previous_sibling(node)
+            };
+            Position::Gap { parent, previous }
+        }));
+    }
+}
+
+/// A state-preserving move keeps focus, but cannot take the gap that was
+/// next to the moved node along with it.
+pub fn moving(cx: &Cx, node: NodeId) {
+    let start = &cx.world.input.start;
+    if let Some(Position::Gap { previous: Some(previous), .. }) = start.0.get()
+        && previous == node
+    {
+        start.removed(&cx.world.document.borrow(), node);
+    }
+}
+
+fn contains_focus(cx: &Cx, outer: NodeId, mut inner: NodeId) -> bool {
+    let document = cx.world.document.borrow();
+    for _ in 0..=MOST_SCOPES {
+        if document.owner(outer) == document.owner(inner) {
+            return document.is_shadow_including_ancestor(outer, inner);
+        }
+        let Some(frame) = cx.world.window_for(inner).and_then(|w| w.navigable.container) else {
+            break;
+        };
+        inner = frame;
+    }
+    false
+}
+
 /// An element that is removed loses the focus without anyone being told.
 pub fn removing(cx: &mut Cx, node: NodeId) {
     let now = cx.world.document.borrow().interaction();
+    let start = &cx.world.input.start;
+    let focused = now.focused.filter(|n| !contains_focus(cx, node, *n));
+    let lost = match (now.focused, start.0.get()) {
+        (Some(_), _) => focused.is_none(),
+        (_, Some(Position::At(n) | Position::Gap { parent: n, .. })) => contains_focus(cx, node, n),
+        _ => false,
+    };
+    if lost {
+        start.removed(&cx.world.document.borrow(), node);
+    } else {
+        moving(cx, node);
+    }
     let is_gone =
         |n: Option<NodeId>| n.filter(|n| !cx.world.document.borrow().is_shadow_including_ancestor(node, *n));
     let next = Interaction {
-        focused: is_gone(now.focused),
+        focused,
         hovered: is_gone(now.hovered),
         active: is_gone(now.active),
         target: is_gone(now.target),
@@ -354,17 +420,27 @@ pub fn removing(cx: &mut Cx, node: NodeId) {
 /// The element that the tab key goes to:
 /// <https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation>
 pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
-    let mut order =
-        Order { cx, invoked: overlays::popover::invoked(cx), found: Vec::new(), entered: FastSet::default() };
-    order.add_scope(vec![cx.window().document.get()], None, 0);
+    let now = cx.world.document.borrow().interaction();
+    let start =
+        now.focused.map(Position::At).or(cx.world.input.start.0.get()).or(now.target.map(Position::At));
+    let mut order = Order {
+        cx,
+        invoked: overlays::popover::invoked(cx),
+        found: Vec::new(),
+        entered: FastSet::default(),
+        start,
+        gap: None,
+    };
+    order.add_scope(cx.window().document.get(), false, 0);
     let mut found = order.found;
     if backwards {
         found.reverse();
     }
     let from: Vec<NodeId> = {
         let document = cx.world.document.borrow();
-        let now = document.interaction();
-        let from = now.focused.or(cx.world.input.start.get()).or(now.target);
+        let from = start.map(|position| match position {
+            Position::At(node) | Position::Gap { parent: node, .. } => node,
+        });
         let mut from = from.filter(|from| document.is_connected(*from));
         let mut ancestors = Vec::new();
         for _ in 0..=MOST_SCOPES {
@@ -379,7 +455,11 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
         ancestors
     };
     let places = from.iter().filter_map(|from| found.iter().position(|node| node == from));
-    let at = places.into_iter().next().map_or(0, |at| at + 1);
+    let at = match order.gap {
+        Some(at) if backwards => found.len() - at,
+        Some(at) => at,
+        None => places.into_iter().next().map_or(0, |at| at + 1),
+    };
     let (before, after) = found.split_at(at);
     after.iter().chain(before).copied().find(|n| !order.entered.contains(n) && is_stop(cx, *n))
 }
@@ -404,39 +484,65 @@ struct Order<'a, 'b> {
     found: Vec<NodeId>,
     /// Frames with their own stops remain starting points, but get no extra stop.
     entered: FastSet<NodeId>,
+    start: Option<Position>,
+    gap: Option<usize>,
 }
 
 /// How deep scopes can be in each other.
 const MOST_SCOPES: u32 = 200;
 
 impl Order<'_, '_> {
+    /// Insert the gap into tree order before sorting each scope. It has no
+    /// element, so neither Tab direction skips a surviving neighbor.
+    fn add_children(&self, open: &mut Vec<Option<NodeId>>, node: NodeId, document: &Document) {
+        let from = open.len();
+        open.extend(document.flat_children(node).map(Some));
+        if let Some(Position::Gap { parent, previous }) = self.start
+            && parent == node
+        {
+            let at = open[from..].iter().position(|n| *n == previous).map_or(0, |i| i + 1);
+            open.insert(from + at, None);
+        }
+        open[from..].reverse();
+    }
+
     /// Adds nodes and what is in them. A shadow tree, a slot and a popover are
     /// scopes: those around them see each as a whole.
-    fn add_scope(&mut self, roots: Vec<NodeId>, popover: Option<NodeId>, depth: u32) {
+    fn add_scope(&mut self, root: NodeId, popover: bool, depth: u32) {
         let mut items = Vec::new();
-        let mut open = roots;
-        open.reverse();
+        let mut open = Vec::new();
+        if popover {
+            open.push(Some(root));
+        } else {
+            self.add_children(&mut open, root, &self.cx.world.document.borrow());
+        }
         while let Some(node) = open.pop() {
-            if popover != Some(node) && self.invoked.iter().any(|(_, popover)| *popover == node) {
+            let Some(node) = node else {
+                items.push((0, None, false));
+                continue;
+            };
+            if node != root && self.invoked.iter().any(|(_, popover)| *popover == node) {
                 continue;
             }
             let document = self.cx.world.document.borrow();
             if let Some(element) = document.element(node) {
                 let frame = element.is_html("iframe") || element.is_html("frame");
-                items.push((index_of(&document, node).unwrap_or(0), node, frame));
+                items.push((index_of(&document, node).unwrap_or(0), Some(node), frame));
                 if frame {
                     continue;
                 }
             }
-            if self.contents(&document, node).is_none() {
-                let from = open.len();
-                open.extend(document.children(node));
-                open[from..].reverse();
+            if !Self::owns_scope(&document, node) {
+                self.add_children(&mut open, node, &document);
             }
         }
         // Those with a positive number come first, in that order.
         items.sort_by_key(|(index, ..)| if *index > 0 { *index } else { i32::MAX });
         for (index, node, frame) in items {
+            let Some(node) = node else {
+                self.gap = Some(self.found.len());
+                continue;
+            };
             self.found.push(node);
             if depth >= MOST_SCOPES {
                 continue;
@@ -444,14 +550,12 @@ impl Order<'_, '_> {
             if frame && index >= 0 && is_focusable(self.cx, node) {
                 self.add_frame(node, depth + 1);
             }
-            let contents = self.contents(&self.cx.world.document.borrow(), node);
-            if let Some(contents) = contents.filter(|_| index >= 0) {
-                let assigned = shadow::assigned_nodes(self.cx, node, false);
-                self.add_scope(if assigned.is_empty() { contents } else { assigned }, None, depth + 1);
+            if index >= 0 && Self::owns_scope(&self.cx.world.document.borrow(), node) {
+                self.add_scope(node, false, depth + 1);
             }
             let popovers = self.invoked.iter().filter(|(source, _)| *source == node);
             for popover in popovers.map(|(_, popover)| *popover).collect::<Vec<_>>() {
-                self.add_scope(vec![popover], Some(popover), depth + 1);
+                self.add_scope(popover, true, depth + 1);
             }
         }
     }
@@ -461,20 +565,16 @@ impl Order<'_, '_> {
         let Some(window) = frame.window().filter(|w| !w.is_closed.get()) else { return };
         // Positive tabindex values inside a frame sort only within that frame.
         let start = self.found.len();
-        self.add_scope(vec![window.document.get()], None, depth);
+        self.add_scope(window.document.get(), false, depth);
         if self.found[start..].iter().any(|n| is_stop(self.cx, *n)) {
             self.entered.insert(node);
         }
     }
 
-    /// What is in an element that is a scope of its own.
-    fn contents(&self, document: &Document, node: NodeId) -> Option<Vec<NodeId>> {
-        if let Some(root) = document.shadow_root(node) {
-            return Some(document.children(root).collect());
-        }
-        let is_slot = document.element(node).is_some_and(|e| e.is_html("slot"))
-            && matches!(document.data(document.root_of(node)), Some(NodeData::ShadowRoot { .. }));
-        is_slot.then(|| document.children(node).collect())
+    fn owns_scope(document: &Document, node: NodeId) -> bool {
+        document.shadow_root(node).is_some()
+            || document.element(node).is_some_and(|e| e.is_html("slot"))
+                && matches!(document.data(document.root_of(node)), Some(NodeData::ShadowRoot { .. }))
     }
 }
 

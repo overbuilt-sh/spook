@@ -2358,6 +2358,86 @@ fn tab_moves_through_nested_frames_in_both_directions() {
 }
 
 #[test]
+fn tab_resumes_where_a_control_or_its_container_was_removed() {
+    for (html, change) in [
+        ("<input id=edit>", "edit.focus(); edit.remove()"),
+        ("<section id=row><button id=edit>Edit</button></section>", "edit.focus(); row.remove()"),
+        ("<section id=row><input id=edit></section>", "edit.focus(); edit.remove(); row.remove()"),
+        ("<input id=edit>", "edit.focus(); edit.blur(); edit.remove()"),
+        (
+            "<iframe id=child srcdoc='<input>'></iframe>",
+            "child.contentDocument.querySelector('input').focus(); child.remove()",
+        ),
+        (
+            "<div id=host></div>",
+            "const root=host.attachShadow({mode:'open'}); root.innerHTML='<input>'; \
+             root.firstChild.focus(); root.firstChild.remove()",
+        ),
+        (
+            "<div id=host></div>",
+            "const root=host.attachShadow({mode:'open'}); root.innerHTML='<input>'; \
+             root.firstChild.focus(); host.remove()",
+        ),
+    ] {
+        let html = format!(
+            "<button id=first>First</button><button id=prev>Previous</button>{html}\
+             <button id=next>Next</button><button id=last>Last</button>"
+        );
+        check_tab_after(&html, change, "prev", "next");
+    }
+}
+
+#[test]
+fn tab_uses_the_current_neighbors_of_a_removed_control() {
+    let html = "<button id=first>First</button><div id=prior><input id=prev></div>\
+        <button id=left></button><input id=edit><button id=right></button>\
+        <input id=next><div id=end></div><button id=last>Last</button>";
+    for (update, previous, next) in [
+        ("left.remove(); right.remove()", "prev", "next"),
+        ("end.moveBefore(left, null); end.moveBefore(right, null)", "prev", "next"),
+        (
+            "right.remove(); left.remove(); prior.insertAdjacentHTML('beforeend','<input id=added>')",
+            "added",
+            "next",
+        ),
+        (
+            "left.remove(); right.replaceWith(Object.assign(document.createElement('input'),{id:'replacement'}))",
+            "prev",
+            "replacement",
+        ),
+        ("left.remove(); right.remove(); next.focus()", "prev", "last"),
+    ] {
+        let change = format!("edit.focus(); edit.remove(); {update}");
+        check_tab_after(html, &change, previous, next);
+    }
+}
+
+#[test]
+fn removing_a_slotted_input_preserves_its_place_in_the_rendered_order() {
+    let html = "<button id=first>First</button><div id=host>\
+        <button id=next slot=c></button><div slot=b id=row><input id=edit></div>\
+        <button id=prev slot=a></button></div><button id=last>Last</button>";
+    let change = "host.attachShadow({mode:'open'}).innerHTML = '<slot name=a></slot><slot name=b></slot><slot name=c></slot>';
+        edit.focus(); row.remove()";
+    check_tab_after(html, change, "prev", "next");
+}
+
+#[track_caller]
+fn check_tab_after(html: &str, change: &str, previous: &str, next: &str) {
+    for (shift, expected) in [(false, next), (true, previous)] {
+        let mut page = Page::new(720.0, 600.0);
+        page.load_html(html, Some(Url::parse("https://example.org/").unwrap()));
+        page.wait();
+        page.evaluate(&format!("{change}; ''")).unwrap();
+        let modifiers = Modifiers { shift, ..Modifiers::default() };
+        let key = Key { key: "Tab".into(), modifiers, ..Key::default() };
+        page.key_pressed(&key);
+        page.key_released(&key);
+        assert_eq!(page.evaluate("document.activeElement.id").unwrap(), expected, "{change}, shift={shift}");
+    }
+}
+
+#[test]
 fn focus_events_belong_to_their_own_document() {
     let mut page = Page::new(500.0, 400.0);
     let html = r#"<input id=main><iframe id=frame srcdoc="<input id=a><input id=b>"></iframe>"#;
