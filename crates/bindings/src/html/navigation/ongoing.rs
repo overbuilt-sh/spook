@@ -36,7 +36,11 @@ pub struct Ongoing {
     classic: Option<Stored>,
     pub own: RefCell<Option<Stored>>,
     entry: Option<Entry>,
+    /// Whether the document stays even if nobody intercepts this.
+    stays: bool,
     pub stage: Cell<Stage>,
+    /// Whether the handlers had their turn, which they get once.
+    is_entered: Cell<bool>,
     pub handlers: RefCell<Vec<Value>>,
     pub precommit: RefCell<Vec<Value>>,
     /// What a handler said about the focus and scrolling at the end.
@@ -63,7 +67,9 @@ impl Ongoing {
             classic: going.classic.clone(),
             own: going.own.clone().into(),
             entry: going.entry.clone(),
+            stays: going.stays,
             stage: Cell::new(Stage::Untouched),
+            is_entered: Cell::new(false),
             handlers: RefCell::default(),
             precommit: RefCell::default(),
             resets_focus: Cell::new(None),
@@ -249,7 +255,26 @@ pub fn intercepted(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) -> b
     false
 }
 
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#commit-a-navigate-event>
 fn commit(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
+    cx.as_script(|cx| {
+        change_entry(cx, window, ongoing);
+        // Does nothing if the change of the entry led to that already.
+        entered(cx, window, ongoing);
+        // Listeners and handlers could have started another one.
+        if is_ongoing(window, ongoing) {
+            resolve_committed(cx, window);
+        }
+    });
+}
+
+fn resolve_committed(cx: &mut Cx, window: &Window) {
+    if let Some(transition) = transition(cx, window) {
+        resolve(cx, transition.committed, Value::Undefined);
+    }
+}
+
+fn change_entry(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
     ongoing.stage.set(Stage::Committed);
     let kind = ongoing.kind.borrow().clone();
     if kind == Kind::Reload {
@@ -280,33 +305,49 @@ fn commit(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
         let classic = ongoing.classic.clone();
         cx.in_realm(window.realm, |cx| history::update(cx, url, &kind, classic, own, false));
     }
-    committed(cx, window, ongoing);
 }
 
-/// The entry is the current one now, so handlers can start.
-fn committed(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
-    // Listeners could have started another one.
-    if !is_ongoing(window, ongoing) {
-        return;
-    }
-    if let Some(transition) = transition(cx, window) {
-        resolve(cx, transition.committed, Value::Undefined);
-    }
-    run_handlers(cx, window, ongoing);
+/// Whether a window is at the entry that a traversal goes to.
+fn is_there(window: &Window, to: &Entry) -> bool {
+    window.navigable.entries.current().is_some_and(|at| at.id == to.id)
 }
 
-/// A window went back or forward, as its listeners were asked before.
-pub fn arrived(cx: &mut Cx, window: &Rc<Window>) {
+/// Lets the handlers of a navigation start if its entry is the current one now:
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#navigate-event-intercept-commit-handler-steps>
+pub(super) fn entered(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
+    // `document.open()` changes the entry too, whatever else goes on.
+    let is_due = match (&ongoing.entry, ongoing.stage.get()) {
+        (_, Stage::Intercepted) => false,
+        (Some(to), _) => is_there(window, to),
+        (None, Stage::Untouched) => ongoing.stays,
+        (None, _) => true,
+    };
+    if is_due && is_ongoing(window, ongoing) && !ongoing.is_entered.replace(true) {
+        run_handlers(cx, window, ongoing);
+    }
+}
+
+/// A window went back or forward, as its listeners were asked before. Whoever
+/// intercepted that decides about scrolling, also in listeners that come next.
+pub(super) fn commit_traversal(cx: &mut Cx, window: &Rc<Window>) {
     let ongoing = window.navigation.ongoing.borrow().clone();
-    let current = window.navigable.entries.current();
-    if let Some(ongoing) = ongoing
-        .filter(|ongoing| ongoing.entry.as_ref().zip(current.as_ref()).is_some_and(|(to, at)| to.id == at.id))
-    {
-        if ongoing.stage.get() == Stage::Intercepted {
-            window.view.defer_traversal_scroll();
-            ongoing.stage.set(Stage::Committed);
-        }
-        committed(cx, window, &ongoing);
+    if let Some(ongoing) = ongoing.filter(|ongoing| {
+        ongoing.stage.get() == Stage::Intercepted
+            && ongoing.entry.as_ref().is_some_and(|to| is_there(window, to))
+    }) {
+        window.view.defer_traversal_scroll();
+        ongoing.stage.set(Stage::Committed);
+        resolve_committed(cx, window);
+    }
+}
+
+/// The same for a document that is shown again, whose entries are restored
+/// without telling listeners of a change.
+pub fn arrived(cx: &mut Cx, window: &Rc<Window>) {
+    commit_traversal(cx, window);
+    let ongoing = window.navigation.ongoing.borrow().clone();
+    if let Some(ongoing) = ongoing.filter(|ongoing| ongoing.entry.is_some()) {
+        cx.as_script(|cx| entered(cx, window, &ongoing));
     }
 }
 
@@ -327,7 +368,7 @@ fn invoke_handler(cx: &mut Cx, handler: Value, arguments: &[Value]) -> Value {
     promise
 }
 
-pub fn run_handlers(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
+fn run_handlers(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
     let handlers = ongoing.handlers.take();
     cx.hold(&handlers);
     // document.open() can replace the stream synchronously in a handler.

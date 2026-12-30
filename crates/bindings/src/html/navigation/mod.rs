@@ -315,6 +315,11 @@ fn name_of(kind: &Kind) -> &'static str {
 /// changed: <https://html.spec.whatwg.org/multipage/nav-history-apis.html#update-the-navigation-api-entries-for-a-same-document-navigation>
 ///
 /// `before` are the entries as they were, and `from` the current one of them.
+/// The document has another current entry:
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#update-the-navigation-api-entries-for-a-same-document-navigation>
+///
+/// Handlers of the navigation start in here, and those that are done at once
+/// complete it. That is before `popstate`, which the caller fires.
 pub fn entry_changed(cx: &mut Cx, window: &Rc<Window>, before: &[Entry], from: Option<&Entry>, kind: &Kind) {
     if !is_used(window) || !is_enabled(window) {
         return;
@@ -328,13 +333,23 @@ pub fn entry_changed(cx: &mut Cx, window: &Rc<Window>, before: &[Entry], from: O
     });
     cx.hold(&disposed);
     cx.hold(&[old]);
-    let tracker = window.navigation.tracker.borrow().clone();
-    if let (Some(tracker), Some(entry)) = (tracker, current(cx, window)) {
-        tracker.committed(cx, entry);
+    if matches!(kind, Kind::Traverse(_)) {
+        ongoing::commit_traversal(cx, window);
     }
-    let kind = cx.vm.new_string(name_of(kind));
-    fire_change(cx, window, kind, old);
-    dispose(cx, window, &disposed);
+    // Listeners can start another navigation, which has handlers of its own.
+    let ongoing = window.navigation.ongoing.borrow().clone();
+    let tracker = window.navigation.tracker.borrow().clone();
+    cx.as_script(|cx| {
+        if let (Some(tracker), Some(entry)) = (tracker, current(cx, window)) {
+            tracker.committed(cx, entry);
+        }
+        let kind = cx.vm.new_string(name_of(kind));
+        fire_change(cx, window, kind, old);
+        dispose(cx, window, &disposed);
+        if let Some(ongoing) = ongoing {
+            ongoing::entered(cx, window, &ongoing);
+        }
+    });
 }
 
 fn fire_change(cx: &mut Cx, window: &Rc<Window>, kind: Value, from: Value) {

@@ -234,6 +234,155 @@ fn rejected_or_superseded_precommit_cannot_resume_back() {
 }
 
 #[test]
+fn handlers_of_a_traversal_start_between_the_entry_change_and_popstate() {
+    // Microtasks wait for all listeners and handlers, but not for popstate.
+    let changed = "change,again";
+    let finished = "success,finished";
+    let told = "pop,true,1,hash#two>#one";
+    for (listener, before, after) in [
+        ("null", format!("{changed},committed,micro,{finished},{told}"), String::new()),
+        ("e=>e.intercept()", format!("{changed},committed,micro,{finished},{told}"), String::new()),
+        (
+            "e=>e.intercept({handler(){log.push('handler')}})",
+            format!("{changed},handler,committed,micro,{finished},{told}"),
+            String::new(),
+        ),
+        (
+            "e=>e.intercept({handler(){log.push('handler');return new Promise(r=>release=r)}})",
+            format!("{changed},handler,committed,micro,{told}"),
+            format!(",{finished}"),
+        ),
+    ] {
+        for by_user in [false, true] {
+            let mut page = load("/start");
+            page.evaluate(&format!(
+                "let release = () => {{}};
+                 history.replaceState({{n:1}}, '', '#one');
+                 history.pushState({{n:2}}, '', '#two');
+                 navigation.addEventListener('currententrychange', () => {{
+                     log.push('change');
+                     queueMicrotask(() => log.push('micro'));
+                 }});
+                 navigation.addEventListener('currententrychange', () => log.push('again'));
+                 navigation.onnavigate = {listener};
+                 navigation.onnavigatesuccess = () => log.push('success');
+                 onpopstate = e => log.push('pop', e.state === history.state, e.state.n);
+                 onhashchange = e => log.push('hash' + new URL(e.oldURL).hash + '>' + new URL(e.newURL).hash);
+                 0"
+            ))
+            .unwrap();
+            page.wait();
+            // Nobody holds promises for what the user does.
+            let expected = |events: &str| match by_user {
+                true => events.replace("committed,", "").replace(",finished", ""),
+                false => events.to_owned(),
+            };
+            if by_user {
+                page.go_back();
+            } else {
+                page.evaluate(
+                    "const back = navigation.back();
+                     back.committed.then(() => log.push('committed'));
+                     back.finished.then(() => log.push('finished')); 0",
+                )
+                .unwrap();
+            }
+            page.wait();
+            assert_eq!(page.evaluate("log.join()").unwrap(), expected(&before), "{listener} {by_user}");
+            page.evaluate("release(); 0").unwrap();
+            page.wait();
+            let all = expected(&format!("{before}{after}"));
+            assert_eq!(page.evaluate("log.join()").unwrap(), all, "{listener} {by_user}");
+        }
+    }
+}
+
+#[test]
+fn a_navigation_from_a_finished_traversal_keeps_both_history_events_and_the_newer_entry() {
+    let mut page = load("/start");
+    page.evaluate(
+        "history.replaceState({n:1}, '', '#one');
+         history.pushState({n:2}, '', '#two');
+         navigation.onnavigate = e => { if (e.navigationType === 'traverse') e.intercept() };
+         onpopstate = e => log.push('pop' + location.hash, e.state === history.state);
+         onhashchange = e => log.push(new URL(e.oldURL).hash + '>' + new URL(e.newURL).hash);
+         navigation.back().finished.then(() => navigation.navigate('#three')); 0",
+    )
+    .unwrap();
+    page.wait();
+    let events = "pop#three,true,pop#three,true,#one>#three,#two>#one";
+    assert_eq!(page.evaluate("log.join()").unwrap(), events);
+    assert_eq!(page.evaluate("[location.hash,history.state,history.length].join()").unwrap(), "#three,,2");
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("[location.hash,history.state.n].join()").unwrap(), "#one,1");
+}
+
+#[test]
+fn intercepted_fragments_fire_neither_popstate_nor_hashchange() {
+    let mut page = load("/start");
+    let script = "history.replaceState({n:1}, '');
+        const live = history.state;
+        navigation.onnavigate = e => e.intercept({handler: () => log.push('handler' + location.hash)});
+        onpopstate = onhashchange = e => log.push(e.type);
+        location.hash = 'one';
+        navigation.navigate('#two', {history:'replace'});
+        log.join()";
+    assert_eq!(page.evaluate(script).unwrap(), "handler#one,handler#two");
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "handler#one,handler#two");
+    assert_eq!(page.evaluate("history.state === live").unwrap(), "true");
+}
+
+#[test]
+fn guessing_the_address_of_a_foreign_frame_changes_the_history_alike() {
+    let other = serve(|path| {
+        html(
+            path,
+            "<script>navigation.onnavigate = e =>
+                 parent.postMessage([e.sourceElement === null, e.destination.sameDocument].join(), '*')
+             </script>",
+        )
+    });
+    let shown = other.join("shown#part").unwrap();
+    for go in ["frame.contentWindow.location.href = guess", "link.click()", "open(guess, 'other')"] {
+        // The address as it is, another fragment of it, and another document.
+        for (guess, heard) in [("shown#part", "true,true"), ("shown#new", "true,true"), ("wrong#part", "")] {
+            let mut page = load("/parent");
+            page.evaluate(&format!(
+                "let loads = 0;
+                 const guess = '{}', link = document.createElement('a');
+                 const frame = document.createElement('iframe');
+                 link.href = guess; link.target = frame.name = 'other';
+                 frame.onload = () => loads++;
+                 frame.src = '{shown}';
+                 document.body.append(link, frame); 0",
+                other.join(guess).unwrap()
+            ))
+            .unwrap();
+            expect(&mut page, "loads", "1");
+            page.wait();
+            page.evaluate(&format!(
+                "const before = history.length, state = history.state, entry = navigation.currentEntry;
+                 const own = [];
+                 navigation.onnavigate = navigation.oncurrententrychange = e => own.push(e.type);
+                 onpopstate = onhashchange = e => own.push(e.type);
+                 onmessage = e => log.push(e.data);
+                 {go}; 0"
+            ))
+            .unwrap();
+            expect(&mut page, "history.length - before", "1");
+            page.wait();
+            let state = "[history.length - before, own.length, history.state === state,
+                navigation.currentEntry === entry].join()";
+            assert_eq!(page.evaluate(state).unwrap(), "1,0,true,true", "{go} {guess}");
+            // Only the frame itself hears of it, and not who did it.
+            assert_eq!(page.evaluate("log.join()").unwrap(), heard, "{go} {guess}");
+        }
+    }
+}
+
+#[test]
 fn intercepted_back_restores_only_when_requested_and_before_success() {
     let url = serve(|path| html(path, "<div style='height:3000px'></div>"));
     for (mode, expected) in [
