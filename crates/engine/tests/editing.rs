@@ -3664,6 +3664,57 @@ fn selecting_a_date_segment_again_reclaims_the_clipboard() {
 }
 
 #[test]
+fn rich_edits_stop_when_beforeinput_locks_one_end_of_a_backward_selection() {
+    for kind in ["insertFromPaste", "insertText", "insertParagraph", "deleteByCut", "deleteContentForward"] {
+        let mut page = load("<div id=q contenteditable><b id=a>abc</b><i id=b>def</i></div>");
+        run(
+            &mut page,
+            "q.focus(); const s=getSelection(); s.setBaseAndExtent(b.firstChild,2,a.firstChild,1);
+             const events=[];
+             q.onbeforeinput=e=>{ events.push(e.inputType); b.contentEditable='false' };
+             document.oninput=()=>events.push('input')",
+        );
+        match kind {
+            "insertFromPaste" => page.paste(&Clip { text: "x".into(), html: Some("<u>x</u>".into()) }),
+            "insertText" => write(&mut page, "x"),
+            "insertParagraph" => keys(&mut page, "Enter"),
+            "deleteByCut" => assert_eq!(page.copy(true).unwrap().text, "bcde"),
+            _ => keys(&mut page, "Delete"),
+        }
+        let state = "[q.textContent,s.anchorNode===b.firstChild,s.anchorOffset,
+                      s.focusNode===a.firstChild,s.focusOffset,events].join()";
+        assert_eq!(run(&mut page, state), format!("abcdef,true,2,true,1,{kind}"));
+    }
+}
+
+#[test]
+fn redirected_deletions_leave_the_previous_paste_as_the_next_undo_step() {
+    for cut in [false, true] {
+        let mut page = load("<button id=tool>Tool</button><div id=q contenteditable>abc</div>");
+        run(&mut page, "q.focus(); const s=getSelection(); s.collapse(q.firstChild,1)");
+        write(&mut page, "x");
+        page.paste(&Clip { text: "y".into(), html: Some("<b>y</b>".into()) });
+        assert_eq!(run(&mut page, "q.textContent"), "axybc");
+        run(
+            &mut page,
+            "s.selectAllChildren(q.querySelector('b'));
+             q.addEventListener('beforeinput',()=>tool.focus(),{once:true})",
+        );
+        if cut {
+            assert_eq!(page.copy(true).unwrap().text, "y");
+        } else {
+            keys(&mut page, "Backspace");
+        }
+        assert_eq!(run(&mut page, "document.activeElement.id+':'+q.textContent"), "tool:axybc");
+        run(&mut page, "q.focus()");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.textContent"), "axbc");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, "q.textContent"), "axybc");
+    }
+}
+
+#[test]
 fn rich_paste_stops_at_cancellation_or_a_change_of_editor() {
     for (event, before) in [("paste", 0), ("beforeinput", 1)] {
         for action in [
@@ -4037,6 +4088,71 @@ fn a_stale_caret_does_not_replace_a_hidden_message_when_typing_is_canceled() {
     assert_eq!(run(&mut page, "q.textContent"), "abctwo");
     page.paste(&Clip::from("note".to_owned()));
     assert_eq!(run(&mut page, "a.textContent+'|'+b.textContent"), "abc|notetwo");
+}
+
+#[test]
+fn rich_insertions_do_not_follow_beforeinput_into_another_editor() {
+    for (key, modifiers, kind) in [
+        ("x", Modifiers::default(), "insertText"),
+        ("Enter", Modifiers::default(), "insertParagraph"),
+        ("Enter", SHIFT, "insertLineBreak"),
+    ] {
+        for action in [
+            "s.collapse(other.firstChild,1)",
+            "s.collapse(inner.firstChild,1)",
+            "tool.focus()",
+        ] {
+            let mut page = load(
+                "<button id=tool>Tool</button><div id=q contenteditable>abc\
+                 <span contenteditable=false><span id=inner contenteditable>xyz</span></span></div>\
+                 <div id=other contenteditable>def</div>",
+            );
+            let setup = format!(
+                "q.focus(); const s=getSelection(); s.collapse(q.firstChild,1);
+                 const initial=document.body.innerHTML, events=[];
+                 document.oninput=e=>events.push('input');
+                 q.onbeforeinput=e=>{{ events.push(e.inputType); {action} }}"
+            );
+            run(&mut page, &setup);
+            press(&mut page, key, modifiers);
+            let state = "[document.body.innerHTML===initial,events].join()";
+            assert_eq!(run(&mut page, state), format!("true,{kind}"), "{action}");
+        }
+    }
+}
+
+#[test]
+fn rich_insertions_preserve_backward_ranges_when_an_endpoint_is_locked() {
+    for (key, modifiers) in [("x", Modifiers::default()), ("Enter", Modifiers::default()), ("Enter", SHIFT)] {
+        for endpoint in ["a", "b"] {
+            let mut page = load("<div id=q contenteditable><b id=a>abc</b><i id=b>def</i></div>");
+            let setup = format!(
+                "q.focus(); const s=getSelection(); s.setBaseAndExtent(b.firstChild,2,a.firstChild,1);
+                 let edits=0; q.oninput=()=>edits++;
+                 q.onbeforeinput=()=>{{ {endpoint}.contentEditable='false' }}"
+            );
+            run(&mut page, &setup);
+            press(&mut page, key, modifiers);
+            let state = "[q.textContent,edits,s.anchorNode===b.firstChild,s.anchorOffset,
+                          s.focusNode===a.firstChild,s.focusOffset].join()";
+            assert_eq!(run(&mut page, state), "abcdef,0,true,2,true,1", "{key}: {endpoint}");
+            assert_eq!(run(&mut page, &format!("{endpoint}.contentEditable")), "false");
+        }
+    }
+}
+
+#[test]
+fn paragraph_insertion_follows_a_live_caret_in_the_same_editor_and_undo_restores_it() {
+    let mut page = load("<div id=q contenteditable><p>abc</p><p>def</p></div>");
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(); s.collapse(q.firstChild.firstChild,1);
+         q.addEventListener('beforeinput',()=>s.collapse(q.lastChild.firstChild,2),{once:true})",
+    );
+    keys(&mut page, "Enter");
+    assert_eq!(run(&mut page, "q.innerHTML"), "<p>abc</p><p>de</p><p>f</p>");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML"), "<p>abc</p><p>def</p>");
 }
 
 #[test]
