@@ -245,7 +245,7 @@ fn alignment(cx: &mut Cx, options: ObjectId, name: &str, default: Alignment) -> 
 
 /// Only the target's active, same-origin chain may be scrolled. In particular
 /// a sandboxed srcdoc can have a different origin despite sharing a base URL.
-fn enclosing_frames(cx: &Cx, node: NodeId) -> Vec<NodeId> {
+pub(crate) fn enclosing_frames(cx: &Cx, node: NodeId) -> Vec<NodeId> {
     let mut frames = Vec::new();
     let Some(mut child) = cx.world.window_for(node) else { return frames };
     while let Some(frame) = child.navigable.container {

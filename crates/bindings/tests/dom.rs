@@ -7,6 +7,53 @@ fn page(body: &str) -> Page {
     Page::new(&format!("<!doctype html><title>t</title><body>{body}"), &[])
 }
 
+#[test]
+fn interactive_label_descendants_do_not_click_the_first_control() {
+    let mut page = page("<label id=wrap><button id=first>First</button></label>");
+    let log = page.run(
+        "let forwarded = 0;
+         first.onclick = () => forwarded++;
+         for (const tag of ['details','embed','iframe','select','textarea','img']) {
+             const child = document.createElement(tag);
+             if (tag === 'img') child.setAttribute('usemap', '');
+             const text = document.createElement('span');
+             child.append(text);
+             wrap.append(child);
+             let clicks = 0;
+             child.onclick = () => clicks++;
+             child.click();
+             text.click();
+             console.log(tag, clicks, forwarded);
+             child.remove();
+         }
+         const image = document.createElement('img');
+         wrap.append(image);
+         image.click();
+         console.log(forwarded);",
+    );
+    assert_eq!(log, "details 2 0\nembed 2 0\niframe 2 0\nselect 2 0\ntextarea 2 0\nimg 2 0\n1");
+}
+
+#[test]
+fn label_click_uses_the_original_path_and_the_current_association() {
+    let mut page = page("<div id=host></div>");
+    let log = page.run(
+        "const root = host.attachShadow({mode:'closed'});
+         root.innerHTML = '<label for=a><details><span>More</span></details></label>' +
+             '<input type=checkbox id=a><input type=checkbox id=b>';
+         const label = root.querySelector('label'), text = root.querySelector('span');
+         const [a,b] = root.querySelectorAll('input');
+         const show = () => console.log(a.checked, b.checked);
+         text.onclick = () => { label.append(text); label.htmlFor = 'b' };
+         text.click(); show();
+         label.htmlFor = 'a';
+         text.click(); show();
+         label.onclick = e => { label.htmlFor = 'a'; e.preventDefault() };
+         text.click(); show();",
+    );
+    assert_eq!(log, "false false\nfalse true\nfalse true");
+}
+
 fn check(body: &str, cases: &[(&str, &str)]) {
     let mut page = page(body);
     for (expression, expected) in cases {

@@ -1466,8 +1466,7 @@ fn scroll_into_view_crosses_same_origin_frames_only_for_all_containers() {
     }
 }
 
-#[test]
-fn scroll_into_view_walks_multiple_same_origin_frame_viewports() {
+fn nested_scroll_frames() -> Page {
     let mut page = Page::new(400.0, 200.0);
     page.load_html(
         r#"<!doctype html><body style="margin:0;height:1200px">
@@ -1479,6 +1478,12 @@ fn scroll_into_view_walks_multiple_same_origin_frame_viewports() {
         Some(Url::parse("https://example.test/").unwrap()),
     );
     page.wait();
+    page
+}
+
+#[test]
+fn scroll_into_view_walks_multiple_same_origin_frame_viewports() {
+    let mut page = nested_scroll_frames();
     let script = "const middle = outer.contentWindow;
         const inner = middle.document.getElementById('inner').contentWindow;
         inner.document.body.style.cssText = 'margin:0;height:800px';
@@ -1489,6 +1494,57 @@ fn scroll_into_view_walks_multiple_same_origin_frame_viewports() {
         part.scrollIntoView({container:'all'});
         first.concat(inner.scrollY, middle.scrollY, scrollY).join()";
     assert_eq!(page.evaluate(script).unwrap(), "300,0,0,300,250,400");
+}
+
+#[test]
+fn focus_reveals_the_target_through_frames_unless_scrolling_is_prevented() {
+    let mut page = nested_scroll_frames();
+    let setup = "const middle = outer.contentWindow;
+        const frame = middle.document.getElementById('inner'), inner = frame.contentWindow;
+        inner.document.body.style.cssText = 'margin:0;height:800px';
+        const field = inner.document.createElement('div');
+        field.tabIndex = 0;
+        field.style.cssText = 'position:absolute;top:300px;width:20px;height:20px';
+        inner.document.body.append(field);
+        const offsets = () => [inner.scrollY, middle.scrollY, scrollY].join();
+        inner.scrollTo(0,10); middle.scrollTo(0,20); scrollTo(0,30);
+        field.focus({preventScroll:true});
+        [inner.document.activeElement === field, middle.document.activeElement === frame,
+         document.activeElement === outer, offsets()].join()";
+    assert_eq!(page.evaluate(setup).unwrap(), "true,true,true,10,20,30");
+    page.wait();
+    assert_eq!(page.evaluate("field.focus(); offsets()").unwrap(), "10,20,30");
+    let redirected = "field.blur();
+        field.addEventListener('focus', () => field.blur(), {once:true});
+        field.focus(); [inner.document.activeElement !== field, offsets()].join()";
+    assert_eq!(page.evaluate(redirected).unwrap(), "true,10,20,30");
+    // Once focus moves again, center the field in each obscuring viewport.
+    assert_eq!(page.evaluate("field.focus(); offsets()").unwrap(), "260,225,375");
+    page.wait();
+    assert_eq!(page.evaluate("offsets()").unwrap(), "260,225,375");
+}
+
+#[test]
+fn sandboxed_focus_can_reveal_the_field_only_inside_its_own_viewport() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        r#"<!doctype html><body style="margin:0;height:1200px">
+           <script>let result; onmessage = e => result = e.data</script>
+           <div style="height:400px"></div>
+           <iframe sandbox="allow-scripts" style="display:block;height:100px;border:0"
+             srcdoc="<!doctype html><body style='margin:0;height:800px'>
+             <div id=field tabindex=0 style='position:absolute;top:300px;width:20px;height:20px'></div>
+             <script>onload = () => {
+               const field = document.getElementById('field');
+               field.focus({preventScroll:true});
+               const before = scrollY;
+               field.blur(); field.focus();
+               parent.postMessage([before, scrollY, document.activeElement === field].join(), '*');
+             }</script>"></iframe>"#,
+        Some(Url::parse("https://example.test/").unwrap()),
+    );
+    page.wait();
+    assert_eq!(page.evaluate("[result, scrollY].join()").unwrap(), "0,260,true,0");
 }
 
 #[test]
