@@ -61,6 +61,27 @@ fn known(cx: &Cx, node: NodeId) -> Option<Rc<Track>> {
     cx.state_of(cached(cx, node, "track")?)
 }
 
+pub(crate) fn initial_tracks(cx: &Cx, media: NodeId) -> Vec<(NodeId, u64)> {
+    let Some(list) = cached(cx, media, "textTracks").and_then(|v| cx.state_of::<Tracks>(v)) else {
+        return Vec::new();
+    };
+    list.children
+        .borrow()
+        .iter()
+        .filter_map(|&(node, object)| {
+            let track = cx.state_of::<Track>(object)?;
+            (track.resource.ready.get() == Ready::Loading).then(|| (node, track.resource.generation.get()))
+        })
+        .collect()
+}
+
+pub(crate) fn still_loading(cx: &Cx, media: NodeId, (node, generation): (NodeId, u64)) -> bool {
+    parent(cx, node) == Some(media)
+        && known(cx, node).is_some_and(|track| {
+            track.resource.generation.get() == generation && track.resource.ready.get() == Ready::Loading
+        })
+}
+
 fn cancel(cx: &Cx, track: &Track) {
     let resource = &track.resource;
     if resource.ready.get() == Ready::Loading {
@@ -209,6 +230,7 @@ pub fn children_changed(cx: &mut Cx, media: NodeId) {
         let empty = nodes.is_empty();
         list.sync_children(cx, object, nodes);
         if empty {
+            super::super::playing::track_settled(cx, media);
             return;
         }
         if list.selecting.replace(true) {
@@ -283,6 +305,7 @@ fn select(cx: &mut Cx, media: NodeId, list: &Tracks) {
         }
     }
     // Reattaching a track may also bring script-created cues with it.
+    super::super::playing::track_settled(cx, media);
     timeline::children_changed(cx, media);
 }
 
@@ -371,4 +394,5 @@ fn finish(cx: &mut Cx, object: Value, media: NodeId, generation: u64, response: 
     let loaded = file.is_some_and(|file| cues::load(cx, &track, object, file).is_ok());
     resource.ready.set(if loaded { Ready::Loaded } else { Ready::Error });
     events::fire(cx, element, if loaded { "load" } else { "error" }, false, false);
+    super::super::playing::track_settled(cx, media);
 }

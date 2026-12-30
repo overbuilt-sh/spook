@@ -2,6 +2,7 @@
 
 mod cues;
 mod loading;
+pub(super) use loading::{initial_tracks, still_loading};
 pub(super) mod timeline;
 mod vtt;
 

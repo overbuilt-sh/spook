@@ -33,6 +33,16 @@ fn serve_with_redirect(page: &'static str, redirect: Option<Url>) -> Url {
             }
             let request = request.to_lowercase();
             let path = request.split(' ').nth(1).unwrap_or_default();
+            if path == "/late-error.vtt" {
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(350));
+                    let _ = write!(
+                        reader.get_mut(),
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                });
+                continue;
+            }
             if path == "/redirect.vtt"
                 && let Some(place) = &redirect
             {
@@ -148,6 +158,29 @@ fn run(page: &mut Page, script: &str) -> String {
     .unwrap();
     page.run_until(Duration::from_secs(20), &mut |page| page.evaluate("result").unwrap() != "undefined");
     page.evaluate("result").unwrap()
+}
+
+#[test]
+fn initial_tracks_settle_before_canplay_and_removal_releases_the_wait() {
+    let mut page = load(serve("<video muted></video>"), None);
+    let script = r#"
+        const v = document.querySelector('video');
+        const states = [];
+        for (const remove of [false, true]) {
+            const t = document.createElement('track');
+            t.default = true;
+            t.src = 'late-error.vtt';
+            v.append(t);
+            v.onloadeddata = () => { if (remove) t.remove(); };
+            const ready = new Promise(resolve => v.oncanplaythrough = resolve);
+            v.src = 'vp9.webm';
+            await ready;
+            states.push(t.readyState, v.readyState);
+            t.remove();
+        }
+        return states;
+    "#;
+    assert_eq!(run(&mut page, script), "3,4,0,4");
 }
 
 /// The color at a place of the page.

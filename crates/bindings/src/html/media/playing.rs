@@ -49,6 +49,8 @@ pub struct Media {
     pub(super) cues: timeline::Timeline,
     pub network: Cell<u8>,
     pub ready: Cell<Ready>,
+    initial_tracks: RefCell<Vec<(NodeId, u64)>>,
+    deferred_ready: Cell<Option<Ready>>,
     pub address: RefCell<String>,
     pub duration: Cell<f64>,
     size: Cell<Option<[u32; 2]>>,
@@ -454,6 +456,8 @@ pub fn media(cx: &mut Cx, node: NodeId) -> JsResult<Rc<Media>> {
         cues: timeline::Timeline::default(),
         network: Cell::new(EMPTY),
         ready: Cell::new(Ready::Nothing),
+        initial_tracks: RefCell::default(),
+        deferred_ready: Cell::new(None),
         address: RefCell::default(),
         duration: Cell::new(f64::NAN),
         size: Cell::new(None),
@@ -668,6 +672,8 @@ pub fn fire_soon(cx: &Cx, media: &Rc<Media>, name: &'static str) {
 pub fn load(cx: &mut Cx, media: &Rc<Media>) {
     let network = media.network.get();
     timeline::reset(cx, media);
+    media.initial_tracks.borrow_mut().clear();
+    media.deferred_ready.set(None);
     // What is still on its way about the old one does not count anymore, except
     // for those that wait for it.
     media.run.set(media.run.get() + 1);
@@ -1238,6 +1244,7 @@ fn hear_player(cx: &mut Cx, media: &Rc<Media>, news: News) {
             media.has_sound.set(Some(has_sound));
             media.size.set(size);
             media.ready.set(Ready::Metadata);
+            media.initial_tracks.replace(super::tracks::initial_tracks(cx, media.node));
             fire(cx, media, "durationchange");
             if run != media.run.get() {
                 return;
@@ -1336,7 +1343,32 @@ fn ended(cx: &mut Cx, media: &Rc<Media>, paused_by_cue: bool) {
 }
 
 /// <https://html.spec.whatwg.org/multipage/media.html#ready-states>
+pub(super) fn track_settled(cx: &Cx, node: NodeId) {
+    let Some(media) = cx.world.players.of(node) else { return };
+    if media.deferred_ready.get().is_none() {
+        return;
+    }
+    let run = media.run.get();
+    later(cx, &media, move |cx, media| {
+        if media.run.get() == run
+            && let Some(ready) = media.deferred_ready.take()
+        {
+            set_ready(cx, media, ready);
+        }
+    });
+}
+
 fn set_ready(cx: &mut Cx, media: &Rc<Media>, ready: Ready) {
+    // Later additions cannot hold up playback. Discard settled entries once,
+    // including removed tracks and requests replaced with a new generation.
+    let mut pending = media.initial_tracks.borrow_mut();
+    while pending.last().is_some_and(|&id| !super::tracks::still_loading(cx, media.node, id)) {
+        pending.pop();
+    }
+    let blocked = !pending.is_empty() && ready >= Ready::Future;
+    drop(pending);
+    media.deferred_ready.set(blocked.then_some(ready));
+    let ready = if blocked { Ready::Current } else { ready };
     let run = media.run.get();
     let old = media.ready.replace(ready);
     let is_same = |media: &Media| media.run.get() == run && media.ready.get() == ready;
