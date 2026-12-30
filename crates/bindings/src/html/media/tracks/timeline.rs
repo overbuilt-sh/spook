@@ -67,7 +67,7 @@ pub fn seeking(media: &Media, to: f64) {
 pub fn reset(cx: &Cx, media: &Media) {
     media.cues.cancel();
     if media.cues.has_captions.take() {
-        cx.view_of(media.node).show_captions(media.node, String::new());
+        cx.view_of(media.node).show_captions(media.node, Vec::new());
     }
     media.with(|player| player.set_cue_time(None));
     for object in tracks(cx, media) {
@@ -151,6 +151,7 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
     let mut events = Vec::new();
     let mut affected = Vec::new();
     let mut showing = Vec::new();
+    let mut auto_line = 0.0;
     let mut repaint = jump || media.cues.repaint.get();
     let mut pause = false;
     let playing = !media.is_paused.get();
@@ -173,13 +174,18 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
                 events.push((at, affected.len(), key, boundary));
             }
         };
-        let visible = track.mode.get() == "showing" && visual(cx, &track);
+        let enabled = track.mode.get() == "showing";
+        if enabled {
+            // Auto lines count earlier showing tracks even if they have no active cue.
+            auto_line -= 1.0;
+        }
+        let visible = enabled && visual(cx, &track);
         let Ok((boundary, pauses, changed)) = cues.advance(cx, time, jump, visible, add) else {
             return false;
         };
         if visible {
             repaint |= changed;
-            showing.push(track.clone());
+            showing.push((track.clone(), auto_line));
         }
         next = next.min(boundary);
         pause |= pauses;
@@ -189,17 +195,17 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
     }
     media.cues.repaint.set(false);
     if repaint && (!showing.is_empty() || media.cues.has_captions.get()) {
-        let mut text = String::new();
+        let mut captions = Vec::new();
         // Bound work across all tracks, not just per script-created cue.
         let mut remaining = 4096;
         if cx.world.document.borrow().element(media.node).is_some_and(|e| e.is_html("video")) {
-            for track in showing {
-                track.cues.borrow().append_captions(&mut text, &mut remaining);
+            for (track, line) in showing {
+                track.cues.borrow().append_captions(&mut captions, &mut remaining, line);
             }
         }
-        let had_captions = media.cues.has_captions.replace(!text.is_empty());
-        if had_captions || !text.is_empty() {
-            cx.view_of(media.node).show_captions(media.node, text);
+        let had_captions = media.cues.has_captions.replace(!captions.is_empty());
+        if had_captions || !captions.is_empty() {
+            cx.view_of(media.node).show_captions(media.node, captions);
         }
     }
     // A point cue at the initial or sought position waits for actual progress.

@@ -16,6 +16,7 @@ mod node;
 mod selects;
 
 pub use changes::Change;
+pub use direction::first_strong;
 pub use document::{Ancestors, Children, Descendants, Document, Interaction};
 pub use flat::FlatChildren;
 pub use node::{

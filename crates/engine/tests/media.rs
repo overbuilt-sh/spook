@@ -43,8 +43,12 @@ fn serve_with_redirect(page: &'static str, redirect: Option<Url>) -> Url {
                 );
                 continue;
             }
-            if matches!(path, "/closed.vtt" | "/open.vtt") {
-                let body = "WEBVTT\n\n00:00.000 --> 00:01.000\nspeech";
+            if matches!(path, "/closed.vtt" | "/open.vtt" | "/placed.vtt") {
+                let body = if path == "/placed.vtt" {
+                    "WEBVTT\n\n00:00.000 --> 00:01.000 line:0 position:0%,line-left size:50% align:left\nHi"
+                } else {
+                    "WEBVTT\n\n00:00.000 --> 00:01.000\nspeech"
+                };
                 let cors = if path == "/open.vtt" { "Access-Control-Allow-Origin: *\r\n" } else { "" };
                 let _ = write!(
                     reader.get_mut(),
@@ -658,6 +662,52 @@ fn showing_captions_paint_above_the_film_without_becoming_hit_targets() {
         await new Promise(done => setTimeout(done, 0)); return m.activeCues.length";
     assert_eq!(run(&mut page, metadata), "1");
     assert_eq!(ink(&mut page, 0..96), 0);
+}
+
+#[test]
+fn authored_cue_geometry_and_live_edits_move_only_the_overlay() {
+    const PAGE: &str = "<style>body { margin: 0 } video { display: block; width: 128px }</style>
+        <video src=vp9.webm><track default kind=subtitles src=placed.vtt></video>";
+    let mut page = load(serve(PAGE), None);
+    let setup = "window.v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        await new Promise(done => setTimeout(done, 0));
+        window.t = v.textTracks[0]; window.c = t.activeCues[0];
+        window.changes = 0; t.oncuechange = () => changes++;
+        return [c.line, c.position, c.size, c.align]";
+    assert_eq!(run(&mut page, setup), "0,0,50,left");
+    // Locate white text on the black film without assuming a particular font.
+    let bounds = |page: &mut Page| {
+        let mut pixels = vec![0; 200 * 100 * 4];
+        page.render(&mut pixels, 200, 100, 1.0);
+        let mut bounds = [128usize, 96, 0, 0];
+        for y in 0..96 {
+            for x in 0..128 {
+                if pixels[4 * (200 * y + x)] > 100 {
+                    bounds = [bounds[0].min(x), bounds[1].min(y), bounds[2].max(x), bounds[3].max(y)];
+                }
+            }
+        }
+        assert!(bounds[0] <= bounds[2]);
+        bounds
+    };
+    let edit = |page: &mut Page, code: &str| {
+        let script = format!("{code}; await new Promise(done => setTimeout(done, 0)); return changes");
+        assert_eq!(run(page, &script), "0");
+    };
+    let [_, _, right, bottom] = bounds(&mut page);
+    assert!(right < 32 && bottom < 24);
+    edit(&mut page, "c.align = 'right'");
+    let [left, _, right, _] = bounds(&mut page);
+    assert!(left >= 32 && right < 64);
+    edit(&mut page, "c.position = 100; c.positionAlign = 'line-right'; c.size = 25; c.align = 'left'");
+    assert!(bounds(&mut page)[0] >= 96);
+    edit(&mut page, "c.snapToLines = false; c.line = 50; c.lineAlign = 'end'");
+    let [_, top, _, bottom] = bounds(&mut page);
+    assert!(top >= 24 && bottom < 48);
+    edit(&mut page, "c.lineAlign = 'start'");
+    assert!(bounds(&mut page)[1] >= 48);
+    assert_eq!(run(&mut page, "return document.elementFromPoint(100, 52) === v"), "true");
 }
 
 #[test]

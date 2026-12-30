@@ -85,23 +85,30 @@ impl Collection {
         self.ends = None;
     }
 
-    pub(super) fn append_captions(&self, out: &mut String, remaining: &mut usize) {
+    pub(super) fn append_captions(
+        &self,
+        out: &mut Vec<webvtt::Caption>,
+        remaining: &mut usize,
+        auto_line: f64,
+    ) {
         let Some(sampled) = &self.sampled else { return };
         for &index in sampled {
-            if *remaining == 0 {
+            if *remaining == 0 || out.len() >= webvtt::MAX_CAPTION_ROWS {
                 break;
             }
-            let text = self.ordered[index].cue.text.borrow();
+            let cue = &self.ordered[index].cue;
+            let text = cue.text.borrow();
             let length = text.len().min(*remaining);
             // Charge empty cues too, so large overlapping lists stay bounded.
             *remaining -= length.max(1);
             let data = String::from_utf16_lossy(&text.units().take(length).collect::<Vec<_>>());
-            let caption = webvtt::caption_text(&data);
-            if !caption.is_empty() {
-                if !out.is_empty() {
-                    out.push('\n');
-                }
-                out.push_str(&caption);
+            let text = webvtt::caption_text(&data);
+            let mut settings = cue.settings();
+            if settings.snap_to_lines && settings.line.is_none() {
+                settings.line = Some(auto_line);
+            }
+            if settings.size > 0.0 && !text.trim_ascii().is_empty() {
+                out.push(webvtt::Caption { text, settings });
             }
         }
     }
