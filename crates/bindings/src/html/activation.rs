@@ -24,14 +24,25 @@ fn input_type(cx: &Cx, node: NodeId) -> &'static str {
     cx.world.document.borrow().element(node).map_or("", |e| e.input_type())
 }
 
+#[derive(Clone, Copy)]
+enum Source {
+    Script,
+    User,
+    AssistiveLabel,
+}
+
 /// `element.click()`
 pub fn click(cx: &mut Cx, node: NodeId) {
-    synthetic_click(cx, node, None, false);
+    synthetic_click(cx, node, None, Source::Script);
 }
 
 /// The user clicked an element without a pointer, such as with a key.
 pub fn press(cx: &mut Cx, node: NodeId) {
-    synthetic_click(cx, node, None, true);
+    synthetic_click(cx, node, None, Source::User);
+}
+
+pub(super) fn press_label(cx: &mut Cx, node: NodeId) {
+    synthetic_click(cx, node, None, Source::AssistiveLabel);
 }
 
 /// What a click on a label tells its control as well.
@@ -56,7 +67,7 @@ const PASSED_ON: [&str; 15] = [
 /// <https://html.spec.whatwg.org/multipage/webappapis.html#fire-a-synthetic-pointer-event>
 ///
 /// `from` is the click on a label that this one follows from.
-fn synthetic_click(cx: &mut Cx, node: NodeId, from: Option<Value>, is_trusted: bool) {
+fn synthetic_click(cx: &mut Cx, node: NodeId, from: Option<Value>, source: Source) {
     if cx.world.document.borrow().is_disabled(node) {
         return;
     }
@@ -77,7 +88,8 @@ fn synthetic_click(cx: &mut Cx, node: NodeId, from: Option<Value>, is_trusted: b
         }
         let event = events::create(cx, "PointerEvent", "click", [true; 3], &fields);
         if let Some(event) = cx.state_of::<events::Event>(event) {
-            event.trusted.set(is_trusted);
+            event.trusted.set(!matches!(source, Source::Script));
+            event.assistive_label.set(matches!(source, Source::AssistiveLabel));
         }
         events::dispatch(cx, target, event);
     }
@@ -252,7 +264,15 @@ fn activate(cx: &mut Cx, node: NodeId, event: Value, is_user: bool) {
             let is_inside =
                 clicked.is_some_and(|t| cx.world.document.borrow().is_inclusive_descendant(t, control));
             if !is_inside && !cx.world.document.borrow().is_disabled(control) {
-                if let Some(field) = focus::delegate(cx, control) {
+                let assisted = is_user
+                    && cx.state_of::<events::Event>(event).is_some_and(|e| e.assistive_label.get());
+                if assisted && matches!(input_type(cx, control), "checkbox" | "radio") {
+                    if !super::assist::focus_checkable(cx, control)
+                        || forms::labeled(&cx.world.document.borrow(), node) != Some(control)
+                    {
+                        return;
+                    }
+                } else if let Some(field) = focus::delegate(cx, control) {
                     // Trusted non-pointer activations carry the synthetic pointer ID.
                     let keyboard = is_user
                         && cx
@@ -266,7 +286,8 @@ fn activate(cx: &mut Cx, node: NodeId, event: Value, is_user: bool) {
                     }
                 }
                 // It is as real as the click on the label.
-                synthetic_click(cx, control, Some(event), is_user);
+                let source = if is_user { Source::User } else { Source::Script };
+                synthetic_click(cx, control, Some(event), source);
             }
         }
         "audio" | "video" if is_user => controls::run(cx, node, controls::Act::Toggle),
