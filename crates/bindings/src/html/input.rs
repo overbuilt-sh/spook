@@ -1953,9 +1953,9 @@ fn change_with_key(
     };
     let inserting = matches!(kind, "insertText" | "insertFromPaste" | "insertLineBreak");
     // Number and email editors already snapshot their raw values above.
-    let insertion = (inserting && before_edit.is_none()).then(|| {
+    let snapshot = ((inserting || kind == "deleteByCut") && before_edit.is_none()).then(|| {
         let document = cx.world.document.borrow();
-        forms::editing_value(&document, node)
+        (document.owner(node), forms::editing_value(&document, node))
     });
     // compose dispatches beforeinput before installing the IME selection.
     if !is_composing && !edit_event(cx, target, "beforeinput", kind, new) {
@@ -1987,8 +1987,10 @@ fn change_with_key(
         let old = forms::editing_value(&document, node);
         let owner = document.owner(node);
         let Some(element) = document.element_mut(node) else { return };
-        // A nested edit or a switch to another editor supersedes this insertion.
-        if insertion.is_some_and(|value| value != old || element.input_type() != original_type) {
+        // Selection changes are allowed, but never cut or insert into a replacement editor.
+        if snapshot.is_some_and(|(root, value)| {
+            root != owner || value != old || element.input_type() != original_type
+        }) {
             return;
         }
         let number = element.is_number_input();

@@ -3483,6 +3483,67 @@ fn clipboard_handlers_can_replace_or_cancel_the_selection() {
 }
 
 #[test]
+fn cut_beforeinput_can_redirect_selection_but_not_delete_a_replacement() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        for (action, expected) in [
+            ("q.value='saved'; q.select()", "saved|stay|0"),
+            ("other.focus(); other.select()", "A😀BC|stay|0"),
+            ("q.select(); e.preventDefault()", "A😀BC|stay|0"),
+            ("q.setSelectionRange(1,3)", "ABC|stay|1"),
+        ] {
+            let mut page = load(&format!("{field}<input id=other value=stay>"));
+            let setup = format!(
+                "q.value='A😀BC'; q.focus(); q.select();
+                 let inputs=0; document.oninput=()=>inputs++;
+                 q.oncut=()=>q.setSelectionRange(3,5);
+                 q.onbeforeinput=e=>{{ {action} }}"
+            );
+            run(&mut page, &setup);
+            assert_eq!(page.copy(true).unwrap().text, "BC", "{action}");
+            assert_eq!(run(&mut page, "[q.value,other.value,inputs].join('|')"), expected, "{action}");
+        }
+    }
+}
+
+#[test]
+fn cut_keeps_passwords_and_retained_clipboard_objects_private() {
+    let mut page = load("<input id=q value=draft>");
+    run(
+        &mut page,
+        "q.select(); let data;
+         q.oncut=e=>{
+             data=e.clipboardData; data.setData('text/plain','custom'); e.preventDefault()
+         }",
+    );
+    assert_eq!(page.copy(true).unwrap().text, "custom");
+    assert_eq!(run(&mut page, "[q.value,data.getData('text/plain'),data.types.length].join()"), "draft,,0");
+    run(&mut page, "q.oncut=()=>{ q.type='password'; q.select() }");
+    assert!(page.copy(true).is_none());
+    run(
+        &mut page,
+        "q.type='text'; q.select(); q.oncut=null; q.onbeforeinput=()=>{q.type='password';q.select()}",
+    );
+    assert_eq!(page.copy(true).unwrap().text, "draft");
+    assert_eq!(run(&mut page, "q.value"), "draft");
+}
+
+#[test]
+fn cut_beforeinput_cannot_transfer_deletion_to_another_editing_host() {
+    for action in ["other.focus(); s.selectAllChildren(other)", "s.collapse(q.firstChild,1)"] {
+        let mut page = load("<div id=q contenteditable>draft</div><div id=other contenteditable>stay</div>");
+        let setup = format!(
+            "q.focus(); const s=getSelection(); s.setBaseAndExtent(q.firstChild,0,q.firstChild,5);
+             let inputs=0; document.oninput=()=>inputs++;
+             q.onbeforeinput=()=>{{ {action} }}"
+        );
+        run(&mut page, &setup);
+        assert_eq!(page.copy(true).unwrap().text, "draft");
+        let state = "[q.textContent,other.textContent,inputs].join()";
+        assert_eq!(run(&mut page, state), "draft,stay,0", "{action}");
+    }
+}
+
+#[test]
 fn cut_preserves_locked_fields_and_passwords_do_not_supply_clipboard_events() {
     let mut page = load("<input id=q value=draft readonly><p id=p>outside</p>");
     run(&mut page, "q.select();let seen=0;q.oncopy=q.oncut=()=>seen++");
