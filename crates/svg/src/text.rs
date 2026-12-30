@@ -9,7 +9,7 @@ use crate::shapes;
 use spook_css::inline::{Baseline, Shift};
 use spook_css::svg::{SvgProperty as P, numbers};
 use spook_css::writing::WritingMode;
-use spook_css::{ComputedStyle, Display, StyleMap, UnicodeBidi};
+use spook_css::{Color, ComputedStyle, Display, StyleMap, UnicodeBidi};
 use spook_dom::{Element, NodeId};
 use spook_graphics::{Brush, DisplayItem};
 use spook_text::{Cluster, FontMetrics, Fonts, GlyphRun, OutlineCommand, ShapedText, TextShaper};
@@ -33,6 +33,8 @@ pub struct Cell {
     pub right: f32,
     /// Whether it stands upright in a vertical line.
     pub upright: bool,
+    /// Offset in the transformed text before cutting it into pieces.
+    byte: u32,
 }
 
 /// Letters that are drawn together.
@@ -619,13 +621,17 @@ impl Reader<'_, '_> {
                     last.end = last.end.max(end);
                     (last.left, last.right) = (last.left.min(left), last.right.max(right));
                 }
-                _ => groups.push(Cell { first, end, left, right, upright }),
+                _ => groups.push(Cell { first, end, left, right, upright, byte: 0 }),
             }
         }
         let mut cells: Vec<Cell> = Vec::with_capacity(letters.len());
         groups.iter().for_each(|cell| cells.extend((cell.first..cell.end).map(|_| *cell)));
-        let none = Cell { first: letters.start, end: letters.end, left: 0.0, right: 0.0, upright: false };
+        let none =
+            Cell { first: letters.start, end: letters.end, left: 0.0, right: 0.0, upright: false, byte: 0 };
         cells.resize(letters.len(), none);
+        for (cell, &start) in cells.iter_mut().zip(&starts) {
+            cell.byte = start as u32;
+        }
         let new = |letters: Range<usize>, cells: Vec<Cell>, shaped: Arc<ShapedText>| Piece {
             node: source.node,
             metrics: fonts.exact_metrics(&font),
@@ -856,9 +862,7 @@ impl Painter<'_, '_> {
                 self.out.extend(own[same..].iter().map(|n| DisplayItem::PushOpacity(opacity_of(n))));
                 faded = own;
             }
-            if let Some(highlights) = highlights {
-                self.highlight(piece, &layout, highlights, view);
-            }
+            let inks = highlights.and_then(|all| self.highlight(piece, &layout, all, view));
             let fill = self.brush(piece.node, style, P::Fill, &area, view, paints);
             let stroke = self.brush(piece.node, style, P::Stroke, &area, view, paints);
             let element = scene.svg(piece.node);
@@ -882,9 +886,13 @@ impl Painter<'_, '_> {
                 self.decoration(line, &area, view, paints);
             }
             let is_plain = matches!(fill, Some(Brush::Color(_)));
-            let needs_path = stroke.is_some() || fill.is_some() && !is_plain;
+            let needs_path = stroke.is_some() || inks.is_none() && fill.is_some() && !is_plain;
             let path: Option<Arc<[OutlineCommand]>> = needs_path.then(|| piece.outline(scene).into());
             for part in order(style) {
+                if part == Part::Fill && let Some(inks) = &inks {
+                    self.highlighted_fill(piece, view, fill.as_ref(), inks);
+                    continue;
+                }
                 match (part, &fill, &path) {
                     (Part::Fill, Some(Brush::Color(color)), _) => {
                         let matrix = multiply(view.matrix, piece.matrix);
@@ -916,15 +924,69 @@ impl Painter<'_, '_> {
         self.out.extend(faded.iter().map(|_| DisplayItem::Pop));
     }
 
+    /// Keep the original positions and cluster membership, even in RTL text.
+    /// Draw each glyph just once so transparent ink can replace an opaque fill.
+    fn highlighted_fill(&mut self, piece: &Piece, view: View, fill: Option<&Brush>, inks: &[Option<Color>]) {
+        let opacity = piece.style.svg.number(P::FillOpacity).unwrap_or(1.0);
+        let ink = |byte: u32| {
+            let absolute = piece.cells[0].byte + byte;
+            let i = piece.cells.partition_point(|cell| cell.byte <= absolute).saturating_sub(1);
+            inks[i]
+        };
+        for run in &piece.shaped.runs {
+            for group in run.glyphs.chunk_by(|a, b| ink(a.start) == ink(b.start)) {
+                let brush = match ink(group[0].start) {
+                    Some(color) => crate::paint::faded(Brush::Color(color), opacity),
+                    None => match fill {
+                        Some(brush) => brush.clone(),
+                        None => continue,
+                    },
+                };
+                let shaped = ShapedText {
+                    text: piece.shaped.text.clone(),
+                    is_thin: piece.shaped.is_thin,
+                    width: piece.shaped.width,
+                    runs: vec![GlyphRun { glyphs: group.to_vec(), ..*run }],
+                    ..Default::default()
+                };
+                let size = piece.style.font_size;
+                if let Brush::Color(color) = brush {
+                    if color.a != 0 {
+                        self.out.push(DisplayItem::PushTransform(multiply(view.matrix, piece.matrix)));
+                        self.out.push(DisplayItem::Text {
+                            shaped: shaped.into(),
+                            origin: [0.0; 2],
+                            size,
+                            color,
+                            blur: None,
+                        });
+                        self.out.push(DisplayItem::Pop);
+                    }
+                } else {
+                    let path = transform_path(piece.matrix, &outlines(&shaped, size, self.scene.fonts));
+                    self.fill(&path.into(), false, Some(brush), view.matrix);
+                }
+            }
+        }
+    }
+
     /// Use the shaped cells and the same local transform as the glyphs.
-    fn highlight(&mut self, piece: &Piece, layout: &TextLayout, highlights: &Highlights, view: View) {
+    fn highlight(
+        &mut self,
+        piece: &Piece,
+        layout: &TextLayout,
+        highlights: &Highlights,
+        view: View,
+    ) -> Option<Vec<Option<Color>>> {
         let origins = &layout.origins[piece.letters.clone()];
+        let mut inks = None;
         let mut end = 0;
         for group in origins.chunk_by(|a, b| a.0 == b.0) {
             let start = end;
             end += group.len();
             let Some(layers) = highlights.get(&group[0].0) else { continue };
-            for (ranges, color) in layers {
+            for layer in layers {
+                let ranges = &layer.ranges;
                 let covered = |at: usize| {
                     let unit = at as u32;
                     let i = ranges.partition_point(|range| range.end <= unit);
@@ -937,15 +999,25 @@ impl Painter<'_, '_> {
                     if !covered(span[0].1) {
                         continue;
                     }
+                    if layer.ink.is_some() || layer.selection && inks.is_some() {
+                        let colors = inks.get_or_insert_with(|| vec![None; origins.len()]);
+                        let from = cells[0].first - piece.letters.start;
+                        let to = cells[cells.len() - 1].end - piece.letters.start;
+                        colors[from..to].fill(layer.ink);
+                    }
+                    if layer.background.a == 0 {
+                        continue;
+                    }
                     let left = cells.iter().map(|c| c.left).fold(f32::INFINITY, f32::min);
                     let right = cells.iter().map(|c| c.right).fold(f32::NEG_INFINITY, f32::max);
                     let FontMetrics { ascent, descent, .. } = piece.metrics;
                     let area = [left, -ascent, right - left, ascent + descent];
                     let path = transform_path(piece.matrix, &crate::path::rounded(area, [[0.0; 2]; 4]));
-                    self.fill(&path.into(), false, Some(Brush::Color(*color)), view.matrix);
+                    self.fill(&path.into(), false, Some(Brush::Color(layer.background)), view.matrix);
                 }
             }
         }
+        inks
     }
 
     /// Draws a line at a piece of text with the paints of the element that has

@@ -1211,6 +1211,7 @@ impl StyleEngine {
         style: &ComputedStyle,
         root: Option<&ComputedStyle>,
         name: Option<&str>,
+        svg: bool,
     ) -> [Option<Color>; 2] {
         let Context { viewport, substitutions, units, .. } = *lookup.context;
         let mut matched = Vec::new();
@@ -1232,8 +1233,13 @@ impl StyleEngine {
                     && (name.is_none() || !matches!(d.value, Value::Inherit | Value::Unset))
             })
         };
-        let (has_ink, has_background) = (is_set(Longhand::Color), is_set(Longhand::BackgroundColor));
-        if !has_ink && !has_background {
+        let fill = crate::svg::SvgProperty::Fill;
+        let has_fill = svg && is_set(Longhand::Svg(fill));
+        let has_ink = is_set(Longhand::Color)
+            && !(svg && declarations.iter().rev().find(|d| d.property == Longhand::Color)
+                .is_some_and(|d| matches!(d.value, Value::CurrentColor)));
+        let has_background = is_set(Longhand::BackgroundColor);
+        if !has_ink && !has_background && !has_fill {
             return [None; 2];
         }
         let root = Some(root.unwrap_or(style));
@@ -1244,7 +1250,19 @@ impl StyleEngine {
             facts: OwnFacts::default(),
         };
         let own = ComputedStyle::compute(cascaded, style, root, viewport, substitutions, units, None);
-        [has_background.then_some(own.background_color), has_ink.then_some(own.color)]
+        let ink = if has_fill {
+            use crate::svg::{SvgColor, SvgValue};
+            match own.svg.get(fill) {
+                Some(SvgValue::Color(SvgColor::None)) => Some(Color::TRANSPARENT),
+                Some(SvgValue::Color(SvgColor::Current)) if !has_ink => None,
+                Some(SvgValue::Color(color)) => own.svg_paint(color),
+                None => Some(Color::BLACK),
+                _ => None,
+            }
+        } else {
+            has_ink.then_some(own.color)
+        };
+        [has_background.then_some(own.background_color), ink]
     }
 
     fn declarations<'a>(&'a self, (index, depth, near): Match, out: &mut Vec<(Key, &'a Declaration)>) {

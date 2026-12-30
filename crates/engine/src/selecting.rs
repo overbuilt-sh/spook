@@ -12,7 +12,7 @@ use spook_bindings::{Point, Rect, TextPlace, TextStep, TextUnit};
 use spook_css::{Color, ComputedStyle, Display, Float, LineHeight, UserSelect, Viewport, WritingMode};
 use spook_dom::{Document, NodeId};
 use spook_layout::{Fragment, FragmentContent, Origin};
-use spook_svg::Highlights;
+use spook_svg::{Highlight, Highlights};
 use spook_text::{Fonts, TextShaper};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1182,13 +1182,15 @@ impl View {
                     // offsets in the same units as the SVG letter origins.
                     let Some(element) = document.parent(node) else { continue };
                     let own = colors.entry(element).or_insert_with(|| {
-                        styles.highlight(document, element, name, &font_units)
+                        styles.svg_highlight(document, element, Some(name), &font_units)
                     });
-                    let Some([Some(background), _]) = *own else { continue };
-                    if background.a != 0 {
+                    let Some([background, ink]) = *own else { continue };
+                    let background = background.unwrap_or(Color::TRANSPARENT);
+                    if background.a != 0 || ink.is_some() {
                         let text = document.text(node).unwrap_or("");
                         let ranges = parts.iter().map(|p| units(text, p.start)..units(text, p.end)).collect();
-                        selected.highlights.entry(node).or_default().push((ranges, background));
+                        let layer = Highlight { ranges, background, ink, selection: false };
+                        selected.highlights.entry(node).or_default().push(layer);
                     }
                     continue;
                 };
@@ -1276,9 +1278,16 @@ impl View {
                 let is_off = |style: &Rc<ComputedStyle>| style.used_user_select == UserSelect::None;
                 if !part.is_empty() && !styles.map().get(&parent).is_none_or(is_off) {
                     let text = document.text(node).unwrap_or("");
-                    let (background, _) = color_of(Some(parent));
+                    let font_units = |font: &_, unit| self.fonts.unit(font, unit);
+                    let own = styles.svg_highlight(document, parent, None, &font_units);
+                    let [background, ink] = own.unwrap_or([Some(SELECTION), None]);
                     let units = units(text, part.start)..units(text, part.end);
-                    selected.highlights.entry(node).or_default().push((vec![units], background));
+                    selected.highlights.entry(node).or_default().push(Highlight {
+                        ranges: vec![units],
+                        background: background.unwrap_or(Color::TRANSPARENT),
+                        ink,
+                        selection: true,
+                    });
                 }
                 return;
             }

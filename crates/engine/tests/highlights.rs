@@ -35,6 +35,78 @@ fn row<const N: usize>(page: &mut Page, y: u32) -> [Pixel; N] {
 }
 
 #[test]
+fn rotated_svg_highlight_ink_respects_layer_priority_and_selection() {
+    let mut page = load(
+        "<style>text::highlight(a){color:red}text::highlight(b){fill:lime}
+         text::highlight(bg){background:yellow}text::selection{background:white;color:black}</style>\
+         <svg width='240' height='120' style='display:block'>\
+         <text id='word' transform='translate(100 10) rotate(90)' fill='blue'>MMMM</text></svg>",
+    );
+    let before = draw(&mut page);
+    // Sample only fully covered glyph pixels, avoiding antialiased edges.
+    let inks = |page: &mut Page| {
+        let pixels = draw(page);
+        let mut found = [None; 4];
+        for (i, old) in before.chunks_exact(4).enumerate() {
+            if old != BLUE {
+                continue;
+            }
+            let letter = (i / WIDTH as usize - 10) / 12;
+            let pixel: Pixel = pixels[4 * i..4 * i + 4].try_into().unwrap();
+            assert_eq!(*found[letter].get_or_insert(pixel), pixel);
+        }
+        found.map(Option::unwrap)
+    };
+    page.evaluate(
+        "const t = document.getElementById('word').firstChild;
+         const span = (i,j) => {const r = new Range(); r.setStart(t,i); r.setEnd(t,j); return r};
+         const a = new Highlight(span(1,3)), b = new Highlight(span(2,4));
+         CSS.highlights.set('a',a); CSS.highlights.set('b',b);
+         CSS.highlights.set('bg',new Highlight(span(0,4)))",
+    )
+    .unwrap();
+    assert_eq!(inks(&mut page), [BLUE, RED, GREEN, GREEN]);
+    page.evaluate("a.priority = 2").unwrap();
+    assert_eq!(inks(&mut page), [BLUE, RED, RED, GREEN]);
+    page.evaluate("getSelection().setBaseAndExtent(t,2,t,3)").unwrap();
+    assert_eq!(inks(&mut page), [BLUE, RED, BLACK, GREEN]);
+    page.evaluate("getSelection().removeAllRanges(); CSS.highlights.clear()").unwrap();
+    assert!(draw(&mut page) == before);
+}
+
+#[test]
+fn transparent_svg_highlight_replaces_only_the_covered_gradient_glyph() {
+    let mut page = load(
+        "<style>text::highlight(hide){color:transparent}</style>\
+         <svg width='240' height='120' style='display:block'>\
+         <linearGradient id='ink'><stop stop-color='red'/>\
+         <stop offset='1' stop-color='blue'/></linearGradient>\
+         <text id='word' x='10' y='40' fill='url(#ink)'>MMM</text></svg>",
+    );
+    let before = draw(&mut page);
+    page.evaluate(
+        "const t = document.getElementById('word').firstChild, r = new Range();
+         r.setStart(t,1); r.setEnd(t,2); CSS.highlights.set('hide',new Highlight(r))",
+    )
+    .unwrap();
+    let after = draw(&mut page);
+    let mut painted = [false; 3];
+    for (i, old) in before.chunks_exact(4).enumerate() {
+        let x = i % WIDTH as usize;
+        let new = &after[4 * i..4 * i + 4];
+        if old != WHITE {
+            painted[(x - 10) / 12] = true;
+        }
+        if (22..34).contains(&x) {
+            assert_eq!(new, WHITE);
+        } else {
+            assert_eq!(new, old);
+        }
+    }
+    assert_eq!(painted, [true; 3]);
+}
+
+#[test]
 fn transformed_svg_highlight_tracks_a_partial_range_under_selection_and_glyphs() {
     let mut page = load(
         "<style>text::highlight(note){background:lime}text::selection{background:red}</style>\
