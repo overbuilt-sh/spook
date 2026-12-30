@@ -295,6 +295,39 @@ fn a_form_data_value_is_a_snapshot_in_place_even_without_a_name() {
 }
 
 #[test]
+fn default_controls_follow_content_attributes_and_current_form_ownership() {
+    let mut page = Page::new(
+        "<input form=f id=before type=submit disabled><form id=f><button id=resetter type=reset></button>\
+         <button id=plain type=button></button><button id=cmd commandfor=menu></button>\
+         <button id=action command=toggle-popover></button><button id=send type=invalid>Send</button>\
+         <input id=img type=image><input id=c type=checkbox checked><input id=r type=radio checked>\
+         <select id=s><option id=one selected>1<option id=two>2</select></form>\
+         <button id=lone></button><div id=host></div>",
+        &[],
+    );
+    let log = page.run(
+        "const defaults=(root=document)=>[...root.querySelectorAll(':default')].map(e=>e.id).join();
+         console.log(CSS.supports('selector(:default)'),defaults());
+         c.checked=false; r.checked=false; two.selected=true;
+         console.log(defaults(),two.matches(':checked'));
+         r.removeAttribute('checked'); c.removeAttribute('checked'); one.removeAttribute('selected');
+         before.remove(); console.log(defaults(),cmd.willValidate,action.willValidate);
+         const picker=document.createElement('button'); s.prepend(picker); f.prepend(s);
+         console.log(defaults(),picker.type,picker.willValidate);
+         picker.type='submit'; console.log(picker.matches(':default'),picker.willValidate);
+         picker.remove(); send.type='reset'; console.log(defaults());
+         const root=host.attachShadow({mode:'open'});
+         root.innerHTML='<button form=f id=ext></button><form id=f><button id=inside></button></form>';
+         console.log(defaults(root),defaults()); root.prepend(root.querySelector('form'));
+         console.log(defaults(root),defaults());",
+    );
+    assert_eq!(
+        log,
+        "true before,c,r,one\nbefore,c,r,one true\nsend false false\nsend button false\ntrue true\nimg\next img\ninside img"
+    );
+}
+
+#[test]
 fn user_validity_follows_submission_but_not_validation_queries() {
     let mut page = fields(
         "<form id=f><input id=a required><textarea id=b></textarea><button id=go>Send</button>\

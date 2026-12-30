@@ -1224,19 +1224,18 @@ fn move_choice(cx: &mut Cx, node: NodeId, by: isize) -> bool {
 
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#implicit-submission>
 fn submit_implicitly(cx: &mut Cx, node: NodeId) {
-    let (form, button, fields) = {
+    let (form, button) = {
         let document = cx.world.document.borrow();
         let Some(form) = forms::owner(&document, node) else { return };
-        let controls = forms::listed_with_images(&document, form);
-        let button = controls.iter().copied().find(|n| forms::is_submit_button(&document, *n));
-        let is_field =
-            |n: &&NodeId| document.element(**n).is_some_and(|e| e.is_html("input") && e.is_text_control());
-        (form, button, controls.iter().filter(is_field).count())
+        let button = spook_dom::forms::default_button(&document, form);
+        if button.is_none() && !spook_dom::forms::is_implicit_field(&document, form, node) {
+            return;
+        }
+        (form, button)
     };
     match button {
         Some(button) => activation::press(cx, button),
-        None if fields <= 1 => forms::try_submit(cx, form, None),
-        None => {}
+        None => forms::try_submit(cx, form, None),
     }
 }
 

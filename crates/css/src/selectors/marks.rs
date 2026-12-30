@@ -39,6 +39,9 @@ pub struct Marks {
     /// Only groups whose validity a rule asked about. Their answer can
     /// change when another element changes, even outside their subtree.
     pub(crate) validity_groups: RefCell<FastSet<NodeId>>,
+    /// Submitters for which a rule checked :default, including earlier
+    /// candidates whose form or position in the tree can change.
+    pub(crate) submitters: RefCell<FastSet<NodeId>>,
     pub subject: Cell<Subject>,
 }
 
@@ -74,6 +77,7 @@ impl Marks {
         }
         self.has.borrow_mut().remove(&node);
         self.validity_groups.borrow_mut().remove(&node);
+        self.submitters.borrow_mut().remove(&node);
     }
 
     /// What a `:has()` was for an element, seen from each host.

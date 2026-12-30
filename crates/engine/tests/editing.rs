@@ -361,6 +361,62 @@ fn text_controls_undo_and_redo_separate_edits_with_their_selection() {
 }
 
 #[test]
+fn enter_without_a_submit_button_only_submits_from_the_sole_implicit_field() {
+    let mut page =
+        load("<form id=f><input id=q><input id=other type=date></form><input id=outside form=f type=hidden>");
+    run(
+        &mut page,
+        "let submissions=0; f.onsubmit=e=>{e.preventDefault(); if(e.submitter===null) submissions++};
+         const takeCount=()=>{const count=submissions; submissions=0; return count};",
+    );
+    for kind in ["date", "month", "week", "time", "datetime-local", "radio", "checkbox"] {
+        run(&mut page, &format!("other.type='{kind}'; q.focus()"));
+        keys(&mut page, "Enter");
+        assert_eq!(run(&mut page, "takeCount()"), "1", "{kind} must not block text");
+        run(&mut page, "other.focus()");
+        keys(&mut page, "Enter");
+        assert_eq!(run(&mut page, "takeCount()"), "0", "{kind} must not submit");
+    }
+    for kind in ["text", "search", "email", "tel", "password", "url", "number"] {
+        run(&mut page, &format!("q.type='{kind}'; outside.type='hidden'; q.focus()"));
+        keys(&mut page, "Enter");
+        assert_eq!(run(&mut page, "takeCount()"), "1", "one {kind}");
+        run(&mut page, &format!("outside.type='{kind}'"));
+        keys(&mut page, "Enter");
+        assert_eq!(run(&mut page, "takeCount()"), "0", "two {kind} fields");
+    }
+}
+
+#[test]
+fn enter_and_live_default_styles_follow_the_same_button() {
+    let mut page = load(
+        "<style>:default {opacity:0.5} form:has(:default) + aside {opacity:0.4}</style>
+         <form id=f><input id=q><button id=go>Go</button><input id=photo type=image></form>
+         <aside id=hint>Send</aside><section id=bar><input form=f type=submit id=send disabled></section>",
+    );
+    let script = "let sent=[];
+        f.onsubmit=e=>{e.preventDefault(); sent.push(e.submitter?.id)};
+        const show=()=>[go,photo,send,hint].map(e=>getComputedStyle(e).opacity).concat(sent.splice(0)).join();
+        q.focus(); show()";
+    assert_eq!(run(&mut page, script), "0.5,1,1,0.4");
+    keys(&mut page, "Enter");
+    assert_eq!(run(&mut page, "show()"), "0.5,1,1,0.4,go");
+    assert_eq!(run(&mut page, "f.before(bar); show()"), "1,1,0.5,1");
+    keys(&mut page, "Enter");
+    assert_eq!(run(&mut page, "show()"), "1,1,0.5,1");
+    run(&mut page, "send.disabled=false");
+    keys(&mut page, "Enter");
+    assert_eq!(run(&mut page, "show()"), "1,1,0.5,1,send");
+    assert_eq!(run(&mut page, "f.id='renamed'; show()"), "0.5,1,1,0.4");
+    assert_eq!(run(&mut page, "go.type='button'; show()"), "1,0.5,1,0.4");
+    keys(&mut page, "Enter");
+    assert_eq!(run(&mut page, "show()"), "1,0.5,1,0.4,photo");
+    assert_eq!(run(&mut page, "send.setAttribute('form','renamed'); show()"), "1,1,0.5,1");
+    let removed = "bar.remove(); [go,photo,hint].map(e=>getComputedStyle(e).opacity).join()";
+    assert_eq!(run(&mut page, removed), "1,0.5,0.4");
+}
+
+#[test]
 fn resetting_while_composition_ends_does_not_reveal_validation() {
     let mut page = load("<form id=f><input required id=q></form>");
     run(

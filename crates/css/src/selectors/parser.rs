@@ -465,6 +465,7 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "focus-within" => PseudoClass::State(State::FocusWithin),
                 "target" => PseudoClass::State(State::Target),
                 "checked" => PseudoClass::State(State::Checked),
+                "default" => PseudoClass::State(State::Default),
                 "indeterminate" => PseudoClass::State(State::Indeterminate),
                 "enabled" => PseudoClass::State(State::Enabled),
                 "disabled" => PseudoClass::State(State::Disabled),

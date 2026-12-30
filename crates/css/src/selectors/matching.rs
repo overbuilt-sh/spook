@@ -17,6 +17,7 @@ pub struct Tree<'a> {
     document: &'a Document,
     positions: RefCell<FastMap<(NodeId, bool, Counted), i64>>,
     validity: RefCell<FastMap<NodeId, Option<bool>>>,
+    default_buttons: RefCell<FastMap<NodeId, Option<NodeId>>>,
     having: Having,
     /// What `&` is true for. Rules can be nested in each other so deeply that
     /// finding out again would take forever.
@@ -95,6 +96,7 @@ impl<'a> Tree<'a> {
             document,
             positions: RefCell::default(),
             validity: RefCell::default(),
+            default_buttons: RefCell::default(),
             having: Having::default(),
             nesting: RefCell::default(),
             host: Cell::new(None),
@@ -611,6 +613,26 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
         State::Checked => {
             ((is_button("checkbox") || is_button("radio")) && element.is_checked())
                 || (is_one(&["option"]) && document.is_selected(id))
+        }
+        State::Default => {
+            if is_button("checkbox") || is_button("radio") {
+                return element.attr("checked").is_some();
+            }
+            if element.is_html("option") {
+                return element.attr("selected").is_some();
+            }
+            if !spook_dom::forms::is_submit_button(document, id) {
+                return false;
+            }
+            // Even a button without a form may gain one by association.
+            if let Some(known) = document.known {
+                known.marks.submitters.borrow_mut().insert(id);
+            }
+            let Some(form) = spook_dom::forms::owner(document, id) else { return false };
+            let mut defaults = document.default_buttons.borrow_mut();
+            let button =
+                defaults.entry(form).or_insert_with(|| spook_dom::forms::default_button(document, form));
+            *button == Some(id)
         }
         State::Indeterminate => {
             (is_button("checkbox") && element.extra.as_ref().is_some_and(|e| e.indeterminate))

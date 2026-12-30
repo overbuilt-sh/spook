@@ -10,42 +10,14 @@ use crate::embedder::{Kind, ReferrerPolicy, Request};
 use crate::webidl::Member::{self, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use crate::window::Window;
+use spook_dom::forms::implicit_owner;
+pub use spook_dom::forms::{is_listed, is_submit_button, owner};
 use spook_dom::{Document, Element, Namespace, NodeId};
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Value, Vm};
 use spook_net::policies::Sandbox;
 use std::rc::Rc;
 
 // Forms and what belongs to them.
-
-/// <https://html.spec.whatwg.org/multipage/forms.html#category-listed>
-pub fn is_listed(element: &Element) -> bool {
-    element.namespace == Namespace::Html
-        && (matches!(
-            element.name.as_str(),
-            "button" | "fieldset" | "input" | "object" | "output" | "select" | "textarea"
-        ) || element.is_custom_control())
-}
-
-/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#form-owner>
-pub fn owner(document: &Document, node: NodeId) -> Option<NodeId> {
-    let element = document.element(node).filter(|e| is_listed(e))?;
-    let is_form = |n: &NodeId| document.element(*n).is_some_and(|e| e.is_html("form"));
-    if let Some(id) = element.attr("form").filter(|_| document.is_connected(node)) {
-        return document.element_by_id(document.root_of(node), id).filter(is_form);
-    }
-    implicit_owner(document, node)
-}
-
-// The parser can associate controls and images with a non-ancestor form.
-fn implicit_owner(document: &Document, node: NodeId) -> Option<NodeId> {
-    if let Some(form) = document.element(node)?.extra.as_ref().and_then(|e| e.form)
-        && document.contains(form)
-        && document.root_of(form) == document.root_of(node)
-    {
-        return Some(form);
-    }
-    document.ancestors(node).find(|n| document.element(*n).is_some_and(|e| e.is_html("form")))
-}
 
 /// While the subtree is detached, discard parser associations crossing the
 /// cut in either direction. A form and its controls can travel together.
@@ -191,19 +163,6 @@ pub(super) fn labels_for(cx: &mut Cx, node: NodeId) -> JsResult {
 }
 
 // Submitting.
-
-/// <https://html.spec.whatwg.org/multipage/forms.html#concept-submit-button>
-pub fn is_submit_button(document: &Document, node: NodeId) -> bool {
-    let Some(element) = document.element(node) else { return false };
-    if element.is_html("input") {
-        return matches!(element.input_type(), "submit" | "image");
-    }
-    let kind = element.attr("type").unwrap_or("");
-    let is = |known: &str| kind.eq_ignore_ascii_case(known);
-    // Without a type, a button that does something else submits nothing.
-    let is_other = || element.attr("command").is_some() || element.attr("commandfor").is_some();
-    element.is_html("button") && !is("button") && !is("reset") && (is("submit") || !is_other())
-}
 
 /// `button.type`
 pub fn button_type(cx: &mut Cx) -> JsResult {
@@ -1502,9 +1461,7 @@ pub(super) fn is_candidate(document: &Document, node: NodeId) -> bool {
     }
     let is_kind = match element.name.as_str() {
         "input" => !matches!(element.input_type(), "hidden" | "reset" | "button"),
-        "button" => {
-            !matches!(element.attr("type").map(str::to_ascii_lowercase).as_deref(), Some("reset" | "button"))
-        }
+        "button" => is_submit_button(document, node),
         "select" | "textarea" => true,
         _ => element.is_custom_control() && element.attr("readonly").is_none(),
     };

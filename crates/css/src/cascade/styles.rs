@@ -237,8 +237,9 @@ impl Keys {
 }
 
 /// States that elements get from their attributes and what users do to them.
-const OWN_STATES: [State; 20] = [
+const OWN_STATES: [State; 21] = [
     State::Checked,
+    State::Default,
     State::Indeterminate,
     State::Enabled,
     State::Disabled,
@@ -319,6 +320,7 @@ struct Events {
     /// Those in which controls may have another state.
     controls: FastSet<NodeId>,
     validity_changed: bool,
+    defaults_changed: bool,
     /// Nodes that were looked at with all around them, for what has the
     /// direction of its text.
     turned: FastSet<NodeId>,
@@ -1045,6 +1047,11 @@ impl Styles {
                 self.validity_changed(node, &mut events);
             }
         }
+        if events.defaults_changed {
+            for &node in self.marks.submitters.borrow().iter() {
+                events.features.push((node, Feature::State(State::Default)));
+            }
+        }
         let lost = std::mem::take(&mut self.lost_slots);
         events.hosts.extend(lost.into_iter().filter(|host| self.facts_of(*host).is_some()));
         for nodes in [&mut result.children, &mut result.elements] {
@@ -1122,6 +1129,17 @@ impl Styles {
                         .is_some_and(|e| e.can_be_disabled() || e.is_html("legend") || e.attr("id").is_some())
                 };
                 events.validity_changed =
+                    !document.contains(child) || matters(child) || document.descendants(child).any(matters);
+            }
+            if !events.defaults_changed && !self.marks.submitters.borrow().is_empty() {
+                let matters = |id| {
+                    document.element(id).is_some_and(|e| {
+                        e.attr("id").is_some()
+                            || e.is_html("button")
+                            || (e.is_html("input") && matches!(e.input_type(), "submit" | "image"))
+                    })
+                };
+                events.defaults_changed =
                     !document.contains(child) || matters(child) || document.descendants(child).any(matters);
             }
             if is_new && document.element(child).is_some() {
@@ -1322,6 +1340,7 @@ impl Styles {
             match *name {
                 "id" => {
                     events.validity_changed = true;
+                    events.defaults_changed = true;
                     let ids = [old, new].into_iter().filter_map(|e| engine.names.id(e.attr("id")?));
                     features.extend(ids.map(Feature::Name));
                 }
@@ -1348,7 +1367,13 @@ impl Styles {
                 "href" | "xlink:href" => features.push(Feature::Link),
                 "cellpadding" | "rules" | "border" if new.name == "table" => events.whole.push(id),
                 "contenteditable" => self.controls_changed(document, id, events),
-                "type" => self.turn(document, id, events),
+                "type" => {
+                    self.turn(document, id, events);
+                    events.defaults_changed |= new.is_html("input") || new.is_html("button");
+                }
+                "command" | "commandfor" | "form" => {
+                    events.defaults_changed |= new.is_html("input") || new.is_html("button");
+                }
                 _ => {}
             }
             let is_plain = matches!(*name, "class" | "id" | "part" | "slot" | "href" | "title" | "role")

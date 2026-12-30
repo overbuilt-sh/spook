@@ -120,6 +120,7 @@ pub enum State {
     FocusWithin,
     Target,
     Checked,
+    Default,
     Indeterminate,
     Enabled,
     Disabled,
