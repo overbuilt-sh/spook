@@ -308,7 +308,7 @@ pub struct CueStyle {
 type CueRules = Rc<[super::cue::Rule]>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct CueClasses(pub(super) Option<CueRules>);
+pub struct CueClasses(pub(super) Option<CueRules>, pub(super) super::cue::Layers);
 
 impl CueClasses {
     /// Apply matching declarations to one node, after inheriting from its parent.

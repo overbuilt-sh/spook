@@ -250,7 +250,7 @@ impl Stylesheet {
 }
 
 /// Reads `a.b` below the layers around it.
-fn layer_name(mut cursor: Cursor, around: &[String]) -> Option<Vec<String>> {
+pub(crate) fn layer_name(mut cursor: Cursor, around: &[String]) -> Option<Vec<String>> {
     let mut path = around.to_vec();
     cursor.trim();
     loop {
