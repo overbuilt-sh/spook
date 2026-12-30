@@ -202,10 +202,54 @@ impl Editor<'_, '_> {
 
     /// <https://w3c.github.io/editing/docs/execCommand/#the-insertlinebreak-command>
     pub fn insert_line_break(&mut self) {
+        let (start, end) = self.ends();
         self.delete_selection(KEEPING);
+        if self.is_typed && start == end && !self.is_plain_text(start.0) {
+            self.leave_terminal_link();
+        }
         let looks = self.record_overrides();
         self.break_line();
         self.restore_overrides(&looks);
+    }
+
+    // At the end of a link the next line should not extend its href. Keep
+    // explicit emphasis inside the link, but leave the link's own style behind.
+    fn leave_terminal_link(&mut self) {
+        let ((node, offset), _) = self.ends();
+        if offset == 0 || offset != self.length(node) || self.keeps_lines(node) {
+            return;
+        }
+        let Some(link) = self.link_around(node) else { return };
+        if !self.is_editable(link) || self.attribute(link, "href").is_none() || !self.is_inline(link) {
+            return;
+        }
+        let Some(parent) = self.parent(link).filter(|p| self.in_same_host(node, *p) && self.takes(*p, "br"))
+        else {
+            return;
+        };
+        let mut wrappers = Vec::new();
+        let mut current = node;
+        while current != link {
+            if self.next(current).is_some() || !self.is_inline(current) {
+                return;
+            }
+            if self.is(current, &["b", "strong", "i", "em", "u", "s", "span", "font", "sub", "sup"]) {
+                wrappers.push(current);
+            }
+            let Some(outer) = self.parent(current) else { return };
+            current = outer;
+        }
+        let mut container = parent;
+        let mut before = self.next(link);
+        self.caret_after(link);
+        for wrapper in wrappers.into_iter().rev() {
+            let Some(copy) = mutation::clone(self.cx, wrapper, wrapper, false) else { break };
+            self.set_attribute(copy, "id", None);
+            self.insert(copy, container, before);
+            self.place((copy, 0), (copy, 0));
+            container = copy;
+            before = None;
+        }
     }
 
     fn break_line(&mut self) {
@@ -228,6 +272,26 @@ impl Editor<'_, '_> {
         let line_break = self.create("br");
         self.insert_here(line_break);
         self.caret_after(line_break);
+        // A trailing placeholder outside the emphasis is not a sibling of
+        // the next typed text. Bring it to the caret so typing consumes it.
+        let next = self.tree().next_outside(line_break);
+        if self.is_typed
+            && let Some(br) = next
+            && self.next(line_break).is_none()
+            && !self.is_plain_text(line_break)
+            && self.is_collapsed_break(br)
+            && self.is_editable(br)
+            && !self.tree().is_inert(br)
+            && self.in_same_host(line_break, br)
+            && self.block_of(line_break) == self.block_of(br)
+            && let Some(parent) = self.parent(line_break)
+            && self.is_inline(parent)
+            && self.link_around(parent).is_none()
+        {
+            self.carry(br, parent, None);
+            self.caret_after(line_break);
+            return;
+        }
         if self.is_collapsed_break(line_break) || self.ends_inline_host(line_break) {
             let (at, _) = self.ends();
             let another = self.create("br");
@@ -250,27 +314,52 @@ impl Editor<'_, '_> {
         };
         // The last one of a block does not make another line.
         let is_last = is_last(self, node, offset);
-        let text = if self.is_text(node) {
+        let (text, caret) = if self.is_text(node) {
             self.replace_text(node, offset, offset, "\n");
-            self.place((node, offset + 1), (node, offset + 1));
-            node
+            (node, offset + 1)
         } else {
             let text = self.create_text("\n");
             self.insert_here(text);
-            self.place((text, 1), (text, 1));
-            text
+            (text, 1)
         };
-        if is_last
-            && self.next(text).is_none()
-            && let Some(parent) = self.parent(text)
-        {
+        self.place((text, caret), (text, caret));
+        // In a plaintext editor a preserved newline can end the line before
+        // a block or an empty inline sibling. Keep the caret's placeholder
+        // beside the newline, and reuse an existing trailing break.
+        let next = self.next(text);
+        let needs_break = if next.is_some() && self.is_plain_text(text) {
+            caret == self.length(text) && self.ends_line(text)
+        } else {
+            is_last && next.is_none()
+        };
+        if needs_break && let Some(parent) = self.parent(text) {
             let line_break = self.create("br");
-            self.append(line_break, parent);
+            self.insert(line_break, parent, next);
         }
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#the-insertparagraph-command>
     pub fn insert_paragraph(&mut self) {
+        // Splitting an item can move an entire nested list. Check before
+        // deleting a selection or splitting the text at the caret.
+        let (start, end) = self.ends();
+        if let Some(item) = self
+            .inclusive_ancestors(start.0)
+            .into_iter()
+            .take_while(|n| self.is_editable(*n))
+            .find(|n| self.is(*n, &["li"]))
+        {
+            let tree = self.tree();
+            let host = super::nodes::outer_host(&tree, item);
+            let locked = |n| {
+                tree.element(n).is_some() && (tree.is_inert(n) || super::nodes::outer_host(&tree, n) != host)
+            };
+            if tree.descendants(item).any(locked)
+                || start != end && !self.can_delete_across_blocks(start, end)
+            {
+                return;
+            }
+        }
         // Two empty lines look like the one that was there.
         let how = if self.is_line_selected() { KEEPING } else { PLAIN };
         self.delete_selection(how);
@@ -363,10 +452,14 @@ impl Editor<'_, '_> {
         let children = self.children(container);
         let is_empty = match children.as_slice() {
             [] => true,
-            [only] => self.is(*only, &["br"]),
+            // A split at the end of styled text keeps its inline wrappers.
+            [only] => self.is(*only, &["br"]) || self.is(container, &["li"]) && self.is_collapsed_prop(*only),
             _ => false,
         };
         if self.is(container, &["li", "dt", "dd"]) && is_empty {
+            if self.is(container, &["li"]) && self.exit_nested_item(container) {
+                return;
+            }
             self.split_parent(&[container]);
             if children.is_empty() {
                 let line_break = self.create("br");
@@ -375,6 +468,45 @@ impl Editor<'_, '_> {
             return self.fix_item(container);
         }
         self.split_line(container, (node, offset));
+    }
+
+    // Promote the final empty item directly. Splitting its enclosing item
+    // would also move any siblings after the nested list.
+    fn exit_nested_item(&mut self, item: NodeId) -> bool {
+        let Some(list) = self.parent(item).filter(|n| self.is(*n, &["ol", "ul"])) else {
+            return false;
+        };
+        let Some(owner) = self.parent(list).filter(|n| self.is(*n, &["li"])) else {
+            return false;
+        };
+        let Some(outer) = self.parent(owner).filter(|n| self.is(*n, &["ol", "ul"])) else {
+            return false;
+        };
+        if !self.is_editable(list) || !self.is_editable(owner) || !self.in_same_host(item, outer) {
+            return true;
+        }
+        if self.next(item).is_some() {
+            // Generic splitting may reparent other items or trailing content.
+            let tree = self.tree();
+            if tree
+                .descendants(owner)
+                .any(|n| tree.element(n).is_some() && (tree.is_inert(n) || !self.in_same_host(n, owner)))
+            {
+                return true;
+            }
+            return false;
+        }
+        if self.first(item).is_none() {
+            let br = self.create("br");
+            self.append(br, item);
+        }
+        self.carry(item, outer, self.next(owner));
+        if self.first(list).is_none() {
+            self.remove(list);
+        }
+        let inner = self.first_inside(item);
+        self.place((inner, 0), (inner, 0));
+        true
     }
 
     /// Whether an element is a paragraph that Enter makes two of. What its
@@ -624,8 +756,368 @@ impl Editor<'_, '_> {
         self.caret_after(rule);
     }
 
+    // Only reparent detached clipboard nodes here. History starts when
+    // the resulting list is inserted into the destination document.
+    fn wrap_pasted_items(&mut self, items: &[NodeId], ordered: bool) -> NodeId {
+        let wrapper = self.create(if ordered { "ol" } else { "ul" });
+        let mut tree = self.cx.world.document.borrow_mut();
+        for &item in items {
+            tree.append(wrapper, item);
+        }
+        wrapper
+    }
+
+    // Trim only the selected side of an endpoint. Keep the original paragraph
+    // and inline ancestors so the surviving text retains its own formatting.
+    fn trim_paste_edge(&mut self, p: NodeId, (mut node, mut at): Point, prefix: bool) -> bool {
+        loop {
+            if self.is_text(node) {
+                let (from, to) = if prefix { (0, at) } else { (at, self.length(node)) };
+                if from < to {
+                    self.replace_text(node, from, to, "");
+                }
+            } else {
+                for (index, child) in self.children(node).into_iter().enumerate() {
+                    if (index < at as usize) == prefix {
+                        self.remove(child);
+                    }
+                }
+            }
+            let empty = self.length(node) == 0;
+            if node == p {
+                return empty;
+            }
+            let parent = self.parent(node).unwrap();
+            at = self.index(node);
+            if empty {
+                self.remove(node);
+            } else if !prefix {
+                at += 1;
+            }
+            node = parent;
+        }
+    }
+
+    // Split once so sanitized blocks retain their contents and the caret
+    // stays outside the pasted formatting.
+    pub(super) fn paste_paragraph_blocks(&mut self, fragment: NodeId) -> bool {
+        let (start, end) = self.ends();
+        let Some(p) = self.block_of(start.0).filter(|n| self.is(*n, &["p"])) else { return false };
+        let Some(q) = self.block_of(end.0).filter(|n| self.is(*n, &["p"])) else { return false };
+        if self.parent(q) != self.parent(p) {
+            return false;
+        }
+        let nodes = self.children(fragment);
+        let inline = |n: &NodeId| self.is_allowed_in_name(*n, "p");
+        if nodes.iter().all(inline) {
+            return false;
+        }
+        let runs: Vec<_> = nodes.chunk_by(|a, b| inline(a) == inline(b)).collect();
+        let mut blocks = Vec::new();
+        let mut leading = None;
+        let mut trailing = None;
+        // Group the detached roots before editing. Ignore indentation between
+        // blocks, but retain spaces adjacent to inline markup within a run.
+        for run in runs {
+            if self.is_allowed_in_name(run[0], "p") {
+                if run.iter().all(|n| self.is_text(*n) && self.text(*n).trim_ascii().is_empty()) {
+                    continue;
+                }
+                if blocks.is_empty() {
+                    leading = Some(run);
+                } else if run.last() == nodes.last() {
+                    trailing = Some(run);
+                } else {
+                    let paragraph = self.create("p");
+                    for &node in run {
+                        self.cx.world.document.borrow_mut().append(paragraph, node);
+                    }
+                    blocks.push(paragraph);
+                }
+            } else {
+                blocks.extend_from_slice(run);
+            }
+        }
+        // Wrap consecutive bare items together, including across indentation.
+        if blocks.iter().any(|n| self.is(*n, &["li"])) {
+            let roots = std::mem::take(&mut blocks);
+            let mut remaining = roots.as_slice();
+            while let Some((&node, rest)) = remaining.split_first() {
+                if self.is(node, &["li"]) {
+                    let count = remaining.iter().take_while(|n| self.is(**n, &["li"])).count();
+                    let (items, tail) = remaining.split_at(count);
+                    let ordered = items.iter().any(|n| self.attribute(*n, "value").is_some());
+                    blocks.push(self.wrap_pasted_items(items, ordered));
+                    remaining = tail;
+                } else {
+                    blocks.push(node);
+                    remaining = rest;
+                }
+            }
+        }
+        let Some(&last) = blocks.last() else { return false };
+        let Some(parent) = self.parent(p) else { return true };
+        if !self.is_editable(p)
+            || !self.in_same_host(start.0, p)
+            || !self.in_same_host(p, parent)
+            || blocks.iter().any(|node| !self.is_allowed_in(*node, parent))
+        {
+            return true;
+        }
+        // Splitting can reparent unselected inline nodes. Reject the paste
+        // before replacing any text if an island has been locked.
+        let mut middle = Vec::new();
+        let mut current = p;
+        loop {
+            let tree = self.tree();
+            let locked = |n| tree.element(n).is_some() && (tree.is_inert(n) || !self.in_same_host(p, n));
+            if locked(current) || tree.descendants(current).any(locked) {
+                return true;
+            }
+            if current == q {
+                break;
+            }
+            if current != p {
+                middle.push(current);
+            }
+            let Some(next) = self.next(current) else { return true };
+            current = next;
+        }
+        if p == q && start != end {
+            self.delete_selection(PLAIN);
+        }
+        let empty = match self.children(p).as_slice() {
+            [] => true,
+            [only] => self.is_collapsed_prop(*only) || self.is_text(*only) && self.length(*only) == 0,
+            _ => false,
+        };
+        let previous = self.previous(p);
+        let mut left_edge = None;
+        let before = if p != q {
+            for child in middle {
+                self.remove(child);
+            }
+            if self.trim_paste_edge(p, start, false) {
+                self.remove(p);
+            } else {
+                left_edge = Some(p);
+            }
+            if self.trim_paste_edge(q, end, true) {
+                let next = self.next(q);
+                self.remove(q);
+                next
+            } else {
+                Some(q)
+            }
+        } else if empty {
+            let next = self.next(p);
+            self.remove(p);
+            next
+        } else {
+            self.leave_text();
+            let (mut at, _) = self.ends();
+            if self.is_text(at.0) {
+                let Some([_, after]) = self.around(at.0) else { return true };
+                self.split_text(at.0, at.1);
+                at = after;
+            }
+            let (_, offset) = self.split_up_to(at, parent);
+            let next = self.child(parent, offset);
+            if next != Some(p) {
+                left_edge = Some(p);
+            } else if self.previous(p) != previous {
+                left_edge = self.previous(p);
+            }
+            next
+        };
+        if let Some(run) = leading {
+            let left = if let Some(left) = left_edge {
+                left
+            } else {
+                let left = self.create("p");
+                self.insert(left, parent, before);
+                left
+            };
+            for &node in run {
+                mutation::remove(self.cx, node, true);
+                self.append(node, left);
+            }
+        }
+        for block in blocks {
+            mutation::remove(self.cx, block, true);
+            self.insert(block, parent, before);
+        }
+        if let Some(run) = trailing {
+            let right = if before == Some(q) {
+                q
+            } else {
+                let right = self.create("p");
+                self.insert(right, parent, before);
+                right
+            };
+            let suffix = self.child(right, 0);
+            for &node in run {
+                mutation::remove(self.cx, node, true);
+                self.insert(node, right, suffix);
+            }
+            self.caret_after(*run.last().unwrap());
+        } else if before == Some(q) {
+            let inner = self.first_inside(q);
+            self.place((inner, 0), (inner, 0));
+        } else {
+            self.caret_after(last);
+        }
+        true
+    }
+
+    // At a boundary between items, only li elements can be inserted directly.
+    fn paste_between_items(&mut self, nodes: &[NodeId]) {
+        let ((list, from), (end, to)) = self.ends();
+        if end != list || !self.takes_changes(list) {
+            return;
+        }
+        let before = self.child(list, to);
+        // The rich paste preflight checked every selected descendant.
+        for child in self.children(list).into_iter().take(to as usize).skip(from as usize) {
+            self.remove(child);
+        }
+        for &node in nodes {
+            mutation::remove(self.cx, node, true);
+            if self.is(node, &["li"]) {
+                self.insert(node, list, before);
+            } else {
+                let holder = self.create("li");
+                self.insert(holder, list, before);
+                self.append(node, holder);
+            }
+            self.caret_after(node);
+        }
+    }
+
+    // Splice a matching list or bare items into the current item. The
+    // clipboard fragment has already been sanitized. A handled but unsafe
+    // paste must not fall through to generic insertion.
+    pub(super) fn paste_list_items(&mut self, fragment: NodeId) -> bool {
+        let (start, end) = self.ends();
+        let between = self.is(start.0, &["ol", "ul"]);
+        let content = |parent| {
+            self.children(parent)
+                .into_iter()
+                .filter(|n| !self.is_text(*n) || !self.text(*n).trim_ascii().is_empty())
+                .collect::<Vec<_>>()
+        };
+        let roots = content(fragment);
+        let (list, item) = if between {
+            (start.0, None)
+        } else {
+            let around = self.inclusive_ancestors(start.0);
+            let Some(item) = around.into_iter().find(|n| self.is(*n, &["li"])) else { return false };
+            let Some(list) = self.parent(item).filter(|n| self.is(*n, &["ol", "ul"])) else {
+                return false;
+            };
+            (list, Some(item))
+        };
+        let wrapper = match roots.as_slice() {
+            [node] if self.is(*node, &["ol", "ul"]) => Some(*node),
+            _ => None,
+        };
+        if between && roots.iter().any(|n| self.is(*n, &["ol", "ul"])) && wrapper.is_none() {
+            self.paste_between_items(&roots);
+            return true;
+        }
+        let items = wrapper.map(content).unwrap_or(roots);
+        let Some((&first, rest)) = items.split_first() else { return false };
+        if !items.iter().all(|n| self.is(*n, &["li"])) {
+            return false;
+        }
+        // A differently styled or numbered list needs its own counter.
+        // Bare attributed items also need a wrapper to retain the first value.
+        let keep_first = self.has_attributes(first);
+        let numbered = wrapper.is_none()
+            && self.is(list, &["ul"])
+            && items.iter().any(|n| self.attribute(*n, "value").is_some());
+        let separate = wrapper.is_some_and(|n| self.name(n) != self.name(list) || self.has_attributes(n));
+        let Some(item) = item else {
+            if separate || numbered {
+                let node = wrapper.unwrap_or_else(|| self.wrap_pasted_items(&items, true));
+                self.paste_between_items(&[node]);
+            } else {
+                self.paste_between_items(&items);
+            }
+            return true;
+        };
+        // Never split an enclosing list outside an independent editor.
+        if !self.in_same_host(start.0, item) {
+            return false;
+        }
+        if !self.is_editable(item) || !self.in_same_host(item, list) {
+            return true;
+        }
+        {
+            let tree = self.tree();
+            if tree
+                .descendants(item)
+                .any(|n| tree.element(n).is_some() && (tree.is_inert(n) || !self.in_same_host(n, item)))
+            {
+                return true;
+            }
+        }
+        if self.merging_block(start.0) != Some(item) || self.merging_block(end.0) != Some(item) {
+            return false;
+        }
+        if start != end {
+            self.delete_selection(PLAIN);
+        }
+        self.leave_text();
+        let (mut at, _) = self.ends();
+        if self.is_text(at.0) {
+            let Some([_, after]) = self.around(at.0) else { return true };
+            self.split_text(at.0, at.1);
+            at = after;
+        }
+        let (_, offset) = self.split_up_to(at, item);
+        if let [only] = self.children(item).as_slice()
+            && self.is_collapsed_prop(*only)
+        {
+            self.remove(*only);
+        }
+        if separate || keep_first || numbered {
+            let nested = if let Some(node) = wrapper {
+                mutation::remove(self.cx, node, true);
+                node
+            } else {
+                self.wrap_pasted_items(&items, numbered || self.is(list, &["ol"]))
+            };
+            self.insert(nested, item, self.child(item, offset));
+            self.caret_after(nested);
+            return true;
+        }
+        let suffix: Vec<_> = self.children(item).into_iter().skip(offset as usize).collect();
+        let mut caret = offset.min(self.length(item));
+        for child in self.children(first) {
+            mutation::remove(self.cx, child, true);
+            self.insert(child, item, suffix.first().copied());
+            caret += 1;
+        }
+        let before = self.next(item);
+        let mut last = item;
+        for &node in rest {
+            mutation::remove(self.cx, node, true);
+            self.insert(node, list, before);
+            last = node;
+        }
+        if last != item {
+            caret = self.length(last);
+            for child in suffix {
+                self.carry(child, last, None);
+            }
+        }
+        self.place((last, caret), (last, caret));
+        true
+    }
+
     /// <https://w3c.github.io/editing/docs/execCommand/#the-inserthtml-command>
-    pub fn insert_fragment(&mut self, fragment: NodeId) {
+    pub fn insert_fragment(&mut self, fragment: NodeId, links: bool) {
         self.delete_selection(PLAIN);
         let children = self.children(fragment);
         let Some(last) = children.last().copied().filter(|_| self.can_insert()) else { return };
@@ -641,7 +1133,12 @@ impl Editor<'_, '_> {
         }
         self.leave_text();
         let (mut place, _) = self.ends();
-        if let Some(outer) = self.outermost_look(place.0).and_then(|look| self.parent(look)) {
+        // Deletion can move the insertion point across a link boundary.
+        // Split through the remaining anchor, retaining inline wrappers on
+        // each side and leaving styles outside the anchor in place.
+        let link = links.then(|| self.link_around(place.0)).flatten();
+        let split = link.or_else(|| self.outermost_look(place.0));
+        if let Some(outer) = split.and_then(|node| self.parent(node)) {
             if self.is_text(place.0) {
                 self.split_text(place.0, place.1);
                 if let Some([_, after]) = self.around(place.0) {

@@ -642,12 +642,13 @@ impl<'a, 's> Painter<'a, 's> {
         paints: Option<&Paints>,
     ) -> Option<Brush> {
         let plain = |painter: &mut Self, color: &SvgColor| match color {
-            SvgColor::ContextFill => painter.context(paints?, P::Fill, view.matrix, style.color),
-            SvgColor::ContextStroke => painter.context(paints?, P::Stroke, view.matrix, style.color),
-            color => color.resolve(style.color).map(Brush::Color),
+            SvgColor::ContextFill => painter.context(paints?, P::Fill, view.matrix, style.text_paint()),
+            SvgColor::ContextStroke => painter.context(paints?, P::Stroke, view.matrix, style.text_paint()),
+            color => style.svg_paint(color).map(Brush::Color),
         };
         match style.svg.get(property) {
-            None => (property == P::Fill).then_some(Brush::Color(Color::BLACK)),
+            None if property == P::Fill => plain(self, &SvgColor::Color(Color::BLACK)),
+            None => None,
             Some(SvgValue::Color(color)) => plain(self, color),
             Some(SvgValue::Server(address, other)) => match self.server(node, address, area, view.viewport) {
                 Some(brush) => brush,

@@ -7,7 +7,7 @@ mod ongoing;
 
 pub use entry::{DESTINATION, ENTRY};
 pub use event::{CHANGE_EVENT, CONTROLLER, NAVIGATE_EVENT};
-pub use ongoing::{ACTIVATION, TRANSITION, abort, arrived, gone};
+pub use ongoing::{ACTIVATION, TRANSITION, abort_while, arrived, can_stop, gone};
 
 use super::navigable::{Navigable, Trip};
 use super::{form_data, structured_clone};
@@ -44,7 +44,7 @@ pub struct Api {
     /// Whether what was agreed on is about to be shown.
     refused: RefCell<Option<String>>,
     /// How the document came here, and from where.
-    activation: RefCell<Option<(&'static str, Option<Entry>)>>,
+    pub(super) activation: RefCell<Option<(&'static str, Option<Entry>, Entry)>>,
 }
 
 impl Api {
@@ -65,13 +65,36 @@ impl Api {
         self.focus_moved.set(true);
     }
 
-    /// A document got its entry in place of another one.
-    pub fn began(&self, kind: &Kind, from: Option<Entry>) {
-        *self.activation.borrow_mut() = Some((name_of(kind), from));
-    }
-
     pub(super) fn was_traversal(&self) -> bool {
-        matches!(&*self.activation.borrow(), Some(("traverse", _)))
+        matches!(&*self.activation.borrow(), Some(("traverse", ..)))
+    }
+}
+
+/// Only replacement can expose an outgoing entry outside the visible list.
+/// Decide this at activation time, even if script first reads Navigation later.
+pub(super) fn began(window: &Window, kind: &Kind, from: Option<Entry>, entry: Entry) {
+    let from = from.filter(|old| {
+        if old.origin != window.origin {
+            return false;
+        }
+        let entries = &window.navigable.entries;
+        let all = entries.all.borrow();
+        let (list, _) = visible(window, &all, entries.at.get());
+        *kind == Kind::Replace || list.iter().any(|e| e.id == old.id && e.origin == window.origin)
+    });
+    *window.navigation.activation.borrow_mut() = Some((name_of(kind), from, entry));
+}
+
+pub(super) fn restore_activation(cx: &mut Cx, window: &Rc<Window>, from: Option<Entry>, entry: Entry) {
+    if !is_enabled(window) || entry.origin != window.origin {
+        return;
+    }
+    began(window, &Kind::Traverse(entry.id.clone()), from, entry);
+    if is_used(window)
+        && let Ok(nav) = object(cx, window)
+        && let Some(owner) = cx.state_of::<Owner>(nav)
+    {
+        ongoing::refresh_activation(cx, window, owner.activation);
     }
 }
 
@@ -84,9 +107,21 @@ pub struct Cause {
 }
 
 /// The window that a `navigation` is of. Functions of other windows use it too.
-struct Owner(Weak<Window>);
+struct Owner {
+    window: Weak<Window>,
+    activation: Value,
+}
 
-impl State for Owner {}
+impl State for Owner {
+    fn trace(&self, tracer: &mut Tracer) {
+        // A retained Navigation still parses URLs against its own document
+        // after detachment, before checking whether the document is active.
+        tracer.value(self.activation);
+        if let Some(window) = self.window.upgrade() {
+            tracer.object(window.global);
+        }
+    }
+}
 
 pub fn of_window(cx: &mut Cx) -> JsResult {
     let window = cx.window();
@@ -96,8 +131,15 @@ pub fn of_window(cx: &mut Cx) -> JsResult {
 fn object(cx: &mut Cx, window: &Rc<Window>) -> JsResult {
     let outer = std::mem::replace(&mut cx.this, window.this.into());
     let owner = Rc::downgrade(window);
-    let object =
-        cx.in_realm(window.realm, |cx| cx.cached("navigation", |cx| cx.create("Navigation", Owner(owner))));
+    let object = cx.in_realm(window.realm, |cx| {
+        cx.cached("navigation", |cx| {
+            // Keep the original wrappers reachable from Navigation even after
+            // a nested commit unlinks them from the live entry list.
+            let activation = ongoing::activation(cx, window)?;
+            cx.hold(&[activation]);
+            cx.create("Navigation", Owner { window: owner, activation })
+        })
+    });
     cx.this = outer;
     object
 }
@@ -114,7 +156,7 @@ fn is_enabled(window: &Rc<Window>) -> bool {
     is_active(window) && !window.navigable.is_initial.get() && window.origin.is_tuple()
 }
 
-fn is_active(window: &Rc<Window>) -> bool {
+pub(crate) fn is_active(window: &Rc<Window>) -> bool {
     !window.is_closed.get()
         && !window.navigable.is_closed.get()
         && window.navigable.window().is_some_and(|shown| Rc::ptr_eq(&shown, window))
@@ -124,16 +166,21 @@ fn is_active(window: &Rc<Window>) -> bool {
 /// the same origin. Returns the place of the first and of the current one.
 fn known(window: &Window) -> (Vec<Entry>, usize) {
     let entries = &window.navigable.entries;
-    let (all, at) = (entries.all.borrow(), entries.at.get());
-    let is_own = |entry: &Entry| entry.document == window.serial || entry.origin == window.origin;
+    let all = entries.all.borrow();
+    let (list, at) = visible(window, &all, entries.at.get());
+    (list.to_vec(), at)
+}
+
+fn visible<'a>(window: &Window, all: &'a [Entry], at: usize) -> (&'a [Entry], usize) {
+    let is_own = |entry: &Entry| entry.origin == window.origin;
     let first =
         all[..at.min(all.len())].iter().rposition(|entry| !is_own(entry)).map_or(0, |place| place + 1);
-    let known: Vec<Entry> = all[first..].iter().take_while(|entry| is_own(entry)).cloned().collect();
-    (known, at - first)
+    let count = all[first..].iter().take_while(|entry| is_own(entry)).count();
+    (&all[first..first + count], at - first)
 }
 
 fn own(cx: &mut Cx) -> JsResult<Rc<Window>> {
-    match cx.state::<Owner>()?.0.upgrade() {
+    match cx.state::<Owner>()?.window.upgrade() {
         Some(window) => Ok(window),
         None => cx.throw("InvalidStateError", "The window is gone"),
     }
@@ -143,7 +190,18 @@ fn own(cx: &mut Cx) -> JsResult<Rc<Window>> {
 fn wrap(cx: &mut Cx, window: &Rc<Window>, entry: &Entry) -> Value {
     let known = window.navigation.objects.borrow().iter().find(|(id, _)| *id == entry.id).map(|(_, o)| *o);
     known.unwrap_or_else(|| {
-        let state = entry::HistoryEntry::new(window, entry.clone());
+        // An activation or traversal may supply an older copy of a live entry.
+        let snapshot = {
+            let entries = &window.navigable.entries;
+            let all = entries.all.borrow();
+            let (list, _) = visible(window, &all, entries.at.get());
+            list.iter()
+                .find(|live| live.id == entry.id && live.origin == entry.origin)
+                .unwrap_or(entry)
+                .clone()
+        };
+        let state = entry::HistoryEntry::new(window, snapshot);
+        state.listed.set(true);
         let object = cx.in_realm(window.realm, |cx| cx.create("NavigationHistoryEntry", state));
         let object = object.unwrap_or_default();
         window.navigation.objects.borrow_mut().push((entry.id.clone(), object));
@@ -157,6 +215,20 @@ fn current(cx: &mut Cx, window: &Rc<Window>) -> Option<Value> {
     }
     let entry = window.navigable.entries.current()?;
     Some(wrap(cx, window, &entry))
+}
+
+/// A retained wrapper still exposes its last snapshot after disposal.
+fn keep(cx: &Cx, window: &Window, object: Value, state: Stored) {
+    let Some(wrapper) = cx.state_of::<entry::HistoryEntry>(object) else { return };
+    let id = {
+        let mut entry = wrapper.entry.borrow_mut();
+        entry.own = Some(state.clone());
+        if !wrapper.listed.get() {
+            return;
+        }
+        entry.id.clone()
+    };
+    super::history::keep(cx, window, id, state);
 }
 
 fn load_state(cx: &mut Cx, state: Option<&Stored>) -> JsResult {
@@ -175,10 +247,19 @@ pub const NAVIGATION: Interface = interface("Navigation").extends("EventTarget")
         Ok(current(cx, &window).unwrap_or(Value::Null))
     }),
     Method("updateCurrentEntry", 1, methods::update_current_entry),
-    Get("transition", |cx| Ok(own(cx)?.navigation.transition.get().unwrap_or(Value::Null))),
+    Get("transition", |cx| {
+        let window = own(cx)?;
+        if !is_enabled(&window) || window.origin != cx.window().origin {
+            return Ok(Value::Null);
+        }
+        Ok(window.navigation.transition.get().unwrap_or(Value::Null))
+    }),
     Get("activation", |cx| {
         let window = own(cx)?;
-        ongoing::activation(cx, &window)
+        if !is_enabled(&window) {
+            return Ok(Value::Null);
+        }
+        Ok(cx.state::<Owner>()?.activation)
     }),
     Get("canGoBack", |cx| {
         let window = own(cx)?;
@@ -218,18 +299,13 @@ pub fn entry_changed(cx: &mut Cx, window: &Rc<Window>, before: &[Entry], from: O
     if !is_used(window) || !is_enabled(window) {
         return;
     }
-    let Some(from) = from else { return };
+    let Some(from) = from.filter(|entry| entry.origin == window.origin) else { return };
     let old = wrap(cx, window, from);
-    let now = known(window).0;
-    let is_gone = |entry: &&Entry| !now.iter().any(|known| known.id == entry.id);
-    let gone: Vec<String> = before.iter().filter(is_gone).map(|entry| entry.id.clone()).collect();
-    let disposed: Vec<Value> = {
-        let mut objects = window.navigation.objects.borrow_mut();
-        let disposed =
-            objects.iter().filter(|(id, _)| gone.contains(id)).map(|(_, object)| *object).collect();
-        objects.retain(|(id, _)| !gone.contains(id));
-        disposed
-    };
+    let disposed = before.iter().position(|entry| entry.id == from.id).map_or_else(Vec::new, |at| {
+        let (list, _) = visible(window, before, at);
+        let own = list.iter().filter(|entry| entry.origin == window.origin);
+        take_disposed(cx, window, own.map(|entry| entry.id.as_str()))
+    });
     cx.hold(&disposed);
     cx.hold(&[old]);
     let tracker = window.navigation.tracker.borrow().clone();
@@ -238,9 +314,7 @@ pub fn entry_changed(cx: &mut Cx, window: &Rc<Window>, before: &[Entry], from: O
     }
     let kind = cx.vm.new_string(name_of(kind));
     fire_change(cx, window, kind, old);
-    for object in disposed {
-        cx.in_realm(window.realm, |cx| events::fire(cx, object, "dispose", false, false));
-    }
+    dispose(cx, window, &disposed);
 }
 
 fn fire_change(cx: &mut Cx, window: &Rc<Window>, kind: Value, from: Value) {
@@ -258,22 +332,69 @@ fn fire_change(cx: &mut Cx, window: &Rc<Window>, kind: Value, from: Value) {
     });
 }
 
-/// Something in the page around let go of entries of this window.
-pub fn forget(cx: &mut Cx, window: &Rc<Window>) {
-    if !is_used(window) || !is_enabled(window) {
+/// Wrappers are created lazily. Dispose in the old entry list's order, not
+/// the order in which script first read them. Unlink the whole batch before
+/// any listener can reenter. A replacement keeps the key but changes the ID.
+fn take_disposed<'a>(cx: &Cx, window: &Window, before: impl Iterator<Item = &'a str>) -> Vec<Value> {
+    let entries = &window.navigable.entries;
+    let all = entries.all.borrow();
+    let (now, _) = visible(window, &all, entries.at.get());
+    let mut objects = window.navigation.objects.borrow_mut();
+    let mut disposed = Vec::new();
+    for old in before {
+        let Some(index) = objects.iter().position(|(id, _)| id == old) else { continue };
+        let wrapper = cx.state_of::<entry::HistoryEntry>(objects[index].1);
+        if let Some(current) = now.iter().find(|current| current.id == old) {
+            // A restored list may contain newer state for a surviving entry.
+            if let Some(wrapper) = wrapper {
+                wrapper.entry.borrow_mut().clone_from(current);
+            }
+        } else {
+            if let Some(wrapper) = wrapper {
+                wrapper.listed.set(false);
+            }
+            disposed.push(objects.swap_remove(index).1);
+        }
+    }
+    disposed
+}
+
+fn dispose(cx: &mut Cx, window: &Rc<Window>, objects: &[Value]) {
+    for &object in objects {
+        if !is_enabled(window) {
+            break;
+        }
+        cx.in_realm(window.realm, |cx| events::fire(cx, object, "dispose", false, false));
+    }
+}
+
+/// Only existing wrappers can have disposal listeners.
+pub(super) fn observed(window: &Rc<Window>) -> Vec<String> {
+    let objects = window.navigation.objects.borrow();
+    if objects.is_empty() || !is_enabled(window) {
+        return Vec::new();
+    }
+    let entries = &window.navigable.entries;
+    let all = entries.all.borrow();
+    let (list, _) = visible(window, &all, entries.at.get());
+    list.iter()
+        .filter(|entry| entry.origin == window.origin && objects.iter().any(|(id, _)| *id == entry.id))
+        .map(|entry| entry.id.clone())
+        .collect()
+}
+
+/// Entries lost while inactive or through another frame's commit. Publish
+/// the list now; the task roots its targets until after pageshow or commit.
+pub fn forget(cx: &Cx, window: &Rc<Window>, before: &[String]) {
+    if before.is_empty() || !is_enabled(window) {
         return;
     }
-    let known: Vec<String> =
-        window.navigable.entries.all.borrow().iter().map(|entry| entry.id.clone()).collect();
-    let disposed: Vec<Value> = {
-        let mut objects = window.navigation.objects.borrow_mut();
-        let gone = objects.iter().filter(|(id, _)| !known.contains(id)).map(|(_, object)| *object).collect();
-        objects.retain(|(id, _)| known.contains(id));
-        gone
-    };
-    cx.hold(&disposed);
-    for object in disposed {
-        cx.in_realm(window.realm, |cx| events::fire(cx, object, "dispose", false, false));
+    let disposed = take_disposed(cx, window, before.iter().map(String::as_str));
+    if !disposed.is_empty() {
+        cx.world.queue_for(Some(window), disposed, |cx, objects| {
+            let window = cx.window();
+            dispose(cx, &window, objects);
+        });
     }
 }
 
@@ -335,8 +456,18 @@ pub fn may_download(cx: &mut Cx, url: &Url, name: Option<&str>, cause: Cause) ->
 /// Asks the listeners of a window about going to one of its entries.
 pub fn may_traverse(cx: &mut Cx, navigable: &Rc<Navigable>, entry: &Entry) -> bool {
     let Some(window) = navigable.window().filter(is_active) else { return true };
+    // An embedder traversal can leave the contiguous same-origin entry list.
+    if entry.origin != window.origin || !is_used(&window) {
+        return true;
+    }
+    if !known(&window).0.iter().any(|e| e.id == entry.id) {
+        return true;
+    }
     let api = &window.navigation;
     if api.agreed.take().is_some_and(|id| id == entry.id) {
+        // The first pass stopped before is_wanted could consume the refusal.
+        // This pass resumes that same traversal without dispatching again.
+        api.refused.take();
         return true;
     }
     let stays = entry.document == window.serial;
