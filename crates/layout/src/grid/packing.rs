@@ -1,11 +1,12 @@
 //! Grid lanes: <https://drafts.csswg.org/css-grid-3/>.
 
+use super::areas::{GridLines, placeholders};
 use super::{Grid, Item, Lanes};
 use crate::Rect;
 use crate::block::{Contents, Intrinsic, Layout, Sizing, Space};
 use crate::boxes::BoxNode;
 use crate::flex::distribute;
-use crate::position::{placeholder, relative_offset};
+use crate::position::relative_offset;
 use spook_css::align::{Alignment, Direction, Place};
 use spook_css::grid::{Breadth, FitTolerance};
 use spook_css::{Align, ComputedStyle};
@@ -370,12 +371,13 @@ impl Layout<'_> {
     pub(super) fn pack(
         &self,
         grid: Grid<'_>,
-        lanes: &Lanes,
+        shared: &Rc<Lanes>,
         nodes: &[Rc<BoxNode>],
         style: &ComputedStyle,
         (width, height): (f32, Option<f32>),
         limits: (f32, f32),
     ) -> Contents {
+        let lanes: &Lanes = shared;
         let basis = height.unwrap_or(0.0);
         let across = grid.row_lanes;
         let reverse = style.grid.lane_direction.reverse_fill;
@@ -497,9 +499,17 @@ impl Layout<'_> {
             }
         }
         let area = Rect { x: 0.0, y: 0.0, width, height };
-        for (index, node) in nodes.iter().enumerate().filter(|(_, n)| n.style.position.leaves_flow()) {
-            fragments.push((index, placeholder(node, area, [f32::from(style.rtl), 0.0])));
-        }
+        // Boxes deeper inside only get their place once all others have one.
+        let is_open = fragments.iter().any(|(_, fragment)| fragment.children.summary().is_open);
+        let is_asked = is_open || nodes.iter().any(|node| node.style.position.leaves_flow());
+        let grid_lines = (is_asked && style.contains_absolute()).then(|| GridLines {
+            explicit: [grid.rows, grid.columns],
+            lanes: [across, !across].map(|has_lines| has_lines.then(|| shared.clone())),
+            before: grid.placement.before,
+            width,
+            rtl: style.rtl,
+        });
+        fragments.extend(placeholders(nodes, style, area, grid_lines.as_ref()));
         fragments.sort_by_key(|(index, _)| *index);
         let mut contents = Contents {
             height,
@@ -507,6 +517,7 @@ impl Layout<'_> {
             first_baseline: first.map(|v| v + dy),
             last_baseline: last.map(|v| v + dy),
             tracks: Some(if across { [bottom, lanes.size] } else { [lanes.size, bottom] }),
+            grid_lines: grid_lines.filter(|_| is_open).map(|lines| (Rc::new(lines), [0.0; 2])),
             ..Contents::default()
         };
         if !reading.is_empty() {

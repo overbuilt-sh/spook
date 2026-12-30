@@ -17,7 +17,7 @@ use crate::boxes::BoxNode;
 use crate::breaks::{Groups, Row};
 use crate::flex::{distribute, height_matters};
 use crate::fragment::UsedTracks;
-use crate::position::{placeholder, relative_offset};
+use crate::position::relative_offset;
 pub use areas::{GridLines, keep_basis};
 use place::{Explicit, Place, Placement, place};
 use spook_css::align::{Alignment, Direction};
@@ -421,6 +421,7 @@ impl Layout<'_> {
         let columns = Lanes::new(&sizes, &hidden, column_gap, (justify, style.rtl), Some(width))
             .inset(style.grid.subgrid_inset[1]);
         if style.display.is_grid_lanes() && !across {
+            let columns = Rc::new(columns);
             let mut result = self.pack(grid, &columns, nodes, style, (width, height), limits);
             let used = columns.used(before[1], column_repeats, inherited[1]);
             result.grid = Some(Rc::new([UsedTracks::default(), used]));
@@ -540,6 +541,7 @@ impl Layout<'_> {
         let rows = Lanes::new(&sizes, &hidden, row_gap, (align, false), Some(used_height))
             .inset(style.grid.subgrid_inset[0]);
         if across {
+            let rows = Rc::new(rows);
             let mut result = self.pack(grid, &rows, nodes, style, (width, Some(used_height)), limits);
             let used = rows.used(before[0], row_repeats, inherited[0]);
             result.grid = Some(Rc::new([used, UsedTracks::default()]));
@@ -651,38 +653,13 @@ impl Layout<'_> {
         let is_asked = is_open || nodes.iter().any(|node| node.style.position.leaves_flow());
         let grid_lines = (is_asked && style.contains_absolute()).then(|| GridLines {
             explicit: [grid.rows, grid.columns],
-            lanes: [rows, columns],
+            lanes: [rows, columns].map(|lanes| Some(Rc::new(lanes))),
             before,
             width,
             rtl: style.rtl,
         });
         let whole = Rect { x: 0.0, y: 0.0, width, height: used_height };
-        for (index, node) in nodes.iter().enumerate().filter(|(_, node)| node.style.position.leaves_flow()) {
-            let own = &node.style.flex;
-            let factor = |align: Align| match align {
-                Align::Center => 0.5,
-                Align::End => 1.0,
-                _ => 0.0,
-            };
-            let ends = own_ends(&node.style, style.writing);
-            let down = Direction { item_rtl: ends[1], ..Direction::default() };
-            let direction = Direction { rtl: style.rtl, item_rtl: ends[0], reversed: false };
-            let across = factor(flex.justify_of(own).item(direction, 0.0));
-            let down = factor(flex.align_of(own).item(down, 0.0));
-            let align = [if style.rtl { 1.0 - across } else { across }, down];
-            let mut fragment = placeholder(node, whole, align);
-            let contains = match node.style.position {
-                Position::Fixed => style.contains_fixed(),
-                _ => style.contains_absolute(),
-            };
-            if contains
-                && let Some(lines) = &grid_lines
-                && let crate::FragmentContent::OutOfFlow(out) = &mut fragment.content
-            {
-                out.area = Some(Box::new(lines.area(&node.style.grid)));
-            }
-            fragments.push((index, fragment));
-        }
+        fragments.extend(areas::placeholders(nodes, style, whole, grid_lines.as_ref()));
         // Painting follows the order of the items.
         fragments.sort_by_key(|(index, _)| *index);
         contents.fragments = fragments.into_iter().map(|(_, fragment)| fragment).collect();
