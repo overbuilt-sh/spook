@@ -135,9 +135,7 @@ fn adopting_a_pending_image_releases_the_old_document_but_detaching_does_not() {
     for adopt in [false, true] {
         let server = serve_as("image/svg+xml", "");
         let mut page = responsive_page(&server, "<img id=photo src='/'>");
-        wait_for(&mut page, |page| {
-            server.has_seen("/") && run(page, "document.readyState") == "interactive"
-        });
+        wait_for(&mut page, |page| server.has_seen("/") && run(page, "document.readyState") == "interactive");
         page.evaluate(
             "const held = photo;
              held.onload = held.onerror = e => log.push(e.type + ':' + held.naturalWidth);
@@ -168,9 +166,7 @@ fn an_in_flight_eager_image_keeps_its_delay_until_completion_or_replacement() {
     for replace in [false, true] {
         let server = serve_as("image/svg+xml", "");
         let mut page = responsive_page(&server, "<img id=photo src='/'>");
-        wait_for(&mut page, |page| {
-            server.has_seen("/") && run(page, "document.readyState") == "interactive"
-        });
+        wait_for(&mut page, |page| server.has_seen("/") && run(page, "document.readyState") == "interactive");
         page.evaluate("window.onload = () => log.push('window'); photo.loading = 'lazy'").unwrap();
         page.poll();
         assert_eq!(run(&mut page, "document.readyState"), "interactive");

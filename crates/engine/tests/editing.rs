@@ -3412,9 +3412,8 @@ fn plaintext_enter_keeps_one_placeholder_before_the_next_block() {
 
 #[test]
 fn plaintext_paste_keeps_blank_lines_before_an_empty_inline_and_undo_restores_the_selection() {
-    let mut page = load(
-        "<div id=q contenteditable=plaintext-only style='white-space:pre-wrap'>aZ<span></span></div>",
-    );
+    let mut page =
+        load("<div id=q contenteditable=plaintext-only style='white-space:pre-wrap'>aZ<span></span></div>");
     run(
         &mut page,
         "q.focus(); const s=getSelection(); s.setBaseAndExtent(q.firstChild,1,q.firstChild,2);

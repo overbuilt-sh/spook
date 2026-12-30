@@ -449,7 +449,9 @@ pub fn hurry(cx: &mut Cx, node: NodeId) {
     let lazy = is_lazy(cx, node);
     let window = loads_of(cx, node);
     for (id, what) in window.loads.waiting.borrow_mut().iter_mut() {
-        if *id == node && let What::Planned(_, needed) = what {
+        if *id == node
+            && let What::Planned(_, needed) = what
+        {
             *needed = !lazy;
             return;
         }
