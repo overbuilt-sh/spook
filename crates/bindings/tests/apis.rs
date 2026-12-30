@@ -1574,6 +1574,46 @@ fn documents_can_ask_for_their_cookies() {
 }
 
 #[test]
+fn canvases_space_and_order_text() {
+    let mut page = Page::new("<canvas id=c width=60 height=60></canvas>", &[]);
+    page.run(
+        "const x = document.getElementById('c').getContext('2d');
+         const width = text => x.measureText(text).width, near = (a, b) => Math.abs(a - b) < 0.1;",
+    );
+    // Only lengths are taken, in the unit that they have.
+    let source = "const said = [x.letterSpacing, x.wordSpacing];
+        for (const value of ['3PX', '-0.5em', 'normal', '5%', 'inherit', '1s', NaN, 7]) {
+            x.letterSpacing = x.wordSpacing = value; said.push(x.letterSpacing) }
+        console.log(said.join(' '), x.wordSpacing)";
+    assert_eq!(page.run(source), "0px 0px 3px -0.5em -0.5em -0.5em -0.5em -0.5em -0.5em -0.5em -0.5em");
+    // They grow with the font, and do not outlive the state.
+    let source = "x.reset(); const plain = width('ab cd'); x.letterSpacing = '1em'; const wide = width('ab cd');
+        x.font = '20px sans-serif'; const large = width('ab cd'); x.letterSpacing = '0px';
+        x.save(); x.wordSpacing = '4px'; const words = width('ab cd'); x.restore();
+        console.log(near(wide, plain + 50), near(large, width('ab cd') + 100), near(words, width('ab cd') + 4))";
+    assert_eq!(page.run(source), "true true true");
+    let source = "x.reset(); const words = { fontKerning: 'none', fontStretch: 'condensed', fontVariantCaps: 'unicase',
+            textRendering: 'optimizeSpeed', lang: 'tr' };
+        for (const name in words) { const old = x[name]; x[name] = words[name]; const now = x[name];
+            x[name] = words[name].toUpperCase() + '!'; console.log(name, old, now, x[name]) }
+        x.font = 'small-caps italic 400 12px/2 Some Font, sans-serif'; console.log(x.font.startsWith('italic small-caps 12px '));";
+    assert_eq!(
+        page.run(source),
+        "fontKerning auto none none\nfontStretch normal condensed condensed\nfontVariantCaps normal unicase unicase\n\
+         textRendering auto optimizeSpeed optimizeSpeed\nlang inherit tr TR!\ntrue"
+    );
+    // The same letters are as wide in any order, and start at the other end.
+    let source = "x.reset(); const { actualBoundingBoxLeft: left, width: all } = x.measureText('abc!');
+        x.direction = 'rtl'; const other = x.measureText('abc!');
+        console.log(near(other.width, all), other.actualBoundingBoxLeft > left + all / 2);
+        const mixed = 'ab \u{5d0}\u{5d1} cd'; x.direction = 'ltr';
+        console.log(near(width(mixed), width('ab ') + width('\u{5d0}\u{5d1}') + width(' cd')));
+        const m = x.measureText('a'); console.log(near(m.emHeightAscent + m.emHeightDescent, 10),
+            Math.abs(m.alphabeticBaseline), m.hangingBaseline > 0)";
+    assert_eq!(page.run(source), "true true\ntrue\ntrue 0 true");
+}
+
+#[test]
 fn canvases_show_emoji() {
     let mut page = Page::new("<canvas id=c width=60 height=60></canvas>", &[]);
     // Not every system has a font with them, and then there is a sign for that.

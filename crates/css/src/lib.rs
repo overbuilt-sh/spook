@@ -24,8 +24,8 @@ pub use cascade::{
 pub use corners::{Radii, fit_corners, is_in_corners};
 pub use cssom::{
     DeclarationText, ImportText, PAGED, RuleKind, RuleText, SCOPED, color_text, container_text,
-    declaration_texts, declarations_for, easing_text, find_sided, font_style, import_text, inner_rule_text,
-    is_property, join_sides, keyframe_selector_text, lone_style, media_matches, media_text,
+    declaration_texts, declarations_for, easing_text, find_sided, font_style, font_style_with, import_text,
+    inner_rule_text, is_property, join_sides, keyframe_selector_text, lone_style, media_matches, media_text,
     page_selector_text, part_names, remove_declaration, rule_text, rule_texts, scope_text, selector_text,
     share, side_names, unquoted, value_text, write_declarations, write_rule,
 };

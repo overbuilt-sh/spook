@@ -4,6 +4,7 @@
 //! tests can use fixed metrics and give the same answer on every machine.
 
 mod baselines;
+pub mod bidi;
 mod color;
 mod database;
 mod emoji;
