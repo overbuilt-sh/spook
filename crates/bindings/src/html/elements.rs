@@ -12,6 +12,7 @@ use crate::webidl::Reflect::{
     Bool, Clamped, Double, Enum, Long, NonNegative, NullableEnum, NullableStr, Positive, Str, ULong, Url,
 };
 use crate::webidl::{self, Cx, Interface, interface};
+use spook_dom::forms::gauge::Gauge;
 use spook_dom::{Document, Element, NodeData, NodeId};
 use spook_js::{JsResult, Value};
 
@@ -404,6 +405,14 @@ fn inner_text(cx: &mut Cx) -> JsResult {
         let text = cx.world.document.borrow().text_content(root);
         return cx.new_string(&text);
     }
+    let is_skipped = |cx: &Cx, node| {
+        let style = cx.view_of(node).layout_style(node);
+        style.is_some_and(|style| style.skips_content() || style.is_far())
+    };
+    let around: Vec<NodeId> = cx.world.document.borrow().flat_ancestors(root).collect();
+    if around.into_iter().any(|node| is_skipped(cx, node)) {
+        return cx.new_string("");
+    }
     enum Work {
         Enter(NodeId),
         Break(usize),
@@ -484,7 +493,9 @@ fn inner_text(cx: &mut Cx) -> JsResult {
         if display == "table-cell" && !out.is_empty() && !out.ends_with('\n') && breaks == 0 {
             out.push('\t');
         }
-        work.extend(children(cx, node));
+        if !is_skipped(cx, node) {
+            work.extend(children(cx, node));
+        }
     }
     cx.new_string(out.trim_end_matches(' '))
 }
@@ -1950,28 +1961,16 @@ pub const OUTPUT: Interface = html(
 
 /// The value of a `<progress>` or `<meter>` within its limits.
 fn gauge(cx: &mut Cx, name: &str) -> JsResult<f64> {
-    let read = |e: &Element, name: &str| e.attr(name).and_then(super::reflect::parse_float);
     element::with(cx, |e| {
-        if e.name == "progress" {
-            let max = read(e, "max").filter(|n| *n > 0.0).unwrap_or(1.0);
-            let value = read(e, "value").map(|n| n.clamp(0.0, max));
-            return match name {
-                "max" => max,
-                "value" => value.unwrap_or(0.0),
-                _ => value.map_or(-1.0, |n| n / max),
-            };
-        }
-        let min = read(e, "min").unwrap_or(0.0);
-        let max = read(e, "max").unwrap_or(1.0).max(min);
-        let low = read(e, "low").unwrap_or(min).clamp(min, max);
-        let high = read(e, "high").unwrap_or(max).clamp(low, max);
+        let gauge = Gauge::new(e);
         match name {
-            "min" => min,
-            "max" => max,
-            "low" => low,
-            "high" => high,
-            "optimum" => read(e, "optimum").unwrap_or((min + max) / 2.0).clamp(min, max),
-            _ => read(e, "value").unwrap_or(0.0).clamp(min, max),
+            "min" => gauge.min,
+            "max" => gauge.max,
+            "low" => gauge.low,
+            "high" => gauge.high,
+            "optimum" => gauge.optimum,
+            "position" => gauge.fraction().unwrap_or(-1.0),
+            _ => gauge.value.unwrap_or(0.0),
         }
     })
 }

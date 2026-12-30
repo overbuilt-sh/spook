@@ -512,3 +512,55 @@ fn transform_lists_recheck_shared_math_after_mutation() {
     );
     assert_eq!(answer, "64,1024,RangeError,RangeError,128");
 }
+
+#[test]
+fn typed_numbers_outside_a_literal_grammar_become_calculations() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    let answer = page.eval(
+        "(() => {
+            const map = document.body.attributeStyleMap;
+            const result = [];
+            for (const [name, value] of [['z-index', CSS.number(2.5)], ['orphans', CSS.number(-1)],
+                                         ['flex-grow', CSS.number(-2)], ['animation-duration', CSS.s(-3)]]) {
+                map.set(name, value);
+                result.push(map.get(name) instanceof CSSMathSum, map.get(name));
+            }
+            map.set('z-index', CSS.number(4));
+            result.push(map.get('z-index') instanceof CSSUnitValue);
+            for (const [name, value] of [['z-index', CSS.px(1.5)], ['flex-grow', CSS.percent(-2)],
+                                         ['grid-row-start', CSS.number(3)]]) {
+                try { map.set(name, value); result.push('set') } catch (e) { result.push(e.name) }
+            }
+            return result.join();
+        })()",
+    );
+    assert_eq!(
+        answer,
+        "true,calc(2.5),true,calc(-1),true,calc(-2),true,calc(-3s),true,TypeError,TypeError,TypeError"
+    );
+}
+
+#[test]
+fn values_without_a_typed_form_stay_opaque_and_whole() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    let answer = page.eval(
+        "(() => {
+            const style = document.body.style, map = document.body.attributeStyleMap;
+            const kind = (name, text) => {
+                style.setProperty(name, text);
+                const value = map.get(name);
+                return Object.prototype.toString.call(value).slice(11, -1);
+            };
+            const opaque = [['font-family', 'Georgia'], ['flex-flow', 'row'], ['will-change', 'contents'],
+                            ['transition-property', 'width'], ['border-top-color', 'red'],
+                            ['grid-column-end', '3'], ['text-shadow', '1px 1px red, 2px 2px blue']];
+            const words = [['font-family', 'inherit'], ['will-change', 'auto'], ['filter', 'none'],
+                           ['transition-property', 'none'], ['border-top-color', 'currentcolor']];
+            const all = opaque.every(pair => kind(...pair) === 'CSSStyleValue');
+            const known = words.every(pair => kind(...pair) === 'CSSKeywordValue');
+            style.filter = 'blur(2px) invert(1)';
+            return [all, known, map.get('filter'), map.getAll('filter').length].join();
+        })()",
+    );
+    assert_eq!(answer, "true,true,blur(2px) invert(1),1");
+}

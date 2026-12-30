@@ -24,7 +24,8 @@ use spook_css::image;
 use spook_css::scheme::{ColorScheme, canvas};
 use spook_css::svg::SvgProperty;
 use spook_css::{
-    BorderStyle, Color, ComputedStyle, PARTS, PointerEvents, Position, PseudoElement, Viewport, WritingMode,
+    BorderStyle, Color, ComputedStyle, Gauge, PARTS, PointerEvents, Position, PseudoElement, Viewport,
+    WritingMode,
 };
 use spook_dom::{Document, NodeId};
 use spook_graphics::{
@@ -811,7 +812,8 @@ impl<'a> Painter<'a, '_> {
         let transform = self.movers.transform(placed.fragment);
         let live = self.live(placed.fragment, rect, transform);
         // It may well be turned later without another list.
-        let transform = transform.filter(|_| style.is_transformed() || live.is_some());
+        let transform = transform
+            .filter(|_| style.is_transformed() || live.is_some() || placed.fragment.depth().is_some());
         if let Some(live) = &live {
             self.list.items.push(DisplayItem::PushLive(LookPart::Opacity, live.clone()));
         } else if style.opacity < 1.0 {
@@ -918,13 +920,29 @@ impl<'a> Painter<'a, '_> {
         let z = |placed: &Placed| placed.fragment.style.z_index.unwrap_or(0);
         // The sort is stable, so equals stay in tree order.
         layers.sort_by_key(z);
-        let below = layers.partition_point(|layer| z(layer) < 0);
-        self.decorate(placed);
+        let is_away = placed.fragment.is_away();
+        let mut behind = 0;
+        if style.keeps_depth() {
+            // How close something is comes first. Tiny differences are errors.
+            let steps = |depth: f32| (depth * 64.0).round() as i64;
+            let own = placed.fragment.depth().map_or(0, steps);
+            let of = |layer: &Placed| layer.fragment.depth().map_or(own, steps);
+            layers.sort_by_key(of);
+            behind = layers.partition_point(|layer| of(layer) < own);
+            self.paint_layers(&layers[..behind]);
+        }
+        let layers = &layers[behind..];
+        let below = layers.iter().take_while(|layer| z(layer) < 0).count();
+        if !is_away {
+            self.decorate(placed);
+        }
         self.paint_layers(&layers[..below]);
-        self.blocks(placed);
-        self.floats(placed);
-        self.inlines(placed);
-        self.paint_outlines();
+        if !is_away {
+            self.blocks(placed);
+            self.floats(placed);
+            self.inlines(placed);
+            self.paint_outlines();
+        }
         self.paint_layers(&layers[below..]);
         self.outlines = outlines;
 
@@ -1283,7 +1301,7 @@ impl<'a> Painter<'a, '_> {
     /// Draws what an element shows in place of its children.
     fn picture(&mut self, placed: Placed<'a>, content: Rect, address: Option<&str>) {
         let Placed { fragment, around, .. } = placed;
-        let Some(node) = fragment.node.filter(|_| !fragment.style.skips_content()) else { return };
+        let Some(node) = fragment.node.filter(|_| !fragment.style.skips_picture()) else { return };
         if address.is_none() {
             match self.document.element(node) {
                 Some(element) if element.is_html("img") => {
@@ -1431,7 +1449,7 @@ impl<'a> Painter<'a, '_> {
                 self.list.items.push(DisplayItem::Rect { rect, radii, color });
             }
         }
-        if fragment.style.appearance {
+        if fragment.style.appearance || fragment.style.gauge != Gauge::None {
             self.note_odd();
             self.use_link(around.flow);
             controls::draw(self.document, node, rect, fragment, &mut self.list.items);

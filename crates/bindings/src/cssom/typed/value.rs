@@ -1,6 +1,7 @@
 //! CSSStyleValue and the simple subclasses it has:
 //! <https://drafts.css-houdini.org/css-typed-om-1/#stylevalue-objects>
 
+use super::map::is_wide_keyword;
 use super::{numeric, transform};
 use crate::webidl::Member::{ArrayLike, Attr, Get, InWindows, IterableList, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
@@ -181,9 +182,6 @@ pub fn is_list_valued(name: &str) -> bool {
             | "mask-composite"
             | "font-family"
             | "box-shadow"
-            | "text-shadow"
-            | "filter"
-            | "backdrop-filter"
     ) || name.starts_with("animation-")
         || name.starts_with("transition-")
 }
@@ -217,6 +215,11 @@ pub fn is_shorthand(name: &str) -> bool {
                 | "flex"
                 | "overflow"
                 | "gap"
+                | "grid-gap"
+                | "grid-template"
+                | "flex-flow"
+                | "font-variant"
+                | "font-synthesis"
                 | "list-style"
                 | "outline"
                 | "text-decoration"
@@ -230,6 +233,36 @@ pub fn is_shorthand(name: &str) -> bool {
         )
 }
 
+/// Whether a single word is an author's name or a color, for which level 1 has
+/// no object, and not a keyword of the property.
+fn is_opaque_word(name: &str, word: &str) -> bool {
+    if is_wide_keyword(word) {
+        return false;
+    }
+    let is = |keyword: &str| word.eq_ignore_ascii_case(keyword);
+    match name {
+        "font-family" => true,
+        "will-change" => !is("auto"),
+        "transition-property" | "counter-increment" | "counter-reset" | "counter-set" => !is("none"),
+        "color" => !is("currentcolor"),
+        _ => name.ends_with("-color") && !is("currentcolor") && !is("auto"),
+    }
+}
+
+/// Whether the computed value always has a part for each side, corner or axis,
+/// even if they are the same.
+pub(super) fn computes_to_several(name: &str) -> bool {
+    name.strip_prefix("border-").is_some_and(|own| {
+        own.ends_with("-radius")
+            || matches!(own, "image-slice" | "image-width" | "image-outset" | "image-repeat")
+    })
+}
+
+/// The start and end of an item in a grid, whose numbers are not CSS numbers.
+pub(super) fn is_grid_line(name: &str) -> bool {
+    matches!(name, "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end")
+}
+
 /// Reify an already validated value. A computed value or an individual list
 /// item need not be valid as a standalone specified declaration.
 fn reify_one(cx: &mut Cx, property: &str, text: &str) -> JsResult {
@@ -240,11 +273,18 @@ fn reify_one(cx: &mut Cx, property: &str, text: &str) -> JsResult {
     }
     // Level 1 has no position interface. Keep both coordinates together
     // and associated with the property, including each layer in a list.
-    let opaque = if is_position_property(property) { text.contains(' ') } else { is_shorthand(property) };
+    let opaque = if is_position_property(property) {
+        text.contains(' ')
+    } else {
+        is_shorthand(property) || is_grid_line(property) && spook_css::parse_numeric_text(text).is_some()
+    };
     if opaque {
         return new_opaque(cx, text, Some(property));
     }
     if let Some(ident) = spook_css::single_ident(text) {
+        if is_opaque_word(property, &ident) {
+            return new_opaque(cx, text, Some(property));
+        }
         return new_keyword(cx, &ident);
     }
     if is_image_property(property) {
@@ -273,7 +313,7 @@ pub(super) fn reify(cx: &mut Cx, property: &str, text: &str, all: bool) -> JsRes
     if !is_list_valued(property) {
         return Ok(vec![reify_one(cx, property, text)?]);
     }
-    let Some(pieces) = split_value_list(text, matches!(property, "filter" | "backdrop-filter")) else {
+    let Some(pieces) = split_value_list(text, false) else {
         return cx.vm.throw_range("Too many CSS values");
     };
     let count = if all { pieces.len() } else { pieces.len().min(1) };

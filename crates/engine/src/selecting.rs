@@ -1622,7 +1622,8 @@ impl View {
         let mut separated = false;
         let around = |node: NodeId| {
             let style = styles.map().get(&node)?;
-            if !included(node) || style.display == Display::None || style.skips_content() {
+            let is_skipped = style.skips_content() || style.is_far();
+            if !included(node) || style.display == Display::None || is_skipped {
                 return None;
             }
             let is_paragraph = document.element(node).is_some_and(|e| e.is_html("p"));

@@ -1294,6 +1294,14 @@ impl World {
             }
         }
         self.embedder.settle_places();
+        for window in &windows {
+            let changes = window.view.take_near_changes();
+            if !changes.is_empty() {
+                self.run_for(vm, Some(&Rc::downgrade(window)), &[], |cx| {
+                    crate::cssom::view::nearness_changed(cx, changes);
+                });
+            }
+        }
         let observing = self.watchers.has_observers();
         if observing {
             self.task(vm, crate::cssom::observers::resize);

@@ -1,0 +1,99 @@
+//! Which elements with `content-visibility: auto` are near enough to count, and
+//! how large boxes were while their content did:
+//! <https://drafts.csswg.org/css-contain/#content-visibility>
+
+use super::ComputedStyle;
+use crate::hash::{FastMap, FastSet};
+use crate::values::contain::ContentVisibility;
+use spook_dom::NodeId;
+use std::rc::Rc;
+
+#[derive(Clone, Default)]
+pub(super) struct Nearness {
+    /// The elements with `content-visibility: auto`, and whether they are near.
+    /// Until someone looked, they count as far.
+    autos: FastMap<NodeId, Option<bool>>,
+    /// Those that became far or near, and which of the two.
+    news: FastMap<NodeId, bool>,
+    /// The elements with an `auto` in `contain-intrinsic-size`.
+    remembering: FastSet<NodeId>,
+    sizes: FastMap<NodeId, [f32; 2]>,
+}
+
+impl Nearness {
+    /// Notes what a new style asks for, and changes it to what is known.
+    pub fn apply(&mut self, id: NodeId, style: &mut Rc<ComputedStyle>, is_print: bool) {
+        let is_auto = style.content_visibility == ContentVisibility::Auto;
+        let is_near = if is_auto {
+            *self.autos.entry(id).or_default()
+        } else {
+            if !self.autos.is_empty() {
+                self.autos.remove(&id);
+                self.news.remove(&id);
+            }
+            None
+        };
+        let remembers = style.remembers_size();
+        if remembers {
+            self.remembering.insert(id);
+        } else if !self.remembering.is_empty() {
+            self.remembering.remove(&id);
+        }
+        // All of the pages that are printed is near.
+        let is_far = is_auto && is_near != Some(true) && !is_print;
+        let is_skipped = is_far || style.content_visibility == ContentVisibility::Hidden;
+        let size = self.sizes.get(&id).filter(|_| remembers && is_skipped);
+        if is_far || size.is_some() {
+            let own = Rc::make_mut(style);
+            own.is_far = is_far;
+            own.remembered = [0, 1].map(|axis| size.filter(|_| own.remembers[axis]).map(|size| size[axis]));
+        }
+    }
+
+    pub fn forget(&mut self, id: NodeId) {
+        self.autos.remove(&id);
+        self.news.remove(&id);
+        self.remembering.remove(&id);
+        self.sizes.remove(&id);
+    }
+
+    pub fn autos(&self) -> Vec<NodeId> {
+        self.autos.keys().copied().collect()
+    }
+
+    /// Returns the elements that need another style.
+    pub fn set(&mut self, found: Vec<(NodeId, bool)>, can_leave: bool) -> Vec<NodeId> {
+        let mut changed = Vec::new();
+        for (id, is_near) in found {
+            let Some(known) = self.autos.get_mut(&id) else { continue };
+            if *known == Some(is_near) || *known == Some(true) && !can_leave {
+                continue;
+            }
+            // Nothing changes for one that already counted as far.
+            if *known == Some(true) || is_near {
+                changed.push(id);
+            }
+            *known = Some(is_near);
+            self.news.insert(id, !is_near);
+        }
+        changed
+    }
+
+    pub fn has_news(&self) -> bool {
+        !self.news.is_empty()
+    }
+
+    pub fn take_news(&mut self) -> Vec<(NodeId, bool)> {
+        std::mem::take(&mut self.news).into_iter().collect()
+    }
+
+    pub fn rememberers(&self) -> Vec<NodeId> {
+        let former = self.sizes.keys().filter(|id| !self.remembering.contains(id));
+        self.remembering.iter().chain(former).copied().collect()
+    }
+
+    pub fn remember(&mut self, sizes: Vec<(NodeId, [f32; 2])>) {
+        self.sizes.retain(|id, _| self.remembering.contains(id));
+        self.sizes.extend(sizes.into_iter().filter(|(id, _)| self.remembering.contains(id)));
+    }
+}

@@ -5,7 +5,7 @@ use super::{DeclarationText, SIDES, border_image, four, grids, layers, motion, t
 use crate::corners;
 use crate::values::columns::gaps;
 use crate::values::inline::write as inline;
-use crate::values::{WIDE_KEYWORDS, position_try};
+use crate::values::{WIDE_KEYWORDS, position_try, route};
 
 /// The properties that a shorthand for sides sets, in the order of its values:
 /// all four sides, or the start and the end in one direction.
@@ -77,6 +77,7 @@ pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
         "grid-area" => &["grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"],
         "grid-row" => &["grid-row-start", "grid-row-end"],
         "grid-column" => &["grid-column-start", "grid-column-end"],
+        "offset" => &route::PARTS,
         "position-try" => &["position-try-order", "position-try-fallbacks"],
         "text-box" => &["text-box-trim", "text-box-edge"],
         "text-emphasis" => &["text-emphasis-style", "text-emphasis-color"],
@@ -92,6 +93,37 @@ pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
         },
     };
     Some(names.iter().map(|name| (*name).to_owned()).collect())
+}
+
+/// The values of all that `offset` sets, in the order of [`route::PARTS`].
+pub fn offset(value: &str) -> Option<Vec<String>> {
+    let tokens = crate::syntax::tokenize(value);
+    let values = route::split(crate::syntax::Cursor::new(&tokens))?;
+    let text = |(at, value): (usize, &[crate::syntax::Token])| match value {
+        [] => Some(route::INITIAL[at].to_owned()),
+        value => value_text(route::PARTS[at], &super::write_tokens(value)),
+    };
+    values.into_iter().enumerate().map(text).collect()
+}
+
+/// The shortest way to write them.
+pub fn join_offset(values: &[String]) -> String {
+    let [position, path, distance, turn, anchor] = values else { return String::new() };
+    let is_straight =
+        matches!(turn.as_str(), "auto" | "auto 0deg" | "auto 0rad" | "auto 0turn" | "auto 0grad");
+    let mut out: Vec<&str> = Vec::new();
+    let has_more = distance != "0px" || !is_straight;
+    out.extend((position != "normal").then_some(position.as_str()));
+    out.extend((path != "none" || has_more).then_some(path.as_str()));
+    out.extend((distance != "0px").then_some(distance.as_str()));
+    out.extend((!is_straight).then_some(turn.as_str()));
+    if out.is_empty() {
+        out.push("none");
+    }
+    if anchor != "auto" {
+        out.extend(["/", anchor.as_str()]);
+    }
+    out.join(" ")
 }
 
 /// All the longhands that a property stands for, which is itself if it is one.
@@ -525,6 +557,7 @@ impl DeclarationText {
                 | "border-image"
                 | "border-radius"
                 | "position-try"
+                | "offset"
         ) {
             let at = part_names(&self.name)?.iter().position(|part| part == name)?;
             if !self.is_plain() {
@@ -542,6 +575,7 @@ impl DeclarationText {
                 }
                 "marker" => return Some(self.clone()),
                 "position-try" => return Some(self.with(position_try::part(&self.value, at))),
+                "offset" => return Some(self.with(&offset(&self.value)?[at])),
                 "border-radius" => return Some(self.with(&corners(&self.value)?[at])),
                 "border-image" => return Some(self.with(&border_image::parts(&self.value)[at])),
                 "mask" => return Some(self.with(&layers::mask_part(&self.value, at)?)),
@@ -639,6 +673,7 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
         "text-box" | "text-emphasis" | "position-try" => {
             value_text(name, &values.collect::<Vec<_>>().join(" "))?
         }
+        "offset" => join_offset(&values.collect::<Vec<_>>()),
         "vertical-align" => {
             let values: Vec<_> = values.collect();
             inline::vertical_align(&values[0], &values[1], &values[2])

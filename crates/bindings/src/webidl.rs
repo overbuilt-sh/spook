@@ -532,8 +532,7 @@ pub fn install(
             Exposed::Namespace(_) => true,
         };
         let is_own = matches!(interface.exposed, Exposed::Itself | Exposed::Within(_));
-        let is_hidden =
-            is_hidden || (scope == WORKLET && !is_own && !IN_WORKLETS.contains(&interface.name));
+        let is_hidden = is_hidden || (scope == WORKLET && !is_own && !IN_WORKLETS.contains(&interface.name));
         if is_hidden || (interface.needs_security && !is_secure) {
             continue;
         }

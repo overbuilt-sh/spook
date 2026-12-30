@@ -32,6 +32,7 @@ pub mod path;
 pub mod position_try;
 mod property;
 pub mod registered;
+pub mod route;
 pub mod scheme;
 pub mod scroll;
 pub mod shape;
@@ -569,6 +570,18 @@ impl UserSelect {
     pub fn name(self) -> &'static str {
         Self::NAMES.iter().find(|(_, value)| *value == self).map_or("auto", |(name, _)| name)
     }
+}
+
+/// How a `<progress>` or `<meter>` looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gauge {
+    /// For everything else.
+    #[default]
+    None,
+    /// Like the system's.
+    Native,
+    /// A flat bar that goes with the background and border of a page.
+    Plain,
 }
 
 /// What the mouse pointer looks like.

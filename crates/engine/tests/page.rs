@@ -1796,6 +1796,41 @@ fn sticky_boxes_stay_in_view() {
 }
 
 #[test]
+fn sticky_boxes_go_by_the_padding_and_the_grid_around_them() {
+    let mut page = Page::new(300.0, 300.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 } #port { width: 100px; height: 100px; overflow: auto;
+         scrollbar-width: none; position: relative } .row { height: 100px } #bar { position: sticky;
+         width: 20px; height: 20px }</style><div id=port></div>",
+        None,
+    );
+    let mut check = |html: &str, css: &str, script: &str, expected: &str| {
+        let script = format!(
+            "port.style.cssText = `{css}`; port.innerHTML = `{html}`; {script};
+             [bar.offsetLeft, bar.offsetTop].join()"
+        );
+        assert_eq!(page.evaluate(&script).unwrap(), expected, "{css} {html}");
+    };
+    let plain = "<div class=row></div><div id=bar style='top: 5px'></div><div style='height: 500px'></div>";
+    check(plain, "padding: 10px 0", "port.scrollTop = 50", "0,110");
+    check(plain, "padding: 10px 0", "port.scrollTop = 200", "0,215");
+    // It may leave its row, but not the grid.
+    let grid = "<div style='display: grid; grid-template: 40px 60px 100px / 100%'>
+        <div id=bar style='top: 0; grid-row: 1'></div></div><div style='height: 500px'></div>";
+    check(grid, "", "port.scrollTop = 90", "0,90");
+    check(grid, "", "port.scrollTop = 300", "0,180");
+    // Too wide for both edges.
+    let wide = "<div style='display: flex; direction: DIR; width: 600px'><div style='flex: 0 0 200px'></div>
+        <div id=bar style='left: 0; right: 0; flex: 0 0 200px'></div></div>";
+    for (scrolled, direction, expected) in
+        [(0, "ltr", "0,0"), (180, "ltr", "180,0"), (0, "rtl", "0,0"), (180, "rtl", "80,0")]
+    {
+        let html = wide.replace("DIR", direction);
+        check(&html, "", &format!("port.scrollLeft = {scrolled}"), expected);
+    }
+}
+
+#[test]
 fn nested_sticky_table_reveals_stop_at_the_first_visible_grid_edge() {
     for (group, edge, lead, initial, aligned, outer) in [
         ("thead", "top", 0, 410, 400, 100),

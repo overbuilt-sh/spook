@@ -427,7 +427,8 @@ impl Engine {
             state.is_filling = true;
         }
         let time = graph.time();
-        let heard = state.heard.map_or(now, |(first, at)| at + Duration::from_secs_f64((time - first).max(0.0)));
+        let heard =
+            state.heard.map_or(now, |(first, at)| at + Duration::from_secs_f64((time - first).max(0.0)));
         graph.set_heard(heard);
         drop(state);
 
@@ -479,8 +480,8 @@ impl Source for Engine {
 mod tests {
     use super::*;
     use spook_webaudio::{Handle, Passage, Performer, Processor, Reply, Worklet};
-    use std::sync::mpsc::{Sender, channel};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::{Sender, channel};
 
     struct Stage {
         shared: Arc<Shared>,

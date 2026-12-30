@@ -31,16 +31,17 @@ use crate::values::anchor;
 use crate::values::background::{BackgroundStyle, BoxArea, Shadow};
 use crate::values::clamp::{Continue, LineClamp};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap};
+use crate::values::contain;
 use crate::values::container::ContainerType;
-use crate::values::decoration::{LineStyle, Thickness};
+use crate::values::decoration::{self, LineStyle, Thickness};
 use crate::values::emphasis::{self, Style as EmphasisStyle};
-use crate::values::font::FeatureGroup;
-use crate::values::font::Smoothing;
-use crate::values::grid::GridLine;
+use crate::values::font::{FeatureGroup, Smoothing, Synthesis};
+use crate::values::grid::{Breadth, GridLine, Template, Track};
 use crate::values::image::{Image, ObjectFit};
 use crate::values::inline::write as inline;
 use crate::values::link;
 use crate::values::position_try;
+use crate::values::route;
 use crate::values::shape::ShapeBox;
 use crate::values::svg::{self, SvgProperty, SvgValue};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, TextWrapStyle, WhiteSpaceTrim, WordBreak};
@@ -52,6 +53,7 @@ use crate::values::{
     LengthPercentage, LineHeight, Longhand, Overflow, Position, Size, TextAlign, UnicodeBidi, Value,
     WIDE_KEYWORDS, WritingMode, longhands, parse_property, placed,
 };
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::rc::Rc;
 
@@ -379,6 +381,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         "transition",
         "container",
         "timeline",
+        "will-change",
     ]
     .iter()
     .any(|part| name.contains(part))
@@ -440,9 +443,17 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         {
             return Some(layers::longhand("mask-image", &text).unwrap_or(text));
         }
-        "clip-path" | "shape-outside" => {
+        "offset-rotate" if !WIDE_KEYWORDS.contains(&text.as_str()) => {
+            let mut words = parts::words(&text);
+            words.sort_by_key(|word| !matches!(*word, "auto" | "reverse"));
+            return Some(words.join(" "));
+        }
+        "offset" => {
+            return Some(parts::offset(&text).map_or(text, |values| parts::join_offset(&values)));
+        }
+        "clip-path" | "shape-outside" | "offset-path" => {
             shapes::with_units(&mut tokens);
-            let usual = if own == "clip-path" { "border-box" } else { "margin-box" };
+            let usual = if own == "shape-outside" { "margin-box" } else { "border-box" };
             return Some(shapes::specified(&tokens, usual));
         }
         "border-radius" => return Some(parts::order_corners(&text)),
@@ -466,6 +477,18 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
                 && first == second
             {
                 return Some(first.to_owned());
+            }
+        }
+        "contain" if !matches!(text.as_str(), "strict" | "content") => {
+            if let Some(Value::Contain(contain)) = declarations.first().map(|d| &d.value) {
+                return Some(contain.words());
+            }
+        }
+        "contain-intrinsic-size" if !WIDE_KEYWORDS.contains(&text.as_str()) => {
+            let words = parts::words(&text);
+            let first = if words[0] == "auto" { 2 } else { 1 };
+            if first < words.len() {
+                return Some(contain::join_sizes(&words[..first].join(" "), &words[first..].join(" ")));
             }
         }
         "scrollbar-gutter" if text == "both-edges stable" => return Some("stable both-edges".to_owned()),
@@ -710,7 +733,7 @@ pub(crate) fn write_tokens(tokens: &[Token]) -> String {
 }
 
 /// At most six digits after the point, and no more than needed.
-fn number(n: f32) -> String {
+pub(crate) fn number(n: f32) -> String {
     // Most are whole, and writing all digits of the others takes long.
     if n.fract() == 0.0 && n.abs() < 1e6 {
         return (n as i32).to_string();
@@ -1223,6 +1246,12 @@ impl ComputedStyle {
                     OffsetPosition::At(at) => sums::coordinates([at.each_ref()])?,
                 }
             }
+            "offset-path" => self.route().map_or_else(|| word("none"), |(route, _)| shapes::route(route)),
+            "offset-rotate" => shapes::facing(self.origins().facing),
+            "offset" => {
+                let values = route::PARTS.iter().map(|name| self.value_text(name));
+                parts::join_offset(&values.collect::<Option<Vec<_>>>()?)
+            }
             "offset-distance" => sums::coordinates([[&self.origins().distance]])?,
             "perspective-origin" => sums::coordinates([self.origins().perspective.each_ref()])?,
             "font-size" => px(self.font_size),
@@ -1384,8 +1413,11 @@ impl ComputedStyle {
             }),
             "line-break" => word(text.line_break.name()),
             "text-autospace" => text.autospace.text(),
-            "hyphens" => on(text.hyphens, "manual", "none"),
-            "text-justify" => on(text.justifies, "auto", "none"),
+            "hyphens" => word(text.hyphens.name()),
+            "hyphenate-character" | "-webkit-hyphenate-character" => {
+                text.hyphen.as_ref().map_or_else(|| word("auto"), |own| quoted(own))
+            }
+            "text-justify" => word(text.justifies.name()),
             "text-indent" => {
                 let indent = &self.text_indent;
                 let words = [(indent.hanging, " hanging"), (indent.each_line, " each-line")];
@@ -1570,6 +1602,7 @@ impl ComputedStyle {
             "orphans" => self.together.orphans.to_string(),
             "widows" => self.together.widows.to_string(),
             "outline-width" => px(self.outline.as_ref().map_or(3.0, |o| o.width)),
+            "outline-style" if self.outline.as_ref().is_some_and(|o| o.is_auto) => word("auto"),
             "outline-style" => word(self.outline.as_ref().map_or("none", |o| border_style(o.style))),
             "outline-color" => color_text(self.outline.as_ref().and_then(|o| o.color).unwrap_or(self.color)),
             "outline-offset" => px(self.outline.as_ref().map_or(0.0, |o| o.offset)),
@@ -1583,6 +1616,29 @@ impl ComputedStyle {
                 let words: Vec<String> = words.into_iter().filter(|word| word != "normal").collect();
                 if words.is_empty() { word("normal") } else { words.join(" ") }
             }
+            "font-kerning" => self.features_text(FeatureGroup::Kerning),
+            "font-feature-settings" => {
+                let own = self.font_options.as_ref();
+                let settings = own.map(|options| &options.features[FeatureGroup::Settings as usize]);
+                // In the order of the tags, and the last of each wins.
+                let settings: BTreeMap<_, _> = settings.into_iter().flatten().copied().collect();
+                if settings.is_empty() {
+                    return Some(word("normal"));
+                }
+                list(settings, |(tag, value)| {
+                    let tag = quoted(&String::from_utf8_lossy(&tag));
+                    if value == 1 { tag } else { format!("{tag} {value}") }
+                })
+            }
+            "font-synthesis" => {
+                let off = self.font_options.as_ref().map(|options| options.plain).unwrap_or_default();
+                let kinds = ["weight", "style", "small-caps"].into_iter().zip(off);
+                let kinds: Vec<&str> = kinds.filter(|(_, is_off)| !is_off).map(|(kind, _)| kind).collect();
+                if kinds.is_empty() { word("none") } else { kinds.join(" ") }
+            }
+            "font-synthesis-weight" => self.synthesis_text(Synthesis::Weight),
+            "font-synthesis-style" => self.synthesis_text(Synthesis::Style),
+            "font-synthesis-small-caps" => self.synthesis_text(Synthesis::SmallCaps),
             "font-variant-ligatures" => self.features_text(FeatureGroup::Ligatures),
             "font-variant-caps" => self.features_text(FeatureGroup::Caps),
             "font-variant-alternates" => self.features_text(FeatureGroup::Alternates),
@@ -1598,9 +1654,17 @@ impl ComputedStyle {
                 });
                 single.map_or_else(|| word("none"), transforms::single)
             }
+            "perspective" => self.viewer().map_or_else(|| word("none"), px),
+            "transform-style" => on(self.origins().keeps_depth, "preserve-3d", "flat"),
             "backface-visibility" => {
                 on(self.transform.as_ref().is_none_or(|transform| transform.backface), "visible", "hidden")
             }
+            "text-underline-position" => {
+                decoration::underline_position_text(text.underline_position, text.underline_side)
+            }
+            "text-decoration-skip-ink" => on(text.skips_ink, "auto", "none"),
+            "mix-blend-mode" => word(self.blend_mode.name()),
+            "will-change" => word(self.will_change_text.as_deref().unwrap_or("auto")),
             "text-underline-offset" => text.underline_offset.as_ref().map_or_else(|| word("auto"), length),
             "text-decoration-thickness" => match self.decoration.as_ref().map(|own| &own.thickness) {
                 Some(Thickness::Length(thickness)) => length(thickness),
@@ -1632,10 +1696,17 @@ impl ComputedStyle {
                     kind => format!("{name} / {}", kind.word()),
                 }
             }
+            "contain" => self.own_containment().text(),
+            "content-visibility" => word(self.content_visibility.name()),
             "contain-intrinsic-width" | "contain-intrinsic-height" => {
-                let size = self.contain_intrinsic[usize::from(name.ends_with("height"))];
-                size.map_or_else(|| word("none"), px)
+                let axis = usize::from(name.ends_with("height"));
+                let size = self.contain_intrinsic[axis].map_or_else(|| word("none"), px);
+                if self.remembers[axis] { format!("auto {size}") } else { size }
             }
+            "contain-intrinsic-size" => contain::join_sizes(
+                &self.value_text("contain-intrinsic-width")?,
+                &self.value_text("contain-intrinsic-height")?,
+            ),
             "isolation" => on(self.isolated, "isolate", "auto"),
             "flex-direction" => word(match (flex.column, flex.reverse) {
                 (false, false) => "row",
@@ -1808,14 +1879,18 @@ impl ComputedStyle {
         crate::values::font::features_text(group, features.unwrap_or_default())
     }
 
+    fn synthesis_text(&self, kind: Synthesis) -> String {
+        let is_off = self.font_options.as_ref().is_some_and(|options| options.plain[kind as usize]);
+        (if is_off { "none" } else { "auto" }).to_owned()
+    }
+
     /// Properties that are parsed or known but have no effect, so far.
     fn initial_text(&self, name: &str) -> Option<String> {
         Some(
             match name {
-                "perspective" | "resize" | "contain" | "float-reference" => "none",
-                "mix-blend-mode" => "normal",
-                "will-change" | "touch-action" | "caret-color" | "accent-color" | "columns"
-                | "column-count" | "column-width" => "auto",
+                "resize" | "float-reference" => "none",
+                "touch-action" | "caret-color" | "accent-color" | "columns" | "column-count"
+                | "column-width" => "auto",
                 _ => return None,
             }
             .to_owned(),

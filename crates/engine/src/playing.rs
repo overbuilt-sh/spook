@@ -160,7 +160,7 @@ impl View {
             return None;
         }
         // What scrolls in there has to know where it is.
-        let turns = styles.iter().any(|style| style.transform != first.transform);
+        let turns = styles.iter().any(|style| !style.is_as_turned(first));
         if turns && (holds_movers(&document, movers, target) || movers.holds_anchors(&document, target.0)) {
             return None;
         }

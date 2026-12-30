@@ -18,6 +18,33 @@ pub fn parse(text: &str) -> Option<f64> {
     if is_valid { text.parse().ok().filter(|n: &f64| n.is_finite()) } else { None }
 }
 
+/// <https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-floating-point-number-values>
+/// What comes after the number does not matter.
+pub fn parse_start(text: &str) -> Option<f64> {
+    let text = text.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let mut end = 0;
+    let mut seen = (false, false);
+    for (at, c) in text.char_indices() {
+        let before = text[..at].chars().next_back();
+        let fits = match c {
+            '0'..='9' => {
+                seen.0 = true;
+                true
+            }
+            '+' | '-' => matches!(before, None | Some('e' | 'E')),
+            '.' => !text[..at].contains(['.', 'e', 'E']),
+            'e' | 'E' => seen.0 && !std::mem::replace(&mut seen.1, true),
+            _ => false,
+        };
+        if !fits {
+            break;
+        }
+        end = at + 1;
+    }
+    // An exponent without digits does not count.
+    (1..=end).rev().find_map(|end| text[..end].parse().ok()).filter(|n: &f64| n.is_finite())
+}
+
 /// The step in the units of the attribute, or no grid for `step=any`.
 pub fn step(element: &Element, default: f64) -> Option<f64> {
     let given = element.attr("step");

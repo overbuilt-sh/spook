@@ -20,7 +20,7 @@ use crate::{Emphasis, Fragment, FragmentContent, Fragments, Origin, Rect};
 use order::Order;
 use spook_css::inline::{Baseline, BaselineSource, Shift, TextEdge};
 use spook_css::svg::SvgProperty;
-use spook_css::text::TabSize;
+use spook_css::text::{Justify, TabSize};
 use spook_css::{Clear, ComputedStyle, Display, Edges, LineHeight, TextAlign, VerticalAlign};
 use spook_dom::NodeId;
 use spook_text::{FontMetrics, ShapedText};
@@ -1384,7 +1384,7 @@ impl Lines<'_> {
         let is_tab = |piece: &Piece| matches!(piece, Piece::Text { text, .. } if text == "\t");
         let end = pieces.len() - spaces;
         let stretched = pieces.iter().rposition(is_tab).map_or(0, |tab| tab + 1).min(end)..end;
-        let stretches = self.block.text.justifies;
+        let stretches = self.block.text.justifies != Justify::None;
         match align {
             TextAlign::Center => offset = spare / 2.0,
             TextAlign::End => offset = spare,

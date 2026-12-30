@@ -1,6 +1,7 @@
 //! Containment: <https://drafts.csswg.org/css-contain/>
 
 use super::property::{Value, keyword, non_negative_length};
+use super::scroll::has_percentage;
 use super::{Display, Length};
 use crate::syntax::Cursor;
 
@@ -45,6 +46,25 @@ impl Containment {
             _ => self,
         }
     }
+
+    /// The words for all of this, in the usual order.
+    pub(crate) fn words(self) -> String {
+        let size = if self.height { "size" } else { "inline-size" };
+        let words =
+            [(self.width, size), (self.layout, "layout"), (self.style, "style"), (self.paint, "paint")];
+        let words: Vec<&str> =
+            words.iter().filter(|(is_there, _)| *is_there).map(|(_, word)| *word).collect();
+        if words.is_empty() { "none".to_owned() } else { words.join(" ") }
+    }
+
+    /// The shortest way to write this.
+    pub(crate) fn text(self) -> String {
+        match self {
+            Self::STRICT => "strict".to_owned(),
+            Self::CONTENT => "content".to_owned(),
+            _ => self.words(),
+        }
+    }
 }
 
 /// `content-visibility`
@@ -52,17 +72,25 @@ impl Containment {
 pub enum ContentVisibility {
     #[default]
     Visible,
-    /// Hidden while it is far away, which nothing is yet.
+    /// Sized as if it were empty while it is far away.
     Auto,
     Hidden,
 }
 
 impl ContentVisibility {
-    pub(crate) fn containment(self) -> Containment {
+    pub(crate) fn containment(self, is_far: bool) -> Containment {
         match self {
             Self::Visible => Containment::default(),
-            Self::Auto => Containment::CONTENT,
-            Self::Hidden => Containment::STRICT,
+            Self::Auto if !is_far => Containment::CONTENT,
+            Self::Auto | Self::Hidden => Containment::STRICT,
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Visible => "visible",
+            Self::Auto => "auto",
+            Self::Hidden => "hidden",
         }
     }
 }
@@ -98,12 +126,21 @@ pub fn content_visibility(cursor: &mut Cursor) -> Option<Value> {
     keyword(cursor, &[("visible", Visible), ("auto", Auto), ("hidden", Hidden)]).map(Value::ContentVisibility)
 }
 
-/// A size for an empty box, or `None`. The `auto` before it would remember an
+/// A size for an empty box, or `None`. The `auto` before it remembers an
 /// earlier size.
 pub fn intrinsic_size(cursor: &mut Cursor) -> Option<Value> {
-    if keyword(cursor, &[("auto", ())]).is_some() {
+    let remembers = keyword(cursor, &[("auto", ())]).is_some();
+    if remembers {
         cursor.skip_whitespace();
     }
-    let none = keyword(cursor, &[("none", None::<Length>)]);
-    none.or_else(|| non_negative_length(cursor).map(Some)).map(Value::ContainIntrinsic)
+    let size = match keyword(cursor, &[("none", ())]) {
+        Some(()) => None,
+        None => Some(non_negative_length(cursor).filter(|length| !has_percentage(length))?),
+    };
+    Some(Value::ContainIntrinsic(remembers, size))
+}
+
+/// Both sizes of `contain-intrinsic-size` as text, or one if they are the same.
+pub(crate) fn join_sizes(first: &str, second: &str) -> String {
+    if first == second { first.to_owned() } else { format!("{first} {second}") }
 }

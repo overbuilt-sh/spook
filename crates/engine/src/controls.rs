@@ -6,7 +6,8 @@ use crate::laid::around;
 use crate::scroll::Tree;
 use crate::selecting::ends;
 use spook_accessibility::{Shown, Way};
-use spook_css::{Color, ComputedStyle, LineHeight, TextAlign};
+use spook_css::{Color, ComputedStyle, Edges, Gauge, LineHeight, TextAlign, image};
+use spook_dom::forms::gauge::{self, Level};
 use spook_dom::forms::range::Slider;
 use spook_dom::{Document, NodeId};
 use spook_graphics::{DisplayItem, LineCap, LineJoin, Radii, Stroke, StrokeShape};
@@ -402,6 +403,65 @@ impl Track {
     }
 }
 
+/// Draws the bars of a `<progress>` or `<meter>`.
+fn draw_gauge(
+    gauge: &gauge::Gauge,
+    is_progress: bool,
+    rect: Rect,
+    fragment: &Fragment,
+    items: &mut Vec<DisplayItem>,
+) {
+    let style = &fragment.style;
+    let is_native = style.gauge == Gauge::Native;
+    let [x, y, width, height] = fragment.content_area();
+    let vertical = style.writing.is_vertical();
+    let (length, breadth) = if vertical { (height, width) } else { (width, height) };
+    if length <= 0.0 || breadth <= 0.0 {
+        return;
+    }
+    let ink = match gauge.level() {
+        _ if is_progress && style.dark => Color::rgb(100, 174, 255),
+        _ if is_progress => ACCENT,
+        Level::Best => Color::rgb(16, 124, 16),
+        Level::Middling => Color::rgb(255, 185, 0),
+        Level::Worst => Color::rgb(216, 59, 1),
+    };
+    let rail = if style.dark { Color::rgb(72, 76, 82) } else { Color::rgb(230, 230, 230) };
+    let thickness = if is_native { breadth / 2.0 } else { breadth };
+    let radii = if is_native {
+        Radii::round(thickness / 2.0)
+    } else {
+        let Edges { top, right, bottom, left } = fragment.border;
+        // Good enough with padding too, which hardly any have.
+        fragment.corner_radii().inset([top, right, bottom, left])
+    };
+    let mut bar = |from: f32, length: f32, color| {
+        let edge = (breadth - thickness) / 2.0;
+        let [x, y] = [rect.x + x, rect.y + y];
+        let rect = if vertical {
+            [x + edge, y + from, thickness, length]
+        } else {
+            [x + from, y + edge, length, thickness]
+        };
+        items.push(DisplayItem::Rect { rect, radii: radii.fitted([rect[2], rect[3]]), color });
+    };
+    // A background of the page shows in place of the rail.
+    let is_bare = style.background_color.a == 0
+        && style.background.images.iter().all(|image| *image == image::Image::None);
+    if is_native || is_bare {
+        bar(0.0, length, rail);
+    }
+    let (from, filled) = match gauge.fraction() {
+        Some(at) => (0.0, length * at as f32),
+        // Known gap: this does not move.
+        None => (length / 3.0, length / 3.0),
+    };
+    if filled > 0.0 {
+        let is_reversed = matches!(style.writing.side(if style.rtl { 1 } else { 3 }), 1 | 2);
+        bar(if is_reversed { length - from - filled } else { from }, filled, ink);
+    }
+}
+
 /// Draws the parts of a control that no style sheet describes.
 pub fn draw(
     document: &Document,
@@ -432,6 +492,10 @@ pub fn draw(
         }
     };
     let zoom = style.scale;
+    if style.gauge != Gauge::None {
+        let is_progress = element.is_html("progress");
+        return draw_gauge(&gauge::Gauge::new(element), is_progress, rect, fragment, items);
+    }
     if element.is_html("select") {
         if control_text(document, node).is_some() {
             let (x, y) = (rect.x + rect.width - 14.0 * zoom, rect.y + rect.height / 2.0 - 2.0 * zoom);

@@ -138,8 +138,7 @@ fn construct(cx: &mut Cx) -> JsResult {
         world.queue_for(None, Vec::new(), move |cx, _| scope::construct(cx, id, &name, &copy, end));
     });
     let processor = Processor::Worklet(Box::new(worklet));
-    let object =
-        nodes::finish(cx, &context, origin, "AudioWorkletNode", processor, &values, options.layout)?;
+    let object = nodes::finish(cx, &context, origin, "AudioWorkletNode", processor, &values, options.layout)?;
     cx.hold(&[object]);
     let port = messaging::open(cx, own)?;
     cx.set_cached_in(object, "port", port);
@@ -159,11 +158,8 @@ fn construct(cx: &mut Cx) -> JsResult {
     Ok(object)
 }
 
-pub const WORKLET_NODE: Interface = interface("AudioWorkletNode")
-    .secure()
-    .extends("AudioNode")
-    .constructor(2, construct)
-    .members(&[
+pub const WORKLET_NODE: Interface =
+    interface("AudioWorkletNode").secure().extends("AudioNode").constructor(2, construct).members(&[
         Get("parameters", |cx| cx.cached("parameters", |_| Ok(Value::Null))),
         Get("port", |cx| cx.cached("port", |_| Ok(Value::Null))),
         Handler("onprocessorerror"),

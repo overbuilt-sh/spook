@@ -3,6 +3,7 @@
 
 mod following;
 mod markers;
+mod nearness;
 mod nested;
 mod print;
 mod transition;
@@ -257,6 +258,10 @@ pub struct View {
     /// Which layout has the sizes of containers that styles know, and which of
     /// them that were.
     contained: Cell<(u64, u64)>,
+    /// When it was last seen which boxes are near.
+    looked_near: Cell<Option<nearness::Look>>,
+    /// The last layout whose sizes boxes remember.
+    sized: Cell<u64>,
     marker_stamp: Cell<Option<(u64, u64, u64)>>,
     marker_targets: RefCell<HashMap<NodeId, (markers::Marker, [f32; 2])>>,
     counter_styles: RefCell<CounterStyles>,
@@ -472,6 +477,8 @@ impl View {
             unit_changes: Cell::new(0),
             container_changes: Cell::new(0),
             contained: Cell::default(),
+            looked_near: Cell::default(),
+            sized: Cell::default(),
             marker_stamp: Cell::default(),
             marker_targets: RefCell::default(),
             counter_styles: RefCell::default(),
@@ -1460,6 +1467,12 @@ impl View {
 
     /// The boxes and how to draw them.
     pub fn frame(&self) -> Rc<Frame> {
+        let had_changes = self.styles.borrow().has_near_changes();
+        self.look_near();
+        if !had_changes && self.styles.borrow().has_near_changes() {
+            // Scripts hear of it.
+            self.wake_for_frame();
+        }
         let mut laid = self.lay_out(true);
         self.remembered.borrow_mut().values_mut().for_each(Known::show);
         let (focused, animated) = {
@@ -4136,6 +4149,14 @@ impl Embedder for View {
         [std::mem::take(scrolled), ended]
     }
 
+    fn take_near_changes(&self) -> Vec<(NodeId, bool)> {
+        if self.styles.borrow().has_near_changes() {
+            self.styles.borrow_mut().take_near_changes()
+        } else {
+            Vec::new()
+        }
+    }
+
     fn take_snap_changes(
         &self,
         moved: &[Option<NodeId>],
@@ -4309,6 +4330,11 @@ impl Embedder for View {
         {
             return Some(text);
         }
+        if property == "line-height"
+            && let Some(text) = style.typed_line_height()
+        {
+            return Some(text);
+        }
         if property == "transform-origin" {
             let document = self.document.borrow();
             let shape =
@@ -4329,6 +4355,8 @@ impl Embedder for View {
     }
 
     fn settle_places(&self) {
+        self.look_near();
+        self.remember_sizes();
         if !self.remembered.borrow().is_empty() {
             self.laid();
             self.remembered.borrow_mut().values_mut().for_each(Known::show);

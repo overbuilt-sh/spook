@@ -1076,6 +1076,12 @@ pub trait Embedder {
         Default::default()
     }
 
+    /// The elements with `content-visibility: auto` that came near or went away
+    /// since the last call, and whether they are away.
+    fn take_near_changes(&self) -> Vec<(NodeId, bool)> {
+        Vec::new()
+    }
+
     /// Snapshot predicted and settled snap targets before dispatching any events.
     fn take_snap_changes(&self, _moved: &[Option<NodeId>], _ended: &[Option<NodeId>]) -> Vec<SnapChange> {
         Vec::new()

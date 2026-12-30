@@ -59,7 +59,7 @@ impl<'a> Chain<'a> {
     fn transform(&self, size: [f32; 2]) -> Matrix {
         // Attributes that are empty or wrong do not count.
         let own = self.0.iter().find_map(|link| link.2.transform.as_ref().filter(|own| !own.is_none()));
-        own.map_or(IDENTITY, |own| own.shape_matrix([0.0, 0.0, size[0], size[1]]))
+        own.map_or(IDENTITY, |own| own.shape_matrix([0.0, 0.0, size[0], size[1]], None))
     }
 }
 

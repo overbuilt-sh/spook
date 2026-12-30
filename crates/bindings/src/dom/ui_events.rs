@@ -347,6 +347,9 @@ pub const FORM_DATA_EVENT: Interface = event("FormDataEvent", &[Field("formData"
 pub const SNAP_EVENT: Interface =
     event("SnapEvent", &[Field("snapTargetBlock", Object), Field("snapTargetInline", Object)]);
 
+pub const VISIBILITY_STATE_EVENT: Interface =
+    event("ContentVisibilityAutoStateChangeEvent", &[Field("skipped", Bool)]);
+
 pub const TOGGLE_EVENT: Interface =
     event("ToggleEvent", &[Field("oldState", Str("")), Field("newState", Str("")), Field("source", Object)]);
 

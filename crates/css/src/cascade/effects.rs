@@ -301,7 +301,11 @@ impl Overlay {
             match property {
                 Longhand::Opacity => (will.stacks, will.isolates) = (true, true),
                 Longhand::Filter => (will.stacks, will.contains, will.isolates) = (true, true, true),
-                Longhand::Transform | Longhand::Translate | Longhand::Rotate | Longhand::Scale => {
+                Longhand::Transform
+                | Longhand::Translate
+                | Longhand::Rotate
+                | Longhand::Scale
+                | Longhand::OffsetPath => {
                     (will.stacks, will.contains) = (true, true);
                     style.transform.get_or_insert_default();
                 }

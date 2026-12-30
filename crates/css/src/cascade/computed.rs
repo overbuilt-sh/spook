@@ -27,6 +27,7 @@ use crate::values::link::{self, LinkParameter};
 use crate::values::math::{self, MathStyle};
 use crate::values::mix::positive;
 use crate::values::motion::MotionStyle;
+use crate::values::route::Route;
 use crate::values::scheme::{ColorScheme, canvas};
 use crate::values::scroll::{ScrollPart, ScrollStyle, ScrollValue};
 use crate::values::shape::{ClipPath, FlowShape};
@@ -37,9 +38,9 @@ use crate::values::transform::{OffsetPosition, Origins, Transform, TransformStyl
 use crate::values::writing::Orientation;
 use crate::values::{
     AspectRatio, BorderStyle, Clear, ClipMargin, Color, Declaration, Display, FlexStyle, Float, FontFamily,
-    FontStyle, FontUnit, Language, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor,
-    Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, Unparsed, UserSelect, Value,
-    VerticalAlign, WhiteSpace, WhiteSpaceTrim, WritingMode, parse_property, placed_name,
+    FontStyle, FontUnit, Gauge, Language, Length, LengthPercentage, LineHeight, ListStyle, Longhand,
+    MouseCursor, Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, Unparsed,
+    UserSelect, Value, VerticalAlign, WhiteSpace, WhiteSpaceTrim, WritingMode, parse_property, placed_name,
 };
 use spook_dom::{Document, NodeId};
 use std::borrow::Cow;
@@ -166,6 +167,7 @@ pub struct ComputedStyle {
     pub zoom: f32,
     /// Whether a control looks like the system's.
     pub appearance: bool,
+    pub gauge: Gauge,
     pub field_sizing_content: bool,
     pub interpolate_size: bool,
     pub display: Display,
@@ -239,9 +241,19 @@ pub struct ComputedStyle {
     pub(super) content_visibility: ContentVisibility,
     pub container_type: ContainerType,
     pub container_name: ContainerNames,
-    /// The width and height of the content if it does not count.
-    pub contain_intrinsic: [Option<f32>; 2],
+    /// The width and height of the content if it does not count, as declared.
+    pub(crate) contain_intrinsic: [Option<f32>; 2],
+    /// Which of these an earlier size comes before.
+    pub(crate) remembers: [bool; 2],
+    /// Those earlier sizes, while they are in use.
+    pub(super) remembered: [Option<f32>; 2],
+    /// Whether the element around it has it in a 3D space.
+    is_in_space: bool,
+    /// Whether it is too far away for its `content-visibility: auto`.
+    pub(super) is_far: bool,
     pub will_change: WillChange,
+    /// All that `will-change` says. `None` is `auto`.
+    pub(crate) will_change_text: Option<Rc<str>>,
     pub margin: Edges<Size>,
     pub padding: Edges<LengthPercentage>,
     /// Zero wherever the border style is `none`.
@@ -432,6 +444,8 @@ pub struct Parts {
 pub struct Outline {
     pub width: f32,
     pub style: BorderStyle,
+    /// Whether the style is up to us, which is a solid line.
+    pub is_auto: bool,
     /// `None` is the color of the text.
     pub color: Option<Color>,
     pub offset: f32,
@@ -439,7 +453,7 @@ pub struct Outline {
 
 impl Default for Outline {
     fn default() -> Self {
-        Self { width: MEDIUM_BORDER, style: BorderStyle::None, color: None, offset: 0.0 }
+        Self { width: MEDIUM_BORDER, style: BorderStyle::None, is_auto: false, color: None, offset: 0.0 }
     }
 }
 
@@ -524,6 +538,7 @@ impl Default for ComputedStyle {
             dark: false,
             cursor: MouseCursor::Auto,
             appearance: false,
+            gauge: Gauge::None,
             field_sizing_content: false,
             interpolate_size: false,
             decorations: None,
@@ -584,7 +599,12 @@ impl Default for ComputedStyle {
             container_type: ContainerType::default(),
             container_name: None,
             contain_intrinsic: [None; 2],
+            remembers: [false; 2],
+            remembered: [None; 2],
+            is_far: false,
+            is_in_space: false,
             will_change: WillChange::default(),
+            will_change_text: None,
             margin: Edges::all(Size::Fixed(LengthPercentage::ZERO)),
             padding: Edges::all(LengthPercentage::ZERO),
             border_width: Edges::all(0.0),
@@ -954,7 +974,9 @@ impl ComputedStyle {
         like.color = other.color;
         like.background_color = other.background_color;
         like.background.clone_from(&other.background);
-        like.origins.clone_from(&other.origins);
+        if self.route().is_none() && other.route().is_none() {
+            like.origins.clone_from(&other.origins);
+        }
         like.border_color = other.border_color;
         like.background_follows = other.background_follows;
         like.borders_follow = other.borders_follow;
@@ -962,6 +984,9 @@ impl ComputedStyle {
         like.opacity = other.opacity;
         like.z_index = other.z_index;
         like.cursor = other.cursor;
+        if like.gauge != Gauge::None && other.gauge != Gauge::None {
+            like.gauge = other.gauge;
+        }
         like.pointer_events = other.pointer_events;
         like.user_select = other.user_select;
         like.used_user_select = other.used_user_select;
@@ -1012,7 +1037,7 @@ impl ComputedStyle {
             }
         }
         let look = |style: &Self| (style.opacity, style.transform.clone(), style.filters.clone());
-        if look(self) == look(other) {
+        if look(self) == look(other) && self.has_same_route(other) {
             let mut like = self.clone();
             like.custom.clone_from(&other.custom);
             like.parts.clone_from(&other.parts);
@@ -1020,6 +1045,16 @@ impl ComputedStyle {
         }
         turned.push(None);
         self.is_only_turned(other).then_some(turned)
+    }
+
+    /// Whether a path puts both in the same place, if one does.
+    fn has_same_route(&self, other: &Self) -> bool {
+        self.route().is_none() && other.route().is_none() || self.origins == other.origins
+    }
+
+    /// Whether transforms and paths put both in the same place.
+    pub fn is_as_turned(&self, other: &Self) -> bool {
+        self.transform == other.transform && self.has_same_route(other)
     }
 
     /// The same without pseudo-elements.
@@ -1031,14 +1066,23 @@ impl ComputedStyle {
         };
         let group = |style: &Self| {
             let roots = [style.is_stacking_context(), style.is_backdrop_root(), style.contains_fixed()];
-            (style.transform.is_some(), style.filters.is_some(), roots)
+            // Layout looks up other elements, and where paths are.
+            let route = style.route().map(|(route, _)| route.url().cloned());
+            (style.transform.is_some(), style.filters.is_some(), roots, route)
         };
+        // What is in the same 3D space looks different as well.
+        if [self, other].iter().any(|style| style.is_in_space || style.holds_space()) {
+            return false;
+        }
         if self.is_root || group(self) != group(other) || !is_simple(self) || !is_simple(other) {
             return false;
         }
         let mut like = self.clone();
         like.opacity = other.opacity;
         like.transform.clone_from(&other.transform);
+        if self.route().is_some() {
+            like.origins.clone_from(&other.origins);
+        }
         like.filters.clone_from(&other.filters);
         like.custom.clone_from(&other.custom);
         like.parts.clone_from(&other.parts);
@@ -1060,6 +1104,7 @@ impl ComputedStyle {
     /// in both.
     pub(super) fn passes_on_same(&self, other: &Self) -> bool {
         self.blockifies == other.blockifies
+            && self.opens_space() == other.opens_space()
             && legacy(self) == legacy(other)
             && Self::inheriting(self) == Self::inheriting(other)
             && match (self.details_content(), other.details_content()) {
@@ -1341,6 +1386,7 @@ impl ComputedStyle {
             style.used_user_select = style.user_select;
         }
         style.is_item = parent.blockifies;
+        style.is_in_space = parent.opens_space();
         if style.is_item || style.position.leaves_flow() || parent.display.is_math() {
             style.float = Float::None;
         }
@@ -1494,6 +1540,8 @@ impl ComputedStyle {
         std::mem::swap(&mut style.max_width, &mut style.max_height);
         std::mem::swap(&mut style.overflow_x, &mut style.overflow_y);
         style.contain_intrinsic.reverse();
+        style.remembers.reverse();
+        style.remembered.reverse();
         style.aspect_ratio.ratio = style.aspect_ratio.ratio.map(|ratio| 1.0 / ratio);
         // Upright letters always go from top to bottom.
         style.rtl &= !(style.writing.stacks_letters() && style.text.orientation == Orientation::Upright);
@@ -1675,7 +1723,7 @@ impl ComputedStyle {
     fn declared_containment(&self) -> Containment {
         let mut contain = self.contain;
         if self.content_visibility != ContentVisibility::Visible {
-            contain = contain.and(self.content_visibility.containment());
+            contain = contain.and(self.content_visibility.containment(self.is_far));
         }
         if self.container_type != ContainerType::Normal {
             contain = contain.and(self.container_type.containment());
@@ -1694,6 +1742,22 @@ impl ComputedStyle {
         self.containment(false).layout
     }
 
+    /// What `contain` says, without other properties.
+    pub(crate) fn own_containment(&self) -> Containment {
+        self.contain
+    }
+
+    /// The width or height of the content of a box that is sized as if it were
+    /// empty.
+    pub fn emptied_size(&self, axis: usize) -> Option<f32> {
+        self.remembered[axis].or(self.contain_intrinsic[axis])
+    }
+
+    /// Whether the box remembers how large its content was.
+    pub fn remembers_size(&self) -> bool {
+        self.remembers != [false; 2]
+    }
+
     /// Whether what is inside does not show at all.
     pub fn skips_content(&self) -> bool {
         self.content_visibility == ContentVisibility::Hidden && self.containment(false).paint
@@ -1710,6 +1774,17 @@ impl ComputedStyle {
         self.is_folded() && !document.is_main_summary(child)
     }
 
+    /// The same for the picture or the like that a box shows.
+    pub fn skips_picture(&self) -> bool {
+        self.content_visibility == ContentVisibility::Hidden && self.containment(true).paint
+    }
+
+    /// Whether what is inside does not count for now, as it is far away. It has
+    /// boxes, but the one around them has the size of an empty one.
+    pub fn is_far(&self) -> bool {
+        self.is_far && self.containment(false).paint
+    }
+
     /// Whether this is painted as a unit, with its own order of layers:
     /// <https://drafts.csswg.org/css-position/#stacking-context>
     pub fn is_stacking_context(&self) -> bool {
@@ -1722,6 +1797,7 @@ impl ComputedStyle {
             || self.blend_mode != BlendMode::Normal
             || self.is_filtered()
             || self.contains_fixed()
+            || self.is_in_space && self.hides_back()
             || matches!(self.position, Position::Fixed | Position::Sticky)
             || ((self.z_index.is_some() || self.will_change.z_index)
                 && (self.position != Position::Static || self.is_item))
@@ -1754,7 +1830,8 @@ impl ComputedStyle {
         contained.layout
             || contained.paint
             || self.is_filtered() && !self.is_root
-            || ((self.is_transformed() || self.will_change.contains) && self.display != Display::Inline)
+            || ((self.is_transformed() || self.will_change.contains || self.holds_space())
+                && self.display != Display::Inline)
     }
 
     /// Whether any transform applies. Inline boxes other than pictures ignore
@@ -1773,7 +1850,7 @@ impl ComputedStyle {
     }
 
     pub fn is_transformed(&self) -> bool {
-        self.transform.as_ref().is_some_and(|transform| !transform.is_none())
+        self.route().is_some() || self.transform.as_ref().is_some_and(|transform| !transform.is_none())
     }
 
     fn apply(&mut self, declaration: &Declaration, context: &Context) {
@@ -1959,12 +2036,12 @@ impl ComputedStyle {
             (Longhand::WordBreak, Value::WordBreak(word)) => self.text.word_break = *word,
             (Longhand::LineBreak, Value::LineBreak(line_break)) => self.text.line_break = *line_break,
             (Longhand::TextAutospace, Value::TextAutospace(space)) => self.text.autospace = *space,
-            (Longhand::Hyphens, Value::Flag(on)) => self.text.hyphens = *on,
+            (Longhand::Hyphens, Value::Hyphens(hyphens)) => self.text.hyphens = *hyphens,
             (Longhand::HyphenateCharacter, Value::ListStyle(ListStyle::Text(text))) => {
                 self.text.hyphen = Some(text.clone());
             }
             (Longhand::HyphenateCharacter, _) => self.text.hyphen = None,
-            (Longhand::TextJustify, Value::Flag(on)) => self.text.justifies = *on,
+            (Longhand::TextJustify, Value::Justify(justify)) => self.text.justifies = *justify,
             (Longhand::TextAlignLast, Value::TextAlign(align)) => self.text.align_last = Some(*align),
             (Longhand::TextAlignLast, _) => self.text.align_last = None,
             (Longhand::ListStyle, Value::ListStyle(style)) => self.list_style = style.clone(),
@@ -2015,8 +2092,9 @@ impl ComputedStyle {
             (Longhand::UnderlineOffset, value) => {
                 self.text.underline_offset = matches!(value, Value::Length(_)).then(length);
             }
-            (Longhand::UnderlinePosition, Value::UnderlinePosition(position)) => {
+            (Longhand::UnderlinePosition, Value::UnderlinePosition(position, side)) => {
                 self.text.underline_position = *position;
+                self.text.underline_side = *side;
             }
             (Longhand::SkipInk, Value::Flag(skips)) => self.text.skips_ink = *skips,
             (Longhand::EmphasisStyle, Value::EmphasisStyle(mark)) => {
@@ -2171,6 +2249,18 @@ impl ComputedStyle {
             }
             (Longhand::OffsetAnchor, Value::Auto) => self.edit_origins(|o| o.anchor = OffsetPosition::Auto),
             (Longhand::OffsetPosition, Value::Auto) => self.edit_origins(|o| o.offset = OffsetPosition::Auto),
+            (Longhand::OffsetPath, Value::Route(route)) => {
+                let compute = |route: &Rc<Route<Length>>| {
+                    let mut route = route.map(&|l| context.length(l, font_size));
+                    if context.zoom != 1.0 {
+                        route.zoom_path(context.zoom);
+                    }
+                    route
+                };
+                let route = route.as_ref().map(compute);
+                self.edit_origins(|o| o.route = route);
+            }
+            (Longhand::OffsetRotate, Value::Facing(facing)) => self.edit_origins(|o| o.facing = *facing),
             (Longhand::OffsetDistance, _) => self.edit_origins(|o| o.distance = length()),
             (Longhand::ColumnCount, Value::Number(n)) => self.columns_mut().count = Some(*n as u32),
             (Longhand::ColumnCount, _) => self.columns_mut().count = None,
@@ -2239,7 +2329,14 @@ impl ComputedStyle {
             (Longhand::Orphans, Value::Number(n)) => self.together.orphans = *n as u32,
             (Longhand::Widows, Value::Number(n)) => self.together.widows = *n as u32,
             (Longhand::OutlineWidth, _) => self.outline_mut().width = length().resolve(0.0).max(0.0),
-            (Longhand::OutlineStyle, Value::BorderStyle(style)) => self.outline_mut().style = *style,
+            (Longhand::OutlineStyle, Value::BorderStyle(style)) => {
+                let outline = self.outline_mut();
+                (outline.style, outline.is_auto) = (*style, false);
+            }
+            (Longhand::OutlineStyle, Value::Auto) => {
+                let outline = self.outline_mut();
+                (outline.style, outline.is_auto) = (BorderStyle::Solid, true);
+            }
             (Longhand::OutlineColor, _) => {
                 self.outline_mut().color = (*value != Value::CurrentColor).then(color);
             }
@@ -2266,6 +2363,11 @@ impl ComputedStyle {
                     _ => transform.scale = value,
                 }
             }
+            (Longhand::Perspective, value) => {
+                let distance = (*value != Value::Auto).then(|| length().resolve(0.0).max(0.0));
+                self.edit_origins(|o| o.viewer = distance);
+            }
+            (Longhand::TransformStyle, Value::Flag(keeps)) => self.edit_origins(|o| o.keeps_depth = *keeps),
             (Longhand::BackfaceVisibility, Value::Flag(shown)) => self.transform_mut().backface = *shown,
             (Longhand::Isolation, Value::Flag(on)) => self.isolated = *on,
             (Longhand::ShapeOutside, Value::ClipPath(shape)) => {
@@ -2301,19 +2403,21 @@ impl ComputedStyle {
             }
             (
                 Longhand::ContainIntrinsicWidth | Longhand::ContainIntrinsicHeight,
-                Value::ContainIntrinsic(size),
+                Value::ContainIntrinsic(remembers, size),
             ) => {
                 let axis = usize::from(property == Longhand::ContainIntrinsicHeight);
+                self.remembers[axis] = *remembers;
                 self.contain_intrinsic[axis] =
                     size.as_ref().map(|size| context.length(size, font_size).resolve(0.0).max(0.0));
             }
-            (Longhand::WillChange, Value::WillChange { stacks, contains, z_index, isolates }) => {
+            (Longhand::WillChange, Value::WillChange { stacks, contains, z_index, isolates, text }) => {
                 self.will_change = WillChange {
                     stacks: *stacks,
                     contains: *contains,
                     z_index: *z_index,
                     isolates: *isolates,
                 };
+                self.will_change_text = Some(text.clone()).filter(|text| **text != *"auto");
             }
             // This was the first thing to do.
             (Longhand::ForcedColorAdjust, Value::RuleKeyword(mode)) => self.forced_color_adjust = mode,
@@ -2531,7 +2635,58 @@ impl ComputedStyle {
         } else if self.origins.is_none() {
             self.origins = Some(initial.into());
         }
+        if self.route().is_some() {
+            // What a path does is a transform for everybody else.
+            self.transform.get_or_insert_default();
+        }
         result
+    }
+
+    /// The path that this is placed along, and all that says where.
+    pub fn route(&self) -> Option<(&Route<LengthPercentage>, &Origins)> {
+        let origins = self.origins.as_deref()?;
+        Some((origins.route.as_ref()?, origins))
+    }
+
+    /// How far away the viewer of the children is.
+    pub fn viewer(&self) -> Option<f32> {
+        self.origins.as_ref()?.viewer
+    }
+
+    /// Whether this asks for children to be somewhere in 3D.
+    pub fn holds_space(&self) -> bool {
+        self.origins.as_ref().is_some_and(|origins| origins.viewer.is_some() || origins.keeps_depth)
+    }
+
+    /// Whether those that have this one's box around them are somewhere in 3D.
+    fn opens_space(&self) -> bool {
+        match self.display {
+            Display::Contents => self.is_in_space,
+            Display::Inline => false,
+            _ => self.holds_space(),
+        }
+    }
+
+    /// Whether the element around it has it in a 3D space.
+    pub fn is_in_space(&self) -> bool {
+        self.is_in_space
+    }
+
+    /// Whether children share a 3D space with this:
+    /// <https://drafts.csswg.org/css-transforms-2/#grouping-property-values>
+    pub fn keeps_depth(&self) -> bool {
+        let is_open = |overflow| matches!(overflow, Overflow::Visible | Overflow::Clip);
+        self.origins.as_ref().is_some_and(|origins| origins.keeps_depth)
+            && !self.is_backdrop_root()
+            && !self.isolated
+            && is_open(self.overflow_x)
+            && is_open(self.overflow_y)
+            && !self.containment(false).paint
+    }
+
+    /// Whether this does not show when seen from behind.
+    pub fn hides_back(&self) -> bool {
+        self.transform.as_ref().is_some_and(|transform| !transform.backface)
     }
 
     /// The perspective origin in the element's reference box, in layout pixels.
@@ -2629,7 +2784,10 @@ impl ComputedStyle {
                 }
             }
             Longhand::UnderlineOffset => self.text.underline_offset = from.text.underline_offset.clone(),
-            Longhand::UnderlinePosition => self.text.underline_position = from.text.underline_position,
+            Longhand::UnderlinePosition => {
+                self.text.underline_position = from.text.underline_position;
+                self.text.underline_side = from.text.underline_side;
+            }
             Longhand::SkipInk => self.text.skips_ink = from.text.skips_ink,
             Longhand::EmphasisStyle => self.text.emphasis_style = from.text.emphasis_style.clone(),
             Longhand::EmphasisColor => self.text.emphasis_color = from.text.emphasis_color,
@@ -2755,13 +2913,21 @@ impl ComputedStyle {
             Longhand::OffsetAnchor
             | Longhand::OffsetPosition
             | Longhand::OffsetDistance
-            | Longhand::PerspectiveOrigin => {
+            | Longhand::OffsetPath
+            | Longhand::OffsetRotate
+            | Longhand::PerspectiveOrigin
+            | Longhand::Perspective
+            | Longhand::TransformStyle => {
                 if self.origins.is_some() || from.origins.is_some() {
                     let from = from.origins();
                     self.edit_origins(|to| match property {
                         Longhand::OffsetAnchor => to.anchor.clone_from(&from.anchor),
                         Longhand::OffsetPosition => to.offset.clone_from(&from.offset),
                         Longhand::OffsetDistance => to.distance.clone_from(&from.distance),
+                        Longhand::OffsetPath => to.route.clone_from(&from.route),
+                        Longhand::OffsetRotate => to.facing = from.facing,
+                        Longhand::Perspective => to.viewer = from.viewer,
+                        Longhand::TransformStyle => to.keeps_depth = from.keeps_depth,
                         _ => to.perspective.clone_from(&from.perspective),
                     });
                 }
@@ -2803,7 +2969,10 @@ impl ComputedStyle {
             Longhand::Orphans => self.together.orphans = from.together.orphans,
             Longhand::Widows => self.together.widows = from.together.widows,
             Longhand::OutlineWidth => self.outline_mut().width = from.outline().width,
-            Longhand::OutlineStyle => self.outline_mut().style = from.outline().style,
+            Longhand::OutlineStyle => {
+                let (outline, from) = (self.outline_mut(), from.outline());
+                (outline.style, outline.is_auto) = (from.style, from.is_auto);
+            }
             Longhand::OutlineColor => self.outline_mut().color = from.outline().color,
             Longhand::OutlineOffset => self.outline_mut().offset = from.outline().offset,
             Longhand::Transform
@@ -2840,9 +3009,15 @@ impl ComputedStyle {
             Longhand::ContainerType => self.container_type = from.container_type,
             Longhand::ContainerName => self.container_name.clone_from(&from.container_name),
             Longhand::ContentVisibility => self.content_visibility = from.content_visibility,
-            Longhand::ContainIntrinsicWidth => self.contain_intrinsic[0] = from.contain_intrinsic[0],
-            Longhand::ContainIntrinsicHeight => self.contain_intrinsic[1] = from.contain_intrinsic[1],
-            Longhand::WillChange => self.will_change = from.will_change,
+            Longhand::ContainIntrinsicWidth | Longhand::ContainIntrinsicHeight => {
+                let axis = usize::from(property == Longhand::ContainIntrinsicHeight);
+                self.contain_intrinsic[axis] = from.contain_intrinsic[axis];
+                self.remembers[axis] = from.remembers[axis];
+            }
+            Longhand::WillChange => {
+                self.will_change = from.will_change;
+                self.will_change_text.clone_from(&from.will_change_text);
+            }
             Longhand::PointerEvents => self.pointer_events = from.pointer_events,
             Longhand::Interactivity => self.interactivity_inert = from.interactivity_inert,
             Longhand::UserSelect => self.user_select = from.user_select,

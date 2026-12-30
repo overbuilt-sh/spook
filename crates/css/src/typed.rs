@@ -7,7 +7,7 @@
 pub use crate::cssom::is_position_property;
 use crate::syntax::{Cursor, Token, tokenize_bounded};
 use crate::values::transform::Transform;
-use crate::{ComputedStyle, LengthPercentage};
+use crate::{ComputedStyle, LengthPercentage, LineHeight};
 
 // Match the cascade's bound on expanded CSS values.
 pub const MAX_COMPONENTS: usize = crate::cascade::MAX_TOKENS;
@@ -50,6 +50,14 @@ impl ComputedStyle {
             })
             .collect::<Vec<_>>();
         crate::cssom::transform_functions(list, &names)
+    }
+
+    /// `line-height` as a number stays one, though its used value is a length.
+    pub fn typed_line_height(&self) -> Option<String> {
+        match self.line_height {
+            LineHeight::Number(n) => Some(crate::cssom::number(n)),
+            _ => None,
+        }
     }
 
     pub fn typed_transform_origin(&self, svg_shape: bool) -> String {

@@ -274,7 +274,7 @@ fn margin(cursor: &mut Cursor) -> Option<Value> {
     length(cursor).filter(|length| !has_percentage(length)).map(Value::Length)
 }
 
-fn has_percentage(length: &Length) -> bool {
+pub(super) fn has_percentage(length: &Length) -> bool {
     match length {
         Length::Percent(_) => true,
         Length::Calc(calc) => calc.has_percentage(),

@@ -174,6 +174,22 @@ fn motion_positions_and_perspective_origins_interpolate_by_axis() {
     between("offset-anchor", "auto", "bottom", 0.6, "50% 100%");
     between("offset-distance", "-2em", "2em", 0.75, "10px");
     between("perspective-origin", "0 80%", "40px 20%", 0.5, "20px 50%");
+    between("perspective", "100px", "200px", 0.25, "125px");
+    between("perspective", "none", "200px", 0.25, "none");
+    between("transform-style", "flat", "preserve-3d", 0.75, "preserve-3d");
+}
+
+#[test]
+fn paths_have_others_between_them() {
+    between("offset-path", "ray(0deg)", "ray(100deg)", 0.25, "ray(25deg)");
+    between("offset-path", "ray(0deg at 0 0)", "ray(100deg at 2em 50%)", 0.5, "ray(50deg at 10px 25%)");
+    between("offset-path", "ray(0deg sides)", "ray(100deg)", 0.4, "ray(0deg sides)");
+    between("offset-path", "ray(0deg) border-box", "ray(40deg)", 0.5, "ray(20deg)");
+    between("offset-path", "circle(10px)", "circle(20px)", 0.5, "circle(15px)");
+    between("offset-path", "path('M 0 0 H 10')", "path('M 0 0 H 20')", 0.5, "path(\"M 0 0 H 15\")");
+    between("offset-path", "none", "path('M 0 0 H 20')", 0.4, "none");
+    between("offset-rotate", "auto 45deg", "reverse 5deg", 0.5, "auto 115deg");
+    between("offset-rotate", "auto 45deg", "90deg", 0.4, "auto 45deg");
 }
 
 #[test]
