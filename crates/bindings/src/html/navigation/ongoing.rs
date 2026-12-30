@@ -416,7 +416,13 @@ pub fn can_stop(window: &Window) -> bool {
 /// navigateerror listeners. Canceling a single dispatched event does not.
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#inform-the-navigation-api-about-aborting-navigation>
 pub fn abort_all(cx: &mut Cx, window: &Rc<Window>) {
-    while window.navigation.ongoing.borrow().is_some() {
+    abort_while(cx, window, || true);
+}
+
+/// A nested document.open() stops the old stream itself. Its replacement
+/// can already have a pending navigation when the outer listener returns.
+pub fn abort_while(cx: &mut Cx, window: &Rc<Window>, current: impl Fn() -> bool) {
+    while current() && window.navigation.ongoing.borrow().is_some() {
         abort(cx, window, None);
     }
 }

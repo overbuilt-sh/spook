@@ -402,6 +402,55 @@ fn document_open_aborts_before_erasing_listeners_and_ignores_late_interception_r
 }
 
 #[test]
+fn stopping_the_old_stream_keeps_the_replacements_precommit_handlers() {
+    for stop in ["document.open()", "window.stop()"] {
+        for listener in ["signal.onabort", "navigation.onnavigateerror"] {
+            let mut page = Page::new("<!doctype html><body>old", &[]);
+            page.settle();
+            page.run(
+                "const log = [];
+                 let signal, late, resume, fresh, next, transition;
+                 navigation.onnavigate = e => {
+                     signal = e.signal;
+                     e.intercept({handler:()=>new Promise((_,reject)=>late=reject)});
+                 };
+                 const old = navigation.navigate('#old'), previous = navigation.transition;
+                 old.finished.catch(e=>log.push(e===signal.reason));
+                 previous.finished.catch(e=>log.push(e===signal.reason));
+                 function replace() {
+                     navigation.onnavigateerror = null;
+                     document.open();
+                     document.write('<body>replacement');
+                     document.close();
+                     navigation.onnavigate = e => {
+                         fresh = e.signal;
+                         e.intercept({precommitHandler(c) {
+                             c.addHandler(()=>log.push('handler'));
+                             return new Promise(r=>resume=r);
+                         }});
+                     };
+                     next = navigation.navigate('#fresh');
+                     transition = navigation.transition;
+                     next.finished.then(()=>log.push('method'));
+                     transition.finished.then(()=>log.push('transition'));
+                 }",
+            );
+            page.run(&format!("{listener} = replace; {stop}"));
+            page.vm.collect_garbage();
+            page.run("late('stale')");
+            let pending = "[log.join(),signal.reason.name,fresh.aborted,transition===navigation.transition,
+                            transition!==previous,document.body.textContent].join()";
+            let expected = "true,true,AbortError,false,true,true,replacement";
+            assert_eq!(page.eval(pending), expected, "{stop} {listener}");
+            page.run("resume()");
+            let done = "[log.join(),location.hash,navigation.transition===null].join()";
+            let expected = "true,true,handler,method,transition,#fresh,true";
+            assert_eq!(page.eval(done), expected, "{stop} {listener}");
+        }
+    }
+}
+
+#[test]
 fn reentrant_open_from_abort_keeps_the_newer_stream() {
     let mut page = Page::new("<!doctype html><body>old", &[]);
     page.settle();
