@@ -2896,6 +2896,171 @@ fn copying_a_field_or_custom_clipboard_text_preserves_literal_spaces() {
 }
 
 #[test]
+fn copy_and_cut_follow_the_current_selection_even_if_focus_stays_in_a_field() {
+    for html in ["<input id=q>", "<textarea id=q></textarea>"] {
+        let mut page = load(&format!("<div id=p><b>page&nbsp;🙂</b></div>{html}"));
+        run(
+            &mut page,
+            "q.value='draft';q.select();const s=getSelection(),seen=[];
+             for(const name of ['copy','cut','beforeinput','input'])
+               document.addEventListener(name,e=>seen.push(e.target.id+':'+name));
+             s.selectAllChildren(p)",
+        );
+        assert_eq!(page.selected_text().as_deref(), Some("page\u{a0}🙂"));
+        let clip = page.copy(false).unwrap();
+        assert_eq!(clip.text, "page 🙂");
+        assert_eq!(clip.html.as_deref(), Some("<b>page&nbsp;🙂</b>"));
+        assert!(page.copy(true).is_none());
+        assert_eq!(
+            run(&mut page, "[q.value,document.activeElement.id,...seen].join()"),
+            "draft,q,p:copy,p:cut"
+        );
+        for clear in ["s.removeAllRanges()", "s.collapse(p.firstChild.firstChild,1)"] {
+            run(&mut page, &format!("q.select();{clear}"));
+            assert_eq!(page.selected_text(), None);
+            assert!(page.copy(false).is_none());
+            assert!(page.copy(true).is_none());
+            assert_eq!(run(&mut page, "q.value"), "draft");
+        }
+        run(&mut page, "s.selectAllChildren(p);q.setSelectionRange(0,5)");
+        assert_eq!(page.copy(false).unwrap().text, "draft");
+        run(&mut page, "q.setSelectionRange(1,4)");
+        assert_eq!(page.copy(true).unwrap().text, "raf");
+        assert_eq!(run(&mut page, "q.value"), "dt");
+    }
+}
+
+#[test]
+fn a_hidden_or_inert_field_keeps_its_offsets_but_stops_supplying_selected_text() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        for hide in ["box.hidden=true", "q.style.visibility='hidden'", "box.inert=true"] {
+            let mut page = load(&format!("<div id=box>{field}</div>"));
+            run(
+                &mut page,
+                &format!(
+                    "q.value='draft';q.select();const seen=[];
+                     document.oncopy=document.oncut=e=>seen.push(e.target.nodeName);{hide}"
+                ),
+            );
+            assert_eq!(page.selected_text(), None, "{field}: {hide}");
+            assert_eq!(run(&mut page, "String(getSelection())"), "");
+            page.poll();
+            assert!(page.copy(false).is_none());
+            assert!(page.copy(true).is_none());
+            let check = "[q.value,q.selectionStart,q.selectionEnd,...seen].join()";
+            assert_eq!(run(&mut page, check), "draft,0,5,BODY,BODY", "{field}: {hide}");
+            run(&mut page, "box.hidden=box.inert=false;q.style.visibility='';q.focus()");
+            assert_eq!(page.copy(false).unwrap().text, "draft");
+        }
+    }
+}
+
+#[test]
+fn clipboard_events_on_a_hidden_selection_use_the_adjacent_visible_edge() {
+    for (before, after, expected) in [
+        ("<b id=a>left</b>", "<i id=b>right</i>", "a"),
+        ("<b id=a>left</b><br>", "<i id=b>right</i>", "b"),
+        ("<p id=a>left</p>", "<p id=b>right</p>", "b"),
+        ("", "<i id=b>right</i>", "b"),
+    ] {
+        for mode in ["false", "true"] {
+            let mut page = load(&format!(
+                "<div contenteditable={mode} id=q>{before}<span id=x hidden>secret</span>{after}</div>"
+            ));
+            run(
+                &mut page,
+                "q.focus();getSelection().selectAllChildren(x);const seen=[];
+                 document.oncopy=document.oncut=e=>seen.push(e.target.id)",
+            );
+            assert!(page.copy(false).is_none());
+            assert!(page.copy(true).is_none());
+            assert_eq!(run(&mut page, "seen.join()"), format!("{expected},{expected}"), "{mode}: {before}");
+            assert_eq!(run(&mut page, "String(getSelection().getRangeAt(0))"), "secret");
+        }
+    }
+}
+
+#[test]
+fn clipboard_handlers_can_replace_or_cancel_the_selection() {
+    let mut page = load("<p id=p>visible</p><input id=q value=draft>");
+    run(&mut page, "const s=getSelection();q.select();q.oncopy=q.oncut=()=>s.selectAllChildren(p)");
+    assert_eq!(page.copy(false).unwrap().text, "visible");
+    run(&mut page, "q.select()");
+    assert!(page.copy(true).is_none());
+    assert_eq!(run(&mut page, "q.value"), "draft");
+    run(&mut page, "p.oncut=()=>q.setSelectionRange(1,4)");
+    assert_eq!(page.copy(true).unwrap().text, "raf");
+    assert_eq!(run(&mut page, "q.value"), "dt");
+    run(
+        &mut page,
+        "q.select();q.oncut=e=>{e.clipboardData.setData('text/plain','custom');e.preventDefault()}",
+    );
+    assert_eq!(page.copy(true).unwrap().text, "custom");
+    assert_eq!(run(&mut page, "q.value"), "dt");
+    run(&mut page, "q.oncut=null;q.onbeforeinput=()=>s.selectAllChildren(p)");
+    assert_eq!(page.copy(true).unwrap().text, "dt");
+    assert_eq!(run(&mut page, "q.value+'|'+s"), "dt|visible");
+    run(&mut page, "q.select();q.onbeforeinput=()=>q.value='updated'");
+    assert_eq!(page.copy(true).unwrap().text, "dt");
+    assert_eq!(run(&mut page, "q.value"), "updated");
+    run(&mut page, "q.select();q.onbeforeinput=()=>q.setSelectionRange(1,3)");
+    assert_eq!(page.copy(true).unwrap().text, "updated");
+    assert_eq!(run(&mut page, "q.value"), "uated");
+}
+
+#[test]
+fn cut_preserves_locked_fields_and_passwords_do_not_supply_clipboard_events() {
+    let mut page = load("<input id=q value=draft readonly><p id=p>outside</p>");
+    run(&mut page, "q.select();let seen=0;q.oncopy=q.oncut=()=>seen++");
+    assert_eq!(page.copy(false).unwrap().text, "draft");
+    assert!(page.copy(true).is_none());
+    run(&mut page, "q.readOnly=false;q.type='password';q.select()");
+    assert!(page.copy(false).is_none());
+    assert!(page.copy(true).is_none());
+    assert_eq!(run(&mut page, "q.value+':'+seen"), "draft:2");
+    run(&mut page, "getSelection().selectAllChildren(p)");
+    assert_eq!(page.copy(false).unwrap().text, "outside");
+}
+
+#[test]
+fn explicit_field_selections_in_frames_and_shadow_roots_keep_their_own_clipboard() {
+    let mut page = load(
+        "<div id=host></div><p id=p>outside</p>
+         <iframe srcdoc='<input id=f value=draft><p id=part>inside</p>'></iframe>",
+    );
+    run(
+        &mut page,
+        "const root=host.attachShadow({mode:'closed'}),q=document.createElement('input');
+         q.value='private';root.append(q);q.select()",
+    );
+    assert_eq!(page.copy(false).unwrap().text, "private");
+    assert_eq!(run(&mut page, "String(getSelection())"), "");
+    run(&mut page, "getSelection().selectAllChildren(p)");
+    assert_eq!(page.copy(false).unwrap().text, "outside");
+    assert!(page.copy(true).is_none());
+    assert_eq!(run(&mut page, "q.value"), "private");
+    run(&mut page, "const frame=frames[0];frame.f.select();getSelection().removeAllRanges()");
+    assert_eq!(page.copy(false).unwrap().text, "draft");
+    run(&mut page, "frame.getSelection().selectAllChildren(frame.part)");
+    assert_eq!(page.copy(false).unwrap().text, "inside");
+    assert!(page.copy(true).is_none());
+    assert_eq!(run(&mut page, "frame.f.value"), "draft");
+}
+
+#[test]
+fn selecting_a_date_segment_again_reclaims_the_clipboard() {
+    let mut page = load("<input id=q type=date value=2024-02-29><p id=p>note</p>");
+    run(&mut page, "q.focus();const s=getSelection();s.selectAllChildren(p)");
+    assert_eq!(page.copy(false).unwrap().text, "note");
+    keys(&mut page, "End");
+    assert_eq!(page.copy(false).unwrap().text, "2024");
+    run(&mut page, "q.onbeforeinput=()=>s.selectAllChildren(p)");
+    assert_eq!(page.copy(true).unwrap().text, "2024");
+    assert_eq!(run(&mut page, "q.value"), "2024-02-29");
+    assert_eq!(page.copy(false).unwrap().text, "note");
+}
+
+#[test]
 fn text_and_markup_are_pasted() {
     let mut page = load(&format!("<div id=e contenteditable>ab</div>{SCRIPT}"));
     page.click(13.0, 15.0);
@@ -3166,6 +3331,39 @@ fn script_changes_to_the_target_are_honored_after_beforeinput() {
         );
         write(&mut page, "K");
         assert_eq!(run(&mut page, "a.textContent+'|'+b.textContent"), expected, "{action}");
+    }
+}
+
+#[test]
+fn a_key_that_locks_the_selected_text_does_not_start_typing_on_another_line() {
+    for mode in ["true", "plaintext-only"] {
+        for event in ["keydown", "keypress"] {
+            for offset in [1, 3] {
+                let mut page = load(&format!(
+                    "<div id=q contenteditable={mode}><b>start</b><i id=a>abc</i><span id=b>two</span></div>"
+                ));
+                run(
+                    &mut page,
+                    &format!(
+                        "q.focus();const s=getSelection();s.setBaseAndExtent(a.firstChild,{offset},a.firstChild,1);
+                         let count=0;q.onbeforeinput=()=>count++;q.on{event}=()=>a.inert=true"
+                    ),
+                );
+                write(&mut page, "K");
+                assert_eq!(run(&mut page, "q.textContent+':'+count"), "startabctwo:0");
+                write(&mut page, "N");
+                assert_eq!(run(&mut page, "q.textContent+':'+count"), "Nstartabctwo:1");
+                run(
+                    &mut page,
+                    &format!(
+                        "a.inert=false;s.collapse(a.firstChild,1);
+                         q.on{event}=()=>{{a.inert=true;s.collapse(b.firstChild,2)}}"
+                    ),
+                );
+                write(&mut page, "K");
+                assert_eq!(run(&mut page, "q.textContent+':'+count"), "NstartabctwKo:2");
+            }
+        }
     }
 }
 

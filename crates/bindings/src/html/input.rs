@@ -1015,6 +1015,12 @@ pub fn fullscreen(vm: &mut Vm, world: &Rc<World>, target: Option<NodeId>) {
     });
 }
 
+fn inert_selection(cx: &mut Cx, document: NodeId) -> bool {
+    let Some((a, b)) = range::ends_of(cx, document) else { return false };
+    let tree = cx.world.document.borrow();
+    tree.is_inert(a.0) || a.0 != b.0 && tree.is_inert(b.0)
+}
+
 /// Returns whether the browser may still use the key, as nothing here did.
 pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
     // A quick click to reposition the caret after typing must not select
@@ -1029,6 +1035,12 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         }
         let before = cx.world.document.borrow().interaction().focused;
         let slider = before.filter(|&node| slider::takes_key(cx, node, key));
+        let is_shortcut = key.modifiers.control || key.modifiers.meta;
+        let inserts = !is_shortcut && (key.key.chars().count() == 1 || key.key == "Enter");
+        let document = window.document.get();
+        let was_editable = inserts
+            && before.is_some_and(|node| cx.world.document.borrow().is_editing_host(node))
+            && !inert_selection(cx, document);
         if !send_key(cx, "keydown", key) {
             return false;
         }
@@ -1048,14 +1060,17 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         if key.key == "Escape" && close_watcher::close_requested(cx, &window) {
             return false;
         }
-        let is_shortcut = key.modifiers.control || key.modifiers.meta;
-        let is_character = key.key.chars().count() == 1;
-        if (is_character || key.key == "Enter") && !is_shortcut && !send_key(cx, "keypress", key) {
+        if inserts && !send_key(cx, "keypress", key) {
             return false;
         }
         // A listener can move focus. Do not arm a different button or
         // transfer a key to or from the wrong select or slider.
         let after = cx.world.document.borrow().interaction().focused;
+        // If this key locked the selected part of a draft, do not restart
+        // it on the first line. A later key can recover a stale caret.
+        if was_editable && before == after && inert_selection(cx, document) {
+            return false;
+        }
         if let Some(node) = slider {
             if before == after {
                 slider::key(cx, node, key);
@@ -1680,13 +1695,13 @@ pub fn finish_composing(vm: &mut Vm, world: &Rc<World>) {
 
 /// A handler can hide the field before the next rendering step moves
 /// focus. Do not send it an edit while it is inaccessible.
-fn reachable(cx: &Cx, node: NodeId) -> bool {
+pub(crate) fn reachable(cx: &Cx, node: NodeId) -> bool {
     !cx.world.document.borrow().is_inert(node) && cx.view_of(node).hidden_ancestor(node).is_none()
 }
 
 /// The part of a control's text that an input method changes, or what is
 /// selected if none does that yet. Nothing if the user cannot change the text.
-fn editable_part(cx: &Cx, node: NodeId) -> Option<((u32, u32), bool)> {
+pub(crate) fn editable_part(cx: &Cx, node: NodeId) -> Option<((u32, u32), bool)> {
     let document = cx.world.document.borrow();
     if document.interaction().focused != Some(node) || !reachable(cx, node) {
         return None;
@@ -1734,6 +1749,13 @@ pub fn selected_text(world: &World) -> Option<String> {
     let document = world.document.borrow();
     let node = document.interaction().focused?;
     let element = document.element(node)?;
+    if !element.is_text_control()
+        || range::field_selection(world, document.owner(node)) != Some(node)
+        || document.is_inert(node)
+        || world.window_for(node)?.view.hidden_ancestor(node).is_some()
+    {
+        return None;
+    }
     if let Some(date) = spook_dom::forms::date::DateEdit::get(element) {
         return date::selected(date);
     }
@@ -1777,6 +1799,21 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
     if editable_part(cx, node).is_none() {
         return;
     }
+    // A cut handler may have moved the selection out of this field. Even
+    // when it stays, only delete what is still selected after beforeinput.
+    let (start, end) = if kind == "deleteByCut" {
+        let owner = cx.world.info_document(node);
+        if range::field_selection(&cx.world, owner) != Some(node) {
+            return;
+        }
+        let (from, to) = forms::selection(cx, node);
+        if from == to {
+            return;
+        }
+        (from, to)
+    } else {
+        (start, end)
+    };
     let moved = {
         let mut document = cx.world.document.borrow_mut();
         let old = forms::editing_value(&document, node);

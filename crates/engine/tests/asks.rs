@@ -474,6 +474,11 @@ fn scripts_copy_text_after_a_click() {
     };
     assert_eq!(copy(&mut page, "getSelection().selectAllChildren(p)").as_deref(), Some("Some words"));
     assert_eq!(copy(&mut page, "t.focus(); t.setSelectionRange(2, 8)").as_deref(), Some("secret"));
+    assert_eq!(copy(&mut page, "getSelection().selectAllChildren(p)").as_deref(), Some("Some words"));
+    page.evaluate("document.execCommand('cut')").unwrap();
+    assert_eq!(page.copied(), None);
+    assert_eq!(page.evaluate("t.value").as_deref(), Ok("a secret"));
+    assert_eq!(copy(&mut page, "getSelection().removeAllRanges()"), None);
 }
 
 #[test]

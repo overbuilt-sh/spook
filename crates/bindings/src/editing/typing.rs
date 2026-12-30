@@ -1,7 +1,7 @@
 //! What the user does in elements that can be edited, and the events for it:
 //! <https://w3c.github.io/input-events/>
 
-use super::commands::{host_around, is_within};
+use super::commands::{focused_control, host_around, is_within};
 use super::delete::{KEEPING, PLAIN};
 use super::{Editor, follow, selected};
 use crate::dom::range::{self, LiveRange, Point};
@@ -225,14 +225,14 @@ fn edit(
         return false;
     }
     // Scripts may have changed anything.
+    let original = host;
     let Some(host) = host_around(cx, document) else { return false };
+    if input.is_composing && (host != original || !can_compose(cx, host, ends)) {
+        return false;
+    }
     let Some(mut editor) = Editor::new(cx, document) else { return false };
     editor.is_typed = true;
-    if input.is_composing {
-        if edit_range(editor.cx, host, ends, false, false).is_none() {
-            return false;
-        }
-    } else {
+    if !input.is_composing {
         let selection = editor.ends();
         let reset_inert = redirected && selection == ends;
         let Some(range) = edit_range(editor.cx, host, selection, insert, reset_inert) else { return false };
@@ -368,17 +368,18 @@ pub fn select_all(cx: &mut Cx, document: NodeId) {
 
 /// Sends `copy`, `cut` or `paste`. Returns whether nothing canceled it.
 fn clipboard_event(cx: &mut Cx, document: NodeId, name: &str, transfer: Value) -> bool {
-    let target = {
-        let tree = cx.world.document.borrow();
-        let focused = tree.interaction().focused.filter(|node| tree.owner(*node) == document);
-        let is_control = focused.is_some_and(|node| tree.element(node).is_some_and(Element::is_text_control));
-        focused.filter(|_| is_control)
+    let control = focused_control(cx, document);
+    let selection = selected(cx, document);
+    let target = if name != "paste"
+        && range::field_selection(&cx.world, document).is_some_and(|node| !input::reachable(cx, node))
+    {
+        // The collapsed range before a hidden field does not select its parent.
+        None
+    } else if control.is_some() && (name == "paste" || selection.is_none_or(|(a, b)| a == b)) {
+        control
+    } else {
+        selection.and_then(|(start, end)| clipboard_target(cx, document, start, end))
     };
-    let target = target.or_else(|| {
-        let (start, _) = selected(cx, document)?;
-        let tree = cx.world.document.borrow();
-        if tree.element(start.0).is_some() { Some(start.0) } else { tree.parent_element(start.0) }
-    });
     let target = target.or_else(|| crate::dom::document::body(&cx.world.document.borrow(), document));
     let Some(window) = cx.world.window_for(document) else { return true };
     cx.in_realm(window.realm, |cx| {
@@ -389,50 +390,103 @@ fn clipboard_event(cx: &mut Cx, document: NodeId, name: &str, transfer: Value) -
     })
 }
 
-/// Puts what is selected into the clipboard, or what the page wants there.
-fn take(cx: &mut Cx, document: NodeId, name: &str) -> Option<bool> {
+/// A script can select a hidden subtree. Dispatch at the visible edge of
+/// the selection, without moving its DOM range or copying adjacent text.
+fn clipboard_target(cx: &Cx, document: NodeId, start: Point, end: Point) -> Option<NodeId> {
+    let view = cx.view_of(document);
+    let node = if let Some(hidden) = view.hidden_ancestor(start.0) {
+        let tree = cx.world.document.borrow();
+        let host = super::nodes::host_of(&tree, start.0).unwrap_or(document);
+        let range = LiveRange::new(start, end);
+        let visible = range::contained(&tree, &range)
+            .chain(std::iter::once(end.0))
+            .find(|node| tree.text(*node).is_some() && view.hidden_ancestor(*node).is_none());
+        drop(tree);
+        visible
+            .or_else(|| view.caret_beside(host, hidden).map(|point| point.0))
+            .or_else(|| cx.world.document.borrow().parent_element(hidden))?
+    } else {
+        start.0
+    };
+    let tree = cx.world.document.borrow();
+    if tree.element(node).is_some() { Some(node) } else { tree.parent_element(node) }
+}
+
+/// A selection can straddle two inline elements with no visible content in
+/// between. Keep the clipboard intact in that case, but allow a rich fragment
+/// containing an image or other visible object with no plain-text equivalent.
+fn has_content(cx: &Cx, start: Point, end: Point) -> bool {
+    let tree = cx.world.document.borrow();
+    let view = cx.view_of(start.0);
+    let shown = |node| view.hidden_ancestor(node).is_none();
+    let range = LiveRange::new(start, end);
+    if start.0 == end.0 && tree.text(start.0).is_some() {
+        return shown(start.0);
+    }
+    tree.text(start.0).is_some_and(|s| start.1 < text::length(s) && shown(start.0))
+        || end.1 > 0 && tree.text(end.0).is_some() && shown(end.0)
+        || range::contained(&tree, &range).any(|node| {
+            (tree.text(node).is_some_and(|s| !s.is_empty()) || tree.element(node).is_some()) && shown(node)
+        })
+}
+
+/// Read the selection again after dispatch: a handler may have selected
+/// something else, even while the same native field still has focus.
+fn take(cx: &mut Cx, document: NodeId, cut: bool) -> bool {
+    if let Some(node) = focused_control(cx, document)
+        && range::field_selection(&cx.world, document) == Some(node)
+        && cx.world.document.borrow().element(node).is_some_and(|e| e.input_type() == "password")
+    {
+        return true;
+    }
     let transfer = data_transfer::new(cx, true, &[]);
     cx.hold(&[transfer]);
+    let name = if cut { "cut" } else { "copy" };
     if !clipboard_event(cx, document, name, transfer) {
         let given = data_transfer::items(cx, transfer);
         data_transfer::close(cx, transfer);
         if !given.is_empty() {
             clipboard::put(cx, given);
         }
-        return None;
+        return true;
     }
     data_transfer::close(cx, transfer);
-    let text = input::selected_text(&cx.world);
-    if let Some(text) = text {
+    if let Some(node) = focused_control(cx, document)
+        && range::field_selection(&cx.world, document) == Some(node)
+    {
+        if !input::reachable(cx, node) || cut && input::editable_part(cx, node).is_none() {
+            return true;
+        }
+        let Some(text) = input::selected_text(&cx.world) else { return true };
         clipboard::put(cx, vec![("text/plain".to_owned(), text)]);
-        return Some(true);
+        return !cut || input::type_in(cx, node, input::Typed::Cut);
     }
-    let selection = selected(cx, document).filter(|(start, end)| start != end)?;
-    let text = range::rendered_text(cx, selection.0, selection.1);
-    let html = range::to_html(cx, selection.0, selection.1);
+    let Some((start, end)) = selected(cx, document).filter(|(a, b)| a != b) else { return true };
+    let host = if cut {
+        let Some(host) = host_around(cx, document) else { return false };
+        Some(host)
+    } else {
+        None
+    };
+    let text = range::rendered_text(cx, start, end);
+    if text.is_empty() && !has_content(cx, start, end) {
+        return true;
+    }
+    let html = range::to_html(cx, start, end);
     let Clip { text, html } = Clip::from_selection(text, html);
     let mut items = vec![("text/plain".to_owned(), text)];
     items.extend(html.map(|html| ("text/html".to_owned(), html)));
     clipboard::put(cx, items);
-    Some(true)
+    let Some(host) = host else { return true };
+    edit(cx, host, "deleteByCut", Input::default(), |editor| editor.delete_selection(PLAIN))
 }
 
 pub fn copy(cx: &mut Cx, document: NodeId) -> bool {
-    take(cx, document, "copy") != Some(false)
+    take(cx, document, false)
 }
 
 pub fn cut(cx: &mut Cx, document: NodeId) -> bool {
-    if take(cx, document, "cut").is_none() {
-        return true;
-    }
-    let control = cx.world.document.borrow().interaction().focused;
-    let is_control = control
-        .is_some_and(|node| cx.world.document.borrow().element(node).is_some_and(Element::is_text_control));
-    if let Some(node) = control.filter(|_| is_control) {
-        return input::type_in(cx, node, input::Typed::Cut);
-    }
-    let Some(host) = host_around(cx, document) else { return false };
-    edit(cx, host, "deleteByCut", Input::default(), |editor| editor.delete_selection(PLAIN))
+    take(cx, document, true)
 }
 
 /// Pastes something for the user: texts by their types.
@@ -447,10 +501,7 @@ pub fn paste(cx: &mut Cx, items: &[(String, String)]) {
     }
     let find = |kind: &str| items.iter().find(|(known, _)| known == kind).map(|(_, text)| text.as_str());
     let text = find("text/plain").unwrap_or_default();
-    let focused = cx.world.document.borrow().interaction().focused;
-    let is_control = focused
-        .is_some_and(|node| cx.world.document.borrow().element(node).is_some_and(Element::is_text_control));
-    if let Some(node) = focused.filter(|_| is_control) {
+    if let Some(node) = focused_control(cx, document) {
         input::type_in(cx, node, input::Typed::Pasted(text));
         return;
     }
@@ -527,6 +578,24 @@ pub struct Composing {
     range: Rc<LiveRange>,
 }
 
+/// Marked text belongs to one editor. A handler can hide, replace or lock
+/// that editor before the next update, or while the update is being sent.
+fn can_compose(cx: &mut Cx, host: NodeId, ends: (Point, Point)) -> bool {
+    if host_in_use(cx) != Some(host) || !is_within(cx, host, ends) {
+        return false;
+    }
+    let tree = cx.world.document.borrow();
+    [ends.0, ends.1]
+        .into_iter()
+        .all(|(node, at)| super::nodes::host_of(&tree, node).is_some() && at <= range::length(&tree, node))
+        && edit_range(cx, host, ends, false, false).is_some()
+}
+
+fn interrupt_composing(cx: &mut Cx, host: NodeId) {
+    cx.view_of(host).set_composing(None);
+    input::composition_event(cx, host, "compositionend", "");
+}
+
 /// Shows text that an input method is changing. `selected` is in UTF-16.
 pub fn compose(cx: &mut Cx, host: NodeId, new: &str, selection: Option<(u32, u32)>, is_final: bool) {
     let document = cx.world.document.borrow().owner(host);
@@ -541,10 +610,13 @@ pub fn compose(cx: &mut Cx, host: NodeId, new: &str, selection: Option<(u32, u32
                 return insert(cx, host, new);
             }
             let Some(before) = selected(cx, document) else { return };
+            if !can_compose(cx, host, before) {
+                return;
+            }
             let old = range::to_text(&cx.world.document.borrow(), &LiveRange::new(before.0, before.1));
             input::composition_event(cx, host, "compositionstart", &old);
-            let Some(now) = selected(cx, document).filter(|_| host_around(cx, document) == Some(host)) else {
-                return;
+            let Some(now) = selected(cx, document).filter(|now| can_compose(cx, host, *now)) else {
+                return interrupt_composing(cx, host);
             };
             let now = input::visible_selection(cx, now);
             follow(cx, now)
@@ -552,24 +624,26 @@ pub fn compose(cx: &mut Cx, host: NodeId, new: &str, selection: Option<(u32, u32
     };
     input::composition_event(cx, host, "compositionupdate", new);
     let ends = (range.start.get(), range.end.get());
-    if !is_within(cx, host, ends) {
-        return;
+    if !can_compose(cx, host, ends) {
+        return interrupt_composing(cx, host);
     }
-    let mut composed = ends;
+    let mut composed = None;
     let what = Input { data: Some(new), is_composing: true, range: Some(ends), ..Input::default() };
     edit(cx, host, "insertCompositionText", what, |editor| {
         editor.place(ends.0, ends.1);
         editor.delete_selection(KEEPING);
         editor.insert_composed(new);
-        composed = editor.ends();
-        let (start, end) = composed;
+        let (start, end) = editor.ends();
+        composed = Some(follow(editor.cx, (start, end)));
         let at = |offset: u32| if start.0 == end.0 { (start.0, (start.1 + offset).min(end.1)) } else { end };
         let (from, to) = selection.map_or((end, end), |(from, to)| (at(from.min(to)), at(from.max(to))));
         editor.place(from, to);
     });
-    let range = follow(cx, composed);
+    let Some(range) = composed else { return interrupt_composing(cx, host) };
     if new.is_empty() || is_final {
         input::composition_event(cx, host, "compositionend", new);
+    } else if !can_compose(cx, host, (range.start.get(), range.end.get())) {
+        return interrupt_composing(cx, host);
     } else {
         cx.view_of(host).set_composing(Some(range.clone()));
         cx.world.input.composing.replace(Some(Composing { host, range }));

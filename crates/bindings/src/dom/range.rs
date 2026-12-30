@@ -829,9 +829,30 @@ pub struct Selection {
     document: NodeId,
     range: Cell<Value>,
     backwards: Cell<bool>,
-    /// Text inside a native editor is not a child text node. Its public
-    /// range is collapsed immediately before the field in the page.
-    control: Cell<Option<NodeId>>,
+}
+
+/// The host can read the selection without entering a JS realm. Keep a weak
+/// link to its public range so script changes to either endpoint count too.
+pub struct FieldSelection {
+    node: NodeId,
+    range: Option<std::rc::Weak<LiveRange>>,
+}
+
+pub fn field_selection(world: &World, document: NodeId) -> Option<NodeId> {
+    let info = world.info(document);
+    let field = info.field_selection.borrow();
+    let field = field.as_ref()?;
+    let tree = world.document.borrow();
+    if !tree.contains(field.node) {
+        return None;
+    }
+    if let Some(range) = &field.range {
+        let live = range.upgrade()?;
+        if !at_control(&tree, &live, field.node) {
+            return None;
+        }
+    }
+    (tree.shadow_including_root(field.node) == document).then_some(field.node)
 }
 
 impl State for Selection {
@@ -846,16 +867,19 @@ impl Selection {
     fn replace(&self, cx: &Cx, range: Value, backwards: bool, control: Option<NodeId>) -> bool {
         let old = cx.state_of::<RangeState>(self.range.replace(range));
         let old_backwards = self.backwards.replace(backwards);
-        let old_control = self.control.replace(control);
+        let info = cx.world.info(self.document);
+        let old_control = info.field_selection.take();
         if let Some(old) = &old {
             old.live.selected.set(None);
         }
         // A field paints its own selection and notifies its own listeners.
-        if control.is_some() {
+        let live = cx.state_of::<RangeState>(range).map(|r| r.live.clone());
+        if let Some(node) = control {
+            let range = live.as_ref().map(Rc::downgrade);
+            info.field_selection.replace(Some(FieldSelection { node, range }));
             cx.view_of(self.document).set_selection(None);
             return false;
         }
-        let live = cx.state_of::<RangeState>(range).map(|r| r.live.clone());
         if let Some(live) = &live {
             live.selected.set(Some(self.document));
         }
@@ -872,12 +896,7 @@ impl Selection {
 }
 
 pub fn new_selection(cx: &mut Cx, document: NodeId) -> JsResult {
-    let state = Selection {
-        document,
-        range: Cell::new(Value::Null),
-        backwards: Cell::new(false),
-        control: Cell::new(None),
-    };
+    let state = Selection { document, range: Cell::new(Value::Null), backwards: Cell::new(false) };
     cx.create("Selection", state)
 }
 
@@ -900,17 +919,20 @@ pub fn select_control(cx: &mut Cx, node: NodeId) {
     let owner = {
         let tree = cx.world.document.borrow();
         let owner = tree.owner(node);
-        if tree.interaction().focused != Some(node) || tree.root_of(node) != owner {
+        if tree.interaction().focused != Some(node) {
             return;
         }
         owner
     };
+    if field_selection(&cx.world, owner) == Some(node) {
+        return;
+    }
     with_selection(cx, owner, |cx| {
         let selection = cx.state::<Selection>().ok()?;
-        if selection.control.get() == Some(node)
-            && let Some(range) = selected(cx).ok()?
-            && at_control(&cx.world.document.borrow(), &range, node)
-        {
+        // A shadow field can own native Copy and Cut without exposing its
+        // position or its private text to the document's Selection.
+        if cx.world.document.borrow().root_of(node) != owner {
+            selection.replace(cx, Value::Null, false, Some(node));
             return Some(());
         }
         let point = {
@@ -930,7 +952,7 @@ fn at_control(tree: &Document, range: &LiveRange, node: NodeId) -> bool {
 
 fn selected_control(cx: &Cx, range: &LiveRange) -> Option<NodeId> {
     let selection = cx.state_of::<Selection>(cx.this)?;
-    let node = selection.control.get()?;
+    let node = field_selection(&cx.world, selection.document)?;
     let tree = cx.world.document.borrow();
     // Moving focus to a toolbar button preserves the selection. Entering
     // another editor, even in a child frame, makes its own selection current.
@@ -940,7 +962,10 @@ fn selected_control(cx: &Cx, range: &LiveRange) -> Option<NodeId> {
     {
         return None;
     }
-    if tree.root_of(node) != selection.document || !at_control(&tree, range, node) {
+    if tree.root_of(node) != selection.document
+        || !at_control(&tree, range, node)
+        || !crate::html::input::reachable(cx, node)
+    {
         return None;
     }
     let element = tree.element(node)?;
@@ -1097,7 +1122,9 @@ fn collapse(cx: &mut Cx) -> JsResult {
 
 pub fn clear(cx: &mut Cx) -> JsResult {
     let selection = cx.state::<Selection>()?;
-    if selection.range.get() != Value::Null {
+    if selection.range.get() != Value::Null
+        || cx.world.info(selection.document).field_selection.borrow().is_some()
+    {
         selection.replace(cx, Value::Null, false, None);
     }
     Ok(Value::Undefined)

@@ -245,6 +245,8 @@ pub struct DocumentInfo {
     pub last_modified: RefCell<String>,
     pub ready: Cell<ReadyState>,
     pub refresh: RefCell<Refresh>,
+    /// The native field representing the document selection, if any.
+    pub field_selection: RefCell<Option<range::FieldSelection>>,
     /// What a script stored with the current history entry.
     pub state: RefCell<Option<State>>,
 }
@@ -264,6 +266,7 @@ impl Default for DocumentInfo {
             last_modified: RefCell::new("01/01/1970 00:00:00".to_owned()),
             ready: Cell::default(),
             refresh: RefCell::default(),
+            field_selection: RefCell::default(),
             state: RefCell::default(),
         }
     }
