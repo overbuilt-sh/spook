@@ -1256,6 +1256,21 @@ fn flex_rows_fit_their_content_and_stretch() {
 }
 
 #[test]
+fn flex_intrinsic_widths_and_bases() {
+    let html = "<div id=a>aaaa bb</div>";
+    let width = |css: &str| flex(css, html)[0][2];
+    assert_eq!(width("#a{width:min-content}"), 40.0);
+    assert_eq!(width("#a{width:100px;flex-basis:min-content}"), 40.0);
+    assert_eq!(width("#a{width:10px;min-width:max-content}"), 70.0);
+    assert_eq!(width("#a{flex:1;max-width:min-content}"), 40.0);
+    // Fit the margin box even when flex-shrink cannot reduce the base.
+    let fit = "#f{width:80px} #a{flex:none;flex-basis:fit-content;margin:0 5px;padding:0 10px}";
+    assert_eq!(width(fit), 70.0);
+    assert_eq!(width("#f{flex-direction:column} #a{width:min-content}"), 40.0);
+    assert_eq!(width("#f{flex-direction:column} #a{max-width:max-content}"), 70.0);
+}
+
+#[test]
 fn flex_grow_and_shrink() {
     let widths = |css: &str| flex(css, THREE).iter().map(|b| b[2]).collect::<Vec<_>>();
     assert_eq!(widths("#f>*{flex:1} #b{flex-grow:2}"), [50.0, 100.0, 50.0]);
