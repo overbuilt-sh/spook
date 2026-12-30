@@ -730,7 +730,7 @@ impl Styles {
     /// How selected text in an element looks if the page says so: the color
     /// behind it and its own. What an element does not say is as around it.
     pub fn selection(&self, document: &Document, node: NodeId, units: FontUnits) -> Option<[Color; 2]> {
-        let [background, ink] = self.highlight_colors(document, node, None, units)?;
+        let [background, ink] = self.highlight_colors(document, node, None, units, false)?;
         let own = self.map.get(&node)?.color;
         Some([background.unwrap_or(Color::TRANSPARENT), ink.unwrap_or(own)])
     }
@@ -743,7 +743,19 @@ impl Styles {
         name: &str,
         units: FontUnits,
     ) -> Option<[Option<Color>; 2]> {
-        self.highlight_colors(document, node, Some(name), units)
+        self.highlight_colors(document, node, Some(name), units, false)
+    }
+
+    /// SVG text can specify fill independently of color. Leave an absent
+    /// foreground unset so the painter can retain the original brush.
+    pub fn svg_highlight(
+        &self,
+        document: &Document,
+        node: NodeId,
+        name: Option<&str>,
+        units: FontUnits,
+    ) -> Option<[Option<Color>; 2]> {
+        self.highlight_colors(document, node, name, units, true)
     }
 
     fn highlight_colors(
@@ -752,6 +764,7 @@ impl Styles {
         node: NodeId,
         name: Option<&str>,
         units: FontUnits,
+        svg: bool,
     ) -> Option<[Option<Color>; 2]> {
         let (engine, viewport) = (self.engine.as_ref()?, self.viewport?);
         let top = self.top.and_then(|top| self.map.get(&top));
@@ -773,7 +786,8 @@ impl Styles {
         for node in document.flat_ancestors(node) {
             let Some(entry) = self.map.entry(node) else { continue };
             let lookup = Lookup { context: &context, styles: &self.map, node, own: Some(&entry.style) };
-            let own = engine.highlight(&entry.matches, lookup, &entry.style, top.map(|top| &**top), name);
+            let own =
+                engine.highlight(&entry.matches, lookup, &entry.style, top.map(|top| &**top), name, svg);
             found = [found[0].or(own[0]), found[1].or(own[1])];
             if found.iter().all(Option::is_some) {
                 break;
