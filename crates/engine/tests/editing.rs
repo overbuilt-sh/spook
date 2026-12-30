@@ -2093,6 +2093,25 @@ fn character_steps_in_rich_text_keep_script_offsets_until_the_action_succeeds() 
 }
 
 #[test]
+fn double_clicking_a_password_selects_the_entire_masked_value() {
+    for text in ["alpha beta gamma", "x-y_z!a", "ab 🙂 é & xyz", "123 456"] {
+        let mut page = load("<input id=q type=password style='width:240px;height:30px;font:inherit'>");
+        run(&mut page, &format!("q.value='{text}';let count=0;q.onselect=()=>count++"));
+        page.click(18.0, 12.0);
+        page.mouse_pressed(18.0, 12.0, 0, Modifiers::default());
+        page.mouse_moved(32.0, 12.0, Modifiers::default());
+        assert_eq!(run(&mut page, "q.selectionStart===0 && q.selectionEnd===q.value.length"), "true");
+        assert_eq!(run(&mut page, "count"), "0");
+        page.mouse_released(32.0, 12.0, 0, Modifiers::default());
+        assert_eq!(run(&mut page, "count + ':' + getSelection()"), "1:");
+        assert!(page.copy(false).is_none());
+        write(&mut page, "K");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.value"), "K");
+    }
+}
+
+#[test]
 fn character_steps_drag_in_masked_and_tightly_spaced_fields() {
     let mut page = load("<input id=q style='width:360px;height:30px;font:inherit;border:0'>");
     for kind in ["password", "text"] {

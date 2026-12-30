@@ -504,12 +504,15 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
         return;
     }
     let text = forms::editing_value(&cx.world.document.borrow(), node);
-    let at = offset.unwrap_or(length(&text)).min(length(&text));
+    let limit = length(&text);
+    let at = offset.unwrap_or(limit).min(limit);
+    // Masked text has no visible word boundaries.
+    let masked = || cx.world.document.borrow().element(node).is_some_and(|e| e.input_type() == "password");
     let (anchor, unit) = match count {
         1 if mouse.modifiers.shift => ((cx.world.input.anchor.get().unwrap_or(at), at), None),
         1 => ((at, at), None),
-        2 => (word_around(&text, at), Some(TextUnit::Word)),
-        _ => ((0, length(&text)), Some(TextUnit::Paragraph)),
+        2 if !masked() => (word_around(&text, at), Some(TextUnit::Word)),
+        _ => ((0, limit), Some(TextUnit::Paragraph)),
     };
     let changed = forms::move_selection(cx, node, anchor.0, anchor.1);
     cx.world.input.field_drag.set(Some(FieldDrag { node, anchor, unit, changed }));
