@@ -313,16 +313,19 @@ pub fn run_video_frames(cx: &mut Cx) {
         }
         let Some(screen) = media.with(Player::screen) else { continue };
         screen.picture(now);
-        let Some((number, time, size)) = screen.presentation() else { continue };
+        let Some((number, time, size, presented)) = screen.timed_presentation() else { continue };
         if media.last_frame.replace(number) == number {
             continue;
         }
         let last = media.next_callback.get();
         let stamp = window.timeline.time_of(now);
+        // A decoder update can race the start of this rendering turn.
+        // Keep the document's time precision and never report a future sample.
+        let presentation = window.timeline.time_of(presented.min(now));
         cx.hold(&[Value::Object(media.object)]);
-        ready.push((media, last, stamp, number, time, size));
+        ready.push((media, last, stamp, presentation, number, time, size));
     }
-    for (media, last, stamp, number, time, [width, height]) in ready {
+    for (media, last, stamp, presentation, number, time, [width, height]) in ready {
         loop {
             let callback = {
                 let mut callbacks = media.callbacks.borrow_mut();
@@ -335,7 +338,7 @@ pub fn run_video_frames(cx: &mut Cx) {
             };
             cx.hold(&[callback]);
             let metadata = cx.vm.new_object();
-            cx.put(metadata, "presentationTime", stamp.into());
+            cx.put(metadata, "presentationTime", presentation.into());
             cx.put(metadata, "expectedDisplayTime", stamp.into());
             cx.put(metadata, "width", (width as f64).into());
             cx.put(metadata, "height", (height as f64).into());
