@@ -1061,6 +1061,13 @@ fn add_to(fragments: &mut [Fragment], span: NodeId, added: &mut Fragment) -> boo
     false
 }
 
+/// What stands for the rest of a line. Its fragments are placed from its left
+/// edge and the baseline.
+struct EndMark {
+    fragments: Vec<Fragment>,
+    width: f32,
+}
+
 struct Lines<'a> {
     layout: &'a Layout<'a>,
     block: &'a Style,
@@ -1079,7 +1086,7 @@ struct Lines<'a> {
     /// Inline boxes that continue onto the next line.
     open: Vec<OpenBox>,
     /// Goes at the end of the next line, where the content is cut off.
-    ellipsis: Option<Arc<ShapedText>>,
+    ellipsis: Option<EndMark>,
     /// The inline boxes that were open where the content was cut off.
     spans: Vec<(NodeId, Style)>,
     /// What had to make room for the ellipsis.
@@ -1220,13 +1227,12 @@ impl Lines<'_> {
             && let Some(clamp) = flow.clamp.as_ref().filter(|clamp| clamp.is_last() && (more || clamp.more))
             && let Some(text) = clamp.ellipsis.as_ref().filter(|text| !text.is_empty())
         {
-            let mut ellipsis = self.layout.shaper.shape(&self.block.font(), text);
-            // It does not make the line higher.
-            Arc::make_mut(&mut ellipsis).fallback = [0.0; 2];
+            let base = line.first().map_or(u8::from(self.block.rtl), |chunk| chunk.base);
+            let ellipsis = self.end_mark(text, base);
             let room = self.edges.1 - self.edges.0 - self.indent - ellipsis.width;
             let width = |line: &[Chunk]| {
-                let trailing = line.last().map_or(0.0, |chunk| chunk.trailing);
-                line.iter().map(|chunk| chunk.width).sum::<f32>() - trailing
+                let after = line.last().map_or(0.0, |chunk| chunk.hyphen.unwrap_or(0.0) - chunk.trailing);
+                line.iter().map(|chunk| chunk.width).sum::<f32>() + after
             };
             while line.len() > 1 && width(line) > room + 0.01 {
                 self.dropped.extend(line.pop());
@@ -1235,11 +1241,9 @@ impl Lines<'_> {
                 && chunk.width - chunk.trailing > room + 0.01
             {
                 self.dropped.extend(self.layout.cut(chunk, room, self.width, true));
-            }
-            self.dropped.reverse();
-            if let Some(chunk) = line.last_mut() {
                 chunk.hyphen = None;
             }
+            self.dropped.reverse();
             self.ellipsis = Some(ellipsis);
         }
         if flow.clamp.is_some() {
@@ -1322,49 +1326,44 @@ impl Lines<'_> {
         let solid = chunks.iter().any(|chunk| chunk.solid);
         let base = chunks.first().map_or(u8::from(self.block.rtl), |chunk| chunk.base);
         let rtl = base % 2 == 1;
-        let hyphen = !last && chunks.last().is_some_and(|chunk| chunk.hyphen.is_some());
+        let hyphen =
+            (!last || self.ellipsis.is_some()) && chunks.last().is_some_and(|chunk| chunk.hyphen.is_some());
         let mut pieces = Vec::with_capacity(chunks.iter().map(|chunk| chunk.pieces.len()).sum());
         pieces.extend(chunks.into_iter().flat_map(|chunk| chunk.pieces));
         self.trim_end(&mut pieces);
         if hyphen {
             self.hyphenate(&mut pieces);
         }
-        if self.block.ellipsis {
-            self.truncate(&mut pieces, base);
-        }
-        // Truncation can remove entire runs of hanging spaces.
-        let (hung, spaces) = self.trailing(&pieces);
-        let hung = if last { 0.0 } else { hung };
-        if let Some(shaped) = self.ellipsis.take() {
-            // It is not part of any box on the line.
-            let mut open = self.open.len();
-            for piece in &pieces {
-                match piece {
-                    Piece::Open { .. } => open += 1,
-                    Piece::Close { .. } => open = open.saturating_sub(1),
-                    _ => {}
-                }
+        // The boxes that go on in the next line, once the pieces are in the order
+        // in which they are seen.
+        let mut going_on = None;
+        let mut mark = None;
+        let is_too_wide = |pieces: &[Piece]| {
+            let used = self.indent + pieces.iter().map(|piece| advance(piece, self.width)).sum::<f32>();
+            used > self.edges.1 - self.edges.0 + 0.01
+        };
+        if self.block.ellipsis && is_too_wide(&pieces) {
+            if self.is_mixed(&pieces, base) {
+                let mut gaps = vec![0.0; pieces.len()];
+                self.loosen_end(&mut pieces, &mut gaps, base);
+                gaps.resize(pieces.len(), 0.0);
+                let boxes;
+                (pieces, _, boxes) = self.reorder(pieces, &gaps, base);
+                going_on = Some(boxes);
             }
-            pieces.extend((0..open).map(|_| Piece::Close {
-                style: self.block.clone(),
-                end: false,
-                level: None,
-            }));
-            let style = self.block.clone();
-            pieces.push(Piece::Text {
-                text: "…".into(),
-                shaped,
-                node: None,
-                style,
-                level: base,
-                origin: None,
-                space: 0.0,
-            });
+            mark = Some(self.truncate(&mut pieces, base));
+        } else if let Some(ellipsis) = self.ellipsis.take() {
+            self.drop_spaces(&mut pieces);
+            mark = Some(ellipsis);
         }
+        // Nothing hangs in front of a mark.
+        let (hung, spaces) = if mark.is_some() { (0.0, 0) } else { self.trailing(&pieces) };
+        let hung = if last { 0.0 } else { hung };
         let mut top = self.contents.height;
         let (left, right) = self.edges;
         let indent = std::mem::take(&mut self.indent);
-        let content = pieces.iter().map(|piece| advance(piece, self.width)).sum::<f32>() - hung;
+        let mark_width = mark.as_ref().map_or(0.0, |mark: &EndMark| mark.width);
+        let content = pieces.iter().map(|piece| advance(piece, self.width)).sum::<f32>() + mark_width - hung;
         let spare = (right - left - indent - content).max(0.0);
         let mut offset = 0.0;
         let mut gap = 0.0;
@@ -1401,6 +1400,9 @@ impl Lines<'_> {
         }
         let start = if rtl { right - indent - content - offset - hung } else { left + indent };
         let mut x = if rtl { start } else { start + offset };
+        // Where the line ends in its own direction.
+        let mark_at = x;
+        x += if rtl { mark_width } else { 0.0 };
         let mut has_content = false;
         for piece in &mut pieces {
             has_content |= advance(piece, self.width) > 0.0;
@@ -1408,8 +1410,7 @@ impl Lines<'_> {
                 *after = has_content;
             }
         }
-        let mut going_on = None;
-        if self.is_mixed(&pieces, base) {
+        if going_on.is_none() && self.is_mixed(&pieces, base) {
             self.loosen_end(&mut pieces, &mut gaps, base);
             gaps.resize(pieces.len(), 0.0);
             let boxes;
@@ -1557,6 +1558,11 @@ impl Lines<'_> {
             parent.unwrap_or(&mut fragments).push(fragment);
         }
         self.open = going_on.unwrap_or(open);
+        if let Some(EndMark { fragments: mut marks, .. }) = mark {
+            let at = [if rtl { mark_at } else { x }, own_baseline];
+            marks.iter_mut().for_each(|fragment| fragment.shift(at));
+            fragments.append(&mut marks);
+        }
 
         let mut own_baseline = own_baseline;
         if self.block.writing.is_flipped() {
@@ -1577,37 +1583,95 @@ impl Lines<'_> {
         }
     }
 
-    /// Replaces the end of a line that is too long with an ellipsis:
-    /// <https://drafts.csswg.org/css-overflow/#text-overflow>
-    fn truncate(&self, pieces: &mut Vec<Piece>, base: u8) {
-        let width = self.edges.1 - self.edges.0;
-        let mut used = self.indent;
-        if used + pieces.iter().map(|piece| advance(piece, self.width)).sum::<f32>() <= width + 0.01 {
-            return;
+    /// Makes what ends a line that is cut off. It is not part of any box on the
+    /// line, and has a text direction of its own.
+    fn end_mark(&self, text: &str, base: u8) -> EndMark {
+        let rtl = base % 2 == 1;
+        if crate::bidi::is_mixed(text) || (rtl && text.chars().any(char::is_alphabetic)) {
+            let mut style = ComputedStyle::clone(self.block);
+            (style.ellipsis, style.rtl) = (false, rtl);
+            (style.text_indent, style.text_align) = (Default::default(), TextAlign::Start);
+            style.unicode_bidi = Default::default();
+            style.text.emphasis_style = spook_css::emphasis::Style::None;
+            let style = Rc::new(style);
+            let item =
+                InlineItem::Text { text: text.to_owned(), node: None, style: style.clone(), origin: None };
+            // Wide enough for anything, and still exact.
+            let contents = self.layout.inline(&[item], 1e4, None, &style, &mut Flow::default());
+            let mut fragments = contents.fragments;
+            let left = fragments.iter().map(|f| f.rect.x).fold(f32::INFINITY, f32::min);
+            let right = fragments.iter().map(|f| f.rect.x + f.rect.width).fold(f32::NEG_INFINITY, f32::max);
+            if left <= right {
+                let baseline = contents.last_baseline.unwrap_or(0.0);
+                fragments.iter_mut().for_each(|fragment| fragment.shift([-left, -baseline]));
+                return EndMark { fragments, width: right - left };
+            }
         }
-        let marker =
+        let shaped = self.layout.shape(self.block, text, base);
+        let metrics = self.strut.metrics;
+        let lines = self.block.decorations.as_ref().map(|list| {
+            let block = (&**self.block, 0.0);
+            Rc::new(decoration::lines(list, &[], block, (0.0, &metrics), self.layout.shaper))
+        });
+        let width = shaped.width;
+        let height = metrics.ascent + metrics.descent;
+        let content = FragmentContent::Text {
+            text: text.into(),
+            shaped,
+            ascent: metrics.ascent,
+            lines,
+            rtl,
+            origin: None,
+        };
+        let rect = Rect { x: 0.0, y: -metrics.ascent, width, height };
+        let fragment = Fragment { content, ..Fragment::plain(self.block.clone(), rect) };
+        EndMark { fragments: vec![fragment], width }
+    }
+
+    /// Makes room for an ellipsis at the end of a line that is too long:
+    /// <https://drafts.csswg.org/css-overflow/#text-overflow>
+    /// The pieces are in the order in which they are seen.
+    fn truncate(&self, pieces: &mut Vec<Piece>, base: u8) -> EndMark {
+        let text =
             self.block.overflow_marker.as_deref().map_or_else(|| "…".to_owned(), text::overflow_marker);
-        let ellipsis = self.layout.shape(self.block, &marker, base);
-        let limit = width - ellipsis.width;
+        let mark = self.end_mark(&text, base);
+        let rtl = base % 2 == 1;
+        let limit = self.edges.1 - self.edges.0 - mark.width;
+        let mut used = self.indent;
         // The first letter or box stays, however little room there is.
         let mut first = true;
-        let mut cut = pieces.len();
-        for (index, piece) in pieces.iter_mut().enumerate() {
+        // How many pieces stay, from the start of the line.
+        let mut kept = pieces.len();
+        for count in 0..pieces.len() {
+            let index = if rtl { pieces.len() - 1 - count } else { count };
+            let piece = &mut pieces[index];
             let end = used + advance(piece, self.width);
             match piece {
-                Piece::Text { text, shaped, style, level, space, .. } if end > limit => {
+                Piece::Text { text, shaped, style, level, space, origin, .. } if end > limit => {
                     *space = 0.0;
                     let shape = |text: &str| self.layout.shape(style, text, *level);
-                    let ends: Vec<usize> = text.grapheme_indices(true).map(|(at, _)| at).collect();
-                    let fit = ends.partition_point(|at| used + shape(&text[..*at]).width <= limit);
-                    let fit = fit.saturating_sub(1).max(usize::from(first));
-                    text.truncate(ends.get(fit).copied().unwrap_or(text.len()));
-                    *shaped = shape(text);
-                    cut = index + 1;
+                    let places: Vec<usize> =
+                        text.grapheme_indices(true).map(|(at, _)| at).chain([text.len()]).collect();
+                    let all = places.len() - 1;
+                    // Text that runs the other way starts with what is cut off.
+                    let is_along = (*level % 2 == 1) == rtl;
+                    let part = |count: usize| match is_along {
+                        true => 0..places[count],
+                        false => places[all - count]..text.len(),
+                    };
+                    let counts: Vec<usize> = (0..=all).collect();
+                    let fit =
+                        counts.partition_point(|count| used + shape(&text[part(*count)]).width <= limit);
+                    let range = part(fit.saturating_sub(1).max(usize::from(first)).min(all));
+                    *origin = moved(*origin, range.start);
+                    let shown = text[range].to_owned();
+                    *shaped = shape(&shown);
+                    *text = shown;
+                    kept = count + 1;
                     break;
                 }
                 Piece::Atomic(_) if end > limit => {
-                    cut = index + usize::from(first);
+                    kept = count + usize::from(first);
                     break;
                 }
                 Piece::Text { text, .. } => first &= text.is_empty(),
@@ -1616,31 +1680,56 @@ impl Lines<'_> {
             }
             used = end;
         }
-        // Boxes that were open still need their end.
-        let rest = pieces.split_off(cut);
-        let mut opened = 0;
-        let ends = rest.into_iter().filter(|piece| match piece {
-            Piece::Open { .. } => {
-                opened += 1;
-                false
+        let rest: Vec<Piece> = match rtl {
+            true => pieces.drain(..pieces.len() - kept).rev().collect(),
+            false => pieces.split_off(kept),
+        };
+        // Boxes that go on where the line is cut off stay open on that side.
+        let mut inside = 0;
+        let mut edges = Vec::new();
+        for mut piece in rest {
+            let is_open = matches!(piece, Piece::Open { .. });
+            match &mut piece {
+                Piece::OutOfFlow { .. } => {}
+                Piece::Open { start, .. } if rtl && inside == 0 => *start = false,
+                Piece::Close { end, .. } if !rtl && inside == 0 => *end = false,
+                Piece::Open { .. } | Piece::Close { .. } => {
+                    inside = if is_open != rtl { inside + 1 } else { inside - 1 };
+                    continue;
+                }
+                Piece::Text { .. } | Piece::Atomic(_) => continue,
             }
-            Piece::Close { .. } if opened > 0 => {
-                opened -= 1;
-                false
+            edges.push(piece);
+        }
+        if rtl {
+            edges.reverse();
+            pieces.splice(0..0, edges);
+        } else {
+            pieces.extend(edges);
+        }
+        mark
+    }
+
+    /// Removes all spaces and tabs at the end of a line, even those that would
+    /// hang.
+    fn drop_spaces(&self, pieces: &mut [Piece]) {
+        for piece in pieces.iter_mut().rev() {
+            match piece {
+                Piece::Text { text, shaped, style, level, space, .. } => {
+                    let kept = text.trim_end_matches(|c| c == '\t' || text::hangs(c)).len();
+                    *space = 0.0;
+                    if kept < text.len() {
+                        text.truncate(kept);
+                        *shaped = self.layout.shape(style, text, *level);
+                    }
+                    if kept > 0 {
+                        return;
+                    }
+                }
+                Piece::Atomic(_) => return,
+                Piece::Open { .. } | Piece::Close { .. } | Piece::OutOfFlow { .. } => {}
             }
-            Piece::Close { .. } | Piece::OutOfFlow { .. } => true,
-            _ => false,
-        });
-        pieces.push(Piece::Text {
-            text: marker,
-            shaped: ellipsis,
-            node: None,
-            style: self.block.clone(),
-            level: base,
-            origin: None,
-            space: 0.0,
-        });
-        pieces.extend(ends);
+        }
     }
 
     /// Shows the hyphen of a word that goes on in the next line.

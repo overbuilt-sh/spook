@@ -316,6 +316,51 @@ fn long_lines_end_in_an_ellipsis() {
 }
 
 #[test]
+fn lines_in_both_directions_are_cut_off_where_they_are_seen_to_end() {
+    let css = "p{width:100px;white-space:pre;overflow:hidden;text-overflow:ellipsis}
+               bdo{direction:rtl;unicode-bidi:bidi-override} .r{direction:rtl}";
+    // 123456 FE…
+    let html = "<p>123456 <bdo>ABCDEF</bdo>";
+    assert_eq!(words(css, html), ["123456 ", "EF", "…"]);
+    assert_eq!(texts(css, html), [[0.0, 0.0, 70.0, 20.0], [70.0, 0.0, 20.0, 20.0], [90.0, 0.0, 10.0, 20.0]]);
+    // …56 FEDCBA
+    let html = "<p class=r><bdo>ABCDEF</bdo> 123456";
+    let (seen, places) = (words(css, html), texts(css, html));
+    let place = |word: &str| places[seen.iter().position(|own| own == word).unwrap()];
+    assert_eq!(place("…"), [0.0, 0.0, 10.0, 20.0]);
+    assert_eq!(place("56"), [10.0, 0.0, 20.0, 20.0]);
+    assert_eq!(place("ABCDEF"), [40.0, 0.0, 60.0, 20.0]);
+    // The mark is not part of a box on the line that is higher than others.
+    let html = "<p>aaaa<b style=vertical-align:10px>bbbbbbbbbb</b>";
+    let places = texts(css, html);
+    assert_eq!(words(css, html), ["aaaa", "bbbbb", "…"]);
+    assert_eq!((places[2][1], places[1][1]), (places[0][1], places[0][1] - 10.0));
+    // It has a direction of its own.
+    let css = format!("{css} p{{text-overflow:'\u{5d0}\u{5d1} 12'}}");
+    let html = "<p>aaaaaaaaaaaaa";
+    let (seen, places) = (words(&css, html), texts(&css, html));
+    assert_eq!(seen[0], "aaaaa");
+    let place = |word: &str| places[seen.iter().position(|own| own == word).unwrap()][0];
+    assert_eq!((place("12"), place("\u{5d0}\u{5d1}")), (50.0, 80.0));
+}
+
+/// The text that shows, in the same order as [`texts`].
+fn words(css: &str, body: &str) -> Vec<String> {
+    fn walk(fragment: &Fragment, out: &mut Vec<String>) {
+        if let FragmentContent::Text { text, .. } = &fragment.content
+            && fragment.rect.width > 0.0
+        {
+            out.push(text.to_string());
+        }
+        fragment.children.iter().for_each(|child| walk(child, out));
+    }
+    let (_, tree) = run(css, body);
+    let mut out = Vec::new();
+    walk(tree.root.as_ref().unwrap(), &mut out);
+    out
+}
+
+#[test]
 fn overflow_keeps_margins_inside() {
     let html = "<div id=t><p>a</p></div>";
     assert_eq!(boxes("p{margin:10px}", html, "t")[0], [0.0, 10.0, 200.0, 20.0]);
