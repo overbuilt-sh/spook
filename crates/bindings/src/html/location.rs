@@ -183,11 +183,15 @@ pub fn navigate(cx: &mut Cx, url: Url, replace: bool) {
 }
 
 /// The document has another address now, which may differ in its fragment.
-pub fn moved(cx: &mut Cx, url: Url) {
+pub fn moved(cx: &mut Cx, url: Url) -> (Url, Url) {
     let window = cx.window();
     let document = window.document.get();
     let old = cx.world.info(document).url.replace(url.clone());
     set_target(cx, &url);
+    (old, url)
+}
+
+pub fn queue_hashchange(cx: &Cx, (old, url): (Url, Url)) {
     if old.fragment() != url.fragment() {
         cx.queue(Vec::new(), move |cx, _| {
             let fields =
