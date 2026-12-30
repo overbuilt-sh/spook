@@ -12,6 +12,8 @@ pub mod typing;
 mod undo;
 
 use crate::dom::range::{self, LiveRange, Point};
+use crate::dom::text::length;
+use crate::embedder::TextStep;
 use crate::webidl::Cx;
 use crate::world::World;
 use inline::{Look, Override};
@@ -23,6 +25,45 @@ use undo::{Change, History};
 
 pub use commands::{enabled, execute, is_mixed, state, supported, value};
 pub use nodes::host_of;
+pub(crate) use nodes::outer_host;
+
+/// Ordinary caret movement and Selection.modify share the same editor
+/// boundaries. A read-only label inside a message is a single step.
+pub(crate) fn next_caret(cx: &Cx, from: Point, step: TextStep, forward: bool) -> Option<Point> {
+    let to = cx.view_of(from.0).text_step(from, step, forward)?;
+    let tree = cx.world.document.borrow();
+    let Some(host) = outer_host(&tree, from.0) else { return Some(to) };
+    if !tree.is_inclusive_descendant(to.0, host) {
+        return None;
+    }
+    if outer_host(&tree, to.0) == Some(host) {
+        return Some(to);
+    }
+    let fixed = std::iter::once(to.0)
+        .chain(tree.ancestors(to.0))
+        .take_while(|node| *node != host)
+        .filter(|node| {
+            let value = tree.element(*node).and_then(|element| element.attr("contenteditable"));
+            value.is_some_and(|value| value.eq_ignore_ascii_case("false"))
+        })
+        .last()?;
+    let parent = tree.parent(fixed)?;
+    let index = tree.index_of(fixed);
+    let near = (parent, index + u32::from(!forward));
+    // Coming from the preceding line lands at the start of the label. It
+    // takes another arrow to cross it, likewise from the following line.
+    let at_edge = if forward { to.1 == 0 } else { tree.text(to.0).is_some_and(|s| to.1 == length(s)) };
+    if at_edge && from != near && step == TextStep::Letter {
+        return Some(near);
+    }
+    let adjacent = if forward { tree.next_sibling(fixed) } else { tree.previous_sibling(fixed) };
+    if let Some(node) = adjacent
+        && let Some(text) = tree.text(node)
+    {
+        return Some((node, if forward { 0 } else { length(text) }));
+    }
+    Some((parent, index + u32::from(forward)))
+}
 
 /// Elements that have no contents.
 const VOID: &[&str] = &["area", "br", "col", "embed", "hr", "img", "input", "source", "track", "wbr"];

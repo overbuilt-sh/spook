@@ -1156,7 +1156,7 @@ impl View {
         if self.turning.borrow().spreads { self.settled() } else { self.laid() }
     }
 
-    fn lay_out(&self, is_shown: bool) -> Rc<Laid> {
+    pub(super) fn lay_out(&self, is_shown: bool) -> Rc<Laid> {
         self.update_styles();
         self.lay_out_once(is_shown)
     }
@@ -1809,6 +1809,21 @@ impl View {
         let fragment = frame.laid.find(&document, node)?;
         let point = [x - rect.x as f32, y - rect.y as f32];
         controls::offset_at(&document, fragment, &self.fonts(), point)
+    }
+
+    /// A drag keeps using the original field's viewport even outside it.
+    pub fn drag_offset(&self, node: NodeId, point: [f32; 2]) -> Option<u32> {
+        let [x, y] = self.local_point(point)?;
+        self.text_offset(node, x, y)
+    }
+
+    fn local_point(&self, point: [f32; 2]) -> Option<[f32; 2]> {
+        let Some((parent, frame)) = &self.around else { return Some(point) };
+        let parent = parent.upgrade()?;
+        let [x, y] = parent.local_point(point)?;
+        let [left, top, ..] = parent.content_area(*frame)?;
+        let zoom = parent.zoom_of(*frame);
+        Some([(x - left) / zoom, (y - top) / zoom])
     }
 
     /// What the mouse pointer should look like over a point.

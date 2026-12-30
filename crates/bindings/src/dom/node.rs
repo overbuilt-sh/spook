@@ -313,8 +313,12 @@ fn normalize(cx: &mut Cx) -> JsResult {
             mutation::replace_data(cx, node, length, 0, &texts.concat())?;
         }
         for (sibling, text) in following.into_iter().zip(texts) {
-            super::range::merged(&cx.world, sibling, node, length);
-            length += super::text::length(&text);
+            // Removing an empty node leaves its boundary in the parent.
+            // A later nonempty sibling can still move it into the merged text.
+            if !text.is_empty() {
+                super::range::merged(&cx.world, sibling, node, length);
+                length += super::text::length(&text);
+            }
             mutation::remove(cx, sibling, true);
         }
     }

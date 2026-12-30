@@ -155,9 +155,11 @@ fn pages_have_a_say() {
     );
     drag(&mut page, (1.0, 15.0), (155.0, 15.0));
     page.poll();
-    assert_eq!(selected(&page), "one three");
+    // Both spaces are visible, while the struck word is excluded from selection.
+    assert_eq!(selected(&page), "one  three");
     let log = page.evaluate("log.pop()");
-    assert_eq!(log.as_deref(), Ok("one two three"));
+    assert_eq!(log.as_deref(), Ok("one  three"));
+    assert_eq!(page.evaluate("String(getSelection().getRangeAt(0))").as_deref(), Ok("one two three"));
     assert_eq!(
         page.evaluate("getComputedStyle(document.querySelector('s')).userSelect").as_deref(),
         Ok("none")
@@ -165,9 +167,9 @@ fn pages_have_a_say() {
     // What cannot be selected does not change what is, nor do buttons.
     page.click(60.0, 15.0);
     page.click(30.0, 135.0);
-    assert_eq!(selected(&page), "one three");
+    assert_eq!(selected(&page), "one  three");
     drag(&mut page, (1.0, 75.0), (40.0, 75.0));
-    assert_eq!(selected(&page), "one three");
+    assert_eq!(selected(&page), "one  three");
     drag(&mut page, (1.0, 45.0), (40.0, 45.0));
     assert_eq!(page.selected_text(), None);
     // Links are still followed.
@@ -180,6 +182,191 @@ fn pages_have_a_say() {
     page.click(20.0, 105.0);
     page.click(20.0, 105.0);
     assert_eq!(selected(&page), "link");
+}
+
+#[test]
+fn selected_lines_follow_layout_while_ranges_keep_their_source_text() {
+    let mut page =
+        load("<div id=q><br>One<span id=wrap style='display:contents'><br><br></span>Two<br></div>");
+    let all = "const s=getSelection(); s.selectAllChildren(q); String(s)";
+    assert_eq!(page.evaluate(all).as_deref(), Ok("\nOne\n\nTwo\n"));
+    assert_eq!(page.evaluate("String(s.getRangeAt(0))").as_deref(), Ok("OneTwo"));
+    assert_eq!(page.copy(false).unwrap().text, "\nOne\n\nTwo\n");
+    let partial = "s.collapse(q.childNodes[3],2);s.extend(q.childNodes[1],1);String(s)";
+    assert_eq!(page.evaluate(partial).as_deref(), Ok("ne\n\nTw"));
+    assert_eq!(page.evaluate("wrap.style.display='none';String(s)").as_deref(), Ok("neTw"));
+    assert_eq!(page.evaluate("wrap.style.display='';String(s)").as_deref(), Ok("ne\n\nTw"));
+    assert_eq!(page.evaluate("wrap.firstChild.hidden=true;String(s)").as_deref(), Ok("ne\nTw"));
+    assert_eq!(page.evaluate("wrap.inert=true;String(s)").as_deref(), Ok("neTw"));
+    assert_eq!(page.evaluate("s.setBaseAndExtent(q,0,q,1);String(s)").as_deref(), Ok("\n"));
+    assert_eq!(page.evaluate("s.collapse(q.firstChild,0);String(s)").as_deref(), Ok(""));
+}
+
+#[test]
+fn line_breaks_can_separate_selected_lines_without_showing_their_contents() {
+    let mut page = load("<div id=q>a <span id=h style='visibility:hidden'>hide<br>hide</span>b</div>");
+    let all = "const s=getSelection();s.selectAllChildren(q);String(s)";
+    assert_eq!(page.evaluate(all).as_deref(), Ok("a\nb"));
+    assert_eq!(page.copy(false).unwrap().text, "a\nb");
+    assert_eq!(page.evaluate("String(s.getRangeAt(0))").as_deref(), Ok("a hidehideb"));
+    assert_eq!(page.evaluate("h.hidden=true;String(s)").as_deref(), Ok("a b"));
+    assert_eq!(page.evaluate("h.hidden=false;h.inert=true;String(s)").as_deref(), Ok("a b"));
+    let change = "h.inert=false;h.style.userSelect='none';String(s)";
+    assert_eq!(page.evaluate(change).as_deref(), Ok("a b"));
+}
+
+#[test]
+fn plain_text_copies_preserve_preformatted_spaces_and_source_case() {
+    let mut page = load("<div id=q><pre> hi </pre>there <br>next</div>");
+    let all = "const s=getSelection();s.selectAllChildren(q);String(s)";
+    assert_eq!(page.evaluate(all).as_deref(), Ok(" hi \nthere\nnext"));
+    assert_eq!(page.copy(false).unwrap().text, " hi \nthere\nnext");
+    for mode in ["pre", "pre-wrap", "break-spaces"] {
+        let set =
+            format!("q.style.whiteSpace='{mode}';q.textContent='a\\t  ';s.selectAllChildren(q);String(s)");
+        assert_eq!(page.evaluate(&set).as_deref(), Ok("a\t  "), "{mode}");
+        assert_eq!(page.copy(false).unwrap().text, "a\t  ");
+        let part = "s.setBaseAndExtent(q.firstChild,3,q.firstChild,0);String(s)";
+        assert_eq!(page.evaluate(part).as_deref(), Ok("a\t "));
+    }
+    let mixed = "q.style.whiteSpace='normal';q.innerHTML='<span style=\"white-space:pre\">a  </span> b  ';\
+                 s.selectAllChildren(q);String(s)";
+    assert_eq!(page.evaluate(mixed).as_deref(), Ok("a   b"));
+    page.evaluate("q.style.textTransform='uppercase';q.textContent='straße   so';s.selectAllChildren(q)")
+        .unwrap();
+    assert_eq!(page.copy(false).unwrap().text, "straße so");
+    assert_eq!(page.evaluate("String(s.getRangeAt(0))").as_deref(), Ok("straße   so"));
+}
+
+#[test]
+fn only_visible_selectable_text_is_copied_even_when_the_result_is_empty() {
+    let mut page = load("<div id=q contenteditable>one <span id=secret hidden>two</span> three</div>");
+    page.evaluate("q.focus();const s=getSelection();s.selectAllChildren(q)").unwrap();
+    assert_eq!(page.copy(false).unwrap().text, "one three");
+    page.evaluate("secret.hidden=false;secret.style.visibility='hidden'").unwrap();
+    assert_eq!(page.copy(false).unwrap().text, "one  three");
+    page.evaluate("secret.style.visibility='';secret.inert=true").unwrap();
+    assert_eq!(page.evaluate("String(s)").as_deref(), Ok("one  three"));
+    page.evaluate("secret.inert=false;secret.style.userSelect='none';s.selectAllChildren(secret)").unwrap();
+    assert_eq!(page.copy(false).unwrap().text, "two");
+    page.evaluate("secret.contentEditable='false'").unwrap();
+    assert_eq!(page.copy(false).unwrap().text, "");
+    assert_eq!(page.evaluate("String(s.getRangeAt(0))").as_deref(), Ok("two"));
+    page.evaluate("secret.hidden=true;secret.contentEditable='inherit';secret.style.userSelect=''").unwrap();
+    page.evaluate("q.oncut=e=>e.preventDefault()").unwrap();
+    assert!(page.copy(true).is_none());
+    assert_eq!(page.evaluate("secret.textContent").as_deref(), Ok("two"));
+    page.evaluate("q.oncut=null;q.onbeforeinput=e=>e.preventDefault()").unwrap();
+    assert_eq!(page.copy(true).unwrap().text, "");
+    assert_eq!(page.evaluate("secret.textContent").as_deref(), Ok("two"));
+}
+
+#[test]
+fn user_select_auto_follows_restrictions_without_inheriting_the_computed_value() {
+    let mut page = load("<div id=outer><div id=a><span id=b>sample</span></div></div>");
+    page.evaluate(
+        "const s=getSelection();s.selectAllChildren(a);const css=n=>getComputedStyle(n).userSelect",
+    )
+    .unwrap();
+    for value in ["none", "all", "text", "auto", "contain"] {
+        let set = format!("outer.style.userSelect='{value}';[css(outer),css(a),css(b)].join()");
+        assert_eq!(page.evaluate(&set).unwrap(), format!("{value},auto,auto"));
+        assert_eq!(selected(&page), if value == "none" { "" } else { "sample" });
+    }
+    let explicit = "outer.style.userSelect='none';a.style.userSelect='inherit';css(a)";
+    assert_eq!(page.evaluate(explicit).as_deref(), Ok("none"));
+    assert_eq!(page.evaluate("a.style.userSelect='unset';css(a)+'|'+s").as_deref(), Ok("auto|"));
+    assert_eq!(page.evaluate("b.style.userSelect='text';String(s)").as_deref(), Ok("sample"));
+    let alias = "a.style.setProperty('-webkit-user-select','contain');css(a)";
+    assert_eq!(page.evaluate(alias).as_deref(), Ok("contain"));
+}
+
+#[test]
+fn editor_text_can_be_selected_under_a_page_selection_lock() {
+    for mode in ["true", "plaintext-only"] {
+        let mut page = load(&format!(
+            "<div style='user-select:none'><div id=q contenteditable={mode}>the \
+             <span id=word style='user-select:none'>quick</span> fox</div><div id=plain>readonly</div></div>"
+        ));
+        drag(&mut page, (13.0, 15.0), (97.0, 15.0));
+        assert_eq!(selected(&page), "he quic");
+        assert_ne!(pixel(&mut page, 60, 2), WHITE);
+        assert_eq!(page.copy(false).unwrap().text, "he quic");
+        let all = "const s=getSelection();s.selectAllChildren(q);String(s)";
+        assert_eq!(page.evaluate(all).as_deref(), Ok("the quick fox"));
+        assert_eq!(page.evaluate("word.contentEditable='false';String(s)").as_deref(), Ok("the  fox"));
+        assert_eq!(page.copy(false).unwrap().text, "the  fox");
+        assert_eq!(pixel(&mut page, 60, 2), WHITE);
+        let edit = "word.setAttribute('contenteditable','invalid');q.style.userSelect='none';String(s)";
+        assert_eq!(page.evaluate(edit).as_deref(), Ok("the quick fox"));
+        assert_eq!(page.evaluate("q.contentEditable='false';String(s)").as_deref(), Ok(""));
+        assert_eq!(page.evaluate("s.getRangeAt(0).toString()").as_deref(), Ok("the quick fox"));
+        assert_eq!(page.evaluate("s.selectAllChildren(plain);String(s)").as_deref(), Ok(""));
+    }
+}
+
+#[test]
+fn slot_styles_and_dom_editability_are_independent() {
+    let mut page = load("<div id=h contenteditable><span id=child>editable</span></div>");
+    let setup = "const root=h.attachShadow({mode:'open'});root.innerHTML=\
+                 '<div style=\"user-select:none\"><slot></slot><span>fixed</span></div>';\
+                 const s=getSelection();s.selectAllChildren(child);String(s)";
+    assert_eq!(page.evaluate(setup).as_deref(), Ok("editable"));
+    assert_eq!(page.evaluate("s.selectAllChildren(root.querySelector('span'));String(s)").as_deref(), Ok(""));
+    let toggle = "s.selectAllChildren(child);h.contentEditable='false';String(s)";
+    assert_eq!(page.evaluate(toggle).as_deref(), Ok(""));
+    assert_eq!(page.evaluate("h.contentEditable='true';String(s)").as_deref(), Ok("editable"));
+    let invert = "h.contentEditable='false';root.firstChild.contentEditable='true';\
+                  child.style.userSelect='none';s.selectAllChildren(child);String(s)";
+    assert_eq!(page.evaluate(invert).as_deref(), Ok(""));
+}
+
+#[test]
+fn a_live_selection_tracks_visibility_and_document_editing_before_paint() {
+    let mut page = load(
+        "<style>#q:read-write {color: red}#q, #fixed {user-select:none}</style>\
+         <div id=q>abc<span contenteditable=false id=fixed>def</span></div>",
+    );
+    let init = "const s=getSelection();s.selectAllChildren(q);String(s)";
+    assert_eq!(page.evaluate(init).as_deref(), Ok(""));
+    let edit = "document.designMode='on';[String(s),getComputedStyle(q).color].join('|')";
+    assert_eq!(page.evaluate(edit).as_deref(), Ok("abc|rgb(255, 0, 0)"));
+    assert_eq!(page.evaluate("q.style.visibility='hidden';String(s)").as_deref(), Ok(""));
+    page.evaluate("q.style.visibility='visible'").unwrap();
+    assert_eq!(page.copy(false).unwrap().text, "abc");
+    assert_eq!(page.evaluate("document.designMode='off';String(s)").as_deref(), Ok(""));
+    assert_eq!(page.evaluate("String(s.getRangeAt(0))").as_deref(), Ok("abcdef"));
+}
+
+#[test]
+fn a_document_selection_uses_rendered_light_children_in_range_order() {
+    for mode in ["open", "closed"] {
+        let mut page = load(
+            "<div id=q><div id=h><span slot=b>Two</span><br slot=mid><br><span slot=a>One</span></div></div>",
+        );
+        let setup = format!(
+            "const root=h.attachShadow({{mode:'{mode}'}});root.innerHTML=\
+             'inner<slot name=a></slot><slot name=mid></slot><slot name=b></slot>';\
+             const s=getSelection();s.selectAllChildren(q);String(s)"
+        );
+        assert_eq!(page.evaluate(&setup).as_deref(), Ok("Two\nOne"));
+        assert_eq!(page.copy(false).unwrap().text, "Two\nOne");
+        assert_eq!(page.evaluate("String(s.getRangeAt(0))").as_deref(), Ok("TwoOne"));
+        assert_eq!(page.evaluate("h.querySelector('br').slot='';String(s)").as_deref(), Ok("TwoOne"));
+        let inside = "s.setBaseAndExtent(root.firstChild,0,root.firstChild,5);String(s)";
+        assert_eq!(page.evaluate(inside).as_deref(), Ok("inner"));
+    }
+}
+
+#[test]
+fn explicit_breaks_and_block_boundaries_do_not_duplicate_each_other() {
+    let mut page = load(
+        "<div id=q><div>a<br></div><div>b</div><div><br></div><div>c</div>\
+         <table><tr><td>d<td>e<tr><td>f<td>g</table></div>",
+    );
+    let all = "getSelection().selectAllChildren(q);String(getSelection())";
+    assert_eq!(page.evaluate(all).as_deref(), Ok("a\nb\n\nc\nd\te\nf\tg"));
+    assert_eq!(page.copy(false).unwrap().text, "a\nb\n\nc\nd\te\nf\tg");
 }
 
 #[test]

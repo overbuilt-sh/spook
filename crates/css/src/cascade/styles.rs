@@ -1053,6 +1053,7 @@ impl Styles {
                     events.tasks.push((id, Task::Style));
                     result.elements.push(id);
                 }
+                Change::DesignMode(document) => events.whole.push(document),
                 Change::Slots { host } => events.hosts.push(host),
                 Change::Gone(_) => {}
             }
@@ -1393,7 +1394,15 @@ impl Styles {
                 }
                 "href" | "xlink:href" => features.push(Feature::Link),
                 "cellpadding" | "rules" | "border" if new.name == "table" => events.whole.push(id),
-                "contenteditable" => self.controls_changed(document, id, events),
+                "contenteditable" => {
+                    self.controls_changed(document, id, events);
+                    // A light child follows DOM editability, but the style
+                    // update from its parent can stop at a shadow boundary.
+                    if document.has_shadow_trees() {
+                        let assigned = document.descendants(id).filter(|n| document.slot_of(*n).is_some());
+                        events.tasks.extend(assigned.map(|node| (node, Task::Style)));
+                    }
+                }
                 "type" => {
                     self.turn(document, id, events);
                     events.defaults_changed |= new.is_html("input") || new.is_html("button");

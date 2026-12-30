@@ -119,6 +119,7 @@ fn put(document: &mut Document, node: NodeId, what: &What) {
             if let Some(element) = document.element_mut(node) {
                 let extra = element.extra_mut();
                 extra.value = Some(value.clone());
+                extra.value_from_type = false;
                 extra.selection = *selection;
                 extra.selection_direction = *direction;
                 extra.date = unfinished.clone();
@@ -173,6 +174,9 @@ fn changed(document: &Document, node: NodeId) -> Option<What> {
     let is_field = element.is_text_control()
         || element.is_html("input") && matches!(element.input_type(), "range" | "color");
     let extra = extra.filter(|_| is_field)?;
+    if extra.value_from_type {
+        return None;
+    }
     let value = extra.value.as_ref()?;
     let unfinished = extra.date.as_ref().filter(|date| value.is_empty() && date.has_input());
     let is_same = match element.name.as_str() {

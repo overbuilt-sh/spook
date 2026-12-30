@@ -165,6 +165,9 @@ pub struct Extra {
     /// The value of a form control, once it differs from the attribute.
     /// On an output the text is always current, so this saves the default.
     pub value: Option<String>,
+    /// A type change can sanitize the value without making it dirty. Such
+    /// a value still follows the next change to the value attribute.
+    pub value_from_type: bool,
     /// Whether a checkbox or radio button is checked, or an option selected,
     /// once that was changed.
     pub checked: Option<bool>,
@@ -359,6 +362,11 @@ impl Element {
     /// The kind of an `<input>`, in lower case, or "text" if there is no such kind:
     /// <https://html.spec.whatwg.org/multipage/input.html#attr-input-type>
     pub fn input_type(&self) -> &'static str {
+        Self::input_type_from(self.attr("type"))
+    }
+
+    /// Resolve both the old and new attribute through the same state table.
+    pub fn input_type_from(attribute: Option<&str>) -> &'static str {
         const KINDS: [&str; 22] = [
             "text",
             "hidden",
@@ -383,7 +391,7 @@ impl Element {
             "reset",
             "button",
         ];
-        let kind = self.attr("type").unwrap_or("");
+        let kind = attribute.unwrap_or("");
         KINDS.into_iter().find(|known| known.eq_ignore_ascii_case(kind)).unwrap_or("text")
     }
 

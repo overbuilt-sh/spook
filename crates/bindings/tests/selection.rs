@@ -22,6 +22,27 @@ fn selectionchange_is_queued_per_target_and_can_be_queued_again_by_a_listener() 
 }
 
 #[test]
+fn selectionchange_queued_by_a_listener_follows_an_already_waiting_timer() {
+    let mut page = Page::new("<!doctype html><p id=q>abcd</p>", &[]);
+    let log = page.run(
+        "const s=getSelection();let count=0;
+         document.onselectionchange=()=>{
+           console.log('change',++count);
+           if (count===1) {
+             s.collapse(q.firstChild,2);s.collapse(q.firstChild,0);
+             Promise.resolve().then(()=>console.log('microtask',count));
+           }
+         };
+         s.collapse(q.firstChild,1);
+         (async()=>{
+           await new Promise(setTimeout); console.log('first',count);
+           await new Promise(setTimeout); console.log('second',count);
+         })();",
+    );
+    assert_eq!(log, "change 1\nmicrotask 1\nfirst 1\nchange 2\nsecond 2");
+}
+
+#[test]
 fn selectionchange_reaches_detached_controls_and_html_handlers() {
     let mut page =
         Page::new("<!doctype html><div id=box onselectionchange='console.log(event.target.id)'></div>", &[]);
@@ -58,7 +79,127 @@ fn selectionchange_distinguishes_identical_values_endpoints_and_directions() {
     assert_eq!(page.run("q.value='';q.setRangeText('foo')"), "");
     assert_eq!(page.run("q.select();q.select()"), "moved 0 3 none\nselect");
     page.run("q.selectionDirection='backward';f.reset()");
-    assert_eq!(page.eval("[q.selectionStart,q.selectionEnd,q.selectionDirection]"), "0,0,none");
+    assert_eq!(page.eval("[q.selectionStart,q.selectionEnd,q.selectionDirection]"), "4,4,none");
+}
+
+#[test]
+fn reset_only_moves_the_selection_if_it_replaces_the_value() {
+    let mut page = Page::new(
+        "<!doctype html><form id=f><input id=q value=abc><textarea id=m>abc</textarea>\
+         <input type=reset id=r></form>",
+        &[],
+    );
+    page.run(
+        "const show=el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection].join('/');
+         const report=()=>console.log(show(q),show(m));
+         document.onselectionchange=e=>console.log(e.target.id);
+         for(const el of [q,m]) {el.value='abcdef';el.setSelectionRange(1,2,'backward')}",
+    );
+    assert_eq!(page.run("r.click(); report()"), "abc/3/3/none abc/3/3/none\nq\nm");
+    page.run("for(const el of [q,m]) el.setSelectionRange(1,2,'backward')");
+    assert_eq!(page.run("f.reset(); report()"), "abc/1/2/backward abc/1/2/backward");
+    assert_eq!(
+        page.run("m.firstChild.remove();m.append('longer');report()"),
+        "abc/1/2/backward longer/0/0/none\nm"
+    );
+    page.run("m.value='mine';m.setSelectionRange(1,3,'backward')");
+    assert_eq!(page.run("m.defaultValue='new'; report()"), "abc/1/2/backward mine/1/3/backward");
+}
+
+#[test]
+fn text_editors_keep_their_value_and_only_compatible_selections_on_type_changes() {
+    let mut page = Page::new("<!doctype html><form id=f><input name=query id=q value=default></form>", &[]);
+    let log = page.run(
+        "const report=()=>console.log(q.value,q.selectionStart,q.selectionEnd,q.selectionDirection);
+         q.value='message'; q.setSelectionRange(1,5,'backward');
+         for (const kind of ['password','tel','search','text','unknown']) {q.type=kind;report()}
+         q.value='https://example.com/  '; q.type='URL'; q.removeAttribute('type');report();
+         q.value='0012'; q.type='number'; q.type='text';report();
+         q.value='wrong'; q.type='color'; q.type='text';report();
+         console.log(q.defaultValue,new FormData(f).get('query'));
+         f.reset(); report();
+         q.setSelectionRange(1,2,'backward');q.type='file';q.type='text';report();",
+    );
+    let kept = "message 1 5 backward\n".repeat(5);
+    assert_eq!(
+        log,
+        format!(
+            "{kept}https://example.com/ 20 20 none\n0012 0 0 none\n#000000 0 0 none\n\
+             default #000000\ndefault 7 7 none\ndefault 0 0 none"
+        )
+    );
+}
+
+#[test]
+fn a_sanitized_color_is_not_a_user_edit() {
+    let mut page = Page::new("<!doctype html><form id=f><input id=q name=shade type=color></form>", &[]);
+    let log = page.run(
+        "q.focus(); q.type='text';
+         console.log(q.value,q.hasAttribute('value'),document.activeElement===q,new FormData(f).get('shade'));
+         q.defaultValue='fresh';console.log(q.value);
+         q.type='color';q.value='#ffffff';q.type='text';q.defaultValue='later';console.log(q.value);
+         f.reset();console.log(q.value)",
+    );
+    assert_eq!(log, "#000000 false true #000000\nfresh\n#ffffff\nlater");
+}
+
+#[test]
+fn type_changes_separate_reflected_values_from_sanitized_defaults_and_user_edits() {
+    let mut page = Page::new("<!doctype html><form id=f><input id=q value=abc name=msg></form>", &[]);
+    let log = page.run(
+        "q.type='color'; q.type='text';console.log(q.value,q.defaultValue);
+         q.defaultValue='fresh';console.log(q.value);
+         q.type='number';q.type='text'; console.log(q.value==='',q.defaultValue);
+         q.value='45'; q.type='range'; q.type='text'; q.defaultValue='other'; console.log(q.value);
+         for (const type of ['hidden','checkbox','radio','submit','image','reset','button']) {
+           q.type='text'; q.value='edited'; q.type=type;
+           if (q.value!=='edited'||q.defaultValue!=='edited') console.log('lost',type);
+           q.type='text';q.defaultValue='default';
+           if (q.value!=='default') console.log('stale',type);
+         }
+         q.removeAttribute('value');q.value='';q.type='checkbox';q.checked=true;
+         console.log(q.value,new FormData(f).get('msg'));
+         q.type='text';q.value='  a@example.com  ';q.type='email';q.type='hidden';
+         console.log(q.value,q.defaultValue,new FormData(f).get('msg'));
+         for (const type of ['date','month','week','time','datetime-local']) {
+           q.type='text';q.value='invalid';q.type=type;q.type='text';
+           if (q.value!=='') console.log('resurrected',type);
+         }",
+    );
+    assert_eq!(log, "#000000 abc\nfresh\ntrue fresh\n45\non on\na@example.com a@example.com a@example.com");
+}
+
+#[test]
+fn range_text_converts_arguments_before_editing_and_normalizes_the_result() {
+    let mut page = Page::new("<!doctype html><input id=q><textarea id=m></textarea>", &[]);
+    let log = page.run(
+        "for (const el of [q,m]) {
+           el.value='abcdef';
+           for (const args of [['z',0],['z',0,1,'bad'],['z',1,0,'bad'],['z',1,0]]) {
+             try { el.setRangeText(...args) } catch(e) { console.log(e.name,el.value) }
+           }
+           el.setRangeText('A\\r\\nB',1,2,'select');
+           console.log(JSON.stringify(el.value),el.selectionStart,el.selectionEnd);
+           el.setRangeText('x',0,1,undefined);
+         }",
+    );
+    let errors = "TypeError abcdef\nTypeError abcdef\nTypeError abcdef\nIndexSizeError abcdef";
+    assert_eq!(log, format!("{errors}\n\"aABcdef\" 1 5\n{errors}\n\"aA\\nBcdef\" 1 5"));
+}
+
+#[test]
+fn select_events_stay_separate_from_each_fields_coalesced_change() {
+    let mut page = Page::new("<!doctype html><input id=q value=abcd><textarea id=m>abcd</textarea>", &[]);
+    let log = page.run(
+        "document.onselectionchange=e=>console.log(e.target.id,'changed');
+         document.onselect=e=>console.log(e.target.id,'select');
+         q.focus();q.setSelectionRange(0,1);m.setSelectionRange(1,2);q.setSelectionRange(0,2,'forward');
+         console.log('sync')",
+    );
+    assert_eq!(log, "sync\nq changed\nm changed\nq select\nm select\nq select");
+    assert_eq!(page.run("q.setRangeText('xy',0,2,'select')"), "q changed");
+    assert_eq!(page.run("q.setRangeText('xy',0,2,'select')"), "");
+    assert_eq!(page.run("q.setSelectionRange(0,0)"), "q changed\nq select");
 }
 
 #[test]
@@ -111,6 +252,46 @@ fn selectionchange_in_another_window_uses_the_owning_document() {
          d.getSelection().collapse(d.body,0); el.value='ab'; getSelection().selectAllChildren(p)",
     );
     assert_eq!(log, "false false true\ntrue true true\nparent true");
+}
+
+#[test]
+fn cloned_editors_start_without_the_sources_selection() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    let log = page.run(
+        "for (const type of ['text','search','tel','url','password','textarea']) {
+           const field=document.createElement(type==='textarea'?'textarea':'input');
+           if (type!=='textarea') field.type=type;
+           field.value='abc'; field.setSelectionRange(1,3,'backward');
+           for (const copy of [field.cloneNode(true),document.importNode(field,true)]) {
+             if (copy.value!=='abc' || copy.selectionStart!==0 || copy.selectionEnd!==0 ||
+                 copy.selectionDirection!=='none') console.log('copied selection',type);
+             copy.onselect=()=>console.log(type,copy.selectionEnd);
+             copy.setSelectionRange(1,3,'backward');
+             copy.setSelectionRange(1,3,'backward');
+           }
+           if (field.selectionStart!==1 || field.selectionDirection!=='backward') console.log('changed');
+         }",
+    );
+    assert_eq!(
+        log,
+        "text 3\ntext 3\nsearch 3\nsearch 3\ntel 3\ntel 3\nurl 3\nurl 3\n\
+         password 3\npassword 3\ntextarea 3\ntextarea 3"
+    );
+}
+
+#[test]
+fn normalizing_empty_text_preserves_the_boundary_after_a_run() {
+    let mut page = Page::new("<!doctype html><p id=p></p>", &[]);
+    let log = page.run(
+        "p.append('a','','','bc','','');
+         const first=p.firstChild, inner=new Range(), tail=new Range();
+         inner.setStartBefore(p.childNodes[1]); inner.setEnd(p.childNodes[2],0);
+         tail.setStartBefore(p.childNodes[4]); tail.setEnd(p.lastChild,0);
+         getSelection().addRange(tail); p.normalize();
+         console.log(first.data,p.childNodes.length,inner.collapsed,inner.startContainer===first,inner.startOffset);
+         console.log(tail.collapsed,tail.startContainer===p,tail.startOffset,getSelection().focusNode===p);",
+    );
+    assert_eq!(log, "abc 1 true true 1\ntrue true 1 true");
 }
 
 #[test]

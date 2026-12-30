@@ -462,14 +462,32 @@ impl Document {
         })
     }
 
+    /// Content editing follows DOM parents, even where a slot supplies the
+    /// style parent. An invalid value inherits like an absent attribute.
+    pub fn is_content_editable(&self, id: NodeId) -> bool {
+        for node in std::iter::once(id).chain(self.ancestors(id)) {
+            if self.is_editing_host(node) {
+                return true;
+            }
+            let value = self.element(node).and_then(|e| e.attr("contenteditable"));
+            if value.is_some_and(|value| value.eq_ignore_ascii_case("false")) {
+                return false;
+            }
+        }
+        false
+    }
+
     /// Whether a node is a document that the user can edit.
     pub fn is_design(&self, id: NodeId) -> bool {
         matches!(self.data(id), Some(NodeData::Document(DocumentKind { design: true, .. })))
     }
 
     pub fn set_design(&mut self, id: NodeId, design: bool) {
-        if let Some(NodeData::Document(kind)) = self.data_mut(id) {
+        if self.is_design(id) != design
+            && let Some(NodeData::Document(kind)) = self.data_mut(id)
+        {
             kind.design = design;
+            self.note_design_mode(id);
         }
     }
 

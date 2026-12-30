@@ -140,6 +140,27 @@ fn tasks_and_microtasks_take_turns() {
 }
 
 #[test]
+fn due_timers_keep_their_place_between_messages_and_can_still_be_cancelled() {
+    let mut page = Page::new("<!doctype html><p>", &[]);
+    let log = page.run(
+        "let n=0;
+         onmessage=e=>console.log(e.data);
+         postMessage('before');
+         const interval=setInterval(()=>{
+           console.log('tick',++n);
+           if(n===2)clearInterval(interval);
+         },0);
+         setTimeout(()=>{
+           clearTimeout(cancelled);
+           Promise.resolve().then(()=>console.log('microtask'));
+         },0);
+         const cancelled=setTimeout(()=>console.log('cancelled'),0);
+         postMessage('after');",
+    );
+    assert_eq!(log, "before\ntick 1\nmicrotask\nafter\ntick 2");
+}
+
+#[test]
 fn what_came_first_is_heard_first() {
     let mut page = Page::new("<p>", &[("a.txt", "a")]);
     // The answer is there at once, but nobody looks before the script ends.

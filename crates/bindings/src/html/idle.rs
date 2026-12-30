@@ -67,8 +67,7 @@ fn next_frame(world: &World) -> Option<f64> {
 
 /// How much of a period is left, which gets less if more has to be done.
 fn remaining(world: &World, end: f64) -> f64 {
-    // These are rounded up.
-    let timer = world.timers.borrow().next().map(|(due, _)| due as f64 - 1.0);
+    let timer = world.timers.borrow().next().map(|(due, _)| due);
     let end = timer.into_iter().chain(next_frame(world)).fold(end, f64::min);
     let remaining = (end - world.precise_now()).max(0.0);
     world.scheduler.next(world).map_or(remaining, |wait| remaining.min(wait.as_secs_f64() * 1000.0))

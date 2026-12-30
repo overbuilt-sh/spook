@@ -99,9 +99,7 @@ pub struct Page {
     gesture: Option<Gesture<Target>>,
     /// Where the mouse was last pressed, for keys that scroll.
     pressed_at: Option<(Rc<View>, Option<NodeId>)>,
-    /// Whether the mouse is selecting text in a control.
-    is_selecting: bool,
-    /// The same for the text of the page.
+    /// Where the mouse is selecting text in the page.
     selecting: Option<Selecting>,
 
     history: Vec<Entry>,
@@ -324,7 +322,6 @@ impl Page {
             held: None,
             gesture: None,
             pressed_at: None,
-            is_selecting: false,
             selecting: None,
             history: Vec::new(),
             kept: shelf.place(),
@@ -1363,10 +1360,11 @@ impl Page {
         if self.shown.scripts.is_some() {
             let mouse = mouse(x, y, 0, modifiers);
             let Scripts { vm, world } = self.shown.scripts();
-            measure(Stage::Script, || input::mouse_moved(vm, world, mouse));
-            let focused =
-                self.shown.view.document.borrow().interaction().focused.filter(|_| self.is_selecting);
-            if let Some(offset) = focused.and_then(|node| self.shown.view.text_offset(node, x, y)) {
+            let moved = measure(Stage::Script, || input::mouse_moved(vm, world, mouse));
+            if moved
+                && let Some(node) = world.input.dragged_field()
+                && let Some(offset) = self.shown.view.view_of(node).drag_offset(node, [x, y])
+            {
                 let Scripts { vm, world } = self.shown.scripts();
                 measure(Stage::Script, || input::text_dragged(vm, world, offset));
             }
@@ -1439,7 +1437,6 @@ impl Page {
         let pressed = inside.hit(left, top);
         self.pressed_at = Some((inside, pressed));
         let offset = self.text_at(x, y);
-        self.is_selecting = button == 0 && offset.is_some();
         if button == 0 {
             self.consider(true);
         }
@@ -1454,7 +1451,7 @@ impl Page {
         if button == 0 && (self.dragged.take().is_some() || self.held.take().is_some()) {
             return false;
         }
-        (self.is_selecting, self.selecting) = (false, None);
+        self.selecting = None;
         let Scripts { vm, world } = self.shown.scripts();
         let shows_menu =
             measure(Stage::Script, || input::mouse_released(vm, world, mouse(x, y, button, modifiers)));

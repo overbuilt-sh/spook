@@ -201,6 +201,7 @@ fn apply(cx: &mut Cx, node: NodeId, date: DateEdit, next: DateEdit, kind: &str, 
         let Some(element) = document.element_mut(node) else { return };
         let extra = element.extra_mut();
         extra.value = Some(next.value());
+        extra.value_from_type = false;
         **extra.date.get_or_insert_default() = next;
         extra.user_edited = true;
     }

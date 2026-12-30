@@ -533,6 +533,7 @@ pub enum UserSelect {
     Text,
     None,
     All,
+    Contain,
 }
 
 impl UserSelect {
@@ -541,8 +542,7 @@ impl UserSelect {
         ("text", Self::Text),
         ("none", Self::None),
         ("all", Self::All),
-        // This is only about where a selection ends, which is a gap.
-        ("contain", Self::Text),
+        ("contain", Self::Contain),
     ];
 
     pub fn name(self) -> &'static str {

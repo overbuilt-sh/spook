@@ -23,6 +23,7 @@ pub(super) struct Step {
     pub before: (u32, u32),
     pub after: (u32, u32),
     pub direction: SelectionDirection,
+    pub after_direction: SelectionDirection,
     pub kind: &'static str,
 }
 
@@ -52,6 +53,7 @@ impl History {
     pub(super) fn finish(&mut self, node: NodeId, extra: &Extra) {
         if let Some(mut step) = self.composing.take_if(|step| step.node == node) {
             step.after = extra.selection;
+            step.after_direction = extra.selection_direction;
             self.commit(step, extra);
         }
     }
@@ -88,6 +90,7 @@ impl History {
             && last.after == step.before
         {
             last.after = step.after;
+            last.after_direction = step.after_direction;
             return;
         }
         push(&mut self.done, step);
@@ -109,7 +112,7 @@ impl History {
         std::mem::swap(value, &mut step.text);
         extra.user_edited = true;
         extra.selection = if forward { step.after } else { step.before };
-        extra.selection_direction = if forward { SelectionDirection::None } else { step.direction };
+        extra.selection_direction = if forward { step.after_direction } else { step.direction };
         push(to, step);
         Some(())
     }
@@ -170,6 +173,7 @@ mod tests {
             before: (0, 0),
             after: (1, 1),
             direction: SelectionDirection::None,
+            after_direction: SelectionDirection::None,
             kind: "insertText",
         };
         for n in 1..=STEPS + 1 {

@@ -1083,7 +1083,7 @@ impl World {
             let ran_idle = crate::html::idle::run(self, vm, is_idle && self.tasks.borrow().is_empty());
             crate::html::policy::collect(self);
             if is_idle && !ran_idle && self.tasks.borrow().is_empty() && self.post.is_empty() {
-                let next = self.timers.borrow().next().map(|(due, _)| due as f64);
+                let next = self.timers.borrow().next().map(|(due, _)| due);
                 let timer =
                     next.map(|due| Duration::from_secs_f64((due - self.precise_now()).max(0.0) / 1000.0));
                 let timeout = vm.next_timeout().map(|end| end.saturating_duration_since(Instant::now()));
