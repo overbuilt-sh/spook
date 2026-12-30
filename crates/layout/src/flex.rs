@@ -122,6 +122,9 @@ struct Container<'a> {
     height: Option<f32>,
     row: bool,
     wraps: bool,
+    /// Whether this only looks for the natural width of a column, so that
+    /// `width` is no more than what its widest item asks for.
+    is_natural: bool,
 }
 
 /// Space before the first of `count` things, and extra space between them.
@@ -242,43 +245,15 @@ impl Layout<'_> {
     ) -> Contents {
         let flex = &style.flex;
         let row = !flex.column;
-        let container = Container { style, width, height, row, wraps: flex.wrap != FlexWrap::NoWrap };
+        let wraps = flex.wrap != FlexWrap::NoWrap;
+        let container = Container { style, width, height, row, wraps, is_natural: false };
         let row_gap = flex.row_gap.resolve(height.unwrap_or(0.0));
         let column_gap = flex.column_gap.resolve(width);
         let (main_gap, cross_gap) = if row { (column_gap, row_gap) } else { (row_gap, column_gap) };
         let inner_main = if row { Some(width) } else { height };
         let clamp_height = |height: f32| height.min(limits.1).max(limits.0);
-
-        // A column still wraps at its greatest height if it has no exact one.
-        let wrap_at = inner_main.unwrap_or(limits.1);
-        let mut lines = vec![Line::default()];
-        let mut used = 0.0;
-        for (index, node) in nodes.iter().enumerate() {
-            if node.style.position.leaves_flow() {
-                continue;
-            }
-            let item = self.flex_item(index, node, &container);
-            let outer = item.main.outer();
-            let line = lines.last_mut().expect("there is always a line");
-            if container.wraps && !line.items.is_empty() && used + main_gap + outer > wrap_at + 0.01 {
-                lines.push(Line { items: vec![item], ..Line::default() });
-                used = outer;
-            } else {
-                used += outer + if line.items.is_empty() { 0.0 } else { main_gap };
-                line.items.push(item);
-            }
-        }
-
-        let gaps = |line: &Line| main_gap * line.items.len().saturating_sub(1) as f32;
-        let inner_main = inner_main.unwrap_or_else(|| {
-            let length = |line: &Line| line.items.iter().map(|i| i.main.outer()).sum::<f32>() + gaps(line);
-            clamp_height(lines.iter().map(length).fold(0.0, f32::max))
-        });
-        for line in &mut lines {
-            let available = inner_main - gaps(line);
-            resolve_lengths(&mut line.items, available);
-            line.measure(self, &container);
-        }
+        let (mut lines, inner_main) = self.flex_lines(nodes, &container, main_gap, (inner_main, limits));
+        lines.iter_mut().for_each(|line| line.measure(self, &container));
 
         // Lines share the container's cross size.
         let inner_cross = if row { height } else { Some(width) };
@@ -473,6 +448,75 @@ impl Layout<'_> {
         contents
     }
 
+    /// Collects items into lines and flexes them. `main` is the main size of
+    /// the container, if it is known, and else its limits. Returns the one that
+    /// it gets as well.
+    fn flex_lines<'a>(
+        &self,
+        nodes: &'a [Rc<BoxNode>],
+        container: &Container,
+        gap: f32,
+        (main, limits): (Option<f32>, (f32, f32)),
+    ) -> (Vec<Line<'a>>, f32) {
+        // A column still wraps at its greatest height if it has no exact one.
+        let wrap_at = main.unwrap_or(limits.1);
+        let mut lines = vec![Line::default()];
+        let mut used = 0.0;
+        for (index, node) in nodes.iter().enumerate() {
+            if node.style.position.leaves_flow() {
+                continue;
+            }
+            let item = self.flex_item(index, node, container);
+            let outer = item.main.outer();
+            let line = lines.last_mut().expect("there is always a line");
+            if container.wraps && !line.items.is_empty() && used + gap + outer > wrap_at + 0.01 {
+                lines.push(Line { items: vec![item], ..Line::default() });
+                used = outer;
+            } else {
+                used += outer + if line.items.is_empty() { 0.0 } else { gap };
+                line.items.push(item);
+            }
+        }
+
+        let gaps = |line: &Line| gap * line.items.len().saturating_sub(1) as f32;
+        let main = main.unwrap_or_else(|| {
+            let length = |line: &Line| line.items.iter().map(|i| i.main.outer()).sum::<f32>() + gaps(line);
+            lines.iter().map(length).fold(0.0, f32::max).min(limits.1).max(limits.0)
+        });
+        for line in &mut lines {
+            let available = main - gaps(line);
+            resolve_lengths(&mut line.items, available);
+        }
+        (lines, main)
+    }
+
+    /// The natural width of a column that wraps, which has all its lines beside
+    /// each other. `widest` is what the widest item asks for, and `height` the
+    /// height of the container, if that is known.
+    /// <https://drafts.csswg.org/css-flexbox/#intrinsic-cross-sizes>
+    pub fn wrapped_width(
+        &self,
+        nodes: &[Rc<BoxNode>],
+        style: &ComputedStyle,
+        height: Option<f32>,
+        widest: f32,
+    ) -> f32 {
+        let edges = inset(style, 0.0);
+        let limit = |size: &Size| content_size(size, None, edges.top + edges.bottom, style);
+        let least = limit(&style.min_height).unwrap_or(0.0);
+        let limits = (least, limit(&style.max_height).unwrap_or(f32::INFINITY).max(least));
+        let is_shifted = |node: &Rc<BoxNode>| style.flex.align_of(&node.style.flex).is_baseline();
+        if height.is_none() && limits.1 == f32::INFINITY && !nodes.iter().any(is_shifted) {
+            return widest;
+        }
+        let container = Container { style, width: widest, height, row: false, wraps: true, is_natural: true };
+        let gap = style.flex.row_gap.resolve(height.unwrap_or(0.0));
+        let (mut lines, _) = self.flex_lines(nodes, &container, gap, (height, limits));
+        lines.iter_mut().for_each(|line| line.measure(self, &container));
+        let gaps = style.flex.column_gap.resolve(0.0) * (lines.len() - 1) as f32;
+        lines.iter().map(|line| line.cross).sum::<f32>() + gaps
+    }
+
     /// Works out an item's base size and limits.
     fn flex_item<'a>(&self, index: usize, node: &'a BoxNode, container: &Container) -> Item<'a> {
         let style = &node.style;
@@ -535,6 +579,12 @@ impl Layout<'_> {
         if !row {
             // Heights depend on the width, so that comes first.
             let preferred = match across(&style.width) {
+                // Percentages have nothing to refer to yet.
+                _ if container.is_natural => {
+                    cross.margin = [left, right].map(|margin| margin.resolve(0.0).unwrap_or(0.0));
+                    let outer = self.within(height, false, || self.outer_intrinsic(node, Intrinsic::Max));
+                    outer - cross.margins()
+                }
                 Some(width) => width,
                 None if stretch && !container.wraps => available + horizontal,
                 None => intrinsic_width(&style.width),

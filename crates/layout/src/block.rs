@@ -1308,7 +1308,12 @@ impl Layout<'_> {
             (BoxContent::Grid(items), _) => alone(&|| self.grid_width(items, &node.style, intrinsic)),
             (BoxContent::Flex(items), _) => {
                 let flex = &node.style.flex;
-                if flex.column || (intrinsic == Intrinsic::Min && flex.wrap != FlexWrap::NoWrap) {
+                let wraps = flex.wrap != FlexWrap::NoWrap;
+                if flex.column && wraps && intrinsic == Intrinsic::Max {
+                    let widest = widest(items);
+                    self.relied.set(true);
+                    alone(&|| self.wrapped_width(items, &node.style, height, widest))
+                } else if flex.column || (intrinsic == Intrinsic::Min && wraps) {
                     widest(items)
                 } else {
                     let items = || items.iter().filter(|item| !item.style.position.leaves_flow());

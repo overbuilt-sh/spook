@@ -1701,6 +1701,25 @@ fn turned_flex_items_wrap_at_the_height_of_their_line() {
 }
 
 #[test]
+fn natural_widths_of_wrapping_columns_count_all_lines() {
+    let width = |css: &str| {
+        let css = format!(
+            "#f{{display:inline-flex;flex-flow:column wrap}} #f>*{{flex:none;width:30px;height:40px}} {css}"
+        );
+        boxes(&css, &format!("<div id=f>{THREE}</div>"), "f")[0][2]
+    };
+    assert_eq!(width(""), 30.0);
+    assert_eq!(width("#f{height:80px}"), 60.0);
+    assert_eq!(width("#f{height:80px;column-gap:7px}"), 67.0);
+    assert_eq!(width("#f{max-height:40px}"), 90.0);
+    assert_eq!(width("#f{height:40px;width:min-content}"), 30.0);
+    // Percentages count as nothing, and what has them as its content.
+    assert_eq!(width("#f{height:80px} #a{margin-left:50%}"), 60.0);
+    assert_eq!(width("#f{height:80px} #c{width:100%}"), 40.0);
+    assert_eq!(width("#f{align-items:baseline} #a{margin-left:20px} #b{margin-right:20px}"), 70.0);
+}
+
+#[test]
 fn flex_wraps_onto_lines() {
     let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);
