@@ -67,6 +67,8 @@ pub struct Window {
     /// The origins of the documents around it that it may know, from the inside out.
     pub ancestors: Vec<String>,
     pub is_closed: Cell<bool>,
+    /// Visible transitions whose listeners can still change autoplay eligibility.
+    pub pending_visibility: Cell<usize>,
     /// How often its scripts had to be stopped, as they took too long.
     pub stops: Cell<u32>,
     /// Whether it was told that its document goes away.
@@ -626,6 +628,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         address: parts.address,
         ancestors: parts.ancestors,
         is_closed: Cell::new(false),
+        pending_visibility: Cell::new(0),
         stops: Cell::new(0),
         is_leaving: Cell::new(false),
         serial: parts.serial,
@@ -672,7 +675,12 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
 /// The page went back or forward to an entry of the same document, which may be
 /// about something in it.
 pub fn traversed(vm: &mut Vm, world: &Rc<World>, past: Past) {
-    world.task(vm, |cx| session::traversed(cx, past));
+    world.task(vm, |cx| session::traversed(cx, past, false));
+}
+
+/// Refresh the cached window's entry list before its pageshow listeners run.
+pub fn reactivated(vm: &mut Vm, world: &Rc<World>, past: Past) {
+    world.task(vm, |cx| session::traversed(cx, past, true));
 }
 
 /// Whether the page lets itself be taken to one of its entries.
@@ -682,13 +690,15 @@ pub fn may_traverse(vm: &mut Vm, world: &Rc<World>, entry: &Entry) -> bool {
 
 /// The document is left, or comes back as it was.
 pub fn shown(vm: &mut Vm, world: &Rc<World>, is_shown: bool) {
-    world.task(vm, |cx| {
-        let window = cx.window();
-        let kind = if is_shown { "pageshow" } else { "pagehide" };
-        let values = [("persisted", Value::TRUE)];
-        let event = crate::dom::events::create(cx, "PageTransitionEvent", kind, [false; 3], &values);
-        crate::dom::events::dispatch_as(cx, window.this.into(), event, true);
-    });
+    world.task(vm, |cx| page_transition(cx, is_shown));
+}
+
+pub(crate) fn page_transition(cx: &mut Cx, is_shown: bool) {
+    let window = cx.window();
+    let kind = if is_shown { "pageshow" } else { "pagehide" };
+    let values = [("persisted", Value::TRUE)];
+    let event = crate::dom::events::create(cx, "PageTransitionEvent", kind, [false; 3], &values);
+    crate::dom::events::dispatch_as(cx, window.this.into(), event, true);
 }
 
 /// Tells a page and its frames that it is about to be printed, or was:
@@ -1039,10 +1049,11 @@ pub const WINDOW: Interface = interface("Window")
         Method("close", 0, cross_origin::close),
         Method("stop", 0, |cx| {
             let navigable = cx.window().navigable.clone();
-            navigable::stop(cx, &navigable);
-            event_source::stop(cx);
-            streaming::stop(cx);
-            script::abort_parser(cx);
+            if navigable::stop(cx, &navigable) {
+                event_source::stop(cx);
+                streaming::stop(cx);
+                script::abort_parser(cx);
+            }
             Ok(Value::Undefined)
         }),
         Method("focus", 0, cross_origin::focus),

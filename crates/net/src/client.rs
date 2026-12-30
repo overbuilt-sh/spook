@@ -220,7 +220,7 @@ impl Client {
 
     /// Loads something, blocking until it is complete.
     pub fn fetch(&self, request: &Request) -> Result<Response, Error> {
-        runtime().block_on(self.complete(request))
+        runtime().block_on(self.complete(request, None))
     }
 
     /// Loads something, and passes it on once it is complete, on another
@@ -230,24 +230,42 @@ impl Client {
         request: Request,
         done: impl FnOnce(Result<Response, Error>) + Send + 'static,
     ) -> Loading {
+        self.load_observed(request, None, done)
+    }
+
+    pub(crate) fn load_observed(
+        &self,
+        request: Request,
+        prefix: Option<crate::Prefix>,
+        done: impl FnOnce(Result<Response, Error>) + Send + 'static,
+    ) -> Loading {
         let client = self.clone();
         runtime()
             .spawn(async move {
                 let start = Instant::now();
-                let result = client.complete(&request).await;
+                let result = client.complete(&request, prefix).await;
                 note(&request, start, start, result.as_ref().map_or(0, |response| response.body.len()));
                 done(result);
             })
             .into()
     }
 
-    async fn complete(&self, request: &Request) -> Result<Response, Error> {
+    async fn complete(
+        &self,
+        request: &Request,
+        mut prefix: Option<crate::Prefix>,
+    ) -> Result<Response, Error> {
         let (mut response, mut content) = self.open(request).await?;
         while let Some(bytes) = content.next().await? {
-            response.body.extend_from_slice(&bytes);
             // Films may only be larger for those who take them in pieces.
-            if response.body.len() as u64 > crate::MAX_BODY {
+            if bytes.len() as u64 > crate::MAX_BODY.saturating_sub(response.body.len() as u64) {
                 return Err(Error::TooLarge);
+            }
+            response.body.extend_from_slice(&bytes);
+            if prefix.as_ref().is_some_and(|(ready, _)| ready(&response.body))
+                && let Some((_, inspect)) = prefix.take()
+            {
+                inspect(&response);
             }
         }
         Ok(response)

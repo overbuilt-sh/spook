@@ -32,7 +32,7 @@ pub fn draw(
     let picture = match &style.source {
         image::Image::None => return false,
         image::Image::Url(address) => match pictures(Picture::of_style(address, turns)) {
-            Some(Image::Awaited) | None => return false,
+            Some(Image::Awaited(_)) | None => return false,
             picture => picture,
         },
         image::Image::Gradient(_) => None,
