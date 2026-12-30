@@ -301,6 +301,10 @@ pub fn slot_renamed(cx: &mut Cx, slot: NodeId, old: &str, new: &str) {
 /// Take the current turn's slots before any observer can add more.
 pub fn take_signals(cx: &mut Cx) -> Vec<NodeId> {
     let slots = cx.world.slot_signals.0.take();
+    // Redistribution can put the focused node under an inert slot.
+    if !slots.is_empty() {
+        crate::html::focus::eligibility_changed(cx);
+    }
     for slot in &slots {
         let _ = cx.wrap(*slot);
     }

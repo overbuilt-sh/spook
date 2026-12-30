@@ -560,21 +560,25 @@ impl Layout<'_> {
             return attempt(base, false).map(|(fragment, _)| fragment);
         };
         let around = surroundings.0.flow;
-        let options: Vec<Rc<ComputedStyle>> =
-            (0..=tries.len()).filter_map(|index| option(base, index, around)).take(MAX_OPTIONS).collect();
+        // Missing named rules are skipped. Keep the original position for
+        // anchored queries, separately from the remembered candidate index.
+        let options: Vec<_> = (0..=tries.len())
+            .filter_map(|index| Some((index.checked_sub(1), option(base, index, around)?)))
+            .take(MAX_OPTIONS)
+            .collect();
         let known = self.scrolls.zip(key).and_then(|(scrolls, key)| {
             let remembered = scrolls.remembered.borrow();
             let ((style, index), _) = remembered.get(&key)?.shown.as_ref()?;
             style.has_same_place(base).then_some(*index).filter(|index| *index < options.len())
         });
         let first = known.unwrap_or(0);
-        let (fragment, room) = attempt(&options[first], known.is_none())?;
+        let (fragment, room) = attempt(&options[first].1, known.is_none())?;
         let order = anchor.and_then(|anchor| anchor.order);
         let (mut best, mut choice) = (fragment, first);
         if known.is_none() && order.is_some() || !room.fits() {
             let kept = key.and_then(|key| self.anchors.remembered.borrow_mut().remove(&key));
             let mut others: Vec<(usize, Fragment, Room, Option<Known>)> = Vec::new();
-            for (index, option) in options.iter().enumerate() {
+            for (index, (_, option)) in options.iter().enumerate() {
                 // The base comes in its place if there is an order.
                 if index == first && (known.is_some() || order.is_none()) {
                     continue;
@@ -614,6 +618,9 @@ impl Layout<'_> {
             known.chosen = Some((base.clone(), choice));
             let before = self.scrolls.map(|scrolls| scrolls.remembered.borrow());
             known.shown = before.and_then(|before| before.get(&key)?.shown.clone());
+        }
+        if let Some(anchored) = best.scrolling.as_mut().and_then(|s| s.anchored.as_mut()) {
+            anchored.fallback = options[choice].0;
         }
         Some(best)
     }
@@ -816,7 +823,7 @@ impl Layout<'_> {
         let has_tries = asking.style.tries.is_some();
         let room_left = has_tries.then_some(room.left);
         fragment.scrolling.get_or_insert_default().anchored =
-            Some(Anchored { anchor, axes: follows, moved, style, around, room: room_left });
+            Some(Anchored { anchor, axes: follows, moved, style, around, room: room_left, fallback: None });
         (fragment, room)
     }
 }

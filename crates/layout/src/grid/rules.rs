@@ -163,7 +163,7 @@ pub(super) fn packed(
             seen[i] = true;
         }
     }
-    for track in gutters {
+    for track in &gutters {
         for (i, &(at, bounds, edges)) in track.iter().enumerate() {
             decorations.between(!across, (i, track.len()), at, bounds, &mut [], edges);
         }
@@ -172,6 +172,30 @@ pub(super) fn packed(
     for (index, pair) in visible.windows(2).enumerate() {
         let (prev, i) = (pair[0], pair[1]);
         let cut = &mut cuts[i];
+        if rule.breaks == "normal" && !cut.is_empty() && gap > 0. {
+            // Extend a spanner interruption through overlapping gutters on
+            // either side. Isolated gutters leave a normal rule continuous.
+            let mut windows: Vec<_> = cut.drain(..).map(|range| (range, true)).collect();
+            for &(center, _, _) in gutters[prev].iter().chain(&gutters[i]) {
+                windows.push(([center - gap / 2., center + gap / 2.], false));
+            }
+            windows.sort_unstable_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+            let mut current = windows[0];
+            for &(range, spanner) in &windows[1..] {
+                if range[0] < current.0[1] {
+                    current.0[1] = current.0[1].max(range[1]);
+                    current.1 |= spanner;
+                } else {
+                    if current.1 {
+                        cut.push(current.0);
+                    }
+                    current = (range, spanner);
+                }
+            }
+            if current.1 {
+                cut.push(current.0);
+            }
+        }
         if check {
             let mut empty = |ranges: &mut Vec<[f32; 2]>| {
                 ranges.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));

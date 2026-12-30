@@ -4,6 +4,33 @@ mod common;
 use common::Page;
 
 #[test]
+fn disabling_focus_requests_a_frame_without_changing_document_selection() {
+    for change in ["q.disabled = true", "box.prepend(document.createElement('legend'))"] {
+        let mut page = Page::new(
+            "<p id=note>draft</p><fieldset disabled id=box>\
+             <legend><button id=q>Save</button></legend></fieldset>",
+            &[],
+        );
+        page.run(
+            "getSelection().selectAllChildren(note);
+             const saved = getSelection().getRangeAt(0);
+             q.focus();",
+        );
+        page.host.frame_requested.set(false);
+        let log = page.run(&format!(
+            "document.onselectionchange = () => console.log('changed');
+             const blurred = new Promise(resolve => q.addEventListener('blur', resolve));
+             blurred.then(() => console.log(document.activeElement === document.body,
+                                            getSelection().getRangeAt(0) === saved, saved.toString()));
+             {change};
+             console.log(document.activeElement === q);"
+        ));
+        assert!(page.host.frame_requested.get(), "{change}");
+        assert_eq!(log, "true\ntrue true draft", "{change}");
+    }
+}
+
+#[test]
 fn selectionchange_is_queued_per_target_and_can_be_queued_again_by_a_listener() {
     let mut page = Page::new("<!doctype html><input id=q value=abcd><textarea id=m>abc</textarea>", &[]);
     let log = page.run(
@@ -135,12 +162,34 @@ fn a_sanitized_color_is_not_a_user_edit() {
     let mut page = Page::new("<!doctype html><form id=f><input id=q name=shade type=color></form>", &[]);
     let log = page.run(
         "q.focus(); q.type='text';
-         console.log(q.value,q.hasAttribute('value'),document.activeElement===q,new FormData(f).get('shade'));
+         console.log(q.value==='',q.hasAttribute('value'),document.activeElement===q,
+                     new FormData(f).get('shade')==='');
          q.defaultValue='fresh';console.log(q.value);
          q.type='color';q.value='#ffffff';q.type='text';q.defaultValue='later';console.log(q.value);
          f.reset();console.log(q.value)",
     );
-    assert_eq!(log, "#000000 false true #000000\nfresh\n#ffffff\nlater");
+    assert_eq!(log, "true false true true\nfresh\n#ffffff\nlater");
+}
+
+#[test]
+fn dynamic_color_inputs_keep_only_assigned_values_when_switching_to_text() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    let log = page.run(
+        "for (const focus of [false,true]) {
+           const field=document.createElement('input');
+           field.type='color'; document.body.appendChild(field);
+           if (focus) field.focus();
+           const fallback=field.value;
+           field.type='text';
+           console.log(fallback,field.value==='',field.hasAttribute('value'));
+           for (const color of ['#000000','#ffffff']) {
+             field.type='color'; field.value=color; field.type='text';
+             console.log(field.value,(document.activeElement===field)===focus);
+           }
+         }",
+    );
+    let result = "#000000 true false\n#000000 true\n#ffffff true";
+    assert_eq!(log, format!("{result}\n{result}"));
 }
 
 #[test]

@@ -111,6 +111,178 @@ fn blank_frames_are_there_at_once() {
 }
 
 #[test]
+fn initial_blank_history_keeps_the_query_but_inherits_only_the_base_and_origin() {
+    let mut page = Page::new(LOG, &[]);
+    let source = "
+        const before = history.length;
+        const f = frame({ src: 'about:blank?mode=1#start' }, f => log.push(f.contentDocument.URL));
+        const w = f.contentWindow, h = w.history;
+        log.push(w.origin, w.document.baseURI, history.length === before);
+        h.replaceState(1, '', 'about:blank?mode=1#next');
+        log.push(w.location.href);
+        for (const url of ['about:blank?mode=2', 'about:blank#lost', 'about:srcdoc',
+                           'https://example.org/other', '#relative']) {
+            try { h.pushState(2, '', url); log.push('accepted') }
+            catch (e) { log.push(e.name) }
+        }
+        log.push(h.state, w.document.URL, history.length === before);
+        console.log(log.join(' '))";
+    assert_eq!(
+        page.run(source),
+        "about:blank?mode=1#start https://example.org https://example.org/dir/page.html true \
+         about:blank?mode=1#next SecurityError SecurityError SecurityError SecurityError SecurityError \
+         1 about:blank?mode=1#next true"
+    );
+}
+
+#[test]
+fn blank_history_distinguishes_an_absent_query_from_an_empty_one() {
+    let mut page = Page::new(LOG, &[]);
+    let source = "
+        const w = frame({}).contentWindow;
+        w.history.pushState(1, '', 'about:blank#ok');
+        for (const url of ['about:blank?#ok', 'about:blanket#ok', 'https://other.example/']) {
+            try { w.history.replaceState(2, '', url); log.push('accepted') }
+            catch (e) { log.push(e.name) }
+        }
+        console.log(log.join(' '), w.history.state, w.location.href)";
+    assert_eq!(page.run(source), "SecurityError SecurityError SecurityError 1 about:blank#ok");
+}
+
+#[test]
+fn parent_writer_replaces_only_the_child_entry_and_keeps_its_activation() {
+    for write in ["doc.open(); doc.write('<body>new')", "doc.write('<body>new')"] {
+        let mut page = Page::new("<iframe src='child.html'></iframe>", &[("child.html", "<body>old")]);
+        page.settle();
+        page.run(
+            "history.replaceState('parent','','/writer?q#private');
+             const parentEntry = navigation.currentEntry;
+             const w = frames[0], doc = w.document, nav = w.navigation;
+             const activation = nav.activation, old = nav.currentEntry, events = [];
+             nav.updateCurrentEntry({state:'child'});
+             nav.oncurrententrychange = e => events.push(e.navigationType,e.from===old);
+             old.ondispose = () => events.push('dispose');",
+        );
+        page.run(&format!("{write}; doc.close()"));
+        page.vm.collect_garbage();
+        let state = "[events.join(),doc.URL,doc.body.textContent,nav.activation===activation,
+                      activation.entry===old,old.index,old.getState(),nav.currentEntry.key===old.key,
+                      nav.currentEntry.id!==old.id,nav.currentEntry.getState()===undefined,
+                      navigation.currentEntry===parentEntry,history.state,location.hash].join()";
+        assert_eq!(
+            page.eval(state),
+            "replace,true,dispose,https://example.org/writer?q,new,true,true,-1,child,\
+             true,true,true,true,parent,#private",
+            "{write}"
+        );
+    }
+}
+
+#[test]
+fn state_serialization_cannot_notify_a_replacement_stream() {
+    let mut page = Page::new("<iframe src='child.html'></iframe>", &[("child.html", "<body>old")]);
+    page.settle();
+    page.run(
+        "const doc = frames[0].document, nav = frames[0].navigation, changes = [];
+         nav.updateCurrentEntry({state:'original'});
+         const old = nav.currentEntry;
+         nav.updateCurrentEntry({state:{get value() {
+             doc.open(); doc.close();
+             nav.oncurrententrychange = () => changes.push('stale');
+             return 2;
+         }}});",
+    );
+    let state = "[changes.length,old.index,old.getState(),nav.currentEntry.getState()===undefined].join()";
+    assert_eq!(page.eval(state), "0,-1,original,true");
+}
+
+#[test]
+fn sandboxed_writer_cannot_replace_parent_history_or_read_its_activation() {
+    let child = "<script>
+        const errors = [];
+        for (const op of [()=>parent.document.open(),()=>parent.document.write('x'),
+                          ()=>parent.navigation.activation]) {
+            try { op(); errors.push('allowed') } catch(e) { errors.push(e.name) }
+        }
+        parent.postMessage(errors.join(), '*');
+        </script>";
+    let mut page = Page::new(LOG, &[("child.html", child)]);
+    page.run(
+        "const before = navigation.currentEntry;
+         onmessage = e => log.push(e.data);
+         frame({sandbox:'allow-scripts',src:'child.html'});",
+    );
+    let state = "[log.join(),navigation.currentEntry===before,navigation.activation.entry===before].join()";
+    assert_eq!(page.eval(state), "SecurityError,SecurityError,SecurityError,true,true");
+}
+
+#[test]
+fn opening_initial_blank_does_not_invent_an_activation_on_first_access() {
+    let mut page = Page::new(LOG, &[]);
+    let source = "for (const eager of [true,false]) {
+        const w = frame({}).contentWindow;
+        if (eager) void w.navigation;
+        w.document.open(); w.document.close();
+        log.push(w.navigation.activation===null,w.navigation.currentEntry.url===document.URL);
+    }
+    console.log(log.join())";
+    assert_eq!(page.run(source), "true,true,true,true");
+}
+
+#[test]
+fn opening_the_same_url_preserves_classic_state_and_retires_queued_hash_changes() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.settle();
+    page.run(
+        "location.hash = 'keep';
+         history.replaceState({value:1},'');
+         const classic = history.state, old = navigation.currentEntry, events = [];
+         navigation.updateCurrentEntry({state:'old'});
+         document.open();
+         window.addEventListener('hashchange',()=>events.push('stale'));
+         document.close();",
+    );
+    let state = "[history.state===classic,history.state.value,location.hash,old.index,old.getState(),
+                  navigation.currentEntry.getState()===undefined,events.length].join()";
+    assert_eq!(page.eval(state), "true,1,#keep,-1,old,true,0");
+}
+
+#[test]
+fn replacing_a_frame_during_entry_change_skips_the_old_fragment_events() {
+    let mut page = Page::new("<iframe src='child.html'></iframe>", &[("child.html", "<body>old")]);
+    page.settle();
+    page.run(
+        "const w = frames[0], nav = w.navigation, seen = [];
+         nav.oncurrententrychange = () => {
+             nav.oncurrententrychange = null;
+             w.document.open(); w.document.close();
+             w.onpopstate = w.onhashchange = e => seen.push(e.type);
+         };
+         w.location.hash = 'old';",
+    );
+    assert_eq!(page.eval("[w.document.URL===document.URL,seen.length].join()"), "true,0");
+    page.run("w.location.hash = 'new'");
+    assert_eq!(page.eval("seen.join()"), "popstate,hashchange");
+}
+
+#[test]
+fn nested_open_during_entry_change_supersedes_the_parent_write() {
+    let mut page = Page::new("<iframe src='child.html'></iframe>", &[("child.html", "<body>old")]);
+    page.settle();
+    page.run(
+        "const doc = frames[0].document, nav = frames[0].navigation;
+         let newer;
+         nav.oncurrententrychange = () => {
+             nav.oncurrententrychange = null;
+             doc.open(); doc.write('<body>newer'); doc.close();
+             newer = nav.currentEntry;
+         };
+         doc.write('<body>stale');",
+    );
+    assert_eq!(page.eval("[doc.body.textContent,nav.currentEntry===newer].join()"), "newer,true");
+}
+
+#[test]
 fn documents_that_are_opened_take_the_address_of_who_did_it() {
     let mut page = Page::new(LOG, &[]);
     let source = "location.hash = 'x'; const f = document.body.appendChild(document.createElement('iframe'));
