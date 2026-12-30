@@ -1739,6 +1739,24 @@ fn flex_lines_are_balanced() {
 }
 
 #[test]
+fn collapsed_flex_items_only_keep_their_line_high() {
+    let html = "<div id=f><div id=a></div><div id=b></div><div id=c></div></div>";
+    let own = |css: &str, id: &str| {
+        let css = format!(
+            "#f{{display:flex;gap:10px}} #f>*{{width:30px;height:10px}} #b{{visibility:collapse;height:40px}} {css}"
+        );
+        boxes(&css, html, id)[0]
+    };
+    assert_eq!(own("", "f")[3], 40.0);
+    assert_eq!(own("", "b")[2..], [0.0, 0.0]);
+    assert_eq!(own("", "c")[..2], [40.0, 0.0]);
+    assert_eq!(own("#f{display:inline-flex}", "f")[2], 70.0);
+    // The second line is stretched to 40, and the first one gets that.
+    let css = "#f{flex-wrap:wrap;width:25px;height:60px;gap:0} #a{width:25px} #b{height:auto;width:10px} #c{width:10px;height:30px}";
+    assert_eq!(own(css, "c"), [0.0, 40.0, 10.0, 30.0]);
+}
+
+#[test]
 fn flex_wraps_onto_lines() {
     let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);

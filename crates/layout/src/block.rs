@@ -6,6 +6,7 @@ use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
 use crate::breaks::{Breaking, Groups, LineSpan, room_for_repeats};
 use crate::clamp::Clamp;
 use crate::columns::{Strips, columns_of};
+use crate::flex::is_collapsed;
 use crate::flex_lines::balanced;
 use crate::floats::{Flow, Seen};
 use crate::fragment::Scrolling;
@@ -1308,6 +1309,13 @@ impl Layout<'_> {
             (BoxContent::Math(formula), _) => alone(&|| self.formula_width(node, formula, intrinsic)),
             (BoxContent::Grid(items), _) => alone(&|| self.grid_width(items, &node.style, intrinsic)),
             (BoxContent::Flex(items), _) => {
+                let shown: Vec<_>;
+                let items: &[Rc<BoxNode>] = if items.iter().any(|item| is_collapsed(item)) {
+                    shown = items.iter().filter(|item| !is_collapsed(item)).cloned().collect();
+                    &shown
+                } else {
+                    items
+                };
                 let flex = &node.style.flex;
                 let wraps = flex.wrap != FlexWrap::NoWrap;
                 if flex.column && wraps && intrinsic == Intrinsic::Max {

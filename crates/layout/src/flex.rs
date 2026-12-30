@@ -15,7 +15,7 @@ use crate::breaks::{Groups, Row};
 use crate::flex_lines::{balanced, filled};
 use crate::position::{placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched};
-use crate::{Fragment, Rect};
+use crate::{Fragment, FragmentContent, Rect};
 use spook_css::align::{Alignment, Direction, Place};
 use spook_css::{Align, ComputedStyle, Distribute, Edges, FlexWrap, LengthPercentage, Position, Size};
 use std::rc::Rc;
@@ -85,6 +85,8 @@ struct Line<'a> {
     items: Vec<Item<'a>>,
     cross: f32,
     groups: [Option<BaselineGroup>; 2],
+    /// Children that only keep the line as high as it was with them.
+    collapsed: Vec<usize>,
 }
 
 impl Line<'_> {
@@ -206,6 +208,11 @@ fn static_alignment(node: &BoxNode, container: &ComputedStyle) -> [f32; 2] {
     if flex.column { [cross, main] } else { [main, cross] }
 }
 
+/// Whether an item takes no room along its line.
+pub fn is_collapsed(node: &BoxNode) -> bool {
+    node.style.table.collapsed && !node.style.position.leaves_flow()
+}
+
 /// Whether being given a height changes anything inside a box.
 pub fn height_matters(node: &BoxNode) -> bool {
     let asks = |style: &ComputedStyle| {
@@ -259,27 +266,50 @@ impl Layout<'_> {
         let (main_gap, cross_gap) = if row { (column_gap, row_gap) } else { (row_gap, column_gap) };
         let inner_main = if row { Some(width) } else { height };
         let clamp_height = |height: f32| height.min(limits.1).max(limits.0);
-        let (mut lines, inner_main) = self.flex_lines(nodes, &container, main_gap, (inner_main, limits));
-        lines.iter_mut().for_each(|line| line.measure(self, &container));
+        // The first round only finds how much room collapsed items keep.
+        // <https://drafts.csswg.org/css-flexbox/#visibility-collapse>
+        let has_collapsed = nodes.iter().any(|node| is_collapsed(node));
+        let mut struts: Option<Vec<(usize, f32)>> = None;
+        let (mut lines, inner_main, inner_cross, how, free) = loop {
+            let skips = struts.is_some();
+            let (mut lines, inner_main) =
+                self.flex_lines(nodes, &container, main_gap, (inner_main, limits), skips);
+            lines.iter_mut().for_each(|line| line.measure(self, &container));
+            for (index, strut) in struts.iter().flatten() {
+                let is_before = |line: &Line| line.items.first().is_some_and(|item| item.index < *index);
+                let at = lines.partition_point(is_before).max(1) - 1;
+                lines[at].cross = lines[at].cross.max(*strut);
+                lines[at].collapsed.push(*index);
+            }
 
-        // Lines share the container's cross size.
-        let inner_cross = if row { height } else { Some(width) };
-        let cross_gaps = cross_gap * (lines.len() - 1) as f32;
-        let content_cross = lines.iter().map(|l| l.cross).sum::<f32>() + cross_gaps;
-        let inner_cross = inner_cross.unwrap_or_else(|| clamp_height(content_cross));
-        let mut free = inner_cross - content_cross;
-        let how = flex.align_content.content(axes(style, style)[1], free);
-        if !container.wraps {
-            lines[0].cross = inner_cross;
-            free = 0.0;
-        } else if how == Distribute::Stretch && free > 0.0 {
-            let share = free / lines.len() as f32;
-            lines.iter_mut().for_each(|line| line.cross += share);
-            let last = lines.len() - 1;
-            let others = lines[..last].iter().fold(0.0, |at, line| at + (line.cross + cross_gap));
-            lines[last].cross = inner_cross - others;
-            free = 0.0;
-        }
+            // Lines share the container's cross size.
+            let inner_cross = if row { height } else { Some(width) };
+            let cross_gaps = cross_gap * (lines.len() - 1) as f32;
+            let content_cross = lines.iter().map(|l| l.cross).sum::<f32>() + cross_gaps;
+            let inner_cross = inner_cross.unwrap_or_else(|| clamp_height(content_cross));
+            let mut free = inner_cross - content_cross;
+            let how = flex.align_content.content(axes(style, style)[1], free);
+            if !container.wraps {
+                lines[0].cross = inner_cross;
+                free = 0.0;
+            } else if how == Distribute::Stretch && free > 0.0 {
+                let share = free / lines.len() as f32;
+                lines.iter_mut().for_each(|line| line.cross += share);
+                let last = lines.len() - 1;
+                let others = lines[..last].iter().fold(0.0, |at, line| at + (line.cross + cross_gap));
+                lines[last].cross = inner_cross - others;
+                free = 0.0;
+            }
+            if skips || !has_collapsed {
+                break (lines, inner_main, inner_cross, how, free);
+            }
+            let kept = lines.iter().flat_map(|line| line.items.iter().map(move |item| (item, line.cross)));
+            struts = Some(
+                kept.filter(|(item, _)| is_collapsed(item.node))
+                    .map(|(item, cross)| (item.index, cross))
+                    .collect(),
+            );
+        };
         // The last line ends exactly where the container does.
         let is_even = how == Distribute::SpaceBetween && free > 0.0 && lines.len() > 1;
         let (mut line_start, between) = distribute(how, free, lines.len());
@@ -348,6 +378,13 @@ impl Layout<'_> {
                 }
                 own.children.push(item.index);
                 fragments.push((item.index, fragment));
+            }
+            for index in &line.collapsed {
+                let mut fragment = placeholder(&nodes[*index], Rect::default(), [0.0; 2]);
+                (fragment.node, fragment.content) = (nodes[*index].node, FragmentContent::Box);
+                *(if row { &mut fragment.rect.y } else { &mut fragment.rect.x }) = start;
+                own.children.push(*index);
+                fragments.push((*index, fragment));
             }
             // <https://drafts.csswg.org/css-flexbox/#flex-baselines>
             // A row prefers a shared baseline. A column uses its edge item.
@@ -457,17 +494,19 @@ impl Layout<'_> {
 
     /// Collects items into lines and flexes them. `main` is the main size of
     /// the container, if it is known, and else its limits. Returns the one that
-    /// it gets as well.
+    /// it gets as well. `skips` leaves out collapsed items.
     fn flex_lines<'a>(
         &self,
         nodes: &'a [Rc<BoxNode>],
         container: &Container,
         gap: f32,
         (main, limits): (Option<f32>, (f32, f32)),
+        skips: bool,
     ) -> (Vec<Line<'a>>, f32) {
         // A column still wraps at its greatest height if it has no exact one.
         let wrap_at = main.unwrap_or(limits.1);
-        let items = nodes.iter().enumerate().filter(|(_, node)| !node.style.position.leaves_flow());
+        let is_item = |node: &BoxNode| !node.style.position.leaves_flow() && !(skips && is_collapsed(node));
+        let items = nodes.iter().enumerate().filter(|(_, node)| is_item(node));
         let items: Vec<_> = items.map(|(index, node)| self.flex_item(index, node, container)).collect();
         let sizes = items.iter().map(|item| item.main.outer());
         let flex = &container.style.flex;
@@ -529,7 +568,7 @@ impl Layout<'_> {
             is_natural: true,
         };
         let gap = style.flex.row_gap.resolve(height.unwrap_or(0.0));
-        let (mut lines, _) = self.flex_lines(nodes, &container, gap, (height, limits));
+        let (mut lines, _) = self.flex_lines(nodes, &container, gap, (height, limits), true);
         lines.iter_mut().for_each(|line| line.measure(self, &container));
         let gaps = style.flex.column_gap.resolve(0.0) * (lines.len() - 1) as f32;
         lines.iter().map(|line| line.cross).sum::<f32>() + gaps
