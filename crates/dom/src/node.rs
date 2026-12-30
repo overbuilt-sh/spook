@@ -180,6 +180,9 @@ pub struct Extra {
     pub custom_invalid: bool,
     /// Length constraints apply only when the user last changed the value.
     pub user_edited: bool,
+    /// A committed edit or form submission enables :user-valid/:user-invalid.
+    /// Later script changes update that feedback until the next reset.
+    pub user_validity: bool,
     /// Selected text in a control, in UTF-16 units.
     pub selection: (u32, u32),
     /// The part of the text in a control that an input method still changes.

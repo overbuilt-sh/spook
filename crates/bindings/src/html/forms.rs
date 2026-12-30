@@ -244,7 +244,17 @@ pub fn try_submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     }
     cx.world.input.submitting.borrow_mut().push(form);
     let checks = !has(cx, form, "novalidate") && !submitter.is_some_and(|n| has(cx, n, "formnovalidate"));
-    let mut goes_on = !checks || check_form(cx, form, true);
+    // Reveal feedback before the first invalid or submit listener runs,
+    // including when the submitter skips interactive validation.
+    let controls = {
+        let mut document = cx.world.document.borrow_mut();
+        let controls = listed_with_images(&document, form);
+        for &node in &controls {
+            show_feedback(&mut document, node);
+        }
+        controls
+    };
+    let mut goes_on = !checks || validate(cx, Some(form), &controls, true);
     if goes_on && let Ok(target) = cx.wrap(form) {
         let button = submitter.and_then(|n| cx.wrap(n).ok()).unwrap_or(Value::Null);
         let event =
@@ -384,6 +394,7 @@ pub(super) fn reset(cx: &mut Cx, form: NodeId, source: Reset) {
                         if let Some(extra) = document.element_mut(option).and_then(|e| e.extra.as_deref_mut())
                         {
                             extra.checked = None;
+                            extra.user_validity = false;
                         }
                     }
                 }
@@ -393,6 +404,7 @@ pub(super) fn reset(cx: &mut Cx, form: NodeId, source: Reset) {
                         extra.value = None;
                         extra.checked = None;
                         extra.user_edited = false;
+                        extra.user_validity = false;
                         extra.selection = (0, 0);
                         extra.composing = None;
                     }
@@ -1637,6 +1649,16 @@ fn fits_pattern(pattern: &str, text: &str, multiple_emails: bool) -> Option<bool
         }
     }
     Some(true)
+}
+
+pub(super) fn show_feedback(document: &mut Document, node: NodeId) {
+    let Some(element) = document.element(node) else { return };
+    if matches!(element.name.as_str(), "input" | "textarea" | "select")
+        && !element.extra.as_ref().is_some_and(|extra| extra.user_validity)
+        && let Some(element) = document.element_mut(node)
+    {
+        element.extra_mut().user_validity = true;
+    }
 }
 
 fn valid_control(document: &Document, node: NodeId) -> Option<bool> {

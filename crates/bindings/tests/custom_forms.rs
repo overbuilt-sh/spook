@@ -295,6 +295,57 @@ fn a_form_data_value_is_a_snapshot_in_place_even_without_a_name() {
 }
 
 #[test]
+fn user_validity_follows_submission_but_not_validation_queries() {
+    let mut page = fields(
+        "<form id=f><input id=a required><textarea id=b></textarea><button id=go>Send</button>\
+         <button id=clear type=reset>Clear</button><select id=s required><option value=''>Pick</select>\
+         <my-field id=town></my-field></form><input id=note form=f required><input id=other required>",
+    );
+    let log = page.run(
+        "const state=e=>e.matches(':user-invalid')?'i':e.matches(':user-valid')?'v':'-';
+         const show=()=>console.log([a,b,s,note,other,f,go,clear,town].map(state).join(''));
+         console.log(CSS.supports('selector(:user-valid)'),CSS.supports('selector(:user-invalid)'));
+         town.i.setValidity({customError:true},'Verify');
+         a.value=''; f.checkValidity(); note.reportValidity(); f.reportValidity(); show();
+         const report=()=>{show(); a.removeEventListener('invalid',report)};
+         a.addEventListener('invalid',report); f.requestSubmit(); show();
+         a.value='corrected'; b.setCustomValidity('error'); note.disabled=true; show();
+         note.disabled=false; console.log(state(note),state(note.cloneNode()));
+         f.addEventListener('reset',e=>e.preventDefault(),{once:true});
+         clear.click(); show(); f.reset(); show();
+         f.onsubmit=e=>{e.preventDefault(); show()}; go.formNoValidate=true; go.click();",
+    );
+    assert_eq!(
+        log,
+        "true true\n---------\nivii-----\nivii-----\nvii------\ni -\nviii-----\n---------\niiii-----"
+    );
+}
+
+#[test]
+fn submitted_input_types_reveal_feedback_only_if_eligible() {
+    let mut page = Page::new(
+        "<form id=f><input id=q required><input id=send type=submit><input id=image type=image>\
+         <input id=clear type=reset><input id=hidden type=hidden><button id=btn>OK</button></form>",
+        &[],
+    );
+    let log = page.run(
+        "f.onsubmit=e=>e.preventDefault();
+         const touched=e=>e.matches(':user-valid,:user-invalid');
+         for (const kind of ['text','search','email','tel','url','number','password','range','color',
+                             'week','month','date','time','datetime-local','file','checkbox','radio']) {
+            q.type=kind; send.click();
+            if(!touched(q) || q.matches(':user-valid')!==q.validity.valid) console.log('missed',kind);
+            if(!send.matches(':user-valid') || !image.matches(':user-valid')) console.log('submit',kind);
+            if([clear,hidden,btn,f].some(touched)) console.log('extra',kind);
+            clear.click(); if(touched(q)) console.log('reset',kind);
+         }
+         q.type='text'; q.value=''; q.readOnly=true; image.click();
+         console.log(touched(q)); q.readOnly=false; console.log(q.matches(':user-invalid'));",
+    );
+    assert_eq!(log, "false\ntrue");
+}
+
+#[test]
 fn range_selectors_are_independent_of_other_constraint_failures() {
     let mut page = Page::new("<form id=f><input id=q required type=number min=2 step=2></form>", &[]);
     let log = page.run(

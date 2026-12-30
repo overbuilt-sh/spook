@@ -237,7 +237,7 @@ impl Keys {
 }
 
 /// States that elements get from their attributes and what users do to them.
-const OWN_STATES: [State; 18] = [
+const OWN_STATES: [State; 20] = [
     State::Checked,
     State::Indeterminate,
     State::Enabled,
@@ -249,6 +249,8 @@ const OWN_STATES: [State; 18] = [
     State::Optional,
     State::Valid,
     State::Invalid,
+    State::UserValid,
+    State::UserInvalid,
     State::InRange,
     State::OutOfRange,
     State::Defined,
@@ -1172,6 +1174,8 @@ impl Styles {
                 State::ReadOnly,
                 State::Valid,
                 State::Invalid,
+                State::UserValid,
+                State::UserInvalid,
                 State::InRange,
                 State::OutOfRange,
             ] {
@@ -1183,7 +1187,7 @@ impl Styles {
     }
 
     fn validity_changed(&self, id: NodeId, events: &mut Events) {
-        for state in [State::Valid, State::Invalid] {
+        for state in [State::Valid, State::Invalid, State::UserValid, State::UserInvalid] {
             let feature = Feature::State(state);
             if self.uses(feature) {
                 events.features.push((id, feature));

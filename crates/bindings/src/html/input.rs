@@ -87,8 +87,8 @@ pub struct Input {
     selecting: Cell<Option<Selecting>>,
     /// The document that the user selected something in.
     selected_in: Cell<Option<NodeId>>,
-    /// Controls whose value the user changed.
-    pub edited: RefCell<Vec<NodeId>>,
+    /// Whether the focused text field was edited during this focus visit.
+    edited: Cell<bool>,
     /// The button that the space bar is pressed on.
     held: Cell<Option<NodeId>>,
     pub clicking: RefCell<Vec<NodeId>>,
@@ -113,10 +113,10 @@ impl Input {
 
     pub(super) fn reset_edits(&self, document: &Document, node: NodeId) {
         self.forget_edits(node);
-        self.edited.borrow_mut().retain(|n| *n != node);
         if let Some((field, before)) = self.before.borrow_mut().as_mut()
             && *field == node
         {
+            self.edited.set(false);
             *before = forms::value(document, node);
             self.anchor.set(None);
             self.composed.take();
@@ -1604,15 +1604,13 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
             cx.world.input.history.borrow_mut().record(step, extra, continuing);
         }
     }
-    let mut edited = cx.world.input.edited.borrow_mut();
-    if !edited.contains(&node) {
-        edited.push(node);
-    }
-    drop(edited);
     changed(cx, node, target, kind, new);
 }
 
 fn changed(cx: &mut Cx, node: NodeId, target: Value, kind: &str, new: &str) {
+    if cx.world.document.borrow().interaction().focused == Some(node) {
+        cx.world.input.edited.set(true);
+    }
     edit_event(cx, target, "input", kind, new);
     // The user may have scrolled since focusing the control. Reveal it after
     // editing unless an input handler moved focus elsewhere.
@@ -1627,18 +1625,30 @@ pub fn remember(cx: &Cx) {
     let focused = document.interaction().focused;
     let text = focused.filter(|n| document.element(*n).is_some_and(Element::is_text_control));
     *cx.world.input.before.borrow_mut() = text.map(|n| (n, forms::value(&document, n)));
+    cx.world.input.edited.set(false);
     cx.world.input.anchor.set(None);
 }
 
 /// Sends a `change` event if the user changed the control that had the focus.
 pub fn commit(cx: &mut Cx) {
-    let Some((node, before)) = cx.world.input.before.take() else { return };
+    let pending = cx.world.input.before.borrow().as_ref().map(|(id, _)| *id);
+    let Some(node) = pending else { return };
+    // A compositionend listener can reset the pending edit or move focus.
+    // Leave the edit available to those steps and never take another field's.
     end_composing(cx, node);
+    let input = &cx.world.input;
+    let Some((_, before)) = input.before.borrow_mut().take_if(|(id, _)| *id == node) else { return };
+    if !input.edited.take() {
+        return;
+    }
+    // Typing and then deleting the text counts as interaction even though
+    // the final value does not warrant a change event.
     let is_changed = {
-        let document = cx.world.document.borrow();
+        let mut document = cx.world.document.borrow_mut();
+        forms::show_feedback(&mut document, node);
         document.contains(node) && forms::value(&document, node) != before
     };
-    if is_changed && cx.world.input.edited.borrow().contains(&node) {
+    if is_changed {
         events::fire_at(cx, node, "change", true, false);
     }
 }

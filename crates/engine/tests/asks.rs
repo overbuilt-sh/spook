@@ -124,6 +124,7 @@ fn resetting_a_form_clears_file_selection_without_changing_prior_snapshots() {
     page.wait();
     page.click(100.0, 20.0);
     assert!(page.file_request().is_some());
+    assert_eq!(page.evaluate("upload.matches(':user-invalid,:user-valid')").unwrap(), "false");
     page.give_files(vec![ChosenFile {
         name: "notes.txt".into(),
         kind: "text/plain".into(),
@@ -131,13 +132,13 @@ fn resetting_a_form_clears_file_selection_without_changing_prior_snapshots() {
         modified: 1.0,
     }]);
     let check = "const previous = new FormData(f);
-        const valid = upload.matches(':valid') && f.matches(':valid');
+        const valid = upload.matches(':valid:user-valid') && f.matches(':valid');
         f.addEventListener('reset', e => e.preventDefault(), {once:true});
         f.reset();
         const initial = upload.files.length;
         f.reset();
         const current = new FormData(f).get('doc');
-        [valid, upload.matches(':invalid'), f.matches(':invalid'), initial,
+        [valid, upload.matches(':invalid:not(:user-invalid)'), f.matches(':invalid'), initial,
          upload.value, upload.files.length, upload.validity.valueMissing,
          previous.get('doc').name, previous.get('doc').size, current.name, current.size].join()";
     assert_eq!(page.evaluate(check).unwrap(), "true,true,true,1,,0,true,notes.txt,7,,0");
@@ -319,7 +320,9 @@ fn options_are_chosen_from_a_list() {
     assert!(page.choice_request().is_none());
     page.key_pressed(&Key { key: " ".into(), ..Key::default() });
     let four = option(&mut page, "Fo ur");
+    assert_eq!(page.evaluate("s.matches(':user-valid')").unwrap(), "false");
     page.pick(four);
+    assert_eq!(page.evaluate("s.matches(':user-valid')").unwrap(), "true");
     assert_eq!(page.evaluate("s.value + count").unwrap(), "41");
     // The same one again changes nothing, and nobody asked for another one.
     click(&mut page, 10.0, 50.0, none);

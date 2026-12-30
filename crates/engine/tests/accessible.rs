@@ -1,5 +1,5 @@
-use spook_engine::Page;
 use spook_engine::accessibility::{Role, Tree};
+use spook_engine::{Assist, Page};
 
 /// Takes in what changed, and says how many nodes that were.
 fn follow(page: &mut Page, tree: &mut Tree) -> usize {
@@ -25,6 +25,25 @@ fn is_right(page: &mut Page, tree: &Tree) {
         assert_eq!(tree.get(node.id), Some(node));
     }
     assert_eq!((all.len(), all.selection), (tree.len(), tree.selection));
+}
+
+#[test]
+fn assistive_value_changes_reveal_validation_feedback() {
+    for (kind, role) in [("range", Role::Slider), ("number", Role::SpinButton)] {
+        let mut page = Page::new(300.0, 200.0);
+        page.load_html(&format!("<form id=f><input id=q type={kind} value=5 max=10></form>"), None);
+        page.wait();
+        let mut tree = Tree::default();
+        follow(&mut page, &mut tree);
+        let id = tree.nodes().find(|node| node.role == role).unwrap().id;
+        let state = "q.matches(':user-valid,:user-invalid')";
+        page.assist(id, &Assist::SetValue(5.0));
+        assert_eq!(page.evaluate(state).unwrap(), "false");
+        page.assist(id, &Assist::SetValue(7.0));
+        assert_eq!(page.evaluate("q.matches(':user-valid')").unwrap(), "true");
+        page.evaluate("f.reset()").unwrap();
+        assert_eq!(page.evaluate(state).unwrap(), "false");
+    }
 }
 
 #[test]

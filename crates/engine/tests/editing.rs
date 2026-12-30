@@ -361,6 +361,101 @@ fn text_controls_undo_and_redo_separate_edits_with_their_selection() {
 }
 
 #[test]
+fn resetting_while_composition_ends_does_not_reveal_validation() {
+    let mut page = load("<form id=f><input required id=q></form>");
+    run(
+        &mut page,
+        "let ends=0,changes=0; q.onchange=()=>changes++;
+         q.addEventListener('compositionend',()=>{ends++; f.reset()}); q.focus()",
+    );
+    page.compose("漢", None, false);
+    let check = "q.blur(); [ends,changes,q.value,q.matches(':user-invalid,:user-valid')].join()";
+    assert_eq!(run(&mut page, check), "1,0,,false");
+}
+
+#[test]
+fn scripted_changes_during_a_later_focus_do_not_repeat_change_events() {
+    for control in ["<input id=q>", "<textarea id=q></textarea>"] {
+        let mut page = load(control);
+        run(&mut page, "let changes=[]; q.onchange=()=>changes.push(q.value); q.focus()");
+        write(&mut page, "typed");
+        assert_eq!(
+            run(&mut page, "q.blur(); q.focus(); q.value='script'; q.blur(); changes.join()"),
+            "typed"
+        );
+        run(&mut page, "q.focus()");
+        write(&mut page, "x");
+        run(&mut page, "q.blur(); q.focus()");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.blur(); changes.join()"), "typed,scriptx,script");
+    }
+}
+
+#[test]
+fn the_first_committed_edit_reveals_validation_and_corrections_update_it_live() {
+    for control in ["<input id=q required>", "<textarea id=q required></textarea>"] {
+        let mut page = load(&format!(
+            "<style>:user-invalid {{opacity:0.2}} :user-valid {{opacity:0.7}}
+             form:has(:user-invalid) + aside {{opacity:0.4}}</style>
+             <form id=f>{control}</form><aside id=hint>Check your response</aside>"
+        ));
+        let setup = "let changes=0; q.onchange=()=>changes++;
+            const state=()=>[getComputedStyle(q).opacity,getComputedStyle(hint).opacity,changes].join();
+            q.focus(); q.value='a'; q.value=''; q.blur(); q.focus(); state()";
+        assert_eq!(run(&mut page, setup), "1,1,0");
+        keys(&mut page, "a Backspace");
+        assert_eq!(run(&mut page, "state()"), "1,1,0");
+        assert_eq!(run(&mut page, "q.blur(); state()"), "0.2,0.4,0");
+        run(&mut page, "q.focus()");
+        write(&mut page, "a");
+        assert_eq!(run(&mut page, "state()"), "0.7,1,0");
+        assert_eq!(run(&mut page, "q.blur(); q.value=''; state()"), "0.2,0.4,1");
+        assert_eq!(run(&mut page, "f.reset(); state()"), "1,1,1");
+    }
+}
+
+#[test]
+fn validation_cues_follow_committed_typing_and_choice_activation() {
+    for kind in ["email", "search", "password", "tel", "url", "number"] {
+        let mut page = load(&format!("<input id=q type={kind} required>"));
+        run(&mut page, "q.focus(); const touched=e=>e.matches(':user-valid,:user-invalid')");
+        write(&mut page, "1");
+        assert_eq!(run(&mut page, "touched(q)"), "false");
+        assert_eq!(
+            run(&mut page, "q.blur(); touched(q) && q.matches(':user-valid')===q.validity.valid"),
+            "true"
+        );
+    }
+    let mut page = load(
+        "<form id=f><input id=c type=checkbox required><input id=a type=radio name=g required>\
+         <input id=b type=radio name=g><select id=s required><option value=''>Choose<option>Tea</select>\
+         </form><input id=d type=radio name=g required>",
+    );
+    run(
+        &mut page,
+        "const state=()=>[c,a,b,s,d].map(e=>e.matches(':user-valid')?'v':e.matches(':user-invalid')?'i':'-').join('');
+         c.onclick=e=>e.preventDefault(); c.focus()",
+    );
+    let space = |page: &mut Page| {
+        let key = Key { key: " ".into(), ..Key::default() };
+        page.key_pressed(&key);
+        page.key_released(&key);
+    };
+    space(&mut page);
+    assert_eq!(run(&mut page, "c.onclick=null; state()"), "-----");
+    space(&mut page);
+    assert_eq!(run(&mut page, "state()"), "v----");
+    space(&mut page);
+    assert_eq!(run(&mut page, "a.focus(); state()"), "i----");
+    space(&mut page);
+    assert_eq!(run(&mut page, "s.focus(); state()"), "iv---");
+    keys(&mut page, "ArrowDown");
+    assert_eq!(run(&mut page, "state()"), "iv-v-");
+    assert_eq!(run(&mut page, "f.requestSubmit(); state()"), "ivvv-");
+    assert_eq!(run(&mut page, "f.reset(); state()"), "-----");
+}
+
+#[test]
 fn range_styles_refresh_on_edit_type_eligibility_and_reset() {
     let mut page = load(
         "<style>

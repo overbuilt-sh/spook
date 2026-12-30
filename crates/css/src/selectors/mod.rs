@@ -130,6 +130,8 @@ pub enum State {
     Optional,
     Valid,
     Invalid,
+    UserValid,
+    UserInvalid,
     InRange,
     OutOfRange,
     Defined,

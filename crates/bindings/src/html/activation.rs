@@ -221,6 +221,7 @@ fn activate(cx: &mut Cx, node: NodeId, event: Value, is_user: bool) {
 
 /// An `input` event for a change that was not typed.
 pub fn fire_input(cx: &mut Cx, node: NodeId) {
+    forms::show_feedback(&mut cx.world.document.borrow_mut(), node);
     if let Ok(target) = cx.wrap(node) {
         let event = events::create(cx, "Event", "input", [true, false, true], &[]);
         events::dispatch(cx, target, event);

@@ -475,6 +475,8 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "optional" => PseudoClass::State(State::Optional),
                 "valid" => PseudoClass::State(State::Valid),
                 "invalid" => PseudoClass::State(State::Invalid),
+                "user-valid" => PseudoClass::State(State::UserValid),
+                "user-invalid" => PseudoClass::State(State::UserInvalid),
                 "in-range" => PseudoClass::State(State::InRange),
                 "out-of-range" => PseudoClass::State(State::OutOfRange),
                 "popover-open" => PseudoClass::State(State::PopoverOpen),

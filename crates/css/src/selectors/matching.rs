@@ -627,8 +627,13 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
         State::ReadOnly => !is_read_write(),
         State::Required => is_one(&["input", "select", "textarea"]) && element.attr("required").is_some(),
         State::Optional => is_one(&["input", "select", "textarea"]) && element.attr("required").is_none(),
-        State::Valid | State::Invalid => {
+        State::Valid | State::Invalid | State::UserValid | State::UserInvalid => {
             if !is_html || !(element.can_be_disabled() || element.is_html("form")) {
+                return false;
+            }
+            if matches!(state, State::UserValid | State::UserInvalid)
+                && !element.extra.as_ref().is_some_and(|e| e.user_validity)
+            {
                 return false;
             }
             if let Some(known) = document.known
@@ -638,7 +643,7 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
             }
             let mut cache = document.validity.borrow_mut();
             let valid = cache.entry(id).or_insert_with(|| (document.document.validity)(document, id));
-            *valid == Some(state == State::Valid)
+            *valid == Some(matches!(state, State::Valid | State::UserValid))
         }
         State::InRange | State::OutOfRange => {
             element.is_html("input") && (document.in_range)(document, id) == Some(state == State::InRange)
