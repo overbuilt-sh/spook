@@ -4553,6 +4553,70 @@ fn pages_decide() {
 }
 
 #[test]
+fn formatting_commands_reject_locked_and_independent_editor_ranges() {
+    for selection in [
+        "s.setBaseAndExtent(q.firstChild,1,locked.firstChild,2)",
+        "s.setBaseAndExtent(inner.firstChild,2,q.firstChild,1)",
+        "s.setBaseAndExtent(q.lastChild,2,q.firstChild,1)",
+    ] {
+        let mut page = load(
+            "<div id=q contenteditable>abc<span id=locked contenteditable=false>fixed\
+             <span id=inner contenteditable>xyz</span></span>def</div>",
+        );
+        run(&mut page, "const s=getSelection(); q.focus()");
+        run(&mut page, selection);
+        run(
+            &mut page,
+            "const saved=s.getRangeAt(0), original=q.innerHTML; let edits=0; q.oninput=()=>edits++",
+        );
+        for command in ["bold", "italic", "underline", "removeFormat", "formatBlock", "insertOrderedList"] {
+            let check = format!(
+                "[document.queryCommandEnabled('{command}'),document.execCommand('{command}',false,'h2'),
+                  q.innerHTML===original,s.getRangeAt(0)===saved,edits].join()"
+            );
+            assert_eq!(run(&mut page, &check), "false,false,true,true,0", "{selection}: {command}");
+        }
+    }
+}
+
+#[test]
+fn keyboard_formatting_rechecks_the_live_host_and_interior_after_beforeinput() {
+    for action in [
+        "mid.contentEditable='false'",
+        "s.selectAllChildren(other)",
+        "q.contentEditable='plaintext-only'",
+    ] {
+        let mut page = load(
+            "<div id=q contenteditable>ab<span id=mid>cd</span>ef</div>\
+             <div id=other contenteditable>xyz</div>",
+        );
+        let setup = format!(
+            "q.focus(); const s=getSelection(); s.setBaseAndExtent(q.firstChild,1,q.lastChild,1);
+             let events=[]; document.oninput=()=>events.push('input');
+             q.onbeforeinput=e=>{{ events.push(e.inputType); {action} }}"
+        );
+        run(&mut page, &setup);
+        press(&mut page, "b", COMMAND);
+        assert_eq!(run(&mut page, "[events,document.querySelectorAll('b').length].join()"), "formatBold,0");
+    }
+}
+
+#[test]
+fn keyboard_formatting_can_follow_a_selection_inside_the_same_editor() {
+    let mut page = load("<div id=q contenteditable>abc<span id=leaf contenteditable>xyz</span></div>");
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(); s.collapse(q.firstChild,1);
+         q.addEventListener('beforeinput',()=>s.setBaseAndExtent(leaf.firstChild,2,leaf.firstChild,1),
+                            {once:true})",
+    );
+    press(&mut page, "i", COMMAND);
+    assert_eq!(run(&mut page, "leaf.innerHTML"), "x<i>y</i>z");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "leaf.innerHTML"), "xyz");
+}
+
+#[test]
 fn commands_change_the_look() {
     let mut page = load("<div id=e contenteditable>one two</div>");
     page.click(5.0, 15.0);

@@ -226,7 +226,11 @@ fn edit(
     let insert = matches!(kind, "insertText" | "insertParagraph" | "insertLineBreak" | "insertFromPaste");
     let clipboard = matches!(kind, "insertFromPaste" | "deleteByCut");
     let Some(ends) = input.range.or_else(|| selected(cx, document)) else { return false };
-    let boundary = if insert || kind.starts_with("delete") {
+    let formatting = kind.starts_with("format");
+    let boundary = if formatting {
+        let Some(boundary) = super::commands::formatting_host(cx, document) else { return false };
+        Some(boundary)
+    } else if insert || kind.starts_with("delete") {
         let Some(boundary) = selection_host(cx, ends) else { return false };
         Some(boundary)
     } else {
@@ -248,7 +252,11 @@ fn edit(
     if clipboard && host != original {
         return false;
     }
-    if let Some(boundary) = boundary {
+    if formatting {
+        if super::commands::formatting_host(cx, document) != boundary {
+            return false;
+        }
+    } else if let Some(boundary) = boundary {
         let Some(live) = selected(cx, document) else { return false };
         if selection_host(cx, live) != Some(boundary) {
             return false;

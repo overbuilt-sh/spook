@@ -145,6 +145,33 @@ pub fn supported(name: &str) -> bool {
     Command::find(name).is_some()
 }
 
+// Formatting can wrap a whole subtree. Checking only the common ancestor
+// misses locked descendants and independent editors behind those boundaries.
+pub(super) fn formatting_host(cx: &mut Cx, document: NodeId) -> Option<NodeId> {
+    let (start, end) = selected(cx, document)?;
+    let tree = cx.world.document.borrow();
+    let host = super::nodes::outer_host(&tree, start.0)?;
+    if tree.is_inert(start.0) || super::nodes::takes_only_text(&tree, host) {
+        return None;
+    }
+    if start.0 != end.0
+        && (tree.is_inert(end.0) || super::nodes::outer_host(&tree, end.0) != Some(host))
+    {
+        return None;
+    }
+    if start != end {
+        let range = range::LiveRange::new(start, end);
+        for node in range::contained(&tree, &range) {
+            if tree.element(node).is_some()
+                && (tree.is_inert(node) || super::nodes::outer_host(&tree, node) != Some(host))
+            {
+                return None;
+            }
+        }
+    }
+    Some(host)
+}
+
 fn is_enabled(cx: &mut Cx, document: NodeId, command: Command) -> bool {
     match command {
         Command::Copy => clipboard::can_write(cx),
@@ -158,6 +185,13 @@ fn is_enabled(cx: &mut Cx, document: NodeId, command: Command) -> bool {
             cx.world.window_for(document).is_some_and(|window| !window.editing.history.is_empty(forward))
         }
         _ if command.is_general() => true,
+        Command::Look(_)
+        | Command::RemoveFormat
+        | Command::FormatBlock
+        | Command::Indent
+        | Command::Outdent
+        | Command::List(_)
+        | Command::Justify(_) => formatting_host(cx, document).is_some(),
         _ => {
             let Some(host) = host_around(cx, document) else { return false };
             command.is_plain() || !super::nodes::takes_only_text(&cx.world.document.borrow(), host)
