@@ -21,4 +21,7 @@ beep() {
 beep -c:a libmp3lame -b:a 32k -write_xing 0 -id3v2_version 0 beep-steady.mp3
 beep -c:a libmp3lame -q:a 9 -id3v2_version 0 beep-uneven.mp3
 beep -c:a libmp3lame -b:a 32k beep-mp3.mp4
+beep -c:a libopus -b:a 32k -fflags +bitexact -flags:a +bitexact -page_duration 100000 beep-opus.ogg
+# The sound of the film above, as it is.
+ffmpeg -i flash-vp8-vorbis.webm -vn -c copy -map_metadata -1 -fflags +bitexact -page_duration 100000 beep-vorbis.ogg
 ```
