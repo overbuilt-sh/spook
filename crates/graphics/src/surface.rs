@@ -89,7 +89,7 @@ pub struct Clip(Arc<Mask>);
 pub struct Blend(BlendMode);
 
 /// <https://drafts.fxtf.org/compositing/>
-const BLENDS: [(&str, BlendMode); 26] = [
+const BLENDS: [(&str, BlendMode); 27] = [
     ("source-over", BlendMode::SourceOver),
     ("source-in", BlendMode::SourceIn),
     ("source-out", BlendMode::SourceOut),
@@ -100,6 +100,7 @@ const BLENDS: [(&str, BlendMode); 26] = [
     ("destination-atop", BlendMode::DestinationAtop),
     ("lighter", BlendMode::Plus),
     ("copy", BlendMode::Source),
+    ("clear", BlendMode::Clear),
     ("xor", BlendMode::Xor),
     ("multiply", BlendMode::Multiply),
     ("screen", BlendMode::Screen),
@@ -210,11 +211,46 @@ impl Picture {
     }
 }
 
+/// Leaves out lines and curves that go nowhere, which have no caps or joins either:
+/// <https://html.spec.whatwg.org/multipage/canvas.html#trace-a-path>
+fn without_points(commands: &[OutlineCommand]) -> Vec<OutlineCommand> {
+    let mut out = Vec::with_capacity(commands.len());
+    let (mut start, mut last) = ([0.0; 2], [0.0; 2]);
+    // Whether a part of the path has started that has more than its first point.
+    let mut is_started = false;
+    for command in commands {
+        let to = match *command {
+            OutlineCommand::Move(to) => {
+                (start, last, is_started) = (to, to, false);
+                continue;
+            }
+            OutlineCommand::Close => {
+                if is_started {
+                    out.push(OutlineCommand::Close);
+                }
+                (last, is_started) = (start, false);
+                continue;
+            }
+            OutlineCommand::Line(to) if to == last => continue,
+            OutlineCommand::Quad(by, to) if by == last && to == last => continue,
+            OutlineCommand::Cubic(first, second, to) if [first, second, to] == [last; 3] => continue,
+            OutlineCommand::Line(to) | OutlineCommand::Quad(_, to) | OutlineCommand::Cubic(_, _, to) => to,
+        };
+        if !is_started {
+            out.push(OutlineCommand::Move(last));
+            is_started = true;
+        }
+        out.push(*command);
+        last = to;
+    }
+    out
+}
+
 /// The outline of a line along a path. The path is in pixels, and the line is
 /// drawn before `transform`.
 pub fn outline(commands: &[OutlineCommand], line: &Line, transform: Matrix) -> Option<Path> {
     let transform = matrix(transform);
-    let path = path(commands)?.transform(transform.invert()?)?;
+    let path = path(&without_points(commands))?.transform(transform.invert()?)?;
     let scale = (transform.sx * transform.sy - transform.kx * transform.ky).abs().sqrt().clamp(1e-3, 1e3);
     let dash = StrokeDash::new(line.dash.clone(), line.dash_offset);
     let dash = dash.as_ref().map(|dash| (dash, line.dash.iter().sum()));
@@ -237,9 +273,13 @@ pub fn outline(commands: &[OutlineCommand], line: &Line, transform: Matrix) -> O
     stroked(&path, &stroke, dash, scale)?.transform(transform)
 }
 
-/// Whether a point is inside of a path.
+/// Whether a point is inside of a path or on its edge.
 pub fn contains(path: &Path, even_odd: bool, [x, y]: [f32; 2]) -> bool {
-    // One pixel around the point, drawn large.
+    if !(x.is_finite() && y.is_finite()) {
+        return false;
+    }
+    // What is around the point, drawn large. An edge that goes through the point can fill the pixels on either
+    // side of it.
     const SIDE: u32 = 3;
     let Some(mut mask) = Mask::new(SIDE, SIDE) else { return false };
     let half = SIDE as f32 / 2.0;
@@ -247,7 +287,7 @@ pub fn contains(path: &Path, even_odd: bool, [x, y]: [f32; 2]) -> bool {
     let Some(path) = path.clone().transform(place) else { return false };
     let Some(path) = trimmed(&path, SIDE, SIDE) else { return false };
     mask.fill_path(&path, rule(even_odd), false, Transform::identity());
-    mask.data()[(SIDE * (SIDE / 2) + SIDE / 2) as usize] > 0
+    mask.data().iter().any(|cover| *cover > 0)
 }
 
 pub fn filled(commands: &[OutlineCommand]) -> Option<Path> {
@@ -413,6 +453,7 @@ impl Surface {
             let column = i64::from(x) + (index % width as usize) as i64;
             let row = i64::from(y) + (index / width as usize) as i64;
             if let (Ok(column), Ok(row)) = (u32::try_from(column), u32::try_from(row))
+                && column < pixels.width()
                 && let Some(pixel) = pixels.pixel(column, row)
             {
                 let color = pixel.demultiply();
@@ -700,6 +741,38 @@ mod tests {
         let path = [OutlineCommand::Move([0.0, 5.0]), OutlineCommand::Line([20.0, 5.0])];
         let drawn = outline(&path, &line, IDENTITY).unwrap();
         assert!(contains(&drawn, false, [2.0, 6.0]) && !contains(&drawn, false, [7.0, 5.0]));
+        // Lines that go nowhere have no caps.
+        let line = Line { cap: LineCap::Round, dash: Vec::new(), ..line };
+        let at = [5.0, 5.0];
+        let point = [OutlineCommand::Move(at), OutlineCommand::Line(at), OutlineCommand::Close];
+        assert!(outline(&point, &line, IDENTITY).is_none());
+        let bend = [OutlineCommand::Move(at), OutlineCommand::Line(at), OutlineCommand::Line([9.0, 5.0])];
+        let drawn = outline(&bend, &line, IDENTITY).unwrap();
+        assert!(contains(&drawn, false, [4.0, 5.0]) && contains(&drawn, false, [8.0, 5.0]));
+    }
+
+    #[test]
+    fn edges_are_inside() {
+        let path = square(0.0, 20.0);
+        for at in [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [10.0, 20.0], [0.0, 10.0]] {
+            assert!(contains(&path, false, at) && contains(&path, true, at), "{at:?}");
+        }
+        for at in [[10.0, -0.01], [10.0, 20.01], [-0.01, 10.0], [20.01, 10.0], [f32::NAN, 10.0]] {
+            assert!(!contains(&path, false, at), "{at:?}");
+        }
+    }
+
+    #[test]
+    fn what_is_beside_a_surface_is_transparent() {
+        let mut surface = Surface::new(10, 10);
+        surface.fill_pixels([0, 0, 10, 10], RED);
+        assert_eq!(surface.read(9, 4, 2, 1), [255, 0, 0, 255, 0, 0, 0, 0]);
+        surface.fill(
+            &square(0.0, 5.0),
+            false,
+            &Pen { blend: Blend::named("clear").unwrap(), ..pen(&Ink::Color(RED)) },
+        );
+        assert_eq!((surface.read(2, 2, 1, 1), surface.read(7, 7, 1, 1)), (vec![0; 4], vec![255, 0, 0, 255]));
     }
 
     #[test]

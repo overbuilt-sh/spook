@@ -1004,7 +1004,44 @@ fn finite<const N: usize>(cx: &mut Cx) -> JsResult<[f32; N]> {
 
 const CANVAS: &[Member] = &[Get("canvas", |cx| Ok(cx.state::<Context>()?.canvas))];
 
-pub const CONTEXT: Interface = interface("CanvasRenderingContext2D").members(CANVAS).mixins(&[MEMBERS, PATH]);
+/// <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-drawfocusifneeded>
+fn draw_focus(cx: &mut Cx) -> JsResult {
+    let path = cx.state_of::<Path2D>(cx.arg(0));
+    let node = cx.node(usize::from(path.is_some()))?;
+    let context = cx.state::<Context>()?;
+    let is_focused = {
+        let document = cx.world.document.borrow();
+        let canvas = cx.node_of(context.canvas);
+        document.interaction().focused == Some(node)
+            && canvas.is_some_and(|c| c != node && document.is_shadow_including_ancestor(c, node))
+    };
+    if !is_focused {
+        return Ok(Value::Undefined);
+    }
+    let settings = context.settings.borrow();
+    let path = match &path {
+        Some(path) => path.0.borrow().transformed(settings.transform),
+        None => context.path.borrow().clone(),
+    };
+    // The ring is as wide at any scale, and has neither shadows nor transparency.
+    let line = Line { width: 2.0, join: LineJoin::Round, ..Settings::default().line };
+    let identity = IDENTITY.map(|n| n as f32);
+    if let Some(ring) = surface::outline(&path.commands, &line, identity) {
+        let ink = Ink::Color(FOCUS_RING);
+        let pen =
+            Pen { transform: identity, alpha: 1.0, blend: Blend::OVER, shadow: None, ..settings.pen(&ink) };
+        context.surface().fill(&ring, false, &pen);
+        context.backing.changed(cx);
+    }
+    Ok(Value::Undefined)
+}
+
+const FOCUS_RING: Color = Color { r: 0, g: 95, b: 204, a: 255 };
+
+const FOCUS: &[Member] = &[Method("drawFocusIfNeeded", 1, draw_focus)];
+
+pub const CONTEXT: Interface =
+    interface("CanvasRenderingContext2D").members(CANVAS).mixins(&[MEMBERS, FOCUS, PATH]);
 
 pub const OFFSCREEN_CONTEXT: Interface =
     interface("OffscreenCanvasRenderingContext2D").everywhere().members(CANVAS).mixins(&[MEMBERS, PATH]);

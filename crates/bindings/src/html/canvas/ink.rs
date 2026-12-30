@@ -108,7 +108,9 @@ pub const CANVAS_GRADIENT: Interface =
         if !(0.0..=1.0).contains(&at) {
             return cx.throw("IndexSizeError", "The offset is not between 0 and 1");
         }
-        let Some(color) = Color::from_css(&text) else {
+        // There is no element whose color this could be.
+        let is_current = text.trim().eq_ignore_ascii_case("currentcolor");
+        let Some(color) = (if is_current { Some(Color::BLACK) } else { Color::from_css(&text) }) else {
             return cx.throw("SyntaxError", "That is not a color");
         };
         let gradient = cx.state::<Gradient>()?;

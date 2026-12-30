@@ -191,6 +191,61 @@ fn endless_scripts_are_stopped() {
 }
 
 #[test]
+fn canvases_check_what_they_are_given() {
+    let mut page =
+        Page::new("<canvas id=c width=20 height=20><button id=b>b</button></canvas><button id=o>o", &[]);
+    page.run(
+        "const g = c.getContext('2d'), attempt = f => { try { return String(f()) } catch (e) { return e.name } };
+         const at = (x, y) => [...g.getImageData(x, y, 1, 1).data].join();",
+    );
+    assert_eq!(
+        page.run(
+            "console.log(attempt(() => g.arc(NaN, 0, -1, 0, 1)), attempt(() => g.arc(0, 0, -Infinity, 0, 1)),
+                attempt(() => g.arc(0, 0, -1, 0, 1)), attempt(() => g.arcTo(0, 0, 1, 1, -1)),
+                attempt(() => g.ellipse(0, 0, 1, -1, 0, 0, 1)));
+             let n = 0; g.arc(0, 0, { valueOf() { n++; return 1 } }, 0, 1); console.log(n)"
+        ),
+        "undefined undefined IndexSizeError IndexSizeError IndexSizeError\n1"
+    );
+    assert_eq!(
+        page.run(
+            "console.log(attempt(() => g.createImageData(null)), attempt(() => g.createImageData(Infinity, 1)),
+                attempt(() => g.getImageData(1, 0xffffffff, 1, 1)), attempt(() => g.getImageData(0, 0, 0, 1)),
+                attempt(() => g.putImageData(g.createImageData(1, 1), NaN, 0)),
+                attempt(() => new ImageData(new Uint8Array(8), 1, 2)),
+                attempt(() => new ImageData(new Uint8ClampedArray(8), 1, 2).height),
+                attempt(() => new ImageData(2, 3, { colorSpace: 'srgb' }).height))"
+        ),
+        "TypeError TypeError TypeError IndexSizeError TypeError TypeError 2 3"
+    );
+    // Far away in both directions, and folded into nothing.
+    assert_eq!(
+        page.run(
+            "const hit = (scale) => { g.save(); g.scale(scale, scale); g.beginPath(); g.rect(-10, -10, 20, 20);
+                 const is = g.isPointInPath(0, 0); g.restore(); return is };
+             console.log(hit(Number.MAX_VALUE), hit(1), hit(0))"
+        ),
+        "true true false"
+    );
+    // A stop in the color of no element.
+    assert_eq!(
+        page.run(
+            "c.style.color = 'red'; const l = g.createLinearGradient(0, 0, 20, 0); l.addColorStop(0, 'currentColor');
+             g.fillStyle = l; g.fillRect(0, 0, 20, 20); console.log(at(5, 5))"
+        ),
+        "0,0,0,255"
+    );
+    // Only what is in the canvas and has the focus gets a ring.
+    assert_eq!(
+        page.run(
+            "g.reset(); g.rect(5, 5, 10, 10); const ring = e => { g.drawFocusIfNeeded(e); return at(5, 10) != '0,0,0,0' };
+             o.focus(); console.log(ring(o), ring(b)); b.focus(); console.log(ring(b))"
+        ),
+        "false false\ntrue"
+    );
+}
+
+#[test]
 fn rectangles_are_filled_the_same_in_any_way() {
     let mut page = Page::new("<canvas id=c width=20 height=20>", &[]);
     page.run(

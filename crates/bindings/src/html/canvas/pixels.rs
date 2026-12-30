@@ -32,6 +32,30 @@ fn check_size(cx: &mut Cx, width: u32, height: u32) -> JsResult<()> {
     Ok(())
 }
 
+/// `[EnforceRange] long`
+fn long(cx: &mut Cx, index: usize) -> JsResult<i32> {
+    let number = cx.double(index)?.trunc();
+    if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&number) {
+        return cx.type_error("The number is out of range");
+    }
+    Ok(number as i32)
+}
+
+/// <https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#imagedatasettings>
+fn check_settings(cx: &mut Cx, index: usize) -> JsResult<()> {
+    let settings = cx.dict(index)?;
+    let words: [(&str, &[&str]); 2] = [
+        ("colorSpace", &["srgb", "srgb-linear", "display-p3", "display-p3-linear"]),
+        ("pixelFormat", &["rgba-unorm8", "rgba-float16"]),
+    ];
+    for (name, known) in words {
+        if cx.member_string(settings, name)?.is_some_and(|word| !known.contains(&word.as_str())) {
+            return cx.type_error(&format!("That is no {name}"));
+        }
+    }
+    Ok(())
+}
+
 fn with_bytes(cx: &mut Cx, width: u32, height: u32, bytes: Vec<u8>) -> JsResult<ImageData> {
     let buffer = new_buffer(cx, bytes)?;
     let constructor = cx.vm.builtin("Uint8ClampedArray")?;
@@ -57,12 +81,15 @@ fn construct(cx: &mut Cx) -> JsResult {
         .is_some_and(|object| matches!(cx.vm.shape(object), Shape::View("Uint8ClampedArray", ..)));
     if !is_array {
         let (width, height) = (cx.ulong(0)?, cx.ulong(1)?);
+        check_settings(cx, 2)?;
         check_size(cx, width, height)?;
         let state = with_bytes(cx, width, height, vec![0; width as usize * height as usize * 4])?;
         return cx.construct(state);
     }
     let length = cx.vm.buffer_source_range(data).map_or(0, |(.., length)| length);
     let width = cx.ulong(1)?;
+    let given_height = if cx.has(2) { Some(cx.ulong(2)?) } else { None };
+    check_settings(cx, 3)?;
     if length == 0 || !length.is_multiple_of(4) {
         return cx.throw("InvalidStateError", "The data are not whole pixels");
     }
@@ -70,7 +97,7 @@ fn construct(cx: &mut Cx) -> JsResult {
         return cx.throw("IndexSizeError", "The data are not whole rows");
     }
     let height = (length / 4 / width as usize) as u32;
-    if cx.has(2) && cx.ulong(2)? != height {
+    if given_height.is_some_and(|given| given != height) {
         return cx.throw("IndexSizeError", "The height does not fit the data");
     }
     cx.construct(ImageData { width, height, data })
@@ -86,7 +113,12 @@ pub const IMAGE_DATA: Interface = interface("ImageData").everywhere().constructo
 pub fn create(cx: &mut Cx) -> JsResult {
     let (width, height) = match cx.state_of::<ImageData>(cx.arg(0)) {
         Some(other) => (other.width, other.height),
-        None => (cx.long(0)?.unsigned_abs(), cx.long(1)?.unsigned_abs()),
+        None if cx.arg_count() < 2 => return cx.type_error("The argument is not an ImageData"),
+        None => {
+            let size = (long(cx, 0)?.unsigned_abs(), long(cx, 1)?.unsigned_abs());
+            check_settings(cx, 2)?;
+            size
+        }
     };
     check_size(cx, width, height)?;
     let state = with_bytes(cx, width, height, vec![0; width as usize * height as usize * 4])?;
@@ -99,8 +131,9 @@ fn forwards(start: i32, length: i32) -> (i32, u32) {
 }
 
 pub fn get(cx: &mut Cx) -> JsResult {
-    let (x, width) = forwards(cx.long(0)?, cx.long(2)?);
-    let (y, height) = forwards(cx.long(1)?, cx.long(3)?);
+    let [x, y, width, height] = [long(cx, 0)?, long(cx, 1)?, long(cx, 2)?, long(cx, 3)?];
+    check_settings(cx, 4)?;
+    let ((x, width), (y, height)) = (forwards(x, width), forwards(y, height));
     check_size(cx, width, height)?;
     let context = cx.state::<Context>()?;
     if !context.backing.is_clean() {
@@ -115,11 +148,11 @@ pub fn put(cx: &mut Cx) -> JsResult {
     let Some(image) = cx.state_of::<ImageData>(cx.arg(0)) else {
         return cx.type_error("The argument is not an ImageData");
     };
-    let at = [cx.long(1)?, cx.long(2)?];
+    let at = [long(cx, 1)?, long(cx, 2)?];
     let mut part = [0, 0, image.width, image.height];
     if cx.arg_count() > 3 {
-        let (x, width) = forwards(cx.long(3)?, cx.long(5)?);
-        let (y, height) = forwards(cx.long(4)?, cx.long(6)?);
+        let [x, y, width, height] = [long(cx, 3)?, long(cx, 4)?, long(cx, 5)?, long(cx, 6)?];
+        let ((x, width), (y, height)) = (forwards(x, width), forwards(y, height));
         let clamp = |start: i32, length: u32, limit: u32| {
             let end = (i64::from(start) + i64::from(length)).clamp(0, limit.into()) as u32;
             let start = start.max(0) as u32;
