@@ -74,6 +74,28 @@ fn automatic_selection_notifies_once_and_switches_default_files() {
 }
 
 #[test]
+fn file_region_settings_resolve_to_shared_mutable_objects() {
+    let source = "WEBVTT\n\nREGION\nid:r width:10%\n\n\
+        REGION\nid:r width:65.5% lines:4 scroll:up\nregionanchor:10%,75% viewportanchor:20%,90%\n\n\
+        00:00.000 --> 00:01.000 region:r\nA\n\n\
+        00:01.000 --> 00:02.000 line:2 region:r\nB\n\n\
+        00:02.000 --> 00:03.000 region:r region:missing\nC\n\n\
+        00:03.000 --> 00:04.000 region:r size:40% size:100%\nD";
+    let mut page = Page::new(VIDEO, &[("one.vtt", source)]);
+    let script = "const node = document.querySelector('track');
+        node.onload = () => {
+            const cues = node.track.cues, r = cues[0].region;
+            console.log(r instanceof VTTRegion, r.id, r.width, r.lines, r.scroll,
+                r.regionAnchorX, r.regionAnchorY, r.viewportAnchorX, r.viewportAnchorY);
+            r.width = 55;
+            console.log(cues[1].line, cues[1].region === r, cues[1].region.width,
+                cues[2].region, cues[3].region);
+        };
+        node.track.mode = 'hidden'";
+    assert_eq!(page.run(script), "true r 65.5 4 up 10 75 20 90\n2 true 55 null null");
+}
+
+#[test]
 fn enabled_tracks_publish_to_the_same_live_list_before_load() {
     let mut page = Page::new(VIDEO, &[("one.vtt", ONE), ("two.vtt", TWO)]);
     assert!(page.host.seen.borrow().is_empty());
