@@ -1439,6 +1439,23 @@ pub fn step(text: &str, at: u32, forward: bool, word: bool) -> u32 {
     steps::travel(text, at, forward, word).1
 }
 
+/// Explicit selections use UTF-16 offsets; collapsed carets move by grapheme,
+/// word or to the beginning of the line.
+fn deletion_range(text: &str, (start, end): (u32, u32), key: &Key) -> (u32, u32) {
+    if start != end {
+        return (start, end);
+    }
+    let forward = key.key == "Delete";
+    if key.modifiers.meta && !forward {
+        let offset = crate::dom::text::byte(text, start);
+        let line = text[..offset].rfind('\n').map_or(0, |n| length(&text[..=n]));
+        return (line, steps::caret(text, start));
+    }
+    let word = key.modifiers.alt || key.modifiers.control;
+    let (at, other) = steps::travel(text, start, forward, word);
+    (at.min(other), at.max(other))
+}
+
 /// What a key does in a text control.
 fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     let (text, (start, end), is_area, readonly) = {
@@ -1539,14 +1556,7 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
         _ if readonly => false,
         "Backspace" | "Delete" => {
             let forward = key.key == "Delete";
-            let (from, to) = if start != end {
-                (start, end)
-            } else if modifiers.meta && !forward {
-                (line_start(start), steps::caret(&text, start))
-            } else {
-                let (at, other) = steps::travel(&text, start, forward, by_word);
-                (at.min(other), at.max(other))
-            };
+            let (from, to) = deletion_range(&text, (start, end), key);
             let kind = match (forward, by_word) {
                 (true, true) => "deleteWordForward",
                 (true, false) => "deleteContentForward",
@@ -1554,7 +1564,7 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
                 (false, false) => "deleteContentBackward",
             };
             if from != to {
-                change(cx, node, (from, to), "", kind);
+                change_with_key(cx, node, (from, to), "", kind, Some((key, &text)));
             }
             true
         }
@@ -1782,14 +1792,27 @@ fn edit_event(cx: &mut Cx, target: Value, name: &str, kind: &str, new: &str) -> 
 }
 
 /// Replaces a part of a control's value for the user.
-fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: &'static str) {
+fn change(cx: &mut Cx, node: NodeId, range: (u32, u32), new: &str, kind: &'static str) {
+    change_with_key(cx, node, range, new, kind, None);
+}
+
+fn change_with_key(
+    cx: &mut Cx,
+    node: NodeId,
+    (start, end): (u32, u32),
+    new: &str,
+    kind: &'static str,
+    deletion: Option<(&Key, &str)>,
+) {
     let Ok(target) = cx.wrap(node) else { return };
     let is_composing = kind == COMPOSED;
-    let before_edit = {
+    let (original_type, before_edit) = {
         let document = cx.world.document.borrow();
-        document.element(node).filter(|e| e.is_number_input() || e.is_email_input()).map(|e| {
-            (e.input_type(), e.attr("multiple").is_some(), document.owner(node), document.control_value(node))
-        })
+        let Some(element) = document.element(node) else { return };
+        let special = (element.is_number_input() || element.is_email_input()).then(|| {
+            (element.attr("multiple").is_some(), document.owner(node), document.control_value(node))
+        });
+        (element.input_type(), special)
     };
     if !edit_event(cx, target, "beforeinput", kind, new) && !is_composing {
         return;
@@ -1821,8 +1844,8 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         let Some(element) = document.element_mut(node) else { return };
         let number = element.is_number_input();
         if (number || element.is_email_input()) != before_edit.is_some()
-            || before_edit.is_some_and(|(kind, multiple, root, text)| {
-                kind != element.input_type()
+            || before_edit.is_some_and(|(multiple, root, text)| {
+                original_type != element.input_type()
                     || multiple != element.attr("multiple").is_some()
                     || root != owner
                     || text != old
@@ -1830,6 +1853,22 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         {
             return;
         }
+        // A listener can move the selection, including to a boundary with
+        // nothing left to delete. Never delete from a replacement value.
+        let (start, end) = if let Some((key, text)) = deletion {
+            if original_type != element.input_type() || text != old {
+                return;
+            }
+            let (a, b) = element.extra.as_ref().map_or((0, 0), |e| e.selection);
+            let limit = length(text);
+            let range = deletion_range(text, (a.min(limit), b.min(limit)), key);
+            if range.0 == range.1 {
+                return;
+            }
+            range
+        } else {
+            (start, end)
+        };
         // The script can put the caret inside a character. Keep explicit
         // selections and the exact range of an ongoing composition intact.
         let continuing = is_composing && element.extra.as_ref().is_some_and(|e| e.composing.is_some());

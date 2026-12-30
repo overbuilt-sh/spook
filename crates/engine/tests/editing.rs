@@ -1719,6 +1719,66 @@ fn a_disabled_choice_does_not_accept_keys_or_submit() {
 }
 
 #[test]
+fn deletion_uses_the_selection_left_by_beforeinput() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        for (key, from, to, expected) in [
+            ("Backspace", 2, 2, "Ae\u{301}Z|1|1"),
+            ("Delete", 3, 3, "A😀Z|3|3"),
+            ("Backspace", 1, 5, "AZ|1|1"),
+            ("Delete", 3, 4, "A😀\u{301}Z|3|3"),
+        ] {
+            let mut page = load(field);
+            let setup = format!(
+                "q.value = 'A😀e\\u0301Z'; q.focus(); q.select();
+                 const events = [];
+                 q.onbeforeinput = e => {{ events.push(e.inputType); q.setSelectionRange({from},{to}) }};
+                 q.oninput = e => events.push(e.inputType)"
+            );
+            run(&mut page, &setup);
+            keys(&mut page, key);
+            assert_eq!(run(&mut page, "[q.value,q.selectionStart,q.selectionEnd].join('|')"), expected);
+            let kind = if key == "Delete" { "deleteContentForward" } else { "deleteContentBackward" };
+            assert_eq!(run(&mut page, "events.join()"), format!("{kind},{kind}"));
+        }
+    }
+}
+
+#[test]
+fn beforeinput_can_stop_deletion_without_an_input_event() {
+    for (action, value) in [
+        ("q.setSelectionRange(0,0)", "draft"),
+        ("q.setSelectionRange(1,3); e.preventDefault()", "draft"),
+        ("q.type = 'password'", "draft"),
+        ("q.value = 'replacement'", "replacement"),
+        ("other.focus()", "draft"),
+    ] {
+        let mut page = load("<input id=q value=draft><input id=other value=stay>");
+        let setup = format!(
+            "q.focus(); q.select(); let calls = 0, edits = 0;
+             q.onbeforeinput = e => {{ calls++; {action} }};
+             document.addEventListener('input', () => edits++)"
+        );
+        run(&mut page, &setup);
+        keys(&mut page, "Backspace");
+        let state = "[q.value,other.value,calls,edits].join()";
+        assert_eq!(run(&mut page, state), format!("{value},stay,1,0"), "{action}");
+    }
+}
+
+#[test]
+fn deletion_keeps_word_and_line_motion_after_beforeinput_moves_the_caret() {
+    for (modifiers, expected) in [
+        (Modifiers { alt: true, ..Modifiers::default() }, "a\none !"),
+        (Modifiers { meta: true, ..Modifiers::default() }, "a\n!"),
+    ] {
+        let mut page = load("<textarea id=q>a\none two!</textarea>");
+        run(&mut page, "q.focus(); q.select(); q.onbeforeinput = () => q.setSelectionRange(9,9)");
+        press(&mut page, "Backspace", modifiers);
+        assert_eq!(run(&mut page, "q.value"), expected);
+    }
+}
+
+#[test]
 fn an_edit_stops_if_its_handler_locks_or_leaves_the_field() {
     for action in ["q.disabled=true", "q.readOnly=true", "other.focus()", "q.remove()"] {
         let mut page = load(&format!("<input id=q value=draft><input id=other>{SCRIPT}"));
