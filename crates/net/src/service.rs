@@ -11,6 +11,9 @@ use crate::{Error, Load, Place, Request, Response, Url};
 use spook_policy::Space;
 
 pub type Done = Box<dyn FnOnce(Result<Response, Error>) + Send>;
+/// Inspect once when the accumulated body has enough bytes for its format.
+/// The callback borrows the ordinary load buffer and must not block.
+pub type Prefix = (fn(&[u8]) -> bool, Box<dyn FnOnce(&Response) + Send>);
 pub type Tell = Box<dyn FnMut(Event) + Send>;
 /// Hears of each connection of a stream once that is over.
 pub type Ended = Box<dyn Fn(Load) + Send>;
@@ -21,6 +24,11 @@ pub type TellSocket = Box<dyn Fn(News) + Send + Sync>;
 pub trait Loads: Send + Sync {
     /// See [`Client::load`].
     fn load(&self, request: Request, done: Done) -> Loading;
+
+    /// Transports without incremental access still perform one ordinary load.
+    fn load_with_prefix(&self, request: Request, _prefix: Prefix, done: Done) -> Loading {
+        self.load(request, done)
+    }
 
     /// See [`Client::start`].
     fn start(&self, request: Request, tell: Tell) -> Loading;
@@ -50,6 +58,10 @@ pub trait Loads: Send + Sync {
 }
 
 impl Loads for Client {
+    fn load_with_prefix(&self, request: Request, prefix: Prefix, done: Done) -> Loading {
+        self.load_observed(request, Some(prefix), done)
+    }
+
     fn load(&self, request: Request, done: Done) -> Loading {
         Client::load(self, request, done)
     }

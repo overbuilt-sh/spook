@@ -8,7 +8,7 @@ use crate::webidl::Cx;
 use spook_dom::NodeId;
 use spook_js::Value;
 use spook_media::{Ready, SECOND};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// Enough for both boundaries of every cue of a maximum-sized file in a
@@ -22,10 +22,14 @@ pub struct Timeline {
     scheduled: Cell<bool>,
     batches: Cell<usize>,
     destination: Cell<Option<f64>>,
+    repaint: Cell<bool>,
+    has_captions: Cell<bool>,
+    timestamp: Cell<Option<f64>>,
+    region_viewer: RefCell<Option<Rc<NodeId>>>,
 }
 
 pub(super) fn attached(cx: &Cx, media: &Media) -> bool {
-    let Some(window) = cx.world.window_in(media.realm) else { return false };
+    let Some(window) = cx.world.window_in(media.realm.get()) else { return false };
     let tree = cx.world.document.borrow();
     !window.is_closed.get()
         && tree.is_connected(media.node)
@@ -53,6 +57,7 @@ impl Timeline {
         self.scheduled.set(false);
         self.batches.set(0);
         self.destination.set(None);
+        self.timestamp.set(None);
     }
 }
 
@@ -64,6 +69,10 @@ pub fn seeking(media: &Media, to: f64) {
 /// Forget active flags synchronously and invalidate already queued events.
 pub fn reset(cx: &Cx, media: &Media) {
     media.cues.cancel();
+    if media.cues.has_captions.take() {
+        media.cues.region_viewer.take();
+        cx.view_of(media.node).show_captions(media.node, Vec::new());
+    }
     media.with(|player| player.set_cue_time(None));
     for object in tracks(cx, media) {
         if let Some(track) = cx.state_of::<Track>(object) {
@@ -80,6 +89,7 @@ pub(super) fn changed(cx: &Cx, track: &Track) {
 
 pub(super) fn children_changed(cx: &Cx, node: NodeId) {
     if let Some(media) = cx.world.players.of(node) {
+        media.cues.repaint.set(true);
         schedule(cx, &media);
     }
 }
@@ -124,6 +134,18 @@ pub fn update(cx: &mut Cx, media: &Rc<Media>, initial: bool) -> bool {
     sample(cx, media, time, initial)
 }
 
+fn visual(cx: &Cx, track: &Track) -> bool {
+    let kind = match &track.from {
+        From::Script { kind, .. } => kind.as_str(),
+        From::Element(element) => {
+            let Some(node) = cx.node_of(*element) else { return false };
+            let tree = cx.world.document.borrow();
+            super::kind(tree.element(node).and_then(|e| e.attr("kind")))
+        }
+    };
+    matches!(kind, "captions" | "subtitles")
+}
+
 fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
     if media.ready.get() == Ready::Nothing || media.is_seeking.get() || !attached(cx, media) {
         return false;
@@ -132,6 +154,10 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
     let mut next = f64::INFINITY;
     let mut events = Vec::new();
     let mut affected = Vec::new();
+    let mut showing = Vec::new();
+    let mut auto_line = 0.0;
+    let due = media.cues.timestamp.get().is_some_and(|t| t <= time);
+    let mut repaint = jump || media.cues.repaint.get() || due;
     let mut pause = false;
     let playing = !media.is_paused.get();
     for (index, object) in tracks(cx, media).into_iter().enumerate() {
@@ -153,12 +179,72 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
                 events.push((at, affected.len(), key, boundary));
             }
         };
-        let Ok((boundary, pauses)) = cues.advance(cx, time, jump, add) else { return false };
+        let enabled = track.mode.get() == "showing";
+        if enabled {
+            // Auto lines count earlier showing tracks even if they have no active cue.
+            auto_line -= 1.0;
+        }
+        let visible = enabled && visual(cx, &track);
+        let Ok((boundary, pauses, changed)) = cues.advance(cx, time, jump, visible, add) else {
+            return false;
+        };
+        if visible {
+            repaint |= changed;
+            showing.push((track.clone(), auto_line));
+        }
         next = next.min(boundary);
         pause |= pauses;
         if events.len() != before {
-            affected.push(Rc::new(Target { object, generation: cues.generation, heard: Cell::new(false) }));
+            affected.push(Rc::new(Target { object, generation: cues.generation }));
         }
+    }
+    media.cues.repaint.set(false);
+    if repaint && (!showing.is_empty() || media.cues.has_captions.get()) {
+        let mut captions = Vec::new();
+        let mut timestamp = None;
+        media.cues.region_viewer.take();
+        let mut viewer = None;
+        let mut subscribe = || Rc::downgrade(viewer.get_or_insert_with(|| Rc::new(media.node)));
+        // Bound work across all tracks, not just per script-created cue.
+        let mut remaining = 4096;
+        if cx.world.document.borrow().element(media.node).is_some_and(|e| e.is_html("video")) {
+            for (track, line) in showing {
+                let first = captions.len();
+                track.cues.borrow().append_captions(
+                    &mut captions,
+                    &mut remaining,
+                    line,
+                    time,
+                    &mut timestamp,
+                    |cue| cue.caption_region(cx, &mut subscribe),
+                );
+                if first == captions.len() {
+                    continue;
+                }
+                let document = cx.world.document.borrow();
+                let language = match &track.from {
+                    From::Script { language, .. } => language.as_str(),
+                    From::Element(element) => cx
+                        .node_of(*element)
+                        .and_then(|node| document.element(node))
+                        .and_then(|e| e.attr("srclang"))
+                        .unwrap_or_default(),
+                };
+                for (caption, _) in &mut captions[first..] {
+                    caption.language = spook_html::webvtt::caption_language(language);
+                }
+            }
+        }
+        media.cues.timestamp.set(timestamp);
+        media.cues.region_viewer.replace(viewer);
+        let had_captions = media.cues.has_captions.replace(!captions.is_empty());
+        if had_captions || !captions.is_empty() {
+            cx.view_of(media.node).show_captions(media.node, captions);
+        }
+    }
+    // Preserve the pending visual wake across unrelated track samples.
+    if let Some(timestamp) = media.cues.timestamp.get() {
+        next = next.min(timestamp);
     }
     // A point cue at the initial or sought position waits for actual progress.
     // Round up so a fractional nanosecond cannot re-arm the very same wake.
@@ -188,7 +274,6 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
 struct Target {
     object: Value,
     generation: u64,
-    heard: Cell<bool>,
 }
 
 impl Target {
@@ -204,7 +289,7 @@ impl Target {
 type Event = (Rc<Target>, Option<(Key, Boundary)>);
 
 fn queue(cx: &Cx, media: &Rc<Media>, batch: Vec<Event>) {
-    let window = cx.world.window_of(media.realm);
+    let window = cx.world.window_of(media.realm.get());
     let media = media.clone();
     let generation = media.cues.generation.get();
     media.cues.batches.set(media.cues.batches.get() + 1);
@@ -225,14 +310,16 @@ fn queue(cx: &Cx, media: &Rc<Media>, batch: Vec<Event>) {
             if let Some((key, boundary)) = cue {
                 let object = track.cues.borrow().target(key);
                 if let Some(object) = object {
-                    target.heard.set(true);
                     let name = match boundary {
                         Boundary::Enter => "enter",
                         Boundary::Exit => "exit",
                     };
                     events::fire(cx, object, name, false, false);
                 }
-            } else if target.heard.get() {
+            } else {
+                // HTML records affected tracks when preparing events. An
+                // earlier listener can remove this track's last pending cue
+                // without undoing its already queued track notification.
                 events::fire(cx, target.object, "cuechange", false, false);
                 if let From::Element(element) = track.from
                     && current(cx)

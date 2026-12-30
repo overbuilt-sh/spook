@@ -34,7 +34,7 @@ pub enum Image {
     /// One of an element that is still loading. Its box is there already, with
     /// the size that the page gives it, so that nothing moves later:
     /// <https://html.spec.whatwg.org/multipage/rendering.html#images-3>
-    Awaited,
+    Awaited([u32; 2]),
     /// One with more or fewer pixels than its size in CSS.
     Dense(Rc<Image>, f32),
 }
@@ -48,6 +48,32 @@ enum Loaded {
 
 /// How deep pictures can be in others.
 const MAX_DEPTH: usize = 8;
+
+/// Require a validated header and sniff only untyped binary responses.
+fn image_header(response: &Response) -> Option<[u32; 2]> {
+    let (mime, size) = if let Some(size) = Bitmap::gif_size(&response.body) {
+        ("image/gif", size)
+    } else {
+        ("image/png", Bitmap::png_size(&response.body)?)
+    };
+    match response.mime_type().as_str() {
+        kind if kind == mime => Some(size),
+        "application/octet-stream" if !response.nosniff() => Some(size),
+        "" if response.header("content-type").is_none() && !response.nosniff() => Some(size),
+        _ => None,
+    }
+}
+
+pub(crate) fn partial_size(response: &Response, origin: &spook_net::Origin) -> Option<[u32; 2]> {
+    if response.kind != ResponseKind::Basic
+        || response.status != 200
+        || response.redirected
+        || &response.url.origin() != origin
+    {
+        return None;
+    }
+    image_header(response)
+}
 
 impl Loaded {
     /// Reads a document that others refer to elements of.
@@ -75,7 +101,8 @@ impl Loaded {
     }
 
     fn decode(response: &Response, is_named_vector: bool, depth: usize) -> Option<Self> {
-        if response.mime_type() != "image/svg+xml" && !is_named_vector {
+        let vector = is_named_vector || response.mime_type() == "image/svg+xml";
+        if !vector || image_header(response).is_some() {
             return Some(Self::Bitmap(Bitmap::decode(&response.body)?));
         }
         let (text, _) = spook_html::decode_xml(&response.body, response.charset().as_deref());
@@ -145,7 +172,7 @@ impl Image {
     /// Whether it may look different some time later.
     pub fn changes(&self) -> bool {
         match self {
-            Self::Bitmap(_) | Self::Awaited => false,
+            Self::Bitmap(_) | Self::Awaited(_) => false,
             Self::Vector(vector) => vector.is_animated(),
             Self::Surface(_) | Self::Film(..) => true,
             Self::Dense(image, _) => image.changes(),
@@ -156,7 +183,7 @@ impl Image {
         match self {
             Self::Bitmap(bitmap) => Natural::exact(bitmap.width(), bitmap.height()),
             Self::Vector(vector) => vector.natural_size(),
-            Self::Awaited => Natural::exact(0.0, 0.0),
+            Self::Awaited([width, height]) => Natural::exact(*width as f32, *height as f32),
             Self::Film(_, [width, height]) => Natural::exact(*width as f32, *height as f32),
             Self::Dense(image, density) => {
                 let natural = image.natural_size();
@@ -224,7 +251,7 @@ impl Image {
             }
             Self::Vector(vector) => vector.draw(area, items),
             Self::Dense(image, _) => image.draw(area, items),
-            Self::Awaited => {}
+            Self::Awaited(_) => {}
         }
     }
 }
@@ -308,16 +335,25 @@ pub enum Status {
 }
 
 /// What came of a picture, and whether scripts may know it.
-type Answer = (PictureSource, Option<(Loaded, bool)>);
+enum Answer {
+    Header(PictureSource, u64, [u32; 2]),
+    Finished(PictureSource, Option<(Loaded, bool)>),
+}
+
+struct InFlight {
+    id: u64,
+    size: Option<[u32; 2]>,
+    // Dropping this stops a direct load. Lookahead owns its own handle.
+    _handle: Option<Loading>,
+}
 
 /// All pictures of a document. They load once something asks for them.
 pub struct Images {
     known: HashMap<PictureSource, Status>,
     /// What elements asked for, and not only the layout.
     asked: HashSet<PictureSource>,
-    pending: usize,
-    /// Dropping these stops them.
-    loading: Vec<Loading>,
+    next_request: u64,
+    loading: HashMap<PictureSource, InFlight>,
     network: Network,
     given: GivenPictures,
     signal: Arc<Signal>,
@@ -325,7 +361,7 @@ pub struct Images {
     workers: Workers,
     sender: Sender<Answer>,
     finished: Receiver<Answer>,
-    /// Counts pictures that loaded or failed.
+    /// Changes on new dimensions, completion or failure.
     pub generation: u64,
     /// Counts how often some of them moved.
     pub moves: u64,
@@ -347,8 +383,8 @@ impl Images {
         Self {
             known: HashMap::new(),
             asked: HashSet::new(),
-            pending: 0,
-            loading: Vec::new(),
+            next_request: 0,
+            loading: HashMap::new(),
             network,
             given,
             signal,
@@ -396,7 +432,9 @@ impl Images {
             return Status::Failed;
         }
         self.known.insert(source.clone(), Status::Loading);
-        self.pending += 1;
+        let id = self.next_request;
+        self.next_request += 1;
+        let key = source.clone();
         let url = source.url.clone();
         let from =
             if source.is_from_style { self.network.request_of_style(url) } else { self.network.request(url) };
@@ -404,19 +442,45 @@ impl Images {
         let source = source.clone();
         let (workers, signal, sender) = (self.workers.clone(), self.signal.clone(), self.sender.clone());
         let is_named_vector = source.url.path().ends_with(".svg");
-        self.loading.extend(self.network.load_and_tell(request, move |result| {
+        let observe = source.initiator == "img"
+            && !source.is_document
+            && !source.is_from_style
+            && source.integrity.is_empty()
+            && matches!(source.url.scheme(), "http" | "https")
+            && self.network.is_own(&source.url);
+        let header: Option<crate::network::OnSize> = if observe {
+            let (key, sender, signal) = (source.clone(), sender.clone(), signal.clone());
+            Some(Box::new(move |size| {
+                if sender.send(Answer::Header(key, id, size)).is_ok() {
+                    signal.wake();
+                }
+            }))
+        } else {
+            None
+        };
+        let done = move |result: Result<Response, spook_net::Error>| {
+            // A failed transfer has nothing to decode. Retire its dimensions
+            // without waiting behind unrelated images in the worker queue.
+            let Ok(response) = result else {
+                if sender.send(Answer::Finished(source, None)).is_ok() {
+                    signal.wake();
+                }
+                return;
+            };
             workers.run(move || {
                 let read = || match source.is_document {
-                    true => Loaded::read_document(&result.ok()?),
-                    false => Loaded::read(&result.ok()?, is_named_vector),
+                    true => Loaded::read_document(&response),
+                    false => Loaded::read(&response, is_named_vector),
                 };
                 // A broken picture must not take the worker down with it.
                 let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or(None);
-                if sender.send((source, image)).is_ok() {
+                if sender.send(Answer::Finished(source, image)).is_ok() {
                     signal.wake();
                 }
             });
-        }));
+        };
+        let loading = self.network.observe_and_tell(request, header, done);
+        self.loading.insert(key, InFlight { id, size: None, _handle: loading });
         Status::Loading
     }
 
@@ -476,7 +540,11 @@ impl Images {
     }
 
     pub fn is_pending(&self) -> bool {
-        self.pending > 0
+        !self.loading.is_empty()
+    }
+
+    pub fn partial_size(&self, source: &PictureSource) -> Option<[u32; 2]> {
+        self.loading.get(source)?.size
     }
 
     /// Elements have their own load blockers. In particular, a lazy image
@@ -491,8 +559,21 @@ impl Images {
 
     /// Takes in what has loaded.
     pub fn poll(&mut self) {
-        while let Ok((source, image)) = self.finished.try_recv() {
-            self.pending -= 1;
+        while let Ok(answer) = self.finished.try_recv() {
+            let (source, image) = match answer {
+                Answer::Header(source, id, size) => {
+                    // A retry can have the same cache key as a failed load.
+                    if let Some(load) = self.loading.get_mut(&source)
+                        && load.id == id
+                    {
+                        load.size = Some(size);
+                        self.generation += 1;
+                    }
+                    continue;
+                }
+                Answer::Finished(source, image) => (source, image),
+            };
+            self.loading.remove(&source);
             self.generation += 1;
             let status = image.map_or(Status::Failed, |(image, is_shared)| {
                 let image = image.finish(Some(&source.url), source.url.fragment().unwrap_or(""), &self.fonts);
@@ -506,8 +587,30 @@ impl Images {
             });
             self.known.insert(source, status);
         }
-        if self.pending == 0 {
-            self.loading.clear();
-        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_dimensions_require_a_valid_direct_same_origin_response() {
+        let url = Url::parse("https://example.org/photo").unwrap();
+        let origin = url.origin();
+        let mut response = Response::found(url, "image/gif", b"GIF89a\x28\0\x14\0\0\0\0".to_vec());
+        assert_eq!(partial_size(&response, &origin), Some([40, 20]));
+        assert_eq!(partial_size(&response, &Url::parse("https://other.example/").unwrap().origin()), None);
+        response.redirected = true;
+        assert_eq!(partial_size(&response, &origin), None);
+        response.redirected = false;
+        response.kind = ResponseKind::Opaque;
+        assert_eq!(partial_size(&response, &origin), None);
+        response.kind = ResponseKind::Basic;
+        response.status = 404;
+        assert_eq!(partial_size(&response, &origin), None);
+        response.status = 200;
+        response.body[0] = b'X';
+        assert_eq!(partial_size(&response, &origin), None);
     }
 }
