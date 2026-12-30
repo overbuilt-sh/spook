@@ -545,6 +545,11 @@ impl Layout<'_> {
         if place.rows.is_some() {
             room = f32::INFINITY;
         }
+        // Without any height, all of it goes in the first column.
+        let fills = fills || own.fill == ColumnFill::Auto && is_last && place.outer.is_none();
+        if fills && !is_nested && room.is_infinite() {
+            room = lowest(&strip, 0.0).max(tall);
+        }
         let mut cuts = Cuts::new(own.height.unwrap_or(room).max(least), columns.count);
         // Where each row starts, and the one of the lattice it is in.
         let mut tops = vec![[filled.height, place.start]];

@@ -2488,6 +2488,20 @@ fn every_cell_of_a_row_can_ask_for_a_break() {
 }
 
 #[test]
+fn columns_without_a_height_fill_the_first_one() {
+    let own = |css: &str| {
+        let css = format!(
+            "#m{{columns:2;column-gap:0;column-fill:auto;width:200px;{css}}} b{{display:block;height:50px}}"
+        );
+        boxes(&css, "<div id=m><b></b><b id=t></b></div>", "t")[0]
+    };
+    assert_eq!(own(""), [0.0, 50.0, 100.0, 50.0]);
+    assert_eq!(own("max-height:60px")[..2], [0.0, 50.0]);
+    assert_eq!(own("max-height:50px")[..2], [100.0, 0.0]);
+    assert_eq!(own("column-fill:balance")[..2], [100.0, 0.0]);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(
