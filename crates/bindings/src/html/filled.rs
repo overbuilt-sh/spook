@@ -27,9 +27,19 @@ impl Spot {
     /// There is none for what is in a shadow tree or no document.
     pub fn of(document: &Document, root: NodeId, node: NodeId) -> Option<Self> {
         let element = document.element(node)?;
+        // Bound matching metadata for both form controls and scroll boxes.
+        let bytes = element.name.len()
+            + element.attr("id").map_or(0, str::len)
+            + element.attr("name").map_or(0, str::len);
+        if bytes > 1024 {
+            return None;
+        }
         let mut path = Vec::new();
         let mut at = node;
         while at != root {
+            if path.len() == 128 {
+                return None;
+            }
             let before =
                 std::iter::successors(document.previous_sibling(at), |n| document.previous_sibling(*n));
             path.push(before.count() as u32);
@@ -127,17 +137,14 @@ pub fn fill_in(document: &mut Document, root: NodeId, all: &mut Vec<Filled>) {
     });
 }
 
-/// An evicted top-level document may redirect or acquire a new opaque origin.
-#[derive(PartialEq, Eq)]
-pub struct FormSource(url::Origin, String);
-
-impl FormSource {
-    pub fn of(window: &Window) -> Option<Self> {
-        if window.scripts.rewritten.get() || window.scripts.aborted.get() || !window.origin.is_tuple() {
-            return None;
-        }
-        Some(Self(window.origin.clone(), window.address[..url::Position::AfterQuery].to_owned()))
-    }
+/// Only response markup from the original resource can receive persisted
+/// state. A script can rewrite the current address without loading it.
+pub fn history_document(window: &Window, address: &url::Url) -> bool {
+    !window.scripts.rewritten.get()
+        && !window.scripts.aborted.get()
+        && window.sandbox.allows(spook_net::policies::Sandbox::SAME_ORIGIN)
+        && window.address[..url::Position::AfterQuery] == address[..url::Position::AfterQuery]
+        && (address.scheme() == "file" || window.origin.is_tuple() && window.origin == address.origin())
 }
 
 pub fn has_custom_state(all: &[Filled]) -> bool {
@@ -146,7 +153,8 @@ pub fn has_custom_state(all: &[Filled]) -> bool {
 
 /// Queue only upgraded controls, releasing document borrows before script runs.
 pub fn restore_custom(cx: &mut Cx, root: NodeId, all: &mut Vec<Filled>) {
-    if cx.window().document.get() != root || !has_custom_state(all) {
+    let window = cx.window();
+    if window.document.get() != root || !window.origin.is_tuple() || !has_custom_state(all) {
         return;
     }
     custom_elements::enter(cx);

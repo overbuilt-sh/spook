@@ -201,6 +201,11 @@ pub enum Navigation {
     Inside {
         step: u64,
     },
+    /// Steps contributed by a frame that has been discarded, in order.
+    ForgetInside {
+        steps: Vec<u64>,
+        current: u64,
+    },
     /// What `navigation` stores with the current entry.
     Note {
         own: State,
@@ -936,6 +941,13 @@ pub trait Embedder {
 
     /// Shows what a fragment names.
     fn scroll_to_fragment(&self, _: &str) {}
+
+    /// Finish a same-document fragment after popstate. A handler may already
+    /// have selected a different scroll position or focus target.
+    fn finish_fragment(&self, fragment: &str) -> bool {
+        self.scroll_to_fragment(fragment);
+        true
+    }
 
     /// How far the content of an element is scrolled.
     fn scroll_offset(&self, _node: NodeId) -> [f64; 2] {

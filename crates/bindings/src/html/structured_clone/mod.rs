@@ -14,9 +14,10 @@ use crate::fetch::blob::{self, Blob};
 use crate::files;
 use crate::wasm::ModuleState;
 use crate::webidl::Cx;
-use spook_js::{JsResult, JsString, ObjectId, Shape, SharedMemory, Value};
-use std::collections::{HashMap, VecDeque};
+use spook_js::{JsResult, JsString, ObjectId, PropertyKey, Shape, SharedMemory, Value};
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::vec::IntoIter;
 
 /// A string that may go to another thread.
 #[derive(Clone, Debug)]
@@ -109,16 +110,14 @@ const MOST: usize = 1 << 20;
 
 /// Copies a value. Objects in `moved` are not copied but move along.
 pub fn store(cx: &mut Cx, value: Value, moved: &[Value]) -> JsResult<Stored> {
-    let writer =
-        Writer { known: HashMap::new(), objects: Vec::new(), work: VecDeque::new(), for_storage: false };
+    let writer = Writer { known: HashMap::new(), objects: Vec::new(), work: Vec::new(), for_storage: false };
     writer.store(cx, value, moved)
 }
 
 /// Copies a value that may outlive the page.
 /// <https://html.spec.whatwg.org/multipage/structured-data.html#structuredserializeforstorage>
 pub fn store_for_storage(cx: &mut Cx, value: Value) -> JsResult<Stored> {
-    let writer =
-        Writer { known: HashMap::new(), objects: Vec::new(), work: VecDeque::new(), for_storage: true };
+    let writer = Writer { known: HashMap::new(), objects: Vec::new(), work: Vec::new(), for_storage: true };
     writer.store(cx, value, &[])
 }
 
@@ -142,8 +141,25 @@ fn cluster(cx: &Cx) -> String {
 struct Writer {
     known: HashMap<ObjectId, usize>,
     objects: Vec<Object>,
-    work: VecDeque<(ObjectId, usize)>,
+    work: Vec<Work>,
     for_storage: bool,
+}
+
+/// Resume the parent only after the child has been serialized. This keeps
+/// getter side effects and errors in specification order without recursion.
+enum Work {
+    Open(ObjectId, usize),
+    Properties(ObjectId, usize, IntoIter<Key>),
+    Map(usize, IntoIter<(Value, Value)>),
+    MapValue(usize, Part, Value),
+    Set(usize, IntoIter<Value>),
+}
+
+/// A getter can delete a later property and release its interned name.
+/// Keep the text alive across script calls, without formatting array indices.
+enum Key {
+    Index(u32),
+    Name(JsString),
 }
 
 impl Writer {
@@ -157,12 +173,60 @@ impl Writer {
             }
         }
         let root = self.part(cx, value)?;
-        // Not by recursion, as scripts can nest objects as deep as they like.
-        while let Some((object, at)) = self.work.pop_front() {
-            let stored = self.object(cx, object)?;
-            self.objects[at] = stored;
+        while let Some(work) = self.work.pop() {
+            self.visit(cx, work)?;
         }
         Ok(Stored { root, objects: self.objects })
+    }
+
+    fn visit(&mut self, cx: &mut Cx, work: Work) -> JsResult<()> {
+        match work {
+            Work::Open(object, at) => {
+                let stored = self.object(cx, object, at)?;
+                self.objects[at] = stored;
+            }
+            Work::Properties(object, at, mut keys) => {
+                // Enumerability was captured up front. A previous getter may
+                // have deleted a key, in which case never read its prototype.
+                let key = keys.find_map(|key| {
+                    let key = match key {
+                        Key::Index(index) => PropertyKey::Index(index),
+                        Key::Name(name) => cx.vm.js_key(&name),
+                    };
+                    cx.vm.plain_property(object, key).map(|_| key)
+                });
+                let Some(key) = key else { return Ok(()) };
+                self.work.push(Work::Properties(object, at, keys));
+                let name = cx.vm.key_name(key);
+                let value = cx.vm.get(object, key)?;
+                let part = self.part(cx, value)?;
+                let (Object::Plain(properties) | Object::Array(_, properties)) = &mut self.objects[at] else {
+                    unreachable!()
+                };
+                properties.push((name.into(), part));
+            }
+            Work::Map(at, mut entries) => {
+                let Some((key, value)) = entries.next() else { return Ok(()) };
+                self.work.push(Work::Map(at, entries));
+                // Insert the value below any work queued to copy its key.
+                let resume = self.work.len();
+                let key = self.part(cx, key)?;
+                self.work.insert(resume, Work::MapValue(at, key, value));
+            }
+            Work::MapValue(at, key, value) => {
+                let value = self.part(cx, value)?;
+                let Object::Map(pairs) = &mut self.objects[at] else { unreachable!() };
+                pairs.push((key, value));
+            }
+            Work::Set(at, mut values) => {
+                let Some(value) = values.next() else { return Ok(()) };
+                self.work.push(Work::Set(at, values));
+                let part = self.part(cx, value)?;
+                let Object::Set(entries) = &mut self.objects[at] else { unreachable!() };
+                entries.push(part);
+            }
+        }
+        Ok(())
     }
 
     fn part(&mut self, cx: &mut Cx, value: Value) -> JsResult<Part> {
@@ -184,32 +248,41 @@ impl Writer {
                 }
                 self.known.insert(object, at);
                 self.objects.push(Object::Open);
-                self.work.push_back((object, at));
+                self.work.push(Work::Open(object, at));
                 cx.hold(&[value]);
                 Part::Object(at)
             }
         })
     }
 
-    fn object(&mut self, cx: &mut Cx, object: ObjectId) -> JsResult<Object> {
+    fn object(&mut self, cx: &mut Cx, object: ObjectId, at: usize) -> JsResult<Object> {
         let value = Value::Object(object);
         if cx.vm.is_function(value) {
             return cx.throw("DataCloneError", "Functions cannot be cloned");
         }
+        if cx.vm.is_detached(value) {
+            return cx.throw("DataCloneError", "Detached buffers and views cannot be cloned");
+        }
         Ok(match cx.vm.shape(object) {
-            Shape::Ordinary => Object::Plain(self.properties(cx, object)?),
-            Shape::Array(length) => Object::Array(length, self.properties(cx, object)?),
+            Shape::Ordinary => Object::Plain(self.properties(cx, object, at)?),
+            Shape::Array(length) => Object::Array(length, self.properties(cx, object, at)?),
             Shape::Boolean(b) => Object::Boxed(Part::Bool(b)),
             Shape::Number(n) => Object::Boxed(Part::Number(n)),
             Shape::String(value) | Shape::BigInt(value) => Object::Boxed(self.part(cx, value)?),
             Shape::Date(time) => Object::Date(time),
             Shape::RegExp(source, flags) => Object::RegExp(source.into(), flags.into()),
             Shape::Map(entries) => {
-                let entries = entries.into_iter().map(|(k, v)| Ok((self.part(cx, k)?, self.part(cx, v)?)));
-                Object::Map(entries.collect::<JsResult<_>>()?)
+                // A getter in a key can clear the map before we visit its values.
+                for &(key, value) in &entries {
+                    cx.hold(&[key, value]);
+                }
+                self.work.push(Work::Map(at, entries.into_iter()));
+                Object::Map(Vec::new())
             }
             Shape::Set(values) => {
-                Object::Set(values.into_iter().map(|v| self.part(cx, v)).collect::<JsResult<_>>()?)
+                cx.hold(&values);
+                self.work.push(Work::Set(at, values.into_iter()));
+                Object::Set(Vec::new())
             }
             Shape::Error => {
                 let key = cx.vm.key("name");
@@ -267,19 +340,20 @@ impl Writer {
         })
     }
 
-    fn properties(&mut self, cx: &mut Cx, object: ObjectId) -> JsResult<Vec<(Text, Part)>> {
-        let mut properties = Vec::new();
+    fn properties(&mut self, cx: &mut Cx, object: ObjectId, at: usize) -> JsResult<Vec<(Text, Part)>> {
+        let mut keys = Vec::new();
         for key in cx.vm.own_keys(object)? {
-            let is_shown = cx
-                .vm
-                .plain_property(object, key)
-                .is_some_and(|(_, flags)| flags.0 & spook_js::Flags::ENUMERABLE.0 != 0);
-            if is_shown && !cx.vm.is_symbol(key) {
-                let value = cx.vm.get(object, key)?;
-                properties.push((cx.vm.key_name(key).into(), self.part(cx, value)?));
+            if !cx.vm.is_symbol(key)
+                && cx.vm.plain_property(object, key).is_some_and(|(_, flags)| flags.enumerable())
+            {
+                keys.push(match key {
+                    PropertyKey::Index(index) => Key::Index(index),
+                    PropertyKey::Atom(_) => Key::Name(cx.vm.key_name(key)),
+                });
             }
         }
-        Ok(properties)
+        self.work.push(Work::Properties(object, at, keys.into_iter()));
+        Ok(Vec::new())
     }
 }
 

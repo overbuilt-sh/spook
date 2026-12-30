@@ -2,6 +2,7 @@
 //! engine through this.
 
 mod markers;
+mod nested;
 mod print;
 mod transition;
 
@@ -152,6 +153,8 @@ pub struct View {
     pub scroll: Cell<[f32; 2]>,
     /// Includes explicit requests that clamp to the current offset, unlike `scrolls`.
     pub viewport_requests: Cell<u64>,
+    /// A fragment may wait for parser input, including across a script turn.
+    pub fragment_pending: Cell<bool>,
     /// How far the boxes in the page are scrolled.
     offsets: RefCell<Offsets>,
     /// How far anchors had scrolled when the boxes next to them first showed.
@@ -254,6 +257,7 @@ pub struct View {
     pub wants_frame: Cell<bool>,
     /// How many entries the history has, and which one this is.
     pub history: Cell<(usize, usize)>,
+    nested: RefCell<nested::History>,
 }
 
 /// The boxes of a page, and all they depend on.
@@ -390,6 +394,7 @@ impl View {
             scale: Cell::new(scale),
             scroll: Cell::default(),
             viewport_requests: Cell::default(),
+            fragment_pending: Cell::new(true),
             offsets: RefCell::default(),
             remembered: RefCell::default(),
             looked: Cell::default(),
@@ -446,6 +451,7 @@ impl View {
             due: Cell::new(None),
             wants_frame: Cell::new(false),
             history: Cell::new((1, 0)),
+            nested: RefCell::default(),
         }
     }
 
@@ -1285,12 +1291,6 @@ impl View {
         laid
     }
 
-    /// The boxes in the page that are scrolled, and how far.
-    pub fn scrolled_boxes(&self) -> Vec<(NodeId, [f32; 2])> {
-        let offsets = self.offsets.borrow();
-        offsets.iter().filter(|(_, to)| **to != [0.0; 2]).map(|(node, to)| (*node, *to)).collect()
-    }
-
     /// How much memory the pictures take, here and in documents inside.
     pub fn picture_bytes(&self) -> usize {
         let inside: usize = self.children().iter().map(|child| child.picture_bytes()).sum();
@@ -1885,6 +1885,9 @@ impl View {
 
     /// Scrolls something as far as it goes, and returns whether it moved.
     pub fn scroll_target(&self, node: Option<NodeId>, to: [f32; 2], by_user: bool) -> bool {
+        if node.is_none() || by_user {
+            self.fragment_pending.set(false);
+        }
         if node.is_none() {
             self.viewport_requests.set(self.viewport_requests.get().wrapping_add(1));
         }
@@ -1925,10 +1928,14 @@ impl View {
             return self.scroll_target(node, to, false);
         }
         if node.is_none() {
+            self.fragment_pending.set(false);
             self.viewport_requests.set(self.viewport_requests.get().wrapping_add(1));
         }
         let Some(range) = self.range_of(node) else { return false };
         let (from, to, now) = (self.offset(node), clamp(to, range), Instant::now());
+        if let Some(node) = node {
+            self.nested.borrow_mut().requested(node);
+        }
         let mut glides = self.glides.borrow_mut();
         match glides.iter_mut().find(|glide| glide.node == node) {
             Some(glide) if glide.to == to => return true,
@@ -2059,6 +2066,9 @@ impl View {
     }
 
     fn put_at(&self, node: Option<NodeId>, to: [f32; 2], by_user: bool) -> bool {
+        if let Some(node) = node {
+            self.nested.borrow_mut().requested(node);
+        }
         // The wheel must not wait for a layout each time while things move.
         let laid = if by_user && !self.turning.borrow().rests() { self.laid() } else { self.ranged() };
         let range = match node {
@@ -2957,17 +2967,25 @@ impl Embedder for View {
         self.network.use_blobs(blobs);
     }
 
-    fn navigate(&self, mut navigation: Navigation) {
-        if let Navigation::SameDocument { entry, scrolls, .. } = &mut navigation {
-            self.set_url(entry.url.clone());
-            // Script can read the new position before the host drains this
-            // queue. Only defer a fragment that has not been parsed yet.
-            if *scrolls {
-                *scrolls = !self.show_fragment(entry.url.fragment().unwrap_or(""), Behavior::Auto);
+    fn navigate(&self, navigation: Navigation) {
+        if let Navigation::SameDocument { entry, scrolls, replace, .. } = &navigation {
+            if self.around.is_none() {
+                // The same script may move a box again before the host sees this entry.
+                if !*replace {
+                    self.save_boxes();
+                }
+                self.set_box_entry(&entry.id);
             }
+            self.set_url(entry.url.clone());
+            self.fragment_pending.set(*scrolls);
             if self.around.is_some() {
                 return;
             }
+        }
+        if let Navigation::ForgetInside { steps, current } = &navigation {
+            let (count, index) = self.history.get();
+            let before = steps.partition_point(|step| step <= current);
+            self.history.set((count.saturating_sub(steps.len()).max(1), index.saturating_sub(before)));
         }
         if matches!(navigation, Navigation::SameDocument { replace: false, .. } | Navigation::Inside { .. }) {
             let (_, index) = self.history.get();
@@ -2984,6 +3002,15 @@ impl Embedder for View {
 
     fn scroll_to_fragment(&self, fragment: &str) {
         self.show_fragment(fragment, Behavior::Auto);
+    }
+
+    fn finish_fragment(&self, fragment: &str) -> bool {
+        if !self.fragment_pending.get() {
+            return false;
+        }
+        let found = self.show_fragment(fragment, Behavior::Auto);
+        self.fragment_pending.set(!found);
+        found
     }
 
     fn print(&self) {

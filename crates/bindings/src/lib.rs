@@ -51,7 +51,7 @@ pub use html::choices::{Choice, ChoiceRequest, pick as pick_choice};
 pub use html::clipboard::Tell;
 pub use html::feed::{Feed, Input};
 pub use html::files::{ChosenFile, FileRequest, give as give_files};
-pub use html::filled::{Filled, FormSource, Spot, fill_in, filled, has_custom_state, restore_custom};
+pub use html::filled::{Filled, Spot, fill_in, filled, has_custom_state, history_document, restore_custom};
 pub use html::focus::takes_focus;
 pub use html::forms::{
     editing_value, labeled as labeled_control, selector_range, selector_validity, value as control_value,

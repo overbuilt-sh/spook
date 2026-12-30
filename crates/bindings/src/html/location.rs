@@ -172,7 +172,6 @@ pub fn go_to_fragment(cx: &mut Cx, url: Url, trip: Trip, asks: bool) {
     let going = Going { own: own.clone(), ..Going::to(url.clone(), kind.clone(), true) }.by(&trip);
     if !asks || navigation::may_go(cx, &window, going) {
         history::update(cx, url, &kind, None, own, true);
-        focus_target(cx);
     }
 }
 
@@ -258,7 +257,7 @@ fn set_target(cx: &Cx, url: &Url) {
 
 /// Has the keyboard go on from there, which is what links that skip something
 /// are for.
-fn focus_target(cx: &mut Cx) {
+pub(super) fn focus_target(cx: &mut Cx) {
     let target = cx.world.document.borrow().interaction().target;
     let Some(target) = target else { return };
     let to = focus::delegate(cx, target);

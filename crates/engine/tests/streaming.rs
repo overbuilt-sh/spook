@@ -114,7 +114,7 @@ fn with_frame(server: &Server, src: &str, attributes: &str) -> Page {
 
 #[test]
 fn a_foreign_named_anchor_does_not_consume_a_pending_fragment() {
-    for user_scroll in [false, true] {
+    for action in ["none", "host", "script"] {
         let server = serve("");
         let mut page = Page::new(400.0, 200.0);
         page.navigate(server.url.join("#late%20part").unwrap());
@@ -126,8 +126,10 @@ fn a_foreign_named_anchor_does_not_consume_a_pending_fragment() {
             )
             .unwrap();
         wait_for(&mut page, |page| run(page, "document.getElementById('ready') !== null") == "true");
-        if user_scroll {
-            page.scroll_to(350.0);
+        match action {
+            "host" => assert!(page.scroll_to(350.0)),
+            "script" => assert_eq!(run(&mut page, "scrollTo(0,350); scrollY"), "350"),
+            _ => {}
         }
         server
             .page
@@ -135,7 +137,7 @@ fn a_foreign_named_anchor_does_not_consume_a_pending_fragment() {
             .unwrap();
         server.page.send("").unwrap();
         page.wait();
-        assert_eq!(page.scroll(), if user_scroll { 350.0 } else { 1400.0 });
+        assert_eq!(page.scroll(), if action == "none" { 1400.0 } else { 350.0 });
     }
 }
 

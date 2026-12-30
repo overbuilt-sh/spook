@@ -91,11 +91,15 @@ fn current_state(cx: &mut Cx) -> JsResult {
 
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#shared-history-push/replace-state-steps>
 fn change(cx: &mut Cx, replace: bool) -> JsResult {
+    // Web IDL converts both strings before the algorithm serializes data.
+    // Even the unused title can run script or throw during conversion.
+    cx.string(1)?;
+    let address = cx.nullable_string(2)?;
     let state = structured_clone::store_for_storage(cx, cx.arg(0))?;
     let document = cx.window().document.get();
     let current = cx.world.info(document).url.borrow().clone();
     let mut url = current.clone();
-    if let Some(address) = cx.nullable_string(2)?
+    if let Some(address) = address
         && !address.is_empty()
     {
         let new = cx.world.resolve(document, &address);
@@ -144,7 +148,7 @@ pub fn update(
     let replace = *kind != Kind::New;
     let previous_scroll = cx.view().scroll().map(|value| value as f32);
     let change = if is_fragment {
-        Some(location::moved(cx, url))
+        Some((entry.id.clone(), location::moved(cx, url)))
     } else {
         *info.url.borrow_mut() = url;
         None
@@ -153,8 +157,16 @@ pub fn update(
     navigation::entry_changed(cx, &window, &before, from.as_ref(), kind);
     // Fragment navigations fire popstate even on a same-URL replacement.
     // pushState and replaceState never do, even if they change the hash.
-    if let Some(change) = change {
+    if let Some((id, change)) = change {
         popstate(cx, &window, change);
+        // Publish the entry before dispatch, but scroll only after handlers
+        // return. A nested navigation owns its own fragment and focus.
+        if !window.is_closed.get()
+            && let Some(current) = entries.current().filter(|entry| entry.id == id)
+            && window.view.finish_fragment(current.url.fragment().unwrap_or(""))
+        {
+            location::focus_target(cx);
+        }
     }
 }
 
