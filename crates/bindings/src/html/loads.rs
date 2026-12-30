@@ -564,10 +564,19 @@ fn come_near(cx: &mut Cx, node: NodeId) {
     // Visibility was checked after fitting the whole batch. Eager
     // promotion instead uses the fallback list and needs no layout.
     match what {
-        Lazy::Image => match image_source(cx, node) {
-            Some(source) => ask(cx, node, source, cause, false),
-            None => fail(cx, node),
-        },
+        Lazy::Image => {
+            // Promotion can run after a resize but before its rendering
+            // update. The resumed request owns that selection's load event.
+            let next = has_choice(cx, node).then(|| window.view.next_choice(node)).flatten();
+            let source = match next {
+                Some(choice) => source_of(cx, node, &choice),
+                None => image_source(cx, node),
+            };
+            match source {
+                Some(source) => ask(cx, node, source, cause, false),
+                None => fail(cx, node),
+            }
+        }
         Lazy::Poster(source) => {
             cx.view_of(node).picture_for(&source, cause);
         }
