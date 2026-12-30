@@ -2026,6 +2026,44 @@ fn floats_are_cut_off_where_clamped_content_ends() {
     assert_eq!(clip(&css(""), &format!("<p style=display:flow-root>{float}</p>a")), (68.0, vec![]));
 }
 
+#[test]
+fn positioned_boxes_in_hidden_content_go_by_their_containing_block() {
+    let css = "body{margin:0;font:10px/10px a} p{margin:0} #t{line-clamp:2;position:relative;padding:4px}
+               #a{position:absolute;left:0;top:0;width:9px;height:9px} i{position:relative}";
+    let place = |html: &str| boxes(css, &format!("<div id=t>{html}</div>"), "a");
+    let aside = "<b id=a></b>";
+    let shown = [[0.0, 0.0, 9.0, 9.0]];
+    // In a line, a block, a float and an atomic box that are hidden.
+    assert_eq!(place(&format!("a<br>b<br>{aside}c")), shown);
+    assert_eq!(place(&format!("a<br>b<br><u>{aside}c</u>")), shown);
+    assert_eq!(place(&format!("<p>a<br>b</p><p>c<u>{aside}</u></p>")), shown);
+    assert_eq!(place(&format!("a<br>b<br><u style=float:left>{aside}</u>c")), shown);
+    assert_eq!(place(&format!("a<br>b<br><u style=display:inline-block>{aside}</u>c")), shown);
+    // It is hidden along with what it is placed relative to.
+    assert!(place(&format!("a<br>b<br><i>{aside}c</i>")).is_empty());
+    assert!(place(&format!("<p>a<br>b</p><p style=position:relative>c{aside}</p>")).is_empty());
+    let float = format!("a<br>b<br><i style=float:left>{aside}</i>c");
+    assert!(place(&float).is_empty());
+    // Unless it is relative to the window.
+    let fixed = format!("a<br>b<br><i>{}c</i>", aside.replace("id=a", "id=a style=position:fixed"));
+    assert_eq!(place(&fixed), shown);
+    // An inline box that shows in part still counts.
+    assert_eq!(place(&format!("a<br><i>b<br>{aside}c</i>")), [[4.0, 14.0, 9.0, 9.0]]);
+}
+
+#[test]
+fn empty_blocks_after_the_last_line_that_fits_show() {
+    let css = "body{margin:0;font:10px/10px a} p{margin:0} #t{line-clamp:auto;max-height:25px}
+               #a{position:absolute;width:9px;height:9px} i{display:block;position:relative}";
+    let count = |html: &str| texts(css, &format!("<div id=t>{html}</div>")).len();
+    // There is an ellipsis only right after a line.
+    assert_eq!(count("a<br>b<br>c"), 3);
+    assert_eq!(count("<p>a<br>b</p><p>c</p>"), 3);
+    assert_eq!(count("<p>a<br>b</p><p></p><p>c</p>"), 2);
+    let html = "<div id=t><p>a<br>b</p><i><b id=a></b></i><p>c</p></div>";
+    assert_eq!(boxes(css, html, "a"), [[0.0, 20.0, 9.0, 9.0]]);
+}
+
 /// Where the boxes around an element cut it off at the bottom.
 fn clips_around(fragment: &Fragment, y: f32, node: Option<NodeId>, found: &mut Vec<f32>) -> bool {
     if fragment.node == node {

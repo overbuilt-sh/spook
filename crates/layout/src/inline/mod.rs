@@ -13,7 +13,7 @@ use crate::align::{clamp_baseline, static_part};
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, inset};
 use crate::boxes::{BoxNode, InlineItem};
 use crate::breaks::LineSpan;
-use crate::clamp::Clamp;
+use crate::clamp::{Clamp, Escaped, Held};
 use crate::floats::Flow;
 use crate::position::{placeholder, relative_offset};
 use crate::{Emphasis, Fragment, FragmentContent, Fragments, Origin, Rect};
@@ -766,7 +766,11 @@ impl Layout<'_> {
             as_atomic(node, laid, (width, height), block)
         };
         if flow.is_done() {
-            return Contents::default();
+            let mut escaped = Escaped::default();
+            escaped.items(items, Held::default());
+            let place = Rect { width, ..Rect::default() };
+            let shown = escaped.found.iter().map(|node| placeholder(node, place, [0.0; 2]));
+            return Contents { fragments: shown.collect(), ..Contents::default() };
         }
         let trims = self.trims.take();
         let chunks = self.chunks(items, block, width, false, &atomic);
@@ -809,6 +813,8 @@ impl Layout<'_> {
             trims: trims[0],
             open: Vec::new(),
             ellipsis: None,
+            spans: Vec::new(),
+            dropped: Vec::new(),
         };
         // How many chunks are left that make a line exist.
         let mut left = chunks.iter().filter(|chunk| chunk.solid).count();
@@ -862,7 +868,7 @@ impl Layout<'_> {
                 // The line has no room for this, so it is not as tall either.
                 lines.edges = before;
                 if lines.end(&mut line, false, true, flow) {
-                    lines.leave_out(std::iter::once(chunk).chain(chunks));
+                    lines.leave_out(waiting, std::iter::once(chunk).chain(chunks));
                     return lines.contents;
                 }
                 lines.next(&mut waiting, line_height, flow);
@@ -892,7 +898,7 @@ impl Layout<'_> {
             if forced || rest.is_some() {
                 is_rest = rest.is_some();
                 if lines.end(&mut line, forced, is_rest || left > 0, flow) {
-                    lines.leave_out(rest.into_iter().chain(chunks));
+                    lines.leave_out(waiting, rest.into_iter().chain(chunks));
                     return lines.contents;
                 }
                 lines.next(&mut waiting, line_height, flow);
@@ -911,6 +917,9 @@ impl Layout<'_> {
                 lines.contents.clear = Clear::default();
             }
             lines.end(&mut line, true, false, flow);
+            if !lines.dropped.is_empty() {
+                lines.leave_out(Vec::new(), std::iter::empty());
+            }
         }
         lines.next(&mut waiting, line_height, flow);
         lines.contents
@@ -1034,6 +1043,24 @@ struct Level {
 }
 
 /// Places finished lines one below the other.
+/// Adds a fragment to the last one that an inline box has, if it has any.
+fn add_to(fragments: &mut [Fragment], span: NodeId, added: &mut Fragment) -> bool {
+    let boxes = fragments.iter_mut().rev().filter(|f| f.is_box() && f.style.display == Display::Inline);
+    for fragment in boxes {
+        let Rect { x, y, .. } = fragment.rect;
+        added.shift([-x, -y]);
+        if fragment.node == Some(span) {
+            fragment.children.edit(|children| children.push(added.clone()));
+            return true;
+        }
+        if !fragment.children.is_empty() && fragment.children.edit(|list| add_to(list, span, added)) {
+            return true;
+        }
+        added.shift([x, y]);
+    }
+    false
+}
+
 struct Lines<'a> {
     layout: &'a Layout<'a>,
     block: &'a Style,
@@ -1053,6 +1080,10 @@ struct Lines<'a> {
     open: Vec<OpenBox>,
     /// Goes at the end of the next line, where the content is cut off.
     ellipsis: Option<Arc<ShapedText>>,
+    /// The inline boxes that were open where the content was cut off.
+    spans: Vec<(NodeId, Style)>,
+    /// What had to make room for the ellipsis.
+    dropped: Vec<Chunk>,
 }
 
 impl Lines<'_> {
@@ -1198,17 +1229,28 @@ impl Lines<'_> {
                 line.iter().map(|chunk| chunk.width).sum::<f32>() - trailing
             };
             while line.len() > 1 && width(line) > room + 0.01 {
-                line.pop();
+                self.dropped.extend(line.pop());
             }
             if let [chunk] = line.as_mut_slice()
                 && chunk.width - chunk.trailing > room + 0.01
             {
-                self.layout.cut(chunk, room, self.width, true);
+                self.dropped.extend(self.layout.cut(chunk, room, self.width, true));
             }
+            self.dropped.reverse();
             if let Some(chunk) = line.last_mut() {
                 chunk.hyphen = None;
             }
             self.ellipsis = Some(ellipsis);
+        }
+        if flow.clamp.is_some() {
+            self.spans = self.open.iter().map(|open| (open.node, open.style.clone())).collect();
+            for piece in line.iter().flat_map(|chunk| &chunk.pieces) {
+                match piece {
+                    Piece::Open { node, style, .. } => self.spans.push((*node, style.clone())),
+                    Piece::Close { .. } => _ = self.spans.pop(),
+                    _ => {}
+                }
+            }
         }
         self.finish(std::mem::take(line), last);
         if solid {
@@ -1218,11 +1260,48 @@ impl Lines<'_> {
     }
 
     /// Hides chunks. Only what is not part of the lines may still show.
-    fn leave_out(&mut self, chunks: impl Iterator<Item = Chunk>) {
+    fn leave_out(&mut self, floats: Vec<Rc<BoxNode>>, chunks: impl Iterator<Item = Chunk>) {
         let place = Rect { x: 0.0, y: self.contents.height, width: self.width, height: 0.0 };
-        for piece in chunks.flat_map(|chunk| chunk.pieces) {
-            if let Piece::OutOfFlow { node, .. } = piece {
-                self.contents.fragments.push(placeholder(&node, place, [0.0; 2]));
+        let mut spans = std::mem::take(&mut self.spans);
+        // How many of these are on the last line that shows, and what the
+        // hidden ones contain.
+        let mut shown = spans.len();
+        let mut hidden: Vec<Held> = Vec::new();
+        let dropped = std::mem::take(&mut self.dropped);
+        let waiting = Chunk { floats, ..Chunk::default() };
+        for mut chunk in std::iter::once(waiting).chain(dropped).chain(chunks) {
+            let mut escaped = Escaped::default();
+            let held = hidden.last().copied().unwrap_or_default();
+            chunk.floats.drain(..).for_each(|float| escaped.look(&float, held));
+            for piece in chunk.pieces {
+                let held = hidden.last().copied().unwrap_or_default();
+                match piece {
+                    Piece::OutOfFlow { node, .. } => escaped.look(&node, held),
+                    Piece::Atomic(atomic) => {
+                        atomic.fragment.iter().for_each(|fragment| escaped.fragment(fragment, held));
+                    }
+                    Piece::Open { style, .. } => hidden.push(held.by(&style)),
+                    Piece::Close { .. } if hidden.pop().is_none() => {
+                        shown = shown.saturating_sub(1);
+                        self.show(&mut escaped, &spans, place);
+                        spans.truncate(shown);
+                    }
+                    _ => {}
+                }
+            }
+            self.show(&mut escaped, &spans, place);
+        }
+    }
+
+    /// Adds positioned boxes from hidden content, to the inline box that they are
+    /// placed relative to if there is one.
+    fn show(&mut self, escaped: &mut Escaped, spans: &[(NodeId, Style)], place: Rect) {
+        for node in escaped.found.drain(..) {
+            let around = spans.iter().rev().find(|(_, style)| Held::default().by(style).holds(&node.style));
+            let mut aside = placeholder(&node, place, [0.0; 2]);
+            match around {
+                Some((span, _)) => _ = add_to(&mut self.contents.fragments, *span, &mut aside),
+                None => self.contents.fragments.push(aside),
             }
         }
     }

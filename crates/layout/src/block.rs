@@ -4,7 +4,7 @@ use crate::align::{block_space, static_part};
 use crate::anchors::{Anchors, Scrolls};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
 use crate::breaks::{Breaking, Groups, LineSpan, room_for_repeats};
-use crate::clamp::{Clamp, clip_floats};
+use crate::clamp::{Clamp, Escaped, Held, clip_floats};
 use crate::columns::{Strips, columns_of};
 use crate::floats::{Flow, Seen};
 use crate::fragment::Scrolling;
@@ -1005,6 +1005,11 @@ impl Layout<'_> {
         for (index, block) in blocks.iter().enumerate() {
             let style = &block.style;
             if flow.is_done() && !style.position.leaves_flow() {
+                let mut escaped = Escaped::default();
+                escaped.look(block, Held::default());
+                let place = Rect { x: 0.0, y: y + pending.resolve(), width, height: 0.0 };
+                let align = [f32::from(parent.rtl), 0.0];
+                contents.fragments.extend(escaped.found.iter().map(|node| placeholder(node, place, align)));
                 continue;
             }
             let progress = flow.clamp.as_mut().map_or(0, |clamp| {
@@ -1068,6 +1073,7 @@ impl Layout<'_> {
             laid.fragment.rect.y = top;
             if margins.through {
                 pending = pending.join(margins.bottom);
+                flow.empty(if at_top { y } else { y + pending.resolve() });
             } else {
                 at_top = false;
                 contents.first_baseline = contents.first_baseline.or(laid.first_baseline.map(|b| b + top));

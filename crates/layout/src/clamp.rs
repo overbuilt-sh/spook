@@ -2,10 +2,10 @@
 //! <https://drafts.csswg.org/css-overflow-4/#line-clamp>
 //!
 //! Known gaps: floats are not clipped where the box ends if its lines are
-//! vertical or it is cut into pages or columns. Positioned boxes that
-//! are deep inside of what is hidden never show, even if they are placed
-//! relative to something that does.
+//! vertical or it is cut into pages or columns. Positioned boxes that show even
+//! though they are in hidden ones do not get the opacity and the like of those.
 
+use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use crate::{Fragment, FragmentContent, Rect};
 use spook_css::{ComputedStyle, Display, Float, Overflow, Position};
 use std::rc::Rc;
@@ -25,9 +25,10 @@ pub struct Clamp {
 
 enum Goal {
     /// Shows this many lines, and this many parts: lines and boxes without any.
-    Show { lines: u32, parts: u32 },
-    /// Counts the parts that end above `limit`.
-    Count { limit: f32, fitting: u32, over: bool },
+    /// `empty` is how many blocks that take no room still show after the last part.
+    Show { lines: u32, parts: u32, empty: u32 },
+    /// Counts the parts that end above `limit`, and the empty blocks after them.
+    Count { limit: f32, fitting: u32, empty: u32, over: bool },
 }
 
 /// A box inside of the clamped one.
@@ -42,35 +43,39 @@ pub struct Around {
 impl Clamp {
     /// Ends after some lines, or after the number that [`Self::count`] came to
     /// if that is earlier. `None` if there is neither.
-    pub fn new(lines: Option<u32>, parts: Option<u32>, ellipsis: Option<Rc<str>>) -> Option<Self> {
-        lines.or(parts)?;
-        let goal = Goal::Show { lines: lines.unwrap_or(u32::MAX), parts: parts.unwrap_or(u32::MAX) };
-        let done = parts == Some(0);
+    pub fn new(lines: Option<u32>, parts: Option<[u32; 2]>, ellipsis: Option<Rc<str>>) -> Option<Self> {
+        if lines.is_none() && parts.is_none() {
+            return None;
+        }
+        let done = parts == Some([0; 2]);
+        let [parts, empty] = parts.unwrap_or([u32::MAX, 0]);
+        let goal = Goal::Show { lines: lines.unwrap_or(u32::MAX), parts, empty };
         Some(Self { goal, ellipsis, more: false, done, around: Vec::new() })
     }
 
     pub fn count(limit: f32) -> Self {
-        let goal = Goal::Count { limit, fitting: 0, over: false };
+        let goal = Goal::Count { limit, fitting: 0, empty: 0, over: false };
         Self { goal, ellipsis: None, more: false, done: false, around: Vec::new() }
     }
 
-    /// How many lines and boxes fit, unless all of them do.
-    pub fn fitting(&self) -> Option<u32> {
+    /// How many lines and boxes fit, and how many empty blocks after those,
+    /// unless all of them do.
+    pub fn fitting(&self) -> Option<[u32; 2]> {
         match self.goal {
-            Goal::Count { fitting, over: true, .. } => Some(fitting),
+            Goal::Count { fitting, empty, over: true, .. } => Some([fitting, empty]),
             _ => None,
         }
     }
 
-    /// Whether the next line is the last one that may show.
+    /// Whether the content ends right after the next line.
     pub fn is_last(&self) -> bool {
-        self.left() == Some(1)
+        matches!(self.goal, Goal::Show { lines: 1, .. } | Goal::Show { parts: 1, empty: 0, .. })
     }
 
     /// How many more lines may show, if that is known.
     pub fn left(&self) -> Option<u32> {
         match self.goal {
-            Goal::Show { lines, parts } => Some(lines.min(parts)),
+            Goal::Show { lines, parts, .. } => Some(lines.min(parts)),
             Goal::Count { .. } => None,
         }
     }
@@ -88,13 +93,31 @@ impl Clamp {
     pub fn block(&mut self, bottom: f32) {
         let end = self.end(bottom);
         match &mut self.goal {
-            Goal::Show { parts, .. } => {
+            Goal::Show { parts, empty, .. } => {
                 *parts = parts.saturating_sub(1);
-                self.done |= *parts == 0;
+                self.done |= *parts == 0 && *empty == 0;
             }
-            Goal::Count { limit, fitting, over } => {
+            Goal::Count { limit, fitting, empty, over } => {
                 *over |= end > *limit + 0.01;
-                *fitting += u32::from(!*over);
+                if !*over {
+                    (*fitting, *empty) = (*fitting + 1, 0);
+                }
+            }
+        }
+    }
+
+    /// The same for a block that takes no room, apart from its margins.
+    pub fn empty(&mut self, bottom: f32) {
+        let end = self.end(bottom);
+        match &mut self.goal {
+            Goal::Show { parts: 0, empty, .. } => {
+                *empty = empty.saturating_sub(1);
+                self.done |= *empty == 0;
+            }
+            Goal::Show { .. } => {}
+            Goal::Count { limit, empty, over, .. } => {
+                *over |= end > *limit + 0.01;
+                *empty += u32::from(!*over);
             }
         }
     }
@@ -187,4 +210,86 @@ fn sticks_out(fragment: &Fragment, end: f32) -> bool {
     is_open
         && (inside.has_floats || inside.has_layers)
         && fragment.children.iter().any(|child| sticks_out(child, end - y))
+}
+
+/// Which of the positioned boxes in hidden content show, as their containing
+/// blocks do.
+#[derive(Default)]
+pub struct Escaped {
+    pub found: Vec<Rc<BoxNode>>,
+}
+
+/// Whether anything hidden around a box contains absolutely positioned ones, and
+/// `fixed` ones.
+#[derive(Clone, Copy, Default)]
+pub struct Held([bool; 2]);
+
+impl Held {
+    pub fn by(self, style: &ComputedStyle) -> Self {
+        Self([self.0[0] || style.contains_absolute(), self.0[1] || style.contains_fixed()])
+    }
+
+    /// Whether it hides a positioned box too.
+    pub fn holds(self, style: &ComputedStyle) -> bool {
+        !style.is_on_top && self.0[usize::from(style.position == Position::Fixed)]
+    }
+}
+
+impl Escaped {
+    /// Looks at a hidden box, or a positioned one inside of others.
+    pub fn look(&mut self, node: &Rc<BoxNode>, held: Held) {
+        if node.style.position.leaves_flow() && !held.holds(&node.style) {
+            self.found.push(node.clone());
+        } else {
+            self.inside(node, held.by(&node.style));
+        }
+    }
+
+    fn inside(&mut self, node: &BoxNode, held: Held) {
+        let mut all = |nodes: &[Rc<BoxNode>]| nodes.iter().for_each(|node| self.look(node, held));
+        match &node.content {
+            BoxContent::Blocks(nodes)
+            | BoxContent::Flex(nodes)
+            | BoxContent::Grid(nodes)
+            | BoxContent::Parts(nodes)
+            | BoxContent::Foreign(nodes) => all(nodes),
+            BoxContent::Inlines(items) => self.items(items, held),
+            BoxContent::Turned(inner, _) => self.inside(inner, held),
+            BoxContent::Table(table) => {
+                table.cells.iter().for_each(|cell| self.look(&cell.node, held));
+                table.asides.iter().for_each(|(node, _)| self.look(node, held));
+            }
+            BoxContent::Captioned(captioned) => {
+                all(&captioned.top);
+                all(&captioned.bottom);
+                self.inside(&captioned.table, held.by(&captioned.table.style));
+            }
+            BoxContent::Math(_) => {}
+        }
+    }
+
+    pub fn items(&mut self, items: &[InlineItem], held: Held) {
+        let mut open = vec![held];
+        for item in items {
+            let held = open.last().copied().unwrap_or(held);
+            match item {
+                InlineItem::Open { style, .. } => open.push(held.by(style)),
+                InlineItem::Close { .. } => _ = open.pop(),
+                InlineItem::Atomic(node) | InlineItem::OutOfFlow(node) | InlineItem::Float(node) => {
+                    self.look(node, held);
+                }
+                InlineItem::Text { .. } | InlineItem::LineBreak { .. } => {}
+            }
+        }
+    }
+
+    /// The same for a box that is laid out already.
+    pub fn fragment(&mut self, fragment: &Fragment, held: Held) {
+        if let FragmentContent::OutOfFlow(aside) = &fragment.content {
+            self.look(&aside.node, held);
+        } else if fragment.children.summary().is_open {
+            let held = if fragment.is_box() { held.by(&fragment.style) } else { held };
+            fragment.children.iter().for_each(|child| self.fragment(child, held));
+        }
+    }
 }
