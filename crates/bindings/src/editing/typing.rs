@@ -225,14 +225,14 @@ fn edit(
         return false;
     }
     // Scripts may have changed anything.
+    let original = host;
     let Some(host) = host_around(cx, document) else { return false };
+    if input.is_composing && (host != original || !can_compose(cx, host, ends)) {
+        return false;
+    }
     let Some(mut editor) = Editor::new(cx, document) else { return false };
     editor.is_typed = true;
-    if input.is_composing {
-        if edit_range(editor.cx, host, ends, false, false).is_none() {
-            return false;
-        }
-    } else {
+    if !input.is_composing {
         let selection = editor.ends();
         let reset_inert = redirected && selection == ends;
         let Some(range) = edit_range(editor.cx, host, selection, insert, reset_inert) else { return false };
@@ -552,6 +552,24 @@ pub struct Composing {
     range: Rc<LiveRange>,
 }
 
+/// Marked text belongs to one editor. A handler can hide, replace or lock
+/// that editor before the next update, or while the update is being sent.
+fn can_compose(cx: &mut Cx, host: NodeId, ends: (Point, Point)) -> bool {
+    if host_in_use(cx) != Some(host) || !is_within(cx, host, ends) {
+        return false;
+    }
+    let tree = cx.world.document.borrow();
+    [ends.0, ends.1]
+        .into_iter()
+        .all(|(node, at)| super::nodes::host_of(&tree, node).is_some() && at <= range::length(&tree, node))
+        && edit_range(cx, host, ends, false, false).is_some()
+}
+
+fn interrupt_composing(cx: &mut Cx, host: NodeId) {
+    cx.view_of(host).set_composing(None);
+    input::composition_event(cx, host, "compositionend", "");
+}
+
 /// Shows text that an input method is changing. `selected` is in UTF-16.
 pub fn compose(cx: &mut Cx, host: NodeId, new: &str, selection: Option<(u32, u32)>, is_final: bool) {
     let document = cx.world.document.borrow().owner(host);
@@ -566,10 +584,13 @@ pub fn compose(cx: &mut Cx, host: NodeId, new: &str, selection: Option<(u32, u32
                 return insert(cx, host, new);
             }
             let Some(before) = selected(cx, document) else { return };
+            if !can_compose(cx, host, before) {
+                return;
+            }
             let old = range::to_text(&cx.world.document.borrow(), &LiveRange::new(before.0, before.1));
             input::composition_event(cx, host, "compositionstart", &old);
-            let Some(now) = selected(cx, document).filter(|_| host_around(cx, document) == Some(host)) else {
-                return;
+            let Some(now) = selected(cx, document).filter(|now| can_compose(cx, host, *now)) else {
+                return interrupt_composing(cx, host);
             };
             let now = input::visible_selection(cx, now);
             follow(cx, now)
@@ -577,24 +598,26 @@ pub fn compose(cx: &mut Cx, host: NodeId, new: &str, selection: Option<(u32, u32
     };
     input::composition_event(cx, host, "compositionupdate", new);
     let ends = (range.start.get(), range.end.get());
-    if !is_within(cx, host, ends) {
-        return;
+    if !can_compose(cx, host, ends) {
+        return interrupt_composing(cx, host);
     }
-    let mut composed = ends;
+    let mut composed = None;
     let what = Input { data: Some(new), is_composing: true, range: Some(ends), ..Input::default() };
     edit(cx, host, "insertCompositionText", what, |editor| {
         editor.place(ends.0, ends.1);
         editor.delete_selection(KEEPING);
         editor.insert_composed(new);
-        composed = editor.ends();
-        let (start, end) = composed;
+        let (start, end) = editor.ends();
+        composed = Some(follow(editor.cx, (start, end)));
         let at = |offset: u32| if start.0 == end.0 { (start.0, (start.1 + offset).min(end.1)) } else { end };
         let (from, to) = selection.map_or((end, end), |(from, to)| (at(from.min(to)), at(from.max(to))));
         editor.place(from, to);
     });
-    let range = follow(cx, composed);
+    let Some(range) = composed else { return interrupt_composing(cx, host) };
     if new.is_empty() || is_final {
         input::composition_event(cx, host, "compositionend", new);
+    } else if !can_compose(cx, host, (range.start.get(), range.end.get())) {
+        return interrupt_composing(cx, host);
     } else {
         cx.view_of(host).set_composing(Some(range.clone()));
         cx.world.input.composing.replace(Some(Composing { host, range }));

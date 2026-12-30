@@ -118,6 +118,47 @@ fn scripts_and_the_user_can_interrupt() {
 }
 
 #[test]
+fn interrupted_marked_text_cannot_replace_a_later_selection() {
+    for phase in ["compositionstart", "compositionupdate", "beforeinput", "input"] {
+        for change in ["a.hidden=true", "e.inert=true", "e.hidden=true", "a.contentEditable='false'"] {
+            let mut page = load("<div id=e contenteditable><i id=a>abc</i><b id=b>two</b></div>");
+            let script = format!(
+                "e.focus();const s=getSelection();s.setBaseAndExtent(a.firstChild,3,a.firstChild,1);
+                 e.addEventListener('{phase}',()=>{{{change}}},{{once:true}});take()"
+            );
+            run(&mut page, &script);
+            page.compose("に", None, false);
+            let expected = if phase == "input" { "aに" } else { "abc" };
+            assert_eq!(run(&mut page, "a.textContent"), expected, "{phase}: {change}");
+            let events = run(&mut page, "take()");
+            assert_eq!(events.matches("compositionend").count(), 1, "{phase}: {change}: {events}");
+            run(
+                &mut page,
+                "e.hidden=false;e.inert=false;a.hidden=false;a.contentEditable='inherit';
+                 e.focus();s.collapse(b.firstChild,1)",
+            );
+            page.compose("本", None, true);
+            assert_eq!(run(&mut page, "a.textContent"), expected, "{phase}: {change}");
+            assert_eq!(run(&mut page, "b.textContent"), "t本wo", "{phase}: {change}");
+        }
+    }
+}
+
+#[test]
+fn changing_editors_during_composition_leaves_both_drafts_intact() {
+    let mut page = load("<p id=a contenteditable>one</p><p id=b contenteditable>two</p>");
+    run(
+        &mut page,
+        "a.focus();const s=getSelection();s.collapse(a.firstChild,1);
+         a.onbeforeinput=()=>s.collapse(b.firstChild,1)",
+    );
+    page.compose("字", None, false);
+    page.finish_composing();
+    assert_eq!(run(&mut page, "[a.textContent,b.textContent,document.activeElement.id].join()"), "one,two,b");
+    assert_eq!(run(&mut page, "take().split('compositionend').length"), "2");
+}
+
+#[test]
 fn carets_are_found_in_frames() {
     let mut page = load(
         "<iframe style='display:block;margin:50px 0 0 40px' srcdoc='<style>*{margin:0;border:0;padding:0}</style>\
