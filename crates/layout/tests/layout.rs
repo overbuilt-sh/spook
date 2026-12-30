@@ -2529,6 +2529,49 @@ fn balanced_columns_are_high_enough_for_orphans() {
 }
 
 #[test]
+fn rows_go_along_with_what_must_follow_them() {
+    let css = format!(
+        "{COLUMNS} table{{border-spacing:0}} td{{padding:0;width:50px;height:50px;break-inside:avoid}}\
+         .a{{break-before:avoid}}"
+    );
+    let second = [[100.0, 0.0, 50.0, 50.0]];
+    let body = "<div id=m><table><tr><td><tr><td id=t><tr><td class=a></table></div>";
+    assert_eq!(boxes(&css, body, "t"), second);
+    let body = "<div id=m><table><tr><td><tr><td id=t><tbody><tr><td class=a></table></div>";
+    assert_eq!(boxes(&css, body, "t"), second);
+    // Without that, the row stays.
+    let body = "<div id=m><table><tr><td><tr><td id=t><tr><td></table></div>";
+    assert_eq!(boxes(&css, body, "t"), [[0.0, 50.0, 50.0, 50.0]]);
+}
+
+#[test]
+fn tables_start_where_their_first_row_fits() {
+    let css = format!(
+        "{COLUMNS} #a{{height:40px}} table{{border-spacing:0}} td{{padding:0;height:50px;break-inside:avoid}}"
+    );
+    let body = "<div id=m><div id=a></div><table><tr><td id=t><tr><td id=u></table></div>";
+    assert_eq!(boxes(&css, body, "t")[0][..2], [0.0, 40.0]);
+    assert_eq!(boxes(&css, body, "u")[0][..2], [100.0, 0.0]);
+}
+
+#[test]
+fn lines_of_flex_containers_go_along_with_what_must_follow_them() {
+    let css = format!(
+        "{COLUMNS} #a{{height:50px}} #f{{display:flex;flex-wrap:wrap}} #f>*{{width:100%;height:25px}}\
+         #t{{break-after:avoid}} #b{{height:50px}}"
+    );
+    let body = "<div id=m><div id=a></div><div id=f><div></div><div id=t></div></div><div id=b></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[100.0, 0.0, 100.0, 25.0]]);
+    // Borders are never cut off from what they are right below.
+    let css = format!(
+        "{COLUMNS} #m{{height:160px}} #a{{height:40px}} #f{{display:flex;flex-direction:column;border-bottom:40px solid}}\
+         #f>*{{break-inside:avoid;height:60px}}"
+    );
+    let body = "<div id=m><div id=a></div><div id=f><div></div><div id=t></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[100.0, 0.0, 100.0, 60.0]]);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(
