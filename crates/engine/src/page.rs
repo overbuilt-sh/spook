@@ -997,7 +997,7 @@ impl Page {
                 }
                 let is_seen = is_complete && self.drawn.is_some();
                 let behavior = if is_seen { Behavior::Auto } else { Behavior::Instant };
-                if !self.shown.view.show_fragment(&name, behavior) && !is_complete {
+                if !self.shown.show_fragment(&name, behavior, is_complete) && !is_complete {
                     self.shown.goal = Some(Goal::Fragment(name));
                 }
             }
@@ -2267,6 +2267,31 @@ impl Shown {
             Some(scripts) => scripts,
             None => unreachable!("they were just started"),
         }
+    }
+
+    /// Opens what hides a node until it is looked for. Returns false if a
+    /// listener stopped that.
+    fn reveal(&mut self, node: NodeId) -> bool {
+        if !spook_bindings::is_covered(&self.view.document.borrow(), node) {
+            return true;
+        }
+        let Scripts { vm, world } = self.scripts();
+        measure(Stage::Script, || spook_bindings::reveal(vm, world, node))
+    }
+
+    /// Scrolls to what a fragment names, after opening what hides it. If a
+    /// listener stops that, this only goes there `anyway`.
+    fn show_fragment(&mut self, name: &str, behavior: Behavior, anyway: bool) -> bool {
+        use spook_bindings::{FragmentTarget, fragment_target};
+
+        let target = fragment_target(&self.view.document.borrow(), self.view.root, name);
+        if let FragmentTarget::Element(node) = target
+            && !self.reveal(node)
+            && !anyway
+        {
+            return false;
+        }
+        self.view.show_fragment(name, behavior)
     }
 
     fn is_complete(&self) -> bool {

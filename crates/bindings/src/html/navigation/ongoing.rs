@@ -6,7 +6,7 @@ use crate::dom::abort as signals;
 use crate::dom::events::{self, Event};
 use crate::dom::exception::DomException;
 use crate::embedder::{Entry, Kind, State as Stored};
-use crate::html::{focus, history, session};
+use crate::html::{focus, history, location, session};
 use crate::streams::{new_promise, promise_of, react, reject, resolve, set_handled};
 use crate::webidl::Member::Get;
 use crate::webidl::{Cx, Interface, State, interface};
@@ -83,15 +83,19 @@ impl Ongoing {
     }
 
     /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#process-scroll-behavior>
-    pub fn scroll(&self, cx: &Cx, window: &Window) {
+    pub fn scroll(&self, cx: &mut Cx, window: &Window) {
         self.stage.set(Stage::Scrolled);
         // An intercepted reload targets the current fragment in the updated
         // document. Only traversal restores a saved scroll position.
         if !matches!(*self.kind.borrow(), Kind::Traverse(_)) {
             // Resolve against the DOM at scroll time: the handler may have
             // created or removed the destination since commit.
-            let url = self.url.borrow();
-            let found = crate::html::location::set_target(cx, window.document.get(), &url);
+            let url = self.url.borrow().clone();
+            let found = location::set_target(cx, window.document.get(), &url);
+            location::reveal_target(cx, window, url.fragment().unwrap_or(""));
+            if window.is_closed.get() {
+                return;
+            }
             window.view.scroll_to_fragment(url.fragment().filter(|_| found).unwrap_or(""));
         } else if Rc::ptr_eq(&window.navigable, &cx.world.main())
             && window.view.viewport_scroll_generation() == self.scroll_generation

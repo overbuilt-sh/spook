@@ -1,6 +1,7 @@
 //! <https://html.spec.whatwg.org/multipage/nav-history-apis.html#the-history-interface>
 
 use super::navigation::{self, Going};
+use super::script::ReadyState;
 use super::{location, session, structured_clone};
 use crate::dom::events;
 use crate::embedder::{self, Entry, Kind, Navigation};
@@ -173,10 +174,17 @@ pub fn update(
         popstate(cx, &window, change);
         // Publish the entry before dispatch, but scroll only after handlers
         // return. A nested navigation owns its own fragment and focus.
-        if !window.is_closed.get()
-            && let Some(current) = entries.current().filter(|entry| entry.id == id)
-            && window.view.finish_fragment(current.url.fragment().unwrap_or(""))
+        let current = || entries.current().filter(|entry| entry.id == id && !window.is_closed.get());
+        let Some(entry) = current() else { return };
+        let fragment = entry.url.fragment().unwrap_or("");
+        if window.view.awaits_fragment()
+            && !location::reveal_target(cx, &window, fragment)
+            && cx.world.info(document).ready.get() != ReadyState::Complete
         {
+            // Documents go to their fragment again once they are loaded.
+            return;
+        }
+        if current().is_some() && window.view.finish_fragment(fragment) {
             location::focus_target(cx, &id);
         }
     }

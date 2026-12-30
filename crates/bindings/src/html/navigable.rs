@@ -783,6 +783,7 @@ pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>, was_leaving: bool) {
             let manual = window.navigation.was_traversal()
                 && navigable.entries.current().is_some_and(|entry| entry.manual_scroll.get());
             if !manual {
+                location::reveal_target(cx, &window, fragment);
                 window.view.scroll_to_fragment(fragment);
             }
         }

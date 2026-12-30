@@ -549,6 +549,75 @@ fn expect(page: &mut Page, expression: &str, value: &str) {
     assert_eq!(page.evaluate(expression).as_deref(), Ok(value), "{expression}");
 }
 
+/// What hides `target`, with a log of each event and what was hidden then.
+const HIDDEN: &str = "<div style='height:900px'></div><details id=c><div id=b hidden=until-found>\
+    <details id=a hidden=until-found><p id=target>Destination</p></details></div></details>\
+    <div style='height:900px'></div><script>
+        const state = () => [a.open, a.hidden, b.hidden, c.open, scrollY > 700].join();
+        for (const node of [a, b, c]) {
+            node.addEventListener('beforematch', e => {
+                if (e.target === node) log.push('match ' + node.id + ' ' + state());
+            });
+            node.addEventListener('toggle', () => log.push('toggle ' + node.id));
+        }
+    </script>";
+
+#[test]
+fn fragments_open_what_hides_their_target_from_the_inside_out() {
+    let url = serve(|path| html(path, HIDDEN));
+    let expected = "match a true,until-found,until-found,false,false;\
+                    match b true,false,until-found,false,false;true,false,false,true,true";
+    let mut page = at(url.clone());
+    let events = page.evaluate("location.hash = 'target'; [...log, state()].join(';')").unwrap();
+    assert_eq!(events, expected);
+    expect(&mut page, "log.slice(2).join()", "toggle a,toggle c");
+    // Nothing is left to tell of.
+    page.evaluate("location.hash = ''; log = []; location.hash = 'target'").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join() + state()").unwrap(), "true,false,false,true,true");
+    // The same goes for an address that the user opens.
+    let mut page = at(url.join("#target").unwrap());
+    expect(&mut page, "state()", "true,false,false,true,true");
+}
+
+#[test]
+fn listeners_can_stop_what_a_fragment_opens() {
+    let url = serve(|path| html(path, HIDDEN));
+    for (change, expected) in [
+        ("a.remove()", "until-found,until-found,false"),
+        ("a.hidden = true", "true,until-found,false"),
+        ("a.hidden = false", "false,until-found,false"),
+        // Only what was around it at first opens.
+        ("d.append(a)", "false,false,true"),
+    ] {
+        let mut page = at(url.clone());
+        let script = format!(
+            "const d = document.createElement('div');
+             d.hidden = 'until-found';
+             document.body.append(d);
+             a.addEventListener('beforematch', () => {change}, {{once: true}});
+             location.hash = 'target';
+             [a.hidden, b.hidden, c.open, d.hidden].join()"
+        );
+        assert_eq!(page.evaluate(&script).unwrap(), format!("{expected},until-found"), "{change}");
+    }
+}
+
+#[test]
+fn a_fragment_does_not_open_what_hides_for_good() {
+    let url = serve(|path| {
+        html(
+            path,
+            "<div style='height:900px'></div><details id=a><summary id=target>One</summary>Two</details>\
+             <div id=b hidden><p id=other>Three</p></div>",
+        )
+    });
+    let mut page = at(url);
+    let script = "location.hash = 'target'; const y = scrollY; location.hash = 'other';
+                  [y > 700, a.open, b.hidden].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "true,false,true");
+}
+
 #[test]
 fn history_snapshots_nested_values_before_later_getters_and_restores_them() {
     let mut page = load("/start");
