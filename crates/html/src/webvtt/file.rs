@@ -88,16 +88,27 @@ fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn percentage(s: &str) -> Option<f64> {
-    let s = s.strip_suffix('%')?;
-    let valid = match s.split_once('.') {
+fn decimal(s: &str) -> bool {
+    match s.split_once('.') {
         Some((whole, fraction)) => digits(whole) && digits(fraction),
         None => digits(s),
-    };
-    if !valid {
+    }
+}
+
+fn percentage(s: &str) -> Option<f64> {
+    let s = s.strip_suffix('%')?;
+    if !decimal(s) {
         return None;
     }
     s.parse().ok().filter(|n| *n <= 100.0)
+}
+
+fn line_number(s: &str) -> Option<f64> {
+    if !decimal(s.strip_prefix('-').unwrap_or(s)) {
+        return None;
+    }
+    let number = s.parse::<f64>().ok().filter(|n| n.is_finite())?;
+    Some(if number == 0.0 { 0.0 } else { number })
 }
 
 fn anchor(s: &str) -> Option<[f64; 2]> {
@@ -138,11 +149,7 @@ impl Settings {
                     let (line, align) = value.split_once(',').unwrap_or((value, "start"));
                     let Some(align) = keyword(align, &["start", "center", "end"]) else { continue };
                     let snap = !line.ends_with('%');
-                    let number = if snap && digits(line.strip_prefix('-').unwrap_or(line)) {
-                        line.parse::<f64>().ok().filter(|n| n.is_finite())
-                    } else {
-                        percentage(line)
-                    };
+                    let number = if snap { line_number(line) } else { percentage(line) };
                     if number.is_some() {
                         cue.snap_to_lines = snap;
                         cue.line = number;
@@ -192,7 +199,11 @@ fn timing(line: &str) -> Option<(f64, f64, &str)> {
     let (start, rest) = line.split_once("-->")?;
     let space = |c: char| c.is_ascii_whitespace();
     let rest = rest.trim_start_matches(space);
-    let (end, settings) = rest.split_once(space).unwrap_or((rest, ""));
+    // Consume all millisecond digits. Anything following them belongs to
+    // the settings list, even if its first token is malformed.
+    let (_, fraction) = rest.split_once('.')?;
+    let settings = fraction.trim_start_matches(|c: char| c.is_ascii_digit());
+    let end = &rest[..rest.len() - settings.len()];
     Some((seconds(start.trim_matches(space))?, seconds(end)?, settings))
 }
 

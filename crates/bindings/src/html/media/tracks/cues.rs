@@ -128,7 +128,7 @@ pub(super) fn load(cx: &mut Cx, track: &Track, owner: Value, file: webvtt::File)
     cues.next = order;
     cues.ordered.extend(entries);
     // Files can be in reverse order. Inserting each entry separately could
-    // move the entire list once per cue. All times are finite.
+    // move the entire list once per cue. Times may include +Infinity but never NaN.
     cues.ordered.sort_unstable_by(|a, b| a.key().partial_cmp(&b.key()).unwrap());
     Ok(())
 }
