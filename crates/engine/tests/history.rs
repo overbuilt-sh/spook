@@ -592,7 +592,7 @@ fn listeners_can_stop_what_a_fragment_opens() {
     ] {
         let mut page = at(url.clone());
         let script = format!(
-            "const d = document.createElement('div');
+            "const d = document.createElement('div'), [a, b, c] = ['a', 'b', 'c'].map(id => document.getElementById(id));
              d.hidden = 'until-found';
              document.body.append(d);
              a.addEventListener('beforematch', () => {change}, {{once: true}});

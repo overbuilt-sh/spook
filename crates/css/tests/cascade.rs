@@ -1358,7 +1358,7 @@ fn all_but_the_first_summary_inherits_from_the_details_content() {
         ("<details><summary>a</summary><p T>b</p></details>", GREEN),
         ("<details><p T>b</p><summary>a</summary></details>", GREEN),
         ("<details><summary>a</summary><summary T>b</summary></details>", GREEN),
-        ("<details><p><summary T>b</summary></p></details>", GREEN),
+        ("<details><div><summary T>b</summary></div></details>", GREEN),
     ] {
         assert_eq!(style_of(css, &html(body)).color, expected, "{body}");
     }

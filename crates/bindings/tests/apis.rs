@@ -1600,10 +1600,10 @@ fn canvases_space_and_order_text() {
         x.save(); x.wordSpacing = '4px'; const words = width('ab cd'); x.restore();
         console.log(near(wide, plain + 50), near(large, width('ab cd') + 100), near(words, width('ab cd') + 4))";
     assert_eq!(page.run(source), "true true true");
-    let source = "x.reset(); const words = { fontKerning: 'none', fontStretch: 'condensed', fontVariantCaps: 'unicase',
+    let source = "x.reset(); const values = { fontKerning: 'none', fontStretch: 'condensed', fontVariantCaps: 'unicase',
             textRendering: 'optimizeSpeed', lang: 'tr' };
-        for (const name in words) { const old = x[name]; x[name] = words[name]; const now = x[name];
-            x[name] = words[name].toUpperCase() + '!'; console.log(name, old, now, x[name]) }
+        for (const name in values) { const old = x[name]; x[name] = values[name]; const now = x[name];
+            x[name] = values[name].toUpperCase() + '!'; console.log(name, old, now, x[name]) }
         x.font = 'small-caps italic 400 12px/2 Some Font, sans-serif'; console.log(x.font.startsWith('italic small-caps 12px '));";
     assert_eq!(
         page.run(source),
