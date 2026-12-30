@@ -7,14 +7,35 @@ use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use spook_js::{Error, Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// One thing in it.
-#[derive(Clone)]
 enum Entry {
     /// A text and its type.
     Text(String, String),
     File(Value),
+}
+
+/// The store owns the data; the script-facing item observes it weakly.
+/// Removing an entry disables precisely that item, even for duplicate files.
+struct Stored {
+    data: Entry,
+    item: Cell<Option<Value>>,
+}
+
+impl Stored {
+    fn new(data: Entry) -> Rc<Self> {
+        Rc::new(Self { data, item: Cell::new(None) })
+    }
+
+    fn object(self: &Rc<Self>, cx: &mut Cx, transfer: Value) -> JsResult {
+        if let Some(item) = self.item.get() {
+            return Ok(item);
+        }
+        let item = cx.create("DataTransferItem", Item { entry: Rc::downgrade(self), transfer })?;
+        self.item.set(Some(item));
+        Ok(item)
+    }
 }
 
 /// What a script may do with it.
@@ -27,8 +48,9 @@ enum Access {
 }
 
 struct Transfer {
-    entries: RefCell<Vec<Entry>>,
+    entries: RefCell<Vec<Rc<Stored>>>,
     file_list: Cell<Option<Value>>,
+    types: Cell<Option<Value>>,
     access: Cell<Access>,
     drop_effect: RefCell<String>,
     effect_allowed: RefCell<String>,
@@ -39,32 +61,35 @@ impl State for Transfer {
         if let Some(list) = self.file_list.get() {
             tracer.value(list);
         }
+        if let Some(types) = self.types.get() {
+            tracer.value(types);
+        }
         for entry in self.entries.borrow().iter() {
-            if let Entry::File(file) = entry {
-                tracer.value(*file);
+            if let Entry::File(file) = entry.data {
+                tracer.value(file);
+            }
+            if let Some(item) = entry.item.get() {
+                tracer.value(item);
             }
         }
     }
 }
 
 impl Transfer {
-    fn new(entries: Vec<Entry>, access: Access) -> Self {
+    fn new(entries: Vec<Rc<Stored>>, access: Access) -> Self {
         Self {
             entries: RefCell::new(entries),
             file_list: Cell::new(None),
+            types: Cell::new(None),
             access: Cell::new(access),
             drop_effect: RefCell::new("none".to_owned()),
             effect_allowed: RefCell::new("none".to_owned()),
         }
     }
 
-    fn seen(&self) -> Vec<Entry> {
-        if self.access.get() == Access::None { Vec::new() } else { self.entries.borrow().clone() }
-    }
-
     fn text(&self, kind: &str) -> Option<String> {
-        self.seen().into_iter().find_map(|entry| match entry {
-            Entry::Text(known, text) if known == kind => Some(text),
+        self.entries.borrow().iter().find_map(|entry| match &entry.data {
+            Entry::Text(known, text) if known == kind => Some(text.clone()),
             _ => None,
         })
     }
@@ -76,15 +101,19 @@ impl Transfer {
         self.entries
             .borrow()
             .iter()
-            .filter_map(|entry| match entry {
-                Entry::File(file) => Some(*file),
+            .filter_map(|entry| match entry.data {
+                Entry::File(file) => Some(file),
                 Entry::Text(..) => None,
             })
             .collect()
     }
 
     fn clear(&self, cx: &Cx) {
+        if self.entries.borrow().is_empty() {
+            return;
+        }
         self.entries.borrow_mut().clear();
+        self.types.set(None);
         if let Some(list) = self.file_list.get() {
             files::change(cx, list, Vec::clear);
         }
@@ -93,7 +122,8 @@ impl Transfer {
 
 /// Makes a `DataTransfer` of texts by their types, for an event.
 pub fn new(cx: &mut Cx, can_change: bool, items: &[(String, String)]) -> Value {
-    let entries = items.iter().map(|(kind, text)| Entry::Text(kind.clone(), text.clone())).collect();
+    let entries =
+        items.iter().map(|(kind, text)| Stored::new(Entry::Text(kind.clone(), text.clone()))).collect();
     let access = if can_change { Access::Change } else { Access::Read };
     let transfer = Transfer::new(entries, access);
     transfer.effect_allowed.replace("uninitialized".to_owned());
@@ -111,15 +141,16 @@ pub fn close(cx: &Cx, transfer: Value) {
 /// The texts that a page put there.
 pub fn items(cx: &Cx, transfer: Value) -> Vec<(String, String)> {
     let Some(transfer) = cx.state_of::<Transfer>(transfer) else { return Vec::new() };
-    let texts = transfer.entries.borrow().clone().into_iter().filter_map(|entry| match entry {
-        Entry::Text(kind, text) => Some((kind, text)),
+    let entries = transfer.entries.borrow();
+    let texts = entries.iter().filter_map(|entry| match &entry.data {
+        Entry::Text(kind, text) => Some((kind.clone(), text.clone())),
         Entry::File(_) => None,
     });
     texts.collect()
 }
 
 fn format(cx: &mut Cx, index: usize) -> JsResult<(String, bool)> {
-    let format = cx.string(index)?.to_ascii_lowercase();
+    let format = cx.string(index)?.trim_ascii().to_ascii_lowercase();
     Ok(match format.as_str() {
         "text" => ("text/plain".to_owned(), false),
         "url" => ("text/uri-list".to_owned(), true),
@@ -130,16 +161,24 @@ fn format(cx: &mut Cx, index: usize) -> JsResult<(String, bool)> {
 fn get_data(cx: &mut Cx) -> JsResult {
     let transfer = cx.state::<Transfer>()?;
     let (kind, is_address) = format(cx, 0)?;
-    let text = transfer.text(&kind).unwrap_or_default();
+    // Preserve an explicit parameterized format. A clipboard may also
+    // advertise just the underlying text format, without the charset.
+    let text = transfer
+        .text(&kind)
+        .or_else(|| {
+            let (essence, _) = kind.split_once(';')?;
+            essence.starts_with("text/").then(|| transfer.text(essence.trim_ascii_end()))?
+        })
+        .unwrap_or_default();
     if is_address {
-        let first = text.lines().find(|line| !line.starts_with('#')).unwrap_or_default();
+        let first = text.lines().find(|line| !line.is_empty() && !line.starts_with('#')).unwrap_or_default();
         return cx.new_string(first);
     }
     cx.new_string(&text)
 }
 
-fn is_text(entry: &Entry, kind: &str) -> bool {
-    matches!(entry, Entry::Text(known, _) if known == kind)
+fn is_text(entry: &Stored, kind: &str) -> bool {
+    matches!(&entry.data, Entry::Text(known, _) if known == kind)
 }
 
 fn set_data(cx: &mut Cx) -> JsResult {
@@ -148,7 +187,8 @@ fn set_data(cx: &mut Cx) -> JsResult {
     if transfer.access.get() == Access::Change {
         let mut entries = transfer.entries.borrow_mut();
         entries.retain(|entry| !is_text(entry, &kind));
-        entries.push(Entry::Text(kind, text));
+        entries.push(Stored::new(Entry::Text(kind, text)));
+        transfer.types.set(None);
     }
     Ok(Value::Undefined)
 }
@@ -157,26 +197,39 @@ fn clear_data(cx: &mut Cx) -> JsResult {
     let transfer = cx.state::<Transfer>()?;
     let kind = if cx.has(0) { Some(format(cx, 0)?.0) } else { None };
     if transfer.access.get() == Access::Change {
-        transfer.entries.borrow_mut().retain(|entry| match &kind {
+        let mut entries = transfer.entries.borrow_mut();
+        let before = entries.len();
+        entries.retain(|entry| match &kind {
             Some(kind) => !is_text(entry, kind),
-            None => matches!(entry, Entry::File(_)),
+            None => matches!(entry.data, Entry::File(_)),
         });
+        if entries.len() != before {
+            transfer.types.set(None);
+        }
     }
     Ok(Value::Undefined)
 }
 
 fn types(cx: &mut Cx) -> JsResult {
     let transfer = cx.state::<Transfer>()?;
-    let mut types: Vec<String> = Vec::new();
-    for entry in transfer.seen() {
-        if let Entry::Text(kind, _) = entry {
-            types.push(kind);
+    if let Some(types) = transfer.types.get() {
+        return Ok(types);
+    }
+    let mut types = Vec::new();
+    let mut files = false;
+    for entry in transfer.entries.borrow().iter() {
+        match &entry.data {
+            Entry::Text(kind, _) => types.push(cx.vm.new_string(kind)),
+            Entry::File(_) => files = true,
         }
     }
-    if !transfer.files().is_empty() {
-        types.push("Files".to_owned());
+    if files {
+        types.push(cx.vm.new_string("Files"));
     }
-    super::reflect::frozen_strings(cx, "types", types)
+    let array = cx.vm.new_array(types);
+    cx.freeze(array)?;
+    transfer.types.set(Some(array.into()));
+    Ok(array.into())
 }
 
 /// Sets a word if it is one of those that are known.
@@ -251,15 +304,14 @@ impl State for ItemList {
 }
 
 struct Item {
-    entry: Entry,
+    entry: Weak<Stored>,
     transfer: Value,
 }
 
 impl State for Item {
     fn trace(&self, tracer: &mut Tracer) {
-        tracer.value(self.transfer);
-        if let Entry::File(file) = self.entry {
-            tracer.value(file);
+        if self.entry.strong_count() > 0 {
+            tracer.value(self.transfer);
         }
     }
 }
@@ -291,19 +343,21 @@ fn add(cx: &mut Cx) -> JsResult {
     {
         return cx.throw("NotSupportedError", "There is a text of this type already");
     }
+    let entry = Stored::new(entry);
     transfer.entries.borrow_mut().push(entry.clone());
-    if let Entry::File(file) = entry
+    transfer.types.set(None);
+    if let Entry::File(file) = entry.data
         && let Some(list) = transfer.file_list.get()
     {
         files::change(cx, list, |files| files.push(file));
     }
     let transfer = cx.state::<ItemList>()?.0;
-    cx.create("DataTransferItem", Item { entry, transfer })
+    entry.object(cx, transfer)
 }
 
 pub const DATA_TRANSFER_ITEM_LIST: Interface =
     interface("DataTransferItemList").class(|| Rc::new(Indexed)).members(&[
-        Get("length", |cx| Ok(transfer_of(cx)?.seen().len().into())),
+        Get("length", |cx| Ok(transfer_of(cx)?.entries.borrow().len().into())),
         Method("add", 1, add),
         Method("remove", 1, |cx| {
             let (transfer, index) = (transfer_of(cx)?, cx.ulong(0)? as usize);
@@ -311,11 +365,14 @@ pub const DATA_TRANSFER_ITEM_LIST: Interface =
                 return cx.throw("InvalidStateError", "This cannot be changed");
             }
             let mut entries = transfer.entries.borrow_mut();
-            if index < entries.len()
-                && let Entry::File(_) = entries.remove(index)
+            if index >= entries.len() {
+                return Ok(Value::Undefined);
+            }
+            transfer.types.set(None);
+            if let Entry::File(_) = entries.remove(index).data
                 && let Some(list) = transfer.file_list.get()
             {
-                let at = entries[..index].iter().filter(|entry| matches!(entry, Entry::File(_))).count();
+                let at = entries[..index].iter().filter(|entry| matches!(entry.data, Entry::File(_))).count();
                 files::change(cx, list, |files| {
                     files.remove(at);
                 });
@@ -334,50 +391,45 @@ pub const DATA_TRANSFER_ITEM_LIST: Interface =
 
 struct Indexed;
 
-fn list_of(vm: &mut Vm, object: ObjectId) -> Option<(Value, Vec<Entry>)> {
+fn list_of(vm: &mut Vm, object: ObjectId) -> Option<(Value, Rc<Transfer>)> {
     let world = world_of(vm)?;
     let cx = Cx::new(vm, &world);
     let transfer = cx.state_of::<ItemList>(object.into())?.0;
-    Some((transfer, cx.state_of::<Transfer>(transfer)?.seen()))
+    Some((transfer, cx.state_of::<Transfer>(transfer)?))
 }
 
 impl HostClass for Indexed {
     fn get(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
         let PropertyKey::Index(index) = key else { return Ok(None) };
-        let Some((transfer, entries)) = list_of(vm, object) else { return Ok(None) };
-        let Some(entry) = entries.get(index as usize).cloned() else { return Ok(None) };
+        let Some((transfer, store)) = list_of(vm, object) else { return Ok(None) };
+        let Some(entry) = store.entries.borrow().get(index as usize).cloned() else { return Ok(None) };
         let Some(world) = world_of(vm) else { return Ok(None) };
-        let item = Cx::new(vm, &world).create("DataTransferItem", Item { entry, transfer })?;
+        let item = entry.object(&mut Cx::new(vm, &world), transfer)?;
         Ok(Some((item, Flags(Flags::ENUMERABLE.0 | Flags::CONFIGURABLE.0))))
     }
 
     fn keys(&self, vm: &mut Vm, object: ObjectId) -> JsResult<Vec<PropertyKey>> {
-        let count = list_of(vm, object).map_or(0, |(_, entries)| entries.len());
+        let count = list_of(vm, object).map_or(0, |(_, store)| store.entries.borrow().len());
         Ok((0..count as u32).map(PropertyKey::Index).collect())
     }
-}
-
-/// Whether the event for it is not over yet.
-fn is_open(cx: &Cx, item: &Item) -> bool {
-    cx.state_of::<Transfer>(item.transfer).is_some_and(|transfer| transfer.access.get() != Access::None)
 }
 
 pub const DATA_TRANSFER_ITEM: Interface = interface("DataTransferItem").members(&[
     Get("kind", |cx| {
         let item = cx.state::<Item>()?;
-        let kind = match &item.entry {
-            _ if !is_open(cx, &item) => "",
-            Entry::Text(..) => "string",
-            Entry::File(_) => "file",
+        let kind = match item.entry.upgrade().as_deref().map(|entry| &entry.data) {
+            None => "",
+            Some(Entry::Text(..)) => "string",
+            Some(Entry::File(_)) => "file",
         };
         cx.new_string(kind)
     }),
     Get("type", |cx| {
         let item = cx.state::<Item>()?;
-        let kind = match &item.entry {
-            _ if !is_open(cx, &item) => String::new(),
-            Entry::Text(kind, _) => kind.clone(),
-            Entry::File(file) => {
+        let kind = match item.entry.upgrade().as_deref().map(|entry| &entry.data) {
+            None => String::new(),
+            Some(Entry::Text(kind, _)) => kind.clone(),
+            Some(Entry::File(file)) => {
                 cx.state_of::<Blob>(*file).map(|file| file.kind.to_string()).unwrap_or_default()
             }
         };
@@ -385,8 +437,8 @@ pub const DATA_TRANSFER_ITEM: Interface = interface("DataTransferItem").members(
     }),
     Method("getAsString", 1, |cx| {
         let (item, callback) = (cx.state::<Item>()?, cx.arg(0));
-        if let Entry::Text(_, text) = &item.entry
-            && is_open(cx, &item)
+        if let Some(entry) = item.entry.upgrade()
+            && let Entry::Text(_, text) = &entry.data
             && callback.as_object().is_some()
         {
             let text = cx.vm.new_string(text);
@@ -400,8 +452,8 @@ pub const DATA_TRANSFER_ITEM: Interface = interface("DataTransferItem").members(
     }),
     Method("getAsFile", 0, |cx| {
         let item = cx.state::<Item>()?;
-        Ok(match item.entry {
-            Entry::File(file) if is_open(cx, &item) => file,
+        Ok(match item.entry.upgrade().as_deref().map(|entry| &entry.data) {
+            Some(Entry::File(file)) => *file,
             _ => Value::Null,
         })
     }),
