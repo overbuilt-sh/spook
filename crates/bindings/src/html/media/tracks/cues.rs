@@ -92,6 +92,7 @@ impl Collection {
         auto_line: f64,
         time: f64,
         next: &mut Option<f64>,
+        mut region: impl FnMut(&Cue) -> Option<webvtt::CaptionRegion>,
     ) {
         let Some(sampled) = &self.sampled else { return };
         for &index in sampled {
@@ -118,6 +119,9 @@ impl Collection {
             let (mut caption, wake) = webvtt::Caption::sample(&data, settings, interval, time);
             caption.identity = entry.object.as_object().map(|object| (object.to_bits(), entry.order));
             if caption.settings.size > 0.0 && !caption.text.trim_ascii().is_empty() {
+                if caption.settings.vertical.is_empty() {
+                    caption.region = region(cue);
+                }
                 if let Some(at) = wake {
                     *next = Some(next.map_or(at, |old| old.min(at)));
                 }
