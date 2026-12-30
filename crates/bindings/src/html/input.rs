@@ -97,6 +97,8 @@ pub struct Input {
     before: RefCell<Option<(NodeId, String)>>,
     /// The end of a selection in a control that stays where it is.
     anchor: Cell<Option<u32>>,
+    /// A focus listener may select the field before the click places its caret.
+    pub(super) pending_caret: Cell<Option<NodeId>>,
     pub(super) choices: choices::State,
     history: RefCell<undo::History>,
     /// What an input method selects in its text, for the change it makes next,
@@ -182,10 +184,18 @@ struct Selecting {
 #[derive(Clone, Copy)]
 struct FieldDrag {
     node: NodeId,
-    /// The original word stays selected even when the drag reverses.
-    anchor: (u32, u32),
-    unit: Option<TextUnit>,
+    anchor: FieldAnchor,
     changed: bool,
+}
+
+#[derive(Clone, Copy)]
+enum FieldAnchor {
+    Caret(u32),
+    /// The original word stays selected even when the drag reverses.
+    Word(u32, u32),
+    /// A press in selected text or a triple click keeps the range intact.
+    Selected,
+    Date,
 }
 
 /// How far the mouse moves before that is not just a click anymore.
@@ -479,7 +489,10 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
     // A label gives the focus to its control only once it is clicked.
     let is_text = new.is_some_and(|n| is_text(cx, n));
     cx.world.input.focused_by_mouse.set(new.is_some());
+    let pending = new.filter(|_| is_text && count == 1);
+    let previous = cx.world.input.pending_caret.replace(pending);
     focus::set(cx, new, is_text);
+    let selected = cx.world.input.pending_caret.replace(previous) != pending;
     // When a listener redirected focus or a component delegated it, the
     // press was not in the new field's text or on its dropdown.
     if cx.world.document.borrow().interaction().focused != new
@@ -499,23 +512,43 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
     }
     let (Some(node), true) = (new, is_text) else { return };
     if date::pick(cx, node, offset.unwrap_or(0)) {
-        let drag = FieldDrag { node, anchor: (0, 0), unit: None, changed: false };
+        let drag = FieldDrag { node, anchor: FieldAnchor::Date, changed: false };
         cx.world.input.field_drag.set(Some(drag));
         return;
     }
     let text = forms::editing_value(&cx.world.document.borrow(), node);
     let limit = length(&text);
     let at = offset.unwrap_or(limit).min(limit);
+    // A script may have selected exactly the range that survived a blur.
+    // Preserve the request even if the endpoints did not change. A collapsed
+    // range still lets the click place the caret normally.
+    if selected {
+        let (start, end) = forms::selection(cx, node);
+        if start != end {
+            let anchor = if (start..=end).contains(&at) {
+                FieldAnchor::Selected
+            } else {
+                FieldAnchor::Caret(cx.world.input.anchor.get().unwrap_or(start))
+            };
+            cx.world.input.field_drag.set(Some(FieldDrag { node, anchor, changed: true }));
+            return;
+        }
+    }
     // Masked text has no visible word boundaries.
     let masked = || cx.world.document.borrow().element(node).is_some_and(|e| e.input_type() == "password");
-    let (anchor, unit) = match count {
-        1 if mouse.modifiers.shift => ((cx.world.input.anchor.get().unwrap_or(at), at), None),
-        1 => ((at, at), None),
-        2 if !masked() => (word_around(&text, at), Some(TextUnit::Word)),
-        _ => ((0, limit), Some(TextUnit::Paragraph)),
+    let (anchor, start, end) = match count {
+        1 => {
+            let start = if mouse.modifiers.shift { cx.world.input.anchor.get().unwrap_or(at) } else { at };
+            (FieldAnchor::Caret(start), start, at)
+        }
+        2 if !masked() => {
+            let (first, last) = word_around(&text, at);
+            (FieldAnchor::Word(first, last), first, last)
+        }
+        _ => (FieldAnchor::Selected, 0, limit),
     };
-    let changed = forms::move_selection(cx, node, anchor.0, anchor.1);
-    cx.world.input.field_drag.set(Some(FieldDrag { node, anchor, unit, changed }));
+    let changed = forms::move_selection(cx, node, start, end);
+    cx.world.input.field_drag.set(Some(FieldDrag { node, anchor, changed }));
 }
 
 /// Where the mouse is in the text of a document.
@@ -751,15 +784,15 @@ pub fn text_dragged(vm: &mut Vm, world: &Rc<World>, offset: u32) {
             world.input.field_drag.set(None);
             return;
         }
-        if date::pick(cx, node, offset) {
-            return;
-        }
-        let (start, end) = drag.anchor;
-        let (anchor, focus) = match drag.unit {
-            None => (start, offset),
-            Some(TextUnit::Paragraph) => return,
-            Some(TextUnit::Word) if (start..=end).contains(&offset) => (start, end),
-            Some(TextUnit::Word) => {
+        let (anchor, focus) = match drag.anchor {
+            FieldAnchor::Date => {
+                date::pick(cx, node, offset);
+                return;
+            }
+            FieldAnchor::Caret(start) => (start, offset),
+            FieldAnchor::Selected => return,
+            FieldAnchor::Word(start, end) if (start..=end).contains(&offset) => (start, end),
+            FieldAnchor::Word(start, end) => {
                 let text = forms::editing_value(&world.document.borrow(), node);
                 let (first, last) = word_around(&text, offset);
                 if offset < start { (end, first) } else { (start, last) }

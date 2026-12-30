@@ -1089,6 +1089,11 @@ fn update_selection(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), dir: Di
 }
 
 fn set_selection(cx: &mut Cx, node: NodeId, offsets: (u32, u32), direction: Direction) {
+    if cx.world.input.pending_caret.get() == Some(node)
+        && cx.world.document.borrow().interaction().focused == Some(node)
+    {
+        cx.world.input.pending_caret.set(None);
+    }
     if !update_selection(cx, node, offsets, direction) {
         return;
     }

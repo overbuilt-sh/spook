@@ -1046,6 +1046,72 @@ fn selectionchange_respects_backward_script_ranges_and_refocusing() {
 }
 
 #[test]
+fn a_focus_listener_can_select_the_field_again_after_clicking_in_a_frame() {
+    for kind in ["text", "search", "url", "tel", "email", "password", "number", "textarea"] {
+        let field = if kind == "textarea" {
+            "<textarea id=q>123456789</textarea>".to_owned()
+        } else {
+            format!("<input id=q type={kind} value=123456789>")
+        };
+        let mut page = load(&format!(
+            "<style>input,textarea,iframe{{display:block;width:240px;height:40px;font:inherit;border:0}}</style>
+             {field}<iframe id=frame src='about:blank'></iframe>"
+        ));
+        run(&mut page, "q.onfocus=()=>q.select();let visits=0;q.addEventListener('focus',()=>visits++)");
+        for visit in 1..=2 {
+            if visit == 2 {
+                page.click(20.0, 55.0);
+                assert_eq!(run(&mut page, "document.activeElement!==q"), "true", "{kind}");
+            }
+            page.click(25.0, 15.0);
+            assert_eq!(run(&mut page, "visits"), visit.to_string(), "{kind}");
+            if !matches!(kind, "email" | "number") {
+                assert_eq!(run(&mut page, "[q.selectionStart,q.selectionEnd].join()"), "0,9", "{kind}");
+            }
+            if kind == "password" {
+                assert_eq!(run(&mut page, "String(getSelection())"), "");
+            }
+        }
+        write(&mut page, "4");
+        assert_eq!(run(&mut page, "q.value"), "4", "{kind}");
+    }
+}
+
+#[test]
+fn a_click_honors_an_explicit_focus_range_but_not_a_saved_or_collapsed_one() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        let mut page = load(&format!(
+            "<style>#q{{display:block;width:240px;height:32px;font:inherit;border:0}}</style>{field}<input id=m>"
+        ));
+        let state = "[q.selectionStart,q.selectionEnd].join()";
+        run(&mut page, "q.value='abcdefghij';q.setSelectionRange(1,4);m.focus()");
+        page.click(84.0, 12.0);
+        assert_eq!(run(&mut page, state), "7,7");
+        run(&mut page, "m.focus();q.onfocus=()=>q.setSelectionRange(2,2)");
+        page.click(60.0, 12.0);
+        assert_eq!(run(&mut page, state), "5,5");
+        run(
+            &mut page,
+            "m.focus();q.onfocus=null;
+             q.addEventListener('focusin',()=>q.setSelectionRange(1,4,'backward'))",
+        );
+        let none = Modifiers::default();
+        page.mouse_pressed(84.0, 12.0, 0, none);
+        assert_eq!(run(&mut page, state), "1,4");
+        page.mouse_moved(108.0, 12.0, none);
+        page.mouse_released(108.0, 12.0, 0, none);
+        assert_eq!(run(&mut page, state), "4,9");
+        page.click(60.0, 12.0);
+        assert_eq!(run(&mut page, state), "5,5");
+        run(&mut page, "m.focus()");
+        page.mouse_pressed(24.0, 12.0, 0, none);
+        page.mouse_moved(25.0, 12.0, none);
+        page.mouse_released(25.0, 12.0, 0, none);
+        assert_eq!(run(&mut page, state), "1,4");
+    }
+}
+
+#[test]
 fn word_drags_keep_the_pressed_word_and_select_once_after_release() {
     let none = Modifiers::default();
     for field in ["<input id=q>", "<textarea id=q></textarea>"] {
