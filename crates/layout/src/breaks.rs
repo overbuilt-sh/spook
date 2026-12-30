@@ -750,6 +750,28 @@ impl<'a> Planner<'a> {
         if is_fixed { lead.min(height) } else { lead }
     }
 
+    /// The same if lines do not have to stay together.
+    fn least(&self, fragment: &Fragment) -> f32 {
+        let is_avoided = (self.rules.is_avoided)(fragment.style.breaks.inside);
+        let Some(breaking) = fragment.breaking.as_ref().filter(|_| !is_avoided && !is_solid(fragment)) else {
+            return self.lead(fragment);
+        };
+        if let Some(line) = breaking.lines.first() {
+            return line.bottom;
+        }
+        match in_flow(fragment).next() {
+            Some(first) if breaking.stacks => first.rect.y + self.least(first),
+            _ => self.lead(fragment),
+        }
+    }
+
+    /// Whether something can rather start at `y`, right after what it should
+    /// not be cut off from, if at least this much of it fits there. Orphans and
+    /// widows matter less than that.
+    fn stays(&self, y: f32, before: Before, least: f32) -> bool {
+        self.cuts.index(y) == self.cuts.index(before.bottom - 3.0 * SLACK) && y + least <= self.end(y) + SLACK
+    }
+
     /// Where the first break is that is forced in a box, if there is any on the
     /// first page or in the first column.
     fn first_part(&self, fragment: &Fragment) -> Option<f32> {
@@ -1385,7 +1407,15 @@ impl<'a> Planner<'a> {
                     before.map(|before| if stacks { before } else { Before { bottom: y, ..before } });
                 y = match is_float {
                     true => self.float(fragment, child, y),
-                    false => self.place(children, &order[at..], (y, before), follower),
+                    false => {
+                        let new = self.place(children, &order[at..], (y, before), follower);
+                        let stays = new > y + SLACK
+                            && before.zip(last).is_some_and(|(before, last)| {
+                                self.rules.is_avoided_between(last, child)
+                                    && self.stays(y, before, self.least(child))
+                            });
+                        if stays { y } else { new }
+                    }
                 };
             }
             self.follower = if is_float { 0.0 } else { self.follower_of(children, &order[at..], follower) };
@@ -1453,7 +1483,15 @@ impl<'a> Planner<'a> {
                     }
                     let start = row.start(children) - row.top;
                     let need = self.row_need(children, &rows[at..], follower);
-                    y = self.fitted(need, y + start, Some(Before { bottom: y + start, ..before })) - start;
+                    let new =
+                        self.fitted(need, y + start, Some(Before { bottom: y + start, ..before })) - start;
+                    let least = || second.clone().map(|child| self.least(child)).fold(0.0, f32::max);
+                    let is_avoided = || {
+                        first.clone().any(|child| after_any(child, self.rules.is_avoided))
+                            || second.clone().any(|child| before_any(child, self.rules.is_avoided))
+                    };
+                    let stays = new > y + SLACK && is_avoided() && self.stays(y + start, before, least());
+                    y = if stays { y } else { new };
                 }
             } else {
                 self.tallest = self.tallest.max(self.row_need(children, rows, follower).height);

@@ -2677,6 +2677,21 @@ fn lanes_of_packed_grids_break_on_their_own() {
 }
 
 #[test]
+fn orphans_and_widows_matter_less_than_avoided_breaks() {
+    let css = format!(
+        "{COLUMNS} #m{{height:120px;orphans:2;widows:2}} .a{{break-before:avoid;break-after:avoid;line-height:0}}\
+         i{{display:inline-block;vertical-align:top;width:100%;height:50px}} #g{{display:grid}}"
+    );
+    let lines = "<div class=a><i></i></div><div class=a id=t><i></i><i></i></div><div class=a><i></i></div>";
+    let pieces = [[0.0, 50.0, 100.0, 70.0], [100.0, 0.0, 100.0, 50.0]];
+    assert_eq!(boxes(&css, &format!("<div id=m>{lines}</div>"), "t"), pieces);
+    assert_eq!(boxes(&css, &format!("<div id=m><div id=g>{lines}</div></div>"), "t"), pieces);
+    // Without that, both lines go to the next column.
+    let css = css.replace("break-before:avoid;break-after:avoid;", "");
+    assert_eq!(boxes(&css, &format!("<div id=m>{lines}</div>"), "t"), [[100.0, 0.0, 100.0, 100.0]]);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(
