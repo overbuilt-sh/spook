@@ -767,8 +767,8 @@ impl Editor<'_, '_> {
         wrapper
     }
 
-    // Split once before inserting complete sanitized blocks. This keeps
-    // table rows and cells together and the caret outside the pasted block.
+    // Split once so sanitized blocks retain their contents and the caret
+    // stays outside the pasted formatting.
     pub(super) fn paste_paragraph_blocks(&mut self, fragment: NodeId) -> bool {
         let (start, end) = self.ends();
         let Some(p) = self.block_of(start.0).filter(|n| self.is(*n, &["p"])) else { return false };
@@ -777,7 +777,7 @@ impl Editor<'_, '_> {
         }
         let mut blocks = Vec::new();
         for node in self.children(fragment) {
-            if self.is(node, &["blockquote", "table", "ol", "ul", "li"]) {
+            if self.is(node, HEADINGS) || self.is(node, &["pre", "blockquote", "table", "ol", "ul", "li"]) {
                 blocks.push(node);
             } else if !self.is_text(node) || !self.text(node).trim_ascii().is_empty() {
                 return false;
