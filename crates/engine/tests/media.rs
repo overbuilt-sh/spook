@@ -355,6 +355,84 @@ fn replacing_src_preserves_queued_success_and_roots_replay_through_allocations()
 }
 
 #[test]
+fn adopted_video_keeps_parent_callbacks_and_handles_after_its_frame_closes() {
+    let mut page = load(serve("<iframe srcdoc='<video muted></video>'></iframe>"), None);
+    let script = "const frame = document.querySelector('iframe');
+        const v = frame.contentDocument.querySelector('video'), log = [];
+        const ready = new Promise(done => v.oncanplaythrough = done);
+        v.src = new URL('vp9.webm', location.href).href; await ready;
+        const cancelled = v.requestVideoFrameCallback(() => log.push('cancelled'));
+        const delivered = new Promise(done => v.requestVideoFrameCallback((now, data) => {
+            log.push(data.mediaTime >= 1, data.presentationTime <= now);
+            done();
+        }));
+        document.body.appendChild(document.adoptNode(v));
+        frame.remove();
+        v.cancelVideoFrameCallback(cancelled);
+        for (let i = 0; i < 100000; ++i) globalThis.latest = {i};
+        log.push(v.ownerDocument === document, v.readyState >= 2);
+        v.currentTime = 1.1;
+        await delivered;
+        return log";
+    assert_eq!(run(&mut page, script), "true,true,true,true");
+}
+
+#[test]
+fn adoption_into_an_inert_document_suspends_callbacks_until_return() {
+    let mut page = load(serve("<video muted></video>"), None);
+    let script = "const v = document.querySelector('video'), log = [];
+        const inert = document.implementation.createHTMLDocument('');
+        const first = new Promise(done => v.requestVideoFrameCallback(() => {
+            inert.adoptNode(v);
+            requestAnimationFrame(() => done());
+        }));
+        const second = new Promise(done => v.requestVideoFrameCallback(() => {
+            log.push(v.ownerDocument === document); done();
+        }));
+        v.src = 'vp9.webm';
+        await first;
+        log.push(v.ownerDocument === inert);
+        document.body.appendChild(document.adoptNode(v));
+        v.currentTime = 1.1;
+        await second;
+        return log";
+    assert_eq!(run(&mut page, script), "true,true");
+}
+
+#[test]
+fn removing_the_video_frame_during_dispatch_stops_the_remaining_snapshot() {
+    let mut page = load(serve("<iframe srcdoc='<video muted></video>'></iframe>"), None);
+    let script = "const frame = document.querySelector('iframe'), log = [];
+        const v = frame.contentDocument.querySelector('video');
+        const done = new Promise(resolve => v.requestVideoFrameCallback(() => {
+            log.push('first'); frame.remove();
+            requestAnimationFrame(() => resolve());
+        }));
+        v.requestVideoFrameCallback(() => log.push('stale'));
+        v.src = new URL('vp9.webm', location.href).href;
+        await done;
+        return log";
+    assert_eq!(run(&mut page, script), "first");
+}
+
+#[test]
+fn closing_a_callback_realm_preserves_other_callbacks_on_a_surviving_video() {
+    let url = serve(
+        "<video muted></video><iframe srcdoc='<script>function wrap(f){return () => f()}</script>'></iframe>",
+    );
+    let mut page = load(url, None);
+    let script = "const frame = document.querySelector('iframe'), v = document.querySelector('video');
+        let hit = false;
+        v.requestVideoFrameCallback(frame.contentWindow.wrap(() => hit = true));
+        const done = new Promise(resolve => v.requestVideoFrameCallback(resolve));
+        frame.remove();
+        v.src = 'vp9.webm';
+        await done;
+        return hit";
+    assert_eq!(run(&mut page, script), "false");
+}
+
+#[test]
 fn video_callback_survives_allocation_pressure_before_loading() {
     let mut page = load(serve("<video muted></video>"), None);
     page.evaluate("const v = document.querySelector('video'); let delivered = false;").unwrap();

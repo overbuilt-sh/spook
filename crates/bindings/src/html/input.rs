@@ -2103,6 +2103,22 @@ fn change_with_key(
         range::control_changed(cx, node);
     }
     changed(cx, node, target, kind, new);
+    // An arrow step commits immediately. Blur during input may already have
+    // committed it, or a listener may have replaced this field or its value.
+    if kind == "insertReplacementText" && cx.world.input.edited.get() {
+        let current = {
+            let document = cx.world.document.borrow();
+            document.interaction().focused == Some(node)
+                && document.element(node).is_some_and(Element::is_number_input)
+                && forms::value(&document, node) == new
+        };
+        if current {
+            // Establish the next baseline before a change listener can edit.
+            remember_value(cx);
+            forms::show_feedback(&mut cx.world.document.borrow_mut(), node);
+            events::fire_at(cx, node, "change", true, false);
+        }
+    }
 }
 
 fn changed(cx: &mut Cx, node: NodeId, target: Value, kind: &str, new: &str) {

@@ -677,7 +677,7 @@ fn range_slider_listeners_can_redirect_focus_reset_disable_or_remove_the_control
 }
 
 #[test]
-fn keyboard_number_steps_respect_bounds_and_commit_on_exit() {
+fn keyboard_number_steps_commit_each_change_without_repeating_on_exit() {
     let mut page = load(
         "<form id=f><input id=n name=amount type=number min=-2 max=0.95 step=0.1 value=0.8>
          <input id=after></form>",
@@ -689,11 +689,11 @@ fn keyboard_number_steps_respect_bounds_and_commit_on_exit() {
     );
     keys(&mut page, "ArrowUp ArrowUp ArrowDown ArrowDown");
     assert_eq!(run(&mut page, "steps.join()"), "0.9,0.8,0.7");
-    assert_eq!(run(&mut page, "changes.length"), "0");
+    assert_eq!(run(&mut page, "changes.join()"), "0.9,0.8,0.7");
     keys(&mut page, "Tab");
     assert_eq!(
         run(&mut page, "[changes.join(),new FormData(f).get('amount'),document.activeElement.id].join()"),
-        "0.7,0.7,after"
+        "0.9,0.8,0.7,0.7,after"
     );
     run(&mut page, "n.value='-1.95'; n.focus()");
     keys(&mut page, "ArrowDown ArrowDown");
@@ -701,6 +701,26 @@ fn keyboard_number_steps_respect_bounds_and_commit_on_exit() {
     run(&mut page, "n.step='any'; n.value='-1.25'");
     keys(&mut page, "ArrowUp");
     assert_eq!(run(&mut page, "n.value"), "-0.25");
+}
+
+#[test]
+fn number_step_change_follows_input_even_when_focus_moves() {
+    let mut page = load("<input id=n type=number><input id=q>");
+    run(
+        &mut page,
+        "let log=[]; n.focus();
+        for(const name of ['beforeinput','input','change'])
+            n.addEventListener(name,e=>log.push(e.type+':'+n.value));
+        n.oninput=()=>q.focus()",
+    );
+    keys(&mut page, "ArrowUp");
+    assert_eq!(run(&mut page, "log.splice(0).join()"), "beforeinput:,input:1,change:1");
+    run(&mut page, "n.oninput=null; n.focus(); n.onchange=()=>q.focus()");
+    keys(&mut page, "ArrowDown");
+    assert_eq!(run(&mut page, "log.splice(0).join()"), "beforeinput:1,input:0,change:0");
+    run(&mut page, "n.focus();n.onbeforeinput=e=>e.preventDefault()");
+    keys(&mut page, "ArrowUp Tab");
+    assert_eq!(run(&mut page, "log.join()"), "beforeinput:0");
 }
 
 #[test]
@@ -4213,6 +4233,75 @@ fn steps_can_be_undone() {
         press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
     }
     assert_eq!(run(&mut page, "e.innerHTML"), last);
+}
+
+#[test]
+fn rich_block_replacement_preserves_both_paragraphs_and_selection_history() {
+    for backward in [false, true] {
+        let mut page = load(
+            "<div id=q contenteditable><p id=a><em>abc</em>old</p><p>middle</p>\
+             <p id=b>old<strong>def</strong></p><p>tail</p></div>",
+        );
+        run(
+            &mut page,
+            "q.focus(); const s=getSelection(), x=a.firstChild.firstChild, y=b.lastChild.firstChild,
+             original=q.innerHTML, edits=[]; q.oninput=e=>edits.push(e.inputType)",
+        );
+        run(&mut page, if backward { "s.setBaseAndExtent(y,2,x,1)" } else { "s.setBaseAndExtent(x,1,y,2)" });
+        let html = "X<h2 onclick='bad()'>Title</h2><b>Y</b>";
+        page.paste(&Clip { text: "ignored".into(), html: Some(html.into()) });
+        let expected = "<p id=\"a\"><em>a</em>X</p><h2>Title</h2>\
+                        <p id=\"b\"><b>Y</b><strong>f</strong></p><p>tail</p>";
+        assert_eq!(run(&mut page, "q.innerHTML"), expected);
+        assert_eq!(run(&mut page, "edits.join()"), "insertFromPaste");
+        let caret = "s.isCollapsed && s.anchorNode===b && s.anchorOffset===1";
+        assert_eq!(run(&mut page, caret), "true");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+        let state = if backward {
+            "s.anchorNode===y && s.anchorOffset===2 && s.focusNode===x && s.focusOffset===1"
+        } else {
+            "s.anchorNode===x && s.anchorOffset===1 && s.focusNode===y && s.focusOffset===2"
+        };
+        assert_eq!(run(&mut page, state), "true");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, "q.innerHTML"), expected);
+        assert_eq!(run(&mut page, caret), "true");
+    }
+}
+
+#[test]
+fn rich_block_replacement_checks_every_paragraph_after_beforeinput() {
+    for id in ["left", "middle", "right"] {
+        let mut page = load(
+            "<div id=q contenteditable><p><span id=left>L</span>abc</p>\
+             <p><b><span id=middle>M</span></b></p><p>def<span id=right>R</span></p></div>",
+        );
+        run(
+            &mut page,
+            "q.focus(); const s=getSelection(), x=q.firstChild.lastChild, y=q.lastChild.firstChild;
+             s.setBaseAndExtent(y,2,x,1); let edits=0; q.oninput=()=>edits++",
+        );
+        let lock = format!("q.onbeforeinput=()=>document.getElementById('{id}').contentEditable='false'");
+        run(&mut page, &lock);
+        page.paste(&Clip { text: "ignored".into(), html: Some("<h2>Title</h2>".into()) });
+        let state = "[q.textContent,s.anchorNode===y,s.anchorOffset,s.focusNode===x,s.focusOffset,edits]";
+        assert_eq!(run(&mut page, &format!("{state}.join()")), "LabcMdefR,true,2,true,1,0", "{id}");
+    }
+}
+
+#[test]
+fn rich_block_replacement_removes_fully_selected_paragraph_edges() {
+    let mut page = load("<div id=q contenteditable><p>abc</p><p>def</p><p>tail</p></div>");
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(), original=q.innerHTML;
+         s.setBaseAndExtent(q.firstChild,0,q.children[1],1)",
+    );
+    page.paste(&Clip { text: "ignored".into(), html: Some("<pre>code</pre>".into()) });
+    assert_eq!(run(&mut page, "q.innerHTML"), "<pre>code</pre><p>tail</p>");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
 }
 
 #[test]

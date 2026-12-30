@@ -280,6 +280,7 @@ pub fn adopt(cx: &mut Cx, node: NodeId, target: NodeId) {
             crate::html::custom_elements::adopted(cx, id, old, new);
             match crate::html::html_name(cx, id).as_str() {
                 "img" => loads::image_changed(cx, id),
+                "audio" | "video" => crate::html::media::adopted(cx, id),
                 "track" => crate::html::media::tracks::adopted(cx, id),
                 _ => {}
             }
