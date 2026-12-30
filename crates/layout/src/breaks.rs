@@ -1446,7 +1446,17 @@ impl<'a> Planner<'a> {
             let mut y = top + child.rect.y + shift;
             let forcing = last.filter(|last| self.rules.is_forced_between(last, child));
             y = match (before, forcing) {
-                (Some(before), Some(last)) => self.turn_over(before, &[last], &[child]),
+                (Some(before), Some(last)) => {
+                    let next = self.turn_over(before, &[last], &[child]);
+                    if fragment.style.display.is_grid_lanes() {
+                        // A forced break drops the gutter but keeps the item's start margin.
+                        let margin = child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0);
+                        self.tallest = self.tallest.max(margin.max(0.0) + self.lead(child));
+                        next + margin.max(0.0)
+                    } else {
+                        next
+                    }
+                }
                 (before, _) => self.place(children, &[index], (y, before), 0.0),
             };
             last = Some(child);

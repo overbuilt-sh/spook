@@ -250,7 +250,7 @@ impl Stylesheet {
 }
 
 /// Reads `a.b` below the layers around it.
-fn layer_name(mut cursor: Cursor, around: &[String]) -> Option<Vec<String>> {
+pub(crate) fn layer_name(mut cursor: Cursor, around: &[String]) -> Option<Vec<String>> {
     let mut path = around.to_vec();
     cursor.trim();
     loop {
@@ -713,7 +713,7 @@ fn parse_declaration(cursor: &mut Cursor, out: &mut Vec<Declaration>) -> bool {
     true
 }
 
-fn read_declaration(item: &mut Cursor, out: &mut Vec<Declaration>) {
+pub(crate) fn read_declaration(item: &mut Cursor, out: &mut Vec<Declaration>) {
     item.skip_whitespace();
     let Some(Token::Ident(name)) = item.next() else { return };
     item.skip_whitespace();

@@ -245,6 +245,54 @@ fn links_open_in_tabs() {
 }
 
 #[test]
+fn enter_uses_the_external_submitters_action_target_and_opener_policy() {
+    for (rel, opener) in [("", false), ("Opener", true), ("opener NOOPENER", false), ("noreferrer", false)] {
+        let mut page = Page::new(240.0, 120.0);
+        page.set_opens_tabs(true);
+        page.load_html(
+            &format!(
+                "<button form=f formaction=/lookup formtarget=_BLANK>Find</button>\
+                 <form id=f target=_self action=/fallback rel='{rel}'>\
+                 <input id=q><button>Other</button></form>"
+            ),
+            Url::parse("http://127.0.0.1:1/").ok(),
+        );
+        page.wait();
+        page.evaluate("q.focus()").unwrap();
+        page.key_pressed(&Key { key: "Enter".into(), ..Key::default() });
+        let tabs = page.new_tabs();
+        assert_eq!(tabs.len(), 1, "{rel}");
+        assert_eq!(tabs[0].url.as_ref().unwrap().path(), "/lookup");
+        assert_eq!(tabs[0].has_opener, opener, "{rel}");
+        page.stop();
+    }
+}
+
+#[test]
+fn request_submit_distinguishes_empty_targets_from_missing_and_discarded_overrides() {
+    for (attrs, change, opens) in [
+        ("", "", true),
+        ("formtarget=''", "", false),
+        ("formtarget=_blank", "send.type = 'button'; f.target = '_self'", false),
+        ("", "f.target = ''", false),
+        ("formtarget=_self", "send.formTarget = '_blank'", true),
+    ] {
+        let mut page = Page::new(240.0, 120.0);
+        page.set_opens_tabs(true);
+        page.load_html(
+            &format!(
+                "<base target=_blank><form id=f action=/save><input type=submit id=send {attrs}></form>"
+            ),
+            Url::parse("http://127.0.0.1:1/").ok(),
+        );
+        page.wait();
+        page.evaluate(&format!("f.onformdata = () => {{ {change} }}; f.requestSubmit(send)")).unwrap();
+        assert_eq!(page.new_tabs().len(), usize::from(opens), "{attrs} {change}");
+        page.stop();
+    }
+}
+
+#[test]
 fn pages_ask_to_be_printed_and_prepare_for_it() {
     let html = "<title>-</title><style>@media print { p { display: none } }</style><p>Screen</p><script>
         const seen = [];
