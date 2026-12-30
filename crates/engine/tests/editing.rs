@@ -4069,6 +4069,65 @@ fn steps_can_be_undone() {
 }
 
 #[test]
+fn selected_table_cells_paste_with_their_section_and_without_unselected_neighbors() {
+    for (section, cell) in [("thead", "th"), ("tbody", "td"), ("tfoot", "td")] {
+        let mut source = load(&format!(
+            "<div id=q contenteditable><table id=private><{section}><tr id=row>\
+             <{cell}>left</{cell}><{cell} colspan=2 onclick='bad()'><b>A</b></{cell}>\
+             <{cell} contenteditable=true><a href='javascript:bad()'>B</a></{cell}>\
+             <{cell}>right</{cell}></tr></{section}></table></div>"
+        ));
+        run(
+            &mut source,
+            "q.focus(); const original=q.innerHTML; getSelection().setBaseAndExtent(row,3,row,1)",
+        );
+        let clip = source.copy(false).unwrap();
+        let expected = format!(
+            "<table><{section}><tr><{cell} colspan=\"2\"><b>A</b></{cell}>\
+             <{cell}><a>B</a></{cell}></tr></{section}></table>"
+        );
+        assert_eq!(clip.html.as_deref(), Some(expected.as_str()));
+        assert_eq!(run(&mut source, "q.innerHTML===original"), "true");
+        let mut dest = load("<div id=q contenteditable></div>");
+        run(&mut dest, "q.focus(); getSelection().collapse(q,0)");
+        dest.paste(&clip);
+        assert_eq!(run(&mut dest, "q.innerHTML"), expected);
+        press(&mut dest, "z", COMMAND);
+        assert_eq!(run(&mut dest, "q.innerHTML"), "");
+        press(&mut dest, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut dest, "q.innerHTML"), expected);
+    }
+}
+
+#[test]
+fn table_copy_distinguishes_cell_text_from_row_and_section_ranges() {
+    let mut page = load(
+        "<div id=q contenteditable><table><thead><tr><th>head</th></tr></thead>\
+         <tbody><tr><td><em>abc</em></td></tr><tr><td>def</td></tr></tbody></table></div>",
+    );
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(), a=q.querySelector('em').firstChild,
+         b=q.querySelector('tbody').lastChild.firstChild.firstChild, h=q.querySelector('th').firstChild;
+         s.setBaseAndExtent(a,1,a,2)",
+    );
+    assert_eq!(page.copy(false).unwrap().html.as_deref(), Some("<em>b</em>"));
+    run(&mut page, "s.setBaseAndExtent(a,1,b,2)");
+    assert_eq!(
+        page.copy(false).unwrap().html.as_deref(),
+        Some("<table><tbody><tr><td><em>bc</em></td></tr><tr><td>de</td></tr></tbody></table>")
+    );
+    run(&mut page, "s.setBaseAndExtent(h,1,a,2)");
+    assert_eq!(
+        page.copy(false).unwrap().html.as_deref(),
+        Some(
+            "<table><thead><tr><th>ead</th></tr></thead>\
+             <tbody><tr><td><em>ab</em></td></tr></tbody></table>"
+        )
+    );
+}
+
+#[test]
 fn copied_links_use_the_source_base_for_partial_and_whole_selections() {
     for partial in [true, false] {
         let clip = {
