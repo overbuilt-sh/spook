@@ -246,6 +246,8 @@ pub const LONGHANDS: &[&str] = &[
     "position",
     "quotes",
     "r",
+    "reading-flow",
+    "reading-order",
     "right",
     "rotate",
     "row-gap",

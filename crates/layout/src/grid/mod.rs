@@ -559,6 +559,18 @@ impl Layout<'_> {
         let across = if style.rtl { width - columns.last() } else { columns.last() };
         let tracks = Some([across, rows.last()]);
         let mut contents = Contents { height: used_height, tracks, ..Contents::default() };
+        use spook_css::ReadingFlow;
+        if matches!(
+            style.flex.reading_flow,
+            ReadingFlow::GridRows | ReadingFlow::GridColumns | ReadingFlow::GridOrder
+        ) {
+            let mut items: Vec<_> = grid.items.iter().collect();
+            if style.flex.reading_flow != ReadingFlow::GridOrder {
+                let major = usize::from(style.flex.reading_flow == ReadingFlow::GridColumns);
+                items.sort_by_key(|item| (item.place[major].start, item.place[1 - major].start));
+            }
+            contents.reading = Some(Rc::new(items.into_iter().filter_map(|item| item.node.node).collect()));
+        }
         contents.grid = Some(Rc::new([
             rows.used(before[0], row_repeats, inherited[0]),
             columns.used(before[1], column_repeats, inherited[1]),

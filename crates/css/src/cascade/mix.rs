@@ -328,6 +328,13 @@ impl ComputedStyle {
             L::ZIndex => put(&mut self.z_index, &a.z_index, &b.z_index, how, |a, b| {
                 both(*a, *b, |a, b| how.number(a as f32, b as f32).round() as i32)
             }),
+            L::ReadingOrder => put(
+                &mut self.flex.reading_order,
+                &a.flex.reading_order,
+                &b.flex.reading_order,
+                how,
+                |a, b| Some((how.number(*a as f32, *b as f32) + 0.5).floor() as i32),
+            ),
             L::Order => put(&mut self.flex.order, &a.flex.order, &b.flex.order, how, |a, b| {
                 Some(how.number(*a as f32, *b as f32).round() as i32)
             }),

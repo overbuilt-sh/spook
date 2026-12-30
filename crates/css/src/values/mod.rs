@@ -675,6 +675,37 @@ pub enum UnicodeBidi {
     Plaintext,
 }
 
+/// Sequential navigation order, independent of painting order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReadingFlow {
+    #[default]
+    Normal,
+    SourceOrder,
+    FlexVisual,
+    FlexFlow,
+    GridRows,
+    GridColumns,
+    GridOrder,
+    GridLanesFlow,
+    GridLanesTrack,
+    GridLanesOrder,
+}
+
+impl ReadingFlow {
+    pub(crate) const NAMES: &[(&str, Self)] = &[
+        ("normal", Self::Normal),
+        ("source-order", Self::SourceOrder),
+        ("flex-visual", Self::FlexVisual),
+        ("flex-flow", Self::FlexFlow),
+        ("grid-rows", Self::GridRows),
+        ("grid-columns", Self::GridColumns),
+        ("grid-order", Self::GridOrder),
+        ("grid-lanes-flow", Self::GridLanesFlow),
+        ("grid-lanes-track", Self::GridLanesTrack),
+        ("grid-lanes-order", Self::GridLanesOrder),
+    ];
+}
+
 /// Properties of flex containers and their items. Grids share most of them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlexStyle {
@@ -696,6 +727,8 @@ pub struct FlexStyle {
     pub shrink: f32,
     pub basis: Size,
     pub order: i32,
+    pub reading_order: i32,
+    pub reading_flow: ReadingFlow,
 }
 
 impl Default for FlexStyle {
@@ -717,6 +750,8 @@ impl Default for FlexStyle {
             shrink: 1.0,
             basis: Size::Auto,
             order: 0,
+            reading_order: 0,
+            reading_flow: ReadingFlow::Normal,
         }
     }
 }

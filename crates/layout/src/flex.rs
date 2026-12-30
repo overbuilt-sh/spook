@@ -323,6 +323,20 @@ impl Layout<'_> {
         let mut fragments = Vec::with_capacity(nodes.len());
         let mut groups = Vec::new();
         let wrap_reverse = flex.wrap == FlexWrap::WrapReverse;
+        if matches!(flex.reading_flow, spook_css::ReadingFlow::FlexVisual | spook_css::ReadingFlow::FlexFlow)
+        {
+            let visual = flex.reading_flow == spook_css::ReadingFlow::FlexVisual;
+            let mut reading = Vec::new();
+            for i in 0..lines.len() {
+                let line = &lines[if visual && wrap_reverse { lines.len() - 1 - i } else { i }];
+                let from = reading.len();
+                reading.extend(line.items.iter().filter_map(|item| nodes[item.index].node));
+                if visual && flex.reverse {
+                    reading[from..].reverse();
+                }
+            }
+            contents.reading = Some(Rc::new(reading));
+        }
         let reverse_cross = directions(style)[1];
         let last_line = lines.len() - 1;
         let sources = if wrap_reverse { [last_line, 0] } else { [0, last_line] };

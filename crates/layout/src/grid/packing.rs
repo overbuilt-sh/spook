@@ -244,6 +244,9 @@ impl Layout<'_> {
         let decorations = crate::gaps::Decorations::new(style);
         let collapsed = decorations.as_ref().map(|_| grid.collapsed(usize::from(!across)));
         let mut placed = Vec::new();
+        use spook_css::ReadingFlow;
+        let flow = style.flex.reading_flow;
+        let mut reading = Vec::new();
         let mut first = None;
         let mut last = None;
         for mut item in grid.items {
@@ -298,6 +301,18 @@ impl Layout<'_> {
                     size,
                 });
             }
+            if matches!(
+                flow,
+                ReadingFlow::GridLanesTrack | ReadingFlow::GridLanesFlow | ReadingFlow::GridLanesOrder
+            ) && let Some(node) = item.node.node
+            {
+                reading.push((
+                    item.place[usize::from(!across)].start,
+                    if reverse { -at - size } else { at },
+                    size.max(0.0),
+                    node,
+                ));
+            }
             packing.advance(taken, at, size, gap);
             first.get_or_insert(rect.y + laid.first_baseline.unwrap_or(rect.height));
             last = Some(rect.y + laid.last_baseline.unwrap_or(rect.height));
@@ -338,6 +353,28 @@ impl Layout<'_> {
             tracks: Some(if across { [bottom, lanes.size] } else { [lanes.size, bottom] }),
             ..Contents::default()
         };
+        if !reading.is_empty() {
+            if flow == ReadingFlow::GridLanesTrack {
+                reading.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+            } else if flow == ReadingFlow::GridLanesFlow {
+                // Group items that mostly fit within the first item's stacking extent.
+                reading.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+                let mut rest = reading.as_mut_slice();
+                while let Some(&(_, start, size, _)) = rest.first() {
+                    let count = rest
+                        .iter()
+                        .take_while(|&&(_, at, length, _)| {
+                            at == start || at + length * (2.0 / 3.0) <= start + size
+                        })
+                        .count()
+                        .max(1);
+                    let (row, next) = rest.split_at_mut(count);
+                    row.sort_by_key(|item| item.0);
+                    rest = next;
+                }
+            }
+            contents.reading = Some(Rc::new(reading.into_iter().map(|item| item.3).collect()));
+        }
         if let (Some(mut decorations), Some(collapsed)) = (decorations, collapsed) {
             let stack = super::rules::Stack {
                 across,

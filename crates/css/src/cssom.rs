@@ -1553,6 +1553,10 @@ impl ComputedStyle {
             "flex-shrink" => number(flex.shrink),
             "flex-basis" => size(&flex.basis, "auto"),
             "order" => flex.order.to_string(),
+            "reading-order" => flex.reading_order.to_string(),
+            "reading-flow" => {
+                crate::ReadingFlow::NAMES.iter().find(|(_, flow)| *flow == flex.reading_flow)?.0.to_owned()
+            }
             "content" => generated::content(self.generated.content.as_deref()),
             "quotes" => generated::quotes(self.quotes.as_deref()),
             "counter-reset" => generated::resets(self.generated.reset.as_deref()),

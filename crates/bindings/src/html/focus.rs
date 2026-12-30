@@ -8,7 +8,7 @@ use crate::webidl::Cx;
 use crate::window::Window;
 use crate::world::World;
 use spook_dom::{Document, Interaction, Namespace, NodeData, NodeId};
-use spook_js::{FastSet, JsResult, Value};
+use spook_js::{FastMap, FastSet, JsResult, Value};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -537,6 +537,7 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
     let mut order = Order {
         cx,
         invoked: overlays::popover::invoked(cx),
+        reading: FastMap::default(),
         found: Vec::new(),
         entered: FastSet::default(),
         start,
@@ -617,6 +618,7 @@ fn is_shadow_slot(document: &Document, node: NodeId) -> bool {
 /// <https://html.spec.whatwg.org/multipage/interaction.html#focus-navigation-scope-owner>
 struct Order<'a, 'b> {
     cx: &'a Cx<'b>,
+    reading: FastMap<NodeId, Vec<NodeId>>,
     /// Open popovers, each after what opened it.
     invoked: Vec<(NodeId, NodeId)>,
     found: Vec<NodeId>,
@@ -634,7 +636,11 @@ impl Order<'_, '_> {
     /// element, so neither Tab direction skips a surviving neighbor.
     fn add_children(&self, open: &mut Vec<Option<NodeId>>, node: NodeId, document: &Document) {
         let from = open.len();
-        open.extend(document.flat_children(node).map(Some));
+        if let Some(children) = self.reading.get(&node) {
+            open.extend(children.iter().copied().map(Some));
+        } else {
+            open.extend(document.flat_children(node).map(Some));
+        }
         if let Some(Position::Gap { parent, previous }) = self.start
             && parent == node
         {
@@ -647,6 +653,10 @@ impl Order<'_, '_> {
     /// Adds nodes and what is in them. A shadow tree, a slot and a popover are
     /// scopes: those around them see each as a whole.
     fn add_scope(&mut self, root: NodeId, popover: bool, depth: u32) {
+        if depth == 0 || self.cx.world.document.borrow().owner(root) == root {
+            self.reading.extend(self.cx.view_of(root).reading_scopes());
+        }
+        let reading = !popover && self.reading.contains_key(&root);
         let mut items = Vec::new();
         let mut open = Vec::new();
         if popover {
@@ -670,12 +680,14 @@ impl Order<'_, '_> {
                     continue;
                 }
             }
-            if !Self::owns_scope(&document, node) {
+            if !reading && !self.reading.contains_key(&node) && !Self::owns_scope(&document, node) {
                 self.add_children(&mut open, node, &document);
             }
         }
         // Those with a positive number come first, in that order.
-        items.sort_by_key(|(index, ..)| if *index > 0 { *index } else { i32::MAX });
+        if !reading {
+            items.sort_by_key(|(index, ..)| if *index > 0 { *index } else { i32::MAX });
+        }
         for (index, node, frame) in items {
             let Some(node) = node else {
                 self.gap = Some(self.found.len());
@@ -688,7 +700,12 @@ impl Order<'_, '_> {
             if frame && index >= 0 && is_focusable(self.cx, node) {
                 self.add_frame(node, depth + 1);
             }
-            if index >= 0 && Self::owns_scope(&self.cx.world.document.borrow(), node) {
+            if !frame
+                && index >= 0
+                && (reading
+                    || self.reading.contains_key(&node)
+                    || Self::owns_scope(&self.cx.world.document.borrow(), node))
+            {
                 self.add_scope(node, false, depth + 1);
             }
             let popovers = self.invoked.iter().filter(|(source, _)| *source == node);

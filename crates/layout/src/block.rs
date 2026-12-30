@@ -262,6 +262,7 @@ pub struct Contents {
     /// Where the tracks of a grid end, even if nothing is in the last ones.
     pub tracks: Option<[f32; 2]>,
     pub grid: Option<Rc<[crate::fragment::UsedTracks; 2]>>,
+    pub reading: Option<Rc<Vec<spook_dom::NodeId>>>,
 }
 
 impl Layout<'_> {
@@ -638,7 +639,11 @@ impl Layout<'_> {
                     },
                     None => FragmentContent::Box,
                 },
-                children: crate::fragment::Fragments::with_grid(contents.fragments, contents.grid),
+                children: crate::fragment::Fragments::with_grid(
+                    contents.fragments,
+                    contents.grid,
+                    contents.reading,
+                ),
             },
             margin,
             bottom,

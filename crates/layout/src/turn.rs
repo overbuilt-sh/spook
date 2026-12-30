@@ -162,6 +162,7 @@ impl Layout<'_> {
                 (given.isolated, given.exact_width) = (true, Some(width));
                 let laid = self.block(inner, given);
                 contents.grid = laid.fragment.children.used_grid();
+                contents.reading = laid.fragment.children.reading_items();
                 contents.height = laid.fragment.rect.height;
                 // Blocks can follow each other the other way.
                 let is_reversed = turn_ends_block(around, writing);
@@ -176,6 +177,7 @@ impl Layout<'_> {
             None => {
                 let children = self.block(inner, inner_space(height, across)).fragment.children;
                 contents.grid = children.used_grid();
+                contents.reading = children.reading_items();
                 children.into_vec()
             }
             // A table is a box of its own in there.

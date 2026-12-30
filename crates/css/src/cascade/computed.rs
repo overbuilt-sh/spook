@@ -2048,6 +2048,8 @@ impl ComputedStyle {
             (Longhand::FlexShrink, Value::Number(n)) => self.flex.shrink = *n,
             (Longhand::FlexBasis, _) => self.flex.basis = size(),
             (Longhand::Order, Value::Number(n)) => self.flex.order = *n as i32,
+            (Longhand::ReadingOrder, Value::Number(n)) => self.flex.reading_order = *n as i32,
+            (Longhand::ReadingFlow, Value::ReadingFlow(flow)) => self.flex.reading_flow = *flow,
             (Longhand::GridLanesDirection, Value::LaneDirection(direction)) => {
                 self.grid_mut().lane_direction = *direction;
             }
@@ -2552,6 +2554,8 @@ impl ComputedStyle {
                 self.flex.column_gap = from.flex.column_gap.clone();
             }
             Longhand::Order => self.flex.order = from.flex.order,
+            Longhand::ReadingOrder => self.flex.reading_order = from.flex.reading_order,
+            Longhand::ReadingFlow => self.flex.reading_flow = from.flex.reading_flow,
             Longhand::FlexWrap => self.flex.wrap = from.flex.wrap,
             Longhand::JustifyItems => self.flex.justify_items = from.flex.justify_items,
             Longhand::JustifySelf => self.flex.justify_self = from.flex.justify_self,

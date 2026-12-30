@@ -145,6 +145,7 @@ struct Inside {
     list: Vec<Fragment>,
     summary: Summary,
     grid: Option<Rc<[UsedTracks; 2]>>,
+    reading: Option<Rc<Vec<spook_dom::NodeId>>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -191,12 +192,21 @@ impl Fragments {
         self.0.as_ref()?.grid.clone()
     }
 
-    pub(crate) fn with_grid(list: Vec<Fragment>, grid: Option<Rc<[UsedTracks; 2]>>) -> Self {
-        if grid.is_none() {
+    /// In-flow items in logical reading order, before reading-order groups.
+    pub fn reading_items(&self) -> Option<Rc<Vec<spook_dom::NodeId>>> {
+        self.0.as_ref()?.reading.clone()
+    }
+
+    pub(crate) fn with_grid(
+        list: Vec<Fragment>,
+        grid: Option<Rc<[UsedTracks; 2]>>,
+        reading: Option<Rc<Vec<spook_dom::NodeId>>>,
+    ) -> Self {
+        if grid.is_none() && reading.is_none() {
             return list.into();
         }
         let summary = Summary::of(&list);
-        Self(Some(Rc::new(Inside { list, summary, grid })))
+        Self(Some(Rc::new(Inside { list, summary, grid, reading })))
     }
 
     /// Used sizes, implicit tracks before the template, and auto-repeat count.
@@ -273,7 +283,7 @@ impl From<Vec<Fragment>> for Fragments {
         // has room for four.
         list.shrink_to_fit();
         let summary = Summary::of(&list);
-        Self(Some(Rc::new(Inside { list, summary, grid: None })))
+        Self(Some(Rc::new(Inside { list, summary, grid: None, reading: None })))
     }
 }
 

@@ -3204,6 +3204,81 @@ impl Embedder for View {
         [number, self.scrolls.get() + self.turning.borrow().count]
     }
 
+    fn reading_scopes(&self) -> Vec<(NodeId, Vec<NodeId>)> {
+        use spook_css::{Display, ReadingFlow};
+        self.update_styles();
+        let containers: Vec<_> = self
+            .styles
+            .borrow()
+            .map()
+            .iter()
+            .filter_map(|(id, style)| {
+                let flow = style.flex.reading_flow;
+                let display = style.display;
+                let active = match flow {
+                    ReadingFlow::Normal => false,
+                    ReadingFlow::SourceOrder => {
+                        matches!(
+                            display,
+                            Display::Block
+                                | Display::InlineBlock
+                                | Display::FlowRoot
+                                | Display::ListItem
+                                | Display::Flex
+                                | Display::InlineFlex
+                        ) || display.is_grid()
+                    }
+                    ReadingFlow::FlexFlow | ReadingFlow::FlexVisual => {
+                        matches!(display, Display::Flex | Display::InlineFlex)
+                    }
+                    ReadingFlow::GridRows | ReadingFlow::GridColumns | ReadingFlow::GridOrder => {
+                        matches!(display, Display::Grid | Display::InlineGrid)
+                    }
+                    _ => display.is_grid_lanes(),
+                };
+                active.then_some((id, flow))
+            })
+            .collect();
+        if containers.is_empty() {
+            return Vec::new();
+        }
+        let laid = self.laid();
+        let document = self.document.borrow();
+        let styles = self.styles.borrow();
+        let map = styles.map();
+        containers
+            .into_iter()
+            .filter_map(|(id, flow)| {
+                let fragment = laid.find(&document, id)?;
+                let mut children = Vec::new();
+                let mut open: Vec<_> = document.flat_children(id).collect();
+                open.reverse();
+                while let Some(child) = open.pop() {
+                    if map.get(&child).is_some_and(|s| s.display == Display::Contents) {
+                        let from = open.len();
+                        open.extend(document.flat_children(child));
+                        open[from..].reverse();
+                    } else {
+                        children.push(child);
+                    }
+                }
+                let mut ranks = HashMap::new();
+                if flow != ReadingFlow::SourceOrder
+                    && let Some(items) = fragment.children.reading_items()
+                {
+                    ranks.extend(items.iter().copied().enumerate().map(|(i, node)| (node, i)));
+                }
+                children.sort_by_key(|child| {
+                    (
+                        map.get(child).map_or(0, |s| s.flex.reading_order),
+                        ranks.get(child).copied().unwrap_or(usize::MAX),
+                    )
+                });
+                Some((id, children))
+            })
+            .collect()
+    }
+
     fn boxes(&self, node: NodeId) -> Vec<Rect> {
         let laid = self.laid();
         let boxes = laid.places(&self.document.borrow(), node);

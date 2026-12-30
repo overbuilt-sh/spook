@@ -158,6 +158,8 @@ pub enum Longhand {
     RowGap,
     ColumnGap,
     Order,
+    ReadingFlow,
+    ReadingOrder,
     JustifyItems,
     JustifySelf,
     GridTemplateColumns,
@@ -359,6 +361,7 @@ pub enum Value {
         reverse: bool,
     },
     FlexWrap(FlexWrap),
+    ReadingFlow(super::ReadingFlow),
     Align(Alignment),
     GridTemplate(Rc<Template<Length>>),
     GridTracks(Rc<[Track<Length>]>),
@@ -1067,6 +1070,8 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "row-gap" | "grid-row-gap" => vec![Longhand::RowGap],
         "column-gap" | "grid-column-gap" | "-webkit-column-gap" => vec![Longhand::ColumnGap],
         "order" => vec![Longhand::Order],
+        "reading-flow" => vec![Longhand::ReadingFlow],
+        "reading-order" => vec![Longhand::ReadingOrder],
         "justify-items" => vec![Longhand::JustifyItems],
         "justify-self" => vec![Longhand::JustifySelf],
         "place-content" => vec![Longhand::AlignContent, Longhand::JustifyContent],
@@ -1665,7 +1670,8 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::FlexGrow | Longhand::FlexShrink => {
             number(&mut cursor).filter(|n| *n >= 0.0).map(Value::Number)?
         }
-        Longhand::Order => integer(&mut cursor)?,
+        Longhand::Order | Longhand::ReadingOrder => integer(&mut cursor)?,
+        Longhand::ReadingFlow => Value::ReadingFlow(keyword(&mut cursor, super::ReadingFlow::NAMES)?),
         Longhand::FlexBasis => flex_basis(&mut cursor)?,
         Longhand::RowGap | Longhand::ColumnGap => gap_length(&mut cursor)?,
         Longhand::FitTolerance => {

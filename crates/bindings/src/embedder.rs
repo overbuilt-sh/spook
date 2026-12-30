@@ -761,6 +761,11 @@ pub trait Embedder {
     /// The border boxes of an element, relative to the viewport.
     fn boxes(&self, node: NodeId) -> Vec<Rect>;
 
+    /// Sequential navigation scopes and their ordered flat-tree children.
+    fn reading_scopes(&self) -> Vec<(NodeId, Vec<NodeId>)> {
+        Vec::new()
+    }
+
     /// The style used for positioning and clipping boxes in the current layout.
     fn layout_style(&self, _node: NodeId) -> Option<Rc<ComputedStyle>> {
         None

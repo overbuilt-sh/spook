@@ -2843,6 +2843,37 @@ fn what_scrolling_leads_to_does_not_wait() {
 }
 
 #[test]
+fn reading_order_tracks_live_layout_without_moving_controls() {
+    let mut page = Page::new(700.0, 600.0);
+    page.load_html(
+        r#"<button id=start>Start</button>
+        <div id=box style="display:flex; flex-direction:row-reverse; reading-flow:flex-visual">
+          <input id=a tabindex=1><select id=b style="reading-order:calc(-1.5)"></select>
+          <textarea id=c></textarea><a href='#' id=d>Next</a>
+        </div><button id=end>End</button>"#,
+        None,
+    );
+    page.wait();
+    let press = |page: &mut Page, shift| {
+        let modifiers = Modifiers { shift, ..Modifiers::default() };
+        let key = Key { key: "Tab".into(), modifiers, ..Key::default() };
+        page.key_pressed(&key);
+        page.key_released(&key);
+        page.evaluate("document.activeElement.id").unwrap()
+    };
+    assert_eq!(page.evaluate("getComputedStyle(b).readingOrder").unwrap(), "-1");
+    page.evaluate("start.focus(); window.leftBefore = a.getBoundingClientRect().left").unwrap();
+    for expected in ["b", "d", "c", "a", "end"] {
+        assert_eq!(press(&mut page, false), expected);
+    }
+    page.evaluate("box.style.readingFlow = 'source-order'; c.style.readingOrder = '-2'").unwrap();
+    assert_eq!(page.evaluate("a.getBoundingClientRect().left === leftBefore").unwrap(), "true");
+    for expected in ["d", "a", "b", "c", "start"] {
+        assert_eq!(press(&mut page, true), expected);
+    }
+}
+
+#[test]
 fn tab_moves_through_nested_frames_in_both_directions() {
     let mut page = Page::new(700.0, 600.0);
     let html = r#"
