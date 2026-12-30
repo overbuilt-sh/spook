@@ -230,9 +230,11 @@ impl Editor<'_, '_> {
             for item in items {
                 self.carry(item, outer, before);
             }
-            if self.children(list).into_iter().all(|n| {
-                self.is_text(n) && self.text(n).trim_ascii().is_empty()
-            }) {
+            if self
+                .children(list)
+                .into_iter()
+                .all(|n| self.is_text(n) && self.text(n).trim_ascii().is_empty())
+            {
                 self.remove(list);
             }
         }

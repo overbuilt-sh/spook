@@ -3536,9 +3536,8 @@ fn outdent_preserves_the_order_of_unselected_following_items() {
 
 #[test]
 fn adjacent_item_commands_and_replay_recheck_locked_descendants() {
-    let mut page = load(
-        "<div id=q contenteditable><ul><li>A</li><li>B</li><li>C<span id=t>tail</span></li></ul></div>",
-    );
+    let mut page =
+        load("<div id=q contenteditable><ul><li>A</li><li>B</li><li>C<span id=t>tail</span></li></ul></div>");
     run(
         &mut page,
         "q.focus(); const list=q.firstChild, original=q.innerHTML;

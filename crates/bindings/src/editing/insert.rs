@@ -288,8 +288,7 @@ impl Editor<'_, '_> {
             let tree = self.tree();
             let host = super::nodes::outer_host(&tree, item);
             let locked = |n| {
-                tree.element(n).is_some()
-                    && (tree.is_inert(n) || super::nodes::outer_host(&tree, n) != host)
+                tree.element(n).is_some() && (tree.is_inert(n) || super::nodes::outer_host(&tree, n) != host)
             };
             if tree.descendants(item).any(locked)
                 || start != end && !self.can_delete_across_blocks(start, end)
@@ -425,9 +424,10 @@ impl Editor<'_, '_> {
         if self.next(item).is_some() {
             // Generic splitting may reparent other items or trailing content.
             let tree = self.tree();
-            if tree.descendants(owner).any(|n| {
-                tree.element(n).is_some() && (tree.is_inert(n) || !self.in_same_host(n, owner))
-            }) {
+            if tree
+                .descendants(owner)
+                .any(|n| tree.element(n).is_some() && (tree.is_inert(n) || !self.in_same_host(n, owner)))
+            {
                 return true;
             }
             return false;
