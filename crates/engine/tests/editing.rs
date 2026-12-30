@@ -3687,11 +3687,7 @@ fn rich_paste_stops_at_cancellation_or_a_change_of_editor() {
             page.paste(&Clip { text: "private".into(), html: Some("<b>private</b>".into()) });
             let state = "[q.textContent,other.textContent,field.value,seen,edits,
                           saved.types.length,saved.getData('text/plain')].join('|')";
-            assert_eq!(
-                run(&mut page, state),
-                format!("draft|stay|keep|{before}|0|0|"),
-                "{event}: {action}"
-            );
+            assert_eq!(run(&mut page, state), format!("draft|stay|keep|{before}|0|0|"), "{event}: {action}");
         }
     }
 }

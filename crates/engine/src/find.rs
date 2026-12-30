@@ -187,13 +187,15 @@ impl Folded {
     /// The parts of the whole that have these words.
     fn find(&self, search: &Search) -> impl Iterator<Item = Range<usize>> {
         let directive = search.directive.as_ref().and_then(|c| c.locate(&self.text, &search.words));
-        let ordinary = self.text
+        let ordinary = self
+            .text
             .match_indices(search.words.as_str())
             .take(if search.directive.is_some() { 0 } else { usize::MAX })
             .map(|(at, found)| at..at + found.len());
-        directive.into_iter().chain(ordinary).map(|range| {
-            self.sources[range.start].start..self.sources[range.end - 1].end
-        })
+        directive
+            .into_iter()
+            .chain(ordinary)
+            .map(|range| self.sources[range.start].start..self.sources[range.end - 1].end)
     }
 }
 

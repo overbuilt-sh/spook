@@ -2748,11 +2748,7 @@ impl View {
                 };
                 let by = by as f32;
                 // Avoid scrolling behind a visible target pinned at its inset.
-                if by * stuck[axis] > 0.0 && start >= from && end <= to {
-                    0.0
-                } else {
-                    by
-                }
+                if by * stuck[axis] > 0.0 && start >= from && end <= to { 0.0 } else { by }
             };
             let by = [
                 along(0, rect.x, rect.width, port.x, port.width, [margin.left, margin.right]),

@@ -213,10 +213,13 @@ fn errors_are_asynchronous_and_a_new_source_can_recover() {
 #[test]
 fn changing_source_after_response_discards_queued_cues() {
     let mut page = Page::new(VIDEO, &[("two.vtt", TWO)]);
-    turn(&mut page, "const node = document.querySelector('track');
+    turn(
+        &mut page,
+        "const node = document.querySelector('track');
         node.track.mode = 'hidden';
         node.onload = () => console.log('load', node.track.cues[0].text);
-        node.onerror = () => console.log('error')");
+        node.onerror = () => console.log('error')",
+    );
     let (id, request) = page.host.requests.borrow_mut().pop().unwrap();
     let old = Response::found(request.url, "text/vtt", ONE.as_bytes().to_vec());
     page.world.respond(&mut page.vm, id, Ok(old));

@@ -1499,9 +1499,8 @@ fn nested_sticky_table_reveals_stop_at_the_first_visible_grid_edge() {
         ("tbody", "top", 0, 410, 400, 100),
         ("tfoot", "bottom", 130, 40, 50, 180),
     ] {
-        let track = format!(
-            "<{group} id=track><tr id=line><td id=cell><div id=label></div></td></tr></{group}>"
-        );
+        let track =
+            format!("<{group} id=track><tr id=line><td id=cell><div id=label></div></td></tr></{group}>");
         let rows = "<tbody><tr><td style='height:400px'></td></tr></tbody>";
         let grid = if group == "tfoot" { format!("{rows}{track}") } else { format!("{track}{rows}") };
         let mut page = Page::new(320.0, 240.0);
@@ -1521,9 +1520,8 @@ fn nested_sticky_table_reveals_stop_at_the_first_visible_grid_edge() {
         for (target, behavior) in [("track", "instant"), ("label", "smooth")] {
             let reset = format!("wrap.scrollTop = 0; panel.scrollTop = {initial}");
             let state = "[panel.scrollTop,wrap.scrollTop,scrollY].join()";
-            let nearest = format!(
-                "{reset}; {target}.scrollIntoView({{block:'nearest',container:'nearest'}}); {state}"
-            );
+            let nearest =
+                format!("{reset}; {target}.scrollIntoView({{block:'nearest',container:'nearest'}}); {state}");
             assert_eq!(page.evaluate(&nearest).unwrap(), format!("{aligned},0,0"), "{group} {target}");
             let reveal = format!("{target}.scrollIntoView({{block:'nearest',behavior:'{behavior}'}})");
             page.evaluate(&format!("{reset}; {reveal}")).unwrap();
@@ -1541,14 +1539,16 @@ fn sticky_table_tracks_release_together_at_the_end_of_a_long_grid() {
         let mut page = Page::new(200.0, 100.0);
         let rows = "<tr><td></td></tr>".repeat(50);
         page.load_html(
-            &format!("<!doctype html><style>
+            &format!(
+                "<!doctype html><style>
             body {{margin:0}} #port {{height:100px; overflow:auto}}
             table {{border-collapse:collapse; width:120px}} th,td {{height:20px; padding:0}}
             #head,#row,#cell {{position:sticky; top:8px; margin-bottom:40px}}
             #cell {{background:lime}} #tail {{height:200px; background:blue}}
             </style><div id=port><div style='height:40px'></div><table>
             <{group} id=head><tr id=row><th id=cell></th></tr></{group}>
-            <tbody>{rows}</tbody></table><div id=tail></div></div>"),
+            <tbody>{rows}</tbody></table><div id=tail></div></div>"
+            ),
             None,
         );
         page.wait();
@@ -1711,14 +1711,16 @@ fn sticky_reveal_carries_only_the_pending_box_movement_through_two_frames() {
                const bar = child.document.getElementById('bar');
                const offsets = () => [panel.scrollTop,child.scrollY,middle.scrollY,scrollY].join();
                panel.scrollTop = 240; 0"#,
-        ).unwrap();
+        )
+        .unwrap();
         page.wait();
         let nearest = "bar.scrollIntoView({block:'nearest',container:'nearest'}); offsets()";
         assert_eq!(page.evaluate(nearest).unwrap(), "240,0,0,0");
         page.evaluate(&format!(
             "panel.style.scrollPaddingTop = '{padding}px';
              bar.scrollIntoView({{block:'nearest',container:'all',behavior:'{behavior}'}})"
-        )).unwrap();
+        ))
+        .unwrap();
         page.wait();
         // The header ends at the middle viewport's bottom, hence y=350
         // in the top document regardless of how far the panel scrolled.
@@ -2910,7 +2912,8 @@ fn sticky_reveal_checks_scroll_margin_against_the_padded_port() {
         page.evaluate(&format!(
             "panel.style.scrollPaddingTop = '20px';
              bar.scrollIntoView({{block:'nearest',behavior:'{behavior}'}})"
-        )).unwrap();
+        ))
+        .unwrap();
         page.wait();
         let position = "[panel.scrollTop,wrap.scrollTop,bar.getBoundingClientRect().top].join()";
         assert_eq!(page.evaluate(position).unwrap(), "26,104,100", "{behavior}");
@@ -4018,7 +4021,8 @@ fn nearest_sticky_reveal_preserves_an_outer_marker_until_its_group_is_reached() 
                <div style="height:300px"></div></section>"#
         };
         page.load_html(
-            &format!(r#"<!doctype html><style>
+            &format!(
+                r#"<!doctype html><style>
             body {{margin:0}}
             main {{width:100px; height:40px; columns:2; column-gap:0; column-fill:auto;
                    overflow:auto; scroll-marker-group:before}}
@@ -4027,7 +4031,8 @@ fn nearest_sticky_reveal_preserves_an_outer_marker_until_its_group_is_reached() 
             main::column::scroll-marker:target-current {{background:lime}}
             section,iframe {{display:block; border:0; height:40px; width:50px; break-inside:avoid}}
             #panel {{overflow:auto}}
-            </style><main id=deck><section></section><section></section>{panel}</main>"#),
+            </style><main id=deck><section></section><section></section>{panel}</main>"#
+            ),
             Some(Url::parse("https://example.test/").unwrap()),
         );
         page.wait();

@@ -174,8 +174,11 @@ fn article_rows(page: &mut Page) -> [bool; 5] {
 #[test]
 fn article_paints_only_the_matched_range_without_selecting_or_finding_it() {
     let url = serve(|path| {
-        html(path, "<style>body{margin:0;font:12px/14px monospace}div{height:17px;padding-top:3px}</style>\
-            <div>Before</div><div>Start</div><div>in <b>between</b></div><div>End</div><div>After</div>")
+        html(
+            path,
+            "<style>body{margin:0;font:12px/14px monospace}div{height:17px;padding-top:3px}</style>\
+            <div>Before</div><div>Start</div><div>in <b>between</b></div><div>End</div><div>After</div>",
+        )
     });
     let mut page = at(url.join("#:~:text=before-,start,end,-after").unwrap());
     let expected = [false, true, true, true, false];
@@ -220,9 +223,8 @@ fn back_restores_the_saved_offset_without_replaying_private_article_text() {
 
 #[test]
 fn explicit_scroll_to_the_current_offset_cancels_a_pending_article_match() {
-    let url = serve(|path| {
-        html(path, "<div style='height:900px'></div>Destination<script>scrollTo(0,0)</script>")
-    });
+    let url =
+        serve(|path| html(path, "<div style='height:900px'></div>Destination<script>scrollTo(0,0)</script>"));
     let mut page = at(url.join("#:~:text=Destination").unwrap());
     expect(&mut page, "scrollY", "0");
     page.scroll_to(900.0);
@@ -234,10 +236,14 @@ fn same_origin_redirect_keeps_only_its_anchor_and_never_matches_text() {
     let url = serve(|path| {
         if path == "/from" {
             return "HTTP/1.1 302 Found\r\nLocation: /to#intro:~:text=Destination\r\n\
-                Content-Length: 0\r\nConnection: close\r\n\r\n".to_owned();
+                Content-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_owned();
         }
-        html(path, "<style>body{margin:0}</style><script>log.push(location.hash)</script>\
-            <div style='height:150px'></div><div id=intro style='height:900px'></div>Destination")
+        html(
+            path,
+            "<style>body{margin:0}</style><script>log.push(location.hash)</script>\
+            <div style='height:150px'></div><div id=intro style='height:900px'></div>Destination",
+        )
     });
     let mut page = at(url.join("from#:~:text=Destination").unwrap());
     expect(&mut page, "[log[0],location.hash,scrollY].join()", "#intro,#intro,150");
@@ -262,8 +268,11 @@ fn article_highlight_does_not_return_from_history() {
 #[test]
 fn article_text_is_private_and_takes_precedence_over_the_anchor() {
     let url = serve(|path| {
-        html(path, "<script>log.push(location.hash)</script><div id='intro'>cat naps</div>\
-            <div hidden>cat nap</div><div style='height:900px'></div>Cat <b>nap</b>")
+        html(
+            path,
+            "<script>log.push(location.hash)</script><div id='intro'>cat naps</div>\
+            <div hidden>cat nap</div><div style='height:900px'></div>Cat <b>nap</b>",
+        )
     });
     let mut page = at(url.join("#intro:~:text=cat%20nap").unwrap());
     expect(&mut page, "log[0] + ':' + location.hash", "#intro:#intro");
@@ -273,8 +282,11 @@ fn article_text_is_private_and_takes_precedence_over_the_anchor() {
 #[test]
 fn article_context_selects_the_right_occurrence_and_scrolls_to_the_range_start() {
     let url = serve(|path| {
-        html(path, "<div id='intro'>old chapter</div><div style='height:900px'></div>\
-            <p>New <b>chapter</b></p><div style='height:900px'></div><p>Conclusion, here</p>")
+        html(
+            path,
+            "<div id='intro'>old chapter</div><div style='height:900px'></div>\
+            <p>New <b>chapter</b></p><div style='height:900px'></div><p>Conclusion, here</p>",
+        )
     });
     let mut page = at(url.join("#intro:~:text=new-,chapter,conclusion%2C,-here").unwrap());
     expect(&mut page, "location.hash", "#intro");
@@ -284,8 +296,11 @@ fn article_context_selects_the_right_occurrence_and_scrolls_to_the_range_start()
 #[test]
 fn article_range_needs_a_visible_end_and_matching_suffix() {
     let url = serve(|path| {
-        html(path, "<div id='intro'>Start</div><div style='height:900px'></div>\
-            <p>Chapter</p><p hidden>End here</p><p>End elsewhere</p>")
+        html(
+            path,
+            "<div id='intro'>Start</div><div style='height:900px'></div>\
+            <p>Chapter</p><p hidden>End here</p><p>End elsewhere</p>",
+        )
     });
     let mut page = at(url.join("#intro:~:text=chapter,end,-here").unwrap());
     expect(&mut page, "scrollY", "0");
@@ -1153,8 +1168,10 @@ fn back_to_a_redirected_article_carries_neither_scroll_nor_highlight_across_orig
         if std::mem::take(&mut first) {
             return response("200 OK\r\nCache-Control: no-store", path, content);
         }
-        format!("HTTP/1.1 302 Found\r\nLocation: {other}new#:~:text=Destination\r\n\
-            Content-Length: 0\r\nConnection: close\r\n\r\n")
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: {other}new#:~:text=Destination\r\n\
+            Content-Length: 0\r\nConnection: close\r\n\r\n"
+        )
     });
     let mut page = at(url.join("article#:~:text=Destination").unwrap());
     assert!(article_rows(&mut page).contains(&true));

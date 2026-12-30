@@ -358,10 +358,12 @@ fn embedded_cue_rules_follow_document_rules_at_equal_priority_only() {
     let document = &video.parts.as_ref().unwrap().cue_classes;
     let track = spook_css::CueClasses::from_webvtt(&[
         "::cue { color: blue; font-weight: normal; background-color: yellow }
-         ::cue(.hot) { color: blue !important }".into(),
+         ::cue(.hot) { color: blue !important }"
+            .into(),
         "::cue { color: green } ::cue(.hot) { color: lime }
          ::cue(v[voice=Jo]) { font-style: italic }
-         ::cue(:future) { text-decoration: underline }".into(),
+         ::cue(:future) { text-decoration: underline }"
+            .into(),
     ]);
     let rules = document.with_track(&track);
     let root = rules.root_style();
