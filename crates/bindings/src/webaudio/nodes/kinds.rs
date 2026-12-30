@@ -11,9 +11,9 @@ use crate::webidl::Member::{Attr, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{JsResult, ObjectId, Tracer, Value};
 use spook_webaudio::{
-    Analyser, Biquad, Convolver, Delay, Distance, FilterKind, Graph, Iir, Model, NodeId,
-    Oscillator, Oversample, Panner, PannerSettings, Player, Processor, Request, Samples, Script, Shape,
-    Shaper, Wave, check_response,
+    Analyser, Biquad, Convolver, Delay, Distance, FilterKind, Graph, Iir, Model, NodeId, Oscillator,
+    Oversample, Panner, PannerSettings, Player, Processor, Request, Samples, Script, Shape, Shaper, Wave,
+    check_response,
 };
 use std::rc::Rc;
 use std::sync::Arc;
