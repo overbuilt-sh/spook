@@ -43,6 +43,35 @@ fn pixel(page: &mut Page, x: usize, y: usize) -> [u8; 4] {
 }
 
 #[test]
+fn number_arrows_paint_on_the_hit_tested_side() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>body{margin:0}input{width:120px;height:32px;box-sizing:border-box;
+         border:none;padding:0;background:white;color:black}</style><input id=n type=number>",
+        None,
+    );
+    page.wait();
+    let ink = |page: &mut Page| {
+        let mut pixels = vec![0; 200 * 100 * 4];
+        assert!(page.render(&mut pixels, 200, 100, 1.0));
+        let mut marks = [false; 4];
+        for y in 0..32 {
+            for x in (0..16).chain(104..120) {
+                if pixels[(y * 200 + x) * 4] < 128 {
+                    marks[2 * usize::from(x >= 104) + y / 16] = true;
+                }
+            }
+        }
+        marks
+    };
+    assert_eq!(ink(&mut page), [false, false, true, true]);
+    page.evaluate("n.dir='rtl'").unwrap();
+    assert_eq!(ink(&mut page), [true, true, false, false]);
+    page.evaluate("n.style.appearance='none'").unwrap();
+    assert_eq!(ink(&mut page), [false; 4]);
+}
+
+#[test]
 fn custom_state_updates_restyle_the_host_its_siblings_and_ancestors() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(
