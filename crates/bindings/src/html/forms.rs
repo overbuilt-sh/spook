@@ -236,8 +236,18 @@ fn submit_from(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, document: &
             document.ancestors(form).find(|n| document.element(*n).is_some_and(|e| e.is_html("dialog")))
         };
         if let Some(dialog) = dialog.filter(|n| mutation::attr(cx, *n, "open").is_some()) {
-            let value = submitter.and_then(|n| mutation::attr(cx, n, "value"));
-            super::overlays::dialog::close(cx, dialog, value, submitter);
+            let value = button.and_then(|node| {
+                let image = cx.world.document.borrow().element(node).is_some_and(|e| {
+                    e.is_html("input") && e.input_type() == "image"
+                });
+                if image {
+                    let [x, y] = super::activation::selected_coordinate(cx, node);
+                    Some(format!("{x},{y}"))
+                } else {
+                    mutation::attr(cx, node, "value")
+                }
+            });
+            super::overlays::dialog::close(cx, dialog, value, None);
         }
         return;
     }
@@ -250,6 +260,7 @@ fn submit_from(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, document: &
         cx.world.resolve(submitter.unwrap_or(form), &action)
     };
     let Some(mut url) = url else { return };
+    let enctype = form_data::encoding_of(cx, form, button);
     let target = super::activation::target_of(cx, form, choose("formtarget", "target"));
     let rel = mutation::attr(cx, form, "rel").unwrap_or_default();
     let has = |name: &str| rel.split_ascii_whitespace().any(|word| word.eq_ignore_ascii_case(name));
@@ -264,6 +275,29 @@ fn submit_from(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, document: &
     let kind = Some(navigable::kind_for(cx, &target)).filter(|kind| is_own && *kind == Kind::Replace);
     let trip = Trip { kind, reason, form: Some(Rc::new(entries.clone())), ..Trip::default() };
     if !matches!(url.scheme(), "http" | "https" | "file") {
+        match (url.scheme(), method.as_str()) {
+            ("data", "post") => {}
+            ("data", _) => url.set_query(Some(&form_data::to_query(cx, &entries, charset))),
+            ("mailto", "post") => {
+                let body = if enctype == "text/plain" {
+                    form_data::mail_text(cx, &entries)
+                } else {
+                    form_data::to_query(cx, &entries, charset)
+                };
+                let mut query = url.query().unwrap_or_default().to_owned();
+                if !query.is_empty() {
+                    query.push('&');
+                }
+                query.push_str("body=");
+                query.push_str(&body);
+                url.set_query(Some(&query));
+            }
+            ("mailto", _) => {
+                let headers = form_data::to_query(cx, &entries, charset).replace('+', "%20");
+                url.set_query(Some(&headers));
+            }
+            _ => {}
+        }
         // The network does not get to see these.
         if !cx.world.info(form).policies().allows_form(&url, &url, false) {
             return;
@@ -285,7 +319,7 @@ fn submit_from(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, document: &
         });
         return;
     }
-    let (body, kind) = match form_data::encoding_of(cx, form, button).as_str() {
+    let (body, kind) = match enctype.as_str() {
         "multipart/form-data" => {
             let (body, boundary) = form_data::to_multipart(cx, &entries, charset);
             (body, format!("multipart/form-data; boundary={boundary}"))

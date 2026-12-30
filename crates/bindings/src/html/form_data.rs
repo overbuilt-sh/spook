@@ -320,6 +320,31 @@ pub fn to_plain_text(cx: &Cx, entries: &Entries, encoding: Encoding) -> Vec<u8> 
     encode(encoding, &lines.collect::<String>())
 }
 
+/// The mail-as-body steps use UTF-8 and the URL path percent-encode set.
+pub fn mail_text(cx: &Cx, entries: &Entries) -> String {
+    let mut body = String::new();
+    for byte in to_plain_text(cx, entries, Encoding::Utf8) {
+        if !(0x21..=0x7e).contains(&byte) || b"\"#<>?^`{}".contains(&byte) {
+            body.push_str(&format!("%{byte:02X}"));
+        } else {
+            body.push(char::from(byte));
+        }
+    }
+    body
+}
+
+// Escape bytes after encoding: even a non-ASCII character can produce 0x22.
+fn multipart_name(body: &mut Vec<u8>, encoding: Encoding, name: &str) {
+    for byte in encode(encoding, name) {
+        match byte {
+            b'\n' => body.extend(b"%0A"),
+            b'\r' => body.extend(b"%0D"),
+            b'"' => body.extend(b"%22"),
+            _ => body.push(byte),
+        }
+    }
+}
+
 /// The body for `multipart/form-data` and what separates its parts:
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#multipart/form-data-encoding-algorithm>
 pub fn to_multipart(cx: &mut Cx, entries: &Entries, encoding: Encoding) -> (Vec<u8>, String) {
@@ -330,21 +355,20 @@ pub fn to_multipart(cx: &mut Cx, entries: &Entries, encoding: Encoding) -> (Vec<
         .chars()
         .chain(random.iter().flat_map(|b| format!("{b:02x}").into_bytes()).map(char::from))
         .collect();
-    let escape = |name: &str| name.replace('\n', "%0A").replace('\r', "%0D").replace('"', "%22");
     let lines = |text: &str| text.replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n");
     let mut body = Vec::new();
     for (name, entry) in entries {
-        let name = escape(&lines(name));
-        let start = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"");
-        body.extend(encode(encoding, &start));
+        body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"").bytes());
+        multipart_name(&mut body, encoding, &lines(name));
+        body.push(b'"');
         match entry {
             Entry::Text(text) => body.extend(encode(encoding, &format!("\r\n\r\n{}", lines(text)))),
             Entry::File(file) => {
                 let Some(blob) = cx.state_of::<Blob>(*file) else { continue };
                 let kind = if blob.kind.is_empty() { "application/octet-stream" } else { &blob.kind };
-                let name = escape(blob.name.as_deref().unwrap_or("blob"));
-                let start = format!("; filename=\"{name}\"\r\nContent-Type: {kind}\r\n\r\n");
-                body.extend(encode(encoding, &start));
+                body.extend(b"; filename=\"");
+                multipart_name(&mut body, encoding, blob.name.as_deref().unwrap_or("blob"));
+                body.extend(format!("\"\r\nContent-Type: {kind}\r\n\r\n").bytes());
                 body.extend(blob.bytes.iter());
             }
         }
