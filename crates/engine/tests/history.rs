@@ -165,8 +165,8 @@ fn article_rows(page: &mut Page) -> [bool; 5] {
     let mut pixels = vec![0; 200 * 100 * 4];
     assert!(page.render(&mut pixels, 200, 100, 1.0));
     let mut rows = [false; 5];
-    for (row, band) in pixels.chunks_exact(200 * 20 * 4).enumerate() {
-        rows[row] = band.chunks_exact(4).any(|pixel| pixel[..3] == [255, 224, 102]);
+    for (row, band) in pixels.as_chunks::<{ 200 * 20 * 4 }>().0.iter().enumerate() {
+        rows[row] = band.as_chunks::<4>().0.iter().any(|pixel| pixel[..3] == [255, 224, 102]);
     }
     rows
 }
