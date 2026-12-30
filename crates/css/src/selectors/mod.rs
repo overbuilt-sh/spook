@@ -184,6 +184,8 @@ pub struct Compound {
     /// Only in the subject of a selector.
     pub reach: Option<Box<Reach>>,
     pub pseudo_element: Option<PseudoElement>,
+    /// State of the generated marker, independent of its originating element.
+    pub current_marker: bool,
 }
 
 /// Elements of another tree, which the rest of a compound leads to.
@@ -297,7 +299,7 @@ impl Compound {
     fn specificity(&self) -> Specificity {
         let simple = Specificity(
             self.ids.len() as u32,
-            (self.classes.len() + self.attributes.len()) as u32,
+            (self.classes.len() + self.attributes.len()) as u32 + u32::from(self.current_marker),
             u32::from(self.tag.is_some()) + u32::from(self.pseudo_element.is_some()),
         );
         let (inside, state) = match self.reach.as_deref() {

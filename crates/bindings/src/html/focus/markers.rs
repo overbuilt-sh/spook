@@ -50,31 +50,12 @@ impl Group {
                 open[from..].reverse();
             }
         }
-        let mut active = *targets.first()?;
-        if style.mode == MarkerMode::Tabs {
-            if let Some((owner, target)) = cx.world.input.marker.get()
-                && owner == node
-                && targets.contains(&target)
-            {
-                active = target;
-            } else if let Some(port) = view.boxes(node).first() {
-                // Approximate the current target by its distance from the
-                // scrollport's start edges, including after manual scrolling.
-                let mut nearest = f64::INFINITY;
-                for &target in &targets {
-                    let Some(rect) = view.boxes(target).first().copied() else { continue };
-                    let mut dx = rect.x - port.x;
-                    if host.rtl {
-                        dx += rect.width - port.width;
-                    }
-                    let distance = dx.hypot(rect.y - port.y);
-                    if distance < nearest {
-                        nearest = distance;
-                        active = target;
-                    }
-                }
-            }
-        }
+        let first = *targets.first()?;
+        let active = if style.mode == MarkerMode::Tabs {
+            view.current_marker(&targets).unwrap_or(first)
+        } else {
+            first
+        };
         Some(Self { style, targets, active, rtl: host.rtl })
     }
 
@@ -113,8 +94,9 @@ pub(in crate::html) fn press(cx: &mut Cx, focused: Option<NodeId>, key: &Key) ->
         return false;
     }
     let Some(group) = Group::of(cx, node) else { return false };
-    let Some(at) = group.targets.iter().position(|&n| n == target) else { return false };
     let links = group.style.mode != MarkerMode::Tabs;
+    let target = if links { target } else { group.active };
+    let Some(at) = group.targets.iter().position(|&n| n == target) else { return false };
     let count = group.targets.len();
     let next = match key.key.as_str() {
         "Tab" if links => {
@@ -158,6 +140,7 @@ pub(in crate::html) fn click(cx: &mut Cx, node: NodeId, target: NodeId) {
 
 fn activate(cx: &mut Cx, node: NodeId, next: NodeId, links: bool) {
     cx.view_of(node).scroll_into_view(next, [Alignment::Start; 2], Behavior::Auto);
+    cx.view_of(node).activate_marker(node, next);
     if links {
         super::set(cx, None, false);
         if cx.world.document.borrow().interaction().focused.is_none() {

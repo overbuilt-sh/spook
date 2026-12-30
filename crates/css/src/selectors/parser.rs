@@ -220,6 +220,13 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
             }
             Some(Token::Colon) => {
                 cursor.next();
+                if compound.pseudo_element == Some(PseudoElement::ScrollMarker)
+                    && matches!(cursor.peek(), Some(Token::Ident(name)) if name.eq_ignore_ascii_case("target-current"))
+                {
+                    cursor.next();
+                    compound.current_marker = true;
+                    continue;
+                }
                 if let Some(reach) = parse_reach(cursor, place)? {
                     if compound.pseudo_element.is_some() || compound.reach.replace(reach.into()).is_some() {
                         return None;

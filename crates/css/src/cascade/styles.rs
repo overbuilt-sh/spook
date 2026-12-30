@@ -26,6 +26,8 @@ pub struct StyleMap {
     entries: Vec<Option<Entry>>,
     /// Keep ordinary Tab navigation independent of the number of styled nodes.
     reading: FastSet<NodeId>,
+    marker_hosts: FastSet<NodeId>,
+    current_markers: FastSet<NodeId>,
 }
 
 #[derive(Clone)]
@@ -56,6 +58,18 @@ impl StyleMap {
         self.reading.iter().filter_map(|id| Some((*id, self.get(id)?)))
     }
 
+    pub fn marker_hosts(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.marker_hosts.iter().copied()
+    }
+
+    pub fn is_current_marker(&self, id: NodeId) -> bool {
+        self.current_markers.contains(&id)
+    }
+
+    pub fn has_marker_groups(&self) -> bool {
+        !self.marker_hosts.is_empty() || !self.current_markers.is_empty()
+    }
+
     /// The style without what animations and transitions do.
     pub fn base(&self, id: &NodeId) -> Option<&Rc<ComputedStyle>> {
         self.entry(*id).map(|entry| entry.base.as_ref().unwrap_or(&entry.style))
@@ -70,10 +84,14 @@ impl StyleMap {
         if self.entries.len() <= index {
             self.entries.resize_with(index + 1, || None);
         }
-        if !self.reading.is_empty()
+        if (!self.reading.is_empty() || !self.marker_hosts.is_empty())
             && let Some(old) = &self.entries[index]
         {
             self.reading.remove(&old.node);
+            self.marker_hosts.remove(&old.node);
+        }
+        if entry.style.scroll.marker_group.enabled() {
+            self.marker_hosts.insert(entry.node);
         }
         if entry.style.flex.reading_flow != crate::ReadingFlow::Normal {
             self.reading.insert(entry.node);
@@ -84,6 +102,7 @@ impl StyleMap {
     fn remove(&mut self, id: NodeId) -> Option<Entry> {
         let entry = self.entries.get_mut(id.index())?.take_if(|entry| entry.node == id)?;
         self.reading.remove(&id);
+        self.marker_hosts.remove(&id);
         Some(entry)
     }
 }
@@ -364,6 +383,18 @@ impl Styles {
         &self.map
     }
 
+    /// Selector matching caches the originating element's rules. Only the
+    /// pseudo-element cascade needs another pass when selection changes.
+    pub fn select_markers(&mut self, selected: Vec<NodeId>) -> bool {
+        let current: FastSet<_> = selected.into_iter().collect();
+        if current == self.map.current_markers {
+            return false;
+        }
+        self.affected.extend(self.map.current_markers.symmetric_difference(&current).copied());
+        self.map.current_markers = current;
+        true
+    }
+
     /// Takes in what changed since the last time.
     pub fn update(&mut self, input: &StyleInput) -> Changes {
         let StyleInput { engine, document, root, container, viewport, fonts, .. } = *input;
@@ -420,6 +451,7 @@ impl Styles {
                 self.learn_all(engine, document, root);
                 self.update_interaction(document);
                 let mut old = std::mem::take(&mut self.map);
+                self.map.current_markers = std::mem::take(&mut old.current_markers);
                 self.ask_all(document, root, Task::Rules);
                 self.restyle(input, &mut old, &mut result);
                 result.all = true;
@@ -476,6 +508,7 @@ impl Styles {
         let input = &StyleInput { engine: &engine, ..*input };
         let mut fresh = Self { engine: Some(input.engine.clone()), ..Self::default() };
         fresh.effects.clone_from(&self.effects);
+        fresh.map.current_markers.clone_from(&self.map.current_markers);
         fresh.containers = self.containers.copy();
         (fresh.viewport, fresh.fonts, fresh.margins) = (self.viewport, self.fonts, self.margins.clone());
         fresh.active = input.engine.active(input.viewport);

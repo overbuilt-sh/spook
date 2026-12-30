@@ -976,6 +976,12 @@ pub trait Embedder {
         None
     }
 
+    fn current_marker(&self, _targets: &[NodeId]) -> Option<NodeId> {
+        None
+    }
+
+    fn activate_marker(&self, _host: NodeId, _target: NodeId) {}
+
     /// The computed or used value of a property, serialized.
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String>;
 
