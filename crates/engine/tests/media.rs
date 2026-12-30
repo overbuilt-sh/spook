@@ -43,8 +43,11 @@ fn serve_with_redirect(page: &'static str, redirect: Option<Url>) -> Url {
                 );
                 continue;
             }
-            if matches!(path, "/closed.vtt" | "/open.vtt" | "/placed.vtt") {
-                let body = if path == "/placed.vtt" {
+            if matches!(path, "/closed.vtt" | "/open.vtt" | "/placed.vtt" | "/region.vtt") {
+                let body = if path == "/region.vtt" {
+                    "WEBVTT\n\nREGION\nid:r width:50% lines:1 regionanchor:0%,0% viewportanchor:50%,0%\n\n\
+                     00:00.000 --> 00:01.000 region:r\nHi"
+                } else if path == "/placed.vtt" {
                     "WEBVTT\n\n00:00.000 --> 00:01.000 line:0 position:0%,line-left size:50% align:left\nHi"
                 } else {
                     "WEBVTT\n\n00:00.000 --> 00:01.000\nspeech"
@@ -808,6 +811,45 @@ fn cue_channels(page: &mut Page, edit: &str) -> [bool; 2] {
         }
     }
     seen
+}
+
+#[test]
+fn live_file_regions_move_and_clip_without_intercepting_video_hits() {
+    const PAGE: &str = "<style>
+        body { margin: 0 }
+        video { display: block; width: 128px }
+        video::cue { color: lime; background: transparent }
+        </style><video src=vp9.webm><track default kind=captions src=region.vtt></video>";
+    let mut page = load(serve(PAGE), None);
+    let setup = "window.v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        window.c = v.textTracks[0].activeCues[0]; window.r = c.region; return r.id";
+    assert_eq!(run(&mut page, setup), "r");
+    let check = |page: &mut Page, edit: &str, expected: Option<[usize; 4]>| {
+        let script = format!(
+            "{edit}; await new Promise(done => setTimeout(done, 0));
+            return document.elementFromPoint(96, 8) === v"
+        );
+        assert_eq!(run(page, &script), "true");
+        let mut pixels = vec![0; 200 * 100 * 4];
+        page.render(&mut pixels, 200, 100, 1.0);
+        let mut seen = false;
+        for y in 0..96 {
+            for x in 0..128 {
+                if pixels[(y * 200 + x) * 4 + 1] > 64 {
+                    let [left, top, right, bottom] = expected.expect("hidden region painted");
+                    assert!((left..right).contains(&x) && (top..bottom).contains(&y));
+                    seen = true;
+                }
+            }
+        }
+        assert_eq!(seen, expected.is_some());
+    };
+    check(&mut page, "", Some([64, 0, 128, 32]));
+    check(&mut page, "r.regionAnchorX = 100; r.viewportAnchorY = 50", Some([0, 48, 64, 80]));
+    check(&mut page, "r.lines = 0", None);
+    check(&mut page, "r.lines = 1; r.width = 25", Some([32, 48, 64, 80]));
+    check(&mut page, "c.region = null", Some([0, 64, 128, 96]));
 }
 
 #[test]

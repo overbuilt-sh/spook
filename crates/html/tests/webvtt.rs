@@ -75,6 +75,44 @@ fn recover_at_timing_lines_and_reject_oversized_files() {
 }
 
 #[test]
+fn region_links_follow_setting_order_and_distinguish_missing_from_empty() {
+    for (settings, expected) in [
+        ("region:r region:missing", None),
+        ("region:r region:R", None),
+        ("region:r region:", Some(0)),
+        ("region:r size:50% size:100%", None),
+        ("region:r size:100% position:30%", Some(0)),
+        ("region:r line:0", None),
+        ("region:r vertical:rl", None),
+        ("region:r size:101% line:auto vertical:bad", Some(0)),
+        ("size:50% region:r", Some(0)),
+        ("line:0 region:r", Some(0)),
+        ("vertical:lr region:r", Some(0)),
+    ] {
+        let source = format!("WEBVTT\n\nREGION\nid:r\n\n00:00.000 --> 00:01.000 {settings}\nx");
+        let file = parse_file(source.as_bytes()).unwrap();
+        assert_eq!(file.cues[0].settings.region, expected, "{settings}");
+    }
+}
+
+#[test]
+fn region_blocks_preserve_order_and_stop_at_the_first_cue() {
+    let source = "WEBVTT\n\nREGION\n\nREGION\nwidth:30%\n\nREGION\nid:a:b width:10%\n\n\
+        REGION\t\x0c\nid:a:b width:80%\n\nREGION\n00:00.000 --> 00:01.000 region:a:b\nA\n\n\
+        REGION\nid:a:b width:90%\n\n00:01.000 --> 00:02.000 region:a:b\nB";
+    let file = parse_file(source.as_bytes()).unwrap();
+    assert_eq!(file.regions.len(), 3);
+    assert_eq!(file.regions[0].id, "");
+    assert_eq!(file.regions[0].width, 30.0);
+    assert_eq!(file.regions[2].width, 80.0);
+    assert_eq!(file.cues.len(), 2);
+    assert_eq!(file.cues[0].id, "REGION");
+    assert!(file.cues.iter().all(|cue| cue.settings.region == Some(2)));
+    let many = format!("WEBVTT\n\n{}", "REGION\nwidth:10%\n\n".repeat(257));
+    assert_eq!(parse_file(many.as_bytes()).unwrap_err(), FileError::TooLarge);
+}
+
+#[test]
 fn parse_settings_and_resolve_regions() {
     let text = "WEBVTT\n\nREGION\nid:box\nwidth:50% lines:4 scroll:up\n\
         regionanchor:10%,90%\nviewportanchor:25.5%,75% viewportanchor:10%,101%\n\n\

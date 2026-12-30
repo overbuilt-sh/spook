@@ -8,11 +8,23 @@ use crate::tree_builder::MAX_DEPTH;
 pub use file::{Cue, File, FileError, MAX_FILE_BYTES, Region, Settings, parse_file};
 use spook_dom::{Attribute, Document, NodeData, NodeId};
 
+/// Geometry shared by cues referencing the same live VTTRegion. The author
+/// supplied string id can change and is not unique across tracks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaptionRegion {
+    pub identity: u64,
+    pub width: f64,
+    pub lines: u32,
+    pub region_anchor: [f64; 2],
+    pub viewport_anchor: [f64; 2],
+}
+
 /// One active cue for presentation. Keep its box separate from adjacent cues.
 #[derive(Debug, PartialEq)]
 pub struct Caption {
     /// Opaque cue and insertion identifiers. Equal text may occupy different lines.
     pub identity: Option<(u64, u64)>,
+    pub region: Option<CaptionRegion>,
     /// The text track's fallback language, independent of the document.
     pub language: String,
     pub text: String,
@@ -139,6 +151,7 @@ impl Caption {
         let mut next: Option<f64> = None;
         let mut cue = Self {
             identity: None,
+            region: None,
             language: String::new(),
             text: String::new(),
             settings,

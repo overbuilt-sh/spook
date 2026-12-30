@@ -47,6 +47,30 @@ struct CueBox {
     span: Span,
     rows: Vec<Row>,
     placed: Option<Area>,
+    region_clip: Option<Area>,
+}
+
+impl CueBox {
+    fn visible(&self) -> Option<Area> {
+        let [x, top, width, height] = self.placed?;
+        let Some([_, y, _, h]) = self.region_clip else { return self.placed };
+        let start = top.max(y);
+        let end = (top + height).min(y + h);
+        (end > start).then_some([x, start, width, end - start])
+    }
+}
+
+impl Geometry {
+    fn region(self, region: webvtt::CaptionRegion) -> Area {
+        let w = self.width * (region.width as f32 / 100.0);
+        let h = self.step * (region.lines as usize).min(MAX_CAPTION_ROWS) as f32;
+        let [vx, vy] = region.viewport_anchor.map(|v| v as f32 / 100.0);
+        let [rx, ry] = region.region_anchor.map(|v| v as f32 / 100.0);
+        let x = self.width * vx - w * rx;
+        let y = self.height * vy - h * ry;
+        let bottom = (y + h).min(self.height - self.bar);
+        [x, y, w, (bottom - y).max(0.0)]
+    }
 }
 
 struct Run {
@@ -351,15 +375,28 @@ impl Lines {
             if remaining == 0 {
                 break;
             }
-            let span = Span::new(&cue.settings, &cue.text, width);
-            let rows = Self::wrap(&font, span.width, fonts, cue, remaining.min(capacity), classes);
+            let region_clip = cue.region.map(|region| geometry.region(region));
+            let mut span = Span::new(&cue.settings, &cue.text, region_clip.map_or(width, |r| r[2]));
+            if let Some([x, _, w, h]) = region_clip {
+                if cue.settings.position.is_none() {
+                    span.left = 0.0;
+                    span.width = w;
+                }
+                span.left += x;
+                if h <= 0.0 {
+                    span.width = 0.0;
+                }
+            }
+            let limit = if region_clip.is_some() { remaining } else { remaining.min(capacity) };
+            let rows = Self::wrap(&font, span.width, fonts, cue, limit, classes);
             remaining -= rows.len();
-            let placed = previous.and_then(|(earlier, old)| {
+            let placed = previous.filter(|_| region_clip.is_none()).and_then(|(earlier, old)| {
                 // A timestamp can change ink without moving a surviving cue.
                 // Recheck the row height below in case the font also changed.
                 let index = earlier.iter().position(|known| {
                     known == cue
                         || cue.identity.is_some()
+                            && known.region.is_none()
                             && known.identity == cue.identity
                             && known.settings == cue.settings
                             && known.text == cue.text
@@ -367,13 +404,39 @@ impl Lines {
                 let rect = old.boxes.get(index)?.placed?;
                 (rect[3] == rows.len() as f32 * step).then_some(rect)
             });
-            used.extend(placed);
-            boxes.push(CueBox { span, rows, placed });
+            boxes.push(CueBox { span, rows, placed, region_clip });
         }
-        // Reserve surviving boxes before looking for space for new arrivals,
-        // even when a new cue sorts before a survivor.
+        // Fill each region from its bottom edge. Later cues occupy the
+        // lowest rows; an overflowing older cue can remain partly visible.
+        // Both the number of stacks and the total rows are bounded.
+        let mut occupied = std::collections::HashMap::new();
+        for (cue, layout) in cues.iter().zip(&mut boxes).rev() {
+            let (Some(region), Some([_, y, _, h])) = (cue.region, layout.region_clip) else { continue };
+            let rows = occupied.entry(region.identity).or_insert(0usize);
+            if *rows >= region.lines as usize || *rows as f32 * step >= h || layout.rows.is_empty() {
+                continue;
+            }
+            *rows += layout.rows.len();
+            let height = layout.rows.len() as f32 * step;
+            let top = y + h - *rows as f32 * step;
+            layout.placed = Some([layout.span.left, top, layout.span.width, height]);
+            used.extend(layout.visible());
+        }
+        // A moved region can cover a surviving ordinary cue. Keep the old
+        // placement only if it is still free, before placing new arrivals.
+        for layout in &mut boxes {
+            if layout.region_clip.is_none()
+                && let Some([x, y, w, h]) = layout.placed
+            {
+                if used.iter().any(|&[a, b, c, d]| x < a + c && a < x + w && y < b + d && b < y + h) {
+                    layout.placed = None;
+                } else {
+                    used.push([x, y, w, h]);
+                }
+            }
+        }
         for (cue, layout) in cues.iter().zip(&mut boxes) {
-            if layout.placed.is_none() && !layout.rows.is_empty() {
+            if layout.region_clip.is_none() && layout.placed.is_none() && !layout.rows.is_empty() {
                 let h = layout.rows.len() as f32 * step;
                 layout.placed = layout.span.place(&cue.settings, step, h, [height, available], &used);
                 used.extend(layout.placed);
@@ -632,12 +695,13 @@ impl Caption {
         for layout in &cache.as_ref().unwrap().boxes {
             let span = layout.span;
             let Some(rect) = layout.placed else { continue };
+            let Some([left, visible_top, w, h]) = layout.visible() else { continue };
             if !clipped {
                 items.push(DisplayItem::PushClip { rect: area, radii });
                 clipped = true;
             }
             let mut top = y + rect[1];
-            let clip = [x + span.left, top, span.width, rect[3]];
+            let clip = [x + left, y + visible_top, w, h];
             items.push(DisplayItem::PushClip { rect: clip, radii: Radii::default() });
             for row in &layout.rows {
                 if row.runs.is_empty() {
@@ -664,6 +728,87 @@ impl Caption {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn region_anchors_and_line_counts_bound_shared_stacks() {
+        let geometry = Geometry { width: 400.0, height: 200.0, step: 20.0, bar: 0.0 };
+        let region = webvtt::CaptionRegion {
+            identity: 1,
+            width: 50.0,
+            lines: 2,
+            region_anchor: [50.0, 100.0],
+            viewport_anchor: [75.0, 50.0],
+        };
+        assert_eq!(geometry.region(region), [200.0, 60.0, 200.0, 40.0]);
+        let make = |text: &str, identity| {
+            let mut cue = webvtt::Caption::parse(text, Settings::default());
+            cue.region = Some(webvtt::CaptionRegion { identity, ..region });
+            cue
+        };
+        let cues = [make("A", 1), make("B\nC", 1), make("D", 2), make("E", 1)];
+        let font = ComputedStyle::default().font();
+        let lines = Lines::new(font, geometry, &Fonts::new(), &cues, &CueClasses::default(), None);
+        let boxes = &lines.boxes;
+        assert_eq!(boxes[0].visible(), None);
+        assert_eq!(boxes[1].placed, Some([200.0, 40.0, 200.0, 40.0]));
+        assert_eq!(boxes[1].visible(), Some([200.0, 60.0, 200.0, 20.0]));
+        assert_eq!(boxes[2].visible(), Some([200.0, 80.0, 200.0, 20.0]));
+        assert_eq!(boxes[3].visible(), boxes[2].visible());
+    }
+
+    #[test]
+    fn moving_a_region_rechecks_surviving_ordinary_cues() {
+        let geometry = Geometry { width: 240.0, height: 120.0, step: 20.0, bar: 0.0 };
+        let font = ComputedStyle::default().font();
+        let fonts = Fonts::new();
+        let classes = CueClasses::default();
+        let sample = |y| {
+            let plain = webvtt::Caption::parse("A", Settings::default());
+            let mut anchored = webvtt::Caption::parse("B", Settings::default());
+            anchored.region = Some(webvtt::CaptionRegion {
+                identity: 1,
+                width: 100.0,
+                lines: 1,
+                region_anchor: [0.0, 100.0],
+                viewport_anchor: [0.0, y],
+            });
+            [plain, anchored]
+        };
+        let cues = sample(50.0);
+        let old = Lines::new(font.clone(), geometry, &fonts, &cues, &classes, None);
+        assert_eq!(old.boxes[0].visible().unwrap()[1], 100.0);
+        let new = Lines::new(font, geometry, &fonts, &sample(100.0), &classes, Some((&cues, &old)));
+        assert_eq!(new.boxes[0].visible().unwrap()[1], 80.0);
+        assert_eq!(new.boxes[1].visible().unwrap()[1], 100.0);
+    }
+
+    #[test]
+    fn regions_respect_controls_zero_dimensions_and_the_global_row_limit() {
+        let geometry = Geometry { width: 240.0, height: 400.0, step: 20.0, bar: 40.0 };
+        let region = webvtt::CaptionRegion {
+            identity: 1,
+            width: 50.0,
+            lines: u32::MAX,
+            region_anchor: [100.0, 100.0],
+            viewport_anchor: [100.0, 100.0],
+        };
+        let make = |region| {
+            let mut cue = webvtt::Caption::parse("A", Settings::default());
+            cue.region = Some(region);
+            cue
+        };
+        let mut cues = vec![
+            make(webvtt::CaptionRegion { width: 0.0, ..region }),
+            make(webvtt::CaptionRegion { lines: 0, ..region }),
+        ];
+        cues.extend((0..32).map(|_| make(region)));
+        let font = ComputedStyle::default().font();
+        let lines = Lines::new(font, geometry, &Fonts::new(), &cues, &CueClasses::default(), None);
+        assert_eq!(lines.boxes[0].visible(), None);
+        assert_eq!(lines.boxes[1].visible(), None);
+        assert_eq!(lines.boxes.iter().map(|b| b.rows.len()).sum::<usize>(), MAX_CAPTION_ROWS);
+        assert_eq!(lines.boxes.last().unwrap().visible(), Some([120.0, 340.0, 120.0, 20.0]));
+    }
 
     #[test]
     fn cue_font_changes_refresh_layout_and_preserve_inline_emphasis() {

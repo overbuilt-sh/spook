@@ -8,7 +8,7 @@ use crate::webidl::Cx;
 use spook_dom::NodeId;
 use spook_js::Value;
 use spook_media::{Ready, SECOND};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// Enough for both boundaries of every cue of a maximum-sized file in a
@@ -25,6 +25,7 @@ pub struct Timeline {
     repaint: Cell<bool>,
     has_captions: Cell<bool>,
     timestamp: Cell<Option<f64>>,
+    region_viewer: RefCell<Option<Rc<NodeId>>>,
 }
 
 pub(super) fn attached(cx: &Cx, media: &Media) -> bool {
@@ -69,6 +70,7 @@ pub fn seeking(media: &Media, to: f64) {
 pub fn reset(cx: &Cx, media: &Media) {
     media.cues.cancel();
     if media.cues.has_captions.take() {
+        media.cues.region_viewer.take();
         cx.view_of(media.node).show_captions(media.node, Vec::new());
     }
     media.with(|player| player.set_cue_time(None));
@@ -200,6 +202,9 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
     if repaint && (!showing.is_empty() || media.cues.has_captions.get()) {
         let mut captions = Vec::new();
         let mut timestamp = None;
+        media.cues.region_viewer.take();
+        let mut viewer = None;
+        let mut subscribe = || Rc::downgrade(viewer.get_or_insert_with(|| Rc::new(media.node)));
         // Bound work across all tracks, not just per script-created cue.
         let mut remaining = 4096;
         if cx.world.document.borrow().element(media.node).is_some_and(|e| e.is_html("video")) {
@@ -211,6 +216,7 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
                     line,
                     time,
                     &mut timestamp,
+                    |cue| cue.caption_region(cx, &mut subscribe),
                 );
                 if first == captions.len() {
                     continue;
@@ -230,6 +236,7 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
             }
         }
         media.cues.timestamp.set(timestamp);
+        media.cues.region_viewer.replace(viewer);
         let had_captions = media.cues.has_captions.replace(!captions.is_empty());
         if had_captions || !captions.is_empty() {
             cx.view_of(media.node).show_captions(media.node, captions);

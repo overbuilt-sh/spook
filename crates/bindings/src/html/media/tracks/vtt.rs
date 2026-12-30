@@ -3,9 +3,11 @@
 use super::cues;
 use crate::webidl::Member::{Attr, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
+use spook_dom::NodeId;
 use spook_html::webvtt;
 use spook_js::{JsResult, JsString, Tracer, Value};
 use std::cell::{Cell, RefCell};
+use std::rc::Weak;
 
 /// A Web IDL enum attribute. Assigning an unknown keyword leaves it alone.
 struct Keyword {
@@ -159,6 +161,29 @@ fn new_cue(cx: &mut Cx) -> JsResult {
 }
 
 impl Cue {
+    pub(super) fn caption_region(
+        &self,
+        cx: &Cx,
+        owner: impl FnOnce() -> Weak<NodeId>,
+    ) -> Option<webvtt::CaptionRegion> {
+        let object = self.region.get();
+        let identity = object.as_object()?.to_bits();
+        let region = cx.state_of::<Region>(object)?;
+        let mut viewers = region.viewers.borrow_mut();
+        viewers.retain(|weak| weak.strong_count() != 0);
+        let viewer = owner();
+        if !viewers.iter().any(|weak| weak.ptr_eq(&viewer)) {
+            viewers.push(viewer);
+        }
+        Some(webvtt::CaptionRegion {
+            identity,
+            width: region.width.get(),
+            lines: region.lines.get(),
+            region_anchor: [region.region_x.get(), region.region_y.get()],
+            viewport_anchor: [region.viewport_x.get(), region.viewport_y.get()],
+        })
+    }
+
     pub(super) fn settings(&self) -> webvtt::Settings {
         webvtt::Settings {
             region: None,
@@ -233,7 +258,9 @@ pub const VTT_CUE: Interface =
                 if !region.is_nullish() && !cx.is(region, "VTTRegion") {
                     return cx.type_error("Expected a VTTRegion or null");
                 }
-                cx.state::<Cue>()?.region.set(if region.is_nullish() { Value::Null } else { region });
+                let cue = cx.state::<Cue>()?;
+                cue.region.set(if region.is_nullish() { Value::Null } else { region });
+                cue.redraw(cx);
                 Ok(Value::Undefined)
             },
         ),
@@ -293,6 +320,8 @@ pub const VTT_CUE: Interface =
     ]);
 
 pub(super) struct Region {
+    // One weak subscription per current video sample, never per cue.
+    viewers: RefCell<Vec<Weak<NodeId>>>,
     id: RefCell<JsString>,
     width: Cell<f64>,
     lines: Cell<u32>,
@@ -306,12 +335,14 @@ pub(super) struct Region {
 impl State for Region {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.add_bytes(size_of::<Self>() + self.id.borrow().len() * 2);
+        tracer.add_bytes(self.viewers.borrow().capacity() * size_of::<Weak<NodeId>>());
     }
 }
 
 impl From<webvtt::Region> for Region {
     fn from(source: webvtt::Region) -> Self {
         Self {
+            viewers: RefCell::default(),
             id: RefCell::new(JsString::from(source.id.as_str())),
             width: Cell::new(source.width),
             lines: Cell::new(source.lines),
@@ -324,10 +355,20 @@ impl From<webvtt::Region> for Region {
     }
 }
 
+impl Region {
+    fn redraw(&self, cx: &Cx) {
+        for node in self.viewers.borrow().iter().filter_map(Weak::upgrade) {
+            super::timeline::children_changed(cx, *node);
+        }
+    }
+}
+
 fn set_region(cx: &mut Cx, field: fn(&Region) -> &Cell<f64>) -> JsResult {
     let number = percentage(cx)?;
     let region = cx.state::<Region>()?;
-    field(&region).set(number);
+    if field(&region).replace(number) != number {
+        region.redraw(cx);
+    }
     Ok(Value::Undefined)
 }
 
@@ -351,7 +392,11 @@ pub const REGION: Interface = interface("VTTRegion")
             "lines",
             |cx| Ok(cx.state::<Region>()?.lines.get().into()),
             |cx| {
-                cx.state::<Region>()?.lines.set(cx.ulong(0)?);
+                let lines = cx.ulong(0)?;
+                let region = cx.state::<Region>()?;
+                if region.lines.replace(lines) != lines {
+                    region.redraw(cx);
+                }
                 Ok(Value::Undefined)
             },
         ),
