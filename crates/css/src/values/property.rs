@@ -247,6 +247,7 @@ pub enum Longhand {
     Clear,
     TextIndent,
     ColorScheme,
+    ForcedColorAdjust,
     /// Whether text runs from right to left.
     Direction,
     WritingMode,
@@ -293,6 +294,8 @@ pub enum Value {
     FitContentLimit(Length),
     Length(Length),
     Color(Color),
+    /// Resolved from a system keyword, which survives forced color adjustment.
+    SystemColor(Color),
     CurrentColor,
     /// Made from `currentcolor`, so only an element can tell.
     MixedColor(Rc<[Token]>),
@@ -1197,6 +1200,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "interactivity" => vec![Longhand::Interactivity],
         "user-select" | "-webkit-user-select" => vec![Longhand::UserSelect],
         "color-scheme" => vec![Longhand::ColorScheme],
+        "forced-color-adjust" => vec![Longhand::ForcedColorAdjust],
         "appearance" | "-webkit-appearance" | "-moz-appearance" => vec![Longhand::Appearance],
         "field-sizing" => vec![Longhand::FieldSizing],
         "interpolate-size" => vec![Longhand::InterpolateSize],
@@ -1430,6 +1434,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::Clip => keyword(&mut cursor, &[("auto", Value::Auto)]).or_else(|| clip(&mut cursor))?,
         Longhand::Opacity => Value::Number(calc::share(&mut cursor)?),
         Longhand::ColorScheme => Value::ColorScheme(ColorScheme::parse(&mut cursor)?),
+        Longhand::ForcedColorAdjust => flag(&mut cursor, "none", "auto")?,
         Longhand::PointerEvents => keyword(&mut cursor, &PointerEvents::NAMES).map(Value::PointerEvents)?,
         Longhand::Interactivity => Value::Flag(keyword(&mut cursor, &[("auto", false), ("inert", true)])?),
         Longhand::UserSelect => keyword(&mut cursor, &UserSelect::NAMES).map(Value::UserSelect)?,

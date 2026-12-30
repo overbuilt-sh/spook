@@ -151,6 +151,7 @@ pub const LONGHANDS: &[&str] = &[
     "font-variant-position",
     "font-variation-settings",
     "font-weight",
+    "forced-color-adjust",
     "grid-auto-columns",
     "grid-auto-flow",
     "grid-auto-rows",

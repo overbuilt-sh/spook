@@ -204,7 +204,7 @@ pub fn paint(
     let is_body = |f: &&Fragment| f.node.and_then(|n| document.element(n)).is_some_and(|e| e.name == "body");
     let source = canvas_source(document, root).or(paper.and_then(|paper| paper.canvas));
     let [canvas_color, _] = canvas(root.style.dark);
-    let own = source.map_or(Color::TRANSPARENT, |source| source.style.background_color);
+    let own = source.map_or(Color::TRANSPARENT, |source| source.style.background_paint());
     // On paper, there can be something behind it.
     let page_color = if paper.is_some() && source.is_some() { own } else { own.over(canvas_color) };
     let is_empty = root.style.color_scheme == ColorScheme::default()
@@ -977,7 +977,7 @@ impl<'a> Painter<'a, '_> {
     fn background(&mut self, placed: Placed<'a>, rect: Rect) {
         let Placed { fragment, around, .. } = placed;
         let style = &fragment.style;
-        let (color, visible) = (style.background_color, style.background.is_visible());
+        let (color, visible) = (style.background_paint(), style.background.is_visible());
         if color.a == 0 && !visible {
             return;
         }
@@ -1514,7 +1514,7 @@ impl<'a> Painter<'a, '_> {
                         self.list.items.extend(stroke.take());
                     }
                 }
-                let color = style.svg.color(SvgProperty::TextFillColor, style.color);
+                let color = style.svg.color(SvgProperty::TextFillColor, style.text_paint());
                 text_fill(&mut self.list.items, &run, rect, color, custom);
                 self.list.items.extend(stroke);
                 let caret = self.selected.and_then(|selected| selected.caret(fragment));
@@ -1567,7 +1567,7 @@ impl<'a> Painter<'a, '_> {
                     return;
                 }
                 self.use_link(around.flow);
-                let (radii, color) = (Radii::default(), style.background_color);
+                let (radii, color) = (Radii::default(), style.background_paint());
                 for cell in cells.iter() {
                     let cell = sides(cell.translate(rect.x, rect.y));
                     self.list.items.push(DisplayItem::Rect { rect: cell, radii, color });

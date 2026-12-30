@@ -261,6 +261,93 @@ fn corner_shape_overlapping_writes_keep_only_the_unaffected_corners() {
 }
 
 #[test]
+fn forced_colors_paint_text_and_backgrounds_without_changing_inherited_author_colors() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>
+         body { margin:0; color:red; background:lime; font:24px/40px sans-serif }
+         div { height:40px }
+         #keep { forced-color-adjust:none; background:blue }
+         </style><div>Text</div><div id=keep>Text</div>",
+        None,
+    );
+    let draw = |page: &mut Page| {
+        let mut pixels = vec![0; 200 * 100 * 4];
+        assert!(page.render(&mut pixels, 200, 100, 1.0));
+        pixels
+    };
+    let author = draw(&mut page);
+    page.set_needs(Needs { more_contrast: true, ..Needs::default() });
+    assert!(draw(&mut page) == author);
+    page.set_needs(Needs { forced_colors: true, ..Needs::default() });
+    let forced = draw(&mut page);
+    let row = 200 * 4;
+    assert_eq!(&forced[..4], &[255; 4]);
+    assert!(forced[..40 * row].chunks_exact(4).any(|p| p == [0, 0, 0, 255]));
+    assert!(forced[40 * row..80 * row] == author[40 * row..80 * row]);
+    assert_eq!(page.evaluate("getComputedStyle(keep).color").unwrap(), "rgb(255, 0, 0)");
+    page.set_needs(Needs::default());
+    assert!(draw(&mut page) == author);
+}
+
+#[test]
+fn forced_colors_keep_system_keywords_distinct_from_equal_rgb_and_preserve_background_alpha() {
+    let mut page = Page::new(200.0, 100.0);
+    page.set_needs(Needs { forced_colors: true, ..Needs::default() });
+    page.load_html(
+        "<!doctype html><style>
+         body { margin:0; background:CanvasText; --system:Highlight }
+         div { height:20px }
+         </style><div style='background:var(--system)'></div>
+         <div style='background-color:#b5d5ff'></div>
+         <div style='background:transparent'></div>
+         <div style='background:rgba(255,0,0,.5)'></div>
+         <div style='color:LinkText;font:18px/20px sans-serif'><span>System</span></div>",
+        None,
+    );
+    assert_eq!(pixel(&mut page, 10, 10), [181, 213, 255, 255]);
+    assert_eq!(pixel(&mut page, 10, 30), [255; 4]);
+    assert_eq!(pixel(&mut page, 10, 50), [0, 0, 0, 255]);
+    let [r, g, b, a] = pixel(&mut page, 10, 70);
+    assert!((127..=128).contains(&r) && r == g && g == b && a == 255);
+    let mut pixels = vec![0; 200 * 100 * 4];
+    assert!(page.render(&mut pixels, 200, 100, 1.0));
+    assert!(pixels[80 * 200 * 4..].chunks_exact(4).any(|p| p[2] > p[0] && p[2] > p[1]));
+}
+
+#[test]
+fn forced_colors_adjust_grid_rules_at_paint_and_respect_inherited_opt_out() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>
+         body { margin:0 }
+         #grid { display:grid; grid-template:40px 40px / 40px 40px; gap:10px;
+                 column-rule:4px solid blue; row-rule:4px solid red }
+         </style><div id=grid><i></i><i></i><i></i><i></i></div>",
+        None,
+    );
+    let rules = |page: &mut Page| [pixel(page, 45, 20), pixel(page, 20, 45)];
+    let author = [[0, 0, 255, 255], [255, 0, 0, 255]];
+    let forced = [[0, 0, 0, 255]; 2];
+    let media = "[matchMedia('(forced-colors)').matches, matchMedia('(forced-colors: active)').matches,
+                  matchMedia('(forced-colors: none)').matches].join()";
+    assert_eq!(rules(&mut page), author);
+    page.set_needs(Needs { more_contrast: true, ..Needs::default() });
+    assert_eq!(rules(&mut page), author);
+    assert_eq!(page.evaluate(media).unwrap(), "false,false,true");
+    page.set_needs(Needs { forced_colors: true, ..Needs::default() });
+    assert_eq!(page.evaluate(media).unwrap(), "true,true,false");
+    assert_eq!(rules(&mut page), forced);
+    page.evaluate("document.body.style.forcedColorAdjust = 'none'").unwrap();
+    assert_eq!(page.evaluate("getComputedStyle(grid).forcedColorAdjust").unwrap(), "none");
+    assert_eq!(rules(&mut page), author);
+    page.evaluate("grid.style.forcedColorAdjust = 'auto'").unwrap();
+    assert_eq!(rules(&mut page), forced);
+    page.set_needs(Needs::default());
+    assert_eq!(rules(&mut page), author);
+}
+
+#[test]
 fn draws_boxes_exactly() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(

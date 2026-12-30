@@ -80,6 +80,34 @@ fn system(token: &Token) -> Option<&'static (&'static str, u32, u32)> {
     SYSTEM.iter().find(|(name, ..)| word.eq_ignore_ascii_case(name))
 }
 
+/// A system keyword used as the color itself, including in a background
+/// shorthand. A keyword inside a gradient or color-mix is only an input.
+pub(crate) fn uses_system_color(tokens: &[Token], dark: bool) -> bool {
+    system_on_side(tokens, dark, 0)
+}
+
+fn system_on_side(tokens: &[Token], dark: bool, depth: usize) -> bool {
+    let mut cursor = Cursor::new(tokens);
+    while let Some(token) = cursor.next() {
+        if system(token).is_some() {
+            return true;
+        }
+        if let Token::Function(name) = token {
+            let body = cursor.block(&Token::CloseParen);
+            if depth < 16 && name.eq_ignore_ascii_case("light-dark") {
+                let sides = body.split_commas();
+                if let [light, of_dark] = sides[..] {
+                    let side = if dark { of_dark } else { light };
+                    if system_on_side(side.tokens(), dark, depth + 1) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// What is behind a page, and its text, unless it says something else.
 pub fn canvas(dark: bool) -> [Color; 2] {
     if dark { [Color::rgb(0x12, 0x12, 0x12), Color::WHITE] } else { [Color::WHITE, Color::BLACK] }
