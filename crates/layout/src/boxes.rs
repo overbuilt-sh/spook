@@ -43,6 +43,8 @@ pub struct BoxNode {
     pub columns: Option<u32>,
     /// Range controls have intrinsic dimensions but can stretch on either axis.
     pub is_slider: bool,
+    /// Buttons are never wider than what is in them by themselves.
+    pub is_button: bool,
     /// Whether the content is centered vertically.
     pub is_centered: bool,
     /// Whether this is text in the place of one letter.
@@ -286,6 +288,7 @@ impl BoxNode {
             marker: None,
             columns: None,
             is_slider: false,
+            is_button: false,
             is_centered: false,
             is_combined: false,
             is_piece: false,
@@ -310,6 +313,7 @@ impl BoxNode {
             marker: self.marker.clone(),
             columns: self.columns,
             is_slider: self.is_slider,
+            is_button: self.is_button,
             is_centered: self.is_centered,
             is_combined: self.is_combined,
             is_piece: self.is_piece,
@@ -615,6 +619,8 @@ impl Builder<'_> {
             },
             is_slider: matches!(source, Source::Element(id) if self.document.element(id)
                 .is_some_and(|e| e.is_html("input") && e.input_type() == "range")),
+            is_button: matches!(source, Source::Element(id) if self.document.element(id)
+                .is_some_and(|e| e.is_html("button") || is_button_input(e))),
             is_centered: !flex && matches!(source, Source::Element(id) if is_centered(self.document, id)),
             is_combined: false,
             is_piece: false,
@@ -910,6 +916,11 @@ impl Builder<'_> {
             add(items, InlineItem::OutOfFlow(node));
         }
         self.counters.enter(element.map(|_| id), style);
+        let used;
+        if let Some(display) = element.and_then(|element| used_display(element, style)) {
+            used = change(style, |style| style.display = display);
+            style = &used;
+        }
         if style.display == Display::Contents {
             return self.inside(source, style, open, items);
         }
@@ -1181,6 +1192,36 @@ fn place(node: Rc<BoxNode>, style: &ComputedStyle, (open, rtl): (&OpenBoxes, boo
 
 fn as_inline_block(style: &Rc<ComputedStyle>) -> Rc<ComputedStyle> {
     change(style, |style| style.display = Display::InlineBlock)
+}
+
+/// How a fieldset or a button is laid out, if that is not what its style says.
+/// Neither is ever a table, a list item or a part of a line, and both keep the
+/// margins and floats in them inside.
+/// <https://html.spec.whatwg.org/multipage/rendering.html#the-fieldset-and-legend-elements>
+/// <https://html.spec.whatwg.org/multipage/rendering.html#button-layout>
+#[inline(never)]
+fn used_display(element: &Element, style: &ComputedStyle) -> Option<Display> {
+    let display = style.display;
+    let is_input = is_button_input(element);
+    if !(is_input || element.is_html("fieldset") || element.is_html("button"))
+        || matches!(display, Display::None | Display::Contents)
+        || (holds_items(display) && !is_input)
+    {
+        return None;
+    }
+    let is_apart = style.is_item || style.position.leaves_flow() || style.float != Float::None;
+    let used = match display {
+        Display::Block if is_apart => return None,
+        Display::Inline => Display::InlineBlock,
+        display if is_atomic(display) => Display::InlineBlock,
+        _ => Display::FlowRoot,
+    };
+    (used != display).then_some(used)
+}
+
+/// Whether this is an `<input>` that is a button with text.
+fn is_button_input(element: &Element) -> bool {
+    element.is_html("input") && matches!(element.input_type(), "submit" | "reset" | "button")
 }
 
 /// Whether an element centers its content vertically: buttons and the controls

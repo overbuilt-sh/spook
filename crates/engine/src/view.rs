@@ -2983,7 +2983,8 @@ impl View {
         let resolve = |length: &LengthPercentage| length.resolve(place.around);
         let (padding, margin) = (&style.padding, &style.margin);
         let value = match property {
-            "width" | "height" if style.display == Display::Inline => return None,
+            // Buttons and the like are never just a part of a line.
+            "width" | "height" if style.display == Display::Inline && place.is_inline => return None,
             "width" if style.border_box => place.size[0],
             "height" if style.border_box => place.size[1],
             "width" => {
