@@ -126,6 +126,12 @@ pub(super) fn set_mode(cx: &mut Cx, track: &Track, mode: &'static str) {
 }
 
 pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str) {
+    if name == "srclang" {
+        if let Some(media) = parent(cx, node) {
+            timeline::children_changed(cx, media);
+        }
+        return;
+    }
     if name == "src" {
         reset(cx, node);
     }

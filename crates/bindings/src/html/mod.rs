@@ -419,7 +419,7 @@ fn special_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new
                 loads::offers_changed(cx, picture, node);
             }
         }
-        ("track", "src" | "default" | "kind") if old != new => {
+        ("track", "src" | "default" | "kind" | "srclang") if old != new => {
             media::tracks::attribute_changed(cx, node, name)
         }
         ("audio" | "video", _) => {

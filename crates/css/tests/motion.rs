@@ -264,6 +264,55 @@ fn effects_can_be_added_up() {
 }
 
 #[test]
+fn scoped_cues_and_marker_slots_survive_independent_selection_changes() {
+    use PseudoElement::{ColumnMarker, Cue, CurrentColumnMarker, ScrollMarker, ScrollMarkerGroup};
+
+    let mut page = Page::new(
+        "video::scroll-marker { content:'item'; font-size:11px }
+         video::scroll-marker:target-current { font-size:12px }
+         video::scroll-marker-group { font-size:13px }
+         video::column::scroll-marker { content:'page'; font-size:14px; color:red }
+         video::column::scroll-marker:target-current { font-size:15px }
+         video::cue { font-size:16px; color:blue }
+         video::cue(:lang(en)) { font-weight:bold; color:lime }
+         video.live::cue(.speaker) { color:purple }",
+        "<video></video>",
+    );
+    let id = page.node("video");
+    let check = |page: &Page, marker: f32, column: (usize, Option<usize>), ink: Color| {
+        let style = page.styles.map().get(&id).unwrap().clone();
+        let parts = style.parts.as_ref().unwrap();
+        let sizes = [ScrollMarker, ScrollMarkerGroup, ColumnMarker, CurrentColumnMarker, Cue]
+            .map(|part| parts.get(part).unwrap().font_size);
+        assert_eq!(sizes, [marker, 13.0, 14.0, 15.0, 16.0]);
+        assert_eq!(parts.marker_columns, column);
+        assert_eq!(parts.get(CurrentColumnMarker).unwrap().color, Color::rgb(255, 0, 0));
+        assert_eq!(parts.get(Cue).unwrap().color, Color::rgb(0, 0, 255));
+        let scoped = parts.cue_classes.apply(Default::default(), "en-us", &["speaker".into()]);
+        assert_eq!((scoped.color, scoped.weight), (Some(ink), Some(700)));
+        style
+    };
+    let green = Color::rgb(0, 255, 0);
+    let purple = Color::rgb(128, 0, 128);
+    check(&page, 11.0, (0, None), green);
+    assert!(page.styles.select_markers(vec![id], vec![(id, (3, Some(0)))]));
+    page.update();
+    let selected = check(&page, 12.0, (3, Some(0)), green);
+    page.document.element_mut(id).unwrap().attributes.push(Attribute::new("class", "live"));
+    page.update();
+    let live = check(&page, 12.0, (3, Some(0)), purple);
+    assert!(selected.turned_parts(&live).is_none());
+    assert!(page.styles.select_markers(vec![id], vec![(id, (3, Some(2)))]));
+    page.update();
+    let moved = check(&page, 12.0, (3, Some(2)), purple);
+    assert!(live.turned_parts(&moved).is_none());
+    assert!(!live.takes_same_room(&moved));
+    assert!(page.styles.select_markers(vec![], vec![]));
+    page.update();
+    check(&page, 11.0, (0, None), purple);
+}
+
+#[test]
 fn cue_and_marker_cascades_stay_independent_on_restyle() {
     let mut page = Page::new(
         "video { font-size:16px }
@@ -295,6 +344,68 @@ fn cue_and_marker_cascades_stay_independent_on_restyle() {
     assert_eq!((cue.color, cue.font_size), (Color::rgb(0, 0, 255), 16.0));
     assert_eq!(parts.scroll_marker.as_ref().unwrap().color, Color::rgb(0, 255, 0));
     assert_eq!(parts.current_column_marker.as_ref().unwrap().font_size, 23.0);
+}
+
+#[test]
+fn cue_language_ranges_match_the_cue_and_cascade_with_classes() {
+    let css = "video::cue(:lang(EN)) { color: lime; font-weight: bold }
+        video::cue(:lang('en-GB', fr)) { color: blue }
+        video::cue(.hot) { color: red }
+        ::cue(:lang(de)) { font-style: italic }
+        ::cue(:lang(en, fr, de, it, es, pt, nl, ja, ko)) { color: black !important }";
+    let page = Page::new(css, "<video lang=de></video>");
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let parts = video.parts.as_ref().unwrap();
+    assert!(parts.cue.is_none());
+    let apply = |lang| parts.cue_classes.apply(Default::default(), lang, &[]);
+    assert_eq!(apply("en-us").color, Some(Color::rgb(0, 255, 0)));
+    assert_eq!(apply("en-gb").color, Some(Color::rgb(0, 0, 255)));
+    assert_eq!(apply("fr-ca").color, apply("en-gb").color);
+    assert_eq!(apply("eng").color, None);
+    assert_eq!(apply("").slant, None);
+    let hot = parts.cue_classes.apply(Default::default(), "en-gb", &["hot".into()]);
+    assert_eq!(hot.color, Some(Color::rgb(255, 0, 0)));
+    assert_eq!(hot.weight, Some(700));
+}
+
+#[test]
+fn cue_classes_cascade_per_property_within_the_selected_video() {
+    let css = "video.live::cue(.Hero) { color: lime; font-weight: bold }
+        video::cue(.quiet) { color: red; font-style: italic; text-decoration: underline }
+        ::cue(.Hero) { color: blue; background: yellow }
+        video::cue(.hero) { color: black !important }";
+    let page = Page::new(css, "<video class=live></video>");
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let parts = video.parts.as_ref().unwrap();
+    assert!(parts.cue.is_none());
+    let classes = &parts.cue_classes;
+    let combined = classes.resolve(&[vec!["Hero".into(), "quiet".into()]]);
+    assert_eq!(combined.color, Some(Color::rgb(0, 255, 0)));
+    assert_eq!(combined.background, Some(Color::rgb(255, 255, 0)));
+    assert_eq!(combined.weight, Some(700));
+    assert_eq!(combined.slant, Some(spook_css::FontStyle::Italic));
+    assert_eq!(combined.underline, Some(true));
+    assert_eq!(combined, classes.resolve(&[vec!["quiet".into(), "Hero".into()]]));
+    let child = classes.resolve(&[vec!["Hero".into()], vec!["quiet".into()]]);
+    assert_eq!(child.color, Some(Color::rgb(255, 0, 0)));
+    assert_eq!(child.weight, Some(700));
+    assert_eq!(classes.resolve(&[vec!["HERO".into()]]), Default::default());
+    let other = Page::new(css, "<video></video>");
+    let video = other.styles.map().get(&other.node("video")).unwrap();
+    let hero = video.parts.as_ref().unwrap().cue_classes.resolve(&[vec!["Hero".into()]]);
+    assert_eq!(hero.color, Some(Color::rgb(0, 0, 255)));
+    assert_eq!(hero.weight, None);
+}
+
+#[test]
+fn bounded_cue_class_rules_do_not_spill_into_the_base_style() {
+    let css: String = (0..40).map(|i| format!("::cue(.c{i}) {{ color: red }}")).collect();
+    let page = Page::new(&css, "<video></video>");
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let parts = video.parts.as_ref().unwrap();
+    let matches = (0..40).filter(|i| parts.cue_classes.resolve(&[vec![format!("c{i}")]]).color.is_some());
+    assert_eq!(matches.count(), 32);
+    assert!(parts.cue.is_none());
 }
 
 #[test]
