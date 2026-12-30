@@ -1186,6 +1186,95 @@ fn a_picture_source_inserted_during_decode_keeps_the_images_cors_mode() {
 }
 
 #[test]
+fn an_active_lazy_picture_follows_source_loss_without_waiting_for_visibility_again() {
+    for change in ["offer.remove()", "offer.media = 'print'", "offer.type = 'image/unsupported'", "resize"] {
+        let server = serve_as("image/gif", "");
+        let mut page = responsive_page(
+            &server,
+            "<div id=spacer></div><picture>
+             <source id=offer media='(max-width:250px)' srcset='/retry'>
+             <img id=photo loading=lazy width=40 height=20 src='/pixel.gif'></picture>",
+        );
+        wait_for(&mut page, |_| server.has_seen("/retry"));
+        server.page.send(GIF_SCREEN).unwrap();
+        wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+        page.evaluate("decode('old'); spacer.style.height = '5000px'; 0").unwrap();
+        assert_eq!(run(&mut page, "photo.getBoundingClientRect().top > 4000"), "true");
+        if change == "resize" {
+            page.resize(400.0, 100.0);
+        } else {
+            page.evaluate(&format!("{change}; 0")).unwrap();
+        }
+        page.evaluate("decode('fallback'); 0").unwrap();
+        wait_for(&mut page, |page| {
+            server.has_seen("/pixel.gif") && run(page, "log.join()") == "old:EncodingError"
+        });
+        // Finish the obsolete transfer with an error while the fallback loads.
+        server.page.send("abort").unwrap();
+        server.page.send("GIF89a\x14\0\x0a\0\0\0\0").unwrap();
+        server.page.send("").unwrap();
+        wait_for(&mut page, |page| run(page, "photo.complete && photo.naturalWidth") == "20");
+        page.evaluate("spacer.style.height = '0px'; photo.loading = 'eager'; 0").unwrap();
+        page.wait();
+        assert_eq!(run(&mut page, "log.join()"), "old:EncodingError,load:20,fallback:ok", "{change}");
+        assert_eq!(server.seen.lock().unwrap().as_slice(), ["/retry", "/pixel.gif"]);
+    }
+}
+
+#[test]
+fn active_lazy_source_edits_skip_intermediate_offers_and_keep_fallback_cors() {
+    let server = serve_as("image/gif", "");
+    let foreign = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        &format!(
+            "<div id=spacer></div><picture>
+             <source id=offer srcset='/retry'><source id=intermediate srcset='/obsolete'>
+             <img id=photo loading=lazy crossorigin=anonymous width=40 height=20 src='{}'></picture>",
+            foreign.url
+        ),
+    );
+    wait_for(&mut page, |_| server.has_seen("/retry"));
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    page.evaluate(
+        "decode('old'); spacer.style.height = '5000px'; offer.remove();
+         intermediate.type = 'image/unsupported'; decode('fallback'); 0",
+    )
+    .unwrap();
+    wait_for(&mut page, |_| foreign.has_seen("/"));
+    foreign.page.send(LARGE_IMAGE).unwrap();
+    foreign.page.send("").unwrap();
+    server.page.send("finish").unwrap();
+    wait_for(&mut page, |page| run(page, "log.length") == "3");
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "error:0,fallback:EncodingError,old:EncodingError");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/retry"]);
+    assert_eq!(foreign.seen.lock().unwrap().as_slice(), ["/"]);
+}
+
+#[test]
+fn losing_the_only_active_lazy_source_drops_its_partial_size_and_event() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(
+        &server,
+        "<picture><source id=offer srcset='/retry'><img id=photo loading=lazy width=40 height=20></picture>",
+    );
+    wait_for(&mut page, |_| server.has_seen("/retry"));
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    page.evaluate("decode('old'); offer.remove(); 0").unwrap();
+    wait_for(&mut page, |page| run(page, "log.join()") == "old:EncodingError");
+    server.page.send("finish").unwrap();
+    wait_for(&mut page, |page| {
+        run(page, "performance.getEntriesByType('resource').some(e => e.name.endsWith('/retry'))") == "true"
+    });
+    page.wait();
+    assert_eq!(run(&mut page, "[photo.complete,photo.naturalWidth,log].join()"), "true,0,old:EncodingError");
+    assert_eq!(server.seen.lock().unwrap().as_slice(), ["/retry"]);
+}
+
+#[test]
 fn changing_source_media_during_decode_only_completes_the_matching_picture() {
     let server = serve_as("image/svg+xml", "");
     let markup = format!(

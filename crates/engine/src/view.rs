@@ -4382,6 +4382,10 @@ impl Embedder for View {
         matches!(self.images.borrow().known(source), Some(Status::Loaded(..)))
     }
 
+    fn picture_loading(&self, source: &PictureSource) -> bool {
+        matches!(self.images.borrow().known(source), Some(Status::Loading))
+    }
+
     fn picture_size(&self, source: &PictureSource, density: f64) -> Option<[f64; 2]> {
         let Some(Status::Loaded(image, _)) = self.images.borrow().known(source) else { return None };
         let size = Image::Dense(image.into(), density as f32).default_size();
