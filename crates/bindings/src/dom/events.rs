@@ -533,7 +533,13 @@ pub fn dispatch_marker_click(cx: &mut Cx, target: Value, object: Value) -> bool 
     dispatch_inner(cx, target, object, false, false)
 }
 
-fn dispatch_inner(cx: &mut Cx, target: Value, object: Value, target_is_document: bool, activate: bool) -> bool {
+fn dispatch_inner(
+    cx: &mut Cx,
+    target: Value,
+    object: Value,
+    target_is_document: bool,
+    activate: bool,
+) -> bool {
     let Some(event) = cx.state_of::<Event>(object) else { return true };
     cx.hold(&[target, object]);
     event.dispatching.set(true);

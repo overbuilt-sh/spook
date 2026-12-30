@@ -821,9 +821,10 @@ impl Order<'_, '_> {
         // Positive tabindex values inside a frame sort only within that frame.
         let start = self.found.len();
         self.add_scope(window.document.get(), false, depth);
-        if self.found[start..].iter().any(|n| {
-            !self.excluded.contains(n) && navigation_stop(self.cx, *n, &self.regions, &self.groups)
-        }) {
+        if self.found[start..]
+            .iter()
+            .any(|n| !self.excluded.contains(n) && navigation_stop(self.cx, *n, &self.regions, &self.groups))
+        {
             self.entered.insert(node);
         }
     }

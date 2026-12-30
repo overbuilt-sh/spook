@@ -312,7 +312,8 @@ impl Compound {
         let simple = Specificity(
             self.ids.len() as u32,
             (self.classes.len() + self.attributes.len()) as u32 + u32::from(self.current_marker),
-            u32::from(self.tag.is_some()) + u32::from(self.pseudo_element.is_some())
+            u32::from(self.tag.is_some())
+                + u32::from(self.pseudo_element.is_some())
                 + u32::from(self.pseudo_element == Some(PseudoElement::ColumnMarker)),
         );
         let (inside, state) = match self.reach.as_deref() {

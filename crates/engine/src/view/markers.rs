@@ -53,7 +53,9 @@ impl View {
                 let mut open: Vec<_> = children.iter().rev().collect();
                 while let Some(child) = open.pop() {
                     if let Some(id) = child.node {
-                        if map.get(&id).and_then(|s| s.parts.as_ref())
+                        if map
+                            .get(&id)
+                            .and_then(|s| s.parts.as_ref())
                             .and_then(|p| p.scroll_marker.as_ref())
                             .is_some_and(|m| m.generated.content.is_some() && m.display != Display::None)
                         {
@@ -91,21 +93,25 @@ impl View {
         let laid = self.laid();
         let document = self.document.borrow();
         let Some(fragment) = laid.find(&document, host) else { return Vec::new() };
-        columns(fragment).map(|(_, children)| {
-            let mut seen = super::HashSet::new();
-            let mut members = Vec::new();
-            let mut open: Vec<_> = children.iter().rev().collect();
-            while let Some(child) = open.pop() {
-                if let Some(id) = child.node
-                    && id != host && !child.style.is_part
-                    && document.element(id).is_some() && seen.insert(id)
-                {
-                    members.push(id);
+        columns(fragment)
+            .map(|(_, children)| {
+                let mut seen = super::HashSet::new();
+                let mut members = Vec::new();
+                let mut open: Vec<_> = children.iter().rev().collect();
+                while let Some(child) = open.pop() {
+                    if let Some(id) = child.node
+                        && id != host
+                        && !child.style.is_part
+                        && document.element(id).is_some()
+                        && seen.insert(id)
+                    {
+                        members.push(id);
+                    }
+                    open.extend(child.children.iter().rev());
                 }
-                open.extend(child.children.iter().rev());
-            }
-            members
-        }).collect()
+                members
+            })
+            .collect()
     }
 
     pub(super) fn scroll_to_column(&self, host: NodeId, index: usize) -> bool {
@@ -119,9 +125,13 @@ impl View {
                 &parts.current_column_marker
             } else {
                 &parts.column_marker
-            }) else { return false };
-            if fragment.style.marker_is_inert(marker) || !fragment.style.scroll.marker_group.enabled()
-                || marker.display == Display::None || marker.generated.content.is_none()
+            }) else {
+                return false;
+            };
+            if fragment.style.marker_is_inert(marker)
+                || !fragment.style.scroll.marker_group.enabled()
+                || marker.display == Display::None
+                || marker.generated.content.is_none()
             {
                 return false;
             }
@@ -137,8 +147,16 @@ impl View {
                 let padding = style.scroll.padding.get(side).as_ref().map_or(0.0, |p| p.resolve(extent));
                 to[axis] = match side {
                     0 => column.y as f32 - fragment.border.top - padding,
-                    1 => (column.x + column.width) as f32 - fragment.rect.width + fragment.border.right + padding,
-                    2 => (column.y + column.height) as f32 - fragment.rect.height + fragment.border.bottom + padding,
+                    1 => {
+                        (column.x + column.width) as f32 - fragment.rect.width
+                            + fragment.border.right
+                            + padding
+                    }
+                    2 => {
+                        (column.y + column.height) as f32 - fragment.rect.height
+                            + fragment.border.bottom
+                            + padding
+                    }
                     _ => column.x as f32 - fragment.border.left - padding,
                 };
             }
@@ -173,7 +191,10 @@ impl View {
             for host in map.marker_hosts() {
                 let target = pinned.get(&host).map(|(target, _)| *target);
                 let mut boxes = Vec::new();
-                if map.get(&host).and_then(|s| s.parts.as_ref()).and_then(|p| p.column_marker.as_ref())
+                if map
+                    .get(&host)
+                    .and_then(|s| s.parts.as_ref())
+                    .and_then(|p| p.column_marker.as_ref())
                     .is_some_and(|m| m.generated.content.is_some() && m.display != Display::None)
                     && let Some(fragment) = laid.find(&document, host)
                 {

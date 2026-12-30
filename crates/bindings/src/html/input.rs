@@ -1113,9 +1113,12 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         // A listener can move focus. Do not arm a different button or
         // transfer a key to or from the wrong select or slider.
         let after = cx.world.document.borrow().interaction().focused;
-        if marker.is_some() && marker != cx.world.input.marker.get()
-            && matches!(key.key.as_str(), "Tab" | "Enter" | " " | "Home" | "End"
-                | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight")
+        if marker.is_some()
+            && marker != cx.world.input.marker.get()
+            && matches!(
+                key.key.as_str(),
+                "Tab" | "Enter" | " " | "Home" | "End" | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight"
+            )
         {
             // A listener moved focus or detached the scroller. This marker's
             // key must not activate the control that now has focus.

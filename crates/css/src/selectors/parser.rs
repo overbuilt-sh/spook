@@ -220,8 +220,10 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
             }
             Some(Token::Colon) => {
                 cursor.next();
-                if matches!(compound.pseudo_element, Some(PseudoElement::ScrollMarker | PseudoElement::ColumnMarker))
-                    && matches!(cursor.peek(), Some(Token::Ident(name)) if name.eq_ignore_ascii_case("target-current"))
+                if matches!(
+                    compound.pseudo_element,
+                    Some(PseudoElement::ScrollMarker | PseudoElement::ColumnMarker)
+                ) && matches!(cursor.peek(), Some(Token::Ident(name)) if name.eq_ignore_ascii_case("target-current"))
                 {
                     cursor.next();
                     compound.current_marker = true;
@@ -390,7 +392,8 @@ fn parse_pseudo_element(
             "first-line" => PseudoElement::Other,
             "marker" if double => PseudoElement::Marker,
             "column" if double => {
-                if !ahead.eat(&Token::Colon) || !ahead.eat(&Token::Colon)
+                if !ahead.eat(&Token::Colon)
+                    || !ahead.eat(&Token::Colon)
                     || !matches!(ahead.next(), Some(Token::Ident(n)) if n.eq_ignore_ascii_case("scroll-marker"))
                 {
                     return None;

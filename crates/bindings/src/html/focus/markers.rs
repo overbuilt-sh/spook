@@ -54,8 +54,10 @@ impl Group {
                 let current = parts.marker_columns.1 == Some(index);
                 let marker = if current { &parts.current_column_marker } else { &parts.column_marker };
                 if let Some(marker) = marker
-                    && marker.generated.content.is_some() && marker.display != Display::None
-                    && marker.visible && !host.marker_is_inert(marker)
+                    && marker.generated.content.is_some()
+                    && marker.display != Display::None
+                    && marker.visible
+                    && !host.marker_is_inert(marker)
                 {
                     let target = Target::Column(index, first.or_else(|| members.first().copied()));
                     targets.push(target);
@@ -95,7 +97,8 @@ impl Group {
         let mut active = first;
         let mut excluded = Vec::new();
         if style.mode == MarkerMode::Tabs {
-            active = selected.or_else(|| view.current_marker(&elements).map(Target::Element)).unwrap_or(first);
+            active =
+                selected.or_else(|| view.current_marker(&elements).map(Target::Element)).unwrap_or(first);
             // An element is eligible if any of its fragments are in the
             // selected column, even if it also occurs in an inactive one.
             let document = cx.world.document.borrow();
@@ -119,8 +122,10 @@ impl Group {
     pub(super) fn inactive(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.targets.iter().copied().filter_map(|target| {
             let Target::Element(id) = target else { return None };
-            (self.style.mode == MarkerMode::Tabs && matches!(self.active, Target::Element(_))
-                && target != self.active).then_some(id)
+            (self.style.mode == MarkerMode::Tabs
+                && matches!(self.active, Target::Element(_))
+                && target != self.active)
+                .then_some(id)
         })
     }
 
@@ -149,8 +154,10 @@ pub(in crate::html) fn press(cx: &mut Cx, focused: Option<NodeId>, key: &Key) ->
         cx.world.input.marker.set(None);
         // Tab may still leave the host, but a stale activation must not
         // become a Space or arrow scroll on the host itself.
-        matches!(key.key.as_str(), "Enter" | " " | "Home" | "End"
-            | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight")
+        matches!(
+            key.key.as_str(),
+            "Enter" | " " | "Home" | "End" | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight"
+        )
     };
     if focused != Some(node) || !cx.view_of(node).is_scroll_region(node) || !super::is_focusable(cx, node) {
         return clear();
@@ -216,7 +223,9 @@ pub(in crate::html) fn click(cx: &mut Cx, node: NodeId, target: Target) {
         if cx.world.document.borrow().interaction().focused != Some(node) || !super::is_focusable(cx, node) {
             return;
         }
-        if !Group::of(cx, node).is_some_and(|g| g.style.mode == MarkerMode::Tabs && g.targets.contains(&target)) {
+        if !Group::of(cx, node)
+            .is_some_and(|g| g.style.mode == MarkerMode::Tabs && g.targets.contains(&target))
+        {
             return;
         }
     }
@@ -239,7 +248,8 @@ fn activate(cx: &mut Cx, node: NodeId, next: Target, links: bool) {
     if links {
         super::set(cx, None, false);
         if cx.world.document.borrow().interaction().focused.is_none()
-            && Group::of(cx, node).is_some_and(|g| g.style.mode != MarkerMode::Tabs && g.targets.contains(&next))
+            && Group::of(cx, node)
+                .is_some_and(|g| g.style.mode != MarkerMode::Tabs && g.targets.contains(&next))
         {
             let start = &cx.world.input.start;
             match next {

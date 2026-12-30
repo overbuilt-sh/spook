@@ -386,7 +386,11 @@ impl Styles {
 
     /// Selector matching caches the originating element's rules. Only the
     /// pseudo-element cascade needs another pass when selection changes.
-    pub fn select_markers(&mut self, selected: Vec<NodeId>, columns: Vec<(NodeId, (usize, Option<usize>))>) -> bool {
+    pub fn select_markers(
+        &mut self,
+        selected: Vec<NodeId>,
+        columns: Vec<(NodeId, (usize, Option<usize>))>,
+    ) -> bool {
         let columns: FastMap<_, _> = columns.into_iter().collect();
         let changed = columns != self.map.marker_columns;
         if changed {

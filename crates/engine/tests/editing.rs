@@ -1569,9 +1569,8 @@ fn space_press_is_canceled_even_when_focus_returns_before_keyup() {
 fn enter_does_not_activate_a_submit_button_focused_by_a_key_listener() {
     for event in ["keydown", "keypress"] {
         for change in ["send.focus()", "first.remove(); send.focus()"] {
-            let mut page = load(
-                "<button id=first>First</button><form id=f><input id=send type=submit></form>",
-            );
+            let mut page =
+                load("<button id=first>First</button><form id=f><input id=send type=submit></form>");
             let setup = format!(
                 "const log = [];
                  document.addEventListener('click', e => log.push(e.target.id));
@@ -1595,13 +1594,9 @@ fn enter_does_not_activate_a_submit_button_focused_by_a_key_listener() {
 #[test]
 fn key_listeners_can_make_a_button_inert_before_activation() {
     for button in ["<button id=q>Save</button>", "<input id=q type=button>"] {
-        for (name, event) in [
-            ("Enter", "keydown"),
-            ("Enter", "keypress"),
-            (" ", "keydown"),
-            (" ", "keypress"),
-            (" ", "keyup"),
-        ] {
+        for (name, event) in
+            [("Enter", "keydown"), ("Enter", "keypress"), (" ", "keydown"), (" ", "keypress"), (" ", "keyup")]
+        {
             let mut page = load(&format!("<div id=box>{button}</div>"));
             let setup = format!(
                 "let clicks = 0; q.onclick = () => clicks++;

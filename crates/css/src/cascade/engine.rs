@@ -1004,7 +1004,8 @@ impl StyleEngine {
                 continue;
             }
             // Cascade the selected variant with all ordinary declarations too.
-            if column && let Some(index) = PARTS.iter().position(|p| *p == PseudoElement::CurrentColumnMarker) {
+            if column && let Some(index) = PARTS.iter().position(|p| *p == PseudoElement::CurrentColumnMarker)
+            {
                 self.declarations(*rule, &mut parts[index]);
             }
             if (!column || !subject.current_marker)
@@ -1052,8 +1053,12 @@ impl StyleEngine {
                 }
                 let effects = effects.map_or(&[][..], |effects| effects.of(*part));
                 let mut marker_parent;
-                let parent = if matches!(part, PseudoElement::ScrollMarker | PseudoElement::ColumnMarker
-                    | PseudoElement::CurrentColumnMarker) {
+                let parent = if matches!(
+                    part,
+                    PseudoElement::ScrollMarker
+                        | PseudoElement::ColumnMarker
+                        | PseudoElement::CurrentColumnMarker
+                ) {
                     // The group may change independently of the originating
                     // element. Resolve inherited interactivity when collected.
                     marker_parent = style.clone();

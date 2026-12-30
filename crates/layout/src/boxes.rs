@@ -777,11 +777,8 @@ impl Builder<'_> {
         if let Some(parts) = &scroller.parts {
             let (count, current) = parts.marker_columns;
             for index in 0..count {
-                let marker = if current == Some(index) {
-                    &parts.current_column_marker
-                } else {
-                    &parts.column_marker
-                };
+                let marker =
+                    if current == Some(index) { &parts.current_column_marker } else { &parts.column_marker };
                 if let Some(marker) = marker {
                     markers.push((host, Some(index), marker.clone()));
                 }

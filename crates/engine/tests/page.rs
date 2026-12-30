@@ -3570,10 +3570,21 @@ fn mixed_column_tabs_wrap_and_only_visit_the_active_panel() {
 fn column_tab_keys_follow_inline_and_block_directions() {
     for (css, forward, back, position, offset) in [
         ("main {direction:rtl}", "ArrowLeft", "ArrowRight", "deck.scrollLeft", "-60"),
-        ("main {writing-mode:vertical-rl; width:40px; height:120px}
-          section {width:40px; height:auto}", "ArrowDown", "ArrowUp", "deck.scrollTop", "60"),
-        ("main::scroll-marker-group {writing-mode:vertical-rl}",
-            "ArrowLeft", "ArrowRight", "deck.scrollLeft", "60"),
+        (
+            "main {writing-mode:vertical-rl; width:40px; height:120px}
+          section {width:40px; height:auto}",
+            "ArrowDown",
+            "ArrowUp",
+            "deck.scrollTop",
+            "60",
+        ),
+        (
+            "main::scroll-marker-group {writing-mode:vertical-rl}",
+            "ArrowLeft",
+            "ArrowRight",
+            "deck.scrollLeft",
+            "60",
+        ),
     ] {
         let mut page = keyboard_columns("tabs", css);
         assert_eq!(carousel_key(&mut page, "Tab", false), "deck");
@@ -3591,7 +3602,8 @@ fn tab_focus_rechecks_carousel_interactivity_after_blur() {
     page.evaluate(
         "let entries = 0; deck.onfocus = () => entries++;
          start.onblur = () => deck.style.interactivity = 'inert'",
-    ).unwrap();
+    )
+    .unwrap();
     carousel_key(&mut page, "Tab", false);
     assert_eq!(page.evaluate("entries").unwrap(), "0");
     assert_eq!(page.evaluate("document.activeElement === deck").unwrap(), "false");
@@ -3605,7 +3617,8 @@ fn fragmented_panels(mode: &str) -> Page {
          wrapper.id = 'shared'; wrapper.tabIndex = 0;
          while (deck.firstChild) wrapper.appendChild(deck.firstChild);
          deck.appendChild(wrapper); start.focus()",
-    ).unwrap();
+    )
+    .unwrap();
     assert_eq!(page.evaluate("shared.getClientRects().length > 1").unwrap(), "true");
     page
 }

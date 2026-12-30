@@ -255,7 +255,8 @@ fn activate(cx: &mut Cx, node: NodeId, event: Value, is_user: bool) {
                 if let Some(field) = focus::delegate(cx, control) {
                     // Trusted non-pointer activations carry the synthetic pointer ID.
                     let keyboard = is_user
-                        && cx.state_of::<events::Event>(event)
+                        && cx
+                            .state_of::<events::Event>(event)
                             .is_some_and(|e| e.field("pointerId").as_number() == Some(-1.0));
                     focus::set(cx, Some(field), keyboard);
                     // Focus listeners may have changed `for` or replaced the
