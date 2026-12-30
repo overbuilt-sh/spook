@@ -45,7 +45,9 @@ fn layer(key: Key) -> u32 {
 
 type Conditions = Rc<[Rc<MediaQueryList>]>;
 pub(super) type Rule = (Key, Option<CueSelector>, Longhand, CueStyle, Option<Conditions>);
-pub(super) const PROPERTIES: [Longhand; 5] = [
+pub(super) const PROPERTIES: [Longhand; 7] = [
+    Longhand::WhiteSpaceCollapse,
+    Longhand::TextWrapMode,
     Longhand::Color,
     Longhand::BackgroundColor,
     Longhand::FontWeight,
@@ -63,6 +65,9 @@ fn declarations(mut body: Cursor) -> Vec<(bool, Longhand, CueStyle)> {
         if !matches!(
             name.to_ascii_lowercase().as_str(),
             "color"
+                | "white-space"
+                | "white-space-collapse"
+                | "text-wrap-mode"
                 | "background"
                 | "background-color"
                 | "font-weight"
@@ -81,6 +86,8 @@ fn declarations(mut body: Cursor) -> Vec<(bool, Longhand, CueStyle)> {
         for Declaration { property, value, important, .. } in parsed {
             let mut style = CueStyle::default();
             match (property, value) {
+                (Longhand::WhiteSpaceCollapse, Value::WhiteSpace(space)) => style.spaces = Some(space.spaces),
+                (Longhand::TextWrapMode, Value::Flag(wraps)) => style.wraps = Some(wraps),
                 (Longhand::Color, Value::Color(c)) => style.color = Some(c),
                 (Longhand::BackgroundColor, Value::Color(c)) => style.background = Some(c),
                 (Longhand::FontWeight, Value::FontWeight(w)) => style.weight = Some(w),
@@ -210,6 +217,11 @@ impl CueClasses {
                     // Retain only the winning declaration per property here,
                     // bounding the stored rules even for long selector lists.
                     for property in PROPERTIES {
+                        if subject.cue_selector.is_some()
+                            && matches!(property, Longhand::WhiteSpaceCollapse | Longhand::TextWrapMode)
+                        {
+                            continue;
+                        }
                         let winner = values.iter().filter(|v| v.1 == property).max_by_key(|v| v.0);
                         let Some(&(important, _, value)) = winner else { continue };
                         let key = track_key(important, selector.specificity, current);
@@ -312,6 +324,8 @@ impl CueClasses {
                     continue;
                 }
                 match property {
+                    Longhand::WhiteSpaceCollapse => root.spaces = value.spaces,
+                    Longhand::TextWrapMode => root.wraps = value.wraps,
                     Longhand::Color => root.color = value.color,
                     Longhand::BackgroundColor => root.background = value.background,
                     Longhand::FontWeight => root.weight = value.weight,

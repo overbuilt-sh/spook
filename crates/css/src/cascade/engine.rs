@@ -1036,6 +1036,8 @@ impl StyleEngine {
                         matches!(
                             d.property,
                             Longhand::FontSize
+                                | Longhand::WhiteSpaceCollapse
+                                | Longhand::TextWrapMode
                                 | Longhand::FontFamily
                                 | Longhand::LineHeight
                                 | Longhand::FontWeight
@@ -1095,6 +1097,17 @@ impl StyleEngine {
                 let (mut computed, mut own) =
                     compute(matched, Some(&style), parent, root, effects, Some(*part));
                 std::iter::once(&mut computed).chain(&mut own).for_each(|style| settle(style, Some(*part)));
+                if *part == PseudoElement::Cue {
+                    // Layout reads these from the merged rule set so that
+                    // whitespace changes also invalidate the shaped rows.
+                    for (_, _, property, value, _) in &mut rules {
+                        match property {
+                            Longhand::WhiteSpaceCollapse => value.spaces = Some(computed.white_space.spaces),
+                            Longhand::TextWrapMode => value.wraps = Some(computed.white_space.wraps),
+                            _ => {}
+                        }
+                    }
+                }
                 let computed = Rc::new(computed);
                 *base = Some(own.map_or_else(|| computed.clone(), Rc::new));
                 Some(computed)
@@ -1312,7 +1325,22 @@ pub const PARTS: [PseudoElement; 11] = [
     PseudoElement::Cue,
 ];
 
-const CUE_DEFAULTS: [Declaration; 4] = [
+const CUE_DEFAULTS: [Declaration; 6] = [
+    Declaration {
+        property: Longhand::WhiteSpaceCollapse,
+        value: Value::WhiteSpace(crate::WhiteSpace {
+            spaces: crate::text::Spaces::PreserveBreaks,
+            wraps: true,
+        }),
+        important: false,
+        logical: false,
+    },
+    Declaration {
+        property: Longhand::TextWrapMode,
+        value: Value::Flag(true),
+        important: false,
+        logical: false,
+    },
     Declaration {
         property: Longhand::FontWeight,
         value: Value::FontWeight(400),

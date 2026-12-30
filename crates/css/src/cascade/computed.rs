@@ -298,6 +298,8 @@ pub struct TableStyle {
 /// surrounding cue's style, including emphasis from the cue text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CueStyle {
+    pub spaces: Option<crate::text::Spaces>,
+    pub wraps: Option<bool>,
     pub color: Option<Color>,
     pub background: Option<Color>,
     pub weight: Option<u16>,

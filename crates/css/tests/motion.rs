@@ -415,6 +415,28 @@ fn unsupported_cue_tags_and_excess_compounds_cannot_become_root_rules() {
 }
 
 #[test]
+fn cue_white_space_defaults_and_cascades_separately_from_the_video() {
+    use spook_css::text::Spaces;
+    let page = Page::new(
+        "video { white-space: pre } ::cue { color: red }
+         video.live::cue { white-space: nowrap }",
+        "<video></video>",
+    );
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let space = video.parts.as_ref().unwrap().cue.as_ref().unwrap().white_space;
+    assert_eq!((space.spaces, space.wraps), (Spaces::PreserveBreaks, true));
+    let page = Page::new("video::cue { white-space: nowrap }", "<video></video>");
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let document = &video.parts.as_ref().unwrap().cue_classes;
+    let track = spook_css::CueClasses::from_webvtt(&[
+        "::cue { white-space: pre-wrap; text-wrap-mode: wrap !important }".into(),
+    ]);
+    let merged = document.with_track(&track).root_style();
+    assert_eq!((merged.spaces, merged.wraps), (Some(Spaces::Collapse), Some(true)));
+    assert_eq!(document.root_style().wraps, Some(false));
+}
+
+#[test]
 fn embedded_cue_rules_follow_document_rules_at_equal_priority_only() {
     let page = Page::new(
         "::cue { color: red; background-color: blue !important }

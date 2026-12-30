@@ -936,6 +936,45 @@ fn embedded_style_multiple_tracks_matches_document_voice_reference() {
 }
 
 #[test]
+fn live_cue_white_space_changes_restore_original_spaces_without_resampling() {
+    const PAGE: &str = "<style>
+        body { margin: 0 } video { display:block; width:320px; height:240px }
+        ::cue { color:transparent; background:red; font-family:monospace;
+                font-size:16px; line-height:24px }
+        video.join::cue { white-space:normal }
+        video.keep::cue { white-space:pre }
+        </style><video src=vp9.webm></video>";
+    let mut page = load(serve(PAGE), None);
+    page.resize(400.0, 300.0);
+    let setup = "window.v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        window.t = v.addTextTrack('captions');
+        window.c = new VTTCue(0, 5, 'A    B\\nC');
+        t.addCue(c); t.mode = 'showing';
+        await new Promise(done => setTimeout(done, 0)); return t.activeCues.length";
+    assert_eq!(run(&mut page, setup), "1");
+    let mut bounds = |class: &str| {
+        let edit = format!("v.className = '{class}'; return t.activeCues[0] === c");
+        assert_eq!(run(&mut page, &edit), "true");
+        let mut pixels = vec![0; 400 * 300 * 4];
+        page.render(&mut pixels, 400, 300, 1.0);
+        let widths = pixels
+            .chunks_exact(400 * 4)
+            .take(240)
+            .map(|row| row.as_chunks::<4>().0.iter().filter(|p| p[0] > 200 && p[1] < 32).count());
+        let widest = widths.clone().max().unwrap();
+        (widest, widths.filter(|&w| w > 0).count())
+    };
+    let initial = bounds("");
+    assert_eq!(initial.1, 48);
+    assert_eq!(bounds("join").1, 24);
+    let kept = bounds("keep");
+    assert_eq!(kept.1, 48);
+    assert!(kept.0 > initial.0);
+    assert_eq!(bounds(""), initial);
+}
+
+#[test]
 fn horizontal_ruby_paints_above_the_base_without_intercepting_hits() {
     const PAGE: &str = "<style>
         body { margin: 0 } video { display:block; width:320px; height:240px }
