@@ -4,7 +4,6 @@
 use super::{Explicit, Grid, Item, Lanes};
 use crate::block::{Layout, Space, inset};
 use crate::boxes::{BoxContent, BoxNode};
-use spook_css::container::ContainerType;
 use spook_css::grid::{Breadth, Track};
 use spook_css::{ComputedStyle, LengthPercentage};
 use std::ops::Range;
@@ -12,7 +11,7 @@ use std::rc::Rc;
 
 fn independent(style: &ComputedStyle) -> bool {
     let contain = style.containment(false);
-    contain.layout || contain.paint || style.container_type != ContainerType::Normal
+    contain.layout || contain.paint || style.container_type.has_size()
 }
 
 pub(super) struct Contribution<'a> {

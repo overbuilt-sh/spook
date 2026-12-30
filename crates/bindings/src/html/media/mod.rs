@@ -15,6 +15,7 @@ use crate::webidl::{Cx, Interface, State, interface};
 use playing::Media;
 pub use playing::{
     Players, attribute_changed, children_changed, connected, disconnected, find_new, frame, look, removing,
+    run_video_frames,
 };
 use spook_js::{JsResult, Value};
 use spook_media::Answer;
@@ -205,6 +206,8 @@ pub const VIDEO: Interface = interface("HTMLVideoElement")
     .members(&[
         Reflect("width", "width", ULong(0)),
         Reflect("height", "height", ULong(0)),
+        Method("requestVideoFrameCallback", 1, playing::request_video_frame),
+        Method("cancelVideoFrameCallback", 1, playing::cancel_video_frame),
         Get("videoWidth", |cx| number(cx, 0.0, |media| media.shown_size()[0])),
         Get("videoHeight", |cx| number(cx, 0.0, |media| media.shown_size()[1])),
         Reflect("poster", "poster", Url),

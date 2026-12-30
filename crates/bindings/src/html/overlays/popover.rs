@@ -285,14 +285,23 @@ pub fn hide_around(cx: &mut Cx, dialog: NodeId) {
     hide_until(cx, owner(cx, dialog), end);
 }
 
-/// The open popovers that something else opened, each after that.
+/// Popovers whose trigger owns their place in sequential focus navigation.
+/// <https://html.spec.whatwg.org/multipage/interaction.html#associated-focus-navigation-owner>
 pub fn invoked(cx: &Cx) -> Vec<(NodeId, NodeId)> {
     let elements = cx.world.overlays.elements.borrow();
     let mut all: Vec<_> =
         elements.iter().filter_map(|(node, overlay)| Some((overlay.source?, *node))).collect();
     let document = cx.world.document.borrow();
     all.retain(|(source, popover)| {
-        document.is_connected(*source) && !document.is_shadow_including_ancestor(*popover, *source)
+        // The slot, shadow host or document takes precedence over the trigger.
+        // Leave these popovers in the flat-tree walk, including unassigned ones
+        // which have no place in that walk.
+        let Some(parent) = document.parent(*popover) else { return false };
+        document.shadow_root(parent).is_none()
+            && document.host(parent).is_none()
+            && crate::dom::document::root_element(&document, document.owner(*popover)) != Some(parent)
+            && document.is_connected(*source)
+            && !document.is_shadow_including_ancestor(*popover, *source)
     });
     let place = |node: NodeId| document.top_layer().iter().position(|n| *n == node);
     all.sort_by_key(|(_, popover)| place(*popover));
