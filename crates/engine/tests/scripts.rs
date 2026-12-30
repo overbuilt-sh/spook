@@ -673,6 +673,49 @@ fn event_sources_are_in_the_encoding_of_the_document() {
     assert_eq!(page.evaluate(script).as_deref(), Ok("?%FF"));
 }
 
+#[test]
+fn servers_hear_of_followed_links() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        const PAGE: &str = "<body><a href='#to' ping='/a?&#xFF; mailto:b\n/c'>link</a>";
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let lines: Vec<String> =
+                reader.by_ref().lines().map_while(Result::ok).take_while(|line| !line.is_empty()).collect();
+            let header = |name: &str| {
+                let found = lines
+                    .iter()
+                    .find_map(|line| line.split_once(": ").filter(|(own, _)| own.eq_ignore_ascii_case(name)));
+                found.map_or("none", |(_, value)| value).to_owned()
+            };
+            let mut sent = String::new();
+            let length = header("content-length").parse().unwrap_or(0);
+            let _ = reader.by_ref().take(length).read_to_string(&mut sent);
+            if lines.first().is_some_and(|line| line.starts_with("POST ")) {
+                let [kind, to, from, referrer] =
+                    ["content-type", "ping-to", "ping-from", "referer"].map(header);
+                let _ = tell.send(format!("{} {kind} {to} {from} {referrer} {sent}", lines[0]));
+            }
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=windows-1252\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{PAGE}",
+                PAGE.len()
+            );
+        }
+    });
+    let mut page = load(url.clone());
+    page.evaluate("document.querySelector('a').click()").unwrap();
+    page.wait();
+    let mut heard = [(); 2].map(|()| told.recv_timeout(Duration::from_secs(10)).unwrap());
+    heard.sort();
+    let expected = |path: &str| format!("POST {path} HTTP/1.1 text/ping {url}#to {url} none PING");
+    assert_eq!(heard, ["/a?%FF", "/c"].map(expected));
+    assert_eq!(page.evaluate("location.hash").as_deref(), Ok("#to"));
+}
+
 /// Many pages have most of their style from scripts, and change their address
 /// without loading anything.
 #[test]
