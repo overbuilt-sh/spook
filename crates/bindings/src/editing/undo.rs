@@ -94,18 +94,9 @@ impl History {
             for change in &step.changes {
                 let node = match change {
                     Change::Inserted { node, parent, .. } | Change::Removed { node, parent, .. } => {
-                        // A trailing caret break can be locked independently
-                        // of its parent and the text it accompanies.
-                        if step.kind == "insertFromPaste"
-                            && tree.is_connected(*node)
-                            && tree.element(*node).is_some_and(|e| e.is_html("br"))
-                            && protected(*node)
-                        {
-                            return false;
-                        }
-                        // Block joins and list conversions move entire subtrees.
+                        // Block joins, paste and list conversions move entire subtrees.
                         // A nested inline can become locked after the edit.
-                        if (list || step.kind.starts_with("delete"))
+                        if (list || step.kind == "insertFromPaste" || step.kind.starts_with("delete"))
                             && tree.is_connected(*node)
                             && (protected(*node)
                                 || tree.descendants(*node).any(|n| tree.element(n).is_some() && protected(n)))

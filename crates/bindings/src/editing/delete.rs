@@ -243,7 +243,7 @@ impl Editor<'_, '_> {
     }
 
     /// The block that a place is in, if lines can be merged into it.
-    fn merging_block(&self, node: NodeId) -> Option<NodeId> {
+    pub(super) fn merging_block(&self, node: NodeId) -> Option<NodeId> {
         let mut block = node;
         while let Some(parent) =
             self.parent(block).filter(|p| self.is_inline(block) && self.in_same_host(block, *p))
@@ -733,7 +733,7 @@ impl Editor<'_, '_> {
 
     // Joining blocks also moves unselected content from the final block.
     // Check it before trimming either endpoint or removing selected nodes.
-    fn can_delete_across_blocks(&self, start: Point, end: Point) -> bool {
+    pub(super) fn can_delete_across_blocks(&self, start: Point, end: Point) -> bool {
         let tree = self.tree();
         let Some(host) = super::nodes::outer_host(&tree, start.0) else { return false };
         if tree.is_inert(start.0)

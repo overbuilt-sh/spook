@@ -409,7 +409,13 @@ impl Editor<'_, '_> {
     pub fn paste_html(&mut self, markup: &str) {
         let fragment = self.parse(markup);
         clipboard::clean(&mut self.cx.world.document.borrow_mut(), fragment);
-        self.insert_fragment(fragment);
+        let (start, end) = self.ends();
+        if start != end && !self.can_delete_across_blocks(start, end) {
+            return;
+        }
+        if !self.paste_list_items(fragment) {
+            self.insert_fragment(fragment);
+        }
     }
 
     fn parse(&mut self, markup: &str) -> NodeId {
