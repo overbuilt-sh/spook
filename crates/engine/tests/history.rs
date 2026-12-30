@@ -130,6 +130,65 @@ fn intercepted_back_restores_only_when_requested_and_before_success() {
 }
 
 #[test]
+fn intercepted_reload_reports_the_same_entry_without_popstate() {
+    for (options, expected) in [("", "old"), ("{state:{value:'new'}}", "new")] {
+        let mut page = load("/reload");
+        page.evaluate(
+            "history.replaceState({value:'classic'},'');
+             navigation.updateCurrentEntry({state:{value:'old'}}); 0",
+        )
+        .unwrap();
+        page.wait();
+        page.evaluate(&format!(
+            "const entry = navigation.currentEntry, classic = history.state;
+             entry.ondispose = () => log.push('dispose');
+             onpopstate = () => log.push('popstate');
+             navigation.oncurrententrychange = e => log.push(e.navigationType,
+                 e.from === entry, navigation.currentEntry === entry, e.from.getState().value);
+             navigation.onnavigate = e => {{
+                 log.push(entry.getState().value,e.destination.getState().value);
+                 e.intercept({{handler:() => log.push('handler',entry.getState().value)}});
+             }};
+             const result = navigation.reload({options});
+             result.committed.then(e => log.push('committed',e === entry));
+             result.finished.then(e => log.push('finished',e === entry,history.state === classic,
+                 history.state.value)); 0"
+        ))
+        .unwrap();
+        page.wait();
+        let events = format!(
+            "old,{expected},reload,true,true,{expected},handler,{expected},\
+             committed,true,finished,true,true,classic"
+        );
+        assert_eq!(page.evaluate("log.join()").unwrap(), events, "{options}");
+    }
+}
+
+#[test]
+fn reload_change_listener_can_supersede_the_committed_reload() {
+    let mut page = load("/reload");
+    page.evaluate(
+        "const original = navigation.currentEntry;
+         navigation.onnavigate = e => {
+             if (e.navigationType === 'reload') e.intercept({handler:()=>log.push('stale')});
+         };
+         navigation.oncurrententrychange = e => {
+             if (e.navigationType === 'reload') {
+                 log.push(e.from.getState());
+                 navigation.navigate('#next');
+             }
+         };
+         const result = navigation.reload({state:42});
+         result.committed.then(e=>log.push(e===original));
+         result.finished.catch(e=>log.push(e.name)); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("location.hash").unwrap(), "#next");
+    assert_eq!(page.evaluate("log.join()").unwrap(), "42,true,AbortError");
+}
+
+#[test]
 fn intercepted_reload_scrolls_before_success_unless_manually_handled() {
     let url = serve(|path| {
         html(

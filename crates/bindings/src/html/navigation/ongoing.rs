@@ -243,14 +243,23 @@ fn commit(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
     ongoing.stage.set(Stage::Committed);
     let kind = ongoing.kind.borrow().clone();
     if kind == Kind::Reload {
-        let tracker = window.navigation.tracker.borrow().clone();
-        if let (Some(tracker), Some(entry)) = (tracker, current(cx, window)) {
-            tracker.committed(cx, entry);
-        }
-        if let Some(own) = ongoing.own.borrow().clone()
-            && let Some(entry) = current(cx, window)
+        // Reload updates the existing entry in place. There is no classic
+        // history traversal, even when the Navigation API state changes.
+        if super::is_enabled(window)
+            && let Some(entry) = window.navigable.entries.current().filter(|e| e.origin == window.origin)
         {
-            super::keep(cx, window, entry, own);
+            let from = wrap(cx, window, &entry);
+            cx.hold(&[from]);
+            let tracker = window.navigation.tracker.borrow().clone();
+            if let Some(tracker) = tracker {
+                if let Some(own) = ongoing.own.borrow().clone() {
+                    super::keep(cx, window, from, own);
+                }
+                tracker.committed(cx, from);
+            }
+            // Listeners can supersede this navigation before its handlers run.
+            let reload = cx.vm.new_string(name_of(&kind));
+            super::fire_change(cx, window, reload, from);
         }
     } else {
         let (url, own) = (ongoing.url.borrow().clone(), ongoing.own.borrow().clone());
