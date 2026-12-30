@@ -472,6 +472,7 @@ fn films_come_in_parts_of_one_file() {
 fn wav_pcm_plays_from_a_typed_audio_source() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html("<audio></audio>", Some(Url::parse("https://wav.test/").unwrap()));
+    page.wait();
     // One second of 16-bit stereo PCM, entirely in memory.
     let script = r#"const audio = document.querySelector('audio'), source = document.createElement('source');
         const short = n => new Uint8Array([n, n >> 8]);
