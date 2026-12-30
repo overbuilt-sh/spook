@@ -489,7 +489,7 @@ impl DeclarationText {
                 self.undivided()
             });
         }
-        if matches!(self.name.as_str(), "animation" | "transition") && name.starts_with(&self.name) {
+        if motion::part_names(&self.name).is_some_and(|names| names.contains(&name)) {
             if !self.is_plain() {
                 return Some(self.undivided());
             }
@@ -621,7 +621,7 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
             }
             values[0].clone()
         }
-        "animation" | "transition" => match motion::join(name, &values.collect::<Vec<_>>()) {
+        _ if motion::part_names(name).is_some() => match motion::join(name, &values.collect::<Vec<_>>()) {
             Some(value) => value,
             None => return nothing,
         },

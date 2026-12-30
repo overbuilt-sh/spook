@@ -31,6 +31,7 @@ use crate::values::scroll::{ScrollPart, ScrollStyle, ScrollValue};
 use crate::values::shape::{ClipPath, FlowShape};
 use crate::values::svg::{SvgColor, SvgStyle};
 use crate::values::text::TabSize;
+use crate::values::timeline;
 use crate::values::transform::{OffsetPosition, Origins, Transform, TransformStyle};
 use crate::values::writing::Orientation;
 use crate::values::{
@@ -2053,7 +2054,14 @@ impl ComputedStyle {
                 self.mask_mut().set(part, values, color, &|l| context.length(l, font_size));
             }
             (Longhand::Motion(part), Value::Motion(values)) => {
-                Rc::make_mut(self.motion.get_or_insert_default()).set(part, values);
+                let motion = Rc::make_mut(self.motion.get_or_insert_default());
+                if values.has_lengths() {
+                    let mut values = (**values).clone();
+                    timeline::compute(&mut values, &|l| context.length(l, font_size));
+                    motion.set(part, &values);
+                } else {
+                    motion.set(part, values);
+                }
             }
             (Longhand::BoxShadow | Longhand::TextShadow, Value::Shadows(list)) => {
                 let shadow = |shadow: &ShadowValue| {

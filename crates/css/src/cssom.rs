@@ -345,11 +345,20 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
     }
     // Names that authors make up keep their capitals.
-    let has_names =
-        ["font", "content", "counter", "grid", "list-style", "animation", "transition", "container"]
-            .iter()
-            .any(|part| name.contains(part))
-            || name == "page";
+    let has_names = [
+        "font",
+        "content",
+        "counter",
+        "grid",
+        "list-style",
+        "animation",
+        "transition",
+        "container",
+        "timeline",
+    ]
+    .iter()
+    .any(|part| name.contains(part))
+        || name == "page";
     let lower = |token: &Token| match token {
         Token::Ident(word) if !has_names && !word.starts_with("--") => {
             Token::Ident(word.to_ascii_lowercase())
@@ -436,7 +445,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
         _ => {}
     }
-    if own.starts_with("animation") || own.starts_with("transition") {
+    if motion::has(own) {
         return Some(motion::specified(own, text, &declarations));
     }
     let text = layers::longhand(name, &text).unwrap_or(text);
@@ -678,6 +687,16 @@ fn function_name(name: &str) -> &str {
 /// A length in a computed value.
 pub(crate) fn length_text(value: &LengthPercentage) -> String {
     length(value)
+}
+
+/// The same for one that can have more in it than a sum.
+pub(crate) fn length_percentage_text(value: &LengthPercentage) -> String {
+    sums::coordinates([[value]]).unwrap_or_else(|| length(value))
+}
+
+/// A length as it was written, with math in as few terms as possible.
+pub(crate) fn write_calculated(tokens: &[Token]) -> String {
+    write_tokens(&sums::simplify(tokens))
 }
 
 fn length(length: &LengthPercentage) -> String {
@@ -1113,7 +1132,7 @@ impl ComputedStyle {
                 };
             }
             _ if let own = name.trim_start_matches("-webkit-")
-                && (own.starts_with("animation") || own.starts_with("transition")) =>
+                && motion::has(own) =>
             {
                 return motion::computed(&self.motion.as_deref().cloned().unwrap_or_default(), own);
             }

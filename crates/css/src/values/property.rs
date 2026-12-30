@@ -707,6 +707,9 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "mask" => background::mask(cursor),
         "animation" => motion::animation(cursor),
         "transition" => motion::transition(cursor),
+        "animation-range" => motion::animation_range(cursor),
+        "scroll-timeline" => motion::scroll_timeline(cursor),
+        "view-timeline" => motion::view_timeline(cursor),
         "outline" => border(cursor, &targets),
         "rule-break" | "rule-visibility-items" => {
             single(cursor, targets[0]).map(|v| targets.iter().map(|&t| (t, v.clone())).collect())
@@ -1195,6 +1198,9 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "will-change" => vec![Longhand::WillChange],
         "animation" => MotionPart::ANIMATION.map(Longhand::Motion).to_vec(),
         "transition" => MotionPart::TRANSITION.map(Longhand::Motion).to_vec(),
+        "animation-range" => MotionPart::RANGE.map(Longhand::Motion).to_vec(),
+        "scroll-timeline" => MotionPart::SCROLL_TIMELINE.map(Longhand::Motion).to_vec(),
+        "view-timeline" => MotionPart::VIEW_TIMELINE.map(Longhand::Motion).to_vec(),
         _ if let Some(part) = MotionPart::from_name(name) => vec![Longhand::Motion(part)],
         "pointer-events" => vec![Longhand::PointerEvents],
         "interactivity" => vec![Longhand::Interactivity],

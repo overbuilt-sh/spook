@@ -5,11 +5,12 @@
 use super::calc::{self, Calc};
 use super::easing::Easing;
 use super::property::{Longhand, Value, keyword, number, wide_keyword};
+use super::timeline::{self, Axis, Declared, Inset, RangeEdge, Scope, Timeline};
 use super::{Length, longhands};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
 
-/// The properties that describe motion.
+/// The properties that describe motion, and what it can follow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MotionPart {
     Name,
@@ -22,6 +23,14 @@ pub enum MotionPart {
     Delay,
     Composition,
     Timeline,
+    RangeStart,
+    RangeEnd,
+    ScrollTimelineName,
+    ScrollTimelineAxis,
+    ViewTimelineName,
+    ViewTimelineAxis,
+    ViewTimelineInset,
+    TimelineScope,
     TransitionProperty,
     TransitionDuration,
     TransitionEasing,
@@ -32,8 +41,21 @@ pub enum MotionPart {
 use MotionPart as P;
 
 impl MotionPart {
+    /// Whether this makes timelines, rather than using them.
+    fn is_declared(self) -> bool {
+        matches!(
+            self,
+            P::ScrollTimelineName
+                | P::ScrollTimelineAxis
+                | P::ViewTimelineName
+                | P::ViewTimelineAxis
+                | P::ViewTimelineInset
+                | P::TimelineScope
+        )
+    }
+
     /// Those that the shorthand `animation` sets.
-    pub const ANIMATION: [Self; 10] = [
+    pub const ANIMATION: [Self; 12] = [
         P::Duration,
         P::Easing,
         P::Delay,
@@ -44,7 +66,12 @@ impl MotionPart {
         P::Name,
         P::Composition,
         P::Timeline,
+        P::RangeStart,
+        P::RangeEnd,
     ];
+    pub const RANGE: [Self; 2] = [P::RangeStart, P::RangeEnd];
+    pub const SCROLL_TIMELINE: [Self; 2] = [P::ScrollTimelineName, P::ScrollTimelineAxis];
+    pub const VIEW_TIMELINE: [Self; 3] = [P::ViewTimelineName, P::ViewTimelineAxis, P::ViewTimelineInset];
     pub const TRANSITION: [Self; 5] = [
         P::TransitionProperty,
         P::TransitionDuration,
@@ -65,6 +92,14 @@ impl MotionPart {
             "animation-delay" => P::Delay,
             "animation-composition" => P::Composition,
             "animation-timeline" => P::Timeline,
+            "animation-range-start" => P::RangeStart,
+            "animation-range-end" => P::RangeEnd,
+            "scroll-timeline-name" => P::ScrollTimelineName,
+            "scroll-timeline-axis" => P::ScrollTimelineAxis,
+            "view-timeline-name" => P::ViewTimelineName,
+            "view-timeline-axis" => P::ViewTimelineAxis,
+            "view-timeline-inset" => P::ViewTimelineInset,
+            "timeline-scope" => P::TimelineScope,
             "transition-property" => P::TransitionProperty,
             "transition-duration" => P::TransitionDuration,
             "transition-timing-function" => P::TransitionEasing,
@@ -127,8 +162,6 @@ pub const COMPOSITES: [(&str, Composite); 3] =
     [("replace", Composite::Replace), ("add", Composite::Add), ("accumulate", Composite::Accumulate)];
 /// Whether an animation is paused.
 pub const STATES: [(&str, bool); 2] = [("running", false), ("paused", true)];
-/// Whether an animation goes with the time of the document.
-pub const TIMELINES: [(&str, bool); 2] = [("auto", true), ("none", false)];
 /// Whether values that cannot be mixed have transitions too.
 pub const BEHAVIORS: [(&str, bool); 2] = [("normal", false), ("allow-discrete", true)];
 
@@ -145,6 +178,11 @@ pub enum MotionValues {
     Flags(Vec<bool>),
     Composites(Vec<Composite>),
     Targets(Vec<Target>),
+    Timelines(Vec<Timeline>),
+    Ranges(Vec<RangeEdge>),
+    Axes(Vec<Axis>),
+    Insets(Vec<Inset>),
+    Scope(Scope),
 }
 
 /// Lists other than those of names repeat until they are long enough.
@@ -159,7 +197,12 @@ pub struct MotionStyle {
     pub paused: Vec<bool>,
     pub delays: Vec<Option<f64>>,
     pub composites: Vec<Composite>,
-    pub timelines: Vec<bool>,
+    pub timelines: Vec<Timeline>,
+    /// Where animations start and end in their timelines.
+    pub range_starts: Vec<RangeEdge>,
+    pub range_ends: Vec<RangeEdge>,
+    /// The timelines that this makes, if it says anything about them.
+    pub declared: Option<Rc<Declared>>,
     /// Empty for `none`.
     pub targets: Vec<Target>,
     pub target_durations: Vec<Option<f64>>,
@@ -180,7 +223,10 @@ impl Default for MotionStyle {
             paused: vec![false],
             delays: vec![Some(0.0)],
             composites: vec![Composite::Replace],
-            timelines: vec![true],
+            timelines: vec![Timeline::Auto],
+            range_starts: vec![None],
+            range_ends: vec![None],
+            declared: None,
             targets: vec![Target::All],
             target_durations: vec![Some(0.0)],
             target_easings: vec![Easing::EASE],
@@ -196,6 +242,11 @@ pub fn cycled<T: Clone>(list: &[T], index: usize) -> Option<T> {
 }
 
 impl MotionValues {
+    /// Whether there may be lengths in here, which mean nothing without an element.
+    pub(crate) fn has_lengths(&self) -> bool {
+        matches!(self, Self::Timelines(_) | Self::Ranges(_) | Self::Insets(_))
+    }
+
     /// Each item by itself.
     pub fn split(&self) -> Vec<Self> {
         fn all<T: Clone>(list: &[T], wrap: fn(Vec<T>) -> MotionValues) -> Vec<MotionValues> {
@@ -211,12 +262,20 @@ impl MotionValues {
             Self::Flags(list) => all(list, Self::Flags),
             Self::Composites(list) => all(list, Self::Composites),
             Self::Targets(list) => all(list, Self::Targets),
+            Self::Timelines(list) => all(list, Self::Timelines),
+            Self::Ranges(list) => all(list, Self::Ranges),
+            Self::Axes(list) => all(list, Self::Axes),
+            Self::Insets(list) => all(list, Self::Insets),
+            Self::Scope(_) => vec![self.clone()],
         }
     }
 }
 
 impl MotionStyle {
     pub fn set(&mut self, part: MotionPart, values: &MotionValues) {
+        if part.is_declared() {
+            return self.declare(part, values);
+        }
         match (part, values) {
             (_, MotionValues::Names(names)) => self.names.clone_from(names),
             (P::Duration, MotionValues::Times(times)) => self.durations.clone_from(times),
@@ -230,9 +289,27 @@ impl MotionStyle {
             (_, MotionValues::Fills(fills)) => self.fills.clone_from(fills),
             (_, MotionValues::Composites(composites)) => self.composites.clone_from(composites),
             (P::State, MotionValues::Flags(flags)) => self.paused.clone_from(flags),
-            (P::Timeline, MotionValues::Flags(flags)) => self.timelines.clone_from(flags),
+            (P::RangeStart, MotionValues::Ranges(edges)) => self.range_starts.clone_from(edges),
+            (_, MotionValues::Ranges(edges)) => self.range_ends.clone_from(edges),
+            (_, MotionValues::Timelines(timelines)) => self.timelines.clone_from(timelines),
             (_, MotionValues::Flags(flags)) => self.discrete.clone_from(flags),
             (_, MotionValues::Targets(targets)) => self.targets.clone_from(targets),
+            (_, MotionValues::Axes(_) | MotionValues::Insets(_) | MotionValues::Scope(_)) => {
+                debug_assert!(false, "{part:?} cannot be {values:?}");
+            }
+        }
+    }
+
+    fn declare(&mut self, part: MotionPart, values: &MotionValues) {
+        let own = Rc::make_mut(self.declared.get_or_insert_default());
+        match (part, values) {
+            (P::ScrollTimelineName, MotionValues::Names(names)) => own.scroll_names.clone_from(names),
+            (P::ViewTimelineName, MotionValues::Names(names)) => own.view_names.clone_from(names),
+            (P::ScrollTimelineAxis, MotionValues::Axes(axes)) => own.scroll_axes.clone_from(axes),
+            (P::ViewTimelineAxis, MotionValues::Axes(axes)) => own.view_axes.clone_from(axes),
+            (P::ViewTimelineInset, MotionValues::Insets(insets)) => own.view_insets.clone_from(insets),
+            (P::TimelineScope, MotionValues::Scope(scope)) => own.scope.clone_from(scope),
+            _ => debug_assert!(false, "{part:?} cannot be {values:?}"),
         }
     }
 
@@ -247,12 +324,47 @@ impl MotionStyle {
             P::State => MotionValues::Flags(self.paused.clone()),
             P::Delay => MotionValues::Times(self.delays.clone()),
             P::Composition => MotionValues::Composites(self.composites.clone()),
-            P::Timeline => MotionValues::Flags(self.timelines.clone()),
+            P::Timeline => MotionValues::Timelines(self.timelines.clone()),
+            P::RangeStart => MotionValues::Ranges(self.range_starts.clone()),
+            P::RangeEnd => MotionValues::Ranges(self.range_ends.clone()),
+            P::ScrollTimelineName => MotionValues::Names(self.declared().scroll_names.clone()),
+            P::ScrollTimelineAxis => MotionValues::Axes(self.declared().scroll_axes.clone()),
+            P::ViewTimelineName => MotionValues::Names(self.declared().view_names.clone()),
+            P::ViewTimelineAxis => MotionValues::Axes(self.declared().view_axes.clone()),
+            P::ViewTimelineInset => MotionValues::Insets(self.declared().view_insets.clone()),
+            P::TimelineScope => MotionValues::Scope(self.declared().scope.clone()),
             P::TransitionProperty => MotionValues::Targets(self.targets.clone()),
             P::TransitionDuration => MotionValues::Times(self.target_durations.clone()),
             P::TransitionEasing => MotionValues::Easings(self.target_easings.clone()),
             P::TransitionDelay => MotionValues::Times(self.target_delays.clone()),
             P::TransitionBehavior => MotionValues::Flags(self.discrete.clone()),
+        }
+    }
+
+    fn declared(&self) -> Rc<Declared> {
+        self.declared.clone().unwrap_or_default()
+    }
+
+    /// Makes the lengths in here this many times as long.
+    pub(crate) fn zoom(motion: &mut Rc<Self>, by: f32) {
+        let has_inset = |inset: &Inset| *inset != [None, None];
+        let in_timeline = |timeline: &Timeline| matches!(timeline, Timeline::View(_, i) if has_inset(i));
+        let is_declared = motion.declared.as_ref().is_some_and(|own| own.view_insets.iter().any(has_inset));
+        let has_range = motion.range_starts.iter().chain(&motion.range_ends).any(Option::is_some);
+        if !is_declared && !has_range && !motion.timelines.iter().any(in_timeline) {
+            return;
+        }
+        let own = Rc::make_mut(motion);
+        let zoom = |inset: &mut Inset| inset.iter_mut().flatten().for_each(|side| side.zoom(by));
+        for timeline in &mut own.timelines {
+            if let Timeline::View(_, inset) = timeline {
+                zoom(inset);
+            }
+        }
+        let points = own.range_starts.iter_mut().chain(&mut own.range_ends).flatten();
+        points.for_each(|point| point.offset.zoom(by));
+        if let Some(declared) = own.declared.as_mut().filter(|_| is_declared) {
+            Rc::make_mut(declared).view_insets.iter_mut().for_each(zoom);
         }
     }
 
@@ -372,7 +484,15 @@ pub fn longhand(cursor: Cursor, part: MotionPart) -> Option<Value> {
         P::Fill => MotionValues::Fills(all(cursor, |cursor| keyword(cursor, &FILLS))?),
         P::Composition => MotionValues::Composites(all(cursor, |cursor| keyword(cursor, &COMPOSITES))?),
         P::State => MotionValues::Flags(all(cursor, |cursor| keyword(cursor, &STATES))?),
-        P::Timeline => MotionValues::Flags(all(cursor, |cursor| keyword(cursor, &TIMELINES))?),
+        P::Timeline => MotionValues::Timelines(all(cursor, timeline::timeline)?),
+        P::RangeStart => MotionValues::Ranges(all(cursor, |cursor| timeline::range_edge(cursor, 0.0))?),
+        P::RangeEnd => MotionValues::Ranges(all(cursor, |cursor| timeline::range_edge(cursor, 100.0))?),
+        P::ScrollTimelineName | P::ViewTimelineName => MotionValues::Names(all(cursor, timeline::name)?),
+        P::ScrollTimelineAxis | P::ViewTimelineAxis => {
+            MotionValues::Axes(all(cursor, |cursor| keyword(cursor, &timeline::AXES))?)
+        }
+        P::ViewTimelineInset => MotionValues::Insets(all(cursor, timeline::inset)?),
+        P::TimelineScope => MotionValues::Scope(timeline::scope(cursor)?),
         P::TransitionBehavior => MotionValues::Flags(all(cursor, |cursor| keyword(cursor, &BEHAVIORS))?),
         P::TransitionProperty if is_none(cursor) => MotionValues::Targets(Vec::new()),
         P::TransitionProperty => MotionValues::Targets(all(cursor, target)?),
@@ -443,6 +563,45 @@ pub fn animation(cursor: Cursor) -> Parsed {
         own.paused.push(state.unwrap_or_default());
     }
     parsed(&style, &P::ANIMATION)
+}
+
+/// Reads items that must each use up all between two commas.
+fn items<T>(cursor: Cursor, read: fn(&mut Cursor) -> Option<T>) -> Option<Vec<T>> {
+    let one = |mut item: Cursor| {
+        item.trim();
+        read(&mut item).filter(|_| item.is_empty())
+    };
+    cursor.split_commas().into_iter().map(one).collect()
+}
+
+pub fn animation_range(cursor: Cursor) -> Parsed {
+    let (range_starts, range_ends) =
+        items(cursor, timeline::range)?.into_iter().map(|[start, end]| (start, end)).unzip();
+    parsed(&MotionStyle { range_starts, range_ends, ..MotionStyle::default() }, &P::RANGE)
+}
+
+pub fn scroll_timeline(cursor: Cursor) -> Parsed {
+    let one = |cursor: &mut Cursor| {
+        let name = timeline::name(cursor)?;
+        cursor.skip_whitespace();
+        let axis = if cursor.is_empty() { Axis::default() } else { keyword(cursor, &timeline::AXES)? };
+        Some((name, axis))
+    };
+    let (scroll_names, scroll_axes) = items(cursor, one)?.into_iter().unzip();
+    let declared = Declared { scroll_names, scroll_axes, ..Declared::default() };
+    parsed(&MotionStyle { declared: Some(declared.into()), ..MotionStyle::default() }, &P::SCROLL_TIMELINE)
+}
+
+pub fn view_timeline(cursor: Cursor) -> Parsed {
+    let one = |cursor: &mut Cursor| Some((timeline::name(cursor)?, timeline::axis_and_inset(cursor)?));
+    let mut own =
+        Declared { view_names: vec![], view_axes: vec![], view_insets: vec![], ..Declared::default() };
+    for (name, (axis, inset)) in items(cursor, one)? {
+        own.view_names.push(name);
+        own.view_axes.push(axis);
+        own.view_insets.push(inset);
+    }
+    parsed(&MotionStyle { declared: Some(own.into()), ..MotionStyle::default() }, &P::VIEW_TIMELINE)
 }
 
 pub fn transition(cursor: Cursor) -> Parsed {
