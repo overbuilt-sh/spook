@@ -4,7 +4,8 @@ use super::event::Controller;
 use super::{Going, current, is_active, name_of, object, wrap};
 use crate::dom::abort as signals;
 use crate::dom::events::{self, Event};
-use crate::embedder::{Entry, Kind, Navigation, State as Stored};
+use crate::dom::exception::DomException;
+use crate::embedder::{Entry, Kind, State as Stored};
 use crate::html::{focus, history, session};
 use crate::streams::{new_promise, promise_of, react, reject, resolve, set_handled};
 use crate::webidl::Member::Get;
@@ -35,17 +36,29 @@ pub struct Ongoing {
     classic: Option<Stored>,
     pub own: RefCell<Option<Stored>>,
     entry: Option<Entry>,
+    /// Whether the document stays even if nobody intercepts this.
+    stays: bool,
     pub stage: Cell<Stage>,
+    /// Whether the handlers had their turn, which they get once.
+    is_entered: Cell<bool>,
     pub handlers: RefCell<Vec<Value>>,
     pub precommit: RefCell<Vec<Value>>,
     /// What a handler said about the focus and scrolling at the end.
     pub resets_focus: Cell<Option<bool>>,
     pub scrolls: Cell<Option<bool>>,
+    scroll_generation: u64,
 }
 
 impl Ongoing {
-    pub fn new(event: Value, signal: Value, destination: Value, going: &Going) -> Self {
+    pub fn new(
+        event: Value,
+        signal: Value,
+        destination: Value,
+        going: &Going,
+        scroll_generation: u64,
+    ) -> Self {
         Self {
+            scroll_generation,
             event,
             signal,
             destination,
@@ -54,7 +67,9 @@ impl Ongoing {
             classic: going.classic.clone(),
             own: going.own.clone().into(),
             entry: going.entry.clone(),
+            stays: going.stays,
             stage: Cell::new(Stage::Untouched),
+            is_entered: Cell::new(false),
             handlers: RefCell::default(),
             precommit: RefCell::default(),
             resets_focus: Cell::new(None),
@@ -70,10 +85,19 @@ impl Ongoing {
     /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#process-scroll-behavior>
     pub fn scroll(&self, cx: &Cx, window: &Window) {
         self.stage.set(Stage::Scrolled);
-        if matches!(*self.kind.borrow(), Kind::New | Kind::Replace) {
-            window.view.scroll_to_fragment(self.url.borrow().fragment().unwrap_or(""));
-        } else if Rc::ptr_eq(&window.navigable, &cx.world.main()) {
-            window.view.navigate(Navigation::RestoreScroll);
+        // An intercepted reload targets the current fragment in the updated
+        // document. Only traversal restores a saved scroll position.
+        if !matches!(*self.kind.borrow(), Kind::Traverse(_)) {
+            // Resolve against the DOM at scroll time: the handler may have
+            // created or removed the destination since commit.
+            let url = self.url.borrow();
+            let found = crate::html::location::set_target(cx, window.document.get(), &url);
+            window.view.scroll_to_fragment(url.fragment().filter(|_| found).unwrap_or(""));
+        } else if Rc::ptr_eq(&window.navigable, &cx.world.main())
+            && window.view.viewport_scroll_generation() == self.scroll_generation
+            && let Some(entry) = &self.entry
+        {
+            window.view.restore_traversal_scroll(&entry.id);
         }
     }
 }
@@ -87,17 +111,33 @@ pub struct Tracker {
     entry: Cell<Option<Value>>,
 }
 
+fn promises(cx: &mut Cx) -> [Value; 2] {
+    let committed = new_promise(cx);
+    cx.hold(&[committed]);
+    let finished = new_promise(cx);
+    cx.hold(&[finished]);
+    // A caller awaiting only committed need not handle a second rejection.
+    set_handled(cx, finished);
+    [committed, finished]
+}
+
 impl Tracker {
     pub fn new(cx: &mut Cx, window: &Window, info: Value) -> Rc<Self> {
-        let [committed, finished] = cx.in_realm(window.realm, |cx| [new_promise(cx), new_promise(cx)]);
-        // Who only looks at one of them does not have to handle the other.
-        set_handled(cx, finished);
+        let [committed, finished] = cx.in_realm(window.realm, promises);
         Rc::new(Self { info, committed, finished, entry: Cell::new(None) })
     }
 
     pub fn trace(&self, tracer: &mut Tracer) {
         [self.info, self.committed, self.finished].into_iter().for_each(|value| tracer.value(value));
         self.entry.get().iter().for_each(|entry| tracer.value(*entry));
+    }
+
+    /// A Rust reference alone does not root JS values during listener dispatch.
+    pub(super) fn hold(&self, cx: &mut Cx) {
+        cx.hold(&[self.info, self.committed, self.finished]);
+        if let Some(entry) = self.entry.get() {
+            cx.hold(&[entry]);
+        }
     }
 
     pub fn result(&self, cx: &mut Cx) -> JsResult {
@@ -118,7 +158,7 @@ impl Tracker {
         resolve(cx, self.finished, self.entry.get().unwrap_or_default());
     }
 
-    fn failed(&self, cx: &mut Cx, error: Value) {
+    pub(super) fn failed(&self, cx: &mut Cx, error: Value) {
         if self.entry.get().is_none() {
             reject(cx, self.committed, error);
         }
@@ -161,9 +201,8 @@ fn transition(cx: &Cx, window: &Window) -> Option<Rc<Transition>> {
 pub fn intercepted(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) -> bool {
     let from = current(cx, window).unwrap_or(Value::Null);
     let made = cx.in_realm(window.realm, |cx| {
-        let [committed, finished] = [new_promise(cx), new_promise(cx)];
+        let [committed, finished] = promises(cx);
         set_handled(cx, committed);
-        set_handled(cx, finished);
         let kind = name_of(&ongoing.kind.borrow());
         let to = ongoing.destination;
         cx.create("NavigationTransition", Transition { kind, from, to, committed, finished })
@@ -177,15 +216,16 @@ pub fn intercepted(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) -> b
         return is_traversal;
     }
     let held = ongoing.precommit.take();
+    cx.hold(&held);
+    let stream = window.scripts.rewrites.get();
     let promises = cx.in_realm(window.realm, |cx| {
         let controller =
             cx.create("NavigationPrecommitController", Controller(ongoing.clone(), window.clone()));
         let controller = controller.unwrap_or_default();
+        cx.hold(&[controller]);
         held.iter()
-            .map(|handler| {
-                let result = cx.vm.call(*handler, Value::Undefined, &[controller]);
-                promise_of(cx, result)
-            })
+            .take_while(|_| window.scripts.rewrites.get() == stream)
+            .map(|handler| invoke_handler(cx, *handler, &[controller]))
             .collect()
     });
     let (own, now) = (window.clone(), ongoing.clone());
@@ -197,65 +237,150 @@ pub fn intercepted(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) -> b
             (Err(error), _) => abort(cx, &own, Some(error)),
             (Ok(()), None) => commit(cx, &own, &now),
             (Ok(()), Some(entry)) => {
+                // A key can survive replacement. Resume only the original,
+                // still-visible destination after running arbitrary script.
+                if !super::known(&own).0.iter().any(|candidate| {
+                    candidate.id == entry.id && candidate.key == entry.key && candidate.origin == own.origin
+                }) {
+                    abort(cx, &own, None);
+                    return;
+                }
                 *own.navigation.agreed.borrow_mut() = Some(entry.id.clone());
-                session::traverse_to(cx, &own.navigable, &entry.key);
+                if !session::traverse_to(cx, &own.navigable, &entry.key) && is_ongoing(&own, &now) {
+                    abort(cx, &own, None);
+                }
             }
         }
     });
     false
 }
 
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#commit-a-navigate-event>
 fn commit(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
-    ongoing.stage.set(Stage::Committed);
-    let kind = ongoing.kind.borrow().clone();
-    if kind == Kind::Reload {
-        let tracker = window.navigation.tracker.borrow().clone();
-        if let (Some(tracker), Some(entry)) = (tracker, current(cx, window)) {
-            tracker.committed(cx, entry);
+    cx.as_script(|cx| {
+        change_entry(cx, window, ongoing);
+        // Does nothing if the change of the entry led to that already.
+        entered(cx, window, ongoing);
+        // Listeners and handlers could have started another one.
+        if is_ongoing(window, ongoing) {
+            resolve_committed(cx, window);
         }
-        if let Some(own) = ongoing.own.borrow().clone() {
-            history::keep(cx, window, own);
-        }
-    } else {
-        let (url, own) = (ongoing.url.borrow().clone(), ongoing.own.borrow().clone());
-        // What `history` stores stays, unless it is what asked.
-        let classic = ongoing.classic.clone().or_else(|| window.navigable.entries.current()?.state);
-        cx.in_realm(window.realm, |cx| history::update(cx, url, &kind, classic, own, false));
-    }
-    committed(cx, window, ongoing);
+    });
 }
 
-/// The entry is the current one now, so handlers can start.
-fn committed(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
-    // Listeners could have started another one.
-    if !is_ongoing(window, ongoing) {
-        return;
-    }
+fn resolve_committed(cx: &mut Cx, window: &Window) {
     if let Some(transition) = transition(cx, window) {
         resolve(cx, transition.committed, Value::Undefined);
     }
-    run_handlers(cx, window, ongoing);
 }
 
-/// A window went back or forward, as its listeners were asked before.
-pub fn arrived(cx: &mut Cx, window: &Rc<Window>) {
-    let ongoing = window.navigation.ongoing.borrow().clone();
-    if let Some(ongoing) = ongoing.filter(|ongoing| ongoing.entry.is_some()) {
-        if ongoing.stage.get() == Stage::Intercepted {
-            ongoing.stage.set(Stage::Committed);
+fn change_entry(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
+    ongoing.stage.set(Stage::Committed);
+    let kind = ongoing.kind.borrow().clone();
+    if kind == Kind::Reload {
+        // Reload updates the existing entry in place. There is no classic
+        // history traversal, even when the Navigation API state changes.
+        if super::is_enabled(window)
+            && let Some(entry) = window.navigable.entries.current().filter(|e| e.origin == window.origin)
+        {
+            let from = wrap(cx, window, &entry);
+            cx.hold(&[from]);
+            let tracker = window.navigation.tracker.borrow().clone();
+            if let Some(tracker) = tracker {
+                if let Some(own) = ongoing.own.borrow().clone() {
+                    super::keep(cx, window, from, own);
+                }
+                tracker.committed(cx, from);
+            }
+            // Listeners can supersede this navigation before its handlers run.
+            let reload = cx.vm.new_string(name_of(&kind));
+            super::fire_change(cx, window, reload, from);
         }
-        committed(cx, window, &ongoing);
+    } else {
+        let url = ongoing.url.borrow().clone();
+        // Only an API method tracker transfers Navigation API state to the
+        // new entry. A fragment or redirect can still expose destination
+        // state without a tracker.
+        let own = window.navigation.tracker.borrow().as_ref().and_then(|_| ongoing.own.borrow().clone());
+        let classic = ongoing.classic.clone();
+        cx.in_realm(window.realm, |cx| history::update(cx, url, &kind, classic, own, false));
     }
 }
 
-pub fn run_handlers(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
-    let handlers = ongoing.handlers.borrow().clone();
+/// Whether a window is at the entry that a traversal goes to.
+fn is_there(window: &Window, to: &Entry) -> bool {
+    window.navigable.entries.current().is_some_and(|at| at.id == to.id)
+}
+
+/// Lets the handlers of a navigation start if its entry is the current one now:
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#navigate-event-intercept-commit-handler-steps>
+pub(super) fn entered(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
+    // `document.open()` changes the entry too, whatever else goes on.
+    let is_due = match (&ongoing.entry, ongoing.stage.get()) {
+        (_, Stage::Intercepted) => false,
+        (Some(to), _) => is_there(window, to),
+        (None, Stage::Untouched) => ongoing.stays,
+        (None, _) => true,
+    };
+    if is_due && is_ongoing(window, ongoing) && !ongoing.is_entered.replace(true) {
+        run_handlers(cx, window, ongoing);
+    }
+}
+
+/// A window went back or forward, as its listeners were asked before. Whoever
+/// intercepted that decides about scrolling, also in listeners that come next.
+pub(super) fn commit_traversal(cx: &mut Cx, window: &Rc<Window>) {
+    let ongoing = window.navigation.ongoing.borrow().clone();
+    if let Some(ongoing) = ongoing.filter(|ongoing| {
+        ongoing.stage.get() == Stage::Intercepted
+            && ongoing.entry.as_ref().is_some_and(|to| is_there(window, to))
+    }) {
+        window.view.defer_traversal_scroll();
+        ongoing.stage.set(Stage::Committed);
+        resolve_committed(cx, window);
+    }
+}
+
+/// The same for a document that is shown again, whose entries are restored
+/// without telling listeners of a change.
+pub fn arrived(cx: &mut Cx, window: &Rc<Window>) {
+    commit_traversal(cx, window);
+    let ongoing = window.navigation.ongoing.borrow().clone();
+    if let Some(ongoing) = ongoing.filter(|ongoing| ongoing.entry.is_some()) {
+        cx.as_script(|cx| entered(cx, window, &ongoing));
+    }
+}
+
+fn invoke_handler(cx: &mut Cx, handler: Value, arguments: &[Value]) -> Value {
+    // An earlier handler can detach the next callback's document. Reject in
+    // the navigation's realm so the error survives removal of the frame.
+    let result = if cx
+        .vm
+        .realm_of(handler)
+        .is_some_and(|realm| cx.world.window_in(realm).is_none_or(|window| !is_active(&window)))
+    {
+        cx.type_error("The navigation handler's document is no longer active")
+    } else {
+        cx.vm.call(handler, Value::Undefined, arguments)
+    };
+    let promise = promise_of(cx, result);
+    cx.hold(&[promise]);
+    promise
+}
+
+fn run_handlers(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
+    let handlers = ongoing.handlers.take();
+    cx.hold(&handlers);
+    // document.open() can replace the stream synchronously in a handler.
+    // Removing a frame is different: a handler from its still-active parent
+    // can run. invoke_handler checks each callback's own realm.
+    let stream = window.scripts.rewrites.get();
     let promises: Vec<Value> = cx.in_realm(window.realm, |cx| {
-        let call = |handler: &Value| {
-            let result = cx.vm.call(*handler, Value::Undefined, &[]);
-            promise_of(cx, result)
-        };
-        handlers.iter().map(call).collect()
+        handlers
+            .iter()
+            .take_while(|_| window.scripts.rewrites.get() == stream)
+            .map(|handler| invoke_handler(cx, *handler, &[]))
+            .collect()
     });
     let (own, now) = (window.clone(), ongoing.clone());
     wait_for_all(cx, promises, move |cx, result| {
@@ -265,35 +390,53 @@ pub fn run_handlers(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
         match result {
             Ok(()) => succeed(cx, &own, &now),
             Err(error) => {
+                cx.hold(&[error]);
                 finish(cx, &own, &now, false);
-                abort(cx, &own, Some(error));
+                if is_ongoing(&own, &now) {
+                    abort(cx, &own, Some(error));
+                }
             }
         }
     });
 }
 
-fn is_ongoing(window: &Window, ongoing: &Rc<Ongoing>) -> bool {
+pub(super) fn is_ongoing(window: &Window, ongoing: &Rc<Ongoing>) -> bool {
     window.navigation.ongoing.borrow().as_ref().is_some_and(|now| Rc::ptr_eq(now, ongoing))
+}
+
+/// Capture both promise owners before focus, abort or completion listeners
+/// can start another navigation. Keep the transition observable during dispatch.
+fn take_completion(cx: &mut Cx, window: &Window) -> (Option<Rc<Tracker>>, Option<Value>) {
+    let tracker = window.navigation.tracker.take();
+    if let Some(tracker) = &tracker {
+        tracker.hold(cx);
+    }
+    let transition = window.navigation.transition.get();
+    if let Some(object) = transition {
+        cx.hold(&[object]);
+    }
+    (tracker, transition)
 }
 
 fn succeed(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
     let api = &window.navigation;
     api.ongoing.take();
+    let (tracker, completed) = take_completion(cx, window);
     finish(cx, window, ongoing, true);
-    let (tracker, transition) = (api.tracker.take(), transition(cx, window));
-    let object = object(cx, window);
     cx.in_realm(window.realm, |cx| {
-        if let Ok(target) = object {
-            events::fire(cx, target, "navigatesuccess", false, false);
-        }
         if let Some(tracker) = tracker {
             tracker.finished(cx);
         }
-        if let Some(transition) = &transition {
+        if is_active(window)
+            && let Ok(target) = object(cx, window)
+        {
+            events::fire(cx, target, "navigatesuccess", false, false);
+        }
+        if let Some(transition) = completed.and_then(|value| cx.state_of::<Transition>(value)) {
             resolve(cx, transition.finished, Value::Undefined);
         }
     });
-    if api.ongoing.borrow().is_none() {
+    if api.transition.get() == completed {
         api.transition.set(None);
     }
 }
@@ -304,32 +447,79 @@ fn finish(cx: &mut Cx, window: &Rc<Window>, ongoing: &Ongoing, went_well: bool) 
     if !matches!(stage, Stage::Committed | Stage::Scrolled) {
         return;
     }
-    if ongoing.resets_focus.get() != Some(false) && !window.navigation.focus_moved.get() {
-        cx.in_realm(window.realm, |cx| {
-            let document = window.document.get();
-            let start = focus::autofocus_delegate(cx, document)
-                .or_else(|| crate::dom::document::body(&cx.world.document.borrow(), document));
-            match start.and_then(|node| focus::delegate(cx, node)) {
-                Some(node) => focus::run(cx, node),
-                None if focus::is_inside(cx, document) => focus::set(cx, window.navigable.container, false),
-                None => {}
-            }
-        });
+    // Successful completion has already unlinked the event. Blur listeners
+    // can collect it or start a new transition before focus is installed.
+    cx.hold(&[ongoing.signal]);
+    let transition = window.navigation.transition.get();
+    let superseded = |cx: &Cx| {
+        !is_active(window)
+            || window.navigation.transition.get() != transition
+            || signals::is_aborted(cx, ongoing.signal)
+    };
+    let moved = window.navigation.focus_moved.replace(false);
+    if !moved && ongoing.resets_focus.get() != Some(false) && !superseded(cx) {
+        cx.in_realm(window.realm, |cx| focus::reset_after_navigation(cx, &superseded));
     }
-    if went_well && stage == Stage::Committed && ongoing.scrolls.get() != Some(false) {
+    if went_well
+        && stage == Stage::Committed
+        && ongoing.scrolls.get() != Some(false)
+        && is_active(window)
+        && window.navigation.ongoing.borrow().is_none()
+    {
         ongoing.scroll(cx, window);
     }
     ongoing.stage.set(Stage::Finished);
 }
 
+/// Window.stop() requires a navigation ID. A top-level back() fires navigate
+/// during the cancellation check, before setting "traversal". Interception
+/// returns false there; commit resumes history application after precommit.
+/// The wait itself assigns no ID, unlike an intercepted fragment navigation.
+/// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#nav-stop>
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#checking-if-unloading-is-canceled>
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#inner-navigate-event-firing-algorithm>
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#commit-a-navigate-event>
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#apply-the-history-step>
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate-fragid>
+pub fn can_stop(window: &Window) -> bool {
+    !window.is_leaving.get() && window.navigation.ongoing.borrow().as_ref().is_none_or(|n| n.entry.is_none())
+}
+
+/// Supersession includes navigations started synchronously by abort and
+/// navigateerror listeners. Canceling a single dispatched event does not.
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#inform-the-navigation-api-about-aborting-navigation>
+pub fn abort_all(cx: &mut Cx, window: &Rc<Window>) {
+    abort_while(cx, window, || true);
+}
+
+/// A nested document.open() stops the old stream itself. Its replacement
+/// can already have a pending navigation when the outer listener returns.
+pub fn abort_while(cx: &mut Cx, window: &Rc<Window>, current: impl Fn() -> bool) {
+    while current() && window.navigation.ongoing.borrow().is_some() {
+        abort(cx, window, None);
+    }
+}
+
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#abort-the-ongoing-navigation>
-pub fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
+pub(super) fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
     let api = &window.navigation;
     let Some(ongoing) = api.ongoing.take() else { return };
-    let (tracker, transition) = (api.tracker.take(), transition(cx, window));
+    // A retained precommit controller traces the event even after abort.
+    // Release callbacks that can no longer run; active batches have their
+    // own roots for the duration of invocation.
+    ongoing.precommit.take();
+    ongoing.handlers.take();
+    api.agreed.take();
+    let (tracker, completed) = take_completion(cx, window);
     api.focus_moved.set(false);
     cx.hold(&[ongoing.event, ongoing.signal]);
-    let object = object(cx, window);
+    // Capture the initiating script before abort listeners can reenter.
+    // Rejected handlers instead report the original exception's location.
+    let caller = if error.is_none() && cx.vm.caller_realm() == window.realm {
+        cx.vm.reportable_position()
+    } else {
+        None
+    };
     cx.in_realm(window.realm, |cx| {
         let error = error.unwrap_or_else(|| cx.new_exception("AbortError", "The navigation was aborted"));
         cx.hold(&[error]);
@@ -337,33 +527,54 @@ pub fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
             event.canceled.set(true);
         }
         signals::abort(cx, ongoing.signal, error);
-        if let Ok(target) = object {
-            let message = cx.text(error).unwrap_or_default();
+        if let Some(tracker) = tracker {
+            tracker.failed(cx, error);
+        }
+        if is_active(window)
+            && let Ok(target) = object(cx, window)
+        {
+            // Reporting the reason must not run a user-defined conversion
+            // that can start another navigation or detach the frame.
+            let message = match cx.state_of::<DomException>(error) {
+                Some(exception) => format!("{}: {}", exception.name, exception.message),
+                None => cx.vm.describe_exception(error).lines().next().unwrap_or_default().to_owned(),
+            };
+            // Rejection can arrive long after the throw. The current script
+            // and the VM's last exception can both belong to other work.
+            let trace = cx.vm.error_trace(error);
+            let (file, line, column) = trace
+                .map(crate::html::error::place)
+                .or_else(|| caller.map(|(file, line, column)| (file, line.into(), column.into())))
+                .unwrap_or_default();
+            let message = cx.vm.new_string(&message);
+            cx.hold(&[message]);
             let fields = [
                 ("error", error),
-                ("message", cx.vm.new_string(&message)),
-                ("filename", cx.vm.new_string("")),
+                ("message", message),
+                ("filename", cx.vm.new_string(&file)),
+                ("lineno", line.into()),
+                ("colno", column.into()),
             ];
             let event = events::create(cx, "ErrorEvent", "navigateerror", [false; 3], &fields);
             events::dispatch(cx, target, event);
         }
-        if let Some(tracker) = tracker {
-            tracker.failed(cx, error);
-        }
-        if let Some(transition) = &transition {
+        if let Some(transition) = completed.and_then(|value| cx.state_of::<Transition>(value)) {
             reject(cx, transition.committed, error);
             reject(cx, transition.finished, error);
         }
     });
-    if api.ongoing.borrow().is_none() {
+    if api.transition.get() == completed {
         api.transition.set(None);
     }
 }
 
 /// A window goes away for good: nothing that it began goes on.
 pub fn gone(cx: &mut Cx, window: &Rc<Window>) {
-    abort(cx, window, None);
+    abort_all(cx, window);
     let waiting = window.navigation.traversing.take();
+    for (_, tracker) in &waiting {
+        tracker.hold(cx);
+    }
     for (_, tracker) in waiting {
         cx.in_realm(window.realm, |cx| {
             let error = cx.new_exception("AbortError", "The document is gone");
@@ -373,15 +584,18 @@ pub fn gone(cx: &mut Cx, window: &Rc<Window>) {
 }
 
 /// A method wanted to go to an entry, which did not work.
-pub fn not_there(cx: &mut Cx, window: &Rc<Window>, key: &str, name: &str) {
+pub fn not_there(cx: &mut Cx, window: &Rc<Window>, queued: &Rc<Tracker>) {
     let tracker = {
         let mut waiting = window.navigation.traversing.borrow_mut();
-        let place = waiting.iter().position(|(of, _)| of == key);
+        let place = waiting.iter().position(|(_, tracker)| Rc::ptr_eq(tracker, queued));
         place.map(|place| waiting.remove(place).1)
     };
     if let Some(tracker) = tracker {
+        // Removing the tracker above also removed its JS roots.
+        tracker.hold(cx);
         cx.in_realm(window.realm, |cx| {
-            let error = cx.new_exception(name, "The window cannot go to this entry");
+            let error = cx.new_exception("InvalidStateError", "The window cannot go to this entry");
+            cx.hold(&[error]);
             tracker.failed(cx, error);
         });
     }
@@ -418,30 +632,68 @@ fn wait_for_all(cx: &mut Cx, mut promises: Vec<Value>, done: impl Fn(&mut Cx, Re
 /// How a document came here:
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#navigationactivation>
 struct Activation {
-    from: Value,
-    entry: Value,
-    kind: &'static str,
+    from: Cell<Value>,
+    entry: Cell<Value>,
+    kind: Cell<&'static str>,
 }
 
 impl State for Activation {
     fn trace(&self, tracer: &mut Tracer) {
-        tracer.value(self.from);
-        tracer.value(self.entry);
+        tracer.value(self.from.get());
+        tracer.value(self.entry.get());
     }
 }
 
 pub const ACTIVATION: Interface = interface("NavigationActivation").members(&[
-    Get("from", |cx| Ok(cx.state::<Activation>()?.from)),
-    Get("entry", |cx| Ok(cx.state::<Activation>()?.entry)),
+    Get("from", |cx| Ok(cx.state::<Activation>()?.from.get())),
+    Get("entry", |cx| Ok(cx.state::<Activation>()?.entry.get())),
     Get("navigationType", |cx| {
-        let kind = cx.state::<Activation>()?.kind;
+        let kind = cx.state::<Activation>()?.kind.get();
         cx.new_string(kind)
     }),
 ]);
 
 pub fn activation(cx: &mut Cx, window: &Rc<Window>) -> JsResult {
     let known = window.navigation.activation.borrow().clone();
-    let (Some((kind, from)), Some(entry)) = (known, current(cx, window)) else { return Ok(Value::Null) };
-    let from = from.map_or(Value::Null, |from| wrap(cx, window, &from));
-    cx.cached("activation", |cx| cx.create("NavigationActivation", Activation { from, entry, kind }))
+    let Some((kind, from, entry)) = known else { return Ok(Value::Null) };
+    if !super::is_enabled(window) || entry.origin != window.origin {
+        return Ok(Value::Null);
+    }
+    // History may have changed before the first read of window.navigation.
+    // A discarded entry belongs only to the activation, never the live list.
+    let (visible, _) = super::known(window);
+    let snapshot = |cx: &mut Cx, entry: Entry| {
+        if let Some(live) = visible.iter().find(|live| live.id == entry.id && live.origin == window.origin) {
+            Ok(wrap(cx, window, live))
+        } else {
+            cx.create("NavigationHistoryEntry", super::entry::HistoryEntry::new(window, entry))
+        }
+    };
+    // Reload selects the same history entry for both properties. If script
+    // replaced it before first access, the live wrapper cache can no longer
+    // unify them. Use the post-reload snapshot, including its updated state.
+    // HTML: update document for history step application (previousEntryIndex).
+    let same = from.as_ref().is_some_and(|old| old.id == entry.id && old.origin == entry.origin);
+    let entry = snapshot(cx, entry)?;
+    cx.hold(&[entry]);
+    let from = match from {
+        Some(_) if same => entry,
+        Some(old) => snapshot(cx, old)?,
+        None => Value::Null,
+    };
+    cx.hold(&[from]);
+    let activation = Activation { from: from.into(), entry: entry.into(), kind: kind.into() };
+    cx.create("NavigationActivation", activation)
+}
+
+/// A cached document retains its NavigationActivation object across pageshow.
+pub(super) fn refresh_activation(cx: &mut Cx, window: &Rc<Window>, object: Value) {
+    let Some(activation) = cx.state_of::<Activation>(object) else { return };
+    let Some((kind, from, entry)) = window.navigation.activation.borrow().clone() else { return };
+    let entry = wrap(cx, window, &entry);
+    cx.hold(&[entry]);
+    let from = from.map_or(Value::Null, |old| wrap(cx, window, &old));
+    activation.from.set(from);
+    activation.entry.set(entry);
+    activation.kind.set(kind);
 }

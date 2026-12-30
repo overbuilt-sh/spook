@@ -509,6 +509,10 @@ impl Response {
         MimeType::of(&self.headers).map(|kind| kind.essence).unwrap_or_default()
     }
 
+    pub fn nosniff(&self) -> bool {
+        crate::types::is_certain(self)
+    }
+
     pub fn charset(&self) -> Option<String> {
         MimeType::of(&self.headers)?.parameter("charset").map(str::to_ascii_lowercase)
     }

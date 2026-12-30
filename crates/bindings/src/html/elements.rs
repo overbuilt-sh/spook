@@ -650,11 +650,20 @@ fn image_size(cx: &mut Cx, axis: usize) -> JsResult {
 
 fn natural_size(cx: &mut Cx, axis: usize) -> JsResult {
     let node = cx.this_node()?;
-    let is_there = matches!(picture(cx)?, Some(crate::embedder::Picture::Loaded(..)));
-    let source = super::loads::image_source(cx, node).filter(|_| is_there);
-    let size = source.and_then(|source| {
-        let view = cx.view_of(node);
-        view.picture_size(&source, super::loads::density(cx, node))
+    let state = picture(cx)?;
+    let size = cx.world.window_for(node).and_then(|window| {
+        if window.loads.is_planned(node) {
+            return None;
+        }
+        let source = super::loads::image_source(cx, node)?;
+        let density = super::loads::density(cx, node);
+        match state {
+            Some(crate::embedder::Picture::Loaded(..)) => window.view.picture_size(&source, density),
+            Some(crate::embedder::Picture::Loading) => {
+                window.view.partial_picture_size(node, &source, density)
+            }
+            _ => None,
+        }
     });
     Ok(size.map_or(0.0, |size| size[axis]).into())
 }
@@ -915,8 +924,8 @@ pub const BASE: Interface = html(
             |cx| {
                 let node = cx.this_node()?;
                 let href = mutation::attr(cx, node, "href").unwrap_or_default();
-                let document = cx.world.info(node).url.borrow().clone();
-                let url = document.join(&href);
+                let fallback = cx.world.info(node).fallback_base();
+                let url = cx.world.resolve_against(node, &fallback, &href);
                 cx.new_string(url.as_ref().map_or(&href, |url| url.as_str()))
             },
             |cx| super::reflect::set(cx, "href", Url),
@@ -1498,11 +1507,7 @@ pub const FORM: Interface = html(
             Ok(Value::Undefined)
         }),
         Method("requestSubmit", 0, forms::request_submit),
-        Method("reset", 0, |cx| {
-            let node = cx.this_node()?;
-            forms::reset(cx, node, forms::Reset::Method);
-            Ok(Value::Undefined)
-        }),
+        Method("reset", 0, forms::reset_method),
         Method("checkValidity", 0, |cx| {
             let node = cx.this_node()?;
             Ok(forms::check_form(cx, node, false).into())

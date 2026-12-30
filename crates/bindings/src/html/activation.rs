@@ -13,10 +13,11 @@ use spook_dom::NodeId;
 use spook_js::Value;
 use spook_net::policies::Sandbox;
 
-/// What a click changed before anyone was told, to take it back.
-pub enum Undo {
-    Checkbox { checked: bool, indeterminate: bool },
-    Radio { previous: Option<NodeId> },
+/// A listener can change any input into a checkbox before canceling the click.
+pub struct Undo {
+    checked: bool,
+    indeterminate: bool,
+    previous_radio: Option<NodeId>,
 }
 
 fn input_type(cx: &Cx, node: NodeId) -> &'static str {
@@ -83,6 +84,32 @@ fn synthetic_click(cx: &mut Cx, node: NodeId, from: Option<Value>, is_trusted: b
     cx.world.input.clicking.borrow_mut().retain(|n| *n != node);
 }
 
+/// Keep the original click path for the label's interactive-content rule.
+/// The label's control, in contrast, is resolved after listeners have run.
+/// <https://html.spec.whatwg.org/multipage/forms.html#the-label-element>
+pub fn click_target(cx: &Cx, path: &[(NodeId, bool)], bubbles: bool) -> Option<NodeId> {
+    let at = path.iter().position(|&(node, target)| (bubbles || target) && has_behavior(cx, node))?;
+    let node = path[at].0;
+    let document = cx.world.document.borrow();
+    if document.element(node)?.is_html("label") {
+        // Links, buttons and other descendants with activation behavior
+        // already win the search above. These are interactive without it.
+        for &(child, _) in &path[..at] {
+            let Some(element) = document.element(child) else { continue };
+            if element.namespace == spook_dom::Namespace::Html
+                && match element.name.as_str() {
+                    "details" | "embed" | "iframe" | "select" | "textarea" => true,
+                    "img" => element.attr("usemap").is_some(),
+                    _ => false,
+                }
+            {
+                return None;
+            }
+        }
+    }
+    Some(node)
+}
+
 pub fn has_behavior(cx: &Cx, node: NodeId) -> bool {
     let document = cx.world.document.borrow();
     let Some(element) = document.element(node) else { return false };
@@ -98,46 +125,53 @@ pub fn has_behavior(cx: &Cx, node: NodeId) -> bool {
 
 /// <https://html.spec.whatwg.org/multipage/input.html#the-input-element:legacy-pre-activation-behavior>
 pub fn before(cx: &mut Cx, node: NodeId) -> Option<Undo> {
-    if html_name(cx, node) != "input" {
-        return None;
-    }
-    match input_type(cx, node) {
+    let (kind, mut undo) = {
+        let document = cx.world.document.borrow();
+        let element = document.element(node).filter(|e| e.is_html("input"))?;
+        let undo = Undo {
+            checked: element.is_checked(),
+            indeterminate: element.extra.as_ref().is_some_and(|extra| extra.indeterminate),
+            previous_radio: None,
+        };
+        (element.input_type(), undo)
+    };
+    match kind {
         "checkbox" => {
             let mut document = cx.world.document.borrow_mut();
             let element = document.element_mut(node)?;
-            let checked = element.is_checked();
             let extra = element.extra_mut();
-            extra.checked = Some(!checked);
+            extra.checked = Some(!undo.checked);
             extra.dirty_checked = true;
-            let indeterminate = std::mem::replace(&mut extra.indeterminate, false);
-            Some(Undo::Checkbox { checked, indeterminate })
+            extra.indeterminate = false;
         }
         "radio" => {
-            let previous = {
+            undo.previous_radio = {
                 let document = cx.world.document.borrow();
                 let is_checked = |n: &NodeId| document.element(*n).is_some_and(|e| e.is_checked());
                 std::iter::once(node).chain(forms::radio_group(&document, node)).find(is_checked)
             };
             forms::set_checked(cx, node, true);
-            Some(Undo::Radio { previous })
         }
-        _ => None,
+        _ => {}
     }
+    Some(undo)
 }
 
+/// <https://html.spec.whatwg.org/multipage/input.html#the-input-element:legacy-canceled-activation-behavior>
 pub fn cancel(cx: &mut Cx, node: NodeId, undo: Undo) {
-    match undo {
-        Undo::Checkbox { checked, indeterminate } => {
+    match input_type(cx, node) {
+        "checkbox" => {
             if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
                 let extra = element.extra_mut();
-                extra.checked = Some(checked);
-                extra.indeterminate = indeterminate;
+                extra.checked = Some(undo.checked);
+                extra.indeterminate = undo.indeterminate;
             }
         }
-        Undo::Radio { previous } => {
+        "radio" => {
             let mut document = cx.world.document.borrow_mut();
-            let previous =
-                previous.filter(|id| *id == node || forms::radio_group(&document, node).contains(id));
+            let previous = undo
+                .previous_radio
+                .filter(|id| *id == node || forms::radio_group(&document, node).contains(id));
             if let Some(previous) = previous {
                 if let Some(element) = document.element_mut(previous) {
                     element.extra_mut().checked = Some(true);
@@ -147,6 +181,7 @@ pub fn cancel(cx: &mut Cx, node: NodeId, undo: Undo) {
                 element.extra_mut().checked = Some(false);
             }
         }
+        _ => {}
     }
 }
 
@@ -156,9 +191,7 @@ pub fn run(cx: &mut Cx, node: NodeId, event: Value, undo: Option<Undo>) {
         return;
     }
     // The click was dispatched, but a checked radio was already selected.
-    if matches!(undo, Some(Undo::Radio { previous: Some(id) }) if id == node)
-        && input_type(cx, node) == "radio"
-    {
+    if undo.is_some_and(|undo| undo.previous_radio == Some(node)) && input_type(cx, node) == "radio" {
         return;
     }
     let is_user = cx.state_of::<events::Event>(event).is_some_and(|event| event.trusted.get());
@@ -220,7 +253,17 @@ fn activate(cx: &mut Cx, node: NodeId, event: Value, is_user: bool) {
                 clicked.is_some_and(|t| cx.world.document.borrow().is_inclusive_descendant(t, control));
             if !is_inside && !cx.world.document.borrow().is_disabled(control) {
                 if let Some(field) = focus::delegate(cx, control) {
-                    focus::set(cx, Some(field), false);
+                    // Trusted non-pointer activations carry the synthetic pointer ID.
+                    let keyboard = is_user
+                        && cx
+                            .state_of::<events::Event>(event)
+                            .is_some_and(|e| e.field("pointerId").as_number() == Some(-1.0));
+                    focus::set(cx, Some(field), keyboard);
+                    // Focus listeners may have changed `for` or replaced the
+                    // implicit control. Do not click either control in that case.
+                    if forms::labeled(&cx.world.document.borrow(), node) != Some(control) {
+                        return;
+                    }
                 }
                 // It is as real as the click on the label.
                 synthetic_click(cx, control, Some(event), is_user);
@@ -259,7 +302,8 @@ pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
         && super::is_shown(cx, node)
     {
         let realm = cx.world.window_for(node).unwrap_or_else(|| cx.window()).realm;
-        let target = target_of(cx, node, None);
+        let own = mutation::attr(cx, node, "target");
+        let target = target_of(cx, node, own);
         let rel = mutation::attr(cx, node, "rel").unwrap_or_default().to_ascii_lowercase();
         let has = |word: &str| rel.split_ascii_whitespace().any(|w| w == word);
         let is_apart = has("noopener") || has("noreferrer");
@@ -300,15 +344,18 @@ pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
 /// The name of the window that a link or form is for:
 /// <https://html.spec.whatwg.org/multipage/semantics.html#get-an-element's-target>
 pub fn target_of(cx: &Cx, node: NodeId, own: Option<String>) -> String {
-    // One that is empty is as good as none, as in other browsers.
-    let own = own.or_else(|| mutation::attr(cx, node, "target")).filter(|target| !target.is_empty());
+    // Only a missing target inherits the base target. An empty one selects self.
     let target = own.or_else(|| {
         let document = cx.world.document.borrow();
         let mut all = document.descendants(document.owner(node)).filter_map(|n| document.element(n));
         all.find(|e| e.is_html("base") && e.attr("target").is_some())
             .and_then(|e| e.attr("target").map(str::to_owned))
     });
-    target.unwrap_or_default()
+    let target = target.unwrap_or_default();
+    if target.contains('<') && target.contains(['\t', '\n', '\r']) {
+        return "_blank".to_owned();
+    }
+    target
 }
 
 /// Keep a selected coordinate on the image button itself. Submission

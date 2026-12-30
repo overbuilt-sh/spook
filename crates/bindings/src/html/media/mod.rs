@@ -14,7 +14,8 @@ use crate::webidl::Reflect::{Bool, Enum, ULong, Url};
 use crate::webidl::{Cx, Interface, State, interface};
 use playing::Media;
 pub use playing::{
-    Players, attribute_changed, children_changed, connected, disconnected, find_new, frame, look, removing,
+    Players, adopted, attribute_changed, children_changed, connected, disconnected, find_new, frame, look,
+    removing, run_video_frames, visibility_changed,
 };
 use spook_js::{JsResult, Value};
 use spook_media::Answer;
@@ -102,11 +103,8 @@ pub const AUDIO_VIDEO: Interface = interface("HTMLMediaElement").extends("HTMLEl
     Get("duration", |cx| number(cx, f64::NAN, |media| media.duration.get())),
     Get("paused", |cx| flag(cx, true, |media| media.is_paused.get())),
     Get("ended", |cx| {
-        // The decoder can reach the boundary before the loop seek runs.
-        // Keep that internal signal for scheduling, but playback hasn't ended.
         let node = cx.this_node()?;
-        let looping = playing::has_attribute(cx, node, "loop");
-        flag(cx, false, |media| !looping && media.has_ended())
+        Ok(cx.world.players.of(node).is_some_and(|media| media.ended_playback(cx)).into())
     }),
     Method("canPlayType", 1, |cx| {
         let kind = cx.string(0)?;
@@ -211,6 +209,8 @@ pub const VIDEO: Interface = interface("HTMLVideoElement")
     .members(&[
         Reflect("width", "width", ULong(0)),
         Reflect("height", "height", ULong(0)),
+        Method("requestVideoFrameCallback", 1, playing::request_video_frame),
+        Method("cancelVideoFrameCallback", 1, playing::cancel_video_frame),
         Get("videoWidth", |cx| number(cx, 0.0, |media| media.shown_size()[0])),
         Get("videoHeight", |cx| number(cx, 0.0, |media| media.shown_size()[1])),
         Reflect("poster", "poster", Url),

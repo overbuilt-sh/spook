@@ -28,6 +28,26 @@ fn is_right(page: &mut Page, tree: &Tree) {
 }
 
 #[test]
+fn scroll_region_focusability_tracks_layout() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<section aria-label=News style='height:50px;overflow:auto'>
+         <div id=story style='height:120px'>Story</div></section>",
+        None,
+    );
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let panel = tree.nodes().find(|node| node.name == "News").unwrap();
+    let id = panel.id;
+    assert!(panel.states.has(State::Focusable));
+    page.evaluate("story.style.height='20px'").unwrap();
+    follow(&mut page, &mut tree);
+    assert!(!tree.get(id).unwrap().states.has(State::Focusable));
+    is_right(&mut page, &tree);
+}
+
+#[test]
 fn assistive_list_press_rechecks_the_current_group_and_option() {
     let mut page = Page::new(300.0, 200.0);
     page.load_html(

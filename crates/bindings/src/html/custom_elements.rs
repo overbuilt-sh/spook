@@ -5,7 +5,7 @@ use super::forms;
 use crate::dom::mutation;
 use crate::webidl::Member::{Async, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_dom::{Element, Namespace, NodeData, NodeId, is_custom_element_name};
+use spook_dom::{CustomFormState, Element, Namespace, NodeData, NodeId, is_custom_element_name};
 use spook_js::{FastMap, FastSet, JsResult, ObjectId, Tracer, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -37,6 +37,7 @@ const ATTRIBUTE_CHANGED: usize = 4;
 const FORM_ASSOCIATED: usize = 5;
 const FORM_RESET: usize = 6;
 const FORM_DISABLED: usize = 7;
+const FORM_RESTORE: usize = 8;
 
 struct Definition {
     name: String,
@@ -798,10 +799,8 @@ pub(super) fn form_control(cx: &mut Cx) -> JsResult<NodeId> {
     Ok(node)
 }
 
-/// <https://html.spec.whatwg.org/multipage/custom-elements.html#dom-elementinternals-setformvalue>
-fn set_form_value(cx: &mut Cx) -> JsResult {
-    form_control(cx)?;
-    let value = cx.arg(0);
+fn form_value(cx: &mut Cx, index: usize) -> JsResult<Option<Submission>> {
+    let value = cx.arg(index);
     let submission = if value.is_nullish() {
         None
     } else if let Some(data) = cx.state_of::<FormData>(value) {
@@ -811,7 +810,58 @@ fn set_form_value(cx: &mut Cx) -> JsResult {
     } else {
         Some(Submission::One(Entry::Text(cx.text(value)?)))
     };
+    Ok(submission)
+}
+
+fn restorable(value: &Submission) -> Option<CustomFormState> {
+    match value {
+        Submission::One(Entry::File(_)) => None,
+        Submission::One(Entry::Text(text)) => Some(CustomFormState::Text(text.clone())),
+        Submission::List(entries) => {
+            let pairs = entries.iter().map(|(name, entry)| {
+                let Entry::Text(text) = entry else { return None };
+                Some((name.clone(), text.clone()))
+            });
+            Some(CustomFormState::List(pairs.collect::<Option<_>>()?))
+        }
+    }
+}
+
+/// <https://html.spec.whatwg.org/multipage/custom-elements.html#dom-elementinternals-setformvalue>
+fn set_form_value(cx: &mut Cx) -> JsResult {
+    let node = form_control(cx)?;
+    let submission = form_value(cx, 0)?;
+    let state = if cx.has(1) {
+        // Converting state may run script that clears the original FormData.
+        if let Some(Submission::List(entries)) = &submission {
+            for (_, entry) in entries {
+                if let Entry::File(file) = entry {
+                    cx.hold(&[*file]);
+                }
+            }
+        }
+        form_value(cx, 1)?.as_ref().and_then(restorable)
+    } else {
+        submission.as_ref().and_then(restorable)
+    };
     cx.state::<Internals>()?.submission.replace(submission);
+    if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
+        element.extra_mut().form_state = state.map(Into::into);
+    }
+    Ok(Value::Undefined)
+}
+
+pub(super) fn restore(cx: &mut Cx, node: NodeId, state: &CustomFormState) -> JsResult {
+    let mode = cx.nullable(Some("restore"))?;
+    cx.hold(&[mode]);
+    let value = match state {
+        CustomFormState::Text(text) => cx.nullable(Some(text.as_str()))?,
+        CustomFormState::List(pairs) => {
+            let entries: Entries = pairs.iter().map(|(k, v)| (k.clone(), Entry::Text(v.clone()))).collect();
+            cx.create("FormData", FormData(entries.into()))?
+        }
+    };
+    call(cx, node, FORM_RESTORE, vec![value, mode]);
     Ok(Value::Undefined)
 }
 
