@@ -342,10 +342,7 @@ mod tests {
         let mut document = Document::new();
         let node = document.create_element(
             "img",
-            vec![
-                Attribute::new("loading", "lazy"),
-                Attribute::new("srcset", "/first 200w, /second 400w"),
-            ],
+            vec![Attribute::new("loading", "lazy"), Attribute::new("srcset", "/first 200w, /second 400w")],
         );
         let mut choices = Choices::default();
         let screen = |width| Screen { viewport: Viewport::screen(width, 100.0), scale: 1.0 };

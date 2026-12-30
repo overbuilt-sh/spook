@@ -4238,9 +4238,8 @@ fn steps_can_be_undone() {
 #[test]
 fn redirected_rich_paste_remembers_the_live_reverse_selection_and_redo_caret() {
     for event in ["paste", "beforeinput"] {
-        let mut page = load(
-            "<div id=q contenteditable><p>untouched</p><p><a href='/old'><em>abcd</em></a></p></div>",
-        );
+        let mut page =
+            load("<div id=q contenteditable><p>untouched</p><p><a href='/old'><em>abcd</em></a></p></div>");
         run(
             &mut page,
             "q.focus(); const s=getSelection(), t=q.querySelector('em').firstChild, original=q.innerHTML;
@@ -4299,9 +4298,7 @@ fn undo_in_a_paste_listener_supersedes_the_pending_paste_and_keeps_redo() {
 
 #[test]
 fn wrapped_link_paste_splits_the_old_link_and_restores_backward_selection() {
-    let mut page = load(
-        "<div id=q contenteditable><p><u><a href='/old'><em>abcd</em></a></u></p></div>",
-    );
+    let mut page = load("<div id=q contenteditable><p><u><a href='/old'><em>abcd</em></a></u></p></div>");
     run(
         &mut page,
         "q.focus(); const s=getSelection(), t=q.querySelector('em').firstChild, original=q.innerHTML;
@@ -4333,10 +4330,7 @@ fn pasted_anchors_stay_separate_at_link_edges_and_across_two_links() {
     for (selection, expected) in [
         ("s.collapse(x,0)", format!("{clean}{left}-{right}")),
         ("s.collapse(x,2)", format!("{left}{clean}-{right}")),
-        (
-            "s.setBaseAndExtent(x,1,y,1)",
-            format!("<a href=\"/left\">a</a>{clean}<a href=\"/right\">d</a>"),
-        ),
+        ("s.setBaseAndExtent(x,1,y,1)", format!("<a href=\"/left\">a</a>{clean}<a href=\"/right\">d</a>")),
     ] {
         let mut page = load(&format!("<div id=q contenteditable>{left}-{right}</div>"));
         run(
