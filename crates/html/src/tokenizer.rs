@@ -227,20 +227,48 @@ impl Tokenizer {
     fn raw(&mut self, references: bool, find: impl Fn(&str) -> Option<usize>) -> Option<Token> {
         let rest = self.rest();
         let found = find(rest);
-        let end = found.unwrap_or(rest.len());
+        let more = found.is_none() && self.can_continue();
+        let end = if more {
+            // Expose the completed text at a write boundary. A possible end
+            // tag or character reference needs the next chunk. Script data
+            // has its own escaped states and is scanned as a whole.
+            let name = match &self.content_model {
+                ContentModel::RawText(name) | ContentModel::RcData(Some(name)) => name,
+                _ => {
+                    self.starved = true;
+                    return None;
+                }
+            };
+            let mut end = rest.len();
+            if let Some(at) = rest.rfind('<') {
+                let tail = &rest[at + 1..];
+                if tail.is_empty()
+                    || tail.strip_prefix('/').is_some_and(|part| {
+                        name.get(..part.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(part))
+                    })
+                {
+                    end = at;
+                }
+            }
+            if references && end == rest.len() {
+                end = complete_text(rest);
+            }
+            if end == 0 {
+                self.starved = true;
+                return None;
+            }
+            end
+        } else {
+            found.unwrap_or(rest.len())
+        };
         let text = &rest[..end];
         let token = (end > 0).then(|| {
             Token::Text(if references { decode(&replace_nul(text), false) } else { replace_nul(text) })
         });
-        if found.is_none() {
-            // Keeps the content model, so that this can be read again.
-            self.starved = true;
-            if self.can_continue() {
-                return token;
-            }
-        }
         self.position += end;
-        self.content_model = ContentModel::Data;
+        if !more {
+            self.content_model = ContentModel::Data;
+        }
         token
     }
 
@@ -296,16 +324,9 @@ impl Tokenizer {
         let rest = &self.input[self.position..self.limit];
         let end = rest.find('<').unwrap_or(rest.len());
         let mut text = &rest[..end];
-        if end == rest.len()
-            && self.can_continue()
-            && let Some(at) = text.rfind('&')
-            && text[at + 1..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'#')
-        {
-            // A reference that may go on.
-            if at == 0 {
-                self.starved = true;
-            }
-            text = &text[..at];
+        if end == rest.len() && self.can_continue() {
+            text = &text[..complete_text(text)];
+            self.starved = text.is_empty();
         }
         let length = text.len();
         let token = Token::Text(decode(text, false));
@@ -506,6 +527,16 @@ impl Tokenizer {
         self.position = (self.position + 1).min(self.limit);
         Token::Comment(text)
     }
+}
+
+/// The text before a possible partial character reference.
+fn complete_text(text: &str) -> usize {
+    if let Some(at) = text.rfind('&')
+        && text[at + 1..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'#')
+    {
+        return at;
+    }
+    text.len()
 }
 
 /// ASCII whitespace as the spec has it. Newlines are normalized already.

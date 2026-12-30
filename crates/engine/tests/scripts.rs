@@ -1735,6 +1735,78 @@ fn parser_observers_can_take_written_records_before_the_microtask() {
 }
 
 #[test]
+fn parser_writes_expose_complete_raw_text_without_consuming_partial_end_tags() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        r#"<body><script>
+         const log=[];
+         document.write('<title id=ti>Hi &am');
+         log.push(ti.textContent);
+         document.write('p; bye</Ti');
+         log.push(ti.textContent);
+         document.write('Tle><textarea id=ta>one\r');
+         const o=new MutationObserver(()=>log.push('unexpected callback'));
+         o.observe(ta,{subtree:true,childList:true,characterDataOldValue:true});
+         log.push(ta.value);
+         document.write('\ntwo &lt;x</text');
+         log.push(ta.value,o.takeRecords().map(r=>r.oldValue).join());
+         document.write('area><style id=sheet>main {');
+         log.push(sheet.textContent);
+         document.write('color:red}</style><b id=after>end</b>');
+         log.push(sheet.textContent,after.textContent);
+         </script>"#,
+        None,
+    );
+    page.wait();
+    assert_eq!(
+        page.evaluate("log.join('|')").unwrap(),
+        "Hi |Hi & bye|one\n|one\ntwo <x|one\n|main {|main {color:red}|end"
+    );
+}
+
+#[test]
+fn parser_observers_follow_moved_children_only_while_they_are_observed() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<body><script>
+         const log=[], name=n=>n.id||n.nodeName;
+         new MutationObserver(rs=>{
+           for(const r of rs){
+             if(r.target===document.body && r.addedNodes[0]?.nodeName==='SCRIPT')continue;
+             if(r.target.nodeName==='SCRIPT')continue;
+             log.push(name(r.target)+(r.removedNodes.length?'-':'+')+name(r.removedNodes[0]||r.addedNodes[0]));
+           }
+         }).observe(document.body,{childList:true,subtree:true});
+         </script><b id=old><p id=inside>1</b>2</p><script>window.now=log.join()</script>",
+        None,
+    );
+    page.wait();
+    // The replacement <b> receives its text while detached. Its insertion
+    // into the paragraph must not expose the earlier, detached insertion.
+    assert_eq!(
+        page.evaluate("now").unwrap(),
+        "BODY+old,old+inside,inside+#text,old-inside,BODY+inside,inside-#text,inside+old,inside+#text"
+    );
+}
+
+#[test]
+fn parser_observers_can_take_records_inside_a_nested_script_before_delivery() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        r#"<body><script>
+         const log=[];
+         const o=new MutationObserver(rs=>log.push('callback:'+rs.map(r=>r.addedNodes[0].nodeName).join()));
+         o.observe(document.body,{childList:true});
+         document.write('<p>1</p><script>log.push("inner:"+o.takeRecords().length);document.write("<b>2</b>")<\/script><i>3</i>');
+         log.push('outer');
+         </script>"#,
+        None,
+    );
+    page.wait();
+    assert_eq!(page.evaluate("log.join('|')").unwrap(), "inner:2|outer|callback:B,I");
+}
+
+#[test]
 fn parser_observers_see_only_new_attributes_merged_into_existing_elements() {
     let mut page = Page::new(400.0, 300.0);
     page.load_html(
