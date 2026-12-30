@@ -2233,6 +2233,45 @@ fn showing_captions_paint_above_the_film_without_becoming_hit_targets() {
 }
 
 #[test]
+fn paused_vertical_cues_paint_ordered_columns_inside_the_video_and_controls_clip() {
+    const PAGE: &str = "<style>body { margin:0; background:black }
+        video { display:block; width:128px; height:96px }
+        ::cue { color:transparent; background:transparent; white-space:pre; font:16px/1 monospace }
+        ::cue(.first) { background-color:lime }
+        ::cue(.second) { background-color:red }
+        </style><video src=vp9.webm></video>";
+    let mut page = load(serve(PAGE), None);
+    let setup = "window.v = document.querySelector('video');
+        if (v.readyState < 4) await new Promise(done => v.oncanplaythrough = done);
+        const t = v.addTextTrack('captions'), line = 'M'.repeat(20);
+        window.c = new VTTCue(0, 2, '<c.first>' + line + '</c>\\n<c.second>' + line + '</c>');
+        c.vertical = 'rl'; c.line = 0; c.align = 'left'; c.position = 0; c.positionAlign = 'line-left';
+        t.addCue(c); t.mode = 'showing';
+        await new Promise(done => setTimeout(done, 0)); return t.activeCues.length";
+    assert_eq!(run(&mut page, setup), "1");
+    let check = |page: &mut Page, first: usize, second: usize, bottom: usize| {
+        let mut pixels = vec![0; 128 * 96 * 4];
+        page.render(&mut pixels, 128, 96, 1.0);
+        for (i, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (i % 128, i / 128);
+            let green = p[1] > 200 && p[0] < 30;
+            let red = p[0] > 200 && p[1] < 30;
+            assert_eq!(green, y < bottom && (first..first + 16).contains(&x), "green at {x},{y}");
+            assert_eq!(red, y < bottom && (second..second + 16).contains(&x), "red at {x},{y}");
+        }
+    };
+    check(&mut page, 112, 96, 96);
+    page.evaluate("c.vertical = 'lr'").unwrap();
+    check(&mut page, 0, 16, 96);
+    page.evaluate("c.snapToLines = false; c.line = 50; c.lineAlign = 'center'; c.size = 50").unwrap();
+    check(&mut page, 48, 64, 48);
+    let controls = "v.controls = true; c.vertical = 'rl'; c.size = 100;
+        await new Promise(done => setTimeout(done, 0)); return v.paused";
+    assert_eq!(run(&mut page, controls), "true");
+    check(&mut page, 64, 48, 56);
+}
+
+#[test]
 fn multiline_shadows_cross_rows_but_stop_at_video_edges_and_controls() {
     const PAGE: &str = "<style>body { margin:8px; background:#555 }
         video { display:block; width:128px; height:96px }
