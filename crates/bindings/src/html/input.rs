@@ -142,7 +142,11 @@ impl Input {
         {
             self.edited.set(false);
             *before = forms::value(document, node);
-            self.anchor.set(None);
+            if let Some(extra) = document.element(node).and_then(|e| e.extra.as_ref()) {
+                self.set_anchor(extra.selection, extra.selection_direction);
+            } else {
+                self.anchor.set(None);
+            }
             self.composed.take();
             self.is_final.set(false);
         }
@@ -1726,6 +1730,7 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         let before = extra.selection;
         let direction = extra.selection_direction;
         extra.value = Some(text);
+        extra.value_from_type = false;
         extra.user_edited = true;
         extra.selection = (caret, caret);
         extra.selection_direction = SelectionDirection::None;

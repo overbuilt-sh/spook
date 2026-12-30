@@ -979,6 +979,28 @@ fn selectionchange_follows_edits_and_skips_canceled_or_stationary_carets() {
 }
 
 #[test]
+fn a_user_moving_only_the_caret_does_not_select_text() {
+    let mut page = load("<input id=q style='font:20px monospace;width:210px;height:30px' value=abcd>");
+    run(&mut page, "q.focus()");
+    page.poll();
+    run(&mut page, "let seen=[];q.onselect=()=>seen.push('S');q.onselectionchange=()=>seen.push('C')");
+    let read = |page: &mut Page| {
+        page.poll();
+        run(page, "[q.selectionStart,q.selectionEnd,seen.splice(0).join('')].join()")
+    };
+    keys(&mut page, "ArrowRight");
+    assert_eq!(read(&mut page), "1,1,C");
+    press(&mut page, "ArrowRight", SHIFT);
+    assert_eq!(read(&mut page), "1,2,SC");
+    press(&mut page, "ArrowLeft", SHIFT);
+    assert_eq!(read(&mut page), "1,1,C");
+    page.click(180.0, 15.0);
+    assert_eq!(read(&mut page), "4,4,C");
+    keys(&mut page, "Home");
+    assert_eq!(read(&mut page), "0,0,C");
+}
+
+#[test]
 fn selectionchange_respects_backward_script_ranges_and_refocusing() {
     let mut page = load("<input id=q value=abcd><input id=m>");
     run(

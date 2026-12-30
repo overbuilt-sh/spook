@@ -329,20 +329,33 @@ pub(super) fn reset(cx: &mut Cx, form: NodeId, source: Reset) {
                 }
                 "input" | "textarea" => {
                     let file = element.is_html("input") && element.input_type() == "file";
+                    let editor = has_editor(element);
+                    let before = (editor && element.extra.as_ref().is_some_and(|e| e.value.is_some()))
+                        .then(|| editing_value(&document, node));
                     if let Some(extra) = document.element_mut(node).and_then(|e| e.extra.as_deref_mut()) {
                         extra.value = None;
+                        extra.value_from_type = false;
                         extra.date = None;
                         extra.checked = None;
                         extra.dirty_checked = false;
                         extra.user_edited = false;
                         extra.user_validity = false;
-                        extra.selection = (0, 0);
-                        extra.selection_direction = Direction::None;
+                        if !editor {
+                            extra.selection = (0, 0);
+                            extra.selection_direction = Direction::None;
+                        }
                         extra.composing = None;
                     }
                     spook_dom::forms::radio::enforce(&mut document, node);
                     cx.world.input.reset_edits(&document, node);
                     drop(document);
+                    if let Some(before) = before {
+                        let after = editing_value(&cx.world.document.borrow(), node);
+                        if before != after {
+                            let end = length(&after);
+                            adjust_selection(cx, node, (end, end), Direction::None);
+                        }
+                    }
                     if file {
                         files::clear(cx, node);
                     }
@@ -462,10 +475,14 @@ pub fn value(document: &Document, node: NodeId) -> String {
 
 /// <https://html.spec.whatwg.org/multipage/input.html#value-sanitization-algorithm>
 fn sanitize(element: &Element, value: &str) -> String {
+    sanitize_as(element, element.input_type(), value)
+}
+
+fn sanitize_as(element: &Element, kind: &str, value: &str) -> String {
     let line = || value.replace(['\n', '\r'], "");
     let trimmed = |text: &str| text.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned();
     let checked = |fits: bool| if fits { value.to_owned() } else { String::new() };
-    match element.input_type() {
+    match kind {
         "text" | "search" | "tel" | "password" => line(),
         "url" => trimmed(&line()),
         "email" => spook_dom::forms::email::sanitize(value, element.attr("multiple").is_some()),
@@ -491,6 +508,83 @@ fn sanitize(element: &Element, value: &str) -> String {
         }
         kind @ ("date" | "month" | "week" | "time") => checked(moment(kind, value).is_some()),
         _ => value.to_owned(),
+    }
+}
+
+fn selectable(kind: &str) -> bool {
+    matches!(kind, "text" | "search" | "tel" | "url" | "password")
+}
+
+/// <https://html.spec.whatwg.org/multipage/input.html#the-input-element>
+/// Carry the current value across a change of state. The element already
+/// has its new type, so read the outgoing value using the previous rules.
+pub(super) fn type_changed(cx: &mut Cx, node: NodeId, old: Option<&str>, new: Option<&str>) {
+    let (old, new) = (Element::input_type_from(old), Element::input_type_from(new));
+    if old == new {
+        return;
+    }
+    cx.world.input.forget_edits(node);
+    if old == "file" || new == "file" {
+        files::type_changed(cx, node);
+        return;
+    }
+    let mut tree = cx.world.document.borrow_mut();
+    let Some(element) = tree.element(node) else { return };
+    let attribute = element.attr("value").unwrap_or("");
+    let extra = element.extra.as_deref();
+    let current = extra.and_then(|e| e.value.as_deref());
+    let was_value = access(old) == Access::Value;
+    let dirty = was_value && current.is_some() && !extra.is_some_and(|e| e.value_from_type);
+    let outgoing = if !was_value {
+        attribute.to_owned()
+    } else if old == "number" && extra.is_some_and(|e| e.user_edited) {
+        spook_dom::forms::number::submitted(current.unwrap_or(""))
+    } else {
+        sanitize_as(element, old, current.unwrap_or(attribute))
+    };
+    if access(new) != Access::Value {
+        if let Some(extra) = tree.element_mut(node).and_then(|e| e.extra.as_deref_mut()) {
+            extra.value = None;
+            extra.value_from_type = false;
+            extra.date = None;
+            extra.user_edited = false;
+            extra.composing = None;
+            extra.selection = (0, 0);
+            extra.selection_direction = Direction::None;
+        }
+        drop(tree);
+        if was_value && !outgoing.is_empty() {
+            mutation::set_attr(cx, node, "value", &outgoing);
+        }
+        return;
+    }
+    let next = sanitize(element, &outgoing);
+    let limit = length(&next);
+    let keep = dirty || next != sanitize(element, attribute);
+    let (offsets, direction) = if selectable(new) && selectable(old) {
+        let (a, b) = extra.map_or((0, 0), |e| e.selection);
+        let direction = extra.map_or(Direction::None, |e| e.selection_direction);
+        ((a.min(limit), b.min(limit)), direction)
+    } else if matches!(new, "number" | "email") {
+        ((limit, limit), Direction::None)
+    } else {
+        ((0, 0), Direction::None)
+    };
+    if !keep && extra.is_none() && offsets == (0, 0) {
+        return;
+    }
+    let Some(element) = tree.element_mut(node) else { return };
+    let extra = element.extra_mut();
+    extra.date = None;
+    extra.composing = None;
+    if !selectable(old) || !selectable(new) || outgoing != next {
+        extra.user_edited = false;
+    }
+    extra.value_from_type = keep && !dirty;
+    extra.value = keep.then_some(next);
+    if has_editor(element) {
+        drop(tree);
+        adjust_selection(cx, node, offsets, direction);
     }
 }
 
@@ -711,6 +805,7 @@ pub fn set_value(cx: &mut Cx, node: NodeId, text: &str) {
         extra.composing = None;
     }
     extra.value = Some(new);
+    extra.value_from_type = false;
     drop(document);
     if text_field && moved {
         range::control_changed(cx, node);
@@ -897,9 +992,7 @@ fn has_selection(cx: &mut Cx) -> JsResult<Option<NodeId>> {
     let node = cx.this_node()?;
     let document = cx.world.document.borrow();
     let element = document.element(node);
-    let fits = element.is_some_and(|e| {
-        e.name == "textarea" || matches!(e.input_type(), "text" | "search" | "tel" | "url" | "password")
-    });
+    let fits = element.is_some_and(|e| e.name == "textarea" || selectable(e.input_type()));
     Ok(fits.then_some(node))
 }
 
@@ -928,7 +1021,7 @@ pub fn select(cx: &mut Cx, node: NodeId, start: u32, end: u32) {
     if start == 0 && end == u32::MAX && super::input::date::select_all(cx, node) {
         return;
     }
-    set_selection(cx, node, (start, end), Direction::None, None);
+    set_selection(cx, node, (start, end), Direction::None);
 }
 
 /// Pointer and keyboard selections have an anchor, even when dragging backwards.
@@ -938,44 +1031,70 @@ pub(super) fn select_from(cx: &mut Cx, node: NodeId, anchor: u32, focus: u32) {
         std::cmp::Ordering::Greater => Direction::Backward,
         std::cmp::Ordering::Equal => Direction::None,
     };
-    set_selection(cx, node, (anchor.min(focus), anchor.max(focus)), dir, None);
+    let offsets = (anchor.min(focus), anchor.max(focus));
+    if update_selection(cx, node, offsets, dir) && anchor != focus {
+        events::fire_at(cx, node, "select", true, false);
+    }
 }
 
-fn set_selection(
-    cx: &mut Cx,
-    node: NodeId,
-    (start, end): (u32, u32),
-    direction: Direction,
-    before_replacement: Option<(u32, u32)>,
-) {
-    let moved = {
-        let mut tree = cx.world.document.borrow_mut();
-        let limit = length(&editing_value(&tree, node));
-        let end = end.min(limit);
-        let new = (start.min(end), end);
-        let Some(element) = tree.element_mut(node) else { return };
-        let extra = element.extra_mut();
-        let (from, to) = extra.selection;
-        // setRangeText may already have shortened the string past the old caret.
-        let old = before_replacement.unwrap_or((from.min(limit), to.min(limit)));
-        let moved = old != new || extra.selection_direction != direction;
-        extra.selection = new;
-        extra.selection_direction = direction;
-        if tree.interaction().focused == Some(node) {
-            cx.world.input.set_anchor(new, direction);
-        }
-        moved
+/// Value and default changes may move the caret without selecting any text.
+/// Do not replace a document range a script has explicitly set elsewhere.
+fn adjust_selection(cx: &mut Cx, node: NodeId, offsets: (u32, u32), dir: Direction) -> bool {
+    let mut tree = cx.world.document.borrow_mut();
+    let Some(element) = tree.element_mut(node) else { return false };
+    let extra = element.extra_mut();
+    let moved = (extra.selection, extra.selection_direction) != (offsets, dir);
+    extra.selection = offsets;
+    extra.selection_direction = dir;
+    if tree.interaction().focused == Some(node) {
+        cx.world.input.set_anchor(offsets, dir);
+    }
+    drop(tree);
+    if moved {
+        range::control_changed(cx, node);
+    }
+    moved
+}
+
+/// Persist the clamp even if more text is appended immediately afterwards.
+pub(super) fn default_changed(cx: &mut Cx, node: NodeId) {
+    let tree = cx.world.document.borrow();
+    let Some(extra) = tree.element(node).filter(|el| has_editor(el)).and_then(|el| el.extra.as_ref()) else {
+        return;
     };
-    range::select_control(cx, node);
-    if !moved {
+    if extra.value.is_some() || extra.selection == (0, 0) {
         return;
     }
-    range::control_changed(cx, node);
-    // Unlike selectionchange, select is queued for each change.
+    let limit = length(&value(&tree, node));
+    let (from, to) = extra.selection;
+    if to > limit {
+        let dir = if from >= limit { Direction::None } else { extra.selection_direction };
+        drop(tree);
+        adjust_selection(cx, node, (from.min(limit), limit), dir);
+    }
+}
+
+fn update_selection(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), dir: Direction) -> bool {
+    let limit = length(&editing_value(&cx.world.document.borrow(), node));
+    let end = end.min(limit);
+    let moved = adjust_selection(cx, node, (start.min(end), end), dir);
+    range::select_control(cx, node);
+    moved
+}
+
+fn set_selection(cx: &mut Cx, node: NodeId, offsets: (u32, u32), direction: Direction) {
+    if !update_selection(cx, node, offsets, direction) {
+        return;
+    }
+    // Enqueue each script-driven select separately after the synchronous
+    // changes to all fields have queued their selectionchange tasks.
     if let Ok(target) = cx.wrap(node) {
-        let window = cx.world.window_for(node).unwrap_or_else(|| cx.window());
-        cx.world.queue_for(Some(&window), vec![target], |cx, values| {
-            events::fire(cx, values[0], "select", true, false);
+        let window = Rc::downgrade(&cx.world.window_for(node).unwrap_or_else(|| cx.window()));
+        crate::streams::queue_microtask(cx, vec![target], move |cx, values| {
+            let Some(window) = window.upgrade() else { return };
+            cx.world.queue_for(Some(&window), values.to_vec(), |cx, values| {
+                events::fire(cx, values[0], "select", true, false);
+            });
         });
     }
 }
@@ -1013,7 +1132,7 @@ pub const TEXT_SELECTION: &[Member] = &[
             let start = cx.ulong(0)?;
             let (_, end) = selection(cx, node);
             let dir = direction(cx, node);
-            set_selection(cx, node, (start, end.max(start)), dir, None);
+            set_selection(cx, node, (start, end.max(start)), dir);
             Ok(Value::Undefined)
         },
     ),
@@ -1025,7 +1144,7 @@ pub const TEXT_SELECTION: &[Member] = &[
             let end = cx.ulong(0)?;
             let (start, _) = selection(cx, node);
             let dir = direction(cx, node);
-            set_selection(cx, node, (start, end), dir, None);
+            set_selection(cx, node, (start, end), dir);
             Ok(Value::Undefined)
         },
     ),
@@ -1043,7 +1162,7 @@ pub const TEXT_SELECTION: &[Member] = &[
             let Some(node) = has_selection(cx)? else { return cx.throw("InvalidStateError", NO_SELECTION) };
             let dir = read_direction(cx, 0)?;
             let offsets = selection(cx, node);
-            set_selection(cx, node, offsets, dir, None);
+            set_selection(cx, node, offsets, dir);
             Ok(Value::Undefined)
         },
     ),
@@ -1051,29 +1170,48 @@ pub const TEXT_SELECTION: &[Member] = &[
         let Some(node) = has_selection(cx)? else { return cx.throw("InvalidStateError", NO_SELECTION) };
         let (start, end) = (cx.ulong(0)?, cx.ulong(1)?);
         let dir = read_direction(cx, 2)?;
-        set_selection(cx, node, (start, end), dir, None);
+        set_selection(cx, node, (start, end), dir);
         Ok(Value::Undefined)
     }),
     Method("setRangeText", 1, |cx| {
-        let Some(node) = has_selection(cx)? else { return cx.throw("InvalidStateError", NO_SELECTION) };
+        if cx.arg_count() == 2 {
+            return cx.type_error("Specify both the start and the end of the replacement");
+        }
         let text = cx.string(0)?;
+        let offsets = if cx.arg_count() > 1 { Some((cx.ulong(1)?, cx.ulong(2)?)) } else { None };
+        let mode = cx.string_or(3, "preserve")?;
+        if !matches!(mode.as_str(), "select" | "start" | "end" | "preserve") {
+            return cx.type_error("Unknown selection mode");
+        }
+        let Some(node) = has_selection(cx)? else { return cx.throw("InvalidStateError", NO_SELECTION) };
         let old = selection(cx, node);
-        let (start, end) = if cx.arg_count() > 1 { (cx.ulong(1)?, cx.ulong(2)?) } else { old };
+        let (start, end) = offsets.unwrap_or(old);
         if start > end {
             return cx.throw("IndexSizeError", "The start is after the end");
         }
-        let mode = cx.string_or(3, "preserve")?;
         let value = value(&cx.world.document.borrow(), node);
         let limit = length(&value);
         let (start, end) = (start.min(limit), end.min(limit));
         let new_end = start + length(&text);
         let changed = replace(&value, start, end - start, &text);
+        let focused = cx.world.document.borrow().interaction().focused == Some(node);
+        let mut replaced = false;
         if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
-            if changed != value {
+            // The requested end uses the replacement's original UTF-16
+            // length, before normalizing the control's value.
+            let changed = if element.name == "input" {
+                sanitize(element, &changed)
+            } else {
+                changed.replace("\r\n", "\n").replace('\r', "\n")
+            };
+            replaced = changed != value;
+            if replaced {
                 cx.world.input.forget_edits(node);
                 element.extra_mut().user_edited = false;
             }
-            element.extra_mut().value = Some(changed);
+            let extra = element.extra_mut();
+            extra.value = Some(changed);
+            extra.value_from_type = false;
         }
         let (from, to) = match mode.as_str() {
             "select" => (start, new_end),
@@ -1092,7 +1230,14 @@ pub const TEXT_SELECTION: &[Member] = &[
                 (moved(old.0, start), moved(old.1, new_end))
             }
         };
-        set_selection(cx, node, (from, to), Direction::None, Some(old));
+        // A focused field can replace its visible selection without
+        // changing its endpoints. Preserve the existing forward direction.
+        let dir =
+            if direction(cx, node) == Direction::Forward { Direction::Forward } else { Direction::None };
+        if focused && replaced {
+            range::control_changed(cx, node);
+        }
+        set_selection(cx, node, (from, to), dir);
         Ok(Value::Undefined)
     }),
 ];

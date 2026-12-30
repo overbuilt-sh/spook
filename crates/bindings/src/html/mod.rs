@@ -294,6 +294,7 @@ pub fn children_changed(cx: &mut Cx, node: NodeId) {
             }
         }
         "style" => loads::style_changed(cx, node),
+        "textarea" => forms::default_changed(cx, node),
         "audio" | "video" => {
             media::tracks::children_changed(cx, node);
             media::children_changed(cx, node);
@@ -317,50 +318,21 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
         }
     }
     if name == "type" && old != new && html_name(cx, node) == "input" {
-        cx.world.input.forget_edits(node);
-        let email = |kind: Option<&str>| kind.is_some_and(|k| k.eq_ignore_ascii_case("email"));
-        if email(old) != email(new)
-            && let Some(element) = cx.world.document.borrow_mut().element_mut(node)
-        {
-            let multiple = element.attr("multiple").is_some();
-            if let Some(extra) = element.extra.as_deref_mut() {
-                spook_dom::forms::email::finish(extra, multiple);
-            }
-        }
-        let number = |kind: Option<&str>| kind.is_some_and(|k| k.eq_ignore_ascii_case("number"));
-        if number(old) != number(new)
-            && let Some(extra) =
-                cx.world.document.borrow_mut().element_mut(node).and_then(|e| e.extra.as_deref_mut())
-        {
-            if number(old) {
-                spook_dom::forms::number::finish(extra);
-            } else if let Some(text) = &mut extra.value {
-                if spook_dom::forms::number::parse(text).is_none() {
-                    text.clear();
-                }
-                extra.selection = (text.len() as u32, text.len() as u32);
-                extra.composing = None;
-                extra.user_edited = false;
-            }
-        }
-        if old.is_some_and(|kind| kind.eq_ignore_ascii_case("date"))
-            && let Some(extra) =
-                cx.world.document.borrow_mut().element_mut(node).and_then(|e| e.extra.as_deref_mut())
-        {
-            extra.date = None;
-        }
-        let file = |kind: Option<&str>| kind.is_some_and(|k| k.eq_ignore_ascii_case("file"));
-        if file(old) != file(new) {
-            files::type_changed(cx, node);
-        }
+        forms::type_changed(cx, node, old, new);
     }
-    if name == "value"
-        && old != new
-        && let Some(extra) =
+    if name == "value" && html_name(cx, node) == "input" {
+        if let Some(extra) =
             cx.world.document.borrow_mut().element_mut(node).and_then(|e| e.extra.as_deref_mut())
-        && extra.value.is_none()
-    {
-        extra.date = None;
+        {
+            if extra.value_from_type {
+                extra.value = None;
+                extra.value_from_type = false;
+            }
+            if extra.value.is_none() && old != new {
+                extra.date = None;
+            }
+        }
+        forms::default_changed(cx, node);
     }
     if let Some(kind) = name.strip_prefix("on") {
         handlers::attribute_changed(cx, node, kind, new);

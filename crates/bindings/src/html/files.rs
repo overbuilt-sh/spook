@@ -152,8 +152,10 @@ pub(super) fn type_changed(cx: &Cx, node: NodeId) {
     let mut document = cx.world.document.borrow_mut();
     if let Some(extra) = document.element_mut(node).and_then(|e| e.extra.as_mut()) {
         extra.value = None;
+        extra.value_from_type = false;
         extra.user_edited = false;
         extra.selection = (0, 0);
+        extra.selection_direction = Default::default();
         extra.composing = None;
     }
     cx.world.input.reset_edits(&document, node);
