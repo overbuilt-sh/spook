@@ -12,7 +12,7 @@ use crate::breaks::{Groups, Row};
 use crate::position::{placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched};
 use crate::{Fragment, Rect};
-use spook_css::align::{Direction, Place};
+use spook_css::align::{Alignment, Direction, Place};
 use spook_css::{Align, ComputedStyle, Distribute, Edges, FlexWrap, LengthPercentage, Size};
 use std::rc::Rc;
 
@@ -157,13 +157,28 @@ fn axes(style: &ComputedStyle, item: &ComputedStyle) -> [Direction; 2] {
     ]
 }
 
+/// How items share a line. Columns only have a left and a right if blocks go
+/// that way: <https://drafts.csswg.org/css-align/#positional-values>
+fn justified(style: &ComputedStyle) -> Alignment {
+    let mut how = style.flex.justify_content;
+    if style.flex.column && matches!(how.place, Place::Left | Place::Right) {
+        let is_end = match style.writing.side(0) {
+            1 => how.place == Place::Left,
+            3 => how.place == Place::Right,
+            _ => false,
+        };
+        how.place = if is_end { Place::End } else { Place::Start };
+    }
+    how
+}
+
 /// Where an absolutely positioned child goes if nothing else says so: as if it
 /// were the only item.
 /// <https://drafts.csswg.org/css-flexbox/#abspos-items>
 fn static_alignment(node: &BoxNode, container: &ComputedStyle) -> [f32; 2] {
     let flex = &container.flex;
     let [along, across] = axes(container, &node.style);
-    let main = match flex.justify_content.content(along, 0.0) {
+    let main = match justified(container).content(along, 0.0) {
         Distribute::Center | Distribute::SpaceAround | Distribute::SpaceEvenly => 0.5,
         Distribute::End => 1.0,
         _ => 0.0,
@@ -750,7 +765,7 @@ fn place_main(line: &mut Line, inner: f32, gap: f32, style: &ComputedStyle) {
         free = free.min(0.0);
     }
     let (mut position, between) =
-        distribute(style.flex.justify_content.content(axes(style, style)[0], free), free, count);
+        distribute(justified(style).content(axes(style, style)[0], free), free, count);
     for item in &mut line.items {
         let outer = item.main.outer();
         let start = if directions(style)[0] { inner - position - outer } else { position };

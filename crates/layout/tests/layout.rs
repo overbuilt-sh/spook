@@ -1469,6 +1469,26 @@ fn flex_justify_and_auto_margins() {
 }
 
 #[test]
+fn flex_columns_have_sides_only_if_blocks_go_sideways() {
+    let at = |css: &str| {
+        let css = format!(
+            "#f{{flex-direction:column;height:100px;width:100px;{css}}} #a{{width:20px;height:20px}}"
+        );
+        let [x, y, ..] = flex(&css, "<div id=a></div>")[0];
+        [x, y]
+    };
+    for side in ["left", "right"] {
+        assert_eq!(at(&format!("justify-content:{side}")), [0.0, 0.0]);
+        assert_eq!(at(&format!("flex-direction:column-reverse;justify-content:{side}")), [0.0, 0.0]);
+        let x = if side == "left" { 0.0 } else { 80.0 };
+        for writing in ["vertical-rl", "vertical-lr"] {
+            let css = format!("writing-mode:{writing};justify-content:{side}");
+            assert_eq!(at(&css), [x, 0.0], "{writing} {side}");
+        }
+    }
+}
+
+#[test]
 fn flex_wraps_onto_lines() {
     let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);
