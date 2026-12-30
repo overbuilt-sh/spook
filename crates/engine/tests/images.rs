@@ -56,6 +56,28 @@ fn the_screen_decides_which_picture_is_shown() {
 }
 
 #[test]
+fn picture_type_hints_recognize_supported_png_and_icon_mime_types() {
+    // Selection uses the hint before fetching. Use the same decodable
+    // resource for both hints to isolate selection from format decoding.
+    let (candidate, fallback) = (square("lime", 20), square("red", 10));
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        &format!(
+            "<picture><source id=offer type='image/unknown' srcset=\"{candidate}\">
+             <img src=\"{fallback}\"></picture>"
+        ),
+        None,
+    );
+    wait_for(&mut page, SHOWN, "true red 10 10");
+    for kind in ["IMAGE/APNG", "image/vnd.microsoft.icon; version=1"] {
+        page.evaluate(&format!("offer.type = '{kind}'")).unwrap();
+        wait_for(&mut page, SHOWN, "true lime 20 20");
+        page.evaluate("offer.type = 'image/unknown'").unwrap();
+        wait_for(&mut page, SHOWN, "true red 10 10");
+    }
+}
+
+#[test]
 fn lazy_pictures_wait_until_the_user_comes_near() {
     let mut page = Page::new(200.0, 100.0);
     let (near, far) = (square("red", 10), square("lime", 10));

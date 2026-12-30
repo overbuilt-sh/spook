@@ -45,8 +45,10 @@ fn layer(key: Key) -> u32 {
 
 type Conditions = Rc<[Rc<MediaQueryList>]>;
 pub(super) type Rule = (Key, Option<CueSelector>, Longhand, CueStyle, Option<Conditions>);
-pub(super) const PROPERTIES: [Longhand; 6] = [
+pub(super) const PROPERTIES: [Longhand; 8] = [
     Longhand::Opacity,
+    Longhand::WhiteSpaceCollapse,
+    Longhand::TextWrapMode,
     Longhand::Color,
     Longhand::BackgroundColor,
     Longhand::FontWeight,
@@ -65,6 +67,9 @@ fn declarations(mut body: Cursor) -> Vec<(bool, Longhand, CueStyle)> {
             name.to_ascii_lowercase().as_str(),
             "color"
                 | "opacity"
+                | "white-space"
+                | "white-space-collapse"
+                | "text-wrap-mode"
                 | "background"
                 | "background-color"
                 | "font-weight"
@@ -86,6 +91,8 @@ fn declarations(mut body: Cursor) -> Vec<(bool, Longhand, CueStyle)> {
                 (Longhand::Opacity, Value::Number(n)) => {
                     style.opacity = Some((n.clamp(0.0, 1.0) * 255.0).round() as u8)
                 }
+                (Longhand::WhiteSpaceCollapse, Value::WhiteSpace(space)) => style.spaces = Some(space.spaces),
+                (Longhand::TextWrapMode, Value::Flag(wraps)) => style.wraps = Some(wraps),
                 (Longhand::Color, Value::Color(c)) => style.color = Some(c),
                 (Longhand::BackgroundColor, Value::Color(c)) => style.background = Some(c),
                 (Longhand::FontWeight, Value::FontWeight(w)) => style.weight = Some(w),
@@ -215,7 +222,12 @@ impl CueClasses {
                     // Retain only the winning declaration per property here,
                     // bounding the stored rules even for long selector lists.
                     for property in PROPERTIES {
-                        if property == Longhand::Opacity && subject.cue_selector.is_some() {
+                        if subject.cue_selector.is_some()
+                            && matches!(
+                                property,
+                                Longhand::Opacity | Longhand::WhiteSpaceCollapse | Longhand::TextWrapMode
+                            )
+                        {
                             continue;
                         }
                         let winner = values.iter().filter(|v| v.1 == property).max_by_key(|v| v.0);
@@ -321,6 +333,8 @@ impl CueClasses {
                 }
                 match property {
                     Longhand::Opacity => root.opacity = value.opacity,
+                    Longhand::WhiteSpaceCollapse => root.spaces = value.spaces,
+                    Longhand::TextWrapMode => root.wraps = value.wraps,
                     Longhand::Color => root.color = value.color,
                     Longhand::BackgroundColor => root.background = value.background,
                     Longhand::FontWeight => root.weight = value.weight,

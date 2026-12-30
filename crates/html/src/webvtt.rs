@@ -20,7 +20,7 @@ pub struct CaptionRegion {
 }
 
 /// One active cue for presentation. Keep its box separate from adjacent cues.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Caption {
     /// Opaque cue and insertion identifiers. Equal text may occupy different lines.
     pub identity: Option<(u64, u64)>,
@@ -36,6 +36,8 @@ pub struct Caption {
     /// CSS plaintext direction for each renderable hard line. The first
     /// paragraph also determines the automatic position alignment.
     pub rtl: [bool; MAX_CAPTION_ROWS],
+    /// Direction when CSS folds all segment breaks into a single paragraph.
+    pub joined_rtl: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,7 +54,7 @@ pub struct CaptionStyle {
     pub underline: bool,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CaptionSpan {
     /// None for the current phrase, Some(true) for past, Some(false) for future.
     pub past: Option<bool>,
@@ -62,7 +64,7 @@ pub struct CaptionSpan {
     pub scopes: Vec<CaptionScope>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CaptionScope {
     /// WebVTT node name, before conversion to an HTML element.
     pub tag: &'static str,
@@ -100,6 +102,7 @@ struct OpenCaption<'a> {
 /// strong character. Keep the nesting count across markup boundaries.
 #[derive(Default)]
 struct Direction {
+    first: Option<bool>,
     line: usize,
     isolates: usize,
     resolved: bool,
@@ -108,7 +111,9 @@ struct Direction {
 impl Direction {
     fn push(&mut self, rtl: &mut [bool], text: &str, annotation: bool) {
         for part in text.split_inclusive('\n') {
-            let Some(direction) = rtl.get_mut(self.line) else { break };
+            if self.line >= rtl.len() && self.first.is_some() {
+                break;
+            }
             if !annotation && !self.resolved {
                 let outside = part.chars().filter(|&c| {
                     match c {
@@ -119,7 +124,10 @@ impl Direction {
                     false
                 });
                 if let Some(strong) = spook_dom::first_strong(outside) {
-                    *direction = strong;
+                    self.first.get_or_insert(strong);
+                    if let Some(direction) = rtl.get_mut(self.line) {
+                        *direction = strong;
+                    }
                     self.resolved = true;
                 }
             }
@@ -215,10 +223,31 @@ impl Caption {
     /// Absolute media times. Return the next visual transition separately
     /// from cue membership so it never generates enter/exit events.
     pub fn sample(
+        input: &str,
+        settings: Settings,
+        interval: std::ops::Range<f64>,
+        time: f64,
+    ) -> (Self, Option<f64>) {
+        Self::decode_sample(input, settings, interval, time, false)
+    }
+
+    /// The display cascade can change after sampling, without a new
+    /// timeline event. Keep decoded spaces and tabs for that later choice.
+    pub fn for_display(
+        input: &str,
+        settings: Settings,
+        interval: std::ops::Range<f64>,
+        time: f64,
+    ) -> (Self, Option<f64>) {
+        Self::decode_sample(input, settings, interval, time, true)
+    }
+
+    fn decode_sample(
         mut input: &str,
         settings: Settings,
         interval: std::ops::Range<f64>,
         time: f64,
+        preserve: bool,
     ) -> (Self, Option<f64>) {
         let markers = timestamps(input, interval);
         let mut phrase = 0usize;
@@ -234,6 +263,7 @@ impl Caption {
             spans: Vec::new(),
             ruby: Vec::new(),
             rtl: [false; MAX_CAPTION_ROWS],
+            joined_rtl: false,
         };
         let mut open: Vec<(&'static str, OpenCaption<'_>)> = Vec::new();
         let mut after_cr = false;
@@ -242,8 +272,7 @@ impl Caption {
             let style = open.last().map(|(_, tag)| tag.style).unwrap_or_default();
             let annotation = open.last().is_some_and(|(_, tag)| tag.annotation);
             let start = cue.text.len();
-            // WebVTT uses white-space: pre-line. Normalize before recording
-            // style ranges, including whitespace split by tags or references.
+            // Always normalize CRLF, including across tags and references.
             let decoded;
             let data = if data.contains('&') {
                 decoded = decode(data, false);
@@ -255,6 +284,7 @@ impl Caption {
                 match c {
                     '\n' if after_cr => {}
                     '\r' | '\n' => cue.text.push('\n'),
+                    ' ' | '\t' if preserve => cue.text.push(c),
                     ' ' | '\t' if !cue.text.ends_with(' ') => cue.text.push(' '),
                     ' ' | '\t' => {}
                     _ => cue.text.push(c),
@@ -316,6 +346,7 @@ impl Caption {
             }
             let Some((tag, rest)) = tag.split_once('>') else {
                 cue.finish_rt(&mut open);
+                cue.joined_rtl = direction.first.unwrap_or(false);
                 return (cue, next);
             };
             input = rest;

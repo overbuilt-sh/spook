@@ -320,6 +320,107 @@ fn resizing_back_to_the_displayed_image_discards_the_pending_load_event() {
 }
 
 #[test]
+fn unsupported_picture_sources_leave_a_pending_fallback_decode_alone() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(&server, "<picture id=art><img id=photo src='/'></picture>");
+    wait_for(&mut page, |page| server.has_seen("/") && run(page, "typeof decode") == "function");
+    page.evaluate(
+        "decode('fallback');
+         const offer = document.createElement('source');
+         offer.type = 'image/unsupported'; offer.srcset = '/unused';
+         art.insertBefore(offer, photo);
+         offer.type = 'text/plain';
+         offer.remove(); 0",
+    )
+    .unwrap();
+    page.poll();
+    assert_eq!(run(&mut page, "log.length"), "0");
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "fallback:ok,load:40");
+    assert!(!server.has_seen("/unused"));
+}
+
+#[test]
+fn an_ignored_source_preserves_the_lazy_fallback_and_its_decode() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<div style='height:5000px'></div><picture id=art><img id=photo loading=lazy src='/'></picture>",
+    );
+    page.wait();
+    page.evaluate(
+        "decode('lazy'); const candidate = document.createElement('source');
+         candidate.media = '(min-width:500px)'; candidate.srcset = '/unused';
+         art.insertBefore(candidate, photo); 0",
+    )
+    .unwrap();
+    page.poll();
+    assert!(!server.has_seen("/") && !server.has_seen("/unused"));
+    page.evaluate("photo.loading = 'eager'").unwrap();
+    wait_for(&mut page, |_| server.has_seen("/"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "lazy:ok,load:40");
+}
+
+#[test]
+fn inserting_or_removing_the_selected_picture_source_replaces_the_decode() {
+    for insert in [true, false] {
+        let server = serve_as("image/svg+xml", "");
+        let markup = if insert {
+            "<picture id=art><img id=photo src='/'></picture>".to_owned()
+        } else {
+            format!("<picture><source id=offer srcset='/'><img id=photo src=\"{SMALL_IMAGE}\"></picture>")
+        };
+        let mut page = responsive_page(&server, &markup);
+        wait_for(&mut page, |page| server.has_seen("/") && run(page, "typeof decode") == "function");
+        let change = if insert {
+            format!(
+                "const candidate = document.createElement('source');
+                 candidate.type = 'image/svg+xml'; candidate.srcset = \"{SMALL_IMAGE}\";
+                 art.insertBefore(candidate, photo)"
+            )
+        } else {
+            "offer.remove()".to_owned()
+        };
+        page.evaluate(&format!("decode('old'); {change}; decode('new'); 0")).unwrap();
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        assert_eq!(run(&mut page, "log.sort().join()"), "load:20,new:ok,old:EncodingError");
+        assert_eq!(run(&mut page, "photo.naturalHeight"), "10");
+    }
+}
+
+#[test]
+fn a_picture_source_inserted_during_decode_keeps_the_images_cors_mode() {
+    let server = serve_as("image/svg+xml", "");
+    let foreign = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<picture id=art><img id=photo crossorigin=anonymous src='/'></picture>",
+    );
+    wait_for(&mut page, |page| server.has_seen("/") && run(page, "typeof decode") == "function");
+    page.evaluate(&format!(
+        "decode('old'); const candidate = document.createElement('source');
+         candidate.srcset = '{}'; art.insertBefore(candidate, photo); decode('new'); 0",
+        foreign.url
+    ))
+    .unwrap();
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |_| foreign.has_seen("/"));
+    foreign.page.send(LARGE_IMAGE).unwrap();
+    foreign.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.sort().join()"), "error:0,new:EncodingError,old:EncodingError");
+    assert_eq!(run(&mut page, "photo.naturalWidth"), "0");
+}
+
+#[test]
 fn changing_source_media_during_decode_only_completes_the_matching_picture() {
     let server = serve_as("image/svg+xml", "");
     let markup = format!(
