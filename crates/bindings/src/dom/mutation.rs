@@ -2,9 +2,9 @@
 //! <https://dom.spec.whatwg.org/#mutation-algorithms>
 
 use super::{observer, text};
-use crate::html::loads;
+use crate::html::{loads, selectedcontent};
 use crate::webidl::Cx;
-use spook_dom::{Attribute, Namespace, NodeData, NodeId};
+use spook_dom::{Attribute, Document, Namespace, NodeData, NodeId};
 use spook_js::JsResult;
 
 fn is_parent(data: Option<&NodeData>) -> bool {
@@ -144,6 +144,7 @@ pub fn move_before(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<Nod
 
     // Update positions as for removal and insertion, without disconnecting
     // the subtree or running scripts between the two tree edits.
+    let shown = selectedcontent::moving(cx, node);
     crate::html::focus::moving(cx, node);
     crate::html::media::moving(cx, node, parent);
     super::range::removing(&cx.world, node, old);
@@ -155,6 +156,7 @@ pub fn move_before(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<Nod
         super::range::inserting(&cx.world, parent, child, 1);
     }
     cx.world.document.borrow_mut().insert_before(parent, node, before);
+    selectedcontent::moved(cx, node, shown);
     crate::html::forms::prune_past_names(cx);
     let new_previous = cx.world.document.borrow().previous_sibling(node);
     observer::add_transient(cx, node, old);
@@ -240,12 +242,14 @@ pub fn insert(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<NodeId>,
             let arriving = inserted.iter().copied().filter(is_details);
             cx.world.overlays.arriving.borrow_mut().extend(arriving);
         }
+        selectedcontent::inserted(cx, &inserted);
         for id in &inserted {
             crate::html::custom_elements::connected(cx, *id);
         }
         crate::html::custom_elements::tree_changed(cx, &nodes, &[parent]);
         crate::html::all_connected(cx, inserted);
     } else {
+        selectedcontent::discard(cx);
         crate::html::custom_elements::tree_changed(cx, &nodes, &[parent]);
     }
 }
@@ -328,6 +332,7 @@ fn remove_inner(cx: &mut Cx, node: NodeId, records: bool, notify_picture: bool) 
     }
     super::shadow::slots_moved(cx, node);
     cx.world.document.borrow_mut().detach(node);
+    selectedcontent::removed(cx);
     crate::html::forms::detached(&mut cx.world.document.borrow_mut(), node, parent);
     crate::html::forms::prune_past_names(cx);
     spook_dom::forms::radio::tree_changed(&mut cx.world.document.borrow_mut(), node, false);
@@ -523,6 +528,7 @@ fn changed(
             old,
             new,
         );
+        selectedcontent::attribute_changed(cx, element, local, old, new);
     }
     if namespace.is_none() && matches!(local, "type" | "checked" | "form" | "name" | "id") {
         spook_dom::forms::radio::attribute_changed(
@@ -550,24 +556,36 @@ fn changed(
 
 /// <https://dom.spec.whatwg.org/#concept-node-clone>
 pub fn clone(cx: &mut Cx, node: NodeId, target: NodeId, deep: bool) -> Option<NodeId> {
+    clone_without(cx, node, target, deep, |_, _| false)
+}
+
+/// The same, but leaves out some descendants with everything in them.
+pub fn clone_without(
+    cx: &mut Cx,
+    node: NodeId,
+    target: NodeId,
+    deep: bool,
+    is_excluded: fn(&Document, NodeId) -> bool,
+) -> Option<NodeId> {
     // Queue upgrades for each host, its light tree, then its shadow tree.
     // All three share the same stack, even with deeply nested components.
     let children = |cx: &Cx, work: &mut Vec<_>, node, copy, deep| {
         let tree = cx.world.document.borrow();
         let mark = work.len();
+        let kept = |n: &NodeId| !is_excluded(&tree, *n);
         if deep {
             let content = |n| tree.element(n).and_then(|e| e.extra.as_ref()?.content);
             // Creation supplies a fresh, correctly owned fragment even for
             // a shallow copy. Only deep copies populate it.
             if let (Some(from), Some(to)) = (content(node), content(copy)) {
-                work.extend(tree.children(from).map(|c| (c, to)));
+                work.extend(tree.children(from).filter(kept).map(|c| (c, to)));
             }
-            work.extend(tree.children(node).map(|c| (c, copy)));
+            work.extend(tree.children(node).filter(kept).map(|c| (c, copy)));
         }
         // Clonable roots always include their full subtree, even on a
         // shallow copy of the host.
         if let (Some(to), Some(from)) = (tree.shadow_root(copy), tree.shadow_root(node)) {
-            work.extend(tree.children(from).map(|c| (c, to)));
+            work.extend(tree.children(from).filter(kept).map(|c| (c, to)));
         }
         work[mark..].reverse();
     };
@@ -579,6 +597,7 @@ pub fn clone(cx: &mut Cx, node: NodeId, target: NodeId, deep: bool) -> Option<No
         cx.world.document.borrow_mut().append(parent, copy);
         children(cx, &mut work, node, copy, true);
     }
+    selectedcontent::discard(cx);
     Some(copy)
 }
 
@@ -606,6 +625,7 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId) -> Option<NodeId> {
         shadow = extra.shadow_root.take();
         extra.attribute_nodes.clear();
         extra.form = None;
+        extra.source_option = None;
         // A clone has no selected files, including the names used for layout.
         extra.files = Box::default();
         // Copy the form value, leaving the original's unfinished edits behind.

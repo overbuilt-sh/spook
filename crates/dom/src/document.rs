@@ -115,6 +115,10 @@ pub struct Document {
     /// Avoid group maintenance on pages that have never had a radio input.
     pub(crate) has_radios: bool,
     pub(crate) has_options: bool,
+    /// Avoid looking for what shows a choice on pages that never had any.
+    pub(crate) has_selectedcontent: bool,
+    /// Selects whose `<selectedcontent>` may be out of date.
+    pub(crate) changed_selects: Vec<NodeId>,
     /// The chosen option of each single select. An explicit empty choice
     /// lasts until the next change to the list. No entry means no candidate.
     pub(crate) single_selections: HashMap<NodeId, Option<NodeId>>,
@@ -156,6 +160,8 @@ impl Document {
             names: Mutex::default(),
             has_radios: false,
             has_options: false,
+            has_selectedcontent: false,
+            changed_selects: Vec::new(),
             single_selections: HashMap::new(),
             validity: |_, _| None,
             in_range: |_, _| None,
@@ -194,6 +200,7 @@ impl Document {
             bases: self.bases.clone(),
             names: Mutex::new(self.names.lock().unwrap_or_else(PoisonError::into_inner).clone()),
             single_selections: self.single_selections.clone(),
+            changed_selects: Vec::new(),
             definitions: self.definitions.clone(),
             candidates: None,
             template_documents: self.template_documents.clone(),
@@ -375,6 +382,7 @@ impl Document {
         let is_base = matches!(&data, NodeData::Element(element) if element.is_html("base"));
         self.has_radios |= matches!(&data, NodeData::Element(e) if crate::forms::radio::is_radio(e));
         self.has_options |= matches!(&data, NodeData::Element(e) if e.is_html("option"));
+        self.has_selectedcontent |= matches!(&data, NodeData::Element(e) if e.is_html("selectedcontent"));
         let is_shadow_root = matches!(data, NodeData::ShadowRoot { .. });
         let id = self.add(owner, data);
         if is_animation {
@@ -973,6 +981,7 @@ impl Document {
     pub fn detach(&mut self, id: NodeId) {
         self.version += 1;
         let reset = self.has_options.then(|| crate::forms::select::removing(self, id)).flatten();
+        let shown = self.has_selectedcontent.then(|| crate::forms::select::losing(self, id)).flatten();
         let Some(node) = self.node_mut(id) else { return };
         let (parent, previous, next) = (node.parent.take(), node.previous.take(), node.next.take());
         let Some(parent) = parent else { return };
@@ -995,6 +1004,9 @@ impl Document {
         }
         if let Some(select) = reset {
             crate::forms::select::fallback(self, select);
+        }
+        if let Some(select) = shown {
+            crate::forms::select::note_change(self, select);
         }
     }
 

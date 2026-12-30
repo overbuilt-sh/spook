@@ -56,6 +56,7 @@ pub mod rendering;
 pub mod reporting;
 pub mod scheduler;
 pub mod script;
+pub mod selectedcontent;
 pub mod session;
 pub mod speculation;
 pub mod storage;
@@ -187,6 +188,7 @@ pub fn all_connected(cx: &mut Cx, nodes: Vec<NodeId>) {
         if takes_part(cx, node) {
             connected(cx, node);
         }
+        selectedcontent::connected(cx, node);
     }
     rendering::look(cx);
 }

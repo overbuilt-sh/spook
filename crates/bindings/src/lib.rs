@@ -275,6 +275,7 @@ const MAIN: &[&Interface] = &[
     &html::elements::QUOTE,
     &html::elements::SCRIPT,
     &html::elements::SELECT,
+    &html::elements::SELECTED_CONTENT,
     &html::elements::SLOT,
     &html::elements::SOURCE,
     &html::elements::SPAN,

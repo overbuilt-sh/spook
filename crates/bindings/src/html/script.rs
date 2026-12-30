@@ -338,6 +338,7 @@ impl Scripts {
     fn fill_in(&self, cx: &mut Cx, document: NodeId, is_complete: bool) {
         let Some(mut controls) = self.restore.take() else { return };
         fill_in(&mut cx.world.document.borrow_mut(), document, &mut controls);
+        super::selectedcontent::settle(cx);
         // A callback can stop the load, which clears this marker.
         self.restore.set(Some(Vec::new()));
         super::filled::restore_custom(cx, document, &mut controls);
@@ -984,6 +985,13 @@ fn parse(cx: &mut Cx) {
                     enter(cx, false);
                 }
             }
+            Some(Step::Choices) => {
+                let changes = match &mut *scripts.parser.borrow_mut() {
+                    Some(AnyParser::Html(parser)) => parser.take_choices(),
+                    _ => Vec::new(),
+                };
+                super::selectedcontent::parser_stopped(cx, changes);
+            }
             Some(Step::Starved) => {
                 if !read_more(cx) {
                     return;
@@ -991,8 +999,11 @@ fn parse(cx: &mut Cx) {
             }
             None => return,
             Some(Step::Done) => {
-                *scripts.parser.borrow_mut() = None;
+                let parser = scripts.parser.take();
                 scripts.parsing.set(false);
+                if matches!(parser, Some(AnyParser::Xml(_))) {
+                    super::selectedcontent::parsed(cx, window.document.get(), true);
+                }
                 return;
             }
         }

@@ -121,6 +121,9 @@ pub struct World {
     /// What stands for pages in other tabs.
     pub tabs: RefCell<Vec<Rc<Navigable>>>,
     pub documents: RefCell<FastMap<NodeId, Rc<DocumentInfo>>>,
+    /// Selects with a microtask that updates their `<selectedcontent>`, unless
+    /// something else does so before.
+    pub(crate) stale_selects: RefCell<HashSet<NodeId>>,
     pub(crate) form_past_names: RefCell<FastMap<NodeId, indexmap::IndexMap<String, NodeId>>>,
     /// Weak references: a live list holds its form, never the reverse.
     pub(crate) form_lists: RefCell<HashMap<(NodeId, bool, String), ObjectId>>,
@@ -302,6 +305,7 @@ impl World {
             nothing: Rc::new(()),
             windows: RefCell::default(),
             documents: RefCell::default(),
+            stale_selects: RefCell::default(),
             form_past_names: RefCell::default(),
             form_lists: RefCell::default(),
             wrappers: RefCell::default(),
@@ -855,6 +859,7 @@ impl World {
         }
         *doomed = unused;
         self.form_past_names.borrow_mut().retain(|form, _| document.contains(*form));
+        self.stale_selects.borrow_mut().retain(|select| document.contains(*select));
         self.reactions.forget(&document);
         self.overlays.sweep(&document);
         self.linked.sweep(&document);

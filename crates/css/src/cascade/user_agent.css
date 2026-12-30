@@ -90,6 +90,7 @@ button, input, select, textarea {
 input { white-space: pre; cursor: text }
 textarea { white-space: pre-wrap; font-family: monospace; height: 2lh; cursor: text }
 select { box-sizing: border-box; padding-right: 20px; white-space: pre }
+select selectedcontent > option:not(:checked) { display: none }
 input::placeholder, textarea::placeholder { color: light-dark(#757575, #a0a0a0) }
 button, input[type="submit" i], input[type="button" i], input[type="reset" i] {
   background-color: ButtonFace; color: ButtonText; text-align: center; box-sizing: border-box; cursor: default
