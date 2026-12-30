@@ -1072,6 +1072,17 @@ fn dense_spanner_needs_a_common_interval_across_tracks() {
 }
 
 #[test]
+fn dense_alignment_splits_the_remaining_opening() {
+    let css = "display:grid-lanes;grid-template-columns:repeat(2,50px);grid-lanes-pack:dense;\
+               fit-tolerance:0} i{height:20px} #t0{height:100px} #t1{grid-column:span 2}\
+               #t2{align-self:end} #t3{align-self:center}";
+    let items = grid(css, 5);
+    assert_eq!(items[2][..2], [50.0, 80.0]);
+    assert_eq!(items[3][..2], [50.0, 30.0]);
+    assert_eq!(items[4][..2], [50.0, 0.0]);
+}
+
+#[test]
 fn dense_row_lanes_shrink_to_the_packed_width() {
     let html = "<div id=g><i></i><b></b><i id=t></i></div>";
     let css = "div{display:inline-grid-lanes;grid-template-rows:30px 30px;grid-lanes-pack:dense;\

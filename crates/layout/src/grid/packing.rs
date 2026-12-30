@@ -57,6 +57,25 @@ fn choose(ends: &[f32], span: usize, cursor: usize, tolerance: f32) -> usize {
     (cursor..count).chain(0..cursor.min(count)).find(eligible).unwrap_or(0)
 }
 
+fn hole_alignment(style: &ComputedStyle, item: &Item, across: bool) -> f32 {
+    if !style.grid.lane_dense {
+        return 0.0;
+    }
+    let own = &item.node.style.flex;
+    let how = if across { style.flex.justify_of(own) } else { style.flex.align_of(own) };
+    let ends = super::own_ends(&item.node.style, style.writing);
+    let direction = Direction {
+        rtl: across && style.rtl,
+        item_rtl: ends[usize::from(!across)],
+        reversed: style.grid.lane_direction.reverse_fill,
+    };
+    match how.item(direction, 0.0) {
+        Align::Center => 0.5,
+        Align::End => 1.0,
+        _ => 0.0,
+    }
+}
+
 struct Packing {
     reverse: bool,
     ends: Vec<f32>,
@@ -160,6 +179,7 @@ impl Packing {
         size: f32,
         gap: f32,
         lanes: Option<&Lanes>,
+        alignment: f32,
     ) -> (Range<usize>, f32) {
         let (mut taken, mut at, auto) = initial;
         let need = (size + gap).max(0.0);
@@ -188,6 +208,22 @@ impl Packing {
         }
         if !filled {
             self.cursor = taken.end;
+        } else if alignment > 0.0 {
+            // The first occupied edge across the span bounds the opening.
+            let limit = taken
+                .clone()
+                .filter(|&i| at < self.ends[i])
+                .map(|i| {
+                    let holes = &self.holes[i];
+                    holes[holes.partition_point(|h| h.end <= at)].end
+                })
+                .fold(f32::INFINITY, f32::min);
+            if limit.is_finite() {
+                let aligned = at + (limit - at - need).max(0.0) * alignment;
+                if aligned + need <= limit {
+                    at = aligned;
+                }
+            }
         }
         self.bottom = self.bottom.max(at + size);
         let end = at + need;
@@ -325,7 +361,8 @@ impl Layout<'_> {
                 super::subgrid::inherit(&placed, 0.0, axes)
             });
             let node = inherited.as_ref().unwrap_or(item.node);
-            packing.advance(initial, self.outer_intrinsic(node, kind), gap, rows.as_ref());
+            let alignment = hole_alignment(style, item, true);
+            packing.advance(initial, self.outer_intrinsic(node, kind), gap, rows.as_ref(), alignment);
         }
         packing.bottom
     }
@@ -390,7 +427,8 @@ impl Layout<'_> {
             } else {
                 rect.height + laid.margin.top + laid.margin.bottom
             };
-            let (taken, at) = packing.advance(initial, size, gap, Some(lanes));
+            let alignment = hole_alignment(style, item, across);
+            let (taken, at) = packing.advance(initial, size, gap, Some(lanes), alignment);
             let tracks = packing.physical(&taken);
             let shift = lanes.span(&tracks)[0] - start;
             if across {
