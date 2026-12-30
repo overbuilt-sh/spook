@@ -367,6 +367,15 @@ fn words(css: &str, body: &str) -> Vec<String> {
 }
 
 #[test]
+fn a_body_without_a_box_does_not_scroll_the_window() {
+    use spook_css::Overflow::{Auto, Scroll};
+    let window = |css: &str| run(css, "<body><p>a").1.overflow;
+    assert_eq!(window("body{overflow:scroll}"), [Scroll; 2]);
+    assert_eq!(window("body{overflow:scroll;display:contents}"), [Auto; 2]);
+    assert_eq!(window("body{overflow:scroll;display:none}"), [Auto; 2]);
+}
+
+#[test]
 fn overflow_keeps_margins_inside() {
     let html = "<div id=t><p>a</p></div>";
     assert_eq!(boxes("p{margin:10px}", html, "t")[0], [0.0, 10.0, 200.0, 20.0]);

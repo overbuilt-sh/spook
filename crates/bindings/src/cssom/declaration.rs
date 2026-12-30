@@ -344,6 +344,14 @@ fn find(list: &[DeclarationText], name: &str) -> Option<DeclarationText> {
             let value = if is_color { known.value.clone() } else { "initial".to_owned() };
             return Some(DeclarationText { value, ..known.clone() });
         }
+        "overflow" if list.iter().all(|d| d.name != name) => {
+            let [x, y] = ["overflow-x", "overflow-y"].map(|part| list.iter().find(|d| d.name == part));
+            let (x, y) = x.zip(y).filter(|(x, y)| x.important == y.important)?;
+            // One value for both has to be all there is for some.
+            let value = value_text(name, &format!("{} {}", x.value, y.value));
+            let value = value.or_else(|| (x.value == y.value).then(|| x.value.clone()))?;
+            return Some(DeclarationText { name: name.to_owned(), value, important: x.important });
+        }
         _ => return None,
     };
     let known = list.iter().find(|d| d.name == shorthand)?;

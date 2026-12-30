@@ -183,7 +183,9 @@ pub fn build(
     let mut window = [Overflow::Auto; 2];
     for (node, style) in std::iter::once((root, style)).chain(body) {
         let contained = style.is_contained() || styles[&root].is_contained();
-        if adjusted.is_empty() && style.clips_overflow() && (node == root || !contained) {
+        // Without a box there is nothing to pass on.
+        let has_box = !matches!(style.display, Display::None | Display::Contents);
+        if adjusted.is_empty() && style.clips_overflow() && (node == root || !contained && has_box) {
             window = [style.overflow_x, style.overflow_y].map(|overflow| match overflow {
                 Overflow::Visible => Overflow::Auto,
                 Overflow::Clip => Overflow::Hidden,

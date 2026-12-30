@@ -1618,6 +1618,16 @@ fn overflow_controls_keep_their_full_value() {
 }
 
 #[test]
+fn overflow_is_known_from_its_parts() {
+    let mut page = load(serve(&[("/", HTML, "<div id=g></div>")]));
+    let script = "const s=g.style, seen=[]; s.overflowX='auto'; seen.push(s.overflow);
+        s.overflowY='auto'; seen.push(s.overflow); s.overflowY='hidden'; seen.push(s.overflow);
+        s.overflowX=s.overflowY=''; seen.push(s.overflow);
+        s.overflow='scroll scroll'; seen.push(s.overflow, s.overflowX, s.overflowY); seen.join('|')";
+    assert_eq!(page.evaluate(script).unwrap(), "|auto|auto hidden||scroll|scroll|scroll");
+}
+
+#[test]
 fn text_that_ends_in_an_ellipsis_keeps_its_size() {
     let html = "<style>div{width:60px;white-space:nowrap;overflow:hidden}</style>
         <div id=a><span>This is a long text</span></div>
