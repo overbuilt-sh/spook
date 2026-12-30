@@ -608,8 +608,13 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, new: Option<&str
         }
         "muted" => {
             if let Some(media) = cx.world.players.of(node) {
+                let was_muted = media.is_muted();
                 media.starts_muted.set(new.is_some());
-                hear_it(cx, &media);
+                // The content attribute is only the default. An explicit
+                // muted property (including false) takes precedence.
+                if was_muted != media.is_muted() {
+                    volume_changed(cx, &media);
+                }
             }
         }
         "loading" if !new.is_some_and(is_lazy) => {
@@ -1513,12 +1518,39 @@ fn may_play(cx: &Cx, media: &Media) -> bool {
         || cx.world.window_of(media.realm).user.has_been_active()
 }
 
+/// Recheck only ready media in the document whose visibility changed.
+/// Do not wake lazy loads or treat becoming visible as user activation.
+pub fn visibility_changed(cx: &mut Cx, document: NodeId) {
+    let window = cx.window();
+    if window.document.get() != document || window.view.is_hidden() || window.is_stopped() {
+        return;
+    }
+    let candidates: Vec<_> = cx
+        .world
+        .players
+        .0
+        .borrow()
+        .values()
+        .filter(|media| media.realm == window.realm && media.can_start.get() && media.is_paused.get())
+        .cloned()
+        .collect();
+    for media in candidates {
+        let attached = {
+            let tree = cx.world.document.borrow();
+            tree.owner(media.node) == document && tree.is_connected(media.node)
+        };
+        if attached {
+            start_if_wanted(cx, &media);
+        }
+    }
+}
+
 fn start_if_wanted(cx: &mut Cx, media: &Rc<Media>) {
     let is_wanted = media.ready.get() == Ready::Enough
         && media.can_start.get()
         && media.is_paused.get()
         && has_attribute(cx, media.node, "autoplay");
-    if is_wanted && may_play(cx, media) {
+    if is_wanted && !cx.world.embedder.is_hidden() && may_play(cx, media) {
         start(cx, media);
     }
 }
@@ -1700,6 +1732,8 @@ pub fn volume_changed(cx: &mut Cx, media: &Rc<Media>) {
     // Whoever starts without sound cannot turn it on later.
     if !media.is_paused.get() && !may_play(cx, media) {
         pause(cx, media);
+    } else if media.is_paused.get() && media.is_silent() {
+        start_if_wanted(cx, media);
     }
     hear_it(cx, media);
 }

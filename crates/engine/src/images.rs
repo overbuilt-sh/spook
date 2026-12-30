@@ -336,19 +336,24 @@ pub enum Status {
 
 /// What came of a picture, and whether scripts may know it.
 enum Answer {
-    Header(PictureSource, [u32; 2]),
+    Header(PictureSource, u64, [u32; 2]),
     Finished(PictureSource, Option<(Loaded, bool)>),
+}
+
+struct InFlight {
+    id: u64,
+    size: Option<[u32; 2]>,
+    // Dropping this stops a direct load. Lookahead owns its own handle.
+    _handle: Option<Loading>,
 }
 
 /// All pictures of a document. They load once something asks for them.
 pub struct Images {
     known: HashMap<PictureSource, Status>,
-    pub headers: HashMap<PictureSource, [u32; 2]>,
     /// What elements asked for, and not only the layout.
     asked: HashSet<PictureSource>,
-    pending: usize,
-    /// Dropping these stops them.
-    loading: Vec<Loading>,
+    next_request: u64,
+    loading: HashMap<PictureSource, InFlight>,
     network: Network,
     given: GivenPictures,
     signal: Arc<Signal>,
@@ -377,10 +382,9 @@ impl Images {
         let (sender, finished) = channel();
         Self {
             known: HashMap::new(),
-            headers: HashMap::new(),
             asked: HashSet::new(),
-            pending: 0,
-            loading: Vec::new(),
+            next_request: 0,
+            loading: HashMap::new(),
             network,
             given,
             signal,
@@ -428,7 +432,9 @@ impl Images {
             return Status::Failed;
         }
         self.known.insert(source.clone(), Status::Loading);
-        self.pending += 1;
+        let id = self.next_request;
+        self.next_request += 1;
+        let key = source.clone();
         let url = source.url.clone();
         let from =
             if source.is_from_style { self.network.request_of_style(url) } else { self.network.request(url) };
@@ -445,7 +451,7 @@ impl Images {
         let header: Option<crate::network::OnSize> = if observe {
             let (key, sender, signal) = (source.clone(), sender.clone(), signal.clone());
             Some(Box::new(move |size| {
-                if sender.send(Answer::Header(key, size)).is_ok() {
+                if sender.send(Answer::Header(key, id, size)).is_ok() {
                     signal.wake();
                 }
             }))
@@ -453,10 +459,18 @@ impl Images {
             None
         };
         let done = move |result: Result<Response, spook_net::Error>| {
+            // A failed transfer has nothing to decode. Retire its dimensions
+            // without waiting behind unrelated images in the worker queue.
+            let Ok(response) = result else {
+                if sender.send(Answer::Finished(source, None)).is_ok() {
+                    signal.wake();
+                }
+                return;
+            };
             workers.run(move || {
                 let read = || match source.is_document {
-                    true => Loaded::read_document(&result.ok()?),
-                    false => Loaded::read(&result.ok()?, is_named_vector),
+                    true => Loaded::read_document(&response),
+                    false => Loaded::read(&response, is_named_vector),
                 };
                 // A broken picture must not take the worker down with it.
                 let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or(None);
@@ -466,7 +480,7 @@ impl Images {
             });
         };
         let loading = self.network.observe_and_tell(request, header, done);
-        self.loading.extend(loading);
+        self.loading.insert(key, InFlight { id, size: None, _handle: loading });
         Status::Loading
     }
 
@@ -526,7 +540,11 @@ impl Images {
     }
 
     pub fn is_pending(&self) -> bool {
-        self.pending > 0
+        !self.loading.is_empty()
+    }
+
+    pub fn partial_size(&self, source: &PictureSource) -> Option<[u32; 2]> {
+        self.loading.get(source)?.size
     }
 
     /// Elements have their own load blockers. In particular, a lazy image
@@ -542,16 +560,21 @@ impl Images {
     /// Takes in what has loaded.
     pub fn poll(&mut self) {
         while let Ok(answer) = self.finished.try_recv() {
-            self.generation += 1;
             let (source, image) = match answer {
-                Answer::Header(source, size) => {
-                    self.headers.insert(source, size);
+                Answer::Header(source, id, size) => {
+                    // A retry can have the same cache key as a failed load.
+                    if let Some(load) = self.loading.get_mut(&source)
+                        && load.id == id
+                    {
+                        load.size = Some(size);
+                        self.generation += 1;
+                    }
                     continue;
                 }
                 Answer::Finished(source, image) => (source, image),
             };
-            self.headers.remove(&source);
-            self.pending -= 1;
+            self.loading.remove(&source);
+            self.generation += 1;
             let status = image.map_or(Status::Failed, |(image, is_shared)| {
                 let image = image.finish(Some(&source.url), source.url.fragment().unwrap_or(""), &self.fonts);
                 if let Image::Vector(vector) = &image
@@ -563,9 +586,6 @@ impl Images {
                 Status::Loaded(image, is_shared)
             });
             self.known.insert(source, status);
-        }
-        if self.pending == 0 {
-            self.loading.clear();
         }
     }
 }

@@ -1791,7 +1791,7 @@ impl View {
                     Some(images.vary(image, &passed))
                 }
                 Status::Loading if element.is_some_and(|(_, element)| element.is_html("img")) => {
-                    Some(Image::Awaited(images.headers.get(&source).copied().unwrap_or_default()))
+                    Some(Image::Awaited(images.partial_size(&source).unwrap_or_default()))
                 }
                 _ => None,
             };
@@ -4355,7 +4355,7 @@ impl Embedder for View {
     }
 
     fn partial_picture_size(&self, node: NodeId, source: &PictureSource, density: f64) -> Option<[f64; 2]> {
-        let size = *self.images.borrow().headers.get(source)?;
+        let size = self.images.borrow().partial_size(source)?;
         // A displayed image remains current until its replacement decodes.
         if let Some(current) = self.image_sizes.borrow().get(&node) {
             return Some([current.width?, current.height?].map(|side| f64::from(side).round()));

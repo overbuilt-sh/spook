@@ -1134,6 +1134,7 @@ impl World {
             self.queue_for(Some(&window), Vec::new(), move |cx, _| {
                 crate::animations::transition::visibility_changed(cx);
                 crate::dom::events::fire_at(cx, document, "visibilitychange", true, false);
+                crate::html::media::visibility_changed(cx, document);
             });
         }
     }
