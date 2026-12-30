@@ -1816,12 +1816,8 @@ mod tests {
             (0.0, "center", "left", false, 0.0, 0.0),
             (100.0, "line-left", "right", false, 400.0, 0.0),
         ] {
-            let s = Settings {
-                position: Some(position),
-                position_align: anchor,
-                align,
-                ..Default::default()
-            };
+            let s =
+                Settings { position: Some(position), position_align: anchor, align, ..Default::default() };
             assert_eq!(Span::anchored(&s, rtl, 400.0), Span { left, width, align });
         }
     }

@@ -230,9 +230,7 @@ fn parser_images_keep_the_delay_of_the_request_that_actually_started() {
              </script>"
         );
         page.load_html(&html, Some(server.url.join("feed").unwrap()));
-        wait_for(&mut page, |page| {
-            server.has_seen("/") && run(page, "document.readyState") == "interactive"
-        });
+        wait_for(&mut page, |page| server.has_seen("/") && run(page, "document.readyState") == "interactive");
         assert_eq!(run(&mut page, "log.length"), "0");
         server.page.send(LARGE_IMAGE).unwrap();
         server.page.send("").unwrap();
