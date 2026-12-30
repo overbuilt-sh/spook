@@ -451,6 +451,19 @@ impl Offsets {
         let (at, unit) = self.0[i - 1];
         unit + units(&text[at..], offset - at)
     }
+
+    /// A nonempty range touching either UTF-16 half covers the SVG letter.
+    /// `byte` already rounds starts down; round only split ends up.
+    fn svg_end(&self, text: &str, offset: u32) -> usize {
+        let at = self.byte(text, offset);
+        if let Some(c) = text[at..].chars().next()
+            && c.len_utf16() == 2
+            && self.units(text, at) < offset
+        {
+            return at + c.len_utf8();
+        }
+        at
+    }
 }
 
 impl Texts {
@@ -694,14 +707,14 @@ fn next_after(document: &Document, mut node: NodeId, leave: &mut dyn FnMut(NodeI
 /// Goes through everything between two places, in the order of the tree.
 /// Shadow trees come before what else is in their hosts.
 fn visit(document: &Document, start: Point, end: Point, visitor: &mut dyn FnMut(Visit)) {
-    visit_with(document, start, end, |_, text, offset| byte(text, offset), visitor);
+    visit_with(document, start, end, |_, text, offset, _| byte(text, offset), visitor);
 }
 
 fn visit_with(
     document: &Document,
     start: Point,
     end: Point,
-    mut to_byte: impl FnMut(NodeId, &str, u32) -> usize,
+    mut to_byte: impl FnMut(NodeId, &str, u32, bool) -> usize,
     visitor: &mut dyn FnMut(Visit),
 ) {
     let after = |(node, offset): Point| {
@@ -715,8 +728,8 @@ fn visit_with(
         })
     };
     let length = |node: NodeId| document.text(node).map(str::len);
-    let mut place = |(node, offset): Point| document.text(node).map(|text| to_byte(node, text, offset));
-    let (from, to) = (place(start), place(end));
+    let from = document.text(start.0).map(|text| to_byte(start.0, text, start.1, false));
+    let to = document.text(end.0).map(|text| to_byte(end.0, text, end.1, true));
     let first = if length(start.0).is_some() { Some(start.0) } else { after(start) };
     // The end of a text is in it, and that of anything else is after it.
     let (last, stop) = if length(end.0).is_some() { (Some(end.0), None) } else { (None, after(end)) };
@@ -1196,15 +1209,20 @@ impl View {
         let mut offsets = HashMap::new();
         registry.for_each_layer(document, self.root, |name, ranges| {
             let mut spans: HashMap<NodeId, Vec<Range<usize>>> = HashMap::new();
-            let mut to_byte = |node, text: &str, offset| {
-                offsets.entry(node).or_insert_with(|| Offsets::new(text)).byte(text, offset)
+            let mut to_byte = |node, text: &str, offset, is_end: bool| {
+                let index = offsets.entry(node).or_insert_with(|| Offsets::new(text));
+                if is_end && !texts.of_node.contains_key(&node) && text_around(document, node).is_some() {
+                    index.svg_end(text, offset)
+                } else {
+                    index.byte(text, offset)
+                }
             };
             for &(start, end) in ranges {
                 // Most editor annotations stay within one text node.
                 if start.0 == end.0
                     && let Some(text) = document.text(start.0)
                 {
-                    let part = to_byte(start.0, text, start.1)..to_byte(end.0, text, end.1);
+                    let part = to_byte(start.0, text, start.1, false)..to_byte(end.0, text, end.1, true);
                     if !part.is_empty() && has_text(start.0) {
                         spans.entry(start.0).or_default().push(part);
                     }
@@ -1597,6 +1615,9 @@ mod tests {
             let unit = i as u32 * 6;
             assert_eq!(offsets.byte(&text, unit + 2), start + 3);
             assert_eq!(offsets.byte(&text, unit + 3), start + 3);
+            assert_eq!(offsets.svg_end(&text, unit + 2), start + 3);
+            assert_eq!(offsets.svg_end(&text, unit + 3), start + 7);
+            assert_eq!(offsets.svg_end(&text, unit + 4), start + 7);
             assert_eq!(offsets.units(&text, start + 7), unit + 4);
         }
         assert_eq!(offsets.byte(&text, u32::MAX), text.len());
