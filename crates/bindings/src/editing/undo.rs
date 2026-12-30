@@ -82,6 +82,9 @@ impl History {
             let steps = from.borrow();
             let Some(step) = steps.last() else { return false };
             let tree = cx.world.document.borrow();
+            if step.kind.starts_with("format") && super::nodes::takes_only_text(&tree, boundary) {
+                return false;
+            }
             for change in &step.changes {
                 let node = match change {
                     Change::Inserted { parent, .. } | Change::Removed { parent, .. } => *parent,
