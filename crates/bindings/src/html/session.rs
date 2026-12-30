@@ -44,7 +44,7 @@ impl Edits {
     fn fits(&self, entry: &Entry) -> bool {
         entry.document == self.document
             && entry.origin == self.origin
-            && self.address == &entry.url[..url::Position::AfterQuery]
+            && self.address == entry.url[..url::Position::AfterQuery]
     }
 }
 
