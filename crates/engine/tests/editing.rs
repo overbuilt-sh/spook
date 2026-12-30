@@ -4069,6 +4069,63 @@ fn steps_can_be_undone() {
 }
 
 #[test]
+fn copied_links_use_the_source_base_for_partial_and_whole_selections() {
+    for partial in [true, false] {
+        let clip = {
+            let mut source = load(
+                "<base href='https://source.example/docs/chapter/?private=omit#old'>\
+                 <div id=q contenteditable><a href='../guide?q=1&amp;x=2#part' onclick='bad()'>\
+                 <em>abcd</em></a></div>",
+            );
+            run(&mut source, "q.focus(); const s=getSelection(), t=q.querySelector('em').firstChild");
+            if partial {
+                run(&mut source, "s.setBaseAndExtent(t,3,t,1)");
+            } else {
+                run(&mut source, "s.selectAllChildren(q)");
+            }
+            let clip = source.copy(false).unwrap();
+            assert_eq!(run(&mut source, "q.firstChild.getAttribute('href')"), "../guide?q=1&x=2#part");
+            clip
+        };
+        let text = if partial { "bc" } else { "abcd" };
+        assert_eq!(clip.text, text);
+        let expected = format!(
+            "<a href=\"https://source.example/docs/guide?q=1&amp;x=2#part\"><em>{text}</em></a>"
+        );
+        assert_eq!(clip.html.as_deref(), Some(expected.as_str()));
+        let mut dest =
+            load("<base href='https://destination.example/other/'><div id=q contenteditable></div>");
+        run(&mut dest, "q.focus(); getSelection().collapse(q,0)");
+        dest.paste(&clip);
+        assert_eq!(run(&mut dest, "q.innerHTML"), expected);
+        assert_eq!(run(&mut dest, "q.firstChild.href"), "https://source.example/docs/guide?q=1&x=2#part");
+    }
+}
+
+#[test]
+fn copying_links_does_not_export_private_base_details_or_active_urls() {
+    for (base, href, expected) in [
+        ("https://source.example/private/?token=omit", "#part", "<a href=\"#part\">x</a>"),
+        ("https://source.example/private/?token=omit", "?page=2", "<a href=\"?page=2\">x</a>"),
+        ("https://source.example/private/", "/guide", "<a href=\"https://source.example/guide\">x</a>"),
+        ("https://user:secret@source.example/private/", "guide", "<a>x</a>"),
+        ("https://source.example/", "//user:secret@other.example/path", "<a>x</a>"),
+        ("https://source.example/", "javascript:bad()", "<a>x</a>"),
+        ("https://source.example/", "file:///private/report", "<a>x</a>"),
+        ("https://127.0.0.1/private/", "guide", "<a>x</a>"),
+        ("https://intranet.local/private/", "guide", "<a>x</a>"),
+    ] {
+        let mut source = load(&format!(
+            "<base href='{base}'><div id=q contenteditable><a href='{href}'>x</a></div>"
+        ));
+        run(&mut source, "q.focus(); getSelection().selectAllChildren(q)");
+        let clip = source.copy(false).unwrap();
+        assert_eq!(clip.html.as_deref(), Some(expected));
+        assert_eq!(clip.text, "x");
+    }
+}
+
+#[test]
 fn partial_rich_copy_restores_only_the_selected_inline_context() {
     let mut page = load(
         "<div id=src contenteditable>before<a href='/read' onclick='bad()'><strong>\
