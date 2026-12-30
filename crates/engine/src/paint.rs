@@ -31,7 +31,9 @@ use spook_graphics::{
     Brush, DisplayItem, DisplayList, Live, LookPart, MaskLayer, Radii, Rasterizer, Stroke, StrokeShape,
     TextRun,
 };
-use spook_layout::{Fragment, FragmentContent, LayoutTree, Painted, Picture, Rect, Segment, TextLine};
+use spook_layout::{
+    Fragment, FragmentContent, LayoutTree, Painted, Picture, Rect, Segment, TextLine, TextLines,
+};
 use spook_svg::Scene;
 use spook_text::{Fonts, takes_emphasis};
 use std::cell::Cell;
@@ -1445,8 +1447,8 @@ impl<'a> Painter<'a, '_> {
                 let run =
                     TextRun { shaped: shaped.clone(), origin: [rect.x, baseline], size: style.font_size };
                 let across = [rect.x, rect.width];
-                let (below, above) = match lines.as_deref() {
-                    Some(lines) => (&*lines.below, &*lines.above),
+                let (below, overlines, above) = match lines.as_deref() {
+                    Some(lines) => (&*lines.below, &*lines.overlines, &*lines.above),
                     None => Default::default(),
                 };
                 let mark = lines.as_ref().and_then(|lines| lines.emphasis.as_ref());
@@ -1471,6 +1473,7 @@ impl<'a> Painter<'a, '_> {
                 for shadow in style.text_shadows.iter().flat_map(|list| list.iter()).rev() {
                     let shadow = &seen_from(style.writing, *shadow);
                     self.text_lines(below, across, &run, Some(shadow));
+                    self.text_lines(overlines, across, &run, Some(shadow));
                     self.text_lines(above, across, &run, Some(shadow));
                     draw_marks(&mut self.list.items, Some(shadow));
                     self.list.items.push(DisplayItem::Text {
@@ -1506,10 +1509,33 @@ impl<'a> Painter<'a, '_> {
                     radii,
                     color: mark.background,
                 }));
+                let decorations = self.selected.map_or(&[][..], |s| s.decorations.as_slice());
+                let colors = decoration_colors(custom);
+                // Order by line first, then by highlight priority within each line.
+                let decorate = |painter: &mut Self, group: fn(&TextLines) -> &[TextLine]| {
+                    for (index, mark) in custom.iter().enumerate() {
+                        let Some(id) = mark.decoration else { continue };
+                        let span = [rect.x + mark.from, mark.to - mark.from];
+                        let lines = group(&decorations[id]);
+                        let Some(parts) = colors.get(index).filter(|parts| !parts.is_empty()) else {
+                            painter.text_lines(lines, span, &run, None);
+                            continue;
+                        };
+                        // Dashes and waves go by their place on the page, so
+                        // these parts fit together where currentColor changes.
+                        for &line in lines {
+                            for &(from, to, ink) in parts {
+                                let color = ink.unwrap_or(line.color);
+                                let part = [rect.x + from, to - from];
+                                painter.text_lines(&[TextLine { color, ..line }], part, &run, None);
+                            }
+                        }
+                    }
+                };
                 self.text_lines(below, across, &run, None);
-                highlight_lines(custom, |line, from, to| {
-                    self.text_lines(std::slice::from_ref(&line), [rect.x + from, to - from], &run, None);
-                });
+                decorate(self, |lines| &lines.below);
+                self.text_lines(overlines, across, &run, None);
+                decorate(self, |lines| &lines.overlines);
                 let mut stroke = self.text_stroke(style, &run);
                 if stroke.is_some() {
                     let parts = spook_svg::order(style).into_iter();
@@ -1569,6 +1595,7 @@ impl<'a> Painter<'a, '_> {
                 }
                 draw_marks(&mut self.list.items, None);
                 self.text_lines(above, across, &run, None);
+                decorate(self, |lines| &lines.above);
                 self.list.items.extend(turn.map(|_| DisplayItem::Pop));
             }
             FragmentContent::Track(cells) => {
@@ -1685,22 +1712,17 @@ fn emphasis_centers(fonts: &Fonts, style: &ComputedStyle, text: &str, rtl: bool,
     positions
 }
 
-/// A highlight's currentColor sees only ink below that layer. Sweep in
-/// visual order, keeping the registry's paint order at each position.
-fn highlight_lines(custom: &[Mark], mut draw: impl FnMut(TextLine, f32, f32)) {
-    if !custom.iter().any(|mark| mark.underline_follows_ink)
-        || !custom.iter().any(|mark| mark.ink.is_some())
-    {
-        for mark in custom {
-            if let Some(line) = mark.underline {
-                draw(line, mark.from, mark.to);
-            }
-        }
-        return;
+/// A highlight's currentColor sees only ink below that layer. For each layer
+/// that follows it, the parts of its span with the ink there, if any. Nothing
+/// for the others, whose lines have one color.
+fn decoration_colors(custom: &[Mark]) -> Vec<Vec<(f32, f32, Option<Color>)>> {
+    if !custom.iter().any(|mark| mark.follows_ink) || !custom.iter().any(|mark| mark.ink.is_some()) {
+        return Vec::new();
     }
+    let mut colors = vec![Vec::new(); custom.len()];
     let mut edges = Vec::new();
     for (index, mark) in custom.iter().enumerate() {
-        if mark.from < mark.to && (mark.ink.is_some() || mark.underline.is_some()) {
+        if mark.from < mark.to && (mark.ink.is_some() || mark.follows_ink) {
             edges.extend([(mark.from, index, true), (mark.to, index, false)]);
         }
     }
@@ -1711,21 +1733,19 @@ fn highlight_lines(custom: &[Mark], mut draw: impl FnMut(TextLine, f32, f32)) {
     for (at, index, starts) in edges {
         if at > from {
             for &layer in &lines {
-                let mark = &custom[layer];
-                let Some(mut line) = mark.underline else { continue };
-                if mark.underline_follows_ink
-                    && let Some(&lower) = inks.range(..layer).next_back()
-                {
-                    line.color = custom[lower].ink.unwrap_or(line.color);
+                let ink = inks.range(..layer).next_back().and_then(|&lower| custom[lower].ink);
+                let parts = &mut colors[layer];
+                match parts.last_mut() {
+                    Some((_, end, last)) if *last == ink => *end = at,
+                    _ => parts.push((from, at, ink)),
                 }
-                draw(line, from, at);
             }
         }
         if starts {
             if custom[index].ink.is_some() {
                 inks.insert(index);
             }
-            if custom[index].underline.is_some() {
+            if custom[index].follows_ink {
                 lines.insert(index);
             }
         } else {
@@ -1734,6 +1754,7 @@ fn highlight_lines(custom: &[Mark], mut draw: impl FnMut(TextLine, f32, f32)) {
         }
         from = at;
     }
+    colors
 }
 
 /// Use the ink of the highest layer that specifies it. Clip the original

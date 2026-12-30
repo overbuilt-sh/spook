@@ -126,8 +126,10 @@ pub struct Mark {
     pub background: Color,
     /// The color of the text, if it is another one.
     pub ink: Option<Color>,
-    pub underline: Option<spook_layout::TextLine>,
-    pub underline_follows_ink: bool,
+    /// Its own lines, as an index into [`Selected::decorations`].
+    pub decoration: Option<usize>,
+    /// Whether these lines have the color of the text below this layer.
+    pub follows_ink: bool,
 }
 
 /// What is selected in a layout, by the address of the text.
@@ -137,6 +139,8 @@ pub struct Selected {
     /// Named highlights, from the lowest layer to the highest. Selection
     /// and find results are still drawn on top of these.
     custom: HashMap<*const Fragment, Vec<Mark>>,
+    /// All intervals of the same highlight in a run share line geometry.
+    pub decorations: Vec<spook_layout::TextLines>,
     /// The same for the text in SVG elements.
     pub highlights: Highlights,
     /// Which text the caret is in, and how far along its line.
@@ -286,7 +290,7 @@ impl Run {
         // Not so far that it looks as if other lines were selected.
         let height = self.sides()[1];
         let beyond = ((line - height) / 2.0).clamp(0.0, height / 2.0);
-        Mark { from, to, beyond, background, ink, underline: None, underline_follows_ink: false }
+        Mark { from, to, beyond, background, ink, decoration: None, follows_ink: false }
     }
 
     /// The end of a letter that is nearest to a place on the line, and the
@@ -1246,11 +1250,7 @@ impl View {
             let mut spans: HashMap<NodeId, Vec<Range<usize>>> = HashMap::new();
             let mut to_byte = |node, text: &str, offset, is_end: bool| {
                 let index = offsets.entry(node).or_insert_with(|| Offsets::new(text));
-                if is_end {
-                    index.highlight_end(text, offset)
-                } else {
-                    index.byte(text, offset)
-                }
+                if is_end { index.highlight_end(text, offset) } else { index.byte(text, offset) }
             };
             for &(start, end) in ranges {
                 // Most editor annotations stay within one text node.
@@ -1289,9 +1289,9 @@ impl View {
                     // SVG positions glyphs in its own coordinate system. Keep
                     // offsets in the same units as the SVG letter origins.
                     let Some(element) = document.parent(node) else { continue };
-                    let own = svg_colors.entry(element).or_insert_with(|| {
-                        styles.svg_highlight(document, element, Some(name), &font_units)
-                    });
+                    let own = svg_colors
+                        .entry(element)
+                        .or_insert_with(|| styles.svg_highlight(document, element, Some(name), &font_units));
                     let Some([background, ink]) = *own else { continue };
                     let background = background.unwrap_or(Color::TRANSPARENT);
                     if background.a != 0 || ink.is_some() {
@@ -1316,15 +1316,25 @@ impl View {
                     });
                     let Some((colors, decoration)) = own.as_ref() else { continue };
                     let [background, ink] = *colors;
-                    let underline = decoration.as_ref().and_then(|line| {
-                        spook_layout::highlight_underline(&run.style, line, ink, self.fonts.as_ref())
-                    });
                     let background = background.unwrap_or(Color::TRANSPARENT);
-                    if background.a == 0 && ink.is_none() && underline.is_none() {
+                    let decoration = decoration.as_ref().filter(|own| {
+                        let lines = own.lines;
+                        lines.under || lines.over || lines.through
+                    });
+                    if background.a == 0 && ink.is_none() && decoration.is_none() {
                         continue;
                     }
+                    let mut geometry = None;
                     let mut add = |shown: Range<usize>| {
                         if !shown.is_empty() {
+                            if let Some(own) = decoration
+                                && geometry.is_none()
+                            {
+                                let fonts = &*self.fonts;
+                                let lines = spook_layout::highlight_lines(&run.style, own, ink, fonts);
+                                geometry = Some(selected.decorations.len());
+                                selected.decorations.push(lines);
+                            }
                             let length = run.sides()[0];
                             let extent = if shown == (0..run.text.len()) {
                                 [0.0, length]
@@ -1338,10 +1348,9 @@ impl View {
                                 if run.rtl { [length - to, length - from] } else { [from, to] }
                             };
                             let mut mark = run.mark_at(extent, background, ink);
-                            mark.underline = underline;
-                            mark.underline_follows_ink = underline.is_some()
-                                && ink.is_none()
-                                && decoration.as_ref().is_some_and(|line| line.color.is_none());
+                            mark.decoration = geometry;
+                            mark.follows_ink =
+                                ink.is_none() && decoration.is_some_and(|own| own.color.is_none());
                             selected.custom.entry(run.address).or_default().push(mark);
                         }
                     };

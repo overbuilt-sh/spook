@@ -32,6 +32,9 @@ impl Rect {
 #[derive(Clone, Debug, Default)]
 pub struct TextLines {
     pub below: Vec<TextLine>,
+    /// Those over the text, which are drawn after all underlines but still
+    /// below the letters.
+    pub overlines: Vec<TextLine>,
     /// Those that go on top of the text.
     pub above: Vec<TextLine>,
     pub emphasis: Option<Emphasis>,
