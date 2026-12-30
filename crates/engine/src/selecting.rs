@@ -9,7 +9,10 @@ use crate::svg_selecting::text_around;
 use crate::view::View;
 use spook_accessibility::{Shown as ShownLine, Way};
 use spook_bindings::{Point, Rect, TextPlace, TextStep, TextUnit};
-use spook_css::{Color, ComputedStyle, Display, Float, LineHeight, UserSelect, Viewport, WritingMode};
+use spook_css::decoration::TextDecoration;
+use spook_css::{
+    Color, ComputedStyle, Display, Float, HighlightPaint, LineHeight, UserSelect, Viewport, WritingMode,
+};
 use spook_dom::{Document, NodeId};
 use spook_layout::{Fragment, FragmentContent, Origin};
 use spook_svg::{Highlight, Highlights};
@@ -116,6 +119,18 @@ impl Article {
 /// Words are looked for in this much text around a place.
 const NEAR: usize = 1000;
 
+/// What a layer does to the lines that the text has itself:
+/// <https://drafts.csswg.org/css-pseudo-4/#highlight-text>
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OwnLines {
+    /// They look as in the layer below, as the text does.
+    Below,
+    /// They have their own colors, whatever is below.
+    Original,
+    /// They have the color of the text in this layer.
+    Ink(Color),
+}
+
 /// Part of a text that is selected, along its line.
 #[derive(Clone, Copy, Debug)]
 pub struct Mark {
@@ -126,7 +141,9 @@ pub struct Mark {
     pub background: Color,
     /// The color of the text, if it is another one.
     pub ink: Option<Color>,
-    /// Its own lines, as an index into [`Selected::decorations`].
+    /// What becomes of the lines that the text has without it.
+    pub own_lines: OwnLines,
+    /// Lines that it adds, as an index into [`Selected::decorations`].
     pub decoration: Option<usize>,
     /// Whether these lines have the color of the text below this layer.
     pub follows_ink: bool,
@@ -182,6 +199,11 @@ impl Selected {
     pub fn composing(&self, fragment: &Fragment) -> Option<[f32; 2]> {
         self.composing.get(&std::ptr::from_ref(fragment)).copied()
     }
+}
+
+/// The lines that a highlight adds, if it has any.
+fn added_lines(paint: &HighlightPaint) -> Option<&TextDecoration> {
+    paint.decoration.as_ref().filter(|own| own.lines.under || own.lines.over || own.lines.through)
 }
 
 /// A piece of the text of a document in a line.
@@ -290,7 +312,8 @@ impl Run {
         // Not so far that it looks as if other lines were selected.
         let height = self.sides()[1];
         let beyond = ((line - height) / 2.0).clamp(0.0, height / 2.0);
-        Mark { from, to, beyond, background, ink, decoration: None, follows_ink: false }
+        let own_lines = OwnLines::Original;
+        Mark { from, to, beyond, background, ink, own_lines, decoration: None, follows_ink: false }
     }
 
     /// The end of a letter that is nearest to a place on the line, and the
@@ -1312,15 +1335,12 @@ impl View {
                         if document.element(element)?.is_text_control() {
                             return None;
                         }
-                        styles.highlight_paint(document, element, name, &font_units)
+                        styles.highlight_paint(document, element, Some(name), &font_units)
                     });
-                    let Some((colors, decoration)) = own.as_ref() else { continue };
-                    let [background, ink] = *colors;
-                    let background = background.unwrap_or(Color::TRANSPARENT);
-                    let decoration = decoration.as_ref().filter(|own| {
-                        let lines = own.lines;
-                        lines.under || lines.over || lines.through
-                    });
+                    let Some(paint) = own.as_ref() else { continue };
+                    let ink = paint.ink;
+                    let background = paint.background.unwrap_or(Color::TRANSPARENT);
+                    let decoration = added_lines(paint);
                     if background.a == 0 && ink.is_none() && decoration.is_none() {
                         continue;
                     }
@@ -1348,6 +1368,11 @@ impl View {
                                 if run.rtl { [length - to, length - from] } else { [from, to] }
                             };
                             let mut mark = run.mark_at(extent, background, ink);
+                            mark.own_lines = match ink {
+                                None => OwnLines::Below,
+                                Some(_) if paint.follows => OwnLines::Original,
+                                Some(ink) => OwnLines::Ink(ink),
+                            };
                             mark.decoration = geometry;
                             mark.follows_ink =
                                 ink.is_none() && decoration.is_some_and(|own| own.color.is_none());
@@ -1426,14 +1451,7 @@ impl View {
         }
         let Some((start, end)) = shown.range else { return selected };
         let styles = self.styles.borrow();
-        let mut colors: HashMap<Option<NodeId>, (Color, Option<Color>)> = HashMap::new();
-        let mut color_of = |element: Option<NodeId>| {
-            *colors.entry(element).or_insert_with(|| {
-                let units = |font: &_, unit| self.fonts.unit(font, unit);
-                let own = element.and_then(|node| styles.selection(document, node, &units));
-                own.map_or((SELECTION, None), |[behind, ink]| (behind, Some(ink)))
-            })
-        };
+        let mut paints: HashMap<Option<NodeId>, Option<HighlightPaint>> = HashMap::new();
         visit(document, start, end, &mut |visit| {
             let Visit::Text(node, part) = visit else { return };
             if document.is_inert(node) {
@@ -1463,11 +1481,40 @@ impl View {
                 if shown.is_empty() {
                     continue;
                 }
-                let (background, ink) = color_of(run.element);
+                let paint = paints.entry(run.element).or_insert_with(|| {
+                    let units = |font: &_, unit| self.fonts.unit(font, unit);
+                    styles.highlight_paint(document, run.element?, None, &units)
+                });
+                let Some(paint) = paint else {
+                    let mut mark = run.mark(&self.fonts, shown, SELECTION, None);
+                    mark.own_lines = OwnLines::Below;
+                    selected.marks.insert(run.address, mark);
+                    continue;
+                };
                 let custom = selected.custom.get(&run.address);
                 let colored = custom.is_some_and(|marks| marks.iter().any(|mark| mark.ink.is_some()));
-                let ink = ink.filter(|ink| *ink != run.style.color || colored);
-                selected.marks.insert(run.address, run.mark(&self.fonts, shown, background, ink));
+                // Without a color of its own it shows that of the element, even
+                // above a highlight. Only currentColor asks for what is below.
+                let (ink, own_lines) = match paint.ink {
+                    _ if paint.follows => (None, OwnLines::Below),
+                    Some(ink) => (Some(ink), OwnLines::Ink(ink)),
+                    None => {
+                        let own = run.element.and_then(|node| styles.map().get(&node));
+                        (own.map(|style| style.color), OwnLines::Original)
+                    }
+                };
+                let shown_ink = ink.filter(|ink| *ink != run.style.color || colored);
+                let background = paint.background.unwrap_or(Color::TRANSPARENT);
+                let mut mark = run.mark(&self.fonts, shown, background, shown_ink);
+                mark.own_lines = own_lines;
+                if let Some(added) = added_lines(paint) {
+                    let ink = paint.ink.filter(|_| !paint.follows);
+                    mark.decoration = Some(selected.decorations.len());
+                    mark.follows_ink = paint.follows && added.color.is_none();
+                    let lines = spook_layout::highlight_lines(&run.style, added, ink, &*self.fonts);
+                    selected.decorations.push(lines);
+                }
+                selected.marks.insert(run.address, mark);
             }
         });
         selected

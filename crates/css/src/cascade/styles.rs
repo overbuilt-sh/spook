@@ -19,6 +19,17 @@ use std::cell::RefCell;
 use std::ops::Index;
 use std::rc::Rc;
 
+/// How a highlight changes the text of an element. What no rule says is absent.
+#[derive(Clone, Debug)]
+pub struct HighlightPaint {
+    pub background: Option<Color>,
+    pub ink: Option<Color>,
+    /// Whether the ink is `currentColor`, which is that of the layer below.
+    pub follows: bool,
+    /// Lines of its own, next to those that the element has.
+    pub decoration: Option<crate::decoration::TextDecoration>,
+}
+
 /// The computed style of every element that shows somewhere.
 #[derive(Clone, Default)]
 pub struct StyleMap {
@@ -730,9 +741,9 @@ impl Styles {
     /// How selected text in an element looks if the page says so: the color
     /// behind it and its own. What an element does not say is as around it.
     pub fn selection(&self, document: &Document, node: NodeId, units: FontUnits) -> Option<[Color; 2]> {
-        let ([background, ink], _) = self.highlight_colors(document, node, None, units, false)?;
+        let paint = self.highlight_paint(document, node, None, units)?;
         let own = self.map.get(&node)?.color;
-        Some([background.unwrap_or(Color::TRANSPARENT), ink.unwrap_or(own)])
+        Some([paint.background.unwrap_or(Color::TRANSPARENT), paint.ink.unwrap_or(own)])
     }
 
     /// An unspecified ink leaves the color of the text below this layer alone.
@@ -743,18 +754,19 @@ impl Styles {
         name: &str,
         units: FontUnits,
     ) -> Option<[Option<Color>; 2]> {
-        self.highlight_paint(document, node, name, units).map(|(colors, _)| colors)
+        self.highlight_paint(document, node, Some(name), units).map(|paint| [paint.background, paint.ink])
     }
 
+    /// All that a named highlight, or `::selection` without a name, says.
     /// Keep decoration-only highlights even when both colors are absent.
     pub fn highlight_paint(
         &self,
         document: &Document,
         node: NodeId,
-        name: &str,
+        name: Option<&str>,
         units: FontUnits,
-    ) -> Option<([Option<Color>; 2], Option<crate::decoration::TextDecoration>)> {
-        self.highlight_colors(document, node, Some(name), units, false)
+    ) -> Option<HighlightPaint> {
+        self.highlight_colors(document, node, name, units, false)
     }
 
     /// SVG text can specify fill independently of color. Leave an absent
@@ -766,7 +778,7 @@ impl Styles {
         name: Option<&str>,
         units: FontUnits,
     ) -> Option<[Option<Color>; 2]> {
-        self.highlight_colors(document, node, name, units, true).map(|(colors, _)| colors)
+        self.highlight_colors(document, node, name, units, true).map(|paint| [paint.background, paint.ink])
     }
 
     fn highlight_colors(
@@ -776,7 +788,7 @@ impl Styles {
         name: Option<&str>,
         units: FontUnits,
         svg: bool,
-    ) -> Option<([Option<Color>; 2], Option<crate::decoration::TextDecoration>)> {
+    ) -> Option<HighlightPaint> {
         let (engine, viewport) = (self.engine.as_ref()?, self.viewport?);
         let top = self.top.and_then(|top| self.map.get(&top));
         let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
@@ -793,13 +805,14 @@ impl Styles {
             instead: None,
             samples: None,
         };
-        let mut found = [None; 2];
+        let (mut found, mut follows) = ([None; 2], false);
         let mut decoration = HighlightDecoration::default();
         for node in document.flat_ancestors(node) {
             let Some(entry) = self.map.entry(node) else { continue };
             let lookup = Lookup { context: &context, styles: &self.map, node, own: Some(&entry.style) };
-            let (own, line) =
+            let (own, own_follows, line) =
                 engine.highlight(&entry.matches, lookup, &entry.style, top.map(|top| &**top), name, svg);
+            follows |= found[1].is_none() && own_follows;
             found = [found[0].or(own[0]), found[1].or(own[1])];
             decoration.lines = decoration.lines.or(line.lines);
             decoration.style = decoration.style.or(line.style);
@@ -809,7 +822,7 @@ impl Styles {
                 && decoration.style.is_some()
                 && decoration.color.is_some()
                 && decoration.thickness.is_some();
-            if found.iter().all(Option::is_some) && (svg || name.is_none() || complete) {
+            if found.iter().all(Option::is_some) && (svg || complete) {
                 break;
             }
         }
@@ -819,7 +832,9 @@ impl Styles {
             color: decoration.color.flatten(),
             thickness: decoration.thickness.unwrap_or_default(),
         });
-        (found != [None; 2] || decoration.is_some()).then_some((found, decoration))
+        let [background, ink] = found;
+        let says = background.is_some() || ink.is_some() || decoration.is_some();
+        says.then_some(HighlightPaint { background, ink, follows, decoration })
     }
 
     /// The style of an element, or of a part of it, with some more

@@ -14,7 +14,7 @@ use crate::geometry::invert;
 use crate::hits::{HitMap, Link, LinkKind, Space, SpaceKind};
 use crate::images::Image;
 use crate::scroll::Tree;
-use crate::selecting::{Mark, SELECTION, Selected};
+use crate::selecting::{Mark, OwnLines, SELECTION, Selected};
 use crate::shapes;
 use crate::turning::{Group, Groups, Turning, on_page};
 use spook_css::background::{BackgroundStyle, BoxArea, MaskMode, Shadow};
@@ -1510,10 +1510,30 @@ impl<'a> Painter<'a, '_> {
                     color: mark.background,
                 }));
                 let decorations = self.selected.map_or(&[][..], |s| s.decorations.as_slice());
-                let colors = decoration_colors(custom);
+                // Selection is the topmost of the layers.
+                let layers: Vec<Mark> =
+                    custom.iter().copied().chain(selected.map(|(_, mark)| mark)).collect();
+                let colors = decoration_colors(&layers);
+                let recolored = own_line_colors(&layers, rect.width);
+                // The lines of the text itself have the ink of the top layer.
+                let own_lines = |painter: &mut Self, lines: &[TextLine]| {
+                    if recolored.is_empty() {
+                        painter.text_lines(lines, across, &run, None);
+                        return;
+                    }
+                    for &line in lines {
+                        let color = |ink: Option<Color>| ink.unwrap_or(line.color);
+                        // Do not cut a line where its color stays the same.
+                        for parts in recolored.chunk_by(|a, b| color(a.2) == color(b.2)) {
+                            let (from, to, ink) = (parts[0].0, parts[parts.len() - 1].1, parts[0].2);
+                            let line = TextLine { color: color(ink), ..line };
+                            painter.text_lines(&[line], [rect.x + from, to - from], &run, None);
+                        }
+                    }
+                };
                 // Order by line first, then by highlight priority within each line.
                 let decorate = |painter: &mut Self, group: fn(&TextLines) -> &[TextLine]| {
-                    for (index, mark) in custom.iter().enumerate() {
+                    for (index, mark) in layers.iter().enumerate() {
                         let Some(id) = mark.decoration else { continue };
                         let span = [rect.x + mark.from, mark.to - mark.from];
                         let lines = group(&decorations[id]);
@@ -1532,9 +1552,9 @@ impl<'a> Painter<'a, '_> {
                         }
                     }
                 };
-                self.text_lines(below, across, &run, None);
+                own_lines(self, below);
                 decorate(self, |lines| &lines.below);
-                self.text_lines(overlines, across, &run, None);
+                own_lines(self, overlines);
                 decorate(self, |lines| &lines.overlines);
                 let mut stroke = self.text_stroke(style, &run);
                 if stroke.is_some() {
@@ -1547,9 +1567,9 @@ impl<'a> Painter<'a, '_> {
                     }
                 }
                 let color = style.svg.color(SvgProperty::TextFillColor, style.text_paint());
-                // Selection ink replaces custom ink, including when translucent.
+                // Selection ink replaces what is below, including when translucent.
                 // Keep the separate selection pass above find results.
-                let combined = !custom.is_empty() && marks.is_empty();
+                let combined = marks.is_empty();
                 let top = selected.filter(|_| combined).map(|(_, mark)| mark);
                 text_fill(&mut self.list.items, &run, rect, color, custom, top);
                 self.list.items.extend(stroke);
@@ -1594,7 +1614,7 @@ impl<'a> Painter<'a, '_> {
                     ]);
                 }
                 draw_marks(&mut self.list.items, None);
-                self.text_lines(above, across, &run, None);
+                own_lines(self, above);
                 decorate(self, |lines| &lines.above);
                 self.list.items.extend(turn.map(|_| DisplayItem::Pop));
             }
@@ -1755,6 +1775,44 @@ fn decoration_colors(custom: &[Mark]) -> Vec<Vec<(f32, f32, Option<Color>)>> {
         from = at;
     }
     colors
+}
+
+/// The parts of a text whose own lines have the ink of a highlight, and those
+/// between them, where the lines keep their colors. Nothing if all do.
+fn own_line_colors(layers: &[Mark], width: f32) -> Vec<(f32, f32, Option<Color>)> {
+    if !layers.iter().any(|mark| matches!(mark.own_lines, OwnLines::Ink(_)) && mark.from < mark.to) {
+        return Vec::new();
+    }
+    let mut edges = Vec::new();
+    for (index, mark) in layers.iter().enumerate() {
+        let (from, to) = (mark.from.max(0.0), mark.to.min(width));
+        if mark.own_lines != OwnLines::Below && from < to {
+            edges.extend([(from, index, true), (to, index, false)]);
+        }
+    }
+    edges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let mut parts = Vec::new();
+    let mut active = BTreeSet::<usize>::new();
+    let mut from = 0.0;
+    for (at, index, starts) in edges {
+        if at > from {
+            let ink = active.last().and_then(|&top| match layers[top].own_lines {
+                OwnLines::Ink(ink) => Some(ink),
+                _ => None,
+            });
+            parts.push((from, at, ink));
+        }
+        if starts {
+            active.insert(index);
+        } else {
+            active.remove(&index);
+        }
+        from = at;
+    }
+    if from < width {
+        parts.push((from, width, None));
+    }
+    parts
 }
 
 /// Use the ink of the highest layer that specifies it. Clip the original
