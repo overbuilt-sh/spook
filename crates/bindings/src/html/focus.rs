@@ -571,15 +571,25 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
         inactive: FastSet::default(),
         excluded: FastSet::default(),
         found: Vec::new(),
-        entered: FastSet::default(),
+        entered: FastMap::default(),
         start,
         gap: None,
     };
     order.add_scope(cx.window().document.get(), false, 0);
-    let mut found = order.found;
+    let fragment = match start {
+        Some(Position::At(node))
+            if now.target == Some(node)
+                && now.focused.is_none_or(|focused| focused == node)
+                && !order.eligible(node) =>
+        {
+            order.after_fragment(node, backwards)
+        }
+        _ => None,
+    };
     if backwards {
-        found.reverse();
+        order.found.reverse();
     }
+    let found = &order.found;
     let from: Vec<NodeId> = {
         let document = cx.world.document.borrow();
         let mut from = start.map(Position::node).filter(|from| document.is_connected(*from));
@@ -603,19 +613,18 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
     };
     let stops = |at| {
         let (before, after) = found.split_at(at);
-        let entered = &order.entered;
-        let regions = &order.regions;
-        let groups = &order.groups;
-        let excluded = &order.excluded;
+        let order = &order;
         let mut skipped = FastSet::default();
         after.iter().chain(before).copied().filter(move |n| {
-            !entered.contains(n)
-                && !excluded.contains(n)
+            !order.entered.contains_key(n)
                 && !skipped.contains(n)
-                && navigation_stop(cx, *n, regions, groups)
+                && order.eligible(*n)
                 && radio_stop(cx, *n, &mut skipped)
         })
     };
+    if let Some(at) = fragment {
+        return stops(at).next();
+    }
     let Some(panel) = now.focused.filter(|n| !matches!(start, Some(Position::At(at)) if at == *n)) else {
         return stops(at).next();
     };
@@ -698,8 +707,8 @@ struct Order<'a, 'b> {
     /// Open popovers, each after what opened it.
     invoked: Vec<(NodeId, NodeId)>,
     found: Vec<NodeId>,
-    /// Frames with their own stops remain starting points, but get no extra stop.
-    entered: FastSet<NodeId>,
+    /// The children's span in sequential order. The container gets no extra stop.
+    entered: FastMap<NodeId, std::ops::Range<usize>>,
     start: Option<Position>,
     gap: Option<usize>,
 }
@@ -708,6 +717,48 @@ struct Order<'a, 'b> {
 const MOST_SCOPES: u32 = 200;
 
 impl Order<'_, '_> {
+    fn eligible(&self, node: NodeId) -> bool {
+        !self.excluded.contains(&node) && navigation_stop(self.cx, node, &self.regions, &self.groups)
+    }
+
+    /// A fragment outside sequential order uses the DOM selection mechanism.
+    /// Only the first step uses shadow-including tree order. Keep the ordinary
+    /// scope exclusions, and enter a frame in its own sequential order.
+    fn after_fragment(&self, target: NodeId, backwards: bool) -> Option<usize> {
+        let document = self.cx.world.document.borrow();
+        let root = document.owner(target);
+        let mut tree = document.shadow_including_descendants(root);
+        drop(document);
+        if backwards {
+            tree.reverse();
+        }
+        let start = tree.iter().position(|&node| node == target)?;
+        let positions: FastMap<_, _> =
+            self.found.iter().copied().enumerate().map(|(i, node)| (node, i)).collect();
+        let mut skipped = FastSet::default();
+        for node in &tree[start + 1..] {
+            let Some(&index) = positions.get(node) else { continue };
+            if skipped.contains(node) || !self.eligible(*node) {
+                continue;
+            }
+            if let Some(children) = self.entered.get(node) {
+                return Some(if backwards { self.found.len() - children.end } else { children.start });
+            }
+            if radio_stop(self.cx, *node, &mut skipped) {
+                return Some(if backwards { self.found.len() - index - 1 } else { index });
+            }
+        }
+        // Leave a child document at its container. At the outer edge the
+        // engine wraps to the first (or last) ordinary sequential stop.
+        if root == self.cx.window().document.get() {
+            return Some(0);
+        }
+        let frame = self.cx.world.window_for(target)?.navigable.container?;
+        let index = *positions.get(&frame)?;
+        let end = self.entered.get(&frame).map_or(index + 1, |children| children.end);
+        Some(if backwards { self.found.len() - index } else { end })
+    }
+
     /// Insert the gap into tree order before sorting each scope. It has no
     /// element, so neither Tab direction skips a surviving neighbor.
     fn add_children(&self, open: &mut Vec<Option<NodeId>>, node: NodeId, document: &Document) {
@@ -821,11 +872,8 @@ impl Order<'_, '_> {
         // Positive tabindex values inside a frame sort only within that frame.
         let start = self.found.len();
         self.add_scope(window.document.get(), false, depth);
-        if self.found[start..]
-            .iter()
-            .any(|n| !self.excluded.contains(n) && navigation_stop(self.cx, *n, &self.regions, &self.groups))
-        {
-            self.entered.insert(node);
+        if self.found[start..].iter().any(|n| self.eligible(*n)) {
+            self.entered.insert(node, start..self.found.len());
         }
     }
 
