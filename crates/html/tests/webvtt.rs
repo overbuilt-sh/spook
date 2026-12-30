@@ -54,6 +54,22 @@ fn cue_lines_allow_finite_signed_decimals_and_unsigned_percentages() {
 }
 
 #[test]
+fn repeated_coordinates_preserve_omitted_alignments_and_reject_invalid_pairs() {
+    let source = "WEBVTT\n\n00:00.000 --> 00:01.000 \
+        line:2,end line:75% line:4,bad line:bad,start \
+        position:20%,line-right position:80% position:40%,bad position:bad,center\nA\n\n\
+        00:01.000 --> 00:02.000 line:10%,center line:1,start \
+        position:50%,center position:25%,line-left\nB";
+    let file = parse_file(source.as_bytes()).unwrap();
+    let a = &file.cues[0].settings;
+    assert_eq!((a.line, a.line_align, a.snap_to_lines), (Some(75.0), "end", false));
+    assert_eq!((a.position, a.position_align), (Some(80.0), "line-right"));
+    let b = &file.cues[1].settings;
+    assert_eq!((b.line, b.line_align, b.snap_to_lines), (Some(1.0), "start", true));
+    assert_eq!((b.position, b.position_align), (Some(25.0), "line-left"));
+}
+
+#[test]
 fn recover_at_timing_lines_and_reject_oversized_files() {
     for bad in ["", "WEBVTTbad", "webvtt\n", "\nWEBVTT", "<html>WEBVTT"] {
         assert_eq!(parse_file(bad.as_bytes()).unwrap_err(), FileError::InvalidSignature);
