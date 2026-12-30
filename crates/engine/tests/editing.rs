@@ -1098,6 +1098,14 @@ fn a_click_honors_an_explicit_focus_range_but_not_a_saved_or_collapsed_one() {
         let none = Modifiers::default();
         page.mouse_pressed(84.0, 12.0, 0, none);
         assert_eq!(run(&mut page, state), "1,4");
+        page.mouse_moved(84.0, 12.0, none);
+        page.mouse_released(84.0, 12.0, 0, none);
+        assert_eq!(run(&mut page, state), "1,4");
+        run(&mut page, "m.focus()");
+        page.mouse_pressed(84.0, 12.0, 0, none);
+        page.mouse_moved(108.0, 12.0, none);
+        page.mouse_moved(84.0, 12.0, none);
+        assert_eq!(run(&mut page, state), "4,7");
         page.mouse_moved(108.0, 12.0, none);
         page.mouse_released(108.0, 12.0, 0, none);
         assert_eq!(run(&mut page, state), "4,9");
@@ -2176,6 +2184,9 @@ fn changing_a_dragged_fields_type_discards_old_word_boundaries() {
         let state = "[q.selectionStart,q.selectionEnd].join()";
         assert_eq!(run(&mut page, state), "0,4");
         run(&mut page, action);
+        page.mouse_moved(12.0, 12.0, none);
+        let stationary = if action == "q.form.reset()" { "10,10" } else { "0,4" };
+        assert_eq!(run(&mut page, state), stationary, "{action}");
         page.mouse_moved(84.0, 12.0, none);
         page.mouse_released(84.0, 12.0, 0, none);
         assert_eq!(run(&mut page, state), expected, "{action}");

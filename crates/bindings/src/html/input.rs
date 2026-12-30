@@ -380,15 +380,18 @@ fn button_target(cx: &mut Cx, mouse: Mouse) -> (Option<NodeId>, Mouse) {
     (target_of(cx, mouse), mouse)
 }
 
-pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) {
+/// Hover may need updating after a redraw even with a stationary pointer.
+/// Only actual motion should extend a field selection.
+pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
     if world.input.pointer.get().target().is_some() {
-        return;
+        return false;
     }
     world.task(vm, |cx| {
         let target = target_of(cx, mouse);
         hover(cx, mouse, target);
+        let moved = cx.world.input.pointer.get().position() != Some((mouse.x, mouse.y));
         if let Some(target) = target
-            && cx.world.input.pointer.get().position() != Some((mouse.x, mouse.y))
+            && moved
         {
             let none = [("button", (-1.0).into())];
             let mut goes_on = send(cx, target, "pointermove", mouse, &none);
@@ -400,7 +403,8 @@ pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) {
             }
         }
         cx.world.input.pointer.get().update(&cx.world, mouse);
-    });
+        moved
+    })
 }
 
 pub fn mouse_left(vm: &mut Vm, world: &Rc<World>) {

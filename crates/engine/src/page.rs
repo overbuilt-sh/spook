@@ -1360,8 +1360,9 @@ impl Page {
         if self.shown.scripts.is_some() {
             let mouse = mouse(x, y, 0, modifiers);
             let Scripts { vm, world } = self.shown.scripts();
-            measure(Stage::Script, || input::mouse_moved(vm, world, mouse));
-            if let Some(node) = world.input.dragged_field()
+            let moved = measure(Stage::Script, || input::mouse_moved(vm, world, mouse));
+            if moved
+                && let Some(node) = world.input.dragged_field()
                 && let Some(offset) = self.shown.view.view_of(node).drag_offset(node, [x, y])
             {
                 let Scripts { vm, world } = self.shown.scripts();
