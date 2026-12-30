@@ -167,7 +167,10 @@ pub fn clean(document: &mut Document, fragment: NodeId) {
             let name = name.to_ascii_lowercase();
             let value: String =
                 value.chars().filter(|c| !c.is_ascii_whitespace() && !c.is_control()).collect();
-            name.starts_with("on")
+            // Citation metadata can disclose a private source URL even
+            // when only the visible quoted text was selected.
+            name == "cite"
+                || name.starts_with("on")
                 || matches!(name.as_str(), "srcdoc" | "formaction" | "autofocus" | "contenteditable" | "is")
                 || value.to_ascii_lowercase().starts_with("javascript:")
                 || matches!(name.as_str(), "from" | "to" | "by" | "values") && value.contains(':')
