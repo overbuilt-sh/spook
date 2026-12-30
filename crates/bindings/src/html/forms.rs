@@ -820,6 +820,21 @@ fn step_of(element: &Element) -> Option<f64> {
     spook_dom::forms::number::step(element, default).map(|step| step * scale)
 }
 
+fn step_mismatch(element: &Element, number: f64) -> bool {
+    step_of(element).is_some_and(|step| {
+        let steps = (number - step_base(element)) / step;
+        (steps - steps.round()).abs() > 1e-7
+    })
+}
+
+pub(super) fn allowed_date(element: &Element, text: &str) -> bool {
+    text.is_empty()
+        || as_number(element, text).is_some_and(|n| {
+            !range_errors(element, Some(n)).is_some_and(|(below, above)| below || above)
+                && !step_mismatch(element, n)
+        })
+}
+
 fn step_base(element: &Element) -> f64 {
     let read = |name: &str| element.attr(name).and_then(|v| as_number(element, v));
     let default = if element.input_type() == "week" { -259_200_000.0 } else { 0.0 };
@@ -1993,11 +2008,8 @@ fn native_flaws(document: &Document, node: NodeId) -> Vec<Flaw> {
                     found.push(Flaw::RangeOverflow);
                 }
             }
-            if let Some(step) = step_of(element) {
-                let steps = (number - step_base(element)) / step;
-                if (steps - steps.round()).abs() > 1e-7 {
-                    found.push(Flaw::StepMismatch);
-                }
+            if step_mismatch(element, number) {
+                found.push(Flaw::StepMismatch);
             }
         }
     }

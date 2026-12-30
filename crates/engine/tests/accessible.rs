@@ -203,6 +203,65 @@ fn accessible_slider_ignores_locked_writes_and_rechecks_input_callbacks() {
 }
 
 #[test]
+fn accessible_dates_show_partial_parts_and_replace_or_clear_the_whole_field() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<form id=f><input id=q type=date name=d required></form>", None);
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let id = tree.nodes().find(|node| node.role == Role::HtmlInputDate).unwrap().id;
+    assert_eq!(tree.get(id).unwrap().value, "mm/dd/yyyy");
+    page.assist(id, &Assist::Focus);
+    page.key_pressed(&spook_engine::Key { key: "4".into(), ..Default::default() });
+    follow(&mut page, &mut tree);
+    assert_eq!(tree.get(id).unwrap().value, "04/dd/yyyy");
+    assert_eq!(page.evaluate("new FormData(f).get('d')").unwrap(), "");
+    page.evaluate("let log=''; q.oninput=()=>log+='i'; q.onchange=()=>log+='c'").unwrap();
+    page.assist(id, &Assist::Write("02/29/2024".into()));
+    page.assist(id, &Assist::Write("2024-02-29".into()));
+    follow(&mut page, &mut tree);
+    assert_eq!(tree.get(id).unwrap().value, "02/29/2024");
+    assert_eq!(page.evaluate("q.blur(); [q.value,log].join()").unwrap(), "2024-02-29,ic");
+    page.assist(id, &Assist::Write(String::new()));
+    assert_eq!(page.evaluate("q.blur(); [q.validity.valueMissing,log].join()").unwrap(), "true,icic");
+}
+
+#[test]
+fn accessible_date_writes_check_live_limits_locks_and_cancellation() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<fieldset id=g><input type=date id=q min=2024-02-27 max=2024-03-02 step=2 value=2024-02-27>
+         </fieldset>",
+        None,
+    );
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let id = tree.nodes().find(|node| node.role == Role::HtmlInputDate).unwrap().id;
+    page.evaluate("let edits=0; q.oninput=()=>edits++").unwrap();
+    for invalid in ["2024-02-25", "2024-03-04", "2024-02-28", "02/30/2024", "12"] {
+        page.assist(id, &Assist::Write(invalid.into()));
+    }
+    let write = Assist::Write("2024-02-29".into());
+    for lock in [
+        "q.readOnly=true",
+        "q.readOnly=false; g.disabled=true",
+        "g.disabled=false; g.setAttribute('aria-disabled','true')",
+        "g.removeAttribute('aria-disabled'); q.setAttribute('aria-readonly','true')",
+        "q.removeAttribute('aria-readonly');
+         q.addEventListener('beforeinput',e=>e.preventDefault(),{once:true})",
+        "q.addEventListener('beforeinput',()=>q.max='2024-02-28',{once:true})",
+    ] {
+        page.evaluate(lock).unwrap();
+        page.assist(id, &write);
+        assert_eq!(page.evaluate("[q.value,edits].join()").unwrap(), "2024-02-27,0", "{lock}");
+    }
+    page.evaluate("q.step='any'").unwrap();
+    page.assist(id, &Assist::Write("2024-02-28".into()));
+    assert_eq!(page.evaluate("[q.value,edits].join()").unwrap(), "2024-02-28,1");
+}
+
+#[test]
 fn spin_button_uses_the_live_editor_grid_and_commits_each_step_once() {
     let mut page = Page::new(300.0, 200.0);
     page.load_html("<input id=q type=number min=.1 max=.85 step=.2 value=.42>", None);

@@ -1,5 +1,6 @@
 //! Keyboard, pointer and clipboard editing of the three parts of a date field.
 
+use super::super::{assist, forms};
 use super::{Key, Typed, changed, edit_event, editable_part};
 use crate::dom::range;
 use crate::webidl::Cx;
@@ -185,13 +186,59 @@ pub(super) fn type_in(cx: &mut Cx, node: NodeId, date: DateEdit, typed: Typed) {
     apply(cx, node, date, next, kind, data);
 }
 
+/// A whole-field write accepts the displayed format and the form value.
+/// Unlike typing into a segment, it must not leave a partial date behind.
+pub(in crate::html) fn replace(cx: &mut Cx, node: NodeId, text: &str) {
+    let text = text.trim();
+    let next = if text.is_empty() {
+        DateEdit::default()
+    } else {
+        let Some(next) = DateEdit::from_iso(text).or_else(|| {
+            let (month, rest) = text.split_once('/')?;
+            let (day, year) = rest.split_once('/')?;
+            DateEdit::from_iso(&format!("{year}-{month}-{day}"))
+        }) else {
+            return;
+        };
+        next
+    };
+    let value = next.value();
+    let allowed = |cx: &Cx| {
+        assist::writable_kind(cx, node) == Some("date")
+            && cx.world.document.borrow().element(node).is_some_and(|e| forms::allowed_date(e, &value))
+    };
+    let Some(date) = current(cx, node) else { return };
+    if !allowed(cx) || date.shown() == next.shown() {
+        return;
+    }
+    assist::take_focus(cx, node);
+    let Some(focused) = current(cx, node) else { return };
+    if focused.shown() != date.shown() || !allowed(cx) {
+        return;
+    }
+    let kind = if text.is_empty() { "deleteContentBackward" } else { "insertReplacementText" };
+    apply_checked(cx, node, focused, next, (kind, text), allowed);
+}
+
 fn apply(cx: &mut Cx, node: NodeId, date: DateEdit, next: DateEdit, kind: &str, data: &str) {
+    apply_checked(cx, node, date, next, (kind, data), |_| true);
+}
+
+fn apply_checked(
+    cx: &mut Cx,
+    node: NodeId,
+    date: DateEdit,
+    next: DateEdit,
+    (kind, data): (&str, &str),
+    allowed: impl Fn(&Cx) -> bool,
+) {
     if next == date || editable_part(cx, node).is_none() {
         return;
     }
     let owner = cx.world.document.borrow().owner(node);
     let Ok(target) = cx.wrap(node) else { return };
     if !edit_event(cx, target, "beforeinput", kind, data)
+        || !allowed(cx)
         || editable_part(cx, node).is_none()
         || current(cx, node) != Some(date)
         || cx.world.document.borrow().owner(node) != owner
