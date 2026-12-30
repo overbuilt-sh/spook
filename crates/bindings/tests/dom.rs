@@ -147,6 +147,63 @@ fn grouped_form_lookup_ignores_script_named_item_and_tracks_external_controls() 
 }
 
 #[test]
+fn radio_list_value_ignores_non_inputs_with_radio_attributes() {
+    let mut page = page(
+        "<form><button name=plan type=radio checked value=fake></button>\
+         <input name=plan type=radio value=real checked><input name=plan type=radio>\
+         <img name=icon type=radio checked value=fake><img name=icon></form>",
+    );
+    let log = page.run(
+        "const form = document.forms[0], group = form.plan, icons = form.icon;
+         console.log(group.value, icons.value === '');
+         group[0].value = 'on';
+         group.value = 'on';
+         console.log(group[1].checked, group[2].checked, group.value);
+         icons.value = 'fake';
+         console.log(icons.value === '');",
+    );
+    assert_eq!(log, "real true\nfalse true on\ntrue");
+}
+
+#[test]
+fn rejected_form_writes_and_deletions_do_not_remember_names() {
+    let mut page = page("<form><input name=email id=contact><img name=badge></form>");
+    let log = page.run(
+        "const form = document.forms[0], input = form[0];
+         console.log(Reflect.set(form, 'email', 1), Reflect.deleteProperty(form, 'contact'));
+         console.log(Reflect.set(form, 'badge', 2), Reflect.deleteProperty(form, 'badge'));
+         input.name = 'next'; input.id = ''; form.lastChild.name = '';
+         console.log(form.email, form.contact, form.badge);
+         console.log(form.next === input); input.name = 'final';
+         console.log(Reflect.set(form, 'next', 3), Reflect.deleteProperty(form, 'next'));
+         console.log(form.next === input, Reflect.deleteProperty(form, '0'),
+                     Reflect.deleteProperty(form, '1'));
+         try { (function() { 'use strict'; delete form.final; })() }
+         catch (error) { console.log(error instanceof TypeError) }",
+    );
+    assert_eq!(
+        log,
+        "false false\nfalse false\nundefined undefined undefined\ntrue\nfalse false\ntrue false true\ntrue"
+    );
+}
+
+#[test]
+fn named_form_descriptors_share_live_lists_only_with_the_same_category() {
+    let mut page = page("<form><img name=photo><img name=photo><input name=photo><input name=photo></form>");
+    let log = page.run(
+        "const form = document.forms[0], desc = Object.getOwnPropertyDescriptor(form, 'photo');
+         console.log(desc.value === form.photo, desc.writable, desc.enumerable, desc.configurable);
+         const controls = desc.value, a = controls[0], b = controls[1];
+         a.remove(); b.remove();
+         const images = form.photo;
+         console.log(images === form.photo, images !== controls, controls.length, images.length);
+         form.append(b, a);
+         console.log(form.photo === controls, controls[0] === b, images.length);",
+    );
+    assert_eq!(log, "true false false true\ntrue true 0 2\ntrue true 2");
+}
+
+#[test]
 fn move_before_validates_before_changing_the_tree() {
     let mut page = page("");
     let log = page.run(

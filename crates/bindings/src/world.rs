@@ -122,6 +122,8 @@ pub struct World {
     pub tabs: RefCell<Vec<Rc<Navigable>>>,
     pub documents: RefCell<FastMap<NodeId, Rc<DocumentInfo>>>,
     pub(crate) form_past_names: RefCell<FastMap<NodeId, indexmap::IndexMap<String, NodeId>>>,
+    /// Weak references: a live list holds its form, never the reverse.
+    pub(crate) form_lists: RefCell<HashMap<(NodeId, bool, String), ObjectId>>,
     wrappers: RefCell<Wrappers>,
     /// Those made since the last collection. Collections of new objects keep
     /// all of them, so that they need not look through whole documents.
@@ -301,6 +303,7 @@ impl World {
             windows: RefCell::default(),
             documents: RefCell::default(),
             form_past_names: RefCell::default(),
+            form_lists: RefCell::default(),
             wrappers: RefCell::default(),
             new_wrappers: RefCell::default(),
             is_partial: Cell::default(),
@@ -805,6 +808,7 @@ impl World {
 
     fn collected(&self, is_live: &dyn Fn(ObjectId) -> bool) {
         self.new_wrappers.borrow_mut().clear();
+        self.form_lists.borrow_mut().retain(|_, list| is_live(*list));
         if !self.is_partial.get() {
             self.reactions.collected(is_live);
             self.wrappers.borrow_mut().retain(is_live);

@@ -1487,6 +1487,27 @@ pub(crate) fn prune_past_names(cx: &Cx) {
     });
 }
 
+// Assignment and deletion need only visibility. Calling the named getter
+// here would remember aliases for fields the script has never read.
+fn visible_form_name(vm: &mut Vm, object: ObjectId, key: PropertyKey) -> bool {
+    if vm.is_symbol(key) || vm.has_ordinary_own_property(object, key) {
+        return false;
+    }
+    let name = vm.key_name(key).to_string();
+    let Some((cx, form)) = context(vm, object) else { return false };
+    if name.is_empty() {
+        return false;
+    }
+    if cx.world.form_past_names.borrow().get(&form).is_some_and(|names| names.contains_key(&name)) {
+        return true;
+    }
+    let document = cx.world.document.borrow();
+    document
+        .named_in_any_order(document.root_of(form), &name)
+        .into_iter()
+        .any(|node| is_member(&document, form, node) || is_form_image(&document, form, node))
+}
+
 /// `form[0]` and `form.name`
 pub struct FormObject;
 
@@ -1534,13 +1555,21 @@ impl HostClass for FormObject {
             _ => {
                 // A retained list keeps its original category even when a
                 // subsequent lookup would now prefer controls over images.
+                let cache_key = (form, images, name.clone());
+                if let Some(&list) = cx.world.form_lists.borrow().get(&cache_key) {
+                    return Ok(Some((Value::Object(list), Flags::CONFIGURABLE)));
+                }
                 let belongs = if images { is_form_image } else { is_member };
-                collection::live_in_tree(&mut cx, "RadioNodeList", form, move |document, node| {
+                let list = collection::live_in_tree(&mut cx, "RadioNodeList", form, move |document, node| {
                     document.element(node).is_some_and(|e| {
                         (e.attr("id") == Some(name.as_str()) || e.attr("name") == Some(name.as_str()))
                             && belongs(document, form, node)
                     })
-                })?
+                })?;
+                if let Value::Object(id) = list {
+                    cx.world.form_lists.borrow_mut().insert(cache_key, id);
+                }
+                list
             }
         };
         Ok(Some((value, Flags::CONFIGURABLE)))
@@ -1550,7 +1579,16 @@ impl HostClass for FormObject {
         if matches!(key, PropertyKey::Index(_)) {
             return Ok(Some(false));
         }
-        Ok(self.get(vm, object, key)?.map(|_| false))
+        Ok(visible_form_name(vm, object, key).then_some(false))
+    }
+
+    fn delete(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<bool>> {
+        if let PropertyKey::Index(index) = key {
+            let Some((cx, form)) = context(vm, object) else { return Ok(None) };
+            let count = listed(&cx.world.document.borrow(), form).len();
+            return Ok(Some(index as usize >= count));
+        }
+        Ok(visible_form_name(vm, object, key).then_some(false))
     }
 
     fn keys(&self, vm: &mut Vm, object: ObjectId) -> JsResult<Vec<PropertyKey>> {
