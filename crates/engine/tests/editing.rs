@@ -5183,6 +5183,67 @@ fn nested_history_supersedes_cut_without_copying_or_deleting_the_restored_range(
 }
 
 #[test]
+fn field_paste_stops_after_listener_undo_even_when_redo_restores_the_value() {
+    for field in ["<input id=q value=abc>", "<textarea id=q>abc</textarea>"] {
+        for event in ["paste", "beforeinput"] {
+            for replay in ["", "document.execCommand('redo');"] {
+                let mut page = load(field);
+                run(&mut page, "q.focus(); q.setSelectionRange(3,3)");
+                write(&mut page, "X");
+                let setup = format!(
+                    "q.setSelectionRange(0,1); let edits=0, seen=0;
+                     q.oninput=e=>{{if(e.inputType==='insertFromPaste') edits++}};
+                     q.onbeforeinput=e=>{{if(e.inputType==='insertFromPaste') seen++}};
+                     q.addEventListener('{event}',()=>{{
+                       document.execCommand('undo'); {replay}
+                       q.setSelectionRange(1,3,'backward')
+                     }},{{once:true}})"
+                );
+                run(&mut page, &setup);
+                page.paste(&Clip::from("stale".to_owned()));
+                let state =
+                    "[q.value,q.selectionStart,q.selectionEnd,q.selectionDirection,edits,seen].join()";
+                let value = if replay.is_empty() { "abc" } else { "abcX" };
+                let seen = usize::from(event == "beforeinput");
+                let expected = format!("{value},1,3,backward,0,{seen}");
+                assert_eq!(run(&mut page, state), expected, "{field} {event}");
+                if replay.is_empty() {
+                    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+                    assert_eq!(run(&mut page, "q.value"), "abcX");
+                } else {
+                    press(&mut page, "z", COMMAND);
+                    assert_eq!(run(&mut page, "q.value"), "abc");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn field_paste_follows_selection_redirects_only_in_the_original_control() {
+    for event in ["paste", "beforeinput"] {
+        let mut page = load("<input id=q value=abcd><textarea id=other>stay</textarea>");
+        let setup = format!(
+            "q.focus(); q.setSelectionRange(0,1);
+             q.addEventListener('{event}',()=>q.setSelectionRange(1,3,'backward'),{{once:true}})"
+        );
+        run(&mut page, &setup);
+        page.paste(&Clip { text: "X".into(), html: Some("<b>ignored</b>".into()) });
+        assert_eq!(run(&mut page, "q.value"), "aXd");
+        press(&mut page, "z", COMMAND);
+        let state = "[q.value,q.selectionStart,q.selectionEnd,q.selectionDirection].join()";
+        assert_eq!(run(&mut page, state), "abcd,1,3,backward");
+        let redirect = format!(
+            "let seen=0; other.onbeforeinput=()=>seen++;
+             q.addEventListener('{event}',()=>{{other.focus(); other.select()}},{{once:true}})"
+        );
+        run(&mut page, &redirect);
+        page.paste(&Clip::from("private".to_owned()));
+        assert_eq!(run(&mut page, "[q.value,other.value,seen].join()"), "abcd,stay,0");
+    }
+}
+
+#[test]
 fn field_cut_detects_history_even_when_a_listener_restores_the_same_value() {
     for event in ["cut", "beforeinput"] {
         let mut page = load("<textarea id=q>abc</textarea>");

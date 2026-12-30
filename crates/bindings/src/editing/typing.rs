@@ -707,6 +707,9 @@ pub fn paste(cx: &mut Cx, items: &[(String, String)]) {
     let document = input::window_in_use(cx).document.get();
     let original = host_in_use(cx);
     let allow_html = original.is_some_and(|host| !is_plain(cx, host));
+    // Text controls have no rich host and maintain their own undo stacks.
+    let field = focused_control(cx, document);
+    let field_history = field.map(|node| input::undo::revisions(cx, node));
     // A listener may redirect the selection, but a nested edit or undo owns
     // its new selection and redo stack. Check before sending beforeinput too.
     let history = |cx: &Cx| cx.world.window_for(document).map(|window| window.editing.history.revision());
@@ -721,12 +724,16 @@ pub fn paste(cx: &mut Cx, items: &[(String, String)]) {
     // A paste listener can move the selection within the host, but must
     // not forward a second clipboard-bearing event to another editor.
     let current = host_in_use(cx);
-    if current != original || history(cx) != revision {
+    if current != original
+        || history(cx) != revision
+        || focused_control(cx, document) != field
+        || field.map(|node| input::undo::revisions(cx, node)) != field_history
+    {
         return;
     }
     let find = |kind: &str| items.iter().find(|(known, _)| known == kind).map(|(_, text)| text.as_str());
     let text = find("text/plain").unwrap_or_default();
-    if let Some(node) = focused_control(cx, document) {
+    if let Some(node) = field {
         input::type_in(cx, node, input::Typed::Pasted(text));
         return;
     }

@@ -1957,18 +1957,19 @@ fn change_with_key(
         let document = cx.world.document.borrow();
         (document.owner(node), forms::editing_value(&document, node))
     });
-    let cut_history = (kind == "deleteByCut").then(|| undo::revisions(cx, node));
+    let clipboard = matches!(kind, "deleteByCut" | "insertFromPaste");
+    let history = clipboard.then(|| undo::revisions(cx, node));
     // compose dispatches beforeinput before installing the IME selection.
     if !is_composing && !edit_event(cx, target, "beforeinput", kind, new) {
         return;
     }
-    if cut_history.is_some_and(|before| undo::revisions(cx, node) != before) {
+    if history.is_some_and(|before| undo::revisions(cx, node) != before) {
         return;
     }
     // A handler may have replaced the field, moved focus, or locked it
     // (including by disabling an ancestor fieldset).
     let Some((mut selection, composing)) = editable_part(cx, node) else { return };
-    if composing && matches!(kind, "deleteByCut" | "insertFromPaste") {
+    if composing && clipboard {
         // A canceled clipboard edit leaves the preedit live. Otherwise commit
         // it as its own undo step before replacing the actual selection.
         if kind == "deleteByCut" && selected_text(&cx.world).is_none() {
