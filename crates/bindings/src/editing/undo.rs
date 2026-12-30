@@ -83,12 +83,26 @@ impl History {
             let Some(step) = steps.last() else { return false };
             let tree = cx.world.document.borrow();
             let link = matches!(step.kind, "insertLink" | "unlink");
-            if (link || step.kind.starts_with("format")) && super::nodes::takes_only_text(&tree, boundary) {
+            let list = matches!(step.kind, "insertOrderedList" | "insertUnorderedList");
+            if (link || list || step.kind.starts_with("format"))
+                && super::nodes::takes_only_text(&tree, boundary)
+            {
                 return false;
             }
+            let protected =
+                |node| tree.is_inert(node) || super::nodes::outer_host(&tree, node) != Some(boundary);
             for change in &step.changes {
                 let node = match change {
                     Change::Inserted { node, parent, .. } | Change::Removed { node, parent, .. } => {
+                        // List conversion moves whole items and paragraphs. Their
+                        // contents can become locked after the step was recorded.
+                        if list
+                            && tree.is_connected(*node)
+                            && (protected(*node)
+                                || tree.descendants(*node).any(|n| tree.element(n).is_some() && protected(n)))
+                        {
+                            return false;
+                        }
                         // A wrapper can acquire protected children after the edit.
                         if link
                             && tree.is_connected(*node)
@@ -102,9 +116,7 @@ impl History {
                     Change::Attribute { element, .. } => *element,
                 };
                 if tree.is_connected(node)
-                    && (tree.is_inert(node)
-                        || super::nodes::outer_host(&tree, node) != Some(boundary)
-                        || link && !super::commands::link_allowed(&tree, boundary, node))
+                    && (protected(node) || link && !super::commands::link_allowed(&tree, boundary, node))
                 {
                     return false;
                 }

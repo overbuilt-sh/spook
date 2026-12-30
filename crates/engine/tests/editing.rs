@@ -4968,6 +4968,53 @@ fn the_outer_editor_says_whether_only_text_can_be_there() {
 }
 
 #[test]
+fn list_history_rechecks_locked_descendants_and_plaintext_mode_before_replay() {
+    for command in ["insertOrderedList", "insertUnorderedList"] {
+        for redo in [false, true] {
+            for lock in ["tail.contentEditable='false'", "q.contentEditable='plaintext-only'"] {
+                let mut page =
+                    load("<div id=q contenteditable><p>abc<b><span id=tail>def</span></b></p></div>");
+                run(&mut page, "q.focus(); getSelection().collapse(q.firstChild.firstChild,1)");
+                assert_eq!(run(&mut page, &format!("document.execCommand('{command}')")), "true");
+                if redo {
+                    press(&mut page, "z", COMMAND);
+                }
+                let setup = format!(
+                    "let edits=0; q.oninput=()=>edits++;
+                     q.addEventListener('beforeinput',()=>{{ {lock} }},{{once:true}});
+                     const state=()=>[!!q.querySelector('li'),q.textContent,edits].join()"
+                );
+                run(&mut page, &setup);
+                let modifiers = Modifiers { shift: redo, ..COMMAND };
+                press(&mut page, "z", modifiers);
+                assert_eq!(run(&mut page, "state()"), format!("{},abcdef,0", !redo), "{command}: {lock}");
+                run(&mut page, "q.contentEditable='true'; tail.contentEditable='inherit'; q.focus()");
+                press(&mut page, "z", modifiers);
+                assert_eq!(run(&mut page, "state()"), format!("{redo},abcdef,1"), "{command}: {lock}");
+            }
+        }
+    }
+}
+
+#[test]
+fn list_conversion_during_keyboard_formatting_is_one_independent_undo_step() {
+    let mut page = load("<div id=q contenteditable><p>abc</p><p>def</p></div>");
+    run(
+        &mut page,
+        "q.focus(); const original=q.innerHTML;
+         getSelection().setBaseAndExtent(q.lastChild.firstChild,2,q.firstChild.firstChild,1);
+         q.addEventListener('beforeinput',()=>document.execCommand('insertOrderedList'),{once:true})",
+    );
+    press(&mut page, "b", COMMAND);
+    let listed = "<ol><li>abc</li><li>def</li></ol>";
+    assert_eq!(run(&mut page, "q.innerHTML"), listed);
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.innerHTML"), listed);
+}
+
+#[test]
 fn list_commands_check_the_whole_paragraph_before_moving_a_partial_selection() {
     for command in ["insertOrderedList", "insertUnorderedList"] {
         for selection in [
