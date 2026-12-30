@@ -619,7 +619,7 @@ fn pictures_of_films_are_drawn() {
 }
 
 #[test]
-fn live_cue_colors_repaint_inside_the_same_caption_box() {
+fn live_cue_styles_repaint_inside_the_same_caption_box() {
     const PAGE: &str = "<style>
         body { margin: 0 }
         video { display: block; width: 128px; font-size: 32px }
@@ -627,6 +627,10 @@ fn live_cue_colors_repaint_inside_the_same_caption_box() {
         video.faded::cue { color: rgba(0, 255, 0, .5); background: transparent }
         video.tint::cue { color: transparent; background-color: rgba(255, 0, 0, .5) }
         video.clear::cue { color: transparent; background: transparent }
+        video.emphasis::cue { font-weight: bold; font-style: italic; text-decoration: none }
+        video.none::cue { text-decoration: none }
+        video.lines::cue { color: transparent; background: transparent;
+            text-decoration: overline line-through solid lime 2px }
         </style><video src=vp9.webm></video>";
     let mut page = load(serve(PAGE), None);
     let setup = "window.v = document.querySelector('video');
@@ -667,7 +671,18 @@ fn live_cue_colors_repaint_inside_the_same_caption_box() {
     assert!(tint.iter().any(|&(_, [r, g, b])| (120..=136).contains(&r) && g < 10 && b < 10));
     assert!(tint.iter().all(|&(_, [_, g, b])| g < 10 && b < 10));
     assert!(paint(&mut page, "clear").is_empty());
+    let lines = paint(&mut page, "lines");
+    assert!(!lines.is_empty());
+    assert!(lines.iter().all(|&(_, [r, g, b])| r < 10 && g > 20 && b < 10));
+    assert_eq!(paint(&mut page, "none"), plain);
+    let emphasis = paint(&mut page, "emphasis");
+    assert!(!emphasis.is_empty());
     assert_eq!(paint(&mut page, ""), plain);
+    let inline = "v.textTracks[0].activeCues[0].text = '<b><i><u>Wide</u></i></b>';
+        await new Promise(done => setTimeout(done, 0)); return v.textTracks[0].activeCues.length";
+    assert_eq!(run(&mut page, inline), "1");
+    // Repeating the same emphasis inline must not paint it a second time.
+    assert_eq!(paint(&mut page, "emphasis"), emphasis);
 }
 
 #[test]

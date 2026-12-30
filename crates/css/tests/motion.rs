@@ -264,6 +264,35 @@ fn effects_can_be_added_up() {
 }
 
 #[test]
+fn cue_typography_uses_its_own_defaults_and_decoration() {
+    use spook_css::FontStyle;
+    use spook_css::decoration::{LineStyle, Thickness};
+
+    let css = "video { font-weight: bold; font-style: italic; text-decoration: underline }
+        ::cue { color: lime }";
+    let page = Page::new(css, "<video></video>");
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let cue = video.parts.as_ref().unwrap().cue.as_ref().unwrap();
+    assert_eq!((cue.font_weight, cue.font_style), (400, FontStyle::Normal));
+    assert!(cue.own_decoration().is_none());
+
+    let css = "video::cue { font-weight: 800; font-style: italic;
+        text-decoration: overline line-through double red 2px }
+        ::cue { font-weight: normal; text-decoration-color: blue }";
+    let page = Page::new(css, "<video></video>");
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let parts = video.parts.as_ref().unwrap();
+    assert!(!parts.cue_sized);
+    let cue = parts.cue.as_ref().unwrap();
+    assert_eq!((cue.font_weight, cue.font_style), (800, FontStyle::Italic));
+    let d = cue.own_decoration().unwrap();
+    assert!(d.lines.over && d.lines.through && !d.lines.under);
+    assert_eq!(d.style, LineStyle::Double);
+    assert_eq!(d.color, Some(Color::rgb(255, 0, 0)));
+    assert!(matches!(&d.thickness, Thickness::Length(length) if length.resolve(12.0) == 2.0));
+}
+
+#[test]
 fn cue_colors_distinguish_missing_transparent_and_current_color() {
     let colors = |rules: &str| {
         let page = Page::new(rules, "<video></video>");

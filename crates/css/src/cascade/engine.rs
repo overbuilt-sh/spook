@@ -990,7 +990,16 @@ impl StyleEngine {
                     matched.retain(|(_, d)| {
                         matches!(
                             d.property,
-                            Longhand::FontSize | Longhand::Color | Longhand::BackgroundColor | Longhand::Custom
+                            Longhand::FontSize
+                                | Longhand::FontWeight
+                                | Longhand::FontStyle
+                                | Longhand::Color
+                                | Longhand::BackgroundColor
+                                | Longhand::DecorationLine
+                                | Longhand::DecorationStyle
+                                | Longhand::DecorationColor
+                                | Longhand::DecorationThickness
+                                | Longhand::Custom
                         )
                     });
                     cue_sized = matched.iter().any(|(_, d)| d.property == Longhand::FontSize);
@@ -1169,7 +1178,19 @@ pub const PARTS: [PseudoElement; 7] = [
     PseudoElement::Cue,
 ];
 
-const CUE_DEFAULTS: [Declaration; 2] = [
+const CUE_DEFAULTS: [Declaration; 4] = [
+    Declaration {
+        property: Longhand::FontWeight,
+        value: Value::FontWeight(400),
+        important: false,
+        logical: false,
+    },
+    Declaration {
+        property: Longhand::FontStyle,
+        value: Value::FontStyle(crate::FontStyle::Normal),
+        important: false,
+        logical: false,
+    },
     Declaration {
         property: Longhand::Color,
         value: Value::Color(Color::WHITE),

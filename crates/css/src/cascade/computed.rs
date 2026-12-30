@@ -2138,6 +2138,12 @@ impl ComputedStyle {
         Rc::make_mut(self.mask.get_or_insert_with(|| BackgroundStyle::mask().into()))
     }
 
+    /// Excludes lines propagated from surrounding boxes, which do not extend
+    /// into a video's independently painted WebVTT cues.
+    pub fn own_decoration(&self) -> Option<&TextDecoration> {
+        self.decoration.as_deref()
+    }
+
     pub(super) fn decoration_mut(&mut self) -> &mut TextDecoration {
         Rc::make_mut(self.decoration.get_or_insert_default())
     }

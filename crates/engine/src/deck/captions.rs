@@ -2,10 +2,11 @@
 //! display items have no hit regions and are never part of the decoded frame.
 
 use super::Area;
+use spook_css::decoration::{LineStyle, TextDecoration, Thickness};
 use spook_css::{Color, ComputedStyle, FontFamily, FontRequest, FontStyle};
 use spook_graphics::{DisplayItem, Radii};
 use spook_html::webvtt::{self, CaptionStyle, MAX_CAPTION_ROWS, Settings};
-use spook_text::{Fonts, ShapedText, TextShaper};
+use spook_text::{FontMetrics, Fonts, ShapedText, TextShaper};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use unicode_linebreak::linebreaks;
@@ -61,9 +62,59 @@ struct Row {
 
 fn styled_font(base: &FontRequest, style: CaptionStyle) -> FontRequest {
     FontRequest {
-        weight: if style.bold { 700 } else { base.weight },
+        weight: if style.bold { base.weight.max(700) } else { base.weight },
         style: if style.italic { FontStyle::Italic } else { base.style },
         ..base.clone()
+    }
+}
+
+struct Ink<'a> {
+    size: f32,
+    color: Color,
+    metrics: FontMetrics,
+    decoration: Option<&'a TextDecoration>,
+}
+
+impl Ink<'_> {
+    /// Keep patterns continuous across inline style changes. The cue clip
+    /// bounds the strokes, including the peaks of wavy lines.
+    fn decorate(&self, [x, top, width, height]: Area, baseline: f32, items: &mut Vec<DisplayItem>) {
+        let Some(d) = self.decoration else { return };
+        let color = d.color.unwrap_or(self.color);
+        if color.a == 0 || width <= 0.0 {
+            return;
+        }
+        let thickness = match &d.thickness {
+            Thickness::Auto => self.size / 16.0,
+            Thickness::FromFont => self.metrics.underline[1],
+            Thickness::Length(length) => length.resolve(self.size),
+        };
+        let double = d.style == LineStyle::Double;
+        let thickness = thickness.floor().max(1.0).min(if double { height / 3.0 } else { height });
+        let extent = if double { 3.0 * thickness } else { thickness };
+        let mut line = |y: f32| {
+            let y = y.round().max(top).min(top + height - extent);
+            let rect = [x, y, width, thickness];
+            match d.style {
+                LineStyle::Solid | LineStyle::Double => {
+                    items.push(DisplayItem::Rect { rect, radii: Radii::default(), color });
+                    if double {
+                        let rect = [x, y + 2.0 * thickness, width, thickness];
+                        items.push(DisplayItem::Rect { rect, radii: Radii::default(), color });
+                    }
+                }
+                style => items.push(DisplayItem::Line { rect, style, color, skip: None }),
+            }
+        };
+        if d.lines.under {
+            line(baseline + self.metrics.underline[0].max(1.0));
+        }
+        if d.lines.over {
+            line(baseline - self.metrics.ascent - extent);
+        }
+        if d.lines.through {
+            line(baseline - (self.metrics.x_height + extent) * 0.5);
+        }
     }
 }
 
@@ -131,26 +182,24 @@ impl Row {
         width
     }
 
-    fn draw(
-        &self,
-        [mut left, baseline]: [f32; 2],
-        size: f32,
-        bottom: f32,
-        color: Color,
-        items: &mut Vec<DisplayItem>,
-    ) {
+    fn draw(&self, area: Area, baseline: f32, ink: &Ink, items: &mut Vec<DisplayItem>) {
+        let [mut left, top, _, height] = area;
+        let bottom = top + height;
+        let color = ink.color;
         if color.a == 0 {
+            ink.decorate(area, baseline, items);
             return;
         }
+        let underlined = ink.decoration.is_some_and(|d| d.lines.under);
         for run in &self.runs {
             items.push(DisplayItem::Text {
                 shaped: run.shaped.clone(),
                 origin: [left, baseline],
-                size,
+                size: ink.size,
                 color,
                 blur: None,
             });
-            if let Some([offset, thickness]) = run.underline {
+            if !underlined && let Some([offset, thickness]) = run.underline {
                 let thickness = thickness.max(1.0);
                 let y = (baseline + offset.max(1.0)).round().min(bottom - thickness);
                 let rect = [left, y, run.shaped.width, thickness];
@@ -158,6 +207,7 @@ impl Row {
             }
             left += run.shaped.width;
         }
+        ink.decorate(area, baseline, items);
     }
 }
 
@@ -477,15 +527,9 @@ impl Caption {
             return;
         }
         let default = (height * 0.05).max(12.0 * style.scale).min(height * 0.6);
-        // Colors can change independently of the shaped runs and placement.
-        let (size, ink, background) = if let Some(parts) = &style.parts
-            && let Some(cue) = &parts.cue
-        {
-            let size = if parts.cue_sized { cue.font_size } else { default };
-            (size, cue.color, cue.background_color)
-        } else {
-            (default, Color::WHITE, Color { r: 0, g: 0, b: 0, a: 204 })
-        };
+        let parts = style.parts.as_deref();
+        let cue = parts.and_then(|p| p.cue.as_deref());
+        let size = parts.filter(|p| p.cue_sized).and(cue).map_or(default, |c| c.font_size);
         if size <= 0.0 || size > height {
             self.layout.take();
             self.previous.take();
@@ -494,8 +538,8 @@ impl Caption {
         }
         let font = FontRequest {
             families: [FontFamily::SystemUi, FontFamily::SansSerif].into(),
-            weight: 400,
-            style: FontStyle::Normal,
+            weight: cue.map_or(400, |c| c.font_weight),
+            style: cue.map_or(FontStyle::Normal, |c| c.font_style),
             stretch: 100,
             options: None,
             size,
@@ -505,6 +549,14 @@ impl Caption {
             ..style.font()
         };
         let metrics = fonts.metrics(&font);
+        // Paint-only changes leave the shaped rows and placement intact.
+        let ink = Ink {
+            size,
+            color: cue.map_or(Color::WHITE, |c| c.color),
+            metrics,
+            decoration: cue.and_then(ComputedStyle::own_decoration),
+        };
+        let background = cue.map_or(Color { r: 0, g: 0, b: 0, a: 204 }, |c| c.background_color);
         let step = (metrics.ascent + metrics.descent).max(1.25 * size);
         let geometry = Geometry { width, height, step, bar };
         let mut cache = self.layout.borrow_mut();
@@ -547,7 +599,7 @@ impl Caption {
                     items.push(DisplayItem::Rect { rect, radii: Radii::default(), color: background });
                 }
                 let baseline = top + (step + metrics.ascent - metrics.descent) * 0.5;
-                row.draw([left, baseline.round()], size, top + step, ink, items);
+                row.draw([left, top, row.width, step], baseline.round(), &ink, items);
                 top += step;
             }
             items.push(DisplayItem::Pop);
@@ -561,6 +613,68 @@ impl Caption {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cue_font_changes_refresh_layout_and_preserve_inline_emphasis() {
+        let fonts = Fonts::new();
+        let text = webvtt::Caption::parse("A<b>B</b><i>C</i>", Settings::default());
+        let caption = Caption::new(vec![text]);
+        let draw = |weight, slant| {
+            let mut cue = ComputedStyle::default();
+            cue.font_weight = weight;
+            cue.font_style = slant;
+            let parts = spook_css::Parts { cue: Some(cue.into()), ..Default::default() };
+            let mut style = ComputedStyle::default();
+            style.parts = Some(parts.into());
+            let area = [0.0, 0.0, 240.0, 120.0];
+            caption.draw(area, Radii::default(), 0.0, &style, &fonts, &mut Vec::new());
+            let cache = caption.layout.borrow();
+            let lines = cache.as_ref().unwrap();
+            let runs = &lines.boxes[0].rows[0].runs;
+            runs.iter()
+                .map(|run| {
+                    let font = styled_font(&lines.font, run.style);
+                    (font.weight, font.style)
+                })
+                .collect::<Vec<_>>()
+        };
+        use FontStyle::{Italic, Normal};
+        let plain = [(400, Normal), (700, Normal), (400, Italic)];
+        assert_eq!(draw(400, Normal), plain);
+        assert_eq!(draw(500, Italic), [(500, Italic), (700, Italic), (500, Italic)]);
+        assert_eq!(draw(900, Normal), [(900, Normal), (900, Normal), (900, Italic)]);
+        assert_eq!(draw(400, Normal), plain);
+    }
+
+    #[test]
+    fn cue_lines_span_runs_once_and_stay_inside_the_row() {
+        let fonts = Fonts::new();
+        let font = ComputedStyle::default().font();
+        let cue = webvtt::Caption::parse("A<u>B</u>C", Settings::default());
+        let rows = Lines::wrap(&font, 200.0, &fonts, &cue, 1);
+        let row = &rows[0];
+        let area = [10.0, 5.0, row.width, 20.0];
+        let mut d = TextDecoration::default();
+        d.lines.under = true;
+        d.lines.over = true;
+        d.lines.through = true;
+        d.color = Some(Color::WHITE);
+        d.style = LineStyle::Double;
+        let mut items = Vec::new();
+        let ink = Ink {
+            size: font.size,
+            color: Color::rgb(0, 255, 0),
+            metrics: fonts.metrics(&font),
+            decoration: Some(&d),
+        };
+        row.draw(area, 21.0, &ink, &mut items);
+        assert_eq!(items.len(), 3 + 6);
+        for item in &items[3..] {
+            let DisplayItem::Rect { rect, color, .. } = item else { panic!("missing line") };
+            assert_eq!((rect[0], rect[2], *color), (10.0, row.width, Color::WHITE));
+            assert!(rect[1] >= 5.0 && rect[1] + rect[3] <= 25.0);
+        }
+    }
 
     #[test]
     fn mixed_fonts_measure_the_same_runs_that_receive_ink() {
@@ -578,7 +692,8 @@ mod tests {
         assert_eq!(row.prefix_width(&fonts, &font, "aH"), start + fonts.shape(&emphasis, "H").width);
         let mut items = Vec::new();
         let ink = Color { r: 31, g: 63, b: 127, a: 100 };
-        row.draw([0.0, 20.0], font.size, 25.0, ink, &mut items);
+        let paint = Ink { size: font.size, color: ink, metrics: fonts.metrics(&font), decoration: None };
+        row.draw([0.0, 0.0, row.width, 25.0], 20.0, &paint, &mut items);
         assert_eq!(items.len(), 4);
         assert!(matches!(&items[1], DisplayItem::Text { color, .. } if *color == ink));
         let DisplayItem::Rect { rect, color, .. } = &items[2] else { panic!("missing underline") };
