@@ -1,4 +1,4 @@
-use spook_engine::accessibility::{Role, Spot, Tree};
+use spook_engine::accessibility::{Range, Role, Spot, State, Tree};
 use spook_engine::{Assist, Page};
 
 /// Takes in what changed, and says how many nodes that were.
@@ -77,6 +77,39 @@ fn assistive_text_actions_use_editing_offsets_and_mask_passwords() {
         page.assist(id, &Assist::Write(replacement.into()));
         assert_eq!(page.evaluate("q.value").unwrap(), replacement, "{kind}");
     }
+}
+
+#[test]
+fn range_slider_exposes_its_live_value_orientation_and_disabled_state() {
+    let mut page = Page::new(300.0, 240.0);
+    page.load_html(
+        "<fieldset id=group><input type=range id=q aria-label=Volume min=0 max=1 step=.25 value=.31>
+         </fieldset>",
+        None,
+    );
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let id = tree.nodes().find(|node| node.role == Role::Slider && node.name == "Volume").unwrap().id;
+    let slider = tree.get(id).unwrap();
+    assert_eq!(slider.range, Some(Range { now: Some(0.25), min: Some(0.0), max: Some(1.0) }));
+    assert!(slider.states.has(State::Horizontal));
+    assert!(slider.states.has(State::Focusable));
+    page.evaluate("let log=''; q.oninput=()=>log+='i'; q.onchange=()=>log+='c'").unwrap();
+    page.assist(id, &Assist::SetValue(0.84));
+    page.assist(id, &Assist::SetValue(0.75));
+    follow(&mut page, &mut tree);
+    let slider = tree.get(id).unwrap();
+    assert_eq!(slider.value, "0.75");
+    assert_eq!(slider.range.unwrap().now, Some(0.75));
+    page.evaluate("group.disabled=true; q.style.writingMode='vertical-rl'").unwrap();
+    page.assist(id, &Assist::SetValue(0.0));
+    follow(&mut page, &mut tree);
+    let slider = tree.get(id).unwrap();
+    assert!(slider.states.has(State::Vertical));
+    assert!(slider.states.has(State::Disabled));
+    assert!(!slider.states.has(State::Focusable));
+    assert_eq!(page.evaluate("[q.value,log].join()").unwrap(), "0.75,ic");
 }
 
 #[test]

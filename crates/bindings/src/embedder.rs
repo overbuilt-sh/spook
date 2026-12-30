@@ -783,6 +783,12 @@ pub trait Embedder {
         None
     }
 
+    /// Position from the minimum end of a slider, and the thumb's hit radius,
+    /// both as fractions of its travel. A drag can continue past either end.
+    fn slider_at(&self, _node: NodeId, _x: f64, _y: f64) -> Option<(f64, f64)> {
+        None
+    }
+
     /// Coordinates in an image submit button, relative to its content edge.
     fn image_coordinate(&self, _node: NodeId, _x: f64, _y: f64) -> Option<[i32; 2]> {
         None

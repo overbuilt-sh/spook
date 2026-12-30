@@ -1276,7 +1276,7 @@ impl<'a> Painter<'a, '_> {
         if fragment.style.appearance {
             self.note_odd();
             self.use_link(around.flow);
-            controls::draw(self.document, node, rect, &fragment.style, &mut self.list.items);
+            controls::draw(self.document, node, rect, fragment, &mut self.list.items);
         }
     }
 

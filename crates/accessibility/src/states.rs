@@ -3,6 +3,7 @@
 use crate::native::shows_several;
 use crate::{Reader, Role};
 use serde::{Deserialize, Serialize};
+use spook_dom::forms::range::Slider;
 use spook_dom::{Element, NodeId};
 
 /// Something that is so or not.
@@ -183,6 +184,13 @@ impl Reader<'_> {
         let orientation = self.words(node, "aria-orientation").map(|word| word.to_ascii_lowercase());
         let usual = match role {
             Role::ScrollBar | Role::ListBox | Role::Menu | Role::Tree => Some("vertical"),
+            Role::Slider
+                if element.is_html("input")
+                    && element.input_type() == "range"
+                    && self.source.styles.get(&node).is_some_and(|style| style.writing.is_vertical()) =>
+            {
+                Some("vertical")
+            }
             Role::Separator | Role::Slider | Role::TabList | Role::ToolBar | Role::MenuBar => {
                 Some("horizontal")
             }
@@ -226,15 +234,19 @@ impl Reader<'_> {
         let number =
             |name: &str| self.words(node, name)?.parse::<f64>().ok().filter(|number| number.is_finite());
         let range = match element.name.as_str() {
-            "input" => {
-                let is_slider = element.input_type() == "range";
-                let usual = |number: f64| is_slider.then_some(number);
+            "input" if element.input_type() == "range" => {
+                let slider = Slider::new(element);
                 Range {
                     now: self.source.host.value(node).parse().ok(),
-                    min: number("min").or(usual(0.0)),
-                    max: number("max").or(usual(100.0)),
+                    min: Some(slider.min),
+                    max: Some(slider.max),
                 }
             }
+            "input" => Range {
+                now: self.source.host.value(node).parse().ok(),
+                min: number("min"),
+                max: number("max"),
+            },
             "progress" | "meter" => {
                 let min = number("min").filter(|_| element.name == "meter").unwrap_or(0.0);
                 let is_whole = |max: &f64| *max > 0.0 || element.name == "meter";

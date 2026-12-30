@@ -6,6 +6,7 @@ pub mod date;
 pub mod email;
 pub mod number;
 pub mod radio;
+pub mod range;
 pub mod select;
 
 fn is_labelable(element: &Element) -> bool {

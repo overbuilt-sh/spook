@@ -253,6 +253,241 @@ fn radio_styles_follow_checked_choices_as_the_group_changes() {
 }
 
 #[test]
+fn range_slider_native_paint_moves_with_the_value_and_respects_appearance() {
+    let mut page = load("<input type=range id=q style='display:block'>");
+    assert_eq!(page.element_rect("q"), Some([0.0, 0.0, 130.0, 16.0]));
+    let pixel = |image: &[u8], x: u32, y: u32| -> [u8; 3] {
+        image[((y * WIDTH + x) * 4) as usize..][..3].try_into().unwrap()
+    };
+    let first = drawn(&mut page);
+    let accent = pixel(&first, 65, 2);
+    assert!(accent[2] > accent[0]);
+    assert_eq!(pixel(&first, 24, 8), accent);
+    assert_ne!(pixel(&first, 100, 8), [255; 3]);
+    assert_ne!(pixel(&first, 100, 8), accent);
+    assert_eq!(pixel(&first, 122, 2), [255; 3]);
+    page.click(129.0, 8.0);
+    assert_eq!(run(&mut page, "q.value"), "100");
+    let moved = drawn(&mut page);
+    assert_eq!(pixel(&moved, 122, 2), accent);
+    assert_eq!(pixel(&moved, 100, 8), accent);
+    assert_eq!(pixel(&moved, 65, 2), [255; 3]);
+    run(&mut page, "q.disabled=true");
+    let disabled = drawn(&mut page);
+    assert_ne!(pixel(&disabled, 122, 2), accent);
+    assert_ne!(pixel(&disabled, 122, 2), [255; 3]);
+    run(&mut page, "q.disabled=false; q.style.appearance='none'; q.style.background='#334455'");
+    let custom = drawn(&mut page);
+    for x in [8, 65, 122] {
+        assert_eq!(pixel(&custom, x, 8), [51, 68, 85]);
+    }
+    page.click(32.5, 8.0);
+    assert_eq!(run(&mut page, "q.value"), "25");
+    for width in [390.0, 1024.0] {
+        page.resize(width, HEIGHT as f32);
+        assert_eq!(
+            run(&mut page, "document.documentElement.scrollWidth - document.documentElement.clientWidth"),
+            "0"
+        );
+    }
+}
+
+/// A hundred pixels of travel between x=8 and x=108.
+fn slider(attributes: &str) -> Page {
+    let mut page = load(&format!(
+        "<form id=f><input id=q name=volume type=range style='display:block;width:116px' {attributes}>
+         </form><div>Selected text</div>"
+    ));
+    run(
+        &mut page,
+        "let events=[]; const take=()=>events.splice(0).join();
+         for(const type of ['input','change']) f.addEventListener(type, e=>{
+           if(e.target!==q || !e.isTrusted || e.cancelable || e.composed!==(type==='input'))
+             events.push('bad');
+           events.push(type[0]+q.value);
+         })",
+    );
+    page
+}
+
+#[test]
+fn range_slider_thumb_and_track_drags_after_text_selection_commit_once() {
+    let mut page = slider("");
+    let none = Modifiers::default();
+    page.mouse_pressed(1.0, 31.0, 0, none);
+    page.mouse_moved(95.0, 31.0, none);
+    page.mouse_released(95.0, 31.0, 0, none);
+    assert_eq!(run(&mut page, "getSelection().isCollapsed"), "false");
+    run(&mut page, "document.addEventListener('selectstart',()=>events.push('selection'))");
+    // Grab the thumb four pixels off center. Pressing must not move it.
+    page.mouse_pressed(62.0, 8.0, 0, none);
+    assert_eq!(run(&mut page, "[document.activeElement.id,q.value,take()].join()"), "q,50,");
+    page.mouse_moved(92.0, 31.0, none);
+    page.mouse_moved(92.0, 36.0, none);
+    assert_eq!(run(&mut page, "take()"), "i80");
+    page.mouse_released(92.0, 36.0, 0, none);
+    assert_eq!(run(&mut page, "take()"), "c80");
+
+    run(&mut page, "getSelection().selectAllChildren(document.body)");
+    page.mouse_pressed(28.0, 8.0, 0, none);
+    assert_eq!(run(&mut page, "take()"), "i20");
+    page.mouse_moved(48.0, 8.0, none);
+    page.mouse_moved(320.0, 45.0, none);
+    assert_eq!(run(&mut page, "take()"), "i40,i100");
+    page.mouse_released(320.0, 45.0, 0, none);
+    page.mouse_moved(10.0, 8.0, none);
+    assert_eq!(run(&mut page, "[new FormData(f).get('volume'),take()].join()"), "100,c100");
+}
+
+#[test]
+fn range_slider_only_commits_a_net_change_from_the_primary_button() {
+    let mut page = slider("");
+    let none = Modifiers::default();
+    for button in [1, 2] {
+        page.mouse_pressed(8.0, 8.0, button, none);
+        page.mouse_moved(108.0, 8.0, none);
+        page.mouse_released(108.0, 8.0, button, none);
+    }
+    page.click(58.0, 8.0);
+    assert_eq!(run(&mut page, "q.click(); [q.value,take()].join()"), "50,");
+    page.mouse_pressed(58.0, 8.0, 0, none);
+    page.mouse_moved(8.0, 8.0, none);
+    page.mouse_moved(58.0, 8.0, none);
+    page.mouse_released(58.0, 8.0, 0, none);
+    assert_eq!(run(&mut page, "take()"), "i0,i50");
+    page.mouse_pressed(58.0, 8.0, 0, none);
+    page.mouse_released(-40.0, 50.0, 0, none);
+    assert_eq!(run(&mut page, "take()"), "i0,c0");
+    run(&mut page, "q.addEventListener('click',()=>events.push('click'))");
+    page.click(78.0, 8.0);
+    assert_eq!(run(&mut page, "q.blur(); take()"), "i70,c70,click");
+}
+
+#[test]
+fn range_slider_continuous_drag_returns_to_the_exact_grab_value() {
+    let mut page = slider("min=-1 max=1 step=any value=0.1");
+    let none = Modifiers::default();
+    page.mouse_pressed(66.0, 8.0, 0, none);
+    page.mouse_moved(66.0, 37.0, none);
+    assert_eq!(run(&mut page, "take()"), "");
+    page.mouse_moved(135.0, 37.0, none);
+    page.mouse_moved(66.0, 8.0, none);
+    page.mouse_released(66.0, 8.0, 0, none);
+    assert_eq!(run(&mut page, "take()"), "i1,i0.1");
+}
+
+#[test]
+fn range_slider_keys_respect_decimal_steps_bounds_direction_and_disabled_state() {
+    let mut page = slider("min=-2 max=0.95 step=0.1 value=0.8");
+    run(&mut page, "q.focus()");
+    for (key, expected) in [
+        ("ArrowRight", "i0.9,c0.9"),
+        ("ArrowUp", ""),
+        ("Home", "i-2,c-2"),
+        ("ArrowLeft", ""),
+        ("ArrowUp", "i-1.9,c-1.9"),
+        ("PageUp", "i-1.6,c-1.6"),
+        ("PageDown", "i-1.9,c-1.9"),
+        ("End", "i0.9,c0.9"),
+        ("ArrowDown", "i0.8,c0.8"),
+    ] {
+        assert!(!page.key_pressed(&Key { key: key.into(), ..Key::default() }), "{key}");
+        assert_eq!(run(&mut page, "take()"), expected, "{key}");
+    }
+    run(&mut page, "q.min='0'; q.max='1'; q.step='any'; q.value='0.475'; q.dir='rtl'");
+    keys(&mut page, "ArrowRight ArrowLeft ArrowUp");
+    assert_eq!(run(&mut page, "take()"), "i0.465,c0.465,i0.475,c0.475,i0.485,c0.485");
+    page.click(33.0, 8.0);
+    assert_eq!(run(&mut page, "take()"), "i0.75,c0.75");
+    run(&mut page, "q.disabled=true");
+    assert!(page.key_pressed(&Key { key: "ArrowDown".into(), ..Key::default() }));
+    keys(&mut page, "Home End");
+    page.click(8.0, 8.0);
+    assert_eq!(run(&mut page, "[q.value,take()].join()"), "0.75,");
+}
+
+#[test]
+fn range_slider_vertical_and_transformed_axes_follow_the_painted_track() {
+    let mut page = load(
+        "<input id=q type=range dir=rtl
+         style='display:block;writing-mode:vertical-lr;inline-size:116px;
+                transform-origin:0 0;transform:scale(2)'>",
+    );
+    assert_eq!(page.element_rect("q"), Some([0.0, 0.0, 32.0, 232.0]));
+    page.click(16.0, 66.0);
+    assert_eq!(run(&mut page, "q.value"), "75");
+    assert!(is_dark(&mut page, 4, 66));
+    assert!(!is_dark(&mut page, 4, 116));
+    keys(&mut page, "ArrowUp");
+    assert_eq!(run(&mut page, "q.value"), "76");
+    run(&mut page, "q.dir='ltr'");
+    keys(&mut page, "ArrowUp");
+    assert_eq!(run(&mut page, "q.value"), "75");
+    page.click(16.0, 66.0);
+    assert_eq!(run(&mut page, "q.value"), "25");
+}
+
+#[test]
+fn range_slider_uses_the_scrolled_content_box_for_paint_and_clicks() {
+    let mut page = load(
+        "<div id=box style='width:200px;height:60px;overflow:auto'>
+           <div style='height:300px;padding:100px 0 0 20px'>
+             <input type=range id=q value=25
+                    style='display:block;width:140px;height:40px;border:2px solid black;padding:10px'>
+           </div>
+         </div>",
+    );
+    run(&mut page, "box.scrollTop=90");
+    assert_eq!(page.element_rect("q"), Some([20.0, 10.0, 140.0, 40.0]));
+    // The content starts at x=32. The thumb center moves from x=40 to x=140.
+    assert!(is_dark(&mut page, 65, 24));
+    assert!(!is_dark(&mut page, 115, 24));
+    page.click(115.0, 30.0);
+    assert_eq!(run(&mut page, "q.value"), "75");
+    assert!(!is_dark(&mut page, 65, 24));
+    assert!(is_dark(&mut page, 115, 24));
+}
+
+#[test]
+fn range_slider_canceled_down_move_and_key_defaults_leave_the_value_alone() {
+    let mut page = slider("");
+    let none = Modifiers::default();
+    for event in ["pointerdown", "mousedown"] {
+        run(&mut page, &format!("q.addEventListener('{event}',e=>e.preventDefault(),{{once:true}})"));
+        page.mouse_pressed(8.0, 8.0, 0, none);
+        page.mouse_moved(108.0, 8.0, none);
+        page.mouse_released(108.0, 8.0, 0, none);
+    }
+    run(&mut page, "q.onmousemove=e=>e.preventDefault(); q.onkeydown=e=>e.preventDefault()");
+    page.mouse_pressed(58.0, 8.0, 0, none);
+    page.mouse_moved(88.0, 8.0, none);
+    page.mouse_released(88.0, 8.0, 0, none);
+    keys(&mut page, "ArrowUp End");
+    assert_eq!(run(&mut page, "[q.value,take()].join()"), "50,");
+}
+
+#[test]
+fn range_slider_listeners_can_redirect_focus_reset_disable_or_remove_the_control() {
+    let mut page = slider("");
+    run(
+        &mut page,
+        "let other=document.createElement('input'); other.type='range'; document.body.append(other);
+         q.focus(); q.onkeydown=()=>other.focus()",
+    );
+    keys(&mut page, "End");
+    assert_eq!(run(&mut page, "[q.value,other.value,take()].join()"), "50,50,");
+    let none = Modifiers::default();
+    for script in ["f.reset()", "q.disabled=true", "other.focus()", "q.blur(); q.focus()", "q.remove()"] {
+        run(&mut page, "q.disabled=false; q.value='50'");
+        page.mouse_pressed(58.0, 8.0, 0, none);
+        run(&mut page, script);
+        page.mouse_moved(108.0, 8.0, none);
+        page.mouse_released(108.0, 8.0, 0, none);
+        assert_eq!(run(&mut page, "take()"), "", "{script}");
+    }
+}
+
+#[test]
 fn keyboard_number_steps_respect_bounds_and_commit_on_exit() {
     let mut page = load(
         "<form id=f><input id=n name=amount type=number min=-2 max=0.95 step=0.1 value=0.8>

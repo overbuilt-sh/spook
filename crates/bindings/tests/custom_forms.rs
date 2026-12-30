@@ -379,6 +379,29 @@ fn submitted_input_types_reveal_feedback_only_if_eligible() {
 }
 
 #[test]
+fn range_slider_sanitizes_script_values_and_submitted_values_on_the_same_grid() {
+    let mut page =
+        Page::new("<form id=f><input type=range name=volume id=q value=5 max=10 step=2></form>", &[]);
+    let log = page.run(
+        "let events=0; q.oninput=q.onchange=()=>events++;
+         const read=()=>console.log(q.value,new FormData(f).get('volume'),q.validity.stepMismatch);
+         read(); q.value='0'; read(); q.valueAsNumber=10; read(); q.value='4'; read();
+         q.min='0'; q.max='0.3'; q.step='0.1'; q.value='0.24999999999'; read(); q.value='0.25'; read();
+         q.max='0.29'; read(); q.stepDown(); read();
+         q.step='ANY'; q.value='-0'; read();
+         q.value='0.000000000123'; console.log(q.valueAsNumber===1.23e-10);
+         try { q.stepUp() } catch(e) { console.log(e.name) }
+         q.min='3'; q.max='2'; q.value='bad'; read();
+         q.min='bad'; q.max='bad'; q.step='0'; q.value='bad'; read(); console.log(events);",
+    );
+    assert_eq!(
+        log,
+        "5 5 false\n1 1 false\n9 9 false\n5 5 false\n0.2 0.2 false\n0.3 0.3 false\n0.2 0.2 false\n\
+         0.1 0.1 false\n0 0 false\ntrue\nInvalidStateError\n3 3 false\n50 50 false\n0"
+    );
+}
+
+#[test]
 fn range_selectors_are_independent_of_other_constraint_failures() {
     let mut page = Page::new("<form id=f><input id=q required type=number min=2 step=2></form>", &[]);
     let log = page.run(

@@ -5,6 +5,7 @@
 //! does by default, such as scrolling.
 
 pub(super) mod date;
+mod slider;
 pub(crate) mod undo;
 
 use super::capture::{self, Capture};
@@ -102,6 +103,7 @@ pub struct Input {
     is_final: Cell<bool>,
     /// What the mouse selects in a page while its button is pressed.
     selecting: Cell<Option<Selecting>>,
+    slider: Cell<Option<slider::Drag>>,
     /// The document that the user selected something in.
     selected_in: Cell<Option<NodeId>>,
     /// Whether the focused text field was edited during this focus visit.
@@ -126,6 +128,9 @@ impl Input {
 
     pub(super) fn reset_edits(&self, document: &Document, node: NodeId) {
         self.forget_edits(node);
+        if self.slider.get().is_some_and(|drag| drag.node == node) {
+            self.slider.set(None);
+        }
         if let Some((field, before)) = self.before.borrow_mut().as_mut()
             && *field == node
         {
@@ -336,9 +341,12 @@ pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) {
             && cx.world.input.pointer.get().position() != Some((mouse.x, mouse.y))
         {
             let none = [("button", (-1.0).into())];
-            send(cx, target, "pointermove", mouse, &none);
+            let mut goes_on = send(cx, target, "pointermove", mouse, &none);
             if !cx.world.input.is_handled.get() && !is_blocked(cx, target) {
-                send(cx, target, "mousemove", mouse, &[]);
+                goes_on &= send(cx, target, "mousemove", mouse, &[]);
+            }
+            if goes_on && cx.world.input.slider.get().is_some() {
+                slider::drag(cx, mouse);
             }
         }
         cx.world.input.pointer.get().update(&cx.world, mouse);
@@ -377,6 +385,9 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
             input.capture.document.set(target.map(|target| cx.world.info_document(target)));
         }
         let previous = input.last_click.take();
+        if mouse.button == 0 {
+            input.slider.set(None);
+        }
         input.pressed.borrow_mut().retain(|click| click.mouse.button != mouse.button);
         let Some(target) = target else { return true };
         let count = previous.filter(|c| c.continues(target, mouse)).map_or(1, |c| c.count + 1);
@@ -404,7 +415,7 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
         input.selecting.set(None);
         if goes_on && mouse.button == 0 {
             press(cx, target, mouse, count, offset);
-            if offset.is_none() {
+            if offset.is_none() && input.slider.get().is_none() {
                 start_selecting(cx, target, mouse, count);
             }
         }
@@ -453,6 +464,9 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
     if let Some(select) = new.filter(|n| super::html_name(cx, *n) == "select") {
         let Modifiers { control, meta, .. } = mouse.modifiers;
         return choices::press(cx, select, target, control || meta);
+    }
+    if !is_text && new == Some(target) {
+        return slider::press(cx, target, mouse);
     }
     let (Some(node), true) = (new, is_text) else { return };
     if date::pick(cx, node, offset.unwrap_or(0)) {
@@ -740,6 +754,9 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
             }
         }
         if mouse.button == 0 {
+            if input.slider.get().is_some() {
+                slider::release(cx, mouse);
+            }
             let now = cx.world.document.borrow().interaction();
             cx.world.document.borrow_mut().set_interaction(Interaction { active: None, ..now });
         }
@@ -908,6 +925,7 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
             return false;
         }
         let before = cx.world.document.borrow().interaction().focused;
+        let slider = before.filter(|&node| slider::takes_key(cx, node, key));
         if !send_key(cx, "keydown", key) {
             return false;
         }
@@ -933,10 +951,17 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
             return false;
         }
         // A listener can move focus. Do not arm a different button or
-        // transfer a key to or from the wrong select.
+        // transfer a key to or from the wrong select or slider.
         let after = cx.world.document.borrow().interaction().focused;
+        if let Some(node) = slider {
+            if before == after {
+                slider::key(cx, node, key);
+            }
+            return false;
+        }
         if before != after
             && (key.key == " "
+                || after.is_some_and(|node| slider::takes_key(cx, node, key))
                 || (key.key != "Tab"
                     && [before, after]
                         .into_iter()
@@ -1726,6 +1751,9 @@ fn changed(cx: &mut Cx, node: NodeId, target: Value, kind: &str, new: &str) {
 /// A newly focused date starts on the first part. Committing with Enter
 /// while focus stays put must leave the selected part in place.
 pub fn remember(cx: &mut Cx) {
+    // Losing focus (including removal) ends a drag even if a listener
+    // immediately gives the same control the focus back.
+    cx.world.input.slider.set(None);
     cx.world.input.choices.clear();
     if let Some(node) = remember_value(cx) {
         cx.world.input.selecting.set(None);

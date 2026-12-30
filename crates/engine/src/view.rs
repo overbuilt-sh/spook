@@ -3163,6 +3163,17 @@ impl Embedder for View {
         self.text_offset(node, x as f32, y as f32)
     }
 
+    fn slider_at(&self, node: NodeId, x: f64, y: f64) -> Option<(f64, f64)> {
+        // The thumb's size also depends on paint-only changes to appearance.
+        let laid = self.lay_out(true);
+        let (fragment, matrix, link) = laid.locate(&self.document.borrow(), node)?;
+        let [a, b, c, d, e, f] = geometry::invert(matrix)?;
+        let [left, top] = laid.movers.on_window(link, self.scroll.get());
+        let (x, y) = (x as f32 - left, y as f32 - top);
+        let point = [a * x + c * y + e, b * x + d * y + f];
+        controls::Track::new(fragment).position(point)
+    }
+
     fn image_coordinate(&self, node: NodeId, x: f64, y: f64) -> Option<[i32; 2]> {
         let (x, y) = (x as f32, y as f32);
         let hit = self.hit_in(x, y).filter(|(target, _)| *target == node);
