@@ -7,7 +7,7 @@ use crate::webidl::{Cx, Interface, State, interface};
 use crate::window::Window;
 use spook_js::{JsResult, Tracer, Value};
 use spook_net::policies::ReferrerPolicy;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use url::Url;
 
@@ -15,21 +15,22 @@ use url::Url;
 pub struct HistoryEntry {
     window: Weak<Window>,
     pub entry: RefCell<Entry>,
+    pub(super) listed: Cell<bool>,
 }
 
 impl State for HistoryEntry {}
 
 impl HistoryEntry {
     pub fn new(window: &Rc<Window>, entry: Entry) -> Self {
-        Self { window: Rc::downgrade(window), entry: RefCell::new(entry) }
+        Self { window: Rc::downgrade(window), entry: RefCell::new(entry), listed: Cell::new(false) }
     }
 
     /// The entry as it is now, unless the document is gone.
     fn now(&self) -> Option<(Rc<Window>, Entry)> {
         let window = self.window.upgrade().filter(is_active)?;
-        let own = self.entry.borrow().clone();
-        let known = window.navigable.entries.all.borrow().iter().find(|entry| entry.id == own.id).cloned();
-        let entry = known.unwrap_or(own);
+        // Only listed wrappers receive history updates. An ID can survive
+        // beyond an origin boundary or reappear after this object's disposal.
+        let entry = self.entry.borrow().clone();
         if entry.origin != window.origin {
             return None;
         }
@@ -37,6 +38,9 @@ impl HistoryEntry {
     }
 
     fn index(&self) -> i32 {
+        if !self.listed.get() {
+            return -1;
+        }
         let Some(window) = self.window.upgrade().filter(is_active) else { return -1 };
         let entries = &window.navigable.entries;
         let all = entries.all.borrow();

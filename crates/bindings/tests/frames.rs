@@ -295,6 +295,49 @@ fn documents_that_are_opened_take_the_address_of_who_did_it() {
 }
 
 #[test]
+fn borrowed_get_state_clones_in_the_method_realm_across_disposal() {
+    let mut page = Page::new("<iframe src='child.html'></iframe>", &[("child.html", "<body>child")]);
+    page.settle();
+    page.run(
+        "const w = frames[0], nav = w.navigation;
+         const shared = [1], original = {left:shared,right:shared};
+         original.self = original;
+         let destination, disposed;
+         nav.onnavigate = e => destination = e.destination;
+         nav.navigate('#one',{state:original});
+         nav.onnavigate = null;
+         const entry = nav.currentEntry;
+         const readEntry = NavigationHistoryEntry.prototype.getState;
+         const readDest = NavigationDestination.prototype.getState;
+         function check(read, receiver, realm, expected) {
+             const a = read.call(receiver), b = read.call(receiver);
+             a.left[0] = 99;
+             return Object.getPrototypeOf(b)===realm.Object.prototype &&
+                 Object.getPrototypeOf(b.left)===realm.Array.prototype &&
+                 a!==b && a.left!==b.left && b.left===b.right && b.self===b && b.left[0]===expected;
+         }
+         function copies(n) {
+             return [check(readEntry,entry,window,n),check(entry.getState,entry,w,n),
+                     check(readDest,destination,window,1),check(destination.getState,destination,w,1)].join();
+         }
+         shared[0] = 2;",
+    );
+    assert_eq!(page.eval("copies(1)"), "true,true,true,true");
+    page.run(
+        "nav.updateCurrentEntry({state:original});
+         entry.ondispose = e => disposed = e.target===entry && readEntry.call(entry).left[0]===2;
+         w.history.replaceState(null,'','#two');",
+    );
+    page.vm.collect_garbage();
+    let state = "[disposed,entry.index,nav.currentEntry.getState()===undefined,copies(2)].join()";
+    assert_eq!(page.eval(state), "true,-1,true,true,true,true,true");
+    page.run("document.querySelector('iframe').remove()");
+    page.vm.collect_garbage();
+    let detached = "[readEntry.call(entry)===undefined,check(readDest,destination,window,1)].join()";
+    assert_eq!(page.eval(detached), "true,true");
+}
+
+#[test]
 fn borrowed_navigation_methods_use_the_child_event_and_document() {
     let child = "<base href='/child/'><body>child";
     let mut page = Page::new(
