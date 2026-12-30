@@ -35,6 +35,84 @@ fn row<const N: usize>(page: &mut Page, y: u32) -> [Pixel; N] {
 }
 
 #[test]
+fn transformed_svg_highlight_tracks_a_partial_range_under_selection_and_glyphs() {
+    let mut page = load(
+        "<style>text::highlight(note){background:lime}text::selection{background:red}</style>\
+         <svg width='240' height='120' style='display:block'>\
+         <text id='word' transform='translate(100 10) rotate(90)' fill='blue'>MMMM</text></svg>",
+    );
+    let before = draw(&mut page);
+    page.evaluate(
+        "const t = document.getElementById('word').firstChild, r = new Range();
+         r.setStart(t,1); r.setEnd(t,3); CSS.highlights.set('note',new Highlight(r))",
+    )
+    .unwrap();
+    let highlighted = draw(&mut page);
+    let mut green = 0;
+    let mut ink = 0;
+    for (i, (old, new)) in before.chunks_exact(4).zip(highlighted.chunks_exact(4)).enumerate() {
+        let (x, y) = (i as u32 % WIDTH, i as u32 / WIDTH);
+        if new == GREEN {
+            green += 1;
+            assert!((90..125).contains(&x) && (22..46).contains(&y), "{x},{y}");
+        }
+        if old == BLUE && (22..46).contains(&y) {
+            ink += 1;
+            assert_eq!(new, BLUE);
+        }
+    }
+    assert!(green > 0 && ink > 0);
+    page.evaluate("getSelection().setBaseAndExtent(t,1,t,2)").unwrap();
+    let selected = draw(&mut page);
+    let mut red = 0;
+    for (i, pixel) in selected.chunks_exact(4).enumerate() {
+        let y = i as u32 / WIDTH;
+        if pixel == RED {
+            red += 1;
+            assert!((22..34).contains(&y));
+        }
+        // The shared edge may cover part of a pixel at fractional advances.
+        if y >= 35 {
+            assert_eq!(pixel, &highlighted[i * 4..i * 4 + 4]);
+        }
+    }
+    assert!(red > 0);
+    page.evaluate("getSelection().removeAllRanges(); r.setStart(t,2)").unwrap();
+    let moved = draw(&mut page);
+    assert!(moved.chunks_exact(4).any(|p| p == GREEN));
+    assert!(!moved.chunks_exact(4).take(33 * WIDTH as usize).any(|p| p == GREEN));
+    page.evaluate("CSS.highlights.clear()").unwrap();
+    assert!(draw(&mut page) == before);
+}
+
+#[test]
+fn svg_highlight_ranges_merge_within_layers_and_follow_priority_across_tspans() {
+    let mut page = load(
+        "<style>tspan::highlight(a){background:rgba(255,0,0,.5)}
+         tspan::highlight(b){background:lime}</style>\
+         <svg width='240' height='120' style='display:block'>\
+         <text y='30' fill='none'><tspan id='one'>ab</tspan><tspan id='two'>cd</tspan></text></svg>",
+    );
+    page.evaluate(
+        "const first = document.getElementById('one').firstChild;
+         const last = document.getElementById('two').firstChild;
+         const r = new Range(); r.setStart(first,1); r.setEnd(last,1);
+         const a = new Highlight(r,r.cloneRange());
+         CSS.highlights.set('a',a)",
+    )
+    .unwrap();
+    let [left, first, second, right] = row(&mut page, 25);
+    assert_eq!([left, right], [WHITE; 2]);
+    assert_eq!(first, second);
+    assert!(first[0] == 255 && (126..=129).contains(&first[1]));
+    page.evaluate("CSS.highlights.set('b',new Highlight(r))").unwrap();
+    assert_eq!(row::<4>(&mut page, 25), [WHITE, GREEN, GREEN, WHITE]);
+    page.evaluate("a.priority = 1").unwrap();
+    let mixed = row::<4>(&mut page, 25)[1];
+    assert!((126..=129).contains(&mixed[0]) && (126..=129).contains(&mixed[1]) && mixed[2] == 0);
+}
+
+#[test]
 fn moving_a_range_and_restyling_only_the_highlight_repaint() {
     let mut page = load(
         "<style>.word::highlight(Tag){background:var(--mark,#0f0);color:red}

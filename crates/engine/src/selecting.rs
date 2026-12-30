@@ -1141,7 +1141,8 @@ impl View {
         let registry = self.custom_highlights.borrow();
         let Some(registry) = registry.as_ref() else { return };
         let styles = self.styles.borrow();
-        let units = |font: &_, unit| self.fonts.unit(font, unit);
+        let font_units = |font: &_, unit| self.fonts.unit(font, unit);
+        let has_text = |node| texts.of_node.contains_key(&node) || text_around(document, node).is_some();
         registry.for_each_layer(document, self.root, |name, ranges| {
             let mut spans: HashMap<NodeId, Vec<Range<usize>>> = HashMap::new();
             for &(start, end) in ranges {
@@ -1150,7 +1151,7 @@ impl View {
                     && let Some(text) = document.text(start.0)
                 {
                     let part = byte(text, start.1)..byte(text, end.1);
-                    if !part.is_empty() && texts.of_node.contains_key(&start.0) {
+                    if !part.is_empty() && has_text(start.0) {
                         spans.entry(start.0).or_default().push(part);
                     }
                     continue;
@@ -1160,7 +1161,7 @@ impl View {
                 let tree = document.root_of(start.0);
                 visit(document, start, end, &mut |visit| {
                     let Visit::Text(node, part) = visit else { return };
-                    let visible = !part.is_empty() && texts.of_node.contains_key(&node);
+                    let visible = !part.is_empty() && has_text(node);
                     if visible && document.root_of(node) == tree {
                         spans.entry(node).or_default().push(part);
                     }
@@ -1176,15 +1177,30 @@ impl View {
                     previous.end = previous.end.max(next.end);
                     true
                 });
+                let Some(indices) = texts.of_node.get(&node) else {
+                    // SVG positions glyphs in its own coordinate system. Keep
+                    // offsets in the same units as the SVG letter origins.
+                    let Some(element) = document.parent(node) else { continue };
+                    let own = colors.entry(element).or_insert_with(|| {
+                        styles.highlight(document, element, name, &font_units)
+                    });
+                    let Some([Some(background), _]) = *own else { continue };
+                    if background.a != 0 {
+                        let text = document.text(node).unwrap_or("");
+                        let ranges = parts.iter().map(|p| units(text, p.start)..units(text, p.end)).collect();
+                        selected.highlights.entry(node).or_default().push((ranges, background));
+                    }
+                    continue;
+                };
                 let length = document.text(node).map_or(0, str::len);
-                for &index in &texts.of_node[&node] {
+                for &index in indices {
                     let run = &texts.runs[index];
                     let Some(element) = run.element else { continue };
                     let own = colors.entry(element).or_insert_with(|| {
                         if document.element(element)?.is_text_control() {
                             return None;
                         }
-                        styles.highlight(document, element, name, &units)
+                        styles.highlight(document, element, name, &font_units)
                     });
                     let Some([background, ink]) = *own else { continue };
                     let background = background.unwrap_or(Color::TRANSPARENT);
@@ -1262,7 +1278,7 @@ impl View {
                     let text = document.text(node).unwrap_or("");
                     let (background, _) = color_of(Some(parent));
                     let units = units(text, part.start)..units(text, part.end);
-                    selected.highlights.insert(node, (units, background));
+                    selected.highlights.entry(node).or_default().push((vec![units], background));
                 }
                 return;
             }
