@@ -192,6 +192,23 @@ fn transforms() {
 }
 
 #[test]
+fn boxes_in_a_shared_space() {
+    let nested = "<div class=a><div class=b><div id=t></div></div></div>";
+    let base = "div { width: 90px; height: 60px; transform-style: preserve-3d }";
+    let all = [
+        ".a { perspective: 200px; margin: 30px } #t { transform: translateZ(40px) }",
+        ".a { perspective: 200px; perspective-origin: 0 0 } .b { transform: translateZ(-90px) } #t { translate: 10px 20px 60px }",
+        // One undoes the other.
+        ".a { margin: 30px } .b { transform: rotateY(90deg) } #t { transform: rotateY(-90deg) }",
+        ".a { margin: 30px } .b { transform: rotateX(180deg) } #t { transform: rotateX(180deg); backface-visibility: hidden }",
+        ".a { transform: scale(0.8) } .b { transform: rotateX(30deg) } #t { transform: rotateY(40deg) }",
+        ".a { perspective: 300px; margin: 30px } .b { transform: rotateY(50deg); overflow: hidden } #t { rotate: 30deg }",
+    ];
+    let css = all.map(|css| format!("{base} {css}"));
+    check(&css.each_ref().map(|css| (css.as_str(), nested)));
+}
+
+#[test]
 fn scrolled_boxes() {
     let tall = "<div class=a><div class=b><div id=t></div><p></p></div></div><p></p>";
     let base = "p { margin: 0; width: 900px; height: 900px } .a { overflow: auto; width: 120px; height: 90px; margin: 10px;

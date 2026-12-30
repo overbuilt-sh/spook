@@ -174,6 +174,9 @@ fn motion_positions_and_perspective_origins_interpolate_by_axis() {
     between("offset-anchor", "auto", "bottom", 0.6, "50% 100%");
     between("offset-distance", "-2em", "2em", 0.75, "10px");
     between("perspective-origin", "0 80%", "40px 20%", 0.5, "20px 50%");
+    between("perspective", "100px", "200px", 0.25, "125px");
+    between("perspective", "none", "200px", 0.25, "none");
+    between("transform-style", "flat", "preserve-3d", 0.75, "preserve-3d");
 }
 
 #[test]

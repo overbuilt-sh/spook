@@ -6,6 +6,7 @@ use crate::table::Segment;
 use crate::turn::turn;
 use spook_css::decoration::LineStyle;
 use spook_css::svg::SvgProperty;
+use spook_css::transform::{Matrix, Placed, TransformStyle};
 use spook_css::{
     ClipMargin, Color, ComputedStyle, Display, Edges, Float, Overflow, Position, Radii, WritingMode,
 };
@@ -188,6 +189,8 @@ pub struct Summary {
     pub(crate) has_turned: bool,
     /// Whether any box inside goes along a path.
     pub(crate) has_routes: bool,
+    /// Whether any has its children somewhere in 3D.
+    pub(crate) has_spaces: bool,
 }
 
 static NOTHING: Summary = Summary {
@@ -200,6 +203,7 @@ static NOTHING: Summary = Summary {
     has_layers: false,
     has_turned: false,
     has_routes: false,
+    has_spaces: false,
 };
 
 impl Fragments {
@@ -283,6 +287,7 @@ impl Summary {
             all.has_layers |= inside.has_layers || painted == Painted::Layer;
             all.has_turned |= inside.has_turned || child.is_turned();
             all.has_routes |= inside.has_routes || child.style.route().is_some();
+            all.has_spaces |= inside.has_spaces || child.style.holds_space();
             let [left, top, right, bottom] = inside.reach;
             all.reach = [
                 all.reach[0].min(rect.x + left.min(0.0)),
@@ -367,6 +372,19 @@ pub struct Scrolling {
     pub anchored: Option<Anchored>,
     /// What the path is in that the box goes along.
     pub(crate) route: Option<Box<Around>>,
+    /// Where the box is if others share a 3D space with it.
+    pub(crate) in_space: Option<InSpace>,
+}
+
+/// A box in a 3D space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct InSpace {
+    /// What the transform comes to as seen from the front, if it has one.
+    pub flat: Option<[f32; 6]>,
+    /// How close to the viewer the middle of it is.
+    pub depth: f32,
+    /// Whether only what is inside shows, as this one is seen from behind.
+    pub is_away: bool,
 }
 
 /// How a box was placed next to another one.
@@ -427,6 +445,9 @@ impl Fragment {
         (shell.node, shell.border, shell.ends) = (self.node, self.border, self.ends);
         if let Some(route) = self.scrolling.as_ref().and_then(|scrolling| scrolling.route.clone()) {
             shell.scrolling.get_or_insert_default().route = Some(route);
+        }
+        if let Some(in_space) = self.in_space() {
+            shell.scrolling.get_or_insert_default().in_space = Some(in_space);
         }
         shell
     }
@@ -510,6 +531,35 @@ impl Fragment {
 
     /// The transform of the box and what is in it, around its top left corner.
     pub fn transform(&self) -> Option<[f32; 6]> {
+        if let Some(flat) = self.in_space().and_then(|own| own.flat) {
+            return Some(flat);
+        }
+        let (transform, area, placed) = self.own_transform()?;
+        Some(transform.matrix_along(area, placed.as_ref()))
+    }
+
+    /// The same with its depth, and without what a 3D space around it does.
+    pub(crate) fn deep_transform(&self) -> Option<Matrix> {
+        let (transform, area, placed) = self.own_transform()?;
+        Some(transform.deep_along(area, placed.as_ref()))
+    }
+
+    fn in_space(&self) -> Option<InSpace> {
+        self.scrolling.as_ref()?.in_space
+    }
+
+    /// How close to the viewer the box is, if others share a 3D space with it.
+    pub fn depth(&self) -> Option<f32> {
+        self.in_space().map(|own| own.depth)
+    }
+
+    /// Whether only the boxes inside show that are in the same 3D space.
+    pub fn is_away(&self) -> bool {
+        self.in_space().is_some_and(|own| own.is_away)
+    }
+
+    /// The transform with the area that it goes by, and the place on a path.
+    fn own_transform(&self) -> Option<(&TransformStyle, [f32; 4], Option<Placed>)> {
         let transform = self.style.transform.as_ref()?;
         let is_box = self.is_box() && self.style.display != Display::Inline;
         if !is_box && !self.is_replaced() {
@@ -522,10 +572,11 @@ impl Fragment {
             .route()
             .zip(around)
             .map(|((route, origins), around)| place(route, origins, around, [width, height]));
-        Some(match self.style.svg.word(SvgProperty::TransformBox) {
-            "content-box" | "fill-box" => transform.matrix_along(self.content_area(), placed.as_ref()),
-            _ => transform.matrix_along([0.0, 0.0, width, height], placed.as_ref()),
-        })
+        let area = match self.style.svg.word(SvgProperty::TransformBox) {
+            "content-box" | "fill-box" => self.content_area(),
+            _ => [0.0, 0.0, width, height],
+        };
+        Some((transform, area, placed))
     }
 
     /// The content box, `[x, y, width, height]`, from the corner of this one.

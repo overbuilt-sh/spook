@@ -135,6 +135,7 @@ impl ComputedStyle {
                 route.zoom_path(by);
             }
             origins.perspective.iter_mut().for_each(change);
+            origins.viewer = origins.viewer.map(|distance| distance * by);
             for position in [&mut origins.anchor, &mut origins.offset] {
                 if let OffsetPosition::At(at) = position {
                     at.iter_mut().for_each(change);

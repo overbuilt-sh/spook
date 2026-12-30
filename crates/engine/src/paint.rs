@@ -724,7 +724,8 @@ impl<'a> Painter<'a, '_> {
         let transform = self.movers.transform(placed.fragment);
         let live = self.live(placed.fragment, rect, transform);
         // It may well be turned later without another list.
-        let transform = transform.filter(|_| style.is_transformed() || live.is_some());
+        let transform = transform
+            .filter(|_| style.is_transformed() || live.is_some() || placed.fragment.depth().is_some());
         if let Some(live) = &live {
             self.list.items.push(DisplayItem::PushLive(LookPart::Opacity, live.clone()));
         } else if style.opacity < 1.0 {
@@ -826,13 +827,29 @@ impl<'a> Painter<'a, '_> {
         let z = |placed: &Placed| placed.fragment.style.z_index.unwrap_or(0);
         // The sort is stable, so equals stay in tree order.
         layers.sort_by_key(z);
-        let below = layers.partition_point(|layer| z(layer) < 0);
-        self.decorate(placed);
+        let is_away = placed.fragment.is_away();
+        let mut behind = 0;
+        if style.keeps_depth() {
+            // How close something is comes first. Tiny differences are errors.
+            let steps = |depth: f32| (depth * 64.0).round() as i64;
+            let own = placed.fragment.depth().map_or(0, steps);
+            let of = |layer: &Placed| layer.fragment.depth().map_or(own, steps);
+            layers.sort_by_key(of);
+            behind = layers.partition_point(|layer| of(layer) < own);
+            self.paint_layers(&layers[..behind]);
+        }
+        let layers = &layers[behind..];
+        let below = layers.iter().take_while(|layer| z(layer) < 0).count();
+        if !is_away {
+            self.decorate(placed);
+        }
         self.paint_layers(&layers[..below]);
-        self.blocks(placed);
-        self.floats(placed);
-        self.inlines(placed);
-        self.paint_outlines();
+        if !is_away {
+            self.blocks(placed);
+            self.floats(placed);
+            self.inlines(placed);
+            self.paint_outlines();
+        }
         self.paint_layers(&layers[below..]);
         self.outlines = outlines;
 

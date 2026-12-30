@@ -1620,6 +1620,8 @@ impl ComputedStyle {
                 });
                 single.map_or_else(|| word("none"), transforms::single)
             }
+            "perspective" => self.viewer().map_or_else(|| word("none"), px),
+            "transform-style" => on(self.origins().keeps_depth, "preserve-3d", "flat"),
             "backface-visibility" => {
                 on(self.transform.as_ref().is_none_or(|transform| transform.backface), "visible", "hidden")
             }
@@ -1834,7 +1836,7 @@ impl ComputedStyle {
     fn initial_text(&self, name: &str) -> Option<String> {
         Some(
             match name {
-                "perspective" | "resize" | "grid-template-areas" | "float-reference" => "none",
+                "resize" | "grid-template-areas" | "float-reference" => "none",
                 "mix-blend-mode" => "normal",
                 "will-change" | "touch-action" | "caret-color" | "accent-color" | "columns"
                 | "column-count" | "column-width" => "auto",

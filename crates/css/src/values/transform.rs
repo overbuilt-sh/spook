@@ -1,11 +1,13 @@
 //! Transforms: <https://drafts.csswg.org/css-transforms/>
 //!
-//! Known gap: elements that share a 3D space. What is turned into depth is
-//! looked at from straight ahead.
+//! Known gap: everything is drawn as a parallelogram, even if one side of it is
+//! further away.
 
 mod decomposed;
+mod space;
 
 pub use decomposed::is_flat;
+pub use space::{depth, flattened, is_from_behind, moved, multiply, viewed};
 
 use super::image::{angle, fraction, position};
 use super::mix::How;
@@ -17,7 +19,7 @@ use crate::syntax::{Cursor, Token};
 /// In columns, as `matrix3d()` has it.
 pub type Matrix = [[f32; 4]; 4];
 
-const IDENTITY: Matrix =
+pub const IDENTITY: Matrix =
     [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
 
 /// One transform function.
@@ -270,6 +272,10 @@ pub struct Origins {
     pub offset: OffsetPosition,
     pub distance: LengthPercentage,
     pub perspective: [LengthPercentage; 2],
+    /// How far away the viewer of the children is, if they are seen like that.
+    pub viewer: Option<f32>,
+    /// Whether children share a 3D space with this.
+    pub keeps_depth: bool,
 }
 
 impl Default for Origins {
@@ -281,6 +287,8 @@ impl Default for Origins {
             offset: OffsetPosition::Normal,
             distance: LengthPercentage::ZERO,
             perspective: [const { LengthPercentage::Percent(50.0) }; 2],
+            viewer: None,
+            keeps_depth: false,
         }
     }
 }
@@ -313,16 +321,6 @@ impl Default for TransformStyle {
     fn default() -> Self {
         Self { translate: None, rotate: None, scale: None, list: Vec::new(), origin: None, backface: true }
     }
-}
-
-fn multiply(outer: &Matrix, inner: &Matrix) -> Matrix {
-    let mut out = [[0.0; 4]; 4];
-    for (column, from) in out.iter_mut().zip(inner) {
-        for (row, value) in column.iter_mut().enumerate() {
-            *value = (0..4).map(|k| outer[k][row] * from[k]).sum();
-        }
-    }
-    out
 }
 
 fn translation([x, y, z]: [f32; 3]) -> Matrix {
@@ -388,7 +386,23 @@ impl TransformStyle {
     }
 
     /// `usual` is the origin if none is set, from the corner of the area.
-    fn around(&self, usual: [f32; 2], [x, y, width, height]: [f32; 4], placed: Option<&Placed>) -> [f32; 6] {
+    fn around(&self, usual: [f32; 2], area: [f32; 4], placed: Option<&Placed>) -> [f32; 6] {
+        let m = self.deep(usual, area, placed);
+        let turned = m[0][0] * m[1][1] - m[0][1] * m[1][0] < 0.0 && m[2][2] < 0.0;
+        if turned && !self.backface || space::is_lost(&m) {
+            return [0.0; 6];
+        }
+        let w = if m[3][3] == 0.0 { 1.0 } else { m[3][3] };
+        let flat = [m[0][0], m[0][1], m[1][0], m[1][1], m[3][0], m[3][1]].map(|n| n / w);
+        if flat.iter().all(|n| n.is_finite()) { flat } else { [0.0; 6] }
+    }
+
+    /// The same as [`Self::matrix_along`] with the depth.
+    pub fn deep_along(&self, area: [f32; 4], placed: Option<&Placed>) -> Matrix {
+        self.deep([area[2] / 2.0, area[3] / 2.0], area, placed)
+    }
+
+    fn deep(&self, usual: [f32; 2], [x, y, width, height]: [f32; 4], placed: Option<&Placed>) -> Matrix {
         let vector =
             |[x, y, z]: &[LengthPercentage; 3]| [x.resolve(width), y.resolve(height), z.resolve(0.0)];
         let mut origin = self.origin.as_ref().map_or([usual[0], usual[1], 0.0], vector);
@@ -414,14 +428,7 @@ impl TransformStyle {
         for transform in &self.list {
             matrix = multiply(&matrix, &transform.matrix([width, height]));
         }
-        let m = multiply(&matrix, &translation(origin.map(|n| -n)));
-        let turned = m[0][0] * m[1][1] - m[0][1] * m[1][0] < 0.0 && m[2][2] < 0.0;
-        if turned && !self.backface {
-            return [0.0; 6];
-        }
-        let w = if m[3][3] == 0.0 { 1.0 } else { m[3][3] };
-        let flat = [m[0][0], m[0][1], m[1][0], m[1][1], m[3][0], m[3][1]].map(|n| n / w);
-        if flat.iter().all(|n| n.is_finite()) { flat } else { [0.0; 6] }
+        multiply(&matrix, &translation(origin.map(|n| -n)))
     }
 }
 

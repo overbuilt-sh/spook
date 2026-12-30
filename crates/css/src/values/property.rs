@@ -64,6 +64,8 @@ pub enum Longhand {
     OffsetPosition,
     OffsetRotate,
     PerspectiveOrigin,
+    Perspective,
+    TransformStyle,
     FontSize,
     FontWeight,
     FontStyle,
@@ -925,6 +927,8 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
             Longhand::OffsetAnchor,
         ],
         "perspective-origin" => vec![Longhand::PerspectiveOrigin],
+        "perspective" => vec![Longhand::Perspective],
+        "transform-style" => vec![Longhand::TransformStyle],
         "background" => {
             let layers = LayerPart::BACKGROUND.map(Longhand::Background);
             std::iter::once(Longhand::BackgroundColor).chain(layers).collect()
@@ -1406,6 +1410,16 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         }
         Longhand::Rotate => return transform::rotate(cursor).map(|t| Value::Transform(t.map(Rc::new))),
         Longhand::Scale => return transform::scale(cursor).map(|t| Value::Transform(t.map(Rc::new))),
+        Longhand::Perspective => {
+            let none = keyword(&mut cursor, &[("none", Value::Auto)]);
+            let length = |cursor: &mut Cursor| {
+                non_negative_length(cursor).filter(|length| !scroll::has_percentage(length))
+            };
+            none.or_else(|| length(&mut cursor).map(Value::Length))?
+        }
+        Longhand::TransformStyle => {
+            keyword(&mut cursor, &[("flat", Value::Flag(false)), ("preserve-3d", Value::Flag(true))])?
+        }
         Longhand::BackfaceVisibility => {
             keyword(&mut cursor, &[("visible", Value::Flag(true)), ("hidden", Value::Flag(false))])?
         }
@@ -2704,7 +2718,7 @@ fn will_change(cursor: Cursor) -> Option<Value> {
         );
         match &*word {
             "transform" | "translate" | "rotate" | "scale" | "filter" | "backdrop-filter" | "perspective"
-            | "offset-path" | "offset" => {
+            | "transform-style" | "offset-path" | "offset" => {
                 (stacks, contains) = (true, true);
             }
             "z-index" => z_index = true,

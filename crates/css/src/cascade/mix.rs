@@ -399,7 +399,8 @@ impl ComputedStyle {
             | L::OffsetDistance
             | L::OffsetPath
             | L::OffsetRotate
-            | L::PerspectiveOrigin => {
+            | L::PerspectiveOrigin
+            | L::Perspective => {
                 if a.origins.is_none() && b.origins.is_none() && matches!(how, How::Between(_)) {
                     self.copy(property, a);
                     return Mixed::Same;
@@ -415,6 +416,9 @@ impl ComputedStyle {
                     L::OffsetAnchor => put(&mut own.anchor, &a.anchor, &b.anchor, how, point),
                     L::OffsetPosition => put(&mut own.offset, &a.offset, &b.offset, how, point),
                     L::OffsetDistance => put(&mut own.distance, &a.distance, &b.distance, how, length),
+                    L::Perspective => put(&mut own.viewer, &a.viewer, &b.viewer, how, |a, b| {
+                        both(*a, *b, |a, b| how.number(a, b).max(0.0))
+                    }),
                     L::OffsetPath => put(&mut own.route, &a.route, &b.route, how, |a, b| {
                         Some(Some(a.as_ref()?.mix(b.as_ref()?, how)?))
                     }),

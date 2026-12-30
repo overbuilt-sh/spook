@@ -244,6 +244,8 @@ pub struct ComputedStyle {
     pub(crate) remembers: [bool; 2],
     /// Those earlier sizes, while they are in use.
     pub(super) remembered: [Option<f32>; 2],
+    /// Whether the element around it has it in a 3D space.
+    is_in_space: bool,
     /// Whether it is too far away for its `content-visibility: auto`.
     pub(super) is_far: bool,
     pub will_change: WillChange,
@@ -591,6 +593,7 @@ impl Default for ComputedStyle {
             remembers: [false; 2],
             remembered: [None; 2],
             is_far: false,
+            is_in_space: false,
             will_change: WillChange::default(),
             margin: Edges::all(Size::Fixed(LengthPercentage::ZERO)),
             padding: Edges::all(LengthPercentage::ZERO),
@@ -1055,6 +1058,10 @@ impl ComputedStyle {
             let route = style.route().map(|(route, _)| route.url().cloned());
             (style.transform.is_some(), style.filters.is_some(), roots, route)
         };
+        // What is in the same 3D space looks different as well.
+        if [self, other].iter().any(|style| style.is_in_space || style.holds_space()) {
+            return false;
+        }
         if self.is_root || group(self) != group(other) || !is_simple(self) || !is_simple(other) {
             return false;
         }
@@ -1085,6 +1092,7 @@ impl ComputedStyle {
     /// in both.
     pub(super) fn passes_on_same(&self, other: &Self) -> bool {
         self.blockifies == other.blockifies
+            && self.opens_space() == other.opens_space()
             && legacy(self) == legacy(other)
             && Self::inheriting(self) == Self::inheriting(other)
     }
@@ -1357,6 +1365,7 @@ impl ComputedStyle {
             style.used_user_select = style.user_select;
         }
         style.is_item = parent.blockifies;
+        style.is_in_space = parent.opens_space();
         if style.is_item || style.position.leaves_flow() || parent.display.is_math() {
             style.float = Float::None;
         }
@@ -1755,6 +1764,7 @@ impl ComputedStyle {
             || self.blend_mode != BlendMode::Normal
             || self.is_filtered()
             || self.contains_fixed()
+            || self.is_in_space && self.hides_back()
             || matches!(self.position, Position::Fixed | Position::Sticky)
             || ((self.z_index.is_some() || self.will_change.z_index)
                 && (self.position != Position::Static || self.is_item))
@@ -1786,7 +1796,8 @@ impl ComputedStyle {
         contained.layout
             || contained.paint
             || self.is_filtered() && !self.is_root
-            || ((self.is_transformed() || self.will_change.contains) && self.display != Display::Inline)
+            || ((self.is_transformed() || self.will_change.contains || self.holds_space())
+                && self.display != Display::Inline)
     }
 
     /// Whether any transform applies. Inline boxes other than pictures ignore
@@ -2303,6 +2314,11 @@ impl ComputedStyle {
                     _ => transform.scale = value,
                 }
             }
+            (Longhand::Perspective, value) => {
+                let distance = (*value != Value::Auto).then(|| length().resolve(0.0).max(0.0));
+                self.edit_origins(|o| o.viewer = distance);
+            }
+            (Longhand::TransformStyle, Value::Flag(keeps)) => self.edit_origins(|o| o.keeps_depth = *keeps),
             (Longhand::BackfaceVisibility, Value::Flag(shown)) => self.transform_mut().backface = *shown,
             (Longhand::Isolation, Value::Flag(on)) => self.isolated = *on,
             (Longhand::ShapeOutside, Value::ClipPath(shape)) => {
@@ -2582,6 +2598,47 @@ impl ComputedStyle {
         Some((origins.route.as_ref()?, origins))
     }
 
+    /// How far away the viewer of the children is.
+    pub fn viewer(&self) -> Option<f32> {
+        self.origins.as_ref()?.viewer
+    }
+
+    /// Whether this asks for children to be somewhere in 3D.
+    pub fn holds_space(&self) -> bool {
+        self.origins.as_ref().is_some_and(|origins| origins.viewer.is_some() || origins.keeps_depth)
+    }
+
+    /// Whether those that have this one's box around them are somewhere in 3D.
+    fn opens_space(&self) -> bool {
+        match self.display {
+            Display::Contents => self.is_in_space,
+            Display::Inline => false,
+            _ => self.holds_space(),
+        }
+    }
+
+    /// Whether the element around it has it in a 3D space.
+    pub fn is_in_space(&self) -> bool {
+        self.is_in_space
+    }
+
+    /// Whether children share a 3D space with this:
+    /// <https://drafts.csswg.org/css-transforms-2/#grouping-property-values>
+    pub fn keeps_depth(&self) -> bool {
+        let is_open = |overflow| matches!(overflow, Overflow::Visible | Overflow::Clip);
+        self.origins.as_ref().is_some_and(|origins| origins.keeps_depth)
+            && !self.is_backdrop_root()
+            && !self.isolated
+            && is_open(self.overflow_x)
+            && is_open(self.overflow_y)
+            && !self.containment(false).paint
+    }
+
+    /// Whether this does not show when seen from behind.
+    pub fn hides_back(&self) -> bool {
+        self.transform.as_ref().is_some_and(|transform| !transform.backface)
+    }
+
     /// The perspective origin in the element's reference box, in layout pixels.
     pub fn perspective_origin(&self, [width, height]: [f32; 2]) -> [f32; 2] {
         let origins = self.origins();
@@ -2805,7 +2862,9 @@ impl ComputedStyle {
             | Longhand::OffsetDistance
             | Longhand::OffsetPath
             | Longhand::OffsetRotate
-            | Longhand::PerspectiveOrigin => {
+            | Longhand::PerspectiveOrigin
+            | Longhand::Perspective
+            | Longhand::TransformStyle => {
                 if self.origins.is_some() || from.origins.is_some() {
                     let from = from.origins();
                     self.edit_origins(|to| match property {
@@ -2814,6 +2873,8 @@ impl ComputedStyle {
                         Longhand::OffsetDistance => to.distance.clone_from(&from.distance),
                         Longhand::OffsetPath => to.route.clone_from(&from.route),
                         Longhand::OffsetRotate => to.facing = from.facing,
+                        Longhand::Perspective => to.viewer = from.viewer,
+                        Longhand::TransformStyle => to.keeps_depth = from.keeps_depth,
                         _ => to.perspective.clone_from(&from.perspective),
                     });
                 }
