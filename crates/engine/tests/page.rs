@@ -2849,6 +2849,63 @@ fn what_is_seen_stays_in_its_place() {
 }
 
 #[test]
+fn nested_history_retry_preserves_the_photo_on_the_restored_axis() {
+    let mut page = pending_photo_restore();
+    // The wider replacement makes the saved x reachable. Its extra height
+    // also moves the photo down 80px, which anchoring compensates for.
+    page.evaluate("late.src = '/wide.svg'").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("position()").unwrap(), "90,120,430,-40,0");
+}
+
+#[test]
+fn pending_photo_restore_yields_to_manual_mode_and_wheel_input() {
+    for manual in [true, false] {
+        let mut page = pending_photo_restore();
+        if manual {
+            page.evaluate("history.scrollRestoration = 'manual'").unwrap();
+        } else {
+            assert!(wheel(&mut page, 50.0, 50.0, 30.0));
+        }
+        page.evaluate("late.src = '/wide.svg'").unwrap();
+        page.wait();
+        // Neither case should restart horizontal restoration. Normal image
+        // anchoring still preserves the reader's chosen vertical position.
+        let expected = if manual { "90,0,430,-40,0" } else { "90,0,460,-70,0" };
+        assert_eq!(page.evaluate("position()").unwrap(), expected, "manual={manual}");
+    }
+}
+
+fn pending_photo_restore() -> Page {
+    let url = serve(&[
+        (
+            "/",
+            HTML,
+            "<!doctype html><style>body {margin:0} img {display:block}
+             #feed {width:200px;height:100px;overflow:auto}</style>
+             <div id=feed><div style='height:300px'></div><img id=late src='/small.svg'>
+             <img id=photo src='/small.svg' width=180 height=240>
+             <div id=tail style='width:500px;height:800px'></div></div>",
+        ),
+        ("/small.svg", SVG, "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'/>"),
+        ("/wide.svg", SVG, "<svg xmlns='http://www.w3.org/2000/svg' width='500' height='90'/>"),
+    ]);
+    let mut page = Page::new(240.0, 160.0);
+    page.navigate(url);
+    page.wait();
+    let setup = "const position = () => [late.offsetHeight,feed.scrollLeft,feed.scrollTop,
+                     photo.getBoundingClientRect().top,scrollY].join();
+                 feed.scrollLeft = 120; feed.scrollTop = 350; position()";
+    assert_eq!(page.evaluate(setup).unwrap(), "10,120,350,-40,0");
+    page.evaluate("history.pushState(1,'','/detail'); tail.style.width = 'auto'; feed.scrollTo(0,0)")
+        .unwrap();
+    page.go_back();
+    page.poll();
+    assert_eq!(page.evaluate("position()").unwrap(), "10,0,350,-40,0");
+    page
+}
+
+#[test]
 fn late_image_growth_keeps_the_visible_photo_in_place() {
     let url = serve(&[
         (

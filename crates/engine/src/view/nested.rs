@@ -21,7 +21,9 @@ pub(super) struct History {
 }
 
 struct Pending {
-    boxes: Positions,
+    /// Once an axis reaches its destination, layout can anchor it normally
+    /// even while the other axis is still waiting for content.
+    boxes: Vec<(NodeId, [Option<f32>; 2])>,
     until: Instant,
     layout: Option<u64>,
 }
@@ -115,6 +117,7 @@ impl View {
         let Some(index) = history.saved.iter().position(|(id, _)| *id == history.current) else { return };
         if let Some((_, boxes)) = history.saved.remove(index) {
             let until = Instant::now() + Duration::from_secs(1);
+            let boxes = boxes.into_iter().map(|(node, to)| (node, to.map(Some))).collect();
             history.pending = Some(Pending { boxes, until, layout: None });
         }
     }
@@ -127,17 +130,26 @@ impl View {
         let laid = self.ranged();
         if pending.layout != Some(laid.number) {
             pending.layout = Some(laid.number);
-            pending.boxes.retain(|&(node, to)| {
+            pending.boxes.retain_mut(|(node, axes)| {
+                let node = *node;
                 if !eligible(&self.document.borrow(), self.root, node) {
                     return false;
                 }
                 if !laid.movers.scrolls(node) {
                     return true;
                 }
-                if self.offset(Some(node)) != to {
+                let current = self.offset(Some(node));
+                let to = [0, 1].map(|axis| axes[axis].unwrap_or(current[axis]));
+                if current != to {
                     self.scroll_target(Some(node), to, false);
                 }
-                self.offset(Some(node)) != to
+                let reached = self.offset(Some(node));
+                for axis in 0..2 {
+                    if reached[axis] == to[axis] {
+                        axes[axis] = None;
+                    }
+                }
+                axes.iter().any(Option::is_some)
             });
         }
         if !pending.boxes.is_empty() {
