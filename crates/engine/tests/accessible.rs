@@ -74,6 +74,82 @@ fn assistive_list_press_rechecks_the_current_group_and_option() {
 }
 
 #[test]
+fn accessible_replacements_undo_separately_and_restore_the_original_selection() {
+    for html in ["<input id=q value='a🦀b'>", "<textarea id=q>a🦀b</textarea>"] {
+        let mut page = Page::new(300.0, 200.0);
+        page.load_html(html, None);
+        page.wait();
+        let mut tree = Tree::default();
+        follow(&mut page, &mut tree);
+        let id = tree.nodes().find(|n| n.role == Role::TextBox).unwrap().id;
+        page.evaluate("q.focus(); q.setSelectionRange(1,3,'backward')").unwrap();
+        page.assist(id, &Assist::Write("one".into()));
+        page.assist(id, &Assist::Write("two".into()));
+        page.key_pressed(&spook_engine::Key { key: "3".into(), ..Default::default() });
+        assert_eq!(page.evaluate("q.value").unwrap(), "two3");
+        for (forward, expected) in [
+            (false, "two,3,3,none"),
+            (false, "one,3,3,none"),
+            (false, "a🦀b,1,3,backward"),
+            (true, "one,3,3,none"),
+            (true, "two,3,3,none"),
+            (true, "two3,4,4,none"),
+        ] {
+            page.replay_edit(forward);
+            let state = "[q.value,q.selectionStart,q.selectionEnd,q.selectionDirection].join()";
+            assert_eq!(page.evaluate(state).unwrap(), expected, "{html}");
+        }
+        page.replay_edit(false);
+        page.assist(id, &Assist::Write("branch".into()));
+        page.replay_edit(true);
+        assert_eq!(page.evaluate("q.value").unwrap(), "branch");
+    }
+}
+
+#[test]
+fn accessible_replacement_yields_to_nested_replay_and_history_yields_to_refocus() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<input id=q value=start><button id=other>Other</button>", None);
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let id = tree.nodes().find(|n| n.role == Role::TextBox).unwrap().id;
+    page.assist(id, &Assist::Write("first".into()));
+    let replay = "q.onbeforeinput=()=>{q.onbeforeinput=null;
+                  document.execCommand('undo'); document.execCommand('redo')}";
+    page.evaluate(replay).unwrap();
+    page.assist(id, &Assist::Write("stale".into()));
+    assert_eq!(page.evaluate("q.value").unwrap(), "first");
+    for (redo, before, after) in [(false, "first", "start"), (true, "start", "first")] {
+        page.evaluate("q.onbeforeinput=()=>{q.onbeforeinput=null; other.focus(); q.focus()}").unwrap();
+        page.replay_edit(redo);
+        assert_eq!(page.evaluate("q.value").unwrap(), before);
+        page.replay_edit(redo);
+        assert_eq!(page.evaluate("q.value").unwrap(), after);
+    }
+}
+
+#[test]
+fn protected_writes_never_enter_text_history_or_follow_a_type_switch() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<input id=q type=password>", None);
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let id = tree.nodes().find(|n| n.states.has(State::Protected)).unwrap().id;
+    page.assist(id, &Assist::Write("first".into()));
+    page.assist(id, &Assist::Write("second".into()));
+    page.replay_edit(false);
+    follow(&mut page, &mut tree);
+    assert_eq!(tree.get(id).unwrap().value, "••••••");
+    page.evaluate("q.onbeforeinput=()=>{q.onbeforeinput=null; q.type='text'; q.value='public'}").unwrap();
+    page.assist(id, &Assist::Write("private".into()));
+    page.replay_edit(false);
+    page.replay_edit(true);
+    assert_eq!(page.evaluate("q.value").unwrap(), "public");
+}
+
+#[test]
 fn textarea_writes_normalize_before_limiting_and_round_trip_selection_offsets() {
     let mut page = Page::new(300.0, 200.0);
     page.load_html("<textarea id=q maxlength=6>old</textarea>", None);

@@ -91,55 +91,37 @@ pub(super) fn focus_for_write(cx: &mut Cx, node: NodeId, kind: &str) -> bool {
 }
 
 fn write(cx: &mut Cx, node: NodeId, text: &str) {
-    let kind = cx.world.document.borrow().element(node).map(|e| {
-        if e.is_html("textarea") { "textarea" } else { e.input_type() }
-    });
-    if kind == Some("textarea") {
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        if focus_for_write(cx, node, "textarea") {
-            input::replace_field(cx, node, &text, "insertText", &|cx| {
-                writable_kind(cx, node) == Some("textarea")
-            });
-        }
-        return;
-    }
+    let kind = writable_kind(cx, node);
     if kind == Some("date") {
         input::date::replace(cx, node, text);
         return;
     }
-    if kind == Some("number") {
-        if !focus_for_write(cx, node, "number") {
+    if let Some(kind) = kind {
+        if kind == "range" || !focus_for_write(cx, node, kind) {
             return;
         }
-        input::replace_field(cx, node, text, "insertText", &|cx| {
-            writable_kind(cx, node) == Some("number")
-        });
+        let normalized;
+        let text = if kind == "textarea" {
+            normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+            &normalized
+        } else {
+            text
+        };
+        input::replace_field(cx, node, text, "insertText", &|cx| writable_kind(cx, node) == Some(kind));
+        return;
+    }
+    let host = |cx: &Cx| {
+        let doc = cx.world.document.borrow();
+        doc.is_editing_host(node) && !doc.element(node).is_some_and(|e| e.is_text_control())
+    };
+    if !host(cx) {
         return;
     }
     take_focus(cx, node);
-    let end = {
-        let mut document = cx.world.document.borrow_mut();
-        if document.is_editing_host(node) {
-            None
-        } else {
-            let end = crate::dom::text::length(&forms::editing_value(&document, node));
-            let field = document.element_mut(node).filter(|element| element.is_text_control());
-            let Some(field) = field else { return };
-            if matches!(field.input_type(), "date" | "number") {
-                // Focus handlers may have replaced the text editor.
-                return;
-            }
-            field.extra_mut().selection = (0, end);
-            Some(end)
-        }
-    };
-    match end {
-        Some(_) => _ = input::type_in(cx, node, input::Typed::Text(text)),
-        None => {
-            let document = cx.window().document.get();
-            typing::select_all(cx, document);
-            typing::insert(cx, node, text);
-        }
+    if host(cx) && cx.world.document.borrow().interaction().focused == Some(node) {
+        let document = cx.window().document.get();
+        typing::select_all(cx, document);
+        typing::insert(cx, node, text);
     }
 }
 
@@ -174,7 +156,7 @@ pub(super) fn writable_kind(cx: &Cx, node: NodeId) -> Option<&'static str> {
     let element = document.element(node)?;
     let kind = if element.is_html("textarea") {
         "textarea"
-    } else if element.is_html("input") && matches!(element.input_type(), "number" | "range" | "date") {
+    } else if element.is_html("input") && (element.is_text_control() || element.input_type() == "range") {
         element.input_type()
     } else {
         return None;
@@ -200,7 +182,7 @@ pub(super) fn writable_kind(cx: &Cx, node: NodeId) -> Option<&'static str> {
 
 fn set_value(cx: &mut Cx, node: NodeId, action: &Assist) {
     let Some(kind) = writable_kind(cx, node) else { return };
-    if matches!(kind, "date" | "textarea") {
+    if !matches!(kind, "range" | "number") {
         return;
     }
     if kind == "number"
