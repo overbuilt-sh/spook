@@ -193,6 +193,26 @@ fn explicit_and_animated_initial_positions_compare_equal() {
 }
 
 #[test]
+fn controls_lose_their_round_corners_with_a_border_or_background_of_the_page() {
+    let radius = |css: &str, html: &str| {
+        style_of(&format!("#t {{ {css} }}"), html).value_text("border-top-left-radius").unwrap()
+    };
+    for html in
+        ["<textarea id=t></textarea>", "<input id=t>", "<button id=t></button>", "<select id=t></select>"]
+    {
+        assert_eq!(radius("", html), "4px", "{html}");
+        assert_eq!(radius("color: red; padding: 0", html), "4px", "{html}");
+        assert_eq!(radius("background: revert", html), "4px", "{html}");
+        assert_eq!(radius("border: none", html), "0px", "{html}");
+        assert_eq!(radius("background: red", html), "0px", "{html}");
+        assert_eq!(radius("border-color: red !important", html), "0px", "{html}");
+        assert_eq!(radius("background: red; border-radius: 6px", html), "6px", "{html}");
+    }
+    let inline = "<textarea id=t style='background-color: red'></textarea>";
+    assert_eq!(radius("", inline), "0px");
+}
+
+#[test]
 fn text_emphasis_grammar_and_cssom() {
     let value = |name, input| value_text(name, input).unwrap();
     assert_eq!(value("text-emphasis-position", "right under"), "under");

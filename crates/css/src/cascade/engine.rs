@@ -295,6 +295,20 @@ pub(super) fn track_key(important: bool, specificity: Specificity, layer: u32) -
     key(Origin::Author, important, depth, false, layer, specificity, usize::MAX)
 }
 
+/// Whether a declaration of a page replaces how a control looks natively.
+fn is_own_look(declaration: &Declaration) -> bool {
+    let is_look = matches!(
+        declaration.property,
+        Longhand::BackgroundColor
+            | Longhand::Background(_)
+            | Longhand::BorderWidth(_)
+            | Longhand::BorderStyle(_)
+            | Longhand::BorderColor(_)
+            | Longhand::BorderImage(_)
+    );
+    is_look && !matches!(declaration.value, Value::Revert | Value::RevertLayer | Value::RevertRule)
+}
+
 fn key(
     origin: Origin,
     important: bool,
@@ -833,6 +847,14 @@ impl StyleEngine {
         let depth = if inline.is_empty() { 0 } else { depth(document, document.root_of(id)) };
         let own = |d| key(Origin::Author, d, depth, true, UNLAYERED, Specificity::default(), 0);
         matched.extend(inline.iter().map(|d| (own(d.important), d)));
+        // Round corners are part of the native look of controls, which goes away
+        // with a border or background from the page:
+        // <https://drafts.csswg.org/css-ui/#appearance-disabling-properties>
+        if ["button", "input", "select", "textarea"].iter().any(|name| element.is_html(name))
+            && matched.iter().any(|(key, d)| matches!(key.0, 1 | 2) && *key != weakest && is_own_look(d))
+        {
+            matched.retain(|(key, d)| key.0 != 0 || !matches!(d.property, Longhand::BorderRadius(_)));
+        }
         // Animations come after everything but what is important.
         let last = (1, u32::MAX, true, u32::MAX, Specificity::default(), 0, usize::MAX);
         matched.extend(animated.iter().map(|d| (last, d)));
