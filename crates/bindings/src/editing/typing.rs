@@ -172,33 +172,60 @@ fn into_texts(cx: &Cx, (start, end): (Point, Point)) -> (Point, Point) {
 /// Joining paragraphs also removes the collapsed spaces at their facing
 /// edges. Report those characters without moving the script's selection.
 fn paragraph_edges(cx: &Cx, (mut start, mut end): (Point, Point)) -> (Point, Point) {
-    if start.0 == end.0 {
+    if start == end {
         return (start, end);
     }
     let tree = cx.world.document.borrow();
     let view = cx.view_of(start.0);
+    let block = |node| {
+        tree.element(node).is_some()
+            && view
+                .layout_style(node)
+                .is_some_and(|s| matches!(s.display, Display::Block | Display::FlowRoot | Display::ListItem))
+    };
     let edge = |node, leading| {
         let parent = tree.parent(node)?;
-        let outer = if leading { tree.first_child(parent) } else { tree.last_child(parent) };
-        if outer != Some(node) {
+        let sibling = if leading { tree.previous_sibling(node) } else { tree.next_sibling(node) };
+        if !block(sibling.unwrap_or(parent)) {
             return None;
         }
         let style = view.layout_style(parent)?;
         let space = style.white_space;
-        if !matches!(style.display, Display::Block | Display::FlowRoot | Display::ListItem)
-            || !space.collapses_spaces()
-        {
+        if !space.collapses_spaces() {
             return None;
         }
         let text = tree.text(node)?;
         let collapses =
             |c| matches!(c, ' ' | '\t') || !space.preserves_newlines() && matches!(c, '\r' | '\n');
-        Some(if leading {
-            (text.len() - text.trim_start_matches(collapses).len()) as u32
+        if leading {
+            let bytes = text.len() - text.trim_start_matches(collapses).len();
+            (bytes > 0).then_some(bytes as u32)
         } else {
-            text::length(text.trim_end_matches(collapses))
-        })
+            let shown = text.trim_end_matches(collapses);
+            (shown.len() < text.len()).then(|| text::length(shown))
+        }
     };
+    // Selecting the rule by child offsets still consumes any collapsed
+    // whitespace in the adjacent text nodes.
+    if start.0 == end.0 {
+        if start.1.checked_add(1) == Some(end.1)
+            && tree.element(start.0).is_some()
+            && let Some(rule) = tree.children(start.0).nth(start.1 as usize)
+            && tree.element(rule).is_some_and(|e| e.is_html("hr"))
+        {
+            if let Some(prev) = tree.previous_sibling(rule)
+                && let Some(offset) = edge(prev, false)
+            {
+                start = (prev, offset);
+            }
+            if let Some(next) = tree.next_sibling(rule)
+                && let Some(offset) = edge(next, true)
+            {
+                end = (next, offset);
+            }
+        }
+        return (start, end);
+    }
     if let Some(offset) = edge(start.0, false) {
         start.1 = start.1.min(offset);
     }

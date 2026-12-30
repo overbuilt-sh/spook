@@ -2510,6 +2510,22 @@ fn character_steps_follow_the_clicked_and_dragged_letters() {
 }
 
 #[test]
+fn beforeinput_includes_only_collapsed_spaces_around_a_selected_rule() {
+    let mut page = load("<div id=q contenteditable>😀x  <hr>  y</div>");
+    run(&mut page, "q.focus();let seen; q.onbeforeinput=e=>{e.preventDefault();
+        const [r]=e.getTargetRanges();seen=[r.startContainer.nodeName,r.startOffset,r.endContainer.nodeName,r.endOffset].join()}");
+    for (style, expected) in [("", "#text,3,#text,2"), ("white-space:pre-wrap", "DIV,1,DIV,2")] {
+        run(
+            &mut page,
+            &format!("q.style.cssText='{style}';q.offsetWidth; getSelection().setBaseAndExtent(q,1,q,2)"),
+        );
+        keys(&mut page, "a");
+        assert_eq!(run(&mut page, "seen"), expected);
+        assert_eq!(run(&mut page, "q.textContent"), "😀x    y");
+    }
+}
+
+#[test]
 fn beforeinput_reports_collapsed_paragraph_edges_without_changing_selection() {
     let mut page = load("<div id=e contenteditable><p>😀x   </p><p>   y</p></div>");
     run(
