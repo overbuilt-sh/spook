@@ -308,7 +308,20 @@ pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
     if current.focused != old {
         return;
     }
-    cx.world.document.borrow_mut().set_interaction(Interaction { focused: None, ..current });
+    // Cancel Space before blur listeners can refocus the original button.
+    let active = current.active.filter(|&target| {
+        let document = cx.world.document.borrow();
+        !old.is_some_and(|id| {
+            spook_dom::forms::pressed_control(&document, target) == Some(id)
+                && document.flat_ancestors(target).any(|n| n == id)
+        })
+    });
+    cx.world.document.borrow_mut().set_interaction(Interaction {
+        focused: None,
+        keyboard_active: None,
+        active,
+        ..current
+    });
     let send = |cx: &mut Cx, target: Option<Value>, related: Option<Value>, kinds: [(&str, bool); 2]| {
         let Some(target) = target else { return };
         let Some(node) = cx.node_of(target) else { return };
@@ -458,6 +471,7 @@ pub fn removing(cx: &mut Cx, node: NodeId) {
         focused,
         hovered: is_gone(now.hovered),
         active: is_gone(now.active),
+        keyboard_active: now.keyboard_active.filter(|&id| Some(id) == focused),
         target: is_gone(now.target),
         ..now
     };

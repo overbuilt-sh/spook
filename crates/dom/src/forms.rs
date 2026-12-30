@@ -6,6 +6,49 @@ pub mod date;
 pub mod number;
 pub mod radio;
 
+fn is_labelable(element: &Element) -> bool {
+    element.namespace == Namespace::Html
+        && match element.name.as_str() {
+            "input" => element.input_type() != "hidden",
+            "button" | "meter" | "output" | "progress" | "select" | "textarea" => true,
+            _ => element.is_custom_control(),
+        }
+}
+
+/// The control that a `<label>` is for.
+pub fn labeled(document: &Document, label: NodeId) -> Option<NodeId> {
+    let is_control = |n: &NodeId| document.element(*n).is_some_and(is_labelable);
+    match document.element(label)?.attr("for") {
+        Some(id) => document.element_by_id(document.root_of(label), id).filter(is_control),
+        None => document.descendants(label).find(is_control),
+    }
+}
+
+/// A press on a label or its text also presses the associated control.
+/// An interactive child such as a link has its own activation behavior.
+pub fn pressed_control(document: &Document, target: NodeId) -> Option<NodeId> {
+    for id in document.flat_ancestors(target) {
+        let Some(element) = document.element(id) else { continue };
+        if element.is_html("label") {
+            return labeled(document, id).filter(|&n| !document.is_disabled(n));
+        }
+        if is_labelable(element) || element.is_html("summary") {
+            return Some(id);
+        }
+        let interactive = match element.name.as_str() {
+            "a" | "area" => element.link().is_some(),
+            "audio" | "video" => element.attr("controls").is_some(),
+            "img" => element.attr("usemap").is_some(),
+            "details" | "embed" | "iframe" => true,
+            _ => false,
+        };
+        if interactive {
+            break;
+        }
+    }
+    None
+}
+
 /// <https://html.spec.whatwg.org/multipage/forms.html#category-listed>
 pub fn is_listed(element: &Element) -> bool {
     element.namespace == Namespace::Html

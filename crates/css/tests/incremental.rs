@@ -28,6 +28,7 @@ const CSS: &str = "
     fieldset:disabled p { width: 4px } input:read-write { height: 1px } :enabled ~ .d { height: 2px }
     :hover { cursor: pointer } .a:hover .b { cursor: help } :focus-within > .c { cursor: move } :focus { top: 9px }
     .b:active + p { cursor: wait } :target { top: 8px } :has(:hover) > .d { top: 7px } :has(:focus) { left: 7px }
+    :active { outline-style: dashed } :has(:active) > span { padding-top: 5px }
     :dir(rtl) { text-align: right } :lang(ar) .a { text-align: center } [dir=rtl] > .b { text-align: left }
     .a::before { content: attr(data-k) } .b:hover::after { content: 'x' } p.d::before { content: 'y'; width: inherit }
     .c { & .a { margin-left: 1px } &.b { margin-left: 2px } + & { margin-left: 3px } &:hover { margin-left: 4px } }

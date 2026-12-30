@@ -24,8 +24,10 @@ struct Node {
 pub struct Interaction {
     /// The innermost element under the mouse.
     pub hovered: Option<NodeId>,
-    /// The element that is being pressed.
+    /// The element under the primary pointer press.
     pub active: Option<NodeId>,
+    /// Space activates just the focused control, independently of the pointer.
+    pub keyboard_active: Option<NodeId>,
     pub focused: Option<NodeId>,
     /// Whether to show where the focus is, as when it was moved with the keyboard.
     pub focus_visible: bool,

@@ -210,6 +210,7 @@ pub fn change(document: &mut Document, random: &mut Random, top: NodeId, loose: 
             let now = Interaction {
                 hovered: one(),
                 active: one(),
+                keyboard_active: one(),
                 focused: one(),
                 focus_visible: true,
                 target: one(),

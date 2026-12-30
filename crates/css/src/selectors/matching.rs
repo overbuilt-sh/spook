@@ -7,7 +7,7 @@ use super::{
 use crate::hash::{FastMap, FastSet};
 use spook_dom::{Document, Element, Namespace, NodeData, NodeId, is_custom_element_name};
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::Deref;
 use std::rc::Rc;
 
@@ -18,6 +18,7 @@ pub struct Tree<'a> {
     positions: RefCell<FastMap<(NodeId, bool, Counted), i64>>,
     validity: RefCell<FastMap<NodeId, Option<bool>>>,
     default_buttons: RefCell<FastMap<NodeId, Option<NodeId>>>,
+    active: OnceCell<Vec<NodeId>>,
     having: Having,
     /// What `&` is true for. Rules can be nested in each other so deeply that
     /// finding out again would take forever.
@@ -97,6 +98,7 @@ impl<'a> Tree<'a> {
             positions: RefCell::default(),
             validity: RefCell::default(),
             default_buttons: RefCell::default(),
+            active: OnceCell::new(),
             having: Having::default(),
             nesting: RefCell::default(),
             host: Cell::new(None),
@@ -548,6 +550,27 @@ fn is_root(document: &Document, id: NodeId) -> bool {
     document.parent(id).is_some_and(|p| matches!(document.data(p), Some(NodeData::Document(_))))
 }
 
+/// Only the pointer press extends to ancestors. Resolve labels once per
+/// traversal so that a changed `for`, disabled state or tree is reflected.
+fn active(document: &Document) -> Vec<NodeId> {
+    let now = document.interaction();
+    let mut nodes = Vec::new();
+    if let Some(target) = now.active {
+        nodes.extend(document.flat_ancestors(target));
+        if let Some(control) = spook_dom::forms::pressed_control(document, target)
+            && !nodes.contains(&control)
+        {
+            nodes.push(control);
+        }
+    }
+    if let Some(control) = now.keyboard_active
+        && !nodes.contains(&control)
+    {
+        nodes.push(control);
+    }
+    nodes
+}
+
 /// All elements that the user does something with, for the states that say so.
 pub fn having_state(document: &Document, state: State) -> Option<Vec<NodeId>> {
     let now = document.interaction();
@@ -561,7 +584,7 @@ pub fn having_state(document: &Document, state: State) -> Option<Vec<NodeId>> {
     };
     Some(match state {
         State::Hover => around(now.hovered),
-        State::Active => around(now.active),
+        State::Active => active(document),
         State::FocusWithin => around(now.focused),
         State::Focus => focused(),
         State::FocusVisible => {
@@ -605,7 +628,7 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
     };
     match state {
         State::Hover => around(now.hovered),
-        State::Active => around(now.active),
+        State::Active => document.active.get_or_init(|| active(document)).contains(&id),
         State::Focus => is_focused(),
         State::FocusVisible => is_focused() && now.focus_visible,
         State::FocusWithin => around(now.focused),

@@ -13,7 +13,7 @@ use crate::window::Window;
 use spook_dom::forms::implicit_owner;
 use spook_dom::forms::number::parse as number;
 pub use spook_dom::forms::radio::group as radio_group;
-pub use spook_dom::forms::{is_listed, is_submit_button, owner};
+pub use spook_dom::forms::{is_listed, is_submit_button, labeled, owner};
 use spook_dom::{Document, Element, Namespace, NodeId};
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Value, Vm};
 use spook_net::policies::Sandbox;
@@ -97,24 +97,6 @@ pub fn set_checked(cx: &mut Cx, node: NodeId, checked: bool) {
 }
 
 // Labels.
-
-fn is_labelable(element: &Element) -> bool {
-    element.namespace == Namespace::Html
-        && match element.name.as_str() {
-            "input" => element.input_type() != "hidden",
-            "button" | "meter" | "output" | "progress" | "select" | "textarea" => true,
-            _ => element.is_custom_control(),
-        }
-}
-
-/// The control that a `<label>` is for.
-pub fn labeled(document: &Document, label: NodeId) -> Option<NodeId> {
-    let is_control = |n: &NodeId| document.element(*n).is_some_and(is_labelable);
-    match document.element(label)?.attr("for") {
-        Some(id) => document.element_by_id(document.root_of(label), id).filter(is_control),
-        None => document.descendants(label).find(is_control),
-    }
-}
 
 pub fn labels(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;

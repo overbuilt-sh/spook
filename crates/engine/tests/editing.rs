@@ -626,6 +626,177 @@ fn disabling_the_active_field_prevents_edits_but_tab_still_works() {
 }
 
 #[test]
+fn space_press_is_canceled_even_when_focus_returns_before_keyup() {
+    let space = Key { key: " ".into(), ..Key::default() };
+    for control in [
+        "<button id=q>Send</button>",
+        "<input id=q type=submit>",
+        "<input id=q type=reset>",
+        "<input id=q type=button>",
+        "<input id=q type=image>",
+        "<input id=q type=checkbox>",
+        "<input id=q type=radio>",
+        "<details><summary id=q>Show</summary>Extra</details>",
+    ] {
+        let mut page = load(&format!(
+            "<style>:active {{opacity:0.4}}</style><form id=f>{control}<input id=d value=draft></form>"
+        ));
+        run(
+            &mut page,
+            "let clicks=0, submits=0, activeOnBlur=[];
+             q.onclick=()=>clicks++; q.onblur=()=>activeOnBlur.push(q.matches(':active'));
+             f.onsubmit=e=>{submits++;e.preventDefault()}; d.value='edited'; q.focus()",
+        );
+        page.key_pressed(&space);
+        keys(&mut page, "Tab");
+        press(&mut page, "Tab", SHIFT);
+        page.key_released(&space);
+        assert_eq!(
+            run(&mut page, "[document.activeElement.id,clicks,submits,d.value,activeOnBlur].join()"),
+            "q,0,0,edited,false",
+            "{control}"
+        );
+        page.key_pressed(&space);
+        assert_eq!(run(&mut page, "document.querySelector(':active')===q"), "true", "{control}");
+        assert_eq!(run(&mut page, "getComputedStyle(q).opacity"), "0.4", "{control}");
+        run(&mut page, "d.focus();q.focus()");
+        page.key_released(&space);
+        assert_eq!(run(&mut page, "[clicks,getComputedStyle(q).opacity].join()"), "0,1", "{control}");
+        page.key_pressed(&space);
+        page.key_released(&space);
+        assert_eq!(run(&mut page, "clicks"), "1", "{control}");
+    }
+}
+
+#[test]
+fn space_press_does_not_follow_focus_or_survive_removal() {
+    let mut page = load("<button id=a>First</button><button id=b>Second</button>");
+    run(&mut page, "let clicks=[]; onclick=e=>clicks.push(e.target.id);a.focus()");
+    let mut space = Key { key: " ".into(), ..Key::default() };
+    page.key_pressed(&space);
+    run(&mut page, "const first=a;first.remove();document.body.append(first);first.focus()");
+    page.key_released(&space);
+    assert_eq!(run(&mut page, "clicks.length"), "0");
+    page.key_pressed(&space);
+    run(&mut page, "b.focus()");
+    space.repeat = true;
+    page.key_pressed(&space);
+    page.key_released(&space);
+    assert_eq!(run(&mut page, "clicks.length"), "0");
+    space.repeat = false;
+    run(&mut page, "b.onkeydown=e=>{if(e.key==='Tab')e.preventDefault()}");
+    page.key_pressed(&space);
+    keys(&mut page, "Tab");
+    page.key_released(&space);
+    assert_eq!(run(&mut page, "clicks.join()"), "b");
+    run(&mut page, "b.onkeyup=e=>e.preventDefault()");
+    page.key_pressed(&space);
+    page.key_released(&space);
+    assert_eq!(run(&mut page, "[clicks,b.matches(':active')].join()"), "b,false");
+    run(&mut page, "b.onkeyup=null;b.onkeydown=()=>a.focus()");
+    page.key_pressed(&space);
+    page.key_released(&space);
+    assert_eq!(run(&mut page, "[clicks,document.activeElement.id].join()"), "b,a");
+}
+
+#[test]
+fn space_press_on_a_radio_does_not_follow_arrow_navigation() {
+    let mut page = load("<input type=radio name=g id=a checked><input type=radio name=g id=b>");
+    run(&mut page, "let clicks=[]; onclick=e=>clicks.push(e.target.id);a.focus()");
+    let space = Key { key: " ".into(), ..Key::default() };
+    page.key_pressed(&space);
+    keys(&mut page, "ArrowRight ArrowLeft");
+    page.key_released(&space);
+    assert_eq!(run(&mut page, "[clicks,a.checked,b.checked].join()"), "b,a,true,false");
+}
+
+#[test]
+fn pointer_press_styles_leave_the_control_on_tab_but_release_still_clicks() {
+    let none = Modifiers::default();
+    for control in ["<input type=checkbox id=q>", "<input type=radio id=q>", "<button id=q>Send</button>"] {
+        let mut page = load(&format!(
+            "<style>#q {{display:block;width:80px;height:40px}} :active {{opacity:0.4}}</style>
+             {control}<input id=after>"
+        ));
+        run(&mut page, "let clicks=0; q.onclick=()=>clicks++");
+        page.mouse_pressed(16.0, 12.0, 0, none);
+        assert_eq!(run(&mut page, "getComputedStyle(q).opacity"), "0.4", "{control}");
+        run(&mut page, "q.onkeydown=e=>e.preventDefault()");
+        keys(&mut page, "Tab");
+        assert_eq!(run(&mut page, "q.matches(':active') && document.body.matches(':active')"), "true");
+        run(&mut page, "q.onkeydown=null");
+        keys(&mut page, "Tab");
+        assert_eq!(run(&mut page, "document.activeElement.id"), "after");
+        assert_eq!(run(&mut page, "document.querySelector(':active')"), "null", "{control}");
+        assert_eq!(run(&mut page, "getComputedStyle(q).opacity"), "1");
+        page.mouse_released(16.0, 12.0, 0, none);
+        assert_eq!(run(&mut page, "[clicks,document.activeElement.id].join()"), "1,after");
+    }
+}
+
+#[test]
+fn label_pointer_press_tracks_the_live_control_and_stops_on_tab() {
+    let none = Modifiers::default();
+    for kind in ["checkbox", "radio"] {
+        for label in [
+            "<label id=l><span>Here</span><input id=q type=KIND></label>",
+            "<label id=l for=q><span>Here</span></label><input id=q type=KIND>",
+        ] {
+            let mut page = load(&format!(
+                "<style>span {{display:block;width:80px;height:40px}} input:active {{opacity:0.4}}</style>
+                 {}<input id=other type=checkbox><button id=after>Send</button>",
+                label.replace("KIND", kind)
+            ));
+            run(&mut page, "let clicks=0; q.onclick=()=>clicks++");
+            page.mouse_pressed(14.0, 12.0, 0, none);
+            let state = "[l.matches(':active'),q.matches(':active'),getComputedStyle(q).opacity,
+                          getComputedStyle(other).opacity].join()";
+            assert_eq!(run(&mut page, state), "true,true,0.4,1", "{label}");
+            run(&mut page, "l.htmlFor='other'");
+            assert_eq!(run(&mut page, state), "true,false,1,0.4");
+            run(&mut page, "l.htmlFor='q'; q.disabled=true");
+            assert_eq!(run(&mut page, state), "true,false,1,1");
+            run(&mut page, "q.disabled=false");
+            assert_eq!(run(&mut page, state), "true,true,0.4,1");
+            keys(&mut page, "Tab");
+            assert_eq!(run(&mut page, "document.querySelector(':active')"), "null");
+            page.mouse_released(14.0, 12.0, 0, none);
+            assert_eq!(run(&mut page, "[clicks,q.checked,document.activeElement.id].join()"), "1,true,q");
+        }
+    }
+}
+
+#[test]
+fn pointer_press_does_not_activate_a_label_through_an_interactive_descendant() {
+    let mut page =
+        load("<label for=q><a id=link href='#there'><span>Here</span></a></label><input id=q type=checkbox>");
+    let none = Modifiers::default();
+    page.mouse_pressed(12.0, 12.0, 0, none);
+    assert_eq!(run(&mut page, "[link.matches(':active'),q.matches(':active')].join()"), "true,false");
+    page.mouse_released(12.0, 12.0, 0, none);
+    assert_eq!(run(&mut page, "q.checked"), "false");
+}
+
+#[test]
+fn pointer_press_and_keyboard_press_end_independently() {
+    let mut page = load("<button id=q>Send</button>");
+    let none = Modifiers::default();
+    let space = Key { key: " ".into(), ..Key::default() };
+    page.mouse_pressed(10.0, 10.0, 0, none);
+    page.mouse_pressed(10.0, 10.0, 1, none);
+    page.mouse_released(10.0, 10.0, 1, none);
+    assert_eq!(run(&mut page, "q.matches(':active')"), "true");
+    page.key_pressed(&space);
+    page.cancel_key();
+    assert_eq!(run(&mut page, "q.matches(':active')"), "true");
+    page.key_pressed(&space);
+    page.mouse_released(10.0, 10.0, 0, none);
+    assert_eq!(run(&mut page, "document.querySelector(':active')===q"), "true");
+    page.key_released(&space);
+    assert_eq!(run(&mut page, "document.querySelector(':active')"), "null");
+}
+
+#[test]
 fn losing_the_keyboard_cancels_a_space_press_without_a_click() {
     let space = Key { key: " ".into(), ..Key::default() };
     let shift = Key { key: "Shift".into(), ..Key::default() };

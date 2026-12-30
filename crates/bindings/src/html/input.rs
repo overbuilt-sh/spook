@@ -105,8 +105,6 @@ pub struct Input {
     selected_in: Cell<Option<NodeId>>,
     /// Whether the focused text field was edited during this focus visit.
     edited: Cell<bool>,
-    /// The button that the space bar is pressed on.
-    held: Cell<Option<NodeId>>,
     pub clicking: RefCell<Vec<NodeId>>,
     /// Whether a link that is clicked now opens in another tab, and whether that
     /// is in front.
@@ -740,8 +738,10 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
                 hover(cx, mouse, under);
             }
         }
-        let now = cx.world.document.borrow().interaction();
-        cx.world.document.borrow_mut().set_interaction(Interaction { active: None, ..now });
+        if mouse.button == 0 {
+            let now = cx.world.document.borrow().interaction();
+            cx.world.document.borrow_mut().set_interaction(Interaction { active: None, ..now });
+        }
         let pressed = press.map(|click| click.target);
         // A click is for what the mouse was over both times, or what captured it.
         let clicked = pressed.zip(captured.or(under)).and_then(|(a, b)| {
@@ -906,6 +906,8 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         } else if super::overlays::fullscreen::leave(cx, cx.window().document.get(), true) {
             return false;
         }
+        let space = key.key == " ";
+        let before = space.then(|| cx.world.document.borrow().interaction().focused);
         if !send_key(cx, "keydown", key) {
             return false;
         }
@@ -928,6 +930,11 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         let is_shortcut = key.modifiers.control || key.modifiers.meta;
         let is_character = key.key.chars().count() == 1;
         if (is_character || key.key == "Enter") && !is_shortcut && !send_key(cx, "keypress", key) {
+            return false;
+        }
+        // A listener can move focus. Never arm a different button on its
+        // way through the default action for the original Space keydown.
+        if before.is_some_and(|old| old != cx.world.document.borrow().interaction().focused) {
             return false;
         }
         !act(cx, key)
@@ -961,21 +968,19 @@ pub fn key_released(vm: &mut Vm, world: &Rc<World>, key: &Key) {
             && let Some(held) = cancel_key(&cx.world)
             && goes_on
             && cx.world.document.borrow().interaction().focused == Some(held)
+            && presses_with_space(cx, held)
         {
             activation::press(cx, held);
         }
     });
 }
 
-/// End a Space press without a click. Another input, such as a pointer
-/// press, may have taken over the active state in the meantime.
+/// End a Space press without a click, leaving any pointer press alone.
 pub fn cancel_key(world: &World) -> Option<NodeId> {
-    let held = world.input.held.take()?;
     let mut document = world.document.borrow_mut();
     let now = document.interaction();
-    if now.active == Some(held) {
-        document.set_interaction(Interaction { active: None, ..now });
-    }
+    let held = now.keyboard_active?;
+    document.set_interaction(Interaction { keyboard_active: None, ..now });
     Some(held)
 }
 
@@ -1003,6 +1008,15 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
     }
     if key.key == "Tab" && !is_shortcut && !key.modifiers.alt {
         let next = focus::next(cx, key.modifiers.shift);
+        // A label press may not have focused its control yet. Tab ends its
+        // pressed appearance, but pointerup still uses the original hit.
+        if next != focused {
+            let mut document = cx.world.document.borrow_mut();
+            let now = document.interaction();
+            if now.active.and_then(|id| spook_dom::forms::pressed_control(&document, id)).is_some() {
+                document.set_interaction(Interaction { active: None, ..now });
+            }
+        }
         focus::set(cx, next, true);
         if let Some(next) = next
             && cx.world.document.borrow().interaction().focused == Some(next)
@@ -1060,9 +1074,11 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
             true
         }
         " " if presses_with_space(cx, node) && !cx.world.document.borrow().is_disabled(node) => {
-            cx.world.input.held.set(Some(node));
-            let now = cx.world.document.borrow().interaction();
-            cx.world.document.borrow_mut().set_interaction(Interaction { active: Some(node), ..now });
+            if !key.repeat {
+                let mut document = cx.world.document.borrow_mut();
+                let now = document.interaction();
+                document.set_interaction(Interaction { keyboard_active: Some(node), ..now });
+            }
             true
         }
         " " => choices::open(cx, node),

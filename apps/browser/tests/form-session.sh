@@ -69,8 +69,12 @@ mailField.onkeydown = e => {
 mailField.onkeyup = e => {
     if (enteredHere && e.key === 'Enter' && document.activeElement === mailField &&
         !cityField.matches(':user-invalid')) document.title = 'NoSubmit';
+    if (e.key === ' ' && !mailField.checked && !mailField.matches(':active')) {
+        document.title = 'MailSkipped';
+    }
     enteredHere = false;
 };
+mailField.onclick = () => document.title = 'MailClicked';
 cityField.onfocus = () => document.title = 'City';
 cityField.oninvalid = () => {
     if (getComputedStyle(note).opacity === '0.8') document.title = 'Required';
@@ -183,7 +187,18 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDire
         expect("Pin")
         x("type", "--delay", "40", "1234")
         for key, title in [("Return", "Enabled"), ("Return", "Canceled"), ("Return", "SignedIn"),
-                           ("Return", "NoSubmit"), ("Tab", "City"), ("Return", "Required")]:
+                           ("Return", "NoSubmit")]:
+            x("key", "--delay", "70", key)
+            expect(title)
+        x("keydown", "space")
+        try:
+            x("key", "Tab")
+            expect("City")
+            x("key", "shift+Tab")
+        finally:
+            x("keyup", "space")
+        expect("MailSkipped")
+        for key, title in [("Tab", "City"), ("Return", "Required")]:
             x("key", "--delay", "70", key)
             expect(title)
         assert posts == ["/login"], posts
