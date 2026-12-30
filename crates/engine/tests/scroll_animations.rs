@@ -87,13 +87,13 @@ fn times_have_the_unit_of_their_timeline() {
         await own.ready;
         const seen = [own.startTime, own.currentTime, own.effect.getComputedTiming().endTime,
             fails(() => own.currentTime = 10), fails(() => own.startTime = CSS.ms(10))];
-        own.currentTime = CSS.percent(30);
+        own.currentTime = CSS.percent(25);
         seen.push(own.currentTime, moved(o));
         const timed = o.animate(null, 1000);
         timed.pause();
         timed.currentTime = CSS.ms(200);
         return [...seen, timed.currentTime, fails(() => timed.currentTime = CSS.percent(20))];",
-        "0%,0%,100%,TypeError,TypeError,30%,30px,200,TypeError",
+        "0%,0%,100%,TypeError,TypeError,25%,25px,200,TypeError",
     );
 }
 
@@ -137,17 +137,19 @@ fn names_reach_as_far_as_their_scope() {
             "<style>#box {{ scroll-timeline: --way }} .moves {{ animation-timeline: --way }}</style>{}",
             BOX.replace("id=t", "id=t class=moves").replace("id=o", "id=o class=moves")
         ),
-        "const line = node => node.getAnimations()[0].timeline;
+        "const [inner] = t.getAnimations(), [outer] = o.getAnimations();
         box.scrollTop = 250;
         await next();
-        const seen = [line(t).source === box, line(o), moved(o)];
-        document.body.style.setProperty('timeline-scope', '--way');
-        seen.push(line(o)?.source === box);
+        // All of the page can use a name that no scope keeps to itself.
+        const seen = [inner.timeline.source === box, outer.timeline.source === box, moved(o)];
+        box.style.setProperty('timeline-scope', '--way');
         await next();
-        seen.push(moved(o));
-        document.body.style.setProperty('timeline-scope', 'none');
-        return [...seen, line(o)];",
-        "true,null,none,true,50px,null",
+        seen.push(inner.timeline.source === box, outer.timeline, moved(o));
+        box.style.setProperty('timeline-scope', 'none');
+        document.body.style.setProperty('timeline-scope', '--way');
+        await next();
+        return [...seen, outer.timeline?.source === box, moved(o)];",
+        "true,true,50px,true,null,none,true,50px",
     );
 }
 
@@ -178,7 +180,8 @@ fn the_nearest_box_that_scrolls_counts() {
 fn boxes_can_change_or_leave() {
     check(
         BOX,
-        "const own = o.animate({ translate: ['0px', '100px'] }, { timeline: new ScrollTimeline({ source: box }) });
+        "const box = document.getElementById('box');
+        const own = o.animate({ translate: ['0px', '100px'] }, { timeline: new ScrollTimeline({ source: box }) });
         box.scrollTop = 250;
         await next();
         const seen = [moved(o)];
