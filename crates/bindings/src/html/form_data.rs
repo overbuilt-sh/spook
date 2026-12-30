@@ -235,7 +235,12 @@ fn read(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, charset: Encoding)
                 entries.push((name, Entry::Text(charset.name().to_owned())));
             }
             _ => {
-                let value = forms::value(&document, node);
+                let mut value = forms::value(&document, node);
+                if kind == "textarea"
+                    && element.attr("wrap").is_some_and(|wrap| wrap.eq_ignore_ascii_case("hard"))
+                {
+                    value = wrap_textarea(value, element.attr("cols"));
+                }
                 let direction =
                     element.attr("dirname").filter(|d| !d.is_empty() && element.is_text_control());
                 entries.push((name, Entry::Text(value)));
@@ -244,6 +249,29 @@ fn read(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, charset: Encoding)
         }
     }
     entries
+}
+
+/// <https://html.spec.whatwg.org/multipage/form-elements.html#textarea-wrapping-transformation>
+/// Count Unicode scalars in the LF-normalized value, independently of layout.
+fn wrap_textarea(value: String, cols: Option<&str>) -> String {
+    let width = super::reflect::unsigned(cols).filter(|n| *n > 0).unwrap_or(20) as usize;
+    if value.len() <= width {
+        return value;
+    }
+    let mut wrapped = String::with_capacity(value.len());
+    let mut column = 0;
+    for c in value.chars() {
+        if c == '\n' {
+            column = 0;
+        } else if column == width {
+            wrapped.push('\n');
+            column = 1;
+        } else {
+            column += 1;
+        }
+        wrapped.push(c);
+    }
+    wrapped
 }
 
 /// Entries as text only, files by their name.

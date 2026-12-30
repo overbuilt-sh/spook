@@ -2,6 +2,87 @@
 
 mod common;
 use common::Page;
+use spook_bindings::Navigation;
+
+#[test]
+fn textarea_wrap_reflects_the_spelling_but_only_hard_wraps_entries() {
+    let mut page = Page::new(
+        "<form id=f><textarea id=t name=note cols=2>abcd</textarea>\
+         <input name=other value=abcd wrap=hard cols=2></form>",
+        &[],
+    );
+    let log = page.run(
+        r"const read = () => new FormData(f).get('note');
+          console.log(t.wrap === '', read());
+          t.wrap = 'HaRd';
+          const data = new FormData(f);
+          console.log(t.wrap, t.getAttribute('wrap'), data.get('note') === 'ab\ncd', data.get('other'));
+          for (const word of ['SoFt', 'hard ', '\uFF48ard']) {
+              t.setAttribute('wrap', word);
+              console.log(t.wrap === word, read());
+          }",
+    );
+    assert_eq!(log, "true abcd\nHaRd HaRd true abcd\ntrue abcd\ntrue abcd\ntrue abcd");
+}
+
+#[test]
+fn textarea_wrap_uses_current_columns_and_normalized_default_text() {
+    let mut page = Page::new("<form id=f><textarea id=t name=note wrap=hard></textarea></form>", &[]);
+    let log = page.run(
+        r"t.defaultValue = '0123456789abcdefghijX\r\nok';
+          const read = () => new FormData(f).get('note');
+          const fallback = read();
+          console.log(fallback === '0123456789abcdefghij\nX\nok', t.textLength,
+                      t.defaultValue.endsWith('\r\nok'));
+          for (const cols of ['0', '-1', 'bad']) {
+              t.setAttribute('cols', cols);
+              console.log(t.cols, read() === fallback);
+          }
+          t.setAttribute('cols', ' +10x');
+          console.log(t.cols, read() === '0123456789\nabcdefghij\nX\nok');
+          t.cols = 21;
+          console.log(read() === t.value);",
+    );
+    assert_eq!(log, "true 24 true\n20 true\n20 true\n20 true\n10 true\ntrue");
+}
+
+#[test]
+fn textarea_wrap_preserves_unicode_edits_selection_and_explicit_lines() {
+    let mut page =
+        Page::new("<form id=f><textarea id=t name=note wrap=hard cols=3>draft</textarea></form>", &[]);
+    let log = page.run(
+        r"t.value = 'a🙂bçé日Z\r\n\r你好 \nxyz\n';
+          t.setSelectionRange(1, 3);
+          const first = new FormData(f).get('note');
+          console.log(first === 'a🙂b\nçé日\nZ\n\n你好 \nxyz\n');
+          console.log(t.value === 'a🙂bçé日Z\n\n你好 \nxyz\n', t.selectionStart, t.selectionEnd, t.defaultValue);
+          t.value = first;
+          console.log(new FormData(f).get('note') === first);",
+    );
+    assert_eq!(log, "true\ntrue 1 3 draft\ntrue");
+}
+
+#[test]
+fn textarea_wrap_precedes_formdata_and_native_line_ending_conversion() {
+    for (method, submit) in [("get", "submit"), ("post", "requestSubmit")] {
+        let mut page =
+            Page::new("<form id=f><textarea name=note wrap=hArD cols=3>abcd\nefg</textarea></form>", &[]);
+        let log = page.run(&format!(
+            "f.method = '{method}';
+             f.addEventListener('formdata', e => console.log(e.formData.get('note')));
+             f.{submit}();"
+        ));
+        assert_eq!(log, "abc\nd\nefg");
+        let navigations = page.host.navigations.take();
+        let [Navigation::To { request, .. }] = navigations.as_slice() else { panic!("{navigations:?}") };
+        let encoded = "note=abc%0D%0Ad%0D%0Aefg";
+        if method == "get" {
+            assert_eq!(request.url.query(), Some(encoded));
+        } else {
+            assert_eq!(request.body.as_deref(), Some(encoded.as_bytes()));
+        }
+    }
+}
 
 #[test]
 fn form_data_filename_overloads_preserve_files_and_stamp_new_blobs() {
