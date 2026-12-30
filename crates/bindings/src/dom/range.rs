@@ -904,6 +904,12 @@ fn selected_control(cx: &Cx, range: &LiveRange) -> Option<NodeId> {
     (start != end && element.is_text_control()).then_some(node)
 }
 
+/// Whether the current selection still represents text inside a control.
+pub fn has_selected_control(cx: &mut Cx) -> bool {
+    let Ok(Some(range)) = selected(cx) else { return false };
+    selected_control(cx, &range).is_some()
+}
+
 /// Selects from one point to another, in whatever order they are.
 pub fn select(cx: &mut Cx, anchor: Point, focus: Point) -> JsResult {
     let selection = cx.state::<Selection>()?;

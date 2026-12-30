@@ -539,7 +539,7 @@ fn start_selecting(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32) {
         return;
     }
     let document = window.document.get();
-    let (is_control, is_dragged) = {
+    let (is_link, is_dragged) = {
         let tree = cx.world.document.borrow();
         let any = |is_it: &dyn Fn(&Element) -> bool| {
             tree.flat_ancestors(target).filter_map(|node| tree.element(node)).any(is_it)
@@ -547,20 +547,26 @@ fn start_selecting(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32) {
         let is_control = |e: &Element| {
             ["button", "select", "input", "textarea", "iframe", "video", "audio"].iter().any(|n| e.is_html(n))
         };
+        if any(&is_control) {
+            return;
+        }
+        let is_link = |e: &Element| e.name == "a" && e.attr("href").is_some();
         let is_dragged = |e: &Element| {
-            (e.name == "a" && e.attr("href").is_some())
-                || e.is_html("img")
+            e.is_html("img")
                 || e.is_html("canvas")
                 || e.attr("draggable").is_some_and(|value| value.eq_ignore_ascii_case("true"))
         };
-        (any(&is_control), any(&is_dragged))
+        (any(&is_link), any(&is_dragged))
     };
-    if is_control {
-        return;
-    }
     // These could be dragged somewhere, but double clicks select in them too.
-    if is_dragged && count == 1 && !mouse.modifiers.shift {
-        range::with_selection(cx, document, |cx| _ = range::clear(cx));
+    if (is_link || is_dragged) && count == 1 && !mouse.modifiers.shift {
+        range::with_selection(cx, document, |cx| {
+            // Activating a link clears a page range but leaves selected
+            // field text available to the click handler, as a button does.
+            if !is_link || !range::has_selected_control(cx) {
+                _ = range::clear(cx);
+            }
+        });
         return;
     }
     let Some(place) = text_at(cx, document, mouse) else {
@@ -1728,7 +1734,13 @@ fn changed(cx: &mut Cx, node: NodeId, target: Value, kind: &str, new: &str) {
 pub fn remember(cx: &mut Cx) {
     cx.world.input.choices.clear();
     if let Some(node) = remember_value(cx) {
-        cx.world.input.selecting.set(None);
+        let input = &cx.world.input;
+        // Entering a field ends a click sequence elsewhere. Keep the
+        // press that focused the field so a second click selects a word.
+        if input.last_click.get().is_some_and(|click| click.target != node) {
+            input.last_click.set(None);
+        }
+        input.selecting.set(None);
         range::select_control(cx, node);
         date::enter(cx, node, false);
     }
