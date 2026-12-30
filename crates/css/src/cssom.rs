@@ -109,6 +109,7 @@ fn declarations_in(mut cursor: Cursor) -> Vec<DeclarationText> {
             found.push(new);
         }
     }
+    grids::merge(&mut found);
     found
 }
 
@@ -400,6 +401,13 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         return parts::rules(&text, None).or(Some(text));
     }
     match own {
+        "grid-template-rows" | "grid-template-columns" | "grid-auto-rows" | "grid-auto-columns" => {
+            return Some(grids::tracks(&tokens));
+        }
+        "grid-template" | "grid" if !WIDE_KEYWORDS.iter().any(|word| text.eq_ignore_ascii_case(word)) => {
+            let parts = grids::split(&tokens);
+            return Some(parts.and_then(|parts| grids::all(&parts)).unwrap_or(text));
+        }
         "text-emphasis" if !WIDE_KEYWORDS.contains(&text.as_str()) => {
             let [mark, color] = emphasis_parts(Cursor::new(&tokens))?;
             return Some(match (mark.as_str(), color.as_str()) {
@@ -1576,6 +1584,15 @@ impl ComputedStyle {
             "grid-template-columns" => grids::template(&grid.columns),
             "grid-template-rows" => grids::template(&grid.rows),
             "grid-template-areas" => grids::areas(&grid.areas),
+            "grid-template" | "grid" => {
+                let parts = grids::PARTS.map(|name| self.value_text(name).unwrap_or_default());
+                let whole = if name == "grid" {
+                    grids::all(&parts)
+                } else {
+                    grids::whole(&parts[0], &parts[1], &parts[2])
+                };
+                whole.unwrap_or_default()
+            }
             "grid-lanes-direction" => grid.lane_direction.text(),
             "grid-lanes-pack" => word(if grid.lane_dense { "dense" } else { "normal" }),
             "fit-tolerance" => match &grid.fit_tolerance {
@@ -1789,5 +1806,49 @@ mod tests {
         for (value, text) in [("row dense", "dense"), ("dense column", "column dense"), ("row", "row")] {
             assert_eq!(value_text("grid-auto-flow", value).as_deref(), Some(text));
         }
+    }
+
+    #[test]
+    fn grid_shorthands_have_the_shortest_text() {
+        let texts = [
+            ("none / none", "none"),
+            ("[] 10px [] / [] AUTO []", "10px / auto"),
+            ("'a' auto", "\"a\""),
+            ("'a' [a] [b] 'b' / 0", "\"a\" [a b] \"b\" / 0px"),
+            ("[Top] 'a' 10px [] [b] 'b' 20px / 30px", "[Top] \"a\" 10px [b] \"b\" 20px / 30px"),
+            ("repeat(2, [a] 0) / fit-content(0)", "repeat(2, [a] 0px) / fit-content(0px)"),
+        ];
+        for (value, text) in texts {
+            assert_eq!(value_text("grid", value).as_deref(), Some(text));
+            assert_eq!(value_text("grid-template", value).as_deref(), Some(text));
+        }
+        let flows = [
+            ("100px / dense auto-flow 100px", "100px / auto-flow dense 100px"),
+            ("dense auto-flow / 100px", "auto-flow dense / 100px"),
+            ("auto-flow auto / 100px 100px", "none / 100px 100px"),
+            ("auto-flow 1fr / none", "auto-flow 1fr / none"),
+        ];
+        for (value, text) in flows {
+            assert_eq!(value_text("grid", value).as_deref(), Some(text));
+        }
+        let read = |css: &str, name: &str| find_sided(&declaration_texts(css), name).map(|d| d.value);
+        let css = "grid: auto-flow 1px / 2px; grid-auto-columns: 3px";
+        assert_eq!(read(css, "grid").as_deref().unwrap_or(""), "");
+        assert_eq!(read(css, "grid-auto-rows").as_deref(), Some("1px"));
+        assert_eq!(read(css, "grid-template").as_deref(), Some("none / 2px"));
+        let css = "grid-template-rows: auto auto; grid-template-columns: 1px; grid-template-areas: 'a' 'b'";
+        assert_eq!(read(css, "grid-template").as_deref(), Some("\"a\" \"b\" / 1px"));
+        assert_eq!(read("grid-template: none", "grid"), None);
+        let joined = |css: &str| {
+            let list = declaration_texts(css);
+            list.iter().map(|d| format!("{}: {};", d.name, d.value)).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(joined("grid: 10px / auto; grid-template-columns: 20px"), "grid: 10px / 20px;");
+        assert_eq!(
+            joined("grid: 30px 40px / 50px 60px; grid-auto-flow: column"),
+            "grid-template: 30px 40px / 50px 60px; grid-auto-rows: auto; grid-auto-columns: auto; \
+             grid-auto-flow: column;"
+        );
+        assert_eq!(joined("grid: var(--a); grid-auto-flow: row"), "grid: var(--a); grid-auto-flow: row;");
     }
 }

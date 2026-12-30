@@ -2510,3 +2510,16 @@ fn computed_grid_areas_and_flows_are_readable() {
                 [getComputedStyle(g).gridTemplateAreas,getComputedStyle(g).gridAutoFlow].join('|')";
     assert_eq!(page.evaluate(read).unwrap(), "\"a a .\" \"a a b\"|dense");
 }
+
+#[test]
+fn grid_shorthands_are_readable() {
+    let mut page = load(serve(&[("/", HTML, "<div id=g></div>")]));
+    let read = "g.style.grid='\"a\" max-content / max-content';\
+                [getComputedStyle(g).gridTemplate,g.style.gridTemplateRows,g.style.gridTemplateAreas].join('|')";
+    assert_eq!(page.evaluate(read).unwrap(), "\"a\" max-content / max-content|max-content|\"a\"");
+    page.evaluate("g.style.gridTemplateRows=''").unwrap();
+    assert_eq!(
+        page.evaluate("[g.style.grid,g.style.gridTemplateColumns].join('|')").unwrap(),
+        "|max-content"
+    );
+}
