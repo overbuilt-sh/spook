@@ -588,6 +588,113 @@ fn defined_changes_after_upgrade_and_before_connected_callbacks() {
 }
 
 #[test]
+fn customized_creation_options_are_not_content_attributes() {
+    let mut page = page("");
+    let log = page.run(
+        "let reads=0;
+         const options={get is(){reads++;return 'x-pane'}};
+         const html='http://www.w3.org/1999/xhtml';
+         const first=document.createElement('div',options,'extra');
+         console.log(first.matches(':defined'),first.attributes.length,first.outerHTML);
+         document.body.append(first);
+         class Pane extends HTMLDivElement {
+           constructor(){super();console.log('made',this.getAttribute('is'))}
+         }
+         customElements.define('x-pane',Pane,{extends:'div'});
+         const next=document.createElementNS(html,'p:div',options,'extra');
+         const plain=document.createElement('div','x-pane');
+         const foreign=document.createElementNS('urn:other','div',options);
+         console.log(reads,first instanceof Pane,next instanceof Pane,next.tagName,next.hasAttribute('is'));
+         console.log(plain instanceof Pane,foreign instanceof Pane,foreign.matches(':defined'),foreign.attributes.length);",
+    );
+    assert_eq!(
+        log,
+        "false 0 <div is=\"x-pane\"></div>\nmade null\nmade null\n3 true true P:DIV false\nfalse false true 0"
+    );
+}
+
+#[test]
+fn customized_creation_name_survives_attribute_edits_cloning_and_import() {
+    let mut page = page("<div is=x-pane id=original></div><div id=plain></div><iframe id=frame></iframe>");
+    let log = page.run(
+        "const w=frame.contentWindow;
+         const first=document.createElement('div',{is:'x-pane'});
+         first.setAttribute('is','x-other');
+         const second=first.cloneNode();
+         original.removeAttribute('is');
+         plain.setAttribute('is','x-pane');
+         document.body.append(first,second);
+         class Pane extends HTMLDivElement {static disabledFeatures=['shadow']}
+         customElements.define('x-pane',Pane,{extends:'div'});
+         customElements.define('x-other',class extends HTMLDivElement {},{extends:'div'});
+         console.log([original,first,second,second.cloneNode(),plain,plain.cloneNode()].map(x=>x instanceof Pane).join());
+         console.log(plain.matches(':defined'),original.outerHTML,first.outerHTML);
+         try{original.attachShadow({mode:'open'})}catch(e){console.log(e.name)}
+         class Foreign extends w.HTMLDivElement {}
+         w.customElements.define('x-pane',Foreign,{extends:'div'});
+         const copy=w.document.importNode(first);
+         console.log(copy instanceof Foreign,copy.getAttribute('is'),copy.ownerDocument===w.document);",
+    );
+    assert_eq!(
+        log,
+        "true,true,true,true,false,false\ntrue <div is=\"x-pane\" id=\"original\"></div> \
+         <div is=\"x-other\"></div>\nNotSupportedError\ntrue x-other true"
+    );
+}
+
+#[test]
+fn customized_creation_serializes_missing_values_once_and_escapes_them() {
+    let mut page = page("<main id=holder></main>");
+    let log = page.run(
+        r#"class Pane extends HTMLDivElement {}
+           customElements.define('x-pane',Pane,{extends:'div'});
+           const x=new Pane();
+           x.id='item';
+           holder.append(x);
+           console.log(x.attributes.length,holder.innerHTML);
+           holder.innerHTML=holder.innerHTML;
+           console.log(holder.firstChild instanceof Pane,holder.firstChild.getAttribute('is'));
+           x.setAttribute('is','other');
+           console.log(x.outerHTML);
+           x.removeAttribute('is');
+           console.log(x.outerHTML);
+           for(const is of ['x-&"<>','']) console.log(document.createElement('div',{is}).outerHTML);"#,
+    );
+    assert_eq!(
+        log,
+        "1 <div is=\"x-pane\" id=\"item\"></div>\ntrue x-pane\n<div id=\"item\" is=\"other\"></div>\n\
+         <div is=\"x-pane\" id=\"item\"></div>\n<div is=\"x-&amp;&quot;&lt;&gt;\"></div>\n<div is=\"\"></div>"
+    );
+}
+
+#[test]
+fn customized_creation_assigns_each_prefix_after_the_constructor_returns() {
+    let mut page = page("");
+    page.run(
+        "const ns='http://www.w3.org/1999/xhtml',log=[];
+         let again=true,inner;
+         class Box extends HTMLElement {
+           constructor(){
+             super();log.push(this.prefix===null,this.tagName);
+             if(again){again=false;inner=document.createElementNS(ns,'q:x-box')}
+           }
+         }
+         customElements.define('x-box',Box);
+         const outer=document.createElementNS(ns,'p:x-box');
+         const direct=new Box();
+         customElements.define('x-invalid',class extends HTMLElement {constructor(){super();this.id='bad'}});
+         const failed=document.createElementNS(ns,'f:x-invalid');",
+    );
+    assert_eq!(
+        page.eval(
+            "[log,inner.tagName,outer.tagName,direct.tagName,failed.tagName,
+              failed instanceof HTMLUnknownElement].join('|')"
+        ),
+        "true,X-BOX,true,X-BOX,true,X-BOX|Q:X-BOX|P:X-BOX|X-BOX|F:X-INVALID|true"
+    );
+}
+
+#[test]
 fn a_clone_has_to_complete_its_own_upgrade_to_be_defined() {
     let mut page = page("<x-card id=original></x-card>");
     page.run(
