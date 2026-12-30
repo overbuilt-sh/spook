@@ -683,6 +683,14 @@ pub fn reactivated(vm: &mut Vm, world: &Rc<World>, past: Past) {
     world.task(vm, |cx| session::traversed(cx, past, true));
 }
 
+/// The host knows the range of joint steps, including those omitted from Past.
+pub fn reactivated_with_bounds(vm: &mut Vm, world: &Rc<World>, past: Past, first: u64, last: u64) {
+    world.task(vm, |cx| {
+        session::restore_children(cx, first, last);
+        session::traversed(cx, past, true);
+    });
+}
+
 /// Whether the page lets itself be taken to one of its entries.
 pub fn may_traverse(vm: &mut Vm, world: &Rc<World>, entry: &Entry) -> bool {
     world.task(vm, |cx| session::may_traverse(cx, entry))

@@ -483,6 +483,28 @@ pub fn may_traverse(cx: &mut Cx, entry: &Entry) -> bool {
             && main.window().is_none_or(|window| navigation::is_wanted(&window, &entry.id)))
 }
 
+/// Child entries stay with the cached document. A push can cut off their
+/// forward history, and the joint history limit can remove earlier steps.
+/// Keep the entry covering the first surviving step, even if it began earlier.
+pub fn restore_children(cx: &Cx, first: u64, last: u64) {
+    let main = cx.world.main();
+    for child in all_in(cx, &main).into_iter().filter(|n| !Rc::ptr_eq(n, &main)) {
+        let Some(window) = child.window() else { continue };
+        let entries = &child.entries;
+        let before = navigation::observed(&window);
+        entries.forget_before(first);
+        {
+            let mut all = entries.all.borrow_mut();
+            let count = all.partition_point(|entry| entry.step <= last).max(entries.at.get() + 1);
+            if count < all.len() {
+                all.truncate(count);
+                entries.prune_edits(&all);
+            }
+        }
+        navigation::forget(cx, &window, &before);
+    }
+}
+
 /// The host went to another entry of the page itself, or of something in it.
 pub fn traversed(cx: &mut Cx, past: Past, reactivated: bool) {
     let main = cx.world.main();
@@ -497,7 +519,11 @@ pub fn traversed(cx: &mut Cx, past: Past, reactivated: bool) {
     cx.world.step.set(step);
     let current = main.entries.current();
     navigation::forget(cx, &window, &before);
+    let changed = current.as_ref().filter(|entry| from.as_ref().is_none_or(|from| from.id != entry.id));
     if reactivated {
+        // Reuse the cached History object state for the same entry, including
+        // child-only steps. A different entry must be visible during pageshow.
+        let restored = changed.map(|entry| (entry, history::restore_entry(cx, entry)));
         if let Some(entry) = &current {
             navigation::restore_activation(cx, &window, outgoing, entry.clone());
         }
@@ -508,12 +534,12 @@ pub fn traversed(cx: &mut Cx, past: Past, reactivated: bool) {
         {
             return;
         }
-    }
-    if let Some(entry) = current.filter(|entry| from.as_ref().is_none_or(|from| from.id != entry.id)) {
-        // Reactivation already updated Navigation's list. A second same-document
-        // change would create a new wrapper for a pending disposal target.
-        let previous = if reactivated { None } else { from.as_ref() };
-        history::traversed(cx, &entry, previous);
+        // The restored list already owns its wrappers and queued disposals.
+        if let Some((entry, change)) = restored {
+            history::finish_traversal(cx, entry, change);
+        }
+    } else if let Some(entry) = changed {
+        history::traversed(cx, entry, from.as_ref());
     }
     if cx.world.step.get() == step {
         go_to(cx, &main, step);

@@ -1863,6 +1863,53 @@ fn cross_origin_replacement_gets_a_new_key_and_a_local_index() {
 }
 
 #[test]
+fn cached_child_loses_only_the_hash_branch_discarded_by_the_parent() {
+    let site = serve(|path| html(path, ""));
+    let mut page = at(site.join("/start").unwrap());
+    page.evaluate(
+        "const frame = document.createElement('iframe');
+         frame.src = '/child'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/child");
+    page.wait();
+    page.evaluate(
+        "history.replaceState({n:1},'','#parent');
+         navigation.updateCurrentEntry({state:{n:2}});
+         const parentState = history.state, parentEntry = navigation.currentEntry;
+         const w = frame.contentWindow, nav = w.navigation;
+         w.location.hash = 'keep';
+         nav.updateCurrentEntry({state:{n:3}});
+         const kept = nav.currentEntry;
+         w.location.hash = 'discard';
+         w.location.hash = 'discard';
+         const discarded = nav.currentEntry;
+         discarded.ondispose = e => log.push('dispose',e.target===discarded,discarded.getState().n); 0",
+    )
+    .unwrap();
+    page.wait();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("[w.location.hash,nav.canGoForward].join()").unwrap(), "#keep,true");
+    page.evaluate(
+        "onpageshow = () => log.push('show',history.state===parentState,navigation.currentEntry===parentEntry,
+             parentEntry.getState().n,nav.currentEntry===kept,kept.getState().n,nav.canGoForward,
+             discarded.index); 0",
+    )
+    .unwrap();
+    page.navigate(site.join("/away").unwrap());
+    page.wait();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "show,true,true,2,true,3,false,-1,dispose,true,3");
+    page.evaluate("w.location.hash='next'; w.location.hash='next'; 0").unwrap();
+    page.wait();
+    let state = "[nav.currentEntry.getState().n,nav.entries().length,nav.entries()[1]===kept,
+                  discarded.index,log.filter(x=>x==='dispose').length].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "3,3,true,-1,1");
+}
+
+#[test]
 fn cached_page_restores_state_before_pageshow_and_keeps_disposed_entries() {
     let site = serve(|path| html(path, ""));
     let mut page = at(site.join("/start").unwrap());
@@ -1887,16 +1934,45 @@ fn cached_page_restores_state_before_pageshow_and_keeps_disposed_entries() {
     assert_eq!(page.evaluate("log.join('|')").unwrap(), ["true,3,true,4,-1,2"; 3].join("|"));
 }
 
-#[test]
-fn first_script_after_cached_traversal_sees_the_restored_history() {
-    let site = serve(|path| {
+fn static_history_site() -> Url {
+    serve(|path| {
         let body = format!("<!doctype html><title>{path}</title><body>static");
         format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
              Connection: close\r\n\r\n{body}",
             body.len()
         )
-    });
+    })
+}
+
+#[test]
+fn hash_traversals_before_first_script_preserve_the_static_reload_activation() {
+    let site = static_history_site();
+    let mut page = at(site.join("/start").unwrap());
+    page.evaluate(
+        "history.replaceState({n:1},'','#first');
+         navigation.updateCurrentEntry({state:{n:2}});
+         location.hash = 'second';
+         location.hash = 'last';
+         navigation.updateCurrentEntry({state:{n:3}}); 0",
+    )
+    .unwrap();
+    page.wait();
+    page.reload();
+    page.wait();
+    for _ in 0..2 {
+        page.go_back();
+        page.wait();
+    }
+    let state = "[location.hash,history.state.n,navigation.currentEntry.getState().n,
+                  navigation.activation.navigationType,navigation.activation.entry===navigation.entries()[2],
+                  navigation.activation.entry.getState().n].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "#first,1,2,reload,true,3");
+}
+
+#[test]
+fn first_script_after_cached_traversal_sees_the_restored_history() {
+    let site = static_history_site();
     let mut page = at(site.join("/start").unwrap());
     page.navigate(site.join("/away").unwrap());
     page.wait();

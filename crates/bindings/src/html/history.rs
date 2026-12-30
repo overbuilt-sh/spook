@@ -217,22 +217,33 @@ fn forget_state(cx: &mut Cx) {
     }
 }
 
-/// The current entry changed to another one of the same document, where `from`
-/// was before.
-pub fn traversed(cx: &mut Cx, entry: &Entry, from: Option<&Entry>) {
+/// Install a changed entry once, before any listener can read history.state.
+pub(super) fn restore_entry(cx: &mut Cx, entry: &Entry) -> (Url, Url) {
     let window = cx.window();
     let document = window.document.get();
     cx.world.info(document).state.borrow_mut().clone_from(&entry.state);
     forget_state(cx);
     // Handlers of `popstate` already see the new address.
     window.view.set_address(&entry.url);
-    let change = location::moved(cx, entry.url.clone());
+    location::moved(cx, entry.url.clone())
+}
+
+/// The current entry changed to another one of the same document, where `from`
+/// was before.
+pub fn traversed(cx: &mut Cx, entry: &Entry, from: Option<&Entry>) {
+    let change = restore_entry(cx, entry);
+    let window = cx.window();
     let before = window.navigable.entries.all.borrow().clone();
     let stream = window.scripts.rewrites.get();
     navigation::entry_changed(cx, &window, &before, from, &Kind::Traverse(entry.id.clone()));
     if window.scripts.rewrites.get() != stream {
         return;
     }
+    finish_traversal(cx, entry, change);
+}
+
+pub(super) fn finish_traversal(cx: &mut Cx, entry: &Entry, change: (Url, Url)) {
+    let window = cx.window();
     popstate(cx, &window, change);
     if !window.is_closed.get() && window.navigable.entries.current().is_some_and(|now| now.id == entry.id) {
         navigation::arrived(cx, &window);

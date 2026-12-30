@@ -35,7 +35,7 @@ use spook_bindings::user_activation;
 use spook_bindings::{
     Behavior, Clip, Coming, Connect, Embedder, Entry as Place, Home, Input, Kind, MAX_STEPS,
     Navigation as Wanted, Origin, Past, Region, Rest, SessionAreas, State, World, may_traverse, next_serial,
-    open, reactivated, shown, speculation, traversed,
+    open, reactivated_with_bounds, shown, speculation, traversed,
 };
 use spook_css::{MouseCursor, Needs, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
@@ -559,13 +559,19 @@ impl Page {
 
     fn traverse(&mut self, index: usize) {
         let Entry { place, scroll, .. } = self.history[index].clone();
+        let is_same = self.history.get(self.current).is_some_and(|now| now.place.id == place.id);
+        // A static reload can inherit several fragment entries. Install its
+        // deferred activation before moving off that entry, while the view
+        // still has the original URL. Child-only steps keep the same entry.
+        if self.shown.scripts.is_none() && place.document == self.shown.id && !is_same {
+            self.shown.scripts();
+        }
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts
             && !may_traverse(vm, world, &place)
         {
             return;
         }
         let (url, document) = (place.url, place.document);
-        let is_same = self.history.get(self.current).is_some_and(|now| now.place.id == place.id);
         let is_kept = self.kept.has(document);
         if document != self.shown.id && !is_kept {
             // This should look as it did, and not as it does now.
@@ -603,7 +609,12 @@ impl Page {
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
             if is_kept {
                 world.post.set_asleep(false);
-                measure(Stage::Script, || reactivated(vm, world, past));
+                // Past collapses consecutive child steps into one main entry.
+                // Only this document's steps can still belong to its frames.
+                let mut visits = self.history.iter().filter(|e| e.place.document == document);
+                let first = visits.next().map_or(past.step, |e| e.step);
+                let last = visits.next_back().map_or(first, |e| e.step);
+                measure(Stage::Script, || reactivated_with_bounds(vm, world, past, first, last));
             } else {
                 measure(Stage::Script, || traversed(vm, world, past));
             }
