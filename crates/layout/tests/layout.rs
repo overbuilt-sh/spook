@@ -2588,6 +2588,32 @@ fn relative_least_sizes_of_grid_items_go_before_their_content() {
 }
 
 #[test]
+fn automatic_repeats_go_by_the_limits_that_win() {
+    // Where the last cell is, and how large the grid.
+    let grid = |css: &str| {
+        let css = format!(
+            "#a{{width:120px;height:80px}} #g{{display:grid;grid:repeat(auto-fill,10px) / repeat(auto-fill,20px);{css}}}\
+             #t{{grid-area:-2/-2}}"
+        );
+        let html = "<div id=a><div id=g><i id=t></i></div></div>";
+        let ([x, y, ..], [_, _, width, height]) = (boxes(&css, html, "t")[0], boxes(&css, html, "g")[0]);
+        [x, y, width, height]
+    };
+    assert_eq!(
+        grid("float:left;max-width:20px;min-width:50px;max-height:10px;min-height:25px"),
+        [20.0, 10.0, 50.0, 25.0]
+    );
+    assert_eq!(grid("width:min-content;max-width:50%;max-height:50%"), [40.0, 30.0, 60.0, 40.0]);
+    assert_eq!(grid("width:max-content;max-width:50%;max-height:50%"), [40.0, 30.0, 60.0, 40.0]);
+    assert_eq!(grid("float:left;max-width:50%;max-height:50%"), [40.0, 30.0, 60.0, 40.0]);
+    // The limit has room for the padding too.
+    let padded = "float:left;box-sizing:border-box;max-width:60px;padding:0 10px;max-height:10px";
+    assert_eq!(grid(padded), [30.0, 0.0, 60.0, 10.0]);
+    // A height of 30 makes it at least as wide, and that takes two columns.
+    assert_eq!(grid("float:left;aspect-ratio:1;min-height:30px")[2..], [40.0, 40.0]);
+}
+
+#[test]
 fn stretched_boxes_in_grids_follow_their_ratio() {
     let size = |item: &str| {
         let css = format!("#g{{display:grid;grid:60px / 100px}} #t{{aspect-ratio:1/2;{item}}}");

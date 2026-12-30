@@ -18,7 +18,7 @@ use crate::breaks::{Groups, Row};
 use crate::flex::{distribute, height_matters};
 use crate::fragment::UsedTracks;
 use crate::position::relative_offset;
-use crate::replaced::Proportion;
+use crate::replaced::{Proportion, transferred};
 pub use areas::{GridLines, keep_basis};
 use place::{Explicit, Place, Placement, place};
 use spook_css::align::{Alignment, Direction};
@@ -110,6 +110,12 @@ impl Lanes {
         let [start, end] = self.span(range);
         end - start
     }
+}
+
+/// The size that `repeat(auto-fill)` goes by if there are only limits. The
+/// least one wins, as it does for the box.
+fn clamped(most: Option<f32>, least: Option<f32>) -> Option<f32> {
+    most.map(|most| most.max(least.unwrap_or(0.0))).or(least)
 }
 
 /// How often `repeat(auto-fill)` fits. `least` is whether to fill the space
@@ -440,7 +446,7 @@ impl Layout<'_> {
         let most = Some(limits.1).filter(|most| most.is_finite());
         let least = Some(limits.0).filter(|least| *least > 0.0);
         let fills = height.is_none() && most.is_none();
-        let row_room = height.or(most).or(least);
+        let row_room = height.or(clamped(most, least));
         let row_repeats = repetitions(&style.grid.rows, row_room, row_gap, fills, |room| {
             self.repeat_size(nodes, style, 0, room, row_gap)
         });
@@ -726,9 +732,31 @@ impl Layout<'_> {
 
     /// The natural width of a grid.
     pub fn grid_width(&self, nodes: &[Rc<BoxNode>], style: &ComputedStyle, intrinsic: Intrinsic) -> f32 {
-        let fixed = |size: &Size| content_size(size, None, 0.0, style);
-        let (most, least) = (fixed(&style.max_width), fixed(&style.min_width));
+        let edges = inset(style, 0.0);
+        let fixed = |size: &Size| content_size(size, None, edges.left + edges.right, style);
+        let (mut most, mut least) = (fixed(&style.max_width), fixed(&style.min_width));
+        if style.grid.columns.repeated.is_some() {
+            // Limits of the height are some of the width too if there is a ratio.
+            let limits = transferred(style, Proportion::new(style, None, &edges), (None, None), &edges);
+            if limits.max.is_finite() {
+                most = Some(most.map_or(limits.max, |most| most.min(limits.max)));
+            }
+            if limits.min > 0.0 {
+                least = Some(least.map_or(limits.min, |least| least.max(limits.min)));
+            }
+        }
         self.grid_intrinsic(nodes, style, intrinsic, most, least)
+    }
+
+    /// The same if the limits are only known now.
+    pub(super) fn grid_width_within(
+        &self,
+        nodes: &[Rc<BoxNode>],
+        style: &ComputedStyle,
+        intrinsic: Intrinsic,
+        (least, most): (f32, f32),
+    ) -> f32 {
+        self.grid_intrinsic(nodes, style, intrinsic, most.is_finite().then_some(most), Some(least))
     }
 
     /// Percentage constraints become definite once the containing block is sized.
@@ -740,8 +768,7 @@ impl Layout<'_> {
         least: f32,
         most: f32,
     ) -> f32 {
-        let most = most.is_finite().then_some(most);
-        let measure = |kind| self.grid_intrinsic(nodes, style, kind, most, Some(least));
+        let measure = |kind| self.grid_width_within(nodes, style, kind, (least, most));
         let widest = measure(Intrinsic::Max);
         if widest <= available { widest } else { measure(Intrinsic::Min).max(available) }
     }
@@ -755,7 +782,7 @@ impl Layout<'_> {
         least: Option<f32>,
     ) -> f32 {
         let gap = style.flex.column_gap.resolve(0.0);
-        let repeats = repetitions(&style.grid.columns, most.or(least), gap, most.is_none(), |room| {
+        let repeats = repetitions(&style.grid.columns, clamped(most, least), gap, most.is_none(), |room| {
             self.repeat_size(nodes, style, 1, room, gap)
         });
         let mut grid = Grid::new(nodes, style, [1, repeats]);
