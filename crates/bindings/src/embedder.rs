@@ -1098,6 +1098,11 @@ pub trait Embedder {
     /// An `<img>` has something else to choose from.
     fn choices_changed(&self, _node: NodeId) {}
 
+    /// A pending replacement still selected after editing picture sources.
+    fn unchanged_replacement(&self, _node: NodeId) -> Option<PictureChoice> {
+        None
+    }
+
     /// A broken or removed source no longer supplies fallback layout dimensions.
     fn discard_picture_size(&self, _node: NodeId) {}
 

@@ -163,13 +163,13 @@ pub fn move_before(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<Nod
     super::shadow::children_moved(cx, parent, &[node]);
     super::shadow::slots_moved(cx, node);
     if old == parent && crate::html::html_name(cx, node) == "source" {
-        if let Some(next) = next {
-            loads::offers_changed(cx, old, next);
+        loads::source_reordered(cx, parent, node, next);
+    } else {
+        if old != parent {
+            loads::offers_moved(cx, old, &[node], next);
         }
-    } else if old != parent {
-        loads::offers_moved(cx, old, &[node], next);
+        loads::offers_moved(cx, parent, &[node], before);
     }
-    loads::offers_moved(cx, parent, &[node], before);
     crate::html::moved(cx, node, old, parent);
     crate::html::custom_elements::tree_changed(cx, &[node], &[old, parent]);
     Ok(())
@@ -183,11 +183,20 @@ pub fn insert(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<NodeId>,
     if nodes.is_empty() {
         return;
     }
+    // A source reordered within one picture never offers the intermediate
+    // selection produced by the removal half of insertBefore.
+    let reorder = !is_fragment
+        && cx.world.document.borrow().parent(node) == Some(parent)
+        && crate::html::html_name(cx, node) == "source"
+        && crate::html::html_name(cx, parent) == "picture";
+    let old_next = reorder.then(|| cx.world.document.borrow().next_sibling(node));
     if is_fragment {
         for child in &nodes {
             remove(cx, *child, false);
         }
         observer::queue_tree_record(cx, node, &[], &nodes, None, None);
+    } else if reorder {
+        remove_inner(cx, node, true, false);
     } else {
         adopt(cx, node, parent);
     }
@@ -214,7 +223,11 @@ pub fn insert(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<NodeId>,
         super::shadow::slots_moved(cx, *child);
     }
     let connected = cx.world.document.borrow().is_connected(parent);
-    loads::offers_moved(cx, parent, &nodes, None);
+    if let Some(next) = old_next {
+        loads::source_reordered(cx, parent, node, next);
+    } else {
+        loads::offers_moved(cx, parent, &nodes, None);
+    }
     if connected {
         let inserted: Vec<NodeId> = {
             let document = cx.world.document.borrow();
@@ -290,6 +303,10 @@ pub fn adopt(cx: &mut Cx, node: NodeId, target: NodeId) {
 
 /// <https://dom.spec.whatwg.org/#concept-node-remove>
 pub fn remove(cx: &mut Cx, node: NodeId, records: bool) {
+    remove_inner(cx, node, records, true);
+}
+
+fn remove_inner(cx: &mut Cx, node: NodeId, records: bool, notify_picture: bool) {
     let (parent, previous, next, was_connected) = {
         let document = cx.world.document.borrow();
         let Some(parent) = document.parent(node) else { return };
@@ -324,7 +341,9 @@ pub fn remove(cx: &mut Cx, node: NodeId, records: bool) {
     }
     crate::html::children_changed(cx, parent);
     super::shadow::children_moved(cx, parent, &[node]);
-    loads::offers_moved(cx, parent, &[node], next);
+    if notify_picture {
+        loads::offers_moved(cx, parent, &[node], next);
+    }
 }
 
 /// <https://dom.spec.whatwg.org/#concept-node-replace>
