@@ -424,7 +424,7 @@ fn embedded_cue_rules_follow_document_rules_at_equal_priority_only() {
     let video = page.styles.map().get(&page.node("video")).unwrap();
     let document = &video.parts.as_ref().unwrap().cue_classes;
     let track = spook_css::CueClasses::from_webvtt(&[
-        "::cue { color: blue; font-weight: normal; background-color: yellow }
+        "::cue { color: blue; font-weight: normal; background-color: yellow; opacity: .5 }
          ::cue(.hot) { color: blue !important }"
             .into(),
         "::cue { color: green } ::cue(.hot) { color: lime }
@@ -434,6 +434,7 @@ fn embedded_cue_rules_follow_document_rules_at_equal_priority_only() {
     ]);
     let rules = document.with_track(&track);
     let root = rules.root_style();
+    assert_eq!(root.opacity, Some(128));
     assert_eq!(root.color, Some(Color::rgb(0, 128, 0)));
     // None leaves the stronger computed document value intact.
     assert_eq!((root.weight, root.background), (None, None));

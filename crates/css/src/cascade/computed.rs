@@ -298,6 +298,8 @@ pub struct TableStyle {
 /// surrounding cue's style, including emphasis from the cue text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CueStyle {
+    /// Opacity of the entire cue box, in 8-bit alpha units.
+    pub opacity: Option<u8>,
     pub color: Option<Color>,
     pub background: Option<Color>,
     pub weight: Option<u16>,
