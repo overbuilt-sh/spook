@@ -83,8 +83,9 @@ impl HostClass for Map {
             return cx.throw("InvalidCharacterError", "The name is not valid");
         }
         let value = cx.text(value)?;
-        mutation::set_attr(&mut cx, node, &attribute, &value);
-        super::custom_elements::run_reactions(&mut cx);
+        super::custom_elements::property_change(&mut cx, |cx| {
+            mutation::set_attr(cx, node, &attribute, &value)
+        });
         Ok(Some(true))
     }
 
@@ -94,8 +95,9 @@ impl HostClass for Map {
         }
         let name = vm.key_name(key).to_string();
         if let Some((mut cx, node)) = open(vm, object) {
-            mutation::remove_attr(&mut cx, node, &attribute_for(&name));
-            super::custom_elements::run_reactions(&mut cx);
+            super::custom_elements::property_change(&mut cx, |cx| {
+                mutation::remove_attr(cx, node, &attribute_for(&name))
+            });
         }
         Ok(Some(true))
     }

@@ -695,6 +695,53 @@ fn customized_creation_assigns_each_prefix_after_the_constructor_returns() {
 }
 
 #[test]
+fn upgrade_callbacks_wait_for_the_constructor_during_direct_property_writes() {
+    let mut page = page("<x-row></x-row><x-item id=item></x-item><select id=choices></select>");
+    let log = page.run(
+        "const log=[];
+         customElements.define('x-item',class extends HTMLElement {
+           static observedAttributes=['data-count','style'];
+           attributeChangedCallback(name,old,value){log.push(value===null?'delete':name)}
+         });
+         customElements.define('x-row',class extends HTMLElement {
+           static observedAttributes=['data-count','style'];
+           constructor(){
+             super();
+             this.style.color='red';
+             this.dataset.count='1';delete this.dataset.count;
+             item.dataset.count='2';delete item.dataset.count;item.style.color='blue';
+             choices[0]=new Option('one');
+             try{choices.options[1]=document.createElement('b')}catch(e){log.push(e.name)}
+             log.push('made');
+           }
+           connectedCallback(){log.push('connected')}
+           attributeChangedCallback(){log.push('unexpected')}
+         });
+         console.log(log.join(),choices.length);",
+    );
+    assert_eq!(log, "data-count,delete,style,TypeError,made,connected 1");
+}
+
+#[test]
+fn upgrade_callbacks_for_indexed_option_changes_run_before_the_setter_returns() {
+    let mut page = page("<select id=choices></select>");
+    let log = page.run(
+        "const log=[];
+         class Item extends HTMLOptionElement {
+           connectedCallback(){log.push('in:'+this.text)}
+           disconnectedCallback(){log.push('out:'+this.text)}
+         }
+         customElements.define('x-item',Item,{extends:'option'});
+         const a=new Item(), b=new Item();a.text='A';b.text='B';
+         choices.options[0]=a;log.push('first');
+         choices[0]=b;log.push('second');
+         choices.options[0]=null;log.push('empty');
+         console.log(log.join());",
+    );
+    assert_eq!(log, "in:A,first,out:A,in:B,second,out:B,empty");
+}
+
+#[test]
 fn a_clone_has_to_complete_its_own_upgrade_to_be_defined() {
     let mut page = page("<x-card id=original></x-card>");
     page.run(

@@ -633,8 +633,7 @@ impl HostClass for Properties {
         let Some(name) = self.named(vm, key) else { return Ok(None) };
         let Some((mut cx, state)) = open(vm, object) else { return Ok(None) };
         let value = if value == Value::Null { String::new() } else { cx.text(value)? };
-        state.set(&mut cx, &name, &value, false)?;
-        crate::html::custom_elements::run_reactions(&mut cx);
+        crate::html::custom_elements::property_change(&mut cx, |cx| state.set(cx, &name, &value, false))?;
         Ok(Some(true))
     }
 

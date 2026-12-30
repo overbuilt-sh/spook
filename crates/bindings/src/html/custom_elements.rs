@@ -420,6 +420,21 @@ pub fn leave(cx: &mut Cx) {
     cx.world.reactions.stack.borrow_mut().pop();
 }
 
+/// Named and indexed property setters bypass the Web IDL method wrapper.
+/// Drain only reactions from this write, including when the setter throws.
+pub fn property_change<T>(cx: &mut Cx, change: impl FnOnce(&mut Cx) -> T) -> T {
+    if !cx.world.reactions.is_used.get() {
+        return change(cx);
+    }
+    let depth = cx.world.depth.get();
+    cx.world.depth.set(depth + 1);
+    enter(cx);
+    let result = change(cx);
+    leave(cx);
+    cx.world.depth.set(depth);
+    result
+}
+
 fn call(cx: &mut Cx, node: NodeId, callback: usize, arguments: Vec<Value>) {
     let is_heard = {
         let custom = cx.world.reactions.custom.borrow();

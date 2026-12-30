@@ -1375,6 +1375,10 @@ pub fn remove_option(cx: &mut Cx) -> JsResult {
 
 /// `options[index] = option`. `cx.this` is the collection.
 pub fn set_option(cx: &mut Cx, index: u32, value: Value) -> JsResult<()> {
+    super::custom_elements::property_change(cx, |cx| set_option_at(cx, index, value))
+}
+
+fn set_option_at(cx: &mut Cx, index: u32, value: Value) -> JsResult<()> {
     let select = this_select(cx)?;
     let options = cx.world.document.borrow().options(select);
     let known = options.get(index as usize).copied();
@@ -1537,7 +1541,6 @@ impl HostClass for SelectObject {
         let Some((mut cx, _)) = context(vm, object) else { return Ok(None) };
         cx.this = options(&mut cx)?;
         set_option(&mut cx, index, value)?;
-        super::custom_elements::run_reactions(&mut cx);
         Ok(Some(true))
     }
 
