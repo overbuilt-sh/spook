@@ -257,7 +257,7 @@ fn custom_name(cursor: &mut Cursor) -> Option<Rc<str>> {
 fn line_names(cursor: &mut Cursor) -> Option<Names> {
     cursor.skip_whitespace();
     let mut names = Names::new();
-    while cursor.eat(&Token::OpenSquare) {
+    if cursor.eat(&Token::OpenSquare) {
         let mut inner = cursor.block(&Token::CloseSquare);
         inner.skip_whitespace();
         while !inner.is_empty() {
@@ -498,9 +498,13 @@ pub fn whole(mut cursor: Cursor) -> Option<Whole> {
         });
     }
     let slash = cursor.next().is_some();
+    // Next to areas there can only be tracks, and none that repeat.
+    let is_repeat = |t: &Token| matches!(t, Token::Function(name) if name.eq_ignore_ascii_case("repeat"));
+    let mut repeats = false;
     let mut columns = Template::default();
     if slash {
         cursor.trim();
+        repeats = cursor.tokens().iter().any(is_repeat);
         columns = template(&mut cursor)?;
         if !cursor.is_empty() {
             return None;
@@ -510,20 +514,19 @@ pub fn whole(mut cursor: Cursor) -> Option<Whole> {
         let rows = template(&mut parts)?;
         return (slash && parts.is_empty()).then_some(Whole { rows, columns, areas: Areas::default() });
     }
-    if columns.repeated.is_some() {
+    if slash && (repeats || columns.before.tracks.is_empty()) {
         return None;
     }
     let mut reader = AreaReader { areas: Areas::default() };
     let mut rows = Template::default();
-    loop {
+    while !parts.is_empty() {
         rows.before.name(&line_names(&mut parts)?);
-        if parts.is_empty() {
-            break;
-        }
         let Some(Token::String(row)) = parts.next() else { return None };
         reader.row(row)?;
         parts.skip_whitespace();
         rows.before.push(track(&mut parts).unwrap_or(Track::AUTO));
+        // Two rows can both name the line between them.
+        rows.before.name(&line_names(&mut parts)?);
     }
     Some(Whole { rows, columns, areas: reader.areas })
 }
@@ -564,15 +567,20 @@ pub fn auto_flow(cursor: &mut Cursor) -> Option<bool> {
 
 /// <https://drafts.csswg.org/css-grid/#typedef-grid-row-start-grid-line>
 pub fn grid_line(cursor: &mut Cursor) -> Option<GridLine> {
-    let (mut span, mut number, mut name) = (false, None, None);
+    let (mut span, mut number, mut name, mut ends) = (false, None, None, false);
     let mut empty = true;
     loop {
         cursor.skip_whitespace();
+        // `span` is before or after the others, not between them.
+        if ends {
+            break;
+        }
         if empty && word(cursor, "auto") {
             return Some(GridLine::Auto);
         }
         if !span && word(cursor, "span") {
             span = true;
+            ends = !empty;
         } else if number.is_none()
             && let Some(Token::Number(n)) = cursor.peek()
         {

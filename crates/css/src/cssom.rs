@@ -1756,4 +1756,26 @@ mod tests {
     fn media_queries_are_normal() {
         assert_eq!(media_text("(MIN-WIDTH:10px)  and (color)"), "(min-width: 10px) and (color)");
     }
+
+    #[test]
+    fn grid_values_have_a_strict_order() {
+        let invalid = [
+            ("grid-template-columns", "[a] 10px [b] [c]"),
+            ("grid-template", "'a' [a] [b]"),
+            ("grid-template", "[] [] 'a'"),
+            ("grid-template", "'a' / none"),
+            ("grid-template", "'a' / repeat(2, 10px)"),
+            ("grid-template", "'a' / subgrid"),
+            ("grid", "'a' 10px [a] [a]"),
+            ("grid-row", "5 span 4 / 3"),
+            ("grid-row-start", "first span 7"),
+        ];
+        for (name, value) in invalid {
+            assert_eq!(value_text(name, value), None, "{name}: {value}");
+        }
+        for value in ["'a' [a] [b] 'b'", "[a] 'a' 10px [b] / [c] 10px"] {
+            assert!(value_text("grid-template", value).is_some(), "{value}");
+        }
+        assert_eq!(value_text("grid-row-end", "2 i span").as_deref(), Some("span 2 i"));
+    }
 }
