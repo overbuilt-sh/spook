@@ -139,9 +139,22 @@ pub fn add(cx: &mut Cx) -> JsResult {
 }
 
 fn membership_event(cx: &Cx, list: Value, track: Value, name: &'static str) {
-    cx.queue(vec![list, track], move |cx, values| {
-        let event = events::create(cx, "TrackEvent", name, [false; 3], &[("track", values[1])]);
-        events::dispatch(cx, values[0], event);
+    // Keep each transition in queue order, even when its track has since
+    // moved again. Binding the task to the caller or the original window
+    // would lose it if that frame closed after the media element moved.
+    cx.world.queue_for(None, vec![list, track], move |cx, values| {
+        let Some(list) = cx.state_of::<Tracks>(values[0]) else { return };
+        let Some(media) = cx.node_of(list.element) else { return };
+        let document = cx.world.info_document(media);
+        let Some(realm) = cx.world.info(document).realm.get() else { return };
+        let Some(window) = cx.world.window_in(realm) else { return };
+        if window.is_closed.get() || window.is_stopped() || window.document.get() != document {
+            return;
+        }
+        cx.in_realm(realm, |cx| {
+            let event = events::create(cx, "TrackEvent", name, [false; 3], &[("track", values[1])]);
+            events::dispatch(cx, values[0], event);
+        });
     });
 }
 
