@@ -2839,7 +2839,9 @@ fn flexible_rows_settle_once_the_height_is_known() {
     let most = "grid-template-rows:minmax(10px,1fr) minmax(10px,4fr);row-gap:33px;max-height:70px";
     assert_eq!(rows(most, &[0.0]), [70.0, 43.0, 27.0]);
     assert_eq!(rows("grid-template-rows:60px 40px;max-height:70px", &[0.0]), [70.0, 60.0, 40.0]);
-    assert_eq!(rows("grid-template-rows:20px 50%;max-height:40px", &[0.0])[2], 20.0);
+    // Percentages go by the final height, whether or not the limit made it.
+    assert_eq!(rows("grid-template-rows:20px 50%;max-height:40px", &[0.0]), [20.0, 20.0, 10.0]);
+    assert_eq!(rows("grid-template-rows:60px 50%;max-height:40px", &[0.0]), [40.0, 60.0, 20.0]);
 }
 
 #[test]
