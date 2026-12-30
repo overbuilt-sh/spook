@@ -2596,14 +2596,11 @@ impl View {
         let Some(link) = link.filter(|_| !self.boxes(node).is_empty()) else { return };
         let margin = style.map(|style| style.scroll.margin.map(|m| m.resolve(0.0)));
         let margin = margin.unwrap_or(Edges::all(0.0)).map(|length| f64::from(*length));
-        // A sticky box is wanted where it belongs, not where it sticks.
-        let rect = || {
-            let rect = spook_bindings::union(&self.boxes(node));
-            let [x, y] = laid.movers.stuck_by(node, link).map(f64::from);
-            Rect { x: rect.x - x, y: rect.y - y, ..rect }
-        };
-        let mut ahead = self.bring(link, snaps.then_some(node), &rect, margin, placement, behavior);
-        self.target_column(&laid, node, placement.physical(None) == [Alignment::CenterIfHidden; 2]);
+        // Carry the displayed position through every frame, including when
+        // an inner panel keeps a sticky header at its inset.
+        // https://drafts.csswg.org/css-position-3/#stickypos-scroll
+        let rect = || spook_bindings::union(&self.boxes(node));
+        let mut ahead = self.bring(link, Some((node, snaps)), &rect, margin, placement, behavior);
         if frames.is_empty() {
             return;
         }
@@ -2631,7 +2628,7 @@ impl View {
                 Rect { x: frame.x + x, y: frame.y + y, width, height }
             };
             margin = margin.map(|length| *length * zoom);
-            ahead = parent.bring(place.link, None, &rect, margin, placement, behavior);
+            ahead = parent.bring(place.link, Some((frame, false)), &rect, margin, placement, behavior);
             target = rect();
             around = parent.around.clone();
         }
@@ -2642,13 +2639,14 @@ impl View {
     fn bring(
         &self,
         link: Link,
-        mut element: Option<NodeId>,
+        element: Option<(NodeId, bool)>,
         rect: &dyn Fn() -> Rect,
         margin: Edges<f64>,
         placement: Placement,
         behavior: Behavior,
     ) -> [f64; 2] {
         let laid = self.laid();
+        let mut snap_target = element.and_then(|(node, snaps)| snaps.then_some(node));
         let mut next = link.mover;
         // How much further it moves once what is further inside rests.
         let mut ahead = [0.0; 2];
@@ -2690,6 +2688,7 @@ impl View {
                 ]
             });
             let padding = padding.unwrap_or_default();
+            let stuck = laid.movers.stuck_by(next);
             let along = |axis: usize, start: f64, size: f64, from: f64, length: f64, margins: [f64; 2]| {
                 let (start, end) = (start - margins[0], start + size + margins[1]);
                 let (from, to) = (from + padding[axis][0], from + length - padding[axis][1]);
@@ -2706,7 +2705,17 @@ impl View {
                     _ if (start < from) == (end - start <= to - from) => start - from,
                     _ => end - to,
                 };
-                by as f32
+                let by = by as f32;
+                // Moving away from a stuck edge first has to release the
+                // sticky offset. Scrolling further into that edge would just
+                // move the content behind an already visible target.
+                if by * stuck[axis] < 0.0 {
+                    by - stuck[axis]
+                } else if stuck[axis] != 0.0 && start >= from && end <= to {
+                    0.0
+                } else {
+                    by
+                }
             };
             let by = [
                 along(0, rect.x, rect.width, port.x, port.width, [margin.left, margin.right]),
@@ -2717,7 +2726,7 @@ impl View {
             let [x, y] = self.offset(target);
             // Only the nearest scroller can snap to the named box. A request
             // for alignment can snap even if the box is already visible.
-            let named = element.take();
+            let named = snap_target.take();
             let moves = by != [0.0; 2] || self.destination(target) != [x, y];
             let aligns =
                 place.iter().any(|p| matches!(p, Alignment::Start | Alignment::End | Alignment::Center));
@@ -2743,13 +2752,24 @@ impl View {
                     self.scroll_with(target, Scrolling { to, behavior, is_relative: false });
                 }
             }
+            // Target only groups reached by this request, even if several
+            // columns share the same clamped destination.
+            if let (Some(host), Some((node, _))) = (target, element) {
+                self.target_column(&laid, host, node, place == [Alignment::CenterIfHidden; 2]);
+            }
             // The boundary is the box itself, even if the target is already
             // aligned or the scroll range clamps the requested movement.
             if matches!(placement, Placement::NearestContainer(_)) {
                 return ahead;
             }
             let (now, then) = (self.offset(target), self.destination(target));
-            (0..2).for_each(|axis| ahead[axis] += f64::from(then[axis] - now[axis]));
+            for axis in 0..2 {
+                let delta = then[axis] - now[axis];
+                // During a smooth reveal, scrolling back through the sticky
+                // distance leaves the painted box stationary for that part.
+                let held = stuck[axis].clamp((-delta).min(0.0), (-delta).max(0.0));
+                ahead[axis] += f64::from(delta + held);
+            }
             let Some(index) = scroller else { return ahead };
             next = laid.movers.movers[index as usize].around.mover;
         }
