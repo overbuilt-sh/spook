@@ -1688,8 +1688,7 @@ fn emphasis_centers(fonts: &Fonts, style: &ComputedStyle, text: &str, rtl: bool,
 /// A highlight's currentColor sees only ink below that layer. Sweep in
 /// visual order, keeping the registry's paint order at each position.
 fn highlight_lines(custom: &[Mark], mut draw: impl FnMut(TextLine, f32, f32)) {
-    if !custom.iter().any(|mark| mark.underline_follows_ink)
-        || !custom.iter().any(|mark| mark.ink.is_some())
+    if !custom.iter().any(|mark| mark.underline_follows_ink) || !custom.iter().any(|mark| mark.ink.is_some())
     {
         for mark in custom {
             if let Some(line) = mark.underline {

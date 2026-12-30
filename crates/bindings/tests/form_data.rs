@@ -349,11 +349,9 @@ fn empty_action_keeps_the_original_form_document_after_adoption() {
 
 #[test]
 fn cancelled_or_disconnected_forms_stop_before_navigation() {
-    for (stop, expected) in [
-        ("e.preventDefault()", "submit"),
-        ("f.remove()", "submit"),
-        ("", "submit\nformdata"),
-    ] {
+    for (stop, expected) in
+        [("e.preventDefault()", "submit"), ("f.remove()", "submit"), ("", "submit\nformdata")]
+    {
         let mut page = Page::new("<form id=f action=send><button id=go>Go</button></form>", &[]);
         let log = page.run(&format!(
             "f.onsubmit = e => {{ console.log('submit'); {stop} }};

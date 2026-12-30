@@ -182,9 +182,8 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str) {
         return;
     }
     if name == "src" {
-        let visible = known(cx, node).filter(|track| {
-            track.mode.get() == "showing" && track.resource.ready.get() == Ready::Loaded
-        });
+        let visible = known(cx, node)
+            .filter(|track| track.mode.get() == "showing" && track.resource.ready.get() == Ready::Loaded);
         reset(cx, node);
         // A load listener can replace the file before the next media task.
         // Publish the remaining script cues at the paused paint checkpoint.
