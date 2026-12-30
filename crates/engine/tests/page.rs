@@ -2843,6 +2843,42 @@ fn what_scrolling_leads_to_does_not_wait() {
 }
 
 #[test]
+fn current_scroll_marker_style_tracks_scrolling_clicks_and_group_removal() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:100px; height:40px; overflow:auto; scroll-marker-group:before}
+        main::scroll-marker-group {display:flex; height:20px}
+        section {height:40px}
+        section::scroll-marker:target-current {background:blue}
+        section::scroll-marker {content:""; width:20px; height:20px; background:lime}
+        </style><main id=panel><section></section><section></section><section></section></main>
+        <script>
+        function color(i) {return getComputedStyle(panel.children[i], '::scroll-marker').backgroundColor}
+        </script>"#,
+        None,
+    );
+    page.wait();
+    let supports = "CSS.supports('selector(section::scroll-marker:target-current)')";
+    assert_eq!(page.evaluate(supports).unwrap(), "true");
+    assert_eq!(page.evaluate("color(0)").unwrap(), "rgb(0, 0, 255)");
+    assert_eq!(page.evaluate("color(1)").unwrap(), "rgb(0, 255, 0)");
+    assert_eq!(pixel(&mut page, 10, 10), [0, 0, 255, 255]);
+    page.evaluate("panel.scrollTop=80").unwrap();
+    assert_eq!(pixel(&mut page, 50, 10), [0, 0, 255, 255]);
+    assert_eq!(page.evaluate("color(0)").unwrap(), "rgb(0, 255, 0)");
+    page.click(30.0, 10.0);
+    assert_eq!(page.evaluate("color(1)").unwrap(), "rgb(0, 0, 255)");
+    assert_eq!(page.evaluate("color(2)").unwrap(), "rgb(0, 255, 0)");
+    page.evaluate("panel.style.scrollMarkerGroup='none'; panel.scrollTop=0").unwrap();
+    assert_eq!(page.evaluate("color(1)").unwrap(), "");
+    page.evaluate("panel.style.scrollMarkerGroup='before'").unwrap();
+    assert_eq!(page.evaluate("color(1)").unwrap(), "rgb(0, 255, 0)");
+    assert_eq!(page.evaluate("color(0)").unwrap(), "rgb(0, 0, 255)");
+}
+
+#[test]
 fn carousel_marker_click_respects_cancellation_and_scrolls_the_originating_slide() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(

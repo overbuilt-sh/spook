@@ -785,6 +785,7 @@ impl StyleEngine {
             parent.in_editor
         };
         let is_shared = animated.is_empty()
+            && !styles.is_current_marker(id)
             && in_editor == parent.in_editor
             && language.is_none()
             && effects.is_none()
@@ -970,6 +971,9 @@ impl StyleEngine {
         for rule in &matches.parts {
             let IndexedRule { selector: Selector { subject, .. }, containers, .. } =
                 &self.rules[rule.0 as usize];
+            if subject.current_marker && !styles.is_current_marker(id) {
+                continue;
+            }
             if !containers.is_empty() {
                 asks.set(true);
                 if !(Lookup { context, styles, node: id, own: Some(&style) }).matches(containers) {

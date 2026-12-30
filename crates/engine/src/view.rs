@@ -1,6 +1,7 @@
 //! A document that is shown, with its style and layout. Scripts reach the
 //! engine through this.
 
+mod markers;
 mod print;
 mod transition;
 
@@ -214,6 +215,8 @@ pub struct View {
     /// Which layout has the sizes of containers that styles know, and which of
     /// them that were.
     contained: Cell<(u64, u64)>,
+    marker_stamp: Cell<Option<(u64, u64, u64)>>,
+    marker_targets: RefCell<HashMap<NodeId, (NodeId, [f32; 2])>>,
     counter_styles: RefCell<CounterStyles>,
     pub motion: Motion,
     /// What screen readers know of the document, once there are any.
@@ -415,6 +418,8 @@ impl View {
             unit_changes: Cell::new(0),
             container_changes: Cell::new(0),
             contained: Cell::default(),
+            marker_stamp: Cell::default(),
+            marker_targets: RefCell::default(),
             counter_styles: RefCell::default(),
             motion: Motion::default(),
             accessible: RefCell::default(),
@@ -828,6 +833,13 @@ impl View {
 
     /// Brings the styles up to date.
     pub fn update_styles(&self) {
+        self.update_containers();
+        if self.styles.borrow().map().has_marker_groups() {
+            self.update_markers();
+        }
+    }
+
+    fn update_containers(&self) {
         self.update_styles_once();
         // Styles can depend on sizes that depend on other styles. As nothing in
         // a container changes its size, this ends once for each one in another.
@@ -1924,6 +1936,7 @@ impl View {
             None if from == to => return false,
             None => glides.push(Glide::new(node, from, to, now)),
         }
+        self.marker_stamp.set(None);
         self.wake_at(now);
         self.signal.wake();
         true
@@ -3561,6 +3574,19 @@ impl Embedder for View {
         marker.filter(|_| node == host)
     }
 
+    fn current_marker(&self, targets: &[NodeId]) -> Option<NodeId> {
+        self.update_styles();
+        let styles = self.styles.borrow();
+        targets.iter().copied().find(|id| styles.map().is_current_marker(*id))
+    }
+
+    fn activate_marker(&self, host: NodeId, target: NodeId) {
+        let destination = self.destination(Some(host));
+        self.marker_targets.borrow_mut().insert(host, (target, destination));
+        self.marker_stamp.set(None);
+        self.signal.wake();
+    }
+
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
         let style = &self.style_of(node)?;
         if let Some(sides) = side_names(property).filter(|sides| sides.len() == 2) {
@@ -3570,6 +3596,17 @@ impl Embedder for View {
         }
         let property = &*style.placed_name(property);
         if let Some(pseudo) = pseudo {
+            if pseudo.trim_start_matches(':') == "scroll-marker" {
+                let document = self.document.borrow();
+                let styles = self.styles.borrow();
+                let owner = document.flat_ancestors(node).skip(1).find_map(|ancestor| {
+                    let style = styles.map().get(&ancestor)?;
+                    (style.overflow_x.scrolls() || style.overflow_y.scrolls()).then_some(style)
+                });
+                if !owner.is_some_and(|s| s.scroll.marker_group.enabled()) {
+                    return None;
+                }
+            }
             if matches!(property, "color" | "background-color")
                 && let Some(name) = pseudo.strip_prefix("::highlight(").and_then(|s| s.strip_suffix(')'))
             {

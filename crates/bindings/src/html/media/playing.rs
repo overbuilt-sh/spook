@@ -159,6 +159,11 @@ impl Players {
                 tracer.object(media.object);
             }
             media.promises.borrow().iter().for_each(|promise| tracer.value(*promise));
+            // Partial collections skip DOM traversal, including old wrappers
+            // that acquired a new callback since the last full collection.
+            if tracer.is_partial() {
+                media.trace_callbacks(tracer);
+            }
         }
         self.1.borrow().values().for_each(|(source, _)| tracer.value(*source));
     }
@@ -167,9 +172,7 @@ impl Players {
     /// from the wrapper, so paused, detached cycles can be collected.
     pub fn trace_node(&self, node: NodeId, tracer: &mut Tracer) {
         if let Some(media) = self.0.borrow().get(&node) {
-            for &(_, callback) in media.callbacks.borrow().iter() {
-                tracer.value(callback);
-            }
+            media.trace_callbacks(tracer);
         }
     }
 
@@ -314,6 +317,12 @@ pub fn nanos(time: f64) -> i64 {
 }
 
 impl Media {
+    fn trace_callbacks(&self, tracer: &mut Tracer) {
+        for &(_, callback) in self.callbacks.borrow().iter() {
+            tracer.value(callback);
+        }
+    }
+
     pub fn with<T>(&self, use_it: impl FnOnce(&Player) -> T) -> Option<T> {
         self.player.borrow().as_deref().map(use_it)
     }
