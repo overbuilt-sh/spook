@@ -436,6 +436,7 @@ fn open(cx: &mut Cx, node: NodeId) {
     if let Some(window) = cx.world.window_for(node) {
         script::start(&cx.world, &window, AnyParser::Html(Box::new(parser)));
         window.scripts.opened.set(true);
+        window.scripts.rewritten.set(true);
         // Replacement markup does not come from the response at this address.
         window.scripts.can_restore_edits.set(false);
         window.navigable.is_initial.set(false);

@@ -77,6 +77,73 @@ fn visit(page: &mut Page, action: &str, title: &str) {
 }
 
 #[test]
+fn discarded_custom_control_receives_the_saved_state_once() {
+    let url = with_form(
+        "<form><x-draft id=d name=d></x-draft></form>
+         <script>
+         customElements.define('x-draft', class extends HTMLElement {
+           static formAssociated = true;
+           constructor() {
+             super();
+             this.i = this.attachInternals();
+             this.i.setFormValue('initial');
+           }
+           formStateRestoreCallback(state, mode) {
+             log.push(this.id, state, mode, new FormData(this.i.form).get('d'));
+           }
+         });
+         </script>",
+    );
+    let mut page = at(url.join("/form").unwrap());
+    page.evaluate("d.i.setFormValue('submitted', 'draft'); window.old = true").unwrap();
+    for step in 0..11 {
+        page.navigate(url.join(&format!("/away{step}")).unwrap());
+        page.wait();
+    }
+    for _ in 0..11 {
+        page.go_back();
+        page.wait();
+    }
+    assert_eq!(
+        page.evaluate("[typeof window.old, ...log].join()").unwrap(),
+        "undefined,d,draft,restore,initial"
+    );
+}
+
+#[test]
+fn child_custom_history_snapshots_text_entries_and_excludes_private_state() {
+    let mut page = open_child(with_form(
+        "<x-draft id=a></x-draft><x-draft id=b></x-draft><x-draft id=c></x-draft>
+         <form autocomplete=off><x-draft id=d></x-draft></form>
+         <x-draft id=e></x-draft><x-draft id=f></x-draft><x-draft id=g></x-draft>
+         <script>
+         customElements.define('x-draft', class extends HTMLElement {
+           static formAssociated = true;
+           constructor() { super(); this.i = this.attachInternals() }
+           formStateRestoreCallback(state, mode) {
+             opener.log.push(this.id, mode, state instanceof FormData ? state.getAll('k').join(':') : state);
+           }
+         });
+         const data = new FormData();
+         data.append('k', 'one'); data.append('k', 'two');
+         a.i.setFormValue(null, data);
+         data.append('k', 'three');
+         b.i.setFormValue('default');
+         c.i.setFormValue('ignored', null);
+         d.i.setFormValue('private');
+         data.append('file', new File(['private'], 'file'));
+         e.i.setFormValue('ignored', data);
+         f.i.setFormValue('x'.repeat(1048577));
+         if (opener.hide) g.setAttribute('autocomplete', 'off');
+         g.i.setFormValue('private');
+         </script>",
+    ));
+    visit(&mut page, "window.hide = true; child.location = '/away'", "/away");
+    visit(&mut page, "child.history.back()", "/form");
+    assert_eq!(page.evaluate("log.join()").unwrap(), "a,restore,one:two,b,restore,default");
+}
+
+#[test]
 fn child_history_restores_values_quietly_in_a_new_document() {
     let mut page = open_child(with_form(
         "<input type=range min=0 max=10 value=5><input type=text value=initialValue>
