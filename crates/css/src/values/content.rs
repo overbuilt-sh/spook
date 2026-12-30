@@ -64,6 +64,9 @@ pub fn view_names(mut cursor: Cursor, multiple: bool) -> Option<Rc<[Rc<str>]>> {
         return Some(Rc::from([]));
     }
     let mut names = vec![custom_ident(&mut cursor)?];
+    if !multiple && ["auto", "match-element"].iter().any(|word| names[0].eq_ignore_ascii_case(word)) {
+        names[0] = names[0].to_ascii_lowercase().into();
+    }
     while multiple && cursor.skip_whitespace() {
         names.push(custom_ident(&mut cursor)?);
     }

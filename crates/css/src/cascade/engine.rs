@@ -1,6 +1,6 @@
 mod blocks;
 mod view_transition;
-pub use view_transition::ViewGroup;
+pub use view_transition::{ViewBox, ViewGroup};
 
 use self::blocks::{Block, Forms, News, Shadow};
 use super::custom::{CustomProperties, Substitutions};

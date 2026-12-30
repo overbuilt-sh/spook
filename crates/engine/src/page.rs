@@ -2071,19 +2071,13 @@ impl Page {
                 self.signal.wake();
             }
         }
-        let list = if view.has_embedded() { view.drawing() } else { frame.painting.list.clone() };
-        let mut scene = Scene::new(list, frame.painting.background, view.page_scroll());
-        view.draw_transition(&mut scene);
+        let (own, background) = view.shown();
+        let list = if view.has_embedded() { view.drawing() } else { own };
+        let mut scene = Scene::new(list, background, view.page_scroll());
         if self.shows_bars {
             let now = Instant::now();
             self.drawn_bars = bars::looks(view, now);
-            let bars = bars::drawing(&self.bars(), now);
-            if scene.over.items.is_empty() {
-                scene.over = bars;
-            } else {
-                scene.over.items.extend(bars.items);
-                scene.over.finish();
-            }
+            scene.over = bars::drawing(&self.bars(), now);
         }
         scene
     }
@@ -2196,6 +2190,24 @@ fn view_transition_uses_css_animations() {
     view.end_transition();
     assert!(page.render(&mut pixels, 24, 24, 1.0));
     assert_eq!(&pixels[..4], &[0, 0, 255, 255]);
+}
+
+#[test]
+fn ended_transitions_keep_no_pictures() {
+    let mut page = Page::new(24.0, 24.0);
+    page.load_html("<style>html { background:red }</style><iframe></iframe>", None);
+    let view = page.shown.view.clone();
+    let mut pixels = [0; 24 * 24 * 4];
+    for is_shown in [false, true] {
+        assert!(view.capture_transition());
+        assert!(page.render(&mut pixels, 24, 24, 1.0));
+        let list = Arc::downgrade(&view.drawing());
+        assert!(!is_shown || view.activate_transition());
+        view.end_transition();
+        assert!(!view.keeps_pictures());
+        assert!(page.render(&mut pixels, 24, 24, 1.0));
+        assert!(list.upgrade().is_none());
+    }
 }
 
 impl Shown {

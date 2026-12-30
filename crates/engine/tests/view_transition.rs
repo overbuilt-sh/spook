@@ -48,7 +48,7 @@ fn view_transition_computed_styles() {
             t.skipTransition();
         });
         t.finished.then(() => log.push('done'))");
-    assert_eq!(result, "0.25s,-ua-view-transition-fade-out,done");
+    assert_eq!(result, "0.25s,-ua-view-transition-fade-out, -ua-mix-blend-mode-plus-lighter,done");
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn view_transition_promises() {
          t.updateCallbackDone.then(() => log.push('updated'));
          t.ready.then(() => log.push('ready', document.getAnimations().length));
          t.finished.then(() => log.push(document.activeViewTransition === null, 'done'))");
-    assert_eq!(result, "true,update,updated,ready,2,true,done");
+    assert_eq!(result, "true,update,updated,ready,5,true,done");
 }
 
 #[test]
@@ -199,4 +199,374 @@ fn rejected_view_transition_update() {
          Promise.all([t.updateCallbackDone, t.ready, t.finished].map(p => p.catch(e => log.push(e))))
            .then(() => log.push('done'))");
     assert_eq!(result, "failed,failed,failed,done");
+}
+
+/// Loads a page, starts a transition with an update, and waits until it is ready.
+/// Nothing moves by itself, and it stays until it is skipped.
+fn started(css: &str, body: &str, update: &str) -> Page {
+    let mut page = Page::new(24.0, 24.0);
+    page.load_html(
+        &format!(
+            "<!doctype html><style>
+             html {{ background: white }} body {{ margin: 0 }}
+             ::view-transition-group(*) {{ animation-play-state: paused }}
+             ::view-transition-old(root), ::view-transition-new(root) {{ animation: none }}
+             ::view-transition-old(root) {{ opacity: 0 }} {css}</style>{body}"
+        ),
+        None,
+    );
+    page.evaluate(&format!(
+        "window.state = '';
+         const t = document.startViewTransition(() => {{ {update} }});
+         const part = (kind, name) =>
+             getComputedStyle(document.documentElement, `::view-transition-${{kind}}(${{name}})`);
+         t.waitUntil(new Promise(() => {{}}));
+         t.ready.then(() => state = 'ready', e => state = e.name)"
+    ))
+    .unwrap();
+    page.run_until(Duration::from_secs(2), &mut |page| page.evaluate("state").unwrap() != "");
+    page
+}
+
+/// The color at a pixel.
+fn color_at(page: &mut Page, x: usize, y: usize) -> [u8; 3] {
+    let mut pixels = [0; 24 * 24 * 4];
+    assert!(page.render(&mut pixels, 24, 24, 1.0));
+    let start = (y * 24 + x) * 4;
+    [pixels[start], pixels[start + 1], pixels[start + 2]]
+}
+
+const RED: [u8; 3] = [255, 0, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
+const WHITE: [u8; 3] = [255; 3];
+
+#[test]
+fn named_elements_move_from_their_old_box() {
+    let mut page = started(
+        "#a { view-transition-name: card; width: 8px; height: 8px; background: red }
+         #a.new { background: blue; margin: 12px 0 0 12px; width: 12px }
+         ::view-transition-old(card) { animation: none }
+         ::view-transition-new(card) { animation: none; opacity: 0 }",
+        "<div id=a></div>",
+        "a.className = 'new'",
+    );
+    assert_eq!(page.evaluate("state").unwrap(), "ready");
+    // At the start, the group is where the old box was.
+    assert_eq!(page.evaluate("part('group', 'card').width").unwrap(), "8px");
+    assert_eq!(color_at(&mut page, 4, 4), RED);
+    assert_eq!(color_at(&mut page, 16, 16), WHITE);
+    page.evaluate(
+        "document.getAnimations().find(a => a.effect.pseudoElement === '::view-transition-group(card)')
+             .currentTime = 249.999",
+    )
+    .unwrap();
+    assert_eq!(color_at(&mut page, 4, 4), WHITE);
+    assert_eq!(color_at(&mut page, 16, 16), RED);
+}
+
+#[test]
+fn new_elements_stay_live_and_old_ones_do_not() {
+    let css = "#a { view-transition-name: card; width: 8px; height: 8px; background: red }
+         ::view-transition-old(card), ::view-transition-new(card) { animation: none }";
+    let update = "a.style.background = 'blue'";
+    let mut page =
+        started(&format!("{css} ::view-transition-old(card) {{ opacity: 0 }}"), "<div id=a></div>", update);
+    assert_eq!(color_at(&mut page, 4, 4), BLUE);
+    page.evaluate("a.style.background = 'red'").unwrap();
+    assert_eq!(color_at(&mut page, 4, 4), RED);
+
+    let mut page =
+        started(&format!("{css} ::view-transition-new(card) {{ opacity: 0 }}"), "<div id=a></div>", update);
+    page.evaluate("a.style.background = 'lime'").unwrap();
+    assert_eq!(color_at(&mut page, 4, 4), RED);
+}
+
+#[test]
+fn named_elements_leave_the_picture_around_them() {
+    let mut page = started(
+        "#a { view-transition-name: outer; width: 20px; height: 20px; background: red }
+         #b { view-transition-name: inner; width: 8px; height: 8px; background: blue }
+         ::view-transition-group(inner) { display: none }",
+        "<div id=a><div id=b></div></div>",
+        "",
+    );
+    // Only the element around it is behind where the inner one was.
+    assert_eq!(color_at(&mut page, 4, 4), RED);
+    assert_eq!(color_at(&mut page, 22, 22), WHITE);
+    page.evaluate("t.skipTransition()").unwrap();
+    assert_eq!(color_at(&mut page, 4, 4), BLUE);
+}
+
+#[test]
+fn elements_can_come_and_go() {
+    let mut page = started(
+        "div { width: 8px; height: 8px } #a { view-transition-name: a; background: red }
+         #b { view-transition-name: b; background: blue; margin-left: 12px }
+         ::view-transition-group(a), ::view-transition-group(b),
+         ::view-transition-old(a), ::view-transition-new(b) { animation: none }",
+        "<div id=a></div>",
+        "document.body.innerHTML = '<div id=b></div>'",
+    );
+    assert_eq!(color_at(&mut page, 4, 4), RED);
+    assert_eq!(color_at(&mut page, 16, 4), BLUE);
+    let names = page.evaluate(
+        "document.getAnimations().map(a => a.effect.pseudoElement)
+             .filter(name => !name.includes('root')).join()",
+    );
+    assert_eq!(names.unwrap(), "");
+}
+
+#[test]
+fn groups_can_be_styled_like_boxes() {
+    let mut page = started(
+        "#a { view-transition-name: a; width: 8px; height: 8px; background: red }
+         ::view-transition { background: blue }
+         ::view-transition-group(root) { display: none }
+         ::view-transition-group(a) { animation: none; padding: 4px; background: lime }
+         ::view-transition-image-pair(a) { inset: 4px }",
+        "<div id=a></div>",
+        "",
+    );
+    assert_eq!(color_at(&mut page, 20, 20), BLUE);
+    assert_eq!(color_at(&mut page, 1, 1), [0, 255, 0]);
+    assert_eq!(color_at(&mut page, 8, 8), RED);
+}
+
+#[test]
+fn turned_elements_keep_their_place() {
+    let mut page = started(
+        "#a { view-transition-name: a; width: 4px; height: 16px; background: red;
+              transform-origin: 0 0; transform: translate(20px, 4px) rotate(90deg) }",
+        "<div id=a></div>",
+        "",
+    );
+    assert_eq!(color_at(&mut page, 12, 6), RED);
+    assert_eq!(color_at(&mut page, 12, 12), WHITE);
+    assert_eq!(color_at(&mut page, 2, 6), WHITE);
+}
+
+#[test]
+fn scrolled_pages_do_not_jump() {
+    let mut page = started(
+        "#top { height: 100px } #a { view-transition-name: a; height: 8px; background: red }
+         #b { height: 100px; background: blue }",
+        "<div id=top></div><div id=a></div><div id=b></div><script>scrollTo(0, 96)</script>",
+        "",
+    );
+    assert_eq!(page.evaluate("scrollY").unwrap(), "96");
+    assert_eq!(color_at(&mut page, 4, 1), WHITE);
+    assert_eq!(color_at(&mut page, 4, 8), RED);
+    assert_eq!(color_at(&mut page, 4, 16), BLUE);
+}
+
+/// Waits until a script says so.
+fn wait_for(page: &mut Page, condition: &str) {
+    page.run_until(Duration::from_secs(2), &mut |page| page.evaluate(condition).unwrap() == "true");
+    assert_eq!(page.evaluate(condition).unwrap(), "true", "{condition}");
+}
+
+#[test]
+fn frames_wait_for_the_update() {
+    let mut page = Page::new(24.0, 24.0);
+    page.load_html("<!doctype html><style>html { background: red }</style><p id=a>", None);
+    page.evaluate(
+        "window.log = [];
+         const t = document.startViewTransition(() => {
+             document.documentElement.style.background = 'blue';
+             requestAnimationFrame(() => log.push('frame'));
+             log.push(document.elementFromPoint(4, 20) === document.documentElement);
+             return new Promise(resolve => setTimeout(() => { log.push('updated'); resolve() }, 200));
+         });
+         t.ready.then(() => log.push('ready'))",
+    )
+    .unwrap();
+    wait_for(&mut page, "log.length > 0");
+    // The old state shows until then.
+    assert_eq!(color_at(&mut page, 4, 4), RED);
+    wait_for(&mut page, "log.includes('frame')");
+    assert_eq!(page.evaluate("log.join()").unwrap(), "true,updated,ready,frame");
+}
+
+#[test]
+fn hidden_pages_skip_transitions() {
+    let mut page = Page::new(24.0, 24.0);
+    page.load_html("<p>", None);
+    page.set_hidden(true);
+    page.evaluate(
+        "window.log = [];
+         const t = document.startViewTransition(() => log.push('update'));
+         t.ready.catch(e => log.push(e.name));
+         t.finished.then(() => log.push('done'))",
+    )
+    .unwrap();
+    wait_for(&mut page, "log.includes('done')");
+    assert_eq!(page.evaluate("log.join()").unwrap(), "InvalidStateError,update,done");
+}
+
+#[test]
+fn transitions_end_when_the_window_or_an_element_goes() {
+    let css = "#a { view-transition-name: a; width: 8px; height: 8px; background: red }";
+    for change in ["resize", "a.style.display = 'none'"] {
+        let mut page = started(css, "<div id=a></div>", "");
+        page.evaluate("window.over = false; t.finished.then(() => over = true)").unwrap();
+        if change == "resize" {
+            page.resize(20.0, 24.0);
+        } else {
+            page.evaluate(change).unwrap();
+        }
+        wait_for(&mut page, "over");
+        assert_eq!(page.evaluate("document.activeViewTransition === null").unwrap(), "true");
+        assert_eq!(page.evaluate("document.getAnimations().length").unwrap(), "0");
+    }
+}
+
+#[test]
+fn points_find_the_root_above_the_page() {
+    let mut page = started(
+        "html { view-transition-name: none }
+         #a { view-transition-name: a; width: 8px; height: 8px } #a.new { margin-top: 12px }
+         ::view-transition { pointer-events: none }
+         ::view-transition-group(a) { pointer-events: auto }",
+        "<div id=a></div><div id=b style='height: 4px'></div>",
+        "a.className = 'new'",
+    );
+    let at = |page: &mut Page, y: u32| {
+        page.evaluate(&format!("(e => e.id || e.localName)(document.elementFromPoint(4, {y}))")).unwrap()
+    };
+    // The group still is where the old box was, and what it is about is not on
+    // the page itself.
+    assert_eq!(at(&mut page, 4), "html");
+    assert_eq!(at(&mut page, 16), "body");
+    assert_eq!(at(&mut page, 22), "b");
+    page.evaluate("t.skipTransition()").unwrap();
+    assert_eq!(at(&mut page, 16), "a");
+}
+
+#[test]
+fn only_groups_by_themselves_are_only_children() {
+    let css = "::view-transition-group(root) { color: blue }
+         ::view-transition-group(root):only-child { color: red }
+         #a { view-transition-name: a }";
+    let color = "part('group', 'root').color";
+    let mut page = started(css, "<p>", "");
+    assert_eq!(page.evaluate(color).unwrap(), "rgb(255, 0, 0)");
+    let mut page = started(css, "<p id=a>a", "");
+    assert_eq!(page.evaluate(color).unwrap(), "rgb(0, 0, 255)");
+}
+
+#[test]
+fn pseudo_elements_have_styles_without_a_transition() {
+    let result = run("const style = part => getComputedStyle(document.documentElement, part);
+         log.push(style('::view-transition').position, style('::view-transition-group(x)').animationDuration,
+                  style('::view-transition-image-pair(x)').isolation, 'done')");
+    assert_eq!(result, "absolute,0.25s,auto,done");
+}
+
+#[test]
+fn browsers_can_name_elements() {
+    // What replaces an element with an id goes on from it, and others do not.
+    for (name, groups) in [("auto", 1), ("match-element", 2)] {
+        let mut page = started(
+            &format!(
+                "html {{ view-transition-name: none }} div {{ view-transition-name: {name}; height: 4px }}"
+            ),
+            "<div id=a></div>",
+            "document.body.innerHTML = '<div id=a></div>'",
+        );
+        let count = "new Set(document.getAnimations().map(a => a.effect.pseudoElement.split('(')[1])).size";
+        assert_eq!(page.evaluate(count).unwrap(), groups.to_string(), "{name}");
+    }
+}
+
+#[test]
+fn classes_and_types_choose_groups() {
+    let mut page = started(
+        "#a { view-transition-name: a; view-transition-class: card big; width: 8px; height: 8px }
+         ::view-transition-group(*.card.big) { background: red }
+         ::view-transition-group(.card.small) { background: blue }
+         html:active-view-transition::view-transition-group(a) { color: blue }",
+        "<div id=a></div>",
+        "",
+    );
+    assert_eq!(page.evaluate("part('group', 'a').backgroundColor").unwrap(), "rgb(255, 0, 0)");
+    assert_eq!(page.evaluate("part('group', 'a').color").unwrap(), "rgb(0, 0, 255)");
+}
+
+#[test]
+fn paused_transitions_let_the_page_rest() {
+    let mut page = started(
+        "#a { view-transition-name: a; width: 8px; height: 8px; background: red }",
+        "<div id=a></div>",
+        "a.style.width = '16px'",
+    );
+    page.run_until(Duration::from_secs(2), &mut |page| {
+        color_at(page, 4, 4);
+        page.is_at_rest()
+    });
+    assert!(page.is_at_rest());
+    assert_eq!(page.evaluate("document.activeViewTransition === t").unwrap(), "true");
+}
+
+#[test]
+fn frames_have_transitions_of_their_own() {
+    let mut page = Page::new(24.0, 24.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 } iframe { border: 0; width: 12px; height: 12px; display: block }
+         </style><iframe id=f srcdoc='<style>html { background: red }
+         ::view-transition-group(root) { animation-play-state: paused }
+         ::view-transition-old(root) { animation: none }
+         ::view-transition-new(root) { animation: none; opacity: 0 }</style>'></iframe>
+         <script>state = ''; onload = () => {
+             const inner = f.contentDocument;
+             t = inner.startViewTransition(() => { inner.documentElement.style.background = 'blue' });
+             t.waitUntil(new Promise(() => {}));
+             t.ready.then(() => state = 'ready', e => state = e.name)
+         }</script>",
+        None,
+    );
+    wait_for(&mut page, "state === 'ready'");
+    assert_eq!(color_at(&mut page, 4, 4), RED);
+    assert_eq!(color_at(&mut page, 18, 18), WHITE);
+    page.evaluate("t.skipTransition()").unwrap();
+    assert_eq!(color_at(&mut page, 4, 4), BLUE);
+}
+
+/// A filter could say something about what the other site shows.
+#[test]
+fn filters_leave_pictures_of_other_sites_alone() {
+    for (sandbox, expected) in [("", [0, 255, 255]), ("sandbox", RED)] {
+        for (old, new) in [(1, 0), (0, 1)] {
+            let mut page = Page::new(24.0, 24.0);
+            page.load_html(
+                &format!(
+                    "<!doctype html><style>html {{ view-transition-name: none }} body {{ margin: 0 }}
+                     iframe {{ display: block; border: 0; width: 12px; height: 12px; view-transition-name: f }}
+                     ::view-transition-group(f) {{ animation-play-state: paused }}
+                     ::view-transition-image-pair(f) {{ filter: invert(1) }}
+                     ::view-transition-old(f) {{ animation: none; opacity: {old} }}
+                     ::view-transition-new(f) {{ animation: none; opacity: {new} }}</style>
+                     <iframe {sandbox} srcdoc='<style>html {{ background: red }}</style>'></iframe>
+                     <script>state = ''; onload = () => {{
+                         t = document.startViewTransition();
+                         t.waitUntil(new Promise(() => {{}}));
+                         t.ready.then(() => state = 'ready', e => state = e.name)
+                     }}</script>"
+                ),
+                None,
+            );
+            wait_for(&mut page, "state === 'ready'");
+            assert_eq!(color_at(&mut page, 4, 4), expected, "{sandbox} {old} {new}");
+        }
+    }
+}
+
+#[test]
+fn view_transition_names_are_read_alike() {
+    let result = run("const style = document.documentElement.style;
+         for (const name of ['maTch-element', 'NONE', 'Card']) {
+             style.viewTransitionName = name;
+             log.push(getComputedStyle(document.documentElement).viewTransitionName);
+         }
+         log.push('done')");
+    assert_eq!(result, "match-element,none,Card,done");
 }

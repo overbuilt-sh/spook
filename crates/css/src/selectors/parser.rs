@@ -249,8 +249,9 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                     let reach = compound.reach.as_deref_mut().filter(|_| compound.pseudo_element.is_none());
                     match reach {
                         Some(Reach::Part { state, .. }) if is_about_itself(&pseudo) => state.push(pseudo),
-                        Some(Reach::ViewTransition { only_child, .. })
-                            if matches!(pseudo, PseudoClass::OnlyChild) =>
+                        // What is around all groups never has others next to it.
+                        Some(Reach::ViewTransition { kind, only_child, .. })
+                            if matches!(pseudo, PseudoClass::OnlyChild) && kind != "view-transition" =>
                         {
                             *only_child = true;
                         }
@@ -558,6 +559,8 @@ fn view_transition_selectors() {
         assert!(parse_selector_list(&format!("::view-transition-new({arg})")).is_none());
     }
     assert!(parse_selector_list("::view-transition-unknown(*)").is_none());
+    assert!(parse_selector_list("::view-transition").is_some());
+    assert!(parse_selector_list("::view-transition:only-child").is_none());
 }
 
 fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {

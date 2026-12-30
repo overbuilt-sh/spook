@@ -746,17 +746,23 @@ pub trait Embedder {
     /// Brings styles up to date, along with the animations that they ask for.
     fn settle_styles(&self) {}
 
-    /// Captures the old viewport before the update callback runs.
+    /// Captures the old state before the update callback runs.
     fn capture_transition(&self) -> bool {
         false
     }
 
-    fn activate_transition(&self) -> bool {
+    /// Shows the new state of all elements with a name. `index` numbers those.
+    fn activate_transition(&self, _index: &mut dyn FnMut(&str) -> Option<u16>) -> bool {
         false
     }
 
     fn transition_running(&self) -> bool {
         false
+    }
+
+    /// Whether the window and the new elements still are what a transition needs.
+    fn transition_holds(&self) -> bool {
+        true
     }
 
     fn end_transition(&self) {}

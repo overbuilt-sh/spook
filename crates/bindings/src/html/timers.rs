@@ -209,7 +209,7 @@ pub fn run_frames(cx: &mut Cx) {
     let (mut frames, waiting): (Vec<_>, Vec<_>) =
         cx.world.frames.take().into_iter().partition(|(_, callback)| {
             let window = cx.vm.realm_of(*callback).map(|realm| cx.world.window_of(realm));
-            window.is_none_or(|window| window.rendering.has_begun() || window.is_closed.get())
+            window.is_none_or(|window| window.rendering.has_frames() || window.is_closed.get())
         });
     *cx.world.frames.borrow_mut() = waiting;
     frames.reverse();

@@ -59,7 +59,22 @@ pub struct Painting {
     /// What can look different without another list.
     pub groups: Groups,
     drawings: Vec<Drawing>,
+    named: Vec<Named>,
     parts: Parts,
+}
+
+/// Where an element with a name for view transitions is in the list. They come in
+/// painting order, so those inside of others are after them.
+pub struct Named {
+    pub node: NodeId,
+    /// The border box, where it would be without transforms.
+    pub rect: [f32; 4],
+    /// Whether it is fixed to the window.
+    pub is_pinned: bool,
+    items: Range<usize>,
+    /// What only says where it goes and what it does to the page behind it, from
+    /// the start of its items. Pictures of it do without.
+    left_out: Vec<usize>,
 }
 
 // Keep the containing frame's viewport for caption-only redraws.
@@ -82,6 +97,44 @@ fn blends(items: &[DisplayItem]) -> bool {
 }
 
 impl Painting {
+    pub fn named(&self) -> &[Named] {
+        &self.named
+    }
+
+    /// The items of one of these elements by itself, or of all the page, but
+    /// without those elements in there that `is_apart` is true for.
+    pub fn apart(&self, own: Option<usize>, is_apart: &dyn Fn(NodeId) -> bool) -> Vec<DisplayItem> {
+        let named = own.and_then(|own| self.named.get(own));
+        let all = named.map_or(0..self.list.items.len(), |named| named.items.clone());
+        let left_out: &[usize] = match named {
+            Some(named) => &named.left_out,
+            None => &[],
+        };
+        let first = own.map_or(0, |own| own + 1);
+        let mut inside = self.named[first..].iter().filter(|named| is_apart(named.node)).peekable();
+        let (mut items, mut open) = (Vec::new(), Vec::new());
+        let mut next = all.start;
+        while next < all.end {
+            while inside.next_if(|named| named.items.start < next || named.items.is_empty()).is_some() {}
+            if let Some(other) = inside.next_if(|named| named.items.start == next) {
+                next = other.items.end;
+                continue;
+            }
+            let item = &self.list.items[next];
+            let is_out = left_out.contains(&(next - all.start));
+            let shows = match item {
+                DisplayItem::Pop => open.pop().unwrap_or(true),
+                _ => !is_out,
+            };
+            if item.is_push() {
+                open.push(shows);
+            }
+            items.extend(shows.then(|| item.clone()));
+            next += 1;
+        }
+        items
+    }
+
     /// What a user sees of this.
     pub fn seen(&self) -> Seen {
         let drawings: Vec<_> = self.drawings.iter().map(|drawing| drawing.items.clone()).collect();
@@ -129,7 +182,13 @@ impl Painting {
             if blends(&items) != blends(&list.items[old.clone()]) {
                 return false;
             }
-            moved += items.len() as isize - old.len() as isize;
+            let grown = items.len() as isize - old.len() as isize;
+            for named in &mut self.named {
+                let Range { start, end } = named.items;
+                let follow = |at: usize| if at >= old.end { at.wrapping_add_signed(grown) } else { at };
+                named.items = follow(start)..follow(end);
+            }
+            moved += grown;
             is_moved |= items.len() != old.len();
             drawing.items = old.start..old.start + items.len();
             list.items.splice(old, items);
@@ -200,6 +259,7 @@ pub fn paint(
             hits: Arc::default(),
             groups: Groups::default(),
             drawings: Vec::new(),
+            named: Vec::new(),
             parts: Parts::default(),
         };
     };
@@ -277,6 +337,7 @@ pub fn paint(
         filled: false,
         outlines: Vec::new(),
         drawings: Vec::new(),
+        named: Vec::new(),
         decks,
         fonts,
         editing,
@@ -291,7 +352,7 @@ pub fn paint(
     for top in tops {
         painter.stacking_context(top, &[]);
     }
-    let Painter { mut list, mut hits, mut parts, groups, page_color, drawings, filled, .. } = painter;
+    let Painter { mut list, mut hits, mut parts, groups, page_color, drawings, named, filled, .. } = painter;
     list.finish();
     hits.finish();
     parts.finish();
@@ -304,6 +365,7 @@ pub fn paint(
         hits: hits.into(),
         groups,
         drawings,
+        named,
         parts,
     }
 }
@@ -442,6 +504,8 @@ struct Painter<'a, 's> {
     /// These go on top of the group they are found in, each with its clip.
     outlines: Vec<(Option<u32>, DisplayItem)>,
     drawings: Vec<Drawing>,
+    /// Elements that view transitions can take a picture of.
+    named: Vec<Named>,
     decks: &'a Decks,
     fonts: &'a Fonts,
     editing: Option<Editing>,
@@ -697,15 +761,20 @@ impl<'a> Painter<'a, '_> {
         let start = self.list.items.len();
         let space = self.space;
         let mut backdrop = None;
+        let first_named = self.named.len();
+        let named = self.name(&placed, start, is_pinned);
+        let mut left_out = Vec::new();
         if is_pinned {
             self.enter(SpaceKind::Fixed, outer);
             self.list.items.push(DisplayItem::PushFixed);
             // That undoes all that is around it.
             self.use_link(placed.around.flow);
+            left_out.extend(0..self.list.items.len() - start);
         }
         // This one is part of the group around it.
         if style.blend_mode != BlendMode::Normal {
             self.blends = true;
+            left_out.push(self.list.items.len() - start);
             self.list.items.push(DisplayItem::PushBlend(style.blend_mode));
         }
         let rect = placed.fragment.rect.translate(placed.x, placed.y);
@@ -721,6 +790,7 @@ impl<'a> Painter<'a, '_> {
         if let Some(transform) = transform {
             let transform = on_page(transform, [rect.x, rect.y]);
             let around = self.space;
+            left_out.push(self.list.items.len() - start);
             if let Some(live) = &live {
                 self.enter(SpaceKind::Live { around, live: live.clone() }, placed.around.flow);
                 self.list.items.push(DisplayItem::PushLive(LookPart::Transform, live.clone()));
@@ -730,6 +800,7 @@ impl<'a> Painter<'a, '_> {
             } else {
                 self.list.items.truncate(start);
                 self.drawings.retain(|drawing| drawing.items.end <= start);
+                self.named.truncate(first_named + usize::from(named.is_some()));
                 self.space = space;
                 self.pushed.truncate(pushed);
                 self.used = outer;
@@ -792,6 +863,9 @@ impl<'a> Painter<'a, '_> {
             let rect = sides(placed.fragment.rect.translate(placed.x, placed.y));
             spook_svg::push_filters(self.scene, origin, filters, style.color, rect, &mut self.list.items)
         });
+        if backdrop.is_some() {
+            left_out.push(self.list.items.len() - start);
+        }
         self.list.items.extend(backdrop);
         let groups = groups + filtered;
         let inside = self.list.items.len();
@@ -847,10 +921,28 @@ impl<'a> Painter<'a, '_> {
             {
                 *items = items.start + added..items.end + added;
             }
+            for Named { items, .. } in &mut self.named[first_named + usize::from(named.is_some())..] {
+                *items = items.start + added..items.end + added;
+            }
             self.list.items.push(DisplayItem::Pop);
         }
         self.space = space;
         self.list.items.extend((0..groups).map(|_| DisplayItem::Pop));
+        if let Some(named) = named.and_then(|index| self.named.get_mut(index)) {
+            (named.items, named.left_out) = (start..self.list.items.len(), left_out);
+        }
+    }
+
+    /// Notes an element that view transitions can take a picture of, before any
+    /// that are inside of it. Returns which one it is.
+    fn name(&mut self, placed: &Placed<'a>, start: usize, is_pinned: bool) -> Option<usize> {
+        let Placed { fragment, x, y, .. } = placed;
+        let style = &fragment.style;
+        // Generated content belongs to the same element.
+        let node = fragment.node.filter(|_| style.generated.view_name.is_some() && !style.is_part)?;
+        let rect = sides(fragment.rect.translate(*x, *y));
+        self.named.push(Named { node, rect, is_pinned, items: start..start, left_out: Vec::new() });
+        Some(self.named.len() - 1)
     }
 
     /// The look of a box, if that changes often.
