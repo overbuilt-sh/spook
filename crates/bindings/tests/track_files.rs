@@ -173,6 +173,19 @@ fn errors_are_asynchronous_and_a_new_source_can_recover() {
 }
 
 #[test]
+fn changing_source_after_response_discards_queued_cues() {
+    let mut page = Page::new(VIDEO, &[("two.vtt", TWO)]);
+    turn(&mut page, "const node = document.querySelector('track');
+        node.track.mode = 'hidden';
+        node.onload = () => console.log('load', node.track.cues[0].text);
+        node.onerror = () => console.log('error')");
+    let (id, request) = page.host.requests.borrow_mut().pop().unwrap();
+    let old = Response::found(request.url, "text/vtt", ONE.as_bytes().to_vec());
+    page.world.respond(&mut page.vm, id, Ok(old));
+    assert_eq!(page.run("node.src = 'two.vtt'"), "load C");
+}
+
+#[test]
 fn cancellation_survives_late_answers_and_reinsertion() {
     let mut page = Page::new(VIDEO, &[("two.vtt", TWO)]);
     let setup = "const node = document.querySelector('track'), media = node.parentNode, t = node.track;
