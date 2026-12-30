@@ -169,10 +169,13 @@ pub fn ask(cx: &mut Cx, window: &Rc<Window>, going: Going) -> bool {
     if let Some(tracker) = &tracker {
         tracker.hold(cx);
     }
-    ongoing::abort(cx, window, None);
-    // An abort or navigateerror listener may have started a newer navigation.
-    // Its tracker and transition must not be overwritten by this request.
-    if !is_active(window) || api.ongoing.borrow().is_some() {
+    ongoing::abort_all(cx, window);
+    // Listeners may detach the window or prune the requested traversal.
+    if !is_enabled(window)
+        || going.entry.as_ref().is_some_and(|entry| {
+            entry.origin != window.origin || !super::known(window).0.iter().any(|e| e.id == entry.id)
+        })
+    {
         if let Some(tracker) = tracker {
             let error = cx.new_exception("AbortError", "The navigation was superseded");
             tracker.failed(cx, error);
@@ -245,7 +248,7 @@ pub fn ask(cx: &mut Cx, window: &Rc<Window>, going: Going) -> bool {
         if is_traversal {
             user_activation::use_up_history(cx);
         }
-        if !abort::is_aborted(cx, ongoing.signal) {
+        if ongoing::is_ongoing(window, &ongoing) {
             ongoing::abort(cx, window, None);
         }
         return false;

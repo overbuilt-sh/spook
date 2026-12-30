@@ -4,6 +4,7 @@ use super::event::Controller;
 use super::{Going, current, is_active, name_of, object, wrap};
 use crate::dom::abort as signals;
 use crate::dom::events::{self, Event};
+use crate::dom::exception::DomException;
 use crate::embedder::{Entry, Kind, Navigation, State as Stored};
 use crate::html::{focus, history, session};
 use crate::streams::{new_promise, promise_of, react, reject, resolve, set_handled};
@@ -298,7 +299,7 @@ pub fn run_handlers(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
     });
 }
 
-fn is_ongoing(window: &Window, ongoing: &Rc<Ongoing>) -> bool {
+pub(super) fn is_ongoing(window: &Window, ongoing: &Rc<Ongoing>) -> bool {
     window.navigation.ongoing.borrow().as_ref().is_some_and(|now| Rc::ptr_eq(now, ongoing))
 }
 
@@ -368,8 +369,17 @@ fn finish(cx: &mut Cx, window: &Rc<Window>, ongoing: &Ongoing, went_well: bool) 
     ongoing.stage.set(Stage::Finished);
 }
 
+/// Supersession includes navigations started synchronously by abort and
+/// navigateerror listeners. Canceling a single dispatched event does not.
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#inform-the-navigation-api-about-aborting-navigation>
+pub fn abort_all(cx: &mut Cx, window: &Rc<Window>) {
+    while window.navigation.ongoing.borrow().is_some() {
+        abort(cx, window, None);
+    }
+}
+
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#abort-the-ongoing-navigation>
-pub fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
+pub(super) fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
     let api = &window.navigation;
     let Some(ongoing) = api.ongoing.take() else { return };
     let (tracker, completed) = take_completion(cx, window);
@@ -388,17 +398,19 @@ pub fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
         if is_active(window)
             && let Ok(target) = object(cx, window)
         {
-            let message = cx.text(error).unwrap_or_default();
+            // Reporting the reason must not run a user-defined conversion
+            // that can start another navigation or detach the frame.
+            let message = match cx.state_of::<DomException>(error) {
+                Some(exception) => format!("{}: {}", exception.name, exception.message),
+                None => cx.vm.describe_exception(error).lines().next().unwrap_or_default().to_owned(),
+            };
             let fields = [
                 ("error", error),
                 ("message", cx.vm.new_string(&message)),
                 ("filename", cx.vm.new_string("")),
             ];
-            // Stringifying a thrown object can itself remove the frame.
-            if is_active(window) {
-                let event = events::create(cx, "ErrorEvent", "navigateerror", [false; 3], &fields);
-                events::dispatch(cx, target, event);
-            }
+            let event = events::create(cx, "ErrorEvent", "navigateerror", [false; 3], &fields);
+            events::dispatch(cx, target, event);
         }
         if let Some(transition) = completed.and_then(|value| cx.state_of::<Transition>(value)) {
             reject(cx, transition.committed, error);
@@ -412,8 +424,11 @@ pub fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
 
 /// A window goes away for good: nothing that it began goes on.
 pub fn gone(cx: &mut Cx, window: &Rc<Window>) {
-    abort(cx, window, None);
+    abort_all(cx, window);
     let waiting = window.navigation.traversing.take();
+    for (_, tracker) in &waiting {
+        tracker.hold(cx);
+    }
     for (_, tracker) in waiting {
         cx.in_realm(window.realm, |cx| {
             let error = cx.new_exception("AbortError", "The document is gone");

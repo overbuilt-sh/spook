@@ -517,7 +517,7 @@ pub fn stop(cx: &mut Cx, navigable: &Rc<Navigable>) {
     cancel(cx, navigable);
     if let Some(window) = navigable.window() {
         window.scripts.restore.set(None);
-        navigation::abort(cx, &window, None);
+        navigation::abort_all(cx, &window);
     }
     for child in cx.world.children(navigable) {
         stop(cx, &child);
