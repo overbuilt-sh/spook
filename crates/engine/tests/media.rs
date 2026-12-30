@@ -1898,6 +1898,68 @@ fn others_are_tried_if_a_film_cannot_be_played() {
 }
 
 #[test]
+fn default_mute_rechecks_autoplay_and_removing_it_cannot_enable_sound() {
+    let mixer = Arc::new(Mixer::new(|| ()));
+    let mut page = load(serve("<video autoplay></video>"), Some(mixer.clone()));
+    let script = "const v = document.querySelector('video'), log = [];
+        const ready = new Promise(done => v.oncanplaythrough = done);
+        v.src = 'vp9.webm'; await ready;
+        log.push(v.paused);
+        v.defaultMuted = true;
+        log.push(v.muted, v.paused);
+        v.removeAttribute('muted');
+        log.push(v.muted, v.paused);
+        const denied = await v.play().catch(e => e.name);
+        v.defaultMuted = true;
+        return [...log, denied, v.paused]";
+    assert_eq!(run(&mut page, script), "true,true,false,false,true,NotAllowedError,true");
+    assert!(mixer.is_silent());
+}
+
+#[test]
+fn explicit_mute_overrides_default_and_pause_consumes_autoplay() {
+    let mixer = Arc::new(Mixer::new(|| ()));
+    let mut page = load(serve("<video></video>"), Some(mixer.clone()));
+    let script = "const v = document.querySelector('video'), log = [];
+        v.muted = false;
+        const ready = new Promise(done => v.oncanplaythrough = done);
+        v.src = 'vp9.webm'; await ready;
+        v.defaultMuted = true; v.autoplay = true;
+        log.push(v.muted, v.paused);
+        v.muted = true; v.defaultMuted = false;
+        log.push(v.muted, v.paused);
+        v.pause(); v.autoplay = false; v.autoplay = true;
+        return [...log, v.paused]";
+    assert_eq!(run(&mut page, script), "false,true,true,false,true");
+    assert!(mixer.is_silent());
+}
+
+#[test]
+fn visibility_restores_only_still_eligible_autoplay_without_activation() {
+    let mixer = Arc::new(Mixer::new(|| ()));
+    let url = serve("<video muted autoplay></video><video muted></video><video></video>");
+    let mut page = load(url, Some(mixer.clone()));
+    page.set_hidden(true);
+    let script = "const videos = [...document.querySelectorAll('video')];
+        await Promise.all(videos.map(v => new Promise(done => {
+            v.oncanplaythrough = done; v.src = 'vp9.webm';
+        })));
+        videos[1].autoplay = videos[2].autoplay = true;
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) videos[1].autoplay = false;
+        });
+        return videos.map(v => v.paused)";
+    assert_eq!(run(&mut page, script), "true,true,true");
+    page.set_hidden(false);
+    let script = "const [first, removed, audible] = document.querySelectorAll('video');
+        if (first.paused) await new Promise(done => first.onplay = done);
+        const denied = await audible.play().catch(e => e.name);
+        return [first.paused, removed.paused, audible.paused, denied]";
+    assert_eq!(run(&mut page, script), "false,true,true,NotAllowedError");
+    assert!(mixer.is_silent());
+}
+
+#[test]
 fn sound_is_heard_when_its_picture_shows() {
     let mixer = Arc::new(Mixer::new(|| ()));
     let mut page = load(serve("<video src=vp9.webm autoplay></video>"), Some(mixer.clone()));
