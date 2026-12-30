@@ -670,9 +670,10 @@ impl Editor<'_, '_> {
         }
         {
             let tree = self.tree();
-            if tree.descendants(item).any(|n| {
-                tree.element(n).is_some() && (tree.is_inert(n) || !self.in_same_host(n, item))
-            }) {
+            if tree
+                .descendants(item)
+                .any(|n| tree.element(n).is_some() && (tree.is_inert(n) || !self.in_same_host(n, item)))
+            {
                 return true;
             }
         }

@@ -2514,10 +2514,13 @@ fn keyboard_deletion_reports_consumed_paragraph_placeholders() {
     for key in ["Backspace", "Delete"] {
         for (tail, offset) in [("<br>", 1), ("<br>text", 0), ("<br><br>", 0)] {
             let mut page = load(&format!("<div contenteditable id=q><p>abc</p><p>{tail}</p></div>"));
-            run(&mut page, "q.focus(); const a=q.firstChild.firstChild,b=q.lastChild;
+            run(
+                &mut page,
+                "q.focus(); const a=q.firstChild.firstChild,b=q.lastChild;
                 getSelection().setBaseAndExtent(a,3,b,0); let seen;
                 q.onbeforeinput=e=>{e.preventDefault();const [r]=e.getTargetRanges();
-                seen=[r.startContainer===a,r.startOffset,r.endContainer===b,r.endOffset].join()}");
+                seen=[r.startContainer===a,r.startOffset,r.endContainer===b,r.endOffset].join()}",
+            );
             keys(&mut page, key);
             assert_eq!(run(&mut page, "seen"), format!("true,3,true,{offset}"), "{key}: {tail}");
             assert_eq!(run(&mut page, "getSelection().focusOffset"), "0");
@@ -3496,9 +3499,8 @@ fn rich_list_paste_splits_inline_markup_and_rejoins_the_suffix_in_one_step() {
         );
         let html = format!("<{tag}><li><b onclick='bad()'>X</b></li>\n<li>Y</li><li>Z</li></{tag}>");
         page.paste(&Clip { text: "ignored".into(), html: Some(html) });
-        let joined = format!(
-            "<{tag}><li><em>a</em><b>X</b></li><li>Y</li><li>Z<em>d</em></li><li>tail</li></{tag}>"
-        );
+        let joined =
+            format!("<{tag}><li><em>a</em><b>X</b></li><li>Y</li><li>Z<em>d</em></li><li>tail</li></{tag}>");
         assert_eq!(run(&mut page, "q.innerHTML"), joined);
         assert_eq!(run(&mut page, "edits.join()"), "insertFromPaste");
         press(&mut page, "z", COMMAND);
@@ -3512,9 +3514,7 @@ fn rich_list_paste_splits_inline_markup_and_rejoins_the_suffix_in_one_step() {
 
 #[test]
 fn bare_list_paste_and_history_respect_a_newly_locked_suffix() {
-    let mut page = load(
-        "<div id=q contenteditable><ul><li>ab<b><span id=tail>cd</span></b></li></ul></div>",
-    );
+    let mut page = load("<div id=q contenteditable><ul><li>ab<b><span id=tail>cd</span></b></li></ul></div>");
     run(
         &mut page,
         "q.focus(); getSelection().collapse(q.querySelector('li').firstChild,1);

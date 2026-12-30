@@ -250,9 +250,9 @@ fn deletion_end(cx: &Cx, (start, end): (Point, Point)) -> Point {
         && tree.element(br).is_some_and(|e| e.is_html("br"))
         && !tree.is_inert(br)
         && super::nodes::outer_host(&tree, br) == super::nodes::outer_host(&tree, start.0)
-        && [left, end.0].into_iter().all(|node| {
-            cx.view_of(node).layout_style(node).is_some_and(|s| s.display == Display::Block)
-        })
+        && [left, end.0]
+            .into_iter()
+            .all(|node| cx.view_of(node).layout_style(node).is_some_and(|s| s.display == Display::Block))
     {
         return (end.0, 1);
     }
