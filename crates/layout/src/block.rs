@@ -895,6 +895,10 @@ impl Layout<'_> {
                 || node.columns.is_some()
                 || style.appearance
                     && node.node.and_then(|id| self.document.element(id)).is_some_and(|e| e.is_html("select"))
+                || node.node.and_then(|id| self.document.element(id)).is_some_and(|e| {
+                    let is_input = e.is_html("input");
+                    e.is_html("button") || is_input && matches!(e.input_type(), "button" | "submit" | "reset")
+                })
         };
         let is_wide = || !style.display.is_table() && (style.position.leaves_flow() || !control());
         let width = own.or(by_height).unwrap_or_else(|| match sizing {

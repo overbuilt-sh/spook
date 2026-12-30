@@ -1684,6 +1684,17 @@ fn huge_flex_factors_share_all_space() {
 }
 
 #[test]
+fn buttons_are_as_wide_as_their_content() {
+    let width = |css: &str| {
+        let css = format!("button{{display:block;font-size:20px;border:0;padding:0;{css}}}");
+        boxes(&css, "<button id=t>aaa</button>", "t")[0][2]
+    };
+    assert_eq!(width(""), 30.0);
+    assert_eq!(width("width:100%"), 200.0);
+    assert_eq!(flex("button{display:block;flex:1}", "<button id=a>a</button>")[0][2], 200.0);
+}
+
+#[test]
 fn flex_wraps_onto_lines() {
     let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);
