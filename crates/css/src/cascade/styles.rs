@@ -23,6 +23,8 @@ use std::rc::Rc;
 #[derive(Clone, Debug)]
 pub struct HighlightPaint {
     pub background: Option<Color>,
+    /// Whether the background is `currentColor`, which is the ink.
+    pub background_follows: bool,
     pub ink: Option<Color>,
     /// Whether the ink is `currentColor`, which is that of the layer below.
     pub follows: bool,
@@ -805,14 +807,14 @@ impl Styles {
             instead: None,
             samples: None,
         };
-        let (mut found, mut follows) = ([None; 2], false);
+        let (mut found, mut follows) = ([None; 2], [false; 2]);
         let mut decoration = HighlightDecoration::default();
         for node in document.flat_ancestors(node) {
             let Some(entry) = self.map.entry(node) else { continue };
             let lookup = Lookup { context: &context, styles: &self.map, node, own: Some(&entry.style) };
             let (own, own_follows, line) =
                 engine.highlight(&entry.matches, lookup, &entry.style, top.map(|top| &**top), name, svg);
-            follows |= found[1].is_none() && own_follows;
+            follows = [0, 1].map(|i| if found[i].is_none() { own_follows[i] } else { follows[i] });
             found = [found[0].or(own[0]), found[1].or(own[1])];
             decoration.lines = decoration.lines.or(line.lines);
             decoration.style = decoration.style.or(line.style);
@@ -832,9 +834,9 @@ impl Styles {
             color: decoration.color.flatten(),
             thickness: decoration.thickness.unwrap_or_default(),
         });
-        let [background, ink] = found;
+        let ([background, ink], [background_follows, follows]) = (found, follows);
         let says = background.is_some() || ink.is_some() || decoration.is_some();
-        says.then_some(HighlightPaint { background, ink, follows, decoration })
+        says.then_some(HighlightPaint { background, background_follows, ink, follows, decoration })
     }
 
     /// The style of an element, or of a part of it, with some more

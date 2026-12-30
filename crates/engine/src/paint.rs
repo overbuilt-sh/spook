@@ -1497,9 +1497,27 @@ impl<'a> Painter<'a, '_> {
                     [rect.x + mark.from, top, mark.to - mark.from, height]
                 };
                 let custom = self.selected.map_or(&[][..], |selected| selected.custom(fragment));
-                for mark in custom.iter().filter(|mark| mark.background.a != 0) {
-                    let rect = area(mark);
-                    self.list.items.push(DisplayItem::Rect { rect, radii, color: mark.background });
+                let selected = self.selected.and_then(|selected| selected.mark(fragment));
+                // Selection is the topmost of the layers.
+                let layers: Vec<Mark> = custom.iter().copied().chain(selected).collect();
+                let colors = colors_below(&layers);
+                let backdrop = |items: &mut Vec<DisplayItem>, index: usize| {
+                    let mark = &layers[index];
+                    let parts = colors.get(index).filter(|_| mark.background_follows);
+                    let Some(parts) = parts.filter(|parts| !parts.is_empty()) else {
+                        items.push(DisplayItem::Rect { rect: area(mark), radii, color: mark.background });
+                        return;
+                    };
+                    items.extend(parts.iter().map(|&(from, to, ink)| DisplayItem::Rect {
+                        rect: area(&Mark { from, to, ..*mark }),
+                        radii,
+                        color: ink.unwrap_or(mark.background),
+                    }));
+                };
+                for (index, mark) in custom.iter().enumerate() {
+                    if mark.background.a != 0 || mark.background_follows {
+                        backdrop(&mut self.list.items, index);
+                    }
                 }
                 let marked =
                     |mark: &find::Mark| [rect.x + mark.from, rect.y, mark.to - mark.from, rect.height];
@@ -1508,18 +1526,11 @@ impl<'a> Painter<'a, '_> {
                     radii,
                     color: if mark.is_active { find::ACTIVE } else { find::MARK },
                 }));
-                let selected = self.selected.and_then(|selected| selected.mark(fragment));
+                if selected.is_some() {
+                    backdrop(&mut self.list.items, custom.len());
+                }
                 let selected = selected.map(|mark| (area(&mark), mark));
-                self.list.items.extend(selected.map(|(rect, mark)| DisplayItem::Rect {
-                    rect,
-                    radii,
-                    color: mark.background,
-                }));
                 let decorations = self.selected.map_or(&[][..], |s| s.decorations.as_slice());
-                // Selection is the topmost of the layers.
-                let layers: Vec<Mark> =
-                    custom.iter().copied().chain(selected.map(|(_, mark)| mark)).collect();
-                let colors = decoration_colors(&layers);
                 let recolored = own_line_colors(&layers, rect.width);
                 // The lines of the text itself have the ink of the top layer.
                 let own_lines = |painter: &mut Self, lines: &[TextLine]| {
@@ -1543,7 +1554,9 @@ impl<'a> Painter<'a, '_> {
                         let Some(id) = mark.decoration else { continue };
                         let span = [rect.x + mark.from, mark.to - mark.from];
                         let lines = group(&decorations[id]);
-                        let Some(parts) = colors.get(index).filter(|parts| !parts.is_empty()) else {
+                        let Some(parts) =
+                            colors.get(index).filter(|parts| mark.follows_ink && !parts.is_empty())
+                        else {
                             painter.text_lines(lines, span, &run, None);
                             continue;
                         };
@@ -1740,25 +1753,26 @@ fn emphasis_centers(fonts: &Fonts, style: &ComputedStyle, text: &str, rtl: bool,
 
 /// A highlight's currentColor sees only ink below that layer. For each layer
 /// that follows it, the parts of its span with the ink there, if any. Nothing
-/// for the others, whose lines have one color.
-fn decoration_colors(custom: &[Mark]) -> Vec<Vec<InkPart>> {
-    if !custom.iter().any(|mark| mark.follows_ink) || !custom.iter().any(|mark| mark.ink.is_some()) {
+/// for the others, whose background and lines have one color each.
+fn colors_below(custom: &[Mark]) -> Vec<Vec<InkPart>> {
+    let follows = |mark: &Mark| mark.follows_ink || mark.background_follows;
+    if !custom.iter().any(follows) || !custom.iter().any(|mark| mark.ink.is_some()) {
         return Vec::new();
     }
     let mut colors = vec![Vec::new(); custom.len()];
     let mut edges = Vec::new();
     for (index, mark) in custom.iter().enumerate() {
-        if mark.from < mark.to && (mark.ink.is_some() || mark.follows_ink) {
+        if mark.from < mark.to && (mark.ink.is_some() || follows(mark)) {
             edges.extend([(mark.from, index, true), (mark.to, index, false)]);
         }
     }
     edges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     let mut inks = BTreeSet::<usize>::new();
-    let mut lines = BTreeSet::<usize>::new();
+    let mut followers = BTreeSet::<usize>::new();
     let mut from = 0.0;
     for (at, index, starts) in edges {
         if at > from {
-            for &layer in &lines {
+            for &layer in &followers {
                 let ink = inks.range(..layer).next_back().and_then(|&lower| custom[lower].ink);
                 let parts = &mut colors[layer];
                 match parts.last_mut() {
@@ -1771,12 +1785,12 @@ fn decoration_colors(custom: &[Mark]) -> Vec<Vec<InkPart>> {
             if custom[index].ink.is_some() {
                 inks.insert(index);
             }
-            if custom[index].follows_ink {
-                lines.insert(index);
+            if follows(&custom[index]) {
+                followers.insert(index);
             }
         } else {
             inks.remove(&index);
-            lines.remove(&index);
+            followers.remove(&index);
         }
         from = at;
     }

@@ -743,8 +743,9 @@ fn equal_highlight_colors_leave_glyph_edges_intact_and_can_cover_other_ink() {
     page.evaluate("CSS.highlights.set('different',other)").unwrap();
     let blue = |page: &mut Page| draw(page).as_chunks::<4>().0.iter().any(|p| p[2] > p[1]);
     assert!(blue(&mut page));
+    let different = draw(&mut page);
     page.evaluate("same.priority = 1").unwrap();
-    assert!(!blue(&mut page));
+    assert!(draw(&mut page) == different);
 }
 
 #[test]
@@ -1015,4 +1016,38 @@ fn selection_lines_in_current_color_take_the_ink_below() {
     assert_eq!(row::<5>(&mut page, y), [PINK, PINK, PINK, PINK, WHITE]);
     page.evaluate("word.className = 'off'").unwrap();
     assert!(draw(&mut page) == plain);
+}
+
+#[test]
+fn current_color_layers_take_the_ink_of_the_next_layer_below() {
+    // Mirror css-pseudo/highlight-painting-currentcolor-001, 002 and 002b.
+    let mut page = load(
+        "<style>p{color:blue}::highlight(a){color:red}::highlight(b){color:lime}
+         ::highlight(same){color:currentColor;background:currentColor}
+         ::highlight(over){color:currentColor}
+         ::selection{color:currentColor;background:currentColor}
+         .ink::selection{color:#f0f}</style><p id=word>████</p>",
+    );
+    page.evaluate(
+        "const t = word.firstChild;
+         const span = (i,j) => {const r = new Range(); r.setStart(t,i); r.setEnd(t,j); return r};
+         const same = new Highlight(span(0,4)), over = new Highlight(span(0,4));
+         CSS.highlights.set('a',new Highlight(span(1,2)));
+         CSS.highlights.set('b',new Highlight(span(2,3)));
+         CSS.highlights.set('same',same)",
+    )
+    .unwrap();
+    let below = [BLUE, RED, GREEN, BLUE];
+    for (action, background, ink) in [
+        ("", below, below),
+        ("CSS.highlights.set('over',over)", below, below),
+        // Nothing with a color is below it, so it has that of the element.
+        ("same.priority = -1", [BLUE; 4], below),
+        ("getSelection().selectAllChildren(word)", below, below),
+        ("word.className = 'ink'", [PINK; 4], [PINK; 4]),
+    ] {
+        page.evaluate(action).unwrap();
+        assert_eq!(row::<4>(&mut page, 2), background, "{action}");
+        assert_eq!(row::<4>(&mut page, 15), ink, "{action}");
+    }
 }

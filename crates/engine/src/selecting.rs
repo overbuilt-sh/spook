@@ -139,6 +139,8 @@ pub struct Mark {
     /// How far it goes beyond the letters above and below, to fill the line.
     pub beyond: f32,
     pub background: Color,
+    /// Whether this is the color of the text below this layer, if that has one.
+    pub background_follows: bool,
     /// The color of the text, if it is another one.
     pub ink: Option<Color>,
     /// What becomes of the lines that the text has without it.
@@ -199,6 +201,11 @@ impl Selected {
     pub fn composing(&self, fragment: &Fragment) -> Option<[f32; 2]> {
         self.composing.get(&std::ptr::from_ref(fragment)).copied()
     }
+}
+
+/// The color behind a highlight whose text has the color `ink`.
+fn background_of(paint: &HighlightPaint, ink: Color) -> Color {
+    if paint.background_follows { ink } else { paint.background.unwrap_or(Color::TRANSPARENT) }
 }
 
 /// The lines that a highlight adds, if it has any.
@@ -313,7 +320,17 @@ impl Run {
         let height = self.sides()[1];
         let beyond = ((line - height) / 2.0).clamp(0.0, height / 2.0);
         let own_lines = OwnLines::Original;
-        Mark { from, to, beyond, background, ink, own_lines, decoration: None, follows_ink: false }
+        Mark {
+            from,
+            to,
+            beyond,
+            background,
+            background_follows: false,
+            ink,
+            own_lines,
+            decoration: None,
+            follows_ink: false,
+        }
     }
 
     /// The end of a letter that is nearest to a place on the line, and the
@@ -1338,10 +1355,12 @@ impl View {
                         styles.highlight_paint(document, element, Some(name), &font_units)
                     });
                     let Some(paint) = own.as_ref() else { continue };
-                    let ink = paint.ink;
-                    let background = paint.background.unwrap_or(Color::TRANSPARENT);
+                    // currentColor is the color of whichever layer is below.
+                    let ink = paint.ink.filter(|_| !paint.follows);
+                    let background = background_of(paint, ink.unwrap_or(run.style.color));
+                    let background_follows = paint.background_follows && ink.is_none();
                     let decoration = added_lines(paint);
-                    if background.a == 0 && ink.is_none() && decoration.is_none() {
+                    if background.a == 0 && !background_follows && ink.is_none() && decoration.is_none() {
                         continue;
                     }
                     let mut geometry = None;
@@ -1368,11 +1387,8 @@ impl View {
                                 if run.rtl { [length - to, length - from] } else { [from, to] }
                             };
                             let mut mark = run.mark_at(extent, background, ink);
-                            mark.own_lines = match ink {
-                                None => OwnLines::Below,
-                                Some(_) if paint.follows => OwnLines::Original,
-                                Some(ink) => OwnLines::Ink(ink),
-                            };
+                            mark.background_follows = background_follows;
+                            mark.own_lines = ink.map_or(OwnLines::Below, OwnLines::Ink);
                             mark.decoration = geometry;
                             mark.follows_ink =
                                 ink.is_none() && decoration.is_some_and(|own| own.color.is_none());
@@ -1504,8 +1520,9 @@ impl View {
                     }
                 };
                 let shown_ink = ink.filter(|ink| *ink != run.style.color || colored);
-                let background = paint.background.unwrap_or(Color::TRANSPARENT);
+                let background = background_of(paint, ink.unwrap_or(run.style.color));
                 let mut mark = run.mark(&self.fonts, shown, background, shown_ink);
+                mark.background_follows = paint.background_follows && paint.follows;
                 mark.own_lines = own_lines;
                 if let Some(added) = added_lines(paint) {
                     let ink = paint.ink.filter(|_| !paint.follows);

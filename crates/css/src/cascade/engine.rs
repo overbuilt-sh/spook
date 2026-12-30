@@ -1215,7 +1215,7 @@ impl StyleEngine {
 
     /// The background, ink and lines of `::selection` or a named
     /// `::highlight()`, keeping absent declarations separate for highlight
-    /// inheritance. The flag is whether the ink is that of the layer below.
+    /// inheritance. The flags are whether the first two are `currentColor`.
     pub(super) fn highlight(
         &self,
         matches: &Matches,
@@ -1224,7 +1224,7 @@ impl StyleEngine {
         root: Option<&ComputedStyle>,
         name: Option<&str>,
         svg: bool,
-    ) -> ([Option<Color>; 2], bool, HighlightDecoration) {
+    ) -> ([Option<Color>; 2], [bool; 2], HighlightDecoration) {
         let Context { viewport, substitutions, units, .. } = *lookup.context;
         let mut matched = Vec::new();
         let part = if name.is_some() { PseudoElement::Highlight } else { PseudoElement::Selection };
@@ -1258,7 +1258,7 @@ impl StyleEngine {
         .map(|property| !svg && last(property).is_some_and(|d| !rollback::is_special(d) && !inherits(d)));
         let decorated = lines || style_set || color || thickness;
         if !has_ink && !has_background && !has_fill && !decorated {
-            return ([None; 2], false, HighlightDecoration::default());
+            return ([None; 2], [false; 2], HighlightDecoration::default());
         }
         let root = Some(root.unwrap_or(style));
         let cascaded = Cascaded {
@@ -1288,6 +1288,7 @@ impl StyleEngine {
             line.color = color.then_some(own.color);
             line.thickness = thickness.then_some(own.thickness);
         }
+        let follows = [has_background && own.background_follows, follows];
         ([has_background.then_some(own.background_color), ink], follows, line)
     }
 
