@@ -3143,6 +3143,164 @@ fn carousel_key(page: &mut Page, name: &str, shift: bool) -> String {
     page.evaluate("document.activeElement.id").unwrap()
 }
 
+fn keyboard_columns(mode: &str, extra: &str) -> Page {
+    let mut page = Page::new(400.0, 300.0);
+    let html = format!(
+        r#"<!doctype html><style>
+        body {{margin:0}}
+        #start {{position:absolute; left:200px}}
+        main {{width:120px; height:40px; columns:2; column-gap:0; column-fill:auto;
+              overflow:auto; scroll-marker-group:before {mode}}}
+        main::scroll-marker-group {{display:flex; height:20px}}
+        main::column::scroll-marker, .mixed #second::scroll-marker {{
+            content:""; width:20px; height:20px; background:red
+        }}
+        .mixed #second::scroll-marker:target-current {{background:lime}}
+        section {{height:40px; break-inside:avoid}}
+        {extra}
+        </style><button id=start>Start</button><main id=deck class=mixed>
+        <section><button id=a>A</button></section><section id=second><button id=b>B</button></section>
+        <section><button id=c>C</button></section><section><button id=d>D</button></section>
+        </main><button id=end>End</button>"#
+    );
+    page.load_html(&html, None);
+    page.wait();
+    page.evaluate("start.focus()").unwrap();
+    page
+}
+
+#[test]
+fn column_links_traverse_both_directions_and_resume_at_column_content() {
+    let mut page = keyboard_columns("links", "");
+    // Four column markers, then the element marker, then the panel controls.
+    for expected in ["deck", "deck", "deck", "deck", "deck", "a"] {
+        assert_eq!(carousel_key(&mut page, "Tab", false), expected);
+    }
+    for expected in ["deck", "deck", "deck", "deck", "deck", "start"] {
+        assert_eq!(carousel_key(&mut page, "Tab", true), expected);
+    }
+    for _ in 0..2 {
+        assert_eq!(carousel_key(&mut page, "Tab", false), "deck");
+    }
+    carousel_key(&mut page, "Enter", false);
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "60");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "b");
+    page.evaluate("deck.style.scrollMarkerGroup='after links'; end.focus()").unwrap();
+    // Enter from the end on the element marker and step back to the last column.
+    for _ in 0..2 {
+        assert_eq!(carousel_key(&mut page, "Tab", true), "deck");
+    }
+    carousel_key(&mut page, " ", false);
+    assert_eq!(carousel_key(&mut page, "Tab", false), "d");
+}
+
+#[test]
+fn mixed_column_tabs_wrap_and_only_visit_the_active_panel() {
+    let mut page = keyboard_columns("tabs", "");
+    let color = "getComputedStyle(second,'::scroll-marker').backgroundColor";
+    assert_eq!(carousel_key(&mut page, "Tab", false), "deck");
+    assert_eq!(carousel_key(&mut page, "End", false), "deck");
+    assert_eq!(page.evaluate(color).unwrap(), "rgb(0, 255, 0)");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "b");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "end");
+    assert_eq!(carousel_key(&mut page, "Tab", true), "b");
+    assert_eq!(carousel_key(&mut page, "Tab", true), "deck");
+    assert_eq!(carousel_key(&mut page, "ArrowRight", false), "deck");
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "0");
+    assert_eq!(page.evaluate(color).unwrap(), "rgb(255, 0, 0)");
+    carousel_key(&mut page, "ArrowLeft", false);
+    assert_eq!(page.evaluate(color).unwrap(), "rgb(0, 255, 0)");
+    carousel_key(&mut page, "Home", false);
+    carousel_key(&mut page, "ArrowDown", false);
+    carousel_key(&mut page, "ArrowRight", false);
+    assert_eq!(carousel_key(&mut page, "Tab", false), "c");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "end");
+}
+
+#[test]
+fn column_tab_keys_follow_inline_and_block_directions() {
+    for (css, forward, back, position, offset) in [
+        ("main {direction:rtl}", "ArrowLeft", "ArrowRight", "deck.scrollLeft", "-60"),
+        ("main {writing-mode:vertical-rl; width:40px; height:120px}
+          section {width:40px; height:auto}", "ArrowDown", "ArrowUp", "deck.scrollTop", "60"),
+        ("main::scroll-marker-group {writing-mode:vertical-rl}",
+            "ArrowLeft", "ArrowRight", "deck.scrollLeft", "60"),
+    ] {
+        let mut page = keyboard_columns("tabs", css);
+        assert_eq!(carousel_key(&mut page, "Tab", false), "deck");
+        carousel_key(&mut page, "Home", false);
+        assert_eq!(carousel_key(&mut page, forward, false), "deck");
+        assert_eq!(page.evaluate(position).unwrap(), offset, "{css}");
+        carousel_key(&mut page, back, false);
+        assert_eq!(page.evaluate(position).unwrap(), "0", "{css}");
+    }
+}
+
+#[test]
+fn column_pointer_focus_continues_with_tab_keys() {
+    let mut page = keyboard_columns("tabs", "");
+    page.click(30.0, 10.0);
+    assert_eq!(page.evaluate("document.activeElement.id").unwrap(), "deck");
+    assert_eq!(carousel_key(&mut page, "ArrowRight", false), "deck");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "c");
+}
+
+#[test]
+fn column_navigation_rechecks_mode_and_group_inertness() {
+    let mut page = keyboard_columns("links", "main.off::scroll-marker-group {interactivity:inert}");
+    for _ in 0..2 {
+        assert_eq!(carousel_key(&mut page, "Tab", false), "deck");
+    }
+    page.evaluate("deck.style.scrollMarkerGroup='before tabs'").unwrap();
+    // Links traversal did not activate the second marker. Tabs start at the selected first one.
+    carousel_key(&mut page, "ArrowRight", false);
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "60");
+    page.evaluate("deck.classList.add('off')").unwrap();
+    carousel_key(&mut page, "Home", false);
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "60");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "a");
+}
+
+#[test]
+fn column_activation_respects_blur_and_focus_mutations() {
+    let mut page = keyboard_columns("links", "");
+    page.evaluate("deck.onblur=()=>end.focus()").unwrap();
+    carousel_key(&mut page, "Tab", false);
+    carousel_key(&mut page, "Tab", false);
+    assert_eq!(carousel_key(&mut page, "Enter", false), "end");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "start");
+
+    let mut page = keyboard_columns("tabs", "");
+    page.evaluate("deck.onfocus=()=>second.remove()").unwrap();
+    page.click(30.0, 10.0);
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "0");
+    page.evaluate("deck.onfocus=null; start.focus()").unwrap();
+    assert_eq!(carousel_key(&mut page, "Tab", false), "deck");
+    page.evaluate("deck.onkeydown=()=>deck.remove()").unwrap();
+    carousel_key(&mut page, "ArrowRight", false);
+    assert_eq!(carousel_key(&mut page, "Tab", false), "end");
+}
+
+#[test]
+fn changed_column_focus_does_not_transfer_activation() {
+    let mut page = keyboard_columns("links", "");
+    for _ in 0..2 {
+        assert_eq!(carousel_key(&mut page, "Tab", false), "deck");
+    }
+    page.evaluate("deck.onkeydown=()=>second.remove()").unwrap();
+    assert_eq!(carousel_key(&mut page, "Enter", false), "deck");
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "0");
+    page.evaluate("deck.onkeydown=null; start.focus()").unwrap();
+    assert_eq!(carousel_key(&mut page, "Tab", false), "deck");
+    page.evaluate("let hits=0; end.onclick=()=>hits++; deck.onkeydown=()=>end.focus()").unwrap();
+    assert_eq!(carousel_key(&mut page, "Enter", false), "end");
+    assert_eq!(page.evaluate("hits").unwrap(), "0");
+    page.evaluate("deck.onkeydown=null; start.focus()").unwrap();
+    assert_eq!(carousel_key(&mut page, "Tab", false), "deck");
+    page.evaluate("deck.style.scrollMarkerGroup='none'").unwrap();
+    assert_eq!(carousel_key(&mut page, "Tab", false), "a");
+}
+
 #[test]
 fn carousel_marker_group_follows_live_placement_around_grid_order() {
     let mut page = Page::new(700.0, 600.0);

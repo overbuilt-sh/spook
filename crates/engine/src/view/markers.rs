@@ -72,32 +72,66 @@ impl View {
         self.signal.wake();
     }
 
-    pub(super) fn click_column(&self, host: NodeId, index: usize) {
+    pub(super) fn column_members(&self, host: NodeId) -> Vec<Vec<NodeId>> {
+        let laid = self.laid();
+        let document = self.document.borrow();
+        let Some(fragment) = laid.find(&document, host) else { return Vec::new() };
+        let mut seen = super::HashSet::new();
+        columns(fragment).map(|(_, children)| {
+            let mut members = Vec::new();
+            let mut open: Vec<_> = children.iter().rev().collect();
+            while let Some(child) = open.pop() {
+                if let Some(id) = child.node
+                    && id != host && !child.style.is_part
+                    && document.element(id).is_some() && seen.insert(id)
+                {
+                    members.push(id);
+                }
+                open.extend(child.children.iter().rev());
+            }
+            members
+        }).collect()
+    }
+
+    pub(super) fn scroll_to_column(&self, host: NodeId, index: usize) -> bool {
         let laid = self.laid();
         let to = {
             let document = self.document.borrow();
-            let Some(fragment) = laid.find(&document, host) else { return };
-            let Some((column, _)) = columns(fragment).nth(index) else { return };
-            let Some(parts) = &fragment.style.parts else { return };
+            let Some(fragment) = laid.find(&document, host) else { return false };
+            let Some((column, _)) = columns(fragment).nth(index) else { return false };
+            let Some(parts) = &fragment.style.parts else { return false };
             let Some(marker) = (if parts.marker_columns.1 == Some(index) {
                 &parts.current_column_marker
             } else {
                 &parts.column_marker
-            }) else { return };
+            }) else { return false };
             if fragment.style.marker_is_inert(marker) || !fragment.style.scroll.marker_group.enabled()
                 || marker.display == Display::None || marker.generated.content.is_none()
             {
-                return;
+                return false;
             }
-            let x = if fragment.style.rtl {
-                (column.x + column.width) as f32 - fragment.rect.width + fragment.border.right
-            } else {
-                column.x as f32 - fragment.border.left
-            };
-            [x, column.y as f32 - fragment.border.top]
+            let style = &fragment.style;
+            let mut to = [0.0; 2];
+            for side in [style.writing.side(0), style.writing.side(if style.rtl { 1 } else { 3 })] {
+                let axis = usize::from(side == 0 || side == 2);
+                let extent = if axis == 0 {
+                    fragment.rect.width - fragment.border.left - fragment.border.right
+                } else {
+                    fragment.rect.height - fragment.border.top - fragment.border.bottom
+                };
+                let padding = style.scroll.padding.get(side).as_ref().map_or(0.0, |p| p.resolve(extent));
+                to[axis] = match side {
+                    0 => column.y as f32 - fragment.border.top - padding,
+                    1 => (column.x + column.width) as f32 - fragment.rect.width + fragment.border.right + padding,
+                    2 => (column.y + column.height) as f32 - fragment.rect.height + fragment.border.bottom + padding,
+                    _ => column.x as f32 - fragment.border.left - padding,
+                };
+            }
+            to
         };
         self.scroll_to_place(Some(host), to, Behavior::Auto);
         self.pin(host, Marker::Column(index));
+        true
     }
 
     pub(super) fn update_markers(&self) {

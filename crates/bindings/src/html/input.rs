@@ -95,7 +95,7 @@ pub struct Input {
     /// <https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation-starting-point>
     pub(super) start: focus::Start,
     /// Marker focus is exposed through the scroller in document.activeElement.
-    pub(super) marker: Cell<Option<(NodeId, NodeId)>>,
+    pub(super) marker: Cell<Option<(NodeId, focus::markers::Target)>>,
     /// The value of the focused control when it got the focus.
     before: RefCell<Option<(NodeId, String)>>,
     /// The end of a selection in a control that stays where it is.
@@ -902,14 +902,13 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
                 let is_apart = if cfg!(target_os = "macos") { meta } else { control };
                 input.beside.set((is_apart || shift).then_some(shift));
                 let marker = marker.filter(|(_, target)| *target == clicked);
+                let activation = marker.and_then(|((host, column), target)| {
+                    Some((host, focus::markers::clicked_target(cx, host, target, column)?))
+                });
                 let allowed = send_mouse(cx, clicked, "click", mouse, &button, marker.is_some());
                 input.beside.set(None);
-                if allowed && let Some(((host, column), target)) = marker {
-                    if let Some(index) = column {
-                        cx.view_of(host).activate_column(host, index);
-                    } else {
-                        focus::markers::click(cx, host, target);
-                    }
+                if allowed && let Some((host, target)) = activation {
+                    focus::markers::click(cx, host, target);
                 }
                 if count == 2 && cx.world.document.borrow().is_connected(clicked) {
                     send(cx, clicked, "dblclick", mouse, &button);
@@ -1073,6 +1072,7 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
             return false;
         }
         let before = cx.world.document.borrow().interaction().focused;
+        let marker = cx.world.input.marker.get();
         let slider = before.filter(|&node| slider::takes_key(cx, node, key));
         let is_shortcut = key.modifiers.control || key.modifiers.meta;
         let inserts = !is_shortcut && (key.key.chars().count() == 1 || key.key == "Enter");
@@ -1105,6 +1105,14 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         // A listener can move focus. Do not arm a different button or
         // transfer a key to or from the wrong select or slider.
         let after = cx.world.document.borrow().interaction().focused;
+        if marker.is_some() && marker != cx.world.input.marker.get()
+            && matches!(key.key.as_str(), "Tab" | "Enter" | " " | "Home" | "End"
+                | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight")
+        {
+            // A listener moved focus or detached the scroller. This marker's
+            // key must not activate the control that now has focus.
+            return false;
+        }
         // If this key locked the selected part of a draft, do not restart
         // it on the first line. A later key can recover a stale caret.
         if was_editable && before == after && inert_selection(cx, document) {

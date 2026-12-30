@@ -3605,8 +3605,12 @@ impl Embedder for View {
         self.pin(host, markers::Marker::Element(target));
     }
 
-    fn activate_column(&self, host: NodeId, index: usize) {
-        self.click_column(host, index);
+    fn marker_columns(&self, host: NodeId) -> Vec<Vec<NodeId>> {
+        self.column_members(host)
+    }
+
+    fn activate_column(&self, host: NodeId, index: usize) -> bool {
+        self.scroll_to_column(host, index)
     }
 
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {

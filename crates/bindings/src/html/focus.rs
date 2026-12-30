@@ -455,7 +455,7 @@ impl Start {
         self.0.set(node.map(Position::At));
     }
 
-    fn removed(&self, document: &Document, node: NodeId) {
+    fn before(&self, document: &Document, node: NodeId) {
         self.0.set(document.flat_parent(node).map(|parent| {
             let previous = if document.slot_of(node).is_some() {
                 document.slotted(parent).into_iter().take_while(|n| *n != node).last()
@@ -474,7 +474,7 @@ pub fn moving(cx: &Cx, node: NodeId) {
     if let Some(Position::Gap { previous: Some(previous), .. }) = start.0.get()
         && previous == node
     {
-        start.removed(&cx.world.document.borrow(), node);
+        start.before(&cx.world.document.borrow(), node);
     }
 }
 
@@ -500,7 +500,7 @@ pub fn removing(cx: &mut Cx, node: NodeId) {
     let lost = focused != now.focused
         || start.0.get().is_some_and(|at| Some(at.node()) != focused && contains_focus(cx, node, at.node()));
     if lost {
-        start.removed(&cx.world.document.borrow(), node);
+        start.before(&cx.world.document.borrow(), node);
     } else {
         moving(cx, node);
     }
@@ -516,6 +516,7 @@ pub fn removing(cx: &mut Cx, node: NodeId) {
     };
     cx.world.document.borrow_mut().set_interaction(next);
     if now.focused.is_some() && focused.is_none() {
+        cx.world.input.marker.set(None);
         // Removal is silent. Do not commit this edit on the next focus change.
         super::input::remember(cx);
     }
@@ -544,6 +545,7 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
         regions: FastSet::default(),
         groups: FastMap::default(),
         inactive: FastSet::default(),
+        excluded: FastSet::default(),
         found: Vec::new(),
         entered: FastSet::default(),
         start,
@@ -580,9 +582,11 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
         let entered = &order.entered;
         let regions = &order.regions;
         let groups = &order.groups;
+        let excluded = &order.excluded;
         let mut skipped = FastSet::default();
         after.iter().chain(before).copied().filter(move |n| {
             !entered.contains(n)
+                && !excluded.contains(n)
                 && !skipped.contains(n)
                 && navigation_stop(cx, *n, regions, groups)
                 && radio_stop(cx, *n, &mut skipped)
@@ -666,6 +670,7 @@ struct Order<'a, 'b> {
     regions: FastSet<NodeId>,
     groups: FastMap<NodeId, markers::Group>,
     inactive: FastSet<NodeId>,
+    excluded: FastSet<NodeId>,
     /// Open popovers, each after what opened it.
     invoked: Vec<(NodeId, NodeId)>,
     found: Vec<NodeId>,
@@ -709,6 +714,7 @@ impl Order<'_, '_> {
                     && let Some(group) = markers::Group::of(self.cx, node)
                 {
                     self.inactive.extend(group.inactive());
+                    self.excluded.extend(group.excluded().iter().copied());
                     self.groups.insert(node, group);
                 }
             }
@@ -791,7 +797,9 @@ impl Order<'_, '_> {
         // Positive tabindex values inside a frame sort only within that frame.
         let start = self.found.len();
         self.add_scope(window.document.get(), false, depth);
-        if self.found[start..].iter().any(|n| navigation_stop(self.cx, *n, &self.regions, &self.groups)) {
+        if self.found[start..].iter().any(|n| {
+            !self.excluded.contains(n) && navigation_stop(self.cx, *n, &self.regions, &self.groups)
+        }) {
             self.entered.insert(node);
         }
     }

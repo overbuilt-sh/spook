@@ -982,7 +982,14 @@ pub trait Embedder {
 
     fn activate_marker(&self, _host: NodeId, _target: NodeId) {}
 
-    fn activate_column(&self, _host: NodeId, _index: usize) {}
+    /// Elements whose first fragment is in each column, in layout order.
+    fn marker_columns(&self, _host: NodeId) -> Vec<Vec<NodeId>> {
+        Vec::new()
+    }
+
+    fn activate_column(&self, _host: NodeId, _index: usize) -> bool {
+        false
+    }
 
     /// The computed or used value of a property, serialized.
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String>;
