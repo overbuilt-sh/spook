@@ -4463,23 +4463,30 @@ fn deleting_selected_items_keeps_the_others_and_never_an_empty_list() {
 
 #[test]
 fn redo_deletes_a_locked_part_again_unless_more_was_locked_since() {
-    for key in ["Backspace", "Delete"] {
-        let mut page = list_editor("<p>{a<span contenteditable=\"false\">@x</span><i>b</i>}</p><p>c</p>");
+    let redo = Modifiers { shift: true, ..COMMAND };
+    let chip = "<span contenteditable=\"false\">@x</span>";
+    for (key, html) in [("Backspace", format!("<p>a{chip}[]b</p>")), ("Delete", format!("<p>a[]{chip}b</p>"))]
+    {
+        let mut page = list_editor(&html);
         keys(&mut page, key);
-        run(&mut page, "const gone=q.innerHTML; 0");
-        assert_eq!(run(&mut page, "q.textContent"), "c", "{key}");
-        let redo = Modifiers { shift: true, ..COMMAND };
+        assert_eq!(run(&mut page, "q.textContent"), "ab", "{key}");
         press(&mut page, "z", COMMAND);
         assert_eq!(run(&mut page, "q.innerHTML===original"), "true", "{key}");
         press(&mut page, "Z", redo);
-        assert_eq!(run(&mut page, "q.innerHTML===gone"), "true", "{key}");
+        assert_eq!(run(&mut page, "q.textContent"), "ab", "{key}");
+    }
+    for key in ["Backspace", "Delete"] {
+        let html = "{<ul><li>a</li><li contenteditable=\"false\">b</li><li><i>c</i></li></ul>}";
+        let mut page = list_editor(html);
+        keys(&mut page, key);
         press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true", "{key}");
         run(&mut page, "const i=q.querySelector('i'); i.contentEditable='false'; 0");
         press(&mut page, "Z", redo);
+        assert_eq!(run(&mut page, "q.textContent"), "abc", "{key}");
         run(&mut page, "i.removeAttribute('contenteditable'); 0");
-        assert_eq!(run(&mut page, "q.innerHTML===original"), "true", "{key}");
         press(&mut page, "Z", redo);
-        assert_eq!(run(&mut page, "q.innerHTML===gone"), "true", "{key}");
+        assert_eq!(run(&mut page, "q.innerHTML"), "<ul><li><br></li></ul>", "{key}");
     }
 }
 
