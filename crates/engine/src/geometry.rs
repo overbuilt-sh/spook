@@ -83,9 +83,16 @@ impl Around {
         self.links.of(movers, fragment)
     }
 
-    /// Goes on to what is in a box that this has entered. `link` moves the box.
-    pub fn go_inside(&mut self, movers: &Tree, fragment: &Fragment, link: Link) {
-        self.links = self.links.inside(movers, fragment, link);
+    /// The same for the children of a box that this has entered. `link` moves the
+    /// box.
+    pub fn inside<'a>(
+        self,
+        movers: &Tree,
+        fragment: &'a Fragment,
+        link: Link,
+    ) -> impl Fn(&Fragment) -> Self + use<'a> {
+        let links = self.links.inside(movers, fragment, link);
+        move |child| Self { links: links.of_child(self.links, fragment, link, child), ..self }
     }
 
     /// Where the corner of what this has entered is on the page.
@@ -110,6 +117,7 @@ impl Around {
             link,
             fallback: None,
             is_inline: true,
+            title: [0.0; 2],
         }
     }
 
@@ -117,7 +125,6 @@ impl Around {
     pub fn part(&self, [width, height]: [f32; 2], writing: WritingMode, [from, to]: [f32; 2]) -> Rect {
         let [a, b, c, d, e, f] = self.matrix;
         let (x, y, size) = match writing {
-            title: [0.0; 2],
             WritingMode::HorizontalTb => (from, 0.0, [to - from, height]),
             WritingMode::SidewaysLr => (0.0, height - to, [width, to - from]),
             _ => (0.0, from, [width, to - from]),
@@ -131,13 +138,6 @@ impl Around {
     }
 }
 
-/// Whether a fragment is part of the box of its element.
-fn is_own_box(fragment: &Fragment) -> bool {
-    !matches!(fragment.content, FragmentContent::Text { .. }) && !fragment.style.is_part
-}
-
-/// How the box of an element or of a part of it was placed next to another.
-pub fn anchored<'a>(
 /// How much wider the borders of a fieldset are because of its legend.
 fn title(fragment: &Fragment) -> [f32; 2] {
     let Some(cut) = fragment.cut.as_deref().filter(|cut| cut.legend.is_some()) else { return [0.0; 2] };
@@ -146,6 +146,13 @@ fn title(fragment: &Fragment) -> [f32; 2] {
     [0, 1].map(|axis| (used[axis] - own[axis]).max(0.0))
 }
 
+/// Whether a fragment is part of the box of its element.
+fn is_own_box(fragment: &Fragment) -> bool {
+    !matches!(fragment.content, FragmentContent::Text { .. }) && !fragment.style.is_part
+}
+
+/// How the box of an element or of a part of it was placed next to another.
+pub fn anchored<'a>(
     fragment: &'a Fragment,
     around: &HashSet<NodeId>,
     node: NodeId,
@@ -235,14 +242,15 @@ fn walk(
             around: width,
             link,
             is_inline: fragment.style.display == Display::Inline && !fragment.style.is_item,
+            title: title(fragment),
         };
         found(node, place);
     }
-    around.links = around.links.inside(movers, fragment, link);
+    let outer = around.links;
+    let inside = outer.inside(movers, fragment, link);
     if fragment.is_box() {
         // Percentages refer to how long the lines in a box can be.
         let (style, border) = (&fragment.style, fragment.border);
-            title: title(fragment),
         let is_vertical = style.writing.is_vertical();
         let (outer, edges, padding) = match is_vertical {
             true => (rect.height, border.top + border.bottom, [&style.padding.top, &style.padding.bottom]),
@@ -260,6 +268,7 @@ fn walk(
         }
     }
     for child in fragment.children.iter().filter(|child| leads(child)) {
+        around.links = inside.of_child(outer, fragment, link, child);
         walk(child, movers, around, leads, found);
     }
 }
@@ -298,10 +307,13 @@ pub fn path<'a>(
         if fragment.node == Some(node) && is_own_box(fragment) {
             return true;
         }
-        around.links = around.links.inside(movers, fragment, link);
-        let mut children = fragment.children.iter().filter(|child| leads(child, ancestors));
-        if children.any(|child| search(child, movers, ancestors, node, around, path)) {
-            return true;
+        let outer = around.links;
+        let inside = outer.inside(movers, fragment, link);
+        for child in fragment.children.iter().filter(|child| leads(child, ancestors)) {
+            around.links = inside.of_child(outer, fragment, link, child);
+            if search(child, movers, ancestors, node, around, path) {
+                return true;
+            }
         }
         path.pop();
         false
@@ -345,7 +357,7 @@ pub fn scroll_size(fragment: &Fragment) -> [f32; 2] {
     let border = fragment.border;
     let mut size =
         [fragment.rect.width - border.left - border.right, fragment.rect.height - border.top - border.bottom];
-    for child in &fragment.children {
+    for child in fragment.children.iter().filter(|child| !fragment.is_legend(child)) {
         reach(child, -border.left, -border.top, &mut size);
         let is_text = matches!(child.content, FragmentContent::Text { .. });
         if !is_text && !child.is_piece() && !child.style.position.leaves_flow() {
