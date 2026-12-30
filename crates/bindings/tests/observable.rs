@@ -262,10 +262,7 @@ fn promise_consumers_short_circuit_and_preserve_indices_and_undefined() {
              source.forEach(() => { throw 'visitor' }).catch(e => e),
              source.some(0).catch(e => e.name)
          ]).then(values => console.log(values.join()))");
-    assert_eq!(
-        log,
-        "2:5:7,2,7,5,true,false,17,17,2:6:9,true,RangeError,RangeError,true,visitor,TypeError"
-    );
+    assert_eq!(log, "2:5:7,2,7,5,true,false,17,17,2:6:9,true,RangeError,RangeError,true,visitor,TypeError");
 }
 
 #[test]
@@ -312,8 +309,7 @@ fn for_each_rejection_runs_between_outer_and_inner_abort_jobs() {
 
 #[test]
 fn consumer_settlement_precedes_jobs_from_producer_teardown() {
-    let log = run(
-        "const seen = [], ctrl = new AbortController(); let sink;
+    let log = run("const seen = [], ctrl = new AbortController(); let sink;
          const stream = new Observable(s => {
              sink = s;
              s.addTeardown(() => queueMicrotask(() => seen.push('cleanup')));
@@ -328,15 +324,13 @@ fn consumer_settlement_precedes_jobs_from_producer_teardown() {
          stream.toArray(ctrl).catch(e => seen.push(e));
          ctrl.abort('cancel');
          seen.push(sink.active);
-         queueMicrotask(() => console.log(seen.join()))",
-    );
+         queueMicrotask(() => console.log(seen.join()))");
     assert_eq!(log, "false,false,false,visitor,cleanup,2,cleanup,cancel,cleanup,outer");
 }
 
 #[test]
 fn resolving_a_first_value_can_abort_another_consumer_on_the_same_signal() {
-    let log = run(
-        "const ctrl = new AbortController(), seen = []; let sink;
+    let log = run("const ctrl = new AbortController(), seen = []; let sink;
          const stream = new Observable(s => {
              sink = s;
              s.addTeardown(() => seen.push('cleanup'));
@@ -351,15 +345,13 @@ fn resolving_a_first_value_can_abort_another_consumer_on_the_same_signal() {
                  return resolve => resolve(9);
              }
          });
-         Promise.all([first, each]).then(a => console.log(seen.join(), a.join()))",
-    );
+         Promise.all([first, each]).then(a => console.log(seen.join(), a.join()))");
     assert_eq!(log, "true,cleanup,false 9,stop");
 }
 
 #[test]
 fn from_requires_an_object_before_probing_iterator_methods() {
-    let log = run(
-        "const seen = [];
+    let log = run("const seen = [];
          Object.defineProperty(String.prototype, Symbol.asyncIterator, {
              get() { seen.push('probe') }
          });
@@ -368,15 +360,13 @@ fn from_requires_an_object_before_probing_iterator_methods() {
          }
          Observable.from(new String('ab')).subscribe(v => seen.push(v));
          Observable.from([1]).flatMap(() => 'abc').subscribe({error: e => seen.push(e.name)});
-         console.log(seen.join())",
-    );
+         console.log(seen.join())");
     assert_eq!(log, "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,probe,a,b,TypeError");
 }
 
 #[test]
 fn async_iterator_factory_errors_are_synchronous_but_next_errors_are_jobs() {
-    let log = run(
-        "const seen = [], observer = {error: e => seen.push(e)};
+    let log = run("const seen = [], observer = {error: e => seen.push(e)};
          Observable.from({[Symbol.asyncIterator]() { throw 'factory' }}).subscribe(observer);
          Observable.from({[Symbol.asyncIterator]() {
              return {get next() { throw 'getter' }};
@@ -388,15 +378,13 @@ fn async_iterator_factory_errors_are_synchronous_but_next_errors_are_jobs() {
              return {get next() { throw 'sync' }};
          }}).subscribe(observer);
          seen.push('subscribed');
-         queueMicrotask(() => console.log(seen.join()))",
-    );
+         queueMicrotask(() => console.log(seen.join()))");
     assert_eq!(log, "factory,sync,subscribed,getter,call");
 }
 
 #[test]
 fn a_missing_async_method_falls_back_to_awaiting_sync_iterator_values() {
-    let log = run(
-        "const seen = []; let probes = 0;
+    let log = run("const seen = []; let probes = 0;
          const input = {
              get [Symbol.asyncIterator]() {
                  seen.push('probe');
@@ -411,15 +399,13 @@ fn a_missing_async_method_falls_back_to_awaiting_sync_iterator_values() {
              next(v) { seen.push(v); queueMicrotask(() => seen.push('tick')) },
              complete() { console.log(seen.join()) }
          });
-         seen.push('subscribed')",
-    );
+         seen.push('subscribed')");
     assert_eq!(log, "probe,probe,true,subscribed,a,tick,b,tick");
 }
 
 #[test]
 fn abort_during_acquisition_finishes_validation_without_pulling_or_closing() {
-    let log = run(
-        "const seen = [];
+    let log = run("const seen = [];
          addEventListener('error', e => { seen.push(e.error.name); e.preventDefault() });
          for (const key of [Symbol.iterator, Symbol.asyncIterator]) {
              for (const valid of [true, false]) {
@@ -441,15 +427,13 @@ fn abort_during_acquisition_finishes_validation_without_pulling_or_closing() {
                  source.subscribe({error: () => seen.push('observer')}, ctrl);
              }
          }
-         console.log(seen.join())",
-    );
+         console.log(seen.join())");
     assert_eq!(log, "factory,TypeError,factory,TypeError");
 }
 
 #[test]
 fn sync_iterator_close_reports_errors_during_abort() {
-    let log = run(
-        "const seen = [], failure = new Error('failure');
+    let log = run("const seen = [], failure = new Error('failure');
          addEventListener('error', e => {
              seen.push(e.error === failure ? 'original' : e.error.name);
              e.preventDefault();
@@ -468,8 +452,7 @@ fn sync_iterator_close_reports_errors_during_abort() {
              ctrl.signal.onabort = () => seen.push('abort');
              Observable.from(iterator).subscribe(() => ctrl.abort(), ctrl);
          }
-         console.log(seen.join())",
-    );
+         console.log(seen.join())");
     assert_eq!(log, "abort,0,TypeError,abort,0,original,abort");
 }
 
