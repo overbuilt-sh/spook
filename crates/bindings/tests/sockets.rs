@@ -156,6 +156,35 @@ fn a_peer_close_before_the_final_bytes_rejects_pending_and_future_writes_togethe
 }
 
 #[test]
+fn a_write_acknowledged_in_parts_can_finish_before_the_peer_closes() {
+    let mut page = Page::new("", &[]);
+    page.host.resources.serve_sockets(|tell| {
+        tell(News::Open { protocol: String::new(), extensions: String::new() });
+        Socket::new(move |order| {
+            if let SocketOrder::Send(message) = order {
+                tell(News::Sent(1));
+                tell(News::Sent(message.size() - 1));
+                tell(News::Closing);
+                tell(News::Closed(End {
+                    code: 1000,
+                    reason: String::new(),
+                    is_clean: true,
+                    has_failed: false,
+                }));
+            }
+        })
+    });
+    let log = page.run(
+        "const socket=new WebSocketStream('wss://example.org/');
+         socket.opened.then(async ({writable})=>{
+           await writable.getWriter().write('🙂');
+           console.log('sent',(await socket.closed).closeCode)
+         })",
+    );
+    assert_eq!(log, "sent 1000");
+}
+
+#[test]
 fn a_clean_socket_stream_drains_queued_and_empty_messages_before_closing() {
     let mut page = Page::new("", &[]);
     let log = page.run(&format!(

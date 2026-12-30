@@ -191,6 +191,11 @@ pub fn is_locked(cx: &Cx, stream: Value) -> bool {
     !data::<Writable>(cx, stream).writer.get().is_undefined()
 }
 
+/// Writes the sink hasn't received yet, excluding a queued close.
+pub fn has_queued_writes(cx: &Cx, stream: Value) -> bool {
+    !data::<Writable>(cx, stream).writes.borrow().is_empty()
+}
+
 /// `None` if nothing can be written.
 pub fn desired_size(cx: &Cx, stream: Value) -> Option<f64> {
     let state = data::<Writable>(cx, stream);

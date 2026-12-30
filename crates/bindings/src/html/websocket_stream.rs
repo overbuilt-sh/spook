@@ -37,7 +37,8 @@ struct Stream {
     writes: RefCell<VecDeque<(usize, Value)>>,
     /// The promise of closing the writable side.
     finishing: Cell<Value>,
-    /// What became of the writable side.
+    /// The peer closed with writes still pending, including queued chunks
+    /// that hadn't reached the socket. Reuse this error for all of them.
     broken: Cell<Value>,
 }
 
@@ -149,9 +150,13 @@ pub fn react(cx: &mut Cx, object: Value, news: News) {
         }
         News::Sent(mut bytes) => {
             stream.socket.sent(bytes);
-            while bytes > 0
-                && let Some((left, promise)) = stream.writes.borrow_mut().pop_front()
-            {
+            // A local flush after the peer's Close cannot finish a write
+            // that was outstanding when the peer stopped reading.
+            if !stream.broken.get().is_undefined() {
+                return;
+            }
+            while bytes > 0 {
+                let Some((left, promise)) = stream.writes.borrow_mut().pop_front() else { break };
                 if left > bytes {
                     stream.writes.borrow_mut().push_front((left - bytes, promise));
                     break;
@@ -162,11 +167,13 @@ pub fn react(cx: &mut Cx, object: Value, news: News) {
         }
         News::Closing => {
             stream.socket.is_closing();
-            // What is on its way may still get there.
-            let error = cx.new_exception("InvalidStateError", "The server closes the socket");
-            stream.broken.set(error);
-            if !stream.writable.get().is_undefined() {
-                writable::error_stream(cx, stream.writable.get(), error);
+            let writable = stream.writable.get();
+            if !writable.is_undefined() {
+                let error = cx.new_exception("InvalidStateError", "The server closes the socket");
+                if !stream.writes.borrow().is_empty() || writable::has_queued_writes(cx, writable) {
+                    stream.broken.set(error);
+                }
+                writable::error_stream(cx, writable, error);
             }
         }
         News::Closed(end) => close(cx, &stream, end),
@@ -199,7 +206,7 @@ fn close(cx: &mut Cx, stream: &Stream, End { code, reason, is_clean, .. }: End) 
         let error = failure(cx, "The connection was lost", closing);
         return stream.give_up(cx, error);
     }
-    if stream.writes.borrow().is_empty() {
+    if stream.broken.get().is_undefined() && stream.writes.borrow().is_empty() {
         let info = cx.vm.new_object();
         cx.hold(&[info.into()]);
         cx.put(info, "closeCode", u32::from(code).into());
