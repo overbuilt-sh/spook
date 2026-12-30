@@ -444,7 +444,12 @@ impl Span {
             // Controls obstruct the bottom of the full video grid. They do
             // not change the origin of negative lines or split a line step.
             let top = if from_end {
-                let first = (height / step).round() + ((viewport - available) / step).ceil();
+                // A ruby first line can be taller than subsequent lines.
+                // Round the combined clearance once on that first-line grid.
+                let mut first = ((height + bar) / step).floor();
+                if viewport - first * step > bottom {
+                    first += 1.0;
+                }
                 let last = (viewport / step).floor();
                 if first > last {
                     return None;
@@ -454,15 +459,36 @@ impl Span {
                 line.min((bottom / step).floor()) * step
             };
             let delta = if from_end { -step } else { step };
-            let fit = |y: f32| {
-                let free = used.iter().all(|&[x, top, w, h]| {
-                    self.left + self.width <= x || self.left >= x + w || y + height <= top || y >= top + h
-                });
-                (y >= 0.0 && y <= bottom && free).then_some([self.left, y, self.width, height])
-            };
-            return [delta, -delta]
-                .into_iter()
-                .find_map(|dy| (0..=MAX_CAPTION_ROWS).find_map(|i| fit(top + dy * i as f32)));
+            // WebVTT §7.2 walks whole first-line steps, switching direction
+            // only at the boundary. A multiline box can be blocked at more
+            // grid points than there are rows. Jump past each obstruction
+            // without skipping a possible fit or scanning the viewport.
+            return [delta, -delta].into_iter().find_map(|dy| {
+                let grid = |index: f64| (f64::from(top) + index * f64::from(dy)) as f32;
+                let mut index = 0.0_f64;
+                for _ in 0..=used.len() {
+                    let y = grid(index);
+                    if !(0.0..=bottom).contains(&y) {
+                        return None;
+                    }
+                    let obstacle = used.iter().copied().find(|&[x, a, w, h]| {
+                        self.left < x + w && self.left + self.width > x && y > a - height && y < a + h
+                    });
+                    let Some([_, a, _, h]) = obstacle else {
+                        return Some([self.left, y, self.width, height]);
+                    };
+                    let edge = if dy > 0.0 { a + h } else { a - height };
+                    let distance = (f64::from(edge) - f64::from(top)) / f64::from(dy);
+                    // A fractional step can round onto the edge in display
+                    // coordinates. Check that grid point before advancing.
+                    index = distance.floor().max(index + 1.0);
+                    let next = grid(index);
+                    if (dy > 0.0 && next < edge) || (dy < 0.0 && next > edge) {
+                        index += 1.0;
+                    }
+                }
+                None
+            });
         }
         let line = s.line.filter(|v| (0.0..=100.0).contains(v)).unwrap_or(100.0);
         let offset = match s.line_align {
@@ -647,7 +673,11 @@ impl Lines {
                             && known.text == raw.text
                 })?;
                 let prior = old.boxes.get(index)?;
-                if whitespace(prior.root) != whitespace(root) || prior.span != span {
+                if whitespace(prior.root) != whitespace(root)
+                    || prior.span != span
+                    || (cue.settings.snap_to_lines
+                        && prior.rows.first().map(|r| r.ruby) != rows.first().map(|r| r.ruby))
+                {
                     return None;
                 }
                 let rect = prior.placed?;
@@ -689,7 +719,9 @@ impl Lines {
         for ((cue, _), layout) in cues.iter().zip(&mut boxes) {
             if layout.region_clip.is_none() && layout.placed.is_none() && !layout.rows.is_empty() {
                 let h = Row::cost(&layout.rows) as f32 * step;
-                layout.placed = layout.span.place(&cue.settings, h, geometry, &used);
+                let first = if layout.rows[0].ruby { 2.0 * step } else { step };
+                let grid = Geometry { step: first, ..geometry };
+                layout.placed = layout.span.place(&cue.settings, h, grid, &used);
                 used.extend(layout.placed);
             }
         }
@@ -1991,6 +2023,81 @@ mod tests {
         second.0.text = "edited".into();
         caption.update(vec![second], false);
         assert!(draw(&caption, 300.0) > raised);
+    }
+
+    #[test]
+    fn multiline_snap_clears_staggered_percentage_cues_in_either_direction() {
+        let fonts = Fonts::new();
+        let font = ComputedStyle::default().font();
+        let geometry = Geometry { width: 320.0, height: 250.0, step: 10.0, bar: 0.0 };
+        // Only nine rows of content, but the five-line cue intersects an
+        // obstacle at each of the first twenty candidate grid positions.
+        for (line, first, expected) in [(0.0, 18.0, 200.0), (-1.0, 22.0, 0.0)] {
+            let mut cues = Vec::new();
+            for i in 0..4 {
+                let settings = Settings {
+                    snap_to_lines: false,
+                    line: Some(first + 20.0 * f64::from(i)),
+                    line_align: "center",
+                    ..Default::default()
+                };
+                cues.push(unstyled(webvtt::Caption::parse("x", settings)));
+            }
+            let settings = Settings { line: Some(line), line_align: "end", ..Default::default() };
+            cues.push(unstyled(webvtt::Caption::parse("A\nB\nC\nD\nE", settings)));
+            let classes = CueClasses::default();
+            let layout = Lines::new(font.clone(), geometry, &fonts, &cues, &classes, VIEW, None);
+            let placed = Some([0.0, expected, 320.0, 50.0]);
+            assert_eq!(layout.boxes[4].placed, placed);
+            // A departing obstacle must not move an already displayed cue.
+            let old = Some((cues.as_slice(), &layout));
+            let next = Lines::new(font.clone(), geometry, &fonts, &cues[4..], &classes, VIEW, old);
+            assert_eq!(next.boxes[0].placed, placed);
+        }
+    }
+
+    #[test]
+    fn ruby_first_line_sets_snap_step_even_when_total_height_is_unchanged() {
+        let fonts = Fonts::new();
+        let font = ComputedStyle::default().font();
+        let geometry = Geometry { width: 320.0, height: 100.0, step: 10.0, bar: 0.0 };
+        let classes = CueClasses::default();
+        let sample = |text: &str, line| {
+            let settings = Settings { line: Some(line), ..Default::default() };
+            let mut cue = webvtt::Caption::parse(text, settings);
+            cue.identity = Some((1, 0));
+            unstyled(cue)
+        };
+        let before = [sample("AB\n<ruby>C<rt>D</ruby>", 1.0)];
+        let source = "<ruby>A<rt>B</ruby>\nCD";
+        let after = [sample(source, 1.0)];
+        assert_eq!(before[0].0.text, after[0].0.text);
+        let old = Lines::new(font.clone(), geometry, &fonts, &before, &classes, VIEW, None);
+        assert_eq!(old.boxes[0].placed, Some([0.0, 10.0, 320.0, 30.0]));
+        let saved = Some((before.as_slice(), &old));
+        let new = Lines::new(font.clone(), geometry, &fonts, &after, &classes, VIEW, saved);
+        assert_eq!(new.boxes[0].placed, Some([0.0, 20.0, 320.0, 30.0]));
+        let mut cues = [sample(source, -1.0), sample(source, -1.0)];
+        cues[1].0.identity = Some((2, 0));
+        let raised = Geometry { bar: 5.0, ..geometry };
+        let lines = Lines::new(font, raised, &fonts, &cues, &classes, VIEW, None);
+        assert_eq!(lines.boxes[0].placed, Some([0.0, 60.0, 320.0, 30.0]));
+        assert_eq!(lines.boxes[1].placed, Some([0.0, 20.0, 320.0, 30.0]));
+    }
+
+    #[test]
+    fn snapped_search_rounds_past_fractional_edges_and_reverses_from_the_anchor() {
+        let geometry = Geometry { width: 100.0, height: 90.0, step: 7.5, bar: 0.0 };
+        let settings = Settings { line: Some(6.0), ..Default::default() };
+        let span = Span::new(&settings, "A", geometry.width);
+        let place = |used: &[Area]| span.place(&settings, 15.0, geometry, used).unwrap()[1];
+        let first = [0.0, 45.0, 100.0, 7.75];
+        let last = [0.0, 60.0, 100.0, 30.0];
+        // The next downward slot at 52.5 still overlaps. An upward slot
+        // touching the obstacle at 45 is valid only after switching.
+        assert_eq!(place(&[first]), 60.0);
+        assert_eq!(place(&[first, last]), 30.0);
+        assert_eq!(place(&[last, first]), 30.0);
     }
 
     #[test]

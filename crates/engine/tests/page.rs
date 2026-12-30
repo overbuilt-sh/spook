@@ -2849,6 +2849,79 @@ fn what_is_seen_stays_in_its_place() {
 }
 
 #[test]
+fn a_parser_inserted_cached_image_keeps_both_decodes_across_a_same_source_write() {
+    let mut page = replacement_images();
+    page.evaluate(
+        "const log = [];
+         document.open();
+         document.write(`<img id=photo src='/cached.svg'>`);
+         document.close();
+         const photo = document.getElementById('photo');
+         log.push(photo.complete, photo.naturalWidth);
+         photo.onload = () => log.push('load');
+         const record = name => photo.decode().then(() => log.push(name), e => log.push(e.name));
+         record('before');
+         photo.src = '/cached.svg';
+         record('after');
+         Promise.resolve().then(() => log.push('microtask')); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "true,25,microtask,load,before,after");
+}
+
+#[test]
+fn cached_script_image_decodes_do_not_revive_after_a_same_task_round_trip() {
+    let mut page = replacement_images();
+    page.evaluate(
+        "const log = [], photo = new Image();
+         photo.onload = () => log.push('load:' + photo.naturalWidth);
+         photo.src = '/cached.svg';
+         document.body.append(photo);
+         const record = name => photo.decode().then(() => log.push(name), e => log.push(e.name));
+         record('stale');
+         photo.src = '/small.svg';
+         photo.src = '/cached.svg';
+         record('current');
+         photo.src = photo.src;
+         Promise.resolve().then(() => log.push('microtask')); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "microtask,load:25,EncodingError,current");
+}
+
+#[test]
+fn an_earlier_cached_load_can_supersede_another_images_decode() {
+    let mut page = replacement_images();
+    page.evaluate(
+        "const log = [];
+         first.onload = () => {
+             log.push('first'); second.src = '/small.svg';
+             second.decode().then(() => log.push('current'));
+         };
+         second.onload = () => log.push('second:' + second.naturalWidth);
+         first.src = '/cached.svg'; second.src = '/cached.svg';
+         second.decode().then(() => log.push('stale'), e => log.push(e.name)); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "first,EncodingError,second:20,current");
+}
+
+#[test]
+fn decoding_without_a_source_rejects_from_a_microtask() {
+    let mut page = replacement_images();
+    page.evaluate(
+        "const log = [];
+         new Image().decode().catch(e => log.push(e.name));
+         Promise.resolve().then(() => log.push('marker')); 0",
+    )
+    .unwrap();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "marker,EncodingError");
+}
+
+#[test]
 fn an_image_handler_can_cancel_another_completion_in_the_same_batch() {
     let mut page = replacement_images();
     page.evaluate(
