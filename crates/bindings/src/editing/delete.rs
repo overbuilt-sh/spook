@@ -17,9 +17,12 @@ pub struct Deletion {
     /// Whether elements in a line that lost all their contents go too.
     pub strips: bool,
     pub backward: bool,
+    /// Whether only the first line of an item joins another one, and lists that
+    /// are beside each other stay apart.
+    pub by_line: bool,
 }
 
-pub const PLAIN: Deletion = Deletion { merges: true, strips: true, backward: false };
+pub const PLAIN: Deletion = Deletion { merges: true, strips: true, backward: false, by_line: false };
 /// For what is put there right after.
 pub const KEEPING: Deletion = Deletion { strips: false, ..PLAIN };
 
@@ -243,7 +246,7 @@ impl Editor<'_, '_> {
     }
 
     /// The block that a place is in, if lines can be merged into it.
-    fn merging_block(&self, node: NodeId) -> Option<NodeId> {
+    pub(super) fn merging_block(&self, node: NodeId) -> Option<NodeId> {
         let mut block = node;
         while let Some(parent) =
             self.parent(block).filter(|p| self.is_inline(block) && self.in_same_host(block, *p))
@@ -332,7 +335,7 @@ impl Editor<'_, '_> {
             && first != last
             && self.in_same_host(first, last)
         {
-            self.merge(first, last);
+            self.merge(first, last, how.by_line);
         } else {
             self.collapse(how.backward);
             self.keep_last_line();
@@ -341,7 +344,7 @@ impl Editor<'_, '_> {
     }
 
     /// Makes the last line of one block and the first of another one be one.
-    fn merge(&mut self, first: NodeId, last: NodeId) {
+    fn merge(&mut self, first: NodeId, last: NodeId, by_line: bool) {
         if let [only] = self.children(first).as_slice()
             && self.is_collapsed_prop(*only)
         {
@@ -370,10 +373,37 @@ impl Editor<'_, '_> {
             let Some(child) = children.first().copied() else { return self.remove_empty_block(first, last) };
             looks = self.record_spaces(&children);
             let values = self.record_values(&children);
-            while let Some(parent) = self.parent(child).filter(|parent| *parent != first) {
-                self.split_parent(&children);
-                if self.parent(child) == Some(parent) {
-                    break;
+            // Splitting both wrappers restores a break after the list.
+            // When the entire remaining item joins the preceding text,
+            // the following inline run belongs on that same line too.
+            if self.is(reference, &["ul", "ol"])
+                && self.is(last, &["li"])
+                && self.first(reference) == Some(last)
+                && self.last(reference) == Some(last)
+                && children == self.children(last)
+                && self.is_editable(reference)
+                && self.is_editable(last)
+            {
+                if let Some(tail) = self.next(reference)
+                    && self.is_text(tail)
+                    && self.is_editable(tail)
+                    && !self.tree().is_inert(tail)
+                {
+                    if let Some(text) = self.last(last).filter(|n| self.is_text(*n)) {
+                        self.canonicalize((text, self.length(text)), true);
+                    }
+                    self.canonicalize((tail, 0), true);
+                }
+                for node in children {
+                    self.carry(node, first, Some(reference));
+                }
+                self.remove(reference);
+            } else {
+                while let Some(parent) = self.parent(child).filter(|parent| *parent != first) {
+                    self.split_parent(&children);
+                    if self.parent(child) == Some(parent) {
+                        break;
+                    }
                 }
             }
             if let Some(line_break) = is_break(self, self.previous(child)).filter(|b| self.is_editable(*b)) {
@@ -408,9 +438,15 @@ impl Editor<'_, '_> {
             {
                 self.remove(line_break);
             }
+            // A list in an item stays as deep as it is.
+            let is_whole = self.is(last, &["li", "dt", "dd"])
+                && !(by_line
+                    && (self.has_second_line(last)
+                        || self.parent(first) != self.parent(last)
+                            && self.children(last).into_iter().any(|child| self.is_block(child))));
             let children = match self.first(last).filter(|child| self.is_inline(*child)) {
                 // Other browsers only move its first line, but items as a whole.
-                Some(child) if !self.is(last, &["li", "dt", "dd"]) => self.take_line(child, last),
+                Some(child) if !is_whole => self.take_line(child, last),
                 _ => self.children(last),
             };
             looks = self.record_spaces(&children);
@@ -428,7 +464,9 @@ impl Editor<'_, '_> {
             }
             values
         };
-        self.merge_lists(first);
+        if !by_line {
+            self.merge_lists(first);
+        }
         self.restore_values(&values);
         if !is_default {
             self.restore_spaces(&looks);
@@ -485,7 +523,7 @@ impl Editor<'_, '_> {
 
     /// The first `<br>` in a node, or the first line break in its text that
     /// shows as one.
-    fn line_end_in(&self, node: NodeId) -> Option<Point> {
+    pub(super) fn line_end_in(&self, node: NodeId) -> Option<Point> {
         let all: Vec<NodeId> = {
             let tree = self.tree();
             std::iter::once(node).chain(tree.descendants(node)).collect()
@@ -648,11 +686,121 @@ impl Editor<'_, '_> {
         (node, to)
     }
 
+    // A final preserved newline and its caret placeholder represent one
+    // break. Handle them together before generic deletion trims invisible
+    // siblings or moves a text endpoint out to its parent.
+    fn delete_plain_newline(&mut self, (node, offset): Point, forward: bool) -> bool {
+        let (text, at) = if self.is_text(node) {
+            (node, offset)
+        } else {
+            let Some(before) = self.child_before(node, offset).filter(|n| self.is_text(*n)) else {
+                return false;
+            };
+            (before, self.length(before))
+        };
+        let Some(br) = self.next(text).filter(|n| self.is(*n, &["br"])) else { return false };
+        if !self.is_plain_text(text)
+            || !self.keeps_lines(text)
+            || !self.is_collapsed_break(br)
+            || !self.in_same_host(node, text)
+            || !self.is_editable(text)
+        {
+            return false;
+        }
+        let value = self.text(text);
+        let Some(rest) = value.strip_suffix('\n') else { return false };
+        let from = text::length(rest);
+        // A beforeinput listener can lock the placeholder independently
+        // of the text. Do not fall through to generic deletion in that case.
+        if (at == from + 1 || forward && at == from)
+            && (!self.is_editable(br) || self.tree().is_inert(br) || !self.in_same_host(text, br))
+        {
+            return true;
+        }
+        if forward && at == from + 1 {
+            // Do not consume the placeholder or empty inline nodes at the
+            // end of the host. A following block can still be joined.
+            let Some(host) = self.host_of(text) else { return false };
+            let tree = self.tree();
+            let mut next = tree.next_outside(br);
+            while let Some(n) = next.filter(|n| tree.is_inclusive_descendant(*n, host)) {
+                if self.is_visible(n) {
+                    return false;
+                }
+                next = tree.next_outside(n);
+            }
+            return true;
+        }
+        if at != from + u32::from(!forward) {
+            return false;
+        }
+        self.replace_text(text, from, from + 1, "");
+        if !rest.ends_with('\n') && !(rest.is_empty() && self.starts_line(text)) {
+            self.remove(br);
+        }
+        self.place((text, from), (text, from));
+        true
+    }
+
+    // Joining blocks also moves unselected content from the final block.
+    // Check it before trimming either endpoint or removing selected nodes.
+    pub(super) fn can_delete_across_blocks(&self, start: Point, end: Point) -> bool {
+        let tree = self.tree();
+        let Some(host) = super::nodes::outer_host(&tree, start.0) else { return false };
+        if tree.is_inert(start.0)
+            || tree.is_inert(end.0)
+            || super::nodes::outer_host(&tree, end.0) != Some(host)
+        {
+            return false;
+        }
+        if let (Some(first), Some(last)) = (self.merging_block(start.0), self.merging_block(end.0))
+            && first != last
+        {
+            let locked = |n| {
+                tree.element(n).is_some()
+                    && (tree.is_inert(n) || super::nodes::outer_host(&tree, n) != Some(host))
+            };
+            if self.contained(start, end).into_iter().any(locked) {
+                return false;
+            }
+            if self.is_ancestor(last, first) {
+                let mut outer = first;
+                while let Some(parent) = self.parent(outer).filter(|p| *p != last) {
+                    outer = parent;
+                }
+                let mut next = self.next(outer);
+                while let Some(node) = next.filter(|n| self.is_inline(*n)) {
+                    if locked(node) || tree.descendants(node).any(locked) {
+                        return false;
+                    }
+                    next = self.next(node);
+                }
+            } else if tree.descendants(last).any(locked) {
+                return false;
+            }
+        }
+        true
+    }
+
+    // A caret at a block edge also deletes a range. Validate it before
+    // replacing the live selection so a rejected join leaves the caret alone.
+    fn delete_across_blocks(&mut self, start: Point, end: Point, how: Deletion) {
+        if self.can_delete_across_blocks(start, end) {
+            if self.ends() != (start, end) {
+                self.place(start, end);
+            }
+            self.delete_selection(how);
+        }
+    }
+
     /// <https://w3c.github.io/editing/docs/execCommand/#the-delete-command>
     pub fn delete_backward(&mut self) {
         let (start, end) = self.ends();
         if start != end {
-            return self.delete_selection(PLAIN);
+            return self.delete_across_blocks(start, end, PLAIN);
+        }
+        if self.delete_plain_newline(start, false) {
+            return;
         }
         self.canonicalize(start, true);
         let ((mut node, mut offset), _) = self.ends();
@@ -773,8 +921,7 @@ impl Editor<'_, '_> {
                 start = (child, self.length(child));
             }
         }
-        self.place(start, (node, offset));
-        self.delete_selection(Deletion { backward: true, ..PLAIN });
+        self.delete_across_blocks(start, (node, offset), Deletion { backward: true, ..PLAIN });
     }
 
     /// Makes an item be after its list, or beside it.
@@ -807,7 +954,10 @@ impl Editor<'_, '_> {
     pub fn delete_forward(&mut self) {
         let (start, end) = self.ends();
         if start != end {
-            return self.delete_selection(PLAIN);
+            return self.delete_across_blocks(start, end, PLAIN);
+        }
+        if self.delete_plain_newline(start, true) {
+            return;
         }
         self.canonicalize(start, true);
         let ((mut node, mut offset), _) = self.ends();
@@ -890,8 +1040,7 @@ impl Editor<'_, '_> {
                 end = (child, 0);
             }
         }
-        self.place((node, offset), end);
-        self.delete_selection(PLAIN);
+        self.delete_across_blocks((node, offset), end, PLAIN);
     }
 }
 

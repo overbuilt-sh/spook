@@ -696,13 +696,23 @@ impl Editor<'_, '_> {
                 self.clear_value(node, look);
             }
         }
-        // What the selection is only a part of stays on the outside.
+        // An element stays on the outside if the selection starts or ends in it
+        // and nothing outside of it is selected. The other end may be beside it,
+        // which is also where a new element leaves the start of a selection.
         let (start, end) = self.ends();
-        let is_around = |editor: &Self, node: NodeId| {
-            editor.is_ancestor(node, start.0) && editor.is_ancestor(node, end.0)
+        let selected = self.effectively_contained();
+        let around: Vec<NodeId> = {
+            let tree = self.tree();
+            let is_in = |inner: NodeId, outer: NodeId| tree.is_inclusive_descendant(inner, outer);
+            let is_around = |node: NodeId| {
+                self.is_element(node)
+                    && (is_in(start.0, node) || is_in(end.0, node))
+                    && selected.iter().all(|other| is_in(*other, node) || is_in(node, *other))
+            };
+            selected.iter().copied().filter(|node| is_around(*node)).collect()
         };
-        for node in self.effectively_contained() {
-            if is_around(self, node) {
+        for node in selected {
+            if around.contains(&node) {
                 continue;
             }
             if self.is_editable(node) {

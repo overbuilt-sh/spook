@@ -6,7 +6,7 @@
 use super::{Group, Level, OpenBox};
 use crate::{Emphasis, TextLine, TextLines};
 use spook_css::ComputedStyle;
-use spook_css::decoration::{AppliedDecoration, LineStyle, Thickness, UnderlinePosition};
+use spook_css::decoration::{AppliedDecoration, LineStyle, TextDecoration, Thickness, UnderlinePosition};
 use spook_css::emphasis::Position;
 use spook_css::font::{self, FeatureGroup};
 use spook_css::writing::Orientation;
@@ -53,6 +53,29 @@ pub(super) fn emphasis(
     Some(Emphasis { shaped: shaper.shape(&font, mark), size: font.size, y })
 }
 
+/// A highlight decorates the covered text at its own baseline without
+/// introducing a layout box or changing the line height.
+pub fn highlight_lines(
+    style: &ComputedStyle,
+    decoration: &TextDecoration,
+    ink: Option<spook_css::Color>,
+    shaper: &dyn TextShaper,
+) -> TextLines {
+    let font = style.font();
+    let metrics = shaper.metrics(&font);
+    let line = AppliedDecoration {
+        lines: decoration.lines,
+        style: decoration.style,
+        color: decoration.color.or(ink).unwrap_or_else(|| style.text_paint()),
+        thickness: decoration.thickness.clone(),
+        offset: style.text.underline_offset.clone(),
+        position: style.text.underline_position,
+        skips_ink: style.text.skips_ink,
+        font,
+    };
+    lines(&[line], &[], (style, 0.0), (0.0, &metrics), shaper)
+}
+
 /// The lines on a text in a box. `open` are the boxes around it on this line,
 /// `block` is the one around the line with its baseline, and `baseline` is
 /// that of the text.
@@ -97,7 +120,8 @@ pub fn lines(
                 thickness,
                 style,
                 color: decoration.color,
-                skips_ink: decoration.skips_ink,
+                // Lines through the letters never stop around them.
+                skips_ink: away != 0.0 && decoration.skips_ink,
             };
             match decoration.style {
                 LineStyle::Double if away == 0.0 => {
@@ -123,7 +147,7 @@ pub fn lines(
             add(&mut lines.below, base + y, 1.0);
         }
         if decoration.lines.over {
-            add(&mut lines.below, base - own.ascent - thickness, -1.0);
+            add(&mut lines.overlines, base - own.ascent - thickness, -1.0);
         }
         if decoration.lines.through {
             // This one is about the letters that it goes through.

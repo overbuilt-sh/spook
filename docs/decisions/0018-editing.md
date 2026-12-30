@@ -17,6 +17,20 @@ What the user writes in `contenteditable` elements and documents with `designMod
   in hosts that cannot have blocks.
 - Line breaks leave an empty text in the layout, and an editable block without any lines gets one, so that the caret has
   a place there and the arrow keys find it.
+- Backspace and Delete join list items on one line and only move the first line of an item that has more. Scripted
+  `delete` keeps their lines apart with a `<br>` and moves whole items, as `editing/data/delete.js` expects. One plan
+  (`editing/lists.rs`) gives both the target range and the change, so that events tell of what is deleted.
+
+The tentative `input-events-get-target-ranges-*` tests contradict themselves or each other here, and we do not follow
+them:
+
+- After `item1<br><br>`, Backspace is to report both line breaks though one stays, and Delete before them is to join the
+  next item though it is not at the end of its own.
+- The start for Backspace is the end of the text, but the end of the item if the next one has a second line.
+- `<li>[item1</li><li><ul><li>item2]` is to keep the nested item, unlike the same selection without the `<li>` between.
+- One test expects `ist-item3` and `ist-item4` from a list that only has `list-item3`.
+- `join_1_1` and `join_2_1` for `<dl>` have ranges that are not those of their selection and result, and the test for
+  `<dl>` beside other lists has a tag with one `}` too many.
 
 Known gaps: the white space styles of paragraphs that are joined are not kept with extra `<span>` elements, target
 ranges do not tell of shadow trees, and arrow keys go the wrong way in text from right to left.
