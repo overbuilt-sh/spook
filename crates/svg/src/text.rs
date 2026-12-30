@@ -1053,24 +1053,29 @@ impl Painter<'_, '_> {
             end += group.len();
             let Some(layers) = highlights.get(&group[0].0) else { continue };
             for layer in layers {
-                covered_spans(group, &layer.ranges, |origin| origin.1, |span| {
-                    let cells = &piece.cells[start + span.start..start + span.end];
-                    if layer.ink.is_some() || layer.selection && inks.is_some() {
-                        let colors = inks.get_or_insert_with(|| vec![None; origins.len()]);
-                        let from = cells[0].first - piece.letters.start;
-                        let to = cells[cells.len() - 1].end - piece.letters.start;
-                        colors[from..to].fill(layer.ink);
-                    }
-                    if layer.background.a == 0 {
-                        return;
-                    }
-                    let left = cells.iter().map(|c| c.left).fold(f32::INFINITY, f32::min);
-                    let right = cells.iter().map(|c| c.right).fold(f32::NEG_INFINITY, f32::max);
-                    let FontMetrics { ascent, descent, .. } = piece.metrics;
-                    let area = [left, -ascent, right - left, ascent + descent];
-                    let path = transform_path(piece.matrix, &crate::path::rounded(area, [[0.0; 2]; 4]));
-                    self.fill(&path.into(), false, Some(Brush::Color(layer.background)), view.matrix);
-                });
+                covered_spans(
+                    group,
+                    &layer.ranges,
+                    |origin| origin.1,
+                    |span| {
+                        let cells = &piece.cells[start + span.start..start + span.end];
+                        if layer.ink.is_some() || layer.selection && inks.is_some() {
+                            let colors = inks.get_or_insert_with(|| vec![None; origins.len()]);
+                            let from = cells[0].first - piece.letters.start;
+                            let to = cells[cells.len() - 1].end - piece.letters.start;
+                            colors[from..to].fill(layer.ink);
+                        }
+                        if layer.background.a == 0 {
+                            return;
+                        }
+                        let left = cells.iter().map(|c| c.left).fold(f32::INFINITY, f32::min);
+                        let right = cells.iter().map(|c| c.right).fold(f32::NEG_INFINITY, f32::max);
+                        let FontMetrics { ascent, descent, .. } = piece.metrics;
+                        let area = [left, -ascent, right - left, ascent + descent];
+                        let path = transform_path(piece.matrix, &crate::path::rounded(area, [[0.0; 2]; 4]));
+                        self.fill(&path.into(), false, Some(Brush::Color(layer.background)), view.matrix);
+                    },
+                );
             }
         }
         inks
