@@ -361,6 +361,28 @@ fn text_controls_undo_and_redo_separate_edits_with_their_selection() {
 }
 
 #[test]
+fn length_validation_distinguishes_user_edits_from_script_replacements() {
+    for control in ["<input id=q minlength=3>", "<textarea id=q minlength=3></textarea>"] {
+        let mut page = load(control);
+        run(&mut page, "q.focus(); const invalid=()=>q.matches(':invalid') && q.validity.tooShort");
+        write(&mut page, "x");
+        assert_eq!(run(&mut page, "invalid()"), "true");
+        page.paste(&Clip::from("yz".to_owned()));
+        assert_eq!(run(&mut page, "q.matches(':valid')"), "true");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "invalid()"), "true");
+        assert_eq!(run(&mut page, "q.cloneNode().matches(':valid')"), "true");
+        assert_eq!(run(&mut page, "q.setRangeText('a',0,1); q.matches(':valid')"), "true");
+        write(&mut page, "b");
+        assert_eq!(run(&mut page, "invalid()"), "true");
+        assert_eq!(run(&mut page, "q.value='xx'; q.matches(':valid')"), "true");
+        write(&mut page, "c");
+        assert_eq!(run(&mut page, "q.maxLength=2; q.validity.tooLong && invalid()===false"), "true");
+        assert_eq!(run(&mut page, "q.matches(':invalid')"), "true");
+    }
+}
+
+#[test]
 fn edited_length_and_validity_style_follow_input_correction_and_reset() {
     for control in ["<input id=q minlength=3>", "<textarea id=q minlength=3></textarea>"] {
         let mut page = load(&format!(

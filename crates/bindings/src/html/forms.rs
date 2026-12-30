@@ -127,8 +127,9 @@ pub fn radio_group(document: &Document, node: NodeId) -> Vec<NodeId> {
     };
     let Some(name) = name_of(node) else { return Vec::new() };
     let form = owner(document, node);
-    let fits = |n: &NodeId| *n != node && name_of(*n) == Some(name) && owner(document, *n) == form;
-    document.descendants(document.root_of(node)).filter(fits).collect()
+    let mut group = document.named_in_any_order(document.root_of(node), name);
+    group.retain(|n| *n != node && name_of(*n) == Some(name) && owner(document, *n) == form);
+    group
 }
 
 pub fn set_checked(cx: &mut Cx, node: NodeId, checked: bool) {
@@ -938,6 +939,7 @@ pub const TEXT_SELECTION: &[Member] = &[
         if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
             if changed != value {
                 cx.world.input.forget_edits(node);
+                element.extra_mut().user_edited = false;
             }
             element.extra_mut().value = Some(changed);
         }
@@ -1513,11 +1515,12 @@ fn native_flaws(document: &Document, node: NodeId) -> Vec<Flaw> {
             !document.is_disabled(node) && !(element.is_text_control() && element.attr("readonly").is_some());
         let is_missing = match kind {
             "checkbox" => is_required && !element.is_checked(),
+            "radio" if element.is_checked() => false,
             "radio" => {
-                let is = |n: NodeId, test: fn(&Element) -> bool| document.element(n).is_some_and(test);
-                let group: Vec<NodeId> = std::iter::once(node).chain(radio_group(document, node)).collect();
-                group.iter().any(|n| is(*n, |e| e.attr("required").is_some()))
-                    && !group.iter().any(|n| is(*n, Element::is_checked))
+                let group = radio_group(document, node);
+                let mut others = group.iter().filter_map(|id| document.element(*id));
+                (is_required || others.clone().any(|e| e.attr("required").is_some()))
+                    && !others.any(Element::is_checked)
             }
             "file" => is_required && element.extra.as_ref().is_none_or(|extra| extra.files.is_empty()),
             "select" => is_required && missing_selection(document, node, element),
@@ -1629,8 +1632,11 @@ pub fn selector_validity(document: &Document, node: NodeId) -> Option<bool> {
     let element = document.element(node)?;
     let invalid = |n| valid_control(document, n) == Some(false);
     if element.is_html("form") {
-        let mut fields = document.descendants(document.root_of(node));
-        return Some(!fields.any(|n| owner(document, n) == Some(node) && invalid(n)));
+        let fails = |n| owner(document, n) == Some(node) && invalid(n);
+        return Some(
+            !document.descendants(node).any(fails)
+                && !document.external_form_controls(node).into_iter().any(fails),
+        );
     }
     if element.is_html("fieldset") {
         return Some(!document.descendants(node).any(invalid));

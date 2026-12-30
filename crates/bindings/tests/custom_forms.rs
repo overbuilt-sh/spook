@@ -295,6 +295,38 @@ fn a_form_data_value_is_a_snapshot_in_place_even_without_a_name() {
 }
 
 #[test]
+fn validity_checks_only_the_controls_in_the_group_and_tree() {
+    let mut page = fields(
+        "<table><form id=f><tr><td><input id=parsed required></td></tr></table></form>\
+         <form id=g><input id=one type=radio name=city required></form>\
+         <input id=two type=radio name=city form=g checked>\
+         <input id=three type=radio name=city checked>\
+         <my-field id=town form=g></my-field><div id=host></div>",
+    );
+    let log = page.run(
+        "const g = document.getElementById('g'), town = document.getElementById('town');
+         const root = host.attachShadow({mode:'open'});
+         root.innerHTML='<form id=g></form><input type=radio name=city required form=g>';
+         const shadowForm = root.querySelector('form');
+         const valid = e => +e.matches(':valid');
+         const check = () => console.log([f,g,one,two,three,shadowForm].map(valid).join(''));
+         console.log(CSS.supports('selector(form:valid)'), CSS.supports('selector(:invalid)'));
+         check();
+         document.body.moveBefore(f,null); check();
+         g.id = 'other'; check();
+         two.setAttribute('form','other'); check();
+         town.i.setValidity({badInput:true},'Error');
+         town.setAttribute('form','other'); check();
+         town.setAttribute('form','g'); check();
+         const copy = town.cloneNode();
+         console.log(copy.matches(':valid'), town.matches(':invalid'));
+         root.append(town); root.querySelector('input').checked=true; check();
+         town.i.setValidity({}); check();",
+    );
+    assert_eq!(log, "true true\n011110\n111110\n100110\n111110\n101110\n111110\ntrue true\n111110\n111111");
+}
+
+#[test]
 fn validity_selectors_follow_custom_controls_and_owners_without_firing_events() {
     let mut page = fields(
         "<form id=f><fieldset id=group><my-field id=qty></my-field></fieldset>\
