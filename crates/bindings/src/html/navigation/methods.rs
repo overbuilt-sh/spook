@@ -52,10 +52,11 @@ pub fn update_current_entry(cx: &mut Cx) -> JsResult {
     };
     // A getter can remove the entry from the window's traced wrapper list.
     cx.hold(&[entry]);
+    let stream = window.scripts.rewrites.get();
     let state = store(cx, state)?;
     // A replaced entry can still be retained, but a getter can also detach
     // the entire frame. Do not dispatch into a window that has gone away.
-    if !is_active(&window) {
+    if !is_active(&window) || window.scripts.rewrites.get() != stream {
         return Ok(Value::Undefined);
     }
     super::keep(cx, &window, entry, state);

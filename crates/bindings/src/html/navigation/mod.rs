@@ -44,7 +44,7 @@ pub struct Api {
     /// Whether what was agreed on is about to be shown.
     refused: RefCell<Option<String>>,
     /// How the document came here, and from where.
-    activation: RefCell<Option<(&'static str, Option<Entry>, Entry)>>,
+    pub(super) activation: RefCell<Option<(&'static str, Option<Entry>, Entry)>>,
 }
 
 impl Api {

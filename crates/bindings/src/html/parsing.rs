@@ -415,30 +415,34 @@ pub fn document_open(cx: &mut Cx) -> JsResult {
     }
     check_stream(cx, node)?;
     if let Some(window) = cx.world.window_for(node) {
-        if cx.world.window_in(cx.vm.caller_realm()).is_none_or(|caller| caller.origin != window.origin) {
+        let caller = cx.world.window_in(cx.vm.caller_realm());
+        let Some(writer) = caller.filter(|caller| caller.origin == window.origin) else {
             return cx.throw("SecurityError", "The document has another origin");
-        }
+        };
         if !window.scripts.is_parsing() && !window.scripts.aborted.get() {
-            open(cx, node);
+            open(cx, node, &writer);
         }
     }
     Ok(cx.this)
 }
 
 /// Whether the stream created here is still the one document.write can use.
-fn open(cx: &mut Cx, node: NodeId) -> bool {
+fn open(cx: &mut Cx, node: NodeId, writer: &Rc<crate::window::Window>) -> bool {
     let Some(window) = cx.world.window_for(node) else { return false };
     let active = || super::navigation::is_active(&window) && window.document.get() == node;
-    if !active() || window.is_leaving.get() {
+    if !active() || !super::navigation::is_active(writer) || window.is_leaving.get() {
         return false;
     }
     // Abort listeners see the old document. They can remove the frame, open
     // another stream, or add listeners which must be erased with the old ones.
     let previous = window.scripts.rewrites.get();
     super::navigable::stop(cx, &window.navigable);
-    if !active() || window.scripts.rewrites.get() != previous {
+    if !active() || !super::navigation::is_active(writer) || window.scripts.rewrites.get() != previous {
         return false;
     }
+    // Replacing the subtree can remove a descendant writer. Retain its
+    // document information rather than looking up a potentially gone realm.
+    let source = cx.world.info(writer.document.get());
     let stream = previous.wrapping_add(1);
     window.scripts.rewrites.set(stream);
     let listening = cx.world.document.borrow().shadow_including_descendants(node);
@@ -450,6 +454,19 @@ fn open(cx: &mut Cx, node: NodeId) -> bool {
     if !active() || window.scripts.rewrites.get() != stream {
         return false;
     }
+    // A URL-only replacement inherits classic state, but gets fresh Navigation
+    // API state and identity even when the URL did not change.
+    let mut url = source.url.borrow().clone();
+    if writer.document.get() != node {
+        url.set_fragment(None);
+        *cx.world.info(node).base.borrow_mut() = None;
+    }
+    cx.in_realm(window.realm, |cx| {
+        history::update(cx, url, &embedder::Kind::Replace, None, None, false);
+    });
+    if !active() || window.scripts.rewrites.get() != stream {
+        return false;
+    }
     let parser = spook_html::Parser::open(node, Options { shadow_roots: true, scripting: true });
     script::start(&cx.world, &window, AnyParser::Html(Box::new(parser)));
     window.scripts.opened.set(true);
@@ -457,31 +474,7 @@ fn open(cx: &mut Cx, node: NodeId) -> bool {
     window.scripts.can_restore_edits.set(false);
     window.navigable.is_initial.set(false);
     cx.world.info(node).ready.set(script::ReadyState::Loading);
-    take_address(cx, node);
-    active() && window.scripts.rewrites.get() == stream
-}
-
-/// Gives a document that was opened the address of the one whose script did
-/// it.
-fn take_address(cx: &mut Cx, node: NodeId) {
-    let opener = cx.world.window_of(cx.vm.caller_realm()).document.get();
-    let Some(window) = cx.world.window_for(node) else { return };
-    let is_shown = window.navigable.window().is_some_and(|shown| Rc::ptr_eq(&shown, &window));
-    if opener == node || !is_shown || window.navigable.is_closed.get() {
-        return;
-    }
-    let mut url = cx.world.info(opener).url.borrow().clone();
-    url.set_fragment(None);
-    let info = cx.world.info(node);
-    if *info.url.borrow() != url {
-        *info.url.borrow_mut() = url.clone();
-        // Relative addresses start from its own one now.
-        *info.base.borrow_mut() = None;
-        cx.in_realm(window.realm, |cx| {
-            let own = cx.window().navigable.entries.current().and_then(|entry| entry.own);
-            history::update(cx, url, &embedder::Kind::Replace, None, own, false);
-        });
-    }
+    true
 }
 
 pub fn document_close(cx: &mut Cx) -> JsResult {
@@ -510,14 +503,15 @@ pub fn document_write(cx: &mut Cx, line: bool) -> JsResult {
     }
     check_stream(cx, node)?;
     let Some(window) = cx.world.window_for(node) else { return Ok(Value::Undefined) };
-    if cx.world.window_in(cx.vm.caller_realm()).is_none_or(|caller| caller.origin != window.origin) {
+    let caller = cx.world.window_in(cx.vm.caller_realm());
+    let Some(writer) = caller.filter(|caller| caller.origin == window.origin) else {
         return cx.throw("SecurityError", "The document has another origin");
-    }
+    };
     cx.in_realm(window.realm, |cx| {
         if !script::write(cx, &text)
             && !window.scripts.is_parsing()
             && script::may_write(cx)
-            && open(cx, node)
+            && open(cx, node, &writer)
         {
             script::write(cx, &text);
         }

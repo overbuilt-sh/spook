@@ -162,7 +162,11 @@ pub fn update(
         None
     };
     cx.view().navigate(Navigation::SameDocument { entry, replace, previous_scroll, scrolls: is_fragment });
+    let stream = window.scripts.rewrites.get();
     navigation::entry_changed(cx, &window, &before, from.as_ref(), kind);
+    if window.scripts.rewrites.get() != stream {
+        return;
+    }
     // Fragment navigations fire popstate even on a same-URL replacement.
     // pushState and replaceState never do, even if they change the hash.
     if let Some((id, change)) = change {
@@ -224,7 +228,11 @@ pub fn traversed(cx: &mut Cx, entry: &Entry, from: Option<&Entry>) {
     window.view.set_address(&entry.url);
     let change = location::moved(cx, entry.url.clone());
     let before = window.navigable.entries.all.borrow().clone();
+    let stream = window.scripts.rewrites.get();
     navigation::entry_changed(cx, &window, &before, from, &Kind::Traverse(entry.id.clone()));
+    if window.scripts.rewrites.get() != stream {
+        return;
+    }
     popstate(cx, &window, change);
     if !window.is_closed.get() && window.navigable.entries.current().is_some_and(|now| now.id == entry.id) {
         navigation::arrived(cx, &window);
@@ -242,10 +250,11 @@ fn popstate(cx: &mut Cx, window: &Window, change: (Url, Url)) {
     cx.this = outer;
     cx.hold(&[value]);
     let event = events::create(cx, "PopStateEvent", "popstate", [false; 3], &[("state", value)]);
+    let stream = window.scripts.rewrites.get();
     events::dispatch(cx, window.this.into(), event);
     // A handler can navigate again. Queue its hashchange first and retain
     // this navigation's original URLs, even if history was rewritten.
-    if !window.is_closed.get() {
+    if !window.is_closed.get() && window.scripts.rewrites.get() == stream {
         location::queue_hashchange(cx, change);
     }
 }

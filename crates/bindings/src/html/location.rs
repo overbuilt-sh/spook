@@ -195,7 +195,11 @@ pub fn moved(cx: &mut Cx, url: Url) -> (Url, Url) {
 
 pub fn queue_hashchange(cx: &Cx, (old, url): (Url, Url)) {
     if old.fragment() != url.fragment() {
+        let stream = cx.window().scripts.rewrites.get();
         cx.queue(Vec::new(), move |cx, _| {
+            if cx.window().scripts.rewrites.get() != stream {
+                return;
+            }
             let fields =
                 [("oldURL", cx.vm.new_string(old.as_str())), ("newURL", cx.vm.new_string(url.as_str()))];
             let event = events::create(cx, "HashChangeEvent", "hashchange", [false; 3], &fields);
