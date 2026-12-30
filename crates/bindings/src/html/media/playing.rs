@@ -20,7 +20,7 @@ use spook_js::{JsResult, ObjectId, Tracer, Value};
 use spook_media::{Answer, Append, Failure, News, Picture, Player, Ready, SECOND};
 use spook_net::{Event, Loading, Response, ResponseKind};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -41,14 +41,38 @@ const PROGRESS: Duration = Duration::from_millis(350);
 /// How many bytes a file can have in memory.
 const MAX_FILE: u64 = 150 << 20;
 
+enum PlaySettlement {
+    Playing(Vec<Value>),
+    Paused(Vec<Value>),
+}
+
+impl PlaySettlement {
+    fn promises(&self) -> &[Value] {
+        match self {
+            Self::Playing(values) | Self::Paused(values) => values,
+        }
+    }
+
+    fn settle(&self, cx: &mut Cx) {
+        match self {
+            Self::Playing(values) => {
+                values.iter().for_each(|promise| resolve(cx, *promise, Value::Undefined));
+            }
+            Self::Paused(values) => reject_all(cx, values, "AbortError", "It was paused"),
+        }
+    }
+}
+
 /// An element with something to play, or that was asked about that.
 pub struct Media {
     pub(super) node: NodeId,
     pub(super) object: ObjectId,
-    pub(super) realm: u32,
+    pub(super) realm: Cell<u32>,
     pub(super) cues: timeline::Timeline,
     pub network: Cell<u8>,
     pub ready: Cell<Ready>,
+    initial_tracks: RefCell<Vec<(NodeId, u64)>>,
+    deferred_ready: Cell<Option<Ready>>,
     pub address: RefCell<String>,
     pub duration: Cell<f64>,
     size: Cell<Option<[u32; 2]>>,
@@ -75,6 +99,10 @@ pub struct Media {
     played: RefCell<Vec<[f64; 2]>>,
     played_from: Cell<Option<f64>>,
     promises: RefCell<Vec<Value>>,
+    settlements: RefCell<VecDeque<Rc<PlaySettlement>>>,
+    next_callback: Cell<u32>,
+    callbacks: RefCell<VecDeque<(u32, Value)>>,
+    last_frame: Cell<u64>,
     /// The `<source>` that it tries.
     candidate: Cell<Option<NodeId>>,
     /// Whether that was taken out, so that `candidate` is the one before it.
@@ -105,6 +133,8 @@ pub struct Media {
 /// What it loads.
 struct File {
     url: Url,
+    /// The initial preload suspension must finish before the first request.
+    suspending: bool,
     /// What the answers said, for parts that come later.
     known: Arc<Mutex<Option<Known>>>,
     /// Whether the player says which parts it needs. That is known before the
@@ -156,23 +186,46 @@ impl Players {
                 tracer.object(media.object);
             }
             media.promises.borrow().iter().for_each(|promise| tracer.value(*promise));
+            for batch in media.settlements.borrow().iter() {
+                batch.promises().iter().for_each(|promise| tracer.value(*promise));
+            }
+            // Partial collections skip DOM traversal, including old wrappers
+            // that acquired a new callback since the last full collection.
+            if tracer.is_partial() {
+                media.trace_callbacks(tracer);
+            }
         }
         self.1.borrow().values().for_each(|(source, _)| tracer.value(*source));
+    }
+
+    /// A queued function can close over the video itself. Trace that edge
+    /// from the wrapper, so paused, detached cycles can be collected.
+    pub fn trace_node(&self, node: NodeId, tracer: &mut Tracer) {
+        if let Some(media) = self.0.borrow().get(&node) {
+            media.trace_callbacks(tracer);
+        }
     }
 
     pub fn collected(&self, is_live: &dyn Fn(ObjectId) -> bool) {
         self.0.borrow_mut().retain(|_, media| is_live(media.object));
     }
 
+    /// A child window can register a function on another document's video.
+    pub(crate) fn discard_callbacks(&self, discarded: impl Fn(Value) -> bool) {
+        for media in self.0.borrow().values() {
+            media.callbacks.borrow_mut().retain(|&(_, callback)| !discarded(callback));
+        }
+    }
+
     /// Ends those in windows that `is_over` finds.
     pub fn close(&self, is_over: impl Fn(u32) -> bool) {
-        self.0.borrow_mut().retain(|_, media| !is_over(media.realm));
+        self.0.borrow_mut().retain(|_, media| !is_over(media.realm.get()));
         self.1.borrow_mut().retain(|_, (_, realm)| !is_over(*realm));
     }
 
     /// Whether the load event of a window waits for one.
     pub fn delay_load(&self, realm: u32) -> bool {
-        self.0.borrow().values().any(|media| media.realm == realm && media.delays_load.get())
+        self.0.borrow().values().any(|media| media.realm.get() == realm && media.delays_load.get())
     }
 
     /// Whether some wait until the user is near.
@@ -186,8 +239,25 @@ impl Players {
             media.with(|player| {
                 player.set_watched(is_watched && media.is_seen.get());
                 player.set_unseen(!is_watched);
+                if !is_watched && !media.callbacks.borrow().is_empty() {
+                    // A picture may have arrived before the last render turn.
+                    // Don't deliver it as a new presentation on return.
+                    media.last_frame.set(player.screen().presentation().map_or(0, |(n, ..)| n));
+                }
             });
         }
+    }
+
+    pub(crate) fn wants_video_frame(&self, world: &World) -> bool {
+        self.0.borrow().values().any(|media| {
+            !media.callbacks.borrow().is_empty()
+                && media.has_frame_owner(world)
+                && media.with(|player| {
+                    let screen = player.screen();
+                    screen.presentation().is_some_and(|(n, ..)| n != media.last_frame.get())
+                        || (!media.is_paused.get() && screen.next(Instant::now()).is_some())
+                }) == Some(true)
+        })
     }
 
     pub fn rest(&self) -> Rest {
@@ -208,6 +278,98 @@ impl Players {
     }
 }
 
+pub fn request_video_frame(cx: &mut Cx) -> JsResult {
+    let callback = cx.function(0)?;
+    let media = super::media(cx)?;
+    let id = media.next_callback.get().wrapping_add(1);
+    media.next_callback.set(id);
+    let mut callbacks = media.callbacks.borrow_mut();
+    let first = callbacks.is_empty();
+    if first {
+        let shown = media.with(|p| p.screen().presentation()).flatten();
+        media.last_frame.set(shown.map_or(0, |(number, ..)| number));
+    }
+    callbacks.push_back((id, callback));
+    drop(callbacks);
+    if first && !cx.world.embedder.is_hidden() && media.has_frame_owner(&cx.world) {
+        cx.world.embedder.wake_for_frame();
+    }
+    Ok(f64::from(id).into())
+}
+
+pub fn cancel_video_frame(cx: &mut Cx) -> JsResult {
+    let id = cx.ulong(0)?;
+    let node = cx.this_node()?;
+    if let Some(media) = cx.world.players.of(node) {
+        media.callbacks.borrow_mut().retain(|(key, _)| *key != id);
+    }
+    Ok(Value::Undefined)
+}
+
+/// Snapshot every ready element before invoking script. A callback can cancel
+/// another entry, request a later frame or even replace the player's source.
+pub fn run_video_frames(cx: &mut Cx) {
+    let now = cx.world.frame_time();
+    let mut ready = Vec::new();
+    for (_, media) in cx.world.players.all() {
+        if media.callbacks.borrow().is_empty() || !media.has_frame_owner(&cx.world) {
+            continue;
+        }
+        let Some(window) = cx.world.window_in(media.realm.get()) else { continue };
+        if window.is_closed.get()
+            || window.is_stopped()
+            || window.view.is_hidden()
+            || !window.rendering.has_begun()
+        {
+            continue;
+        }
+        let Some(screen) = media.with(Player::screen) else { continue };
+        screen.picture(now);
+        let Some((number, time, size, presented)) = screen.timed_presentation() else { continue };
+        if media.last_frame.get() == number {
+            continue;
+        }
+        let last = media.next_callback.get();
+        let stamp = window.timeline.time_of(now);
+        // A decoder update can race the start of this rendering turn.
+        // Keep the document's time precision and never report a future sample.
+        let presentation = window.timeline.time_of(presented.min(now));
+        cx.hold(&[Value::Object(media.object)]);
+        ready.push((media, window, last, stamp, presentation, number, time, size));
+    }
+    for (media, window, last, stamp, presentation, number, time, [width, height]) in ready {
+        loop {
+            // A previous callback can remove this frame or adopt its video.
+            // Never dispatch a snapshot against a different document clock.
+            if window.is_closed.get()
+                || media.realm.get() != window.realm
+                || !media.has_frame_owner(&cx.world)
+            {
+                break;
+            }
+            let callback = {
+                let mut callbacks = media.callbacks.borrow_mut();
+                let Some(&(id, callback)) = callbacks.front() else { break };
+                if last.wrapping_sub(id) > i32::MAX as u32 {
+                    break;
+                }
+                media.last_frame.set(number);
+                callbacks.pop_front();
+                callback
+            };
+            cx.hold(&[callback]);
+            let metadata = cx.vm.new_object();
+            cx.put(metadata, "presentationTime", presentation.into());
+            cx.put(metadata, "expectedDisplayTime", stamp.into());
+            cx.put(metadata, "width", (width as f64).into());
+            cx.put(metadata, "height", (height as f64).into());
+            cx.put(metadata, "mediaTime", seconds(time).into());
+            cx.put(metadata, "presentedFrames", (number as f64).into());
+            cx.call_back(callback, Value::Undefined, &[stamp.into(), metadata.into()]);
+        }
+    }
+}
+
 pub fn seconds(time: i64) -> f64 {
     time as f64 / SECOND as f64
 }
@@ -217,6 +379,17 @@ pub fn nanos(time: f64) -> i64 {
 }
 
 impl Media {
+    fn has_frame_owner(&self, world: &World) -> bool {
+        // A document created without a browsing context has no render turns.
+        world.info(self.node).realm.get() == Some(self.realm.get())
+    }
+
+    fn trace_callbacks(&self, tracer: &mut Tracer) {
+        for &(_, callback) in self.callbacks.borrow().iter() {
+            tracer.value(callback);
+        }
+    }
+
     pub fn with<T>(&self, use_it: impl FnOnce(&Player) -> T) -> Option<T> {
         self.player.borrow().as_deref().map(use_it)
     }
@@ -228,8 +401,14 @@ impl Media {
         }
     }
 
-    pub fn has_ended(&self) -> bool {
+    fn at_resource_end(&self) -> bool {
         self.ready.get() >= Ready::Metadata && self.position() >= self.duration.get()
+    }
+
+    pub(super) fn ended_playback(&self, cx: &Cx) -> bool {
+        // The clock reaches the resource boundary even when looping. Cue
+        // callbacks can observe that position before the loop seek starts.
+        self.at_resource_end() && !has_attribute(cx, self.node, "loop")
     }
 
     pub fn buffered(&self) -> Vec<[f64; 2]> {
@@ -273,10 +452,15 @@ impl Media {
 
     /// It stops here, or goes on elsewhere.
     fn note_played(&self, is_playing: bool) {
-        if let Some(from) = self.played_from.take() {
+        if is_playing {
+            // Repeated play() calls and delayed readiness notifications do
+            // not split one continuous interval into two clock samples.
+            if self.played_from.get().is_none() {
+                self.played_from.set(Some(self.position()));
+            }
+        } else if let Some(from) = self.played_from.take() {
             add_range(&mut self.played.borrow_mut(), [from, self.position()]);
         }
-        self.played_from.set(is_playing.then(|| self.position()));
     }
 
     pub fn shown_size(&self) -> [f64; 2] {
@@ -285,10 +469,6 @@ impl Media {
 
     pub fn counts(&self) -> [u64; 2] {
         self.with(|player| player.screen().counts()).unwrap_or_default()
-    }
-
-    fn is_playing(&self) -> bool {
-        !self.is_paused.get() && !self.has_ended() && self.ready.get() >= Ready::Future
     }
 
     pub fn is_muted(&self) -> bool {
@@ -301,7 +481,7 @@ impl Media {
         let known = self.buffered().into_iter().find(|range| range[0] <= position && position <= range[1]);
         Look {
             is_film: self.is_seen.get(),
-            is_playing: !self.is_paused.get() && !self.has_ended(),
+            is_playing: !self.is_paused.get() && !self.at_resource_end(),
             has_sound: self.has_sound.get() != Some(false),
             position,
             range: self.seekable().last().copied().unwrap_or_default(),
@@ -339,10 +519,12 @@ pub fn media(cx: &mut Cx, node: NodeId) -> JsResult<Rc<Media>> {
     let media = Rc::new(Media {
         node,
         object,
-        realm: cx.world.window_for(node).unwrap_or_else(|| cx.window()).realm,
+        realm: Cell::new(cx.world.window_for(node).unwrap_or_else(|| cx.window()).realm),
         cues: timeline::Timeline::default(),
         network: Cell::new(EMPTY),
         ready: Cell::new(Ready::Nothing),
+        initial_tracks: RefCell::default(),
+        deferred_ready: Cell::new(None),
         address: RefCell::default(),
         duration: Cell::new(f64::NAN),
         size: Cell::new(None),
@@ -362,6 +544,10 @@ pub fn media(cx: &mut Cx, node: NodeId) -> JsResult<Rc<Media>> {
         played: RefCell::default(),
         played_from: Cell::new(None),
         promises: RefCell::default(),
+        settlements: RefCell::default(),
+        next_callback: Cell::new(0),
+        callbacks: RefCell::default(),
+        last_frame: Cell::new(0),
         candidate: Cell::new(None),
         is_candidate_gone: Cell::new(false),
         wants_source: Cell::new(false),
@@ -391,6 +577,18 @@ fn attribute(cx: &Cx, node: NodeId, name: &str) -> Option<String> {
 
 fn has_attribute(cx: &Cx, node: NodeId, name: &str) -> bool {
     attribute(cx, node, name).is_some()
+}
+
+/// The player and callback handles belong to the element. Its rendering
+/// timeline and window lifetime follow the destination document.
+pub fn adopted(cx: &Cx, node: NodeId) {
+    super::tracks::media_adopted(cx, node);
+    let Some(media) = cx.world.players.of(node) else { return };
+    let Some(window) = cx.world.window_for(node) else { return };
+    media.realm.set(window.realm);
+    if !media.callbacks.borrow().is_empty() && !window.view.is_hidden() {
+        window.view.wake_for_frame();
+    }
 }
 
 /// An element with something to play came into a document.
@@ -459,8 +657,13 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, new: Option<&str
         }
         "muted" => {
             if let Some(media) = cx.world.players.of(node) {
+                let was_muted = media.is_muted();
                 media.starts_muted.set(new.is_some());
-                hear_it(cx, &media);
+                // The content attribute is only the default. An explicit
+                // muted property (including false) takes precedence.
+                if was_muted != media.is_muted() {
+                    volume_changed(cx, &media);
+                }
             }
         }
         "loading" if !new.is_some_and(is_lazy) => {
@@ -530,7 +733,7 @@ pub(super) fn later(cx: &Cx, media: &Rc<Media>, run: impl FnOnce(&mut Cx, &Rc<Me
 }
 
 fn later_in(world: &World, media: &Rc<Media>, run: impl FnOnce(&mut Cx, &Rc<Media>) + 'static) {
-    let (window, media) = (world.window_of(media.realm), media.clone());
+    let (window, media) = (world.window_of(media.realm.get()), media.clone());
     world.queue_for(Some(&window), vec![media.object.into()], move |cx, _| run(cx, &media));
 }
 
@@ -552,8 +755,18 @@ pub fn fire_soon(cx: &Cx, media: &Rc<Media>, name: &'static str) {
 
 /// <https://html.spec.whatwg.org/multipage/media.html#media-element-load-algorithm>
 pub fn load(cx: &mut Cx, media: &Rc<Media>) {
+    // Finish outcomes already decided by play/pause in task order before
+    // aborting requests that are still waiting for data. Keep later batches
+    // traced while allocating exceptions for the current one.
+    loop {
+        let Some(batch) = media.settlements.borrow_mut().pop_front() else { break };
+        cx.hold(batch.promises());
+        batch.settle(cx);
+    }
     let network = media.network.get();
     timeline::reset(cx, media);
+    media.initial_tracks.borrow_mut().clear();
+    media.deferred_ready.set(None);
     // What is still on its way about the old one does not count anymore, except
     // for those that wait for it.
     media.run.set(media.run.get() + 1);
@@ -613,7 +826,7 @@ fn select(cx: &mut Cx, media: &Rc<Media>) {
     queue_microtask(cx, vec![media.object.into()], move |cx, values| {
         let media = cx.node_of(values[0]).and_then(|node| cx.world.players.of(node));
         if let Some(media) = media.filter(|media| media.run.get() == run) {
-            let realm = media.realm;
+            let realm = media.realm.get();
             cx.in_realm(realm, |cx| select_now(cx, &media));
         }
     });
@@ -627,7 +840,10 @@ fn is_lazy(value: &str) -> bool {
 
 /// <https://html.spec.whatwg.org/multipage/urls-and-fetching.html#will-lazy-load-element-steps>
 fn may_wait(cx: &Cx, media: &Media) -> bool {
-    !media.is_near.get() && attribute(cx, media.node, "loading").is_some_and(|value| is_lazy(&value))
+    // play() can precede the selection microtask, before wake() sees is_lazy.
+    media.is_paused.get()
+        && !media.is_near.get()
+        && attribute(cx, media.node, "loading").is_some_and(|value| is_lazy(&value))
 }
 
 /// Goes on with one that waited until the user is near.
@@ -649,7 +865,7 @@ pub fn look(cx: &mut Cx) {
         let around = around.map_or([0; 2], |top| top.view.layout_number());
         let seen = Some([cx.view_of(media.node).layout_number(), around]);
         if media.seen.replace(seen) != seen && observers::is_near(cx, media.node, loads::NEAR) {
-            let realm = media.realm;
+            let realm = media.realm.get();
             cx.in_realm(realm, |cx| wake(cx, &media));
         }
     }
@@ -717,7 +933,7 @@ fn next_source(cx: &mut Cx, media: &Rc<Media>) {
 
 fn source_failed(cx: &mut Cx, media: &Rc<Media>, source: NodeId) {
     let Ok(source) = cx.wrap(source) else { return };
-    let (window, media, run) = (cx.world.window_of(media.realm), media.clone(), media.run.get());
+    let (window, media, run) = (cx.world.window_of(media.realm.get()), media.clone(), media.run.get());
     cx.world.queue_for(Some(&window), vec![source], move |cx, values| {
         if media.run.get() == run {
             events::fire(cx, values[0], "error", false, false);
@@ -736,6 +952,7 @@ fn open(cx: &mut Cx, media: &Rc<Media>, url: Url) {
     }
     let file = File {
         url,
+        suspending: false,
         known: Arc::default(),
         has_parts: Arc::default(),
         count: 0,
@@ -766,12 +983,17 @@ fn attach(cx: &mut Cx, media: &Rc<Media>, source: Value) {
 /// Starts the player. Returns whether that worked.
 fn start_player(cx: &mut Cx, media: &Rc<Media>, is_file: bool) -> bool {
     let (post, run, node) = (cx.world.post.clone(), media.run.get(), media.node);
-    let tell = move |news| {
+    let tell = move |news, seek_id: Option<u64>| {
         post.send(move |world, _| {
             let known = world.players.of(node).filter(|media| media.run.get() == run);
             if let Some(media) = known {
                 later_in(world, &media, move |cx, media| {
-                    if media.run.get() == run {
+                    // Both seeks may have decoded by the time the first
+                    // message runs. Checking is_seeking alone cannot tell
+                    // which seek completed, even at different destinations.
+                    if media.run.get() == run
+                        && seek_id.is_none_or(|id| media.with(Player::seek_id) == Some(id))
+                    {
                         hear(cx, media, news);
                     }
                 });
@@ -779,7 +1001,7 @@ fn start_player(cx: &mut Cx, media: &Rc<Media>, is_file: bool) -> bool {
         });
     };
     // Threads can run out.
-    let Ok(player) = Player::new(is_file, Arc::new(tell)) else {
+    let Ok(player) = Player::with_seek_id(is_file, tell) else {
         fail_soon(cx, media, DECODE, "There are too many players");
         return false;
     };
@@ -790,8 +1012,10 @@ fn start_player(cx: &mut Cx, media: &Rc<Media>, is_file: bool) -> bool {
     player.set_watched(is_seen && !cx.world.embedder.is_hidden());
     player.set_unseen(cx.world.embedder.is_hidden());
     if !media.is_paused.get() {
+        media.played_from.set(Some(media.start.get()));
         player.play();
     }
+    media.last_frame.set(0);
     media.player.replace(Some(player.into()));
     media.is_clean.set(true);
     true
@@ -818,6 +1042,29 @@ fn fetch_on(cx: &mut Cx, media: &Rc<Media>) {
     let wants_more = wants_more(cx, media);
     let mut file = media.file.borrow_mut();
     let Some(file) = file.as_mut().filter(|file| !file.is_complete) else { return };
+    if file.suspending {
+        return;
+    }
+    if !wants_more && file.count == 0 && media.network.get() == LOADING {
+        // HTML's optional preload=none steps queue suspend, then a separate
+        // task to release the load delay. A loadstart or suspend listener
+        // may request playback, change preload, or replace the resource.
+        file.suspending = true;
+        media.network.set(IDLE);
+        fire_soon(cx, media, "suspend");
+        let run = media.run.get();
+        later(cx, media, move |cx, media| {
+            if media.run.get() != run {
+                return;
+            }
+            media.delays_load.set(false);
+            if let Some(file) = media.file.borrow_mut().as_mut() {
+                file.suspending = false;
+            }
+            fetch_on(cx, media);
+        });
+        return;
+    }
     let size = file.size.load(Ordering::Relaxed);
     let has_parts = file.has_parts.load(Ordering::Acquire);
     if has_parts {
@@ -832,6 +1079,9 @@ fn fetch_on(cx: &mut Cx, media: &Rc<Media>) {
         return;
     }
     if file.loading.is_none() && !has_parts {
+        if file.count == 0 && media.network.get() == IDLE {
+            media.delays_load.set(true);
+        }
         request(cx, media, file, 0, size);
     }
 }
@@ -1122,6 +1372,7 @@ fn hear_player(cx: &mut Cx, media: &Rc<Media>, news: News) {
             media.has_sound.set(Some(has_sound));
             media.size.set(size);
             media.ready.set(Ready::Metadata);
+            media.initial_tracks.replace(super::tracks::initial_tracks(cx, media.node));
             fire(cx, media, "durationchange");
             if run != media.run.get() {
                 return;
@@ -1151,7 +1402,15 @@ fn hear_player(cx: &mut Cx, media: &Rc<Media>, news: News) {
             fire(cx, media, "resize");
         }
         News::Ready(ready) => set_ready(cx, media, ready),
-        News::Picture => cx.view_of(media.node).surface_changed(),
+        News::Picture => {
+            cx.view_of(media.node).surface_changed();
+            if !cx.world.embedder.is_hidden()
+                && !media.callbacks.borrow().is_empty()
+                && media.has_frame_owner(&cx.world)
+            {
+                cx.world.embedder.wake_for_frame();
+            }
+        }
         News::Time => fire(cx, media, "timeupdate"),
         News::Cue => {
             timeline::update(cx, media, false);
@@ -1161,7 +1420,6 @@ fn hear_player(cx: &mut Cx, media: &Rc<Media>, news: News) {
             if media.with(Player::is_seeking) == Some(true) || !media.is_seeking.replace(false) {
                 return;
             }
-            media.note_played(media.is_playing());
             fetch_on(cx, media);
             timeline::seeked(cx, media);
             timeline::after(cx, media, |cx, media| {
@@ -1173,7 +1431,7 @@ fn hear_player(cx: &mut Cx, media: &Rc<Media>, news: News) {
             });
         }
         News::Ended => {
-            if media.is_seeking.get() || !media.has_ended() {
+            if media.is_seeking.get() || !media.at_resource_end() {
                 return;
             }
             let paused = timeline::update(cx, media, false);
@@ -1188,11 +1446,14 @@ fn hear_player(cx: &mut Cx, media: &Rc<Media>, news: News) {
 
 fn ended(cx: &mut Cx, media: &Rc<Media>, paused_by_cue: bool) {
     let run = media.run.get();
-    let still_ended = || media.run.get() == run && !media.is_seeking.get() && media.has_ended();
+    let still_ended = || media.run.get() == run && !media.is_seeking.get() && media.at_resource_end();
     if !still_ended() {
         return;
     }
-    if !media.is_paused.get() && has_attribute(cx, media.node, "loop") {
+    // Reaching the end with loop set requires a seek even when a terminal
+    // cue paused playback. seek() preserves that pause and samples the
+    // destination as a jump, without replaying crossed cue boundaries.
+    if has_attribute(cx, media.node, "loop") {
         return seek(cx, media, 0.0);
     }
     media.note_played(false);
@@ -1200,6 +1461,9 @@ fn ended(cx: &mut Cx, media: &Rc<Media>, paused_by_cue: bool) {
         fire(cx, media, "timeupdate");
         if !still_ended() {
             return;
+        }
+        if has_attribute(cx, media.node, "loop") {
+            return seek(cx, media, 0.0);
         }
     }
     if !media.is_paused.replace(true) {
@@ -1210,12 +1474,40 @@ fn ended(cx: &mut Cx, media: &Rc<Media>, paused_by_cue: bool) {
             return;
         }
         reject_plays(cx, media, "AbortError", "It ended");
+        if has_attribute(cx, media.node, "loop") {
+            return seek(cx, media, 0.0);
+        }
     }
     fire(cx, media, "ended");
 }
 
 /// <https://html.spec.whatwg.org/multipage/media.html#ready-states>
+pub(super) fn track_settled(cx: &Cx, node: NodeId) {
+    let Some(media) = cx.world.players.of(node) else { return };
+    if media.deferred_ready.get().is_none() {
+        return;
+    }
+    let run = media.run.get();
+    later(cx, &media, move |cx, media| {
+        if media.run.get() == run
+            && let Some(ready) = media.deferred_ready.take()
+        {
+            set_ready(cx, media, ready);
+        }
+    });
+}
+
 fn set_ready(cx: &mut Cx, media: &Rc<Media>, ready: Ready) {
+    // Later additions cannot hold up playback. Discard settled entries once,
+    // including removed tracks and requests replaced with a new generation.
+    let mut pending = media.initial_tracks.borrow_mut();
+    while pending.last().is_some_and(|&id| !super::tracks::still_loading(cx, media.node, id)) {
+        pending.pop();
+    }
+    let blocked = !pending.is_empty() && ready >= Ready::Future;
+    drop(pending);
+    media.deferred_ready.set(blocked.then_some(ready));
+    let ready = if blocked { Ready::Current } else { ready };
     let run = media.run.get();
     let old = media.ready.replace(ready);
     let is_same = |media: &Media| media.run.get() == run && media.ready.get() == ready;
@@ -1225,8 +1517,10 @@ fn set_ready(cx: &mut Cx, media: &Rc<Media>, ready: Ready) {
         fire(cx, media, "loadeddata");
     }
     let could_play = old >= Ready::Future;
-    if could_play && ready < Ready::Future && !media.is_paused.get() && !media.has_ended() {
-        media.note_played(false);
+    if could_play && ready < Ready::Future && !media.is_paused.get() && !media.at_resource_end() {
+        // Waiting freezes the player clock. Keep the interval open: the
+        // decoder can resume before the next readiness task, including
+        // immediately after a loop seek opened a range at zero.
         fire(cx, media, "timeupdate");
         fire(cx, media, "waiting");
     }
@@ -1273,7 +1567,34 @@ fn hide_poster(cx: &Cx, media: &Media) {
 fn may_play(cx: &Cx, media: &Media) -> bool {
     media.is_silent()
         || cx.world.embedder.may_start_sound()
-        || cx.world.window_of(media.realm).user.has_been_active()
+        || cx.world.window_of(media.realm.get()).user.has_been_active()
+}
+
+/// Recheck only ready media in the document whose visibility changed.
+/// Do not wake lazy loads or treat becoming visible as user activation.
+pub fn visibility_changed(cx: &mut Cx, document: NodeId) {
+    let window = cx.window();
+    if window.document.get() != document || window.view.is_hidden() || window.is_stopped() {
+        return;
+    }
+    let candidates: Vec<_> = cx
+        .world
+        .players
+        .0
+        .borrow()
+        .values()
+        .filter(|media| media.realm.get() == window.realm && media.can_start.get() && media.is_paused.get())
+        .cloned()
+        .collect();
+    for media in candidates {
+        let attached = {
+            let tree = cx.world.document.borrow();
+            tree.owner(media.node) == document && tree.is_connected(media.node)
+        };
+        if attached {
+            start_if_wanted(cx, &media);
+        }
+    }
 }
 
 fn start_if_wanted(cx: &mut Cx, media: &Rc<Media>) {
@@ -1281,7 +1602,11 @@ fn start_if_wanted(cx: &mut Cx, media: &Rc<Media>) {
         && media.can_start.get()
         && media.is_paused.get()
         && has_attribute(cx, media.node, "autoplay");
-    if is_wanted && may_play(cx, media) {
+    if is_wanted
+        && !cx.world.embedder.is_hidden()
+        && cx.world.window_of(media.realm.get()).pending_visibility.get() == 0
+        && may_play(cx, media)
+    {
         start(cx, media);
     }
 }
@@ -1308,7 +1633,7 @@ pub fn play(cx: &mut Cx, media: &Rc<Media>) -> JsResult {
 
 /// Plays it, or pauses it if it plays.
 pub fn toggle(cx: &mut Cx, media: &Rc<Media>) {
-    if media.is_paused.get() || media.has_ended() {
+    if media.is_paused.get() || media.ended_playback(cx) {
         wake(cx, media);
         start(cx, media);
     } else {
@@ -1321,7 +1646,7 @@ fn start(cx: &mut Cx, media: &Rc<Media>) {
     if media.network.get() == EMPTY {
         select(cx, media);
     }
-    if media.has_ended() {
+    if media.at_resource_end() {
         seek(cx, media, 0.0);
     }
     let is_ready = media.ready.get() >= Ready::Future;
@@ -1339,9 +1664,41 @@ fn start(cx: &mut Cx, media: &Rc<Media>) {
         tell_soon(cx, media);
     }
     media.can_start.set(false);
+    if media.ready.get() != Ready::Nothing {
+        media.note_played(true);
+    }
     media.with(Player::play);
     hear_it(cx, media);
     fetch_on(cx, media);
+}
+
+fn queue_settlement(cx: &Cx, media: &Rc<Media>, outcome: PlaySettlement, notify: bool) {
+    let batch = Rc::new(outcome);
+    let queued = Rc::downgrade(&batch);
+    media.settlements.borrow_mut().push_back(batch);
+    let run = media.run.get();
+    later(cx, media, move |cx, media| {
+        // A load may already have settled this task and queued a replay.
+        // Never consume the replacement's promises from an obsolete task.
+        let Some(batch) = queued.upgrade() else { return };
+        let mut queue = media.settlements.borrow_mut();
+        let Some(index) = queue.iter().position(|item| Rc::ptr_eq(item, &batch)) else { return };
+        queue.remove(index);
+        drop(queue);
+        cx.hold(batch.promises());
+        if notify && media.run.get() == run {
+            match batch.as_ref() {
+                PlaySettlement::Playing(_) => fire(cx, media, "playing"),
+                PlaySettlement::Paused(_) => {
+                    fire(cx, media, "timeupdate");
+                    if media.run.get() == run {
+                        fire(cx, media, "pause");
+                    }
+                }
+            }
+        }
+        batch.settle(cx);
+    });
 }
 
 /// Tells soon that it plays. Those who asked until now are answered with that,
@@ -1350,14 +1707,7 @@ fn tell_soon(cx: &Cx, media: &Rc<Media>) {
     let promises = media.promises.take();
     let is_new = media.played_from.get().is_none();
     media.note_played(true);
-    let (window, media) = (cx.world.window_of(media.realm), media.clone());
-    let run = media.run.get();
-    cx.world.queue_for(Some(&window), promises, move |cx, promises| {
-        promises.iter().for_each(|promise| resolve(cx, *promise, Value::Undefined));
-        if is_new && media.run.get() == run {
-            fire(cx, &media, "playing");
-        }
-    });
+    queue_settlement(cx, media, PlaySettlement::Playing(promises), is_new);
 }
 
 /// <https://html.spec.whatwg.org/multipage/media.html#internal-pause-steps>
@@ -1369,21 +1719,11 @@ pub fn pause(cx: &mut Cx, media: &Rc<Media>) {
     if media.is_paused.replace(true) {
         return;
     }
-    media.note_played(false);
     media.with(Player::pause);
+    // Sample the frozen clock so played.end() agrees with currentTime.
+    media.note_played(false);
     timeline::schedule(cx, media);
-    let promises = media.promises.take();
-    let (window, own) = (cx.world.window_of(media.realm), media.clone());
-    let run = media.run.get();
-    cx.world.queue_for(Some(&window), promises, move |cx, promises| {
-        if own.run.get() == run {
-            fire(cx, &own, "timeupdate");
-            if own.run.get() == run {
-                fire(cx, &own, "pause");
-            }
-        }
-        reject_all(cx, promises, "AbortError", "It was paused");
-    });
+    queue_settlement(cx, media, PlaySettlement::Paused(media.promises.take()), true);
     hear_it(cx, media);
 }
 
@@ -1419,9 +1759,18 @@ pub fn seek(cx: &mut Cx, media: &Rc<Media>, to: f64) {
     let end = media.seekable().last().map_or(0.0, |range| range[1]);
     let to = to.clamp(0.0, end);
     fire_soon(cx, media, "seeking");
-    let to = nanos(to);
+    // Reaching the resource end by seeking also triggers the loop seek,
+    // even while paused (when the player won't send News::Ended).
+    let to = if seconds(nanos(to)) >= media.duration.get() && has_attribute(cx, media.node, "loop") {
+        0
+    } else {
+        nanos(to)
+    };
     timeline::seeking(media, seconds(to));
     media.with(|player| player.seek(to));
+    if !media.is_paused.get() {
+        media.played_from.set(Some(seconds(to)));
+    }
     fetch_on(cx, media);
 }
 
@@ -1439,6 +1788,8 @@ pub fn volume_changed(cx: &mut Cx, media: &Rc<Media>) {
     // Whoever starts without sound cannot turn it on later.
     if !media.is_paused.get() && !may_play(cx, media) {
         pause(cx, media);
+    } else if media.is_paused.get() && media.is_silent() {
+        start_if_wanted(cx, media);
     }
     hear_it(cx, media);
 }
