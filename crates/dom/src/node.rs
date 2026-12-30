@@ -154,6 +154,7 @@ pub struct Extra {
     /// Attributes that scripts hold as nodes.
     pub attribute_nodes: Vec<NodeId>,
     /// The value of a form control, once it differs from the attribute.
+    /// On an output the text is always current, so this saves the default.
     pub value: Option<String>,
     /// Whether a checkbox or radio button is checked, or an option selected,
     /// once that was changed.

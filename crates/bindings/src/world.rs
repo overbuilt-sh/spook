@@ -634,9 +634,13 @@ impl World {
         state: Rc<dyn State>,
         prototype: Option<ObjectId>,
     ) -> ObjectId {
-        let prototype = prototype.unwrap_or_else(|| self.window(vm).prototype(interface));
+        let window = node.and_then(|node| self.window_for(node));
+        let realm = window.as_ref().map_or_else(|| vm.current_realm(), |w| w.realm);
+        let prototype =
+            prototype.unwrap_or_else(|| window.unwrap_or_else(|| self.window(vm)).prototype(interface));
         let platform = Platform {
             world: self.clone(),
+            realm,
             interface,
             node,
             listeners: RefCell::default(),
@@ -670,9 +674,7 @@ impl World {
         interface: u16,
         prototype: Option<ObjectId>,
     ) -> Value {
-        let prototype = prototype
-            .unwrap_or_else(|| self.window_for(node).unwrap_or_else(|| self.window(vm)).prototype(interface));
-        let object = self.create(vm, interface, Some(node), self.nothing.clone(), Some(prototype));
+        let object = self.create(vm, interface, Some(node), self.nothing.clone(), prototype);
         self.wrappers.borrow_mut().insert(node, object);
         self.new_wrappers.borrow_mut().push(object);
         // Handlers in the markup count from the start.

@@ -325,6 +325,21 @@ fn text_controls_undo_and_redo_separate_edits_with_their_selection() {
 }
 
 #[test]
+fn reset_restarts_change_tracking_at_the_default() {
+    for field in ["<input id=q value=base>", "<textarea id=q>base</textarea>"] {
+        let mut page = load(&format!("<form id=f>{field}</form><button id=other>Next</button>"));
+        run(&mut page, "let changes = 0; q.onchange=()=>changes++; q.value='prior'; q.focus(); q.select()");
+        write(&mut page, "draft");
+        let script = "f.addEventListener('reset', e=>e.preventDefault(), {once:true});
+            f.reset(); const kept=q.value; f.reset(); other.focus(); [kept,q.value,changes].join()";
+        assert_eq!(run(&mut page, script), "draft,base,0", "{field}");
+        run(&mut page, "q.value='prior'; q.focus(); f.reset(); q.select()");
+        write(&mut page, "prior");
+        assert_eq!(run(&mut page, "other.focus(); changes"), "1", "{field}");
+    }
+}
+
+#[test]
 fn field_history_respects_cancellation_and_script_changes() {
     let mut page = load(&format!("<form><input id=q value=script></form>{SCRIPT}"));
     run(&mut page, "q.focus(); q.select()");

@@ -352,28 +352,105 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     });
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Reset {
+    Method,
+    Activation,
+}
+
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#resetting-a-form>
-pub fn reset(cx: &mut Cx, form: NodeId) {
-    if cx.world.input.submitting.borrow().contains(&form) {
+pub(super) fn reset(cx: &mut Cx, form: NodeId, source: Reset) {
+    if cx.world.input.resetting.borrow().contains(&form) {
         return;
     }
-    cx.world.input.submitting.borrow_mut().push(form);
+    cx.world.input.resetting.borrow_mut().push(form);
     if events::fire_at(cx, form, "reset", true, true) {
-        let mut document = cx.world.document.borrow_mut();
-        let mut nodes = listed_with_images(&document, form);
-        let selects: Vec<NodeId> = nodes.clone();
-        nodes.extend(selects.into_iter().flat_map(|n| document.options(n)));
+        let nodes = listed_with_images(&cx.world.document.borrow(), form);
         for node in nodes {
-            if let Some(extra) = document.element_mut(node).and_then(|e| e.extra.as_deref_mut()) {
-                cx.world.input.forget_edits(node);
-                extra.value = None;
-                extra.checked = None;
-                extra.selection = (0, 0);
-                extra.composing = None;
+            let mut document = cx.world.document.borrow_mut();
+            let Some(element) = document.element(node) else { continue };
+            match element.name.as_str() {
+                "output" => {
+                    let text = default_output_text(&document, node);
+                    if let Some(extra) = document.element_mut(node).and_then(|e| e.extra.as_deref_mut()) {
+                        extra.value = None;
+                    }
+                    drop(document);
+                    mutation::set_text_content(cx, node, &text);
+                }
+                "select" => {
+                    for option in document.options(node).into_iter().chain([node]) {
+                        if let Some(extra) = document.element_mut(option).and_then(|e| e.extra.as_deref_mut())
+                        {
+                            extra.checked = None;
+                        }
+                    }
+                }
+                "input" | "textarea" => {
+                    let file = element.is_html("input") && element.input_type() == "file";
+                    if let Some(extra) = document.element_mut(node).and_then(|e| e.extra.as_deref_mut()) {
+                        extra.value = None;
+                        extra.checked = None;
+                        extra.selection = (0, 0);
+                        extra.composing = None;
+                    }
+                    cx.world.input.reset_edits(&document, node);
+                    drop(document);
+                    if file && cx.world.input.files.borrow().contains_key(&node) {
+                        files::set(cx, node, Vec::new());
+                    }
+                }
+                _ if element.is_custom_control() => {
+                    drop(document);
+                    custom_elements::reset(cx, node, source);
+                }
+                _ => {}
             }
         }
     }
-    cx.world.input.submitting.borrow_mut().retain(|n| *n != form);
+    cx.world.input.resetting.borrow_mut().retain(|n| *n != form);
+}
+
+/// The default follows the descendants until the first assignment to value.
+/// <https://html.spec.whatwg.org/multipage/form-elements.html#the-output-element>
+fn default_output_text(document: &Document, node: NodeId) -> String {
+    document
+        .element(node)
+        .and_then(|e| e.extra.as_ref()?.value.clone())
+        .unwrap_or_else(|| document.text_content(node))
+}
+
+pub fn output_default(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let text = default_output_text(&cx.world.document.borrow(), node);
+    cx.new_string(&text)
+}
+
+pub fn set_output_default(cx: &mut Cx) -> JsResult {
+    let (node, text) = (cx.this_node()?, cx.string(0)?);
+    if let Some(element) = cx.world.document.borrow_mut().element_mut(node)
+        && let Some(saved) = element.extra.as_mut().and_then(|e| e.value.as_mut())
+    {
+        *saved = text;
+        return Ok(Value::Undefined);
+    }
+    mutation::set_text_content(cx, node, &text);
+    Ok(Value::Undefined)
+}
+
+pub fn set_output_value(cx: &mut Cx) -> JsResult {
+    let (node, text) = (cx.this_node()?, cx.string(0)?);
+    {
+        let mut document = cx.world.document.borrow_mut();
+        if document.element(node).is_some_and(|e| e.extra.as_ref().is_none_or(|x| x.value.is_none())) {
+            let default = document.text_content(node);
+            if let Some(element) = document.element_mut(node) {
+                element.extra_mut().value = Some(default);
+            }
+        }
+    }
+    mutation::set_text_content(cx, node, &text);
+    Ok(Value::Undefined)
 }
 
 // Values.

@@ -44,6 +44,58 @@ fn frames_have_windows_of_their_own() {
 }
 
 #[test]
+fn adopted_controls_keep_their_original_event_constructors() {
+    let mut page = Page::new("<iframe id=a></iframe><iframe id=b></iframe>", &[]);
+    let log = page.run(
+        "const original = a.contentWindow, other = b.contentDocument;
+         original.eval(`customElements.define('my-city', class extends HTMLElement {
+           static formAssociated = true;
+           constructor() { super(); this.i = this.attachInternals() }
+         })`);
+         for (const kind of ['text', 'textarea', 'select', 'file', 'button', 'my-city', 'radio', 'checkbox']) {
+           const isInput = ['text', 'file', 'radio', 'checkbox'].includes(kind);
+           const field = original.document.createElement(isInput ? 'input' : kind);
+           if (isInput) field.type = kind;
+           other.body.append(field);
+           const changed = kind === 'radio' || kind === 'checkbox';
+           field.addEventListener(changed ? 'change' : 'invalid', e => {
+             console.log(kind, e.constructor === original.Event, e.target === field);
+           });
+           if (changed) field.click();
+           else if (kind === 'my-city') {
+             field.i.setValidity({customError: true}, 'Required');
+             field.i.checkValidity();
+           } else {
+             field.setCustomValidity('Required');
+             field.checkValidity();
+           }
+         }",
+    );
+    assert_eq!(
+        log,
+        "text true true\ntextarea true true\nselect true true\nfile true true\nbutton true true\n\
+         my-city true true\nradio true true\ncheckbox true true"
+    );
+}
+
+#[test]
+fn a_form_keeps_its_reset_event_realm_when_another_document_adopts_it() {
+    let mut page = Page::new("<iframe id=a></iframe><iframe id=b></iframe>", &[]);
+    let log = page.run(
+        "const form = a.contentDocument.createElement('form');
+         form.innerHTML = '<input value=base>';
+         b.contentDocument.body.append(form);
+         form.firstChild.value = 'draft';
+         form.onreset = e => {
+           console.log(e.constructor === a.contentWindow.Event, e.target === form, e.cancelable);
+           e.preventDefault();
+         };
+         form.reset(); console.log(form.firstChild.value);",
+    );
+    assert_eq!(log, "true true true\ndraft");
+}
+
+#[test]
 fn blank_frames_are_there_at_once() {
     let mut page = Page::new(LOG, &[]);
     let source = "const f = frame({}, () => log.push('load'));

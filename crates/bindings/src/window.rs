@@ -586,6 +586,7 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
     vm.settle_prototypes(global);
     let platform = Platform {
         world: world.clone(),
+        realm: vm.current_realm(),
         interface: id,
         node: None,
         listeners: RefCell::default(),

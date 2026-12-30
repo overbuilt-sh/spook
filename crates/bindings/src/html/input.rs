@@ -100,6 +100,7 @@ pub struct Input {
     /// Whether what a click does now is because of the user.
     pub is_by_user: Cell<bool>,
     pub submitting: RefCell<Vec<NodeId>>,
+    pub resetting: RefCell<Vec<NodeId>>,
     pub collecting: RefCell<Vec<NodeId>>,
     /// What an input method changes outside of controls.
     pub composing: RefCell<Option<typing::Composing>>,
@@ -108,6 +109,19 @@ pub struct Input {
 impl Input {
     pub(super) fn forget_edits(&self, node: NodeId) {
         self.history.borrow_mut().forget(node);
+    }
+
+    pub(super) fn reset_edits(&self, document: &Document, node: NodeId) {
+        self.forget_edits(node);
+        self.edited.borrow_mut().retain(|n| *n != node);
+        if let Some((field, before)) = self.before.borrow_mut().as_mut()
+            && *field == node
+        {
+            *before = forms::value(document, node);
+            self.anchor.set(None);
+            self.composed.take();
+            self.is_final.set(false);
+        }
     }
 
     pub fn is_pressed(&self) -> bool {

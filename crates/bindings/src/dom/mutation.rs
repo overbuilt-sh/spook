@@ -486,6 +486,9 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId, deep: bool) -> Option<No
         shadow = extra.shadow_root.take();
         extra.attribute_nodes.clear();
         extra.form = None;
+        if element.name == "output" {
+            extra.value = None;
+        }
         extra.defined = false;
         extra.form_associated = false;
         extra.animated = None;

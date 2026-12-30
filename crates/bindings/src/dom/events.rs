@@ -841,11 +841,15 @@ pub fn fire(cx: &mut Cx, target: Value, kind: &str, bubbles: bool, cancelable: b
 }
 
 pub fn fire_at(cx: &mut Cx, node: NodeId, kind: &str, bubbles: bool, cancelable: bool) -> bool {
-    let realm = cx.world.window_for(node).unwrap_or_else(|| cx.window()).realm;
-    cx.in_realm(realm, |cx| match cx.wrap(node) {
-        Ok(target) => fire(cx, target, kind, bubbles, cancelable),
-        Err(_) => true,
-    })
+    let Ok(target) = cx.wrap(node) else { return true };
+    let realm = cx
+        .world
+        .platform(cx.vm, target)
+        .and_then(|p| cx.world.window_in(p.realm))
+        .or_else(|| cx.world.window_for(node))
+        .unwrap_or_else(|| cx.window())
+        .realm;
+    cx.in_realm(realm, |cx| fire(cx, target, kind, bubbles, cancelable))
 }
 
 pub const CUSTOM_EVENT: Interface = event(

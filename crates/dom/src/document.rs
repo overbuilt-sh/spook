@@ -678,6 +678,9 @@ impl Document {
     /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-value>
     pub fn control_value(&self, id: NodeId) -> String {
         let Some(element) = self.element(id) else { return String::new() };
+        if element.is_html("output") {
+            return self.text_content(id);
+        }
         if let Some(value) = element.extra.as_ref().and_then(|e| e.value.clone()) {
             return value;
         }

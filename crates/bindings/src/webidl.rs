@@ -308,6 +308,8 @@ pub struct Listener {
 /// An object that implements an interface.
 pub struct Platform {
     pub world: Rc<World>,
+    /// The object's original realm, even if another document adopts its node.
+    pub realm: u32,
     pub interface: u16,
     pub node: Option<NodeId>,
     pub listeners: RefCell<Vec<Rc<Listener>>>,

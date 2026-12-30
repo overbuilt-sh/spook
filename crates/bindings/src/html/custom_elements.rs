@@ -33,6 +33,7 @@ const MOVED: usize = 2;
 const ADOPTED: usize = 3;
 const ATTRIBUTE_CHANGED: usize = 4;
 const FORM_ASSOCIATED: usize = 5;
+const FORM_RESET: usize = 6;
 const FORM_DISABLED: usize = 7;
 
 struct Definition {
@@ -113,11 +114,15 @@ pub struct Reactions {
     /// called, those it is responsible for. The first is for the parser.
     /// <https://html.spec.whatwg.org/multipage/custom-elements.html#custom-element-reactions-stack>
     stack: RefCell<Vec<Vec<(Value, NodeId)>>>,
+    /// Reactions outside a [CEReactions] operation share one microtask.
+    backup: RefCell<Vec<(Value, NodeId)>>,
+    processing_backup: Cell<bool>,
 }
 
 impl Reactions {
     pub fn trace(&self, tracer: &mut Tracer) {
         self.stack.borrow().iter().flatten().for_each(|(element, _)| tracer.value(*element));
+        self.backup.borrow().iter().for_each(|(element, _)| tracer.value(*element));
         for reaction in self.queues.borrow().values().flatten() {
             match reaction {
                 Reaction::Call(_, arguments) => arguments.iter().for_each(|v| tracer.value(*v)),
@@ -333,9 +338,7 @@ fn try_upgrade(cx: &mut Cx, node: NodeId) {
     }
 }
 
-fn enqueue(cx: &mut Cx, node: NodeId, reaction: Reaction) {
-    let Ok(element) = cx.wrap(node) else { return };
-    let reactions = &cx.world.reactions;
+fn push(reactions: &Reactions, node: NodeId, reaction: Reaction) {
     let mut queues = reactions.queues.borrow_mut();
     let queue = queues.entry(node).or_default();
     let is_again =
@@ -343,12 +346,54 @@ fn enqueue(cx: &mut Cx, node: NodeId, reaction: Reaction) {
     if !is_again {
         queue.push_back(reaction);
     }
+}
+
+fn enqueue(cx: &mut Cx, node: NodeId, reaction: Reaction) {
+    let Ok(element) = cx.wrap(node) else { return };
+    let reactions = &cx.world.reactions;
+    push(reactions, node, reaction);
     let mut stack = reactions.stack.borrow_mut();
     if stack.is_empty() {
         stack.push(Vec::new());
     }
     if let Some(elements) = stack.last_mut() {
         elements.push((element, node));
+    }
+}
+
+/// The reset() method has [CEReactions]. Activation of a reset button uses
+/// the backup element queue, but still shares each field's reaction queue.
+pub(super) fn reset(cx: &mut Cx, node: NodeId, source: forms::Reset) {
+    if matches!(source, forms::Reset::Method) {
+        call(cx, node, FORM_RESET, Vec::new());
+        return;
+    }
+    let listens = cx
+        .world
+        .reactions
+        .custom
+        .borrow()
+        .get(&node)
+        .is_some_and(|d| !d.callbacks[FORM_RESET].is_undefined());
+    if !listens {
+        return;
+    }
+    let Ok(element) = cx.wrap(node) else { return };
+    let reactions = &cx.world.reactions;
+    push(reactions, node, Reaction::Call(FORM_RESET, Vec::new()));
+    reactions.backup.borrow_mut().push((element, node));
+    if !reactions.processing_backup.replace(true) {
+        crate::streams::queue_microtask(cx, Vec::new(), |cx, _| {
+            loop {
+                let elements = cx.world.reactions.backup.take();
+                if elements.is_empty() {
+                    break;
+                }
+                cx.world.reactions.stack.borrow_mut().push(elements);
+                leave(cx);
+            }
+            cx.world.reactions.processing_backup.set(false);
+        });
     }
 }
 

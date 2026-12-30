@@ -295,6 +295,85 @@ fn a_form_data_value_is_a_snapshot_in_place_even_without_a_name() {
 }
 
 #[test]
+fn reset_callbacks_see_the_restored_controls_and_can_restore_submission_values() {
+    let mut page = Page::new(
+        "<my-item id=first form=f disabled></my-item><form id=f><my-item id=part name=qty></my-item>\
+         <input value=one id=units><output id=total><span>10</span></output></form>",
+        &[],
+    );
+    let log = page.run(
+        "customElements.define('my-item', class extends HTMLElement {
+           static formAssociated = true;
+           constructor() { super(); this.i = this.attachInternals(); this.i.setFormValue('4') }
+           formResetCallback() {
+             console.log(this.id, units.value, total.value);
+             this.i.setFormValue('1');
+           }
+         });
+         const report = () => console.log(new FormData(f).get('qty'), units.value, total.value);
+         units.value = 'four';
+         total.value = '40';
+         f.addEventListener('reset', e => e.preventDefault(), {once:true});
+         f.reset(); report();
+         f.reset(); report();
+         total.textContent = '12';
+         console.log(total.defaultValue);",
+    );
+    assert_eq!(log, "4 four 40\nfirst one 10\npart one 10\n1 one 10\n12");
+}
+
+#[test]
+fn output_default_follows_descendants_until_a_value_is_set() {
+    let mut page = Page::new("<form id=f><output id=total><b>1</b>2</output></form>", &[]);
+    let log = page.run(
+        "const show = () => console.log(total.value, total.defaultValue);
+         show(); total.firstChild.textContent = '3'; show();
+         total.defaultValue = '7'; show();
+         total.value = '<b>9</b>'; show();
+         total.textContent = '8'; show();
+         total.defaultValue = '5'; show();
+         console.log(total.cloneNode(true).defaultValue, total.cloneNode().defaultValue === '');
+         f.reset(); show();
+         total.innerHTML = '<span>99</span>'; show();",
+    );
+    assert_eq!(log, "12 12\n32 32\n7 7\n<b>9</b> 7\n8 7\n8 5\n8 true\n5 5\n99 99");
+}
+
+#[test]
+fn reset_activation_delivers_custom_callbacks_at_the_next_microtask() {
+    let mut page = Page::new(
+        "<form id=f><my-item></my-item><input id=clear type=reset><button id=cancel type=reset>Reset</button></form>",
+        &[],
+    );
+    let log = page.run(
+        "customElements.define('my-item', class extends HTMLElement {
+           static formAssociated = true;
+           formResetCallback() { console.log('reset') }
+         });
+         clear.click(); console.log('input');
+         queueMicrotask(() => console.log('between'));
+         cancel.click(); console.log('button');
+         Promise.resolve().then(() => console.log('end'));",
+    );
+    // Both activations enqueue reactions on the same backup element queue.
+    assert_eq!(log, "input\nbutton\nreset\nreset\nbetween\nend");
+}
+
+#[test]
+fn a_submit_handler_can_reset_the_form_without_recursively_resetting() {
+    let mut page = fields("<form id=f><my-field id=field></my-field><input id=q value=first></form>");
+    let log = page.run(
+        "q.value = 'second';
+         let calls = 0;
+         f.onreset = () => { if (++calls === 1) f.reset() };
+         f.onsubmit = e => { e.preventDefault(); f.reset() };
+         f.requestSubmit();
+         console.log(q.value, calls);",
+    );
+    assert_eq!(log, "first 1");
+}
+
+#[test]
 fn validity_flags_and_messages_follow_a_custom_field() {
     let mut page = fields("<form id=f><fieldset id=fs><my-field id=field></my-field></fieldset></form>");
     let log = page.run(

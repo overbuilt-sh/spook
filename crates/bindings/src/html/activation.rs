@@ -298,6 +298,6 @@ fn submit(cx: &mut Cx, button: NodeId) {
 fn reset(cx: &mut Cx, button: NodeId) {
     let form = forms::owner(&cx.world.document.borrow(), button);
     if let Some(form) = form {
-        forms::reset(cx, form);
+        forms::reset(cx, form, forms::Reset::Activation);
     }
 }

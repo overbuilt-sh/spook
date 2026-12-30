@@ -1494,7 +1494,7 @@ pub const FORM: Interface = html(
         Method("requestSubmit", 0, forms::request_submit),
         Method("reset", 0, |cx| {
             let node = cx.this_node()?;
-            forms::reset(cx, node);
+            forms::reset(cx, node, forms::Reset::Method);
             Ok(Value::Undefined)
         }),
         Method("checkValidity", 0, |cx| {
@@ -1843,19 +1843,8 @@ pub const OUTPUT: Interface = html(
         FORM_OWNER,
         NAME,
         Get("type", |cx| cx.new_string("output")),
-        Attr(
-            "value",
-            |cx| {
-                let node = cx.this_node()?;
-                let text = cx.world.document.borrow().text_content(node);
-                cx.new_string(&text)
-            },
-            |cx| {
-                let (node, text) = (cx.this_node()?, cx.string(0)?);
-                mutation::set_text_content(cx, node, &text);
-                Ok(Value::Undefined)
-            },
-        ),
+        Attr("value", forms::text_value, forms::set_output_value),
+        Attr("defaultValue", forms::output_default, forms::set_output_default),
         LABELS,
     ],
 )

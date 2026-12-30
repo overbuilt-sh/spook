@@ -114,6 +114,34 @@ fn pages_can_object_to_being_left_but_the_user_decides() {
 }
 
 #[test]
+fn resetting_a_form_clears_file_selection_without_changing_prior_snapshots() {
+    let (mut page, _) = page(None);
+    page.load_html(
+        "<body style=margin:0><form id=f><input id=upload name=doc type=file required
+            style='display:block;width:200px;height:40px'></form>",
+        None,
+    );
+    page.wait();
+    page.click(100.0, 20.0);
+    assert!(page.file_request().is_some());
+    page.give_files(vec![ChosenFile {
+        name: "notes.txt".into(),
+        kind: "text/plain".into(),
+        bytes: b"invoice".to_vec(),
+        modified: 1.0,
+    }]);
+    let check = "const previous = new FormData(f);
+        f.addEventListener('reset', e => e.preventDefault(), {once:true});
+        f.reset();
+        const initial = upload.files.length;
+        f.reset();
+        const current = new FormData(f).get('doc');
+        [initial, upload.value, upload.files.length, upload.validity.valueMissing,
+         previous.get('doc').name, previous.get('doc').size, current.name, current.size].join()";
+    assert_eq!(page.evaluate(check).unwrap(), "1,,0,true,notes.txt,7,,0");
+}
+
+#[test]
 fn chosen_files_are_read_and_sent() {
     const SOURCE: &str = "<body style=margin:0><form><input type=file name=f multiple accept='.TXT, image/*'
         style='display:block;width:200px;height:40px'></form><script>
