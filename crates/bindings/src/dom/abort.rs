@@ -201,8 +201,13 @@ pub fn abort(cx: &mut Cx, signal: Value, reason: Value) {
     cx.hold(&[reason]);
     for signal in all {
         let Some(state) = cx.state_of::<Signal>(signal) else { continue };
-        for (values, run) in state.algorithms.take().into_values() {
-            cx.hold(&values);
+        // Once detached, none of the algorithms are traced by the signal. Even
+        // the first callback can run script and collect the last one's values.
+        let algorithms = state.algorithms.take();
+        for (values, _) in algorithms.values() {
+            cx.hold(values);
+        }
+        for (values, run) in algorithms.into_values() {
             run(cx, &values);
         }
         events::fire(cx, signal, "abort", false, false);

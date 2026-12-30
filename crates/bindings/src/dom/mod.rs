@@ -13,6 +13,7 @@ pub mod exception;
 pub mod mutation;
 pub mod names;
 pub mod node;
+pub mod observable;
 pub mod observer;
 pub mod parent_node;
 pub mod queries;

@@ -1,0 +1,65 @@
+//! WebVTT files, independent of loading, JS and the media timeline.
+
+use spook_html::webvtt::{FileError, MAX_FILE_BYTES, parse_file};
+
+#[test]
+fn decode_and_collect_cues() {
+    let bytes = b"\xef\xbb\xbfWEBVTT\tcaptions\r\nX-TIMESTAMP-MAP=ignored\r\n\r\n\
+        NOTE a comment\rlines of notes\r\rSTYLE\n::cue { color: red }\n\n\
+        first cue\r\n00:01.005 --> 01:02:03.456\r\n <i>one</i> \nsecond\0line\r\r\
+        001:00:00.000-->001:00:01.250\ncaf\xc3\xa9 \xff";
+    let file = parse_file(bytes).unwrap();
+    assert_eq!(file.cues.len(), 2);
+    let first = &file.cues[0];
+    assert_eq!(first.id, "first cue");
+    assert_eq!((first.start, first.end), (1.005, 3723.456));
+    assert_eq!(first.text, " <i>one</i> \nsecond\u{fffd}line");
+    let second = &file.cues[1];
+    assert_eq!((second.start, second.end), (3600.0, 3601.25));
+    assert_eq!(second.id, "");
+    assert_eq!(second.text, "café \u{fffd}");
+}
+
+#[test]
+fn recover_at_timing_lines_and_reject_oversized_files() {
+    for bad in ["", "WEBVTTbad", "webvtt\n", "\nWEBVTT", "<html>WEBVTT"] {
+        assert_eq!(parse_file(bad.as_bytes()).unwrap_err(), FileError::InvalidSignature);
+    }
+    assert!(parse_file(b"WEBVTT").unwrap().cues.is_empty());
+    let text = "WEBVTT\nbad metadata\n00:00.000 --> 00:02.000\nA\n\
+        00:02.000 --> 00:05.000\nB\n\ninvalid\n00:60.000 --> 00:02.000\nskip\n\
+        00:02.000 --> 00:05.01\nskip\n\n00:02.000 --> 00:05.0000\nskip\n\n\
+        99999999999999999999:00:00.000 --> 00:00.001\nskip\n\n\
+        00:00.000 --> 00:00.001";
+    let file = parse_file(text.as_bytes()).unwrap();
+    assert_eq!(file.cues.iter().map(|cue| cue.text.as_str()).collect::<Vec<_>>(), ["A", "B", ""]);
+    let bytes = vec![0; MAX_FILE_BYTES + 1];
+    assert_eq!(parse_file(&bytes).unwrap_err(), FileError::TooLarge);
+    for block in ["00:00.000 --> 00:00.001\n\n".repeat(20_000), "REGION\nid:r\n\n".repeat(300)] {
+        let input = format!("WEBVTT\n\n{block}");
+        assert_eq!(parse_file(input.as_bytes()).unwrap_err(), FileError::TooLarge);
+    }
+}
+
+#[test]
+fn parse_settings_and_resolve_regions() {
+    let text = "WEBVTT\n\nREGION\nid:box\nwidth:50% lines:4 scroll:up\n\
+        regionanchor:10%,90%\nviewportanchor:25.5%,75% viewportanchor:10%,101%\n\n\
+        00:00.000 --> 00:01.000 region:box position:42%,line-right align:left\nA\n\n\
+        00:01.000 --> 00:02.000 region:box\nB\n\n\
+        00:02.000 --> 00:03.000 region:box vertical:lr line:5.5%,end size:70% align:end\nC\n\n\
+        00:03.000 --> 00:04.000 line:-2,center line:+4 size:1e1% position:25%,bad align:middle\nD";
+    let file = parse_file(text.as_bytes()).unwrap();
+    let region = &file.regions[0];
+    assert_eq!((region.id.as_str(), region.width, region.lines, region.scroll), ("box", 50.0, 4, "up"));
+    assert_eq!((region.region_anchor, region.viewport_anchor), ([10.0, 90.0], [25.5, 75.0]));
+    let a = &file.cues[0].settings;
+    assert_eq!((a.region, file.cues[1].settings.region), (Some(0), Some(0)));
+    assert_eq!((a.position, a.position_align, a.align), (Some(42.0), "line-right", "left"));
+    let c = &file.cues[2].settings;
+    assert_eq!((c.region, c.vertical, c.size, c.align), (None, "lr", 70.0, "end"));
+    assert_eq!((c.line, c.line_align, c.snap_to_lines), (Some(5.5), "end", false));
+    let d = &file.cues[3].settings;
+    assert_eq!((d.line, d.line_align, d.snap_to_lines), (Some(-2.0), "center", true));
+    assert_eq!((d.size, d.position, d.align), (100.0, None, "center"));
+}

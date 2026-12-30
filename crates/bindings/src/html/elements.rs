@@ -127,6 +127,7 @@ pub const COMMON: &[Member] = &[
         mutation::set_attr(cx, node, "style", &text);
         Ok(Value::Undefined)
     }),
+    Get("attributeStyleMap", crate::cssom::typed::inline_style_map),
 ];
 
 pub const fn html(name: &'static str, members: &'static [Member]) -> Interface {
@@ -615,7 +616,7 @@ pub const TRACK: Interface = html(
         Reflect("srclang", "srclang", Str),
         Reflect("label", "label", Str),
         Reflect("default", "default", Bool),
-        Get("readyState", |_| Ok(0.0.into())),
+        Get("readyState", super::media::tracks::ready_state),
         Get("track", super::media::tracks::track_of),
     ],
 );

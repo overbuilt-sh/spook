@@ -208,9 +208,11 @@ fn connected(cx: &mut Cx, node: NodeId) {
         "iframe" | "frame" => navigable::connected(cx, node),
         "dialog" => overlays::dialog::connected(cx, node),
         "details" => elements::details_connected(cx, node),
-        "audio" => media::connected(cx, node),
-        "video" => {
-            loads::poster_changed(cx, node);
+        name @ ("audio" | "video") => {
+            if name == "video" {
+                loads::poster_changed(cx, node);
+            }
+            media::tracks::children_changed(cx, node);
             media::connected(cx, node);
         }
         _ => {}
@@ -252,6 +254,9 @@ pub fn disconnected(cx: &mut Cx, node: NodeId) {
 /// Moving changes ancestry and stylesheet order, but does not prepare a
 /// script, unload a frame or clear focus.
 pub fn moved(cx: &mut Cx, node: NodeId, old: NodeId, parent: NodeId) {
+    if old != parent {
+        media::tracks::removed(cx, node);
+    }
     for id in [Some(old), (old != parent).then_some(parent)].into_iter().flatten() {
         if shared_name(cx, id) != "script" {
             children_changed(cx, id);
@@ -289,7 +294,10 @@ pub fn children_changed(cx: &mut Cx, node: NodeId) {
             }
         }
         "style" => loads::style_changed(cx, node),
-        "audio" | "video" => media::children_changed(cx, node),
+        "audio" | "video" => {
+            media::tracks::children_changed(cx, node);
+            media::children_changed(cx, node);
+        }
         _ => {}
     }
 }
@@ -365,10 +373,14 @@ fn special_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new
                 loads::offers_changed(cx, picture, node);
             }
         }
+        ("track", "src" | "default" | "kind") if old != new => {
+            media::tracks::attribute_changed(cx, node, name)
+        }
         ("audio" | "video", _) => {
             match name {
                 "poster" if element == "video" => loads::poster_changed(cx, node),
                 "loading" if element == "video" => loads::hurry(cx, node),
+                "crossorigin" => media::tracks::cors_changed(cx, node, old, new),
                 _ => {}
             }
             media::attribute_changed(cx, node, name, new);

@@ -16,6 +16,10 @@ const VP8: &[u8] = include_bytes!("../../media/tests/flash-vp8-vorbis.webm");
 
 /// Serves a page, and films that start wherever they are asked to.
 fn serve(page: &'static str) -> Url {
+    serve_with_redirect(page, None)
+}
+
+fn serve_with_redirect(page: &'static str, redirect: Option<Url>) -> Url {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
     std::thread::spawn(move || {
@@ -28,9 +32,31 @@ fn serve(page: &'static str) -> Url {
                 }
             }
             let request = request.to_lowercase();
+            let path = request.split(' ').nth(1).unwrap_or_default();
+            if path == "/redirect.vtt"
+                && let Some(place) = &redirect
+            {
+                let _ = write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 302 Found\r\nLocation: {place}\r\n\
+                     Content-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                continue;
+            }
+            if matches!(path, "/closed.vtt" | "/open.vtt") {
+                let body = "WEBVTT\n\n00:00.000 --> 00:01.000\nspeech";
+                let cors = if path == "/open.vtt" { "Access-Control-Allow-Origin: *\r\n" } else { "" };
+                let _ = write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/vtt\r\n{cors}Content-Length: {}\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                continue;
+            }
             let from = request.split_once("range: bytes=").and_then(|(_, range)| range.split_once('-'));
             let from: Option<usize> = from.and_then(|(from, _)| from.parse().ok());
-            let (status, kind, body) = match request.split(' ').nth(1).unwrap_or_default() {
+            let (status, kind, body) = match path {
                 "/" => ("200 OK", "text/html", page.as_bytes()),
                 "/vp9.webm" => ("206 Partial Content", "video/webm", VP9),
                 "/beep.mp3" => ("206 Partial Content", "audio/mpeg", MP3),
@@ -45,7 +71,6 @@ fn serve(page: &'static str) -> Url {
             };
             let from = from.filter(|_| status.starts_with("206")).unwrap_or(0).min(body.len());
             let is_later = from > 0;
-            let path = request.split(' ').nth(1).unwrap_or_default();
             let mut end = body.len();
             let mut tag = "\"a\"";
             let mut stream = reader.into_inner();
@@ -137,6 +162,68 @@ fn films_play_to_the_end() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn track_files_require_same_origin_or_cors_including_after_redirects() {
+    let other = serve("");
+    let here = serve_with_redirect("<body>", Some(other.join("open.vtt").unwrap()));
+    let mut page = load(here, None);
+    let script = "const get = (url, cors) => new Promise(resolve => {
+            const video = document.createElement('video'), t = document.createElement('track');
+            if (cors) video.crossOrigin = cors;
+            t.onload = () => resolve(t.track.cues[0].text);
+            t.onerror = () => resolve(t.readyState + ':' + t.track.cues.length);
+            t.src = url; t.track.mode = 'hidden'; video.append(t);
+        });
+        const open = '$other/open.vtt', closed = '$other/closed.vtt';
+        return Promise.all([get('closed.vtt'), get(closed), get(open), get(closed, 'anonymous'),
+            get(open, 'anonymous'), get(open, 'use-credentials'), get('redirect.vtt'),
+            get('redirect.vtt', 'anonymous')])";
+    let script = script.replace("$other/", other.as_str());
+    assert_eq!(run(&mut page, &script), "speech,3:0,3:0,3:0,speech,3:0,3:0,speech");
+}
+
+#[test]
+fn track_files_obey_media_src() {
+    let allowed =
+        "<meta http-equiv=Content-Security-Policy content=\"connect-src 'none'; media-src 'self'\">";
+    let denied = "<meta http-equiv=Content-Security-Policy content=\"media-src 'none'\">";
+    let script = "const node = document.createElement('track'); node.default = true;
+        node.src = 'closed.vtt';
+        return new Promise(resolve => {
+            node.onload = node.onerror = e => resolve([e.type, node.readyState, node.track.cues.length]);
+            document.createElement('audio').append(node);
+        })";
+    for (policy, expected) in [(allowed, "load,2,1"), (denied, "error,3,0")] {
+        let mut page = load(serve(policy), None);
+        assert_eq!(run(&mut page, script), expected);
+    }
+}
+
+#[test]
+fn active_cues_follow_the_media_position_and_track_edits() {
+    let mut page = load(serve("<video><track></video>"), None);
+    let script = "const film = document.querySelector('video'), result = [];
+        const track = film.addTextTrack('metadata'), other = film.textTracks[0];
+        const a = new VTTCue(0, 1, 'a'), b = new VTTCue(1, 2, 'b'), c = new VTTCue(0, 2, 'c');
+        b.id = 'later'; track.addCue(a); track.addCue(b); track.addCue(c);
+        const active = track.activeCues, sample = () => result.push([...active].map(c => c.text).join(''));
+        const seek = async time => {
+            const done = new Promise(resolve => film.onseeked = resolve);
+            film.currentTime = time; await done;
+        };
+        result.push(active.length); film.src = 'vp9.webm';
+        await new Promise(resolve => film.oncanplaythrough = resolve);
+        sample(); await seek(1); sample();
+        result.push(active.getCueById('later') === b);
+        b.startTime = 1.5; sample(); b.startTime = 1; other.mode = 'showing'; other.addCue(b);
+        sample(); result.push(other.activeCues[0] === b);
+        track.mode = 'disabled'; result.push(track.activeCues === null, active.length);
+        track.mode = 'hidden'; await seek(0.5); sample();
+        result.push(active === track.activeCues, other.activeCues.length);
+        return result.join()";
+    assert_eq!(run(&mut page, script), "0,ca,cb,true,c,c,true,true,0,ca,true,0");
 }
 
 #[test]

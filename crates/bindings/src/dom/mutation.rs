@@ -234,8 +234,10 @@ pub fn adopt(cx: &mut Cx, node: NodeId, target: NodeId) {
     for id in all {
         cx.world.document.borrow_mut().set_owner(id, new);
         crate::html::custom_elements::adopted(cx, id, old, new);
-        if crate::html::html_name(cx, id) == "img" {
-            loads::image_changed(cx, id);
+        match crate::html::html_name(cx, id).as_str() {
+            "img" => loads::image_changed(cx, id),
+            "track" => crate::html::media::tracks::adopted(cx, id),
+            _ => {}
         }
     }
 }
@@ -251,6 +253,7 @@ pub fn remove(cx: &mut Cx, node: NodeId, records: bool) {
     super::range::removing(&cx.world, node, parent);
     super::traversal::removing(cx, node);
     crate::html::media::removing(cx, node);
+    crate::html::media::tracks::removed(cx, node);
     let removed: Vec<NodeId> = if was_connected {
         cx.world.document.borrow().shadow_including_descendants(node)
     } else {

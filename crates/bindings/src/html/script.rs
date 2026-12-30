@@ -949,6 +949,7 @@ fn find_new(cx: &mut Cx, document: NodeId) {
     super::custom_elements::parser_added(cx, document, &new);
     super::navigable::find_containers(cx, &new);
     super::media::find_new(cx, &new);
+    super::media::tracks::find_new(cx, &new);
     super::handlers::find_body(cx, document);
     super::custom_elements::run_reactions(cx);
     new.iter().for_each(|node| rendering::sheet_added(cx, *node, true));
