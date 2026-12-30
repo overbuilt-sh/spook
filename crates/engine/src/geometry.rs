@@ -23,6 +23,8 @@ pub struct Placed {
     pub around: f32,
     /// What moves it.
     pub link: Link,
+    /// Whether this is only a part of a line, which has no width of its own.
+    pub is_inline: bool,
 }
 
 pub type Places = HashMap<NodeId, Vec<Placed>>;
@@ -105,6 +107,7 @@ impl Around {
             around: self.width,
             link,
             fallback: None,
+            is_inline: true,
         }
     }
 
@@ -220,6 +223,7 @@ fn walk(
             size: [rect.width, rect.height],
             around: width,
             link,
+            is_inline: fragment.style.display == Display::Inline && !fragment.style.is_item,
         };
         found(node, place);
     }

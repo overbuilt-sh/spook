@@ -2024,6 +2024,31 @@ fn controls_with_one_line_center_their_text() {
 }
 
 #[test]
+fn fieldsets_and_buttons_are_never_tables_or_list_items() {
+    let css = "body{margin:0} fieldset,button{margin:0;border:0;padding:0;min-height:0;font:20px/20px a}";
+    let width = |name: &str, display: &str| {
+        let body = format!("<{name} id=a style='display:{display}'>abc</{name}>");
+        let found = boxes(css, &body, "a");
+        assert_eq!(found.len(), 1, "{name} {display}");
+        found[0][2]
+    };
+    for display in ["block", "table", "table-row", "table-cell", "table-column", "list-item", "flow-root"] {
+        assert_eq!(width("fieldset", display), 200.0, "{display}");
+        // Buttons are only as wide as what is in them.
+        assert_eq!(width("button", display), 30.0, "{display}");
+    }
+    for display in ["inline", "inline-block", "inline-table", "inline-flex", "inline-grid"] {
+        assert_eq!(width("fieldset", display), 30.0, "{display}");
+        assert_eq!(width("button", display), 30.0, "{display}");
+    }
+    assert_eq!(width("fieldset", "flex"), 200.0);
+    assert_eq!(width("button", "flex"), 30.0);
+    // Margins stay inside of a fieldset.
+    let body = "<fieldset id=a><p style='margin:10px 0'>x</fieldset>";
+    assert_eq!(boxes(css, body, "a"), [[0.0, 0.0, 200.0, 40.0]]);
+}
+
+#[test]
 fn field_sizing_follows_the_value_instead_of_columns_and_rows() {
     let css = "input,textarea{field-sizing:content;font:10px/10px a;border:0;padding:0}";
     let size = |html| boxes(css, html, "a")[0];

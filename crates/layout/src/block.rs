@@ -884,7 +884,9 @@ impl Layout<'_> {
                 || style.appearance
                     && node.node.and_then(|id| self.document.element(id)).is_some_and(|e| e.is_html("select"))
         };
-        let is_wide = || !style.display.is_table() && (style.position.leaves_flow() || !control());
+        // Buttons do neither: <https://html.spec.whatwg.org/multipage/rendering.html#button-layout>
+        let is_wide =
+            || !style.display.is_table() && !node.is_button && (style.position.leaves_flow() || !control());
         let width = own.or(by_height).unwrap_or_else(|| match sizing {
             Sizing::Fill => available,
             Sizing::Stretch if style.is_item || is_wide() => available,
