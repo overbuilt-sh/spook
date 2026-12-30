@@ -203,17 +203,24 @@ pub fn try_submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     }
     cx.world.input.submitting.borrow_mut().retain(|n| *n != form);
     if goes_on {
-        submit_from(cx, form, submitter, &document);
+        // This replaces what listeners submitted.
+        submit_from(cx, form, submitter, &document, true);
     }
 }
 
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#form-submission-algorithm>
 pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     let document = cx.world.info(form);
-    submit_from(cx, form, submitter, &document);
+    submit_from(cx, form, submitter, &document, false);
 }
 
-fn submit_from(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, document: &DocumentInfo) {
+fn submit_from(
+    cx: &mut Cx,
+    form: NodeId,
+    submitter: Option<NodeId>,
+    document: &DocumentInfo,
+    replaces: bool,
+) {
     if !can_submit(cx, form) {
         return;
     }
@@ -305,7 +312,7 @@ fn submit_from(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, document: &
         if !cx.world.info(form).policies().allows_form(&url, &url, false) {
             return;
         }
-        navigable::plan(cx, form, target, form_data::objects(&entries), move |cx, target| {
+        navigable::plan(cx, form, replaces, target, form_data::objects(&entries), move |cx, target| {
             navigable::navigate_with(cx, target, url, trip)
         });
         return;
@@ -317,7 +324,7 @@ fn submit_from(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, document: &
         let mut request = Request::get(url, client);
         request.is_form = true;
         request.referrer_policy = referrer_policy;
-        navigable::plan(cx, form, target, form_data::objects(&entries), move |cx, target| {
+        navigable::plan(cx, form, replaces, target, form_data::objects(&entries), move |cx, target| {
             navigable::send_form(cx, target, request, trip)
         });
         return;
@@ -339,7 +346,7 @@ fn submit_from(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, document: &
     request.method = "POST".to_owned();
     request.headers.push(("Content-Type".to_owned(), kind));
     request.body = Some(body);
-    navigable::plan(cx, form, target, form_data::objects(&entries), move |cx, target| {
+    navigable::plan(cx, form, replaces, target, form_data::objects(&entries), move |cx, target| {
         navigable::send(cx, target, request, trip)
     });
 }

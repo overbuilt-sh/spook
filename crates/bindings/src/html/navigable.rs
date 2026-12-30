@@ -570,13 +570,17 @@ fn forget_lazy(cx: &Cx, navigable: &Navigable) {
 pub fn plan(
     cx: &Cx,
     form: NodeId,
+    replaces: bool,
     navigable: Rc<Navigable>,
     values: Vec<Value>,
     navigate: impl FnOnce(&mut Cx, &Rc<Navigable>) + 'static,
 ) {
-    // A new plan supersedes this form's previous task even if the target
-    // changed. A submission that never reaches this step leaves it intact.
-    forget_plans(cx, form);
+    // A submission with a submit event supersedes what its listeners planned,
+    // whatever the target. The standard also says so for `submit()`, but in
+    // every other browser a script can submit one form to several windows.
+    if replaces {
+        forget_plans(cx, form);
+    }
     let (plan, source) = (Some((cx.world.next_id(), form)), cx.window());
     navigable.planned.set(plan);
     forget_lazy(cx, &navigable);

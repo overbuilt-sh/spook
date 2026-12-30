@@ -624,7 +624,7 @@ fn sandboxes_and_headers_are_respected() {
 }
 
 #[test]
-fn links_choose_the_first_base_target_only_when_their_target_is_missing() {
+fn links_choose_the_first_base_target_when_their_target_is_missing_or_empty() {
     let mut page = Page::new(
         "<base href='/dir/'><base target=one><base target=two>
          <iframe name=one src=child.html></iframe><iframe name=two src=child.html></iframe>
@@ -645,7 +645,7 @@ fn links_choose_the_first_base_target_only_when_their_target_is_missing() {
          a.click();",
     );
     let state = "[selfClicks,frames[0].location.hash,frames[1].location.hash].join()";
-    assert_eq!(page.eval(state), "1,#first,#explicit");
+    assert_eq!(page.eval(state), "0,#empty,#explicit");
     page.run(
         "a.removeAttribute('target');
          first.before(second);
@@ -660,7 +660,7 @@ fn links_choose_the_first_base_target_only_when_their_target_is_missing() {
          a.href = 'child.html#renamed';
          a.click();",
     );
-    assert_eq!(page.eval(state), "2,#renamed,#reordered");
+    assert_eq!(page.eval(state), "1,#renamed,#reordered");
 }
 
 #[test]
@@ -719,7 +719,7 @@ fn form_targets_are_selected_after_submit_listeners_including_empty_overrides() 
 }
 
 #[test]
-fn only_a_new_navigation_plan_replaces_a_forms_pending_target() {
+fn a_form_can_go_to_several_windows_unless_its_submit_event_replaces_that() {
     let mut page = Page::new(
         "<base target=one><iframe name=one src=child.html></iframe><iframe name=two src=child.html></iframe>
          <form action=save><button formtarget=two>send</button></form>",
@@ -735,13 +735,20 @@ fn only_a_new_navigation_plan_replaces_a_forms_pending_target() {
          base.target = 'two';
          f.submit();",
     );
-    assert_eq!(page.eval("seen.join()"), "two");
+    assert_eq!(page.eval("seen.join()"), "one,two");
     page.run(
         "seen.length = 0;
          f.onsubmit = () => { f.target = 'one'; f.submit(); f.method = 'dialog' };
          f.requestSubmit(document.querySelector('button'));",
     );
     assert_eq!(page.eval("seen.join()"), "one");
+    page.run(
+        "seen.length = 0;
+         f.method = 'get';
+         f.onsubmit = () => { f.target = 'one'; f.submit() };
+         f.requestSubmit(document.querySelector('button'));",
+    );
+    assert_eq!(page.eval("seen.join()"), "two");
 }
 
 /// A page with a frame of another origin, which reports what its `navigate`

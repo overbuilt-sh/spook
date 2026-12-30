@@ -330,7 +330,9 @@ pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
         && super::is_shown(cx, node)
     {
         let realm = cx.world.window_for(node).unwrap_or_else(|| cx.window()).realm;
-        let own = mutation::attr(cx, node, "target");
+        // By the letter of the standard an empty target selects this window.
+        // Every other browser lets it inherit the base target, as WPT expects.
+        let own = mutation::attr(cx, node, "target").filter(|target| !target.is_empty());
         let target = target_of(cx, node, own);
         let rel = mutation::attr(cx, node, "rel").unwrap_or_default().to_ascii_lowercase();
         let has = |word: &str| rel.split_ascii_whitespace().any(|w| w == word);
@@ -372,7 +374,8 @@ pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
 /// The name of the window that a link or form is for:
 /// <https://html.spec.whatwg.org/multipage/semantics.html#get-an-element's-target>
 pub fn target_of(cx: &Cx, node: NodeId, own: Option<String>) -> String {
-    // Only a missing target inherits the base target. An empty one selects self.
+    // An explicit empty formtarget selects the current window, even when
+    // the document supplies a base target.
     let target = own.or_else(|| {
         let document = cx.world.document.borrow();
         let mut all = document.descendants(document.owner(node)).filter_map(|n| document.element(n));
