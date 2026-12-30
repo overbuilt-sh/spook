@@ -270,10 +270,9 @@ pub fn ask(cx: &mut Cx, window: &Rc<Window>, going: Going) -> bool {
         return ongoing::intercepted(cx, window, &ongoing);
     }
     if !going.stays {
-        // The next document tells whether this went well.
+        // The next document tells whether this went well. Otherwise that
+        // depends on the entry, which `entry_changed` hears of.
         api.tracker.take();
-    } else if !is_traversal {
-        ongoing::run_handlers(cx, window, &ongoing);
     }
     true
 }

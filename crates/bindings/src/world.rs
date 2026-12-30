@@ -1452,6 +1452,18 @@ impl Cx<'_> {
         }
     }
 
+    /// Does several things as one script would: microtasks wait until all of
+    /// them are done, and then run unless a script is still running.
+    /// <https://html.spec.whatwg.org/multipage/webappapis.html#prepare-to-run-script>
+    pub fn as_script<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let depth = self.world.depth.get();
+        self.world.depth.set(depth + 1);
+        let result = f(self);
+        self.world.depth.set(depth);
+        self.checkpoint_if_done();
+        result
+    }
+
     /// <https://html.spec.whatwg.org/multipage/webappapis.html#clean-up-after-running-script>
     pub fn checkpoint_if_done(&mut self) {
         if self.world.depth.get() == 0 {

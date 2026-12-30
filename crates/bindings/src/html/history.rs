@@ -239,9 +239,11 @@ pub fn traversed(cx: &mut Cx, entry: &Entry, from: Option<&Entry>) {
     if window.scripts.rewrites.get() != stream {
         return;
     }
-    finish_traversal(cx, entry, change);
+    // Handlers that intercepted this have started, and may be done already.
+    popstate(cx, &window, change);
 }
 
+/// Tells a document that is shown again of the entry that it has now.
 pub(super) fn finish_traversal(cx: &mut Cx, entry: &Entry, change: (Url, Url)) {
     let window = cx.window();
     popstate(cx, &window, change);
