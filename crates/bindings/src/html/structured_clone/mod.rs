@@ -127,7 +127,7 @@ fn cluster(cx: &Cx) -> String {
     let origin = &cx.window().origin;
     let site = url::Url::parse(&origin.ascii_serialization()).ok().and_then(|url| spook_net::site(&url));
     let site = match site {
-        Some(_) if crate::window::is_isolated(cx) => origin.ascii_serialization(),
+        Some(_) if crate::window::is_keyed(cx) => origin.ascii_serialization(),
         Some(site) => site,
         None => format!("{origin:?}"),
     };

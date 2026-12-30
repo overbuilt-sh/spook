@@ -61,6 +61,9 @@ pub struct Window {
     /// Whether everything in its group of windows agreed to be there:
     /// <https://html.spec.whatwg.org/multipage/document-sequences.html#cross-origin-isolation-mode>
     pub is_isolated: bool,
+    /// Whether only windows of its own origin are in its agent cluster:
+    /// <https://html.spec.whatwg.org/multipage/webappapis.html#is-origin-keyed>
+    pub is_keyed: bool,
     /// The address that the document had at first:
     /// <https://html.spec.whatwg.org/multipage/webappapis.html#concept-environment-creation-url>
     pub address: Url,
@@ -376,6 +379,9 @@ pub struct Standing {
     pub origin: url::Origin,
     pub is_secure: bool,
     pub is_isolated: bool,
+    /// Whether only windows of its own origin are in its agent cluster:
+    /// <https://html.spec.whatwg.org/multipage/webappapis.html#is-origin-keyed>
+    pub is_keyed: bool,
     /// What service workers know it as already.
     pub reserved: Option<Arc<Reserved>>,
 }
@@ -390,7 +396,7 @@ pub fn open_for_worker(
     policies: Arc<Policies>,
     standing: Standing,
 ) -> Rc<Window> {
-    let Standing { origin, is_secure, is_isolated, reserved } = standing;
+    let Standing { origin, is_secure, is_isolated, is_keyed, reserved } = standing;
     let world = cx.world.clone();
     let document = world.document.borrow().root();
     let navigable = Navigable::new(cx.vm, None, None, None, name);
@@ -411,6 +417,7 @@ pub fn open_for_worker(
         sandbox,
         is_secure,
         is_isolated,
+        is_keyed,
         address: client,
         reserved,
         ancestors: Vec::new(),
@@ -495,6 +502,11 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
     }
     view.use_blobs(world.blob_loader((who.clone(), view.place().storage_key(&who))));
     let ancestors = location::ancestors(cx, navigable, &who);
+    // The first document of an origin decides for all.
+    let is_keyed = !who.is_tuple() || {
+        let mut known = world.keyed.borrow_mut();
+        *known.entry(who.clone()).or_insert_with(|| is_secure && info.policies().wants_own_agents())
+    };
     let parts = Parts {
         navigable,
         document,
@@ -503,6 +515,7 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
         sandbox,
         is_secure,
         is_isolated,
+        is_keyed,
         address,
         reserved: origin.client,
         ancestors,
@@ -544,6 +557,7 @@ struct Parts<'a> {
     sandbox: Sandbox,
     is_secure: bool,
     is_isolated: bool,
+    is_keyed: bool,
     address: Url,
     reserved: Option<Arc<Reserved>>,
     ancestors: Vec<String>,
@@ -643,6 +657,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         sandbox: parts.sandbox,
         is_secure: parts.is_secure,
         is_isolated: parts.is_isolated,
+        is_keyed: parts.is_keyed,
         address: parts.address,
         ancestors: parts.ancestors,
         is_closed: Cell::new(false),
@@ -952,6 +967,11 @@ pub fn is_isolated(cx: &Cx) -> bool {
     is_isolated && cx.policies().permits(Feature::ISOLATION, None)
 }
 
+/// Whether the running script shares its agent cluster with no other origin.
+pub fn is_keyed(cx: &Cx) -> bool {
+    cx.window().is_keyed || is_isolated(cx)
+}
+
 /// Scripts that may not share memory do not get to see how to make it. A
 /// thread that counts in there would be a clock that is good enough to find out
 /// what the processor did for others.
@@ -1100,7 +1120,7 @@ pub const WINDOW: Interface = interface("Window")
         Get("localStorage", |cx| storage::area(cx, false)),
         Get("sessionStorage", |cx| storage::area(cx, true)),
         Get("closed", |cx| Ok(cx.window().navigable.is_gone().into())),
-        Get("originAgentCluster", |_| Ok(Value::FALSE)),
+        Get("originAgentCluster", |cx| Ok(is_keyed(cx).into())),
         replaceable!("event", |cx| Ok(cx.window().event.get())),
         // Views
         replaceable!("visualViewport", crate::cssom::visual_viewport::of_window),

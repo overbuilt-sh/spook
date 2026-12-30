@@ -223,6 +223,8 @@ pub struct World {
     pub workers: RefCell<Vec<Running>>,
     pub ports: RefCell<HashMap<u64, Known>>,
     pub channels: RefCell<HashMap<u64, Listening>>,
+    /// Whether the documents of an origin share their agents with no other one.
+    pub keyed: RefCell<HashMap<url::Origin, bool>>,
 
     // Collection.
     visited: RefCell<HashSet<NodeId>>,
@@ -388,6 +390,7 @@ impl World {
             workers: RefCell::default(),
             ports: RefCell::default(),
             channels: RefCell::default(),
+            keyed: RefCell::default(),
             visited: RefCell::default(),
             loose_animations: RefCell::default(),
             doomed: RefCell::default(),
