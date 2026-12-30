@@ -2884,6 +2884,15 @@ impl View {
         let target = fragment_target(&self.document.borrow(), self.root, name);
         match target {
             FragmentTarget::Element(node) => {
+                // Initial loads can find the element only after parsing. Apply
+                // :target before measuring: it can reveal a hidden destination.
+                if self.around.is_none() {
+                    let mut document = self.document.borrow_mut();
+                    let interaction = document.interaction();
+                    if interaction.target != Some(node) {
+                        document.set_interaction(Interaction { target: Some(node), ..interaction });
+                    }
+                }
                 self.scroll_into_view(node, [Alignment::Nearest, Alignment::Start], behavior);
             }
             FragmentTarget::Top => {

@@ -26,6 +26,24 @@ fn serve(mut answer: impl FnMut(&str) -> String + Send + 'static) -> Url {
 }
 
 #[test]
+fn initial_fragment_reveals_target_before_measuring_and_survives_push_state() {
+    let url = serve(|path| {
+        html(
+            path,
+            "<style>body{margin:0}section{display:none}section:target{display:block}</style>
+             <div style='height:400px'></div><section id='part one'>Here</section>
+             <div id=other style='height:3000px'></div>",
+        )
+    });
+    let mut page = at(url.join("#part%20one").unwrap());
+    let target = "[document.querySelector(':target')?.id,scrollY].join()";
+    assert_eq!(page.evaluate(target).unwrap(), "part one,400");
+    page.evaluate("history.pushState(null,'','#other');0").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate(target).unwrap(), "part one,400");
+}
+
+#[test]
 fn intercepted_scroll_resolves_live_target_and_falls_back_to_top() {
     let url = serve(|path| {
         html(
