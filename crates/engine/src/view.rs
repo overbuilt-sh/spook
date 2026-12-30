@@ -840,12 +840,18 @@ impl View {
             let containers = self.styles.borrow().containers();
             let places = laid.first_places(&self.document.borrow(), &containers);
             let mut styles = self.styles.borrow_mut();
-            let size = |(node, place): (NodeId, Placed)| {
-                let style = styles.map().get(&node)?;
-                style.containment(false).width.then(|| (node, content_size(&place, style)))
-            };
-            let sizes: Vec<_> = places.into_iter().filter_map(size).collect();
-            if !styles.resize_containers(sizes) {
+            let mut sizes = Vec::new();
+            let mut choices = Vec::new();
+            for (node, place) in places {
+                let Some(style) = styles.map().get(&node) else { continue };
+                if style.containment(false).width {
+                    sizes.push((node, content_size(&place, style)));
+                }
+                if style.container_type.anchored() && let Some(index) = place.fallback {
+                    choices.push((node, index));
+                }
+            }
+            if !styles.update_containers(sizes, choices) {
                 return;
             }
             drop(styles);
