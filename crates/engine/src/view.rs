@@ -2028,8 +2028,15 @@ impl View {
                 Some(None) => continue,
                 None => (new.movers.range, &new.movers.snaps),
             };
-            let by = anchor::moved([old, new], &document, node, offset, [width, height], &style_of);
-            let Some(by) = by.filter(|_| snaps.is_none()) else { continue };
+            // Re-snapping owns these offsets. Avoid looking up an anchor in
+            // either layout when its adjustment would be discarded.
+            if snaps.is_some() {
+                continue;
+            }
+            let Some(by) = anchor::moved([old, new], &document, node, offset, [width, height], &style_of)
+            else {
+                continue;
+            };
             let to = clamp([offset[0] + by[0], offset[1] + by[1]], range);
             if to == offset {
                 continue;
