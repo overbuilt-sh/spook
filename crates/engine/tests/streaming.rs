@@ -131,6 +131,99 @@ fn responsive_page(server: &Server, markup: &str) -> Page {
 }
 
 #[test]
+fn adopting_a_pending_image_releases_the_old_document_but_detaching_does_not() {
+    for adopt in [false, true] {
+        let server = serve_as("image/svg+xml", "");
+        let mut page = responsive_page(&server, "<img id=photo src='/'>");
+        wait_for(&mut page, |page| {
+            server.has_seen("/") && run(page, "document.readyState") == "interactive"
+        });
+        page.evaluate(
+            "const held = photo;
+             held.onload = held.onerror = e => log.push(e.type + ':' + held.naturalWidth);
+             window.onload = () => log.push('window');
+             decode('old'); held.remove(); 0",
+        )
+        .unwrap();
+        page.poll();
+        assert_eq!(run(&mut page, "document.readyState"), "interactive");
+        if adopt {
+            page.evaluate("document.implementation.createHTMLDocument().adoptNode(held); 0").unwrap();
+            wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+        }
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        if adopt {
+            assert_eq!(run(&mut page, "log.sort().join()"), "old:EncodingError,window");
+        } else {
+            assert_eq!(run(&mut page, "log.filter(x => x !== 'old:ok').join()"), "load:40,window");
+            assert_eq!(run(&mut page, "log.length"), "3");
+        }
+    }
+}
+
+#[test]
+fn an_in_flight_eager_image_keeps_its_delay_until_completion_or_replacement() {
+    for replace in [false, true] {
+        let server = serve_as("image/svg+xml", "");
+        let mut page = responsive_page(&server, "<img id=photo src='/'>");
+        wait_for(&mut page, |page| {
+            server.has_seen("/") && run(page, "document.readyState") == "interactive"
+        });
+        page.evaluate("window.onload = () => log.push('window'); photo.loading = 'lazy'").unwrap();
+        page.poll();
+        assert_eq!(run(&mut page, "document.readyState"), "interactive");
+        if replace {
+            page.evaluate("photo.style.cssText = 'display:block;margin-top:5000px'; photo.src = '/deferred'")
+                .unwrap();
+            wait_for(&mut page, |page| run(page, "log.join()") == "window");
+        }
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        let expected = if replace { "window" } else { "load:40,window" };
+        assert_eq!(run(&mut page, "log.join()"), expected);
+        assert!(!server.has_seen("/deferred"));
+    }
+}
+
+#[test]
+fn eager_before_selection_blocks_load_but_resuming_a_deferred_image_does_not() {
+    for deferred in [false, true] {
+        let server = serve_as("image/svg+xml", "");
+        let mut page = Page::new(200.0, 100.0);
+        let promote = if deferred {
+            "Promise.resolve().then(() => photo.loading = 'eager')"
+        } else {
+            "photo.loading = 'eager'"
+        };
+        let html = format!(
+            "<!doctype html><script>
+             const log = [], photo = new Image();
+             window.onload = () => log.push('window');
+             photo.onload = () => log.push('image');
+             document.addEventListener('DOMContentLoaded', () => {{
+                 photo.loading = 'lazy'; photo.src = '/'; {promote};
+             }});
+             </script>"
+        );
+        page.load_html(&html, Some(server.url.join("feed").unwrap()));
+        wait_for(&mut page, |_| server.has_seen("/"));
+        if deferred {
+            wait_for(&mut page, |page| run(page, "log.join()") == "window");
+        } else {
+            assert_eq!(run(&mut page, "document.readyState"), "interactive");
+        }
+        server.page.send(LARGE_IMAGE).unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        let expected = if deferred { "window,image" } else { "image,window" };
+        assert_eq!(run(&mut page, "log.join()"), expected);
+    }
+}
+
+#[test]
 fn lazy_resize_rejects_the_old_decode_without_requesting_either_candidate() {
     let server = serve_as("image/svg+xml", "");
     let mut page = responsive_page(

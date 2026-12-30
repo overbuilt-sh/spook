@@ -254,6 +254,9 @@ pub fn adopt(cx: &mut Cx, node: NodeId, target: NodeId) {
     while let Some((root, old, new)) = trees.pop() {
         let all = cx.world.document.borrow().shadow_including_descendants(root);
         for id in all {
+            if cx.world.document.borrow().element(id).is_some_and(|e| e.is_html("img")) {
+                loads::leaving_document(cx, id);
+            }
             {
                 let mut tree = cx.world.document.borrow_mut();
                 tree.set_owner(id, new);
