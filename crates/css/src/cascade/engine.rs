@@ -1026,6 +1026,7 @@ impl StyleEngine {
             let mut bases: [Option<Rc<ComputedStyle>>; PARTS.len()] = Default::default();
             let mut cue_sized = false;
             let mut cue_family = false;
+            let mut cue_line_height = false;
             let styles = PARTS.iter().zip(&mut parts).zip(&mut bases).map(|((part, matched), base)| {
                 if *part == PseudoElement::Cue {
                     matched.retain(|(_, d)| {
@@ -1033,6 +1034,7 @@ impl StyleEngine {
                             d.property,
                             Longhand::FontSize
                                 | Longhand::FontFamily
+                                | Longhand::LineHeight
                                 | Longhand::FontWeight
                                 | Longhand::FontStyle
                                 | Longhand::Color
@@ -1046,6 +1048,7 @@ impl StyleEngine {
                     });
                     cue_sized = matched.iter().any(|(_, d)| d.property == Longhand::FontSize);
                     cue_family = matched.iter().any(|(_, d)| d.property == Longhand::FontFamily);
+                    cue_line_height = matched.iter().any(|(_, d)| d.property == Longhand::LineHeight);
                     // Preserve the document winners' priority for later
                     // comparison with each track. Their values are already
                     // on the computed cue, so they need no paint override.
@@ -1095,10 +1098,12 @@ impl StyleEngine {
             });
             let styles: Vec<_> = styles.collect();
             if effects.is_some() {
-                base.get_or_insert_with(|| style.clone()).parts = Parts::of(bases, cue_sized, cue_family);
+                base.get_or_insert_with(|| style.clone()).parts =
+                    Parts::of(bases, cue_sized, cue_family, cue_line_height);
             }
-            style.parts =
-                <[_; PARTS.len()]>::try_from(styles).ok().and_then(|s| Parts::of(s, cue_sized, cue_family));
+            style.parts = <[_; PARTS.len()]>::try_from(styles)
+                .ok()
+                .and_then(|s| Parts::of(s, cue_sized, cue_family, cue_line_height));
         }
         if !classes.is_empty() || !rules.is_empty() {
             let parent = style.parts.as_ref().and_then(|p| p.cue.as_deref()).unwrap_or(&style);
@@ -1331,6 +1336,7 @@ impl Parts {
         styles: [Option<Rc<ComputedStyle>>; PARTS.len()],
         cue_sized: bool,
         cue_family: bool,
+        cue_line_height: bool,
     ) -> Option<Rc<Self>> {
         let [
             before,
@@ -1360,6 +1366,7 @@ impl Parts {
             cue,
             cue_sized,
             cue_family,
+            cue_line_height,
             cue_classes: CueClasses::default(),
         };
         (parts != Self::default()).then(|| parts.into())

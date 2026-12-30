@@ -386,6 +386,7 @@ pub struct Parts {
     pub cue_sized: bool,
     /// Explicit ::cue family overrides the caption renderer's default face.
     pub cue_family: bool,
+    pub cue_line_height: bool,
     pub cue_classes: CueClasses,
 }
 
@@ -898,7 +899,9 @@ impl ComputedStyle {
     pub fn turned_parts(&self, other: &Self) -> Option<Vec<Option<PseudoElement>>> {
         // An explicit size may equal the inherited font size while replacing
         // a different video-relative size in the caption painter.
-        let cue_font = |s: &Self| s.parts.as_ref().map(|p| (p.cue_sized, p.cue_family)).unwrap_or_default();
+        let cue_font = |s: &Self| {
+            s.parts.as_ref().map(|p| (p.cue_sized, p.cue_family, p.cue_line_height)).unwrap_or_default()
+        };
         let classes = |s: &Self| s.parts.as_ref().map(|p| p.cue_classes.clone()).unwrap_or_default();
         // Neither the selected column nor scoped cue rules have a separate
         // display item whose transform can be updated in isolation.
