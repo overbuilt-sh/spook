@@ -101,7 +101,7 @@ impl Context {
                 for (offset, _) in text[from..].match_indices(end.as_str()) {
                     budget = budget.checked_sub(self.suffix.as_ref().map_or(1, String::len))?;
                     if follows(from + offset + end.len()) {
-                        return Some(at..from);
+                        return Some(at..from + offset + end.len());
                     }
                 }
                 return None;
@@ -126,11 +126,16 @@ pub struct Mark {
 /// Where a search found something.
 #[derive(Debug, Default)]
 pub struct Finds {
+    /// Only for a navigation match, and only while converting this layout
+    /// to source offsets. These addresses must never survive a reflow.
+    pub matched: HashMap<*const Fragment, Range<usize>>,
     /// The first piece of each find, in the order of the text.
     pub places: Vec<Placed>,
     /// By the address of the text.
     marks: HashMap<*const Fragment, Vec<Mark>>,
 }
+
+pub const MAX_ARTICLE_MARKS: usize = 2048;
 
 impl Finds {
     pub fn marks(&self, fragment: &Fragment) -> &[Mark] {
@@ -312,7 +317,21 @@ impl<'a> Finder<'a> {
             let mut place = None;
             for run in self.runs[first..].iter().take_while(|run| run.start < range.end) {
                 let inside = |at: usize| at.clamp(run.start, run.start + run.text.len()) - run.start;
-                let (from, to) = self.extent(run, inside(range.start)..inside(range.end));
+                let part = inside(range.start)..inside(range.end);
+                if self.search.directive.is_some() {
+                    if self.finds.matched.len() == MAX_ARTICLE_MARKS {
+                        // Still scroll to the start, without painting a partial range.
+                        self.finds.matched.clear();
+                        break;
+                    }
+                    self.finds.matched.insert(run.fragment, part.clone());
+                    if place.is_none() {
+                        let (from, to) = self.extent(run, part);
+                        place = Some(run.around.place(run.fragment, [from, to], run.link));
+                    }
+                    continue;
+                }
+                let (from, to) = self.extent(run, part);
                 let mark = Mark { from, to, is_active };
                 self.finds.marks.entry(run.fragment).or_default().push(mark);
                 place = place.or_else(|| Some(run.around.place(run.fragment, [from, to], run.link)));
@@ -348,7 +367,7 @@ mod tests {
             search.directive.as_ref()?.locate(text, &search.words)
         };
         assert_eq!(locate("a cat no a cat yes", "a-,cat,-yes"), Some(11..14));
-        assert_eq!(locate("a,b\nend no end yes", "a%2Cb,end,-yes"), Some(0..3));
+        assert_eq!(locate("a,b\nend no end yes", "a%2Cb,end,-yes"), Some(0..14));
         assert_eq!(locate("badcat end", "ad-,cat,end"), None);
         assert_eq!(locate("cat ending", "cat,end"), None);
         assert_eq!(locate("end cat", "cat,end"), None);

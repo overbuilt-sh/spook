@@ -28,7 +28,7 @@ use crate::playing::{Playing, holds_movers};
 use crate::prefetch::Prefetched;
 use crate::responsive::{self, Choices, Screen};
 use crate::scroll::{Gesture, Link, Offsets, Tree, clamp};
-use crate::selecting::Shown;
+use crate::selecting::{Article, Shown};
 use crate::sheets::{LoadedSheet, Sheets};
 use crate::snaps::{Aim, Snaps};
 use crate::svg_queries;
@@ -158,6 +158,7 @@ pub struct View {
     /// Counts all scrolling, and changes of what is searched.
     pub scrolls: Cell<u64>,
     search: RefCell<Option<Search>>,
+    article: RefCell<Option<Article>>,
     /// What the user or a script selected in this document.
     selection: RefCell<Option<Rc<LiveRange>>>,
     /// Created lazily by the window's `CSS.highlights` getter.
@@ -389,6 +390,7 @@ impl View {
             looked: Cell::default(),
             scrolls: Cell::default(),
             search: RefCell::default(),
+            article: RefCell::default(),
             selection: RefCell::default(),
             custom_highlights: RefCell::default(),
             highlights: RefCell::default(),
@@ -444,6 +446,7 @@ impl View {
     /// The document has another address, but is still the same. One in a
     /// sandbox does not become part of its site by that.
     pub fn set_url(&self, url: Url) {
+        self.clear_article();
         if self.network.client().is_none_or(|client| client.origin() == url.origin()) {
             self.network.set_client(Some(url.clone()));
         }
@@ -1383,6 +1386,9 @@ impl View {
         let viewport = self.current_viewport();
         let (search, finds) = self.finds(&laid.tree, &laid.movers);
         let mut selected = (shown != Shown::default()).then(|| self.selected(&laid, shown));
+        if let Some(article) = self.article.borrow().as_ref() {
+            let _ = article.paint(self, &laid, selected.get_or_insert_with(Default::default));
+        }
         let highlights = selected.as_mut().map(|selected| std::mem::take(&mut selected.highlights));
         self.highlights.replace(highlights.filter(|all| !all.is_empty()).map(Rc::new));
         let decks = self.decks.borrow();
@@ -1565,9 +1571,21 @@ impl View {
         let Some(root) = frame.laid.tree.root.as_ref() else { return false };
         let found = find::find(root, &frame.laid.movers, &self.fonts, search);
         let Some(place) = found.places.first() else { return false };
+        if let Some(article) = Article::capture(&self.document.borrow(), &frame.laid, &found) {
+            self.article.replace(Some(article));
+            self.frame.take();
+            self.surface_changed();
+        }
         let rect = || frame.laid.on_window(place, self.scroll.get());
         self.bring(place.link, None, &rect, Edges::all(0.0), [Alignment::Center; 2], Behavior::Instant);
         true
+    }
+
+    pub fn clear_article(&self) {
+        if self.article.take().is_some() {
+            self.frame.take();
+            self.surface_changed();
+        }
     }
 
     /// Scrolls until a find is seen, in all documents around this one too.

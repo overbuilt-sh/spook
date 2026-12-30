@@ -56,6 +56,61 @@ fn expect(page: &mut Page, expression: &str, value: &str) {
     assert_eq!(page.evaluate(expression).as_deref(), Ok(value), "{expression}");
 }
 
+/// Rows with the renderer's yellow highlight, in a 200 by 100 viewport.
+fn article_rows(page: &mut Page) -> [bool; 5] {
+    let mut pixels = vec![0; 200 * 100 * 4];
+    assert!(page.render(&mut pixels, 200, 100, 1.0));
+    let mut rows = [false; 5];
+    for (row, band) in pixels.chunks_exact(200 * 20 * 4).enumerate() {
+        rows[row] = band.chunks_exact(4).any(|pixel| pixel[..3] == [255, 224, 102]);
+    }
+    rows
+}
+
+#[test]
+fn article_paints_only_the_matched_range_without_selecting_or_finding_it() {
+    let url = serve(|path| {
+        html(path, "<style>body{margin:0;font:12px/14px monospace}div{height:17px;padding-top:3px}</style>\
+            <div>Before</div><div>Start</div><div>in <b>between</b></div><div>End</div><div>After</div>")
+    });
+    let mut page = at(url.join("#:~:text=before-,start,end,-after").unwrap());
+    let expected = [false, true, true, true, false];
+    assert_eq!(article_rows(&mut page), expected);
+    expect(&mut page, "getSelection().rangeCount + ':' + getSelection().toString()", "0:");
+    assert!(!page.is_searched());
+    assert_eq!(page.found().count, 0);
+    page.drop_boxes();
+    assert_eq!(article_rows(&mut page), expected);
+    page.evaluate("location.hash = 'other'; 0").unwrap();
+    page.wait();
+    assert_eq!(article_rows(&mut page), [false; 5]);
+}
+
+#[test]
+fn oversized_article_range_scrolls_without_a_partial_highlight() {
+    let url = serve(|path| {
+        let middle = "<span>word </span>".repeat(2050);
+        html(path, &format!("<div style='height:900px'></div>Start {middle}end"))
+    });
+    let mut page = at(url.join("#:~:text=start,end").unwrap());
+    expect(&mut page, "scrollY > 700", "true");
+    assert_eq!(article_rows(&mut page), [false; 5]);
+}
+
+#[test]
+fn article_highlight_does_not_return_from_history() {
+    let url = serve(|path| html(path, "First   <b>match</b>"));
+    let mut page = at(url.join("#:~:text=first%20match").unwrap());
+    assert!(article_rows(&mut page).contains(&true));
+    page.navigate(url.join("/next").unwrap());
+    page.wait();
+    assert_eq!(article_rows(&mut page), [false; 5]);
+    page.go_back();
+    page.wait();
+    expect(&mut page, "location.pathname", "/");
+    assert_eq!(article_rows(&mut page), [false; 5]);
+}
+
 #[test]
 fn article_text_is_private_and_takes_precedence_over_the_anchor() {
     let url = serve(|path| {
@@ -98,6 +153,8 @@ fn article_text_falls_back_to_the_anchor_and_requires_user_navigation() {
     page.evaluate("location.href = '/other#:~:text=the-,Destination,ends,-here'; 0").unwrap();
     page.wait();
     expect(&mut page, "location.pathname + location.hash + ':' + scrollY", "/other:0");
+    page.scroll_to(900.0);
+    assert_eq!(article_rows(&mut page), [false; 5]);
 }
 
 #[test]
@@ -110,6 +167,8 @@ fn article_text_does_not_follow_a_cross_origin_redirect() {
     let mut page = at(url.join("#:~:text=the-,Destination,ends,-here").unwrap());
     expect(&mut page, "location.href", other.as_str());
     expect(&mut page, "scrollY", "0");
+    page.scroll_to(900.0);
+    assert_eq!(article_rows(&mut page), [false; 5]);
 }
 
 fn with_form(markup: &'static str) -> Url {

@@ -576,6 +576,9 @@ impl Page {
             self.previous = None;
         }
         self.update_history();
+        if matches!(self.shown.goal, Some(Goal::Text(..))) {
+            self.shown.goal = None;
+        }
         self.shown.view.set_url(url.clone());
         self.shown.update();
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
@@ -1184,6 +1187,10 @@ impl Page {
         (self.dragged, self.gesture, self.pressed_at) = (None, None, None);
         self.held = None;
         let mut old = std::mem::replace(&mut self.shown, new);
+        old.view.clear_article();
+        if matches!(old.goal, Some(Goal::Text(..))) {
+            old.goal = None;
+        }
         self.tabs.set_post(self.shown.scripts.as_ref().map(|scripts| scripts.world.post.clone()));
         if let Some(Scripts { vm, world }) = &mut old.scripts {
             shown(vm, world, false);
