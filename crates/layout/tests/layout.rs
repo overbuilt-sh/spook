@@ -2572,6 +2572,16 @@ fn lines_of_flex_containers_go_along_with_what_must_follow_them() {
 }
 
 #[test]
+fn free_room_before_flex_items_goes_on_in_the_next_column() {
+    let css = format!(
+        "{COLUMNS} #m{{columns:4;width:400px}} #t{{height:50px}}\
+         #f{{display:flex;flex-direction:column;justify-content:end;height:300px}}"
+    );
+    let body = "<div id=m><div id=f><div id=t></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[200.0, 50.0, 100.0, 50.0]]);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(

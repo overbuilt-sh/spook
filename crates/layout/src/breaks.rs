@@ -1259,8 +1259,15 @@ impl<'a> Planner<'a> {
             }
             if before.is_none() && !is_float && self.floats.is_empty() {
                 // Margins end with the column.
-                let edge = top + fragment.breaking.as_ref().map_or(0.0, |breaking| breaking.edges[0]);
-                if y > edge + SLACK && y > self.next(edge) - SLACK {
+                let breaking = fragment.breaking.as_ref();
+                let edge = top + breaking.map_or(0.0, |breaking| breaking.edges[0]);
+                let margin = child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0);
+                // What alignment leaves free above content does not.
+                let is_margin = y - margin <= edge + SLACK
+                    || breaking.is_some_and(|breaking| breaking.stacks)
+                        && fragment.style.display != Display::Cell
+                        && fragment.style.flex.align_content.is_normal();
+                if is_margin && y > edge + SLACK && y > self.next(edge) - SLACK {
                     y = self.next(edge);
                 }
             }
