@@ -55,9 +55,13 @@ pub const MEDIA_QUERY_LIST: Interface = interface("MediaQueryList").extends("Eve
 /// media queries have other answers.
 pub fn view_changed(cx: &mut Cx) {
     let window = cx.window();
-    let (resized, mut scrolled, other_screen) = window.take_view_change();
-    let [moved, ended] = window.view.take_scrolled();
-    scrolled |= moved.contains(&None);
+    let (resized, scrolled, other_screen) = window.take_view_change();
+    let [mut moved, ended] = window.view.take_scrolled();
+    // Preserve the order of explicit scrolls. Some embedders only report a
+    // viewport offset change, without queuing a document target.
+    if scrolled && !moved.contains(&None) {
+        moved.push(None);
+    }
     if resized {
         events::fire(cx, window.this.into(), "resize", false, false);
         if let Some(visual) = super::visual_viewport::known(&window) {
@@ -67,16 +71,13 @@ pub fn view_changed(cx: &mut Cx) {
     if other_screen {
         loads::screen_changed(cx);
     }
-    if scrolled {
-        events::fire_at(cx, window.document.get(), "scroll", true, false);
-    }
     for (kind, targets) in [("scroll", moved), ("scrollend", ended)] {
         for target in targets {
             match target {
                 Some(node) if cx.world.document.borrow().contains(node) => {
                     events::fire_at(cx, node, kind, false, false);
                 }
-                None if kind == "scrollend" => {
+                None => {
                     events::fire_at(cx, window.document.get(), kind, true, false);
                 }
                 _ => {}

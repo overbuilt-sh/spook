@@ -1,6 +1,6 @@
 use super::{
-    AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, PseudoElement, Reach, Selector,
-    SelectorList, State,
+    AttributeMatch, AttributeSelector, Combinator, Compound, CueSelector, PseudoClass, PseudoElement, Reach,
+    Selector, SelectorList, State,
 };
 use crate::syntax::{Cursor, Token, tokenize};
 use std::rc::Rc;
@@ -220,17 +220,28 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
             }
             Some(Token::Colon) => {
                 cursor.next();
+                if matches!(
+                    compound.pseudo_element,
+                    Some(PseudoElement::ScrollMarker | PseudoElement::ColumnMarker)
+                ) && matches!(cursor.peek(), Some(Token::Ident(name)) if name.eq_ignore_ascii_case("target-current"))
+                {
+                    cursor.next();
+                    compound.current_marker = true;
+                    continue;
+                }
                 if let Some(reach) = parse_reach(cursor, place)? {
                     if compound.pseudo_element.is_some() || compound.reach.replace(reach.into()).is_some() {
                         return None;
                     }
-                } else if let Some(element) = parse_pseudo_element(cursor, highlight)? {
+                } else if let Some(element) =
+                    parse_pseudo_element(cursor, highlight, &mut compound.cue_selector)?
+                {
                     if matches!(compound.reach.as_deref(), Some(Reach::ViewTransition { .. }))
                         || compound.pseudo_element.replace(element).is_some()
                     {
                         return None;
                     }
-                    if element == PseudoElement::Highlight {
+                    if element == PseudoElement::Highlight || compound.cue_selector.is_some() {
                         return Some(compound);
                     }
                 } else {
@@ -369,6 +380,7 @@ fn parse_one_compound(cursor: Cursor, place: Place) -> Option<SelectorList> {
 fn parse_pseudo_element(
     cursor: &mut Cursor,
     highlight: &mut Option<Rc<str>>,
+    cue_selector: &mut Option<CueSelector>,
 ) -> Option<Option<PseudoElement>> {
     let mut ahead = *cursor;
     let double = ahead.eat(&Token::Colon);
@@ -379,12 +391,23 @@ fn parse_pseudo_element(
             "first-letter" => PseudoElement::FirstLetter,
             "first-line" => PseudoElement::Other,
             "marker" if double => PseudoElement::Marker,
+            "column" if double => {
+                if !ahead.eat(&Token::Colon)
+                    || !ahead.eat(&Token::Colon)
+                    || !matches!(ahead.next(), Some(Token::Ident(n)) if n.eq_ignore_ascii_case("scroll-marker"))
+                {
+                    return None;
+                }
+                PseudoElement::ColumnMarker
+            }
+            "scroll-marker" if double => PseudoElement::ScrollMarker,
+            "scroll-marker-group" if double => PseudoElement::ScrollMarkerGroup,
             "backdrop" if double => PseudoElement::Backdrop,
             "placeholder" | "-webkit-input-placeholder" if double => PseudoElement::Placeholder,
             "selection" if double => PseudoElement::Selection,
+            "cue" if double => PseudoElement::Cue,
             "backdrop"
             | "file-selector-button"
-            | "cue"
             | "target-text"
             | "spelling-error"
             | "grammar-error"
@@ -408,7 +431,27 @@ fn parse_pseudo_element(
                     *highlight = Some(name.into());
                     PseudoElement::Highlight
                 }
-                "cue" => PseudoElement::Other,
+                "cue" => {
+                    body.trim();
+                    if let [Token::Delim('.'), Token::Ident(class)] = body.tokens() {
+                        *cue_selector = Some(CueSelector::Class(class.as_str().into()));
+                        PseudoElement::Cue
+                    } else if let Some(voice) = cue_voice(body) {
+                        *cue_selector = Some(voice);
+                        PseudoElement::Cue
+                    } else if body.eat(&Token::Colon)
+                        && matches!(body.peek(), Some(Token::Function(n)) if n.eq_ignore_ascii_case("lang"))
+                        && let Some(PseudoClass::Lang(ranges)) = parse_pseudo(&mut body, Place::default())
+                        && body.is_empty()
+                        && ranges.len() <= 8
+                        && ranges.iter().all(|range| range.len() <= 255)
+                    {
+                        *cue_selector = Some(CueSelector::Language(ranges.into()));
+                        PseudoElement::Cue
+                    } else {
+                        PseudoElement::Other
+                    }
+                }
                 _ => return None,
             }
         }
@@ -416,6 +459,22 @@ fn parse_pseudo_element(
     };
     *cursor = ahead;
     Some(Some(element))
+}
+
+fn cue_voice(mut body: Cursor) -> Option<CueSelector> {
+    let Token::Ident(tag) = body.next()? else { return None };
+    if tag != "v" || !body.eat(&Token::OpenSquare) {
+        return None;
+    }
+    let attr = parse_attribute(body.block(&Token::CloseSquare))?;
+    if !body.is_empty()
+        || attr.name != "voice"
+        || attr.operator != AttributeMatch::Equals
+        || attr.value.len() > 255
+    {
+        return None;
+    }
+    Some(CueSelector::Voice { name: attr.value.into(), ignore_case: attr.ignore_case })
 }
 
 fn custom_ident(cursor: &mut Cursor) -> Option<String> {

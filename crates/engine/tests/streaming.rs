@@ -113,6 +113,35 @@ fn with_frame(server: &Server, src: &str, attributes: &str) -> Page {
 }
 
 #[test]
+fn a_foreign_named_anchor_does_not_consume_a_pending_fragment() {
+    for action in ["none", "host", "script"] {
+        let server = serve("");
+        let mut page = Page::new(400.0, 200.0);
+        page.navigate(server.url.join("#late%20part").unwrap());
+        server
+            .page
+            .send(
+                "<!doctype html><body style='height:2500px'>
+                 <svg><a name='late part'><text>early</text></a></svg><div id=ready>ready</div>",
+            )
+            .unwrap();
+        wait_for(&mut page, |page| run(page, "document.getElementById('ready') !== null") == "true");
+        match action {
+            "host" => assert!(page.scroll_to(350.0)),
+            "script" => assert_eq!(run(&mut page, "scrollTo(0,350); scrollY"), "350"),
+            _ => {}
+        }
+        server
+            .page
+            .send("<div id='late part' style='position:absolute;top:1400px'>destination</div>")
+            .unwrap();
+        server.page.send("").unwrap();
+        page.wait();
+        assert_eq!(page.scroll(), if action == "none" { 1400.0 } else { 350.0 });
+    }
+}
+
+#[test]
 fn a_redirected_frame_exposes_text_before_load_and_extends_the_same_node() {
     let server = serve("");
     let mut page = with_frame(&server, "/redirect#here", "");

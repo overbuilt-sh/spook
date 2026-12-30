@@ -31,7 +31,7 @@ pub struct Cue {
     pub text: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Settings {
     /// Index in the file's region list.
     pub region: Option<usize>,

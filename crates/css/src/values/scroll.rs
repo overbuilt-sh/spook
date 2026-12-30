@@ -118,6 +118,7 @@ pub enum ScrollValue {
 /// All of these but `scrollbar-color`, which is inherited.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScrollStyle {
+    pub marker_group: super::ScrollMarkerGroup,
     pub overscroll: [Overscroll; 2],
     pub is_smooth: bool,
     pub bar_width: BarWidth,
@@ -137,6 +138,7 @@ pub struct ScrollStyle {
 impl Default for ScrollStyle {
     fn default() -> Self {
         Self {
+            marker_group: super::ScrollMarkerGroup::default(),
             overscroll: Default::default(),
             is_smooth: false,
             bar_width: BarWidth::Auto,

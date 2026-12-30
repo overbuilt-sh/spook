@@ -220,6 +220,65 @@ fn radio_navigation_has_one_stop_even_if_the_checked_item_is_unavailable() {
 }
 
 #[test]
+fn radio_arrows_follow_live_direction_and_form_ownership() {
+    let mut page = load(
+        "<style>input { direction:rtl }</style>
+         <input type=radio name=g form=f id=a checked>
+         <form id=other><input type=radio name=g id=foreignChoice checked></form>
+         <form id=f><input type=radio name=g disabled><input type=radio name=g id=b>
+         <div inert><input type=radio name=g></div></form>
+         <input type=radio name=g form=f id=c>",
+    );
+    run(&mut page, "a.focus()");
+    let state = "[document.activeElement.id,document.activeElement.checked,foreignChoice.checked].join()";
+    for (key, id) in [
+        ("ArrowRight", "c"),
+        ("ArrowLeft", "a"),
+        ("ArrowDown", "b"),
+        ("ArrowUp", "a"),
+        ("ArrowLeft", "b"),
+    ] {
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, state), format!("{id},true,true"), "{key}");
+    }
+    run(&mut page, "b.onkeydown = () => b.style.direction = 'ltr'");
+    keys(&mut page, "ArrowRight");
+    assert_eq!(run(&mut page, state), "c,true,true");
+    for modifiers in [
+        Modifiers { control: true, ..Modifiers::default() },
+        Modifiers { meta: true, ..Modifiers::default() },
+        Modifiers { alt: true, ..Modifiers::default() },
+    ] {
+        press(&mut page, "ArrowRight", modifiers);
+        assert_eq!(run(&mut page, state), "c,true,true");
+    }
+}
+
+#[test]
+fn radio_arrows_do_not_click_a_lone_choice_or_follow_a_redirected_key() {
+    let mut page = load(
+        "<form id=f><input type=radio name=g id=a><input type=radio name=g disabled id=b></form>
+         <form id=other><input type=radio name=g id=c><input type=radio name=g id=d></form>",
+    );
+    run(&mut page, "let clicks = []; onclick = e => clicks.push(e.target.id); a.focus()");
+    let state = "[document.activeElement.id,a.checked,b.checked,c.checked,d.checked,clicks].join()";
+    keys(&mut page, "ArrowDown");
+    assert_eq!(run(&mut page, state), "a,false,false,false,false,");
+    run(&mut page, "a.onkeydown = () => c.focus()");
+    keys(&mut page, "ArrowDown");
+    assert_eq!(run(&mut page, state), "c,false,false,false,false,");
+    keys(&mut page, "ArrowDown");
+    assert_eq!(run(&mut page, state), "d,false,false,false,true,d");
+    run(
+        &mut page,
+        "a.onkeydown = null; b.disabled = false;
+         b.onfocus = () => b.setAttribute('form', 'other'); a.focus()",
+    );
+    keys(&mut page, "ArrowRight");
+    assert_eq!(run(&mut page, state), "b,false,false,false,true,d");
+}
+
+#[test]
 fn radio_arrows_reveal_the_choice_and_stop_when_focus_moves_elsewhere() {
     let mut page = load(
         "<input id=a type=radio name=g checked><input id=q>
@@ -262,6 +321,36 @@ fn range_slider_overflow_follows_the_page_when_specified() {
     assert_eq!(run(&mut page, styles), "visible,visible,clip,hidden");
     run(&mut page, "v.style.overflow='clip';c.style.overflow='';h.type='text';t.type='range'");
     assert_eq!(run(&mut page, styles), "clip,clip,visible,visible");
+}
+
+#[test]
+fn range_slider_centers_the_thumb_in_a_stretched_flex_item() {
+    let mut page = load(
+        "<div style='display:flex;height:200px'>
+           <input id=q type=range style='flex:1'>
+         </div>",
+    );
+    assert_eq!(page.element_rect("q"), Some([0.0, 0.0, 400.0, 200.0]));
+    let pixels = drawn(&mut page);
+    let red = |y: u32| pixels[((y * WIDTH + 200) * 4) as usize];
+    assert_eq!(red(8), 255);
+    assert!(red(94) < 255 && red(106) < 255);
+}
+
+#[test]
+fn range_slider_stretches_to_grid_tracks_including_zero() {
+    for appearance in ["auto", "none"] {
+        for alignment in ["auto", "normal"] {
+            let mut page = load(&format!(
+                "<style>div{{display:inline-grid;place-items:stretch;grid:80px / 300px}}
+                 input{{place-self:{alignment};appearance:{appearance}}}</style>
+                 <div><input type=range id=q></div><br>
+                 <div style='grid:0/0'><input type=range id=z></div>"
+            ));
+            let sizes = "[q,z].map(e=>[e.offsetWidth,e.offsetHeight]).join()";
+            assert_eq!(run(&mut page, sizes), "300,80,0,0", "{appearance} {alignment}");
+        }
+    }
 }
 
 #[test]
@@ -325,6 +414,7 @@ fn slider(attributes: &str) -> Page {
 #[test]
 fn range_slider_thumb_and_track_drags_after_text_selection_commit_once() {
     let mut page = slider("");
+    assert_eq!(run(&mut page, "f.offsetHeight"), "16");
     let none = Modifiers::default();
     page.mouse_pressed(1.0, 31.0, 0, none);
     page.mouse_moved(95.0, 31.0, none);
@@ -1476,13 +1566,15 @@ fn disabling_the_active_field_prevents_edits_but_tab_still_works() {
                  <button id=after>After</button></form>{SCRIPT}"
             ));
             run(&mut page, "onsubmit=e=>{e.preventDefault(); log.push('submit')}; q.focus(); q.select()");
-            run(&mut page, disable);
+            let script = format!("{disable}; document.activeElement === q");
+            assert_eq!(run(&mut page, &script), "true");
             page.wait();
             keys(&mut page, "x Backspace Delete Enter");
             page.compose("漢", None, false);
             page.compose("漢字", None, true);
             page.paste(&Clip::from("new".to_owned()));
-            assert_eq!(run(&mut page, "[document.activeElement.id,q.value,take()].join()"), "q,draft,");
+            let state = "[document.activeElement === document.body,q.value,take()].join()";
+            assert_eq!(run(&mut page, state), "true,draft,");
             press(&mut page, "Tab", modifiers);
             assert_eq!(run(&mut page, "document.activeElement.id"), destination);
         }
@@ -1529,6 +1621,62 @@ fn space_press_is_canceled_even_when_focus_returns_before_keyup() {
         page.key_pressed(&space);
         page.key_released(&space);
         assert_eq!(run(&mut page, "clicks"), "1", "{control}");
+    }
+}
+
+#[test]
+fn enter_does_not_activate_a_submit_button_focused_by_a_key_listener() {
+    for event in ["keydown", "keypress"] {
+        for change in ["send.focus()", "first.remove(); send.focus()"] {
+            let mut page =
+                load("<button id=first>First</button><form id=f><input id=send type=submit></form>");
+            let setup = format!(
+                "const log = [];
+                 document.addEventListener('click', e => log.push(e.target.id));
+                 f.onsubmit = e => {{ e.preventDefault(); log.push('submit') }};
+                 first.addEventListener('{event}', () => {{ {change} }});
+                 first.focus()"
+            );
+            run(&mut page, &setup);
+            let enter = Key { key: "Enter".into(), ..Key::default() };
+            page.key_pressed(&enter);
+            page.key_released(&enter);
+            assert_eq!(run(&mut page, "document.activeElement === send"), "true", "{event}: {change}");
+            assert_eq!(run(&mut page, "log.length"), "0", "{event}: {change}");
+            page.key_pressed(&enter);
+            page.key_released(&enter);
+            assert_eq!(run(&mut page, "log.join()"), "send,submit");
+        }
+    }
+}
+
+#[test]
+fn key_listeners_can_make_a_button_inert_before_activation() {
+    for button in ["<button id=q>Save</button>", "<input id=q type=button>"] {
+        for (name, event) in
+            [("Enter", "keydown"), ("Enter", "keypress"), (" ", "keydown"), (" ", "keypress"), (" ", "keyup")]
+        {
+            let mut page = load(&format!("<div id=box>{button}</div>"));
+            let setup = format!(
+                "let clicks = 0; q.onclick = () => clicks++;
+                 q.addEventListener('{event}', () => box.inert = true, {{once:true}});
+                 q.focus()"
+            );
+            run(&mut page, &setup);
+            let key = Key { key: name.into(), ..Key::default() };
+            page.key_pressed(&key);
+            if name == " " {
+                let active = run(&mut page, "q.matches(':active')");
+                assert_eq!(active, if event == "keyup" { "true" } else { "false" }, "{button} {event}");
+            }
+            page.key_released(&key);
+            let state = "[box.inert,clicks,q.matches(':active')].join()";
+            assert_eq!(run(&mut page, state), "true,0,false", "{button} {name} {event}");
+            run(&mut page, "box.inert = false; q.focus()");
+            page.key_pressed(&key);
+            page.key_released(&key);
+            assert_eq!(run(&mut page, state), "false,1,false", "{button} {name} {event}");
+        }
     }
 }
 
@@ -1707,14 +1855,108 @@ fn a_disabled_choice_does_not_accept_keys_or_submit() {
         let mut page = load(&format!("<form>{field}<button>Submit</button></form>{SCRIPT}"));
         let script = "onsubmit=e=>{e.preventDefault(); log.push('submit')};
             onclick=()=>log.push('click'); q.focus(); q.disabled=true;
-            const state=()=>[document.activeElement.id,q.value,q.checked,take()].join(); state()";
-        let before = run(&mut page, script);
-        assert!(before.starts_with("q,"));
+            const state=()=>[q.value,q.checked,take()].join();
+            document.activeElement === q";
+        assert_eq!(run(&mut page, script), "true", "{field}");
+        let before = run(&mut page, "state()");
+        page.wait();
+        assert_eq!(run(&mut page, "document.activeElement === document.body"), "true", "{field}");
         keys(&mut page, "ArrowDown Enter");
         let space = Key { key: " ".into(), ..Key::default() };
         page.key_pressed(&space);
         page.key_released(&space);
         assert_eq!(run(&mut page, "state()"), before, "{field}");
+    }
+}
+
+#[test]
+fn tab_after_disabled_or_removed_focus_preserves_document_selection() {
+    for (change, blurs) in [("middle.disabled = true", 1), ("middle.remove()", 0)] {
+        let mut page = load(
+            "<button id=one>First</button><button id=middle>Second</button><button id=last>Third</button>",
+        );
+        run(
+            &mut page,
+            "let changed = 0, blurred = 0;
+             document.onselectionchange = () => changed++;
+             middle.onblur = () => blurred++;
+             one.focus()",
+        );
+        keys(&mut page, "Tab");
+        assert_eq!(run(&mut page, "document.activeElement === middle"), "true");
+        run(&mut page, change);
+        page.wait();
+        assert_eq!(run(&mut page, "document.activeElement === document.body"), "true", "{change}");
+        keys(&mut page, "Tab");
+        page.wait();
+        let state = "[document.activeElement.id,blurred,changed,getSelection().rangeCount].join()";
+        assert_eq!(run(&mut page, state), format!("last,{blurs},0,0"), "{change}");
+    }
+}
+
+#[test]
+fn tab_resumes_after_a_slotted_button_becomes_inert() {
+    for change in ["host.inert = true", "slot.inert = true", "q.slot = 'locked'"] {
+        let mut page = load(
+            "<button id=prior>Prior</button><div id=host><button id=q>Save</button></div>
+             <button id=after>After</button>",
+        );
+        run(
+            &mut page,
+            "const root = host.attachShadow({mode:'closed'});
+             root.innerHTML = '<slot></slot><slot name=locked inert></slot>';
+             const slot = root.firstChild;
+             let blurs = 0;
+             q.onblur = () => blurs++;
+             q.focus()",
+        );
+        assert_eq!(run(&mut page, "document.activeElement === q"), "true");
+        run(&mut page, change);
+        page.wait();
+        let state = "[document.activeElement === document.body,blurs].join()";
+        assert_eq!(run(&mut page, state), "true,1", "{change}");
+        keys(&mut page, "Tab");
+        assert_eq!(run(&mut page, "document.activeElement.id"), "after", "{change}");
+        press(&mut page, "Tab", SHIFT);
+        assert_eq!(run(&mut page, "document.activeElement.id"), "prior", "{change}");
+    }
+}
+
+#[test]
+fn tab_does_not_select_an_input_when_its_slot_becomes_inert_during_focus_events() {
+    for (handler, count) in [("start.onblur", 0), ("q.onfocus", 1)] {
+        let mut page = load("<button id=start>Start</button><div id=host><input id=q value=draft></div>");
+        run(
+            &mut page,
+            "const root = host.attachShadow({mode:'open'});
+             root.innerHTML = '<slot></slot>';
+             let visits = 0;
+             q.addEventListener('focus', () => visits++);
+             start.focus()",
+        );
+        run(&mut page, &format!("{handler} = () => root.firstChild.inert = true"));
+        keys(&mut page, "Tab");
+        page.wait();
+        let state = "[document.activeElement === document.body,visits,q.selectionEnd].join()";
+        assert_eq!(run(&mut page, state), format!("true,{count},0"), "{handler}");
+    }
+}
+
+#[test]
+fn tab_does_not_select_an_editor_disabled_during_blur() {
+    for field in ["<input id=q value=draft>", "<textarea id=q>draft</textarea>"] {
+        let mut page = load(&format!("<button id=start>Start</button>{field}"));
+        run(
+            &mut page,
+            "start.focus(); start.onblur = () => q.disabled = true;
+             let seen = []; q.onfocus = () => seen.push('focus');
+             document.onselectionchange = () => seen.push('selectionchange')",
+        );
+        keys(&mut page, "Tab");
+        page.wait();
+        let state =
+            "[document.activeElement === document.body,q.selectionStart,q.selectionEnd,...seen].join()";
+        assert_eq!(run(&mut page, state), "true,0,0", "{field}");
     }
 }
 

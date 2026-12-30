@@ -22,6 +22,12 @@ use std::time::{Duration, Instant};
 /// How far each box is scrolled. Those that are not shown stay in here.
 pub type Offsets = FastMap<NodeId, [f32; 2]>;
 
+#[derive(Clone, Copy)]
+pub enum WheelTarget {
+    Group(NodeId),
+    Box(Option<NodeId>),
+}
+
 /// `[left, top, right, bottom]`
 pub type Bounds = [f32; 4];
 
@@ -151,6 +157,7 @@ impl<T> Gesture<T> {
 
 /// Something that moves what is in it.
 pub struct Mover {
+    group: Option<NodeId>,
     pub node: Option<NodeId>,
     pub around: Link,
     pub shift: Arc<Shift>,
@@ -186,6 +193,15 @@ pub struct Scroller {
     pub snaps: Option<Snaps>,
 }
 
+impl Scroller {
+    pub fn allows_user_scroll(&self) -> bool {
+        (0..2).any(|axis| {
+            let [min, max] = self.range[axis];
+            max > min && self.overflow[axis].is_user_scrollable()
+        })
+    }
+}
+
 pub struct Sticky {
     rect: Rect,
     margin: Edges<f32>,
@@ -196,9 +212,47 @@ pub struct Sticky {
     insets: Edges<Option<f32>>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct MarkerArea {
+    node: NodeId,
+    column: Option<usize>,
+    edges: [[f32; 2]; 2],
+    snap: [Option<f32>; 2],
+}
+
+fn marker_areas(group: &Fragment, rect: Rect, port: Rect, range: [[f32; 2]; 2]) -> Vec<MarkerArea> {
+    let mut result = Vec::new();
+    let mut open = vec![(group, rect)];
+    let padding = &group.style.scroll.padding;
+    let inset = |side, size| padding.get(side).as_ref().map_or(0.0, |p| p.resolve(size));
+    while let Some((parent, at)) = open.pop() {
+        for child in &parent.children {
+            let box_rect = child.rect.translate(at.x, at.y);
+            let generated = &child.style.generated;
+            let Some(node) = child.node.filter(|_| generated.marker_owner == group.node) else {
+                open.push((child, box_rect));
+                continue;
+            };
+            let scroll = &child.style.scroll;
+            let margin = scroll.margin.map(|m| m.resolve(0.0));
+            let [x, y, right, bottom] = bounds(box_rect.translate(-port.x, -port.y));
+            let edges = [
+                [x - margin.left - inset(3, port.width), right + margin.right + inset(1, port.width) - port.width],
+                [y - margin.top - inset(0, port.height), bottom + margin.bottom + inset(2, port.height) - port.height],
+            ];
+            let snap = Area::new(Some(node), scroll, bounds(box_rect))
+                .map_or([None; 2], |area| Snaps::marker(&group.style, port, range, area));
+            result.push(MarkerArea { node, column: generated.marker_column, edges, snap });
+        }
+    }
+    result
+}
+
 /// Everything that moves in a document, from the outside in.
 #[derive(Default)]
 pub struct Tree {
+    groups: FastMap<NodeId, (u32, Vec<MarkerArea>)>,
+    revealed: RwLock<FastMap<NodeId, MarkerArea>>,
     pub movers: Vec<Mover>,
     scrollers: FastMap<usize, u32>,
     /// What moves by itself, and not what is in it.
@@ -417,6 +471,9 @@ impl Tree {
         let mut shown = if fragment.is_piece() { NOTHING } else { bounds(rect) };
         if let Some(index) = scroller {
             let range = range(fragment, port, rect, content);
+            if style.generated.is_marker_group && let Some(host) = fragment.node {
+                self.groups.insert(host, (index, marker_areas(fragment, rect, port, range)));
+            }
             if let Kind::Scroller(scroller) = &mut self.movers[index as usize].kind {
                 scroller.range = range;
                 scroller.snaps = Snaps::new(style, port, range, std::mem::take(&mut areas));
@@ -476,10 +533,12 @@ impl Tree {
 
     fn add(&mut self, fragment: &Fragment, around: Link, linear: [f32; 4], kind: Kind) {
         let index = self.movers.len() as u32;
-        if let (Some(node), Kind::Scroller(_)) = (fragment.node, &kind) {
+        let node = fragment.node.filter(|_| !fragment.style.generated.is_marker_group);
+        if let (Some(node), Kind::Scroller(_)) = (node, &kind) {
             self.nodes.entry(node).or_insert(index);
         }
-        self.movers.push(Mover { node: fragment.node, around, shift: Arc::default(), linear, kind });
+        let group = fragment.node.filter(|_| fragment.style.generated.is_marker_group);
+        self.movers.push(Mover { node, group, around, shift: Arc::default(), linear, kind });
     }
 
     fn new_sticky(&self, fragment: &Fragment, rect: Rect, link: Link, around: Around) -> Sticky {
@@ -549,6 +608,71 @@ impl Tree {
         self.movers.get(index as usize)?.scroller()
     }
 
+    pub fn group(&self, host: NodeId) -> Option<(u32, &Scroller)> {
+        let index = self.groups.get(&host)?.0;
+        Some((index, self.scroller_at(index)?))
+    }
+
+    pub fn group_offsets(&self) -> Offsets {
+        self.groups.iter().map(|(&host, &(index, _))| {
+            (host, self.movers[index as usize].shift.get().map(|v| -v))
+        }).collect()
+    }
+
+    /// The group is a sibling of its host. At a boundary start chaining
+    /// outside the group, never through the originating slide or deck.
+    pub fn group_wheel(
+        &self,
+        host: NodeId,
+        axis: usize,
+        by: f32,
+        offsets: Option<&Offsets>,
+    ) -> Result<WheelTarget, Overscroll> {
+        let (index, scroller) = self.group(host).ok_or(Overscroll::Auto)?;
+        let mover = &self.movers[index as usize];
+        let from = offsets.and_then(|o| o.get(&host)).map_or_else(|| -mover.shift.get()[axis], |o| o[axis]);
+        let [min, max] = scroller.range[axis];
+        if scroller.overflow[axis].is_user_scrollable() && (from + by).clamp(min, max) != from {
+            Ok(WheelTarget::Group(host))
+        } else {
+            Err(scroller.overscroll[axis])
+        }
+    }
+
+    /// Preserve the group's own position across layout. A change of current
+    /// marker can also occur without any change to computed styles or layout.
+    pub fn reveal_markers(&self, styles: &spook_css::StyleMap, previous: &Tree) {
+        for (&host, (index, markers)) in &self.groups {
+            let mover = &self.movers[*index as usize];
+            let Some(scroller) = mover.scroller() else { continue };
+            let from = previous.groups.get(&host).map_or([0.0; 2], |(old, _)| {
+                previous.movers[*old as usize].shift.get().map(|v| -v)
+            });
+            let column = styles.get(&host).and_then(|s| s.parts.as_ref()?.marker_columns.1);
+            let current = markers.iter().find(|m| match m.column {
+                Some(i) => column == Some(i),
+                None => styles.is_current_marker(m.node),
+            });
+            // A wheel turn can deliberately take the active marker offscreen.
+            // Reveal again only for a new target or changed reveal geometry.
+            let last = previous.revealed.read().unwrap_or_else(PoisonError::into_inner).get(&host).copied();
+            {
+                let mut revealed = self.revealed.write().unwrap_or_else(PoisonError::into_inner);
+                if let Some(area) = current {
+                    revealed.insert(host, *area);
+                } else {
+                    revealed.remove(&host);
+                }
+            }
+            let to = current.filter(|m| Some(**m) != last).map_or(from, |m| [0, 1].map(|axis| {
+                let [start, end] = m.edges[axis];
+                // Nearest edge, including oversized boxes covering the port.
+                m.snap[axis].unwrap_or_else(|| from[axis].clamp(start.min(end), start.max(end)))
+            }));
+            mover.shift.set(clamp(to, scroller.range).map(|v| -v));
+        }
+    }
+
     /// Puts everything where it belongs after something scrolled.
     pub fn place(&self, page: [f32; 2], offsets: &mut Offsets) {
         for (mover, shift) in self.movers.iter().zip(self.shifts(page, offsets)) {
@@ -558,9 +682,16 @@ impl Tree {
 
     /// Where everything belongs, in the order of [`Self::movers`].
     pub fn shifts(&self, page: [f32; 2], offsets: &mut Offsets) -> Vec<[f32; 2]> {
+        self.shifts_with_groups(page, offsets, None)
+    }
+
+    pub fn shifts_with_groups(&self, page: [f32; 2], offsets: &mut Offsets, groups: Option<&Offsets>) -> Vec<[f32; 2]> {
         let mut shifts = Vec::with_capacity(self.movers.len());
         for mover in &self.movers {
             let shift = match &mover.kind {
+                Kind::Scroller(_) if mover.node.is_none() => groups
+                    .and_then(|offsets| offsets.get(&mover.group?))
+                    .map_or_else(|| mover.shift.get(), |at| at.map(|v| -v)),
                 Kind::Scroller(scroller) => {
                     let offset = mover.node.and_then(|node| offsets.get_mut(&node));
                     offset.map_or([0.0; 2], |offset| {
