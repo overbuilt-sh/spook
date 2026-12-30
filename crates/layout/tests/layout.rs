@@ -2497,6 +2497,36 @@ fn stretched_pictures_in_grids_keep_their_ratio() {
 }
 
 #[test]
+fn known_rows_decide_how_wide_columns_have_to_be() {
+    let width = |item: &str, html: &str| {
+        let css =
+            format!("#g{{display:inline-grid;grid-template-rows:50px}} img{{{item}}} #b{{height:100%}}");
+        boxes(&css, &format!("<div id=g>{html}</div>"), "g")[0][2]
+    };
+    assert_eq!(width("", "<img>"), 40.0);
+    assert_eq!(width("align-self:stretch", "<img>"), 100.0);
+    assert_eq!(width("height:100%", "<img>"), 100.0);
+    assert_eq!(width("max-height:20%", "<img>"), 20.0);
+    assert_eq!(width("display:block;height:100%", "<div id=b><img></div>"), 100.0);
+    // Items fill their row, so what is in them can refer to that.
+    assert_eq!(width("display:block;height:100%", "<div><img></div>"), 100.0);
+    assert_eq!(width("display:block;height:100%", "<div style=align-self:start><img></div>"), 40.0);
+}
+
+#[test]
+fn percentages_of_a_row_decide_about_the_width_of_items() {
+    let size = |rows: &str, item: &str| {
+        let css = format!("#g{{display:grid;grid:{rows}}} #t{{{item}}}");
+        boxes(&css, "<div id=g><img id=t></div>", "t")[0][2..].to_vec()
+    };
+    assert_eq!(size("50px / 100px", "height:100%"), [100.0, 50.0]);
+    assert_eq!(size("20px / 100px", "max-height:50%"), [20.0, 10.0]);
+    // The row is as high as the picture would be without a limit.
+    assert_eq!(size("min-content / 100px", "max-height:50%"), [20.0, 10.0]);
+    assert_eq!(size("50px / 100px", "height:50%;justify-self:stretch"), [100.0, 25.0]);
+}
+
+#[test]
 fn stretched_boxes_in_grids_follow_their_ratio() {
     let size = |item: &str| {
         let css = format!("#g{{display:grid;grid:60px / 100px}} #t{{aspect-ratio:1/2;{item}}}");
@@ -2504,6 +2534,7 @@ fn stretched_boxes_in_grids_follow_their_ratio() {
     };
     assert_eq!(size("align-self:stretch;justify-self:start"), [30.0, 60.0]);
     assert_eq!(size("place-self:stretch"), [100.0, 60.0]);
+    assert_eq!(size("height:50%;justify-self:start"), [15.0, 30.0]);
 }
 
 #[test]

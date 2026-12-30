@@ -1488,7 +1488,7 @@ pub fn is_by_content(size: &Size) -> bool {
 }
 
 /// Whether the height of a box is about the one around it.
-fn asks_for_height(style: &ComputedStyle) -> bool {
+pub fn asks_for_height(style: &ComputedStyle) -> bool {
     [&style.height, &style.min_height, &style.max_height]
         .iter()
         .any(|size| **size == Size::Stretch || size.has_percentage())
