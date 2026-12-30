@@ -33,6 +33,14 @@ pub fn can_play(kind: &str) -> Answer {
         "audio/webm" => (false, false),
         "video/mp4" => (true, true),
         "audio/mp4" => (false, true),
+        "audio/wav" | "audio/wave" | "audio/x-wav" | "audio/x-pn-wav" | "audio/vnd.wave" => {
+            // The format tags for PCM, IEEE float, A-law and mu-law.
+            return match codecs {
+                None => Answer::Maybe,
+                Some("1" | "3" | "6" | "7") => Answer::Probably,
+                Some(_) => Answer::No,
+            };
+        }
         _ => return Answer::No,
     };
     // Without a word about it, MP4 has H.264 or AAC in it.
@@ -64,8 +72,8 @@ pub fn can_append(kind: &str) -> Answer {
     }
     let lower = kind.to_ascii_lowercase();
     // Only the containers that the specification knows.
-    let is_known =
-        ["video/webm", "audio/webm", "video/mp4", "audio/mp4"].iter().any(|name| lower.contains(name));
+    let name = lower.split(';').next().unwrap_or_default().trim();
+    let is_known = matches!(name, "video/webm" | "audio/webm" | "video/mp4" | "audio/mp4");
     if is_known && !lower.contains("av01") { can_play(kind) } else { Answer::No }
 }
 
@@ -142,6 +150,20 @@ mod tests {
     }
 
     #[test]
+    fn wav_is_for_files_only() {
+        for name in ["audio/wav", "Audio/WAVE", "audio/x-wav", "audio/x-pn-wav", "audio/vnd.wave"] {
+            assert_eq!(can_play(name), Answer::Maybe);
+            assert_eq!(can_append(name), Answer::No);
+            for tag in [1, 3, 6, 7] {
+                let kind = format!("{name}; codecs=\"{tag}\"");
+                assert_eq!(can_play(&kind), Answer::Probably);
+                assert_eq!(can_append(&kind), Answer::No);
+            }
+        }
+        assert_eq!(can_append("audio/wav; codecs=1; other=audio/webm"), Answer::No);
+    }
+
+    #[test]
     fn only_what_plays_is_promised() {
         for (kind, answer) in [
             ("video/webm", Answer::Maybe),
@@ -167,6 +189,9 @@ mod tests {
             ("audio/mpeg", Answer::Maybe),
             ("audio/mpeg; codecs=mp3", Answer::Probably),
             ("audio/mpeg; codecs=\"opus\"", Answer::No),
+            ("audio/wav", Answer::Maybe),
+            ("audio/wav; codecs=1", Answer::Probably),
+            ("audio/wav; codecs=2", Answer::No),
             ("audio/mp4; codecs=\"mp4a.6B\"", Answer::Probably),
             ("audio/webm; codecs=mp3", Answer::No),
             ("", Answer::No),

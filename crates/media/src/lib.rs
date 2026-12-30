@@ -18,6 +18,7 @@ mod reader;
 mod resample;
 #[cfg(target_os = "macos")]
 mod system;
+mod wav;
 mod webm;
 
 pub use buffer::Buffer;
@@ -60,6 +61,7 @@ pub enum Codec {
     Vorbis,
     Aac,
     Mp3,
+    Wav,
     /// Nothing that we decode.
     #[default]
     Unknown,

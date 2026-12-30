@@ -103,11 +103,37 @@ impl Resampler {
         self.waiting.drain(..used);
         self.place -= used as f64;
     }
+
+    /// Supply the right half of the filter for the last samples of a file.
+    /// The padding is outside the timeline, including for fractional steps.
+    pub fn finish(&mut self, out: &mut Vec<Moment>) {
+        if self.table.is_empty() || self.waiting.is_empty() {
+            return;
+        }
+        let left = self.waiting.len().saturating_sub(REACH - 1) as f64 - self.place;
+        let end = out.len() + (left / self.step) as usize;
+        self.push(&[[0.0; 2]; REACH], out);
+        out.truncate(end);
+        self.waiting.clear();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wav_tail_plays_once_without_the_filter_padding() {
+        for (step, count) in [(1.0 / 6.0, 72), (1.0, 12), (1.5, 8)] {
+            let mut resampler = Resampler::new(step);
+            let mut out = Vec::new();
+            resampler.push(&[[0.5, -0.5]; 12], &mut out);
+            resampler.finish(&mut out);
+            resampler.finish(&mut out);
+            assert_eq!(out.len(), count);
+            assert!(out[count / 2][0] > 0.4 && out[count / 2][1] < -0.4);
+        }
+    }
 
     #[test]
     fn tones_stay_the_same() {

@@ -1520,6 +1520,13 @@ impl Main {
             };
             let first = lane.first().map(|[start, _]| start);
             let next = next.cloned();
+            // At 8 kHz the resampler holds back 2 ms, more than ROUNDING.
+            // Only flush after the last WAV packet, never at a gap between ranges.
+            let wav_end = next.is_none()
+                && hearing.track.codec == crate::Codec::Wav
+                && state.is_complete
+                && lane.buffer.end() == lane.end()
+                && hearing.last.is_some_and(|(_, time)| time == lane.buffer.last());
             let end = [&state.pictures, &state.sound].into_iter().flatten().map(Lane::end).max();
             // Films can go on after their sound, and begin before it.
             let silence = match (first, end) {
@@ -1541,6 +1548,11 @@ impl Main {
                     hearing.be_silent(hearing.until + SECOND / 10, &mut out);
                 }
                 Some(frame) => hearing.decode(&frame, &mut out)?,
+                None if wav_end => {
+                    hearing.resampler.finish(&mut out);
+                    clock.add_sound(&out);
+                    return Ok(());
+                }
                 None if silence > hearing.until => {
                     hearing.be_silent(silence.min(hearing.until + SECOND / 10), &mut out);
                     if hearing.until >= silence && silence == first.unwrap_or(0) {
@@ -1967,6 +1979,53 @@ mod tests {
                 assert!(off.abs() < SECOND / 4, "{name}: off by {off}");
             }
         }
+    }
+
+    #[test]
+    fn wav_plays_to_the_end_at_different_rates() {
+        let (player, news) = player(&crate::wav::tests::beep());
+        let all = wait_for(&news, &News::Ready(Ready::Enough));
+        assert!(all.contains(&News::Started { size: None, has_sound: true }));
+        assert_eq!(player.buffered(), [[0, 2 * SECOND]]);
+        for (rate, from) in [(2.0, 0), (1.0, 7 * SECOND / 10)] {
+            player.set_rate(rate);
+            player.seek(from);
+            wait_for(&news, &News::Seeked);
+            let (heard, _) = beeps(&player, from);
+            assert!((heard.unwrap() - SECOND).abs() < SECOND / 50);
+            assert!(lock(&player.shared.state).has_ended, "stopped at {}", player.position());
+            assert!((player.position() - 2 * SECOND).abs() < ROUNDING);
+            player.pause();
+        }
+    }
+
+    #[test]
+    fn wav_seeks_to_an_unloaded_range() {
+        let bytes = crate::wav::tests::beep();
+        let (tell, news) = channel();
+        let player = Player::new(true, Arc::new(move |new| _ = tell.send(new))).unwrap();
+        player.set_parts(bytes.len() as u64);
+        assert!(player.append_part(0, bytes[..1000].to_vec()));
+        wait_for(&news, &News::Ready(Ready::Future));
+        let to = 9 * SECOND / 10;
+        player.seek(to);
+        let (run, offset) = loop {
+            match news.recv_timeout(Duration::from_secs(20)).unwrap() {
+                News::Load(Some(part)) => break part,
+                News::Failed(why) => panic!("{why:?}"),
+                _ => {}
+            }
+        };
+        // One packet of preroll, 800 bytes per packet at 8 kHz, mono, 16 bits.
+        assert_eq!(offset, crate::wav::tests::DATA as u64 + 17 * 800);
+        assert!(player.append_part(run, bytes[offset as usize..].to_vec()));
+        player.end_part(run);
+        wait_for(&news, &News::Seeked);
+        assert_eq!(player.position(), to);
+        let (heard, _) = beeps(&player, to);
+        assert!((heard.unwrap() - SECOND).abs() < SECOND / 50);
+        assert!(lock(&player.shared.state).has_ended);
+        assert!((player.position() - 2 * SECOND).abs() < ROUNDING);
     }
 
     #[test]
