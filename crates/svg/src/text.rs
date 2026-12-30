@@ -889,7 +889,9 @@ impl Painter<'_, '_> {
             let needs_path = stroke.is_some() || inks.is_none() && fill.is_some() && !is_plain;
             let path: Option<Arc<[OutlineCommand]>> = needs_path.then(|| piece.outline(scene).into());
             for part in order(style) {
-                if part == Part::Fill && let Some(inks) = &inks {
+                if part == Part::Fill
+                    && let Some(inks) = &inks
+                {
                     self.highlighted_fill(piece, view, fill.as_ref(), inks);
                     continue;
                 }

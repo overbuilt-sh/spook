@@ -47,7 +47,7 @@ fn rotated_svg_highlight_ink_respects_layer_priority_and_selection() {
     let inks = |page: &mut Page| {
         let pixels = draw(page);
         let mut found = [None; 4];
-        for (i, old) in before.chunks_exact(4).enumerate() {
+        for (i, &old) in before.as_chunks::<4>().0.iter().enumerate() {
             if old != BLUE {
                 continue;
             }
@@ -91,7 +91,7 @@ fn transparent_svg_highlight_replaces_only_the_covered_gradient_glyph() {
     .unwrap();
     let after = draw(&mut page);
     let mut painted = [false; 3];
-    for (i, old) in before.chunks_exact(4).enumerate() {
+    for (i, &old) in before.as_chunks::<4>().0.iter().enumerate() {
         let x = i % WIDTH as usize;
         let new = &after[4 * i..4 * i + 4];
         if old != WHITE {

@@ -1776,7 +1776,7 @@ fn paused_captions_follow_the_contained_picture_through_fullscreen_and_resize() 
     let check = |page: &mut Page, height: u32, left: usize, right: usize, bottom: usize| {
         let mut pixels = vec![0; 320 * height as usize * 4];
         page.render(&mut pixels, 320, height, 1.0);
-        for (i, p) in pixels.chunks_exact(4).enumerate() {
+        for (i, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
             let (x, y) = (i % 320, i / 320);
             let inside = (left..right).contains(&x) && (bottom - 20..bottom).contains(&y);
             assert_eq!(p[1] > 200 && p[0] < 30 && p[2] < 30, inside, "at {x},{y} bottom={bottom}");
