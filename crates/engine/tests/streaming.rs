@@ -48,6 +48,24 @@ fn serve_as(kind: &'static str, headers: &'static str) -> Server {
                 let end = "Connection: close\r\n\r\n";
                 match path.as_str() {
                     "/redirect" => send(&format!("HTTP/1.1 302 Found\r\nLocation: /\r\n{end}")),
+                    "/redirect-image" => {
+                        send(&format!("HTTP/1.1 302 Found\r\nLocation: /pixel.gif\r\n{end}"))
+                    }
+                    "/retry" => {
+                        let length = GIF_SCREEN.len() + GIF_FRAME.len();
+                        send(&format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/gif\r\nContent-Length: {length}\r\n\
+                             Cache-Control: no-store\r\n{end}"
+                        ));
+                        let parts = parts.lock().unwrap();
+                        if let Ok(header) = parts.recv() {
+                            send(header);
+                            // Closing early leaves the declared body incomplete.
+                            if parts.recv() == Ok("finish") {
+                                let _ = stream.write_all(GIF_FRAME);
+                            }
+                        }
+                    }
                     "/raster" => {
                         send(&format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{headers}{end}"));
                         let mut png = Vec::new();
@@ -283,6 +301,85 @@ fn a_gif_header_gives_dimensions_without_completing_the_image() {
         let expected = if path == "/pixel.gif" { "image:ok,load:40" } else { "error:0,image:EncodingError" };
         assert_eq!(run(&mut page, "log.sort().join()"), expected);
     }
+}
+
+#[test]
+fn an_aborted_image_loses_its_header_before_a_same_url_retry() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(&server, "<img id=photo src='/retry'>");
+    wait_for(&mut page, |page| server.has_seen("/retry") && run(page, "typeof decode") == "function");
+    page.evaluate("decode('first'); 0").unwrap();
+    server.page.send(GIF_SCREEN).unwrap();
+    let state = "[photo.naturalWidth,photo.naturalHeight,photo.complete].join()";
+    wait_for(&mut page, |page| run(page, state) == "40,20,false");
+    server.page.send("abort").unwrap();
+    wait_for(&mut page, |page| run(page, "log.sort().join()") == "error:0,first:EncodingError");
+    assert_eq!(run(&mut page, state), "0,0,true");
+    page.evaluate("log.length = 0; photo.src = photo.src; 0").unwrap();
+    wait_for(&mut page, |_| {
+        server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/retry").count() == 2
+    });
+    assert_eq!(run(&mut page, state), "0,0,false");
+    server.page.send("GIF89a\x14\0\x0a\0\0\0\0").unwrap();
+    wait_for(&mut page, |page| run(page, state) == "20,10,false");
+    server.page.send("finish").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, state), "20,10,true");
+    assert_eq!(run(&mut page, "log.join()"), "load:20");
+}
+
+#[test]
+fn retrying_a_cached_decode_failure_starts_without_the_old_header() {
+    let server = serve_as("image/gif", "Cache-Control: no-store\r\n");
+    let mut page = responsive_page(&server, "<img id=photo src='/truncated.gif'>");
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "error:0");
+    page.evaluate("photo.src = photo.src; 0").unwrap();
+    wait_for(&mut page, |_| {
+        server.seen.lock().unwrap().iter().filter(|p| p.as_str() == "/truncated.gif").count() == 2
+    });
+    assert_eq!(run(&mut page, "[photo.naturalWidth,photo.complete].join()"), "0,false");
+    server.page.send("not a picture").unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "error:0,error:0");
+}
+
+#[test]
+fn redirected_image_dimensions_wait_for_completion() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(&server, "<img id=photo src='/redirect-image'>");
+    wait_for(&mut page, |_| server.has_seen("/pixel.gif"));
+    server.page.send(GIF_SCREEN).unwrap();
+    page.run_until(Duration::from_millis(100), &mut |_| false);
+    assert_eq!(run(&mut page, "[photo.naturalWidth,photo.complete].join()"), "0,false");
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "load:40");
+}
+
+#[test]
+fn rapid_source_changes_leave_partial_dimensions_only_on_the_remaining_consumer() {
+    let server = serve_as("image/gif", "");
+    let mut page = responsive_page(&server, "<img id=photo src='/pixel.gif'><img id=peer src='/pixel.gif'>");
+    wait_for(&mut page, |page| server.has_seen("/pixel.gif") && run(page, "typeof decode") == "function");
+    page.evaluate("decode('old'); 0").unwrap();
+    server.page.send(GIF_SCREEN).unwrap();
+    wait_for(&mut page, |page| run(page, "photo.naturalWidth + peer.naturalWidth") == "80");
+    page.evaluate(&format!(
+        "photo.removeAttribute('src'); photo.src = '/pixel.gif'; photo.src = \"{SMALL_IMAGE}\"; 0"
+    ))
+    .unwrap();
+    wait_for(&mut page, |page| run(page, "log.sort().join()") == "load:20,old:EncodingError");
+    let sizes = "[photo.naturalWidth,photo.offsetWidth,peer.naturalWidth,peer.complete].join()";
+    assert_eq!(run(&mut page, sizes), "20,20,40,false");
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, sizes), "20,20,40,true");
+    assert_eq!(run(&mut page, "log.sort().join()"), "load:20,old:EncodingError");
 }
 
 #[test]
