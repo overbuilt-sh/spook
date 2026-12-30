@@ -245,9 +245,10 @@ pub fn enter(cx: &mut Cx, window: &Rc<Window>, coming: Coming) {
             from
         }
     };
-    let state = navigable.entries.current().and_then(|entry| entry.state);
-    *cx.world.info(window.document.get()).state.borrow_mut() = state;
-    window.navigation.began(&kind, from.filter(|from| from.origin == window.origin));
+    if let Some(entry) = navigable.entries.current() {
+        *cx.world.info(window.document.get()).state.borrow_mut() = entry.state.clone();
+        window.navigation.began(&kind, from.filter(|from| from.origin == window.origin), entry);
+    }
 }
 
 /// Adds or replaces the entry of a window: `entry` has everything but its step.
