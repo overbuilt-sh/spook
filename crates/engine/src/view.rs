@@ -2301,7 +2301,7 @@ impl View {
         axis: usize,
         by: f32,
     ) -> Option<(Rc<Self>, Option<NodeId>)> {
-        self.find_from(node, None, axis, by)
+        self.find_from(node, None, axis, by, false)
     }
 
     pub fn wheel_target(
@@ -2310,12 +2310,13 @@ impl View {
         group: Option<NodeId>,
         axis: usize,
         by: f32,
+        latch: bool,
     ) -> Option<(Rc<Self>, WheelTarget)> {
         let mut start = None;
         if let Some(host) = group {
             let laid = self.laid();
             let tree = &laid.movers;
-            match tree.group_wheel(host, axis, by, None) {
+            match tree.group_wheel(host, axis, by, latch, None) {
                 Ok(target) => return Some((self.clone(), target)),
                 Err(Overscroll::Auto) => {}
                 Err(_) => return None,
@@ -2325,7 +2326,7 @@ impl View {
                 None => laid.place(&self.document.borrow(), host)?.link.mover,
             });
         }
-        self.find_from(node, start, axis, by).map(|(view, node)| (view, WheelTarget::Box(node)))
+        self.find_from(node, start, axis, by, latch).map(|(view, node)| (view, WheelTarget::Box(node)))
     }
 
     pub fn wheel_axis(&self, target: WheelTarget, axis: usize, by: f32) -> bool {
@@ -2361,6 +2362,7 @@ impl View {
         mut start: Option<Option<u32>>,
         axis: usize,
         by: f32,
+        latch: bool,
     ) -> Option<(Rc<Self>, Option<NodeId>)> {
         let mut view = self.clone();
         loop {
@@ -2371,7 +2373,7 @@ impl View {
             let next = start.take().unwrap_or_else(|| {
                 node.as_ref().and_then(|node| own(node).or_else(|| around(node))).flatten()
             });
-            match movers.find_scroller(next, axis, by, |node| view.offset(Some(node))) {
+            match movers.find_scroller(next, axis, by, latch, |node| view.offset(Some(node))) {
                 Ok(node) => return Some((view.clone(), Some(node))),
                 Err(Overscroll::Auto) => {}
                 Err(_) => return None,

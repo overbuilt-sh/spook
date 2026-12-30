@@ -2154,6 +2154,26 @@ fn swiping_the_spaces_control_switches_once_in_either_layout() {
 }
 
 #[test]
+fn reversing_a_content_gesture_over_spaces_does_not_claim_the_swipe() {
+    for column in [false, true] {
+        let mut browser = browser();
+        let first = browser.space.id;
+        let work = new_space(&mut browser, "Work");
+        browser.shared.settings.borrow_mut().has_column = column;
+        let (x, y) = find(&mut browser, "spaces");
+        browser.mouse_moved(400.0, 300.0, Modifiers::default());
+        assert!(!browser.swipe_space([-15.0, 0.0], true, false));
+        browser.mouse_moved(x, y, Modifiers::default());
+        assert!(!browser.swipe_space([80.0, 0.0], false, false));
+        assert_eq!(browser.space.id, work);
+        // A fresh swipe starting on the control still switches exactly once.
+        assert!(browser.swipe_space([60.0, 0.0], true, false));
+        assert!(browser.swipe_space([90.0, 0.0], false, true));
+        assert_eq!(browser.space.id, first);
+    }
+}
+
+#[test]
 fn vertical_scroll_and_swipes_started_elsewhere_leave_spaces_alone() {
     let mut browser = browser();
     let work = new_space(&mut browser, "Work");
