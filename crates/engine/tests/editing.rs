@@ -3505,8 +3505,8 @@ fn deleting_list_and_paragraph_boundaries_joins_lines_in_one_history_step() {
 fn deleting_a_block_boundary_cannot_move_a_locked_inline_suffix() {
     for key in ["Backspace", "Delete"] {
         for html in [
-            "abc<ul><li>def<span contenteditable=false>locked</span></li></ul>ghi",
-            "<p>abc</p><p>def<span contenteditable=false>locked</span></p>",
+            "abc<ul><li>def<span contenteditable=\"false\">locked</span></li></ul>ghi",
+            "<p>abc</p><p>def<span contenteditable=\"false\">locked</span></p>",
         ] {
             let mut page = load(&format!("<div contenteditable id=q>{html}</div>"));
             run(
