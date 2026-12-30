@@ -88,6 +88,9 @@ pub fn navigate(cx: &mut Cx) -> JsResult {
     if history == "push" && window.navigable.is_initial.get() {
         return refuse(cx, "NotSupportedError", "The first document can only be replaced");
     }
+    // An omitted state on a fragment navigation explicitly supplies undefined.
+    // Only non-API fragment navigations inherit the previous entry's state.
+    let state = state.or_else(|| url.fragment().map(|_| Value::Undefined));
     let state = match state.map(|state| store(cx, state)).transpose() {
         Ok(state) => state,
         Err(error) => return failed(cx, error),

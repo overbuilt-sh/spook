@@ -125,7 +125,11 @@ impl Choices {
         images: &mut Images,
         source: impl Fn(&PictureChoice) -> Option<PictureSource>,
     ) -> Option<PictureChoice> {
+        // Looking for a loaded fallback must not start a deferred request.
+        // For lazy images the visibility or eager transition owns the fetch.
+        let lazy = document.element(node).is_some_and(is_lazy);
         let status = |choice: &PictureChoice, images: &mut Images| match source(choice) {
+            Some(source) if lazy => images.known(&source).unwrap_or(Status::Loading),
             Some(source) => images.get(&source),
             None => Status::Failed,
         };
@@ -134,11 +138,15 @@ impl Choices {
             Some(known) if known.screen == screen => known,
             known => {
                 let now = choose(document, node, screen, self.widths.get(&node).copied());
+                // A picture without a fallback may match its first source
+                // only after a resize. Initial selection is handled by the
+                // element's ordinary load task.
+                let had_no_source = known.as_ref().is_some_and(|known| known.now.is_none());
                 let shown = known.and_then(|known| known.before.or(known.now));
                 let is_other =
                     |shown: &PictureChoice| now.as_ref().is_some_and(|now| now.address != shown.address);
                 let before = shown.filter(is_other);
-                let is_news = before.is_some();
+                let is_news = before.is_some() || (had_no_source && now.is_some());
                 let is_there = |shown: &PictureChoice| matches!(status(shown, images), Status::Loaded(..));
                 Chosen { screen, now, before: before.filter(is_there), is_news }
             }

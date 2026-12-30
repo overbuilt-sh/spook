@@ -42,6 +42,7 @@ impl PartialEq for ReadFrom {
 
 struct Surroundings<'a> {
     view: &'a View,
+    laid: &'a Laid,
     document: &'a Document,
     /// Pages without scripts have none.
     world: Option<&'a World>,
@@ -50,6 +51,7 @@ struct Surroundings<'a> {
 impl Host for Surroundings<'_> {
     fn takes_focus(&self, node: NodeId) -> bool {
         takes_focus(self.document, node)
+            || self.laid.movers.of_node(node).is_some_and(|(_, region)| region.allows_user_scroll())
     }
 
     fn linked(&self, node: NodeId, attribute: &str) -> Option<Vec<NodeId>> {
@@ -126,10 +128,10 @@ impl View {
     /// Calls `run` with what tells roles and names in this document.
     fn with_reader<T>(&self, world: Option<&World>, run: impl FnOnce(&Reader) -> T) -> T {
         // Everything has to be up to date before it is borrowed.
-        self.laid();
+        let laid = self.laid();
         let document = &*self.document.borrow();
         self.with_styled(|styles, counter_styles| {
-            let host = Surroundings { view: self, document, world };
+            let host = Surroundings { view: self, laid: &laid, document, world };
             run(&Reader::new(Source { document, root: self.root, styles, counter_styles, host: &host }))
         })
     }
