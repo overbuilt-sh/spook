@@ -2851,6 +2851,35 @@ fn typing_replaces_a_selected_mention_unless_it_was_locked_meanwhile() {
 }
 
 #[test]
+fn a_caret_deletion_tells_the_page_of_the_mention_that_it_takes() {
+    let chip = "<span contenteditable=\"false\">@<b>x</b></span>";
+    for (key, html, reported) in [
+        ("Backspace", format!("<p>a{chip}[]b</p>"), "P1 P2"),
+        ("Delete", format!("<p>a[]{chip}b</p>"), "P1 P2"),
+        ("Backspace", format!("<p>a<i>{chip}</i>[]b</p>"), "I0 I1"),
+        ("Delete", format!("<p><i>a[]</i>{chip}b</p>"), "P1 P2"),
+    ] {
+        for locks in [false, true] {
+            let mut page = list_editor(&html);
+            run(
+                &mut page,
+                &format!(
+                    "let told;const chip=q.querySelector('span');if({locks})chip.removeAttribute('contenteditable');
+                    q.onbeforeinput=e=>{{const [r]=e.getTargetRanges();if({locks})chip.contentEditable='false';
+                    told=r.startContainer.nodeName+r.startOffset+' '+r.endContainer.nodeName+r.endOffset}}"
+                ),
+            );
+            keys(&mut page, key);
+            if locks {
+                assert_eq!(run(&mut page, "q.textContent"), "a@xb", "{key}: {html}");
+            } else {
+                assert_eq!(run(&mut page, "[told,q.textContent].join()"), format!("{reported},ab"), "{key}: {html}");
+            }
+        }
+    }
+}
+
+#[test]
 fn deleting_a_selection_takes_the_mentions_in_it() {
     let chip = "<span contenteditable=\"false\">@<b>x</b></span>";
     for key in ["Backspace", "Delete"] {

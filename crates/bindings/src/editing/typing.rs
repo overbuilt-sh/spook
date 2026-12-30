@@ -479,6 +479,7 @@ pub fn delete(cx: &mut Cx, host: NodeId, step: TextStep, forward: bool) {
         (_, false) => "deleteContentBackward",
     };
     let mut range = (start, end);
+    let mut island = None;
     if is_caret {
         let to = cx.view_of(start.0).text_step(start, step, forward);
         let mut to = to.filter(|to| is_within(cx, host, (*to, *to))).unwrap_or(start);
@@ -493,6 +494,11 @@ pub fn delete(cx: &mut Cx, host: NodeId, step: TextStep, forward: bool) {
             to.1 = super::delete::backspace(value, start.1, true);
         }
         range = if forward { (start, to) } else { (to, start) };
+        // The step went into a locked element, where the caret cannot be.
+        if (step == TextStep::Letter || range.0 == range.1) && !is_plain(cx, host) {
+            island = Editor::new(cx, document).and_then(|editor| editor.island_beside(start, forward));
+            range = island.unwrap_or(range);
+        }
     }
     let is_letter = matches!(step, TextStep::Letter) || range.0 == range.1;
     let uses_lists = !is_caret || matches!(step, TextStep::Letter);
@@ -504,7 +510,8 @@ pub fn delete(cx: &mut Cx, host: NodeId, step: TextStep, forward: bool) {
     } else {
         None
     };
-    let input = Input { range: planned.or(Some(range)), is_exact: planned.is_some(), ..Input::default() };
+    let is_exact = planned.or(island).is_some();
+    let input = Input { range: planned.or(Some(range)), is_exact, ..Input::default() };
     edit(cx, host, kind, input, |editor| {
         // A listener may have changed the list or the selection.
         if uses_lists

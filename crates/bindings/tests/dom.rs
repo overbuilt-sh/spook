@@ -2219,7 +2219,11 @@ fn selectedcontent_updates_at_once_for_choices_and_later_for_removals_and_moves(
          say(); two.setAttribute('selected', ''); say();
          s.value = 'three'; say(); s.selectedIndex = 0; say(); three.selected = true; say();
          f.reset(); say(); s.selectedIndex = -1; say(); s.append(new Option('four')); say();
-         const watch = new MutationObserver(() => {}), count = () => seen.push(watch.takeRecords().length);
+         // An update that is already queued takes later changes along, so that
+         // the observer can hear of them before the promise does.
+         let told = 0;
+         const watch = new MutationObserver(records => told += records.length);
+         const count = () => { seen.push(told + watch.takeRecords().length); told = 0; };
          watch.observe(c, {childList: true});
          s.append(new Option('five')); count();
          s.append(new Option('six'), new Option('seven', '7', true, true)); say(); count();

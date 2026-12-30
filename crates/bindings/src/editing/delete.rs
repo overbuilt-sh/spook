@@ -802,6 +802,29 @@ impl Editor<'_, '_> {
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#the-delete-command>
+    /// The range around a locked element that a caret is right beside, which
+    /// is what the next deletion takes.
+    pub fn island_beside(&self, (mut node, mut offset): Point, forward: bool) -> Option<(Point, Point)> {
+        loop {
+            if offset == if forward { self.length(node) } else { 0 } {
+                if self.is_host(node) || !self.is_inline(node) {
+                    return None;
+                }
+                let [before, after] = self.around(node)?;
+                (node, offset) = if forward { after } else { before };
+                continue;
+            }
+            let child = if forward { self.child(node, offset) } else { self.child_before(node, offset) }?;
+            if self.is_object(child) {
+                return self.around(child).filter(|_| self.is_island(child)).map(|[from, to]| (from, to));
+            }
+            if !self.is_inline(child) || self.is(child, &["br", "img"]) {
+                return None;
+            }
+            (node, offset) = (child, if forward { 0 } else { self.length(child) });
+        }
+    }
+
     pub fn delete_backward(&mut self) {
         let (start, end) = self.ends();
         if start != end {
