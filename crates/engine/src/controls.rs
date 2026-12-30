@@ -7,6 +7,7 @@ use crate::scroll::Tree;
 use crate::selecting::ends;
 use spook_accessibility::{Shown, Way};
 use spook_css::{Color, ComputedStyle, LineHeight, TextAlign};
+use spook_dom::forms::range::Slider;
 use spook_dom::{Document, NodeId};
 use spook_graphics::{DisplayItem, LineCap, LineJoin, Radii, Stroke, StrokeShape};
 use spook_layout::{Fragment, FragmentContent, Rect, control_text, shown_offset, value_offset};
@@ -258,15 +259,83 @@ pub fn offset_at(document: &Document, fragment: &Fragment, fonts: &Fonts, [x, y]
 const ACCENT: Color = Color::rgb(0, 117, 255);
 const GRAY: Color = Color::rgb(118, 118, 118);
 
+/// The thumb's path in the content box, relative to the border box. Both
+/// painting and dragging use the distance between the two extreme centers.
+pub struct Track {
+    vertical: bool,
+    reversed: bool,
+    start: f32,
+    middle: f32,
+    length: f32,
+    radius: f32,
+}
+
+impl Track {
+    pub fn new(fragment: &Fragment) -> Self {
+        let style = &fragment.style;
+        let [x, y, width, height] = fragment.content_area();
+        let vertical = style.writing.is_vertical();
+        let reversed = matches!(style.writing.side(if style.rtl { 1 } else { 3 }), 1 | 2);
+        let (along, across, length, breadth) =
+            if vertical { (y, x, height, width) } else { (x, y, width, height) };
+        let diameter = if style.appearance { (16.0 * style.scale).min(length).min(breadth) } else { 0.0 };
+        let radius = diameter / 2.0;
+        let start = along + radius;
+        let middle = across + breadth / 2.0;
+        Self { vertical, reversed, start, middle, length: length - diameter, radius }
+    }
+
+    pub fn position(&self, [x, y]: [f32; 2]) -> Option<(f64, f64)> {
+        if self.length <= 0.0 || !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let (along, across) = if self.vertical { (y, x) } else { (x, y) };
+        let length = f64::from(self.length);
+        let at = f64::from(along - self.start) / length;
+        let radius = if (across - self.middle).abs() <= self.radius { self.radius } else { 0.0 };
+        Some((if self.reversed { 1.0 - at } else { at }, f64::from(radius) / length))
+    }
+
+    fn draw(&self, rect: Rect, style: &ComputedStyle, at: f64, disabled: bool, items: &mut Vec<DisplayItem>) {
+        if self.radius <= 0.0 {
+            return;
+        }
+        let (rail, ink) = match (style.dark, disabled) {
+            (false, false) => (Color::rgb(195, 199, 205), ACCENT),
+            (true, false) => (Color::rgb(100, 105, 113), Color::rgb(100, 174, 255)),
+            (false, true) => (Color::rgb(222, 224, 228), Color::rgb(157, 162, 169)),
+            (true, true) => (Color::rgb(72, 76, 82), Color::rgb(133, 139, 146)),
+        };
+        let mut bar = |from: f32, length: f32, radius: f32, color| {
+            let edge = self.middle - radius;
+            let rect = if self.vertical {
+                [rect.x + edge, rect.y + from, radius * 2.0, length]
+            } else {
+                [rect.x + from, rect.y + edge, length, radius * 2.0]
+            };
+            items.push(DisplayItem::Rect { rect, radii: Radii::round(radius), color });
+        };
+        let half = (3.0 * style.scale).min(self.radius / 2.0);
+        let filled = self.length * at as f32;
+        let end = self.start + self.length;
+        let center = if self.reversed { end - filled } else { self.start + filled };
+        bar(self.start - half, self.length + 2.0 * half, half, rail);
+        let from = if self.reversed { center } else { self.start };
+        bar(from - half, filled + 2.0 * half, half, ink);
+        bar(center - self.radius, 2.0 * self.radius, self.radius, ink);
+    }
+}
+
 /// Draws the parts of a control that no style sheet describes.
 pub fn draw(
     document: &Document,
     node: NodeId,
     rect: Rect,
-    style: &ComputedStyle,
+    fragment: &Fragment,
     items: &mut Vec<DisplayItem>,
 ) {
     let Some(element) = document.element(node) else { return };
+    let style = &fragment.style;
     let area = [rect.x, rect.y, rect.width, rect.height];
     let line = |points: [[f32; 2]; 3], color: Color, width: f32, transform: [f32; 6]| {
         let [first, rest @ ..] = points;
@@ -300,6 +369,12 @@ pub fn draw(
         return;
     }
     let kind = if element.is_html("input") { element.input_type() } else { return };
+    if kind == "range" {
+        let slider = Slider::new(element);
+        let value = slider.sanitize(&document.control_value(node));
+        let at = slider.fraction(value);
+        return Track::new(fragment).draw(rect, style, at, document.is_disabled(node), items);
+    }
     if !matches!(kind, "checkbox" | "radio") {
         return;
     }

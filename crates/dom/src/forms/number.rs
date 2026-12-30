@@ -1,7 +1,7 @@
 //! Number controls can display an unfinished value while the page sees an
 //! empty string. Script assignments and HTML attributes use the strict syntax.
 
-use crate::Extra;
+use crate::{Element, Extra};
 
 /// <https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#valid-floating-point-number>
 pub fn parse(text: &str) -> Option<f64> {
@@ -16,6 +16,28 @@ pub fn parse(text: &str) -> Option<f64> {
         None => all_digits(mantissa),
     } && exponent.is_none_or(|e| all_digits(e.strip_prefix(['+', '-']).unwrap_or(e)));
     if is_valid { text.parse().ok().filter(|n: &f64| n.is_finite()) } else { None }
+}
+
+/// The step in the units of the attribute, or no grid for `step=any`.
+pub fn step(element: &Element, default: f64) -> Option<f64> {
+    let given = element.attr("step");
+    if given.is_some_and(|s| s.eq_ignore_ascii_case("any")) {
+        return None;
+    }
+    Some(given.and_then(parse).filter(|n| *n > 0.0).unwrap_or(default))
+}
+
+/// Return the point on the decimal step grid, without accumulating binary
+/// rounding error on repeated key presses. Precision comes from the shortest
+/// representations of finite numbers, so page text cannot set a huge width.
+pub fn step_point(base: f64, step: f64, index: f64) -> f64 {
+    let result = step.mul_add(index, base);
+    if !result.is_finite() || (base.fract() == 0.0 && step.fract() == 0.0) {
+        return result;
+    }
+    let places = |n: f64| n.to_string().split_once('.').map_or(0, |(_, fraction)| fraction.len());
+    let precision = places(base).max(places(step));
+    format!("{result:.precision$}").parse().unwrap_or(result)
 }
 
 /// Check the whole proposed edit, including any digits after the caret.

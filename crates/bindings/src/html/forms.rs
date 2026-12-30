@@ -12,8 +12,9 @@ use crate::webidl::{Cx, Interface, State, interface, world_of};
 use crate::window::Window;
 use spook_dom::forms::email::valid as is_email;
 use spook_dom::forms::implicit_owner;
-use spook_dom::forms::number::parse as number;
+use spook_dom::forms::number::{parse as number, step_point};
 pub use spook_dom::forms::radio::group as radio_group;
+use spook_dom::forms::range::Slider;
 pub use spook_dom::forms::{is_listed, is_submit_button, labeled, owner};
 use spook_dom::{Document, Element, Namespace, NodeId};
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Value, Vm};
@@ -468,22 +469,7 @@ fn sanitize(element: &Element, value: &str) -> String {
         "url" => trimmed(&line()),
         "email" => spook_dom::forms::email::sanitize(value, element.attr("multiple").is_some()),
         "number" => checked(number(value).is_some()),
-        "range" => {
-            let (min, max) = range_limits(element);
-            let default = if max < min { min } else { min + (max - min) / 2.0 };
-            let wanted = number(value).unwrap_or(default).clamp(min, max.max(min));
-            let step = step_of(element).unwrap_or(0.0);
-            let base = element.attr("min").and_then(number).unwrap_or(0.0);
-            let stepped = if step > 0.0 {
-                let snapped = base + ((wanted - base) / step).round() * step;
-                if snapped > max.max(min) { snapped - step } else { snapped }
-            } else {
-                wanted
-            };
-            // Without the digits that only come from binary fractions.
-            let text = format!("{stepped:.10}");
-            text.trim_end_matches('0').trim_end_matches('.').to_owned()
-        }
+        "range" => Slider::new(element).sanitize(value).to_string(),
         "color" => {
             let is_color = value.len() == 7
                 && value.starts_with('#')
@@ -630,19 +616,14 @@ fn has_number(kind: &str) -> bool {
     matches!(kind, "number" | "range" | "date" | "month" | "week" | "time" | "datetime-local")
 }
 
-fn range_limits(element: &Element) -> (f64, f64) {
-    let read = |name: &str| element.attr(name).and_then(number);
-    (read("min").unwrap_or(0.0), read("max").unwrap_or(100.0))
-}
-
 /// Underflow and overflow, or `None` when neither bound applies. A bounded
 /// empty field can fail `required` without violating either limit.
 fn range_errors(element: &Element, number: Option<f64>) -> Option<(bool, bool)> {
     let kind = element.input_type();
     let read = |name: &str| element.attr(name).and_then(|v| as_number(element, v));
     let (min, max) = if kind == "range" {
-        let (min, max) = range_limits(element);
-        (Some(min), Some(max))
+        let slider = Slider::new(element);
+        (Some(slider.min), Some(slider.max))
     } else {
         (read("min"), read("max"))
     };
@@ -675,11 +656,7 @@ fn step_of(element: &Element) -> Option<f64> {
         "time" | "datetime-local" => (1000.0, 60.0),
         _ => (1.0, 1.0),
     };
-    let given = element.attr("step");
-    if given.is_some_and(|s| s.eq_ignore_ascii_case("any")) {
-        return None;
-    }
-    Some(given.and_then(number).filter(|n| *n > 0.0).unwrap_or(default) * scale)
+    spook_dom::forms::number::step(element, default).map(|step| step * scale)
 }
 
 fn step_base(element: &Element) -> f64 {
@@ -851,19 +828,6 @@ pub fn step(cx: &mut Cx, direction: f64) -> JsResult {
 pub(super) fn number_step(element: &Element, text: &str, direction: f64) -> Option<f64> {
     let current = number(&spook_dom::forms::number::submitted(text));
     stepped(element, current, step_of(element), direction).filter(|n| Some(*n) != current)
-}
-
-/// Return the point on the decimal step grid, without accumulating binary
-/// rounding error on repeated key presses. Precision comes from the shortest
-/// representations of finite numbers, so page text cannot set a huge width.
-fn step_point(base: f64, step: f64, index: f64) -> f64 {
-    let result = step.mul_add(index, base);
-    if !result.is_finite() || (base.fract() == 0.0 && step.fract() == 0.0) {
-        return result;
-    }
-    let places = |n: f64| n.to_string().split_once('.').map_or(0, |(_, fraction)| fraction.len());
-    let precision = places(base).max(places(step));
-    format!("{result:.precision$}").parse().unwrap_or(result)
 }
 
 fn stepped(element: &Element, current: Option<f64>, step: Option<f64>, change: f64) -> Option<f64> {

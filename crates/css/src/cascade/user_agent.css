@@ -96,7 +96,12 @@ button, input[type="submit" i], input[type="button" i], input[type="reset" i] {
 }
 button, input, select, textarea, meter, progress { appearance: auto }
 button { overflow: visible }
-input[type="range" i], input[type="color" i] { width: 130px }
+input[type="color" i] { width: 130px }
+input[type="range" i] {
+  inline-size: 130px; block-size: 16px; min-height: 0; padding: 0; margin: 2px; border: none;
+  border-radius: 0; box-sizing: border-box; background-color: transparent; cursor: default;
+  overflow: visible
+}
 input[type="file" i] { border: none; padding: 0; cursor: default }
 input[type="image" i] { border: none; padding: 0 }
 input[type="checkbox" i], input[type="radio" i] {
