@@ -2203,6 +2203,29 @@ fn nested_replacement_does_not_retarget_an_event_already_in_dispatch() {
 }
 
 #[test]
+fn link_at_and_anchor_click_agree_when_csp_blocks_the_first_base() {
+    let site = serve(|path| {
+        html(path, "<base href='https://other.invalid/'><base href='/allowed/'>
+                    <a style='display:block;width:100px;height:60px' href='next'>go</a>")
+            .replace("Content-Type:", "Content-Security-Policy: base-uri 'self'\r\nContent-Type:")
+    });
+    let mut page = at(site.join("/dir/start").unwrap());
+    let fallback = site.join("/dir/next").unwrap();
+    let allowed = site.join("/allowed/next").unwrap();
+    assert_eq!(page.link_at(20.0, 20.0), Some(fallback.clone()));
+    page.evaluate(
+        "navigation.onnavigate = e => { log.push(e.destination.url); e.preventDefault() };
+         const a = document.querySelector('a');
+         a.click();
+         document.querySelector('base').remove();
+         a.click(); 0",
+    )
+    .unwrap();
+    assert_eq!(page.link_at(20.0, 20.0), Some(allowed.clone()));
+    assert_eq!(page.evaluate("log.join()").unwrap(), format!("{fallback},{allowed}"));
+}
+
+#[test]
 fn navigation_uses_the_document_encoding_only_for_the_base_query() {
     let site = serve(|path| {
         html(path, "<base href='/dir/?q=&#233;'>").replace("text/html", "text/html; charset=windows-1252")

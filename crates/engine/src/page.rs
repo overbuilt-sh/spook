@@ -1466,7 +1466,11 @@ impl Page {
     /// The target of the link at a point.
     pub fn link_at(&mut self, x: f32, y: f32) -> Option<Url> {
         let href = self.around(x, y, |e| e.link().filter(|_| e.name == "a").map(str::to_owned))?;
-        loader::resolve(self.shown.view.view_at(x, y).0.base().as_ref(), &href)
+        let view = self.shown.view.view_at(x, y).0;
+        if let Some(scripts) = &self.shown.scripts {
+            return scripts.world.resolve(view.root, &href);
+        }
+        loader::resolve(view.base().as_ref(), &href)
     }
 
     /// The first answer for the element at a point or one around it.

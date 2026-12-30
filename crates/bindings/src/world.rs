@@ -631,7 +631,7 @@ impl World {
         self.resolve_against(node, &self.base_url(node), address)
     }
 
-    fn resolve_against(&self, node: NodeId, base: &Url, address: &str) -> Option<Url> {
+    pub(crate) fn resolve_against(&self, node: NodeId, base: &Url, address: &str) -> Option<Url> {
         let encoding = self.info(node).encoding.get().for_output();
         if encoding != Encoding::Utf8 {
             let encode: &dyn Fn(&str) -> Cow<'_, [u8]> = &|query| {

@@ -268,8 +268,9 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
 
 fn base_changed(cx: &Cx, node: NodeId) {
     let info = cx.world.info(node);
-    let base = mutation::attr(cx, node, "href").and_then(|href| info.fallback_base().join(&href).ok());
-    if let Some(base) = base {
+    let base = mutation::attr(cx, node, "href")
+        .and_then(|href| cx.world.resolve_against(node, &info.fallback_base(), &href));
+    if let Some(base) = base.filter(|url| !matches!(url.scheme(), "data" | "javascript")) {
         info.policies().allows_base(&base);
     }
 }
