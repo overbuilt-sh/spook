@@ -501,6 +501,12 @@ impl Cache {
         self.get(face).is_some_and(|face| face.font.charmap().map_unicode(c).is_some())
     }
 
+    pub(crate) fn has_ink(&self, face: FaceId, c: char) -> bool {
+        let Some(face) = self.get(face) else { return false };
+        let Some(glyph) = face.font.charmap().map_unicode(c) else { return false };
+        face.font.glyph_metrics().extents(glyph).is_some_and(|ink| ink.width != 0.0 && ink.height != 0.0)
+    }
+
     /// The font that metrics come from:
     /// <https://drafts.csswg.org/css-fonts/#first-available-font>
     pub(crate) fn primary(&self, selection: usize) -> Option<FaceId> {
