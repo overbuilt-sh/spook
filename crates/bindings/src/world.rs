@@ -786,6 +786,7 @@ impl World {
                 if let Some(object) = wrappers.get(id) {
                     tracer.object(object);
                     self.reactions.trace_node(id, tracer);
+                    self.players.trace_node(id, tracer);
                 }
                 self.observers.trace_node(id, tracer);
                 self.watchers.trace_node(id, tracer);
