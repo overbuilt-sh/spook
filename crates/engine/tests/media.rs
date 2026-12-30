@@ -1181,6 +1181,8 @@ fn live_cue_styles_repaint_inside_the_same_caption_box() {
         video.ink::cue { color: lime; background: transparent }
         video.faded::cue { color: rgba(0, 255, 0, .5); background: transparent }
         video.tint::cue { color: transparent; background-color: rgba(255, 0, 0, .5) }
+        video.half::cue { color: red; background: red; opacity: .5 }
+        video.hidden::cue { color: red; background: red; opacity: 0 }
         video.tall::cue { color: transparent; background: red; font-size: 12px; line-height: 2 }
         video.fixed::cue { color: transparent; background: red; font-size: 12px; line-height: 24px }
         video.clear::cue { color: transparent; background: transparent }
@@ -1224,6 +1226,10 @@ fn live_cue_styles_repaint_inside_the_same_caption_box() {
     assert!(faded.iter().any(|&(_, [r, g, b])| r < 10 && (120..=136).contains(&g) && b < 10));
     assert!(faded.iter().all(|&(_, [_, g, _])| g < 210));
     let tint = paint(&mut page, "tint");
+    let half = paint(&mut page, "half");
+    assert!(!half.is_empty());
+    assert!(half.iter().all(|&(_, [r, g, b])| r <= 136 && g < 10 && b < 10));
+    assert!(paint(&mut page, "hidden").is_empty());
     let tall = paint(&mut page, "tall");
     assert!(tall.len() > tint.len());
     assert_eq!(paint(&mut page, "fixed"), tall);

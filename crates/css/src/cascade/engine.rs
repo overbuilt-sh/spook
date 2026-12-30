@@ -1038,6 +1038,7 @@ impl StyleEngine {
                             Longhand::FontSize
                                 | Longhand::FontFamily
                                 | Longhand::LineHeight
+                                | Longhand::Opacity
                                 | Longhand::FontWeight
                                 | Longhand::FontStyle
                                 | Longhand::Color

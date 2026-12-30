@@ -866,6 +866,11 @@ impl Caption {
             let span = layout.span;
             let Some(rect) = layout.placed else { continue };
             let Some([left, visible_top, w, h]) = layout.visible() else { continue };
+            let opacity =
+                layout.root.opacity.map_or_else(|| cue.map_or(1.0, |c| c.opacity), |a| f32::from(a) / 255.0);
+            if opacity <= 0.0 {
+                continue;
+            }
             let background = layout.root.background.unwrap_or(background);
             let ink = Ink {
                 color: layout.root.color.unwrap_or(ink.color),
@@ -879,6 +884,10 @@ impl Caption {
             let mut top = y + rect[1];
             let clip = [x + left, y + visible_top, w, h];
             items.push(DisplayItem::PushClip { rect: clip, radii: Radii::default() });
+            // Composite text and its background together, including overlaps.
+            if opacity < 1.0 {
+                items.push(DisplayItem::PushOpacity(opacity));
+            }
             for row in &layout.rows {
                 if row.runs.is_empty() {
                     top += step;
@@ -896,6 +905,9 @@ impl Caption {
                 let baseline = base + (step + metrics.ascent - metrics.descent) * 0.5;
                 row.draw([left, base, row.width, step], baseline.round(), &ink, items);
                 top += height;
+            }
+            if opacity < 1.0 {
+                items.push(DisplayItem::Pop);
             }
             items.push(DisplayItem::Pop);
         }

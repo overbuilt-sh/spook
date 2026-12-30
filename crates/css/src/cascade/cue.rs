@@ -45,7 +45,8 @@ fn layer(key: Key) -> u32 {
 
 type Conditions = Rc<[Rc<MediaQueryList>]>;
 pub(super) type Rule = (Key, Option<CueSelector>, Longhand, CueStyle, Option<Conditions>);
-pub(super) const PROPERTIES: [Longhand; 5] = [
+pub(super) const PROPERTIES: [Longhand; 6] = [
+    Longhand::Opacity,
     Longhand::Color,
     Longhand::BackgroundColor,
     Longhand::FontWeight,
@@ -63,6 +64,7 @@ fn declarations(mut body: Cursor) -> Vec<(bool, Longhand, CueStyle)> {
         if !matches!(
             name.to_ascii_lowercase().as_str(),
             "color"
+                | "opacity"
                 | "background"
                 | "background-color"
                 | "font-weight"
@@ -81,6 +83,9 @@ fn declarations(mut body: Cursor) -> Vec<(bool, Longhand, CueStyle)> {
         for Declaration { property, value, important, .. } in parsed {
             let mut style = CueStyle::default();
             match (property, value) {
+                (Longhand::Opacity, Value::Number(n)) => {
+                    style.opacity = Some((n.clamp(0.0, 1.0) * 255.0).round() as u8)
+                }
                 (Longhand::Color, Value::Color(c)) => style.color = Some(c),
                 (Longhand::BackgroundColor, Value::Color(c)) => style.background = Some(c),
                 (Longhand::FontWeight, Value::FontWeight(w)) => style.weight = Some(w),
@@ -210,6 +215,9 @@ impl CueClasses {
                     // Retain only the winning declaration per property here,
                     // bounding the stored rules even for long selector lists.
                     for property in PROPERTIES {
+                        if property == Longhand::Opacity && subject.cue_selector.is_some() {
+                            continue;
+                        }
                         let winner = values.iter().filter(|v| v.1 == property).max_by_key(|v| v.0);
                         let Some(&(important, _, value)) = winner else { continue };
                         let key = track_key(important, selector.specificity, current);
@@ -312,6 +320,7 @@ impl CueClasses {
                     continue;
                 }
                 match property {
+                    Longhand::Opacity => root.opacity = value.opacity,
                     Longhand::Color => root.color = value.color,
                     Longhand::BackgroundColor => root.background = value.background,
                     Longhand::FontWeight => root.weight = value.weight,
