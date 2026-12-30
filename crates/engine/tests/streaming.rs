@@ -485,6 +485,28 @@ fn a_picture_can_gain_its_first_matching_source_after_resize() {
 }
 
 #[test]
+fn resizing_a_broken_picture_only_notifies_when_it_recovers() {
+    let server = serve_as("image/svg+xml", "");
+    let mut page = responsive_page(
+        &server,
+        "<picture><source media='(min-width:500px)' srcset='/'>
+         <source media='(min-width:300px)' srcset='/second-broken'>
+         <img id=photo src='/first-broken'></picture>",
+    );
+    wait_for(&mut page, |page| run(page, "log.join()") == "error:0");
+    page.resize(400.0, 100.0);
+    wait_for(&mut page, |_| server.has_seen("/second-broken"));
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "error:0");
+    page.resize(600.0, 100.0);
+    wait_for(&mut page, |_| server.has_seen("/"));
+    server.page.send(LARGE_IMAGE).unwrap();
+    server.page.send("").unwrap();
+    page.wait();
+    assert_eq!(run(&mut page, "log.join()"), "error:0,load:40");
+}
+
+#[test]
 fn resizing_without_a_loaded_fallback_reports_failure_and_rejects_the_old_decode() {
     let server = serve_as("image/svg+xml", "");
     let mut page = responsive_page(&server, "<img id=photo sizes='100vw' srcset='/ 200w, /broken 400w'>");
