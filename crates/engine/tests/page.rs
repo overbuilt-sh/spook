@@ -873,7 +873,7 @@ fn text_emphasis_distinguishes_control_pictures_from_authored_symbols() {
     let marks = |page: &mut Page| {
         let mut pixels = vec![0; 200 * 100 * 4];
         assert!(page.render(&mut pixels, 200, 100, 1.0));
-        pixels.chunks_exact(4).filter(|rgba| rgba[0] == 255 && rgba[1] == 0).count()
+        pixels.as_chunks::<4>().0.iter().filter(|rgba| rgba[0] == 255 && rgba[1] == 0).count()
     };
     assert_eq!(marks(&mut page), 0);
     page.evaluate("t.textContent=String.fromCodePoint(0x2401,0xfffd)").unwrap();
