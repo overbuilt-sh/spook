@@ -421,6 +421,7 @@ impl Layout<'_> {
             }
             let laid = self.grid_item(item, space, area, 0.0);
             let mut fragment = laid.fragment;
+            super::keep_basis(&mut fragment, &item.node.style, area.width);
             let rect = &mut fragment.rect;
             let size = if across {
                 rect.width + laid.margin.left + laid.margin.right

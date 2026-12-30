@@ -1653,6 +1653,26 @@ fn resolved_grid_tracks_follow_resize_and_implicit_placement() {
 }
 
 #[test]
+fn used_margins_and_paddings_in_grids_refer_to_the_area() {
+    const GRID: &str = "<style>*{margin:0;padding:0}</style>\
+        <div id=g style='display:grid;position:relative;width:500px;grid:100px/50px 100px'>\
+        <p id=a style='grid-column:2;margin:10%;padding:5% 20%'>\
+        <b id=b style='display:block;margin-left:50%'></b></p>\
+        <p id=c style='position:absolute;grid-area:1/2/2/3;padding-left:10%'></p></div>";
+    let mut page = load(serve(&[("/", HTML, GRID)]));
+    let script = "[[a,'marginLeft'],[a,'marginTop'],[a,'paddingLeft'],[a,'paddingTop'],[a,'width'],\
+        [a,'height'],[b,'marginLeft'],[c,'paddingLeft']].map(([e, p]) => getComputedStyle(e)[p]).join()";
+    let used = page.evaluate(script).unwrap();
+    assert_eq!(used, "10px,10px,20px,5px,40px,70px,20px,10px");
+    // Percentages always refer to the length of the lines around.
+    page.evaluate("g.style.writingMode='vertical-lr'").unwrap();
+    let used = page.evaluate(script).unwrap();
+    assert_eq!(used, "10px,10px,20px,5px,40px,70px,35px,10px");
+    page.evaluate("g.style.display='inline grid-lanes';g.style.writingMode=''").unwrap();
+    assert_eq!(page.evaluate("getComputedStyle(a).marginLeft").unwrap(), "10px");
+}
+
+#[test]
 fn computed_styles_have_counters_and_content() {
     let mut page = Page::new(100.0, 100.0);
     page.load_html(

@@ -205,7 +205,12 @@ fn walk(
     tests::ENTERED.set(tests::ENTERED.get() + 1);
     let rect = fragment.rect;
     let link = around.enter(movers, fragment);
-    let before = around;
+    let basis = fragment.scrolling.as_ref().and_then(|scrolling| scrolling.basis);
+    let width = basis.unwrap_or(match fragment.style.position {
+        Position::Absolute => around.absolute,
+        Position::Fixed => around.fixed,
+        _ => around.width,
+    });
     if let Some(node) = fragment.node.filter(|_| is_own_box(fragment)) {
         let place = Placed {
             fallback: fragment.anchored().and_then(|a| a.fallback),
@@ -213,11 +218,7 @@ fn walk(
             corner: around.corner,
             border: fragment.border,
             size: [rect.width, rect.height],
-            around: match fragment.style.position {
-                Position::Absolute => around.absolute,
-                Position::Fixed => around.fixed,
-                _ => around.width,
-            },
+            around: width,
             link,
         };
         found(node, place);
@@ -238,13 +239,8 @@ fn walk(
         if style.contains_fixed() {
             around.fixed = padded;
         }
-        let own = match style.position {
-            Position::Absolute => before.absolute,
-            Position::Fixed => before.fixed,
-            _ => before.width,
-        };
         if style.display != Display::Inline || style.is_item {
-            around.width = padded - padding.map(|side| side.resolve(own)).iter().sum::<f32>();
+            around.width = padded - padding.map(|side| side.resolve(width)).iter().sum::<f32>();
         }
     }
     for child in fragment.children.iter().filter(|child| leads(child)) {

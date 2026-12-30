@@ -355,6 +355,9 @@ pub struct Scrolling {
     pub end: [f32; 2],
     /// The grid area that a `sticky` box stays in, from its own corner.
     pub area: Option<Rect>,
+    /// The length that percentages in its margins and padding refer to, for
+    /// one that has any and is in a grid area.
+    pub basis: Option<f32>,
     /// Set for boxes that are placed next to another one.
     pub anchored: Option<Anchored>,
 }
