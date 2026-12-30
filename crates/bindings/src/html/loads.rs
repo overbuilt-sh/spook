@@ -262,7 +262,35 @@ pub fn offers_changed(cx: &mut Cx, picture: NodeId, start: NodeId) {
         let after = document.children(picture).skip_while(|node| *node != start);
         after.filter(|node| document.element(*node).is_some_and(|e| e.is_html("img"))).collect()
     };
-    images.into_iter().for_each(|image| image_changed(cx, image));
+    for image in images {
+        let Some(window) = cx.world.window_for(image) else { continue };
+        window.view.choices_changed(image);
+        // Editing a source need not change the selected request. In
+        // particular an unsupported type can leave the fallback loading.
+        // Compare the full request, including CORS and referrer policy.
+        if let Some(selected) = image_source(cx, image) {
+            let loads = &window.loads;
+            let pending = loads.waiting.borrow().iter().any(|(id, what)| {
+                *id == image
+                    && matches!(what, What::Picture(source, _) | What::Next(source) if *source == selected)
+            });
+            if pending {
+                continue;
+            }
+            // A lazy or newly planned image can already have a decode
+            // promise before the network request has started.
+            if loads.is_planned(image)
+                && loads.decoding.borrow().iter().any(|waiting| {
+                    waiting.node == image
+                        && waiting.source == selected
+                        && !superseded(cx, image, &waiting.selection)
+                })
+            {
+                continue;
+            }
+        }
+        request_image(cx, image);
+    }
 }
 
 /// The screen changed, and images may show something else on it:
@@ -307,6 +335,10 @@ pub fn image_changed(cx: &mut Cx, node: NodeId) {
         return;
     }
     cx.view_of(node).choices_changed(node);
+    request_image(cx, node);
+}
+
+fn request_image(cx: &mut Cx, node: NodeId) {
     let window = loads_of(cx, node);
     window.loads.forget(node);
     window.loads.started.borrow_mut().insert(node, Rc::new(()));
