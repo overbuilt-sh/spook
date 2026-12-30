@@ -576,8 +576,16 @@ impl Layout<'_> {
             let relative = |track: &Track<LengthPercentage>| {
                 [&track.min, &track.max].iter().any(|b| matches!(b, Breadth::Fixed(l) if l.has_percentage()))
             };
-            if used > natural || tracks.iter().any(relative) || flex.row_gap.has_percentage() {
-                rows = rows_in(Room::Exactly(used.max(natural)));
+            // Shares that do not add up to one leave some of the height, which
+            // so far only came from the content, and limits take some away.
+            let shares = tracks.iter().filter_map(|track| match track.max {
+                Breadth::Fraction(share) => Some(share),
+                _ => None,
+            });
+            let flexible = shares.clone().next().is_some() && (used < natural || shares.sum::<f32>() < 1.0);
+            let relative = tracks.iter().any(relative) || flex.row_gap.has_percentage();
+            if used > natural || relative || flexible {
+                rows = rows_in(Room::Exactly(used));
             }
             used
         });

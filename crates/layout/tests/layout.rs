@@ -2549,6 +2549,27 @@ fn pictures_only_hold_tracks_open_as_far_as_those_ask() {
 }
 
 #[test]
+fn flexible_rows_settle_once_the_height_is_known() {
+    let rows = |css: &str, heights: &[f32]| {
+        let html: String =
+            heights.iter().map(|height| format!("<p class=t style=height:{height}px></p>")).collect();
+        let css = format!("#g{{display:grid;{css}}} #e{{grid-row:-2;grid-column:2}}");
+        let html = format!("<div id=g>{html}<p id=e></p></div>");
+        [boxes(&css, &html, "g")[0][3], boxes(&css, &html, "e")[0][1], boxes(&css, &html, "e")[0][3]]
+    };
+    // Rows of 40 make a grid of 80, and that makes rows of 32.
+    assert_eq!(rows("grid-template-rows:repeat(2,minmax(0,.4fr))", &[100.0]), [80.0, 32.0, 32.0]);
+    let gap = "grid-template-rows:repeat(2,minmax(0,.4fr));row-gap:10px";
+    assert_eq!(rows(gap, &[100.0]), [90.0, 42.0, 32.0]);
+    assert_eq!(rows("grid-template-rows:1fr 1fr", &[30.0]), [60.0, 30.0, 30.0]);
+    // A greatest height takes from flexible rows, but not from others.
+    let most = "grid-template-rows:minmax(10px,1fr) minmax(10px,4fr);row-gap:33px;max-height:70px";
+    assert_eq!(rows(most, &[0.0]), [70.0, 43.0, 27.0]);
+    assert_eq!(rows("grid-template-rows:60px 40px;max-height:70px", &[0.0]), [70.0, 60.0, 40.0]);
+    assert_eq!(rows("grid-template-rows:20px 50%;max-height:40px", &[0.0])[2], 20.0);
+}
+
+#[test]
 fn stretched_boxes_in_grids_follow_their_ratio() {
     let size = |item: &str| {
         let css = format!("#g{{display:grid;grid:60px / 100px}} #t{{aspect-ratio:1/2;{item}}}");
