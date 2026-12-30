@@ -1,13 +1,13 @@
 //! Entries as scripts see them, and where navigations go.
 
-use super::{is_active, known, load_state};
+use super::{is_active, load_state, visible};
 use crate::embedder::{Entry, State as Stored};
 use crate::webidl::Member::{Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use crate::window::Window;
 use spook_js::{JsResult, Tracer, Value};
 use spook_net::policies::ReferrerPolicy;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use url::Url;
 
@@ -15,25 +15,39 @@ use url::Url;
 pub struct HistoryEntry {
     window: Weak<Window>,
     pub entry: RefCell<Entry>,
+    pub(super) listed: Cell<bool>,
 }
 
 impl State for HistoryEntry {}
 
 impl HistoryEntry {
     pub fn new(window: &Rc<Window>, entry: Entry) -> Self {
-        Self { window: Rc::downgrade(window), entry: RefCell::new(entry) }
+        Self { window: Rc::downgrade(window), entry: RefCell::new(entry), listed: Cell::new(false) }
     }
 
     /// The entry as it is now, unless the document is gone.
     fn now(&self) -> Option<(Rc<Window>, Entry)> {
         let window = self.window.upgrade().filter(is_active)?;
-        let own = self.entry.borrow().clone();
-        let known = window.navigable.entries.all.borrow().iter().find(|entry| entry.id == own.id).cloned();
-        Some((window, known.unwrap_or(own)))
+        // Only listed wrappers receive history updates. An ID can survive
+        // beyond an origin boundary or reappear after this object's disposal.
+        let entry = self.entry.borrow().clone();
+        if entry.origin != window.origin {
+            return None;
+        }
+        Some((window, entry))
     }
 
     fn index(&self) -> i32 {
-        let place = self.now().and_then(|(window, own)| known(&window).0.iter().position(|e| e.id == own.id));
+        if !self.listed.get() {
+            return -1;
+        }
+        let Some(window) = self.window.upgrade().filter(is_active) else { return -1 };
+        let entries = &window.navigable.entries;
+        let all = entries.all.borrow();
+        let (list, _) = visible(&window, &all, entries.at.get());
+        // A replacement can reuse the key, but never the entry's identity.
+        let own = self.entry.borrow();
+        let place = list.iter().position(|e| e.id == own.id && own.origin == window.origin);
         place.and_then(|place| i32::try_from(place).ok()).unwrap_or(-1)
     }
 

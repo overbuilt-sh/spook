@@ -17,6 +17,7 @@ pub(super) fn allowed(element: &Element) -> bool {
 }
 
 pub(super) struct Step {
+    pub revision: u64,
     pub node: NodeId,
     pub owner: NodeId,
     pub text: String,
@@ -29,6 +30,7 @@ pub(super) struct Step {
 
 #[derive(Default)]
 pub(super) struct History {
+    revision: u64,
     done: VecDeque<Step>,
     undone: VecDeque<Step>,
     last: Option<Instant>,
@@ -69,7 +71,7 @@ impl History {
         }
     }
 
-    fn commit(&mut self, step: Step, extra: &Extra) {
+    fn commit(&mut self, mut step: Step, extra: &Extra) {
         let Some(value) = &extra.value else { return };
         if value.capacity() > BYTES || step.text.capacity() > BYTES {
             self.forget(step.node);
@@ -79,6 +81,8 @@ impl History {
             return;
         }
         self.undone.retain(|s| s.node != step.node);
+        self.revision = self.revision.wrapping_add(1);
+        step.revision = self.revision;
         let quick = self.last.replace(Instant::now()).is_some_and(|t| t.elapsed() < Duration::from_secs(2));
         let typing = matches!(step.kind, "insertText" | "deleteContentBackward" | "deleteContentForward");
         if let Some(last) = self.done.back_mut()
@@ -89,6 +93,7 @@ impl History {
             && quick
             && last.after == step.before
         {
+            last.revision = step.revision;
             last.after = step.after;
             last.after_direction = step.after_direction;
             return;
@@ -96,18 +101,21 @@ impl History {
         push(&mut self.done, step);
     }
 
-    fn next(&self, node: NodeId, owner: NodeId, forward: bool) -> Option<usize> {
+    fn next(&self, node: NodeId, owner: NodeId, forward: bool) -> Option<(usize, u64)> {
         let steps = if forward { &self.undone } else { &self.done };
-        steps.iter().rposition(|s| s.node == node && s.owner == owner)
+        let index = steps.iter().rposition(|s| s.node == node && s.owner == owner)?;
+        Some((index, steps[index].revision))
     }
 
     fn apply(&mut self, node: NodeId, owner: NodeId, forward: bool, extra: &mut Extra) -> Option<()> {
-        let index = self.next(node, owner, forward)?;
+        let (index, _) = self.next(node, owner, forward)?;
         let value = extra.value.as_mut()?;
         self.last = None;
         let (from, to) =
             if forward { (&mut self.undone, &mut self.done) } else { (&mut self.done, &mut self.undone) };
         let mut step = from.remove(index).unwrap();
+        self.revision = self.revision.wrapping_add(1);
+        step.revision = self.revision;
         // The value we replace is exactly the one the opposite action needs.
         std::mem::swap(value, &mut step.text);
         extra.user_edited = true;
@@ -116,6 +124,14 @@ impl History {
         push(to, step);
         Some(())
     }
+}
+
+// A replay can restore the same value with a different selection. Compare
+// both stack tops for this field, independent of edits to other controls.
+pub(crate) fn revisions(cx: &Cx, node: NodeId) -> [Option<u64>; 2] {
+    let owner = cx.world.info_document(node);
+    let history = cx.world.input.history.borrow();
+    [false, true].map(|forward| history.next(node, owner, forward).map(|s| s.1))
 }
 
 pub(crate) fn available(cx: &Cx, node: NodeId, forward: bool) -> Option<NodeId> {
@@ -136,11 +152,17 @@ pub(crate) fn replay(cx: &mut Cx, node: NodeId, forward: bool, user: bool) -> bo
     let Some(owner) = available(cx, node, forward) else { return false };
     let Ok(target) = cx.wrap(node) else { return false };
     let kind = if forward { "historyRedo" } else { "historyUndo" };
-    // The handler may move focus, reset the form or replace the value.
-    if user
-        && (!edit_event(cx, target, "beforeinput", kind, "") || available(cx, node, forward) != Some(owner))
-    {
-        return true;
+    if user {
+        // A nested command can replace the next step or extend it in place.
+        // A change to another control's history may only shift its index.
+        let revision = |cx: &Cx| cx.world.input.history.borrow().next(node, owner, forward).map(|s| s.1);
+        let pending = revision(cx);
+        if !edit_event(cx, target, "beforeinput", kind, "")
+            || available(cx, node, forward) != Some(owner)
+            || revision(cx) != pending
+        {
+            return true;
+        }
     }
     let moved = {
         let mut tree = cx.world.document.borrow_mut();
@@ -168,6 +190,7 @@ mod tests {
     fn the_history_budget_is_shared_by_controls() {
         let mut steps = VecDeque::new();
         let step = |index, size| Step {
+            revision: 0,
             node: NodeId::from_bits(index),
             owner: NodeId::from_bits(0),
             text: "a".repeat(size),

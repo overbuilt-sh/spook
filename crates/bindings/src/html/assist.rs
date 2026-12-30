@@ -8,6 +8,7 @@ use crate::editing::{host_of, typing};
 use crate::webidl::Cx;
 use crate::world::World;
 use spook_dom::NodeId;
+use spook_dom::forms::range::Slider;
 use spook_js::Vm;
 use std::rc::Rc;
 
@@ -22,6 +23,7 @@ pub enum Assist {
     Select([Point; 2]),
     /// Moves a slider and the like.
     SetValue(f64),
+    StepRange { increase: bool },
 }
 
 /// Does something with an element, if that is still there.
@@ -43,7 +45,7 @@ pub fn assist(vm: &mut Vm, world: &Rc<World>, node: NodeId, what: &Assist) {
             Assist::Focus => take_focus(cx, node),
             Assist::Write(text) => write(cx, node, text),
             Assist::Select(points) => select(cx, *points),
-            Assist::SetValue(value) => set_value(cx, node, *value),
+            Assist::SetValue(_) | Assist::StepRange { .. } => set_value(cx, node, what),
         }
     });
 }
@@ -118,19 +120,90 @@ fn select(cx: &mut Cx, [from, to]: [Point; 2]) {
     range::with_selection(cx, root, |cx| _ = range::select(cx, from, to));
 }
 
-fn set_value(cx: &mut Cx, node: NodeId, value: f64) {
-    let before = forms::value(&cx.world.document.borrow(), node);
-    let is_number = {
-        let document = cx.world.document.borrow();
-        let is_number = |kind: &str| matches!(kind, "range" | "number");
-        document.element(node).is_some_and(|e| e.is_html("input") && is_number(e.input_type()))
-    };
-    if !is_number || !value.is_finite() {
+fn writable_kind(cx: &Cx, node: NodeId) -> Option<&'static str> {
+    let document = cx.world.document.borrow();
+    let element = document.element(node)?;
+    let kind = element.input_type();
+    let disabled = std::iter::once(node).chain(document.ancestors(node)).find_map(|n| {
+        match document.element(n)?.attr("aria-disabled")?.trim().to_ascii_lowercase().as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        }
+    });
+    if !element.is_html("input")
+        || !matches!(kind, "number" | "range")
+        || !document.is_connected(node)
+        || document.is_disabled(node)
+        || document.is_inert(node)
+        || disabled == Some(true)
+        || element.attr("aria-readonly").is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))
+        || kind == "number" && element.attr("readonly").is_some()
+    {
+        return None;
+    }
+    Some(kind)
+}
+
+fn set_value(cx: &mut Cx, node: NodeId, action: &Assist) {
+    let Some(kind) = writable_kind(cx, node) else { return };
+    if kind == "number"
+        && let Assist::StepRange { increase } = action
+    {
+        // Use the spinner's editing transaction, including cancelable
+        // beforeinput, undo history and the change baseline for blur.
+        take_focus(cx, node);
+        if writable_kind(cx, node) == Some(kind)
+            && cx.world.document.borrow().interaction().focused == Some(node)
+        {
+            input::step_number(cx, node, *increase);
+        }
         return;
     }
-    forms::set_value(cx, node, &value.to_string());
-    if forms::value(&cx.world.document.borrow(), node) != before {
-        activation::fire_input(cx, node);
+    let (before, value) = {
+        let document = cx.world.document.borrow();
+        let before = forms::value(&document, node);
+        let value = if kind == "range" {
+            let slider = Slider::new(document.element(node).unwrap());
+            let current = slider.sanitize(&before);
+            let next = match action {
+                Assist::StepRange { increase } => slider.advance(current, *increase, false),
+                Assist::SetValue(value) if value.is_finite() => slider.snap(*value),
+                _ => return,
+            };
+            // A no-op at a bound must not dirty an author-provided default.
+            if next == current {
+                return;
+            }
+            next
+        } else if let Assist::SetValue(value) = action {
+            let element = document.element(node).unwrap();
+            let bound = |name| element.attr(name).and_then(spook_dom::forms::number::parse);
+            let min = bound("min").unwrap_or(f64::MIN);
+            let max = bound("max").unwrap_or(f64::MAX);
+            if min > max || !value.is_finite() {
+                return;
+            }
+            value.clamp(min, max)
+        } else {
+            return;
+        };
+        (before, value)
+    };
+    let written = value.to_string();
+    if !value.is_finite() || written == before {
+        return;
+    }
+    forms::set_value(cx, node, &written);
+    let focus = cx.world.input.focus_revision.get();
+    activation::fire_input(cx, node);
+    if writable_kind(cx, node) == Some(kind)
+        && cx.world.input.focus_revision.get() == focus
+        && {
+            let current = forms::value(&cx.world.document.borrow(), node);
+            if kind == "number" { current == written } else { current != before }
+        }
+    {
         events::fire_at(cx, node, "change", true, false);
     }
 }

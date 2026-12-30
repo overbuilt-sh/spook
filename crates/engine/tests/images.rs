@@ -56,6 +56,192 @@ fn the_screen_decides_which_picture_is_shown() {
 }
 
 #[test]
+fn calculated_media_limits_reselect_images_at_the_inclusive_breakpoint() {
+    let mut page = Page::new(280.0, 200.0);
+    let (small, large) = (square("red", 120), square("lime", 240));
+    page.load_html(
+        &format!(
+            "<img sizes='(min-width: calc(50vw + 150px)) calc(100vw - 100px), 100px'
+             srcset=\"{small} 120w, {large} 240w\">"
+        ),
+        None,
+    );
+    wait_for(&mut page, SHOWN, "true red 100 100");
+    page.resize(300.0, 200.0);
+    wait_for(&mut page, SHOWN, "true lime 200 200");
+    page.resize(299.0, 200.0);
+    wait_for(&mut page, SHOWN, "true red 100 100");
+    page.evaluate("i.sizes = 'calc(50% + 180px), 90px'").unwrap();
+    wait_for(&mut page, SHOWN, "true red 90 90");
+}
+
+#[test]
+fn lazy_auto_sizes_follow_the_content_box_after_layout_changes() {
+    let mut page = Page::new(240.0, 300.0);
+    let (small, large) = (square("red", 120), square("lime", 240));
+    page.load_html(
+        &format!(
+            "<!doctype html><img id=photo loading=lazy sizes='AUTO, 220px'
+             style='display:block;box-sizing:border-box;width:50vw;padding:10px;height:80px'
+             srcset=\"{small} 120w, {large} 240w\">"
+        ),
+        None,
+    );
+    let state = "[photo.complete, photo.currentSrc.includes('lime'), photo.naturalWidth].join()";
+    wait_for(&mut page, state, "true,false,100");
+    page.evaluate("const log = []; photo.onload = () => log.push(photo.naturalWidth); 0").unwrap();
+    page.resize(400.0, 300.0);
+    wait_for(&mut page, state, "true,true,180");
+    wait_for(&mut page, "log.join()", "180");
+    page.evaluate("photo.style.width = '100px'").unwrap();
+    wait_for(&mut page, state, "true,false,80");
+    wait_for(&mut page, "log.join()", "180,80");
+    page.evaluate("photo.style.width = '110px'").unwrap();
+    wait_for(&mut page, state, "true,false,90");
+    page.evaluate("photo.style.height = '70px'").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "180,80");
+}
+
+#[test]
+fn a_cached_fallback_does_not_override_the_rendered_auto_width() {
+    let mut page = Page::new(400.0, 300.0);
+    let (small, large) = (square("red", 120), square("lime", 240));
+    page.load_html(&format!("<img id=warm src=\"{large}\">"), None);
+    page.wait();
+    page.evaluate(&format!(
+        "const photo = new Image();
+         photo.loading = 'lazy'; photo.width = 90; photo.height = 60;
+         photo.sizes = 'auto, 220px'; photo.srcset = \"{small} 120w, {large} 240w\";
+         warm.replaceWith(photo);
+         let decoded = ''; photo.decode().then(() => decoded = 'ok', e => decoded = e.name); 0"
+    ))
+    .unwrap();
+    wait_for(&mut page, SHOWN, "true red 90 90");
+    wait_for(&mut page, "decoded", "ok");
+}
+
+#[test]
+fn an_unrendered_lazy_image_uses_the_cached_fallback_until_it_has_a_box() {
+    let mut page = Page::new(400.0, 300.0);
+    let (small, large) = (square("red", 120), square("lime", 240));
+    page.load_html(&format!("<img id=warm src=\"{small}\">"), None);
+    page.wait();
+    page.evaluate(&format!(
+        "const photo = new Image(); photo.hidden = true;
+         photo.loading = 'lazy'; photo.width = 200; photo.height = 60;
+         photo.sizes = 'auto, 100px'; photo.srcset = \"{small} 120w, {large} 240w\";
+         warm.replaceWith(photo); 0"
+    ))
+    .unwrap();
+    wait_for(&mut page, "photo.naturalWidth", "100");
+    page.evaluate("photo.hidden = false").unwrap();
+    wait_for(&mut page, SHOWN, "true lime 200 200");
+}
+
+#[test]
+fn picture_sources_without_sizes_inherit_the_images_fallback_list() {
+    let mut page = Page::new(400.0, 300.0);
+    let (small, large) = (square("red", 120), square("lime", 240));
+    for (loading, sizes) in [("eager", "auto, 100px"), ("lazy", " auto, 100px")] {
+        page.load_html(
+            &format!(
+                "<picture><source srcset=\"{small} 120w, {large} 240w\">
+                 <img loading='{loading}' sizes='{sizes}' width=200 height=60></picture>"
+            ),
+            None,
+        );
+        wait_for(&mut page, SHOWN, "true red 100 200");
+    }
+}
+
+#[test]
+fn editing_a_picture_descriptor_resizes_the_cached_image_and_following_content() {
+    let mut page = Page::new(200.0, 160.0);
+    let image = square("lime", 120);
+    page.load_html(
+        &format!(
+            "<!doctype html><style>body {{margin:0}} img {{display:block}}</style>
+             <picture><source id=offer srcset=\"{image} 1x\"><img id=photo></picture><div id=after></div>"
+        ),
+        None,
+    );
+    page.wait();
+    let setup = "const url = photo.currentSrc;
+        const sizes = () => [photo.currentSrc === url, photo.naturalWidth, photo.naturalHeight,
+            photo.offsetWidth, photo.offsetHeight, after.getBoundingClientRect().top].join();
+        sizes()";
+    assert_eq!(page.evaluate(setup).unwrap(), "true,120,120,120,120,120");
+    for (descriptor, side) in [("2x", 60), ("1.5x", 80), ("1x", 120)] {
+        let edit = format!("offer.srcset = url + ' {descriptor}'; 0");
+        page.evaluate(&edit).unwrap();
+        page.wait();
+        let expected = format!("true,{side},{side},{side},{side},{side}");
+        assert_eq!(page.evaluate("sizes()").unwrap(), expected, "{descriptor}");
+    }
+}
+
+#[test]
+fn width_density_tracks_the_viewport_even_when_the_url_is_unchanged() {
+    let mut page = Page::new(200.0, 200.0);
+    let image = "data:image/svg+xml,<svg%20xmlns='http://www.w3.org/2000/svg'%20width='400'%20height='200'/>";
+    page.load_html(
+        &format!("<img id=photo sizes='50vw' srcset=\"{image} 400w\" style='display:block'>"),
+        None,
+    );
+    page.wait();
+    let setup = "const url = photo.currentSrc, loads = [];
+        photo.onload = () => loads.push(photo.naturalWidth);
+        const state = () => [photo.currentSrc === url, photo.naturalWidth, photo.naturalHeight,
+            photo.offsetWidth, photo.offsetHeight].join(); state()";
+    assert_eq!(page.evaluate(setup).unwrap(), "true,100,50,100,50");
+    page.resize(320.0, 200.0);
+    assert_eq!(page.evaluate("state()").unwrap(), "true,160,80,160,80");
+    wait_for(&mut page, "loads.join()", "160");
+    // Changing only the height leaves 50vw and the selected density alone.
+    page.resize(320.0, 240.0);
+    page.wait();
+    assert_eq!(page.evaluate("loads.join()").unwrap(), "160");
+    page.evaluate("photo.sizes = '25vw'").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("state()").unwrap(), "true,80,40,80,40");
+}
+
+#[test]
+fn device_scale_can_select_a_new_density_of_the_same_resource() {
+    let mut page = Page::new(200.0, 100.0);
+    let image = square("red", 80);
+    page.load_html(&format!("<img srcset=\"{image} 1x, {image} 2x\">"), None);
+    wait_for(&mut page, SHOWN, "true red 80 80");
+    page.set_scale(2.0);
+    wait_for(&mut page, SHOWN, "true red 40 40");
+    page.set_scale(1.0);
+    wait_for(&mut page, SHOWN, "true red 80 80");
+}
+
+#[test]
+fn picture_type_hints_recognize_supported_png_and_icon_mime_types() {
+    // Selection uses the hint before fetching. Use the same decodable
+    // resource for both hints to isolate selection from format decoding.
+    let (candidate, fallback) = (square("lime", 20), square("red", 10));
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        &format!(
+            "<picture><source id=offer type='image/unknown' srcset=\"{candidate}\">
+             <img src=\"{fallback}\"></picture>"
+        ),
+        None,
+    );
+    wait_for(&mut page, SHOWN, "true red 10 10");
+    for kind in ["IMAGE/APNG", "image/vnd.microsoft.icon; version=1"] {
+        page.evaluate(&format!("offer.type = '{kind}'")).unwrap();
+        wait_for(&mut page, SHOWN, "true lime 20 20");
+        page.evaluate("offer.type = 'image/unknown'").unwrap();
+        wait_for(&mut page, SHOWN, "true red 10 10");
+    }
+}
+
+#[test]
 fn lazy_pictures_wait_until_the_user_comes_near() {
     let mut page = Page::new(200.0, 100.0);
     let (near, far) = (square("red", 10), square("lime", 10));
@@ -160,6 +346,30 @@ fn an_absolute_descendant_can_bypass_the_observer_root() {
     wait_for(&mut page, "seen.join()", "false");
     page.evaluate("tray.style.position = 'relative'").unwrap();
     wait_for(&mut page, "seen.join()", "false,true");
+}
+
+#[test]
+fn decode_rejects_after_the_images_frame_is_removed_or_navigated() {
+    for change in ["frame.remove()", "frame.srcdoc = '<p>replacement</p>'"] {
+        let mut page = Page::new(200.0, 100.0);
+        page.load_html("<iframe id=frame srcdoc='<body></body>'></iframe>", None);
+        page.wait();
+        let image = square("red", 20);
+        page.evaluate(&format!(
+            "const old = frame.contentDocument, photo = old.createElement('img');
+             photo.src = \"{image}\"; 0"
+        ))
+        .unwrap();
+        wait_for(&mut page, "photo.naturalWidth", "20");
+        page.evaluate(&format!("{change}; 0")).unwrap();
+        page.wait();
+        page.evaluate(
+            "let result = '';
+             photo.decode().then(() => result = 'loaded', e => result = e.name); 0",
+        )
+        .unwrap();
+        wait_for(&mut page, "result", "EncodingError");
+    }
 }
 
 #[test]

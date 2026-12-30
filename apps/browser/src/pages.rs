@@ -13,9 +13,9 @@ use crate::powers::{Power, Reply, Said};
 use crate::printing::{self, Purpose};
 use crate::spaces::FIRST;
 use crate::trace::{Asked, Round};
-use spook_engine::Assist;
 use spook_engine::accessibility::{Id, Spot, Update};
 use spook_engine::media::Mixer;
+use spook_engine::{Assist, BlockKey};
 use spook_engine::{
     ChoiceRequest, ChosenFile, Clip, Context, Dialog, Download, Failure, FileRequest, Finding, Key,
     Modifiers, MouseCursor, Needs, NodeId, NoticeOrder, Noticed, Page, Permission, Permit, Permits, Picture,
@@ -924,6 +924,7 @@ impl Host {
                         Act::Focus => Assist::Focus,
                         Act::Write(text) => Assist::Write(text),
                         Act::SetValue(value) => Assist::SetValue(value),
+                        Act::StepRange { increase } => Assist::StepRange { increase },
                         Act::Select(spots) => return tab.page.select_accessible(spots),
                         Act::Reveal => return tab.page.reveal_accessible(id),
                     };
@@ -1679,15 +1680,22 @@ fn scroll(page: &mut Page, key: &Key) -> bool {
         "ArrowDown" if meta => ([0.0, FAR], false),
         "ArrowUp" if meta => ([0.0, -FAR], false),
         _ if meta => return false,
+        "PageUp" | "PageDown" | "Home" | "End" => {
+            let action = match key.key.as_str() {
+                "PageUp" => BlockKey::PageUp,
+                "PageDown" => BlockKey::PageDown,
+                "Home" => BlockKey::Home,
+                _ => BlockKey::End,
+            };
+            page.scroll_block_by_key(action);
+            return true;
+        }
         "ArrowDown" => ([0.0, LINE], false),
         "ArrowUp" => ([0.0, -LINE], false),
         "ArrowRight" => ([LINE, 0.0], false),
         "ArrowLeft" => ([-LINE, 0.0], false),
         " " if shift => ([0.0, -1.0], true),
-        "PageDown" | " " => ([0.0, 1.0], true),
-        "PageUp" => ([0.0, -1.0], true),
-        "Home" => ([0.0, -FAR], false),
-        "End" => ([0.0, FAR], false),
+        " " => ([0.0, 1.0], true),
         _ => return false,
     };
     page.scroll_by_key(by, in_pages);
@@ -1697,6 +1705,35 @@ fn scroll(page: &mut Page, key: &Key) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_navigation_runs_only_after_editing_and_keydown_handlers() {
+        let mut page = Page::new(400.0, 300.0);
+        page.load_html(
+            "<style>#pane {overflow:auto; height:80px; width:240px}
+             #tile {height:400px}</style><div id=pane tabindex=0><div id=tile>
+             <input id=field value=abcd></div></div>",
+            None,
+        );
+        page.wait();
+        let press = |page: &mut Page, name: &str| {
+            let key = Key { key: name.into(), ..Key::default() };
+            page.key_pressed(&key) && scroll(page, &key)
+        };
+        page.evaluate("field.focus(); field.setSelectionRange(2,2)").unwrap();
+        assert!(!press(&mut page, "Home"));
+        assert_eq!(page.evaluate("field.selectionStart").unwrap(), "0");
+        assert!(!press(&mut page, "End"));
+        assert_eq!(page.evaluate("field.selectionStart").unwrap(), "4");
+        page.evaluate("pane.focus(); pane.onkeydown = e => e.preventDefault()").unwrap();
+        assert!(!press(&mut page, "PageDown"));
+        assert_eq!(page.evaluate("pane.scrollTop").unwrap(), "0");
+        page.evaluate("pane.onkeydown = null").unwrap();
+        for (key, y) in [("PageDown", "70"), ("End", "320"), ("PageUp", "250"), ("Home", "0"), (" ", "70")] {
+            assert!(press(&mut page, key), "{key}");
+            assert_eq!(page.evaluate("pane.scrollTop").unwrap(), y, "{key}");
+        }
+    }
 
     /// Waits until a page shows in a color and its script has run, which sets
     /// the title. Pages can show before that.
