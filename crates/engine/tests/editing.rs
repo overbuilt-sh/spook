@@ -1015,7 +1015,10 @@ fn selectionchange_reports_a_drag_and_hides_nonstandard_editor_offsets() {
     page.mouse_moved(45.0, 14.0, none);
     page.mouse_released(45.0, 14.0, 0, none);
     page.poll();
-    assert_eq!(run(&mut page, "q.selectionStart<q.selectionEnd && seen.every(id=>id==='q') && seen.length>0"), "true");
+    assert_eq!(
+        run(&mut page, "q.selectionStart<q.selectionEnd && seen.every(id=>id==='q') && seen.length>0"),
+        "true"
+    );
     for id in ["num", "mail"] {
         run(&mut page, &format!("{id}.focus()"));
         page.poll();

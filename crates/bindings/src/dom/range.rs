@@ -844,7 +844,8 @@ impl Selection {
             live.selected.set(Some(self.document));
         }
         let ends = |r: &LiveRange| (r.start.get(), r.end.get());
-        let moved = old_control.is_some() || old_backwards != backwards
+        let moved = old_control.is_some()
+            || old_backwards != backwards
             || old.as_ref().map(|r| ends(&r.live)) != live.as_deref().map(ends);
         cx.view_of(self.document).set_selection(live);
         if moved {

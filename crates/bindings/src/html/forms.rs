@@ -884,10 +884,12 @@ fn stepped(element: &Element, current: Option<f64>, step: Option<f64>, change: f
 
 /// Number and email editors also have a caret, though scripts cannot set it.
 pub(super) fn has_editor(element: &Element) -> bool {
-    element.is_html("textarea") || element.is_html("input") && matches!(
-        element.input_type(),
-        "text" | "search" | "tel" | "url" | "password" | "number" | "email"
-    )
+    element.is_html("textarea")
+        || element.is_html("input")
+            && matches!(
+                element.input_type(),
+                "text" | "search" | "tel" | "url" | "password" | "number" | "email"
+            )
 }
 
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#do-not-apply>

@@ -23,10 +23,8 @@ fn selectionchange_is_queued_per_target_and_can_be_queued_again_by_a_listener() 
 
 #[test]
 fn selectionchange_reaches_detached_controls_and_html_handlers() {
-    let mut page = Page::new(
-        "<!doctype html><div id=box onselectionchange='console.log(event.target.id)'></div>",
-        &[],
-    );
+    let mut page =
+        Page::new("<!doctype html><div id=box onselectionchange='console.log(event.target.id)'></div>", &[]);
     let log = page.run(
         "for (const type of ['text','search','url','tel','password','textarea']) {
            const field=document.createElement(type==='textarea'?'textarea':'input');
