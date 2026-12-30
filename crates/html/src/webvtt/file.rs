@@ -253,10 +253,7 @@ pub fn parse_file(bytes: &[u8]) -> Result<File, FileError> {
             // NOTE, STYLE, REGION, or a block without timings.
             // A definition starts on the second nonempty line. The arrow
             // case above takes precedence: REGION can also be a cue id.
-            if first.trim_ascii_end() == "REGION"
-                && file.cues.is_empty()
-                && lines.peek().is_some_and(body)
-            {
+            if first.trim_ascii_end() == "REGION" && file.cues.is_empty() && lines.peek().is_some_and(body) {
                 if file.regions.len() >= MAX_REGIONS {
                     return Err(FileError::TooLarge);
                 }

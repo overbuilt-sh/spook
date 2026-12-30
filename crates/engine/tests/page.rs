@@ -1981,13 +1981,15 @@ fn focused_panel_keys_follow_block_flow_and_use_the_padded_scrollport() {
     for (writing, sign) in [("vertical-lr", 1), ("vertical-rl", -1)] {
         let mut page = Page::new(400.0, 300.0);
         page.load_html(
-            &format!("<style>body {{margin:0}}
+            &format!(
+                "<style>body {{margin:0}}
                 #wrap {{overflow:auto; width:200px; height:120px; scroll-padding:10px 0 30px}}
                 #pane {{overflow:auto; writing-mode:{writing}; width:120px; height:60px;
                          border:4px solid; scroll-padding-block:10% 28px}}
                 #tile {{width:420px; height:100px}}
                 </style><div id=wrap><div id=pane tabindex=0><div id=tile></div></div>
-                <div style='height:500px'></div></div>"),
+                <div style='height:500px'></div></div>"
+            ),
             None,
         );
         page.wait();
@@ -2193,7 +2195,8 @@ fn repeated_panel_keys_coalesce_before_chaining_to_the_page() {
                  log.push(owner + ':' + kind + (e.snapTargetBlock ? ':' + e.snapTargetBlock.id : ''));
              }, true);
          }",
-    ).unwrap();
+    )
+    .unwrap();
     assert!(page.scroll_block_by_key(PageDown));
     assert!(page.scroll_block_by_key(PageDown));
     page.wait();
@@ -2212,7 +2215,10 @@ fn repeated_panel_keys_coalesce_before_chaining_to_the_page() {
         page.evaluate("log.join()").unwrap(),
         "page:scrollsnapchanging:next,page:scroll,page:scrollsnapchange:next,page:scrollend"
     );
-    assert_eq!(page.evaluate("[port.scrollTop,scrollY,document.activeElement.id].join()").unwrap(), "200,200,port");
+    assert_eq!(
+        page.evaluate("[port.scrollTop,scrollY,document.activeElement.id].join()").unwrap(),
+        "200,200,port"
+    );
 }
 
 #[test]
@@ -2221,14 +2227,16 @@ fn vertical_panel_keys_report_block_targets_and_only_page_steps_obey_snap_stop()
     for (writing, sign, glide) in [("vertical-lr", 1, false), ("vertical-rl", -1, true)] {
         let mut page = Page::new(300.0, 200.0);
         page.load_html(
-            &format!("<!doctype html><style>
+            &format!(
+                "<!doctype html><style>
              #wrap {{overflow:auto; height:120px}}
              #port {{width:100px; height:80px; overflow:auto; writing-mode:{writing};
                      scroll-snap-type:block mandatory; scroll-padding-block-end:20px}}
              section {{width:40px; height:80px; scroll-snap-align:start; scroll-snap-stop:always}}
              </style><div id=wrap><div id=port tabindex=0><section id=a></section><section id=b></section>
              <section id=c></section><section id=d></section><div style='width:60px;height:80px'></div></div>
-             <div style='height:400px'></div></div><script>port.focus()</script>"),
+             <div style='height:400px'></div></div><script>port.focus()</script>"
+            ),
             None,
         );
         page.wait();
@@ -2239,7 +2247,8 @@ fn vertical_panel_keys_report_block_targets_and_only_page_steps_obey_snap_stop()
                  log.push(e.type, e.snapTargetBlock?.id, e.snapTargetInline === null);
              port.onscrollend = () => log.push('end');
              wrap.onscroll = () => log.push('outer'); 0",
-        ).unwrap();
+        )
+        .unwrap();
         // A 70px page step crosses a mandatory stop at 40px. End and
         // Home instead name the far edge, passing the intervening stops.
         for (key, id, x) in [(PageDown, "b", 40), (End, "d", 120), (PageUp, "c", 80), (Home, "a", 0)] {

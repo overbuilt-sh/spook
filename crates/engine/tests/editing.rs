@@ -131,12 +131,9 @@ fn select_typeahead_keeps_repeated_initials_when_a_word_continues() {
             "const log = []; q.oninput = () => log.push('i'); q.onchange = () => log.push('c');
              const state = () => [q.value,log.splice(0).join('')].join(); q.focus()",
         );
-        for (letter, expected) in [
-            ("A", "Alpha,ic"),
-            ("a", "Arizona,ic"),
-            ("r", "Denmark,ic"),
-            ("h", "Denmark,"),
-        ] {
+        for (letter, expected) in
+            [("A", "Alpha,ic"), ("a", "Arizona,ic"), ("r", "Denmark,ic"), ("h", "Denmark,")]
+        {
             write(&mut page, letter);
             assert_eq!(run(&mut page, "state()"), expected, "{attrs}: {letter}");
         }

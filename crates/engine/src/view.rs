@@ -2417,14 +2417,20 @@ impl View {
 
     /// Each enclosing scrollport can have a different block direction. Resolve
     /// the key again when chaining, including at a document boundary.
-    pub fn scroll_block(self: &Rc<Self>, mut node: Option<NodeId>, key: crate::BlockKey, glide: bool) -> bool {
+    pub fn scroll_block(
+        self: &Rc<Self>,
+        mut node: Option<NodeId>,
+        key: crate::BlockKey,
+        glide: bool,
+    ) -> bool {
         use crate::BlockKey::{End, Home, PageDown};
         let mut view = self.clone();
         loop {
             let laid = view.laid();
             let tree = &laid.movers;
             let mut next = node.and_then(|id| {
-                tree.of_node(id).map(|(index, _)| index)
+                tree.of_node(id)
+                    .map(|(index, _)| index)
                     .or_else(|| laid.place(&view.document.borrow(), id)?.link.mover)
             });
             loop {
@@ -2466,7 +2472,11 @@ impl View {
                     view.fragment_pending.set(false);
                     // An instant key action already has its final snap target.
                     // Only a glide needs to defer snapchange and scrollend.
-                    return if glide { view.glide_to(target, to) } else { view.scroll_target(target, to, false) };
+                    return if glide {
+                        view.glide_to(target, to)
+                    } else {
+                        view.scroll_target(target, to, false)
+                    };
                 }
                 if style.scroll.overscroll[axis] != Overscroll::Auto {
                     return false;
