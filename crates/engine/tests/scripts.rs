@@ -2470,3 +2470,35 @@ fn grids_have_room_for_ten_thousand_lines() {
     .unwrap();
     assert_eq!(page.evaluate(size).unwrap(), "19998px,19998px");
 }
+
+#[test]
+fn computed_grid_templates_keep_names_and_repetitions() {
+    let mut page = load(serve(&[("/", HTML, "<div id=g style='font-size:10px'></div>")]));
+    let mut read = |value: &str| {
+        let script = format!("g.style.gridTemplateRows='{value}';getComputedStyle(g).gridTemplateRows");
+        page.evaluate(&script).unwrap()
+    };
+    let same = [
+        "1px [a] repeat(2, 2px 3px) [b] 4px",
+        "100% [a] repeat(auto-fill, [b] 200% [c]) [d] 300%",
+        "repeat(1, 2px [a] 3px) [b] repeat(auto-fit, [c] 200% [d]) [e] 300%",
+        "subgrid [a] [] repeat(2, [b c])",
+        "none",
+    ];
+    for value in same {
+        assert_eq!(read(value), value);
+    }
+    assert_eq!(read("[a] 1em repeat(1, 2em [b] 3em)"), "[a] 10px repeat(1, 20px [b] 30px)");
+}
+
+#[test]
+fn names_of_subgrids_fill_their_lines() {
+    const GRID: &str = "<div style='display:grid;grid-template-columns:repeat(4,10px)'>\
+        <div id=s style='display:grid;grid-column:span 4;\
+        grid-template-columns:subgrid [a] repeat(auto-fill,[b] [c]) [d]'></div></div>";
+    let mut page = load(serve(&[("/", HTML, GRID)]));
+    let read = "getComputedStyle(s).gridTemplateColumns";
+    assert_eq!(page.evaluate(read).unwrap(), "subgrid [a] [b] [c] [d] []");
+    page.evaluate("s.style.gridTemplateColumns='subgrid repeat(2,[x]) [y]'").unwrap();
+    assert_eq!(page.evaluate(read).unwrap(), "subgrid [x] [x] [y] [] []");
+}

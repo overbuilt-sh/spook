@@ -827,5 +827,6 @@ fn tracks(
     };
     let tracks: Option<Vec<_>> = first.iter().zip(second).map(track).collect();
     let names = how.either(&a.before.names, &b.before.names).clone();
-    Some(Template { before: Section { tracks: tracks?, names }, ..a.clone() })
+    let before = Section { tracks: tracks?, names };
+    Some(Template { written: before.written(), before, ..a.clone() })
 }

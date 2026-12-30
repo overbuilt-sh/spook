@@ -5,6 +5,7 @@ mod border_image;
 mod filters;
 mod generated;
 mod gradients;
+mod grids;
 mod layers;
 mod motion;
 mod parts;
@@ -34,7 +35,7 @@ use crate::values::decoration::{LineStyle, Thickness};
 use crate::values::emphasis::{self, Style as EmphasisStyle};
 use crate::values::font::FeatureGroup;
 use crate::values::font::Smoothing;
-use crate::values::grid::{Breadth, GridLine, Template, Track};
+use crate::values::grid::GridLine;
 use crate::values::image::{Image, ObjectFit};
 use crate::values::inline::write as inline;
 use crate::values::link;
@@ -856,43 +857,6 @@ fn shadows(shadows: Option<&[Shadow]>, own: Color, is_text: bool) -> String {
     })
 }
 
-fn track(track: &Track<LengthPercentage>) -> String {
-    let breadth = |breadth: &Breadth<LengthPercentage>| match breadth {
-        Breadth::Fixed(fixed) => length(fixed),
-        Breadth::Fraction(n) => format!("{}fr", number(*n)),
-        Breadth::MinContent => "min-content".to_owned(),
-        Breadth::MaxContent => "max-content".to_owned(),
-        Breadth::Auto => "auto".to_owned(),
-    };
-    if let Some(limit) = &track.limit {
-        return format!("fit-content({})", length(limit));
-    }
-    if track.min == track.max || (track.min == Breadth::Auto && matches!(track.max, Breadth::Fraction(_))) {
-        return breadth(&track.max);
-    }
-    format!("minmax({}, {})", breadth(&track.min), breadth(&track.max))
-}
-
-fn template(template: &Template<LengthPercentage>) -> String {
-    if let Some(lines) = &template.subgrid {
-        let mut text = String::from("subgrid");
-        for line in lines {
-            text.push_str(" [");
-            text.push_str(&line.iter().map(|name| name.as_ref()).collect::<Vec<_>>().join(" "));
-            text.push(']');
-        }
-        return text;
-    }
-    let mut parts: Vec<String> = template.before.tracks.iter().map(track).collect();
-    if let Some(repeated) = &template.repeated {
-        let how = if repeated.collapses { "auto-fit" } else { "auto-fill" };
-        let inner: Vec<String> = repeated.section.tracks.iter().map(track).collect();
-        parts.push(format!("repeat({how}, {})", inner.join(" ")));
-    }
-    parts.extend(template.after.tracks.iter().map(track));
-    if parts.is_empty() { "none".to_owned() } else { parts.join(" ") }
-}
-
 fn grid_line(line: &GridLine) -> String {
     let ident = |name: &str| {
         let mut text = String::new();
@@ -971,15 +935,13 @@ impl ComputedStyle {
                 return "none".into();
             }
             let mut text = String::from("subgrid");
-            for i in 0..=sizes.len() {
+            for line in lines.lines(sizes.len() + 1) {
                 text.push_str(" [");
-                if let Some(line) = lines.get(i) {
-                    for (j, name) in line.iter().enumerate() {
-                        if j > 0 {
-                            text.push(' ');
-                        }
-                        write_ident(name, &mut text);
+                for (j, name) in line.iter().enumerate() {
+                    if j > 0 {
+                        text.push(' ');
                     }
+                    write_ident(name, &mut text);
                 }
                 text.push(']');
             }
@@ -1601,8 +1563,8 @@ impl ComputedStyle {
             "row-gap" => length(&flex.row_gap),
             "column-gap" => length(&flex.column_gap),
             "gap" => two(self.value_text("row-gap")?, self.value_text("column-gap")?),
-            "grid-template-columns" => template(&grid.columns),
-            "grid-template-rows" => template(&grid.rows),
+            "grid-template-columns" => grids::template(&grid.columns),
+            "grid-template-rows" => grids::template(&grid.rows),
             "grid-lanes-direction" => grid.lane_direction.text(),
             "grid-lanes-pack" => word(if grid.lane_dense { "dense" } else { "normal" }),
             "fit-tolerance" => match &grid.fit_tolerance {
@@ -1612,8 +1574,8 @@ impl ComputedStyle {
             },
             "grid-auto-columns" if grid.auto_columns.is_empty() => word("auto"),
             "grid-auto-rows" if grid.auto_rows.is_empty() => word("auto"),
-            "grid-auto-columns" => grid.auto_columns.iter().map(track).collect::<Vec<_>>().join(" "),
-            "grid-auto-rows" => grid.auto_rows.iter().map(track).collect::<Vec<_>>().join(" "),
+            "grid-auto-columns" => grid.auto_columns.iter().map(grids::track).collect::<Vec<_>>().join(" "),
+            "grid-auto-rows" => grid.auto_rows.iter().map(grids::track).collect::<Vec<_>>().join(" "),
             "grid-auto-flow" => {
                 let direction = if grid.by_column { "column" } else { "row" };
                 if grid.dense { format!("{direction} dense") } else { word(direction) }
@@ -1791,5 +1753,22 @@ mod tests {
         assert_eq!(text("a 2").as_deref(), Some("2 a"));
         assert_eq!(value_text("grid-template-rows", "repeat(0, 1px)"), None);
         assert!(value_text("grid-template-rows", "repeat(calc(1 + 1), 1px)").is_some());
+    }
+
+    #[test]
+    fn subgrids_can_repeat_names() {
+        let text = |value| value_text("grid-template-rows", value);
+        for value in ["subgrid repeat(2, [a] [b c])", "subgrid [a] repeat(auto-fill, [b]) [c]"] {
+            assert_eq!(text(value).as_deref(), Some(value));
+        }
+        let invalid = [
+            "subgrid repeat(auto-fit, [a])",
+            "subgrid repeat(auto-fill, [a]) repeat(auto-fill, [b])",
+            "subgrid repeat(2, 10px)",
+            "subgrid repeat(2)",
+        ];
+        for value in invalid {
+            assert_eq!(text(value), None, "{value}");
+        }
     }
 }
