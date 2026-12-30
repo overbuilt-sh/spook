@@ -2361,6 +2361,73 @@ fn submitting_an_invalid_component_focuses_the_correction_and_preserves_the_draf
 }
 
 #[test]
+fn enter_validation_respects_listener_focus_even_when_it_returns_to_the_field() {
+    for (action, expected) in [
+        ("other.focus()", "other"),
+        ("other.focus(); q.focus(); q.setSelectionRange(1,3,'backward')", "q"),
+        ("e.preventDefault()", "nextField"),
+    ] {
+        let mut page = load(
+            "<form id=f><input id=q value=draft><input id=bad required>\
+             <input id=nextField required><button>Send</button></form><input id=other>",
+        );
+        let setup = format!(
+            "const log=[]; q.focus();
+             bad.oninvalid=e=>{{log.push('bad'); {action}}};
+             nextField.oninvalid=()=>log.push('next');
+             f.onsubmit=e=>{{e.preventDefault(); log.push('submit')}}"
+        );
+        run(&mut page, &setup);
+        keys(&mut page, "Enter");
+        let state = "[document.activeElement.id,q.value,log].join()";
+        assert_eq!(run(&mut page, state), format!("{expected},draft,bad,next"), "{action}");
+        if expected == "q" {
+            let selection = "[q.selectionStart,q.selectionEnd,q.selectionDirection].join()";
+            assert_eq!(run(&mut page, selection), "1,3,backward");
+        }
+    }
+}
+
+#[test]
+fn enter_validation_rechecks_external_controls_after_invalid_and_blur() {
+    for event in ["invalid", "blur"] {
+        let mut page = load(
+            "<input id=bad form=f required><form id=f><input id=q value=draft>\
+             <input id=nextField required><button id=send>Send</button></form><form id=other></form>",
+        );
+        let setup = format!(
+            "const log=[]; q.focus();
+             bad.oninvalid=()=>log.push('bad'); bad.onfocus=()=>log.push('stale');
+             nextField.oninvalid=()=>log.push('next');
+             f.onsubmit=e=>{{e.preventDefault(); log.push(e.submitter.id)}};
+             const source='{event}'==='blur'?q:bad;
+             source.addEventListener('{event}',()=>bad.setAttribute('form','other'),{{once:true}})"
+        );
+        run(&mut page, &setup);
+        keys(&mut page, "Enter");
+        let state = "[document.activeElement.id,bad.form.id,log].join()";
+        assert_eq!(run(&mut page, state), "nextField,other,bad,next", "{event}");
+        run(&mut page, "nextField.value='fixed'; q.focus()");
+        keys(&mut page, "Enter");
+        assert_eq!(run(&mut page, "log.join()"), "bad,next,send");
+    }
+}
+
+#[test]
+fn canceling_all_invalid_events_still_blocks_the_current_enter() {
+    let mut page = load("<form id=f><input id=q><input id=bad required><button>Go</button></form>");
+    run(
+        &mut page,
+        "q.focus(); let sent=0; f.onsubmit=e=>{e.preventDefault(); sent++};
+         bad.oninvalid=e=>{e.preventDefault(); bad.value='fixed'}",
+    );
+    keys(&mut page, "Enter");
+    assert_eq!(run(&mut page, "[document.activeElement.id,bad.value,sent].join()"), "q,fixed,0");
+    keys(&mut page, "Enter");
+    assert_eq!(run(&mut page, "sent"), "1");
+}
+
+#[test]
 fn reporting_an_error_respects_cancellation_removal_and_focus_changes() {
     for action in [
         "bad.remove()",

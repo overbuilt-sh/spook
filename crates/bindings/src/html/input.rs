@@ -99,7 +99,7 @@ pub struct Input {
     /// The value of the focused control when it got the focus.
     before: RefCell<Option<(NodeId, String)>>,
     /// Distinguish a refocused field from the same uninterrupted edit.
-    focus_revision: Cell<u64>,
+    pub(super) focus_revision: Cell<u64>,
     /// The end of a selection in a control that stays where it is.
     anchor: Cell<Option<u32>>,
     /// A focus listener may select the field before the click places its caret.

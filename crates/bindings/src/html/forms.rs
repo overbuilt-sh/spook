@@ -2038,6 +2038,7 @@ fn validate(cx: &mut Cx, form: Option<NodeId>, controls: &[NodeId], report: bool
     let targets: Vec<_> = invalid.iter().filter_map(|node| cx.wrap(*node).ok()).collect();
     cx.hold(&targets);
     let before = cx.world.document.borrow().interaction().focused;
+    let revision = cx.world.input.focus_revision.get();
     let mut unhandled = Vec::new();
     for node in invalid {
         if events::fire_at(cx, node, "invalid", false, true) && report {
@@ -2049,20 +2050,26 @@ fn validate(cx: &mut Cx, form: Option<NodeId>, controls: &[NodeId], report: bool
     // field clears focus, so the next unhandled field still needs reporting.
     let after = cx.world.document.borrow().interaction().focused;
     let lost_field = after.is_none() && before.is_some_and(|id| !cx.world.document.borrow().is_connected(id));
-    if report && (lost_field || after == before) {
+    let unchanged = after == before && cx.world.input.focus_revision.get() == revision;
+    if report && (lost_field || unchanged) {
         for node in unhandled {
-            if form.is_some_and(|form| owner(&cx.world.document.borrow(), node) != Some(form))
-                || !is_invalid(cx, node)
-            {
-                continue;
-            }
-            if let Some(target) = correction(cx, node) {
-                super::focus::set(cx, Some(target), true);
+            let candidate = |cx: &Cx| {
+                if form.is_some_and(|form| owner(&cx.world.document.borrow(), node) != Some(form))
+                    || !is_invalid(cx, node)
+                {
+                    return None;
+                }
+                correction(cx, node)
+            };
+            if let Some(target) = candidate(cx) {
+                let stale = |cx: &Cx| candidate(cx) != Some(target);
+                super::focus::focus_correction(cx, target, &stale);
                 let focused = cx.world.document.borrow().interaction().focused;
-                if focused == Some(target) {
+                if focused == Some(target) && !stale(cx) {
                     cx.view_of(target).reveal(target);
-                } else if focused.is_none() && !cx.world.document.borrow().is_connected(target) {
-                    // A blur or focus handler removed the intended target.
+                } else if focused.is_none()
+                    && (stale(cx) || !cx.world.document.borrow().is_connected(target))
+                {
                     continue;
                 }
                 break;

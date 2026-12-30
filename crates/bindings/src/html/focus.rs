@@ -325,6 +325,11 @@ pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
     update(cx, new, visible, Caret::Initialize, &|_| false);
 }
 
+/// Committing or blurring the old field may invalidate a correction target.
+pub(super) fn focus_correction(cx: &mut Cx, target: NodeId, stale: &dyn Fn(&Cx) -> bool) {
+    update(cx, Some(target), true, Caret::Initialize, stale);
+}
+
 pub(super) fn fragment(cx: &mut Cx, target: NodeId, entry: &str) {
     let to = delegate(cx, target);
     // Set this before callbacks so a listener can redirect even to a heading
