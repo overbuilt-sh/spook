@@ -1,0 +1,269 @@
+//! Web Audio as scripts see it. What the nodes do with samples is tested in
+//! `spook-webaudio`.
+
+#[allow(dead_code)]
+mod common;
+
+use common::Page;
+
+/// Helpers for the scripts of all tests.
+const PRELUDE: &str = "<script>
+    const log = (...values) => console.log(values.map(String).join(' '));
+    const offline = (channels, length) => new OfflineAudioContext(channels, length, 8192);
+    const fails = async run => {
+        try { await run(); return 'nothing'; } catch (error) { return error.name; }
+    };
+    const one = (context, value = 1) => {
+        const source = new ConstantSourceNode(context, {offset: value});
+        source.start();
+        return source;
+    };
+</script>";
+
+fn page() -> Page {
+    Page::new(PRELUDE, &[])
+}
+
+/// What a script says that may wait for promises.
+fn run(source: &str) -> String {
+    page().run(&format!("(async () => {{ {source} }})().catch(error => log('failed', error))"))
+}
+
+#[test]
+fn offline_contexts_render_exactly() {
+    let said = run("const context = offline(2, 300);
+        const gain = new GainNode(context, {gain: 0.5});
+        const {destination} = context;
+        log(one(context, 3).connect(gain) === gain, gain.connect(destination) === destination);
+        context.onstatechange = () => log(context.state);
+        context.oncomplete = event => log('complete', event.renderedBuffer.length);
+        const promise = context.startRendering();
+        log(context.state, context.length);
+        const buffer = await promise;
+        log(context.state, buffer.numberOfChannels, buffer.length, buffer.sampleRate);
+        log(buffer.getChannelData(1).every(sample => sample === 1.5), context.currentTime * 8192);
+        log(await fails(() => context.startRendering()));");
+    let expected = "true true\nrunning 300\nrunning\nclosed 2 300 8192\ntrue 384\nInvalidStateError\nclosed\n\
+        complete 300";
+    assert_eq!(said, expected);
+}
+
+#[test]
+fn parameters_follow_their_events() {
+    let said = run("const context = offline(1, 8);
+        const source = one(context);
+        const {offset} = source;
+        log(offset === source.offset, offset.value, offset.defaultValue, offset.automationRate);
+        source.connect(context.destination);
+        log(offset.setValueAtTime(0, 0).linearRampToValueAtTime(4, 4 / 8192) === offset);
+        offset.setValueCurveAtTime([8, 6], 5 / 8192, 2 / 8192);
+        log(await fails(() => offset.setValueAtTime(1, 6 / 8192)));
+        log(await fails(() => offset.setValueAtTime(1, -1)), await fails(() => offset.value = NaN));
+        log((await context.startRendering()).getChannelData(0));");
+    assert_eq!(said, "true 1 1 a-rate\ntrue\nNotSupportedError\nRangeError TypeError\n0,1,2,3,4,8,7,6");
+}
+
+#[test]
+fn graphs_change_while_rendering_is_suspended() {
+    let said = run("const context = offline(1, 512);
+        const source = one(context);
+        context.suspend(200 / 8192).then(() => {
+            log(context.state, context.currentTime * 8192);
+            source.connect(context.destination);
+            context.resume();
+        });
+        log(await fails(() => context.suspend(250 / 8192)), await fails(() => context.suspend(1)));
+        log(await fails(() => context.suspend(-1)), await fails(() => context.resume()));
+        const samples = (await context.startRendering()).getChannelData(0);
+        log(samples.indexOf(1), samples.lastIndexOf(0));");
+    let expected = "InvalidStateError InvalidStateError\nInvalidStateError InvalidStateError\n\
+        suspended 256\n256 255";
+    assert_eq!(said, expected);
+}
+
+#[test]
+fn long_renderings_come_in_parts_and_can_be_closed() {
+    let said = run("const context = new OfflineAudioContext({sampleRate: 8192, renderSizeHint: 100});
+        log(context.length, context.renderQuantumSize, context.destination.channelCount);
+        one(context).connect(context.destination);
+        const parts = await Promise.all([context.startRendering(150), context.startRendering()]);
+        log(parts.map(part => part.length), context.state);
+        const late = context.startRendering(1e6);
+        const suspended = context.suspend(1000);
+        const closed = context.close();
+        log(await fails(() => late), await fails(() => suspended));
+        await closed;
+        log(context.state, await fails(() => context.close()));");
+    let expected = "null 100 1\n200,100 running\nAbortError InvalidStateError\nclosed InvalidStateError";
+    assert_eq!(said, expected);
+}
+
+#[test]
+fn buffers_keep_what_is_played() {
+    let said = run("const context = offline(1, 4);
+        const buffer = new AudioBuffer({length: 4, sampleRate: 8192});
+        const data = buffer.getChannelData(0);
+        log(data === buffer.getChannelData(0), buffer.duration * 8192, data);
+        buffer.copyToChannel(new Float32Array([1, 2, 3]), 0, 1);
+        const part = new Float32Array(2);
+        buffer.copyFromChannel(part, 0, 2);
+        log(data, part);
+        const source = new AudioBufferSourceNode(context, {buffer});
+        source.connect(context.destination);
+        source.onended = () => log('ended');
+        source.start();
+        // Whoever still has the array cannot change the sound any more.
+        log(data.length, buffer.getChannelData(0) === data);
+        buffer.getChannelData(0)[1] = 9;
+        log(await fails(() => source.buffer = buffer), await fails(() => source.start()));
+        log(await fails(() => source.buffer = {}), await fails(() => buffer.getChannelData(2)));
+        log((await context.startRendering()).getChannelData(0), buffer.getChannelData(0));");
+    let expected = "true 4 0,0,0,0\n0,1,2,3 2,3\n0 false\nInvalidStateError InvalidStateError\n\
+        TypeError IndexSizeError\nended\n0,1,2,3 0,9,2,3";
+    assert_eq!(said, expected);
+}
+
+#[test]
+fn nodes_say_what_they_are() {
+    let said = run("const context = offline(1, 1);
+        const tell = node => log(node.constructor.name, node.numberOfInputs, node.numberOfOutputs,
+            node.channelCount, node.channelCountMode, node.channelInterpretation, node.context === context);
+        for (const name of ['Analyser', 'BiquadFilter', 'BufferSource', 'ChannelMerger', 'ChannelSplitter',
+            'ConstantSource', 'Convolver', 'Delay', 'DynamicsCompressor', 'Gain', 'Oscillator', 'Panner',
+            'ScriptProcessor', 'StereoPanner', 'WaveShaper']) tell(context['create' + name]());
+        tell(context.createIIRFilter([1], [1]));
+        tell(context.destination);
+        log(await fails(() => new GainNode({})), await fails(() => new AudioNode(context)));
+        log(await fails(() => new GainNode(context, {channelCount: 0})));
+        log(await fails(() => context.createGain().connect(offline(1, 1).destination)));
+        log(await fails(() => context.createGain().connect(context.destination, 1)));
+        log(await fails(() => context.createGain().disconnect(context.destination)));");
+    let expected = "AnalyserNode 1 1 2 max speakers true
+BiquadFilterNode 1 1 2 max speakers true
+AudioBufferSourceNode 0 1 2 max speakers true
+ChannelMergerNode 6 1 1 explicit speakers true
+ChannelSplitterNode 1 6 6 explicit discrete true
+ConstantSourceNode 0 1 2 max speakers true
+ConvolverNode 1 1 2 clamped-max speakers true
+DelayNode 1 1 2 max speakers true
+DynamicsCompressorNode 1 1 2 clamped-max speakers true
+GainNode 1 1 2 max speakers true
+OscillatorNode 0 1 2 max speakers true
+PannerNode 1 1 2 clamped-max speakers true
+ScriptProcessorNode 1 1 2 explicit speakers true
+StereoPannerNode 1 1 2 clamped-max speakers true
+WaveShaperNode 1 1 2 max speakers true
+IIRFilterNode 1 1 2 max speakers true
+AudioDestinationNode 1 1 1 explicit speakers true
+TypeError TypeError
+NotSupportedError
+InvalidAccessError
+IndexSizeError
+InvalidAccessError";
+    assert_eq!(said, expected);
+}
+
+#[test]
+fn only_what_works_is_there() {
+    let mut page = page();
+    let missing = "['AudioWorklet', 'AudioWorkletNode', 'MediaElementAudioSourceNode', \
+        'MediaStreamAudioSourceNode', 'MediaStreamAudioDestinationNode', 'AudioSinkInfo']";
+    assert_eq!(page.eval(&format!("{missing}.filter(name => name in window)")), "");
+    assert_eq!(page.eval("'audioWorklet' in OfflineAudioContext.prototype"), "false");
+}
+
+#[test]
+fn script_processors_make_sound_a_buffer_later() {
+    let said = run("const context = offline(1, 768);
+        const script = context.createScriptProcessor(256, 1, 1);
+        script.onaudioprocess = ({playbackTime, inputBuffer, outputBuffer}) => {
+            log(playbackTime * 8192, inputBuffer.getChannelData(0)[255]);
+            outputBuffer.getChannelData(0).fill(playbackTime * 8192);
+        };
+        one(context, 7).connect(script).connect(context.destination);
+        const samples = (await context.startRendering()).getChannelData(0);
+        log(samples[255], samples[256], samples[511], samples[512]);");
+    // Rendering waits for each answer, so the page never comes too late.
+    assert_eq!(said, "512 7\n768 7\n1024 7\n0 512 512 768");
+}
+
+#[test]
+fn analysers_and_filters_tell_what_they_know() {
+    let said = run("const context = offline(1, 2048);
+        const analyser = new AnalyserNode(context, {fftSize: 32, smoothingTimeConstant: 0});
+        one(context, 0.5).connect(analyser);
+        await context.startRendering();
+        const samples = new Uint8Array(3), loud = new Float32Array(17);
+        analyser.getByteTimeDomainData(samples);
+        analyser.getFloatFrequencyData(loud);
+        log(samples, analyser.frequencyBinCount, loud[0] > -20, loud[16]);
+        const filter = new BiquadFilterNode(offline(1, 1), {type: 'highpass'});
+        const sizes = new Float32Array(2), angles = new Float32Array(2);
+        filter.getFrequencyResponse(new Float32Array([0, 5000]), sizes, angles);
+        log(sizes[0], sizes[1]);
+        log(await fails(() => filter.getFrequencyResponse(sizes, sizes, new Float32Array(1))));
+        filter.type = 'nothing';
+        log(filter.type, await fails(() => analyser.fftSize = 33));");
+    assert_eq!(said, "192,192,192 16 true 0\n0 NaN\nInvalidAccessError\nhighpass IndexSizeError");
+}
+
+#[test]
+fn pages_cannot_ask_for_too_much() {
+    let said = run("log(await fails(() => offline(33, 1)), await fails(() => offline(1, 0)));
+        log(await fails(() => new AudioBuffer({length: 2 ** 31, sampleRate: 8192})));
+        const context = new OfflineAudioContext(32, 2 ** 32 - 1, 8192);
+        log(await fails(() => context.startRendering()));
+        const nodes = [];
+        log(await fails(() => { for (;;) nodes.push(context.createGain()); }), nodes.length);
+        log(await fails(() => new OfflineAudioContext({sampleRate: 8192, renderSizeHint: 49153})));");
+    let expected = "NotSupportedError NotSupportedError\nNotSupportedError\nNotSupportedError\n\
+        NotSupportedError 32766\nNotSupportedError";
+    assert_eq!(said, expected);
+}
+
+#[test]
+fn unreachable_nodes_are_collected_but_not_what_plays() {
+    let mut page = page();
+    page.run(
+        "context = offline(1, 81920);
+        (() => {
+            const quiet = context.createGain();
+            one(context).connect(context.destination);
+            nodes = [quiet, one(context), context.createBufferSource()].map(node => new WeakRef(node));
+            const buffer = new AudioBuffer({length: 1, sampleRate: 8192});
+            const source = new AudioBufferSourceNode(context, {buffer});
+            source.onended = () => log('ended');
+            source.start(9);
+        })();",
+    );
+    page.vm.collect_garbage();
+    page.vm.collect_garbage();
+    // What was started may still have to tell that it ended.
+    assert_eq!(page.eval("nodes.map(node => node.deref() === undefined)"), "true,false,true");
+    let said = page.run(
+        "context.startRendering().then(buffer => {
+            const samples = buffer.getChannelData(0);
+            log(samples[0], samples[81919]);
+        })",
+    );
+    assert_eq!(said, "ended\n1 1");
+}
+
+#[test]
+fn contexts_end_with_their_document() {
+    let mut page = Page::new(&format!("{PRELUDE}<iframe></iframe>"), &[]);
+    let said = page.run(
+        "(async () => {
+            const frame = document.querySelector('iframe');
+            const context = new frame.contentWindow.OfflineAudioContext(1, 1, 8192);
+            const Kind = frame.contentWindow.OfflineAudioContext;
+            const {DOMException} = frame.contentWindow;
+            log(context.state);
+            frame.remove();
+            log(context.state);
+            const error = await context.startRendering().catch(error => error);
+            log(error.name, error instanceof DOMException, await fails(() => new Kind(1, 1, 8192)));
+        })()",
+    );
+    assert_eq!(said, "suspended\nclosed\nInvalidStateError true InvalidStateError");
+}
