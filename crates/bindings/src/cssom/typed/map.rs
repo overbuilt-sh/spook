@@ -149,7 +149,8 @@ fn input_from(cx: &mut Cx, property: &str, arg: Value, in_list: bool) -> JsResul
         None if cx.state_of::<UnitValue>(arg).is_some_and(|unit| {
             unit.value.get() < 0.0
                 && NumericType::from_unit(&unit.unit).is_some_and(|kind| kind.matches_length_percentage())
-        }) => {
+        }) =>
+        {
             let Some(value) = specified_value(property, &format!("calc({text})")) else {
                 return cx.type_error("The unit is not valid for this property");
             };
@@ -205,9 +206,7 @@ fn write(cx: &mut Cx, append: bool) -> JsResult {
     }
     // Conversion can run script and change the property. Use the latest
     // declaration and validate the complete list before making one write.
-    if append
-        && let Some(old) = decl.map_value(cx, &property)
-    {
+    if append && let Some(old) = decl.map_value(cx, &property) {
         if is_wide_keyword(&old) || has_variable(cx, &old)? {
             return cx.type_error("Cannot append to a variable or CSS-wide keyword");
         }
@@ -239,14 +238,13 @@ fn clear(cx: &mut Cx) -> JsResult {
     Ok(Value::Undefined)
 }
 
-pub const STYLE_PROPERTY_MAP_READ_ONLY: Interface =
-    interface("StylePropertyMapReadOnly").members(&[
-        Get("size", size),
-        Method("get", 1, get),
-        Method("getAll", 1, get_all),
-        Method("has", 1, has),
-        IterableAt(pair_at),
-    ]);
+pub const STYLE_PROPERTY_MAP_READ_ONLY: Interface = interface("StylePropertyMapReadOnly").members(&[
+    Get("size", size),
+    Method("get", 1, get),
+    Method("getAll", 1, get_all),
+    Method("has", 1, has),
+    IterableAt(pair_at),
+]);
 
 pub const STYLE_PROPERTY_MAP: Interface =
     interface("StylePropertyMap").extends("StylePropertyMapReadOnly").members(&[

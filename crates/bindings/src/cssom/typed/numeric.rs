@@ -772,20 +772,19 @@ fn parse_numeric(cx: &mut Cx) -> JsResult {
     from_math_expr(cx, &expr)
 }
 
-pub const CSSNUMERIC_VALUE: Interface =
-    interface("CSSNumericValue").extends("CSSStyleValue").members(&[
-        InWindows(&Static("parse", 1, parse_numeric)),
-        Method("add", 0, add),
-        Method("sub", 0, sub),
-        Method("mul", 0, mul),
-        Method("div", 0, div),
-        Method("min", 0, min),
-        Method("max", 0, max),
-        Method("equals", 0, equals),
-        Method("to", 1, to),
-        Method("toSum", 0, to_sum),
-        Method("type", 0, type_of),
-    ]);
+pub const CSSNUMERIC_VALUE: Interface = interface("CSSNumericValue").extends("CSSStyleValue").members(&[
+    InWindows(&Static("parse", 1, parse_numeric)),
+    Method("add", 0, add),
+    Method("sub", 0, sub),
+    Method("mul", 0, mul),
+    Method("div", 0, div),
+    Method("min", 0, min),
+    Method("max", 0, max),
+    Method("equals", 0, equals),
+    Method("to", 1, to),
+    Method("toSum", 0, to_sum),
+    Method("type", 0, type_of),
+]);
 
 fn unit_construct(cx: &mut Cx) -> JsResult {
     let value = cx.double(0)?;

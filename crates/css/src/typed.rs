@@ -878,12 +878,8 @@ pub fn parse_transform_list(text: &str) -> Option<Vec<TransformExpr>> {
                     _ => return None,
                 }
             }
-            "translatex" => {
-                TransformExpr::Translate { x: one()?, y: MathExpr::unit(0.0, "px"), z: None }
-            }
-            "translatey" => {
-                TransformExpr::Translate { x: MathExpr::unit(0.0, "px"), y: one()?, z: None }
-            }
+            "translatex" => TransformExpr::Translate { x: one()?, y: MathExpr::unit(0.0, "px"), z: None },
+            "translatey" => TransformExpr::Translate { x: MathExpr::unit(0.0, "px"), y: one()?, z: None },
             "translatez" => TransformExpr::Translate {
                 x: MathExpr::unit(0.0, "px"),
                 y: MathExpr::unit(0.0, "px"),
@@ -904,12 +900,8 @@ pub fn parse_transform_list(text: &str) -> Option<Vec<TransformExpr>> {
                     _ => return None,
                 }
             }
-            "scalex" => {
-                TransformExpr::Scale { x: one()?, y: MathExpr::unit(1.0, "number"), z: None }
-            }
-            "scaley" => {
-                TransformExpr::Scale { x: MathExpr::unit(1.0, "number"), y: one()?, z: None }
-            }
+            "scalex" => TransformExpr::Scale { x: one()?, y: MathExpr::unit(1.0, "number"), z: None },
+            "scaley" => TransformExpr::Scale { x: MathExpr::unit(1.0, "number"), y: one()?, z: None },
             "scalez" => TransformExpr::Scale {
                 x: MathExpr::unit(1.0, "number"),
                 y: MathExpr::unit(1.0, "number"),

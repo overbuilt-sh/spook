@@ -404,10 +404,8 @@ fn rotate_construct(cx: &mut Cx) -> JsResult {
     }
 }
 
-pub const CSSROTATE: Interface = interface("CSSRotate")
-    .extends("CSSTransformComponent")
-    .constructor(1, rotate_construct)
-    .members(&[
+pub const CSSROTATE: Interface =
+    interface("CSSRotate").extends("CSSTransformComponent").constructor(1, rotate_construct).members(&[
         Attr("x", get_x, set_x),
         Attr("y", get_y, set_y),
         Attr("z", get_z, set_z),
