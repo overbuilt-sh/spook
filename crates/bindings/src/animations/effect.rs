@@ -272,7 +272,8 @@ pub const KEYFRAME_EFFECT: Interface = interface("KeyframeEffect")
             "pseudoElement",
             |cx| {
                 let own = cx.state::<Effect>()?.part.get();
-                cx.nullable(own.map(part_name))
+                let name = own.map(|part| part_name(cx, part));
+                cx.nullable(name.as_deref())
             },
             |cx| {
                 let own = part(cx, Some(cx.arg(0)))?;

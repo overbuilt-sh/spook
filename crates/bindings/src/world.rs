@@ -167,6 +167,7 @@ pub struct World {
     wheel_blockers: RefCell<Vec<(Option<NodeId>, Weak<Listener>)>>,
     /// Whether anything listens for events of animations from styles.
     pub hears_styles: Cell<bool>,
+    pub(crate) view_names: RefCell<crate::animations::ViewNames>,
     /// The time of the last frame, which all in it agree on.
     frame_time: Cell<Instant>,
     pub ranges: RefCell<Vec<Weak<LiveRange>>>,
@@ -325,6 +326,7 @@ impl World {
             patience: Cell::default(),
             wheel_blockers: RefCell::default(),
             hears_styles: Cell::new(false),
+            view_names: RefCell::default(),
             frame_time: Cell::new(Instant::now()),
             observers: Observers::default(),
             is_styling: Cell::new(false),

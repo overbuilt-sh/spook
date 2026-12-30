@@ -427,6 +427,23 @@ fn custom_ident(cursor: &mut Cursor) -> Option<String> {
     .then(|| name.clone())
 }
 
+/// Web Animations targets one concrete picture or group, never a selector
+/// matching several of them. CSS closes an open function at end of input.
+pub fn named_view_pseudo(css: &str) -> Option<(String, String)> {
+    let tokens = tokenize(css);
+    let mut cursor = Cursor::new(&tokens);
+    cursor.trim();
+    if !cursor.eat(&Token::Colon) {
+        return None;
+    }
+    let Reach::ViewTransition { kind, name: Some(name), classes, .. } =
+        parse_reach(&mut cursor, Place::default())??
+    else {
+        return None;
+    };
+    (classes.is_empty() && cursor.is_empty()).then_some((kind, name))
+}
+
 fn transition_selector(kind: String, mut body: Cursor) -> Option<Reach> {
     body.trim();
     let name = if body.eat(&Token::Delim('*')) || matches!(body.peek(), Some(Token::Delim('.'))) {
