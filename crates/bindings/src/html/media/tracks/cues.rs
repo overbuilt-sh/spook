@@ -36,7 +36,11 @@ impl Entry {
     /// Earlier starts first, then later ends first, then insertion order:
     /// <https://html.spec.whatwg.org/multipage/media.html#text-track-cue-order>
     fn key(&self) -> Key {
-        (self.cue.start.get(), -self.cue.end.get(), self.order)
+        Self::key_for(&self.cue, self.order)
+    }
+
+    fn key_for(cue: &Cue, order: u64) -> Key {
+        (cue.start.get(), -cue.end.get(), order)
     }
 }
 
@@ -164,7 +168,10 @@ impl Collection {
 
     /// The key includes an insertion number. A removed and re-added cue cannot
     /// inherit an old event, even if its times and object are identical.
-    pub(super) fn target(&self, key: Key) -> Option<Value> {
+    pub(super) fn target(&self, cue: &Cue, order: u64) -> Option<Value> {
+        // Retiming moves this insertion in the sorted list, without changing
+        // which cue the already prepared event belongs to.
+        let key = Entry::key_for(cue, order);
         let i = self.ordered.binary_search_by(|entry| entry.key().partial_cmp(&key).unwrap()).ok()?;
         Some(self.ordered[i].object)
     }
@@ -177,7 +184,7 @@ impl Collection {
         time: f64,
         jump: bool,
         showing: bool,
-        mut event: impl FnMut(Key, Boundary),
+        mut event: impl FnMut(Key, Boundary, &Rc<Cue>),
     ) -> JsResult<(f64, bool, bool)> {
         // Hidden tracks (including high-frequency metadata) only need events.
         // On first display, sample already-active cues even at a paused time.
@@ -212,11 +219,11 @@ impl Collection {
             let normal = from.is_some() && !entry.edited;
             let missed = normal && !was && !active && start <= time && crossed(start);
             if active && !was || missed {
-                event(entry.key(), Boundary::Enter);
+                event(entry.key(), Boundary::Enter, &entry.cue);
             }
             if was && !active || missed {
                 pause |= normal && entry.cue.pause.get();
-                event(entry.key(), Boundary::Exit);
+                event(entry.key(), Boundary::Exit, &entry.cue);
             }
             entry.active = active;
             entry.edited = false;

@@ -1005,6 +1005,41 @@ fn cue_edits_and_transfers_update_paused_tracks() {
 }
 
 #[test]
+fn retiming_pending_boundaries_keeps_sampled_order_before_cuechange() {
+    let script = "const t = element.track;
+        t.mode = 'hidden';
+        const a = add(t, .1, .7, 'a'), b = add(t, .2, 1.1, 'b');
+        add(t, .3, 1, 'c');
+        a.onenter = () => { log.push('+a'); b.startTime = .4 };
+        a.onexit = () => { log.push('-a'); b.endTime = .8 };
+        t.oncuechange = () => log.push('track', [...t.activeCues].map(c => c.text).join(''));
+        element.oncuechange = () => log.push('element');
+        await seek(.5);
+        await seek(1.25);
+        return log";
+    assert_eq!(cue_script(script), "+a,+b,+c,track,acb,element,-a,-c,-b,track,,element");
+}
+
+#[test]
+fn handler_edits_resample_after_the_original_notifications_without_reusing_removed_targets() {
+    let script = "const a = add(track, .1, 1, 'a'), b = add(track, .2, 1, 'b');
+        const c = add(track, .3, 1, 'c');
+        a.onenter = () => {
+            log.push('+a');
+            b.endTime = .4;
+            track.removeCue(c); track.addCue(c);
+        };
+        let changes = 0;
+        const done = new Promise(resolve => track.oncuechange = () => {
+            log.push('change', [...track.activeCues].map(c => c.text).join(''));
+            if (++changes === 2) resolve();
+        });
+        await seek(.5); await done;
+        return log";
+    assert_eq!(cue_script(script), "+a,+b,change,ac,+c,-b,change,ac");
+}
+
+#[test]
 fn cue_removal_and_disabling_cancel_pending_events() {
     let script = "const other = film.addTextTrack('metadata'), retained = other.activeCues;
         const a = add(track, .2, 1, 'a'), b = add(track, .2, 1, 'b');
@@ -1251,6 +1286,7 @@ fn cue_batches_keep_order_and_revalidate_targets() {
         for (let i = 0; i < 135; ++i) all.push(add(track, .2, 1, i));
         all[0].onenter = () => {
             log.push('+0'); track.removeCue(all[100]);
+            all[130].startTime = .1;
         };
         track.oncuechange = () => log.push('change');
         await seek(.5);
