@@ -35,6 +35,84 @@ fn row<const N: usize>(page: &mut Page, y: u32) -> [Pixel; N] {
 }
 
 #[test]
+fn moving_a_rotated_svg_range_across_a_surrogate_pair_keeps_the_whole_cell() {
+    let mut page = load(
+        "<style>text::highlight(note){background:lime;fill:red}</style>\
+         <svg width='240' height='120'><text id='label' fill='blue'
+         transform='translate(100 10) rotate(90)'>A😀B</text></svg>",
+    );
+    let plain = draw(&mut page);
+    page.evaluate(
+        "const t = document.getElementById('label').firstChild, r = new Range();
+         r.setStart(t,1); r.setEnd(t,3); CSS.highlights.set('note', new Highlight(r))",
+    )
+    .unwrap();
+    let whole = draw(&mut page);
+    assert!(whole.as_chunks::<4>().0.contains(&GREEN));
+    page.evaluate("r.setEnd(t,2)").unwrap();
+    assert!(page.needs_drawing());
+    assert!(draw(&mut page) == whole);
+    page.evaluate("r.collapse(false)").unwrap();
+    assert!(draw(&mut page) == plain);
+    page.evaluate("r.setEnd(t,3)").unwrap();
+    assert!(draw(&mut page) == whole);
+    page.evaluate("r.setStart(t,3); r.setEnd(t,4)").unwrap();
+    let moved = draw(&mut page);
+    assert!(moved != whole && moved != plain);
+    page.evaluate("CSS.highlights.clear()").unwrap();
+    assert!(draw(&mut page) == plain);
+}
+
+#[test]
+fn transformed_svg_combining_marks_share_one_highlight_after_live_edits() {
+    let mut page = load(
+        "<style>text::highlight(note){background:rgba(255,0,0,.5);fill:blue}</style>\
+         <svg width='240' height='120'><text id='label'
+         transform='translate(15 45) scale(1.5)'>Xa\u{301}\u{323}Y</text></svg>",
+    );
+    let plain = draw(&mut page);
+    page.evaluate(
+        "const labelText = document.getElementById('label'), t = labelText.firstChild;
+         const span = (i,j) => {const r = new Range(); r.setStart(t,i); r.setEnd(t,j); return r};
+         const base = span(1,2), mark = span(3,4), h = new Highlight(base);
+         CSS.highlights.set('note',h)",
+    )
+    .unwrap();
+    let once = draw(&mut page);
+    assert!(once != plain);
+    page.evaluate("h.add(mark)").unwrap();
+    assert!(draw(&mut page) == once);
+    page.evaluate("h.delete(base)").unwrap();
+    assert!(draw(&mut page) == once);
+    page.evaluate("t.insertData(0,'XX')").unwrap();
+    assert!(page.needs_drawing());
+    let shifted = draw(&mut page);
+    assert!(shifted != once);
+    assert_eq!(page.evaluate("[mark.startOffset,mark.endOffset].join()").unwrap(), "5,6");
+    let mut fresh = load(
+        "<style>text::highlight(note){background:rgba(255,0,0,.5);fill:blue}</style>\
+         <svg width='240' height='120'><text id='label'
+         transform='translate(15 45) scale(1.5)'>XXXa\u{301}\u{323}Y</text></svg>",
+    );
+    fresh
+        .evaluate(
+            "const t = document.getElementById('label').firstChild, r = new Range();
+             r.setStart(t,3); r.setEnd(t,6); CSS.highlights.set('note',new Highlight(r))",
+        )
+        .unwrap();
+    assert!(draw(&mut fresh) == shifted);
+    page.evaluate("h.clear(); h.add(span(3,6))").unwrap();
+    assert!(draw(&mut page) == shifted);
+    page.evaluate("t.deleteData(0,2); labelText.setAttribute('transform','translate(90 45)')").unwrap();
+    let transformed = draw(&mut page);
+    assert!(transformed != shifted && transformed != once);
+    page.evaluate("labelText.setAttribute('transform','translate(15 45) scale(1.5)')").unwrap();
+    assert!(draw(&mut page) == once);
+    page.evaluate("CSS.highlights.clear()").unwrap();
+    assert!(draw(&mut page) == plain);
+}
+
+#[test]
 fn many_disjoint_svg_highlights_keep_fill_and_selection_on_a_long_label() {
     let mut page = load(
         "<style>text::highlight(tags){fill:red}text::selection{background:white;color:lime}</style>\

@@ -1051,12 +1051,19 @@ impl Painter<'_, '_> {
             end += group.len();
             let Some(layers) = highlights.get(&group[0].0) else { continue };
             for layer in layers {
+                // Disjoint ranges can reach different marks on one base.
+                // Paint the shared cell once per layer, including its alpha.
+                let mut painted_until = piece.letters.start;
                 covered_spans(group, &layer.ranges, |origin| origin.1, |span| {
                     let cells = &piece.cells[start + span.start..start + span.end];
+                    let skip = cells.partition_point(|cell| cell.end <= painted_until);
+                    let cells = &cells[skip..];
+                    let Some(last) = cells.last() else { return };
+                    painted_until = last.end;
                     if layer.ink.is_some() || layer.selection && inks.is_some() {
                         let colors = inks.get_or_insert_with(|| vec![None; origins.len()]);
                         let from = cells[0].first - piece.letters.start;
-                        let to = cells[cells.len() - 1].end - piece.letters.start;
+                        let to = last.end - piece.letters.start;
                         colors[from..to].fill(layer.ink);
                     }
                     if layer.background.a == 0 {
