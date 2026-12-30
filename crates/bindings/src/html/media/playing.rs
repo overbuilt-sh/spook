@@ -582,6 +582,7 @@ fn has_attribute(cx: &Cx, node: NodeId, name: &str) -> bool {
 /// The player and callback handles belong to the element. Its rendering
 /// timeline and window lifetime follow the destination document.
 pub fn adopted(cx: &Cx, node: NodeId) {
+    super::tracks::media_adopted(cx, node);
     let Some(media) = cx.world.players.of(node) else { return };
     let Some(window) = cx.world.window_for(node) else { return };
     media.realm.set(window.realm);

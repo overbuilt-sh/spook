@@ -402,7 +402,7 @@ impl Editor<'_, '_> {
         if self.is_plain_text(self.ends().0.0) {
             return self.insert_text_of(fragment);
         }
-        self.insert_fragment(fragment);
+        self.insert_fragment(fragment, false);
     }
 
     /// Markup from somewhere else, without what could run here.
@@ -416,8 +416,14 @@ impl Editor<'_, '_> {
         {
             return;
         }
+        // Even an anchor whose unsafe href was removed cannot nest in an
+        // existing anchor. Check both endpoints before deleting anything.
+        let links = self.tree().descendants(fragment).any(|n| self.is(n, &["a"]));
+        if links && !can_edit_links(self.cx, self.document) {
+            return;
+        }
         if !self.paste_paragraph_blocks(fragment) && !self.paste_list_items(fragment) {
-            self.insert_fragment(fragment);
+            self.insert_fragment(fragment, links);
         }
     }
 
