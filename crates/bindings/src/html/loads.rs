@@ -734,9 +734,17 @@ pub fn progress(cx: &mut Cx) {
     let mut done = Vec::new();
     for (node, what) in waiting {
         let result = match &what {
-            What::Picture(source, _)
+            What::Picture(source, required)
                 if has_choice(cx, node) && image_source(cx, node).as_ref() != Some(source) =>
             {
+                // Progress may run before the resize callback. Transfer the
+                // initial request here if selection has already advanced.
+                if let Some(next) = cx.view_of(node).next_choice(node)
+                    && let Some(next) = source_of(cx, node, &next)
+                {
+                    cx.window().loads.wait(node, What::Picture(next, *required));
+                    cx.world.embedder.wake_after(std::time::Duration::ZERO);
+                }
                 continue;
             }
             What::Picture(source, _) => match cx.view().picture(source) {

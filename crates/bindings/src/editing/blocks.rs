@@ -437,6 +437,9 @@ impl Editor<'_, '_> {
         if !self.can_toggle_list() {
             return ListState::None;
         }
+        if let Some((list, _)) = self.selected_items() {
+            return ListState::All(if self.is(list, &["ol"]) { "ol" } else { "ul" });
+        }
         self.state_of(&self.with_lists(self.list_nodes()))
     }
 
@@ -504,6 +507,64 @@ impl Editor<'_, '_> {
 
     /// <https://w3c.github.io/editing/docs/execCommand/#toggle-lists>
     pub fn toggle_list(&mut self, name: &'static str) {
+        // A partial selection in sibling items changes their immediate
+        // marker, not the lists inside them or the items enclosing them.
+        if let Some((list, items)) = self.selected_items()
+            && !self.is(list, &[name])
+        {
+            if !self.is_editable(list) {
+                return;
+            }
+            let first = items[0];
+            let last = items[items.len() - 1];
+            let (start, end) = self.ends();
+            let children = self.children(list);
+            let left = self.index(first) as usize;
+            let right = self.index(last) as usize + 1;
+            let run = &children[left..right];
+            if run.len() == children.len() {
+                let new = self.rename(list, name);
+                for attr in ["type", "start", "reversed"] {
+                    self.set_attribute(new, attr, None);
+                }
+            } else {
+                let Some(parent) = self.parent(list) else { return };
+                // Keep an untouched edge in its original wrapper. Only a
+                // middle run needs a second copy of the source marker.
+                let before = if left == 0 {
+                    Some(list)
+                } else if right == children.len() {
+                    self.next(list)
+                } else {
+                    let tail = &children[right..];
+                    {
+                        let tree = self.tree();
+                        let locked = |n| tree.is_inert(n) || !self.in_same_host(n, list);
+                        if tail.iter().any(|&n| locked(n) || tree.descendants(n).any(locked)) {
+                            return;
+                        }
+                    }
+                    let Some(copy) = crate::dom::mutation::clone(self.cx, list, list, false) else {
+                        return;
+                    };
+                    self.set_attribute(copy, "id", None);
+                    self.insert(copy, parent, self.next(list));
+                    for &child in tail {
+                        self.carry(child, copy, None);
+                    }
+                    Some(copy)
+                };
+                let new = self.create(name);
+                self.insert(new, parent, before);
+                for &child in run {
+                    self.carry(child, new, None);
+                }
+            }
+            let from = if start.0 == list { (first, 0) } else { start };
+            let to = if end.0 == list { (last, self.length(last)) } else { end };
+            self.place(from, to);
+            return;
+        }
         let is_on = self.state_of(&self.list_nodes()) == ListState::All(name);
         let other = if name == "ol" { "ul" } else { "ol" };
         // An item that becomes one of another kind keeps the lists in it.

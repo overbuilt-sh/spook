@@ -2510,6 +2510,19 @@ fn character_steps_follow_the_clicked_and_dragged_letters() {
 }
 
 #[test]
+fn typing_does_not_insert_beside_an_unreplaceable_selection() {
+    let mut page = load("<p id=q contenteditable>abc<span id=locked contenteditable=false>def</span>ghi</p>");
+    run(&mut page, "q.focus();const s=getSelection(),a=q.firstChild,b=q.lastChild;
+        let edits=0,before=0;q.oninput=()=>edits++;q.onbeforeinput=()=>before++;
+        s.setBaseAndExtent(a,3,b,0)");
+    keys(&mut page, "a");
+    assert_eq!(run(&mut page, "[q.textContent,before,edits].join()"), "abcdefghi,1,0");
+    run(&mut page, "s.setBaseAndExtent(q,2,q,1);q.onbeforeinput=()=>s.setBaseAndExtent(a,1,a,2)");
+    keys(&mut page, "x");
+    assert_eq!(run(&mut page, "[q.textContent,edits].join()"), "axcdefghi,1");
+}
+
+#[test]
 fn keyboard_deletion_reports_consumed_paragraph_placeholders() {
     for key in ["Backspace", "Delete"] {
         for (tail, offset) in [("<br>", 1), ("<br>text", 0), ("<br><br>", 0)] {
@@ -5609,6 +5622,57 @@ fn selected_paragraphs_form_a_list_only_inside_the_nested_editor_and_undo_togeth
         press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
         assert_eq!(run(&mut page, state), format!("{outer}|true|{expected}"));
     }
+}
+
+#[test]
+fn partial_list_conversion_keeps_nested_markers_and_backward_anchor_through_history() {
+    for (from, to, command) in [("ul", "ol", "insertOrderedList"), ("ol", "ul", "insertUnorderedList")] {
+        let marker = if from == "ol" { "type=\"A\" start=\"7\"" } else { "type=\"square\"" };
+        let middle = format!(
+            "<li><b>abc</b><{from} {marker}><li>child</li></{from}></li><li><i>def</i></li>"
+        );
+        let original = format!("<{from}><li>first</li>{middle}<li>last</li></{from}>");
+        let converted = format!(
+            "<{from}><li>first</li></{from}><{to}>{middle}</{to}><{from}><li>last</li></{from}>"
+        );
+        let mut page = load(&format!("<div id=q contenteditable>{original}</div>"));
+        run(
+            &mut page,
+            "q.focus(); const s=getSelection(), a=q.querySelector('i').firstChild,
+             f=q.querySelector('b').firstChild, child=f.parentNode.nextSibling;
+             s.setBaseAndExtent(a,2,f,1)",
+        );
+        let check = "[s.direction,s.anchorNode===a,s.anchorOffset,s.focusNode===f,s.focusOffset,
+                      f.parentNode.nextSibling===child].join()";
+        assert_eq!(run(&mut page, &format!("document.execCommand('{command}')")), "true");
+        assert_eq!(run(&mut page, "q.innerHTML"), converted);
+        assert_eq!(run(&mut page, check), "backward,true,2,true,1,true");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML"), original);
+        assert_eq!(run(&mut page, check), "backward,true,2,true,1,true");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, "q.innerHTML"), converted);
+        assert_eq!(run(&mut page, check), "backward,true,2,true,1,true");
+    }
+}
+
+#[test]
+fn converting_part_of_a_nested_item_keeps_the_outer_marker() {
+    let mut page = load(
+        "<div id=q contenteditable><ol type=A start=4><li>outer<ul type=square><li>abc</li>\
+         <li>def</li></ul></li></ol></div>",
+    );
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(), text=q.querySelector('ul li').firstChild;
+         s.setBaseAndExtent(text,2,text,1); document.execCommand('insertOrderedList')",
+    );
+    assert_eq!(
+        run(&mut page, "q.innerHTML"),
+        "<ol type=\"A\" start=\"4\"><li>outer<ol><li>abc</li></ol>\
+         <ul type=\"square\"><li>def</li></ul></li></ol>"
+    );
+    assert_eq!(run(&mut page, "[s.direction,String(s)].join()"), "backward,b");
 }
 
 #[test]

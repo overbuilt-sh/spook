@@ -304,6 +304,31 @@ fn selection_host(cx: &Cx, (start, end): (Point, Point)) -> Option<NodeId> {
     (start.0 == end.0 || super::nodes::outer_host(&tree, end.0) == Some(host)).then_some(host)
 }
 
+// An inline selection can contain only locked siblings. If deletion skips
+// all of them, inserting at the start would leave an extra character beside
+// the protected content. Compare equivalent text and parent boundaries.
+fn only_locked(cx: &Cx, start: Point, end: Point) -> bool {
+    if start == end {
+        return false;
+    }
+    let tree = cx.world.document.borrow();
+    let boundary = |(node, offset): Point, after: bool| {
+        if let Some(value) = tree.text(node) {
+            if offset != if after { text::length(value) } else { 0 } {
+                return None;
+            }
+            Some((tree.parent(node)?, tree.index_of(node) + u32::from(after)))
+        } else {
+            Some((node, offset))
+        }
+    };
+    let (Some((parent, from)), Some((other, to))) = (boundary(start, true), boundary(end, false)) else {
+        return false;
+    };
+    parent == other && from < to && tree.children(parent).skip(from as usize).take((to - from) as usize)
+        .all(|node| tree.is_inert(node) || super::nodes::outer_host(&tree, node).is_none())
+}
+
 /// Asks the page, changes the document, and tells the page.
 fn edit(
     cx: &mut Cx,
@@ -379,6 +404,9 @@ fn edit(
         let reset_inert = redirected && selection == ends;
         let Some(range) = edit_range(editor.cx, host, selection, insert, reset_inert) else { return false };
         let (start, end) = input::visible_selection(editor.cx, range);
+        if kind == "insertText" && only_locked(editor.cx, start, end) {
+            return false;
+        }
         if (start, end) != selection {
             editor.place(start, end);
         }

@@ -225,12 +225,12 @@ impl Change {
 
 impl Editor<'_, '_> {
     /// Remembers what was changed since this editor was made.
-    pub fn finish(&mut self, kind: &'static str, host: NodeId) -> bool {
+    pub fn finish(&mut self, kind: &'static str, host: NodeId, after: (Point, Point)) -> bool {
         let changes = std::mem::take(&mut self.changes);
         if changes.is_empty() {
             return false;
         }
-        let selected = [self.before, self.ends()];
+        let selected = [self.before, after];
         self.state.history.add(Step { changes, selected, kind, host });
         true
     }
