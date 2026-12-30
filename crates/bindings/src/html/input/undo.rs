@@ -107,6 +107,7 @@ impl History {
         let mut step = from.remove(index).unwrap();
         // The value we replace is exactly the one the opposite action needs.
         std::mem::swap(value, &mut step.text);
+        extra.user_edited = true;
         extra.selection = if forward { step.after } else { step.before };
         let anchor = if forward { step.after.0 } else { step.anchor };
         push(to, step);

@@ -473,6 +473,8 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "read-only" => PseudoClass::State(State::ReadOnly),
                 "required" => PseudoClass::State(State::Required),
                 "optional" => PseudoClass::State(State::Optional),
+                "valid" => PseudoClass::State(State::Valid),
+                "invalid" => PseudoClass::State(State::Invalid),
                 "popover-open" => PseudoClass::State(State::PopoverOpen),
                 "active-view-transition" => PseudoClass::ViewTypes(None),
                 "modal" => PseudoClass::State(State::Modal),

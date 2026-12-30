@@ -331,11 +331,12 @@ pub struct Setup {
 impl View {
     pub fn new(
         setup: Setup,
-        document: Document,
+        mut document: Document,
         sheets: Vec<LoadedSheet>,
         url: Option<Url>,
         network: Network,
     ) -> Self {
+        document.validity = spook_bindings::selector_validity;
         let root = document.root();
         Self::of(setup, Rc::new(RefCell::new(document)), root, sheets, url, network)
     }

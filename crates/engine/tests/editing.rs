@@ -361,6 +361,71 @@ fn text_controls_undo_and_redo_separate_edits_with_their_selection() {
 }
 
 #[test]
+fn edited_length_and_validity_style_follow_input_correction_and_reset() {
+    for control in ["<input id=q minlength=3>", "<textarea id=q minlength=3></textarea>"] {
+        let mut page = load(&format!(
+            "<style>input, textarea, form, div {{ opacity:1 }}
+              :invalid {{ opacity:0.5 }} div:has(> form:invalid) {{ opacity:0.25 }}
+              form:invalid + aside {{ display:none }}</style>
+             <div id=card><form id=f>{control}</form><aside id=hint>Ready</aside></div>"
+        ));
+        let script = "const state=()=>[q.validity.tooShort,q.matches(':invalid'),
+            getComputedStyle(q).opacity, getComputedStyle(f).opacity, getComputedStyle(card).opacity,
+            getComputedStyle(hint).display].join(); q.focus(); state()";
+        let ok = "false,false,1,1,1,block";
+        let invalid = "true,true,0.5,0.5,0.25,none";
+        assert_eq!(run(&mut page, script), ok);
+        write(&mut page, "ab");
+        assert_eq!(run(&mut page, "state()"), invalid);
+        write(&mut page, "c");
+        assert_eq!(run(&mut page, "state()"), ok);
+        keys(&mut page, "Backspace");
+        assert_eq!(run(&mut page, "state()"), invalid);
+        assert_eq!(run(&mut page, "f.reset(); state()"), ok);
+        assert_eq!(run(&mut page, "q.value='a'; state()"), ok);
+        assert_eq!(run(&mut page, "q.required=true; q.value=''; q.matches(':invalid')"), "true");
+    }
+}
+
+#[test]
+fn validity_styles_update_when_the_owner_or_another_control_changes() {
+    let mut page = load(
+        "<style>form,fieldset,input,select,my-city {opacity:1}
+            :invalid {opacity:0.5} :valid {opacity:0.75}</style>
+         <form id=f><fieldset id=group><input type=radio name=x id=a required>
+         <input type=radio name=x id=b><my-city id=town></my-city>
+         <select id=choice required><option></option><option>Yes</option></select></fieldset></form>
+         <form id=g></form><input id=outside type=checkbox required form=g>",
+    );
+    let init = "const f = document.getElementById('f');
+        customElements.define('my-city', class extends HTMLElement {
+            static formAssociated = true;
+            constructor(){ super(); this.i=this.attachInternals() }
+        });
+        const statusOf = el => ({'1':'-', '0.5':'i', '0.75':'v'})[getComputedStyle(el).opacity];
+        const check = () => [f,g,group,a,b,town,choice,outside].map(statusOf).join('');
+        check()";
+    assert_eq!(run(&mut page, init), "iiiiivii");
+    for (script, expected) in [
+        ("b.click()", "iiivvvii"),
+        ("choice.options[0].textContent='Choose'", "vivvvvvi"),
+        ("outside.setAttribute('form','f')", "ivvvvvvi"),
+        ("f.id='new-id'", "vvvvvvvi"),
+        ("town.i.setValidity({customError:true},'Choose a city')", "ivivvivi"),
+        ("town.i.setValidity({})", "vvvvvvvi"),
+        ("b.name='other'", "iviivvvi"),
+        ("group.disabled=true", "vvv----i"),
+        ("group.disabled=false; a.checked=true", "vvvvvvvi"),
+        ("choice.options[0].value=''", "ivivvvii"),
+        ("choice.selectedIndex=1; outside.click()", "vvvvvvvv"),
+        ("town.setAttribute('disabled',''); choice.setCustomValidity('No')", "ivivv-iv"),
+        ("choice.setCustomValidity(''); choice.disabled=true", "vvvvv--v"),
+    ] {
+        assert_eq!(run(&mut page, &format!("{script}; check()")), expected, "{script}");
+    }
+}
+
+#[test]
 fn reset_restarts_change_tracking_at_the_default() {
     for field in ["<input id=q value=base>", "<textarea id=q>base</textarea>"] {
         let mut page = load(&format!("<form id=f>{field}</form><button id=other>Next</button>"));

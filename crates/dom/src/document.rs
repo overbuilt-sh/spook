@@ -70,6 +70,9 @@ pub struct Document {
     /// The elements that were made since someone wanted to know.
     created: Option<Vec<NodeId>>,
     pub(crate) names: Mutex<Names>,
+    /// The host supplies the HTML constraint rules. Selectors can ask about
+    /// them without calling script, dispatching events or borrowing a VM.
+    pub validity: fn(&Document, NodeId) -> Option<bool>,
 }
 
 impl Default for Document {
@@ -99,6 +102,7 @@ impl Document {
             journals: Journals::default(),
             created: None,
             names: Mutex::default(),
+            validity: |_, _| None,
         };
         document.root = document.create(NodeData::Document(DocumentKind::default()));
         document

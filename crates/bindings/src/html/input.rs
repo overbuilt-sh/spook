@@ -1591,6 +1591,7 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         let anchor = cx.world.input.anchor.get().filter(|a| *a == before.1).unwrap_or(before.0);
         let continuing = is_composing && extra.composing.is_some();
         extra.value = Some(text);
+        extra.user_edited = true;
         extra.selection = (caret, caret);
         extra.composing = is_composing.then_some((start, caret));
         if let Some((from, to)) = cx.world.input.composed.take().filter(|_| is_composing) {

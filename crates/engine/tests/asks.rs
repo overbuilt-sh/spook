@@ -131,14 +131,16 @@ fn resetting_a_form_clears_file_selection_without_changing_prior_snapshots() {
         modified: 1.0,
     }]);
     let check = "const previous = new FormData(f);
+        const valid = upload.matches(':valid') && f.matches(':valid');
         f.addEventListener('reset', e => e.preventDefault(), {once:true});
         f.reset();
         const initial = upload.files.length;
         f.reset();
         const current = new FormData(f).get('doc');
-        [initial, upload.value, upload.files.length, upload.validity.valueMissing,
+        [valid, upload.matches(':invalid'), f.matches(':invalid'), initial,
+         upload.value, upload.files.length, upload.validity.valueMissing,
          previous.get('doc').name, previous.get('doc').size, current.name, current.size].join()";
-    assert_eq!(page.evaluate(check).unwrap(), "1,,0,true,notes.txt,7,,0");
+    assert_eq!(page.evaluate(check).unwrap(), "true,true,true,1,,0,true,notes.txt,7,,0");
 }
 
 #[test]

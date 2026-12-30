@@ -391,6 +391,7 @@ pub(super) fn reset(cx: &mut Cx, form: NodeId, source: Reset) {
                     if let Some(extra) = document.element_mut(node).and_then(|e| e.extra.as_deref_mut()) {
                         extra.value = None;
                         extra.checked = None;
+                        extra.user_edited = false;
                         extra.selection = (0, 0);
                         extra.composing = None;
                     }
@@ -736,6 +737,7 @@ pub fn set_value(cx: &Cx, node: NodeId, text: &str) {
     let extra = element.extra_mut();
     if new != old {
         cx.world.input.forget_edits(node);
+        extra.user_edited = false;
         let end = length(&new);
         extra.selection = (end, end);
         extra.composing = None;
@@ -1391,6 +1393,7 @@ pub(super) fn set_validity(cx: &mut Cx) -> JsResult {
         None
     };
     let state = cx.state::<custom_elements::Internals>()?;
+    mark_custom_error(cx, node, !flags.is_empty());
     state.validation.replace(CustomValidity { flags, message, anchor });
     Ok(Value::Undefined)
 }
@@ -1433,9 +1436,22 @@ fn custom_message(cx: &mut Cx, node: NodeId) -> String {
     message.and_then(|message| cx.text(message).ok()).unwrap_or_default()
 }
 
+fn mark_custom_error(cx: &Cx, node: NodeId, invalid: bool) {
+    let mut document = cx.world.document.borrow_mut();
+    let was = document.element(node).and_then(|e| e.extra.as_ref()).is_some_and(|e| e.custom_invalid);
+    if was != invalid
+        && let Some(element) = document.element_mut(node)
+    {
+        element.extra_mut().custom_invalid = invalid;
+    }
+}
+
 /// Whether a control is checked at all.
 pub(super) fn is_candidate(document: &Document, node: NodeId) -> bool {
     let Some(element) = document.element(node) else { return false };
+    if element.namespace != Namespace::Html {
+        return false;
+    }
     let is_kind = match element.name.as_str() {
         "input" => !matches!(element.input_type(), "hidden" | "reset" | "button"),
         "button" => {
@@ -1477,18 +1493,21 @@ fn missing_selection(document: &Document, select: NodeId, element: &Element) -> 
 }
 
 fn flaws(cx: &mut Cx, node: NodeId) -> Vec<Flaw> {
+    let document = cx.world.document.borrow();
+    if document.element(node).is_some_and(Element::is_custom_control) {
+        return custom_elements::internals_for(cx, node)
+            .map(|state| state.validation.borrow().flags.clone())
+            .unwrap_or_default();
+    }
+    native_flaws(&document, node)
+}
+
+fn native_flaws(document: &Document, node: NodeId) -> Vec<Flaw> {
     let mut found = Vec::new();
-    let mut pattern = None;
+    let Some(element) = document.element(node) else { return found };
     {
-        let document = cx.world.document.borrow();
-        let Some(element) = document.element(node) else { return found };
-        if element.is_custom_control() {
-            return custom_elements::internals_for(cx, node)
-                .map(|state| state.validation.borrow().flags.clone())
-                .unwrap_or_default();
-        }
         let kind = if element.name == "input" { element.input_type() } else { element.name.as_str() };
-        let text = if kind == "select" { String::new() } else { value(&document, node) };
+        let text = if kind == "select" { String::new() } else { value(document, node) };
         let is_required = element.attr("required").is_some();
         let is_mutable =
             !document.is_disabled(node) && !(element.is_text_control() && element.attr("readonly").is_some());
@@ -1496,12 +1515,12 @@ fn flaws(cx: &mut Cx, node: NodeId) -> Vec<Flaw> {
             "checkbox" => is_required && !element.is_checked(),
             "radio" => {
                 let is = |n: NodeId, test: fn(&Element) -> bool| document.element(n).is_some_and(test);
-                let group: Vec<NodeId> = std::iter::once(node).chain(radio_group(&document, node)).collect();
+                let group: Vec<NodeId> = std::iter::once(node).chain(radio_group(document, node)).collect();
                 group.iter().any(|n| is(*n, |e| e.attr("required").is_some()))
                     && !group.iter().any(|n| is(*n, Element::is_checked))
             }
             "file" => is_required && element.extra.as_ref().is_none_or(|extra| extra.files.is_empty()),
-            "select" => is_required && missing_selection(&document, node, element),
+            "select" => is_required && missing_selection(document, node, element),
             "hidden" | "range" | "color" | "submit" | "image" | "reset" | "button" | "output"
             | "fieldset" | "object" => false,
             _ => is_required && is_mutable && text.is_empty(),
@@ -1519,11 +1538,15 @@ fn flaws(cx: &mut Cx, node: NodeId) -> Vec<Flaw> {
         if is_wrong && !text.is_empty() {
             found.push(Flaw::TypeMismatch);
         }
-        if matches!(kind, "text" | "search" | "url" | "tel" | "email" | "password") && !text.is_empty() {
-            pattern = element.attr("pattern").map(|p| (p.to_owned(), text.clone(), multiple_emails));
+        if matches!(kind, "text" | "search" | "url" | "tel" | "email" | "password")
+            && !text.is_empty()
+            && let Some(pattern) = element.attr("pattern")
+            && fits_pattern(pattern, &text, multiple_emails) == Some(false)
+        {
+            found.push(Flaw::PatternMismatch);
         }
         // Lengths only count for what the user typed.
-        if element.is_text_control() && cx.world.input.edited.borrow().contains(&node) {
+        if element.is_text_control() && element.extra.as_ref().is_some_and(|e| e.user_edited) {
             let limit = |name: &str| {
                 element.attr(name).and_then(reflect::parse_integer).and_then(|n| u32::try_from(n).ok())
             };
@@ -1562,38 +1585,61 @@ fn flaws(cx: &mut Cx, node: NodeId) -> Vec<Flaw> {
             }
         }
     }
-    if let Some((pattern, text, multiple_emails)) = pattern
-        && fits_pattern(cx, &pattern, &text, multiple_emails) == Some(false)
-    {
-        found.push(Flaw::PatternMismatch);
-    }
-    if !custom_message(cx, node).is_empty() {
+    if element.extra.as_ref().is_some_and(|e| e.custom_invalid) {
         found.push(Flaw::CustomError);
     }
     found
 }
 
 /// Whether text matches a `pattern`, or `None` if that is not a valid one.
-fn fits_pattern(cx: &mut Cx, pattern: &str, text: &str, multiple_emails: bool) -> Option<bool> {
-    let constructor = cx.vm.builtin("RegExp").ok()?;
-    let flags = cx.vm.new_string("v");
-    let alone = cx.vm.new_string(pattern);
-    cx.vm.construct_object(constructor, &[alone, flags]).ok()?;
-    let whole = cx.vm.new_string(&format!("^(?:{pattern})$"));
-    let expression = cx.vm.construct_object(constructor, &[whole, flags]).ok()?;
-    let test = cx.vm.builtin("RegExp.prototype.test").ok()?;
+fn fits_pattern(pattern: &str, text: &str, multiple_emails: bool) -> Option<bool> {
+    // Test the pattern itself first: wrapping an invalid pattern could make
+    // it valid. Use the JS engine directly so CSS never calls page code.
+    use spook_js::regexp::Program;
+    Program::new(pattern, "v").ok()?;
+    let expression = Program::new(&format!("^(?:{pattern})$"), "v").ok()?;
+    // Bound backtracking even outside a script task, across all addresses.
+    let mut checks = 0;
+    let mut interrupt = || {
+        checks += 1;
+        checks > 128
+    };
     for part in text.split(|c| multiple_emails && c == ',') {
-        let value = cx.vm.new_string(part);
-        if !cx.vm.call(test, expression, &[value]).ok()?.as_bool()? {
+        if !matches!(expression.find_in(part, &mut interrupt), Ok(Some(_))) {
             return Some(false);
         }
     }
     Some(true)
 }
 
-fn is_invalid(cx: &mut Cx, node: NodeId) -> bool {
-    let checks = is_candidate(&cx.world.document.borrow(), node);
-    checks && !flaws(cx, node).is_empty()
+fn valid_control(document: &Document, node: NodeId) -> Option<bool> {
+    let element = document.element(node)?;
+    if !is_candidate(document, node) {
+        return None;
+    }
+    if element.is_custom_control() {
+        return Some(!element.extra.as_ref().is_some_and(|e| e.custom_invalid));
+    }
+    Some(native_flaws(document, node).is_empty())
+}
+
+/// A selector only observes constraint state. A form checks the controls it
+/// owns in the same tree; a fieldset checks all its descendant controls.
+pub fn selector_validity(document: &Document, node: NodeId) -> Option<bool> {
+    let element = document.element(node)?;
+    let invalid = |n| valid_control(document, n) == Some(false);
+    if element.is_html("form") {
+        let mut fields = document.descendants(document.root_of(node));
+        return Some(!fields.any(|n| owner(document, n) == Some(node) && invalid(n)));
+    }
+    if element.is_html("fieldset") {
+        return Some(!document.descendants(node).any(invalid));
+    }
+    valid_control(document, node)
+}
+
+fn is_invalid(cx: &Cx, node: NodeId) -> bool {
+    valid_control(&cx.world.document.borrow(), node) == Some(false)
 }
 
 /// An anchor may have moved since the page set the validation message.
@@ -1676,7 +1722,9 @@ pub const VALIDATION: &[Member] = &[
         Ok(check_control(cx, node, true).into())
     }),
     Method("setCustomValidity", 1, |cx| {
+        let node = cx.this_node()?;
         let message = cx.string(0)?;
+        mark_custom_error(cx, node, !message.is_empty());
         let message = cx.vm.new_string(&message);
         cx.set_cached("customValidity", message);
         Ok(Value::Undefined)

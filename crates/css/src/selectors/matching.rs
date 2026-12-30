@@ -16,6 +16,7 @@ use std::rc::Rc;
 pub struct Tree<'a> {
     document: &'a Document,
     positions: RefCell<FastMap<(NodeId, bool, Counted), i64>>,
+    validity: RefCell<FastMap<NodeId, Option<bool>>>,
     having: Having,
     /// What `&` is true for. Rules can be nested in each other so deeply that
     /// finding out again would take forever.
@@ -93,6 +94,7 @@ impl<'a> Tree<'a> {
         Self {
             document,
             positions: RefCell::default(),
+            validity: RefCell::default(),
             having: Having::default(),
             nesting: RefCell::default(),
             host: Cell::new(None),
@@ -625,6 +627,19 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
         State::ReadOnly => !is_read_write(),
         State::Required => is_one(&["input", "select", "textarea"]) && element.attr("required").is_some(),
         State::Optional => is_one(&["input", "select", "textarea"]) && element.attr("required").is_none(),
+        State::Valid | State::Invalid => {
+            if !is_html || !(element.can_be_disabled() || element.is_html("form")) {
+                return false;
+            }
+            if let Some(known) = document.known
+                && (is_one(&["form", "fieldset"]) || is_button("radio"))
+            {
+                known.marks.validity_groups.borrow_mut().insert(id);
+            }
+            let mut cache = document.validity.borrow_mut();
+            let valid = cache.entry(id).or_insert_with(|| (document.document.validity)(document, id));
+            *valid == Some(state == State::Valid)
+        }
         State::Defined => {
             !is_html
                 || !(is_custom_element_name(&element.name) || element.attr("is").is_some())

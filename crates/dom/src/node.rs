@@ -176,6 +176,10 @@ pub struct Extra {
     pub defined: bool,
     /// Whether the element has a form-associated custom element definition.
     pub form_associated: bool,
+    /// A built-in custom error or any validity flag set by ElementInternals.
+    pub custom_invalid: bool,
+    /// Length constraints apply only when the user last changed the value.
+    pub user_edited: bool,
     /// Selected text in a control, in UTF-16 units.
     pub selection: (u32, u32),
     /// The part of the text in a control that an input method still changes.

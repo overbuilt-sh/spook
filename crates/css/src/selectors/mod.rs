@@ -128,6 +128,8 @@ pub enum State {
     ReadOnly,
     Required,
     Optional,
+    Valid,
+    Invalid,
     Defined,
     PopoverOpen,
     Modal,

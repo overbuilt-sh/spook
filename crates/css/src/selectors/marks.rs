@@ -1,7 +1,7 @@
 //! What selectors looked at to find out whether they match. When that changes,
 //! they may match other elements.
 
-use crate::hash::FastMap;
+use crate::hash::{FastMap, FastSet};
 use spook_dom::NodeId;
 use std::cell::{Cell, RefCell};
 
@@ -36,6 +36,9 @@ pub struct Marks {
     /// What each `:has()` was for an element. Selectors stay where they are as
     /// long as their style engine exists.
     has: RefCell<FastMap<NodeId, Vec<Answer>>>,
+    /// Only groups whose validity a rule asked about. Their answer can
+    /// change when another element changes, even outside their subtree.
+    pub(crate) validity_groups: RefCell<FastSet<NodeId>>,
     pub subject: Cell<Subject>,
 }
 
@@ -70,6 +73,7 @@ impl Marks {
             *marks = 0;
         }
         self.has.borrow_mut().remove(&node);
+        self.validity_groups.borrow_mut().remove(&node);
     }
 
     /// What a `:has()` was for an element, seen from each host.

@@ -491,6 +491,8 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId, deep: bool) -> Option<No
         }
         extra.defined = false;
         extra.form_associated = false;
+        extra.custom_invalid = false;
+        extra.user_edited = false;
         extra.animated = None;
         extra.parser_inserted = false;
     }

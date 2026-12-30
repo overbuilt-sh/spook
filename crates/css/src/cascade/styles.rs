@@ -237,7 +237,7 @@ impl Keys {
 }
 
 /// States that elements get from their attributes and what users do to them.
-const OWN_STATES: [State; 14] = [
+const OWN_STATES: [State; 16] = [
     State::Checked,
     State::Indeterminate,
     State::Enabled,
@@ -247,6 +247,8 @@ const OWN_STATES: [State; 14] = [
     State::ReadOnly,
     State::Required,
     State::Optional,
+    State::Valid,
+    State::Invalid,
     State::Defined,
     State::PopoverOpen,
     State::Modal,
@@ -312,6 +314,7 @@ struct Events {
     widened: Vec<NodeId>,
     /// Those in which controls may have another state.
     controls: FastSet<NodeId>,
+    validity_changed: bool,
     /// Nodes that were looked at with all around them, for what has the
     /// direction of its text.
     turned: FastSet<NodeId>,
@@ -1030,7 +1033,13 @@ impl Styles {
             }
         }
         for around in std::mem::take(&mut events.controls) {
+            self.validity_changed(around, &mut events);
             self.controls_changed(document, around, &mut events);
+        }
+        if events.validity_changed {
+            for &node in self.marks.validity_groups.borrow().iter() {
+                self.validity_changed(node, &mut events);
+            }
         }
         let lost = std::mem::take(&mut self.lost_slots);
         events.hosts.extend(lost.into_iter().filter(|host| self.facts_of(*host).is_some()));
@@ -1100,6 +1109,17 @@ impl Styles {
         }
         if let Some((child, is_new)) = child {
             Self::scheme_changed(document, parent, child, events);
+            // An insertion or removal can also retarget a control's form by
+            // ID. Ordinary text updates outside controls need no group work.
+            if !events.validity_changed && !self.marks.validity_groups.borrow().is_empty() {
+                let matters = |id| {
+                    document
+                        .element(id)
+                        .is_some_and(|e| e.can_be_disabled() || e.is_html("legend") || e.attr("id").is_some())
+                };
+                events.validity_changed =
+                    !document.contains(child) || matters(child) || document.descendants(child).any(matters);
+            }
             if is_new && document.element(child).is_some() {
                 self.sibling_came(document, parent, child, events);
             }
@@ -1116,7 +1136,10 @@ impl Styles {
         self.turn_around(document, parent, events);
         let Some(element) = document.element(parent) else { return };
         match element.name.as_str() {
-            "textarea" => events.features.push((parent, Feature::State(State::PlaceholderShown))),
+            "textarea" => {
+                events.features.push((parent, Feature::State(State::PlaceholderShown)));
+                self.validity_changed(parent, events);
+            }
             "fieldset" => _ = events.controls.insert(parent),
             _ => {}
         }
@@ -1139,11 +1162,28 @@ impl Styles {
     /// All in an element may be disabled, enabled or selected now.
     fn controls_changed(&self, document: &Document, around: NodeId, events: &mut Events) {
         for id in document.descendants(around).filter(|id| document.element(*id).is_some()) {
-            for state in [State::Enabled, State::Disabled, State::Checked, State::ReadWrite, State::ReadOnly]
-            {
+            for state in [
+                State::Enabled,
+                State::Disabled,
+                State::Checked,
+                State::ReadWrite,
+                State::ReadOnly,
+                State::Valid,
+                State::Invalid,
+            ] {
                 if self.uses(Feature::State(state)) {
                     events.features.push((id, Feature::State(state)));
                 }
+            }
+        }
+    }
+
+    fn validity_changed(&self, id: NodeId, events: &mut Events) {
+        for state in [State::Valid, State::Invalid] {
+            let feature = Feature::State(state);
+            if self.uses(feature) {
+                events.features.push((id, feature));
+                events.validity_changed = true;
             }
         }
     }
@@ -1273,6 +1313,7 @@ impl Styles {
             features.extend(engine.names.changed_attribute(name, old, new).map(Feature::Name));
             match *name {
                 "id" => {
+                    events.validity_changed = true;
                     let ids = [old, new].into_iter().filter_map(|e| engine.names.id(e.attr("id")?));
                     features.extend(ids.map(Feature::Name));
                 }
@@ -1336,6 +1377,7 @@ impl Styles {
             }
             if before.value != after.value {
                 features.push(Feature::State(State::PlaceholderShown));
+                self.validity_changed(id, events);
                 if new.attr("dir").is_some() {
                     self.turn(document, id, events);
                 }
@@ -1349,12 +1391,14 @@ impl Styles {
         }
         if has_state {
             features.extend(OWN_STATES.map(Feature::State));
+            events.validity_changed |= new.can_be_disabled() || old.can_be_disabled();
             if matches!(new.name.as_str(), "fieldset" | "optgroup" | "select") {
                 self.controls_changed(document, id, events);
             }
             if new.name == "option"
                 && let Some(select) = document.select_of(id)
             {
+                self.validity_changed(select, events);
                 self.controls_changed(document, select, events);
             }
         }

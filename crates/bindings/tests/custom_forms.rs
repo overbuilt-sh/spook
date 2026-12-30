@@ -295,6 +295,121 @@ fn a_form_data_value_is_a_snapshot_in_place_even_without_a_name() {
 }
 
 #[test]
+fn validity_selectors_follow_custom_controls_and_owners_without_firing_events() {
+    let mut page = fields(
+        "<form id=f><fieldset id=group><my-field id=qty></my-field></fieldset>\
+         <output id=total></output><button type=reset id=clear></button></form>\
+         <form id=g></form><input required id=external form=g>",
+    );
+    let log = page.run(
+        "const g = document.getElementById('g'), external = document.getElementById('external');
+         let events = 0;
+         document.addEventListener('invalid', () => events++, true);
+         const state = el => el.matches(':valid') ? 'v' : el.matches(':invalid') ? 'i' : '-';
+         const check = () => console.log([f, group, qty, g, external, total, clear].map(state).join(''));
+         total.setCustomValidity('Ignored');
+         clear.setCustomValidity('Ignored');
+         check();
+         qty.i.setValidity({badInput:true}, 'Quantity'); check();
+         qty.setAttribute('form','g'); check();
+         qty.setAttribute('readonly',''); check();
+         qty.removeAttribute('readonly');
+         group.disabled = true; check();
+         group.disabled = false;
+         g.id = 'other'; check();
+         qty.i.setValidity({});
+         external.value = 'ok'; check();
+         console.log(events, document.querySelectorAll(':invalid').length);",
+    );
+    assert_eq!(log, "vvvii--\niiiii--\nviiii--\nvv-ii--\nvv-ii--\nviivi--\nvvvvv--\n0 0");
+}
+
+#[test]
+fn validity_queries_share_constraints_and_leave_invalid_events_to_validation() {
+    let mut page = Page::new("<form id=f><input id=q></form>", &[]);
+    let log = page.run(
+        r#"let calls = 0;
+           f.addEventListener('invalid', () => ++calls, true);
+           for (const [kind, min, bad, good] of [
+             ['number','5','4','5'], ['date','2026-10-01','2026-09-30','2026-10-02'],
+             ['week','2026-W02','2026-W01','2026-W03'], ['month','2025-02','2025-01','2025-02'],
+             ['time','11:00','09:00','11:00'], ['datetime-local','2025-02-01T12:00','2025-02-01T11:00','2025-02-01T12:30'],
+             ['email','','broken,a@b','a@b,c@d'], ['url','','no','https://example.com']
+           ]) {
+             q.type = kind; q.min = min; q.multiple = kind === 'email';
+             q.value = bad;
+             if (!q.matches(':invalid') || q.validity.valid || !f.matches(':invalid')) console.log('bad',kind);
+             q.value = good;
+             if (!q.matches(':valid') || !q.validity.valid || !f.matches(':valid')) console.log('good',kind);
+           }
+           q.min = '0'; q.type = 'range'; q.value = 'bad';
+           console.log(q.matches(':valid'), q.value);
+           q.type = 'number'; q.step = '2'; q.value = '3';
+           console.log(q.matches(':invalid'), q.validity.stepMismatch);
+           q.type = 'time'; q.min = '21:00'; q.max = '04:00'; q.value = '00:00';
+           console.log(q.matches(':valid'));
+           for (const type of ['text','search','password','tel']) {
+             q.type = type; q.pattern = '[[a-z]&&[^x]]+'; q.value = 'x';
+             const was = q.matches(':invalid');
+             q.value = 'abc';
+             console.log(was, q.matches(':valid'));
+           }
+           q.pattern = '['; console.log(q.matches(':valid'));
+           q.type = 'email'; q.multiple = true; q.pattern = '.+@good'; q.value = 'a@good,b@bad';
+           console.log(q.matches(':invalid'), calls);
+           q.checkValidity();
+           console.log(calls);"#,
+    );
+    assert_eq!(log, "true 50\ntrue true\ntrue\ntrue true\ntrue true\ntrue true\ntrue true\ntrue\ntrue 0\n1");
+}
+
+#[test]
+fn pattern_checks_never_call_an_overridden_regular_expression() {
+    let mut page = Page::new("<input id=q pattern='[0-9]+' value=123>", &[]);
+    let log = page.run(
+        "let calls=0;
+         RegExp.prototype.exec = RegExp.prototype.test = function() { calls++; throw Error(); };
+         window.RegExp = function() { calls++; throw Error(); };
+         console.log(q.matches(':valid'), q.validity.valid);
+         q.value='abc';
+         console.log(q.matches(':invalid'), q.validity.patternMismatch);
+         q.pattern = '(a+)+b';
+         q.value='a'.repeat(80);
+         console.log(q.matches(':invalid'), q.checkValidity(), calls);",
+    );
+    assert_eq!(log, "true true\ntrue true\ntrue false 0");
+}
+
+#[test]
+fn disabled_and_excluded_controls_match_neither_validity_selector() {
+    let mut page = Page::new(
+        "<form id=f><fieldset id=box disabled><legend><input id=a required></legend>\
+         <legend><input id=b required></legend></fieldset><input id=c readonly required>\
+         <datalist><input required id=d></datalist><input type=file required id=file>\
+         <input type=hidden id=hidden><button type=button id=btn></button></form>",
+        &[],
+    );
+    let log = page.run(
+        "const state = el => el.matches(':valid') ? 'v' : el.matches(':invalid') ? 'i' : '-';
+         const report = () => console.log([a, b, c, d, file, box, f, btn, hidden].map(state).join(''));
+         report(); box.insertBefore(b.parentElement, a.parentElement); report();
+         b.value = 'ok'; file.disabled = true; report();
+         const q = document.createElement('input');
+         f.append(q);
+         for (const kind of ['color','submit','image','reset','button','hidden']) {
+            q.type = kind; q.setCustomValidity('Oops');
+            console.log(kind, state(q), state(q.cloneNode()));
+         }
+         btn.type = 'submit'; btn.setCustomValidity('No');
+         console.log(state(btn), state(f));",
+    );
+    assert_eq!(
+        log,
+        "i---iii--\n-i--iii--\n-v---vv--\ncolor i v\nsubmit i v\nimage i v\nreset - -\nbutton - -\nhidden - -\ni i"
+    );
+}
+
+#[test]
 fn reset_callbacks_see_the_restored_controls_and_can_restore_submission_values() {
     let mut page = Page::new(
         "<my-item id=first form=f disabled></my-item><form id=f><my-item id=part name=qty></my-item>\
