@@ -688,6 +688,63 @@ fn markup_with_a_tab_or_newline_cannot_target_an_existing_frame() {
 }
 
 #[test]
+fn form_targets_are_selected_after_submit_listeners_including_empty_overrides() {
+    let mut page = Page::new(
+        "<base target=one><base target=two>
+         <iframe name=one src=child.html></iframe><iframe name=two src=child.html></iframe>
+         <form action=save target=two><button formtarget=one>send</button></form>",
+        &[("child.html", "<body>child")],
+    );
+    page.settle();
+    page.run(
+        "const f = document.forms[0], button = document.querySelector('button');
+         const base = document.querySelector('base'), seen = [];
+         for (const w of [window, frames[0], frames[1]]) {
+             w.navigation.onnavigate = e => { seen.push(w === window ? 'self' : w.name); e.preventDefault() };
+         }",
+    );
+    for (change, expected) in [
+        ("base.target = 'two'", "one"),
+        ("e.submitter.formTarget = ''", "self"),
+        ("e.submitter.removeAttribute('formtarget'); base.target = 'one'", "two"),
+        ("f.target = ''", "self"),
+        ("f.removeAttribute('target'); base.target = 'two'", "two"),
+        ("base.target = 'one'", "one"),
+        ("base.remove()", "two"),
+        ("e.submitter.formTarget = 'one'; e.submitter.type = 'button'", "two"),
+    ] {
+        page.run(&format!("seen.length = 0; f.onsubmit = e => {{ {change} }}; f.requestSubmit(button)"));
+        assert_eq!(page.eval("seen.join()"), expected, "{change}");
+    }
+}
+
+#[test]
+fn only_a_new_navigation_plan_replaces_a_forms_pending_target() {
+    let mut page = Page::new(
+        "<base target=one><iframe name=one src=child.html></iframe><iframe name=two src=child.html></iframe>
+         <form action=save><button formtarget=two>send</button></form>",
+        &[("child.html", "<body>child")],
+    );
+    page.settle();
+    page.run(
+        "const f = document.forms[0], base = document.querySelector('base'), seen = [];
+         for (const w of [frames[0], frames[1]]) {
+             w.navigation.onnavigate = e => { seen.push(w.name); e.preventDefault() };
+         }
+         f.submit();
+         base.target = 'two';
+         f.submit();",
+    );
+    assert_eq!(page.eval("seen.join()"), "two");
+    page.run(
+        "seen.length = 0;
+         f.onsubmit = () => { f.target = 'one'; f.submit(); f.method = 'dialog' };
+         f.requestSubmit(document.querySelector('button'));",
+    );
+    assert_eq!(page.eval("seen.join()"), "one");
+}
+
+#[test]
 fn links_and_forms_find_their_window() {
     let markup = format!(
         "{LOG}<iframe name=one></iframe><a href=b.html target=one>a</a>

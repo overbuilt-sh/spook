@@ -574,6 +574,9 @@ pub fn plan(
     values: Vec<Value>,
     navigate: impl FnOnce(&mut Cx, &Rc<Navigable>) + 'static,
 ) {
+    // A new plan supersedes this form's previous task even if the target
+    // changed. A submission that never reaches this step leaves it intact.
+    forget_plans(cx, form);
     let (plan, source) = (Some((cx.world.next_id(), form)), cx.window());
     navigable.planned.set(plan);
     forget_lazy(cx, &navigable);
@@ -588,8 +591,7 @@ pub fn plan(
     });
 }
 
-/// A form does not navigate anything after all.
-pub fn forget_plans(cx: &Cx, form: NodeId) {
+fn forget_plans(cx: &Cx, form: NodeId) {
     for navigable in cx.world.navigables.borrow().iter() {
         if navigable.planned.get().is_some_and(|(_, of)| of == form) {
             navigable.planned.set(None);
