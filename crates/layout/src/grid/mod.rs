@@ -18,6 +18,7 @@ use crate::breaks::{Groups, Row};
 use crate::flex::{distribute, height_matters};
 use crate::fragment::UsedTracks;
 use crate::position::relative_offset;
+use crate::replaced::Proportion;
 pub use areas::{GridLines, keep_basis};
 use place::{Explicit, Place, Placement, place};
 use spook_css::align::{Alignment, Direction};
@@ -195,6 +196,41 @@ impl Item<'_> {
             && margin.left != Size::Auto
             && margin.right != Size::Auto
     }
+
+    /// Whether its height is that of its area. Pictures keep their own
+    /// unless they were told to stretch, as `normal` is `start` for them.
+    fn stretches_down(&self) -> bool {
+        let style = &self.node.style;
+        matches!(self.align, Align::Stretch | Align::Normal)
+            && (style.height == Size::Auto || style.height == Size::Stretch && self.node.replaced.is_none())
+            && style.margin.top != Size::Auto
+            && style.margin.bottom != Size::Auto
+    }
+
+    /// The width of the content that a height of the content asks for, if
+    /// nothing but the ratio of the box decides about it.
+    fn width_by_ratio(&self, height: f32, basis: f32) -> Option<f32> {
+        let style = &self.node.style;
+        if style.width != Size::Auto || self.stretches_across() || self.node.across().is_some() {
+            return None;
+        }
+        let proportion = Proportion::new(style, self.node.replaced.as_ref(), &inset(style, basis))?;
+        Some(proportion.across(height))
+    }
+}
+
+/// The height of the content of an item that fills an area of this size.
+fn height_in(style: &ComputedStyle, width: f32, height: f32) -> f32 {
+    let inset = inset(style, width);
+    let vertical = inset.top + inset.bottom;
+    let margins = [&style.margin.top, &style.margin.bottom];
+    let taken: f32 = margins.iter().filter_map(|m| m.resolve(width)).sum();
+    let room = height - taken - vertical;
+    let limit = |size: &Size| match size {
+        Size::Stretch => Some(room),
+        size => content_size(size, Some(height), vertical, style),
+    };
+    room.min(limit(&style.max_height).unwrap_or(f32::INFINITY)).max(limit(&style.min_height).unwrap_or(0.0))
 }
 
 /// Everything about a grid that does not depend on its size.
@@ -801,7 +837,7 @@ impl Layout<'_> {
                     // use the definite block space for its max-content width.
                     if kind == Demand::Max && style.width == Size::Auto && style.height == Size::Auto {
                         let edges = inset(style, 0.0);
-                        if let Some(ratio) = crate::replaced::Proportion::new(style, None, &edges) {
+                        if let Some(ratio) = Proportion::new(style, None, &edges) {
                             let margins = [&style.margin.top, &style.margin.bottom];
                             let taken: f32 = margins.iter().filter_map(|m| m.resolve(0.0)).sum();
                             let vertical = edges.top + edges.bottom;
@@ -869,25 +905,25 @@ impl Layout<'_> {
         let margin = &style.margin;
         let sides = [&margin.left, &margin.right, &margin.top, &margin.bottom];
         let [left, right, top, bottom] = sides.map(|m| m.resolve(area.width));
-        let mut stretched = None;
-        if matches!(item.align, Align::Stretch | Align::Normal)
-            && matches!(style.height, Size::Auto | Size::Stretch)
-            && top.is_some()
-            && bottom.is_some()
-            && item.node.replaced.is_none()
-        {
-            let room = area.height - top.unwrap_or(0.0) - bottom.unwrap_or(0.0) - vertical;
-            let limit = |size: &Size| match size {
-                Size::Stretch => Some(room),
-                size => content_size(size, Some(area.height), vertical, style),
-            };
-            let height = room
-                .min(limit(&style.max_height).unwrap_or(f32::INFINITY))
-                .max(limit(&style.min_height).unwrap_or(0.0));
-            stretched = Some(height + vertical);
+        let height = item.stretches_down().then(|| height_in(style, area.width, area.height));
+        let stretched = height.map(|height| height + vertical);
+        // The height that an item is stretched to is as good as one it sets,
+        // so the ratio goes from there to the width.
+        if let Some(width) = height.and_then(|height| item.width_by_ratio(height, area.width)) {
+            let horizontal = inset.left + inset.right;
+            let limit = |size: &Size| content_size(size, Some(area.width), horizontal, style);
+            let grows =
+                item.node.replaced.is_none() && style.min_width == Size::Auto && !style.overflow_x.scrolls();
+            let least = if grows { self.intrinsic(item.node, Intrinsic::Min) } else { 0.0 };
+            let width = width
+                .max(least)
+                .min(limit(&style.max_width).unwrap_or(f32::INFINITY))
+                .max(limit(&style.min_width).unwrap_or(0.0));
+            space.exact_width = Some(width + horizontal);
         }
         let relative = [&style.height, &style.min_height, &style.max_height];
         if height_matters(item.node)
+            || stretched.is_some() && item.node.replaced.is_some()
             || relative.iter().any(|size| size.has_percentage() || **size == Size::Stretch)
         {
             space.height = Some(area.height);

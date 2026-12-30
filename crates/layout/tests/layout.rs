@@ -2475,6 +2475,38 @@ fn safe_absolute_alignment_uses_the_original_containing_block() {
 }
 
 #[test]
+fn stretched_pictures_in_grids_keep_their_ratio() {
+    // The picture is 40 by 20.
+    let size = |rows: &str, item: &str| {
+        let css = format!("#g{{display:grid;grid:{rows}}} #t{{{item}}}");
+        boxes(&css, "<div id=g><img id=t></div>", "t")[0][2..].to_vec()
+    };
+    assert_eq!(size("60px / 100px", ""), [40.0, 20.0]);
+    assert_eq!(size("60px / 100px", "align-self:stretch"), [120.0, 60.0]);
+    assert_eq!(size("10px / 100px", "align-self:stretch"), [20.0, 10.0]);
+    assert_eq!(size("60px / 100px", "justify-self:stretch"), [100.0, 50.0]);
+    assert_eq!(size("60px / 100px", "place-self:stretch"), [100.0, 60.0]);
+    // An automatic margin leaves the width to the ratio.
+    assert_eq!(size("60px / 200px", "place-self:stretch;margin-right:auto"), [120.0, 60.0]);
+    assert_eq!(size("60px / 100px", "align-self:stretch;margin-top:auto"), [40.0, 20.0]);
+    assert_eq!(size("60px / 100px", "align-self:stretch;margin:5px 0"), [100.0, 50.0]);
+    assert_eq!(size("60px / 100px", "align-self:stretch;max-height:30px"), [60.0, 30.0]);
+    assert_eq!(size("60px / 100px", "align-self:stretch;max-width:50px"), [50.0, 60.0]);
+    assert_eq!(size("60px / 100px", "align-self:stretch;width:50px"), [50.0, 60.0]);
+    assert_eq!(size("60px / 100px", "align-self:stretch;height:30px"), [60.0, 30.0]);
+}
+
+#[test]
+fn stretched_boxes_in_grids_follow_their_ratio() {
+    let size = |item: &str| {
+        let css = format!("#g{{display:grid;grid:60px / 100px}} #t{{aspect-ratio:1/2;{item}}}");
+        boxes(&css, "<div id=g><p id=t></p></div>", "t")[0][2..].to_vec()
+    };
+    assert_eq!(size("align-self:stretch;justify-self:start"), [30.0, 60.0]);
+    assert_eq!(size("place-self:stretch"), [100.0, 60.0]);
+}
+
+#[test]
 fn absolute_boxes_are_aligned() {
     let place = |container: &str, item: &str| {
         let css = format!(
