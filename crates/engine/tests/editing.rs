@@ -3186,6 +3186,74 @@ fn composition_uses_live_initial_selection_then_replaces_only_marked_text() {
 }
 
 #[test]
+fn clipboard_edits_commit_marked_text_as_a_separate_undo_step() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        for cut in [true, false] {
+            let mut page = load(field);
+            run(
+                &mut page,
+                "q.value='old'; q.focus(); q.select();
+                 let ends=0; q.addEventListener('compositionend',()=>ends++)",
+            );
+            page.compose("A😀B", Some((1, 5)), false);
+            if cut {
+                assert_eq!(page.copy(true).unwrap().text, "😀");
+            } else {
+                page.paste(&Clip::from("x".to_owned()));
+            }
+            let edited = if cut { "AB" } else { "AxB" };
+            assert_eq!(run(&mut page, "q.value"), edited);
+            assert_eq!(run(&mut page, "ends"), "1");
+            press(&mut page, "z", COMMAND);
+            assert_eq!(run(&mut page, "[q.value,q.selectionStart,q.selectionEnd].join()"), "A😀B,1,3");
+            press(&mut page, "z", COMMAND);
+            assert_eq!(run(&mut page, "q.value"), "old");
+            for expected in ["A😀B", edited] {
+                press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+                assert_eq!(run(&mut page, "q.value"), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn canceled_cut_leaves_the_ime_free_to_cancel_without_losing_redo() {
+    let mut page = load("<input id=q>");
+    run(&mut page, "q.focus()");
+    write(&mut page, "x");
+    press(&mut page, "z", COMMAND);
+    run(
+        &mut page,
+        "let ends=0; q.addEventListener('compositionend',()=>ends++);
+         q.onbeforeinput=e=>{ if(e.inputType==='deleteByCut') e.preventDefault() }",
+    );
+    page.compose("仮", Some((0, 3)), false);
+    assert_eq!(page.copy(true).unwrap().text, "仮");
+    assert_eq!(run(&mut page, "[q.value,ends].join()"), "仮,0");
+    page.compose("", None, true);
+    assert_eq!(run(&mut page, "[q.value,ends].join()"), ",1");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.value"), "x");
+}
+
+#[test]
+fn composition_end_can_redirect_focus_before_clipboard_mutation() {
+    for cut in [true, false] {
+        let mut page = load("<textarea id=q></textarea><input id=other value=stay>");
+        run(&mut page, "q.focus(); q.addEventListener('compositionend',()=>other.focus())");
+        page.compose("draft", Some((0, 5)), false);
+        run(&mut page, "let edits=0; document.oninput=()=>edits++");
+        if cut {
+            assert_eq!(page.copy(true).unwrap().text, "draft");
+        } else {
+            page.paste(&Clip::from("new".to_owned()));
+        }
+        let state = "[document.activeElement.id,q.value,other.value,edits].join()";
+        assert_eq!(run(&mut page, state), "other,draft,stay,0");
+    }
+}
+
+#[test]
 fn field_history_treats_one_composition_as_a_single_edit() {
     let mut page = load("<textarea id=q>hello</textarea>");
     run(&mut page, "q.focus(); q.setSelectionRange(0,5)");
@@ -3480,6 +3548,67 @@ fn clipboard_handlers_can_replace_or_cancel_the_selection() {
     run(&mut page, "q.select();q.onbeforeinput=()=>q.setSelectionRange(1,3)");
     assert_eq!(page.copy(true).unwrap().text, "updated");
     assert_eq!(run(&mut page, "q.value"), "uated");
+}
+
+#[test]
+fn cut_beforeinput_can_redirect_selection_but_not_delete_a_replacement() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        for (action, expected) in [
+            ("q.value='saved'; q.select()", "saved|stay|0"),
+            ("other.focus(); other.select()", "A😀BC|stay|0"),
+            ("q.select(); e.preventDefault()", "A😀BC|stay|0"),
+            ("q.setSelectionRange(1,3)", "ABC|stay|1"),
+        ] {
+            let mut page = load(&format!("{field}<input id=other value=stay>"));
+            let setup = format!(
+                "q.value='A😀BC'; q.focus(); q.select();
+                 let inputs=0; document.oninput=()=>inputs++;
+                 q.oncut=()=>q.setSelectionRange(3,5);
+                 q.onbeforeinput=e=>{{ {action} }}"
+            );
+            run(&mut page, &setup);
+            assert_eq!(page.copy(true).unwrap().text, "BC", "{action}");
+            assert_eq!(run(&mut page, "[q.value,other.value,inputs].join('|')"), expected, "{action}");
+        }
+    }
+}
+
+#[test]
+fn cut_keeps_passwords_and_retained_clipboard_objects_private() {
+    let mut page = load("<input id=q value=draft>");
+    run(
+        &mut page,
+        "q.select(); let data;
+         q.oncut=e=>{
+             data=e.clipboardData; data.setData('text/plain','custom'); e.preventDefault()
+         }",
+    );
+    assert_eq!(page.copy(true).unwrap().text, "custom");
+    assert_eq!(run(&mut page, "[q.value,data.getData('text/plain'),data.types.length].join()"), "draft,,0");
+    run(&mut page, "q.oncut=()=>{ q.type='password'; q.select() }");
+    assert!(page.copy(true).is_none());
+    run(
+        &mut page,
+        "q.type='text'; q.select(); q.oncut=null; q.onbeforeinput=()=>{q.type='password';q.select()}",
+    );
+    assert_eq!(page.copy(true).unwrap().text, "draft");
+    assert_eq!(run(&mut page, "q.value"), "draft");
+}
+
+#[test]
+fn cut_beforeinput_cannot_transfer_deletion_to_another_editing_host() {
+    for action in ["other.focus(); s.selectAllChildren(other)", "s.collapse(q.firstChild,1)"] {
+        let mut page = load("<div id=q contenteditable>draft</div><div id=other contenteditable>stay</div>");
+        let setup = format!(
+            "q.focus(); const s=getSelection(); s.setBaseAndExtent(q.firstChild,0,q.firstChild,5);
+             let inputs=0; document.oninput=()=>inputs++;
+             q.onbeforeinput=()=>{{ {action} }}"
+        );
+        run(&mut page, &setup);
+        assert_eq!(page.copy(true).unwrap().text, "draft");
+        let state = "[q.textContent,other.textContent,inputs].join()";
+        assert_eq!(run(&mut page, state), "draft,stay,0", "{action}");
+    }
 }
 
 #[test]
