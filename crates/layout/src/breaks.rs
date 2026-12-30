@@ -70,6 +70,22 @@ pub enum Groups {
     Rows(Vec<Row>),
     /// Children one after the other, in lanes that do not depend on each other.
     Lanes(Vec<Vec<usize>>),
+    /// Children that can be in several lanes at once, with those.
+    Spans(Vec<(usize, Range<usize>)>),
+}
+
+/// How far a lane is filled.
+#[derive(Clone, Copy)]
+struct Lane {
+    /// Where the last child ends without breaks and with them, margin included.
+    old: f32,
+    new: f32,
+    /// Where its box starts and ends.
+    top: f32,
+    bottom: f32,
+    last: usize,
+    /// How many breaks were forced in it.
+    forced: usize,
 }
 
 /// Takes note of a height that the container of a box decided on.
@@ -105,6 +121,11 @@ impl Groups {
             Groups::Unknown => return,
             Groups::Rows(rows) => rows.iter_mut().map(|row| &mut row.children).collect(),
             Groups::Lanes(lanes) => lanes.iter_mut().collect(),
+            Groups::Spans(spans) => {
+                spans.retain(|(index, _)| *index != gone);
+                spans.iter_mut().for_each(|(index, _)| *index -= usize::from(*index > gone));
+                return;
+            }
         };
         for children in lanes {
             children.retain(|index| *index != gone);
@@ -121,6 +142,7 @@ impl Groups {
             Groups::Unknown => HashMap::new(),
             Groups::Rows(rows) => rows.iter().map(|row| &row.children).enumerate().flat_map(of).collect(),
             Groups::Lanes(lanes) => lanes.iter().enumerate().flat_map(of).collect(),
+            Groups::Spans(spans) => spans.iter().enumerate().map(|(at, (child, _))| (*child, at)).collect(),
         }
     }
 
@@ -151,6 +173,12 @@ impl Groups {
                     own
                 };
                 Groups::Lanes(parts.into_values().map(lane).collect())
+            }
+            Groups::Spans(spans) => {
+                let own = |(at, own): (usize, Vec<usize>)| {
+                    own.into_iter().map(move |index| (index, spans[at].1.clone()))
+                };
+                Groups::Spans(parts.into_iter().flat_map(own).collect())
             }
         }
     }
@@ -1020,6 +1048,9 @@ impl<'a> Planner<'a> {
                 self.forced = forced;
                 reach
             }
+            Some(Breaking { groups: Groups::Spans(spans), .. }) => {
+                self.lanes(fragment, spans, top, &mut plan)
+            }
             _ => self.rows(fragment, (top, follower), &mut plan),
         };
         let height = fragment.rect.height;
@@ -1515,6 +1546,81 @@ impl<'a> Planner<'a> {
             need = Need::new(row.bottom - rows[0].start(children) + follower);
         }
         if need.height > self.most() + SLACK { own } else { need }
+    }
+
+    /// Children in lanes that only depend on each other where something is in
+    /// several of them.
+    fn lanes(
+        &mut self,
+        fragment: &Fragment,
+        spans: &[(usize, Range<usize>)],
+        top: f32,
+        plan: &mut Plan,
+    ) -> (f32, f32) {
+        let children = &fragment.children;
+        plan.moves.resize_with(children.len(), Default::default);
+        for (index, child) in children.iter().enumerate().filter(|(_, child)| is_aside(child)) {
+            plan.moves[index] = (0.0, self.beside(fragment, child, top + child.rect.y));
+        }
+        let mut order: Vec<&(usize, Range<usize>)> = spans.iter().collect();
+        order.sort_by(|(a, _), (b, _)| children[*a].rect.y.total_cmp(&children[*b].rect.y));
+        let count = spans.iter().map(|(_, lanes)| lanes.end).max().unwrap_or(0);
+        let mut lanes: Vec<Option<Lane>> = vec![None; count];
+        let base = self.forced;
+        let mut most = 0;
+        let mut reach = (0.0, 0.0);
+        for (index, range) in order {
+            let child = &children[*index];
+            let [above, below] = [&child.style.margin.top, &child.style.margin.bottom]
+                .map(|margin| margin.resolve(fragment.rect.width).unwrap_or(0.0));
+            let mut y = top + child.rect.y;
+            let mut before: Option<Before> = None;
+            let (mut old, mut new, mut forced) = (f32::NEG_INFINITY, f32::NEG_INFINITY, 0);
+            let mut forcing = Vec::new();
+            for lane in lanes[range.clone()].iter().flatten() {
+                (old, new, forced) = (old.max(lane.old), new.max(lane.new), forced.max(lane.forced));
+                if before.is_none_or(|before| before.bottom < lane.bottom) {
+                    before = Some(Before { top: lane.top, bottom: lane.bottom });
+                }
+                let last = &children[lane.last];
+                if self.rules.is_forced_between(last, child) {
+                    forcing.push(last);
+                }
+            }
+            self.forced = base + forced;
+            // It ends in the column that it is in, even right at the end of that.
+            let before =
+                before.map(|before| Before { top: before.top.max(before.bottom - 3.0 * SLACK), ..before });
+            y = match before {
+                Some(before) if !forcing.is_empty() => {
+                    // A forced break drops the gutter but keeps the item's start margin.
+                    let margin = above.max(0.0);
+                    self.tallest = self.tallest.max(margin + self.lead(child));
+                    self.turn_over(before, &forcing, &[child]) + margin
+                }
+                Some(_) => self.place(children, &[*index], (y + new - old, before), 0.0),
+                None => self.place(children, &[*index], (y, None), 0.0),
+            };
+            self.follower = 0.0;
+            let inner = self.inside(child, y);
+            let growth = inner.as_ref().map_or(0.0, |plan| plan.growth);
+            let over = self.over(child, y, &inner, plan);
+            self.reach(fragment, child, y - top, &inner, over, &mut reach);
+            let bottom = y + child.rect.height + growth - over;
+            let lane = Lane {
+                old: top + child.rect.y + child.rect.height + below,
+                new: bottom + below,
+                top: y,
+                bottom,
+                last: *index,
+                forced: self.forced - base,
+            };
+            most = most.max(lane.forced);
+            lanes[range.clone()].fill(Some(lane));
+            plan.moves[*index] = (y - top - child.rect.y, inner);
+        }
+        self.forced = base + most;
+        reach
     }
 
     /// Children that can be side by side, as in tables and grids.

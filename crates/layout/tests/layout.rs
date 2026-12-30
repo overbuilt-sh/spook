@@ -2657,6 +2657,26 @@ fn collapsed_borders_are_cut_and_follow_their_rows() {
 }
 
 #[test]
+fn lanes_of_packed_grids_break_on_their_own() {
+    let css = format!(
+        "{COLUMNS} #g{{display:grid-lanes;grid-template-columns:25px 25px;width:50px}}\
+         i{{display:block;break-inside:avoid}} #t{{grid-column:span 2;height:70px}}"
+    );
+    let body = "<div id=m><div id=g><div><i style=height:80px></i><i style=height:30px></i></div>\
+                <div><i style=height:90px></i><i style=height:30px></i></div><div id=t></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[100.0, 30.0, 50.0, 70.0]]);
+    // Only what is below a forced break moves.
+    let css = "#m{columns:2;column-gap:0;column-fill:auto;width:80px;height:100px}\
+               #g{display:grid-lanes;grid-template-columns:20px 20px;width:40px}\
+               #a{grid-column:1} #b{grid-column:2;height:160px} #c{grid-column:span 2;height:20px}\
+               #d{grid-column:1;height:20px} i{display:block;height:20px} i+i{break-before:column}";
+    let body = "<div id=m><div id=g><div id=a><i></i><i></i></div><div id=b></div><div id=c></div>\
+                <div id=d></div></div></div>";
+    assert_eq!(boxes(css, body, "c"), [[40.0, 60.0, 40.0, 20.0]]);
+    assert_eq!(boxes(css, body, "d"), [[40.0, 80.0, 20.0, 20.0]]);
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(

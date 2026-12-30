@@ -5,6 +5,7 @@ use super::{Grid, Item, Lanes};
 use crate::Rect;
 use crate::block::{Contents, Intrinsic, Layout, Sizing, Space};
 use crate::boxes::BoxNode;
+use crate::breaks::Groups;
 use crate::flex::distribute;
 use crate::position::relative_offset;
 use spook_css::align::{Alignment, Direction, Place};
@@ -393,6 +394,7 @@ impl Layout<'_> {
         let mut reading = Vec::new();
         let mut first = None;
         let mut last = None;
+        let mut spans = Vec::new();
         for mut item in grid.items {
             let initial = packing.next(&item, usize::from(!across));
             let range = packing.physical(&initial.0);
@@ -442,6 +444,9 @@ impl Layout<'_> {
             } else {
                 rect.x += if style.rtl { -shift } else { shift };
                 rect.y = if reverse { -at - rect.height - laid.margin.bottom } else { at + laid.margin.top };
+            }
+            if self.cutting.get() && !across {
+                spans.push((item.index, tracks.clone()));
             }
             if decorations.is_some() {
                 placed.push(super::rules::Placed { tracks: tracks.clone(), at, size });
@@ -509,7 +514,12 @@ impl Layout<'_> {
         });
         fragments.extend(placeholders(nodes, style, area, grid_lines.as_ref()));
         fragments.sort_by_key(|(index, _)| *index);
+        for (index, _) in &mut spans {
+            let item = *index;
+            *index = fragments.partition_point(|(other, _)| *other < item);
+        }
         let mut contents = Contents {
+            groups: if spans.is_empty() { Groups::Unknown } else { Groups::Spans(spans) },
             height,
             fragments: fragments.into_iter().map(|(_, fragment)| fragment).collect(),
             first_baseline: first.map(|v| v + dy),
