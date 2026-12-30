@@ -202,6 +202,75 @@ fn accessible_slider_ignores_locked_writes_and_rechecks_input_callbacks() {
 }
 
 #[test]
+fn accessible_writes_preserve_edits_made_by_the_previous_controls_blur_handler() {
+    for (kind, role, replacement, action) in [
+        ("number", Role::SpinButton, "42", Assist::Write("9".into())),
+        ("number", Role::SpinButton, "42", Assist::SetValue(9.0)),
+        ("number", Role::SpinButton, "42", Assist::StepRange { increase: true }),
+        ("date", Role::HtmlInputDate, "2026-04-01", Assist::Write("2026-05-01".into())),
+    ] {
+        let mut page = Page::new(300.0, 200.0);
+        page.load_html(&format!("<input id=a><input type={kind} id=b>"), None);
+        page.wait();
+        let mut tree = Tree::default();
+        follow(&mut page, &mut tree);
+        let id = tree.nodes().find(|node| node.role == role).unwrap().id;
+        let setup = format!(
+            "let log=[]; a.onchange=()=>log.push(a.value); a.onblur=()=>b.value='{replacement}';
+             b.oninput=b.onchange=()=>log.push('unexpected'); a.focus()"
+        );
+        page.evaluate(&setup).unwrap();
+        page.key_pressed(&spook_engine::Key { key: "7".into(), ..Default::default() });
+        page.assist(id, &action);
+        let result = page.evaluate("b.blur(); [log.join(),b.value].join()").unwrap();
+        assert_eq!(result, format!("7,{replacement}"));
+    }
+}
+
+#[test]
+fn numeric_accessibility_replacements_commit_once_and_leave_the_next_field_pending() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<input id=n type=number><input id=t>", None);
+    page.wait();
+    let mut tree = Tree::default();
+    follow(&mut page, &mut tree);
+    let id = tree.nodes().find(|node| node.role == Role::SpinButton).unwrap().id;
+    let setup = "let log=[]; n.onchange=()=>log.push('n'+n.value); t.onchange=()=>log.push('t'+t.value)";
+    page.evaluate(setup).unwrap();
+    page.assist(id, &Assist::Write("12".into()));
+    page.assist(id, &Assist::SetValue(31.0));
+    assert_eq!(page.evaluate("n.blur(); log.join()").unwrap(), "n31");
+    page.evaluate("t.focus(); t.onblur=()=>n.max='40'; n.oninput=()=>t.focus()").unwrap();
+    page.key_pressed(&spook_engine::Key { key: "5".into(), ..Default::default() });
+    page.assist(id, &Assist::SetValue(90.0));
+    assert_eq!(page.evaluate("[log.join(),document.activeElement.id].join()").unwrap(), "n31,t5,n40,t");
+    page.key_pressed(&spook_engine::Key { key: "6".into(), ..Default::default() });
+    assert_eq!(page.evaluate("t.blur(); log.join()").unwrap(), "n31,t5,n40,t56");
+}
+
+#[test]
+fn refocus_during_beforeinput_cancels_the_old_accessible_write() {
+    for (kind, role, action) in [
+        ("number", Role::SpinButton, Assist::SetValue(3.0)),
+        ("number", Role::SpinButton, Assist::StepRange { increase: true }),
+        ("number", Role::SpinButton, Assist::Write("3".into())),
+        ("date", Role::HtmlInputDate, Assist::Write("2026-04-01".into())),
+    ] {
+        let mut page = Page::new(300.0, 200.0);
+        page.load_html(&format!("<input id=q type={kind}><input id=other>"), None);
+        page.wait();
+        let mut tree = Tree::default();
+        follow(&mut page, &mut tree);
+        let id = tree.nodes().find(|node| node.role == role).unwrap().id;
+        let setup = "let edits=0; q.oninput=q.onchange=()=>edits++;
+                     q.onbeforeinput=()=>{other.focus(); q.focus()}";
+        page.evaluate(setup).unwrap();
+        page.assist(id, &action);
+        assert_eq!(page.evaluate("q.blur(); [q.value,edits].join()").unwrap(), ",0");
+    }
+}
+
+#[test]
 fn accessible_dates_show_partial_parts_and_replace_or_clear_the_whole_field() {
     let mut page = Page::new(300.0, 200.0);
     page.load_html("<form id=f><input id=q type=date name=d required></form>", None);

@@ -70,10 +70,39 @@ fn press(cx: &mut Cx, node: NodeId) {
     }
 }
 
+// Committing the previous editor may run change, blur and focus handlers.
+// Compare the editing text, since two incomplete numbers can both submit "".
+pub(super) fn focus_for_write(cx: &mut Cx, node: NodeId, kind: &str) -> bool {
+    if writable_kind(cx, node) != Some(kind) {
+        return false;
+    }
+    let (owner, text, focused) = {
+        let doc = cx.world.document.borrow();
+        (doc.owner(node), forms::editing_value(&doc, node), doc.interaction().focused == Some(node))
+    };
+    let revision = cx.world.input.focus_revision.get();
+    take_focus(cx, node);
+    let doc = cx.world.document.borrow();
+    doc.interaction().focused == Some(node)
+        && cx.world.input.focus_revision.get() == revision.wrapping_add(u64::from(!focused))
+        && writable_kind(cx, node) == Some(kind)
+        && doc.owner(node) == owner
+        && forms::editing_value(&doc, node) == text
+}
+
 fn write(cx: &mut Cx, node: NodeId, text: &str) {
-    let date = cx.world.document.borrow().element(node).is_some_and(|e| e.input_type() == "date");
-    if date {
+    let kind = cx.world.document.borrow().element(node).map(|e| e.input_type());
+    if kind == Some("date") {
         input::date::replace(cx, node, text);
+        return;
+    }
+    if kind == Some("number") {
+        if !focus_for_write(cx, node, "number") {
+            return;
+        }
+        input::replace_number(cx, node, text, "insertText", &|cx| {
+            writable_kind(cx, node) == Some("number")
+        });
         return;
     }
     take_focus(cx, node);
@@ -85,7 +114,7 @@ fn write(cx: &mut Cx, node: NodeId, text: &str) {
             let end = crate::dom::text::length(&forms::editing_value(&document, node));
             let field = document.element_mut(node).filter(|element| element.is_text_control());
             let Some(field) = field else { return };
-            if field.input_type() == "date" {
+            if matches!(field.input_type(), "date" | "number") {
                 // Focus handlers may have replaced the text editor.
                 return;
             }
@@ -164,18 +193,39 @@ fn set_value(cx: &mut Cx, node: NodeId, action: &Assist) {
     {
         // Use the spinner's editing transaction, including cancelable
         // beforeinput, undo history and the change baseline for blur.
-        take_focus(cx, node);
-        if writable_kind(cx, node) == Some(kind)
-            && cx.world.document.borrow().interaction().focused == Some(node)
-        {
+        if focus_for_write(cx, node, kind) {
             input::step_number(cx, node, *increase);
+        }
+        return;
+    }
+    if kind == "number" {
+        let Assist::SetValue(value) = action else { return };
+        let bounded = |cx: &Cx| {
+            let document = cx.world.document.borrow();
+            let element = document.element(node)?;
+            let bound = |name| element.attr(name).and_then(spook_dom::forms::number::parse);
+            let min = bound("min").unwrap_or(f64::MIN);
+            let max = bound("max").unwrap_or(f64::MAX);
+            if min > max || !value.is_finite() {
+                return None;
+            }
+            let next = value.clamp(min, max).to_string();
+            (next != forms::value(&document, node)).then_some(next)
+        };
+        if bounded(cx).is_some()
+            && focus_for_write(cx, node, kind)
+            && let Some(next) = bounded(cx)
+        {
+            input::replace_number(cx, node, &next, "insertReplacementText", &|cx| {
+                writable_kind(cx, node) == Some(kind) && bounded(cx).as_ref() == Some(&next)
+            });
         }
         return;
     }
     let (before, value) = {
         let document = cx.world.document.borrow();
         let before = forms::value(&document, node);
-        let value = if kind == "range" {
+        let value = {
             let slider = Slider::new(document.element(node).unwrap());
             let current = slider.sanitize(&before);
             let next = match action {
@@ -188,17 +238,6 @@ fn set_value(cx: &mut Cx, node: NodeId, action: &Assist) {
                 return;
             }
             next
-        } else if let Assist::SetValue(value) = action {
-            let element = document.element(node).unwrap();
-            let bound = |name| element.attr(name).and_then(spook_dom::forms::number::parse);
-            let min = bound("min").unwrap_or(f64::MIN);
-            let max = bound("max").unwrap_or(f64::MAX);
-            if min > max || !value.is_finite() {
-                return;
-            }
-            value.clamp(min, max)
-        } else {
-            return;
         };
         (before, value)
     };
@@ -211,10 +250,7 @@ fn set_value(cx: &mut Cx, node: NodeId, action: &Assist) {
     activation::fire_input(cx, node);
     if writable_kind(cx, node) == Some(kind)
         && cx.world.input.focus_revision.get() == focus
-        && {
-            let current = forms::value(&cx.world.document.borrow(), node);
-            if kind == "number" { current == written } else { current != before }
-        }
+        && forms::value(&cx.world.document.borrow(), node) != before
     {
         events::fire_at(cx, node, "change", true, false);
     }
