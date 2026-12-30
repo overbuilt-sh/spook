@@ -511,6 +511,7 @@ fn pictures_stick_out_if_their_overflow_lets_them() {
             ),
             None,
         );
+        page.wait();
         for left in [0, 100] {
             for (at, shows) in [([15, 15], inside), ([27, 15], padding), ([40, 15], right), ([15, 40], below)]
             {

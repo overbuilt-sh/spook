@@ -2196,6 +2196,7 @@ fn view_transition_uses_css_animations() {
 fn ended_transitions_keep_no_pictures() {
     let mut page = Page::new(24.0, 24.0);
     page.load_html("<style>html { background:red }</style><iframe></iframe>", None);
+    page.wait();
     let view = page.shown.view.clone();
     let mut pixels = [0; 24 * 24 * 4];
     for is_shown in [false, true] {

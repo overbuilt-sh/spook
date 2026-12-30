@@ -215,6 +215,7 @@ fn started(css: &str, body: &str, update: &str) -> Page {
         ),
         None,
     );
+    page.wait();
     page.evaluate(&format!(
         "window.state = '';
          const t = document.startViewTransition(() => {{ {update} }});
@@ -534,6 +535,8 @@ fn frames_have_transitions_of_their_own() {
 /// A filter could say something about what the other site shows.
 #[test]
 fn filters_leave_pictures_of_other_sites_alone() {
+    // Only those that can do anything to pixels, like for frames themselves.
+    let turn = "type=table tableValues='1 0'";
     for (sandbox, expected) in [("", [0, 255, 255]), ("sandbox", RED)] {
         for (old, new) in [(1, 0), (0, 1)] {
             let mut page = Page::new(24.0, 24.0);
@@ -542,9 +545,12 @@ fn filters_leave_pictures_of_other_sites_alone() {
                     "<!doctype html><style>html {{ view-transition-name: none }} body {{ margin: 0 }}
                      iframe {{ display: block; border: 0; width: 12px; height: 12px; view-transition-name: f }}
                      ::view-transition-group(f) {{ animation-play-state: paused }}
-                     ::view-transition-image-pair(f) {{ filter: invert(1) }}
+                     ::view-transition-image-pair(f) {{ filter: url(#i) }}
                      ::view-transition-old(f) {{ animation: none; opacity: {old} }}
                      ::view-transition-new(f) {{ animation: none; opacity: {new} }}</style>
+                     <svg width=0 height=0 style='position: absolute'><filter id=i
+                     color-interpolation-filters=sRGB><feComponentTransfer><feFuncR {turn} /><feFuncG {turn} />
+                     <feFuncB {turn} /></feComponentTransfer></filter></svg>
                      <iframe {sandbox} srcdoc='<style>html {{ background: red }}</style>'></iframe>
                      <script>state = ''; onload = () => {{
                          t = document.startViewTransition();

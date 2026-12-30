@@ -347,7 +347,8 @@ fn lines_in_both_directions_are_cut_off_where_they_are_seen_to_end() {
     let (seen, places) = (shown_words(&css, html), texts(&css, html));
     assert_eq!(seen[0], "aaaaa");
     let place = |word: &str| places[seen.iter().position(|own| own == word).unwrap()][0];
-    assert_eq!((place("12"), place("\u{5d0}\u{5d1}")), (50.0, 80.0));
+    // The space after the letters is to the left of them.
+    assert_eq!((place("12"), place("\u{5d0}\u{5d1} ")), (50.0, 70.0));
 }
 
 /// The text that shows, in the same order as [`texts`].
@@ -2127,7 +2128,7 @@ fn floats_are_cut_off_where_clamped_content_ends() {
     // The box is as high as its lines, and its padding is free of the float.
     assert_eq!(clip(&css(""), &lines), (28.0, vec![24.0]));
     assert_eq!(boxes(&css(""), &format!("<div id=t>{lines}</div>"), "f"), [[4.0, 4.0, 20.0, 50.0]]);
-    assert_eq!(clip(&css(""), &format!("<p>{lines}</p>")), (28.0, vec![24.0]));
+    assert_eq!(clip(&css(""), &format!("<div>{lines}</div>")), (28.0, vec![24.0]));
     // The same if all lines show.
     assert_eq!(clip(&css(""), &format!("{float}a")), (18.0, vec![14.0]));
     // It can move out of the box, but not further down.
@@ -2136,7 +2137,7 @@ fn floats_are_cut_off_where_clamped_content_ends() {
     assert_eq!(clip(&css("height:15px"), &lines), (28.0, vec![]));
     assert_eq!(clip(&(css("") + "#t{height:60px}"), &lines), (68.0, vec![]));
     // Those of other formatting contexts belong to them.
-    assert_eq!(clip(&css(""), &format!("<p style=display:flow-root>{float}</p>a")), (68.0, vec![]));
+    assert_eq!(clip(&css(""), &format!("<div style=display:flow-root>{float}</div>a")), (68.0, vec![]));
 }
 
 #[test]
