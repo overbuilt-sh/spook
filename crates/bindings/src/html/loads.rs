@@ -12,7 +12,7 @@ use spook_dom::{Document, Element, Namespace, NodeId};
 use spook_js::{JsResult, ObjectId, Tracer, Value};
 use spook_net::policies::{Cause, Inline};
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::rc::Rc;
 use url::Url;
 
@@ -51,8 +51,9 @@ pub struct Loads {
     tracks: Rc<()>,
     decoding: RefCell<Vec<Decoding>>,
     lazy: RefCell<Vec<(NodeId, Lazy, Cause)>>,
-    /// Images that were asked for before, and are not again if they move.
-    started: RefCell<HashSet<NodeId>>,
+    /// A selection survives moving an image, but not replacing its source,
+    /// even when a later request returns to the same URL.
+    started: RefCell<HashMap<NodeId, Rc<()>>>,
     /// The layouts and scroll positions that `lazy` was looked at in.
     seen: Cell<[[u64; 2]; 2]>,
 }
@@ -60,6 +61,7 @@ pub struct Loads {
 /// Someone who waits until the picture of an element can be drawn.
 struct Decoding {
     node: NodeId,
+    selection: Option<Rc<()>>,
     source: PictureSource,
     promise: ObjectId,
 }
@@ -77,7 +79,7 @@ impl Loads {
     /// Keep the original deferral and load history until the node itself is gone.
     pub fn sweep(&self, document: &Document) {
         self.lazy.borrow_mut().retain(|(node, ..)| document.contains(*node));
-        self.started.borrow_mut().retain(|node| document.contains(*node));
+        self.started.borrow_mut().retain(|node, _| document.contains(*node));
     }
 
     pub fn is_empty(&self) -> bool {
@@ -277,8 +279,20 @@ pub fn screen_changed(cx: &mut Cx) {
             && !window.loads.is_planned(image)
             && let Some(source) = source_of(cx, image, &next)
         {
-            window.loads.wait(image, What::Next(source));
+            // Only a loaded fallback can mask a replacement failure. When
+            // the old request was still loading, the new one owns its load
+            // delay and must report an error if it fails.
+            if image_source(cx, image).as_ref() == Some(&source) {
+                window.loads.wait(image, What::Picture(source, !is_lazy(cx, image)));
+            } else {
+                window.loads.wait(image, What::Next(source));
+            }
         }
+    }
+    // Observe a changed current request before another resize can select
+    // the original URL again. A retained, displayed fallback is still valid.
+    if !window.loads.decoding.borrow().is_empty() {
+        decoded(cx);
     }
 }
 
@@ -295,7 +309,7 @@ pub fn image_changed(cx: &mut Cx, node: NodeId) {
     cx.view_of(node).choices_changed(node);
     let window = loads_of(cx, node);
     window.loads.forget(node);
-    window.loads.started.borrow_mut().insert(node);
+    window.loads.started.borrow_mut().insert(node, Rc::new(()));
     // What is there already shows at once.
     if !has_choice(cx, node)
         && let Some(source) = image_source(cx, node)
@@ -310,7 +324,11 @@ pub fn image_changed(cx: &mut Cx, node: NodeId) {
         return;
     }
     // Whether that is a valid address shows later.
-    if image_source(cx, node).is_some() || mutation::attr(cx, node, "src").is_some() {
+    let source = image_source(cx, node);
+    if source.is_none() {
+        cx.view_of(node).discard_picture_size(node);
+    }
+    if source.is_some() || mutation::attr(cx, node, "src").is_some() {
         let Ok(target) = cx.wrap(node) else { return };
         window.loads.wait(node, What::Planned(super::policy::cause(cx, None), !is_lazy(cx, node)));
         queue_microtask(cx, vec![target], |cx, values| {
@@ -322,12 +340,30 @@ pub fn image_changed(cx: &mut Cx, node: NodeId) {
     }
 }
 
+/// Adoption ends the old document's request, even when the destination
+/// has no window. Merely detaching an image does not release its load delay.
+pub fn leaving_document(cx: &Cx, node: NodeId) {
+    let Some(window) = cx.world.window_for(node) else { return };
+    window.loads.forget(node);
+    window.loads.started.borrow_mut().remove(&node);
+    window.view.discard_picture_size(node);
+    window.view.choices_changed(node);
+}
+
 /// An image came to a document. That alone does not load it again.
 pub fn image_connected(cx: &mut Cx, node: NodeId) {
-    let is_known = loads_of(cx, node).loads.started.borrow().contains(&node);
+    let is_known = loads_of(cx, node).loads.started.borrow().contains_key(&node);
     if !is_known {
         image_changed(cx, node);
     }
+}
+
+fn selection(cx: &Cx, node: NodeId) -> Option<Rc<()>> {
+    loads_of(cx, node).loads.started.borrow().get(&node).cloned()
+}
+
+fn superseded(cx: &Cx, node: NodeId, previous: &Option<Rc<()>>) -> bool {
+    previous.as_ref().is_some_and(|old| selection(cx, node).is_none_or(|now| !Rc::ptr_eq(old, &now)))
 }
 
 /// Tells an element soon that it has nothing to load.
@@ -335,7 +371,12 @@ fn fail(cx: &mut Cx, node: NodeId) {
     if mutation::attr(cx, node, "src").is_some()
         && let Ok(target) = cx.wrap(node)
     {
-        cx.queue(vec![target], |cx, values| _ = events::fire(cx, values[0], "error", false, false));
+        let previous = selection(cx, node);
+        cx.queue(vec![target], move |cx, values| {
+            if !superseded(cx, node, &previous) {
+                _ = events::fire(cx, values[0], "error", false, false);
+            }
+        });
     }
 }
 
@@ -402,9 +443,20 @@ pub fn poster_changed(cx: &mut Cx, node: NodeId) {
     }
 }
 
-/// An element is not lazy anymore.
+/// A change to loading can affect a planned request, but not the delay
+/// already chosen when fetching or deferring an image.
 pub fn hurry(cx: &mut Cx, node: NodeId) {
-    if !is_lazy(cx, node) {
+    let lazy = is_lazy(cx, node);
+    let window = loads_of(cx, node);
+    for (id, what) in window.loads.waiting.borrow_mut().iter_mut() {
+        if *id == node
+            && let What::Planned(_, needed) = what
+        {
+            *needed = !lazy;
+            return;
+        }
+    }
+    if !lazy {
         come_near(cx, node);
     }
 }
@@ -514,7 +566,8 @@ pub fn decode(cx: &mut Cx) -> JsResult {
     let is_shown = cx.world.window_for(node).is_some_and(|window| !window.navigable.is_gone());
     match image_source(cx, node).filter(|_| is_shown) {
         Some(source) => {
-            window.loads.decoding.borrow_mut().push(Decoding { node, source, promise });
+            let selection = selection(cx, node);
+            window.loads.decoding.borrow_mut().push(Decoding { node, selection, source, promise });
             cx.world.embedder.wake_after(std::time::Duration::ZERO);
         }
         None => settle(cx, promise, false),
@@ -541,9 +594,17 @@ fn settle(cx: &mut Cx, promise: ObjectId, has_worked: bool) {
 fn decoded(cx: &mut Cx) {
     let window = cx.window();
     for waiting in window.loads.decoding.take() {
+        if superseded(cx, waiting.node, &waiting.selection) {
+            settle(cx, waiting.promise, false);
+            continue;
+        }
         let source = image_source(cx, waiting.node);
         let state = match &source {
-            _ if window.loads.is_planned(waiting.node) => Picture::Loading,
+            // A resize can change a deferred source without changing any
+            // attributes. Only the still-selected request should keep waiting.
+            Some(source) if *source == waiting.source && window.loads.is_planned(waiting.node) => {
+                Picture::Loading
+            }
             Some(source) if *source == waiting.source => cx.view().picture(source),
             // The element shows another one by now.
             _ => Picture::Failed,
@@ -564,6 +625,11 @@ pub fn progress(cx: &mut Cx) {
     let mut done = Vec::new();
     for (node, what) in waiting {
         let result = match &what {
+            What::Picture(source, _)
+                if has_choice(cx, node) && image_source(cx, node).as_ref() != Some(source) =>
+            {
+                continue;
+            }
             What::Picture(source, _) => match cx.view().picture(source) {
                 Picture::Loading => None,
                 Picture::Failed => Some(false),
@@ -571,8 +637,10 @@ pub fn progress(cx: &mut Cx) {
             },
             What::Next(source) => match cx.view().picture(source) {
                 Picture::Loading => None,
-                // It keeps the one that it has.
+                // A resize back to the displayed source doesn't start a
+                // request. Don't deliver the abandoned candidate's event.
                 Picture::Failed => continue,
+                Picture::Loaded(..) if image_source(cx, node).as_ref() != Some(source) => continue,
                 Picture::Loaded(..) => Some(true),
             },
             What::Planned(..) => None,
@@ -584,11 +652,21 @@ pub fn progress(cx: &mut Cx) {
             What::Sheet => cx.view_of(node).sheet_state(node),
         };
         match result {
-            Some(ok) => done.push((node, ok)),
+            Some(ok) => {
+                let previous = cx.window().loads.started.borrow().get(&node).cloned();
+                if !ok && matches!(what, What::Picture(..)) {
+                    cx.view_of(node).discard_picture_size(node);
+                }
+                done.push((node, ok, previous));
+            }
             None => cx.window().loads.waiting.borrow_mut().push((node, what)),
         }
     }
-    for (node, ok) in done {
+    for (node, ok, previous) in done {
+        // An earlier handler in this batch may have changed the selection.
+        if superseded(cx, node, &previous) {
+            continue;
+        }
         events::fire_at(cx, node, if ok { "load" } else { "error" }, false, false);
     }
 }

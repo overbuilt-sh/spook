@@ -232,31 +232,68 @@ fn scroll_element(cx: &mut Cx, relative: bool) -> JsResult {
     scroll(cx, target, relative)
 }
 
+fn alignment(cx: &mut Cx, options: ObjectId, name: &str, default: Alignment) -> JsResult<Alignment> {
+    Ok(match cx.member_string(Some(options), name)?.as_deref() {
+        None => default,
+        Some("start") => Alignment::Start,
+        Some("center") => Alignment::Center,
+        Some("end") => Alignment::End,
+        Some("nearest") => Alignment::Nearest,
+        Some(_) => return cx.type_error("There is no such place"),
+    })
+}
+
+/// Only the target's active, same-origin chain may be scrolled. In particular
+/// a sandboxed srcdoc can have a different origin despite sharing a base URL.
+pub(crate) fn enclosing_frames(cx: &Cx, node: NodeId) -> Vec<NodeId> {
+    let mut frames = Vec::new();
+    let Some(mut child) = cx.world.window_for(node) else { return frames };
+    while let Some(frame) = child.navigable.container {
+        let Some(parent) = cx.world.window_for(frame) else { break };
+        if child.origin != parent.origin
+            || !crate::html::navigation::is_active(&child)
+            || !crate::html::navigation::is_active(&parent)
+            || child.navigable.parent.as_ref().is_none_or(|p| !Rc::ptr_eq(p, &parent.navigable))
+            || !crate::html::is_shown(cx, frame)
+        {
+            break;
+        }
+        frames.push(frame);
+        child = parent;
+    }
+    frames
+}
+
 /// <https://drafts.csswg.org/cssom-view/#dom-element-scrollintoview>
 fn scroll_into_view(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
     let mut place = [Alignment::Nearest, Alignment::Start];
     let mut behavior = Behavior::Auto;
+    let mut nearest = false;
     match cx.arg(0) {
         Value::Object(options) => {
+            // Web IDL reads inherited members first, then dictionary members
+            // in lexicographic order. A getter can throw or change the layout.
             behavior = self::behavior(cx, Some(options))?;
-            for (name, place) in ["inline", "block"].into_iter().zip(&mut place) {
-                *place = match cx.member_string(Some(options), name)?.as_deref() {
-                    None => *place,
-                    Some("start") => Alignment::Start,
-                    Some("center") => Alignment::Center,
-                    Some("end") => Alignment::End,
-                    Some("nearest") => Alignment::Nearest,
-                    Some(_) => return cx.type_error("There is no such place"),
-                };
-            }
+            place[1] = alignment(cx, options, "block", place[1])?;
+            nearest = match cx.member_string(Some(options), "container")?.as_deref() {
+                None | Some("all") => false,
+                Some("nearest") => true,
+                Some(_) => return cx.type_error("Unknown scroll container"),
+            };
+            place[0] = alignment(cx, options, "inline", place[0])?;
         }
         Value::Undefined => {}
         other if cx.vm.to_boolean(other) => {}
         _ => place[1] = Alignment::End,
     }
     if crate::html::is_shown(cx, node) {
-        cx.view_of(node).scroll_into_view(node, place, behavior);
+        if nearest {
+            cx.view_of(node).scroll_into_nearest(node, place, behavior);
+        } else {
+            let frames = enclosing_frames(cx, node);
+            cx.view_of(node).scroll_into_view_through(node, place, behavior, &frames);
+        }
     }
     Ok(Value::Undefined)
 }

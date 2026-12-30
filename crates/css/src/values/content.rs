@@ -43,6 +43,12 @@ pub type Quotes = Rc<[[Rc<str>; 2]]>;
 /// Properties of generated content that few elements have.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GeneratedStyle {
+    /// The generated group shares its node with a distinct scroll container.
+    pub is_marker_group: bool,
+    /// Set on layout copies of ::scroll-marker styles to identify the
+    /// scroller separately from the originating element of the hit.
+    pub marker_owner: Option<spook_dom::NodeId>,
+    pub marker_column: Option<usize>,
     pub view_name: Option<Rc<str>>,
     pub view_classes: Option<Rc<[Rc<str>]>>,
     /// `None` is `normal` or `none`.

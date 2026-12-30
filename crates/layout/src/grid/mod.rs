@@ -310,6 +310,9 @@ impl<'a> Grid<'a> {
                 cursor += span;
             }
         }
+        // A lone row item owns the full stacking extent. With competing
+        // items, the space available for stretch isn't known until packing.
+        let lone = placement.places.len() == 1;
         let items = inside().zip(std::mem::take(&mut placement.places)).map(|((index, node), place)| {
             let own = &node.style.flex;
             let replaced = node.replaced.is_some();
@@ -330,7 +333,11 @@ impl<'a> Grid<'a> {
                 node,
                 place,
                 align: used(align.item(down, 0.0), has_ratio),
-                justify: if across { Align::Start } else { used(justify.item(direction, 0.0), replaced) },
+                justify: if across && !(lone && justify.place == spook_css::align::Place::Stretch) {
+                    Align::Start
+                } else {
+                    used(justify.item(direction, 0.0), replaced)
+                },
                 safe: [align, justify].map(|how| how.safe == Some(true)),
                 rtl: style.rtl,
             }
@@ -606,20 +613,22 @@ impl Layout<'_> {
                 let row = || Row { children: Vec::new(), top, bottom: end, is_spanned: true };
                 groups.entry(start).or_insert_with(row).children.push(item.index);
             }
+            let rect = laid.fragment.rect;
+            let export = |baseline: Option<f32>| {
+                let scrolls = item.node.style.overflow_y.scrolls();
+                rect.y + crate::align::clamp_baseline(baseline.unwrap_or(rect.height), rect.height, scrolls)
+            };
             if Some(item.place[0].start) == first_row {
                 // The first row decides, and in it those aligned by baseline.
                 let aligned = item.align == Align::Baseline;
-                let at = laid.first_baseline.map(|b| b + laid.fragment.rect.y);
-                let at = at.unwrap_or(laid.fragment.rect.y + laid.fragment.rect.height);
                 if first.is_none_or(|(known, _)| aligned && !known) {
-                    first = Some((aligned, at));
+                    first = Some((aligned, export(laid.first_baseline)));
                 }
             }
             if Some(item.place[0].end) == last_row
                 && last.is_none_or(|(aligned, _)| !aligned || item.last_baseline)
             {
-                let rect = laid.fragment.rect;
-                last = Some((item.last_baseline, rect.y + laid.last_baseline.unwrap_or(rect.height)));
+                last = Some((item.last_baseline, export(laid.last_baseline)));
             }
             let mut fragment = laid.fragment;
             fragment.relate(relative_offset(&item.node.style, area.width, Some(area.height), style.rtl));
