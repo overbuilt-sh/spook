@@ -33,13 +33,23 @@ pub fn split(value: &str) -> Option<[String; 3]> {
     Some([factor(), factor(), basis.unwrap_or_else(|| "0%".to_owned())])
 }
 
+/// The shortest value of `flex-wrap` that means the same.
+pub fn wrap(value: &str) -> String {
+    let words = words(value);
+    match (words.contains(&"balance"), words.contains(&"wrap-reverse")) {
+        (true, true) => "wrap-reverse balance".to_owned(),
+        (true, false) => "balance".to_owned(),
+        _ => value.to_owned(),
+    }
+}
+
 /// The values of all that `flex-flow` sets, in the order of [`FLOW_PARTS`].
 pub fn split_flow(value: &str) -> [String; 2] {
     let is_direction = |word: &&str| word.starts_with("row") || word.starts_with("column");
     let (direction, wrap): (Vec<_>, Vec<_>) = words(value).into_iter().partition(is_direction);
     let or =
         |words: Vec<&str>, usual: &str| if words.is_empty() { usual.to_owned() } else { words.join(" ") };
-    [or(direction, "row"), or(wrap, "nowrap")]
+    [or(direction, "row"), self::wrap(&or(wrap, "nowrap"))]
 }
 
 /// The shortest value of `flex-flow` that sets these.

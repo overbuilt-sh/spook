@@ -12,6 +12,7 @@ use crate::block::{
 };
 use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use crate::breaks::{Groups, Row};
+use crate::flex_lines::{balanced, filled};
 use crate::position::{placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched};
 use crate::{Fragment, Rect};
@@ -120,6 +121,9 @@ struct Container<'a> {
     style: &'a ComputedStyle,
     width: f32,
     height: Option<f32>,
+    /// The width that items of a column have, next to those of as many other
+    /// lines as there should be.
+    room: f32,
     row: bool,
     wraps: bool,
     /// Whether this only looks for the natural width of a column, so that
@@ -245,10 +249,13 @@ impl Layout<'_> {
     ) -> Contents {
         let flex = &style.flex;
         let row = !flex.column;
-        let wraps = flex.wrap != FlexWrap::NoWrap;
-        let container = Container { style, width, height, row, wraps, is_natural: false };
         let row_gap = flex.row_gap.resolve(height.unwrap_or(0.0));
         let column_gap = flex.column_gap.resolve(width);
+        let wraps = flex.wrap != FlexWrap::NoWrap;
+        let count = if row || !wraps { 1 } else { flex.line_count };
+        let room = (width - column_gap * (count - 1) as f32) / count as f32;
+        let container =
+            Container { style, width, height, room: room.max(0.0), row, wraps, is_natural: false };
         let (main_gap, cross_gap) = if row { (column_gap, row_gap) } else { (row_gap, column_gap) };
         let inner_main = if row { Some(width) } else { height };
         let clamp_height = |height: f32| height.min(limits.1).max(limits.0);
@@ -460,22 +467,23 @@ impl Layout<'_> {
     ) -> (Vec<Line<'a>>, f32) {
         // A column still wraps at its greatest height if it has no exact one.
         let wrap_at = main.unwrap_or(limits.1);
-        let mut lines = vec![Line::default()];
-        let mut used = 0.0;
-        for (index, node) in nodes.iter().enumerate() {
-            if node.style.position.leaves_flow() {
-                continue;
-            }
-            let item = self.flex_item(index, node, container);
-            let outer = item.main.outer();
-            let line = lines.last_mut().expect("there is always a line");
-            if container.wraps && !line.items.is_empty() && used + gap + outer > wrap_at + 0.01 {
-                lines.push(Line { items: vec![item], ..Line::default() });
-                used = outer;
-            } else {
-                used += outer + if line.items.is_empty() { 0.0 } else { gap };
-                line.items.push(item);
-            }
+        let items = nodes.iter().enumerate().filter(|(_, node)| !node.style.position.leaves_flow());
+        let items: Vec<_> = items.map(|(index, node)| self.flex_item(index, node, container)).collect();
+        let sizes = items.iter().map(|item| item.main.outer());
+        let flex = &container.style.flex;
+        let counts = if !container.wraps {
+            vec![items.len()]
+        } else if flex.balance {
+            let sizes: Vec<_> = sizes.map(|size| size.max(0.0)).collect();
+            balanced(&sizes, gap, wrap_at, flex.line_count as usize)
+        } else {
+            filled(&sizes.collect::<Vec<_>>(), gap, wrap_at, 1)
+        };
+        let mut items = items.into_iter();
+        let line = |count: usize| Line { items: items.by_ref().take(count).collect(), ..Line::default() };
+        let mut lines: Vec<_> = counts.into_iter().map(line).collect();
+        if lines.is_empty() {
+            lines.push(Line::default());
         }
 
         let gaps = |line: &Line| gap * line.items.len().saturating_sub(1) as f32;
@@ -506,10 +514,20 @@ impl Layout<'_> {
         let least = limit(&style.min_height).unwrap_or(0.0);
         let limits = (least, limit(&style.max_height).unwrap_or(f32::INFINITY).max(least));
         let is_shifted = |node: &Rc<BoxNode>| style.flex.align_of(&node.style.flex).is_baseline();
-        if height.is_none() && limits.1 == f32::INFINITY && !nodes.iter().any(is_shifted) {
+        let is_balanced = style.flex.balance && style.flex.line_count > 1;
+        let is_long = height.is_none() && limits.1 == f32::INFINITY;
+        if is_long && !is_balanced && !nodes.iter().any(is_shifted) {
             return widest;
         }
-        let container = Container { style, width: widest, height, row: false, wraps: true, is_natural: true };
+        let container = Container {
+            style,
+            width: widest,
+            height,
+            room: widest,
+            row: false,
+            wraps: true,
+            is_natural: true,
+        };
         let gap = style.flex.row_gap.resolve(height.unwrap_or(0.0));
         let (mut lines, _) = self.flex_lines(nodes, &container, gap, (height, limits));
         lines.iter_mut().for_each(|line| line.measure(self, &container));
@@ -524,7 +542,9 @@ impl Layout<'_> {
         let edges = inset(style, width);
         let (horizontal, vertical) = (edges.left + edges.right, edges.top + edges.bottom);
         let margins = [&style.margin.left, &style.margin.right].map(|m| m.resolve(width).unwrap_or(0.0));
-        let available = (width - margins[0] - margins[1] - horizontal).max(0.0);
+        // Percentages still refer to all of the width.
+        let room = if row { width } else { container.room };
+        let available = (room - margins[0] - margins[1] - horizontal).max(0.0);
         // Intrinsic widths describe the content box even under border-box sizing.
         let measure_width = |size: &Size| {
             let content = match size {
@@ -538,7 +558,7 @@ impl Layout<'_> {
         let intrinsic_width = |size: &Size| self.within_box(node, (width, height), || measure_width(size));
         // The size of the border box that a property asks for.
         let across = |size: &Size| match size {
-            Size::Stretch => Some((width - margins[0] - margins[1]).max(horizontal)),
+            Size::Stretch => Some((room - margins[0] - margins[1]).max(horizontal)),
             size => content_size(size, Some(width), horizontal, style).map(|size| size + horizontal),
         };
         let down = |size: &Size| match (size, height) {

@@ -1318,14 +1318,23 @@ impl Layout<'_> {
                 } else {
                     let items = || items.iter().filter(|item| !item.style.position.leaves_flow());
                     let gaps = flex.column_gap.resolve(0.0) * items().count().saturating_sub(1) as f32;
-                    let sum: f32 =
-                        items().map(|item| self.flex_contribution(item, &node.style, intrinsic)).sum();
-                    // Negative margins do not make lines narrower than an item.
-                    let least = match flex.wrap {
-                        FlexWrap::NoWrap => 0.0,
-                        _ => self.intrinsic(node, Intrinsic::Min),
-                    };
-                    (sum + gaps).max(least)
+                    let sizes = items().map(|item| self.flex_contribution(item, &node.style, intrinsic));
+                    if wraps && flex.balance && flex.line_count > 1 {
+                        let sizes: Vec<_> = sizes.map(|size| size.max(0.0)).collect();
+                        let gap = flex.column_gap.resolve(0.0);
+                        let counts = balanced(&sizes, gap, f32::INFINITY, flex.line_count as usize);
+                        let mut sizes = sizes.into_iter();
+                        let length = |count: usize| {
+                            let own: f32 = sizes.by_ref().take(count).sum();
+                            own + gap * count.saturating_sub(1) as f32
+                        };
+                        counts.into_iter().map(length).fold(0.0, f32::max)
+                    } else {
+                        let sum: f32 = sizes.sum();
+                        // Negative margins do not make lines narrower than an item.
+                        let least = if wraps { self.intrinsic(node, Intrinsic::Min) } else { 0.0 };
+                        (sum + gaps).max(least)
+                    }
                 }
             }
         };

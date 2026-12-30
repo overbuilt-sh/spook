@@ -412,6 +412,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         "flex" if !WIDE_KEYWORDS.contains(&text.as_str()) => {
             return Some(flexes::split(&text).map_or(text, |parts| parts.join(" ")));
         }
+        "flex-wrap" if !WIDE_KEYWORDS.contains(&text.as_str()) => return Some(flexes::wrap(&text)),
         "flex-flow" if !WIDE_KEYWORDS.contains(&text.as_str()) => {
             return Some(flexes::flow(flexes::split_flow(&text)));
         }
@@ -547,6 +548,7 @@ fn takes_length(name: &str) -> bool {
                 | "scale"
                 | "tab-size"
                 | "orphans"
+                | "flex-line-count"
                 | "widows"
                 | "column-count"
                 | "math-depth"
@@ -1544,11 +1546,14 @@ impl ComputedStyle {
                 (true, false) => "column",
                 (true, true) => "column-reverse",
             }),
-            "flex-wrap" => word(match flex.wrap {
-                FlexWrap::NoWrap => "nowrap",
-                FlexWrap::Wrap => "wrap",
-                FlexWrap::WrapReverse => "wrap-reverse",
+            "flex-wrap" => word(match (flex.wrap, flex.balance) {
+                (FlexWrap::NoWrap, _) => "nowrap",
+                (FlexWrap::Wrap, false) => "wrap",
+                (FlexWrap::Wrap, true) => "balance",
+                (FlexWrap::WrapReverse, false) => "wrap-reverse",
+                (FlexWrap::WrapReverse, true) => "wrap-reverse balance",
             }),
+            "flex-line-count" => flex.line_count.to_string(),
             "flex-grow" => number(flex.grow),
             "flex-shrink" => number(flex.shrink),
             "flex-basis" => limit(&flex.basis, "auto"),
@@ -1843,6 +1848,22 @@ mod tests {
         let flows = [("nowrap", "row"), ("wrap row", "wrap"), ("wrap column", "column wrap")];
         for (value, text) in flows {
             assert_eq!(value_text("flex-flow", value).as_deref(), Some(text));
+        }
+        let flows = [
+            ("balance", "balance"),
+            ("row wrap balance", "balance"),
+            ("balance column", "column balance"),
+            ("balance wrap-reverse row-reverse", "row-reverse wrap-reverse balance"),
+        ];
+        for (value, text) in flows {
+            assert_eq!(value_text("flex-flow", value).as_deref(), Some(text));
+        }
+        assert_eq!(value_text("flex-wrap", "balance wrap").as_deref(), Some("balance"));
+        for value in ["wrap row balance", "nowrap balance", "balance nowrap", "balance balance"] {
+            assert_eq!(value_text("flex-flow", value), None);
+        }
+        for value in ["0", "-1", "1.5", "auto"] {
+            assert_eq!(value_text("flex-line-count", value), None);
         }
         let read = |css: &str, name: &str| find_sided(&declaration_texts(css), name).map(|d| d.value);
         assert_eq!(read("flex: none", "flex-shrink").as_deref(), Some("0"));

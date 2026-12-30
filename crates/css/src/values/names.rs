@@ -126,6 +126,7 @@ pub const LONGHANDS: &[&str] = &[
     "flex-basis",
     "flex-direction",
     "flex-grow",
+    "flex-line-count",
     "flex-shrink",
     "flex-wrap",
     "float",

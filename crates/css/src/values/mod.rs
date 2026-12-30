@@ -753,6 +753,10 @@ pub struct FlexStyle {
     pub column: bool,
     pub reverse: bool,
     pub wrap: FlexWrap,
+    /// Whether lines are about equally long, instead of as full as possible.
+    pub balance: bool,
+    /// How many lines share the room across them, and the least when balancing.
+    pub line_count: u32,
     pub justify_content: Alignment,
     pub align_content: Alignment,
     pub align_items: Alignment,
@@ -778,6 +782,8 @@ impl Default for FlexStyle {
             column: false,
             reverse: false,
             wrap: FlexWrap::NoWrap,
+            balance: false,
+            line_count: 1,
             justify_content: Alignment::NORMAL,
             align_content: Alignment::NORMAL,
             align_items: Alignment::NORMAL,

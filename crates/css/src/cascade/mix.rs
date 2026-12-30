@@ -338,6 +338,11 @@ impl ComputedStyle {
             L::Order => put(&mut self.flex.order, &a.flex.order, &b.flex.order, how, |a, b| {
                 Some(how.number(*a as f32, *b as f32).round() as i32)
             }),
+            L::FlexLineCount => {
+                put(&mut self.flex.line_count, &a.flex.line_count, &b.flex.line_count, how, |a, b| {
+                    Some(whole(how, *a, *b, 1.0))
+                })
+            }
             L::FlexGrow => put(&mut self.flex.grow, &a.flex.grow, &b.flex.grow, how, at_least_0),
             L::FlexShrink => put(&mut self.flex.shrink, &a.flex.shrink, &b.flex.shrink, how, at_least_0),
             L::RowGap | L::ColumnGap => {

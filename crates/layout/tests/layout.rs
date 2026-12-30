@@ -1720,6 +1720,25 @@ fn natural_widths_of_wrapping_columns_count_all_lines() {
 }
 
 #[test]
+fn flex_lines_are_balanced() {
+    let html = "<div id=f><p id=a></p><p></p><p></p><p id=d></p></div>";
+    let own = |css: &str, id: &str| {
+        let css = format!(
+            "#f{{display:flex;flex-wrap:balance;gap:10px;width:120px}} p{{width:30px;height:10px;flex:none}} {css}"
+        );
+        boxes(&css, html, id)[0]
+    };
+    assert_eq!(own("", "d"), [40.0, 20.0, 30.0, 10.0]);
+    assert_eq!(own("#f{flex-wrap:wrap}", "d"), [0.0, 20.0, 30.0, 10.0]);
+    assert_eq!(own("#f{flex-line-count:4}", "d"), [0.0, 60.0, 30.0, 10.0]);
+    assert_eq!(own("#f{display:inline-flex;width:auto;flex-line-count:2}", "f")[2], 70.0);
+    let column = "#f{flex-flow:column balance;flex-line-count:2}";
+    assert_eq!(own(column, "d")[..2], [65.0, 20.0]);
+    assert_eq!(own(&format!("{column} p{{width:auto}}"), "a")[2], 55.0);
+    assert_eq!(own(&format!("{column} #f{{display:inline-flex;width:auto}}"), "f")[2], 70.0);
+}
+
+#[test]
 fn flex_wraps_onto_lines() {
     let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);
