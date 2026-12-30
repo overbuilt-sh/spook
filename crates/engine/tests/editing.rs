@@ -1739,6 +1739,83 @@ fn an_edit_stops_if_its_handler_locks_or_leaves_the_field() {
 }
 
 #[test]
+fn hidden_fields_reject_immediate_commands_and_late_keystrokes() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        let mut page = load(&format!("<div id=row>{field}</div>{SCRIPT}"));
+        run(&mut page, "q.value='draft';q.focus();q.setSelectionRange(1,3)");
+        for target in ["row", "q"] {
+            for change in ["style.display='none'", "style.visibility='hidden'", "inert=true", "hidden=true"] {
+                let hide = format!("{target}.{change}");
+                let show = format!("{target}.style='';{target}.inert=false;{target}.hidden=false;q.focus()");
+                let script = format!(
+                    "{hide};[document.execCommand('insertText',false,'!'),document.execCommand('delete'),q.value,take()].join()"
+                );
+                assert_eq!(run(&mut page, &script), "false,false,draft,", "{field}: {hide}");
+                for event in ["keydown", "keypress", "beforeinput"] {
+                    run(&mut page, &format!("{show};q.on{event}=()=>{{{hide}}}"));
+                    write(&mut page, "k");
+                    let expect =
+                        if event == "beforeinput" { "draft,beforeinput insertText k" } else { "draft," };
+                    let script = format!("q.on{event}=null;{show};[q.value,take()].join()");
+                    assert_eq!(run(&mut page, &script), expect, "{field}: {event}: {hide}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn editing_uses_live_field_visibility_including_slots_and_explicit_overrides() {
+    let mut page =
+        load("<div id=row style='visibility:hidden'><input style='visibility:visible' id=q></div>");
+    run(&mut page, "q.focus();q.onbeforeinput=()=>{row.hidden=true;row.hidden=false}");
+    write(&mut page, "abc");
+    assert_eq!(run(&mut page, "q.value"), "abc");
+    run(
+        &mut page,
+        "row.attachShadow({mode:'open'}).innerHTML='<slot></slot>';q.onbeforeinput=()=>q.slot='gone'",
+    );
+    write(&mut page, "K");
+    assert_eq!(run(&mut page, "q.value"), "abc");
+}
+
+#[test]
+fn hiding_a_field_during_paste_cut_composition_or_stepping_does_not_write() {
+    for event in ["paste", "cut", "compositionupdate"] {
+        let mut page = load("<div id=row><textarea id=q>draft</textarea></div>");
+        run(&mut page, &format!("q.focus();q.select();q.addEventListener('{event}',()=>row.hidden=true)"));
+        match event {
+            "paste" => page.paste(&Clip::from("updated".to_owned())),
+            "cut" => _ = page.copy(true),
+            _ => page.compose("漢", None, false),
+        }
+        assert_eq!(run(&mut page, "[row.hidden,q.value].join()"), "true,draft", "{event}");
+    }
+    for (kind, value) in [("number", "12"), ("date", "2025-06-03")] {
+        let mut page = load(&format!("<input id=q type={kind} value={value}>"));
+        run(&mut page, "q.focus();q.onbeforeinput=()=>q.hidden=true");
+        keys(&mut page, "ArrowUp");
+        assert_eq!(run(&mut page, "[q.hidden,q.value].join()"), format!("true,{value}"));
+    }
+}
+
+#[test]
+fn hiding_the_field_during_history_replay_keeps_the_step_available() {
+    let mut page = load("<input id=q>");
+    run(&mut page, "q.focus()");
+    write(&mut page, "draft");
+    for (undo, before, after) in [(true, "draft", ""), (false, "", "draft")] {
+        let modifiers = Modifiers { shift: !undo, ..COMMAND };
+        run(&mut page, "q.onbeforeinput=()=>q.hidden=true");
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "[q.hidden,q.value].join()"), format!("true,{before}"));
+        run(&mut page, "q.hidden=false;q.focus();q.onbeforeinput=null");
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "q.value"), after);
+    }
+}
+
+#[test]
 fn hiding_an_editor_commits_once_before_intersection_observation() {
     for field in ["<input id=q>", "<textarea id=q></textarea>"] {
         let mut page = load(&format!("<section id=row>{field}</section><input id=other>"));

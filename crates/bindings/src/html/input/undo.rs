@@ -127,6 +127,7 @@ pub(crate) fn available(cx: &Cx, node: NodeId, forward: bool) -> Option<NodeId> 
         && !tree.is_disabled(node)
         && element.attr("readonly").is_none()
         && element.extra.as_ref()?.composing.is_none()
+        && super::reachable(cx, node)
         && cx.world.input.history.borrow().next(node, owner, forward).is_some())
     .then_some(owner)
 }

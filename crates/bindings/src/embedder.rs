@@ -766,6 +766,12 @@ pub trait Embedder {
         None
     }
 
+    /// The outermost part of the flat tree hiding an editing position,
+    /// including the node itself. A visible child can override visibility.
+    fn hidden_ancestor(&self, _node: NodeId) -> Option<NodeId> {
+        None
+    }
+
     /// Whether absolutely positioned boxes in an element are placed in it.
     fn holds_absolute(&self, _node: NodeId) -> bool {
         false
