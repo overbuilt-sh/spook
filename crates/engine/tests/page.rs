@@ -1163,6 +1163,54 @@ fn text_runs_from_right_to_left() {
 }
 
 #[test]
+fn nonmodal_close_uses_the_frame_in_the_dialog_as_the_focus_anchor() {
+    let mut page = Page::new(640.0, 480.0);
+    page.load_html(
+        "<button id=launch>Open</button><button id=other>Other</button>
+         <dialog id=d><iframe id=child srcdoc='<button>Inside</button>'></iframe></dialog>",
+        None,
+    );
+    page.wait();
+    let script = "const inner = child.contentDocument.querySelector('button');
+        launch.focus(); d.show(); inner.focus();
+        const inside = document.activeElement === child && child.contentDocument.activeElement === inner;
+        d.onclose = () => other.focus();
+        d.close();
+        [inside, document.activeElement.id].join()";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("true,launch"));
+    page.wait();
+    assert_eq!(page.evaluate("document.activeElement.id").as_deref(), Ok("other"));
+    let outside = "d.onclose = null; launch.focus(); d.show(); inner.focus();
+        d.addEventListener('beforetoggle', () => other.focus());
+        d.close(); document.activeElement.id";
+    assert_eq!(page.evaluate(outside).as_deref(), Ok("other"));
+}
+
+#[test]
+fn modal_close_rechecks_the_invoker_and_respects_the_remaining_modal() {
+    for change in ["launch.remove()", "group.inert = true"] {
+        let mut page = Page::new(640.0, 480.0);
+        page.load_html(
+            "<div id=group><button id=launch>Open</button></div>
+             <dialog id=outer><button id=nextStep>Next</button></dialog>
+             <dialog id=inner><button id=finish>Finish</button></dialog>",
+            None,
+        );
+        page.wait();
+        let script = "launch.focus(); outer.showModal(); nextStep.focus(); inner.showModal();
+            finish.focus(); inner.close(); document.activeElement.id";
+        assert_eq!(page.evaluate(script).as_deref(), Ok("nextStep"));
+        let close = format!(
+            "outer.addEventListener('beforetoggle', () => {change});
+             outer.close(); document.activeElement.id"
+        );
+        assert_eq!(page.evaluate(&close).as_deref(), Ok("nextStep"), "{change}");
+        page.wait();
+        assert_eq!(page.evaluate("document.activeElement === document.body").as_deref(), Ok("true"));
+    }
+}
+
+#[test]
 fn dialogs_and_popovers_are_on_top() {
     let html = "<style>body{margin:0} #cover{position:absolute;inset:0;background:#0f0;z-index:9}\
                 dialog,[popover]{border:0;padding:0;width:40px;height:40px;background:red} button{position:absolute;\
@@ -1388,6 +1436,243 @@ fn scrolling_brings_elements_into_view() {
 }
 
 #[test]
+fn scroll_into_view_crosses_same_origin_frames_only_for_all_containers() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        r#"<!doctype html><style>
+           body { margin:0; height:1200px }
+           #port { overflow:auto; height:150px; scroll-padding-top:10px }
+           iframe { display:block; width:200px; height:100px; border:3px solid }
+           </style><div style="height:350px"></div>
+           <div id=port><div style="height:200px"></div>
+           <iframe id=f srcdoc="<!doctype html><body style='margin:0;height:340px'>
+           <div style='height:300px'></div><div id=part style='height:20px'></div>"></iframe>
+           <div style="height:500px"></div></div>"#,
+        Some(Url::parse("https://example.test/").unwrap()),
+    );
+    page.wait();
+    let setup = "const w = f.contentWindow, part = w.document.getElementById('part');
+        const offsets = () => [w.scrollY, port.scrollTop, scrollY].join();
+        part.scrollIntoView({container:'nearest'}); offsets()";
+    assert_eq!(page.evaluate(setup).unwrap(), "240,0,0");
+    // Clamping leaves the target 60px below the child's viewport edge.
+    // The outer port also accounts for the frame border and its own padding.
+    for options in ["{container:'all'}", ""] {
+        let script = format!(
+            "scrollTo(0,0); port.scrollTop = 0; w.scrollTo(0,0);
+             part.scrollIntoView({options}); offsets()"
+        );
+        assert_eq!(page.evaluate(&script).unwrap(), "240,253,360", "{options}");
+    }
+}
+
+fn nested_scroll_frames() -> Page {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        r#"<!doctype html><body style="margin:0;height:1200px">
+           <div style="height:400px"></div>
+           <iframe id=outer style="display:block;border:0;height:150px"
+             srcdoc="<!doctype html><body style='margin:0;height:900px'>
+             <div style='height:250px'></div>
+             <iframe id=inner style='display:block;border:0;height:100px'></iframe>"></iframe>"#,
+        Some(Url::parse("https://example.test/").unwrap()),
+    );
+    page.wait();
+    page
+}
+
+#[test]
+fn scroll_into_view_walks_multiple_same_origin_frame_viewports() {
+    let mut page = nested_scroll_frames();
+    let script = "const middle = outer.contentWindow;
+        const inner = middle.document.getElementById('inner').contentWindow;
+        inner.document.body.style.cssText = 'margin:0;height:800px';
+        inner.document.body.innerHTML = '<div style=\"height:300px\"></div><div id=part>target</div>';
+        const part = inner.document.getElementById('part');
+        part.scrollIntoView({container:'nearest'});
+        const first = [inner.scrollY, middle.scrollY, scrollY];
+        part.scrollIntoView({container:'all'});
+        first.concat(inner.scrollY, middle.scrollY, scrollY).join()";
+    assert_eq!(page.evaluate(script).unwrap(), "300,0,0,300,250,400");
+}
+
+#[test]
+fn focus_reveals_the_target_through_frames_unless_scrolling_is_prevented() {
+    let mut page = nested_scroll_frames();
+    let setup = "const middle = outer.contentWindow;
+        const frame = middle.document.getElementById('inner'), inner = frame.contentWindow;
+        inner.document.body.style.cssText = 'margin:0;height:800px';
+        const field = inner.document.createElement('div');
+        field.tabIndex = 0;
+        field.style.cssText = 'position:absolute;top:300px;width:20px;height:20px';
+        inner.document.body.append(field);
+        const offsets = () => [inner.scrollY, middle.scrollY, scrollY].join();
+        inner.scrollTo(0,10); middle.scrollTo(0,20); scrollTo(0,30);
+        field.focus({preventScroll:true});
+        [inner.document.activeElement === field, middle.document.activeElement === frame,
+         document.activeElement === outer, offsets()].join()";
+    assert_eq!(page.evaluate(setup).unwrap(), "true,true,true,10,20,30");
+    page.wait();
+    assert_eq!(page.evaluate("field.focus(); offsets()").unwrap(), "10,20,30");
+    let redirected = "field.blur();
+        field.addEventListener('focus', () => field.blur(), {once:true});
+        field.focus(); [inner.document.activeElement !== field, offsets()].join()";
+    assert_eq!(page.evaluate(redirected).unwrap(), "true,10,20,30");
+    // Once focus moves again, center the field in each obscuring viewport.
+    assert_eq!(page.evaluate("field.focus(); offsets()").unwrap(), "260,225,375");
+    page.wait();
+    assert_eq!(page.evaluate("offsets()").unwrap(), "260,225,375");
+}
+
+#[test]
+fn sandboxed_focus_can_reveal_the_field_only_inside_its_own_viewport() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        r#"<!doctype html><body style="margin:0;height:1200px">
+           <script>let result; onmessage = e => result = e.data</script>
+           <div style="height:400px"></div>
+           <iframe sandbox="allow-scripts" style="display:block;height:100px;border:0"
+             srcdoc="<!doctype html><body style='margin:0;height:800px'>
+             <div id=field tabindex=0 style='position:absolute;top:300px;width:20px;height:20px'></div>
+             <script>onload = () => {
+               const field = document.getElementById('field');
+               field.focus({preventScroll:true});
+               const before = scrollY;
+               field.blur(); field.focus();
+               parent.postMessage([before, scrollY, document.activeElement === field].join(), '*');
+             }</script>"></iframe>"#,
+        Some(Url::parse("https://example.test/").unwrap()),
+    );
+    page.wait();
+    assert_eq!(page.evaluate("[result, scrollY].join()").unwrap(), "0,260,true,0");
+}
+
+#[test]
+fn sandboxed_scroll_into_view_stops_at_the_opaque_origin() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        r#"<!doctype html><body style="margin:0;height:1200px">
+           <script>let result; onmessage = e => result = e.data</script>
+           <div style="height:400px"></div>
+           <iframe sandbox="allow-scripts" style="height:100px;border:0"
+             srcdoc="<!doctype html><body style='margin:0;height:800px'>
+             <div style='height:300px'></div><div id=part style='height:20px'></div>
+             <script>onload = () => {
+               document.getElementById('part').scrollIntoView({container:'all'});
+               parent.postMessage(scrollY, '*');
+             }</script>"></iframe>"#,
+        Some(Url::parse("https://example.test/").unwrap()),
+    );
+    page.wait();
+    assert_eq!(page.evaluate("[result, scrollY].join()").unwrap(), "300,0");
+}
+
+#[test]
+fn nearest_container_stops_before_the_outer_box_and_viewport() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>body { margin:0; height:1200px }
+         #outer, #inner { height:100px; overflow:auto }
+         #inner { scroll-padding-top:7px }
+         #part { height:20px; scroll-margin-top:5px }
+         .space { height:300px }</style>
+         <div class=space></div><div id=outer><div style='height:200px'></div>
+         <div id=inner><div style='height:150px'></div><div id=part></div><div class=space></div></div>
+         <div class=space></div></div>",
+        None,
+    );
+    let setup = "const offsets = () => [inner.scrollTop, outer.scrollTop, scrollY].join();
+        part.scrollIntoView({container:'nearest'}); offsets()";
+    assert_eq!(page.evaluate(setup).unwrap(), "138,0,0");
+    // A second request requires no movement in the inner box.
+    let again = "part.scrollIntoView({container:'nearest', block:'nearest'}); offsets()";
+    assert_eq!(page.evaluate(again).unwrap(), "138,0,0");
+    for options in ["{container:'all'}", "", "true"] {
+        let script = format!(
+            "scrollTo(0,0); outer.scrollTop = inner.scrollTop = 0;
+             part.scrollIntoView({options}); offsets()"
+        );
+        assert_eq!(page.evaluate(&script).unwrap(), "138,207,300", "{options}");
+    }
+}
+
+#[test]
+fn nearest_container_distinguishes_hidden_from_clip_and_falls_back_to_the_viewport() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>body { margin:0; height:1200px }
+         #wrap { overflow:hidden; height:80px }</style>
+         <div style='height:350px'></div><div id=wrap><div id=part style='height:20px'></div></div>",
+        None,
+    );
+    let reveal = "part.scrollIntoView({container:'nearest'}); scrollY";
+    assert_eq!(page.evaluate(reveal).unwrap(), "0");
+    page.evaluate("wrap.style.overflow = 'clip'").unwrap();
+    assert_eq!(page.evaluate(reveal).unwrap(), "350");
+}
+
+#[test]
+fn scroll_container_conversion_precedes_inline_and_any_scrolling() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<div style='height:600px'></div><p id=part>target</p>", None);
+    let script = "const seen = [];
+        try {
+            part.scrollIntoView({
+                get inline() { seen.push('inline'); return 'end' },
+                get container() { seen.push('container'); return 'parent' },
+                get block() { seen.push('block'); return 'start' },
+                get behavior() { seen.push('behavior'); return 'instant' }
+            });
+        } catch (error) { seen.push(error.name) }
+        seen.concat(scrollY).join()";
+    assert_eq!(page.evaluate(script).unwrap(), "behavior,block,container,TypeError,0");
+}
+
+#[test]
+fn fragments_align_each_scrollport_in_its_own_writing_mode() {
+    for (writing, expected) in [("vertical-rl", "-185,215,25"), ("vertical-lr", "185,215,25")] {
+        let mut page = Page::new(300.0, 200.0);
+        page.load_html(
+            &format!(
+                "<!doctype html><style>
+                 html {{ scroll-padding-top:10% }}
+                 body {{ margin:0; height:1000px }}
+                 #port {{ writing-mode:{writing}; width:100px; height:80px;
+                          overflow:auto; scroll-padding:0 10% }}
+                 section {{ width:200px; height:20px }}
+                 #part {{ width:20px; scroll-margin:5px }}
+                 </style><div style='height:240px'></div>
+                 <div id=port><section></section><section id=part></section><section></section></div>"
+            ),
+            Some(Url::parse("https://example.test/").unwrap()),
+        );
+        // The inner port reserves 10px horizontally, the viewport 20px vertically.
+        let script = "location.hash = 'part';
+            [port.scrollLeft, scrollY, part.getBoundingClientRect().top].join()";
+        assert_eq!(page.evaluate(script).unwrap(), expected, "{writing}");
+        page.wait();
+        let settled = "[port.scrollLeft, scrollY, part.getBoundingClientRect().top].join()";
+        assert_eq!(page.evaluate(settled).unwrap(), expected, "{writing}");
+    }
+}
+
+#[test]
+fn rtl_inline_alignment_uses_the_requested_edges_margin_and_padding() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>
+         #port { direction:rtl; display:flex; width:100px; overflow:auto; scroll-padding:0 10px 0 7px }
+         section { flex:none; width:200px; height:20px }
+         #part { width:20px; scroll-margin:0 5px 0 3px }
+         </style><div id=port><section></section><section id=part></section><section></section></div>",
+        None,
+    );
+    let script = "part.scrollIntoView({inline:'start'}); const start = port.scrollLeft;
+        part.scrollIntoView({inline:'end'}); [start, port.scrollLeft].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "-185,-130");
+}
+
+#[test]
 fn what_gets_the_focus_comes_to_the_center_unless_it_is_seen() {
     let mut page = Page::new(200.0, 200.0);
     let html = "<style>body { margin: 0; height: 2000px } a { position: absolute; height: 20px }</style>
@@ -1487,6 +1772,70 @@ fn scripts_hear_of_scrolling_once_a_frame() {
     }
     page.wait();
     assert_eq!(page.evaluate("log.join()").unwrap(), "scroll box,scrollend box");
+}
+
+#[test]
+fn programmatic_scroll_events_keep_target_order_and_coalesce_per_frame() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<!doctype html><body style='height:2000px'>
+         <div id=box style='height:80px;overflow:auto'><div style='height:1500px'></div></div>",
+        None,
+    );
+    page.wait();
+    page.evaluate(
+        "const log = [];
+         for (const type of ['scroll', 'scrollend']) {
+             window.addEventListener(type, e => {
+                 const target = e.target === document ? 'page' : e.target.id;
+                 log.push([type, target, e.bubbles, e.cancelable].join(':'));
+             }, true);
+         }
+         box.scrollTop = 10; scrollTo(0, 20); box.scrollTop = 30; scrollTo(0, 40); 0",
+    )
+    .unwrap();
+    page.wait();
+    let expected = "scroll:box:false:false,scroll:page:true:false,\
+                    scrollend:box:false:false,scrollend:page:true:false";
+    assert_eq!(page.evaluate("log.join()").as_deref(), Ok(expected));
+    // Cancel both glides before their first movement. Neither offset changes.
+    page.evaluate(
+        "log.length = 0;
+         for (const target of [box, window]) {
+             target.scrollTo({top:500, behavior:'smooth'});
+             target.scrollTo({top:target === box ? 30 : 40, behavior:'instant'});
+         } 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("[box.scrollTop, scrollY, log.length].join()").as_deref(), Ok("30,40,0"));
+}
+
+#[test]
+fn scrollend_does_not_wait_for_an_unrelated_smooth_scroll() {
+    for (instant, smooth) in [("window", "box"), ("box", "window")] {
+        let mut page = Page::new(200.0, 200.0);
+        page.load_html(
+            "<!doctype html><body style='height:2000px'>
+             <div id=box style='height:80px;overflow:auto'><div style='height:1500px'></div></div>",
+            None,
+        );
+        page.wait();
+        let script = format!(
+            "const fast = {instant}, slow = {smooth}, log = [];
+             const offset = t => t === window ? scrollY : t.scrollTop;
+             fast.addEventListener('scrollend', () => {{
+                 log.push('fast', offset(fast), offset(slow) < 900);
+                 slow.scrollTo({{top:123, behavior:'instant'}});
+             }});
+             slow.addEventListener('scrollend', () => log.push('slow', offset(slow)));
+             slow.scrollTo({{top:900, behavior:'smooth'}});
+             fast.scrollTo(0, 60); 0"
+        );
+        page.evaluate(&script).unwrap();
+        page.wait();
+        assert_eq!(page.evaluate("log.join()").as_deref(), Ok("fast,60,true,slow,123"), "{instant}");
+    }
 }
 
 #[test]
@@ -2843,6 +3192,809 @@ fn what_scrolling_leads_to_does_not_wait() {
 }
 
 #[test]
+fn current_scroll_marker_style_tracks_scrolling_clicks_and_group_removal() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:100px; height:40px; overflow:auto; scroll-marker-group:before}
+        main::scroll-marker-group {display:flex; height:20px}
+        section {height:40px}
+        section::scroll-marker:target-current {background:blue}
+        section::scroll-marker {content:""; width:20px; height:20px; background:lime}
+        </style><main id=panel><section></section><section></section><section></section></main>
+        <script>
+        function color(i) {return getComputedStyle(panel.children[i], '::scroll-marker').backgroundColor}
+        </script>"#,
+        None,
+    );
+    page.wait();
+    let supports = "CSS.supports('selector(section::scroll-marker:target-current)')";
+    assert_eq!(page.evaluate(supports).unwrap(), "true");
+    assert_eq!(page.evaluate("color(0)").unwrap(), "rgb(0, 0, 255)");
+    assert_eq!(page.evaluate("color(1)").unwrap(), "rgb(0, 255, 0)");
+    assert_eq!(pixel(&mut page, 10, 10), [0, 0, 255, 255]);
+    page.evaluate("panel.scrollTop=80").unwrap();
+    assert_eq!(pixel(&mut page, 50, 10), [0, 0, 255, 255]);
+    assert_eq!(page.evaluate("color(0)").unwrap(), "rgb(0, 255, 0)");
+    page.click(30.0, 10.0);
+    assert_eq!(page.evaluate("color(1)").unwrap(), "rgb(0, 0, 255)");
+    assert_eq!(page.evaluate("color(2)").unwrap(), "rgb(0, 255, 0)");
+    page.evaluate("panel.style.scrollMarkerGroup='none'; panel.scrollTop=0").unwrap();
+    assert_eq!(page.evaluate("color(1)").unwrap(), "");
+    page.evaluate("panel.style.scrollMarkerGroup='before'").unwrap();
+    assert_eq!(page.evaluate("color(1)").unwrap(), "rgb(0, 255, 0)");
+    assert_eq!(page.evaluate("color(0)").unwrap(), "rgb(0, 0, 255)");
+}
+
+#[test]
+fn column_markers_follow_fragmentation_and_scroll_destination() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:120px; height:40px; columns:2; column-gap:0; column-fill:auto;
+              overflow:auto; scroll-marker-group:before}
+        main::scroll-marker-group {display:flex; height:16px; background:blue}
+        main::column::scroll-marker:target-current {background:lime}
+        main::column::scroll-marker {content:""; width:16px; height:16px; background:red}
+        section {height:40px; break-inside:avoid}
+        </style><main id=deck><section></section><section></section><section></section>
+        <section id=tail></section></main>"#,
+        None,
+    );
+    page.wait();
+    assert_eq!(pixel(&mut page, 8, 8), [0, 255, 0, 255]);
+    assert_eq!(pixel(&mut page, 56, 8), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 72, 8), [0, 0, 255, 255]);
+    page.evaluate("deck.scrollLeft = 60").unwrap();
+    assert_eq!(pixel(&mut page, 24, 8), [0, 255, 0, 255]);
+    page.evaluate("tail.remove()").unwrap();
+    assert_eq!(pixel(&mut page, 56, 8), [0, 0, 255, 255]);
+}
+
+#[test]
+fn targeted_inline_boxes_share_their_column_marker() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {
+            width:120px; height:40px; overflow:auto; columns:2; column-gap:0; column-fill:auto;
+            scroll-marker-group:after; font-size:0;
+            &::scroll-marker-group {display:flex; height:16px}
+            &::column::scroll-marker {content:""; width:16px; height:16px; background:red}
+            &::column::scroll-marker:target-current {background:lime}
+        }
+        span {display:inline-block; width:30px; height:40px; vertical-align:top}
+        </style><main id=deck><span></span><span></span><span></span><span></span>
+        <span></span><span></span></main>"#,
+        None,
+    );
+    page.wait();
+    for index in [2, 3, 4, 5, 1] {
+        let script = format!("deck.children[{index}].scrollIntoView({{inline:'center'}})");
+        page.evaluate(&script).unwrap();
+        for column in 0..3 {
+            let color = if column == index / 2 { [0, 255, 0, 255] } else { [255, 0, 0, 255] };
+            assert_eq!(pixel(&mut page, 8 + 16 * column, 48), color, "item {index}, column {column}");
+        }
+    }
+}
+
+#[test]
+fn column_clicks_distinguish_targets_with_the_same_clamped_offset() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:100px; height:40px; columns:2; column-gap:0; column-fill:auto;
+              overflow:auto; scroll-marker-group:before}
+        main::scroll-marker-group {display:flex; height:20px}
+        main::column::scroll-marker {content:""; width:20px; height:20px; background:red}
+        main::column::scroll-marker:target-current {background:lime}
+        section {height:40px}
+        </style><main id=deck><section></section><section></section><section></section></main>"#,
+        None,
+    );
+    page.wait();
+    page.click(30.0, 10.0);
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "50");
+    assert_eq!(pixel(&mut page, 30, 10), [0, 255, 0, 255]);
+    page.click(50.0, 10.0);
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "50");
+    assert_eq!(pixel(&mut page, 50, 10), [0, 255, 0, 255]);
+    assert_eq!(pixel(&mut page, 30, 10), [255, 0, 0, 255]);
+}
+
+#[test]
+fn targeted_scroll_prefers_a_preceding_element_marker_only_in_its_column() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:120px; height:40px; columns:2; column-gap:0; column-fill:auto;
+              overflow:auto; scroll-marker-group:before}
+        main::scroll-marker-group {height:16px; display:flex}
+        section {height:20px}
+        main::column::scroll-marker, .marked::scroll-marker {
+            content:""; width:16px; height:16px; background:red
+        }
+        main::column::scroll-marker:target-current {background:lime}
+        .marked::scroll-marker:target-current {background:blue}
+        </style><main><section></section><section></section>
+        <section id=markedSlide class=marked></section><section id=next></section>
+        <section id=other></section><section class=marked></section></main>"#,
+        None,
+    );
+    page.wait();
+    page.evaluate("next.scrollIntoView()").unwrap();
+    let color = "getComputedStyle(markedSlide,'::scroll-marker').backgroundColor";
+    assert_eq!(page.evaluate(color).unwrap(), "rgb(0, 0, 255)");
+    page.evaluate("other.scrollIntoView()").unwrap();
+    assert_eq!(page.evaluate(color).unwrap(), "rgb(255, 0, 0)");
+    assert_eq!(pixel(&mut page, 40, 8), [0, 255, 0, 255]);
+}
+
+#[test]
+fn marker_hits_expose_the_origin_without_activating_its_link() {
+    let mut page = Page::new(200.0, 120.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:100px; height:40px; overflow:auto; scroll-marker-group:before}
+        main::scroll-marker-group {display:flex; height:20px; gap:10px}
+        a {display:block; height:40px}
+        a::scroll-marker {content:""; width:20px; height:20px}
+        </style><main id=panel><a></a><a id=slide href='#unexpected'></a></main>
+        <script>let seen = ''; panel.onclick = e => seen = e.target.id</script>"#,
+        None,
+    );
+    page.wait();
+    assert_eq!(page.evaluate("document.elementFromPoint(35, 10).id").unwrap(), "slide");
+    assert_eq!(page.evaluate("document.elementFromPoint(25, 10).id").unwrap(), "panel");
+    page.click(35.0, 10.0);
+    assert_eq!(page.evaluate("[seen,panel.scrollTop,location.hash].join(':')").unwrap(), "slide:40:");
+}
+
+#[test]
+fn marker_interactivity_follows_the_group_instead_of_the_slide() {
+    let mut page = Page::new(200.0, 120.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:100px; height:40px; overflow:auto; scroll-marker-group:before links}
+        main::scroll-marker-group {display:block; height:40px}
+        main.off::scroll-marker-group {interactivity:inert}
+        section {height:40px; interactivity:inert}
+        section::scroll-marker {content:"X"; display:block; width:20px; height:20px}
+        </style><main id=panel class=off><section></section><section id=slide></section></main>
+        <button id=last>Last</button>"#,
+        None,
+    );
+    page.wait();
+    let state = "getComputedStyle(slide,'::scroll-marker').interactivity";
+    assert_eq!(page.evaluate(state).unwrap(), "inert");
+    page.click(10.0, 30.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "0");
+    page.evaluate("panel.focus()").unwrap();
+    assert_eq!(carousel_key(&mut page, "Tab", false), "last");
+    page.evaluate("panel.className=''").unwrap();
+    assert_eq!(page.evaluate(state).unwrap(), "auto");
+    page.click(10.0, 30.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "40");
+}
+
+#[test]
+fn inherited_interactivity_can_be_overridden_live() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><div style='interactivity:inert'><button id=child>Button</button></div>",
+        None,
+    );
+    page.wait();
+    let check = "child.focus(); [getComputedStyle(child).interactivity,document.activeElement===child,
+        document.elementFromPoint(12,12)===child].join(':')";
+    assert_eq!(page.evaluate(check).unwrap(), "inert:false:false");
+    page.evaluate("child.style.interactivity='auto'").unwrap();
+    assert_eq!(page.evaluate(check).unwrap(), "auto:true:true");
+}
+
+#[test]
+fn carousel_marker_click_respects_cancellation_and_scrolls_the_originating_slide() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:100px; height:40px; overflow:auto; scroll-marker-group:before links}
+        main::scroll-marker-group {display:flex; height:20px; gap:5px}
+        section {height:40px}
+        section::scroll-marker {content:""; width:20px; height:20px; background:green}
+        </style><main id=panel><section></section><section></section><section></section></main>"#,
+        None,
+    );
+    page.wait();
+    page.evaluate("panel.addEventListener('click', e=>e.preventDefault(), {once:true})").unwrap();
+    page.click(35.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "0");
+    page.click(35.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "40");
+    page.click(22.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "40");
+    page.click(60.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "80");
+    page.click(10.0, 10.0);
+    assert_eq!(page.evaluate("panel.scrollTop").unwrap(), "0");
+}
+
+#[test]
+fn carousel_groups_paint_as_siblings_and_keep_markers_out_of_slide_geometry() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:100px; height:40px; overflow:auto; scroll-marker-group:before links}
+        main::scroll-marker-group {display:flex; width:100px; height:20px; gap:5px; background:blue}
+        section {height:40px; background:white}
+        section::scroll-marker {content:""; width:20px; height:20px; background:red}
+        #two::scroll-marker {background:lime}
+        </style><main id=panel><section></section><section id=two></section></main>"#,
+        None,
+    );
+    page.wait();
+    assert_eq!(pixel(&mut page, 10, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 22, 10), [0, 0, 255, 255]);
+    assert_eq!(pixel(&mut page, 35, 10), [0, 255, 0, 255]);
+    assert_eq!(page.evaluate("panel.offsetTop + ',' + two.getClientRects().length").unwrap(), "20,1");
+    page.evaluate("panel.scrollTop=40").unwrap();
+    assert_eq!(pixel(&mut page, 35, 10), [0, 255, 0, 255]);
+    page.evaluate("panel.style.scrollMarkerGroup='after links'").unwrap();
+    assert_eq!(page.evaluate("panel.offsetTop").unwrap(), "0");
+    assert_eq!(pixel(&mut page, 35, 50), [0, 255, 0, 255]);
+    page.evaluate("two.remove()").unwrap();
+    assert_eq!(pixel(&mut page, 35, 50), [0, 0, 255, 255]);
+}
+
+#[test]
+fn scroll_marker_group_computes_specified_keywords_in_canonical_order() {
+    let mut page = Page::new(700.0, 600.0);
+    page.load_html("<main id=host><div id=slide></div></main>", None);
+    page.wait();
+    let computed = "getComputedStyle(host).scrollMarkerGroup";
+    assert_eq!(page.evaluate(computed).unwrap(), "none");
+    for (value, expected) in [
+        ("before", "before"),
+        ("after", "after"),
+        ("tabs", "tabs"),
+        ("links", "links"),
+        ("TaBs BEFORE", "before tabs"),
+        ("after links", "after links"),
+    ] {
+        page.evaluate(&format!("host.style.scrollMarkerGroup='{value}'")).unwrap();
+        assert_eq!(page.evaluate("host.style.scrollMarkerGroup").unwrap(), expected);
+        assert_eq!(page.evaluate(computed).unwrap(), expected);
+    }
+    for invalid in ["before after", "after tab", "tabs links", "none links", "after, tabs"] {
+        let check = format!("CSS.supports('scroll-marker-group','{invalid}')");
+        assert_eq!(page.evaluate(&check).unwrap(), "false", "{invalid}");
+    }
+    let child = "getComputedStyle(slide).scrollMarkerGroup";
+    assert_eq!(page.evaluate(child).unwrap(), "none");
+    page.evaluate("slide.style.scrollMarkerGroup='inherit'").unwrap();
+    assert_eq!(page.evaluate(child).unwrap(), "after links");
+}
+
+fn carousel_key(page: &mut Page, name: &str, shift: bool) -> String {
+    let modifiers = Modifiers { shift, ..Modifiers::default() };
+    let key = Key { key: name.into(), modifiers, ..Key::default() };
+    page.key_pressed(&key);
+    page.key_released(&key);
+    page.evaluate("document.activeElement.id").unwrap()
+}
+
+fn keyboard_columns(mode: &str, extra: &str) -> Page {
+    keyboard_columns_in(Page::new(400.0, 300.0), mode, extra)
+}
+
+fn keyboard_columns_in(mut page: Page, mode: &str, extra: &str) -> Page {
+    let html = format!(
+        r#"<!doctype html><style>
+        body {{margin:0}}
+        #start {{position:absolute; left:200px}}
+        main {{width:120px; height:40px; columns:2; column-gap:0; column-fill:auto;
+              overflow:auto; scroll-marker-group:before {mode}}}
+        main::scroll-marker-group {{display:flex; height:20px}}
+        main::column::scroll-marker, .mixed #second::scroll-marker {{
+            content:""; width:20px; height:20px; background:red
+        }}
+        .mixed #second::scroll-marker:target-current {{background:lime}}
+        section {{height:40px; break-inside:avoid}}
+        {extra}
+        </style><button id=start>Start</button><main id=deck class=mixed>
+        <section><button id=a>A</button></section><section id=second><button id=b>B</button></section>
+        <section><button id=c>C</button></section><section><button id=d>D</button></section>
+        </main><button id=end>End</button>"#
+    );
+    page.load_html(&html, None);
+    page.wait();
+    page.evaluate("start.focus()").unwrap();
+    page
+}
+
+#[test]
+fn column_links_traverse_both_directions_and_resume_at_column_content() {
+    let mut page = keyboard_columns("links", "");
+    // Four column markers, then the element marker, then the panel controls.
+    for expected in ["deck", "deck", "deck", "deck", "deck", "a"] {
+        assert_eq!(carousel_key(&mut page, "Tab", false), expected);
+    }
+    for expected in ["deck", "deck", "deck", "deck", "deck", "start"] {
+        assert_eq!(carousel_key(&mut page, "Tab", true), expected);
+    }
+    for _ in 0..2 {
+        assert_eq!(carousel_key(&mut page, "Tab", false), "deck");
+    }
+    carousel_key(&mut page, "Enter", false);
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "60");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "b");
+    page.evaluate("deck.style.scrollMarkerGroup='after links'; end.focus()").unwrap();
+    // Enter from the end on the element marker and step back to the last column.
+    for _ in 0..2 {
+        assert_eq!(carousel_key(&mut page, "Tab", true), "deck");
+    }
+    carousel_key(&mut page, " ", false);
+    assert_eq!(carousel_key(&mut page, "Tab", false), "d");
+}
+
+#[test]
+fn overflowing_column_group_reveals_each_keyboard_target_at_the_deck_scroll_limit() {
+    let mut page = keyboard_columns_in(Page::new(200.0, 100.0), "tabs", "
+        #start {left:130px}
+        main::scroll-marker-group {width:40px; overflow:auto}
+        main::column::scroll-marker, .mixed #second::scroll-marker {flex:none}
+        main::column::scroll-marker:target-current {background:lime}");
+    carousel_key(&mut page, "Tab", false);
+    for (key, x, left) in [
+        ("ArrowRight", 30, "60"),
+        ("ArrowRight", 30, "120"),
+        ("ArrowRight", 30, "120"),
+        ("ArrowLeft", 10, "120"),
+        ("Home", 10, "0"),
+    ] {
+        carousel_key(&mut page, key, false);
+        assert_eq!(pixel(&mut page, x, 10), [0, 255, 0, 255], "{key}");
+        assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), left);
+    }
+}
+
+fn wheel_markers(extra: &str, height: f32) -> Page {
+    let mut page = Page::new(200.0, height);
+    page.load_html(
+        &format!(r#"<!doctype html><style>
+        body {{margin:0}}
+        #outer {{width:160px; height:90px; overflow:auto}}
+        main {{width:100px; height:40px; overflow:auto; scroll-marker-group:before tabs}}
+        main::scroll-marker-group {{display:flex; width:40px; height:20px; overflow:auto}}
+        section {{height:40px}}
+        section::scroll-marker {{content:""; flex:none; width:20px; height:20px; background:red}}
+        #third::scroll-marker {{background:lime}}
+        #last::scroll-marker {{background:blue}}
+        {extra}
+        </style><div id=outer><main id=deck><section></section><section></section>
+        <section id=third></section><section></section><section id=last></section></main>
+        <div style="height:400px"></div></div>"#),
+        None,
+    );
+    page.wait();
+    page
+}
+
+#[test]
+fn column_marker_wheel_does_not_scroll_the_host_under_the_same_node() {
+    let mut page = keyboard_columns("tabs", "
+        main::scroll-marker-group {width:40px; overflow:auto}
+        main::column::scroll-marker, .mixed #second::scroll-marker {flex:none}");
+    assert!(page.wheel_turned(10.0, 10.0, [40.0, 0.0], Modifiers::default()));
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "0");
+    page.click(10.0, 10.0);
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "120");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "c");
+}
+
+#[test]
+fn marker_wheel_clamps_signed_deltas_and_clicks_the_shifted_marker() {
+    let mut page = wheel_markers("", 100.0);
+    let turn = |p: &mut Page, dx| p.wheel_turned(10.0, 10.0, [dx, 0.0], Modifiers::default());
+    assert!(turn(&mut page, 13.0));
+    assert_eq!(pixel(&mut page, 26, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 28, 10), [0, 255, 0, 255]);
+    assert!(turn(&mut page, 500.0));
+    assert_eq!(pixel(&mut page, 30, 10), [0, 0, 255, 255]);
+    assert!(!turn(&mut page, 1.0));
+    assert!(turn(&mut page, -20.0));
+    page.evaluate("outer.style.width = '150px'").unwrap();
+    assert_eq!(pixel(&mut page, 10, 10), [0, 255, 0, 255]);
+    assert_eq!(page.evaluate("deck.scrollTop").unwrap(), "0");
+    page.click(10.0, 10.0);
+    assert_eq!(page.evaluate("deck.scrollTop").unwrap(), "80");
+}
+
+#[test]
+fn vertical_group_chains_at_the_boundary_to_its_outer_box() {
+    for (policy, chains) in [("auto", true), ("contain", false)] {
+        let mut page = wheel_markers(&format!(
+            "main::scroll-marker-group {{flex-direction:column; height:40px; overscroll-behavior-y:{policy}}}"
+        ), 100.0);
+        // The first turn is over the empty half of the group.
+        assert!(wheel(&mut page, 30.0, 10.0, 300.0));
+        assert_eq!(pixel(&mut page, 10, 30), [0, 0, 255, 255]);
+        assert_eq!(page.evaluate("outer.scrollTop").unwrap(), "0");
+        assert_eq!(wheel(&mut page, 10.0, 10.0, 7.0), chains);
+        assert_eq!(page.evaluate("outer.scrollTop").unwrap(), if chains { "7" } else { "0" });
+        assert_eq!(page.evaluate("deck.scrollTop").unwrap(), "0");
+        assert!(wheel(&mut page, 10.0, 10.0, -500.0));
+        assert_eq!(page.evaluate("outer.scrollTop").unwrap(), if chains { "7" } else { "0" });
+    }
+}
+
+#[test]
+fn canceled_marker_wheel_and_diagonal_axes_are_independent() {
+    let mut page = wheel_markers("", 100.0);
+    page.evaluate("deck.onwheel = e => e.preventDefault()").unwrap();
+    let turn = |p: &mut Page| p.wheel_turned(10.0, 10.0, [20.0, 5.0], Modifiers::default());
+    assert!(!turn(&mut page));
+    assert_eq!(pixel(&mut page, 30, 10), [255, 0, 0, 255]);
+    page.evaluate("deck.onwheel = null").unwrap();
+    assert!(turn(&mut page));
+    assert_eq!(pixel(&mut page, 30, 10), [0, 255, 0, 255]);
+    assert_eq!(page.evaluate("[outer.scrollTop,deck.scrollTop].join()").unwrap(), "5,0");
+}
+
+#[test]
+fn marker_gesture_scrolls_ahead_without_mutating_the_page() {
+    let mut page = wheel_markers("", 200.0);
+    let mut scene = page.scene(1.0);
+    let mut ahead = page.ahead().unwrap();
+    let at = std::time::Instant::now();
+    ahead.wheel_started(at);
+    page.wheel_started_at(at);
+    for y in [10.0, 50.0] {
+        let by = [20.0, 0.0];
+        let original = page.scene(1.0);
+        let before = picture_of(&page, &original);
+        assert!(ahead.wheel_turned(10.0, y, by, at));
+        ahead.apply(&mut scene);
+        let now = page.scene(1.0);
+        assert!(before == picture_of(&page, &now));
+        assert!(page.wheel_turned_at(10.0, y, by, Modifiers::default(), at));
+        let now = page.scene(1.0);
+        assert!(picture_of(&page, &scene) == picture_of(&page, &now));
+    }
+}
+
+fn overflowing_markers() -> Page {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        r#"<!doctype html><style>
+        body {margin:0}
+        main {width:100px; height:50px; overflow:auto; scroll-marker-group:before tabs}
+        main::scroll-marker-group {display:flex; width:60px; height:20px; overflow:hidden}
+        main.small::scroll-marker-group {width:20px}
+        main.snap::scroll-marker-group {scroll-snap-type:x mandatory}
+        section {height:50px}
+        section::scroll-marker {content:""; flex:none; width:20px; height:20px;
+            background:red; scroll-snap-align:center}
+        #third::scroll-marker {background:lime}
+        #last::scroll-marker {background:blue}
+        </style><main id=deck><section></section><section></section><section id=third></section>
+        <section></section><section id=last></section></main>"#,
+        None,
+    );
+    page.wait();
+    page
+}
+
+#[test]
+fn marker_reveal_tracks_scroll_and_resize_without_target_current_rules() {
+    let mut page = overflowing_markers();
+    page.evaluate("deck.scrollTop = 200").unwrap();
+    assert_eq!(pixel(&mut page, 50, 10), [0, 0, 255, 255]);
+    page.evaluate("deck.className = 'small'").unwrap();
+    assert_eq!(pixel(&mut page, 10, 10), [0, 0, 255, 255]);
+    assert_eq!(page.evaluate("deck.scrollTop").unwrap(), "200");
+    page.evaluate("deck.scrollTop = 100").unwrap();
+    assert_eq!(pixel(&mut page, 10, 10), [0, 255, 0, 255]);
+}
+
+#[test]
+fn marker_group_snaps_visible_marker_to_center_and_moves_hit_targets() {
+    let mut page = overflowing_markers();
+    page.evaluate("deck.className = 'snap'; deck.scrollTop = 100").unwrap();
+    assert_eq!(pixel(&mut page, 30, 10), [0, 255, 0, 255]);
+    page.click(50.0, 10.0);
+    assert_eq!(page.evaluate("deck.scrollTop").unwrap(), "150");
+    assert_eq!(pixel(&mut page, 50, 10), [0, 0, 255, 255]);
+}
+
+#[test]
+fn mixed_column_tabs_wrap_and_only_visit_the_active_panel() {
+    let mut page = keyboard_columns("tabs", "");
+    let color = "getComputedStyle(second,'::scroll-marker').backgroundColor";
+    assert_eq!(carousel_key(&mut page, "Tab", false), "deck");
+    assert_eq!(carousel_key(&mut page, "End", false), "deck");
+    assert_eq!(page.evaluate(color).unwrap(), "rgb(0, 255, 0)");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "b");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "end");
+    assert_eq!(carousel_key(&mut page, "Tab", true), "b");
+    assert_eq!(carousel_key(&mut page, "Tab", true), "deck");
+    assert_eq!(carousel_key(&mut page, "ArrowRight", false), "deck");
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "0");
+    assert_eq!(page.evaluate(color).unwrap(), "rgb(255, 0, 0)");
+    carousel_key(&mut page, "ArrowLeft", false);
+    assert_eq!(page.evaluate(color).unwrap(), "rgb(0, 255, 0)");
+    carousel_key(&mut page, "Home", false);
+    carousel_key(&mut page, "ArrowDown", false);
+    carousel_key(&mut page, "ArrowRight", false);
+    assert_eq!(carousel_key(&mut page, "Tab", false), "c");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "end");
+}
+
+#[test]
+fn column_tab_keys_follow_inline_and_block_directions() {
+    for (css, forward, back, position, offset) in [
+        ("main {direction:rtl}", "ArrowLeft", "ArrowRight", "deck.scrollLeft", "-60"),
+        (
+            "main {writing-mode:vertical-rl; width:40px; height:120px}
+          section {width:40px; height:auto}",
+            "ArrowDown",
+            "ArrowUp",
+            "deck.scrollTop",
+            "60",
+        ),
+        (
+            "main::scroll-marker-group {writing-mode:vertical-rl}",
+            "ArrowLeft",
+            "ArrowRight",
+            "deck.scrollLeft",
+            "60",
+        ),
+    ] {
+        let mut page = keyboard_columns("tabs", css);
+        assert_eq!(carousel_key(&mut page, "Tab", false), "deck");
+        carousel_key(&mut page, "Home", false);
+        assert_eq!(carousel_key(&mut page, forward, false), "deck");
+        assert_eq!(page.evaluate(position).unwrap(), offset, "{css}");
+        carousel_key(&mut page, back, false);
+        assert_eq!(page.evaluate(position).unwrap(), "0", "{css}");
+    }
+}
+
+#[test]
+fn tab_focus_rechecks_carousel_interactivity_after_blur() {
+    let mut page = keyboard_columns("tabs", "");
+    page.evaluate(
+        "let entries = 0; deck.onfocus = () => entries++;
+         start.onblur = () => deck.style.interactivity = 'inert'",
+    )
+    .unwrap();
+    carousel_key(&mut page, "Tab", false);
+    assert_eq!(page.evaluate("entries").unwrap(), "0");
+    assert_eq!(page.evaluate("document.activeElement === deck").unwrap(), "false");
+}
+
+fn fragmented_panels(mode: &str) -> Page {
+    let mut page = keyboard_columns(mode, "");
+    page.evaluate(
+        "deck.className = '';
+         const wrapper = document.createElement('article');
+         wrapper.id = 'shared'; wrapper.tabIndex = 0;
+         while (deck.firstChild) wrapper.appendChild(deck.firstChild);
+         deck.appendChild(wrapper); start.focus()",
+    )
+    .unwrap();
+    assert_eq!(page.evaluate("shared.getClientRects().length > 1").unwrap(), "true");
+    page
+}
+
+#[test]
+fn a_fragmented_tab_stop_belongs_to_each_column_it_occupies() {
+    let mut page = fragmented_panels("tabs");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "deck");
+    assert_eq!(carousel_key(&mut page, "ArrowRight", false), "deck");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "shared");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "b");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "end");
+    assert_eq!(carousel_key(&mut page, "Tab", true), "b");
+    assert_eq!(carousel_key(&mut page, "Tab", true), "shared");
+    assert_eq!(carousel_key(&mut page, "Tab", true), "deck");
+}
+
+#[test]
+fn column_links_resume_inside_a_continuing_wrapper() {
+    let mut page = fragmented_panels("links");
+    for _ in 0..3 {
+        assert_eq!(carousel_key(&mut page, "Tab", false), "deck");
+    }
+    carousel_key(&mut page, "Enter", false);
+    assert_eq!(carousel_key(&mut page, "Tab", false), "c");
+}
+
+#[test]
+fn column_pointer_focus_continues_with_tab_keys() {
+    let mut page = keyboard_columns("tabs", "");
+    page.click(30.0, 10.0);
+    assert_eq!(page.evaluate("document.activeElement.id").unwrap(), "deck");
+    assert_eq!(page.evaluate("deck.matches(':focus-visible')").unwrap(), "false");
+    page.evaluate("let ring; deck.onkeydown = () => ring = deck.matches(':focus-visible')").unwrap();
+    assert_eq!(carousel_key(&mut page, "ArrowRight", false), "deck");
+    assert_eq!(page.evaluate("ring").unwrap(), "true");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "c");
+}
+
+#[test]
+fn column_navigation_rechecks_mode_and_group_inertness() {
+    let mut page = keyboard_columns("links", "main.off::scroll-marker-group {interactivity:inert}");
+    for _ in 0..2 {
+        assert_eq!(carousel_key(&mut page, "Tab", false), "deck");
+    }
+    page.evaluate("deck.style.scrollMarkerGroup='before tabs'").unwrap();
+    // Links traversal did not activate the second marker. Tabs start at the selected first one.
+    carousel_key(&mut page, "ArrowRight", false);
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "60");
+    page.evaluate("deck.classList.add('off')").unwrap();
+    carousel_key(&mut page, "Home", false);
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "60");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "a");
+}
+
+#[test]
+fn column_activation_respects_blur_and_focus_mutations() {
+    let mut page = keyboard_columns("links", "");
+    page.evaluate("deck.onblur=()=>end.focus()").unwrap();
+    carousel_key(&mut page, "Tab", false);
+    carousel_key(&mut page, "Tab", false);
+    assert_eq!(carousel_key(&mut page, "Enter", false), "end");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "start");
+
+    let mut page = keyboard_columns("tabs", "");
+    page.evaluate("deck.onfocus=()=>second.remove()").unwrap();
+    page.click(30.0, 10.0);
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "0");
+    page.evaluate("deck.onfocus=null; start.focus()").unwrap();
+    assert_eq!(carousel_key(&mut page, "Tab", false), "deck");
+    page.evaluate("deck.onkeydown=()=>deck.remove()").unwrap();
+    carousel_key(&mut page, "ArrowRight", false);
+    assert_eq!(carousel_key(&mut page, "Tab", false), "end");
+}
+
+#[test]
+fn changed_column_focus_does_not_transfer_activation() {
+    let mut page = keyboard_columns("links", "");
+    for _ in 0..2 {
+        assert_eq!(carousel_key(&mut page, "Tab", false), "deck");
+    }
+    page.evaluate("deck.onkeydown=()=>second.remove()").unwrap();
+    assert_eq!(carousel_key(&mut page, "Enter", false), "deck");
+    assert_eq!(page.evaluate("deck.scrollLeft").unwrap(), "0");
+    page.evaluate("deck.onkeydown=null; start.focus()").unwrap();
+    assert_eq!(carousel_key(&mut page, "Tab", false), "deck");
+    page.evaluate("let hits=0; end.onclick=()=>hits++; deck.onkeydown=()=>end.focus()").unwrap();
+    assert_eq!(carousel_key(&mut page, "Enter", false), "end");
+    assert_eq!(page.evaluate("hits").unwrap(), "0");
+    page.evaluate("deck.onkeydown=null; start.focus()").unwrap();
+    assert_eq!(carousel_key(&mut page, "Tab", false), "deck");
+    page.evaluate("deck.style.scrollMarkerGroup='none'").unwrap();
+    assert_eq!(carousel_key(&mut page, "Tab", false), "a");
+}
+
+#[test]
+fn carousel_marker_group_follows_live_placement_around_grid_order() {
+    let mut page = Page::new(700.0, 600.0);
+    page.load_html(
+        r#"<style>
+        main {display:grid; grid-auto-flow:column; width:120px; height:100px;
+              overflow-x:auto; reading-flow:grid-order; scroll-marker-group:before}
+        main div {width:100px; height:100px}
+        main div::scroll-marker {content:"*"}
+        .off div::scroll-marker {content:none}
+        </style>
+        <button id=start>Start</button>
+        <main id=panel>
+          <div id=a tabindex=0 style="order:2"></div>
+          <div id=b tabindex=0 style="order:3"></div>
+          <div id=c tabindex=0 style="order:1"></div>
+        </main><button id=end>End</button>"#,
+        None,
+    );
+    page.wait();
+    assert_eq!(page.evaluate("getComputedStyle(a,'::scroll-marker').content").unwrap(), "\"*\"");
+    page.evaluate("start.focus()").unwrap();
+    // The default mode is links. All three markers expose the same DOM
+    // focus anchor, followed by the slides in grid reading order.
+    for expected in ["panel", "panel", "panel", "c", "a", "b", "end"] {
+        assert_eq!(carousel_key(&mut page, "Tab", false), expected);
+    }
+    for expected in ["b", "a", "c", "panel", "panel", "panel", "start"] {
+        assert_eq!(carousel_key(&mut page, "Tab", true), expected);
+    }
+    page.evaluate("panel.style.scrollMarkerGroup='after'").unwrap();
+    for expected in ["c", "a", "b", "panel", "panel", "panel", "end"] {
+        assert_eq!(carousel_key(&mut page, "Tab", false), expected);
+    }
+    page.evaluate("panel.className='off'").unwrap();
+    assert_eq!(carousel_key(&mut page, "Tab", true), "b");
+}
+
+#[test]
+fn carousel_marker_modes_navigate_targets_and_active_panel() {
+    let mut page = Page::new(700.0, 600.0);
+    page.load_html(
+        r#"<style>
+        main {height:60px; overflow:auto; scroll-marker-group:before links}
+        section {height:60px}
+        section::scroll-marker {content:"*"}
+        </style>
+        <button id=start>Start</button>
+        <main id=panel>
+          <section><button id=a>A</button></section>
+          <section><button id=b>B</button></section>
+          <section><button id=c>C</button></section>
+        </main><button id=end>End</button>"#,
+        None,
+    );
+    page.wait();
+    page.evaluate("start.focus()").unwrap();
+    assert_eq!(carousel_key(&mut page, "Tab", false), "panel");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "panel");
+    carousel_key(&mut page, "Enter", false);
+    assert_eq!(page.evaluate("panel.scrollTop > 0").unwrap(), "true");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "b");
+    page.evaluate("panel.style.scrollMarkerGroup='before tabs'; panel.scrollTop=0; start.focus()").unwrap();
+    assert_eq!(carousel_key(&mut page, "Tab", false), "panel");
+    assert_eq!(carousel_key(&mut page, "ArrowDown", false), "panel");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "b");
+    assert_eq!(carousel_key(&mut page, "Tab", false), "end");
+}
+
+#[test]
+fn keyboard_scroll_regions_follow_overflow_and_child_focusability() {
+    let mut page = Page::new(700.0, 600.0);
+    page.load_html(
+        r#"<button id=start>Start</button>
+        <div id=panel style="height:40px;overflow:scroll"><div id=item style="height:25px"></div></div>
+        <button id=end>End</button>"#,
+        None,
+    );
+    page.wait();
+    let press = |page: &mut Page, shift| {
+        let modifiers = Modifiers { shift, ..Modifiers::default() };
+        let key = Key { key: "Tab".into(), modifiers, ..Key::default() };
+        page.key_pressed(&key);
+        page.key_released(&key);
+        page.evaluate("document.activeElement.id").unwrap()
+    };
+    let focus = "start.focus(); panel.focus(); document.activeElement.id";
+    assert_eq!(page.evaluate(focus).unwrap(), "start");
+    page.evaluate("item.style.height='120px'").unwrap();
+    assert_eq!(page.evaluate(focus).unwrap(), "panel");
+    assert_eq!(page.evaluate("panel.tabIndex").unwrap(), "-1");
+    assert_eq!(press(&mut page, false), "end");
+    assert_eq!(press(&mut page, true), "panel");
+    page.evaluate("item.innerHTML='<button id=child>Go</button>'; panel.style.overflow='auto'").unwrap();
+    assert_eq!(page.evaluate(focus).unwrap(), "panel");
+    page.evaluate("start.focus()").unwrap();
+    assert_eq!(press(&mut page, false), "child");
+    assert_eq!(press(&mut page, true), "start");
+    page.evaluate("child.disabled=true").unwrap();
+    assert_eq!(press(&mut page, false), "panel");
+    for mode in ["hidden", "clip"] {
+        page.evaluate(&format!("panel.style.overflow='{mode}'")).unwrap();
+        assert_eq!(page.evaluate(focus).unwrap(), "start");
+        assert_eq!(press(&mut page, false), "end");
+    }
+}
+
+#[test]
 fn reading_order_tracks_live_layout_without_moving_controls() {
     let mut page = Page::new(700.0, 600.0);
     page.load_html(
@@ -2870,6 +4022,49 @@ fn reading_order_tracks_live_layout_without_moving_controls() {
     assert_eq!(page.evaluate("a.getBoundingClientRect().left === leftBefore").unwrap(), "true");
     for expected in ["d", "a", "b", "c", "start"] {
         assert_eq!(press(&mut page, true), expected);
+    }
+}
+
+#[test]
+fn grid_lanes_reads_overlapping_spanner_through_its_second_lane() {
+    for (axis, size, cross) in [("column", "block", "inline"), ("row", "inline", "block")] {
+        let mut page = Page::new(700.0, 600.0);
+        page.load_html(
+            &format!(
+                r#"<style>
+                main {{ display:grid-lanes; reading-flow:grid-lanes-flow; place-content:start;
+                        grid-template-{axis}s:repeat(3,60px); {cross}-size:180px }}
+                div {{ {size}-size:20px }}
+                </style>
+                <div id=before tabindex=0></div>
+                <main>
+                  <div id=a tabindex=0 style="grid-{axis}:1"></div>
+                  <div id=b tabindex=0 style="grid-{axis}:1; {size}-size:100px"></div>
+                  <div id=s tabindex=0 style="grid-{axis}:1/span 2; margin-{size}-start:-100px"></div>
+                  <div id=c tabindex=0 style="grid-{axis}:3"></div>
+                  <div id=d tabindex=0 style="grid-{axis}:3"></div>
+                  <div id=e tabindex=0 style="grid-{axis}:2"></div>
+                </main>
+                <div id=after tabindex=0></div>"#
+            ),
+            None,
+        );
+        page.wait();
+        page.evaluate("document.getElementById('before').focus()").unwrap();
+        for shift in [false, true] {
+            let modifiers = Modifiers { shift, ..Modifiers::default() };
+            let key = Key { key: "Tab".into(), modifiers, ..Key::default() };
+            let order = if shift {
+                ["e", "b", "d", "c", "s", "a", "before"]
+            } else {
+                ["a", "s", "c", "d", "b", "e", "after"]
+            };
+            for expected in order {
+                page.key_pressed(&key);
+                page.key_released(&key);
+                assert_eq!(page.evaluate("document.activeElement.id").unwrap(), expected, "{axis}");
+            }
+        }
     }
 }
 
@@ -3236,6 +4431,34 @@ fn focus_events_belong_to_their_own_document() {
         page.evaluate(script).unwrap(),
         "focus:main:-,blur:main:-,focus:a:-,blur:a:b,focus:b:a,blur:b:-,focus:main:-"
     );
+}
+
+#[test]
+fn fragment_scroll_and_focus_choose_the_same_spelling_and_element() {
+    let mut page = Page::new(400.0, 200.0);
+    let html = "<!doctype html><body style='height:2200px'>
+        <a name='café' style='position:absolute;top:300px'>Earlier anchor</a>
+        <div id='café' tabindex=-1 style='position:absolute;top:900px'>ID</div>
+        <a name='a%20b' id=literal tabindex=-1 style='position:absolute;top:1200px'>Literal</a>
+        <div id='a b' tabindex=-1 style='position:absolute;top:1500px'>Decoded</div>";
+    page.load_html(html, Some(Url::parse("https://example.org/").unwrap()));
+    for (fragment, expected) in [("caf%C3%A9", "café:900"), ("a%20b", "literal:1200")] {
+        let script = format!("location.hash='{fragment}'; document.activeElement.id + ':' + scrollY");
+        assert_eq!(page.evaluate(&script).unwrap(), expected);
+    }
+}
+
+#[test]
+fn empty_and_encoded_top_fragments_go_to_the_start_unless_top_is_an_id() {
+    let mut page = Page::new(400.0, 200.0);
+    let html = "<!doctype html><body style='height:2200px'>
+        <div id='' style='position:absolute;top:700px'>Empty</div>
+        <div id='top' style='position:absolute;top:1200px'>Named top</div>";
+    page.load_html(html, Some(Url::parse("https://example.org/").unwrap()));
+    for (fragment, expected) in [("%74op", "1200"), ("%54oP", "0"), ("#", "0")] {
+        let script = format!("scrollTo(0,500); location.hash='{fragment}'; scrollY");
+        assert_eq!(page.evaluate(&script).unwrap(), expected, "{fragment}");
+    }
 }
 
 #[test]

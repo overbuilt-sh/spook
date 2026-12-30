@@ -56,6 +56,110 @@ fn expect(page: &mut Page, expression: &str, value: &str) {
     assert_eq!(page.evaluate(expression).as_deref(), Ok(value), "{expression}");
 }
 
+#[test]
+fn history_snapshots_nested_values_before_later_getters_and_restores_them() {
+    let mut page = load("/start");
+    let script = "
+        const item = { n: 0 }, data = {
+            map: new Map([[item, new Set([item])]]),
+            get later() {
+                item.n = 9;
+                Object.defineProperty(this, 'hidden', { enumerable: false });
+                delete this.removed;
+                return item;
+            },
+            hidden: 4, removed: 5
+        };
+        data.self = data;
+        history.pushState(data, { toString() { item.n++; return ''; } },
+            { toString() { item.n *= 2; return '/saved'; } });
+        const saved = history.state;
+        function describe(s) {
+            return [s.later.n, s.map.get(s.later).has(s.later), s.self === s,
+                s.hidden, 'removed' in s].join();
+        }
+        describe(saved)";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("2,true,true,4,false"));
+    page.evaluate(
+        "saved.later.n = 10; item.n = 11;
+         history.pushState(null, '', '/away');
+         let restored = '';
+         onpopstate = e => { restored = [location.pathname, e.state !== saved, describe(e.state)].join() };
+         history.back(); 0",
+    )
+    .unwrap();
+    expect(&mut page, "restored", "/saved,true,2,true,true,4,false");
+}
+
+#[test]
+fn history_clones_deep_cycles_and_aliases_without_recursion() {
+    let mut page = load("/start");
+    let script = "
+        const depth = 20000, root = {}, shared = { n: 1 };
+        let tail = root;
+        for (let i = 0; i < depth; i++) {
+            tail.next = { shared };
+            tail = tail.next;
+        }
+        const map = new Map(), set = new Set([root, shared, map]);
+        map.set(root, set);
+        map.set(map, map);
+        tail.links = [root, map, set];
+        root.alias = shared;
+        history.pushState(root, '', '/deep');
+        shared.n = 2;
+        const copy = history.state;
+        let node = copy;
+        for (let i = 0; i < depth; i++) {
+            node = node.next;
+            if (node.shared !== copy.alias) throw Error('lost alias');
+        }
+        const [back, m, s] = node.links;
+        [copy !== root, copy.alias !== shared, copy.alias.n, back === copy,
+            m.get(copy) === s, m.get(m) === m, s.has(copy), s.has(copy.alias), s.has(m)].join()";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("true,true,1,true,true,true,true,true,true"));
+
+    // Discarding the pending work after a deep error must also be stack safe.
+    let failed = "
+        tail.invalid = Symbol();
+        let failure = 'accepted';
+        try { history.replaceState(root, '', '/invalid') } catch (e) { failure = e.name }
+        [failure, history.state === copy, location.pathname].join()";
+    assert_eq!(page.evaluate(failed).as_deref(), Ok("DataCloneError,true,/deep"));
+}
+
+#[test]
+fn failed_history_writes_preserve_the_entry_and_first_exception() {
+    let mut page = load("/start");
+    let script = "
+        history.replaceState({ n: 1 }, '', '/kept');
+        const before = history.state, lengthBefore = history.length, marker = {};
+        const bytes = new Uint8Array(1), buffer = bytes.buffer, view = new DataView(buffer);
+        structuredClone(buffer, { transfer: [buffer] });
+        const bad = { toString() { throw marker } };
+        for (const method of ['pushState', 'replaceState']) {
+            let reads = 0;
+            const cases = [
+                [() => {}, bad, '/bad', marker],
+                [() => {}, '', bad, marker],
+                [{ first: { get x() { throw marker } }, last: Symbol() }, '', '/bad', marker],
+                [{ first: [() => {}], get last() { reads++ } }, '', '/bad', 'DataCloneError'],
+                [buffer, '', '/bad', 'DataCloneError'],
+                [bytes, '', '/bad', 'DataCloneError'],
+                [view, '', '/bad', 'DataCloneError']
+            ];
+            for (const [data, title, url, expected] of cases) {
+                let error;
+                try { history[method](data, title, url) } catch (e) { error = e }
+                if ((error === marker ? marker : error?.name) !== expected) throw Error(method);
+                if (reads || history.state !== before || history.length !== lengthBefore ||
+                    location.pathname !== '/kept') throw Error('changed history');
+            }
+        }
+        history.state.n";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("1"));
+}
+
 fn with_form(markup: &'static str) -> Url {
     serve(move |path| html(path, if path == "/form" { markup } else { "" }))
 }
@@ -74,6 +178,66 @@ fn visit(page: &mut Page, action: &str, title: &str) {
     page.evaluate(&format!("child.document.old = true; {action}; 0")).unwrap();
     let loaded = "!child.document.old && child.document.readyState === 'complete' && child.document.title";
     expect(page, loaded, title);
+}
+
+#[test]
+fn discarded_custom_control_receives_the_saved_state_once() {
+    let url = with_form(
+        "<form><x-draft id=d name=d></x-draft></form>
+         <script>
+         customElements.define('x-draft', class extends HTMLElement {
+           static formAssociated = true;
+           constructor() {
+             super();
+             this.i = this.attachInternals();
+             this.i.setFormValue('initial');
+           }
+           formStateRestoreCallback(state, mode) {
+             log.push(this.id, state, mode, new FormData(this.i.form).get('d'));
+           }
+         });
+         </script>",
+    );
+    let mut page = at(url.join("/form").unwrap());
+    page.evaluate("d.i.setFormValue('submitted', 'draft'); window.old = true").unwrap();
+    evict_and_return(&mut page, &url);
+    assert_eq!(
+        page.evaluate("[typeof window.old, ...log].join()").unwrap(),
+        "undefined,d,draft,restore,initial"
+    );
+}
+
+#[test]
+fn child_custom_history_snapshots_text_entries_and_excludes_private_state() {
+    let mut page = open_child(with_form(
+        "<x-draft id=a></x-draft><x-draft id=b></x-draft><x-draft id=c></x-draft>
+         <form autocomplete=off><x-draft id=d></x-draft></form>
+         <x-draft id=e></x-draft><x-draft id=f></x-draft><x-draft id=g></x-draft>
+         <script>
+         customElements.define('x-draft', class extends HTMLElement {
+           static formAssociated = true;
+           constructor() { super(); this.i = this.attachInternals() }
+           formStateRestoreCallback(state, mode) {
+             opener.log.push(this.id, mode, state instanceof FormData ? state.getAll('k').join(':') : state);
+           }
+         });
+         const data = new FormData();
+         data.append('k', 'one'); data.append('k', 'two');
+         a.i.setFormValue(null, data);
+         data.append('k', 'three');
+         b.i.setFormValue('default');
+         c.i.setFormValue('ignored', null);
+         d.i.setFormValue('private');
+         data.append('file', new File(['private'], 'file'));
+         e.i.setFormValue('ignored', data);
+         f.i.setFormValue('x'.repeat(1048577));
+         if (opener.hide) g.setAttribute('autocomplete', 'off');
+         g.i.setFormValue('private');
+         </script>",
+    ));
+    visit(&mut page, "window.hide = true; child.location = '/away'", "/away");
+    visit(&mut page, "child.history.back()", "/form");
+    assert_eq!(page.evaluate("log.join()").unwrap(), "a,restore,one:two,b,restore,default");
 }
 
 #[test]
@@ -272,6 +436,167 @@ fn child_history_checks_the_effective_origin_even_at_the_same_url() {
 }
 
 #[test]
+fn live_frame_traversal_preserves_parent_state_after_a_sibling_is_removed() {
+    let mut page = load("/app");
+    page.evaluate(
+        "const shared = { n: 1 }, source = { left: shared, right: shared };
+         source.self = source;
+         history.replaceState(source, '', '#parent');
+         const cached = history.state;
+         cached.left.n = 7;
+         function addFrame(path) {
+             const f = document.createElement('iframe');
+             f.src = path; document.body.append(f); return f;
+         }
+         const gone = addFrame('/gone'), live = addFrame('/live'); 0",
+    )
+    .unwrap();
+    expect(&mut page, "[gone.contentDocument.title, live.contentDocument.title].join()", "/gone,/live");
+    page.wait();
+    page.evaluate(
+        "const w = live.contentWindow, doc = w.document;
+         w.history.replaceState({ n: 1 }, '', '#one');
+         gone.contentWindow.history.pushState(3, '', '#discard');
+         w.history.pushState({ n: 2 }, '', '#two');
+         gone.remove();
+         const blank = addFrame('about:blank?mode=1#start');
+         try { blank.contentWindow.history.replaceState(null, '', 'about:blank?mode=2') }
+         catch (e) { log.push(e.name) }
+         onpopstate = onhashchange = () => log.push('parent');
+         w.onpopstate = e => log.push(w.location.hash, e.state.n, e.state === w.history.state,
+             history.state === cached);
+         w.onhashchange = () => log.push('hash'); 0",
+    )
+    .unwrap();
+    page.wait();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").as_deref(), Ok("SecurityError,#one,1,true,true,hash"));
+    page.evaluate("log.length = 0").unwrap();
+    page.go_forward();
+    page.wait();
+    let state = "[log.join(), w.document === doc, history.state === cached,
+        cached.self === cached, cached.right.n, shared.n, location.hash, history.length,
+        blank.contentDocument.URL].join()";
+    assert_eq!(
+        page.evaluate(state).as_deref(),
+        Ok("#two,2,true,true,hash,true,true,true,7,1,#parent,2,about:blank?mode=1#start")
+    );
+}
+
+#[test]
+fn a_parent_push_during_child_navigation_discards_the_forward_snapshot() {
+    let mut page = open_child(with_form(""));
+    page.evaluate(
+        "const frame = child.document.createElement('iframe');
+         frame.src = '/nested'; child.document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/nested");
+    page.wait();
+    page.evaluate(
+        "const w = frame.contentWindow;
+         w.history.replaceState({ n: 1 }, '', '#one');
+         w.history.pushState({ n: 2 }, '', '#two');
+         child.history.back(); 0",
+    )
+    .unwrap();
+    expect(&mut page, "w.location.hash", "#one");
+    page.wait();
+    page.evaluate(
+        "const first = w.history.state;
+         w.onpopstate = () => log.push('stale');
+         w.navigation.onnavigate = () => child.history.pushState(3, '', '#branch');
+         child.history.forward(); 0",
+    )
+    .unwrap();
+    expect(&mut page, "child.location.hash", "#branch");
+    page.wait();
+    let state = "[w.location.hash, w.history.state === first, child.history.state,
+        child.history.length, log.length].join()";
+    assert_eq!(page.evaluate(state).as_deref(), Ok("#one,true,3,2,0"));
+}
+
+#[test]
+fn back_skips_removed_frame_steps_and_keeps_the_replacement() {
+    let mut page = load("/top");
+    page.evaluate(
+        "history.pushState('parent', '', '/parent');
+         const frame = document.createElement('iframe');
+         frame.src = '/old'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/old");
+    page.wait();
+    let replace = "
+        const h = frame.contentWindow.history;
+        h.pushState(1, '', '#one'); h.pushState(2, '', '#two');
+        const replacement = document.createElement('iframe');
+        replacement.src = '/new'; frame.replaceWith(replacement);
+        history.length";
+    assert_eq!(page.evaluate(replace).as_deref(), Ok("2"));
+    expect(&mut page, "replacement.contentDocument.title", "/new");
+    page.wait();
+    let state = "[location.pathname, replacement.contentDocument.title, history.length].join()";
+    page.go_back();
+    expect(&mut page, state, "/top,/new,2");
+    page.go_forward();
+    expect(&mut page, state, "/parent,/new,2");
+    assert!(!page.can_go_forward());
+}
+
+#[test]
+fn removing_a_frame_prunes_forward_steps_without_losing_a_sibling_visit() {
+    let mut page = load("/top");
+    page.evaluate(
+        "function add(path) {
+            const f = document.createElement('iframe');
+            f.src = path; document.body.append(f); return f;
+         }
+         const a = add('/a'), b = add('/b'); 0",
+    )
+    .unwrap();
+    expect(&mut page, "[a.contentDocument.title, b.contentDocument.title].join()", "/a,/b");
+    page.wait();
+    page.evaluate(
+        "a.contentWindow.history.pushState(1, '', '#one');
+         b.contentWindow.history.pushState(2, '', '#two');
+         a.contentWindow.history.pushState(3, '', '#three'); 0",
+    )
+    .unwrap();
+    page.wait();
+    page.go_back();
+    expect(&mut page, "a.contentWindow.location.hash", "#one");
+    assert_eq!(page.evaluate("a.remove(); history.length").as_deref(), Ok("2"));
+    page.wait();
+    assert!(!page.can_go_forward());
+    page.go_back();
+    expect(&mut page, "b.contentWindow.location.hash", "");
+    assert!(!page.can_go_back());
+    page.go_forward();
+    expect(&mut page, "b.contentWindow.location.hash", "#two");
+}
+
+#[test]
+fn an_opened_window_drops_its_removed_frame_steps_independently() {
+    let mut page = open_child(with_form(""));
+    page.evaluate(
+        "child.history.pushState(1, '', '#parent');
+         const frame = child.document.createElement('iframe');
+         frame.src = '/nested'; child.document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/nested");
+    page.wait();
+    page.evaluate(
+        "frame.contentWindow.history.pushState(2, '', '#nested');
+         frame.remove(); child.history.back(); 0",
+    )
+    .unwrap();
+    expect(&mut page, "[child.location.hash, child.history.length, history.length].join()", ",2,1");
+}
+
+#[test]
 fn clearing_a_fragment_keeps_the_live_page_and_its_history() {
     let mut page = load("/edit?q=1");
     let setup = "const original=document, draft=document.createElement('input');
@@ -351,6 +676,63 @@ fn fragment_scroll_is_visible_before_script_returns() {
 }
 
 #[test]
+fn history_scroll_reaches_a_list_rebuilt_after_popstate() {
+    let mut page = short_list_after_back();
+    page.evaluate("document.body.style.height='500px'").unwrap();
+    assert!(page.scroll() > 0.0 && page.scroll() < 900.0);
+    page.evaluate("document.body.style.height='2000px'").unwrap();
+    assert_eq!(page.scroll(), 900.0);
+    page.evaluate("document.body.style.height='50px'; void document.body.offsetHeight").unwrap();
+    page.evaluate("document.body.style.height='2000px'").unwrap();
+    assert_eq!(page.scroll(), 0.0);
+}
+
+fn short_list_after_back() -> Page {
+    let mut page = load("/list");
+    page.evaluate("document.body.style.height='2000px'; scrollTo(0,900)").unwrap();
+    page.evaluate("history.pushState(1,'','/detail')").unwrap();
+    page.evaluate("scrollTo(0,0); onpopstate=()=>{ document.body.style.height='50px' }; 0").unwrap();
+    page.go_back();
+    page.poll();
+    assert_eq!(page.scroll(), 0.0);
+    page
+}
+
+#[test]
+fn delayed_history_scroll_yields_to_manual_mode_and_new_scroll_requests() {
+    for action in ["history.scrollRestoration='manual'", "scrollTo(0,0)", "history.pushState(2,'','/new')"] {
+        let mut page = short_list_after_back();
+        page.evaluate(action).unwrap();
+        page.evaluate("document.body.style.height='2000px'").unwrap();
+        assert_eq!(page.scroll(), 0.0, "{action}");
+    }
+    let mut page = short_list_after_back();
+    page.evaluate("document.body.style.height='500px'").unwrap();
+    page.scroll_to(70.0);
+    page.evaluate("document.body.style.height='2000px'").unwrap();
+    assert_eq!(page.scroll(), 70.0);
+}
+
+#[test]
+fn reloaded_page_can_take_over_scrolling_before_the_first_layout() {
+    let url = serve(|path| {
+        html(
+            path,
+            "<script>
+             if (history.state) history.scrollRestoration = 'manual';
+             document.body.style.height = '2000px';
+             </script>",
+        )
+    });
+    let mut page = at(url);
+    page.evaluate("history.replaceState(1,''); scrollTo(0,900)").unwrap();
+    assert_eq!(page.scroll(), 900.0);
+    page.reload();
+    page.wait();
+    assert_eq!(page.evaluate("history.scrollRestoration + ':' + scrollY").as_deref(), Ok("manual:0"));
+}
+
+#[test]
 fn scroll_restoration_belongs_to_the_destination_entry() {
     let mut page = load("/top");
     page.evaluate("document.body.style.height='3000px'; history.scrollRestoration='manual'; scrollTo(0,120)")
@@ -409,6 +791,233 @@ fn what_is_not_loaded_gets_no_entry() {
 }
 
 #[test]
+fn nested_scroll_positions_belong_to_each_live_entry() {
+    let mut page = with_panels();
+    page.evaluate(
+        "leftPane.scrollTop=210; leftPane.scrollLeft=90;
+         history.pushState(1,'','/next');
+         leftPane.scrollTop=440; leftPane.scrollLeft=25; rightPane.scrollTop=305",
+    )
+    .unwrap();
+    let positions = "[leftPane.scrollTop,leftPane.scrollLeft,rightPane.scrollTop].join()";
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate(positions).unwrap(), "210,90,0");
+    page.go_forward();
+    page.wait();
+    assert_eq!(page.evaluate(positions).unwrap(), "440,25,305");
+}
+
+fn with_panels() -> Page {
+    let mut page = load("/panels");
+    page.evaluate(
+        "document.body.innerHTML = `<style>
+           section { overflow:auto; width:120px; height:80px }
+           section > div { width:900px; height:1600px }
+         </style><section id=leftPane><div></div></section><section id=rightPane><div></div></section>`;
+         void document.body.offsetHeight",
+    )
+    .unwrap();
+    page
+}
+
+#[test]
+fn nested_scroll_snapshots_are_bounded_per_entry() {
+    let mut page = with_panels();
+    page.evaluate(
+        "const panes = Array.from({length:70}, () => {
+             const panel = leftPane.cloneNode(true);
+             panel.removeAttribute('id');
+             document.body.append(panel);
+             return panel;
+         });
+         panes.forEach(panel => panel.scrollTop=120);
+         history.pushState(1,'','/detail');
+         panes.forEach(panel => panel.scrollTop=0)",
+    )
+    .unwrap();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("panes.filter(panel => panel.scrollTop===120).length").unwrap(), "64");
+}
+
+#[test]
+fn nested_restore_waits_for_layout_and_yields_per_panel() {
+    let mut page = with_panels();
+    page.evaluate(
+        "leftPane.scrollTop=510; rightPane.scrollTop=320;
+         history.pushState(1,'','/detail');
+         leftPane.scrollTop=0; rightPane.scrollTop=0;
+         onpopstate=()=>{
+             leftPane.firstChild.style.height='180px';
+             rightPane.scrollTop=55;
+         }; 0",
+    )
+    .unwrap();
+    page.go_back();
+    page.poll();
+    assert_eq!(page.evaluate("leftPane.scrollTop").unwrap(), "100");
+    page.evaluate("leftPane.firstChild.style.height='1400px'").unwrap();
+    assert_eq!(page.evaluate("[leftPane.scrollTop,rightPane.scrollTop].join()").unwrap(), "510,55");
+}
+
+#[test]
+fn nested_scroll_retries_stop_when_a_panel_moves_or_manual_mode_is_selected() {
+    let mut page = with_panels();
+    page.evaluate(
+        "leftPane.scrollTop=500; rightPane.scrollTop=600;
+         history.pushState(1,'','/short');
+         leftPane.firstChild.style.height=rightPane.firstChild.style.height='180px';
+         leftPane.scrollTop=rightPane.scrollTop=0",
+    )
+    .unwrap();
+    page.go_back();
+    page.poll();
+    page.evaluate("leftPane.scrollTop=40; leftPane.firstChild.style.height='900px'").unwrap();
+    page.evaluate("history.scrollRestoration='manual'; rightPane.firstChild.style.height='900px'").unwrap();
+    assert_eq!(page.evaluate("[leftPane.scrollTop,rightPane.scrollTop].join()").unwrap(), "40,100");
+}
+
+#[test]
+fn fragment_and_back_handlers_see_committed_state_and_can_take_over_scrolling() {
+    let mut page = with_panels();
+    let script = "document.body.style.height='2500px';
+        document.body.insertAdjacentHTML('beforeend',
+            `<div id='deep link' tabindex=-1 style='position:absolute;top:1100px'>target</div>`);
+        history.replaceState({route:'list'}, '', '#list');
+        scrollTo(0,240); leftPane.scrollTop=210; rightPane.scrollTop=320;
+        navigation.oncurrententrychange=()=>log.push('entry'+location.hash);
+        onpopstate=e=>{
+            log.push('pop'+location.hash, e.state===history.state, scrollY);
+            if (e.state?.route==='list') {
+                scrollTo(0,70);
+                leftPane.scrollTop=20;
+            }
+        };
+        onhashchange=e=>log.push('hash'+new URL(e.newURL).hash);
+        location.hash='deep%20link';
+        [log.join(),scrollY,document.activeElement.id].join('|')";
+    assert_eq!(page.evaluate(script).unwrap(), "entry#deep%20link,pop#deep%20link,true,240|1100|deep link");
+    page.wait();
+    assert_eq!(page.evaluate("log.at(-1)").unwrap(), "hash#deep%20link");
+    page.evaluate("log=[]; leftPane.scrollTop=0; rightPane.scrollTop=0; scrollTo(0,600)").unwrap();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "entry#list,pop#list,true,600,hash#list");
+    let offsets = "[scrollY,leftPane.scrollTop,rightPane.scrollTop].join()";
+    assert_eq!(page.evaluate(offsets).unwrap(), "70,20,320");
+}
+
+#[test]
+fn a_reentrant_route_change_cancels_the_old_fragments_focus_and_scroll() {
+    let mut page = load("/app");
+    let script = "document.body.style.height='2500px';
+        document.body.insertAdjacentHTML('beforeend',
+            `<div id=old tabindex=-1 style='position:absolute;top:1200px'>old</div>`);
+        onhashchange=e=>log.push(new URL(e.newURL).hash);
+        onpopstate=()=>{
+            history.pushState({route:'new'}, '', '#new');
+            scrollTo(0,130);
+        };
+        location.hash='old'; 0";
+    page.evaluate(script).unwrap();
+    page.wait();
+    let state = "[location.hash,history.state.route,scrollY,document.activeElement.id,...log].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "#new,new,130,,#old");
+}
+
+#[test]
+fn a_form_restore_callback_can_take_over_the_discarded_pages_scroll_positions() {
+    let url = with_form(
+        "<style>body {height:2500px}</style>
+         <section id=pane style='overflow:auto;height:100px'><div style='height:1500px'></div></section>
+         <x-route id=d></x-route><script>
+         customElements.define('x-route', class extends HTMLElement {
+           static formAssociated = true;
+           constructor() { super(); this.i=this.attachInternals() }
+           formStateRestoreCallback(state, mode) {
+             history.scrollRestoration='manual';
+             scrollTo(0,65);
+             log.push(state,mode);
+           }
+         });
+         </script>",
+    );
+    let mut page = at(url.join("form").unwrap());
+    page.evaluate("d.i.setFormValue('sent','draft'); pane.scrollTop=340; scrollTo(0,750)").unwrap();
+    evict_and_return(&mut page, &url);
+    let state = "[...log,history.scrollRestoration,scrollY,pane.scrollTop].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "draft,restore,manual,65,0");
+}
+
+#[test]
+fn discarded_panels_do_not_restore_across_a_redirect() {
+    let markup = "<style>body {height:2200px}</style>
+        <section id=pane style='height:80px;overflow:auto'><div style='height:900px'></div></section>
+        <input id=q><x-route id=d></x-route><script>
+        customElements.define('x-route', class extends HTMLElement {
+          static formAssociated = true;
+          constructor() { super(); this.i=this.attachInternals() }
+          formStateRestoreCallback(state) { log.push(state) }
+        });
+        </script>";
+    let other = serve(move |path| html(path, markup));
+    let mut first = true;
+    let url = serve(move |path| {
+        if path != "/list" {
+            return html(path, "");
+        }
+        if std::mem::take(&mut first) {
+            return response("200 OK\r\nCache-Control: no-store", path, markup);
+        }
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: {other}new\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    });
+    let mut page = at(url.join("list").unwrap());
+    page.evaluate("pane.scrollTop=350; scrollTo(0,700); q.value='private'; d.i.setFormValue('private')")
+        .unwrap();
+    evict_and_return(&mut page, &url);
+    let state = "[document.title,pane.scrollTop,scrollY,q.value,log.length].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "/new,0,0,,0");
+}
+
+fn evict_and_return(page: &mut Page, url: &Url) {
+    for step in 0..11 {
+        page.navigate(url.join(&format!("away{step}")).unwrap());
+        page.wait();
+    }
+    for _ in 0..11 {
+        page.go_back();
+        page.wait();
+    }
+}
+
+#[test]
+fn nested_history_skips_manual_entries_and_replaced_nodes() {
+    let mut page = with_panels();
+    page.evaluate(
+        "history.scrollRestoration='manual'; leftPane.scrollTop=100;
+         history.pushState(1,'','/detail'); history.scrollRestoration='auto';
+         leftPane.scrollTop=400; rightPane.scrollTop=250",
+    )
+    .unwrap();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("leftPane.scrollTop").unwrap(), "400");
+    page.evaluate(
+        "leftPane.scrollTop=75;
+         rightPane.replaceWith(rightPane.cloneNode(true));
+         document.getElementById('rightPane').scrollTop=30",
+    )
+    .unwrap();
+    page.go_forward();
+    page.wait();
+    let positions = "[leftPane.scrollTop,document.getElementById('rightPane').scrollTop].join()";
+    assert_eq!(page.evaluate(positions).unwrap(), "400,30");
+}
+
+#[test]
 fn a_sandbox_does_not_move_what_is_around_it() {
     let mut page = load("/top");
     let script = "history.pushState(1, ''); history.pushState(2, '');
@@ -421,6 +1030,81 @@ fn a_sandbox_does_not_move_what_is_around_it() {
     assert_eq!(page.evaluate("history.state").as_deref(), Ok("2"));
     page.evaluate("history.back()").unwrap();
     expect(&mut page, "history.state", "1");
+}
+
+#[test]
+fn fragment_commits_fire_popstate_synchronously_and_hashchange_later() {
+    let mut page = load("/app");
+    let script = "onpopstate = e => log.push('pop' + location.hash + ':' +
+            (e.isTrusted && e.state === null && history.state === null));
+        onhashchange = e => log.push(new URL(e.oldURL).hash + '>' + new URL(e.newURL).hash);
+        history.replaceState({route:1}, '');
+        location.hash = '#one';
+        location.hash = '#two';
+        location.hash = '#two';
+        log.join()";
+    assert_eq!(page.evaluate(script).unwrap(), "pop#one:true,pop#two:true");
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "pop#one:true,pop#two:true,>#one,#one>#two");
+}
+
+#[test]
+fn clicking_the_same_fragment_replaces_and_fires_only_popstate() {
+    let mut page = load("/app");
+    let script = "const link = document.createElement('a');
+        link.href = '#foo'; link.textContent = 'foo'; document.body.append(link);
+        onpopstate = () => log.push('pop');
+        onhashchange = e => log.push(new URL(e.newURL).hash);
+        link.click();
+        const count = history.length;
+        link.click();
+        log.push(count === history.length);
+        location.hash = '#bar';
+        log.join()";
+    assert_eq!(page.evaluate(script).unwrap(), "pop,pop,true,pop");
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "pop,pop,true,pop,#foo,#bar");
+}
+
+#[test]
+fn popstate_handlers_can_rewrite_state_without_changing_the_pending_hashchange() {
+    let mut page = load("/app");
+    let script = "onhashchange = e => log.push(new URL(e.oldURL).hash + '>' + new URL(e.newURL).hash);
+        onpopstate = e => {
+            log.push('pop' + location.hash);
+            if (location.hash === '#one') location.hash = '#two';
+            else {
+                history.pushState({route:3}, '', '#three');
+                history.replaceState({route:4}, '', '#four');
+                log.push(e.state === null, history.state.route);
+            }
+        };
+        location.hash = '#one';
+        log.join()";
+    assert_eq!(page.evaluate(script).unwrap(), "pop#one,pop#two,true,4");
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "pop#one,pop#two,true,4,#one>#two,>#one");
+}
+
+#[test]
+fn traversal_uses_the_native_history_state_even_when_the_getter_is_shadowed() {
+    let mut page = load("/app");
+    page.evaluate(
+        "const source = {route:1};
+         history.replaceState(source, '', '#one');
+         const first = history.state;
+         history.pushState({route:2}, '', '#two');
+         Object.defineProperty(history, 'state', {configurable:true, get(){log.push('getter'); return 0}});
+         onpopstate = e => {
+             delete history.state;
+             log.push(e.state.route, e.state === history.state, e.state !== first, first !== source);
+         };
+         onhashchange = () => log.push('hash'); 0",
+    )
+    .unwrap();
+    page.go_back();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "1,true,true,true,hash");
 }
 
 #[test]

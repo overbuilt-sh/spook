@@ -21,7 +21,9 @@ mod tactics;
 mod zoom;
 
 pub use anchored::AnchorUse;
-pub use computed::{ComputedStyle, Edges, FontRequest, FontUnits, Outline, Parts, TableStyle};
+pub use computed::{
+    ComputedStyle, CueClasses, CueStyle, Edges, FontRequest, FontUnits, Outline, Parts, TableStyle,
+};
 pub use counters::CounterStyles;
 pub(crate) use custom::Substitutions;
 pub use effects::{Effect, Effects, Keyframe};

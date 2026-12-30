@@ -7,6 +7,7 @@ pub mod names;
 mod parser;
 pub mod scope;
 
+pub(crate) use matching::speaks;
 pub use matching::{
     Facts, Having, Known, Sought, Tree, having_state, matches, matches_around, matches_states,
 };
@@ -156,6 +157,11 @@ pub enum PseudoElement {
     Placeholder,
     /// What is between something on top of the page and the page.
     Backdrop,
+    ScrollMarker,
+    ScrollMarkerGroup,
+    ColumnMarker,
+    CurrentColumnMarker,
+    Cue,
     /// This is not among the parts of a style, but made for what is selected.
     Selection,
     /// Named by `Selector::highlight`, styled only when painting text.
@@ -165,8 +171,15 @@ pub enum PseudoElement {
     ViewPair(u16),
     ViewOld(u16),
     ViewNew(u16),
-    /// Valid, but not supported yet: `::cue` and so on.
+    /// Valid, but not supported yet, including more complex cue selectors.
     Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CueSelector {
+    Class(Rc<str>),
+    Language(Rc<[String]>),
+    Voice { name: Rc<str>, ignore_case: bool },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -182,6 +195,10 @@ pub struct Compound {
     /// Only in the subject of a selector.
     pub reach: Option<Box<Reach>>,
     pub pseudo_element: Option<PseudoElement>,
+    /// State of the generated marker, independent of its originating element.
+    pub current_marker: bool,
+    /// Matched against WebVTT nodes, independently of the video element.
+    pub cue_selector: Option<CueSelector>,
 }
 
 /// Elements of another tree, which the rest of a compound leads to.
@@ -295,8 +312,12 @@ impl Compound {
     fn specificity(&self) -> Specificity {
         let simple = Specificity(
             self.ids.len() as u32,
-            (self.classes.len() + self.attributes.len()) as u32,
-            u32::from(self.tag.is_some()) + u32::from(self.pseudo_element.is_some()),
+            (self.classes.len() + self.attributes.len()) as u32
+                + u32::from(self.current_marker)
+                + u32::from(self.cue_selector.is_some()),
+            u32::from(self.tag.is_some()) + u32::from(self.pseudo_element.is_some())
+                + u32::from(matches!(self.cue_selector, Some(CueSelector::Voice { .. })))
+                + u32::from(self.pseudo_element == Some(PseudoElement::ColumnMarker)),
         );
         let (inside, state) = match self.reach.as_deref() {
             Some(Reach::Slotted(list)) => (list.max_specificity().plus(Specificity(0, 0, 1)), [].as_slice()),

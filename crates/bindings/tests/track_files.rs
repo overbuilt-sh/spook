@@ -20,6 +20,60 @@ fn turn(page: &mut Page, script: &str) {
 }
 
 #[test]
+fn track_membership_events_preserve_transient_moves_and_identity() {
+    let script = "const a = document.createElement('video'), b = document.createElement('audio');
+        const node = document.createElement('track'), t = node.track;
+        for (const media of [a, b]) {
+            const list = media.textTracks;
+            list.onaddtrack = list.onremovetrack = e => console.log(media.localName, e.type,
+                e instanceof TrackEvent, e.track === t, e.target === list, list.length);
+        }
+        a.append(node); node.label = 'English'; b.append(node); node.remove();
+        console.log('sync', a.textTracks.length, b.textTracks.length)";
+    assert_eq!(
+        Page::new("", &[]).run(script),
+        "sync 0 0\nvideo addtrack true true true 0\nvideo removetrack true true true 0\n\
+         audio addtrack true true true 0\naudio removetrack true true true 0"
+    );
+}
+
+#[test]
+fn mode_changes_coalesce_per_player_and_rearm_before_dispatch() {
+    let script = "const a = document.createElement('video'), b = document.createElement('video');
+        const first = a.addTextTrack('captions'), other = a.addTextTrack('metadata');
+        const separate = b.addTextTrack('subtitles');
+        a.textTracks.onchange = e => {
+            console.log(e.type, e.target === a.textTracks, e.bubbles, e.cancelable, first.mode, other.mode);
+            first.mode = 'hidden';
+        };
+        b.textTracks.onchange = () => console.log('b', separate.mode);
+        first.mode = 'showing'; other.mode = 'disabled'; separate.mode = 'showing';
+        queueMicrotask(() => { other.mode = 'showing'; console.log('microtask') })";
+    assert_eq!(
+        Page::new("", &[]).run(script),
+        "microtask\nchange true false false showing showing\nb showing\nchange true false false hidden showing"
+    );
+}
+
+#[test]
+fn automatic_selection_notifies_once_and_switches_default_files() {
+    let mut page = Page::new("<video></video>", &[("one.vtt", ONE), ("two.vtt", TWO)]);
+    let setup = "const media = document.querySelector('video'), list = media.textTracks;
+        const make = src => {
+            const node = document.createElement('track');
+            node.default = true; node.src = src; return node;
+        };
+        const a = make('one.vtt'), b = make('two.vtt');
+        list.onchange = () => console.log('change', a.track.mode, b.track.mode);
+        media.append(a, b)";
+    assert_eq!(page.run(setup), "change showing disabled");
+    assert_eq!(page.run("a.track.mode = 'disabled'"), "change disabled showing");
+    assert_eq!(page.run("b.track.mode = 'showing'; b.label = 'CC'"), "");
+    assert_eq!(page.run("console.log(a.readyState, b.readyState, b.track.cues[0].text)"), "2 2 C");
+    assert_eq!(page.host.seen.borrow().len(), 2);
+}
+
+#[test]
 fn enabled_tracks_publish_to_the_same_live_list_before_load() {
     let mut page = Page::new(VIDEO, &[("one.vtt", ONE), ("two.vtt", TWO)]);
     assert!(page.host.seen.borrow().is_empty());

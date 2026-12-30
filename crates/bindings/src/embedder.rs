@@ -201,6 +201,11 @@ pub enum Navigation {
     Inside {
         step: u64,
     },
+    /// Steps contributed by a frame that has been discarded, in order.
+    ForgetInside {
+        steps: Vec<u64>,
+        current: u64,
+    },
     /// What `navigation` stores with the current entry.
     Note {
         own: State,
@@ -607,9 +612,22 @@ pub trait Embedder {
         self.scroll_into_view(node, [Alignment::CenterIfHidden; 2], Behavior::Auto);
     }
 
-    /// The same, but says where it should be in all that scrolls it, across
-    /// and down.
+    /// The same, with inline and block alignment in each scrolling box.
     fn scroll_into_view(&self, _node: NodeId, _place: [Alignment; 2], _behavior: Behavior) {}
+
+    /// Continue through these same-origin frame containers, innermost first.
+    fn scroll_into_view_through(
+        &self,
+        node: NodeId,
+        place: [Alignment; 2],
+        behavior: Behavior,
+        _frames: &[NodeId],
+    ) {
+        self.scroll_into_view(node, place, behavior);
+    }
+
+    /// Only scroll the innermost scrolling box, which may be the viewport.
+    fn scroll_into_nearest(&self, _node: NodeId, _place: [Alignment; 2], _behavior: Behavior) {}
 
     /// Asks to be run again after some time, or as soon as possible.
     fn wake_after(&self, delay: Duration);
@@ -766,6 +784,15 @@ pub trait Embedder {
 
     /// The border boxes of an element, relative to the viewport.
     fn boxes(&self, node: NodeId) -> Vec<Rect>;
+
+    /// Elements with a nonempty scroll range accessible to the user.
+    fn scroll_regions(&self) -> Vec<NodeId> {
+        Vec::new()
+    }
+
+    fn is_scroll_region(&self, node: NodeId) -> bool {
+        self.scroll_regions().contains(&node)
+    }
 
     /// Sequential navigation scopes and their ordered flat-tree children.
     fn reading_scopes(&self) -> Vec<(NodeId, Vec<NodeId>)> {
@@ -928,6 +955,13 @@ pub trait Embedder {
     /// Shows what a fragment names.
     fn scroll_to_fragment(&self, _: &str) {}
 
+    /// Finish a same-document fragment after popstate. A handler may already
+    /// have selected a different scroll position or focus target.
+    fn finish_fragment(&self, fragment: &str) -> bool {
+        self.scroll_to_fragment(fragment);
+        true
+    }
+
     /// How far the content of an element is scrolled.
     fn scroll_offset(&self, _node: NodeId) -> [f64; 2] {
         [0.0; 2]
@@ -960,6 +994,26 @@ pub trait Embedder {
     /// The same, but looks into the documents inside too.
     fn target_at(&self, x: f64, y: f64) -> Option<NodeId> {
         self.element_at(x, y)
+    }
+
+    /// Scroller that owns a marker hit on this originating element.
+    fn marker_owner_at(&self, _target: NodeId, _x: f64, _y: f64) -> Option<(NodeId, Option<usize>)> {
+        None
+    }
+
+    fn current_marker(&self, _targets: &[NodeId]) -> Option<NodeId> {
+        None
+    }
+
+    fn activate_marker(&self, _host: NodeId, _target: NodeId) {}
+
+    /// Elements with a fragment in each column, once per column in layout order.
+    fn marker_columns(&self, _host: NodeId) -> Vec<Vec<NodeId>> {
+        Vec::new()
+    }
+
+    fn activate_column(&self, _host: NodeId, _index: usize) -> bool {
+        false
     }
 
     /// The computed or used value of a property, serialized.
@@ -1053,6 +1107,9 @@ pub trait Embedder {
 
     /// Says what a `<video>` shows from now on, and how large that is.
     fn show_film(&self, _node: NodeId, _film: Option<(spook_media::Screen, [u32; 2])>) {}
+
+    /// Active video cue boxes in track order. An empty list clears the overlay.
+    fn show_captions(&self, _node: NodeId, _cues: Vec<spook_html::webvtt::Caption>) {}
 
     /// Says what the controls of a `<video>` or `<audio>` show, if it has any.
     fn show_controls(&self, _node: NodeId, _look: Option<crate::media_controls::Look>) {}

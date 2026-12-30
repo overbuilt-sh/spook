@@ -203,6 +203,163 @@ fn webvtt_uses_cue_names_and_only_closes_the_current_tag() {
 }
 
 #[test]
+fn caption_and_dom_agree_on_raw_cr_in_cue_tags() {
+    let source = "<lang\rfr>A</lang><c.hot\rcold>B</c>";
+    let cue = spook_html::webvtt::Caption::parse(source, Default::default());
+    assert_eq!(cue.text, "AB");
+    assert_eq!(cue.spans.len(), 1);
+    assert_eq!(cue.spans[0].range, 1..2);
+    assert_eq!(cue.spans[0].scopes[0].classes, ["hot\rcold"]);
+    let mut doc = Document::new();
+    let owner = doc.root();
+    let fragment = parse_cue_text(&mut doc, owner, source);
+    let elements: Vec<_> = doc.descendants(fragment).filter_map(|id| doc.element(id)).collect();
+    assert_eq!(elements.len(), 1);
+    assert_eq!(elements[0].attr("class"), Some("hot\rcold"));
+}
+
+#[test]
+fn caption_ink_decodes_only_cue_data() {
+    let text = "<v A &amp; B><lang fr><b>été</b>\n<00:01.250>&lt;i&gt; &#x1f30d;</lang></v><unfinished";
+    let cue = spook_html::webvtt::Caption::parse(text, Default::default());
+    assert_eq!(cue.text, "été\n<i> 🌍");
+    assert_eq!(cue.spans.len(), 2);
+    assert_eq!(cue.spans[1].scopes[0].voice.as_deref(), Some("A & B"));
+    assert_eq!(cue.spans[1].scopes[1].language.as_deref(), Some("fr"));
+    assert_eq!(&cue.text[cue.spans[0].range.clone()], "été");
+    assert!(cue.spans[0].style.bold);
+}
+
+#[test]
+fn caption_styles_follow_cue_nesting_and_decoded_byte_ranges() {
+    use spook_html::webvtt::Caption;
+    let source = "<v Jane><b.loud>é&amp;<i>A<u>日</u>C</i><00:01.000> D</b></v>&lt;u&gt;";
+    let cue = Caption::parse(source, Default::default());
+    assert_eq!(cue.text, "é&A日C D<u>");
+    let runs: Vec<_> = cue
+        .spans
+        .iter()
+        .map(|span| {
+            let style = span.style;
+            (&cue.text[span.range.clone()], style.bold, style.italic, style.underline)
+        })
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            ("é&", true, false, false),
+            ("A", true, true, false),
+            ("日", true, true, true),
+            ("C", true, true, false),
+            (" D", true, false, false),
+        ]
+    );
+}
+
+#[test]
+fn caption_classes_follow_nested_tags_and_remain_bounded() {
+    use spook_html::webvtt::{Caption, MAX_CAPTION_SPANS};
+    let source = "<c.Hero.hot>A<i.soft>é&amp;</i>B</c><v Jane.Doe>C</v>";
+    let cue = Caption::parse(source, Default::default());
+    assert_eq!(cue.text, "Aé&BC");
+    assert_eq!(cue.spans.len(), 4);
+    assert_eq!(cue.spans[3].scopes[0].voice.as_deref(), Some("Jane.Doe"));
+    assert!(cue.spans[3].scopes[0].classes.is_empty());
+    assert_eq!(cue.spans[0].scopes[0].classes, ["Hero", "hot"]);
+    assert_eq!(cue.spans[1].scopes[1].classes, ["soft"]);
+    assert!(cue.spans[1].style.italic);
+    assert_eq!(&cue.text[cue.spans[1].range.clone()], "é&");
+    assert_eq!(cue.spans[2].scopes, cue.spans[0].scopes);
+    let data = "<c.a.b.c.d.e.f.g.h.i.j>X</c>Y".repeat(MAX_CAPTION_SPANS + 1);
+    let cue = Caption::parse(&data, Default::default());
+    assert_eq!(cue.text, "XY".repeat(MAX_CAPTION_SPANS + 1));
+    assert_eq!(cue.spans.len(), MAX_CAPTION_SPANS);
+    assert_eq!(cue.spans[0].scopes[0].classes.len(), 8);
+}
+
+#[test]
+fn caption_voices_match_dom_annotations_and_restore_the_outer_speaker() {
+    use spook_html::webvtt::Caption;
+    let source = "<v.lead  Zoë\t &amp;  Kai >A<v Bob><i>é</i></v>B</v>C";
+    let cue = Caption::parse(source, Default::default());
+    assert_eq!(cue.text, "AéBC");
+    assert_eq!(cue.spans.len(), 3);
+    let outer = &cue.spans[0].scopes[0];
+    assert_eq!(outer.classes, ["lead"]);
+    assert_eq!(outer.voice.as_deref(), Some("Zoë & Kai"));
+    assert!(cue.spans[1].style.italic);
+    assert_eq!(cue.spans[1].scopes[1].voice.as_deref(), Some("Bob"));
+    assert_eq!(cue.spans[2].scopes, cue.spans[0].scopes);
+    assert_eq!(cue.spans[2].range, 3..4);
+    let mut doc = Document::new();
+    let owner = doc.root();
+    let fragment = parse_cue_text(&mut doc, owner, source);
+    let first = doc.descendants(fragment).find_map(|id| doc.element(id)).unwrap();
+    assert_eq!(first.attr("title"), outer.voice.as_deref());
+}
+
+#[test]
+fn voice_limits_keep_inner_scopes_and_never_truncate_a_name_into_a_match() {
+    use spook_html::webvtt::{Caption, MAX_CAPTION_SPANS};
+    let deep = format!("{}<v Inner>X", "<v Outer>".repeat(16));
+    let cue = Caption::parse(&deep, Default::default());
+    assert_eq!(cue.spans[0].scopes.len(), 8);
+    assert_eq!(cue.spans[0].scopes[7].voice.as_deref(), Some("Inner"));
+    let source = format!("<v {}>A</v><v {}>B</v>", "a".repeat(255), "a".repeat(256));
+    let cue = Caption::parse(&source, Default::default());
+    assert_eq!(cue.text, "AB");
+    assert_eq!(cue.spans.len(), 1);
+    assert_eq!(cue.spans[0].range, 0..1);
+    let many = "<v A>X</v>Y".repeat(MAX_CAPTION_SPANS + 1);
+    let cue = Caption::parse(&many, Default::default());
+    assert_eq!(cue.spans.len(), MAX_CAPTION_SPANS);
+    assert_eq!(cue.text, "XY".repeat(MAX_CAPTION_SPANS + 1));
+}
+
+#[test]
+fn caption_language_scopes_restore_the_parent_and_bound_nesting() {
+    use spook_html::webvtt::{Caption, caption_language};
+    let data = "<lang.hot EN&#45;gb>A<lang fr><i>B</i></lang>C</lang>D";
+    let cue = Caption::parse(data, Default::default());
+    assert_eq!(cue.text, "ABCD");
+    assert_eq!(cue.spans.len(), 3);
+    assert_eq!(cue.spans[0].scopes[0].classes, ["hot"]);
+    assert_eq!(cue.spans[0].scopes[0].language.as_deref(), Some("en-gb"));
+    assert_eq!(cue.spans[1].scopes[1].language.as_deref(), Some("fr"));
+    assert!(cue.spans[1].style.italic);
+    assert_eq!(cue.spans[2].scopes, cue.spans[0].scopes);
+    assert_eq!(cue.spans[2].range, 2..3);
+    let deep = format!("{}<lang de>X", "<lang en>".repeat(16));
+    let cue = Caption::parse(&deep, Default::default());
+    assert_eq!(cue.spans[0].scopes.len(), 8);
+    assert_eq!(cue.spans[0].scopes[7].language.as_deref(), Some("de"));
+    assert!(caption_language(&"x".repeat(256)).is_empty());
+}
+
+#[test]
+fn caption_pre_line_collapses_spaces_without_losing_style_offsets() {
+    let text = "A\t  <b>  B</b>\r&#10;\n<i>C&nbsp; D</i>";
+    let cue = spook_html::webvtt::Caption::parse(text, Default::default());
+    assert_eq!(cue.text, "A B\n\nC\u{a0} D");
+    assert_eq!(&cue.text[cue.spans[0].range.clone()], "B");
+    assert_eq!(&cue.text[cue.spans[1].range.clone()], "C\u{a0} D");
+}
+
+#[test]
+fn caption_styles_ignore_mismatched_closers_and_bound_fragmentation() {
+    use spook_html::webvtt::{Caption, MAX_CAPTION_SPANS};
+    let cue = Caption::parse("<b>A<i>B</b>C</i>D</b>e", Default::default());
+    assert_eq!(cue.spans.len(), 3);
+    assert_eq!(&cue.text[cue.spans[1].range.clone()], "BC");
+    assert!(cue.spans[1].style.bold && cue.spans[1].style.italic);
+    assert_eq!(cue.spans[2].range, 3..4);
+    let count = MAX_CAPTION_SPANS + 10;
+    let cue = Caption::parse(&"<u>x</u>y".repeat(count), Default::default());
+    assert_eq!(cue.text, "xy".repeat(count));
+    assert_eq!(cue.spans.len(), MAX_CAPTION_SPANS);
+}
+
+#[test]
 fn webvtt_bounds_nesting_without_losing_text() {
     let mut doc = Document::new();
     let owner = doc.root();
