@@ -81,7 +81,8 @@ impl Transition {
             resolve(cx, self.finished, Value::Undefined);
             return;
         };
-        if !window.view.activate_transition() {
+        let mut index = |name: &str| cx.world.view_names.borrow_mut().index(name.to_owned());
+        if !window.view.activate_transition(&mut index) {
             self.skip(cx, object, "InvalidStateError");
             return;
         }

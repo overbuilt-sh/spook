@@ -2060,19 +2060,13 @@ impl Page {
                 self.signal.wake();
             }
         }
-        let list = if view.has_embedded() { view.drawing() } else { frame.painting.list.clone() };
-        let mut scene = Scene::new(list, frame.painting.background, view.page_scroll());
-        view.draw_transition(&mut scene);
+        let (own, background) = view.shown();
+        let list = if view.has_embedded() { view.drawing() } else { own };
+        let mut scene = Scene::new(list, background, view.page_scroll());
         if self.shows_bars {
             let now = Instant::now();
             self.drawn_bars = bars::looks(view, now);
-            let bars = bars::drawing(&self.bars(), now);
-            if scene.over.items.is_empty() {
-                scene.over = bars;
-            } else {
-                scene.over.items.extend(bars.items);
-                scene.over.finish();
-            }
+            scene.over = bars::drawing(&self.bars(), now);
         }
         scene
     }

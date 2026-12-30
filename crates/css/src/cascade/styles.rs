@@ -57,6 +57,15 @@ struct Entry {
 }
 
 impl StyleMap {
+    /// Those of a tree that no style sheet is for.
+    pub fn of(styles: impl IntoIterator<Item = (NodeId, Rc<ComputedStyle>)>) -> Self {
+        let mut map = Self::default();
+        for (node, style) in styles {
+            map.insert(Entry { node, style, base: None, matches: Rc::default() });
+        }
+        map
+    }
+
     /// Those of all elements, in no particular order.
     pub fn all(&self) -> impl Iterator<Item = &Rc<ComputedStyle>> {
         self.entries.iter().flatten().map(|entry| &entry.style)

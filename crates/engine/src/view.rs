@@ -651,7 +651,7 @@ impl View {
             return drawing.clone();
         }
         let mut drawing = DisplayList::default();
-        self.draw(None, &mut drawing.items, &mut Vec::new());
+        self.draw_list(&self.shown().0, None, &mut drawing.items, &mut Vec::new());
         drawing.finish();
         let drawing = Arc::new(drawing);
         *last = Some((sources.into_boxed_slice(), drawing.clone()));
@@ -662,21 +662,16 @@ impl View {
     fn sources(&self, sources: &mut Vec<Source>) {
         // This one decides how large those inside are.
         if self.around.is_none() {
-            sources.push((self.frame().painting.list.clone(), [0.0; 2]));
+            sources.push((self.shown().0, [0.0; 2]));
         }
         for child in self.children() {
-            sources.push((child.frame().painting.list.clone(), child.scroll.get()));
+            sources.push((child.shown().0, child.scroll.get()));
             child.sources(sources);
         }
     }
 
-    /// `scroll` is that of a document inside of another, and `open` are the
-    /// pushes around what follows.
-    fn draw(&self, scroll: Option<[f32; 2]>, items: &mut Vec<DisplayItem>, open: &mut Vec<DisplayItem>) {
-        self.draw_list(&self.frame().painting.list, scroll, items, open);
-    }
-
-    /// The same for something else than what the window shows.
+    /// Draws what the window shows, or something else. `scroll` is that of a
+    /// document inside of another, and `open` are the pushes around what follows.
     fn draw_list(
         &self,
         list: &DisplayList,
@@ -735,8 +730,9 @@ impl View {
         }
         let frame = child.frame();
         let scroll = child.scroll.get();
+        let (list, color) = child.shown();
         if !frame.painting.is_clear {
-            let (rect, color) = ([x, y, width, height], frame.painting.background);
+            let rect = [x, y, width, height];
             items.push(DisplayItem::Rect { rect, radii: Default::default(), color });
         }
         let zoom = self.zoom_of(node);
@@ -744,7 +740,7 @@ impl View {
         let moved = DisplayItem::PushTransform([zoom, 0.0, 0.0, zoom, corner[0], corner[1]]);
         open.push(moved.clone());
         items.push(moved);
-        child.draw(Some(scroll), items, open);
+        child.draw_list(&list, Some(scroll), items, open);
         items.push(DisplayItem::Pop);
         open.pop();
         if let (Some(filtered), Some(first)) = (filtered, first) {
@@ -4242,6 +4238,7 @@ impl Embedder for View {
 
     fn settle_styles(&self) {
         self.update_styles();
+        self.follow_transition();
     }
 
     fn settle_places(&self) {
@@ -4312,8 +4309,8 @@ impl Embedder for View {
         View::capture_transition(self)
     }
 
-    fn activate_transition(&self) -> bool {
-        View::activate_transition(self)
+    fn activate_transition(&self, index: &mut dyn FnMut(&str) -> Option<u16>) -> bool {
+        self.show_transition(index)
     }
 
     fn transition_running(&self) -> bool {
@@ -4470,7 +4467,9 @@ impl Embedder for View {
                 (picture, size)
             }
             Image::Vector(vector) => vector.pixels(scale)?,
-            Image::Surface(_) | Image::Film(..) | Image::Dense(..) | Image::Awaited(_) => return None,
+            Image::Surface(_) | Image::Film(..) | Image::Dense(..) | Image::Awaited(_) | Image::Held(..) => {
+                return None;
+            }
         };
         Some(Pixels { picture, size, is_shared })
     }

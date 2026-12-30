@@ -7,9 +7,11 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
-use tiny_skia::Pixmap;
+use tiny_skia::{Pixmap, Transform};
 
-/// The old viewport of a view transition. Only the pixels survive capture.
+/// What a view transition keeps of the old state: the viewport, or an element
+/// by itself. Only the pixels survive capture.
+#[derive(Clone)]
 pub struct Snapshot {
     bitmap: Arc<crate::Bitmap>,
     rect: [f32; 4],
@@ -35,19 +37,110 @@ impl Snapshot {
         Some(Self { bitmap, rect: [0.0, 0.0, w as f32 / scale, h as f32 / scale] })
     }
 
+    /// Draws items over nothing, as far as they are in `area`, which has its left,
+    /// top, right and bottom side in their units. `phase` is where the origin is
+    /// between two pixels of the screen. `None` if there is nothing to see, or if
+    /// it takes more than `most` pixels.
+    pub fn piece(
+        items: &[DisplayItem],
+        rasterizer: &mut crate::Rasterizer,
+        [left, top, right, bottom]: [f32; 4],
+        (scale, phase): (f32, [f32; 2]),
+        most: usize,
+    ) -> Option<Self> {
+        let [left, right] = [left, right].map(|x| x * scale + phase[0]);
+        let [top, bottom] = [top, bottom].map(|y| y * scale + phase[1]);
+        let (left, top) = (left.floor(), top.floor());
+        let size = [right.ceil() - left, bottom.ceil() - top];
+        if !size.iter().all(|side| side.is_finite() && *side >= 1.0) {
+            return None;
+        }
+        let transform = Transform::from_row(scale, 0.0, 0.0, scale, phase[0] - left, phase[1] - top);
+        let (pixels, [x, y]) =
+            rasterizer.small_piece(items, &with_bounds(items), transform, size, most as f32)?;
+        let (pixels, [across, down]) = trimmed(pixels)?;
+        let corner = [x + left + across as f32 - phase[0], y + top + down as f32 - phase[1]];
+        let size = [pixels.width() as f32, pixels.height() as f32];
+        let [x, y, width, height] = [corner[0], corner[1], size[0], size[1]].map(|length| length / scale);
+        Some(Self { bitmap: Arc::new(crate::Bitmap::of(pixels)), rect: [x, y, width, height] })
+    }
+
+    /// Draws it where it was in the units that it was captured in.
+    pub fn item(&self) -> DisplayItem {
+        let rect = self.rect;
+        DisplayItem::Image { bitmap: self.bitmap.clone(), rect, tiling: crate::Tiling::once(rect) }
+    }
+
+    /// How many pixels it keeps.
+    pub fn pixels(&self) -> usize {
+        self.bitmap.width() as usize * self.bitmap.height() as usize
+    }
+
     /// Both viewports are opaque. Leaving the live one opaque underneath
     /// gives the same sum as blending two complementary fades with plus-lighter.
     pub fn draw(&self, over: &mut DisplayList, opacity: f32) {
         if opacity <= 0.0 {
             return;
         }
-        let rect = self.rect;
-        over.items.extend([
-            DisplayItem::PushOpacity(opacity),
-            DisplayItem::Image { bitmap: self.bitmap.clone(), rect, tiling: crate::Tiling::once(rect) },
-            DisplayItem::Pop,
-        ]);
+        over.items.extend([DisplayItem::PushOpacity(opacity), self.item(), DisplayItem::Pop]);
     }
+}
+
+/// The same items with rectangles around paths, as nothing else says where those
+/// go. What draws an icon would otherwise count as large as the window.
+fn with_bounds(items: &[DisplayItem]) -> Cow<'_, [DisplayItem]> {
+    if !items.iter().any(|item| matches!(item, DisplayItem::Path { .. })) {
+        return Cow::Borrowed(items);
+    }
+    let bounds = |item: &DisplayItem| {
+        let DisplayItem::Path { path, transform: [a, b, c, d, e, f], stroke, .. } = item else {
+            return Some(item.clone());
+        };
+        let mut sides = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        for [x, y] in path.iter().flat_map(|command| command.points()) {
+            let (x, y) = (a * x + c * y + e, b * x + d * y + f);
+            sides = [sides[0].min(x), sides[1].min(y), sides[2].max(x), sides[3].max(y)];
+        }
+        let around = stroke.as_ref().map_or(0.0, |stroke| {
+            let tip = stroke.shape.miter_limit.max(1.5) * stroke.shape.width / 2.0;
+            tip * a.hypot(*b).max(c.hypot(*d))
+        });
+        let [left, top] = [sides[0] - around, sides[1] - around];
+        let rect = [left, top, sides[2] + around - left, sides[3] + around - top];
+        let color = Color { r: 0, g: 0, b: 0, a: 255 };
+        let is_finite = rect.iter().all(|side| side.is_finite());
+        is_finite.then_some(DisplayItem::Rect { rect, radii: Default::default(), color })
+    };
+    items.iter().filter_map(bounds).collect()
+}
+
+/// Leaves out empty rows and columns around a picture, and says how many of them
+/// were on the left and at the top. `None` if it is empty.
+fn trimmed(picture: Pixmap) -> Option<(Pixmap, [u32; 2])> {
+    let (width, height) = (picture.width(), picture.height());
+    let row = |y: u32| {
+        let start = (y * width) as usize;
+        &picture.pixels()[start..start + width as usize]
+    };
+    let is_solid = |pixel: &tiny_skia::PremultipliedColorU8| pixel.alpha() > 0;
+    let mut sides = [width, height, 0, 0];
+    for y in 0..height {
+        let row = row(y);
+        let Some(first) = row.iter().position(is_solid) else { continue };
+        let last = row.iter().rposition(is_solid).unwrap_or(first);
+        let [left, top, right, _] = sides;
+        sides = [left.min(first as u32), top.min(y), right.max(last as u32 + 1), y + 1];
+    }
+    let [left, top, right, bottom] = sides;
+    if right <= left || bottom <= top {
+        return None;
+    }
+    if [left, top, right, bottom] == [0, 0, width, height] {
+        return Some((picture, [0; 2]));
+    }
+    let area = tiny_skia::IntRect::from_ltrb(left as i32, top as i32, right as i32, bottom as i32)?;
+    let part = picture.clone_rect(area)?;
+    Some((part, [left, top]))
 }
 
 /// A page as it was at one moment. It can be drawn on another thread, as
@@ -224,6 +317,24 @@ mod tests {
         }
         drop(picture);
         assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn pieces_keep_only_what_shows() {
+        let color = Color { r: 0, g: 0, b: 255, a: 255 };
+        let rect = [-3.0, 2.0, 5.0, 4.0];
+        let items = [DisplayItem::Rect { rect, radii: Default::default(), color }];
+        let mut rasterizer = Rasterizer::default();
+        let mut piece = |area, scale, most| {
+            Snapshot::piece(&items, &mut rasterizer, area, (scale, [0.0; 2]), most)
+                .map(|piece| (piece.rect, piece.pixels()))
+        };
+        let around = [-50.0, -50.0, 50.0, 50.0];
+        assert_eq!(piece(around, 1.0, 1000), Some((rect, 20)));
+        assert_eq!(piece(around, 2.0, 1000), Some((rect, 80)));
+        assert_eq!(piece([0.0, 0.0, 50.0, 50.0], 1.0, 1000), Some(([0.0, 2.0, 2.0, 4.0], 8)));
+        assert_eq!(piece(around, 2.0, 40), None);
+        assert_eq!(piece([10.0, 10.0, 50.0, 50.0], 1.0, 1000), None);
     }
 
     #[test]
