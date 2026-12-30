@@ -760,6 +760,11 @@ pub trait Embedder {
         false
     }
 
+    /// Whether the window and the new elements still are what a transition needs.
+    fn transition_holds(&self) -> bool {
+        true
+    }
+
     fn end_transition(&self) {}
 
     /// Makes boxes next to others stay on the side where they are now, as this

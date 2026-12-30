@@ -1,6 +1,6 @@
 //! Same-document view transitions: https://drafts.csswg.org/css-view-transitions-1/
 
-use crate::streams::{is_pending, new_promise, promise_of, react, reject, resolve};
+use crate::streams::{is_pending, new_promise, promise_of, react, reject, resolve, set_handled};
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, Member, State, interface, world_of};
 use crate::window::Window;
@@ -38,6 +38,11 @@ fn active(window: &Window) -> Option<Value> {
     window.platform.cache.borrow().iter().find(|(name, _)| *name == ACTIVE).map(|(_, value)| *value)
 }
 
+/// Whether a window has a view transition, which each frame has to look after.
+pub fn is_active(window: &Window) -> bool {
+    active(window).is_some()
+}
+
 impl Transition {
     fn cancel_timeout(&self, cx: &Cx) {
         if let Some(id) = self.timeout.take() {
@@ -51,6 +56,7 @@ impl Transition {
             && active(&window) == Some(object)
         {
             window.platform.cache.borrow_mut().retain(|(name, _)| *name != ACTIVE);
+            window.rendering.is_held.set(false);
             types::deactivate(cx, self.types);
             window.view.end_transition();
         }
@@ -70,6 +76,10 @@ impl Transition {
     fn update(&self, cx: &mut Cx, object: Value, result: Result<Value, Value>) {
         self.cancel_timeout(cx);
         if let Err(reason) = result {
+            // Whoever does not handle this only has to hear of it once.
+            if is_pending(cx, self.ready) {
+                set_handled(cx, self.ready);
+            }
             self.end(cx, object);
             reject(cx, self.updated, reason);
             reject(cx, self.ready, reason);
@@ -81,6 +91,7 @@ impl Transition {
             resolve(cx, self.finished, Value::Undefined);
             return;
         };
+        window.rendering.is_held.set(false);
         let mut index = |name: &str| cx.world.view_names.borrow_mut().index(name.to_owned());
         if !window.view.activate_transition(&mut index) {
             self.skip(cx, object, "InvalidStateError");
@@ -103,14 +114,17 @@ fn queue_finish(cx: &Cx, object: Value) {
 }
 
 pub fn finish_frame(cx: &mut Cx, window: &Window) {
-    if let Some(object) = active(window)
-        && let Some(state) = cx.state_of::<Transition>(object)
-        && !is_pending(cx, state.ready)
-        && state.waiting.get() == 0
-        && !window.view.transition_running()
-    {
+    let Some(object) = active(window) else { return };
+    let Some(state) = cx.state_of::<Transition>(object) else { return };
+    if is_pending(cx, state.ready) {
+        return;
+    }
+    let is_running = window.view.transition_running();
+    if !is_running && state.waiting.get() == 0 {
         state.end(cx, object);
         resolve(cx, state.finished, Value::Undefined);
+    } else if !window.view.transition_holds() {
+        state.skip(cx, object, "InvalidStateError");
     }
 }
 
@@ -120,7 +134,7 @@ pub fn visibility_changed(cx: &mut Cx) {
         && let Some(object) = active(&window)
         && let Some(state) = cx.state_of::<Transition>(object)
     {
-        state.skip(cx, object, "AbortError");
+        state.skip(cx, object, "InvalidStateError");
     }
 }
 
@@ -171,6 +185,11 @@ fn start(cx: &mut Cx) -> JsResult {
     };
     let object = cx.create("ViewTransition", transition)?;
     window.platform.cache.borrow_mut().push((ACTIVE, object));
+    if window.view.is_hidden()
+        && let Some(state) = cx.state_of::<Transition>(object)
+    {
+        state.skip(cx, object, "InvalidStateError");
+    }
     cx.world.queue_for(Some(&window), vec![object, callback], |cx, values| {
         let (object, callback) = (values[0], values[1]);
         let Some(state) = cx.state_of::<Transition>(object) else { return };
@@ -179,6 +198,7 @@ fn start(cx: &mut Cx) -> JsResult {
             if window.view.is_hidden() || !window.view.capture_transition() {
                 state.skip(cx, object, "InvalidStateError");
             } else {
+                window.rendering.is_held.set(true);
                 let expire = cx.vm.new_function_from("", 0, |vm, call| {
                     let object = call.arg(vm, 0);
                     if let Some(world) = world_of(vm) {

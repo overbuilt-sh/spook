@@ -1326,7 +1326,7 @@ impl World {
         for window in self.open_windows() {
             let has_begun = window.rendering.has_begun();
             has_new |= !has_begun && !rendering::is_blocked(self, &window);
-            has_any |= has_begun;
+            has_any |= window.rendering.has_frames();
         }
         has_new
             || has_any && (!self.frames.borrow().is_empty() || self.wants_video_frame())

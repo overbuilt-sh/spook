@@ -24,6 +24,8 @@ pub(super) struct Transition {
     /// What shows until the new state is there.
     held: Option<Snapshot>,
     is_active: bool,
+    /// Whether a new element has no box any more, so that this cannot go on.
+    is_lost: bool,
     named: Vec<Captured>,
     /// The tree above the page as rules have it, without what animations do.
     parts: Parts,
@@ -61,6 +63,14 @@ struct Found {
 enum Content<'a> {
     Old(&'a Snapshot),
     New(Vec<DisplayItem>),
+}
+
+/// The tree above the page as it is painted, and what its pictures show: by the
+/// number of their element, with the size of that and whether it is cut there.
+struct PictureTree<'a> {
+    painting: paint::Painting,
+    contents: HashMap<u64, (Option<Content<'a>>, [f32; 2], bool)>,
+    has_foreign: bool,
 }
 
 fn moved([x, y]: [f32; 2]) -> DisplayItem {
@@ -257,7 +267,8 @@ impl View {
             named.push(Captured { index: 0, name, classes, old, new: None });
         }
         let held = (!is_clear).then_some(held);
-        let transition = Transition { root, viewport, held, is_active: false, named, parts: Vec::new() };
+        let transition =
+            Transition { root, viewport, held, is_active: false, is_lost: false, named, parts: Vec::new() };
         self.transition.set(Some(Box::new(transition)));
         self.surface_changed();
         true
@@ -309,7 +320,7 @@ impl View {
         }
         (transition.held, transition.is_active) = (None, true);
         self.restyle_transition(&frame.laid, transition);
-        true
+        !transition.is_lost
     }
 
     /// The styles of the tree above the page for one name, from the outside in.
@@ -351,22 +362,23 @@ impl View {
         let engine = self.sheets.borrow_mut().engine(self.root);
         let old = std::mem::take(&mut transition.parts);
         let mut parts = Parts::new();
-        let mut restyle = |part: PseudoElement, style: &Rc<ComputedStyle>, is_shown: bool, group: Option<&ViewGroup>| {
-            let is_same =
-                |(other, known): &(PseudoElement, Rc<ComputedStyle>)| *other == part && known == style;
-            if is_shown && !old.iter().any(is_same) {
-                let document = self.document.borrow();
-                let find = |name: &str| {
-                    let own = group.and_then(|group| group.keyframes(name));
-                    own.or_else(|| engine.view_keyframes(&document, root, name, transition.viewport))
-                };
-                let mut animations = self.motion.animations.borrow_mut();
-                animations.restyle_one((root, Some(part)), None, Some(style), false, &find);
-            }
-            if is_shown {
-                parts.push((part, style.clone()));
-            }
-        };
+        let mut restyle =
+            |part: PseudoElement, style: &Rc<ComputedStyle>, is_shown: bool, group: Option<&ViewGroup>| {
+                let is_same =
+                    |(other, known): &(PseudoElement, Rc<ComputedStyle>)| *other == part && known == style;
+                if is_shown && !old.iter().any(is_same) {
+                    let document = self.document.borrow();
+                    let find = |name: &str| {
+                        let own = group.and_then(|group| group.keyframes(name));
+                        own.or_else(|| engine.view_keyframes(&document, root, name, transition.viewport))
+                    };
+                    let mut animations = self.motion.animations.borrow_mut();
+                    animations.restyle_one((root, Some(part)), None, Some(style), false, &find);
+                }
+                if is_shown {
+                    parts.push((part, style.clone()));
+                }
+            };
         let is_shown = |style: &Rc<ComputedStyle>| style.display != Display::None;
         let layer = self.layer_style(false);
         let is_root_shown = self.styles.borrow().map().get(&root).is_some_and(is_shown);
@@ -374,8 +386,15 @@ impl View {
         if let Some(layer) = &layer {
             restyle(PseudoElement::ViewTransition, layer, is_layer_shown, None);
         }
-        for captured in transition.named.iter().filter(|_| is_layer_shown) {
-            let Some((group, own)) = self.group_parts(laid, transition, captured, false) else { continue };
+        let mut is_lost = false;
+        for captured in &transition.named {
+            let Some((group, own)) = self.group_parts(laid, transition, captured, false) else {
+                is_lost = true;
+                continue;
+            };
+            if !is_layer_shown {
+                continue;
+            }
             let mut is_around_shown = true;
             for (part, style) in own.iter().skip(1) {
                 let is_shown = is_around_shown && style.display != Display::None;
@@ -390,7 +409,7 @@ impl View {
             animations.restyle_one((root, Some(*part)), None, None, true, &|_| None);
         }
         drop(animations);
-        transition.parts = parts;
+        (transition.parts, transition.is_lost) = (parts, is_lost);
     }
 
     /// Has the tree above the page follow style sheets and the elements in it.
@@ -401,6 +420,39 @@ impl View {
         }
         let laid = self.laid();
         self.with_transition(|transition| self.restyle_transition(&laid, transition));
+    }
+
+    /// Whether the window and the new elements still are what a transition needs.
+    pub fn transition_holds(&self) -> bool {
+        let viewport = self.current_viewport();
+        self.with_transition(|transition| !transition.is_lost && transition.viewport == viewport)
+            .unwrap_or(true)
+    }
+
+    /// What a transition has at a point of the window: the root element, which
+    /// stands for all that is above the page.
+    pub(super) fn transition_hit(&self, point: [f32; 2]) -> Option<NodeId> {
+        let frame = self.frame();
+        let is_hit = |transition: &mut Transition| {
+            // Until the new state is there, all that shows is a picture.
+            if !transition.is_active {
+                return Some(transition.root);
+            }
+            let tree = self.tree(&frame, transition)?;
+            let there = |_: u32, shift: &Shift| shift.get();
+            let hits = &tree.painting.hits;
+            hits.find(point, [0.0; 2], there, |live| live.get().transform, |_, _, _, _| Some(transition.root))
+        };
+        self.with_transition(is_hit)?
+    }
+
+    /// The elements that only show in the tree above the page.
+    pub(super) fn shown_above(&self) -> Vec<NodeId> {
+        let above = |transition: &mut Transition| {
+            let new = transition.named.iter().filter_map(|captured| captured.new);
+            if transition.is_active { new.collect() } else { Vec::new() }
+        };
+        self.with_transition(above).unwrap_or_default()
     }
 
     pub fn transition_running(&self) -> bool {
@@ -510,9 +562,9 @@ impl View {
         (list_of(items), background)
     }
 
-    /// Lays out the tree above the page like any other document, and draws it with
-    /// the pictures in it. Its units are those of the window.
-    fn draw_tree(&self, frame: &Frame, transition: &Transition, items: &mut Vec<DisplayItem>) {
+    /// Lays out the tree above the page like any other document. Its units are
+    /// those of the window.
+    fn tree<'a>(&self, frame: &Frame, transition: &'a Transition) -> Option<PictureTree<'a>> {
         let mut document = Document::new();
         let top = document.root();
         let mut add = |parent: NodeId, name: &str| {
@@ -524,7 +576,7 @@ impl View {
         let mut page_style = ComputedStyle::inheriting(&ComputedStyle::default());
         page_style.display = Display::Block;
         let mut styles = vec![(page, Rc::new(page_style))];
-        let Some(layer_style) = self.layer_style(true) else { return };
+        let layer_style = self.layer_style(true)?;
         let layer = add(page, "div");
         styles.push((layer, layer_style));
         let mut contents = HashMap::new();
@@ -559,13 +611,20 @@ impl View {
                 contents.insert(node.to_bits(), (content, size, is_cut));
             }
         }
-        let painted = self.painted_tree(&document, &StyleMap::of(styles), &|node| {
+        let painting = self.painted_tree(&document, &StyleMap::of(styles), &|node| {
             contents.get(&node.to_bits()).map(|(_, size, _)| *size)
         });
-        for item in &painted.items {
+        Some(PictureTree { painting, contents, has_foreign })
+    }
+
+    /// Draws that tree with the pictures in it.
+    fn draw_tree(&self, frame: &Frame, transition: &Transition, items: &mut Vec<DisplayItem>) {
+        let Some(tree) = self.tree(frame, transition) else { return };
+        let has_foreign = tree.has_foreign;
+        for item in &tree.painting.list.items {
             match item {
                 DisplayItem::Embedded(id, area) => {
-                    let Some((Some(content), size, is_cut)) = contents.get(id) else { continue };
+                    let Some((Some(content), size, is_cut)) = tree.contents.get(id) else { continue };
                     draw_content(content, *size, (*area, *is_cut), items);
                 }
                 DisplayItem::PushFixed => items.push(moved([0.0; 2])),
@@ -585,10 +644,10 @@ impl View {
         document: &Document,
         styles: &StyleMap,
         size_of: &dyn Fn(NodeId) -> Option<[f32; 2]>,
-    ) -> Arc<DisplayList> {
+    ) -> paint::Painting {
         let viewport = self.current_viewport();
         let loaded = (self.images.borrow().generation, self.scale.get());
-        let list = self.with_styles(document, Some(styles), |scene, find| {
+        let painting = self.with_styles(document, Some(styles), |scene, find| {
             let find = |picture: Picture| match picture {
                 Picture::Element(node) => Some(Image::Held(node.to_bits(), size_of(node)?)),
                 picture => find(picture),
@@ -619,10 +678,10 @@ impl View {
                 loaded,
                 old: None,
             };
-            paint::paint(document, source, viewport, &find, &self.fonts, scene).list
+            paint::paint(document, source, viewport, &find, &self.fonts, scene)
         });
         self.web_fonts.borrow_mut().start();
-        list
+        painting
     }
 }
 

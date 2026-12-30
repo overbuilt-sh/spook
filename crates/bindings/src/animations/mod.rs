@@ -181,7 +181,7 @@ pub fn run_frame(cx: &mut Cx, now: f64) {
 
 /// Whether events wait for a frame.
 pub fn wants_frame(window: &Window) -> bool {
-    !window.animations.waiting.borrow().is_empty()
+    !window.animations.waiting.borrow().is_empty() || transition::is_active(window)
 }
 
 enum Sent {

@@ -358,3 +358,106 @@ fn scrolled_pages_do_not_jump() {
     assert_eq!(color_at(&mut page, 4, 8), RED);
     assert_eq!(color_at(&mut page, 4, 16), BLUE);
 }
+
+/// Waits until a script says so.
+fn wait_for(page: &mut Page, condition: &str) {
+    page.run_until(Duration::from_secs(2), &mut |page| page.evaluate(condition).unwrap() == "true");
+    assert_eq!(page.evaluate(condition).unwrap(), "true", "{condition}");
+}
+
+#[test]
+fn frames_wait_for_the_update() {
+    let mut page = Page::new(24.0, 24.0);
+    page.load_html("<!doctype html><style>html { background: red }</style><p id=a>", None);
+    page.evaluate(
+        "window.log = [];
+         const t = document.startViewTransition(() => {
+             document.documentElement.style.background = 'blue';
+             requestAnimationFrame(() => log.push('frame'));
+             log.push(document.elementFromPoint(4, 20) === document.documentElement);
+             return new Promise(resolve => setTimeout(() => { log.push('updated'); resolve() }, 200));
+         });
+         t.ready.then(() => log.push('ready'))",
+    )
+    .unwrap();
+    wait_for(&mut page, "log.length > 0");
+    // The old state shows until then.
+    assert_eq!(color_at(&mut page, 4, 4), RED);
+    wait_for(&mut page, "log.includes('frame')");
+    assert_eq!(page.evaluate("log.join()").unwrap(), "true,updated,ready,frame");
+}
+
+#[test]
+fn hidden_pages_skip_transitions() {
+    let mut page = Page::new(24.0, 24.0);
+    page.load_html("<p>", None);
+    page.set_hidden(true);
+    page.evaluate(
+        "window.log = [];
+         const t = document.startViewTransition(() => log.push('update'));
+         t.ready.catch(e => log.push(e.name));
+         t.finished.then(() => log.push('done'))",
+    )
+    .unwrap();
+    wait_for(&mut page, "log.includes('done')");
+    assert_eq!(page.evaluate("log.join()").unwrap(), "InvalidStateError,update,done");
+}
+
+#[test]
+fn transitions_end_when_the_window_or_an_element_goes() {
+    let css = "#a { view-transition-name: a; width: 8px; height: 8px; background: red }";
+    for change in ["resize", "a.style.display = 'none'"] {
+        let mut page = started(css, "<div id=a></div>", "");
+        page.evaluate("window.over = false; t.finished.then(() => over = true)").unwrap();
+        if change == "resize" {
+            page.resize(20.0, 24.0);
+        } else {
+            page.evaluate(change).unwrap();
+        }
+        wait_for(&mut page, "over");
+        assert_eq!(page.evaluate("document.activeViewTransition === null").unwrap(), "true");
+        assert_eq!(page.evaluate("document.getAnimations().length").unwrap(), "0");
+    }
+}
+
+#[test]
+fn points_find_the_root_above_the_page() {
+    let mut page = started(
+        "html { view-transition-name: none }
+         #a { view-transition-name: a; width: 8px; height: 8px } #a.new { margin-top: 12px }
+         ::view-transition { pointer-events: none }
+         ::view-transition-group(a) { pointer-events: auto }",
+        "<div id=a></div><div id=b style='height: 4px'></div>",
+        "a.className = 'new'",
+    );
+    let at = |page: &mut Page, y: u32| {
+        page.evaluate(&format!("(e => e.id || e.localName)(document.elementFromPoint(4, {y}))")).unwrap()
+    };
+    // The group still is where the old box was, and what it is about is not on
+    // the page itself.
+    assert_eq!(at(&mut page, 4), "html");
+    assert_eq!(at(&mut page, 16), "body");
+    assert_eq!(at(&mut page, 22), "b");
+    page.evaluate("t.skipTransition()").unwrap();
+    assert_eq!(at(&mut page, 16), "a");
+}
+
+#[test]
+fn only_groups_by_themselves_are_only_children() {
+    let css = "::view-transition-group(root) { color: blue }
+         ::view-transition-group(root):only-child { color: red }
+         #a { view-transition-name: a }";
+    let color = "part('group', 'root').color";
+    let mut page = started(css, "<p>", "");
+    assert_eq!(page.evaluate(color).unwrap(), "rgb(255, 0, 0)");
+    let mut page = started(css, "<p id=a>a", "");
+    assert_eq!(page.evaluate(color).unwrap(), "rgb(0, 0, 255)");
+}
+
+#[test]
+fn pseudo_elements_have_styles_without_a_transition() {
+    let result = run("const style = part => getComputedStyle(document.documentElement, part);
+         log.push(style('::view-transition').position, style('::view-transition-group(x)').animationDuration,
+                  style('::view-transition-image-pair(x)').isolation, 'done')");
+    assert_eq!(result, "absolute,0.25s,auto,done");
+}

@@ -1886,6 +1886,10 @@ impl View {
         x: f32,
         y: f32,
     ) -> Option<(NodeId, [f32; 2], Option<crate::hits::MarkerHit>)> {
+        if let Some(root) = self.transition_hit([x, y]) {
+            return Some((root, [x, y], None));
+        }
+        let above = self.shown_above();
         let frame = self.frame();
         let document = self.document.borrow();
         let now = |_, shift: &Shift| shift.get();
@@ -1896,6 +1900,11 @@ impl View {
         };
         frame.painting.hits.find([x, y], self.scroll.get(), now, turn, |node, point, _, marker| {
             if document.is_inert(node) || marker.is_some_and(|hit| document.is_inert(hit.host())) {
+                return None;
+            }
+            if above.contains(&node)
+                || !above.is_empty() && document.ancestors(node).any(|id| above.contains(&id))
+            {
                 return None;
             }
             if marker.is_some()
@@ -4315,6 +4324,10 @@ impl Embedder for View {
 
     fn transition_running(&self) -> bool {
         View::transition_running(self)
+    }
+
+    fn transition_holds(&self) -> bool {
+        View::transition_holds(self)
     }
 
     fn end_transition(&self) {

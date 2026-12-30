@@ -363,7 +363,7 @@ pub fn run_video_frames(cx: &mut Cx) {
         if window.is_closed.get()
             || window.is_stopped()
             || window.view.is_hidden()
-            || !window.rendering.has_begun()
+            || !window.rendering.has_frames()
         {
             continue;
         }
