@@ -306,6 +306,17 @@ impl Layout<'_> {
                 ReadingFlow::GridLanesTrack | ReadingFlow::GridLanesFlow | ReadingFlow::GridLanesOrder
             ) && let Some(node) = item.node.node
             {
+                // Cross-track regions follow the border box. A negative start
+                // margin can pull a spanner into an earlier region without
+                // moving the packing frontier back with it.
+                let (at, size) = if flow != ReadingFlow::GridLanesFlow {
+                    (at, size)
+                } else if across {
+                    let margin = if style.rtl != reverse { laid.margin.right } else { laid.margin.left };
+                    (at + margin, rect.width)
+                } else {
+                    (at + if reverse { laid.margin.bottom } else { laid.margin.top }, rect.height)
+                };
                 reading.push((
                     item.place[usize::from(!across)].start,
                     if reverse { -at - size } else { at },
