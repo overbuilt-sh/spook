@@ -289,6 +289,8 @@ fn initial_tracks_settle_before_canplay_and_removal_releases_the_wait() {
         for (const remove of [false, true]) {
             const t = document.createElement('track');
             t.default = true;
+            // The second insertion is after the initial automatic selection.
+            if (remove) t.track.mode = 'hidden';
             t.src = 'late-error.vtt';
             v.append(t);
             v.onloadeddata = () => { if (remove) t.remove(); };

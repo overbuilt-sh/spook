@@ -73,7 +73,7 @@ fn track_load_listeners_only_receive_subsequent_membership_events() {
 }
 
 #[test]
-fn automatic_selection_notifies_once_and_switches_default_files() {
+fn automatic_selection_does_not_override_an_explicit_disable() {
     let mut page = Page::new("<video></video>", &[("one.vtt", ONE), ("two.vtt", TWO)]);
     let setup = "const media = document.querySelector('video'), list = media.textTracks;
         const make = src => {
@@ -84,8 +84,9 @@ fn automatic_selection_notifies_once_and_switches_default_files() {
         list.onchange = () => console.log('change', a.track.mode, b.track.mode);
         media.append(a, b)";
     assert_eq!(page.run(setup), "change showing disabled");
-    assert_eq!(page.run("a.track.mode = 'disabled'"), "change disabled showing");
-    assert_eq!(page.run("b.track.mode = 'showing'; b.label = 'CC'"), "");
+    assert_eq!(page.run("a.track.mode = 'disabled'"), "change disabled disabled");
+    assert_eq!(page.host.seen.borrow().len(), 1);
+    assert_eq!(page.run("b.track.mode = 'showing'; b.label = 'CC'"), "change disabled showing");
     assert_eq!(page.run("console.log(a.readyState, b.readyState, b.track.cues[0].text)"), "2 2 C");
     assert_eq!(page.host.seen.borrow().len(), 2);
 }
@@ -187,10 +188,51 @@ fn defaults_respect_explicit_choices_and_metadata_is_hidden() {
             a.readyState, b.readyState, c.readyState); show()";
     assert_eq!(page.run(report), "showing,disabled,hidden 2 0 2");
     assert_eq!(page.run("a.track.mode = 'disabled'"), "");
-    assert_eq!(page.run("show()"), "disabled,showing,hidden 2 2 2");
+    assert_eq!(page.run("show()"), "disabled,disabled,hidden 2 0 2");
     let change = "b.track.mode = 'hidden'; b.default = false; a.default = false; a.default = true";
     assert_eq!(page.run(change), "");
     assert_eq!(page.run("show()"), "disabled,hidden,hidden 2 2 2");
+    assert_eq!(page.host.seen.borrow().len(), 3);
+}
+
+#[test]
+fn later_defaults_and_language_edits_preserve_the_selected_track_without_fetching() {
+    let mut page = Page::new("<video></video>", &[("one.vtt", ONE), ("two.vtt", TWO)]);
+    let setup = "const v = document.querySelector('video');
+        const make = (lang, src) => {
+            const t = document.createElement('track');
+            t.default = true; t.srclang = lang; t.src = src; return t;
+        };
+        const a = make('fr', 'one.vtt'), b = make('en', 'two.vtt');
+        const report = () => console.log(a.track.language, a.track.mode, b.track.mode, b.readyState);
+        v.append(a)";
+    assert_eq!(page.run(setup), "");
+    assert_eq!(page.run("v.prepend(b); a.srclang = 'fr-CA'; a.default = false"), "");
+    assert_eq!(page.run("report()"), "fr-CA showing disabled 0");
+    assert_eq!(page.run("a.remove(); b.srclang = 'fr-CA'"), "");
+    assert_eq!(page.run("console.log(b.track.mode, b.readyState)"), "disabled 0");
+    assert_eq!(page.host.seen.borrow().len(), 1);
+    assert_eq!(page.run("b.track.mode = 'showing'"), "");
+    assert_eq!(page.run("console.log(b.track.language, b.track.cues[0].text)"), "fr-CA C");
+    assert_eq!(page.host.seen.borrow().len(), 2);
+}
+
+#[test]
+fn showing_script_subtitles_block_caption_defaults_but_not_other_kinds() {
+    let mut page = Page::new("<video></video>", &[("one.vtt", ONE), ("two.vtt", TWO)]);
+    let setup = "const v = document.querySelector('video');
+        const selected = v.addTextTrack('subtitles', 'Chosen', 'es');
+        selected.mode = 'showing';
+        for (const kind of ['captions', 'descriptions', 'chapters', 'chapters']) {
+            const t = document.createElement('track');
+            t.kind = kind; t.default = true; t.srclang = 'en';
+            t.src = kind === 'captions' ? 'two.vtt' : 'one.vtt';
+            v.append(t);
+        }";
+    assert_eq!(page.run(setup), "");
+    let report = "console.log([...v.textTracks].map(t => t.mode).join(), selected.language,
+        [...v.children].map(t => t.readyState).join())";
+    assert_eq!(page.run(report), "disabled,showing,hidden,hidden,showing es 0,2,2,2");
     assert_eq!(page.host.seen.borrow().len(), 3);
 }
 
