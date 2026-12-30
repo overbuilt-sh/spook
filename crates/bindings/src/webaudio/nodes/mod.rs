@@ -107,8 +107,7 @@ impl Layout {
         };
         let mode = word_option(cx, options, "channelCountMode", &CountMode::ALL, CountMode::name)?;
         let all = &Interpretation::ALL;
-        let interpretation =
-            word_option(cx, options, "channelInterpretation", all, Interpretation::name)?;
+        let interpretation = word_option(cx, options, "channelInterpretation", all, Interpretation::name)?;
         Ok(Self { count, mode, interpretation })
     }
 

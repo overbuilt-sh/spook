@@ -93,7 +93,8 @@ impl Shaper {
             let from_middle = index as f64 - count as f64 / 2.0;
             let at = PI * from_middle / factor as f64 * 0.95;
             let wave = if at == 0.0 { 1.0 } else { at.sin() / at };
-            let window = 0.42 + 0.5 * (2.0 * PI * from_middle / count as f64).cos()
+            let window = 0.42
+                + 0.5 * (2.0 * PI * from_middle / count as f64).cos()
                 + 0.08 * (4.0 * PI * from_middle / count as f64).cos();
             wave * window
         };

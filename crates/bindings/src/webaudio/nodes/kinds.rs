@@ -114,36 +114,52 @@ pub const BUFFER_SOURCE: Interface = interface("AudioBufferSourceNode")
     .extends("AudioScheduledSourceNode")
     .constructor(1, |cx| construct(cx, player))
     .members(&[
-        Attr("buffer", |cx| cx.cached("buffer", |_| Ok(Value::Null)), |cx| {
-            let (node, value) = (cx.state::<Node>()?, cx.arg(0));
-            let is_there = buffer::nullable(cx, value)?.is_some();
-            if is_there && node.is_set.replace(true) {
-                return cx.throw("InvalidStateError", "The buffer can only be set once");
-            }
-            cx.set_cached("buffer", if is_there { value } else { Value::Null });
-            if node.has_started.get() {
-                acquire(cx)?;
-                node.context.wake();
-            }
-            NONE
-        }),
+        Attr(
+            "buffer",
+            |cx| cx.cached("buffer", |_| Ok(Value::Null)),
+            |cx| {
+                let (node, value) = (cx.state::<Node>()?, cx.arg(0));
+                let is_there = buffer::nullable(cx, value)?.is_some();
+                if is_there && node.is_set.replace(true) {
+                    return cx.throw("InvalidStateError", "The buffer can only be set once");
+                }
+                cx.set_cached("buffer", if is_there { value } else { Value::Null });
+                if node.has_started.get() {
+                    acquire(cx)?;
+                    node.context.wake();
+                }
+                NONE
+            },
+        ),
         Get("playbackRate", |cx| param(cx, "playbackRate", 0)),
         Get("detune", |cx| param(cx, "detune", 1)),
-        Attr("loop", |cx| Ok(own!(cx, Player, player => player.is_looping)?.into()), |cx| {
-            let is_looping = cx.bool(0);
-            own!(cx, Player, player => player.is_looping = is_looping)?;
-            NONE
-        }),
-        Attr("loopStart", |cx| Ok(own!(cx, Player, player => player.loop_start)?.into()), |cx| {
-            let start = cx.double(0)?;
-            own!(cx, Player, player => player.loop_start = start)?;
-            NONE
-        }),
-        Attr("loopEnd", |cx| Ok(own!(cx, Player, player => player.loop_end)?.into()), |cx| {
-            let end = cx.double(0)?;
-            own!(cx, Player, player => player.loop_end = end)?;
-            NONE
-        }),
+        Attr(
+            "loop",
+            |cx| Ok(own!(cx, Player, player => player.is_looping)?.into()),
+            |cx| {
+                let is_looping = cx.bool(0);
+                own!(cx, Player, player => player.is_looping = is_looping)?;
+                NONE
+            },
+        ),
+        Attr(
+            "loopStart",
+            |cx| Ok(own!(cx, Player, player => player.loop_start)?.into()),
+            |cx| {
+                let start = cx.double(0)?;
+                own!(cx, Player, player => player.loop_start = start)?;
+                NONE
+            },
+        ),
+        Attr(
+            "loopEnd",
+            |cx| Ok(own!(cx, Player, player => player.loop_end)?.into()),
+            |cx| {
+                let end = cx.double(0)?;
+                own!(cx, Player, player => player.loop_end = end)?;
+                NONE
+            },
+        ),
         Method("start", 0, |cx| {
             let node = cx.state::<Node>()?;
             let when = if cx.has(0) { cx.double(0)? } else { 0.0 };
@@ -353,10 +369,8 @@ fn frequency_response(cx: &mut Cx) -> JsResult {
     NONE
 }
 
-pub const BIQUAD_FILTER: Interface = interface("BiquadFilterNode")
-    .extends("AudioNode")
-    .constructor(1, |cx| construct(cx, biquad))
-    .members(&[
+pub const BIQUAD_FILTER: Interface =
+    interface("BiquadFilterNode").extends("AudioNode").constructor(1, |cx| construct(cx, biquad)).members(&[
         Attr(
             "type",
             |cx| {
@@ -430,29 +444,31 @@ pub fn shaper(cx: &mut Cx, context: &Rc<Context>, origin: Origin) -> JsResult {
     Ok(object)
 }
 
-pub const WAVE_SHAPER: Interface = interface("WaveShaperNode")
-    .extends("AudioNode")
-    .constructor(1, |cx| construct(cx, shaper))
-    .members(&[
-        Attr("curve", |cx| cx.cached("curve", |_| Ok(Value::Null)), |cx| {
-            let node = cx.state::<Node>()?;
-            let mut curve = None;
-            if !cx.arg(0).is_nullish() {
-                let array = check_array(cx, 0, "Float32Array")?;
-                let bytes = cx.vm.buffer_source_bytes(array).unwrap_or_default();
-                let values = bytes.as_chunks::<4>().0.iter().map(|bytes| f32::from_le_bytes(*bytes));
-                curve = Some(to_curve(cx, values.collect())?);
-                if node.is_set.replace(true) {
-                    return cx.throw("InvalidStateError", "The curve can only be set once");
+pub const WAVE_SHAPER: Interface =
+    interface("WaveShaperNode").extends("AudioNode").constructor(1, |cx| construct(cx, shaper)).members(&[
+        Attr(
+            "curve",
+            |cx| cx.cached("curve", |_| Ok(Value::Null)),
+            |cx| {
+                let node = cx.state::<Node>()?;
+                let mut curve = None;
+                if !cx.arg(0).is_nullish() {
+                    let array = check_array(cx, 0, "Float32Array")?;
+                    let bytes = cx.vm.buffer_source_bytes(array).unwrap_or_default();
+                    let values = bytes.as_chunks::<4>().0.iter().map(|bytes| f32::from_le_bytes(*bytes));
+                    curve = Some(to_curve(cx, values.collect())?);
+                    if node.is_set.replace(true) {
+                        return cx.throw("InvalidStateError", "The curve can only be set once");
+                    }
                 }
-            }
-            // This stays as it is, whatever happens to the array of the script.
-            let array = curve.as_ref().map_or(Value::Null, |curve| new_array(cx, curve));
-            cx.set_cached("curve", array);
-            own!(cx, Shaper, shaper => shaper.set_curve(curve))?;
-            node.context.wake();
-            NONE
-        }),
+                // This stays as it is, whatever happens to the array of the script.
+                let array = curve.as_ref().map_or(Value::Null, |curve| new_array(cx, curve));
+                cx.set_cached("curve", array);
+                own!(cx, Shaper, shaper => shaper.set_curve(curve))?;
+                node.context.wake();
+                NONE
+            },
+        ),
         Attr(
             "oversample",
             |cx| {
@@ -617,27 +633,39 @@ pub const ANALYSER: Interface =
         Method("getByteTimeDomainData", 1, |cx| {
             analyse(cx, "Uint8Array", |analyser, _| analyser.sample_bytes())
         }),
-        Attr("fftSize", |cx| Ok((own!(cx, Analyser, analyser => analyser.size())? as f64).into()), |cx| {
-            let size = cx.ulong(0)? as usize;
-            let result = own!(cx, Analyser, analyser => analyser.set_size(size))?;
-            check(cx, result)?;
-            NONE
-        }),
+        Attr(
+            "fftSize",
+            |cx| Ok((own!(cx, Analyser, analyser => analyser.size())? as f64).into()),
+            |cx| {
+                let size = cx.ulong(0)? as usize;
+                let result = own!(cx, Analyser, analyser => analyser.set_size(size))?;
+                check(cx, result)?;
+                NONE
+            },
+        ),
         Get("frequencyBinCount", |cx| {
             Ok((own!(cx, Analyser, analyser => analyser.size() / 2)? as f64).into())
         }),
-        Attr("minDecibels", |cx| Ok(own!(cx, Analyser, analyser => analyser.range().0)?.into()), |cx| {
-            let least = cx.double(0)?;
-            let result = own!(cx, Analyser, analyser => analyser.set_range(least, analyser.range().1))?;
-            check(cx, result)?;
-            NONE
-        }),
-        Attr("maxDecibels", |cx| Ok(own!(cx, Analyser, analyser => analyser.range().1)?.into()), |cx| {
-            let most = cx.double(0)?;
-            let result = own!(cx, Analyser, analyser => analyser.set_range(analyser.range().0, most))?;
-            check(cx, result)?;
-            NONE
-        }),
+        Attr(
+            "minDecibels",
+            |cx| Ok(own!(cx, Analyser, analyser => analyser.range().0)?.into()),
+            |cx| {
+                let least = cx.double(0)?;
+                let result = own!(cx, Analyser, analyser => analyser.set_range(least, analyser.range().1))?;
+                check(cx, result)?;
+                NONE
+            },
+        ),
+        Attr(
+            "maxDecibels",
+            |cx| Ok(own!(cx, Analyser, analyser => analyser.range().1)?.into()),
+            |cx| {
+                let most = cx.double(0)?;
+                let result = own!(cx, Analyser, analyser => analyser.set_range(analyser.range().0, most))?;
+                check(cx, result)?;
+                NONE
+            },
+        ),
         Attr(
             "smoothingTimeConstant",
             |cx| Ok(own!(cx, Analyser, analyser => analyser.smoothing())?.into()),
@@ -686,20 +714,26 @@ pub fn convolver(cx: &mut Cx, context: &Rc<Context>, origin: Origin) -> JsResult
     Ok(object)
 }
 
-pub const CONVOLVER: Interface = interface("ConvolverNode")
-    .extends("AudioNode")
-    .constructor(1, |cx| construct(cx, convolver))
-    .members(&[
-        Attr("buffer", |cx| cx.cached("buffer", |_| Ok(Value::Null)), |cx| {
-            let node = cx.state::<Node>()?;
-            let (this, buffer) = (cx.this, cx.arg(0));
-            set_response(cx, this, &node, buffer)?;
-            NONE
-        }),
-        Attr("normalize", |cx| Ok(cx.state::<Node>()?.is_normalizing.get().into()), |cx| {
-            cx.state::<Node>()?.is_normalizing.set(cx.bool(0));
-            NONE
-        }),
+pub const CONVOLVER: Interface =
+    interface("ConvolverNode").extends("AudioNode").constructor(1, |cx| construct(cx, convolver)).members(&[
+        Attr(
+            "buffer",
+            |cx| cx.cached("buffer", |_| Ok(Value::Null)),
+            |cx| {
+                let node = cx.state::<Node>()?;
+                let (this, buffer) = (cx.this, cx.arg(0));
+                set_response(cx, this, &node, buffer)?;
+                NONE
+            },
+        ),
+        Attr(
+            "normalize",
+            |cx| Ok(cx.state::<Node>()?.is_normalizing.get().into()),
+            |cx| {
+                cx.state::<Node>()?.is_normalizing.set(cx.bool(0));
+                NONE
+            },
+        ),
     ]);
 
 // Compressors.

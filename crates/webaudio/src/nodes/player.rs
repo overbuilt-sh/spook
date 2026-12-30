@@ -132,11 +132,8 @@ fn render(
         if let Some(range) = range {
             // What starts before a loop enters it at its start, and what plays
             // backwards from behind it at its end.
-            place.is_in_loop |= if place.offset < range.end {
-                place.at >= range.start
-            } else {
-                place.at < range.end
-            };
+            place.is_in_loop |=
+                if place.offset < range.end { place.at >= range.start } else { place.at < range.end };
             if place.is_in_loop && !(range.start..range.end - CLOSE).contains(&place.at) {
                 let length = range.end - range.start;
                 let into = (place.at - range.start).rem_euclid(length);

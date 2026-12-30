@@ -34,9 +34,8 @@ impl Voice {
     }
 
     fn decode(&mut self, frame: &Coded, most: usize) -> Result<(), Broken> {
-        let count = |length: Nanos| {
-            (length.max(0) as f64 * f64::from(self.rate) / SECOND as f64).round() as usize
-        };
+        let count =
+            |length: Nanos| (length.max(0) as f64 * f64::from(self.rate) / SECOND as f64).round() as usize;
         let mut sound = Vec::new();
         self.decoder.decode(&frame.data, &mut sound)?;
         if self.decoder.shape() != (self.rate, self.channels.len()) {

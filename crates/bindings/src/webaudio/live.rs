@@ -95,9 +95,8 @@ impl Contexts {
     /// Ends those of a window, or all.
     pub fn close(&self, window: Option<&Rc<Window>>) {
         for context in self.all() {
-            let is_meant = window.is_none_or(|window| {
-                context.window.upgrade().is_none_or(|own| Rc::ptr_eq(&own, window))
-            });
+            let is_meant = window
+                .is_none_or(|window| context.window.upgrade().is_none_or(|own| Rc::ptr_eq(&own, window)));
             if let Some(live) = context.live().filter(|_| is_meant) {
                 context.is_closed.set(true);
                 live.is_wanted.set(false);
@@ -107,9 +106,9 @@ impl Contexts {
                 move_to(&context, live, Goal::Closed);
             }
         }
-        self.all.borrow_mut().retain(|(_, context)| {
-            context.upgrade().is_some_and(|context| !context.is_closed.get())
-        });
+        self.all
+            .borrow_mut()
+            .retain(|(_, context)| context.upgrade().is_some_and(|context| !context.is_closed.get()));
     }
 
     /// Whether the frame of any may have to be looked at before the next picture.

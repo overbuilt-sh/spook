@@ -368,8 +368,7 @@ impl Head {
                     treble = last.treble * (1.0 - part) + treble * part;
                 }
                 let [x, y] = ear.shadow;
-                let made =
-                    ((turn + treble) * heard + (turn - treble) * x + (1.0 - turn) * y) / (1.0 + turn);
+                let made = ((turn + treble) * heard + (turn - treble) * x + (1.0 - turn) * y) / (1.0 + turn);
                 ear.shadow = [heard, super::flush(made)];
                 *out = made as f32;
                 at = (at + 1) % length;

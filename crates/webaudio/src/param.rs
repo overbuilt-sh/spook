@@ -56,10 +56,21 @@ enum Change {
     Set(f64),
     /// The value is reached at the time of the event. `from` is where the ramp
     /// starts if that is not at the event before it.
-    Ramp { value: f64, is_exponential: bool, from: Option<(f64, f64)> },
-    Target { value: f64, constant: f64 },
+    Ramp {
+        value: f64,
+        is_exponential: bool,
+        from: Option<(f64, f64)>,
+    },
+    Target {
+        value: f64,
+        constant: f64,
+    },
     /// `until` is before the end if something held the value there.
-    Curve { values: Arc<[f32]>, duration: f64, until: f64 },
+    Curve {
+        values: Arc<[f32]>,
+        duration: f64,
+        until: f64,
+    },
 }
 
 #[derive(Clone, Debug)]
