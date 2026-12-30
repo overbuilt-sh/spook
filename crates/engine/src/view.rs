@@ -2415,6 +2415,73 @@ impl View {
         }
     }
 
+    /// Each enclosing scrollport can have a different block direction. Resolve
+    /// the key again when chaining, including at a document boundary.
+    pub fn scroll_block(self: &Rc<Self>, mut node: Option<NodeId>, key: crate::BlockKey, glide: bool) -> bool {
+        use crate::BlockKey::{End, Home, PageDown};
+        let mut view = self.clone();
+        loop {
+            let laid = view.laid();
+            let tree = &laid.movers;
+            let mut next = node.and_then(|id| {
+                tree.of_node(id).map(|(index, _)| index)
+                    .or_else(|| laid.place(&view.document.borrow(), id)?.link.mover)
+            });
+            loop {
+                let index = tree.scroller_around(next);
+                let (target, style, size, range, overflow) = if let Some(i) = index {
+                    let mover = &tree.movers[i as usize];
+                    next = mover.around.mover;
+                    let Some(id) = mover.node else { continue };
+                    let Some(style) = view.style_of(id) else { continue };
+                    let Some(s) = mover.scroller() else { continue };
+                    (Some(id), style, [s.port.width, s.port.height], s.range, s.overflow)
+                } else {
+                    let Some(root) = &laid.tree.root else { return false };
+                    let Viewport { width, height, .. } = view.current_viewport();
+                    (None, root.style.clone(), [width, height], tree.range, laid.tree.overflow)
+                };
+                let axis = usize::from(!style.writing.is_vertical());
+                let positive = matches!(key, PageDown | End) != (style.writing.side(0) == 1);
+                let from = view.destination(target);
+                let bound = range[axis][usize::from(positive)];
+                if overflow[axis].is_user_scrollable() && from[axis] != bound {
+                    let mut to = from;
+                    let endpoint = matches!(key, Home | End);
+                    to[axis] = if endpoint {
+                        bound
+                    } else {
+                        let step = Self::page_step(&style, axis, size[axis]);
+                        from[axis] + if positive { step } else { -step }
+                    };
+                    if to == from {
+                        return false;
+                    }
+                    // Home and End specify only an end position. Page steps
+                    // also specify a direction, so snap-stop applies to them.
+                    let to = view.aim(target, Aim { from, to, is_directed: !endpoint });
+                    if to == from {
+                        return false;
+                    }
+                    view.fragment_pending.set(false);
+                    // An instant key action already has its final snap target.
+                    // Only a glide needs to defer snapchange and scrollend.
+                    return if glide { view.glide_to(target, to) } else { view.scroll_target(target, to, false) };
+                }
+                if style.scroll.overscroll[axis] != Overscroll::Auto {
+                    return false;
+                }
+                if index.is_none() {
+                    break;
+                }
+            }
+            let Some((parent, container)) = &view.around else { return false };
+            let Some(outer) = parent.upgrade() else { return false };
+            node = Some(*container);
+            view = outer;
+        }
+    }
+
     /// The same for a key, which takes a moment.
     pub fn glide_axis(&self, node: Option<NodeId>, axis: usize, by: f32) -> bool {
         self.glide_to(node, self.after_key(node, axis, by))
@@ -2475,9 +2542,12 @@ impl View {
     /// How far a key like Page Down goes, which leaves a bit of what was there.
     pub fn page_length(&self, node: Option<NodeId>, axis: usize) -> f32 {
         let Some((area, _, _, _, style)) = self.scrolled_area(node) else { return 0.0 };
+        Self::page_step(&style, axis, area[axis + 2])
+    }
+
+    fn page_step(style: &ComputedStyle, axis: usize, size: f32) -> f32 {
         let Edges { top, right, bottom, left } = &style.scroll.padding;
         let [before, after] = [[left, right], [top, bottom]][axis];
-        let size = area[axis + 2];
         let padding = [before, after].map(|side| side.as_ref().map_or(0.0, |side| side.resolve(size)));
         let size = (size - padding[0] - padding[1]).max(0.0);
         (size * 0.875).max(size - 100.0)
