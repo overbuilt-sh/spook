@@ -305,10 +305,24 @@ pub fn children_changed(cx: &mut Cx, node: NodeId) {
 pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new: Option<&str>) {
     if name == "type" && old != new && html_name(cx, node) == "input" {
         cx.world.input.forget_edits(node);
+        if old.is_some_and(|kind| kind.eq_ignore_ascii_case("date"))
+            && let Some(extra) =
+                cx.world.document.borrow_mut().element_mut(node).and_then(|e| e.extra.as_deref_mut())
+        {
+            extra.date = None;
+        }
         let file = |kind: Option<&str>| kind.is_some_and(|k| k.eq_ignore_ascii_case("file"));
         if file(old) != file(new) {
             files::type_changed(cx, node);
         }
+    }
+    if name == "value"
+        && old != new
+        && let Some(extra) =
+            cx.world.document.borrow_mut().element_mut(node).and_then(|e| e.extra.as_deref_mut())
+        && extra.value.is_none()
+    {
+        extra.date = None;
     }
     if let Some(kind) = name.strip_prefix("on") {
         handlers::attribute_changed(cx, node, kind, new);

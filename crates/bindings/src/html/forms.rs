@@ -368,6 +368,7 @@ pub(super) fn reset(cx: &mut Cx, form: NodeId, source: Reset) {
                     let file = element.is_html("input") && element.input_type() == "file";
                     if let Some(extra) = document.element_mut(node).and_then(|e| e.extra.as_deref_mut()) {
                         extra.value = None;
+                        extra.date = None;
                         extra.checked = None;
                         extra.user_edited = false;
                         extra.user_validity = false;
@@ -572,10 +573,8 @@ fn moment(kind: &str, text: &str) -> Option<f64> {
         Some((digits(year, 4).filter(|y| *y > 0)?, two(month, 12).filter(|m| *m > 0)?))
     };
     let date = |s: &str| {
-        let (rest, day) = s.rsplit_once('-')?;
-        let ((year, month), day) = (month(rest)?, two(day, 31).filter(|d| *d > 0)?);
-        let number = days(year, month, day);
-        (date_of(number) == (year, month, day)).then_some(number)
+        let (year, month, day) = spook_dom::forms::date::parse(s)?;
+        Some(days(year.into(), month.into(), day.into()))
     };
     let time = |s: &str| {
         let mut parts = s.split(':');
@@ -746,7 +745,7 @@ pub fn set_value(cx: &Cx, node: NodeId, text: &str) {
         text.replace("\r\n", "\n").replace('\r', "\n")
     };
     let extra = element.extra_mut();
-    if new != old {
+    if extra.date.take().is_some() || new != old {
         cx.world.input.forget_edits(node);
         extra.user_edited = false;
         let end = length(&new);
@@ -1541,6 +1540,12 @@ fn native_flaws(document: &Document, node: NodeId) -> Vec<Flaw> {
         if is_missing {
             found.push(Flaw::ValueMissing);
         }
+        if kind == "date"
+            && text.is_empty()
+            && element.extra.as_ref().and_then(|e| e.date.as_deref()).is_some_and(|d| d.has_input())
+        {
+            found.push(Flaw::BadInput);
+        }
         let multiple_emails = kind == "email" && element.attr("multiple").is_some();
         let is_wrong = match kind {
             "url" => url::Url::parse(&text).is_err(),
@@ -1559,7 +1564,10 @@ fn native_flaws(document: &Document, node: NodeId) -> Vec<Flaw> {
             found.push(Flaw::PatternMismatch);
         }
         // Lengths only count for what the user typed.
-        if element.is_text_control() && element.extra.as_ref().is_some_and(|e| e.user_edited) {
+        if kind != "date"
+            && element.is_text_control()
+            && element.extra.as_ref().is_some_and(|e| e.user_edited)
+        {
             let limit = |name: &str| {
                 element.attr(name).and_then(reflect::parse_integer).and_then(|n| u32::try_from(n).ok())
             };

@@ -491,6 +491,8 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId, deep: bool) -> Option<No
         extra.form = None;
         // A clone has no selected files, including the names used for layout.
         extra.files = Box::default();
+        // Copy the form value, leaving the original's unfinished edits behind.
+        extra.date = None;
         if element.name == "output" {
             extra.value = None;
         }

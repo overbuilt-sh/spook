@@ -4,6 +4,7 @@
 //! The engine calls these. Each returns whether the engine should do what it
 //! does by default, such as scrolling.
 
+mod date;
 pub(crate) mod undo;
 
 use super::capture::{self, Capture};
@@ -455,6 +456,9 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
         return choices::press(cx, select, target, control || meta);
     }
     let (Some(node), true) = (new, is_text) else { return };
+    if date::pick(cx, node, offset.unwrap_or(0)) {
+        return;
+    }
     let text = forms::value(&cx.world.document.borrow(), node);
     let at = offset.unwrap_or(length(&text)).min(length(&text));
     let (start, end) = match count {
@@ -693,6 +697,9 @@ pub fn text_dragged(vm: &mut Vm, world: &Rc<World>, offset: u32) {
     world.task(vm, |cx| {
         let focused = cx.world.document.borrow().interaction().focused;
         if let Some(node) = focused.filter(|n| is_text(cx, *n)) {
+            if date::pick(cx, node, offset) {
+                return;
+            }
             let anchor = cx.world.input.anchor.get().unwrap_or(offset);
             forms::select(cx, node, anchor.min(offset), anchor.max(offset));
         }
@@ -988,13 +995,19 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         return true;
     }
     let is_shortcut = key.modifiers.control || key.modifiers.meta;
+    let focused = cx.world.document.borrow().interaction().focused;
+    if let Some(node) = focused
+        && let Some(handled) = date::key(cx, node, key)
+    {
+        return handled;
+    }
     if key.key == "Tab" && !is_shortcut && !key.modifiers.alt {
         let next = focus::next(cx, key.modifiers.shift);
         focus::set(cx, next, true);
         if let Some(next) = next
             && cx.world.document.borrow().interaction().focused == Some(next)
         {
-            if is_text(cx, next) {
+            if is_text(cx, next) && !date::enter(cx, next, key.modifiers.shift) {
                 forms::select(cx, next, 0, u32::MAX);
             }
             cx.view_of(next).reveal(next);
@@ -1005,7 +1018,6 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         }
         return true;
     }
-    let focused = cx.world.document.borrow().interaction().focused;
     // A disabled control can keep the focus. Tab still leaves it, but keys
     // must not change its value, open a picker or submit its form.
     if focused.is_some_and(|node| cx.world.document.borrow().is_disabled(node)) {
@@ -1416,6 +1428,10 @@ pub fn type_in(cx: &mut Cx, node: NodeId, typed: Typed) -> bool {
             .map(|e| e.extra.as_ref().map_or((0, 0), |e| e.selection))
     };
     let Some(selection) = selection else { return false };
+    if let Some(date) = date::current(cx, node) {
+        date::type_in(cx, node, date, typed);
+        return true;
+    }
     match typed {
         Typed::Text(text) => change(cx, node, selection, text, "insertText"),
         Typed::Pasted(text) => change(cx, node, selection, text, "insertFromPaste"),
@@ -1468,6 +1484,12 @@ pub fn compose(vm: &mut Vm, world: &Rc<World>, text: &str, selected: Option<(usi
         }
         let Some(node) = focused else { return };
         let Some((mut range, is_composing)) = editable_part(cx, node) else { return };
+        if let Some(date) = date::current(cx, node) {
+            if is_final {
+                date::type_in(cx, node, date, Typed::Text(text));
+            }
+            return;
+        }
         if !is_composing {
             if text.is_empty() {
                 return;
@@ -1557,6 +1579,9 @@ pub fn selected_text(world: &World) -> Option<String> {
     let document = world.document.borrow();
     let node = document.interaction().focused?;
     let element = document.element(node).filter(|e| e.is_text_control() && e.input_type() != "password")?;
+    if let Some(date) = spook_dom::forms::date::DateEdit::get(element) {
+        return date::selected(date);
+    }
     let text = forms::value(&document, node);
     let (start, end) = forms::selected_bytes(&text, element.extra.as_ref()?.selection);
     text.get(start..end).filter(|t| !t.is_empty()).map(str::to_owned)
@@ -1644,6 +1669,10 @@ pub fn remember(cx: &Cx) {
     *cx.world.input.before.borrow_mut() = text.map(|n| (n, forms::value(&document, n)));
     cx.world.input.edited.set(false);
     cx.world.input.anchor.set(None);
+    drop(document);
+    if let Some(node) = text {
+        date::enter(cx, node, false);
+    }
 }
 
 /// Sends a `change` event if the user changed the control that had the focus.

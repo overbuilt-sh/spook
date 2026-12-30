@@ -58,6 +58,172 @@ fn is_dark(page: &mut Page, x: u32, y: u32) -> bool {
 }
 
 #[test]
+fn date_highlight_tracks_the_shown_part_at_different_window_widths() {
+    let mut page =
+        load("<input type=date id=d style='display:block;width:190px;height:30px;font:inherit;border:0'>");
+    for width in [390, 1024] {
+        page.resize(width as f32, HEIGHT as f32);
+        run(&mut page, "d.focus()");
+        keys(&mut page, "Home");
+        let mut paints = Vec::new();
+        for _ in 0..3 {
+            let mut pixels = vec![0; (width * HEIGHT * 4) as usize];
+            page.render(&mut pixels, width, HEIGHT, 1.0);
+            paints.push(pixels);
+            keys(&mut page, "ArrowRight");
+        }
+        let different = |a: usize, b: usize, from: u32, to: u32| {
+            (0..30).any(|y| {
+                (from..to).any(|x| {
+                    let at = ((y * width + x) * 4) as usize;
+                    paints[a][at..at + 3] != paints[b][at..at + 3]
+                })
+            })
+        };
+        assert!(different(0, 1, 0, 22));
+        assert!(different(1, 2, 38, 55));
+        assert!(different(0, 2, 78, 110));
+        assert!(!different(0, 1, 130, 188));
+        assert_eq!(
+            run(&mut page, "document.documentElement.scrollWidth - document.documentElement.clientWidth"),
+            "0"
+        );
+    }
+}
+
+#[test]
+fn date_composition_and_drag_use_the_chosen_part() {
+    let mut page = load(
+        "<input id=d type=date value=2024-07-23 style='display:block;width:190px;height:30px;font:inherit;border:0'>",
+    );
+    page.mouse_pressed(12.0, 12.0, 0, Modifiers::default());
+    page.mouse_moved(48.0, 12.0, Modifiers::default());
+    page.mouse_released(48.0, 12.0, 0, Modifiers::default());
+    assert_eq!(page.copy(false).unwrap().text, "23");
+    page.compose("1", None, false);
+    assert_eq!(run(&mut page, "d.value"), "2024-07-23");
+    page.compose("17", None, true);
+    assert_eq!(run(&mut page, "d.value"), "2024-07-17");
+}
+
+#[test]
+fn date_segments_keep_partial_input_private_and_commit_a_real_date() {
+    let mut page = load(
+        "<form id=f><input id=before><input id=d type=date name=delivery required>
+         <input id=after></form>",
+    );
+    run(&mut page, "let changes = []; d.onchange = () => changes.push(d.value); before.focus()");
+    keys(&mut page, "Tab 4 Tab 9");
+    let info = "[document.activeElement.id,d.value,d.validity.badInput,d.validity.valueMissing,
+                 new FormData(f).get('delivery'),changes.join()].join('|')";
+    assert_eq!(run(&mut page, info), "d||true|true||");
+    keys(&mut page, "Tab 2 0 2 7 Tab");
+    assert_eq!(run(&mut page, info), "after|2027-04-09|false|false|2027-04-09|2027-04-09");
+    assert_eq!(run(&mut page, "d.matches(':user-valid') && d.selectionStart === null"), "true");
+    run(&mut page, "d.focus()");
+    keys(&mut page, "Backspace");
+    assert_eq!(run(&mut page, "d.value === '' && d.matches(':user-invalid')"), "true");
+    keys(&mut page, "1 2 Tab Tab Tab");
+    assert_eq!(run(&mut page, info), "after|2027-12-09|false|false|2027-12-09|2027-04-09,2027-12-09");
+}
+
+#[test]
+fn a_date_can_be_corrected_and_submitted_without_leaving_the_field() {
+    let mut page = load("<form id=f><input type=date id=d name=when min=2020-01-01></form>");
+    run(
+        &mut page,
+        "let sent = []; f.onsubmit = e => { e.preventDefault(); sent.push(new FormData(f).get('when')) };
+         d.focus()",
+    );
+    write(&mut page, "02/29/2023");
+    keys(&mut page, "Enter");
+    assert_eq!(run(&mut page, "d.validity.badInput && !d.value && !sent.length"), "true");
+    keys(&mut page, "End 2 0 2 4 Enter");
+    assert_eq!(run(&mut page, "sent.join()"), "2024-02-29");
+    keys(&mut page, "ArrowLeft ArrowDown ArrowRight ArrowUp");
+    assert_eq!(run(&mut page, "d.value"), "2025-02-28");
+    keys(&mut page, "Home Delete");
+    assert_eq!(run(&mut page, "d.validity.badInput && d.value === ''"), "true");
+    keys(&mut page, "3");
+    assert_eq!(run(&mut page, "d.value"), "2025-03-28");
+}
+
+#[test]
+fn backward_date_traversal_and_clicks_choose_the_visible_part() {
+    let mut page = load(
+        "<input id=before><input id=d type=date value=2022-03-21
+          style='display:block;position:absolute;top:40px;left:0;width:220px;height:30px;font:inherit;border:0'>
+         <input id=after>",
+    );
+    run(&mut page, "after.focus()");
+    press(&mut page, "Tab", SHIFT);
+    write(&mut page, "2026");
+    press(&mut page, "Tab", SHIFT);
+    write(&mut page, "13");
+    press(&mut page, "Tab", SHIFT);
+    write(&mut page, "11");
+    press(&mut page, "Tab", SHIFT);
+    assert_eq!(run(&mut page, "[document.activeElement.id,d.value].join()"), "before,2026-11-13");
+    page.click(47.0, 53.0);
+    write(&mut page, "18");
+    assert_eq!(run(&mut page, "d.value"), "2026-11-18");
+    page.click(97.0, 53.0);
+    write(&mut page, "0008");
+    assert_eq!(run(&mut page, "d.value"), "0008-11-18");
+}
+
+#[test]
+fn date_fields_respect_cancellation_locks_and_script_changes() {
+    let mut page = load("<form id=f><input type=date id=d value=2025-06-03><input id=q></form>");
+    run(&mut page, "d.focus(); d.onkeydown = e => e.preventDefault()");
+    keys(&mut page, "Tab 2 Backspace");
+    run(&mut page, "d.onkeydown = null; d.onbeforeinput = e => e.preventDefault()");
+    keys(&mut page, "2 Delete");
+    assert_eq!(run(&mut page, "d.value"), "2025-06-03");
+    run(&mut page, "d.onbeforeinput = () => { d.readOnly = true }");
+    keys(&mut page, "4 Delete ArrowUp");
+    run(&mut page, "d.readOnly = false; d.onbeforeinput = () => q.focus()");
+    keys(&mut page, "5");
+    assert_eq!(run(&mut page, "d.value"), "2025-06-03");
+    run(&mut page, "d.focus(); d.onbeforeinput = () => { d.value = '2030-12-24' }");
+    keys(&mut page, "4");
+    assert_eq!(run(&mut page, "d.value"), "2030-12-24");
+    run(&mut page, "d.onbeforeinput = null; d.disabled = true");
+    keys(&mut page, "Delete 7 Tab");
+    assert_eq!(run(&mut page, "[document.activeElement.id,d.value].join()"), "q,2030-12-24");
+}
+
+#[test]
+fn a_partial_date_does_not_survive_reset_script_replacement_or_a_type_change() {
+    let mut page = load("<form id=f><input type=date id=d value=2026-08-17></form>");
+    run(&mut page, "d.focus()");
+    keys(&mut page, "Delete");
+    assert_eq!(run(&mut page, "d.validity.badInput && !d.cloneNode().validity.badInput"), "true");
+    assert_eq!(run(&mut page, "f.reset(); d.value"), "2026-08-17");
+    keys(&mut page, "Delete");
+    assert_eq!(run(&mut page, "d.value = ''; d.validity.badInput"), "false");
+    write(&mut page, "10");
+    run(&mut page, "d.type = 'text'; d.type = 'date'");
+    assert_eq!(run(&mut page, "d.validity.badInput"), "false");
+    keys(&mut page, "Tab 3 Tab 2 0 2 6");
+    assert_eq!(run(&mut page, "d.value"), "");
+}
+
+#[test]
+fn pasted_dates_and_whole_date_cut_use_the_iso_value() {
+    let mut page = load("<input type=date id=d>");
+    run(&mut page, "d.focus()");
+    page.paste(&Clip::from("2024-02-29".to_owned()));
+    page.paste(&Clip::from("2025-02-29".to_owned()));
+    assert_eq!(run(&mut page, "d.value"), "2024-02-29");
+    page.select_all();
+    assert_eq!(page.copy(true).unwrap().text, "2024-02-29");
+    assert_eq!(run(&mut page, "d.value === '' && !d.validity.badInput"), "true");
+    write(&mut page, "05132030");
+    assert_eq!(run(&mut page, "d.value"), "2030-05-13");
+}
+
+#[test]
 fn clicking_after_typing_an_email_keeps_the_local_part() {
     let mut page = load(
         "<form id=f><fieldset id=g style='border:none'><input id=mail type=email

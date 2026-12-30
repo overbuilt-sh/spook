@@ -42,6 +42,9 @@ pub fn control_text(document: &Document, node: NodeId) -> Option<ControlText> {
         return plain(label.filter(|label| !label.is_empty()).unwrap_or(EMPTY.into()));
     }
     if element.is_text_control() {
+        if let Some(date) = spook_dom::forms::date::DateEdit::get(element) {
+            return plain(date.shown());
+        }
         let mut text = document.control_value(node);
         if text.is_empty() {
             let placeholder = element.attr("placeholder").filter(|text| !text.is_empty());

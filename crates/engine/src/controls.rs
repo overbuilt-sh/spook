@@ -167,6 +167,11 @@ impl<'a> Control<'a> {
 /// The value of a control and its selection, in bytes.
 fn selection(document: &Document, node: NodeId) -> Option<(String, usize, usize)> {
     let element = document.element(node).filter(|element| element.is_text_control())?;
+    if let Some(date) = spook_dom::forms::date::DateEdit::get(element) {
+        let shown = date.shown();
+        let (start, end) = date.selection(shown.len());
+        return Some((shown, start, end));
+    }
     let value = document.control_value(node);
     let (start, end) = element.extra.as_ref().map_or((0, 0), |extra| extra.selection);
     let (start, end) = (byte(&value, start), byte(&value, end.max(start)));

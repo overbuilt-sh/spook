@@ -162,6 +162,8 @@ pub struct Extra {
     pub indeterminate: bool,
     /// The names of the files that were chosen.
     pub files: Box<[String]>,
+    /// A date may show parts even when its submitted value is empty.
+    pub date: Option<Box<crate::forms::date::DateEdit>>,
     /// The valid types on the root of an active view transition.
     pub view_types: Option<Arc<Vec<String>>>,
     /// The value of `nonce`, once it differs from the attribute.

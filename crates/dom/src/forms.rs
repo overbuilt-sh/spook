@@ -2,6 +2,8 @@
 
 use crate::{Document, Element, Namespace, NodeId};
 
+pub mod date;
+
 /// <https://html.spec.whatwg.org/multipage/forms.html#category-listed>
 pub fn is_listed(element: &Element) -> bool {
     element.namespace == Namespace::Html

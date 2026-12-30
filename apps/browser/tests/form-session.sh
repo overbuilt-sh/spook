@@ -49,11 +49,12 @@ checkout = b"""<!doctype html><title>Loading</title>
 <form method=post action=/confirm>
   <input type=checkbox id=mail name=mail>
   <input name=city id=city required><small id=notice>Required</small>
-  <input name=delivery type=date value=2026-12-29>
+  <input name=delivery id=delivery type=date value=2026-12-29 required>
 </form>
 <script>
 const mailField = document.getElementById('mail');
 const cityField = document.getElementById('city');
+const dateField = document.getElementById('delivery');
 const note = document.getElementById('notice');
 // A fast redirect can deliver the release of the sign-in key here.
 let enteredHere = false;
@@ -72,6 +73,13 @@ cityField.oninvalid = () => {
 cityField.oninput = () => {
     if (cityField.matches(':user-valid') && getComputedStyle(note).opacity === '1')
         document.title = 'Corrected';
+};
+dateField.onfocus = () => document.title = 'Delivery';
+dateField.oninvalid = () => {
+    if (!dateField.value && dateField.validity.badInput) document.title = 'InvalidDate';
+};
+dateField.oninput = () => {
+    if (dateField.matches(':user-valid') && dateField.value === '2028-02-29') document.title = 'LeapDay';
 };
 onload = () => {
     mailField.focus();
@@ -115,7 +123,7 @@ class Site(BaseHTTPRequestHandler):
             self.reply(303, headers=[("Location", "/checkout"),
                                      ("Set-Cookie", "orderSession=fixture; HttpOnly; Path=/")])
         elif self.path == "/confirm" and self.signed_in() and body == [
-                ("city", "paris"), ("delivery", "2026-12-29")]:
+                ("city", "paris"), ("delivery", "2028-02-29")]:
             self.reply(200, b"<!doctype html><title>Confirmed</title>")
         else:
             self.reply(400, b"<!doctype html><title>Unexpected</title>")
@@ -152,6 +160,15 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDire
         assert posts == ["/login"], posts
         x("type", "--delay", "40", "paris")
         expect("Corrected")
+        x("key", "Tab")
+        expect("Delivery")
+        x("type", "--delay", "40", "02")
+        x("key", "Return")
+        expect("InvalidDate")
+        assert posts == ["/login"], posts
+        x("key", "End")
+        x("type", "--delay", "40", "2028")
+        expect("LeapDay")
         x("key", "Return")
         expect("Confirmed")
         x("key", "ctrl+q")

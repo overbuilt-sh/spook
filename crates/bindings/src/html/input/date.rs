@@ -1,0 +1,196 @@
+//! Keyboard, pointer and clipboard editing of the three parts of a date field.
+
+use super::{Key, Typed, changed, edit_event, editable_part};
+use crate::webidl::Cx;
+use spook_dom::NodeId;
+use spook_dom::forms::date::{DateEdit, Part};
+
+pub(super) fn current(cx: &Cx, node: NodeId) -> Option<DateEdit> {
+    DateEdit::get(cx.world.document.borrow().element(node)?)
+}
+
+fn select(cx: &Cx, node: NodeId, mut date: DateEdit, part: Part) {
+    if date.part == part && date.digits == 0 {
+        return;
+    }
+    date.part = part;
+    date.digits = 0;
+    if let Some(e) = cx.world.document.borrow_mut().element_mut(node) {
+        **e.extra_mut().date.get_or_insert_default() = date;
+    }
+}
+
+pub(super) fn enter(cx: &Cx, node: NodeId, backward: bool) -> bool {
+    let Some(date) = current(cx, node) else { return false };
+    select(cx, node, date, if backward { Part::Year } else { Part::Month });
+    true
+}
+
+pub(super) fn pick(cx: &Cx, node: NodeId, at: u32) -> bool {
+    let Some(date) = current(cx, node) else { return false };
+    select(cx, node, date, DateEdit::at(at));
+    true
+}
+
+pub(super) fn selected(date: DateEdit) -> Option<String> {
+    match date.part {
+        Part::Month => date.month.map(|m| format!("{m:02}")),
+        Part::Day => date.day.map(|d| format!("{d:02}")),
+        Part::Year => date.year.map(|y| format!("{y:04}")),
+        Part::All => Some(date.value()).filter(|s| !s.is_empty()),
+    }
+}
+
+fn adjacent(part: Part, backward: bool) -> Option<Part> {
+    match (part, backward) {
+        (Part::Month, false) | (Part::Year, true) => Some(Part::Day),
+        (Part::Day, false) => Some(Part::Year),
+        (Part::Day, true) => Some(Part::Month),
+        _ => None,
+    }
+}
+
+/// None lets the usual Tab or Enter action run.
+pub(super) fn key(cx: &mut Cx, node: NodeId, key: &Key) -> Option<bool> {
+    let date = current(cx, node)?;
+    if cx.world.document.borrow().is_disabled(node) || key.key == "Enter" {
+        return None;
+    }
+    let modifiers = key.modifiers;
+    if modifiers.control || modifiers.meta || modifiers.alt {
+        let all = !modifiers.alt && key.key.eq_ignore_ascii_case("a");
+        if all {
+            select(cx, node, date, Part::All);
+        }
+        return Some(all);
+    }
+    let backward = key.key == "ArrowLeft";
+    match key.key.as_str() {
+        "Tab" => {
+            if cx.world.document.borrow().element(node)?.attr("readonly").is_some() {
+                return None;
+            }
+            select(cx, node, date, adjacent(date.part, modifiers.shift)?);
+        }
+        "Home" => select(cx, node, date, Part::Month),
+        "End" => select(cx, node, date, Part::Year),
+        "ArrowLeft" | "ArrowRight" | "/" | "-" | "." => {
+            let to = adjacent(date.part, backward).unwrap_or(if backward { Part::Month } else { Part::Year });
+            select(cx, node, date, to);
+        }
+        "ArrowUp" | "ArrowDown" => {
+            let mut next = date;
+            if next.part == Part::All {
+                next.part = Part::Month;
+            }
+            let (part, limit) = slot(&mut next);
+            let n = part.unwrap_or(0);
+            *part = Some(if key.key == "ArrowUp" {
+                if n >= limit { 1 } else { n + 1 }
+            } else if n <= 1 {
+                limit
+            } else {
+                n - 1
+            });
+            next.digits = 0;
+            apply(cx, node, date, next, "insertReplacementText", "");
+        }
+        "Backspace" => type_in(cx, node, date, Typed::Backward),
+        "Delete" => type_in(cx, node, date, Typed::Forward),
+        text if text.len() == 1 && text.as_bytes()[0].is_ascii_digit() => {
+            type_in(cx, node, date, Typed::Text(text));
+        }
+        _ => return Some(false),
+    }
+    Some(true)
+}
+
+fn slot(date: &mut DateEdit) -> (&mut Option<u32>, u32) {
+    match date.part {
+        Part::Month | Part::All => (&mut date.month, 12),
+        Part::Day => (&mut date.day, 31),
+        Part::Year => (&mut date.year, 999_999),
+    }
+}
+
+fn insert(mut date: DateEdit, text: &str) -> Option<DateEdit> {
+    if let Some(full) = DateEdit::from_iso(text) {
+        return Some(full);
+    }
+    if text.is_empty() || text.len() > 10 || !text.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if date.part == Part::All {
+        date = DateEdit::default();
+    }
+    for digit in text.bytes() {
+        // An explicit Tab or separator and an uninterrupted string of digits
+        // should both advance exactly one part after a two-digit month or day.
+        if date.digits == 2 && date.part != Part::Year {
+            date.part = adjacent(date.part, false)?;
+            date.digits = 0;
+        }
+        if date.digits == 6 {
+            date.digits = 0;
+        }
+        let digits = date.digits;
+        let (part, limit) = slot(&mut date);
+        let prefix = if digits > 0 { part.unwrap_or(0) } else { 0 };
+        let unit = u32::from(digit - b'0');
+        let n = prefix * 10 + unit;
+        *part = Some(if n <= limit { n } else { unit });
+        date.digits = if n <= limit { digits + 1 } else { 1 };
+    }
+    Some(date)
+}
+
+pub(super) fn type_in(cx: &mut Cx, node: NodeId, date: DateEdit, typed: Typed) {
+    let mut next = date;
+    let (kind, data) = match typed {
+        Typed::Text(text) | Typed::Pasted(text) => {
+            let pasted = matches!(typed, Typed::Pasted(_));
+            let Some(inserted) = insert(date, text.trim()) else { return };
+            next = inserted;
+            (if pasted { "insertFromPaste" } else { "insertText" }, text)
+        }
+        Typed::Cut | Typed::Backward | Typed::Forward => {
+            if date.part == Part::All {
+                next = DateEdit::default();
+            } else {
+                *slot(&mut next).0 = None;
+                next.digits = 0;
+            }
+            let kind = match typed {
+                Typed::Cut => "deleteByCut",
+                Typed::Backward => "deleteContentBackward",
+                _ => "deleteContentForward",
+            };
+            (kind, "")
+        }
+    };
+    apply(cx, node, date, next, kind, data);
+}
+
+fn apply(cx: &mut Cx, node: NodeId, date: DateEdit, next: DateEdit, kind: &str, data: &str) {
+    if next == date || editable_part(cx, node).is_none() {
+        return;
+    }
+    let owner = cx.world.document.borrow().owner(node);
+    let Ok(target) = cx.wrap(node) else { return };
+    if !edit_event(cx, target, "beforeinput", kind, data)
+        || editable_part(cx, node).is_none()
+        || current(cx, node) != Some(date)
+        || cx.world.document.borrow().owner(node) != owner
+    {
+        return;
+    }
+    {
+        let mut document = cx.world.document.borrow_mut();
+        let Some(element) = document.element_mut(node) else { return };
+        let extra = element.extra_mut();
+        extra.value = Some(next.value());
+        **extra.date.get_or_insert_default() = next;
+        extra.user_edited = true;
+    }
+    changed(cx, node, target, kind, data);
+}
