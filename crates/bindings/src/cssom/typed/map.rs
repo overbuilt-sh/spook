@@ -1,13 +1,13 @@
 //! StylePropertyMap and the StylePropertyMapReadOnly interface:
 //! <https://drafts.css-houdini.org/css-typed-om-1/#the-stylepropertymap>
 
-use super::numeric::UnitValue;
+use super::numeric::{UnitValue, numeric_of, numeric_type};
 use super::value::{is_image_property, is_list_valued, property_argument, reify};
 use super::{opaque_property, style_value_text};
 use crate::cssom::declaration::Declaration;
 use crate::webidl::Member::{Get, IterableAt, Method};
 use crate::webidl::{Cx, Interface, interface};
-use spook_css::typed::{MAX_COMPONENTS, specified_value};
+use spook_css::typed::{MAX_COMPONENTS, is_position_property, specified_value};
 use spook_css::{NumericType, UnparsedPart, parse_unparsed};
 use spook_js::{FastSet, JsResult, Value};
 
@@ -110,6 +110,14 @@ fn pair_at(cx: &mut Cx, index: usize, key_only: bool) -> JsResult<Option<(Value,
 fn input_from(cx: &mut Cx, property: &str, arg: Value, in_list: bool) -> JsResult<String> {
     let typed = cx.is(arg, "CSSStyleValue");
     let text = if typed {
+        // A single length or percentage can supply the horizontal
+        // coordinate. A typed number, including zero, cannot.
+        if is_position_property(property)
+            && let Some(numeric) = numeric_of(cx, arg)
+            && !numeric_type(cx, &numeric).is_some_and(|kind| kind.matches_length_percentage())
+        {
+            return cx.type_error("A coordinate must be a length or percentage");
+        }
         if let Some(associated) = opaque_property(cx, arg)
             && associated != property
         {

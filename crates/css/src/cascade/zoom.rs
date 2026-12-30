@@ -11,6 +11,7 @@ use crate::values::inline::Shift;
 use crate::values::scroll::ScrollStyle;
 use crate::values::shape::FlowShape;
 use crate::values::text::TabSize;
+use crate::values::transform::OffsetPosition;
 use crate::values::{Color, LengthPercentage, LineHeight, Size};
 use std::rc::Rc;
 
@@ -126,6 +127,16 @@ impl ComputedStyle {
             Rc::make_mut(image).map_lengths(&length);
         }
         style.object_position = style.object_position.map(|at| Rc::new(at.each_ref().map(length)));
+        if let Some(origins) = &mut style.origins {
+            let origins = Rc::make_mut(origins);
+            change(&mut origins.distance);
+            origins.perspective.iter_mut().for_each(change);
+            for position in [&mut origins.anchor, &mut origins.offset] {
+                if let OffsetPosition::At(at) = position {
+                    at.iter_mut().for_each(change);
+                }
+            }
+        }
         if style.outline.is_some() {
             let outline = style.outline_mut();
             outline.width *= by;

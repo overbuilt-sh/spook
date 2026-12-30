@@ -398,6 +398,31 @@ pub fn positions(cursor: Cursor, property: fn(LayerPart) -> Longhand) -> Parsed 
 }
 
 pub fn shorthand(cursor: Cursor) -> Parsed {
+    read_shorthand(cursor, |_| {})
+}
+
+/// The specified components of one background layer, before the parser
+/// resolves an edge offset or supplies defaults. CSSOM needs these when
+/// reading or removing a position set through the shorthand.
+#[derive(Default)]
+pub(crate) struct LayerTokens<'a> {
+    pub image: &'a [Token],
+    pub position: &'a [Token],
+    pub size: &'a [Token],
+    pub repeat: &'a [Token],
+    pub attachment: &'a [Token],
+    pub origin: &'a [Token],
+    pub clip: &'a [Token],
+    pub color: &'a [Token],
+}
+
+pub(crate) fn layer_tokens(tokens: &[Token]) -> Option<Vec<LayerTokens<'_>>> {
+    let mut layers = Vec::new();
+    read_shorthand(Cursor::new(tokens), |layer| layers.push(layer))?;
+    Some(layers)
+}
+
+fn read_shorthand<'a>(cursor: Cursor<'a>, mut record: impl FnMut(LayerTokens<'a>)) -> Parsed {
     let (mut images, mut x, mut y, mut sizes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut repeats, mut fixed, mut origins, mut clips) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut last_color = Value::Initial;
@@ -411,42 +436,57 @@ pub fn shorthand(cursor: Cursor) -> Parsed {
         let (mut picture, mut place, mut extent, mut tiling, mut attached, mut shade) =
             (None, None, None, None, None, None);
         let mut areas = Vec::new();
+        let mut layer = LayerTokens::default();
         while !part.is_empty() {
+            let before = part.tokens();
+            let used = |after: Cursor| &before[..before.len() - after.tokens().len()];
             if picture.is_none()
                 && let Some(value) = image(&mut part)
             {
+                layer.image = used(part);
                 picture = Some(value);
             } else if place.is_none()
                 && let Some(value) = background_position(&mut part)
             {
+                layer.position = used(part);
                 place = Some(value);
                 part.skip_whitespace();
                 if part.eat(&Token::Delim('/')) {
                     part.skip_whitespace();
+                    let start = part.tokens();
                     extent = Some(size(&mut part)?);
+                    layer.size = &start[..start.len() - part.tokens().len()];
                 }
             } else if tiling.is_none()
                 && let Some(value) = repeat(&mut part)
             {
+                layer.repeat = used(part);
                 tiling = Some(value);
             } else if attached.is_none()
                 && let Some(value) = attachment(&mut part)
             {
+                layer.attachment = used(part);
                 attached = Some(value);
             } else if areas.len() < 2
                 && let Some(value) = clip(&mut part)
             {
+                if areas.is_empty() && value != BoxArea::Text {
+                    layer.origin = used(part);
+                }
+                layer.clip = used(part);
                 areas.push(value);
             } else if shade.is_none()
                 && index + 1 == count
                 && let Some(value) = color(&mut part)
             {
+                layer.color = used(part);
                 shade = Some(value);
             } else {
                 return None;
             }
             part.skip_whitespace();
         }
+        record(layer);
         let [across, down] = place.unwrap_or([Length::Percent(0.0), Length::Percent(0.0)]);
         images.push(picture.unwrap_or(Image::None));
         x.push(across);

@@ -15,7 +15,7 @@ use crate::values::mix::{How, positive};
 use crate::values::scroll::ScrollPart;
 use crate::values::svg::{SvgColor, SvgProperty, SvgValue};
 use crate::values::text::TabSize;
-use crate::values::transform::{self, TransformStyle};
+use crate::values::transform::{self, OffsetPosition, TransformStyle};
 use crate::values::{AspectRatio, Color, Display, LengthPercentage, LineHeight, Longhand, Size};
 use std::rc::Rc;
 
@@ -359,6 +359,27 @@ impl ComputedStyle {
                     let middle = MIDDLE;
                     let (a, b) = (a.as_deref().unwrap_or(&middle), b.as_deref().unwrap_or(&middle));
                     Some(Some(how.lengths(a, b).into()))
+                })
+            }
+            L::OffsetAnchor | L::OffsetPosition | L::OffsetDistance | L::PerspectiveOrigin => {
+                if a.origins.is_none() && b.origins.is_none() && matches!(how, How::Between(_)) {
+                    self.copy(property, a);
+                    return Mixed::Same;
+                }
+                let (a, b) = (a.origins(), b.origins());
+                let point = |a: &OffsetPosition, b: &OffsetPosition| match (a, b) {
+                    (OffsetPosition::At(a), OffsetPosition::At(b)) => {
+                        Some(OffsetPosition::At(how.lengths(a, b)))
+                    }
+                    _ => None,
+                };
+                self.edit_origins(|own| match property {
+                    L::OffsetAnchor => put(&mut own.anchor, &a.anchor, &b.anchor, how, point),
+                    L::OffsetPosition => put(&mut own.offset, &a.offset, &b.offset, how, point),
+                    L::OffsetDistance => put(&mut own.distance, &a.distance, &b.distance, how, length),
+                    _ => put(&mut own.perspective, &a.perspective, &b.perspective, how, |a, b| {
+                        Some(how.lengths(a, b))
+                    }),
                 })
             }
             L::Background(part @ (LayerPart::X | LayerPart::Y | LayerPart::Size)) => {

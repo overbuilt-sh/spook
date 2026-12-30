@@ -249,6 +249,36 @@ pub fn mix_single(
     a.mix(b, how).map(Some)
 }
 
+/// The starting point and anchor of a motion path. Neither keyword is a
+/// coordinate until the path and reference box are known.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum OffsetPosition {
+    Normal,
+    Auto,
+    At([LengthPercentage; 2]),
+}
+
+/// These positions alone do not cause a transform or establish a containing
+/// block. Keep them separate from the transforms used during layout.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Origins {
+    pub anchor: OffsetPosition,
+    pub offset: OffsetPosition,
+    pub distance: LengthPercentage,
+    pub perspective: [LengthPercentage; 2],
+}
+
+impl Default for Origins {
+    fn default() -> Self {
+        Self {
+            anchor: OffsetPosition::Auto,
+            offset: OffsetPosition::Normal,
+            distance: LengthPercentage::ZERO,
+            perspective: [const { LengthPercentage::Percent(50.0) }; 2],
+        }
+    }
+}
+
 /// Everything that transforms an element.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransformStyle {

@@ -40,7 +40,7 @@ use crate::values::position_try;
 use crate::values::shape::ShapeBox;
 use crate::values::svg::{self, SvgProperty, SvgValue};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, TextWrapStyle, WhiteSpaceTrim, WordBreak};
-use crate::values::transform::{Transform, TransformStyle, is_only_a_look, largest};
+use crate::values::transform::{OffsetPosition, Transform, TransformStyle, is_only_a_look, largest};
 use crate::values::typed::resolved;
 use crate::values::writing::{Combine, Orientation};
 use crate::values::{
@@ -334,6 +334,11 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     if !has_references {
         anchor::order_functions(&mut tokens);
     }
+    let own = name.strip_prefix("-webkit-").unwrap_or(name);
+    let axis = matches!(own, "background-position-x" | "background-position-y");
+    if axis || is_position_property(own) {
+        return layers::positions(&tokens, axis);
+    }
     let is_list = ["margin", "padding", "inset", "gap", "border-radius", "border-width"].contains(&name);
     if takes_length(name)
         && (tokens.len() == 1 || is_list)
@@ -344,7 +349,6 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
     }
     let text = write_tokens(&tokens);
-    let own = name.strip_prefix("-webkit-").unwrap_or(name);
     if own.contains("rule-inset")
         && let Some(values) = parts::inset_parts(own, &tokens)
     {
@@ -492,6 +496,19 @@ pub fn is_property(name: &str) -> bool {
     let mut declarations = Vec::new();
     parse_property(name, Cursor::new(&[Token::Ident("inherit".to_owned())]), false, &mut declarations);
     !declarations.is_empty()
+}
+
+/// Properties for which a single list item can be a CSS `<position>`.
+pub fn is_position_property(name: &str) -> bool {
+    matches!(
+        name,
+        "background-position"
+            | "mask-position"
+            | "object-position"
+            | "offset-anchor"
+            | "offset-position"
+            | "perspective-origin"
+    )
 }
 
 fn write_ident(name: &str, out: &mut String) {
@@ -1082,9 +1099,20 @@ impl ComputedStyle {
                 return Some(order.unwrap_or_default() + &anchor.text(anchor::AnchorPart::Tries));
             }
             "object-position" => match &self.object_position {
-                Some(at) => format!("{} {}", length(&at[0]), length(&at[1])),
+                Some(at) => sums::coordinates([at.each_ref()])?,
                 None => word("50% 50%"),
             },
+            "offset-anchor" | "offset-position" => {
+                let origins = self.origins();
+                let position = if name == "offset-anchor" { &origins.anchor } else { &origins.offset };
+                match position {
+                    OffsetPosition::Auto => word("auto"),
+                    OffsetPosition::Normal => word("normal"),
+                    OffsetPosition::At(at) => sums::coordinates([at.each_ref()])?,
+                }
+            }
+            "offset-distance" => sums::coordinates([[&self.origins().distance]])?,
+            "perspective-origin" => sums::coordinates([self.origins().perspective.each_ref()])?,
             "font-size" => px(self.font_size),
             "font-weight" => self.font_weight.to_string(),
             "font-style" => on(self.font_style == FontStyle::Italic, "italic", "normal"),

@@ -200,6 +200,9 @@ const COMPUTED: &[&str] = &[
     "min-width",
     "object-fit",
     "object-position",
+    "offset-anchor",
+    "offset-distance",
+    "offset-position",
     "opacity",
     "order",
     "orphans",
@@ -214,6 +217,7 @@ const COMPUTED: &[&str] = &[
     "padding-left",
     "padding-right",
     "padding-top",
+    "perspective-origin",
     "pointer-events",
     "position",
     "position-anchor",
@@ -403,7 +407,9 @@ impl Declaration {
             }
             return Some(text);
         }
-        find(&self.list(cx), name).map(|entry| entry.value)
+        find(&self.list(cx), name)
+            .filter(|entry| !name.starts_with("background-position") || !entry.value.is_empty())
+            .map(|entry| entry.value)
     }
 
     pub(super) fn clear(&self, cx: &mut Cx) -> JsResult<()> {
@@ -429,7 +435,18 @@ impl Declaration {
         } else {
             let Some(value) = value_text(name, value) else { return Ok(()) };
             let new = DeclarationText { name: name.to_owned(), value, important };
-            list.retain(|d| new.value_of(&d.name).is_none());
+            // Replacing one axis must also replace an earlier !important
+            // value supplied by a shorthand, leaving its siblings intact.
+            if name.starts_with("background-position")
+                && list.iter().any(|d| {
+                    (d.name == "background" || d.name == "background-position" && d.name != name)
+                        && !d.value.contains("var(")
+                })
+            {
+                remove_declaration(&mut list, name);
+            } else {
+                list.retain(|d| !new.replaces(&d.name));
+            }
             match list.iter_mut().find(|d| d.name == name) {
                 Some(known) => *known = new,
                 None => list.push(new),

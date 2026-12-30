@@ -26,6 +26,47 @@ const RED: Color = Color::rgb(255, 0, 0);
 const GREEN: Color = Color::rgb(0, 128, 0);
 
 #[test]
+fn positions_alone_do_not_transform_a_box() {
+    let html = "<div id=t></div>";
+    let initial = style_of("", html);
+    let positioned = style_of(
+        "#t { offset-anchor: top; offset-position: 2em 50%; offset-distance: -10px;
+              perspective-origin: left bottom }",
+        html,
+    );
+    assert_eq!(positioned.value_text("offset-position").as_deref(), Some("32px 50%"));
+    assert!(initial.takes_same_room(&positioned));
+    assert!(!positioned.is_transformed());
+    assert!(!positioned.contains_absolute());
+    assert!(!positioned.contains_fixed());
+    assert_eq!(positioned.perspective_origin([120.0, 40.0]), [0.0, 40.0]);
+}
+
+#[test]
+fn explicit_and_animated_initial_positions_compare_equal() {
+    let style = |css: &str| style_of(&format!("#t {{ {css} }}"), "<div id=t></div>");
+    let initial = style("");
+    let explicit =
+        style("offset-anchor: auto; offset-position: normal; offset-distance: 0; perspective-origin: center");
+    let from = style("offset-distance: -10px; perspective-origin: top left");
+    let to = style("offset-distance: 10px; perspective-origin: bottom right");
+    let mut middle = (*from).clone();
+    for name in ["offset-distance", "perspective-origin"] {
+        let property = longhands(name).unwrap()[0];
+        assert!(explicit.agrees(&initial, property));
+        assert!(initial.agrees(&explicit, property));
+        middle.mix(property, &from, &to, mix::How::Between(0.5));
+    }
+    assert!(middle.agrees(&initial, Longhand::PerspectiveOrigin));
+    assert!(middle.agrees(&initial, Longhand::OffsetDistance));
+    let mut reset = (*to).clone();
+    reset.copy(Longhand::PerspectiveOrigin, &initial);
+    assert_eq!(reset.value_text("offset-distance").as_deref(), Some("10px"));
+    reset.copy(Longhand::OffsetDistance, &initial);
+    assert!(reset.agrees(&initial, Longhand::OffsetDistance));
+}
+
+#[test]
 fn white_space_and_wrapping() {
     let style = |css: &str| style_of(&format!("#t{{{css}}}"), "<div id=t>");
     let text = |css: &str, name: &str| style(css).value_text(name).unwrap();

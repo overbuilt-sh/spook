@@ -414,19 +414,15 @@ fn position_part(cursor: &mut Cursor) -> Option<Part> {
 /// <https://drafts.csswg.org/css-values/#typedef-position>, as the offsets of
 /// each axis. Percentages are of the space left over.
 pub fn position(cursor: &mut Cursor) -> Option<[Length; 2]> {
-    let mut parts = *cursor;
-    let place = background_position(cursor)?;
-    let mut count = 0;
-    parts.skip_whitespace();
-    while position_part(&mut parts).is_some() {
-        count += 1;
-        parts.skip_whitespace();
-    }
-    (count != 3).then_some(place)
+    read_position(cursor, false)
 }
 
 /// The same with three parts allowed, which only backgrounds have.
 pub fn background_position(cursor: &mut Cursor) -> Option<[Length; 2]> {
+    read_position(cursor, true)
+}
+
+fn read_position(cursor: &mut Cursor, allow_three: bool) -> Option<[Length; 2]> {
     let mut parts = Vec::new();
     while parts.len() < 4 {
         let mut ahead = *cursor;
@@ -454,6 +450,7 @@ pub fn background_position(cursor: &mut Cursor) -> Option<[Length; 2]> {
     let mut parts = parts.into_iter();
     match count {
         0 => None,
+        3 if !allow_three => None,
         1 => {
             let part = parts.next()?;
             let down = axis(&part) == Some(1);
