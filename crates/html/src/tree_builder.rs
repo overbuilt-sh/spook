@@ -77,6 +77,28 @@ pub struct Options {
     pub scripting: bool,
 }
 
+/// How much of what scripts wrote is looked at for each script that the parser
+/// waits for, in bytes. Every such script can have written more.
+const MAX_WRITTEN: usize = 256 * 1024;
+
+/// What there is to look at while the parser waits for a script:
+/// <https://html.spec.whatwg.org/multipage/parsing.html#speculative-html-parsing>
+///
+/// Each parser here goes on from where the real one waits, in a document of its
+/// own that starts with nothing but the elements that are open.
+#[derive(Default)]
+pub struct Ahead {
+    /// For what scripts wrote before text that was looked at already.
+    pub written: Option<(Document, Parser)>,
+    /// For all the text, if nobody looks at that yet. What comes later goes to
+    /// the same parser.
+    pub all: Option<(Document, Parser)>,
+    /// What came since the last `all`.
+    pub more: String,
+    /// Whether some of the text may let a picture have several sources.
+    pub has_sets: bool,
+}
+
 /// An HTML parser that can be stopped at each script. It works on a document
 /// that others may change in the meantime.
 pub struct Parser {
@@ -86,6 +108,14 @@ pub struct Parser {
     insertion_points: Vec<Option<usize>>,
     /// A token that waits until the host has dealt with [`Step::Choices`].
     deferred: Option<Token>,
+    /// Where the text ends that scripts wrote at an insertion point.
+    written: usize,
+    /// Whether nobody has looked at that yet.
+    is_unseen: bool,
+    /// Up to where someone looked at all the text, see [`Self::look_ahead`].
+    seen: Option<usize>,
+    /// Whether someone else looks at the text that no script wrote.
+    is_known: bool,
 }
 
 impl Parser {
@@ -96,6 +126,10 @@ impl Parser {
             builder: TreeBuilder::new(target, options),
             insertion_points: Vec::new(),
             deferred: None,
+            written: 0,
+            is_unseen: false,
+            seen: None,
+            is_known: false,
         }
     }
 
@@ -208,10 +242,74 @@ impl Parser {
             self.tokenizer.insert(usize::MAX, text);
             return;
         };
+        let before = self.tokenizer.end();
         let end = self.tokenizer.insert(at, text);
+        let added = self.tokenizer.end() - before;
+        let start = end - added;
+        self.written = if self.written > start { self.written + added } else { end };
+        self.is_unseen |= added > 0;
+        if let Some(seen) = self.seen.as_mut().filter(|seen| **seen >= start) {
+            *seen += added;
+        }
         for point in self.insertion_points.iter_mut().flatten().filter(|point| **point >= at) {
             *point += end - at;
         }
+    }
+
+    // Looking ahead.
+
+    /// Says that someone else looks at the text that no script writes.
+    pub fn set_known(&mut self) {
+        self.is_known = true;
+    }
+
+    pub fn is_known(&self) -> bool {
+        self.is_known
+    }
+
+    /// The text after a script that this waits for, as far as nobody has looked
+    /// at it yet.
+    pub fn look_ahead(&mut self, document: &Document) -> Option<Ahead> {
+        let (position, end) = (self.tokenizer.position(), self.tokenizer.end());
+        // Past that place, the other parser knows less than this one.
+        let seen = self.seen.filter(|seen| *seen >= position);
+        let mut ahead = Ahead::default();
+        if std::mem::take(&mut self.is_unseen) && self.written > position && (self.is_known || seen.is_some())
+        {
+            let end = self.written.min(position.saturating_add(MAX_WRITTEN));
+            ahead.written = Some(self.branch(document, end));
+        }
+        if !self.is_known {
+            match seen {
+                Some(seen) => self.tokenizer.between(seen, end).clone_into(&mut ahead.more),
+                None if end > position => ahead.all = Some(self.branch(document, end)),
+                None => {}
+            }
+            if seen.is_some() || ahead.all.is_some() {
+                self.seen = Some(end);
+            }
+        }
+        if ahead.written.is_none() && ahead.all.is_none() && ahead.more.is_empty() {
+            return None;
+        }
+        let end = if self.is_known { self.written } else { end };
+        ahead.has_sets = self.tokenizer.between(position, end).contains("srcset");
+        Some(ahead)
+    }
+
+    /// A parser that goes on from here up to `end`, and its document.
+    fn branch(&self, document: &Document, end: usize) -> (Document, Self) {
+        let mut copy = Document::new();
+        let root = copy.root();
+        copy.set_mode(root, document.kind(self.builder.target).mode);
+        let builder = self.builder.branch(document, &mut copy);
+        let parser = Self {
+            tokenizer: self.tokenizer.branch(end),
+            builder,
+            deferred: self.deferred.clone(),
+            ..Self::new("", root, self.builder.options)
+        };
+        (copy, parser)
     }
 }
 
@@ -256,7 +354,7 @@ pub fn parse_fragment(document: &mut Document, context: &Element, html: &str, op
         builder.template_modes.push(InsertionMode::InTemplate);
     }
     builder.reset_insertion_mode(document);
-    let mut parser = Parser { tokenizer, builder, insertion_points: Vec::new(), deferred: None };
+    let mut parser = Parser { tokenizer, builder, ..Parser::new("", target, options) };
     parser.tokenizer.in_foreign_content = parser.builder.is_in_foreign_content(document);
     while parser.run(document) != Step::Done {}
     while let Some(child) = document.first_child(html) {
@@ -306,6 +404,17 @@ struct TreeBuilder {
     choices: Vec<ChoiceChange>,
 }
 
+/// An element as its tag says.
+fn without_extra(element: &Element) -> Element {
+    Element {
+        name: element.name.clone(),
+        namespace: element.namespace.clone(),
+        prefix: element.prefix.clone(),
+        attributes: element.attributes.clone(),
+        extra: None,
+    }
+}
+
 /// A place for a new node: under a parent, before a sibling or last.
 type Place = (NodeId, Option<NodeId>);
 
@@ -334,6 +443,80 @@ impl TreeBuilder {
             tells_choices: false,
             open_choices: Vec::new(),
             choices: Vec::new(),
+        }
+    }
+
+    /// The same in another document, which gets copies of the elements that are
+    /// open, each inside of the one before.
+    fn branch(&self, document: &Document, copy: &mut Document) -> Self {
+        let root = copy.root();
+        let mut parent = root;
+        let mut copies: Vec<(NodeId, NodeId)> = Vec::new();
+        for &node in &self.open {
+            let Some(element) = document.element(node) else { continue };
+            let content = element.extra.as_ref().and_then(|extra| extra.content);
+            let shadow = content.and_then(|content| match document.data(content)? {
+                NodeData::ShadowRoot { options, .. } => Some(*options),
+                _ => None,
+            });
+            let mut own = without_extra(element);
+            let made = if let Some(options) = shadow {
+                // See `insert_template`.
+                let shadow = copy.create(NodeData::ShadowRoot { host: parent, options });
+                if let Some(host) = copy.element_mut(parent) {
+                    host.extra_mut().shadow_root = Some(shadow);
+                }
+                own.extra_mut().content = Some(shadow);
+                copy.create(NodeData::Element(own))
+            } else {
+                let made = copy.create(NodeData::Element(own));
+                copy.append(parent, made);
+                made
+            };
+            if element.is_html("picture") {
+                // An image that comes later chooses among these.
+                let sources = document.children(node).filter_map(|child| document.element(child));
+                for source in sources.filter(|child| child.is_html("source")) {
+                    let source = copy.create(NodeData::Element(without_extra(source)));
+                    copy.append(made, source);
+                }
+            }
+            copies.push((node, made));
+            let content = copy.element(made).and_then(|e| e.extra.as_ref()?.content);
+            parent = content.unwrap_or(made);
+        }
+        let find = |node: NodeId| copies.iter().find(|(old, _)| *old == node).map(|(_, made)| *made);
+        let head = self.head.map(|head| {
+            find(head).unwrap_or_else(|| {
+                let made = copy.create_element("head", Vec::new());
+                if let Some((_, html)) = copies.first() {
+                    copy.append(*html, made);
+                }
+                made
+            })
+        });
+        let formatting = self.formatting.iter().map(|entry| match entry {
+            Formatting::Marker => Formatting::Marker,
+            Formatting::Element(node, name, attributes) => {
+                let made = find(*node).unwrap_or_else(|| copy.create_element(name, attributes.clone()));
+                Formatting::Element(made, name.clone(), attributes.clone())
+            }
+        });
+        Self {
+            formatting: formatting.collect(),
+            open: copies.iter().map(|(_, made)| *made).collect(),
+            template_modes: self.template_modes.clone(),
+            mode: self.mode,
+            original_mode: self.original_mode,
+            head,
+            form: self.form.and_then(find),
+            frameset_ok: self.frameset_ok,
+            foster_parenting: self.foster_parenting,
+            had_duplicates: self.had_duplicates,
+            pending_table_text: self.pending_table_text.clone(),
+            skip_newline: self.skip_newline,
+            stopped: self.stopped,
+            ..Self::new(root, self.options)
         }
     }
 

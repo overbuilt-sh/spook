@@ -516,6 +516,10 @@ pub trait Embedder {
     /// Starts to load something that will be asked for in the same way later.
     fn preload(&self, _request: Request) {}
 
+    /// Starts to load what markup asks for that the parser cannot get to yet, as
+    /// it waits for a script. `None` says that the parser is done.
+    fn look_ahead(&self, _ahead: Option<spook_html::Ahead>) {}
+
     /// Whether that worked, or `None` while it is on its way.
     fn preload_state(&self, _request: &Request) -> Option<bool> {
         Some(false)

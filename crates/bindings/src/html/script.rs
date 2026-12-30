@@ -942,6 +942,7 @@ pub fn abort_parser(cx: &mut Cx) {
     }
     scripts.aborted.set(true);
     scripts.stop(&cx.world);
+    window.view.look_ahead(None);
     if !cx.world.open_windows().iter().any(|other| other.scripts.is_parsing()) {
         cx.world.document.borrow_mut().note_created(false);
     }
@@ -962,7 +963,11 @@ fn parse(cx: &mut Cx) {
         let blocking = scripts.blocking.borrow().clone();
         if let Some(script) = blocking {
             let is_loading = matches!(*script.source.borrow(), Source::Loading);
-            if is_loading || window.view.has_pending_sheets() || gives_way(cx, &window, &script) {
+            let is_waiting = is_loading || window.view.has_pending_sheets();
+            if is_waiting {
+                look_ahead(cx);
+            }
+            if is_waiting || gives_way(cx, &window, &script) {
                 return;
             }
             *scripts.blocking.borrow_mut() = None;
@@ -1001,12 +1006,41 @@ fn parse(cx: &mut Cx) {
             Some(Step::Done) => {
                 let parser = scripts.parser.take();
                 scripts.parsing.set(false);
+                window.view.look_ahead(None);
                 if matches!(parser, Some(AnyParser::Xml(_))) {
                     super::selectedcontent::parsed(cx, window.document.get(), true);
                 }
                 return;
             }
         }
+    }
+}
+
+/// Has the view ask for what comes after a script that the parser waits for:
+/// <https://html.spec.whatwg.org/multipage/parsing.html#speculative-html-parsing>
+fn look_ahead(cx: &Cx) {
+    let window = cx.window();
+    let scripts = &window.scripts;
+    let feed = scripts.feed.borrow().clone();
+    let ahead = {
+        let mut parser = scripts.parser.borrow_mut();
+        let Some(AnyParser::Html(parser)) = parser.as_mut() else { return };
+        // The script that runs may write more. This comes again once it is over.
+        if parser.has_insertion_point() {
+            return;
+        }
+        if let Some(feed) = feed.filter(|_| !parser.is_known()) {
+            // Whether that is all can wait until the parser gets there.
+            let (text, _) = feed.take();
+            if !text.is_empty() {
+                parser.append(&text);
+            }
+        }
+        let document = cx.world.document.borrow();
+        parser.look_ahead(&document)
+    };
+    if ahead.is_some() {
+        window.view.look_ahead(ahead);
     }
 }
 
