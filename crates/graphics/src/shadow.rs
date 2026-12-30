@@ -72,6 +72,18 @@ pub fn blurred(
     Some(out)
 }
 
+/// Blurs what is already drawn. What would come from outside of the mask is missing at its edges.
+pub fn soften(mask: &mut Mask, deviation: f32) {
+    let (across, down) = (mask.width() as usize, mask.height() as usize);
+    let mut values: Vec<f32> = mask.data().iter().map(|v| f32::from(*v)).collect();
+    let radii = box_radii(deviation);
+    blur_lines(&mut values, (across, 1), (down, across), radii);
+    blur_lines(&mut values, (down, across), (across, 1), radii);
+    for (out, value) in mask.data_mut().iter_mut().zip(values) {
+        *out = (value + 0.5) as u8;
+    }
+}
+
 /// The radii of three averages that come closest to a Gaussian.
 pub fn box_radii(deviation: f32) -> [usize; 3] {
     let ideal = (12.0 * deviation * deviation / 3.0 + 1.0).sqrt();
