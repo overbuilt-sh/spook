@@ -1698,9 +1698,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             Value::GridFlow { by_column, dense }
         }
         Longhand::GridLanesDirection => Value::LaneDirection(grid::LaneDirection::parse(&mut cursor)?),
-        Longhand::GridLanesPack => {
-            Value::Flag(keyword(&mut cursor, &[("normal", false), ("dense", true)])?)
-        }
+        Longhand::GridLanesPack => Value::Flag(keyword(&mut cursor, &[("normal", false), ("dense", true)])?),
         Longhand::GridLine(_) => Value::GridLine(grid::grid_line(&mut cursor)?),
     };
     if property != Longhand::Display {

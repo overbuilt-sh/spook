@@ -443,11 +443,7 @@ impl Layout<'_> {
                 rect.y = if reverse { -at - rect.height - laid.margin.bottom } else { at + laid.margin.top };
             }
             if decorations.is_some() {
-                placed.push(super::rules::Placed {
-                    tracks: tracks.clone(),
-                    at,
-                    size,
-                });
+                placed.push(super::rules::Placed { tracks: tracks.clone(), at, size });
             }
             if matches!(
                 flow,
