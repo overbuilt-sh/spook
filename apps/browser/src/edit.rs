@@ -1,6 +1,9 @@
 //! Editing a line of text, as in the address field.
 
-/// A line of text with a caret and a selection, both in bytes.
+use std::iter::Peekable;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+
+/// A line of text with a caret and a selection, in bytes at grapheme boundaries.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Edit {
     text: String,
@@ -83,13 +86,14 @@ impl Edit {
         if text.is_empty() {
             return;
         }
-        self.composing = Some((part.0, self.caret));
         if let Some((from, to)) = selected
             && text.is_char_boundary(from)
             && text.is_char_boundary(to)
         {
-            (self.anchor, self.caret) = (part.0 + from, part.0 + to);
+            self.select(part.0 + from, part.0 + to);
         }
+        // Replace exactly the preedit bytes, even when they join a neighboring grapheme.
+        self.composing = Some((part.0, part.0 + text.len()));
     }
 
     /// Ends that with the text that was meant.
@@ -115,7 +119,8 @@ impl Edit {
     fn put(&mut self, (start, end): (usize, usize), text: &str) {
         self.composing = None;
         self.text.replace_range(start..end, text);
-        self.caret = start + text.len();
+        // Inserting a joiner or removing a separator can join the two sides.
+        self.caret = self.boundary(start + text.len(), true);
         self.anchor = self.caret;
     }
 
@@ -132,10 +137,17 @@ impl Edit {
 
     /// Adds what the text is probably going to be. It is selected, so typing goes
     /// on as if it was not there.
-    pub fn complete(&mut self, rest: &str) {
-        self.anchor = self.text.len();
+    pub fn complete(&mut self, rest: &str) -> bool {
+        let start = self.text.len();
         self.text += rest;
+        // Reject a suffix that cannot be replaced without losing typed text.
+        if self.boundary(start, false) != start {
+            self.text.truncate(start);
+            return false;
+        }
+        self.anchor = start;
         self.caret = self.text.len();
+        true
     }
 
     /// Deletes the selection or, without one, up to where a step leads.
@@ -166,17 +178,30 @@ impl Edit {
         }
     }
 
-    pub fn put_caret(&mut self, at: usize, extends: bool) {
-        (self.is_typing, self.composing) = (false, None);
-        self.caret = at.min(self.text.len());
-        if !extends {
-            self.anchor = self.caret;
+    /// Keeps a boundary as is, otherwise goes to the requested edge of the grapheme.
+    fn boundary(&self, at: usize, forward: bool) -> usize {
+        let text = self.text();
+        let at = if forward { text.ceil_char_boundary(at) } else { text.floor_char_boundary(at) };
+        // The cursor has the whole line, so it never needs another chunk.
+        let mut cursor = GraphemeCursor::new(at, text.len(), true);
+        if cursor.is_boundary(text, 0).unwrap() {
+            at
+        } else if forward {
+            cursor.next_boundary(text, 0).unwrap().unwrap_or(text.len())
+        } else {
+            cursor.prev_boundary(text, 0).unwrap().unwrap_or(0)
         }
+    }
+
+    pub fn put_caret(&mut self, at: usize, extends: bool) {
+        self.select(if extends { self.anchor } else { at }, at);
     }
 
     pub fn select(&mut self, start: usize, end: usize) {
         (self.is_typing, self.composing) = (false, None);
-        (self.anchor, self.caret) = (start.min(self.text.len()), end.min(self.text.len()));
+        // Expand a nonempty selection to whole graphemes, preserving its direction.
+        self.anchor = self.boundary(start, start > end);
+        self.caret = self.boundary(end, end > start);
     }
 
     pub fn select_all(&mut self) {
@@ -185,15 +210,13 @@ impl Edit {
 
     /// Selects the word at a place, or what is between two.
     pub fn select_word(&mut self, at: usize) {
-        let at = at.min(self.text.len());
-        let kind = |c: char| c.is_alphanumeric();
-        let Some(here) = self.text[at..].chars().next().or_else(|| self.text.chars().next_back()) else {
-            return;
-        };
-        let same = |c: &char| kind(*c) == kind(here);
-        let before: usize = self.text[..at].chars().rev().take_while(same).map(char::len_utf8).sum();
-        let after: usize = self.text[at..].chars().take_while(same).map(char::len_utf8).sum();
-        self.select(at - before, at + after);
+        let at = self.boundary(at, false);
+        let (before, after) = self.text.split_at(at);
+        let mut before = before.graphemes(true).rev().peekable();
+        let mut after = after.graphemes(true).peekable();
+        let Some(here) = after.peek().or(before.peek()) else { return };
+        let word = is_word(here);
+        self.select(at - run(&mut before, word), at + run(&mut after, word));
     }
 
     pub fn undo(&mut self) {
@@ -212,35 +235,34 @@ impl Edit {
 
     fn after(&self, step: Step) -> usize {
         let (before, after) = self.text.split_at(self.caret);
-        let is_word = |c: &char| c.is_alphanumeric();
-        let length = |chars: &mut dyn Iterator<Item = char>| chars.map(char::len_utf8).sum::<usize>();
-        // The gap before the next word, and the word.
-        let word = |chars: Vec<char>| {
-            let gap = chars.iter().take_while(|c| !is_word(c)).count();
-            let all = gap + chars[gap..].iter().take_while(|c| is_word(c)).count();
-            length(&mut chars.into_iter().take(all))
-        };
         match step {
             Step::Start => 0,
             Step::End => self.text.len(),
-            Step::Left => {
-                let marks = length(&mut before.chars().rev().take_while(|c| is_mark(*c)));
-                let letter = before[..before.len() - marks].chars().next_back().map_or(0, char::len_utf8);
-                self.caret - marks - letter
-            }
-            Step::Right => {
-                let letter = after.chars().next().map_or(0, char::len_utf8);
-                self.caret + letter + length(&mut after[letter..].chars().take_while(|c| is_mark(*c)))
-            }
-            Step::WordLeft => self.caret - word(before.chars().rev().collect()),
-            Step::WordRight => self.caret + word(after.chars().collect()),
+            Step::Left => self.caret - before.graphemes(true).next_back().map_or(0, str::len),
+            Step::Right => self.caret + after.graphemes(true).next().map_or(0, str::len),
+            Step::WordLeft => self.caret - word_step(before.graphemes(true).rev()),
+            Step::WordRight => self.caret + word_step(after.graphemes(true)),
         }
     }
 }
 
-/// Marks that belong to the letter before them.
-fn is_mark(c: char) -> bool {
-    matches!(u32::from(c), 0x300..=0x36F | 0xFE00..=0xFE0F | 0x1F3FB..=0x1F3FF | 0x200D)
+fn is_word(grapheme: &str) -> bool {
+    grapheme.chars().any(char::is_alphanumeric)
+}
+
+/// The byte length of consecutive letters and digits, or of the gap between words.
+fn run<'a>(letters: &mut Peekable<impl Iterator<Item = &'a str>>, word: bool) -> usize {
+    let mut length = 0;
+    while let Some(letter) = letters.next_if(|letter| is_word(letter) == word) {
+        length += letter.len();
+    }
+    length
+}
+
+/// Cross the gap, then the word, in either direction.
+fn word_step<'a>(letters: impl Iterator<Item = &'a str>) -> usize {
+    let mut letters = letters.peekable();
+    run(&mut letters, false) + run(&mut letters, true)
 }
 
 #[cfg(test)]
@@ -307,5 +329,125 @@ mod tests {
         let mut empty = Edit::default();
         empty.select_word(0);
         assert!(!empty.has_selection());
+    }
+
+    #[test]
+    fn graphemes_move_select_and_delete_in_one_step() {
+        for letter in ["ن\u{64e}\u{651}", "e\u{301}", "क्ष", "🇱🇧", "👩🏽\u{200d}💻"] {
+            let text = format!("a{letter}b");
+            let mut edit = Edit::from(text.as_str());
+            edit.go(Step::Left, false);
+            edit.go(Step::Left, true);
+            assert_eq!((edit.selected_text(), edit.caret()), (letter, 1));
+            edit.go(Step::Right, false);
+            edit.go(Step::Left, false);
+            assert_eq!(edit.caret(), 1);
+            edit.go(Step::Right, true);
+            assert_eq!((edit.selected_text(), edit.caret()), (letter, 1 + letter.len()));
+            edit.go(Step::Left, false);
+            edit.delete(Step::Right);
+            assert_eq!((edit.text(), edit.caret()), ("ab", 1));
+            edit.undo();
+            edit.go(Step::Right, false);
+            edit.delete(Step::Left);
+            assert_eq!((edit.text(), edit.caret()), ("ab", 1));
+        }
+    }
+
+    #[test]
+    fn graphemes_stay_in_their_words_and_gaps() {
+        let first = "cafe\u{301}";
+        let gap = ".🇱🇧👩🏽\u{200d}💻";
+        let last = "ب\u{64e}يت";
+        let text = format!("{first}{gap}{last}");
+        let mut edit = Edit::from(text.as_str());
+        edit.go(Step::Start, false);
+        edit.go(Step::WordRight, false);
+        assert_eq!(edit.caret(), first.len());
+        edit.go(Step::WordRight, true);
+        assert_eq!(edit.selected_text(), format!("{gap}{last}"));
+        edit.go(Step::Right, false);
+        edit.go(Step::WordLeft, false);
+        edit.go(Step::WordLeft, true);
+        assert_eq!(edit.selected_text(), format!("{first}{gap}"));
+        edit.go(Step::Right, false);
+        edit.delete(Step::WordLeft);
+        assert_eq!(edit.text(), last);
+        edit.undo();
+        edit.go(Step::Start, false);
+        edit.go(Step::WordRight, false);
+        edit.delete(Step::WordRight);
+        assert_eq!(edit.text(), first);
+    }
+
+    #[test]
+    fn graphemes_cover_partial_byte_ranges_and_double_clicks() {
+        let mut edit = Edit::from("ae\u{301}b🇯🇵c");
+        edit.select_word("ae".len());
+        assert_eq!(edit.selected_text(), "ae\u{301}b");
+        let start = "ae\u{301}b".len();
+        let end = start + "🇯🇵".len();
+        edit.select_word(start + 1);
+        assert_eq!(edit.selected_text(), "🇯🇵");
+        edit.put_caret(start + 4, false);
+        assert_eq!(edit.selection(), (start, start));
+        edit.put_caret(end - 1, true);
+        assert_eq!(edit.selection(), (start, end));
+        edit.select(end - 1, start + 1);
+        assert_eq!((edit.selected_text(), edit.caret()), ("🇯🇵", start));
+        edit.insert("d");
+        assert_eq!(edit.text(), "ae\u{301}bdc");
+        edit.put_caret(usize::MAX, false);
+        assert_eq!(edit.caret(), edit.text().len());
+    }
+
+    #[test]
+    fn graphemes_can_join_across_an_edit_and_be_undone() {
+        let mut edit = Edit::from("🇱-🇧x");
+        edit.put_caret("🇱".len(), false);
+        edit.delete(Step::Right);
+        assert_eq!((edit.text(), edit.caret()), ("🇱🇧x", "🇱🇧".len()));
+        edit.undo();
+        assert_eq!((edit.text(), edit.caret()), ("🇱-🇧x", "🇱".len()));
+        edit.redo();
+        edit.delete(Step::Left);
+        assert_eq!(edit.text(), "x");
+
+        let mut edit = Edit::from("👩💻");
+        edit.put_caret("👩".len(), false);
+        edit.insert("\u{200d}");
+        assert_eq!(edit.caret(), edit.text().len());
+        edit.delete(Step::Left);
+        assert_eq!(edit.text(), "");
+    }
+
+    #[test]
+    fn graphemes_joined_by_preedit_keep_the_exact_replacement_range() {
+        let mut edit = Edit::from("👩💻");
+        let start = "👩".len();
+        let joiner = "\u{200d}";
+        edit.put_caret(start, false);
+        edit.compose(joiner, None);
+        assert_eq!(edit.composing(), Some((start, start + joiner.len())));
+        assert_eq!(edit.caret(), edit.text().len());
+        edit.compose("", None);
+        assert_eq!((edit.text(), edit.caret()), ("👩💻", start));
+        edit.compose(joiner, Some((0, joiner.len())));
+        edit.commit("x");
+        assert_eq!(edit.text(), "👩x💻");
+        edit.undo();
+        assert_eq!(edit.text(), "👩💻");
+    }
+
+    #[test]
+    fn graphemes_in_the_typed_prefix_survive_completion() {
+        let mut edit = Edit::from("cafe");
+        assert!(!edit.complete("\u{301}.org"));
+        assert_eq!((edit.text(), edit.has_selection()), ("cafe", false));
+        edit.insert("\u{301}");
+        assert!(edit.complete(".org"));
+        assert_eq!(edit.selected_text(), ".org");
+        edit.insert("s");
+        assert_eq!(edit.text(), "cafe\u{301}s");
     }
 }
