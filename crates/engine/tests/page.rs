@@ -1310,6 +1310,125 @@ fn scrolling_ends_where_boxes_want_to_be() {
 }
 
 #[test]
+fn scroll_snap_follows_the_section_when_the_page_gets_shorter() {
+    let mut page = Page::new(240.0, 200.0);
+    page.load_html(
+        "<style>html { scroll-snap-type: y mandatory } body { margin: 0 }
+        section { height: 200px; scroll-snap-align: start } #lead { height: 900px }</style>
+        <section id=lead></section><section></section><section id=active></section><section></section>",
+        None,
+    );
+    assert_eq!(page.evaluate("scrollTo(0, 1100); scrollY").unwrap(), "1100");
+    // The new maximum is 600, but the section we were looking at is now at 400.
+    let script = "lead.style.height = '200px';
+        const position = () => [scrollY, active.getBoundingClientRect().top].join(); position()";
+    assert_eq!(page.evaluate(script).unwrap(), "400,0");
+    let script = "document.body.insertBefore(document.createElement('section'), active); position()";
+    assert_eq!(page.evaluate(script).unwrap(), "600,0");
+}
+
+#[test]
+fn scroll_snap_keeps_the_visible_part_of_an_oversized_panel() {
+    let mut page = Page::new(240.0, 240.0);
+    page.load_html(
+        "<style>body { margin: 0 } #reader { height: 200px; overflow: auto;
+        scroll-snap-type: y mandatory; scroll-padding: 10% 0 }
+        section { height: 100px; scroll-snap-align: start }
+        #story { height: 600px; scroll-margin-top: 10px }</style>
+        <div id=reader><section id=lead></section><section id=story></section>
+        <section></section><section></section></div>",
+        None,
+    );
+    let script = "reader.scrollTop = 190; reader.scrollBy(0, 40);
+        const position = () => [reader.scrollTop, story.getBoundingClientRect().top].join(); position()";
+    assert_eq!(page.evaluate(script).unwrap(), "230,-130");
+    assert_eq!(page.evaluate("lead.style.height = '400px'; position()").unwrap(), "530,-130");
+    // Keep the padded snapport inside the story, until the story fits again.
+    assert_eq!(page.evaluate("story.style.height = '300px'; position()").unwrap(), "520,-120");
+    assert_eq!(page.evaluate("story.style.height = '100px'; position()").unwrap(), "370,30");
+}
+
+#[test]
+fn scroll_snap_ignores_a_card_that_moved_to_another_row() {
+    let mut page = Page::new(240.0, 240.0);
+    page.load_html(
+        "<style>#port { position: relative; overflow: auto; scroll-snap-type: x mandatory }
+        div { width: 100px; height: 100px }
+        #port > div { position: absolute; top: 0; scroll-snap-align: start }</style>
+        <div id=port><div style='left: 0'></div><div id=card style='left: 100px'></div>
+        <div style='left: 220px'></div></div>",
+        None,
+    );
+    assert_eq!(page.evaluate("port.scrollLeft = 100; port.scrollLeft").unwrap(), "100");
+    let script = "card.style.top = '160px'; [port.scrollLeft, port.scrollTop].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "0,0");
+}
+
+fn carousel() -> Page {
+    let mut page = Page::new(400.0, 240.0);
+    page.load_html(
+        "<style>body { margin: 0 }
+        #rows, section { width: 300px; height: 100px; overflow: auto }
+        #rows { scroll-snap-type: y mandatory }
+        section { scroll-snap-align: start }
+        #cards { display: flex; scroll-snap-type: x mandatory; scroll-padding: 0 10% }
+        #cards > div { flex: none; width: 100px; height: 100px;
+        scroll-snap-align: start; scroll-margin-left: 10px }
+        #second { scroll-snap-stop: always }</style>
+        <div id=rows><section></section><section id=cards>
+        <div></div><div id=second tabindex=0></div><div id=third></div>
+        <div id=fourth tabindex=0></div><div></div><div></div></section><section></section></div>",
+        Some(Url::parse("https://example.test/").unwrap()),
+    );
+    page
+}
+
+#[test]
+fn scroll_snap_reveals_the_named_card_in_the_nearest_scroller() {
+    let mut page = carousel();
+    // Nearest-edge scrolling alone would only scroll 30px and snap to a neighbor.
+    let script = "third.scrollIntoView();
+        [cards.scrollLeft, third.getBoundingClientRect().left, rows.scrollTop, scrollY].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "160,40,100,0");
+    // The second card can already be seen in full.
+    let script = "cards.scrollLeft = 0; second.scrollIntoView(); cards.scrollLeft";
+    assert_eq!(page.evaluate(script).unwrap(), "60");
+    // Only a directed scroll has to stop at the intervening card.
+    let script = "cards.scrollLeft = 0; cards.scrollBy(270, 0); cards.scrollLeft";
+    assert_eq!(page.evaluate(script).unwrap(), "60");
+    assert_eq!(page.evaluate("cards.scrollTo(270, 0); cards.scrollLeft").unwrap(), "260");
+    let script = "cards.scrollLeft = 0; location.hash = 'fourth'; [cards.scrollLeft, rows.scrollTop].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "260,100");
+}
+
+#[test]
+fn scroll_snap_conditional_reveals_leave_visible_cards_in_place() {
+    let mut page = carousel();
+    for action in ["focus()", "scrollIntoViewIfNeeded()", "scrollIntoViewIfNeeded(false)"] {
+        let visible = format!("cards.scrollLeft = 0; second.{action}; cards.scrollLeft");
+        assert_eq!(page.evaluate(&visible).unwrap(), "0", "{action}");
+        let hidden = format!("fourth.{action}; cards.scrollLeft");
+        assert_eq!(page.evaluate(&hidden).unwrap(), "260", "{action}");
+    }
+}
+
+#[test]
+fn scroll_snap_reveals_an_edited_field_after_scrolling_away() {
+    for field in ["<input id=field>", "<textarea id=field></textarea>"] {
+        let mut page = Page::new(400.0, 200.0);
+        let html = "<style>#cards { display: flex; width: 300px; overflow: auto;
+            scroll-snap-type: x mandatory }
+            #cards > * { flex: none; width: 100px; min-width: 0; height: 50px; box-sizing: border-box;
+            scroll-snap-align: start }</style><div id=cards><div></div><div></div><div></div>";
+        page.load_html(&format!("{html}{field}<div></div><div></div></div>"), None);
+        let script = "field.focus(); cards.scrollLeft = 0; cards.scrollLeft";
+        assert_eq!(page.evaluate(script).unwrap(), "0", "{field}");
+        page.key_pressed(&Key { key: "a".into(), ..Key::default() });
+        assert_eq!(page.evaluate("[field.value, cards.scrollLeft].join()").unwrap(), "a,300", "{field}");
+    }
+}
+
+#[test]
 fn what_is_seen_stays_in_its_place() {
     let mut page = Page::new(200.0, 200.0);
     page.load_html(
