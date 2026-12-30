@@ -33,6 +33,9 @@ pub struct Caption {
     pub spans: Vec<CaptionSpan>,
     /// Disjoint pairs in the same decoded byte coordinates as the spans.
     pub ruby: Vec<CaptionRuby>,
+    /// CSS plaintext direction for each renderable hard line. The first
+    /// paragraph also determines the automatic position alignment.
+    pub rtl: [bool; MAX_CAPTION_ROWS],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,10 +89,47 @@ const MAX_SCOPES_PER_SPAN: usize = 8;
 
 struct OpenCaption<'a> {
     start: usize,
+    annotation: bool,
     style: CaptionStyle,
     classes: &'a str,
     language: Option<String>,
     voice: Option<String>,
+}
+
+/// UAX #9 P2/P3. Isolate contents cannot supply the paragraph's first
+/// strong character. Keep the nesting count across markup boundaries.
+#[derive(Default)]
+struct Direction {
+    line: usize,
+    isolates: usize,
+    resolved: bool,
+}
+
+impl Direction {
+    fn push(&mut self, rtl: &mut [bool], text: &str, annotation: bool) {
+        for part in text.split_inclusive('\n') {
+            let Some(direction) = rtl.get_mut(self.line) else { break };
+            if !annotation && !self.resolved {
+                let outside = part.chars().filter(|&c| {
+                    match c {
+                        '\u{2066}'..='\u{2068}' => self.isolates += 1,
+                        '\u{2069}' => self.isolates = self.isolates.saturating_sub(1),
+                        _ => return self.isolates == 0,
+                    }
+                    false
+                });
+                if let Some(strong) = spook_dom::first_strong(outside) {
+                    *direction = strong;
+                    self.resolved = true;
+                }
+            }
+            if part.ends_with('\n') {
+                self.line += 1;
+                self.isolates = 0;
+                self.resolved = false;
+            }
+        }
+    }
 }
 
 // Script-created cues can contain raw CR. Unlike whitespace inside an
@@ -183,6 +223,7 @@ impl Caption {
         let markers = timestamps(input, interval);
         let mut phrase = 0usize;
         let mut phrase_start = 0;
+        let mut direction = Direction::default();
         let mut next: Option<f64> = None;
         let mut cue = Self {
             identity: None,
@@ -192,12 +233,14 @@ impl Caption {
             settings,
             spans: Vec::new(),
             ruby: Vec::new(),
+            rtl: [false; MAX_CAPTION_ROWS],
         };
         let mut open: Vec<(&'static str, OpenCaption<'_>)> = Vec::new();
         let mut after_cr = false;
         loop {
             let (data, tag) = input.split_once('<').unwrap_or((input, ""));
             let style = open.last().map(|(_, tag)| tag.style).unwrap_or_default();
+            let annotation = open.last().is_some_and(|(_, tag)| tag.annotation);
             let start = cue.text.len();
             // WebVTT uses white-space: pre-line. Normalize before recording
             // style ranges, including whitespace split by tags or references.
@@ -218,6 +261,9 @@ impl Caption {
                 }
                 after_cr = c == '\r';
             }
+            // Read decoded text before applying the presentation budgets:
+            // even an unpaired or unshaped rt is still annotation text.
+            direction.push(&mut cue.rtl, &cue.text[start..], annotation);
             if start < cue.text.len()
                 && (!open.is_empty() || !markers.is_empty())
                 && cue.spans.len() < MAX_CAPTION_SPANS
@@ -299,7 +345,9 @@ impl Caption {
                     // accidentally select a different speaker.
                     let voice = (name == "v").then(|| annotation_text(annotation)).filter(|s| s.len() <= 255);
                     let start = cue.text.len();
-                    open.push((name, OpenCaption { start, style: nested, classes, language, voice }));
+                    let annotation = name == "rt" || open.last().is_some_and(|(_, tag)| tag.annotation);
+                    let tag = OpenCaption { start, annotation, style: nested, classes, language, voice };
+                    open.push((name, tag));
                 }
             }
         }
