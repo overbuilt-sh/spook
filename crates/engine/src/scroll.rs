@@ -194,6 +194,14 @@ pub struct Scroller {
 }
 
 impl Scroller {
+    /// A gesture starting against a contained edge belongs to this box
+    /// even before it moves. A reversal can then scroll it back.
+    fn accepts(&self, axis: usize, from: f32, by: f32, latch: bool) -> bool {
+        let [min, max] = self.range[axis];
+        self.overflow[axis].is_user_scrollable()
+            && ((from + by).clamp(min, max) != from || (latch && self.overscroll[axis] != Overscroll::Auto))
+    }
+
     pub fn allows_user_scroll(&self) -> bool {
         (0..2).any(|axis| {
             let [min, max] = self.range[axis];
@@ -635,13 +643,13 @@ impl Tree {
         host: NodeId,
         axis: usize,
         by: f32,
+        latch: bool,
         offsets: Option<&Offsets>,
     ) -> Result<WheelTarget, Overscroll> {
         let (index, scroller) = self.group(host).ok_or(Overscroll::Auto)?;
         let mover = &self.movers[index as usize];
         let from = offsets.and_then(|o| o.get(&host)).map_or_else(|| -mover.shift.get()[axis], |o| o[axis]);
-        let [min, max] = scroller.range[axis];
-        if scroller.overflow[axis].is_user_scrollable() && (from + by).clamp(min, max) != from {
+        if scroller.accepts(axis, from, by, latch) {
             Ok(WheelTarget::Group(host))
         } else {
             Err(scroller.overscroll[axis])
@@ -810,13 +818,13 @@ impl Tree {
         mut mover: Option<u32>,
         axis: usize,
         by: f32,
+        latch: bool,
         offset: impl Fn(NodeId) -> [f32; 2],
     ) -> Result<NodeId, Overscroll> {
         while let Some(index) = self.scroller_around(mover) {
             let Mover { node, around, kind, .. } = &self.movers[index as usize];
             if let (Some(node), Kind::Scroller(scroller)) = (node, kind) {
-                let ([least, most], from) = (scroller.range[axis], offset(*node)[axis]);
-                if scroller.overflow[axis].is_user_scrollable() && (from + by).clamp(least, most) != from {
+                if scroller.accepts(axis, offset(*node)[axis], by, latch) {
                     return Ok(*node);
                 }
                 if scroller.overscroll[axis] != Overscroll::Auto {

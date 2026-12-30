@@ -62,15 +62,16 @@ impl Ahead {
         let mut moved = false;
         for (axis, by) in by.into_iter().enumerate().filter(|(_, by)| *by != 0.0) {
             let held = gesture.as_ref().and_then(|gesture| gesture.targets[axis]);
+            let latch = gesture.is_some();
             let Some(target) = held.or_else(|| {
                 if let Some(host) = group {
-                    match movers.group_wheel(host, axis, by, Some(&self.groups)) {
+                    match movers.group_wheel(host, axis, by, latch, Some(&self.groups)) {
                         Ok(target) => return Some(target),
                         Err(Overscroll::Auto) => {}
                         Err(_) => return None,
                     }
                 }
-                self.find_scroller(around, axis, by).map(WheelTarget::Box)
+                self.find_scroller(around, axis, by, latch).map(WheelTarget::Box)
             }) else {
                 continue;
             };
@@ -99,9 +100,9 @@ impl Ahead {
 
     /// What scrolls along an axis, from the inside out. `None` in it stands for
     /// the page.
-    fn find_scroller(&self, around: Option<u32>, axis: usize, by: f32) -> Option<Option<NodeId>> {
+    fn find_scroller(&self, around: Option<u32>, axis: usize, by: f32, latch: bool) -> Option<Option<NodeId>> {
         let offset = |node| self.offsets.get(&node).copied().unwrap_or_default();
-        match self.movers.find_scroller(around, axis, by, offset) {
+        match self.movers.find_scroller(around, axis, by, latch, offset) {
             Ok(node) => Some(Some(node)),
             Err(Overscroll::Auto) => {
                 let [least, most] = self.movers.range[axis];

@@ -840,6 +840,8 @@ fn is_logical(name: &str, value: &[Token]) -> bool {
 /// right in lines from top to bottom.
 pub(super) fn physical(name: &str) -> Cow<'_, str> {
     let corner = match name {
+        "overscroll-behavior-inline" => "overscroll-behavior-x",
+        "overscroll-behavior-block" => "overscroll-behavior-y",
         "border-start-start-radius" => "border-top-left-radius",
         "border-start-end-radius" => "border-top-right-radius",
         "border-end-start-radius" => "border-bottom-left-radius",

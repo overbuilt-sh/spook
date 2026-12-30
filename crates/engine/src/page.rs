@@ -1648,11 +1648,10 @@ impl Page {
         let (by, mut gesture) = Gesture::turn(self.gesture.take(), by, at);
         let mut moved = false;
         for (axis, by) in by.into_iter().enumerate().filter(|(_, by)| *by != 0.0) {
-            // What scrolled first keeps the gesture, even at its end.
+            // The first scroller or contained boundary keeps the gesture.
             let held = gesture.as_ref().and_then(|gesture| gesture.targets[axis].clone());
-            let Some((view, target)) = held.or_else(|| inside.wheel_target(node, group, axis, by)) else {
-                continue;
-            };
+            let find = || inside.wheel_target(node, group, axis, by, gesture.is_some());
+            let Some((view, target)) = held.or_else(find) else { continue };
             moved |= view.wheel_axis(target, axis, by);
             if let Some(gesture) = &mut gesture {
                 gesture.targets[axis] = Some((view, target));
