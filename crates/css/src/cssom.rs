@@ -324,6 +324,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     {
         return Some(number(percent / 100.0));
     }
+    if let Some(Declaration { value: Value::ScrollMarkerGroup(group), .. }) = declarations.first() {
+        return Some(group.text());
+    }
     if name == "paint-order"
         && let Some(Declaration { value: Value::Svg(SvgValue::Word(order)), .. }) = declarations.first()
     {
@@ -1556,6 +1559,7 @@ impl ComputedStyle {
             "flex-basis" => size(&flex.basis, "auto"),
             "order" => flex.order.to_string(),
             "reading-order" => flex.reading_order.to_string(),
+            "scroll-marker-group" => self.scroll.marker_group.text(),
             "reading-flow" => {
                 crate::ReadingFlow::NAMES.iter().find(|(_, flow)| *flow == flex.reading_flow)?.0.to_owned()
             }

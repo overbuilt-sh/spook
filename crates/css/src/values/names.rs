@@ -270,6 +270,7 @@ pub const LONGHANDS: &[&str] = &[
     "scroll-margin-left",
     "scroll-margin-right",
     "scroll-margin-top",
+    "scroll-marker-group",
     "scroll-padding-bottom",
     "scroll-padding-left",
     "scroll-padding-right",

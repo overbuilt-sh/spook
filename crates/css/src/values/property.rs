@@ -159,6 +159,7 @@ pub enum Longhand {
     ColumnGap,
     Order,
     ReadingFlow,
+    ScrollMarkerGroup,
     ReadingOrder,
     JustifyItems,
     JustifySelf,
@@ -364,6 +365,7 @@ pub enum Value {
     },
     FlexWrap(FlexWrap),
     ReadingFlow(super::ReadingFlow),
+    ScrollMarkerGroup(super::ScrollMarkerGroup),
     Align(Alignment),
     GridTemplate(Rc<Template<Length>>),
     GridTracks(Rc<[Track<Length>]>),
@@ -1073,6 +1075,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "column-gap" | "grid-column-gap" | "-webkit-column-gap" => vec![Longhand::ColumnGap],
         "order" => vec![Longhand::Order],
         "reading-flow" => vec![Longhand::ReadingFlow],
+        "scroll-marker-group" => vec![Longhand::ScrollMarkerGroup],
         "reading-order" => vec![Longhand::ReadingOrder],
         "justify-items" => vec![Longhand::JustifyItems],
         "justify-self" => vec![Longhand::JustifySelf],
@@ -1675,6 +1678,31 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         }
         Longhand::Order | Longhand::ReadingOrder => integer(&mut cursor)?,
         Longhand::ReadingFlow => Value::ReadingFlow(keyword(&mut cursor, super::ReadingFlow::NAMES)?),
+        Longhand::ScrollMarkerGroup => {
+            use super::{MarkerMode, ScrollMarkerGroup};
+            let mut group = ScrollMarkerGroup::default();
+            if keyword(&mut cursor, &[("none", ())]).is_none() {
+                loop {
+                    if let Some(after) = keyword(&mut cursor, &[("before", false), ("after", true)]) {
+                        if group.after.replace(after).is_some() {
+                            return None;
+                        }
+                    } else if group.mode == MarkerMode::Auto {
+                        group.mode = keyword(
+                            &mut cursor,
+                            &[("links", MarkerMode::Links), ("tabs", MarkerMode::Tabs)],
+                        )?;
+                    } else {
+                        return None;
+                    }
+                    cursor.skip_whitespace();
+                    if cursor.is_empty() {
+                        break;
+                    }
+                }
+            }
+            Value::ScrollMarkerGroup(group)
+        }
         Longhand::FlexBasis => flex_basis(&mut cursor)?,
         Longhand::RowGap | Longhand::ColumnGap => gap_length(&mut cursor)?,
         Longhand::FitTolerance => {

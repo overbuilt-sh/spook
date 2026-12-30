@@ -93,6 +93,8 @@ pub struct Input {
     /// Where the tab key goes on from, including a click inside a focused panel:
     /// <https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation-starting-point>
     pub(super) start: focus::Start,
+    /// Marker focus is exposed through the scroller in document.activeElement.
+    pub(super) marker: Cell<Option<(NodeId, NodeId)>>,
     /// The value of the focused control when it got the focus.
     before: RefCell<Option<(NodeId, String)>>,
     /// The end of a selection in a control that stays where it is.
@@ -1152,6 +1154,9 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
     }
     let is_shortcut = key.modifiers.control || key.modifiers.meta;
     let focused = cx.world.document.borrow().interaction().focused;
+    if !is_shortcut && !key.modifiers.alt && focus::markers::press(cx, focused, key) {
+        return true;
+    }
     if let Some(node) = focused
         && let Some(handled) = date::key(cx, node, key)
     {
@@ -1176,6 +1181,7 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
                 forms::select(cx, next, 0, u32::MAX);
             }
             cx.view_of(next).reveal(next);
+            focus::markers::enter(cx, next, key.modifiers.shift);
             if cx.view_of(next).has_caret() && !is_text(cx, next) {
                 let document = cx.world.document.borrow().owner(next);
                 select_text(cx, document, (next, 0), (next, 0));

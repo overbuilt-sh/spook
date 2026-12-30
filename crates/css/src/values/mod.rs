@@ -677,6 +677,41 @@ pub enum UnicodeBidi {
     Plaintext,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MarkerMode {
+    #[default]
+    Auto,
+    Links,
+    Tabs,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScrollMarkerGroup {
+    /// None when only a mode was specified or the group is disabled.
+    pub after: Option<bool>,
+    pub mode: MarkerMode,
+}
+
+impl ScrollMarkerGroup {
+    pub fn enabled(self) -> bool {
+        self != Self::default()
+    }
+
+    pub(crate) fn text(self) -> String {
+        let position = self.after.map(|after| if after { "after" } else { "before" });
+        let mode = match self.mode {
+            MarkerMode::Auto => None,
+            MarkerMode::Links => Some("links"),
+            MarkerMode::Tabs => Some("tabs"),
+        };
+        match (position, mode) {
+            (Some(p), Some(m)) => format!("{p} {m}"),
+            (Some(word), None) | (None, Some(word)) => word.into(),
+            _ => "none".into(),
+        }
+    }
+}
+
 /// Sequential navigation order, independent of painting order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ReadingFlow {

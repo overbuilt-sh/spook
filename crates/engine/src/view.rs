@@ -3593,6 +3593,8 @@ impl Embedder for View {
                 "before" => parts.and_then(|p| p.before.clone()),
                 "after" => parts.and_then(|p| p.after.clone()),
                 "marker" => parts.and_then(|p| p.marker.clone()),
+                "scroll-marker" => parts.and_then(|p| p.scroll_marker.clone()),
+                "scroll-marker-group" => parts.and_then(|p| p.scroll_marker_group.clone()),
                 "backdrop" => parts.and_then(|p| p.backdrop.clone()),
                 "first-letter" => parts.and_then(|p| p.first_letter.clone()),
                 name if name.starts_with("view-transition") => {
@@ -3610,6 +3612,7 @@ impl Embedder for View {
             let boxless = match pseudo.trim_start_matches(':') {
                 "before" => Some(PseudoElement::Before),
                 "after" => Some(PseudoElement::After),
+                "scroll-marker" => Some(PseudoElement::ScrollMarker),
                 _ => None,
             };
             let part = match (part, boxless) {

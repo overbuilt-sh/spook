@@ -1138,20 +1138,32 @@ fn exported<'a>(host: Option<&'a Element>, names: &[&str]) -> Vec<&'a str> {
     mappings.filter_map(name).collect()
 }
 
-pub const PARTS: [PseudoElement; 6] = [
+pub const PARTS: [PseudoElement; 8] = [
     PseudoElement::Before,
     PseudoElement::After,
     PseudoElement::Marker,
     PseudoElement::FirstLetter,
     PseudoElement::Placeholder,
     PseudoElement::Backdrop,
+    PseudoElement::ScrollMarker,
+    PseudoElement::ScrollMarkerGroup,
 ];
 
 impl Parts {
     /// In the order of [`PARTS`].
     fn of(styles: [Option<Rc<ComputedStyle>>; PARTS.len()]) -> Option<Rc<Self>> {
-        let [before, after, marker, first_letter, placeholder, backdrop] = styles;
-        let parts = Self { before, after, marker, first_letter, placeholder, backdrop };
+        let [before, after, marker, first_letter, placeholder, backdrop, scroll_marker, scroll_marker_group] =
+            styles;
+        let parts = Self {
+            before,
+            after,
+            marker,
+            first_letter,
+            placeholder,
+            backdrop,
+            scroll_marker,
+            scroll_marker_group,
+        };
         (parts != Self::default()).then(|| parts.into())
     }
 
@@ -1161,6 +1173,8 @@ impl Parts {
             PseudoElement::Before => self.before.as_ref(),
             PseudoElement::After => self.after.as_ref(),
             PseudoElement::Marker => self.marker.as_ref(),
+            PseudoElement::ScrollMarker => self.scroll_marker.as_ref(),
+            PseudoElement::ScrollMarkerGroup => self.scroll_marker_group.as_ref(),
             PseudoElement::FirstLetter => self.first_letter.as_ref(),
             PseudoElement::Placeholder => self.placeholder.as_ref(),
             PseudoElement::Backdrop => self.backdrop.as_ref(),
