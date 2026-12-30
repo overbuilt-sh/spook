@@ -1388,6 +1388,50 @@ fn scrolling_brings_elements_into_view() {
 }
 
 #[test]
+fn fragments_align_each_scrollport_in_its_own_writing_mode() {
+    for (writing, expected) in [("vertical-rl", "-185,215,25"), ("vertical-lr", "185,215,25")] {
+        let mut page = Page::new(300.0, 200.0);
+        page.load_html(
+            &format!(
+                "<!doctype html><style>
+                 html {{ scroll-padding-top:10% }}
+                 body {{ margin:0; height:1000px }}
+                 #port {{ writing-mode:{writing}; width:100px; height:80px;
+                          overflow:auto; scroll-padding:0 10% }}
+                 section {{ width:200px; height:20px }}
+                 #part {{ width:20px; scroll-margin:5px }}
+                 </style><div style='height:240px'></div>
+                 <div id=port><section></section><section id=part></section><section></section></div>"
+            ),
+            Some(Url::parse("https://example.test/").unwrap()),
+        );
+        // The inner port reserves 10px horizontally, the viewport 20px vertically.
+        let script = "location.hash = 'part';
+            [port.scrollLeft, scrollY, part.getBoundingClientRect().top].join()";
+        assert_eq!(page.evaluate(script).unwrap(), expected, "{writing}");
+        page.wait();
+        let settled = "[port.scrollLeft, scrollY, part.getBoundingClientRect().top].join()";
+        assert_eq!(page.evaluate(settled).unwrap(), expected, "{writing}");
+    }
+}
+
+#[test]
+fn rtl_inline_alignment_uses_the_requested_edges_margin_and_padding() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>
+         #port { direction:rtl; display:flex; width:100px; overflow:auto; scroll-padding:0 10px 0 7px }
+         section { flex:none; width:200px; height:20px }
+         #part { width:20px; scroll-margin:0 5px 0 3px }
+         </style><div id=port><section></section><section id=part></section><section></section></div>",
+        None,
+    );
+    let script = "part.scrollIntoView({inline:'start'}); const start = port.scrollLeft;
+        part.scrollIntoView({inline:'end'}); [start, port.scrollLeft].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "-185,-130");
+}
+
+#[test]
 fn what_gets_the_focus_comes_to_the_center_unless_it_is_seen() {
     let mut page = Page::new(200.0, 200.0);
     let html = "<style>body { margin: 0; height: 2000px } a { position: absolute; height: 20px }</style>

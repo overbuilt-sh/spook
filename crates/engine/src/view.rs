@@ -109,6 +109,32 @@ type ScrolledArea = ([f32; 4], [f32; 4], [[f32; 2]; 2], [f32; 2], Rc<ComputedSty
 
 type Answer = (u64, Result<Response, String>);
 
+enum Placement {
+    /// Across and down, for search results and the caret.
+    Physical([Alignment; 2]),
+    /// Inline and block, for fragments and scrollIntoView.
+    Logical([Alignment; 2]),
+}
+
+impl Placement {
+    fn physical(&self, style: Option<&ComputedStyle>) -> [Alignment; 2] {
+        let [inline, block] = match *self {
+            Self::Physical(place) => return place,
+            Self::Logical(place) => place,
+        };
+        let Some(style) = style else { return [inline, block] };
+        let orient = |align, side| match (align, style.writing.side(side)) {
+            // A logical start on the right or bottom is a physical end.
+            (Alignment::Start, 1 | 2) => Alignment::End,
+            (Alignment::End, 1 | 2) => Alignment::Start,
+            _ => align,
+        };
+        let inline = orient(inline, if style.rtl { 1 } else { 3 });
+        let block = orient(block, 0);
+        if style.writing.is_vertical() { [block, inline] } else { [inline, block] }
+    }
+}
+
 /// The longest that scripts wait for the page to be drawn.
 const FIRST_LOOK: Duration = Duration::from_millis(100);
 
@@ -1572,7 +1598,8 @@ impl View {
             y >= space && y + high <= f64::from(height) - space && x >= 0.0 && x + wide <= f64::from(width)
         };
         let down = if is_seen { Alignment::Nearest } else { Alignment::Center };
-        self.bring(place.link, None, &rect, Edges::all(0.0), [Alignment::Nearest, down], Behavior::Instant);
+        let place_on_screen = Placement::Physical([Alignment::Nearest, down]);
+        self.bring(place.link, None, &rect, Edges::all(0.0), place_on_screen, Behavior::Instant);
         if let Some((around, container)) = &self.around
             && let Some(around) = around.upgrade()
         {
@@ -2335,7 +2362,7 @@ impl View {
             let [x, y] = laid.movers.stuck_by(node, link).map(f64::from);
             Rect { x: rect.x - x, y: rect.y - y, ..rect }
         };
-        self.bring(link, snaps.then_some(node), &rect, margin, place, behavior);
+        self.bring(link, snaps.then_some(node), &rect, margin, Placement::Logical(place), behavior);
     }
 
     /// Scrolls everything around something that `link` moves.
@@ -2345,7 +2372,7 @@ impl View {
         mut element: Option<NodeId>,
         rect: &dyn Fn() -> Rect,
         margin: Edges<f64>,
-        place: [Alignment; 2],
+        placement: Placement,
         behavior: Behavior,
     ) {
         let laid = self.laid();
@@ -2376,6 +2403,9 @@ impl View {
             };
             let rect = rect();
             let rect = Rect { x: rect.x - ahead[0], y: rect.y - ahead[1], ..rect };
+            // Each enclosing scrollport has its own writing direction. The
+            // measured rectangle, scroll margins and padding are physical.
+            let place = placement.physical(style.as_deref());
             let padding = style.map(|style| {
                 let of = |length: &Option<LengthPercentage>, size: f64| {
                     f64::from(length.as_ref().map_or(0.0, |length| length.resolve(size as f32)))
@@ -3395,7 +3425,8 @@ impl Embedder for View {
         let laid = self.laid();
         if let Some((_, link)) = self.text_rect(&laid, at) {
             let rect = || self.text_rect(&laid, at).map_or(Rect::default(), |(rect, _)| rect);
-            self.bring(link, None, &rect, Edges::all(4.0), [Alignment::Nearest; 2], Behavior::Instant);
+            let place = Placement::Physical([Alignment::Nearest; 2]);
+            self.bring(link, None, &rect, Edges::all(4.0), place, Behavior::Instant);
         }
     }
 
