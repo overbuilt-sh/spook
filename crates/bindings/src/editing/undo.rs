@@ -35,12 +35,21 @@ struct Step {
 /// The steps of a document.
 #[derive(Default)]
 pub struct History {
+    revision: Cell<u64>,
     done: RefCell<Vec<Step>>,
     undone: RefCell<Vec<Step>>,
     last: Cell<Option<Instant>>,
 }
 
 impl History {
+    pub fn revision(&self) -> u64 {
+        self.revision.get()
+    }
+
+    fn changed(&self) {
+        self.revision.set(self.revision.get().wrapping_add(1));
+    }
+
     /// Removed nodes are still needed.
     pub fn trace(&self, world: &World, tracer: &mut Tracer) {
         for step in self.done.borrow().iter().chain(self.undone.borrow().iter()) {
@@ -67,6 +76,7 @@ impl History {
     pub fn replay(&self, cx: &mut Cx, document: NodeId, forward: bool) -> bool {
         let (from, to) = if forward { (&self.undone, &self.done) } else { (&self.done, &self.undone) };
         let Some(step) = from.borrow_mut().pop() else { return false };
+        self.changed();
         self.last.set(None);
         if forward {
             step.changes.iter().for_each(|change| change.replay(cx, true));
@@ -87,12 +97,15 @@ impl History {
     }
 
     pub fn clear(&self) {
+        self.changed();
         self.done.borrow_mut().clear();
         self.undone.borrow_mut().clear();
     }
 
     /// Remembers a step, as part of the last one if both are the same typing.
     fn add(&self, step: Step) {
+        // Even coalescing typing changes the pending undo without growing the stack.
+        self.changed();
         self.undone.borrow_mut().clear();
         let is_fast = self.last.replace(Some(Instant::now())).is_some_and(|last| last.elapsed() < PAUSE);
         let mut done = self.done.borrow_mut();

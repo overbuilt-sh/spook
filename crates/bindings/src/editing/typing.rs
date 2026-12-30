@@ -368,14 +368,28 @@ pub fn replay(cx: &mut Cx, document: NodeId, forward: bool, is_typed: bool) -> b
     let Some(window) = cx.world.window_for(document) else { return false };
     let state = window.editing.clone();
     let Some(host) = state.history.next_host(forward) else { return false };
-    let is_there = |cx: &Cx| cx.world.document.borrow().is_connected(host);
-    if !is_there(cx) {
-        return false;
+    let boundary = |cx: &Cx| {
+        let tree = cx.world.document.borrow();
+        if !tree.is_connected(host) || tree.owner(host) != document || tree.is_inert(host) {
+            return None;
+        }
+        super::nodes::outer_host(&tree, host)
+    };
+    let Some(original) = boundary(cx) else { return false };
+    if is_typed {
+        // History is document-wide. A listener can consume the pending step,
+        // edit a different host, or extend the same step without changing its host.
+        let revision = state.history.revision();
+        let active = host_in_use(cx);
+        if !send(cx, host, "beforeinput", &Input { kind, ..Input::default() })
+            || state.history.revision() != revision
+            || boundary(cx) != Some(original)
+            || host_in_use(cx) != active
+        {
+            return true;
+        }
     }
-    if is_typed && !send(cx, host, "beforeinput", &Input { kind, ..Input::default() }) {
-        return true;
-    }
-    if !is_there(cx) || !state.history.replay(cx, document, forward) {
+    if !state.history.replay(cx, document, forward) {
         return false;
     }
     send(cx, host, "input", &Input { kind, ..Input::default() });
