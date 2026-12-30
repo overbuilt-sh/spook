@@ -648,11 +648,64 @@ impl Editor<'_, '_> {
         (node, to)
     }
 
+    // A final preserved newline and its caret placeholder represent one
+    // break. Handle them together before generic deletion trims invisible
+    // siblings or moves a text endpoint out to its parent.
+    fn delete_plain_newline(&mut self, (node, offset): Point, forward: bool) -> bool {
+        let (text, at) = if self.is_text(node) {
+            (node, offset)
+        } else {
+            let Some(before) = self.child_before(node, offset).filter(|n| self.is_text(*n)) else {
+                return false;
+            };
+            (before, self.length(before))
+        };
+        let Some(br) = self.next(text).filter(|n| self.is(*n, &["br"])) else { return false };
+        if !self.is_plain_text(text)
+            || !self.keeps_lines(text)
+            || !self.is_collapsed_break(br)
+            || !self.in_same_host(node, text)
+            || !self.is_editable(text)
+            || !self.is_editable(br)
+        {
+            return false;
+        }
+        let value = self.text(text);
+        let Some(rest) = value.strip_suffix('\n') else { return false };
+        let from = text::length(rest);
+        if forward && at == from + 1 {
+            // Do not consume the placeholder or empty inline nodes at the
+            // end of the host. A following block can still be joined.
+            let Some(host) = self.host_of(text) else { return false };
+            let tree = self.tree();
+            let mut next = tree.next_outside(br);
+            while let Some(n) = next.filter(|n| tree.is_inclusive_descendant(*n, host)) {
+                if self.is_visible(n) {
+                    return false;
+                }
+                next = tree.next_outside(n);
+            }
+            return true;
+        }
+        if at != from + u32::from(!forward) {
+            return false;
+        }
+        self.replace_text(text, from, from + 1, "");
+        if !rest.ends_with('\n') && !(rest.is_empty() && self.starts_line(text)) {
+            self.remove(br);
+        }
+        self.place((text, from), (text, from));
+        true
+    }
+
     /// <https://w3c.github.io/editing/docs/execCommand/#the-delete-command>
     pub fn delete_backward(&mut self) {
         let (start, end) = self.ends();
         if start != end {
             return self.delete_selection(PLAIN);
+        }
+        if self.delete_plain_newline(start, false) {
+            return;
         }
         self.canonicalize(start, true);
         let ((mut node, mut offset), _) = self.ends();
@@ -808,6 +861,9 @@ impl Editor<'_, '_> {
         let (start, end) = self.ends();
         if start != end {
             return self.delete_selection(PLAIN);
+        }
+        if self.delete_plain_newline(start, true) {
+            return;
         }
         self.canonicalize(start, true);
         let ((mut node, mut offset), _) = self.ends();
