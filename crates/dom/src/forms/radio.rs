@@ -104,6 +104,10 @@ pub fn tree_changed(document: &mut Document, subtree: NodeId, inserted: bool) {
     if !document.has_radios || document.element(subtree).is_none() {
         return;
     }
+    let branch = document.first_child(subtree).is_some() || document.shadow_root(subtree).is_some();
+    if branch && !document.may_affect_radios(subtree) {
+        return;
+    }
     let mut choices = Vec::new();
     let mut references = Vec::new();
     let visit = |id| {
@@ -124,9 +128,7 @@ pub fn tree_changed(document: &mut Document, subtree: NodeId, inserted: bool) {
             references.extend(document.controls_referencing(key));
         }
     };
-    if document.has_shadow_roots()
-        && (document.first_child(subtree).is_some() || document.shadow_root(subtree).is_some())
-    {
+    if branch && document.has_shadow_roots() {
         document.shadow_including_descendants(subtree).into_iter().for_each(visit);
     } else {
         std::iter::once(subtree).chain(document.descendants(subtree)).for_each(visit);

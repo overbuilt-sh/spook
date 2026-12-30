@@ -19,6 +19,7 @@ pub struct Names {
     /// checks ownership against the current tree (including duplicate IDs).
     by_form_id: HashMap<Box<str>, BTreeSet<NodeId>>,
     by_parser: HashMap<NodeId, BTreeSet<NodeId>>,
+    checked_radios: BTreeSet<NodeId>,
     references: usize,
     /// New elements, and those whose attributes may have changed.
     changed: Vec<NodeId>,
@@ -44,6 +45,13 @@ impl Document {
         let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         for id in std::mem::take(&mut names.changed) {
             let Some(element) = self.element(id) else { continue };
+            if element.is_html("input") {
+                if crate::forms::radio::is_radio(element) && element.is_checked() {
+                    names.checked_radios.insert(id);
+                } else {
+                    names.checked_radios.remove(&id);
+                }
+            }
             if let Some(name) = element.attr("form") {
                 let fields = match names.by_form_id.get_mut(name) {
                     Some(fields) => fields,
@@ -86,6 +94,32 @@ impl Document {
             names.references = count;
         }
         look(&mut names)
+    }
+
+    pub(crate) fn forget_radios(&mut self, gone: &[NodeId]) {
+        let names = self.names.get_mut().unwrap_or_else(PoisonError::into_inner);
+        if !names.checked_radios.is_empty() {
+            for id in gone {
+                names.checked_radios.remove(id);
+            }
+        }
+    }
+
+    /// A subtree can change a selection by moving a checked radio or an
+    /// element with an ID used as its form target (including duplicate IDs).
+    /// For large candidate sets just walk the subtree, in tree order.
+    pub(crate) fn may_affect_radios(&self, subtree: NodeId) -> bool {
+        self.with_names(|names| {
+            let inside = |&id: &NodeId| self.is_shadow_including_ancestor(subtree, id);
+            names.checked_radios.len() > FEW
+                || names.checked_radios.iter().any(|id| {
+                    if inside(id) {
+                        return true;
+                    }
+                    let Some(key) = self.element(*id).and_then(|e| e.attr("form")) else { return false };
+                    names.known.get(key).is_some_and(|ids| ids.len() > FEW || ids.iter().any(inside))
+                })
+        })
     }
 
     /// An ID can stop referring to a form, including when another element
@@ -157,6 +191,38 @@ impl Document {
 mod tests {
     use super::*;
     use crate::Attribute;
+
+    #[test]
+    fn radio_candidates_follow_changes_copies_and_reused_slots() {
+        use crate::{NodeData, ShadowOptions, forms::radio};
+
+        let mut doc = Document::new();
+        let root = doc.root();
+        let host = doc.create_element("div", vec![]);
+        let other = doc.create_element("section", vec![]);
+        doc.append(root, host);
+        doc.append(root, other);
+        let shadow = doc.create(NodeData::ShadowRoot { host, options: ShadowOptions::default() });
+        doc.element_mut(host).unwrap().extra_mut().shadow_root = Some(shadow);
+        let input = doc.create_element("input", vec![Attribute::new("type", "radio")]);
+        doc.append(shadow, input);
+        assert!(!doc.may_affect_radios(host));
+        radio::set_checked(&mut doc, input, true);
+        assert!(doc.may_affect_radios(host));
+        assert!(!doc.may_affect_radios(other));
+        let copy = doc.copy();
+        doc.element_mut(input).unwrap().attributes[0].value = "checkbox".into();
+        assert!(!doc.may_affect_radios(host));
+        assert!(copy.may_affect_radios(host));
+        doc.element_mut(input).unwrap().attributes[0].value = "radio".into();
+        assert!(doc.may_affect_radios(host));
+        doc.remove(input);
+        let replacement = doc.create_element("input", vec![]);
+        assert_eq!(replacement.index(), input.index());
+        doc.append(shadow, replacement);
+        assert!(!doc.may_affect_radios(host));
+        assert!(doc.with_names(|names| names.checked_radios.is_empty()));
+    }
 
     #[test]
     fn external_form_references_are_bounded_and_do_not_reuse_destroyed_nodes() {

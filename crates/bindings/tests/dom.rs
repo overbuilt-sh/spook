@@ -690,6 +690,33 @@ fn checkbox_activation_before_a_radio_type_change_keeps_the_explicit_choice() {
 }
 
 #[test]
+fn radio_groups_follow_nested_insertions_and_duplicate_form_ids() {
+    let mut page = page(
+        "<form id=ship><input id=a name=plan type=radio checked></form>
+         <input id=b name=plan type=radio checked>
+         <input id=c name=plan type=radio form=ship>",
+    );
+    let result = page.run(
+        "const form = document.forms[0], box = document.createElement('div');
+         box.innerHTML = '<p><input type=checkbox name=plan checked></p>';
+         const choice = box.querySelector('input');
+         choice.type = 'radio';
+         form.append(box);
+         console.log(a.checked,choice.checked,b.checked);
+         c.checked = true;
+         console.log(choice.checked,c.checked,b.checked);
+         const block = document.createElement('div');
+         block.innerHTML = '<section><span id=ship></span></section>';
+         document.body.prepend(block);
+         console.log(c.form === null,c.checked,b.checked);
+         a.checked = true;
+         block.remove();
+         console.log(c.form === form,c.checked,a.checked);",
+    );
+    assert_eq!(result, "false true true\nfalse true true\ntrue true false\ntrue true false");
+}
+
+#[test]
 fn radio_groups_follow_id_targets_and_detached_forms() {
     let mut page = page(
         "<form id=target></form><form id=target><input type=radio name=g id=a checked></form>

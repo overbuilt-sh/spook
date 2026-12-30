@@ -871,6 +871,9 @@ impl Document {
             doomed.extend(self.attached(id).filter(|root| is_own(root) && !is_needed(*root)));
         }
         doomed.iter().for_each(|id| self.note_gone(*id));
+        if self.has_radios {
+            self.forget_radios(&doomed);
+        }
         for id in doomed {
             // What was attached may be gone already, and its place taken.
             if !self.contains(id) {
