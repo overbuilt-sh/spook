@@ -262,12 +262,9 @@ mod tests {
     #[test]
     fn responsive_math_resolves_each_bound_in_the_current_view() {
         let sizes = "clamp(10em, min(50vw, 50vh + 2rem), max(20rem, 25vw))";
-        for (width, height, expected) in [
-            (200.0, 600.0, 160.0),
-            (800.0, 400.0, 232.0),
-            (800.0, 600.0, 320.0),
-            (1600.0, 900.0, 400.0),
-        ] {
+        for (width, height, expected) in
+            [(200.0, 600.0, 160.0), (800.0, 400.0, 232.0), (800.0, 600.0, 320.0), (1600.0, 900.0, 400.0)]
+        {
             assert_eq!(source_size(sizes, Viewport::screen(width, height), None), expected);
         }
         assert_eq!(choose("small 300w, medium 320w, large 640w", sizes, 1.0), "medium 1");
