@@ -2,9 +2,12 @@
 //! are loaded again because the user goes back to them:
 //! <https://html.spec.whatwg.org/multipage/browsing-the-web.html#restore-persisted-state>
 
-use super::forms;
+use super::{custom_elements, forms};
+use crate::webidl::Cx;
+use crate::window::Window;
 use spook_dom::forms::date::DateEdit;
-use spook_dom::{Document, Element, NodeId, SelectionDirection};
+use spook_dom::{CustomFormState, Document, Element, NodeId, SelectionDirection};
+use std::sync::Arc;
 
 /// The most that is remembered of one document.
 const MAX_CONTROLS: usize = 1000;
@@ -24,9 +27,19 @@ impl Spot {
     /// There is none for what is in a shadow tree or no document.
     pub fn of(document: &Document, root: NodeId, node: NodeId) -> Option<Self> {
         let element = document.element(node)?;
+        // Bound matching metadata for both form controls and scroll boxes.
+        let bytes = element.name.len()
+            + element.attr("id").map_or(0, str::len)
+            + element.attr("name").map_or(0, str::len);
+        if bytes > 1024 {
+            return None;
+        }
         let mut path = Vec::new();
         let mut at = node;
         while at != root {
+            if path.len() == 128 {
+                return None;
+            }
             let before =
                 std::iter::successors(document.previous_sibling(at), |n| document.previous_sibling(*n));
             path.push(before.count() as u32);
@@ -61,6 +74,7 @@ pub struct Filled {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum What {
+    Custom(Arc<CustomFormState>),
     /// An unfinished number can be visible without being a form value.
     /// Keep the edit, but never the document, its undo stack or an IME session.
     Text {
@@ -87,6 +101,13 @@ pub fn filled(document: &Document, root: NodeId) -> Vec<Filled> {
     let all = document.descendants(root).filter_map(of).take(MAX_CONTROLS);
     let fits = |filled: &Filled| {
         let size = match &filled.what {
+            What::Custom(state) => match state.as_ref() {
+                CustomFormState::Text(text) => text.len(),
+                CustomFormState::List(entries) => {
+                    size_of_val(entries.as_slice())
+                        + entries.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>()
+                }
+            },
             What::Text { value, unfinished, .. } => {
                 value.len() + unfinished.as_deref().map_or(0, size_of_val)
             }
@@ -105,6 +126,9 @@ pub fn filled(document: &Document, root: NodeId) -> Vec<Filled> {
 /// control changes.
 pub fn fill_in(document: &mut Document, root: NodeId, all: &mut Vec<Filled>) {
     all.retain(|Filled { spot, what }| {
+        if matches!(what, What::Custom(_)) {
+            return true;
+        }
         let Some(node) = spot.find(document, root) else { return true };
         if changed(document, node).is_none() && may_keep(document, node) {
             put(document, node, what);
@@ -113,8 +137,50 @@ pub fn fill_in(document: &mut Document, root: NodeId, all: &mut Vec<Filled>) {
     });
 }
 
+/// Only response markup from the original resource can receive persisted
+/// state. A script can rewrite the current address without loading it.
+pub fn history_document(window: &Window, address: &url::Url) -> bool {
+    !window.scripts.rewritten.get()
+        && !window.scripts.aborted.get()
+        && window.sandbox.allows(spook_net::policies::Sandbox::SAME_ORIGIN)
+        && window.address[..url::Position::AfterQuery] == address[..url::Position::AfterQuery]
+        && (address.scheme() == "file" || window.origin.is_tuple() && window.origin == address.origin())
+}
+
+pub fn has_custom_state(all: &[Filled]) -> bool {
+    all.iter().any(|item| matches!(item.what, What::Custom(_)))
+}
+
+/// Queue only upgraded controls, releasing document borrows before script runs.
+pub fn restore_custom(cx: &mut Cx, root: NodeId, all: &mut Vec<Filled>) {
+    let window = cx.window();
+    if window.document.get() != root || !window.origin.is_tuple() || !has_custom_state(all) {
+        return;
+    }
+    custom_elements::enter(cx);
+    all.retain(|Filled { spot, what }| {
+        let What::Custom(state) = what else { return true };
+        let node = {
+            let document = cx.world.document.borrow();
+            let Some(node) = spot.find(&document, root) else { return true };
+            if !may_keep(&document, node) {
+                return false;
+            }
+            if !document.element(node).is_some_and(Element::is_custom_control) {
+                return true;
+            }
+            node
+        };
+        let result = custom_elements::restore(cx, node, state);
+        cx.check(result);
+        false
+    });
+    custom_elements::leave(cx);
+}
+
 fn put(document: &mut Document, node: NodeId, what: &What) {
     match what {
+        What::Custom(_) => unreachable!("custom controls require a script context"),
         What::Text { value, selection, direction, unfinished, user_edited, user_validity } => {
             if let Some(element) = document.element_mut(node) {
                 let extra = element.extra_mut();
@@ -158,6 +224,9 @@ fn put(document: &mut Document, node: NodeId, what: &What) {
 fn changed(document: &Document, node: NodeId) -> Option<What> {
     let element = document.element(node)?;
     let extra = element.extra.as_ref();
+    if element.is_custom_control() {
+        return extra?.form_state.clone().map(What::Custom);
+    }
     let is_toggle = element.is_html("input") && matches!(element.input_type(), "checkbox" | "radio");
     if is_toggle {
         let checked = extra?.checked?;

@@ -330,6 +330,9 @@ pub const SUBMIT_EVENT: Interface = event("SubmitEvent", &[Field("submitter", Ob
 
 pub const FORM_DATA_EVENT: Interface = event("FormDataEvent", &[Field("formData", Required)]);
 
+pub const SNAP_EVENT: Interface =
+    event("SnapEvent", &[Field("snapTargetBlock", Object), Field("snapTargetInline", Object)]);
+
 pub const TOGGLE_EVENT: Interface =
     event("ToggleEvent", &[Field("oldState", Str("")), Field("newState", Str("")), Field("source", Object)]);
 

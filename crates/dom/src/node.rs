@@ -1,5 +1,12 @@
 use std::sync::Arc;
 
+/// Script-independent restoration data. Files never enter session history.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CustomFormState {
+    Text(String),
+    List(Vec<(String, String)>),
+}
+
 /// A generational handle to a node in one [`Document`](crate::Document).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId {
@@ -202,6 +209,7 @@ pub struct Extra {
     pub custom_states: Option<Arc<CustomStates>>,
     /// Whether the element has a form-associated custom element definition.
     pub form_associated: bool,
+    pub form_state: Option<Arc<CustomFormState>>,
     /// A built-in custom error or any validity flag set by ElementInternals.
     pub custom_invalid: bool,
     /// Length constraints apply only when the user last changed the value.

@@ -309,6 +309,7 @@ pub fn children_changed(cx: &mut Cx, node: NodeId) {
         }
         "style" => loads::style_changed(cx, node),
         "textarea" => forms::default_changed(cx, node),
+        "fieldset" => focus::eligibility_changed(cx),
         "audio" | "video" => {
             media::tracks::children_changed(cx, node);
             media::children_changed(cx, node);
@@ -318,6 +319,9 @@ pub fn children_changed(cx: &mut Cx, node: NodeId) {
 }
 
 pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new: Option<&str>) {
+    if matches!(name, "disabled" | "inert") && old.is_none() && new.is_some() {
+        focus::eligibility_changed(cx);
+    }
     if name == "multiple"
         && old.is_some() != new.is_some()
         && let Some(element) = cx.world.document.borrow_mut().element_mut(node).filter(|e| e.is_email_input())
@@ -415,7 +419,7 @@ fn special_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new
                 loads::offers_changed(cx, picture, node);
             }
         }
-        ("track", "src" | "default" | "kind") if old != new => {
+        ("track", "src" | "default" | "kind" | "srclang") if old != new => {
             media::tracks::attribute_changed(cx, node, name)
         }
         ("audio" | "video", _) => {
