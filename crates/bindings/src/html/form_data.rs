@@ -11,6 +11,7 @@ use spook_encoding::Encoding;
 use spook_js::{JsResult, Tracer, Value};
 use std::borrow::Cow;
 use std::cell::RefCell;
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone)]
 pub enum Entry {
@@ -252,7 +253,8 @@ fn read(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, charset: Encoding)
 }
 
 /// <https://html.spec.whatwg.org/multipage/form-elements.html#textarea-wrapping-transformation>
-/// Count Unicode scalars in the LF-normalized value, independently of layout.
+/// Count visible characters in the LF-normalized value without splitting a
+/// combining sequence or a joined emoji, even in a one-column textarea.
 fn wrap_textarea(value: String, cols: Option<&str>) -> String {
     let width = super::reflect::unsigned(cols).filter(|n| *n > 0).unwrap_or(20) as usize;
     if value.len() <= width {
@@ -260,8 +262,8 @@ fn wrap_textarea(value: String, cols: Option<&str>) -> String {
     }
     let mut wrapped = String::with_capacity(value.len());
     let mut column = 0;
-    for c in value.chars() {
-        if c == '\n' {
+    for cluster in value.graphemes(true) {
+        if cluster == "\n" {
             column = 0;
         } else if column == width {
             wrapped.push('\n');
@@ -269,7 +271,7 @@ fn wrap_textarea(value: String, cols: Option<&str>) -> String {
         } else {
             column += 1;
         }
-        wrapped.push(c);
+        wrapped.push_str(cluster);
     }
     wrapped
 }

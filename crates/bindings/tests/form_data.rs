@@ -63,6 +63,22 @@ fn textarea_wrap_preserves_unicode_edits_selection_and_explicit_lines() {
 }
 
 #[test]
+fn textarea_wrap_keeps_combining_characters_and_joined_emoji_together() {
+    let mut page = Page::new("<form id=f><textarea id=t name=note wrap=hard cols=1></textarea></form>", &[]);
+    let log = page.run(
+        r"const accent='e\u0301', family='👩\u200d👧', flag='🇱🇧';
+          const text=accent+family+flag+'\n\n'+accent;
+          t.value=text;
+          const read=()=>new FormData(f).get('note');
+          const wrapped=read();
+          console.log(wrapped===[accent,family,flag,'',accent].join('\n'), t.value===text, t.textLength===text.length);
+          t.value=wrapped;
+          console.log(read()===wrapped);",
+    );
+    assert_eq!(log, "true true true\ntrue");
+}
+
+#[test]
 fn textarea_wrap_precedes_formdata_and_native_line_ending_conversion() {
     for (method, submit) in [("get", "submit"), ("post", "requestSubmit")] {
         let mut page =

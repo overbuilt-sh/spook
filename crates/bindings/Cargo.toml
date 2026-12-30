@@ -34,6 +34,7 @@ spook-text.workspace = true
 spook-wasm.workspace = true
 spook-webgl = { path = "../webgl", optional = true }
 getrandom.workspace = true
+unicode-segmentation.workspace = true
 url.workspace = true
 
 [target.'cfg(unix)'.dependencies]
