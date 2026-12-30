@@ -487,6 +487,18 @@ pub fn to_text(document: &Document, range: &LiveRange) -> String {
     out
 }
 
+/// A document selection and a plain-text copy use rendered text. Only an
+/// embedder without layout needs the DOM string. An empty rendered selection
+/// can contain hidden or unselectable nodes and must stay empty.
+pub fn rendered_text(cx: &Cx, start: Point, end: Point) -> String {
+    if start == end {
+        return String::new();
+    }
+    cx.view_of(start.0)
+        .selected_text(start, end)
+        .unwrap_or_else(|| to_text(&cx.world.document.borrow(), &LiveRange::new(start, end)))
+}
+
 /// Every node that is completely in the range.
 pub fn contained<'a>(document: &'a Document, range: &LiveRange) -> impl Iterator<Item = NodeId> + 'a {
     let (start, end) = (range.start.get(), range.end.get());
@@ -1247,7 +1259,7 @@ pub const SELECTION: Interface = interface("Selection").members(&[
                 }
                 return None;
             }
-            Some(to_text(&cx.world.document.borrow(), &range))
+            Some(rendered_text(cx, range.start.get(), range.end.get()))
         });
         cx.new_string(text.as_deref().unwrap_or(""))
     }),

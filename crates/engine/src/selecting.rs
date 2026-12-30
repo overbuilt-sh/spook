@@ -1039,8 +1039,24 @@ impl View {
         // Line breaks that are only needed if text follows.
         let mut breaks = 0;
         let mut ends_inside = false;
+        // A range around a component does not include the component's own
+        // shadow text. Explicit cross-tree selections can traverse the trees
+        // containing either endpoint, including their common document.
+        let roots = [start.0, end.0].map(|node| document.root_of(node));
+        let included = |node| {
+            let root = document.root_of(node);
+            roots.contains(&root)
+                || roots[0] != roots[1]
+                    && roots.iter().any(|&own| document.is_shadow_including_ancestor(root, own))
+        };
+        // Two visible spaces separated by an unselectable word still occupy
+        // two positions. Text with no layout at all never separates them.
+        let mut separated = false;
         let around = |node: NodeId| {
             let style = styles.map().get(&node)?;
+            if !included(node) || style.display == Display::None || style.skips_content() {
+                return None;
+            }
             let is_paragraph = document.element(node).is_some_and(|e| e.is_html("p"));
             if text_around(document, node) == Some(node) {
                 return Some(1);
@@ -1061,19 +1077,23 @@ impl View {
             Visit::Text(node, part) => {
                 let of_svg = || {
                     let parent = document.parent(node).filter(|_| text_around(document, node).is_some());
-                    styles.map().get(&parent?).filter(|style| style.display != Display::None)
+                    styles.map().get(&parent?).filter(|style| style.visible && style.display != Display::None)
                 };
                 let run = texts.of_node.get(&node).map(|runs| &texts.runs[runs[0]].style);
                 let Some(style) = run.or_else(of_svg) else { return };
+                if part.is_empty() {
+                    return;
+                }
+                if !included(node) || document.is_inert(node) || style.user_select == UserSelect::None {
+                    separated = true;
+                    return;
+                }
                 let whole = document.text(node).unwrap_or("");
                 let (before, rest) = whole.split_at(part.start);
                 let (text, rest) = rest.split_at(part.end - part.start);
                 // Spaces in the middle of text are seen.
                 let starts_inside = before.ends_with(|c: char| !c.is_ascii_whitespace());
                 ends_inside = rest.contains(|c: char| !c.is_ascii_whitespace());
-                if style.user_select == UserSelect::None || text.is_empty() {
-                    return;
-                }
                 let space = style.white_space;
                 let mut words = String::with_capacity(text.len());
                 for c in text.chars().filter(|c| *c != '\u{ad}') {
@@ -1084,7 +1104,7 @@ impl View {
                     }
                     let is_first = words.is_empty()
                         && !starts_inside
-                        && (breaks > 0 || out.is_empty() || out.ends_with([' ', '\n', '\t']));
+                        && (breaks > 0 || out.is_empty() || !separated && out.ends_with([' ', '\n', '\t']));
                     if !is_first && !words.ends_with([' ', '\n']) {
                         words.push(' ');
                     }
@@ -1092,29 +1112,45 @@ impl View {
                 if words.is_empty() {
                     return;
                 }
+                separated = false;
                 if breaks > 0 {
                     out.truncate(out.trim_end_matches(' ').len());
                     if !out.is_empty() {
-                        out.extend(std::iter::repeat_n('\n', breaks));
+                        let present = usize::from(out.ends_with('\n'));
+                        out.extend(std::iter::repeat_n('\n', breaks - present));
                     }
                     breaks = 0;
                 }
                 out.push_str(&words);
             }
             Visit::Enter(node) => {
-                if document.element(node).is_some_and(|e| e.is_html("br")) && around(node).is_some() {
-                    if !out.is_empty() {
-                        out.extend(std::iter::repeat_n('\n', breaks));
+                if document.element(node).is_some_and(|e| e.is_html("br")) {
+                    // Styles alone cannot tell whether the break is under a
+                    // hidden ancestor, unslotted, or display:contents.
+                    if texts.is_break(node)
+                        && included(node)
+                        && styles.map().get(&node).is_some_and(|s| s.user_select != UserSelect::None)
+                        && !document.is_inert(node)
+                    {
+                        if !out.is_empty() {
+                            out.extend(std::iter::repeat_n('\n', breaks));
+                        }
+                        breaks = 0;
+                        separated = false;
+                        out.push('\n');
                     }
-                    breaks = 0;
-                    out.push('\n');
                     return;
                 }
-                let is_cell = styles.map().get(&node).is_some_and(|s| s.display == Display::Cell);
+                let Some(space) = around(node) else { return };
+                let style = &styles.map()[&node];
+                if !style.visible || document.element(node).is_some_and(|e| e.is_text_control()) {
+                    separated = true;
+                }
+                let is_cell = style.display == Display::Cell;
                 if is_cell && breaks == 0 && !out.is_empty() && !out.ends_with(['\n', '\t']) {
                     out.push('\t');
                 }
-                breaks = breaks.max(around(node).unwrap_or(0));
+                breaks = breaks.max(space);
             }
             Visit::Leave(node) => breaks = breaks.max(around(node).unwrap_or(0)),
         });

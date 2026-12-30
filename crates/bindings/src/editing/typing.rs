@@ -318,11 +318,7 @@ fn take(cx: &mut Cx, document: NodeId, name: &str) -> Option<bool> {
         return Some(true);
     }
     let selection = selected(cx, document).filter(|(start, end)| start != end)?;
-    let window = cx.world.window_for(document)?;
-    let shown = window.view.selected_text(selection.0, selection.1);
-    let text = shown.filter(|text| !text.is_empty()).unwrap_or_else(|| {
-        range::to_text(&cx.world.document.borrow(), &LiveRange::new(selection.0, selection.1))
-    });
+    let text = range::rendered_text(cx, selection.0, selection.1);
     let html = range::to_html(cx, selection.0, selection.1);
     let mut items = vec![("text/plain".to_owned(), text)];
     items.extend(html.map(|html| ("text/html".to_owned(), html)));

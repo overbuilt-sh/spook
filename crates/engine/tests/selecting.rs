@@ -155,9 +155,11 @@ fn pages_have_a_say() {
     );
     drag(&mut page, (1.0, 15.0), (155.0, 15.0));
     page.poll();
-    assert_eq!(selected(&page), "one three");
+    // Both spaces are visible, while the struck word is excluded from selection.
+    assert_eq!(selected(&page), "one  three");
     let log = page.evaluate("log.pop()");
-    assert_eq!(log.as_deref(), Ok("one two three"));
+    assert_eq!(log.as_deref(), Ok("one  three"));
+    assert_eq!(page.evaluate("String(getSelection().getRangeAt(0))").as_deref(), Ok("one two three"));
     assert_eq!(
         page.evaluate("getComputedStyle(document.querySelector('s')).userSelect").as_deref(),
         Ok("none")
@@ -165,9 +167,9 @@ fn pages_have_a_say() {
     // What cannot be selected does not change what is, nor do buttons.
     page.click(60.0, 15.0);
     page.click(30.0, 135.0);
-    assert_eq!(selected(&page), "one three");
+    assert_eq!(selected(&page), "one  three");
     drag(&mut page, (1.0, 75.0), (40.0, 75.0));
-    assert_eq!(selected(&page), "one three");
+    assert_eq!(selected(&page), "one  three");
     drag(&mut page, (1.0, 45.0), (40.0, 45.0));
     assert_eq!(page.selected_text(), None);
     // Links are still followed.
@@ -180,6 +182,75 @@ fn pages_have_a_say() {
     page.click(20.0, 105.0);
     page.click(20.0, 105.0);
     assert_eq!(selected(&page), "link");
+}
+
+#[test]
+fn selected_lines_follow_layout_while_ranges_keep_their_source_text() {
+    let mut page =
+        load("<div id=q><br>One<span id=wrap style='display:contents'><br><br></span>Two<br></div>");
+    let all = "const s=getSelection(); s.selectAllChildren(q); String(s)";
+    assert_eq!(page.evaluate(all).as_deref(), Ok("\nOne\n\nTwo\n"));
+    assert_eq!(page.evaluate("String(s.getRangeAt(0))").as_deref(), Ok("OneTwo"));
+    assert_eq!(page.copy(false).unwrap().text, "\nOne\n\nTwo\n");
+    let partial = "s.collapse(q.childNodes[3],2);s.extend(q.childNodes[1],1);String(s)";
+    assert_eq!(page.evaluate(partial).as_deref(), Ok("ne\n\nTw"));
+    assert_eq!(page.evaluate("wrap.style.display='none';String(s)").as_deref(), Ok("neTw"));
+    assert_eq!(page.evaluate("wrap.style.display='';String(s)").as_deref(), Ok("ne\n\nTw"));
+    assert_eq!(page.evaluate("wrap.firstChild.hidden=true;String(s)").as_deref(), Ok("ne\nTw"));
+    assert_eq!(page.evaluate("wrap.inert=true;String(s)").as_deref(), Ok("neTw"));
+    assert_eq!(page.evaluate("s.setBaseAndExtent(q,0,q,1);String(s)").as_deref(), Ok("\n"));
+    assert_eq!(page.evaluate("s.collapse(q.firstChild,0);String(s)").as_deref(), Ok(""));
+}
+
+#[test]
+fn only_visible_selectable_text_is_copied_even_when_the_result_is_empty() {
+    let mut page = load("<div id=q contenteditable>one <span id=secret hidden>two</span> three</div>");
+    page.evaluate("q.focus();const s=getSelection();s.selectAllChildren(q)").unwrap();
+    assert_eq!(page.copy(false).unwrap().text, "one three");
+    page.evaluate("secret.hidden=false;secret.style.visibility='hidden'").unwrap();
+    assert_eq!(page.copy(false).unwrap().text, "one  three");
+    page.evaluate("secret.style.visibility='';secret.inert=true").unwrap();
+    assert_eq!(page.evaluate("String(s)").as_deref(), Ok("one  three"));
+    page.evaluate("secret.inert=false;secret.style.userSelect='none';s.selectAllChildren(secret)").unwrap();
+    assert_eq!(page.copy(false).unwrap().text, "");
+    assert_eq!(page.evaluate("String(s.getRangeAt(0))").as_deref(), Ok("two"));
+    page.evaluate("secret.hidden=true;secret.style.userSelect='';q.oncut=e=>e.preventDefault()").unwrap();
+    assert!(page.copy(true).is_none());
+    assert_eq!(page.evaluate("secret.textContent").as_deref(), Ok("two"));
+    page.evaluate("q.oncut=null;q.onbeforeinput=e=>e.preventDefault()").unwrap();
+    assert_eq!(page.copy(true).unwrap().text, "");
+    assert_eq!(page.evaluate("secret.textContent").as_deref(), Ok("two"));
+}
+
+#[test]
+fn a_document_selection_uses_rendered_light_children_in_range_order() {
+    for mode in ["open", "closed"] {
+        let mut page = load(
+            "<div id=q><div id=h><span slot=b>Two</span><br slot=mid><br><span slot=a>One</span></div></div>",
+        );
+        let setup = format!(
+            "const root=h.attachShadow({{mode:'{mode}'}});root.innerHTML=\
+             'inner<slot name=a></slot><slot name=mid></slot><slot name=b></slot>';\
+             const s=getSelection();s.selectAllChildren(q);String(s)"
+        );
+        assert_eq!(page.evaluate(&setup).as_deref(), Ok("Two\nOne"));
+        assert_eq!(page.copy(false).unwrap().text, "Two\nOne");
+        assert_eq!(page.evaluate("String(s.getRangeAt(0))").as_deref(), Ok("TwoOne"));
+        assert_eq!(page.evaluate("h.querySelector('br').slot='';String(s)").as_deref(), Ok("TwoOne"));
+        let inside = "s.setBaseAndExtent(root.firstChild,0,root.firstChild,5);String(s)";
+        assert_eq!(page.evaluate(inside).as_deref(), Ok("inner"));
+    }
+}
+
+#[test]
+fn explicit_breaks_and_block_boundaries_do_not_duplicate_each_other() {
+    let mut page = load(
+        "<div id=q><div>a<br></div><div>b</div><div><br></div><div>c</div>\
+         <table><tr><td>d<td>e<tr><td>f<td>g</table></div>",
+    );
+    let all = "getSelection().selectAllChildren(q);String(getSelection())";
+    assert_eq!(page.evaluate(all).as_deref(), Ok("a\nb\n\nc\nd\te\nf\tg"));
+    assert_eq!(page.copy(false).unwrap().text, "a\nb\n\nc\nd\te\nf\tg");
 }
 
 #[test]
