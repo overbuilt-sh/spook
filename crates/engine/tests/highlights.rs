@@ -113,6 +113,63 @@ fn transformed_svg_combining_marks_share_one_highlight_after_live_edits() {
 }
 
 #[test]
+fn wrapped_rtl_highlights_follow_logical_offsets_on_each_line() {
+    let mut page = load(
+        "<style>p{width:42px;text-align:left;direction:rtl;unicode-bidi:bidi-override}
+         ::highlight(note){background:lime;color:red}
+         ::selection{background:blue;color:transparent}</style><p id=word>███ ███</p>",
+    );
+    page.evaluate(
+        "const t = word.firstChild, r = new Range();
+         r.setStart(t,1); r.setEnd(t,5); CSS.highlights.set('note',new Highlight(r))",
+    )
+    .unwrap();
+    let before = draw(&mut page);
+    assert_eq!(row::<3>(&mut page, 2), [GREEN, GREEN, WHITE]);
+    assert_eq!(row::<3>(&mut page, 32), [WHITE, WHITE, GREEN]);
+    assert_eq!(row::<3>(&mut page, 15), [RED, RED, BLACK]);
+    assert_eq!(row::<3>(&mut page, 45), [BLACK, BLACK, RED]);
+    page.evaluate("getSelection().setBaseAndExtent(t,5,t,2)").unwrap();
+    assert_eq!(row::<3>(&mut page, 15), [BLUE, RED, BLACK]);
+    assert_eq!(row::<3>(&mut page, 45), [BLACK, BLACK, BLUE]);
+    page.evaluate("getSelection().removeAllRanges()").unwrap();
+    assert!(draw(&mut page) == before);
+}
+
+#[test]
+fn mixed_bidi_selection_replaces_custom_ink_across_visual_runs() {
+    let mut page = load(
+        "<style>::highlight(note){background:lime;color:red}
+         ::selection{background:blue;color:rgba(255,255,255,.5)}</style>\
+         <p id=word>█אבA</p>",
+    );
+    page.evaluate(
+        "const t = word.firstChild, r = new Range();
+         r.selectNodeContents(t); CSS.highlights.set('note',new Highlight(r));
+         getSelection().setBaseAndExtent(t,0,t,2)",
+    )
+    .unwrap();
+    let forward = draw(&mut page);
+    // Logical alef is visually to the right of bet. Sample the background
+    // without assuming a particular Hebrew fallback font or advance.
+    let mut bands = Vec::new();
+    let pixels = forward.as_chunks::<4>().0;
+    for pixel in &pixels[(2 * WIDTH) as usize..(3 * WIDTH) as usize] {
+        if (*pixel == BLUE || *pixel == GREEN) && bands.last() != Some(pixel) {
+            bands.push(*pixel);
+        }
+    }
+    assert_eq!(bands, [BLUE, GREEN, BLUE, GREEN]);
+    let [red, green, blue, alpha] = row::<1>(&mut page, 15)[0];
+    assert!((126..=129).contains(&red) && red == green);
+    assert_eq!([blue, alpha], [255, 255]);
+    page.evaluate("getSelection().setBaseAndExtent(t,2,t,0)").unwrap();
+    assert!(draw(&mut page) == forward);
+    page.evaluate("getSelection().removeAllRanges()").unwrap();
+    assert_eq!(row::<1>(&mut page, 15), [RED]);
+}
+
+#[test]
 fn collapsed_spaces_do_not_borrow_the_following_nonbreaking_space() {
     let mut page = load("<style>::highlight(note){background:lime}</style><p id=word>A  &nbsp;B</p>");
     let plain = draw(&mut page);
