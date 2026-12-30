@@ -327,9 +327,17 @@ fn update_choice(cx: &Cx, image: NodeId) {
         && !window.loads.is_planned(image)
         && let Some(source) = source_of(cx, image, &next)
     {
-        // Only a loaded fallback can mask a replacement failure.
-        if image_source(cx, image).as_ref() == Some(&source) {
-            window.loads.wait(image, What::Picture(source, !is_lazy(cx, image)));
+        // An unfinished initial request transfers its load blocker and error
+        // notification to the new candidate. Once settled, environmental
+        // updates only report success, even when the old image was broken.
+        let pending = window.loads.waiting.borrow().iter().find_map(|(node, what)| match what {
+            What::Picture(_, required) if *node == image => Some(*required),
+            _ => None,
+        });
+        if let Some(required) = pending
+            && image_source(cx, image).as_ref() == Some(&source)
+        {
+            window.loads.wait(image, What::Picture(source, required));
         } else {
             window.loads.wait(image, What::Next(source));
         }
