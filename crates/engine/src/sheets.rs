@@ -602,6 +602,7 @@ impl Sheets {
             return own.clone();
         }
         let mut engine = StyleEngine::with_shadows(page, shadows);
+        engine.set_encoding(self.loading.encoding);
         engine.register(&self.registrations);
         let engine = Rc::new(engine);
         self.engine = Some(engine.clone());

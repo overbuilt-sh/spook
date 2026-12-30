@@ -651,7 +651,7 @@ fn addresses_in_attributes_are_in_the_encoding_of_the_document() {
         (
             "/",
             "text/html; charset=windows-1252",
-            "<link rel=stylesheet href='style?&#xFF;'><body><b>text</b>",
+            "<link rel=stylesheet href='style?&#xFF;'><body><b>text</b><table><tr background='?&#xFF;'>",
         ),
         ("/style?%FF", "text/css", "b { color: rgb(1, 2, 3); background: url('?\\ff') }"),
     ]);
@@ -659,8 +659,11 @@ fn addresses_in_attributes_are_in_the_encoding_of_the_document() {
     let color = page.evaluate("getComputedStyle(document.querySelector('b')).color");
     assert_eq!(color.as_deref(), Ok("rgb(1, 2, 3)"));
     // Only what is in the style sheet itself is in UTF-8.
-    let image = page.evaluate("getComputedStyle(document.querySelector('b')).backgroundImage").unwrap();
-    assert!(image.ends_with("?%C3%BF\")"), "{image}");
+    for (name, end) in [("b", "?%C3%BF\")"), ("tr", "?%FF\")")] {
+        let script = format!("getComputedStyle(document.querySelector('{name}')).backgroundImage");
+        let image = page.evaluate(&script).unwrap();
+        assert!(image.ends_with(end), "{image}");
+    }
 }
 
 /// Many pages have most of their style from scripts, and change their address
