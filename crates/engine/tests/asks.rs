@@ -329,6 +329,37 @@ fn option(page: &mut Page, wanted: &str) -> NodeId {
 }
 
 #[test]
+fn dropdown_picker_checks_each_request_and_rechecks_the_chosen_option() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<fieldset id=group disabled><select id=q><option selected>One
+         <optgroup hidden label=Hidden><option>Two</optgroup><option style='display:none'>Three
+         <optgroup disabled label=Old><option>Four</optgroup><option id=last>Five</select></fieldset>",
+        None,
+    );
+    page.wait();
+    let picker = "const openList=()=>{try {q.showPicker();return 'shown'} catch(e){return e.name}};
+                  openList()";
+    assert_eq!(page.evaluate(picker).unwrap(), "InvalidStateError");
+    assert_eq!(page.evaluate("group.disabled=false;openList()").unwrap(), "NotAllowedError");
+    page.key_pressed(&Key { key: "Shift".into(), ..Key::default() });
+    assert_eq!(page.evaluate("q.hidden=true;openList()").unwrap(), "NotSupportedError");
+    assert!(page.choice_request().is_none());
+    assert_eq!(page.evaluate("q.hidden=false;openList()").unwrap(), "shown");
+    assert_eq!(labels(&mut page), ["One*", "[Old]", "-Four", "Five"]);
+    assert_eq!(page.evaluate("openList()").unwrap(), "NotAllowedError");
+    assert!(page.choice_request().is_none());
+    for change in ["last.hidden=true", "last.disabled=true", "q.multiple=true", "last.remove()"] {
+        page.evaluate("last.hidden=false;last.disabled=false;q.multiple=false;q.focus()").unwrap();
+        page.key_pressed(&Key { key: " ".into(), ..Key::default() });
+        let five = option(&mut page, "Five");
+        page.evaluate(change).unwrap();
+        page.pick(five);
+        assert_eq!(page.evaluate("q.value").unwrap(), "One", "{change}");
+    }
+}
+
+#[test]
 fn options_are_chosen_from_a_list() {
     let mut page = Page::new(300.0, 200.0);
     page.load_html(

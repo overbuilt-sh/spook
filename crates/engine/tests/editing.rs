@@ -57,6 +57,116 @@ fn is_dark(page: &mut Page, x: u32, y: u32) -> bool {
     drawn(page)[((y * WIDTH + x) * 4) as usize] < 128
 }
 
+fn choices(attributes: &str) -> Page {
+    let mut page = load(&format!(
+        "<form id=f><select name=dest id=q {attributes}>
+         <option value=a>Alpha<option disabled selected value=d>Disabled
+         <option hidden value=h>Hidden<optgroup hidden label=Old><option value=o>Old</optgroup>
+         <optgroup disabled label=Pause><option value=x>First</optgroup>
+         <option style='display:none' value=y>Yesterday
+         <option value=b label=Boston>Other<option value=c>Canberra
+         <option value=f>France<option value=g>Finland</select>
+         <select id=other><option>One<option>Two</select></form>"
+    ));
+    run(
+        &mut page,
+        "let events=[]; q.oninput=()=>events.push('i'); q.onchange=()=>events.push('c');
+         const state=()=>[Array.from(q.selectedOptions,x=>x.value).join(''),
+                            new FormData(f).getAll('dest').join(''),events.splice(0).join('')].join('|');
+         q.focus()",
+    );
+    page
+}
+
+#[test]
+fn dropdown_keys_move_from_the_actual_choice_and_skip_unavailable_rows() {
+    let mut page = choices("");
+    for (key, expected) in [
+        ("ArrowDown", "b|b|ic"),
+        ("ArrowLeft", "a|a|ic"),
+        ("Home", "a|a|"),
+        ("End", "g|g|ic"),
+        ("ArrowDown", "g|g|"),
+        ("ArrowUp", "f|f|ic"),
+    ] {
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, "state()"), expected, "{key}");
+    }
+    run(&mut page, "q.selectedIndex=-1");
+    keys(&mut page, "ArrowUp");
+    assert_eq!(run(&mut page, "state()"), "||");
+    keys(&mut page, "ArrowDown");
+    assert_eq!(run(&mut page, "state()"), "a|a|ic");
+}
+
+#[test]
+fn dropdown_search_uses_labels_cycles_and_forgets_the_previous_field() {
+    for attrs in ["", "size=4", "multiple"] {
+        let mut page = choices(attrs);
+        write(&mut page, "B");
+        assert_eq!(run(&mut page, "state()"), "b|b|ic", "{attrs}");
+        run(&mut page, "other.focus();q.focus()");
+        write(&mut page, "fi");
+        assert_eq!(run(&mut page, "state()"), "g|g|icic", "{attrs}");
+        keys(&mut page, "Home");
+        write(&mut page, "ff");
+        assert_eq!(run(&mut page, "state()"), "g|g|icicic", "{attrs}");
+        press(&mut page, "a", COMMAND);
+        assert_eq!(run(&mut page, "state()"), "g|g|", "{attrs}");
+        run(&mut page, "q.options[q.length-1].hidden=true; f.reset()");
+        write(&mut page, "f");
+        assert_eq!(run(&mut page, "state()"), "f|f|ic", "{attrs}");
+    }
+}
+
+#[test]
+fn listbox_ranges_follow_the_moving_end_and_recheck_membership() {
+    let mut page = choices("multiple size=3");
+    run(&mut page, "q.value='b'");
+    for (key, expected) in [
+        ("ArrowUp", "ab|ab|ic"),
+        ("ArrowDown", "b|b|ic"),
+        ("ArrowDown", "bc|bc|ic"),
+        ("End", "bcfg|bcfg|ic"),
+        ("ArrowUp", "bcf|bcf|ic"),
+    ] {
+        press(&mut page, key, SHIFT);
+        assert_eq!(run(&mut page, "state()"), expected, "{key}");
+    }
+    keys(&mut page, "ArrowUp");
+    assert_eq!(run(&mut page, "state()"), "c|c|ic");
+    run(&mut page, "q.value='a';q.querySelector('[value=b]').remove()");
+    press(&mut page, "ArrowDown", SHIFT);
+    assert_eq!(run(&mut page, "state()"), "ac|ac|ic");
+}
+
+#[test]
+fn listbox_end_reveals_the_active_row_and_leaves_horizontal_arrows_alone() {
+    let mut page = choices("size=2 style='height:40px;overflow:auto'");
+    run(&mut page, "q.selectedIndex=-1");
+    keys(&mut page, "ArrowUp");
+    assert_eq!(run(&mut page, "state()"), "g|g|ic");
+    assert_eq!(run(&mut page, "q.scrollTop>0 && document.activeElement===q"), "true");
+    keys(&mut page, "ArrowLeft ArrowLeft");
+    assert_eq!(run(&mut page, "state()"), "g|g|");
+    keys(&mut page, "Home");
+    assert_eq!(run(&mut page, "state()"), "a|a|ic");
+}
+
+#[test]
+fn dropdown_default_actions_do_not_follow_a_redirected_or_canceled_key() {
+    let mut page = choices("");
+    run(&mut page, "q.onkeydown=e=>e.preventDefault()");
+    keys(&mut page, "ArrowDown End b");
+    assert_eq!(run(&mut page, "state()"), "d||");
+    run(&mut page, "q.onkeydown=()=>other.focus()");
+    keys(&mut page, "ArrowDown");
+    assert_eq!(run(&mut page, "state()+'|'+other.value"), "d|||One");
+    run(&mut page, "q.focus();q.onkeydown=null;q.onkeypress=e=>e.preventDefault()");
+    write(&mut page, "f");
+    assert_eq!(run(&mut page, "state()"), "d||");
+}
+
 #[test]
 fn radio_navigation_has_one_stop_even_if_the_checked_item_is_unavailable() {
     let mut page = load(

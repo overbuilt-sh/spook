@@ -54,6 +54,12 @@ checkout = b"""<!doctype html><title>Loading</title>
   <input name=shipping value=unavailable type=radio disabled checked>
   <input name=shipping value=standard type=radio id=standard>
   <input name=shipping value=express type=radio id=express>
+  <select name=country id=country required>
+    <option disabled selected value="">Destination</option>
+    <optgroup hidden label="Previous"><option value=old>France</option></optgroup>
+    <option hidden value=other>Other</option>
+    <option value=fi>Finland</option><option value=fr label=France>FR</option>
+  </select>
 </form>
 <script>
 const mailField = document.getElementById('mail');
@@ -113,6 +119,21 @@ document.getElementById('standard').onfocus = () => document.title = 'Shipping';
 document.getElementById('express').onchange = event => {
     if (event.target.checked && event.target === document.activeElement) document.title = 'Express';
 };
+const countryField = document.getElementById('country');
+let selected = '';
+countryField.onfocus = () => document.title = 'Country';
+countryField.oninput = () => selected += 'i';
+countryField.onchange = () => {
+    selected += 'c';
+    if (selected === 'ic' && countryField.value === 'fi') document.title = 'Finland';
+    if (selected === 'icic' && countryField.value === 'fr') document.title = 'France';
+};
+countryField.form.onsubmit = event => {
+    if (selected !== 'icic') {
+        event.preventDefault();
+        document.title = 'UnexpectedChoiceEvents';
+    }
+};
 onload = () => {
     mailField.focus();
     if (!document.cookie.includes('orderSession')) document.title = 'SignedIn';
@@ -157,7 +178,7 @@ class Site(BaseHTTPRequestHandler):
                                      ("Set-Cookie", "orderSession=fixture; HttpOnly; Path=/")])
         elif self.path == "/confirm" and self.signed_in() and body == [
                 ("city", "paris"), ("delivery", "2028-02-29"), ("adjustment", "-12.51"),
-                ("shipping", "express")]:
+                ("shipping", "express"), ("country", "fr")]:
             self.reply(200, b"<!doctype html><title>Confirmed</title>")
         else:
             self.reply(400, b"<!doctype html><title>Unexpected</title>")
@@ -231,6 +252,13 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDire
         expect("Shipping")
         x("key", "Right")
         expect("Express")
+        x("key", "Tab")
+        expect("Country")
+        x("key", "Down")
+        expect("Finland")
+        x("type", "--delay", "40", "fr")
+        expect("France")
+        x("key", "Tab")
         x("key", "Return")
         expect("Confirmed")
         x("key", "ctrl+q")
