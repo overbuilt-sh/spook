@@ -55,9 +55,15 @@ checkout = b"""<!doctype html><title>Loading</title>
 const mailField = document.getElementById('mail');
 const cityField = document.getElementById('city');
 const note = document.getElementById('notice');
+// A fast redirect can deliver the release of the sign-in key here.
+let enteredHere = false;
+mailField.onkeydown = e => {
+    if (e.key === 'Enter') enteredHere = true;
+};
 mailField.onkeyup = e => {
-    if (e.key === 'Enter' && document.activeElement === mailField &&
+    if (enteredHere && e.key === 'Enter' && document.activeElement === mailField &&
         !cityField.matches(':user-invalid')) document.title = 'NoSubmit';
+    enteredHere = false;
 };
 cityField.onfocus = () => document.title = 'City';
 cityField.oninvalid = () => {
