@@ -56,6 +56,73 @@ fn expect(page: &mut Page, expression: &str, value: &str) {
     assert_eq!(page.evaluate(expression).as_deref(), Ok(value), "{expression}");
 }
 
+#[test]
+fn history_snapshots_nested_values_before_later_getters_and_restores_them() {
+    let mut page = load("/start");
+    let script = "
+        const item = { n: 0 }, data = {
+            map: new Map([[item, new Set([item])]]),
+            get later() {
+                item.n = 9;
+                Object.defineProperty(this, 'hidden', { enumerable: false });
+                delete this.removed;
+                return item;
+            },
+            hidden: 4, removed: 5
+        };
+        data.self = data;
+        history.pushState(data, { toString() { item.n++; return ''; } },
+            { toString() { item.n *= 2; return '/saved'; } });
+        const saved = history.state;
+        function describe(s) {
+            return [s.later.n, s.map.get(s.later).has(s.later), s.self === s,
+                s.hidden, 'removed' in s].join();
+        }
+        describe(saved)";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("2,true,true,4,false"));
+    page.evaluate(
+        "saved.later.n = 10; item.n = 11;
+         history.pushState(null, '', '/away');
+         let restored = '';
+         onpopstate = e => { restored = [location.pathname, e.state !== saved, describe(e.state)].join() };
+         history.back(); 0",
+    )
+    .unwrap();
+    expect(&mut page, "restored", "/saved,true,2,true,true,4,false");
+}
+
+#[test]
+fn failed_history_writes_preserve_the_entry_and_first_exception() {
+    let mut page = load("/start");
+    let script = "
+        history.replaceState({ n: 1 }, '', '/kept');
+        const before = history.state, lengthBefore = history.length, marker = {};
+        const bytes = new Uint8Array(1), buffer = bytes.buffer, view = new DataView(buffer);
+        structuredClone(buffer, { transfer: [buffer] });
+        const bad = { toString() { throw marker } };
+        for (const method of ['pushState', 'replaceState']) {
+            let reads = 0;
+            const cases = [
+                [() => {}, bad, '/bad', marker],
+                [() => {}, '', bad, marker],
+                [{ first: { get x() { throw marker } }, last: Symbol() }, '', '/bad', marker],
+                [{ first: [() => {}], get last() { reads++ } }, '', '/bad', 'DataCloneError'],
+                [buffer, '', '/bad', 'DataCloneError'],
+                [bytes, '', '/bad', 'DataCloneError'],
+                [view, '', '/bad', 'DataCloneError']
+            ];
+            for (const [data, title, url, expected] of cases) {
+                let error;
+                try { history[method](data, title, url) } catch (e) { error = e }
+                if ((error === marker ? marker : error?.name) !== expected) throw Error(method);
+                if (reads || history.state !== before || history.length !== lengthBefore ||
+                    location.pathname !== '/kept') throw Error('changed history');
+            }
+        }
+        history.state.n";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("1"));
+}
+
 fn with_form(markup: &'static str) -> Url {
     serve(move |path| html(path, if path == "/form" { markup } else { "" }))
 }
