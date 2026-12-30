@@ -3335,6 +3335,39 @@ fn script_changes_to_the_target_are_honored_after_beforeinput() {
 }
 
 #[test]
+fn a_key_that_locks_the_selected_text_does_not_start_typing_on_another_line() {
+    for mode in ["true", "plaintext-only"] {
+        for event in ["keydown", "keypress"] {
+            for offset in [1, 3] {
+                let mut page = load(&format!(
+                    "<div id=q contenteditable={mode}><b>start</b><i id=a>abc</i><span id=b>two</span></div>"
+                ));
+                run(
+                    &mut page,
+                    &format!(
+                        "q.focus();const s=getSelection();s.setBaseAndExtent(a.firstChild,{offset},a.firstChild,1);
+                         let count=0;q.onbeforeinput=()=>count++;q.on{event}=()=>a.inert=true"
+                    ),
+                );
+                write(&mut page, "K");
+                assert_eq!(run(&mut page, "q.textContent+':'+count"), "startabctwo:0");
+                write(&mut page, "N");
+                assert_eq!(run(&mut page, "q.textContent+':'+count"), "Nstartabctwo:1");
+                run(
+                    &mut page,
+                    &format!(
+                        "a.inert=false;s.collapse(a.firstChild,1);
+                         q.on{event}=()=>{{a.inert=true;s.collapse(b.firstChild,2)}}"
+                    ),
+                );
+                write(&mut page, "K");
+                assert_eq!(run(&mut page, "q.textContent+':'+count"), "NstartabctwKo:2");
+            }
+        }
+    }
+}
+
+#[test]
 fn toolbar_return_replaces_an_inert_or_read_only_range_but_keeps_the_label() {
     for mode in ["true", "plaintext-only"] {
         for lock in ["mid.inert=true", "mid.contentEditable='false'"] {

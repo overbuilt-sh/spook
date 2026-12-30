@@ -1015,6 +1015,12 @@ pub fn fullscreen(vm: &mut Vm, world: &Rc<World>, target: Option<NodeId>) {
     });
 }
 
+fn inert_selection(cx: &mut Cx, document: NodeId) -> bool {
+    let Some((a, b)) = range::ends_of(cx, document) else { return false };
+    let tree = cx.world.document.borrow();
+    tree.is_inert(a.0) || a.0 != b.0 && tree.is_inert(b.0)
+}
+
 /// Returns whether the browser may still use the key, as nothing here did.
 pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
     // A quick click to reposition the caret after typing must not select
@@ -1029,6 +1035,12 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         }
         let before = cx.world.document.borrow().interaction().focused;
         let slider = before.filter(|&node| slider::takes_key(cx, node, key));
+        let is_shortcut = key.modifiers.control || key.modifiers.meta;
+        let inserts = !is_shortcut && (key.key.chars().count() == 1 || key.key == "Enter");
+        let document = window.document.get();
+        let was_editable = inserts
+            && before.is_some_and(|node| cx.world.document.borrow().is_editing_host(node))
+            && !inert_selection(cx, document);
         if !send_key(cx, "keydown", key) {
             return false;
         }
@@ -1048,14 +1060,17 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         if key.key == "Escape" && close_watcher::close_requested(cx, &window) {
             return false;
         }
-        let is_shortcut = key.modifiers.control || key.modifiers.meta;
-        let is_character = key.key.chars().count() == 1;
-        if (is_character || key.key == "Enter") && !is_shortcut && !send_key(cx, "keypress", key) {
+        if inserts && !send_key(cx, "keypress", key) {
             return false;
         }
         // A listener can move focus. Do not arm a different button or
         // transfer a key to or from the wrong select or slider.
         let after = cx.world.document.borrow().interaction().focused;
+        // If this key locked the selected part of a draft, do not restart
+        // it on the first line. A later key can recover a stale caret.
+        if was_editable && before == after && inert_selection(cx, document) {
+            return false;
+        }
         if let Some(node) = slider {
             if before == after {
                 slider::key(cx, node, key);
