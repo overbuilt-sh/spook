@@ -1669,6 +1669,102 @@ fn computed_styles_have_counters_and_content() {
 }
 
 #[test]
+fn parser_observers_see_the_arrival_order_and_the_siblings_at_insertion() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<body><script id=start>
+         const log=[], name=n=>n?.id||n?.nodeName||'-';
+         const obs=new MutationObserver(records=>{
+           for(const r of records) log.push([name(r.target),name(r.addedNodes[0]),
+             name(r.previousSibling),name(r.nextSibling)].join(':'));
+         });
+         obs.observe(document.body,{childList:true,subtree:true});
+         </script><div id=a>hello<!--hi--></div><table id=b>outside</table><script id=end>\
+         window.now=log.join();obs.disconnect()</script><p>later</p>",
+        None,
+    );
+    page.wait();
+    assert_eq!(
+        page.evaluate("now === log.join() && now").unwrap(),
+        "BODY:a:start:-,a:#text:-:-,a:#comment:#text:-,BODY:b:a:-,BODY:#text:a:b,BODY:end:b:-,end:#text:-:-"
+    );
+}
+
+#[test]
+fn parser_observers_respect_shadow_and_template_boundaries_between_scripts() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<body><script>
+         const seen=[];
+         new MutationObserver(records=>{
+           for(const r of records) for(const n of r.addedNodes) {
+             if(n.id) seen.push(n.id);
+             if(n.id==='card') n.attachShadow({mode:'closed'});
+           }
+         }).observe(document.body,{childList:true,subtree:true});
+         </script><div id=card><script>void 0</script>\
+         <template id=fallback shadowrootmode=open><p id=inside></p></template></div>\
+         <div id=other><template id=declaration shadowrootmode=open><p id=private></p></template></div>\
+         <script>window.result=[!!card.shadowRoot,!!card.querySelector('template'),\
+         !!other.shadowRoot,seen.join()].join('|')</script>",
+        None,
+    );
+    page.wait();
+    assert_eq!(page.evaluate("result").unwrap(), "false|true|true|card,fallback,other");
+}
+
+#[test]
+fn parser_observers_can_take_written_records_before_the_microtask() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<body><script>
+         const log=[];
+         document.write('<div id=target>');
+         const observer=new MutationObserver(()=>log.push('callback'));
+         observer.observe(target,{childList:true,characterDataOldValue:true,subtree:true});
+         document.write('a&amp;b<1c');
+         document.write('d</bogus>e</div>');
+         for(const r of observer.takeRecords())
+           log.push(r.type==='childList'?r.addedNodes[0].data:r.oldValue);
+         observer.disconnect();
+         </script>",
+        None,
+    );
+    page.wait();
+    assert_eq!(page.evaluate("log.join('|')").unwrap(), "a&b<1cde|a&b<1c|a&b<1cd");
+}
+
+#[test]
+fn parser_observers_see_only_new_attributes_merged_into_existing_elements() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<body dir=ltr><script>
+         const log=[];
+         new MutationObserver(records=>log.push(...records.map(r=>r.target.nodeName+':'+r.attributeName)))
+           .observe(document,{subtree:true,attributeFilter:['dir','lang','title']});
+         </script><html lang=en><body dir=rtl title=here class=skip><i title=first></i>\
+         <script>window.result=log.join()</script>",
+        None,
+    );
+    page.wait();
+    assert_eq!(page.evaluate("result").unwrap(), "HTML:lang,BODY:title");
+}
+
+#[test]
+fn parser_observers_follow_xml_elements_and_text_at_each_depth() {
+    let mut page = load(serve(&[(
+        "/",
+        "application/xhtml+xml",
+        "<html xmlns='http://www.w3.org/1999/xhtml'><body><script><![CDATA[
+         const log=[];
+         new MutationObserver(rs=>log.push(...rs.map(r=>r.addedNodes[0].nodeName)))
+           .observe(document,{childList:true,subtree:true});
+         ]]></script><div><p>text</p></div><script><![CDATA[window.now=log.join()]]></script></body></html>",
+    )]));
+    assert_eq!(page.evaluate("now").unwrap(), "div,p,#text,script,#cdata-section");
+}
+
+#[test]
 fn what_the_parser_adds_is_found_wherever_it_ends_up() {
     let mut page = Page::new(400.0, 300.0);
     page.load_html(
