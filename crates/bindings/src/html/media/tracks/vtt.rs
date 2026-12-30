@@ -7,7 +7,8 @@ use spook_dom::NodeId;
 use spook_html::webvtt;
 use spook_js::{JsResult, JsString, Tracer, Value};
 use std::cell::{Cell, RefCell};
-use std::rc::Weak;
+use std::collections::BTreeSet;
+use std::rc::{Rc, Weak};
 
 /// A Web IDL enum attribute. Assigning an unknown keyword leaves it alone.
 struct Keyword {
@@ -164,17 +165,13 @@ impl Cue {
     pub(super) fn caption_region(
         &self,
         cx: &Cx,
-        owner: impl FnOnce() -> Weak<NodeId>,
+        node: NodeId,
+        subscriptions: &mut Vec<Subscription>,
     ) -> Option<webvtt::CaptionRegion> {
         let object = self.region.get();
         let identity = object.as_object()?.to_bits();
         let region = cx.state_of::<Region>(object)?;
-        let mut viewers = region.viewers.borrow_mut();
-        viewers.retain(|weak| weak.strong_count() != 0);
-        let viewer = owner();
-        if !viewers.iter().any(|weak| weak.ptr_eq(&viewer)) {
-            viewers.push(viewer);
-        }
+        region.subscribe(node, subscriptions);
         Some(webvtt::CaptionRegion {
             identity,
             width: region.width.get(),
@@ -259,8 +256,10 @@ pub const VTT_CUE: Interface =
                     return cx.type_error("Expected a VTTRegion or null");
                 }
                 let cue = cx.state::<Cue>()?;
-                cue.region.set(if region.is_nullish() { Value::Null } else { region });
-                cue.redraw(cx);
+                let region = if region.is_nullish() { Value::Null } else { region };
+                if cue.region.replace(region) != region {
+                    cue.redraw(cx);
+                }
                 Ok(Value::Undefined)
             },
         ),
@@ -319,9 +318,22 @@ pub const VTT_CUE: Interface =
         Method("getCueAsHTML", 0, as_html),
     ]);
 
+/// Owned by one displayed sample. Neither end roots a JS object.
+pub(super) struct Subscription {
+    region: Weak<Region>,
+    node: NodeId,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        if let Some(region) = self.region.upgrade() {
+            region.viewers.borrow_mut().remove(&self.node);
+        }
+    }
+}
+
 pub(super) struct Region {
-    // One weak subscription per current video sample, never per cue.
-    viewers: RefCell<Vec<Weak<NodeId>>>,
+    viewers: RefCell<BTreeSet<NodeId>>,
     id: RefCell<JsString>,
     width: Cell<f64>,
     lines: Cell<u32>,
@@ -335,7 +347,7 @@ pub(super) struct Region {
 impl State for Region {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.add_bytes(size_of::<Self>() + self.id.borrow().len() * 2);
-        tracer.add_bytes(self.viewers.borrow().capacity() * size_of::<Weak<NodeId>>());
+        tracer.add_bytes(self.viewers.borrow().len() * size_of::<NodeId>());
     }
 }
 
@@ -356,9 +368,17 @@ impl From<webvtt::Region> for Region {
 }
 
 impl Region {
+    fn subscribe(self: &Rc<Self>, node: NodeId, subscriptions: &mut Vec<Subscription>) {
+        if self.viewers.borrow_mut().insert(node) {
+            subscriptions.push(Subscription { region: Rc::downgrade(self), node });
+        }
+    }
+
     fn redraw(&self, cx: &mut Cx) {
-        for node in self.viewers.borrow().iter().filter_map(Weak::upgrade) {
-            super::timeline::redraw_video(cx, *node);
+        // Queueing can allocate and collect another viewer's timeline.
+        let nodes: Vec<_> = self.viewers.borrow().iter().copied().collect();
+        for node in nodes {
+            super::timeline::redraw_video(cx, node);
         }
     }
 }
@@ -422,3 +442,41 @@ pub const REGION: Interface = interface("VTTRegion")
         ),
         Attr("scroll", |cx| cx.state::<Region>()?.scroll.get(cx), |cx| cx.state::<Region>()?.scroll.set(cx)),
     ]);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn region_viewers_follow_live_samples_under_churn() {
+        let regions = [(); 8].map(|_| Rc::new(Region::from(webvtt::Region::default())));
+        let mut samples: Vec<_> = (0..128).map(|_| Vec::new()).collect();
+        for generation in 0..64_u64 {
+            for (index, sample) in samples.iter_mut().enumerate() {
+                sample.clear();
+                let node = NodeId::from_bits((generation << 32) | index as u64);
+                let region = &regions[(generation as usize + index) % regions.len()];
+                for _ in 0..webvtt::MAX_CAPTION_ROWS {
+                    region.subscribe(node, sample);
+                }
+                assert_eq!(sample.len(), 1);
+            }
+            for region in &regions {
+                assert_eq!(region.viewers.borrow().len(), 16);
+            }
+        }
+        drop(samples);
+        for region in regions {
+            assert!(region.viewers.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_live_sample_does_not_keep_a_discarded_region_alive() {
+        let mut sample = Vec::new();
+        let region = Rc::new(Region::from(webvtt::Region::default()));
+        region.subscribe(NodeId::from_bits(1), &mut sample);
+        drop(region);
+        assert!(sample[0].region.upgrade().is_none());
+    }
+}
