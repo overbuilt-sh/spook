@@ -349,8 +349,9 @@ pub struct Scrolling {
     /// Column box relative to this child, and number of siblings in the piece
     /// (including this one). Recorded on the first child of each column.
     pub column: Option<(Rect, usize)>,
-    /// Alternate display for an idle text control. Its actual children
-    /// always retain the full value for scrolling and caret positioning.
+    /// What shows of lines that end in an ellipsis, unless they are scrolled or
+    /// edited. The actual children always have all of the text, for scrolling,
+    /// caret positions and the size of the boxes.
     pub abbreviated: Option<Fragments>,
     /// A point where the content ends that is in the flow, with margins and
     /// padding, from the corner of the box.

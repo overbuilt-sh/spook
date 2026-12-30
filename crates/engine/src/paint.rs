@@ -510,7 +510,16 @@ impl<'a> Painter<'a, '_> {
                 .movers
                 .scroller(fragment)
                 .is_none_or(|index| self.movers.movers[index as usize].shift.get()[0] == 0.0);
-            if at_start && fragment.node != self.document.interaction().focused {
+            // Other elements that have the focus look the same.
+            let is_edited = fragment.node.is_some_and(|node| {
+                self.document.interaction().focused == Some(node)
+                    && self.document.element(node).is_some_and(|element| {
+                        let editable = element.attr("contenteditable");
+                        element.is_text_control()
+                            || editable.is_some_and(|value| !value.eq_ignore_ascii_case("false"))
+                    })
+            });
+            if at_start && !is_edited {
                 children = short;
             }
         }

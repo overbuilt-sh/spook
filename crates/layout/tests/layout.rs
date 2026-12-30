@@ -69,12 +69,18 @@ fn paged(css: &str, body: &str, id: &str) -> Vec<Vec<[f32; 4]>> {
 }
 
 /// Absolute [x, y, width, height] of every fragment that `pick` accepts.
+/// The children of a fragment as they are painted.
+fn shown(fragment: &Fragment) -> &[Fragment] {
+    let short = fragment.scrolling.as_ref().and_then(|scrolling| scrolling.abbreviated.as_ref());
+    short.unwrap_or(&fragment.children)
+}
+
 fn collect(fragment: &Fragment, x: f32, y: f32, pick: &dyn Fn(&Fragment) -> bool, out: &mut Vec<[f32; 4]>) {
     let rect = fragment.rect.translate(x, y);
     if pick(fragment) {
         out.push([rect.x, rect.y, rect.width, rect.height].map(|n| (n * 100.0).round() / 100.0));
     }
-    for child in &fragment.children {
+    for child in shown(fragment) {
         collect(child, rect.x, rect.y, pick, out);
     }
 }
@@ -352,7 +358,7 @@ fn words(css: &str, body: &str) -> Vec<String> {
         {
             out.push(text.to_string());
         }
-        fragment.children.iter().for_each(|child| walk(child, out));
+        shown(fragment).iter().for_each(|child| walk(child, out));
     }
     let (_, tree) = run(css, body);
     let mut out = Vec::new();

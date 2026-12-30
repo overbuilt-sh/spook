@@ -773,8 +773,10 @@ impl Layout<'_> {
             return Contents { fragments: shown.collect(), ..Contents::default() };
         }
         let trims = self.trims.take();
+        let keeps_long_lines = self.keeps_long_lines.take();
         let chunks = self.chunks(items, block, width, false, &atomic);
         self.trims.set(trims);
+        self.keeps_long_lines.set(keeps_long_lines);
         let mut contents = self.fill(chunks, width, height, block, flow);
         if let (true, Some(baseline)) = (trims[1], contents.last_baseline) {
             contents.height = baseline + self.text_edge(block, block.writing.is_flipped());
@@ -811,6 +813,7 @@ impl Layout<'_> {
             indent,
             contents,
             trims: trims[0],
+            truncates: block.ellipsis && !self.keeps_long_lines.take(),
             open: Vec::new(),
             ellipsis: None,
             spans: Vec::new(),
@@ -1083,6 +1086,8 @@ struct Lines<'a> {
     contents: Contents,
     /// Whether to leave out what is above the text in the first line.
     trims: bool,
+    /// Whether lines that are too long are cut off.
+    truncates: bool,
     /// Inline boxes that continue onto the next line.
     open: Vec<OpenBox>,
     /// Goes at the end of the next line, where the content is cut off.
@@ -1342,7 +1347,7 @@ impl Lines<'_> {
             let used = self.indent + pieces.iter().map(|piece| advance(piece, self.width)).sum::<f32>();
             used > self.edges.1 - self.edges.0 + 0.01
         };
-        if self.block.ellipsis && is_too_wide(&pieces) {
+        if self.truncates && is_too_wide(&pieces) {
             if self.is_mixed(&pieces, base) {
                 let mut gaps = vec![0.0; pieces.len()];
                 self.loosen_end(&mut pieces, &mut gaps, base);

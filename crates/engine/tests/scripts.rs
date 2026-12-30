@@ -1618,6 +1618,20 @@ fn overflow_controls_keep_their_full_value() {
 }
 
 #[test]
+fn text_that_ends_in_an_ellipsis_keeps_its_size() {
+    let html = "<style>div{width:60px;white-space:nowrap;overflow:hidden}</style>
+        <div id=a><span>This is a long text</span></div>
+        <div id=b style='text-overflow:ellipsis'><span>This is a long text</span></div>
+        <div id=c style='text-overflow:ellipsis'><span>a</span></div>";
+    let mut page = load(serve(&[("/", HTML, html)]));
+    let read = "[a.scrollWidth>60, a.scrollWidth===b.scrollWidth, c.scrollWidth,
+                 a.firstChild.offsetWidth===b.firstChild.offsetWidth].join()";
+    assert_eq!(page.evaluate(read).unwrap(), "true,true,60,true");
+    let scrolled = "b.scrollLeft=1000;Math.abs(b.scrollLeft-b.scrollWidth+60)<=1";
+    assert_eq!(page.evaluate(scrolled).unwrap(), "true");
+}
+
+#[test]
 fn overflow_marker_keeps_its_specified_string() {
     let mut page = load(serve(&[("/", HTML, "<div id=g style=\"text-overflow:'more'\"></div>")]));
     let read = "getComputedStyle(g).textOverflow";
