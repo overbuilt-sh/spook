@@ -662,16 +662,23 @@ impl Tree {
         mut mover: Option<u32>,
         axis: usize,
         by: f32,
+        latch: bool,
         offset: impl Fn(NodeId) -> [f32; 2],
     ) -> Result<NodeId, Overscroll> {
         while let Some(index) = self.scroller_around(mover) {
             let Mover { node, around, kind, .. } = &self.movers[index as usize];
             if let (Some(node), Kind::Scroller(scroller)) = (node, kind) {
                 let ([least, most], from) = (scroller.range[axis], offset(*node)[axis]);
-                if scroller.overflow[axis].is_user_scrollable() && (from + by).clamp(least, most) != from {
+                // A gesture starting against a contained edge belongs to this
+                // box even before it moves. Reversing can then scroll it back
+                // without retargeting to whatever is now under the pointer.
+                let contained = scroller.overscroll[axis] != Overscroll::Auto;
+                if scroller.overflow[axis].is_user_scrollable()
+                    && ((from + by).clamp(least, most) != from || (latch && contained))
+                {
                     return Ok(*node);
                 }
-                if scroller.overscroll[axis] != Overscroll::Auto {
+                if contained {
                     return Err(scroller.overscroll[axis]);
                 }
             }

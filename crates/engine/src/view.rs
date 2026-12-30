@@ -2198,9 +2198,19 @@ impl View {
     /// <https://drafts.csswg.org/css-overscroll-1/#scroll-chaining-and-boundary-default-actions>
     pub fn find_scroller(
         self: &Rc<Self>,
+        node: Option<NodeId>,
+        axis: usize,
+        by: f32,
+    ) -> Option<(Rc<Self>, Option<NodeId>)> {
+        self.wheel_scroller(node, axis, by, false)
+    }
+
+    pub fn wheel_scroller(
+        self: &Rc<Self>,
         mut node: Option<NodeId>,
         axis: usize,
         by: f32,
+        latch: bool,
     ) -> Option<(Rc<Self>, Option<NodeId>)> {
         let mut view = self.clone();
         loop {
@@ -2209,7 +2219,7 @@ impl View {
             let around = |node: &NodeId| Some(laid.place(&view.document.borrow(), *node)?.link.mover);
             let own = |node: &NodeId| movers.of_node(*node).map(|(index, _)| Some(index));
             let next = node.as_ref().and_then(|node| own(node).or_else(|| around(node))).flatten();
-            match movers.find_scroller(next, axis, by, |node| view.offset(Some(node))) {
+            match movers.find_scroller(next, axis, by, latch, |node| view.offset(Some(node))) {
                 Ok(node) => return Some((view.clone(), Some(node))),
                 Err(Overscroll::Auto) => {}
                 Err(_) => return None,

@@ -1333,6 +1333,84 @@ fn boxes_keep_the_page_still_if_they_say_so() {
 }
 
 #[test]
+fn logical_overscroll_contains_only_the_corresponding_wheel_axis() {
+    for (writing, axis, physical, expected) in [
+        ("horizontal-tb", "inline", "contain,auto", "0,11"),
+        ("vertical-lr", "inline", "auto,contain", "7,0"),
+        ("vertical-lr", "block", "contain,auto", "0,11"),
+    ] {
+        let mut page = Page::new(200.0, 200.0);
+        page.load_html(
+            &format!("<style>body {{margin:0}}
+                #wrap {{width:150px; height:150px; overflow:auto}}
+                #pad {{width:400px; height:400px}}
+                #pane {{width:80px; height:80px; overflow:auto; writing-mode:{writing};
+                         overscroll-behavior:auto; overscroll-behavior-{axis}:contain}}
+                #tile {{width:120px; height:120px}}</style>
+                <div id=wrap><div id=pad><div id=pane><div id=tile></div></div></div></div>"),
+            None,
+        );
+        page.wait();
+        let styles = "let s=getComputedStyle(pane);
+            [s.getPropertyValue('overscroll-behavior-x'),s.getPropertyValue('overscroll-behavior-y')].join()";
+        assert_eq!(page.evaluate(styles).unwrap(), physical);
+        let logical = format!("s.getPropertyValue('overscroll-behavior-{axis}')");
+        assert_eq!(page.evaluate(&logical).unwrap(), "contain");
+        let turn = |p: &mut Page, by| p.wheel_turned(30.0, 30.0, by, Modifiers::default());
+        let inner = "[pane.scrollLeft,pane.scrollTop].join()";
+        let outer = "[wrap.scrollLeft,wrap.scrollTop].join()";
+        assert!(turn(&mut page, [100.0, 90.0]));
+        assert_eq!(page.evaluate(inner).unwrap(), "40,40");
+        assert_eq!(page.evaluate(outer).unwrap(), "0,0");
+        assert!(turn(&mut page, [7.0, 11.0]));
+        assert_eq!(page.evaluate(outer).unwrap(), expected, "{writing} {axis}");
+        assert!(turn(&mut page, [-9.0, -13.0]));
+        assert_eq!(page.evaluate(inner).unwrap(), "31,27");
+        assert_eq!(page.evaluate(outer).unwrap(), expected);
+    }
+}
+
+#[test]
+fn contained_edge_owns_the_gesture_even_when_the_first_delta_cannot_move() {
+    for (axis, policy) in [(0, "none"), (1, "contain")] {
+        let mut page = Page::new(200.0, 200.0);
+        page.load_html(
+            &format!("<style>body {{margin:0}}
+                #wrap {{width:180px; height:180px; overflow:auto}}
+                #pad {{width:500px; height:500px}}
+                #pane {{width:80px; height:80px; overflow:auto; overscroll-behavior:{policy}}}
+                #tile {{width:160px; height:160px; background:linear-gradient(135deg,red,blue)}}
+                </style><div id=wrap><div id=pad><div id=pane><div id=tile></div></div></div></div>"),
+            None,
+        );
+        page.wait();
+        let start = std::time::Instant::now();
+        let mut scene = page.scene(1.0);
+        let mut ahead = page.ahead().unwrap();
+        page.wheel_started_at(start);
+        ahead.wheel_started(start);
+        // Start against the leading edge, then reverse outside the pane.
+        for (ms, point, delta, moved) in [(0, 20.0, -8.0, false), (10, 120.0, 17.0, true)] {
+            let at = start + std::time::Duration::from_millis(ms);
+            let mut by = [0.0; 2];
+            by[axis] = delta;
+            assert_eq!(ahead.wheel_turned(point, point, by, at), moved);
+            ahead.apply(&mut scene);
+            assert_eq!(page.wheel_turned_at(point, point, by, Modifiers::default(), at), moved);
+            let actual = page.scene(1.0);
+            assert!(picture_of(&page, &scene) == picture_of(&page, &actual));
+        }
+        assert_eq!(page.evaluate("pane.scrollLeft + pane.scrollTop").unwrap(), "17");
+        assert_eq!(page.evaluate("wrap.scrollLeft + wrap.scrollTop").unwrap(), "0");
+        let later = start + std::time::Duration::from_millis(250);
+        let mut by = [0.0; 2];
+        by[axis] = 12.0;
+        assert!(page.wheel_turned_at(120.0, 120.0, by, Modifiers::default(), later));
+        assert_eq!(page.evaluate("wrap.scrollLeft + wrap.scrollTop").unwrap(), "12");
+    }
+}
+
+#[test]
 fn hidden_overflow_is_for_scripts() {
     let mut page = Page::new(200.0, 200.0);
     page.load_html(&format!("{TALL}<style>#box {{ overflow: hidden }} body {{ overflow: hidden }}"), None);

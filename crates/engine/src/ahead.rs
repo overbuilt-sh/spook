@@ -56,7 +56,9 @@ impl Ahead {
         let mut moved = false;
         for (axis, by) in by.into_iter().enumerate().filter(|(_, by)| *by != 0.0) {
             let held = gesture.as_ref().and_then(|gesture| gesture.targets[axis]);
-            let Some(target) = held.or_else(|| self.find_scroller(around, axis, by)) else { continue };
+            let Some(target) = held.or_else(|| self.find_scroller(around, axis, by, gesture.is_some())) else {
+                continue;
+            };
             let (range, offset) = match target {
                 Some(node) => {
                     let Some((_, scroller)) = self.movers.of_node(node) else { continue };
@@ -78,9 +80,9 @@ impl Ahead {
 
     /// What scrolls along an axis, from the inside out. `None` in it stands for
     /// the page.
-    fn find_scroller(&self, around: Option<u32>, axis: usize, by: f32) -> Option<Option<NodeId>> {
+    fn find_scroller(&self, around: Option<u32>, axis: usize, by: f32, latch: bool) -> Option<Option<NodeId>> {
         let offset = |node| self.offsets.get(&node).copied().unwrap_or_default();
-        match self.movers.find_scroller(around, axis, by, offset) {
+        match self.movers.find_scroller(around, axis, by, latch, offset) {
             Ok(node) => Some(Some(node)),
             Err(Overscroll::Auto) => {
                 let [least, most] = self.movers.range[axis];
