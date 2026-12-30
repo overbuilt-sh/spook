@@ -1133,6 +1133,11 @@ pub trait Embedder {
         false
     }
 
+    /// Inspect a failed request without retrying it.
+    fn picture_failed(&self, _source: &PictureSource) -> bool {
+        false
+    }
+
     /// How large it is where nothing else is said, if it has loaded and that
     /// many of its pixels are as wide as one of CSS.
     fn picture_size(&self, source: &PictureSource, density: f64) -> Option<[f64; 2]> {

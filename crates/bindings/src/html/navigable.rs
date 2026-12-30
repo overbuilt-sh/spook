@@ -276,6 +276,11 @@ fn show_blank(cx: &mut Cx, navigable: &Rc<Navigable>, creator: &Rc<Window>) {
     }
     show(cx, navigable, Source::from(blank, Markup::default(), policies), Some(creator));
     navigable.is_initial.set(true);
+    // Opening the initial blank document enables entries later, but does
+    // not activate a document. Lazy and eager Navigation reads must agree.
+    if let Some(window) = navigable.window() {
+        window.navigation.activation.take();
+    }
 }
 
 /// The opener policy of the page that a window is in, if both are of the same
