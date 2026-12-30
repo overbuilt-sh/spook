@@ -25,6 +25,46 @@ fn serve(mut answer: impl FnMut(&str) -> String + Send + 'static) -> Url {
     Url::parse(&format!("http://{address}/")).unwrap()
 }
 
+#[test]
+fn intercepted_reload_scrolls_before_success_unless_manually_handled() {
+    let url = serve(|path| {
+        html(
+            path,
+            "<style>body{margin:0}</style><div id=pad style='height:400px'></div>
+        <div id=target style='height:3000px'></div>",
+        )
+    });
+    for (fragment, mode, expected) in [
+        ("#target", "after-transition", "650,300,300"),
+        ("", "after-transition", "650,0,0"),
+        ("#target", "manual", "650,650,650"),
+        ("#target", "explicit", "650,300,355,355"),
+    ] {
+        let mut page = at(url.join(fragment).unwrap());
+        page.evaluate(&format!(
+            "scrollTo(0,650);
+            const mode='{mode}'; let finish;
+            navigation.onnavigate=e=>e.intercept({{
+                scroll:mode==='explicit'?'manual':mode,
+                handler:()=>new Promise(resolve=>{{
+                    log.push(scrollY);
+                    finish=()=>{{
+                        if(mode!=='manual') pad.style.height='300px';
+                        if(mode==='explicit'){{e.scroll();log.push(scrollY);scrollTo(0,355)}}
+                        resolve()
+                    }}
+                }})
+            }});
+            navigation.onnavigatesuccess=()=>log.push(scrollY);
+            navigation.reload().finished.then(()=>log.push(scrollY)); 0"
+        ))
+        .unwrap();
+        page.evaluate("finish();0").unwrap();
+        page.wait();
+        assert_eq!(page.evaluate("log.join()").unwrap(), expected, "{fragment} {mode}");
+    }
+}
+
 /// Answers with a page that has its path as the title.
 fn html(path: &str, content: &str) -> String {
     response("200 OK", path, content)
