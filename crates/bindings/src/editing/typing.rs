@@ -208,7 +208,7 @@ fn edit_range(
 
 // A common ancestor can enclose both a locked island and an independent
 // editor inside it. Ordinary nested editable spans share an outer host.
-fn deletion_host(cx: &Cx, (start, end): (Point, Point)) -> Option<NodeId> {
+fn selection_host(cx: &Cx, (start, end): (Point, Point)) -> Option<NodeId> {
     let tree = cx.world.document.borrow();
     let host = super::nodes::outer_host(&tree, start.0)?;
     (start.0 == end.0 || super::nodes::outer_host(&tree, end.0) == Some(host)).then_some(host)
@@ -223,11 +223,12 @@ fn edit(
     change: impl FnOnce(&mut Editor),
 ) -> bool {
     let document = cx.world.document.borrow().owner(host);
-    let insert = matches!(kind, "insertText" | "insertParagraph" | "insertLineBreak" | "insertFromPaste");
+    let typing = matches!(kind, "insertText" | "insertParagraph" | "insertLineBreak");
+    let insert = typing || kind == "insertFromPaste";
     let Some(ends) = input.range.or_else(|| selected(cx, document)) else { return false };
     let keyboard_delete = input.range.is_some() && kind.starts_with("delete");
-    let boundary = if keyboard_delete {
-        let Some(boundary) = deletion_host(cx, ends) else { return false };
+    let boundary = if typing || keyboard_delete {
+        let Some(boundary) = selection_host(cx, ends) else { return false };
         Some(boundary)
     } else {
         None
@@ -241,10 +242,12 @@ fn edit(
     }
     // Scripts may have changed anything.
     let original = host;
-    let Some(host) = host_around(cx, document) else { return false };
+    // Moving focus to a toolbar can leave a valid DOM selection behind.
+    let current = if typing { host_in_use(cx) } else { host_around(cx, document) };
+    let Some(host) = current else { return false };
     if let Some(boundary) = boundary {
         let Some(live) = selected(cx, document) else { return false };
-        if deletion_host(cx, live) != Some(boundary) {
+        if selection_host(cx, live) != Some(boundary) {
             return false;
         }
     }
@@ -330,7 +333,7 @@ pub fn delete(cx: &mut Cx, host: NodeId, step: TextStep, forward: bool) {
         let is_same = editor.ends() == (start, end);
         if is_caret && !is_letter && is_same {
             // A listener may have locked the far end of a word or line.
-            if deletion_host(editor.cx, range).is_none() {
+            if selection_host(editor.cx, range).is_none() {
                 return;
             }
             editor.place(range.0, range.1);
