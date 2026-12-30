@@ -231,6 +231,110 @@ fn reentrant_branch_disposes_in_order_and_preserves_the_activation_wrapper() {
 }
 
 #[test]
+fn queued_traversal_follows_the_key_when_the_target_id_changes() {
+    use spook_bindings::{Entry, Past, may_traverse, traversed};
+
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.run("history.pushState(1,'','#later')");
+    page.world.clone().task(&mut page.vm, |cx| {
+        let result = cx.vm.run_script(
+            "const old = navigation.entries()[0], log = [];
+             const back = navigation.traverseTo(old.key);
+             back.committed.then(e=>log.push(e.key===old.key,e.id!==old.id));
+             back.finished.then(e=>log.push(e===navigation.currentEntry,old.index))",
+            "test.js",
+        );
+        cx.check(result);
+    });
+    // Synchronize a same-origin replacement before the queued lookup runs.
+    let mut entries = page.world.main().entries.all.borrow().clone();
+    let old = &entries[0];
+    let mut replacement = Entry::new(old.url.join("#replacement").unwrap(), old.document);
+    replacement.key.clone_from(&old.key);
+    replacement.step = old.step;
+    entries[0] = replacement.clone();
+    let updated = Past { step: entries[1].step, from: None, entries: entries.clone(), at: 1 };
+    traversed(&mut page.vm, &page.world, updated);
+    page.vm.collect_garbage();
+    page.settle();
+    let requests = page.host.navigations.take();
+    assert!(requests.iter().any(|n| matches!(n, Navigation::TraverseTo(key) if key == &replacement.key)));
+    assert!(may_traverse(&mut page.vm, &page.world, &replacement));
+    let arrived = Past { step: replacement.step, from: Some(entries[1].clone()), entries, at: 0 };
+    traversed(&mut page.vm, &page.world, arrived);
+    page.settle();
+    assert_eq!(page.eval("log.join()"), "true,true,true,-1");
+}
+
+#[test]
+fn queued_back_rejects_if_an_earlier_traversal_already_reached_the_target() {
+    use spook_bindings::{Past, traversed};
+
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.run("history.pushState(1,'','#later')");
+    let entries = page.world.main().entries.all.borrow().clone();
+    page.world.clone().task(&mut page.vm, |cx| {
+        let result = cx.vm.run_script(
+            "const log = [];
+             navigation.onnavigate = navigation.onnavigateerror = e => log.push(e.type);
+             const back = navigation.back();
+             back.committed.catch(e => log.push(e.name));
+             back.finished.catch(e => log.push(e.name))",
+            "test.js",
+        );
+        cx.check(result);
+    });
+    // Deliver the embedder's earlier commit before draining the queued back().
+    let past = Past { step: entries[0].step, from: Some(entries[1].clone()), entries, at: 0 };
+    traversed(&mut page.vm, &page.world, past);
+    page.vm.collect_garbage();
+    page.settle();
+    assert_eq!(page.eval("log.join()"), "InvalidStateError,InvalidStateError");
+}
+
+#[test]
+fn queued_forward_survives_gc_and_rejects_both_promises_when_pruned() {
+    use spook_bindings::{Past, traversed};
+
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run("history.pushState(1,'','#old')");
+    let entries = page.world.main().entries.all.borrow().clone();
+    let past = Past { step: entries[0].step, from: Some(entries[1].clone()), entries, at: 0 };
+    traversed(&mut page.vm, &page.world, past);
+    page.settle();
+    // Leave the traversal task queued, with no script references to its promises.
+    page.world.clone().task(&mut page.vm, |cx| {
+        let result = cx.vm.run_script(
+            "const log = [], key = navigation.entries()[1].key;
+             navigation.onnavigateerror = () => log.push('unexpected');
+             (() => {
+                 const a = navigation.forward({info:{n:1}});
+                 const b = navigation.traverseTo(key);
+                 log.push(a.committed===b.committed,a.finished===b.finished);
+                 let reason;
+                 a.committed.catch(e=>{reason=e; log.push(e instanceof DOMException,e.name)});
+                 b.finished.catch(e=>log.push(e===reason,e.name));
+             })();
+             history.pushState(2,'','#branch')",
+            "test.js",
+        );
+        cx.check(result);
+    });
+    page.vm.collect_garbage();
+    page.settle();
+    assert_eq!(page.eval("log.join()"), "true,true,true,InvalidStateError,true,InvalidStateError");
+    page.run(
+        "log.length=0;
+         const missing = navigation.traverseTo(key);
+         missing.committed.catch(e=>log.push(e.name));
+         missing.finished.catch(e=>log.push(e.name))",
+    );
+    assert_eq!(page.eval("log.join()"), "InvalidStateError,InvalidStateError");
+}
+
+#[test]
 fn retained_replaced_entry_keeps_its_document_but_loses_its_index_after_gc() {
     common::STRESS.set(7);
     let mut page = Page::new("<!doctype html><body>", &[]);

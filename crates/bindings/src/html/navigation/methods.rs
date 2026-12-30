@@ -172,19 +172,7 @@ pub fn traverse_to(cx: &mut Cx) -> JsResult {
     let key = cx.string(0)?;
     let options = cx.dict(1)?;
     let info = info(cx, options)?;
-    let Some(entry) = current(cx, &window) else {
-        return refuse(cx, "InvalidStateError", "There is no current entry");
-    };
-    let (entries, at) = known(&window);
-    if entries[at].key == key {
-        let result = cx.vm.new_object();
-        for name in ["committed", "finished"] {
-            let promise = resolved(cx, entry);
-            cx.put(result, name, promise);
-        }
-        return Ok(result.into());
-    }
-    if !entries.iter().any(|entry| entry.key == key) {
+    if !is_enabled(&window) || !known(&window).0.iter().any(|entry| entry.key == key) {
         return refuse(cx, "InvalidStateError", "There is no entry with this key");
     }
     traverse(cx, &window, key, info)
@@ -208,6 +196,17 @@ fn traverse(cx: &mut Cx, window: &Rc<Window>, key: String, info: Value) -> JsRes
     if let Some(reason) = objection(window) {
         return refuse(cx, "InvalidStateError", reason);
     }
+    if window.navigable.entries.current().is_some_and(|entry| entry.key == key)
+        && let Some(entry) = current(cx, window)
+    {
+        let result = cx.vm.new_object();
+        cx.hold(&[result.into()]);
+        for name in ["committed", "finished"] {
+            let promise = resolved(cx, entry);
+            cx.put(result, name, promise);
+        }
+        return Ok(result.into());
+    }
     let api = &window.navigation;
     let known = api.traversing.borrow().iter().find(|(of, _)| *of == key).map(|(_, tracker)| tracker.clone());
     if let Some(tracker) = known {
@@ -216,10 +215,23 @@ fn traverse(cx: &mut Cx, window: &Rc<Window>, key: String, info: Value) -> JsRes
     let tracker = Tracker::new(cx, window, info);
     api.traversing.borrow_mut().push((key.clone(), tracker.clone()));
     let own = window.clone();
+    let queued = Rc::downgrade(&tracker);
     cx.world.clone().queue_for(None, Vec::new(), move |cx, _| {
-        let is_there = is_active(&own) && session::traverse_to(cx, &own.navigable, &key);
-        if !is_there {
-            super::ongoing::not_there(cx, &own, &key, "InvalidStateError");
+        // A different traversal may already have consumed this tracker.
+        let Some(queued) = queued.upgrade() else { return };
+        if !own.navigation.traversing.borrow().iter().any(|(_, t)| Rc::ptr_eq(t, &queued)) {
+            return;
+        }
+        // Re-resolve by key, not ID: same-origin replacement preserves the
+        // key. A missing or now-current target fails before event dispatch.
+        let target = {
+            let entries = &own.navigable.entries;
+            let all = entries.all.borrow();
+            let (visible, at) = super::visible(&own, &all, entries.at.get());
+            visible.iter().position(|entry| entry.key == key).filter(|index| *index != at)
+        };
+        if !is_enabled(&own) || target.is_none() || !session::traverse_to(cx, &own.navigable, &key) {
+            super::ongoing::not_there(cx, &own, &queued);
         }
     });
     tracker.result(cx)

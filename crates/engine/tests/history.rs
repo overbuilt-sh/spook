@@ -105,6 +105,64 @@ fn intercepted_scroll_resolves_live_target_and_falls_back_to_top() {
 }
 
 #[test]
+fn traverse_to_the_original_key_resolves_to_the_replacement() {
+    let mut page = load("/start");
+    page.evaluate(
+        "const old = navigation.currentEntry, key = old.key;
+         history.replaceState(1,'','#replacement');
+         const replacement = navigation.currentEntry;
+         log.push(old.index,old.id !== replacement.id,key === replacement.key);
+         navigation.onnavigate = e => log.push(e.navigationType,e.destination.id === replacement.id);
+         function check() {
+             const result = navigation.traverseTo(key);
+             result.committed.then(entry => log.push(entry === replacement));
+             result.finished.then(entry => log.push(entry === replacement));
+         }
+         check(); 0",
+    )
+    .unwrap();
+    page.wait();
+    // At call time the reused key is current, so no navigate event fires.
+    assert_eq!(page.evaluate("log.join()").unwrap(), "-1,true,true,true,true");
+    page.evaluate("history.pushState(2,'','#later'); log.length=0; check(); 0").unwrap();
+    page.wait();
+    let state = "[log.join(),location.hash,navigation.currentEntry === replacement].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "traverse,true,true,true,#replacement,true");
+}
+
+#[test]
+fn forward_to_pruned_entry_rejects_before_dispatch_and_keeps_the_new_branch_traversable() {
+    let mut page = load("/start");
+    page.evaluate("navigation.navigate('#foo'); 0").unwrap();
+    page.wait();
+    page.evaluate("navigation.back(); 0").unwrap();
+    page.wait();
+    page.evaluate(
+        "navigation.onnavigateerror = () => log.push('error');
+         navigation.onnavigate = e => log.push(e.navigationType);
+         const forward = navigation.forward();
+         let reason;
+         forward.committed.catch(e => {reason=e; log.push(e.name)});
+         forward.finished.catch(e => log.push(e===reason && e.name));
+         navigation.navigate('#clobber'); 0",
+    )
+    .unwrap();
+    page.wait();
+    let state = "[log.join(),location.hash,navigation.currentEntry.index].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "push,InvalidStateError,InvalidStateError,#clobber,1");
+    page.evaluate(
+        "log.length=0;
+         navigation.back().finished.then(entry=>{
+             log.push(entry.index);
+             return navigation.forward().finished;
+         }).then(entry=>log.push(entry.index)); 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate(state).unwrap(), "traverse,0,traverse,1,#clobber,1");
+}
+
+#[test]
 fn back_waits_for_precommit_then_allows_manual_scroll_once() {
     let url = serve(|path| html(path, "<div style='height:3000px'></div><div id=frag></div>"));
     let mut page = at(url);

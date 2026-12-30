@@ -492,15 +492,18 @@ pub fn gone(cx: &mut Cx, window: &Rc<Window>) {
 }
 
 /// A method wanted to go to an entry, which did not work.
-pub fn not_there(cx: &mut Cx, window: &Rc<Window>, key: &str, name: &str) {
+pub fn not_there(cx: &mut Cx, window: &Rc<Window>, queued: &Rc<Tracker>) {
     let tracker = {
         let mut waiting = window.navigation.traversing.borrow_mut();
-        let place = waiting.iter().position(|(of, _)| of == key);
+        let place = waiting.iter().position(|(_, tracker)| Rc::ptr_eq(tracker, queued));
         place.map(|place| waiting.remove(place).1)
     };
     if let Some(tracker) = tracker {
+        // Removing the tracker above also removed its JS roots.
+        tracker.hold(cx);
         cx.in_realm(window.realm, |cx| {
-            let error = cx.new_exception(name, "The window cannot go to this entry");
+            let error = cx.new_exception("InvalidStateError", "The window cannot go to this entry");
+            cx.hold(&[error]);
             tracker.failed(cx, error);
         });
     }
