@@ -145,6 +145,32 @@ pub fn supported(name: &str) -> bool {
     Command::find(name).is_some()
 }
 
+// Link commands can retarget or unwrap an entire anchor even when only
+// part of its text is selected. Check the unselected parts as well.
+fn can_edit_links(cx: &mut Cx, document: NodeId) -> bool {
+    let Some((start, end)) = selected(cx, document) else { return false };
+    let tree = cx.world.document.borrow();
+    let Some(host) = super::nodes::outer_host(&tree, start.0) else { return false };
+    let protected = |node| tree.is_inert(node) || super::nodes::outer_host(&tree, node) != Some(host);
+    if super::nodes::takes_only_text(&tree, host) || protected(start.0) || protected(end.0) {
+        return false;
+    }
+    let locked_element = |node| tree.element(node).is_some() && protected(node);
+    if start != end && range::contained(&tree, &range::LiveRange::new(start, end)).any(locked_element) {
+        return false;
+    }
+    for endpoint in [start.0, end.0] {
+        for node in std::iter::once(endpoint).chain(tree.ancestors(endpoint)) {
+            if tree.element(node).is_some_and(|e| e.is_html("a"))
+                && (node == host || protected(node) || tree.descendants(node).any(locked_element))
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn is_enabled(cx: &mut Cx, document: NodeId, command: Command) -> bool {
     match command {
         Command::Copy => clipboard::can_write(cx),
@@ -158,6 +184,7 @@ fn is_enabled(cx: &mut Cx, document: NodeId, command: Command) -> bool {
             cx.world.window_for(document).is_some_and(|window| !window.editing.history.is_empty(forward))
         }
         _ if command.is_general() => true,
+        Command::Look(Look::Link | Look::Unlink) => can_edit_links(cx, document),
         _ => {
             let Some(host) = host_around(cx, document) else { return false };
             command.is_plain() || !super::nodes::takes_only_text(&cx.world.document.borrow(), host)
