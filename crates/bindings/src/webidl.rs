@@ -65,7 +65,7 @@ pub enum Member {
     InWindows(&'static Member),
     /// A member that only dedicated workers have.
     InDedicatedWorkers(&'static Member),
-    /// A member that service workers do not have.
+    /// A member that service workers and worklets do not have.
     Lasting(&'static Member),
     /// A member that windows and service workers have, but no other workers.
     WithServiceWorkers(&'static Member),
@@ -74,6 +74,46 @@ pub enum Member {
 }
 
 const SERVICE: &str = "ServiceWorkerGlobalScope";
+pub const WORKLET: &str = "AudioWorkletGlobalScope";
+
+/// What worklets have of all that windows and workers share, which is what the
+/// standards expose everywhere. Most interfaces are only for those two.
+const IN_WORKLETS: &[&str] = &[
+    "AbortController",
+    "AbortSignal",
+    "ByteLengthQueuingStrategy",
+    "CompressionStream",
+    "CountQueuingStrategy",
+    "CustomEvent",
+    "DOMException",
+    "DecompressionStream",
+    "ErrorEvent",
+    "Event",
+    "EventTarget",
+    "MessageEvent",
+    "MessagePort",
+    "Observable",
+    "PromiseRejectionEvent",
+    "QuotaExceededError",
+    "ReadableByteStreamController",
+    "ReadableStream",
+    "ReadableStreamBYOBReader",
+    "ReadableStreamBYOBRequest",
+    "ReadableStreamDefaultController",
+    "ReadableStreamDefaultReader",
+    "Subscriber",
+    "TextDecoder",
+    "TextDecoderStream",
+    "TextEncoder",
+    "TextEncoderStream",
+    "TransformStream",
+    "TransformStreamDefaultController",
+    "URL",
+    "URLSearchParams",
+    "WritableStream",
+    "WritableStreamDefaultController",
+    "WritableStreamDefaultWriter",
+];
 
 impl Member {
     /// The member itself, if a global object of this kind has it.
@@ -83,7 +123,9 @@ impl Member {
             Self::InDedicatedWorkers(inside) => {
                 inside.unwrap(scope, is_secure).filter(|_| scope == "DedicatedWorkerGlobalScope")
             }
-            Self::Lasting(inside) => inside.unwrap(scope, is_secure).filter(|_| scope != SERVICE),
+            Self::Lasting(inside) => {
+                inside.unwrap(scope, is_secure).filter(|_| !matches!(scope, SERVICE | WORKLET))
+            }
             Self::WithServiceWorkers(inside) => {
                 inside.unwrap(scope, is_secure).filter(|_| matches!(scope, "Window" | SERVICE))
             }
@@ -489,6 +531,9 @@ pub fn install(
             Exposed::Everywhere => false,
             Exposed::Namespace(_) => true,
         };
+        let is_own = matches!(interface.exposed, Exposed::Itself | Exposed::Within(_));
+        let is_hidden =
+            is_hidden || (scope == WORKLET && !is_own && !IN_WORKLETS.contains(&interface.name));
         if is_hidden || (interface.needs_security && !is_secure) {
             continue;
         }

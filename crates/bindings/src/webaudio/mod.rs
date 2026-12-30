@@ -10,6 +10,7 @@ mod nodes;
 mod offline;
 mod param;
 mod route;
+mod worklet;
 
 pub use buffer::AUDIO_BUFFER;
 pub use live::{AUDIO_CONTEXT, Contexts, activated, look_at_frames};
@@ -22,10 +23,14 @@ pub use nodes::{AUDIO_NODE, DESTINATION, SCHEDULED_SOURCE};
 pub use offline::OFFLINE_CONTEXT;
 pub use param::AUDIO_PARAM;
 pub use route::Route;
+pub use worklet::{
+    AUDIO_WORKLET, GLOBAL as WORKLET_GLOBAL, PARAM_MAP, PROCESSOR, SCOPE as WORKLET_SCOPE, Scope, WORKLET,
+    WORKLET_NODE,
+};
 
 use crate::dom::events;
 use crate::html::media::Media;
-use crate::webidl::Member::{Async, Field, Get, Handler, Method};
+use crate::webidl::Member::{Async, Field, Get, Handler, Method, Secure};
 use crate::webidl::{self, Cx, Interface, State, interface};
 use crate::window::Window;
 use nodes::kinds;
@@ -60,6 +65,7 @@ pub struct Context {
     scripts: RefCell<HashMap<NodeId, Value>>,
     /// The elements whose sound goes here instead of the mixer.
     elements: RefCell<Vec<Weak<Media>>>,
+    worklet: worklet::Stage,
     driver: Driver,
 }
 
@@ -73,6 +79,7 @@ impl State for Context {
     fn trace(&self, tracer: &mut Tracer) {
         self.sources.borrow().values().for_each(|value| tracer.value(*value));
         self.scripts.borrow().values().for_each(|value| tracer.value(*value));
+        self.worklet.trace(tracer);
         match &self.driver {
             Driver::Offline(rendering) => rendering.trace(tracer),
             Driver::Live(live) => live.trace(tracer),
@@ -97,6 +104,7 @@ impl Context {
             sources: RefCell::default(),
             scripts: RefCell::default(),
             elements: RefCell::default(),
+            worklet: worklet::Stage::default(),
         };
         let object = cx.construct(context)?;
         if let Some(context) = cx.state_of::<Self>(object) {
@@ -347,6 +355,7 @@ pub const BASE_CONTEXT: Interface = interface("BaseAudioContext").extends("Event
         cx.new_string(state)
     }),
     Get("renderQuantumSize", |cx| Ok((cx.state::<Context>()?.graph().quantum() as f64).into())),
+    Secure(&Get("audioWorklet", worklet::of_context)),
     Handler("onstatechange"),
     Method("createAnalyser", 0, |cx| nodes::create(cx, kinds::analyser)),
     Method("createBiquadFilter", 0, |cx| nodes::create(cx, kinds::biquad)),

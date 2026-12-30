@@ -169,10 +169,10 @@ InvalidAccessError";
 #[test]
 fn only_what_works_is_there() {
     let mut page = page();
-    let missing = "['AudioWorklet', 'AudioWorkletNode', 'MediaStreamAudioSourceNode', \
-        'MediaStreamAudioDestinationNode', 'AudioSinkInfo']";
+    let missing = "['MediaStreamAudioSourceNode', 'MediaStreamAudioDestinationNode', 'AudioSinkInfo', \
+        'AudioWorkletGlobalScope', 'AudioWorkletProcessor', 'WorkletGlobalScope']";
     assert_eq!(page.eval(&format!("{missing}.filter(name => name in window)")), "");
-    assert_eq!(page.eval("'audioWorklet' in OfflineAudioContext.prototype"), "false");
+    assert_eq!(page.eval("'setSinkId' in AudioContext.prototype"), "false");
 }
 
 #[test]

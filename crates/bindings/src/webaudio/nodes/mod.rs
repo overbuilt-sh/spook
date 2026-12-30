@@ -112,6 +112,21 @@ impl Layout {
         Ok(Self { count, mode, interpretation })
     }
 
+    /// Puts what a script gave back into an object.
+    pub fn describe(&self, cx: &mut Cx, object: ObjectId) {
+        if let Some(count) = self.count {
+            cx.put(object, "channelCount", (count as f64).into());
+        }
+        if let Some(mode) = self.mode {
+            let name = cx.vm.new_string(mode.name());
+            cx.put(object, "channelCountMode", name);
+        }
+        if let Some(interpretation) = self.interpretation {
+            let name = cx.vm.new_string(interpretation.name());
+            cx.put(object, "channelInterpretation", name);
+        }
+    }
+
     fn apply(self, graph: &mut Graph, node: NodeId) -> spook_webaudio::Result<()> {
         if let Some(count) = self.count {
             graph.set_channel_count(node, count)?;

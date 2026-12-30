@@ -221,6 +221,13 @@ impl Engine {
         }
     }
 
+    /// The first frame that is still to come.
+    pub fn frame(&self) -> u64 {
+        let mut graph = self.shared.lock();
+        self.catch_up(&mut graph);
+        graph.frame()
+    }
+
     fn skip(&self, graph: &mut Graph, idle: Idle, now: Instant) {
         let frame = idle.frame_at(now, self.rate);
         // This looks at all nodes, so it is only done if it changes anything.

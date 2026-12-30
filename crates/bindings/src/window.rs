@@ -608,7 +608,9 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
     let window = enter(vm, world, parts, inside);
     vm.set_code_guard(policy::guard_code);
     console::install(vm, world);
-    css::install(vm, !world.is_worker());
+    if !world.is_worklet() {
+        css::install(vm, !world.is_worker());
+    }
     window
 }
 
