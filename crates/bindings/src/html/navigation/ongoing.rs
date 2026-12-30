@@ -82,7 +82,11 @@ impl Ongoing {
         // An intercepted reload targets the current fragment in the updated
         // document. Only traversal restores a saved scroll position.
         if !matches!(*self.kind.borrow(), Kind::Traverse(_)) {
-            window.view.scroll_to_fragment(self.url.borrow().fragment().unwrap_or(""));
+            // Resolve against the DOM at scroll time: the handler may have
+            // created or removed the destination since commit.
+            let url = self.url.borrow();
+            let found = crate::html::location::set_target(cx, window.document.get(), &url);
+            window.view.scroll_to_fragment(url.fragment().filter(|_| found).unwrap_or(""));
         } else if Rc::ptr_eq(&window.navigable, &cx.world.main())
             && window.view.viewport_scroll_generation() == self.scroll_generation
             && let Some(entry) = &self.entry

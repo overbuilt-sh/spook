@@ -26,6 +26,24 @@ fn serve(mut answer: impl FnMut(&str) -> String + Send + 'static) -> Url {
 }
 
 #[test]
+fn intercepted_scroll_resolves_live_target_and_falls_back_to_top() {
+    let url = serve(|path| html(path, "<style>body{margin:0}</style><div style='height:400px'></div>
+        <div id=old style='height:200px'></div><div id=other style='height:3000px'></div>"));
+    for (fragment, expected) in [("", "none,0"), ("#missing", "none,0"), ("#late", "late,600")] {
+        let mut page = at(url.join("#old").unwrap());
+        page.evaluate(&format!("let ev,finish;const state=()=>[document.querySelector(':target')?.id||'none',scrollY].join();
+            navigation.onnavigate=e=>{{ev=e;e.intercept({{scroll:'manual',
+                handler:()=>new Promise(r=>finish=r)}})}};
+            navigation.navigate('{}').finished.then(()=>log.push(state()));0", url.join(fragment).unwrap())).unwrap();
+        assert_eq!(page.evaluate("state()").unwrap(), "old,400");
+        assert_eq!(page.evaluate("other.id='late';ev.scroll();state()").unwrap(), expected);
+        page.evaluate("finish();0").unwrap();
+        page.wait();
+        assert_eq!(page.evaluate("log.join()").unwrap(), expected);
+    }
+}
+
+#[test]
 fn intercepted_back_restores_only_when_requested_and_before_success() {
     let url = serve(|path| html(path, "<div style='height:3000px'></div>"));
     for (mode, expected) in [
