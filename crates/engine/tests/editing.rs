@@ -3596,6 +3596,74 @@ fn nested_empty_item_exit_and_history_recheck_protected_descendants() {
 }
 
 #[test]
+fn numbered_list_paste_splits_paragraphs_without_empty_halves() {
+    let list = "<ol start=\"8\" reversed=\"\"><li>A</li><li value=\"3\">B</li></ol>";
+    for (body, caret, expected) in [
+        ("ab", "s.collapse(p.firstChild,0)", format!("{list}<p>ab</p>")),
+        ("ab", "s.collapse(p.firstChild,1)", format!("<p>a</p>{list}<p>b</p>")),
+        ("ab", "s.collapse(p.firstChild,2)", format!("<p>ab</p>{list}")),
+        ("<br>", "s.collapse(p,0)", list.to_owned()),
+    ] {
+        let mut page = load(&format!(
+            "<div id=q contenteditable><ul><li><p>{body}</p></li><li>tail</li></ul></div>"
+        ));
+        run(&mut page, "q.focus(); const p=q.querySelector('p'), s=getSelection(), original=q.innerHTML");
+        run(&mut page, caret);
+        page.paste(&Clip { text: "ignored".into(), html: Some(list.into()) });
+        let result = format!("<ul><li>{expected}</li><li>tail</li></ul>");
+        assert_eq!(run(&mut page, "q.innerHTML"), result, "{caret}");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, "q.innerHTML"), result);
+    }
+}
+
+#[test]
+fn list_paste_keeps_independent_counters_inside_items_and_never_directly_under_lists() {
+    let html = "<ol start=7 onclick='bad()'><li>X</li><li value=12>Y</li></ol>";
+    let nested = "<ol start=\"7\"><li>X</li><li value=\"12\">Y</li></ol>";
+    for (caret, expected) in [
+        ("s.collapse(t,1)", format!("<li><em>a</em>{nested}<em>b</em></li>")),
+        ("s.collapse(list,1)", format!("<li><em>ab</em></li><li>{nested}</li>")),
+    ] {
+        let mut page = load("<div id=q contenteditable><ol><li><em>ab</em></li><li>tail</li></ol></div>");
+        run(
+            &mut page,
+            "q.focus(); const list=q.firstChild, s=getSelection(), t=q.querySelector('em').firstChild,
+             original=q.innerHTML",
+        );
+        run(&mut page, caret);
+        page.paste(&Clip { text: "ignored".into(), html: Some(html.into()) });
+        assert_eq!(run(&mut page, "list.innerHTML"), format!("{expected}<li>tail</li>"));
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+    }
+}
+
+#[test]
+fn bare_numbered_items_get_a_list_and_matching_items_can_replace_siblings() {
+    let mut page = load("<div id=q contenteditable><p>ab</p></div>");
+    run(&mut page, "q.focus(); const s=getSelection(); s.collapse(q.firstChild.firstChild,1)");
+    let items = "<li value=5>X</li><li>Y</li>";
+    page.paste(&Clip { text: "ignored".into(), html: Some(items.into()) });
+    assert_eq!(run(&mut page, "q.innerHTML"), "<p>a</p><ol><li value=\"5\">X</li><li>Y</li></ol><p>b</p>");
+    run(&mut page, "const list=q.querySelector('ol'); s.setBaseAndExtent(list,1,list,2)");
+    page.paste(&Clip { text: "ignored".into(), html: Some("<ol><li>Z</li></ol>".into()) });
+    assert_eq!(run(&mut page, "list.innerHTML"), "<li value=\"5\">X</li><li>Z</li>");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "list.innerHTML"), "<li value=\"5\">X</li><li>Y</li>");
+    run(&mut page, "s.collapse(list,1)");
+    let mixed = "<ul><li>A</li></ul><ol start=9><li>B</li></ol>";
+    page.paste(&Clip { text: "ignored".into(), html: Some(mixed.into()) });
+    assert_eq!(
+        run(&mut page, "list.innerHTML"),
+        "<li value=\"5\">X</li><li><ul><li>A</li></ul></li>\
+         <li><ol start=\"9\"><li>B</li></ol></li><li>Y</li>"
+    );
+}
+
+#[test]
 fn rich_list_paste_splits_inline_markup_and_rejoins_the_suffix_in_one_step() {
     for tag in ["ul", "ol"] {
         let mut page = load(&format!(
