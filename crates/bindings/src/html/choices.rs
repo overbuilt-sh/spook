@@ -146,8 +146,7 @@ pub fn open(cx: &mut Cx, select: NodeId) -> bool {
             if !visible(&document, &*view, select, node) {
                 continue;
             }
-            let is_group = |n: &NodeId| document.element(*n).is_some_and(|e| e.is_html("optgroup"));
-            let new = document.parent(node).filter(is_group);
+            let new = document.option_group(node);
             if let Some(new) = new.filter(|_| new != group) {
                 choices.push(Choice::Group(label(&document, new)));
             }

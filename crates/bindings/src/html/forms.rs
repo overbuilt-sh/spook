@@ -320,9 +320,11 @@ pub(super) fn reset(cx: &mut Cx, form: NodeId, source: Reset) {
                         if let Some(extra) = document.element_mut(option).and_then(|e| e.extra.as_deref_mut())
                         {
                             extra.checked = None;
+                            extra.dirty_checked = false;
                             extra.user_validity = false;
                         }
                     }
+                    spook_dom::forms::select::reconcile(&mut document, node);
                 }
                 "input" | "textarea" => {
                     let file = element.is_html("input") && element.input_type() == "file";
@@ -1082,10 +1084,6 @@ pub fn option_list(document: &Document, select: NodeId) -> Vec<NodeId> {
     document.options(select)
 }
 
-pub fn selected(document: &Document, select: NodeId) -> Vec<NodeId> {
-    document.selected_options(select)
-}
-
 pub fn is_selected(document: &Document, option: NodeId) -> bool {
     document.is_selected(option)
 }
@@ -1110,28 +1108,7 @@ pub fn option_value(document: &Document, option: NodeId) -> String {
 
 /// Selects one option of a list and no other, or changes one of several.
 pub fn set_selected(cx: &mut Cx, option: NodeId, selected: bool) {
-    let mut document = cx.world.document.borrow_mut();
-    let select = document.select_of(option);
-    let is_multiple =
-        select.is_none_or(|s| document.element(s).is_some_and(|e| e.attr("multiple").is_some()));
-    if let Some(select) = select.filter(|_| !is_multiple && selected) {
-        return choose(&mut document, select, Some(option));
-    }
-    if let Some(element) = document.element_mut(option) {
-        element.extra_mut().checked = Some(selected);
-    }
-}
-
-/// Selects only this option.
-fn choose(document: &mut Document, select: NodeId, option: Option<NodeId>) {
-    for other in document.options(select) {
-        if let Some(element) = document.element_mut(other) {
-            element.extra_mut().checked = Some(Some(other) == option);
-        }
-    }
-    if let Some(element) = document.element_mut(select) {
-        element.extra_mut().checked = option.is_none().then_some(false);
-    }
+    spook_dom::forms::select::set_selected(&mut cx.world.document.borrow_mut(), option, selected);
 }
 
 pub fn options(cx: &mut Cx) -> JsResult {
@@ -1265,7 +1242,7 @@ fn choose_index(cx: &mut Cx, select: NodeId, index: i32) -> JsResult {
     let mut document = cx.world.document.borrow_mut();
     cx.world.input.choices.changed(&document, select);
     let option = usize::try_from(index).ok().and_then(|i| document.options(select).get(i).copied());
-    choose(&mut document, select, option);
+    spook_dom::forms::select::choose(&mut document, select, option);
     Ok(Value::Undefined)
 }
 
@@ -1298,7 +1275,7 @@ pub fn set_select_value(cx: &mut Cx) -> JsResult {
     let mut document = cx.world.document.borrow_mut();
     cx.world.input.choices.changed(&document, select);
     let option = document.options(select).into_iter().find(|n| option_value(&document, *n) == value);
-    choose(&mut document, select, option);
+    spook_dom::forms::select::choose(&mut document, select, option);
     Ok(Value::Undefined)
 }
 
@@ -1571,14 +1548,14 @@ pub(super) fn is_candidate(document: &Document, node: NodeId) -> bool {
         && !in_list()
 }
 
-/// Only the first option can be a placeholder label, and only as a direct
-/// child of a single-selection dropdown.
+/// The first option of a dropdown can be a placeholder through ordinary
+/// wrappers, but a choice in an optgroup is never the placeholder.
 fn missing_selection(document: &Document, select: NodeId, element: &Element) -> bool {
     let selected = document.selected_options(select);
     let Some(&option) = selected.first() else { return true };
     element.attr("multiple").is_none()
         && element.attr("size").and_then(reflect::parse_integer).unwrap_or(1) <= 1
-        && document.parent(option) == Some(select)
+        && document.option_group(option).is_none()
         && document.options(select).first() == Some(&option)
         && option_value(document, option).is_empty()
 }

@@ -3,7 +3,7 @@ use crate::flat::Slots;
 use crate::names::Names;
 use crate::{Animated, Attribute, DocumentKind, Element, Mode, Namespace, NodeData, NodeId};
 use std::cmp::Ordering;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Debug)]
@@ -74,6 +74,10 @@ pub struct Document {
     pub(crate) names: Mutex<Names>,
     /// Avoid group maintenance on pages that have never had a radio input.
     pub(crate) has_radios: bool,
+    pub(crate) has_options: bool,
+    /// The chosen option of each single select. An explicit empty choice
+    /// lasts until the next change to the list. No entry means no candidate.
+    pub(crate) single_selections: HashMap<NodeId, Option<NodeId>>,
     /// The host supplies the HTML constraint rules. Selectors can ask about
     /// them without calling script, dispatching events or borrowing a VM.
     pub validity: fn(&Document, NodeId) -> Option<bool>,
@@ -108,6 +112,8 @@ impl Document {
             created: None,
             names: Mutex::default(),
             has_radios: false,
+            has_options: false,
+            single_selections: HashMap::new(),
             validity: |_, _| None,
             in_range: |_, _| None,
         };
@@ -144,6 +150,7 @@ impl Document {
             journals: Journals::default(),
             bases: self.bases.clone(),
             names: Mutex::new(self.names.lock().unwrap_or_else(PoisonError::into_inner).clone()),
+            single_selections: self.single_selections.clone(),
             created: None,
             ..*self
         }
@@ -314,6 +321,7 @@ impl Document {
         let is_animation = matches!(&data, NodeData::Element(element) if element.is_animation());
         let is_base = matches!(&data, NodeData::Element(element) if element.is_html("base"));
         self.has_radios |= matches!(&data, NodeData::Element(e) if crate::forms::radio::is_radio(e));
+        self.has_options |= matches!(&data, NodeData::Element(e) if e.is_html("option"));
         let is_shadow_root = matches!(data, NodeData::ShadowRoot { .. });
         let id = self.add(data);
         if is_animation {
@@ -621,10 +629,7 @@ impl Document {
             return true;
         }
         match element.name.as_str() {
-            "option" => self
-                .parent(id)
-                .and_then(|p| self.element(p))
-                .is_some_and(|e| e.name == "optgroup" && e.is_disabled()),
+            "option" => self.option_group(id).and_then(|p| self.element(p)).is_some_and(Element::is_disabled),
             "optgroup" => false,
             _ if element.can_be_disabled() => {
                 let mut below = id;
@@ -639,50 +644,6 @@ impl Document {
                 })
             }
             _ => false,
-        }
-    }
-
-    /// The `<select>` that an option belongs to.
-    pub fn select_of(&self, option: NodeId) -> Option<NodeId> {
-        self.ancestors(option)
-            .take_while(|n| self.element(*n).is_some_and(|e| !e.is_html("option") && !e.is_html("datalist")))
-            .find(|n| self.element(*n).is_some_and(|e| e.is_html("select")))
-    }
-
-    /// The options of a `<select>`, in order.
-    pub fn options(&self, select: NodeId) -> Vec<NodeId> {
-        let is_option = |n: &NodeId| self.element(*n).is_some_and(|e| e.is_html("option"));
-        self.descendants(select).filter(|n| is_option(n) && self.select_of(*n) == Some(select)).collect()
-    }
-
-    /// The options of a `<select>` that are selected. If it only shows one
-    /// option and none is selected, the first counts:
-    /// <https://html.spec.whatwg.org/multipage/form-elements.html#selectedness-setting-algorithm>
-    pub fn selected_options(&self, select: NodeId) -> Vec<NodeId> {
-        let options = self.options(select);
-        let is_marked = |n: &NodeId| {
-            self.element(*n).is_some_and(|e| {
-                e.extra.as_ref().and_then(|x| x.checked).unwrap_or_else(|| e.attr("selected").is_some())
-            })
-        };
-        let marked: Vec<NodeId> = options.iter().copied().filter(is_marked).collect();
-        let Some(element) = self.element(select) else { return marked };
-        if element.attr("multiple").is_some() {
-            return marked;
-        }
-        let size: u32 = element.attr("size").and_then(|s| s.trim().parse().ok()).unwrap_or(1);
-        let first = || options.iter().copied().find(|n| !self.is_disabled(*n)).filter(|_| size <= 1);
-        // Setting `selectedIndex` to -1 leaves none.
-        let is_cleared = element.extra.as_ref().is_some_and(|e| e.checked == Some(false));
-        marked.last().copied().or_else(|| first().filter(|_| !is_cleared)).into_iter().collect()
-    }
-
-    pub fn is_selected(&self, option: NodeId) -> bool {
-        match self.select_of(option) {
-            Some(select) => self.selected_options(select).contains(&option),
-            None => self.element(option).is_some_and(|e| {
-                e.extra.as_ref().and_then(|x| x.checked).unwrap_or_else(|| e.attr("selected").is_some())
-            }),
         }
     }
 
@@ -823,6 +784,9 @@ impl Document {
             }
         }
         self.note_added(parent, child);
+        if self.has_options {
+            crate::forms::select::inserted(self, child);
+        }
         crate::forms::radio::tree_changed(self, child, true);
         true
     }
@@ -830,6 +794,7 @@ impl Document {
     /// Unlinks `id` from its parent, keeping it and its subtree alive.
     pub fn detach(&mut self, id: NodeId) {
         self.version += 1;
+        let reset = self.has_options.then(|| crate::forms::select::removing(self, id)).flatten();
         let Some(node) = self.node_mut(id) else { return };
         let (parent, previous, next) = (node.parent.take(), node.previous.take(), node.next.take());
         let Some(parent) = parent else { return };
@@ -849,6 +814,9 @@ impl Document {
                     node.last_child = previous;
                 }
             }
+        }
+        if let Some(select) = reset {
+            crate::forms::select::fallback(self, select);
         }
     }
 
@@ -881,6 +849,9 @@ impl Document {
             // What was attached may be gone already, and its place taken.
             if !self.contains(id) {
                 continue;
+            }
+            if !self.single_selections.is_empty() {
+                self.single_selections.remove(&id);
             }
             let slot = &mut self.slots[id.index as usize];
             slot.node = None;

@@ -1,7 +1,6 @@
 //! Functions that make elements: `Image`, `Option` and `Audio`.
 //! <https://webidl.spec.whatwg.org/#LegacyFactoryFunction>
 
-use super::forms;
 use crate::dom::mutation;
 use crate::webidl::Cx;
 use spook_dom::{Element, NodeData, NodeId};
@@ -48,7 +47,10 @@ pub fn option(cx: &mut Cx) -> JsResult {
     if is_default {
         mutation::set_attr(cx, node, "selected", "");
     }
-    forms::set_selected(cx, node, is_selected);
+    // The fourth argument sets the initial state without making it dirty.
+    if is_selected != is_default && let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
+        element.extra_mut().checked = Some(is_selected);
+    }
     Ok(option)
 }
 

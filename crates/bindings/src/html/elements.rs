@@ -1743,7 +1743,7 @@ pub const SELECT: Interface = html(
             cx.cached("selectedOptions", |cx| {
                 let select = cx.this_node()?;
                 collection::live(cx, "HTMLCollection", select, false, move |document, n| {
-                    forms::selected(document, select).contains(&n)
+                    document.is_selected(n) && document.select_of(n) == Some(select)
                 })
             })
         }),

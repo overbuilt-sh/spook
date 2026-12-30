@@ -450,6 +450,15 @@ fn changed(
     old: Option<&str>,
     new: Option<&str>,
 ) {
+    if namespace.is_none() && matches!(local, "selected" | "disabled" | "multiple" | "size") {
+        spook_dom::forms::select::attribute_changed(
+            &mut cx.world.document.borrow_mut(),
+            element,
+            local,
+            old,
+            new,
+        );
+    }
     if namespace.is_none() && matches!(local, "type" | "checked" | "form" | "name" | "id") {
         spook_dom::forms::radio::attribute_changed(
             &mut cx.world.document.borrow_mut(),
