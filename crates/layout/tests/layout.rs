@@ -1573,6 +1573,28 @@ fn table_columns() {
 }
 
 #[test]
+fn table_cell_intrinsic_width_constraints() {
+    // The longest word needs 40px and the unwrapped line needs 140px.
+    let width = |rule: &str| {
+        let css = format!("table{{width:0}} td{{{rule}}}");
+        table(&css, "<tr><td id=a>aaaa bbbb cccc")[0][2]
+    };
+    assert_eq!(width("min-width:fit-content(20px)"), 40.0);
+    assert_eq!(width("min-width:fit-content(100px)"), 100.0);
+    assert_eq!(width("min-width:fit-content(100px);max-width:max-content"), 100.0);
+    assert_eq!(width("min-width:fit-content(100px);max-width:min-content"), 100.0);
+    assert_eq!(width("min-width:fit-content(200px)"), 140.0);
+    assert_eq!(width("min-width:fit-content(100px);padding:0 10px"), 100.0);
+    assert_eq!(width("min-width:fit-content(50%)"), 40.0);
+    assert_eq!(width("min-width:max-content"), 140.0);
+
+    let html = "<tr><td id=a>aaaa bbbb cccc";
+    assert_eq!(table("td{width:fit-content(90px)}", html)[0][2], 90.0);
+    assert_eq!(table("td{max-width:fit-content(80px)}", html)[0][2], 80.0);
+    assert_eq!(table("td{max-width:fit-content(50%)}", html)[0][2], 140.0);
+}
+
+#[test]
 fn table_rows_and_spans() {
     let spans = "<tr><td id=a rowspan=2>a<td id=b>b<tr><td id=c>c<tr><td id=d colspan=2>dddd";
     assert_eq!(

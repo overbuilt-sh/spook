@@ -144,14 +144,24 @@ impl Layout<'_> {
         let style = &cell.node.style;
         let edges = inset(style, 0.0);
         let horizontal = edges.left + edges.right;
-        let size = |size: &Size| content_size(size, None, horizontal, style);
-        let least = size(&style.min_width).unwrap_or(0.0);
-        let min = self.intrinsic(&cell.node, Intrinsic::Min).max(least);
-        let max = match size(&style.width) {
-            Some(width) => width,
-            None => self.intrinsic(&cell.node, Intrinsic::Max),
+        // Resolve each constraint against the same unconstrained content.
+        // In particular, max-width must not narrow the range for min-width.
+        let intrinsic = |kind| self.intrinsic(&cell.node, kind);
+        let size = |size: &Size, fallback| match size {
+            Size::MinContent => Some(intrinsic(Intrinsic::Min)),
+            Size::MaxContent => Some(intrinsic(Intrinsic::Max)),
+            Size::FitContentLimit(limit) if !limit.has_percentage() => {
+                // Cells have no margins. The argument includes borders and padding.
+                Some(self.fit_content(&cell.node, limit.resolve(0.0) - horizontal))
+            }
+            // There is no column width yet to resolve a percentage against.
+            Size::FitContent | Size::FitContentLimit(_) => Some(intrinsic(fallback)),
+            _ => content_size(size, None, horizontal, style),
         };
-        let most = size(&style.max_width).unwrap_or(f32::INFINITY);
+        let least = size(&style.min_width, Intrinsic::Min).unwrap_or(0.0);
+        let min = intrinsic(Intrinsic::Min).max(least);
+        let max = size(&style.width, Intrinsic::Max).unwrap_or_else(|| intrinsic(Intrinsic::Max));
+        let most = size(&style.max_width, Intrinsic::Max).unwrap_or(f32::INFINITY);
         // What does not fit can only be scrolled to if the cell gets smaller.
         let min = if style.overflow_x.scrolls() { min.min(most).max(least) } else { min };
         let max = max.min(most).max(min);
