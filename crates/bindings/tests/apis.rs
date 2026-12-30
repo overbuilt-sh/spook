@@ -354,6 +354,142 @@ fn navigation_converts_options_before_parsing_and_keeps_both_rejection_reasons_a
 }
 
 #[test]
+fn document_open_aborts_before_erasing_listeners_and_ignores_late_interception_results() {
+    for precommit in [true, false] {
+        common::STRESS.set(7);
+        let mut page = Page::new("<!doctype html><body>original", &[]);
+        common::STRESS.set(0);
+        page.settle();
+        page.run(&format!("const pre = {precommit}"));
+        page.run(
+            "const log = [], checks = [];
+             let signal, late;
+             function pending() {
+                 return new Promise((resolve,reject) => late = () => pre ? resolve() : reject('late'));
+             }
+             navigation.onnavigate = e => {
+                 signal = e.signal;
+                 signal.onabort = () => {
+                     log.push('abort',document.body.textContent);
+                     window.addEventListener('probe',()=>log.push('stale window'));
+                     document.addEventListener('probe',()=>log.push('stale document'));
+                 };
+                 e.intercept(pre ? {precommitHandler:pending,handler:()=>log.push('stale handler')}
+                                 : {handler:pending});
+             };
+             navigation.onnavigateerror = e => log.push(e.error===signal.reason,e.error.name);
+             navigation.onnavigatesuccess = () => log.push('stale success');
+             const result = navigation.navigate('#old');
+             const transition = navigation.transition;
+             for (const pair of [result,transition]) {
+                 pair.committed.then(()=>checks.push(!pre),e=>checks.push(pre && e===signal.reason));
+                 pair.finished.then(()=>checks.push(false),e=>checks.push(e===signal.reason));
+             }
+             document.open();
+             document.write('<body>fresh');
+             document.close();
+             window.dispatchEvent(new Event('probe'));
+             document.dispatchEvent(new Event('probe'));",
+        );
+        page.vm.collect_garbage();
+        page.run("late()");
+        let state = "[log.join(),checks.length,checks.every(Boolean),navigation.transition===null,
+                      document.body.textContent,location.hash].join()";
+        let hash = if precommit { "" } else { "#old" };
+        let expected = format!("abort,original,true,AbortError,4,true,true,fresh,{hash}");
+        assert_eq!(page.eval(state), expected, "precommit={precommit}");
+    }
+}
+
+#[test]
+fn reentrant_open_from_abort_keeps_the_newer_stream() {
+    let mut page = Page::new("<!doctype html><body>old", &[]);
+    page.settle();
+    page.run(
+        "let signal, reason;
+         navigation.onnavigate = e => {
+             signal = e.signal;
+             signal.onabort = () => {
+                 document.open();
+                 document.write('<body>newer');
+                 document.close();
+             };
+             e.intercept({handler:()=>new Promise(()=>{})});
+         };
+         navigation.navigate('#pending').finished.catch(e=>reason=e);
+         document.open()",
+    );
+    page.vm.collect_garbage();
+    let state = "[document.body.textContent,signal.reason===reason,reason.name,navigation.transition===null]";
+    assert_eq!(page.eval(&format!("{state}.join()")), "newer,true,AbortError,true");
+}
+
+#[test]
+fn retained_precommit_controller_releases_unrun_handlers_after_document_open() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    page.settle();
+    page.run(
+        "let controller, weak, signal, release, reason;
+         navigation.onnavigate = e => {
+             signal = e.signal;
+             e.intercept({precommitHandler(c) {
+                 controller = c;
+                 const unused = () => { throw new Error('stale') };
+                 weak = new WeakRef(unused);
+                 c.addHandler(unused);
+                 return new Promise(r=>release=r);
+             }});
+         };
+         const result = navigation.navigate('#pending');
+         result.committed.catch(e=>reason=e);
+         result.finished.catch(()=>{});
+         document.open(); document.close();",
+    );
+    page.vm.collect_garbage();
+    let state = "[weak.deref()===undefined,signal.reason===reason,reason.name,navigation.transition===null]";
+    assert_eq!(page.eval(&format!("{state}.join()")), "true,true,AbortError,true");
+    page.run(
+        "let failure;
+         try {controller.addHandler(()=>{})} catch (e) {failure=e.name}
+         release()",
+    );
+    assert_eq!(page.eval("[failure,location.hash].join()"), "InvalidStateError,");
+}
+
+#[test]
+fn opening_a_document_inside_an_interceptor_skips_the_old_streams_remaining_callbacks() {
+    for phase in ["precommitHandler", "handler"] {
+        let mut page = Page::new("<!doctype html><body>", &[]);
+        page.settle();
+        page.run(&format!("const phase = '{phase}'"));
+        page.run(
+            "const log = [];
+             let signal;
+             navigation.onnavigate = e => {
+                 signal = e.signal;
+                 e.intercept({[phase]() {
+                     document.open();
+                     document.write('<body>replacement');
+                     document.close();
+                     return Promise.reject('late');
+                 }});
+                 e.intercept({[phase]:()=>log.push('stale')});
+             };
+             const result = navigation.navigate('#old');
+             result.committed.catch(()=>{});
+             result.finished.catch(e=>log.push(e===signal.reason,e.name));",
+        );
+        page.vm.collect_garbage();
+        assert_eq!(page.eval("log.join()"), "true,AbortError", "{phase}");
+        page.run(
+            "navigation.onnavigate = null;
+             navigation.navigate('#fresh').finished.then(()=>log.push(location.hash))",
+        );
+        assert_eq!(page.eval("log.join()"), "true,AbortError,#fresh", "{phase}");
+    }
+}
+
+#[test]
 fn window_stop_cancels_only_during_dispatch_and_keeps_one_abort_reason() {
     for phase in ["dispatch", "precommit", "handler"] {
         common::STRESS.set(7);

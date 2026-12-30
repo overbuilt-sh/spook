@@ -414,35 +414,51 @@ pub fn document_open(cx: &mut Cx) -> JsResult {
         return cx.in_realm(window.realm, super::navigable::open);
     }
     check_stream(cx, node)?;
-    if cx.world.window_for(node).is_some_and(|w| !w.scripts.is_parsing() && !w.scripts.aborted.get()) {
-        open(cx, node);
+    if let Some(window) = cx.world.window_for(node) {
+        if cx.world.window_in(cx.vm.caller_realm()).is_none_or(|caller| caller.origin != window.origin) {
+            return cx.throw("SecurityError", "The document has another origin");
+        }
+        if !window.scripts.is_parsing() && !window.scripts.aborted.get() {
+            open(cx, node);
+        }
     }
     Ok(cx.this)
 }
 
-fn open(cx: &mut Cx, node: NodeId) {
-    let mut listening: Vec<NodeId> = vec![node];
-    listening.extend(cx.world.document.borrow().descendants(node));
-    let window = cx.world.window_for(node).map(|window| window.this.into());
+/// Whether the stream created here is still the one document.write can use.
+fn open(cx: &mut Cx, node: NodeId) -> bool {
+    let Some(window) = cx.world.window_for(node) else { return false };
+    let active = || super::navigation::is_active(&window) && window.document.get() == node;
+    if !active() || window.is_leaving.get() {
+        return false;
+    }
+    // Abort listeners see the old document. They can remove the frame, open
+    // another stream, or add listeners which must be erased with the old ones.
+    let previous = window.scripts.rewrites.get();
+    super::navigable::stop(cx, &window.navigable);
+    if !active() || window.scripts.rewrites.get() != previous {
+        return false;
+    }
+    let stream = previous.wrapping_add(1);
+    window.scripts.rewrites.set(stream);
+    let listening = cx.world.document.borrow().shadow_including_descendants(node);
     let nodes = listening.into_iter().filter_map(|n| cx.world.wrapper(n).map(Value::from));
-    for target in nodes.chain(window).collect::<Vec<_>>() {
+    for target in nodes.chain([window.this.into()]).collect::<Vec<_>>() {
         cx.forget_listeners(target);
     }
     mutation::replace_all(cx, node, None);
-    if let Some(window) = cx.world.window_for(node) {
-        super::navigable::stop(cx, &window.navigable);
+    if !active() || window.scripts.rewrites.get() != stream {
+        return false;
     }
     let parser = spook_html::Parser::open(node, Options { shadow_roots: true, scripting: true });
-    if let Some(window) = cx.world.window_for(node) {
-        script::start(&cx.world, &window, AnyParser::Html(Box::new(parser)));
-        window.scripts.opened.set(true);
-        window.scripts.rewritten.set(true);
-        // Replacement markup does not come from the response at this address.
-        window.scripts.can_restore_edits.set(false);
-        window.navigable.is_initial.set(false);
-    }
+    script::start(&cx.world, &window, AnyParser::Html(Box::new(parser)));
+    window.scripts.opened.set(true);
+    // Replacement markup does not come from the response at this address.
+    window.scripts.can_restore_edits.set(false);
+    window.navigable.is_initial.set(false);
     cx.world.info(node).ready.set(script::ReadyState::Loading);
     take_address(cx, node);
+    active() && window.scripts.rewrites.get() == stream
 }
 
 /// Gives a document that was opened the address of the one whose script did
@@ -494,9 +510,15 @@ pub fn document_write(cx: &mut Cx, line: bool) -> JsResult {
     }
     check_stream(cx, node)?;
     let Some(window) = cx.world.window_for(node) else { return Ok(Value::Undefined) };
+    if cx.world.window_in(cx.vm.caller_realm()).is_none_or(|caller| caller.origin != window.origin) {
+        return cx.throw("SecurityError", "The document has another origin");
+    }
     cx.in_realm(window.realm, |cx| {
-        if !script::write(cx, &text) && !window.scripts.is_parsing() && script::may_write(cx) {
-            open(cx, node);
+        if !script::write(cx, &text)
+            && !window.scripts.is_parsing()
+            && script::may_write(cx)
+            && open(cx, node)
+        {
             script::write(cx, &text);
         }
     });

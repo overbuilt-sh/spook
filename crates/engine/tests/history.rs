@@ -2659,6 +2659,41 @@ fn a_foreign_destination_cannot_create_a_transition() {
 }
 
 #[test]
+fn document_open_stops_if_the_intercepted_frames_abort_listener_removes_it() {
+    let mut page = load("/parent");
+    page.evaluate(
+        "const frame = document.createElement('iframe');
+         frame.src = '/child'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/child");
+    page.wait();
+    page.evaluate(
+        "const doc = frame.contentDocument, nav = frame.contentWindow.navigation;
+         const ChildException = frame.contentWindow.DOMException;
+         let signal, release;
+         nav.onnavigate = e => {
+             signal = e.signal;
+             signal.onabort = () => {
+                 log.push(doc.title,signal.reason instanceof ChildException);
+                 frame.remove();
+             };
+             e.intercept({handler:()=>new Promise(r=>release=r)});
+         };
+         nav.onnavigateerror = nav.onnavigatesuccess = () => log.push('stale');
+         const result = nav.navigate('#pending');
+         result.finished.catch(e=>log.push(e===signal.reason));
+         nav.transition.finished.catch(e=>log.push(e===signal.reason));
+         doc.open();
+         release(); 0",
+    )
+    .unwrap();
+    page.wait();
+    let state = "[log.join(),frame.isConnected,doc.title,document.title].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "/child,true,true,true,false,/child,/parent");
+}
+
+#[test]
 fn detaching_an_intercepting_frame_rejects_both_finished_promises() {
     let mut page = load("/parent");
     page.evaluate(

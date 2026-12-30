@@ -198,12 +198,14 @@ pub fn intercepted(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) -> b
     }
     let held = ongoing.precommit.take();
     cx.hold(&held);
+    let stream = window.scripts.rewrites.get();
     let promises = cx.in_realm(window.realm, |cx| {
         let controller =
             cx.create("NavigationPrecommitController", Controller(ongoing.clone(), window.clone()));
         let controller = controller.unwrap_or_default();
         cx.hold(&[controller]);
         held.iter()
+            .take_while(|_| is_active(window) && window.scripts.rewrites.get() == stream)
             .map(|handler| {
                 let result = cx.vm.call(*handler, Value::Undefined, &[controller]);
                 let promise = promise_of(cx, result);
@@ -297,8 +299,11 @@ pub fn arrived(cx: &mut Cx, window: &Rc<Window>) {
 }
 
 pub fn run_handlers(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
-    let handlers = ongoing.handlers.borrow().clone();
+    let handlers = ongoing.handlers.take();
     cx.hold(&handlers);
+    // document.open() can replace the stream synchronously in a handler.
+    // Still observe promises already returned, including late rejections.
+    let stream = window.scripts.rewrites.get();
     let promises: Vec<Value> = cx.in_realm(window.realm, |cx| {
         let call = |handler: &Value| {
             let result = cx.vm.call(*handler, Value::Undefined, &[]);
@@ -306,7 +311,11 @@ pub fn run_handlers(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
             cx.hold(&[promise]);
             promise
         };
-        handlers.iter().map(call).collect()
+        handlers
+            .iter()
+            .take_while(|_| is_active(window) && window.scripts.rewrites.get() == stream)
+            .map(call)
+            .collect()
     });
     let (own, now) = (window.clone(), ongoing.clone());
     wait_for_all(cx, promises, move |cx, result| {
@@ -416,6 +425,11 @@ pub fn abort_all(cx: &mut Cx, window: &Rc<Window>) {
 pub(super) fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
     let api = &window.navigation;
     let Some(ongoing) = api.ongoing.take() else { return };
+    // A retained precommit controller traces the event even after abort.
+    // Release callbacks that can no longer run; active batches have their
+    // own roots for the duration of invocation.
+    ongoing.precommit.take();
+    ongoing.handlers.take();
     api.agreed.take();
     let (tracker, completed) = take_completion(cx, window);
     api.focus_moved.set(false);
