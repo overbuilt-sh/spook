@@ -1,10 +1,11 @@
-//! Horizontal WebVTT text over the film, below the native controls. These
+//! WebVTT text over the film, below the native controls. These
 //! display items have no hit regions and are never part of the decoded frame.
 
 use super::Area;
 use spook_css::background::Shadow;
 use spook_css::decoration::{LineStyle, TextDecoration, Thickness};
 use spook_css::text::Spaces;
+use spook_css::writing::Orientation;
 use spook_css::{Color, ComputedStyle, CueClasses, CueStyle, FontFamily, FontRequest, FontStyle, Viewport};
 use spook_css::{LineHeight, WhiteSpace};
 use spook_graphics::{DisplayItem, Radii};
@@ -139,9 +140,9 @@ struct Styled<'a> {
 }
 
 #[derive(Clone, Copy)]
-enum Pass<'a> {
+enum Pass {
     Background,
-    Shadow(&'a Shadow),
+    Shadow(Shadow),
     Foreground,
 }
 
@@ -154,9 +155,9 @@ struct Ink<'a> {
 }
 
 impl Ink<'_> {
-    fn passes(&self) -> impl Iterator<Item = Pass<'_>> {
+    fn passes(&self) -> impl Iterator<Item = Pass> {
         std::iter::once(Pass::Background)
-            .chain(self.shadows.iter().take(CueClasses::MAX_SHADOWS).rev().map(Pass::Shadow))
+            .chain(self.shadows.iter().take(CueClasses::MAX_SHADOWS).rev().copied().map(Pass::Shadow))
             .chain(std::iter::once(Pass::Foreground))
     }
 
@@ -430,6 +431,18 @@ struct Span {
 }
 
 impl Span {
+    /// Work in inline/block coordinates, converting the bounded list of
+    /// previously placed boxes from physical video coordinates. Only snapped
+    /// rl lines count from the right; percentages always measure from left.
+    fn place_columns(&self, s: &Settings, extent: f32, g: Geometry, used: &[Area]) -> Option<Area> {
+        let reverse = s.snap_to_lines && s.vertical == "rl";
+        let block = |x: f32, w: f32| if reverse { g.width - x - w } else { x };
+        let obstacles: Vec<_> = used.iter().map(|&[x, y, w, h]| [y, block(x, w), h, w]).collect();
+        let grid = Geometry { width: g.height - g.bar, height: g.width, step: g.step, bar: 0.0 };
+        let [y, x, h, w] = self.place(s, extent, grid, &obstacles)?;
+        Some([block(x, w), y, w, h])
+    }
+
     fn alignment(align: &str, rtl: bool) -> f32 {
         match (align, rtl) {
             ("left", _) | ("start", false) | ("end", true) => 0.0,
@@ -595,14 +608,18 @@ impl Span {
             for x in xs.clone().filter(|x| (0.0..=right).contains(x)) {
                 // Equal distances prefer the highest, then leftmost box.
                 let distance = (x - origin).powi(2) + (y - target).powi(2);
-                let score = (distance, y, x);
+                let score = if s.vertical.is_empty() { (distance, y, x) } else { (distance, x, y) };
                 if best.is_none_or(|old| score < old) && free(x, y) {
                     best = Some(score);
                 }
             }
         }
         // If no free position exists, keep the text visible above controls.
-        Some(best.map_or_else(|| placed(left, top), |(_, y, x)| placed(x, y)))
+        Some(match best {
+            None => placed(left, top),
+            Some((_, y, x)) if s.vertical.is_empty() => placed(x, y),
+            Some((_, y, x)) => placed(y, x),
+        })
     }
 }
 
@@ -735,20 +752,32 @@ impl Lines {
             let raw = cue;
             let formatted = formatted(raw, whitespace(root));
             let cue = formatted.as_ref();
+            let vertical = !cue.settings.vertical.is_empty();
             let region_clip = cue.region.map(|region| geometry.region(region));
             let span = match region_clip {
                 Some(region) => Span::in_region(&cue.settings, cue.rtl[0], region),
+                None if vertical => {
+                    let mut span = Span::anchored(&cue.settings, cue.rtl[0], height);
+                    span.width = span.width.min(available.max(0.0));
+                    span.left = span.left.min((available - span.width).max(0.0));
+                    span
+                }
                 None => Span::anchored(&cue.settings, cue.rtl[0], width),
             };
             let limit = if let Some(area) = region_clip {
                 let [_, _, w, h] = geometry.clip_region(area);
                 if w > 0.0 && h > 0.0 { remaining } else { 0 }
+            } else if vertical {
+                remaining.min((width / step).floor() as usize)
             } else {
                 remaining.min(capacity)
             };
-            let local_font;
-            let face = if root.weight.is_some() || root.slant.is_some() {
+            let mut local_font;
+            let face = if vertical || root.weight.is_some() || root.slant.is_some() {
                 local_font = styled_font(&font, CaptionStyle::default(), root);
+                if vertical {
+                    local_font.vertical = Some(Orientation::Mixed);
+                }
                 &local_font
             } else {
                 &font
@@ -756,7 +785,7 @@ impl Lines {
             let rows = Self::wrap(face, span.width, fonts, cue, limit, &rules);
             let cost = Row::cost(&rows);
             remaining -= cost;
-            let placed = previous.filter(|_| region_clip.is_none()).and_then(|(earlier, old)| {
+            let placed = previous.filter(|_| region_clip.is_none() && !vertical).and_then(|(earlier, old)| {
                 // A timestamp can change ink without moving a surviving cue.
                 // Recheck the row height below in case the font also changed.
                 let index = earlier.iter().position(|(known, _)| {
@@ -822,7 +851,11 @@ impl Lines {
                 let h = Row::cost(&layout.rows) as f32 * step;
                 let first = if layout.rows[0].ruby { 2.0 * step } else { step };
                 let grid = Geometry { step: first, ..geometry };
-                layout.placed = layout.span.place(&cue.settings, h, grid, &used);
+                layout.placed = if cue.settings.vertical.is_empty() {
+                    layout.span.place(&cue.settings, h, grid, &used)
+                } else {
+                    layout.span.place_columns(&cue.settings, h, grid, &used)
+                };
                 used.extend(layout.placed);
             }
         }
@@ -1213,6 +1246,8 @@ impl Caption {
         let lines = cache.as_ref().unwrap();
         for &index in &lines.paint_order {
             let layout = &lines.boxes[index];
+            let direction = self.cues[index].0.settings.vertical;
+            let vertical = !direction.is_empty();
             let span = layout.span;
             let Some(rect) = layout.placed else { continue };
             let Some([left, visible_top, w, h]) = layout.visible() else { continue };
@@ -1225,7 +1260,14 @@ impl Caption {
                 continue;
             }
             let background = layout.root.background.unwrap_or(background);
+            let mut metrics = ink.metrics;
+            if vertical {
+                let mut face = lines.font.clone();
+                face.vertical = Some(Orientation::Mixed);
+                metrics = fonts.metrics(&face);
+            }
             let ink = Ink {
+                metrics,
                 shadows: layout.shadows.as_deref().unwrap_or(ink.shadows),
                 color: layout.root.color.unwrap_or(ink.color),
                 decoration: ink.decoration.filter(|_| visible && layout.root.underline.is_none()),
@@ -1241,27 +1283,44 @@ impl Caption {
             if opacity < 1.0 {
                 items.push(DisplayItem::PushOpacity(opacity));
             }
+            // Shape in the same mixed orientation as vertical CSS text.
+            // The clip stays in video coordinates; local x advances down.
+            let (start, first) = if vertical {
+                let turn = [0.0, 1.0, -1.0, 0.0, x + rect[0] + rect[2], y + rect[1]];
+                items.push(DisplayItem::PushTransform(turn));
+                (0.0, if direction == "lr" { rect[2] - step } else { 0.0 })
+            } else {
+                (x + rect[0], y + rect[1])
+            };
             // Shadows can cross a line boundary. Finish each layer for the
             // entire cue inside the same clip and opacity group.
             for pass in ink.passes() {
-                let mut top = y + rect[1];
+                let mut pass = pass;
+                if vertical && let Pass::Shadow(shadow) = &mut pass {
+                    let [dx, dy] = shadow.offset;
+                    shadow.offset = [dy, -dx];
+                }
+                let mut top = first;
                 for row in &layout.rows {
+                    let height = if row.ruby { step * 2.0 } else { step };
+                    let row_top = top;
+                    top += if direction == "lr" { -height } else { height };
                     if row.runs.is_empty() {
-                        top += step;
                         continue;
                     }
                     // Clipping a shifted region child must not realign its text.
-                    let left = x + rect[0] + span.offset(row);
-                    let height = if row.ruby { step * 2.0 } else { step };
+                    let left = start + span.offset(row);
                     if matches!(pass, Pass::Background) && visible && background.a != 0 {
-                        let rect = [left, top, row.width, height];
+                        let rect = [left, row_top, row.width, height];
                         items.push(DisplayItem::Rect { rect, radii: Radii::default(), color: background });
                     }
-                    let base = if row.ruby { top + step * 0.75 } else { top };
+                    let base = if row.ruby { row_top + step * 0.75 } else { row_top };
                     let baseline = base + (step + metrics.ascent - metrics.descent) * 0.5;
                     row.draw_pass([left, base, row.width, step], baseline.round(), &ink, pass, items);
-                    top += height;
                 }
+            }
+            if vertical {
+                items.push(DisplayItem::Pop);
             }
             if opacity < 1.0 {
                 items.push(DisplayItem::Pop);
@@ -2375,6 +2434,76 @@ mod tests {
         s.line = Some(f64::MAX);
         assert_eq!(place(span, &s, &[first, second, third]), None);
         assert_eq!(place(span, &s, &[first, second]), Some(third));
+    }
+
+    #[test]
+    fn vertical_columns_use_physical_line_edges_and_avoid_existing_boxes() {
+        let g = Geometry { width: 200.0, height: 160.0, step: 20.0, bar: 40.0 };
+        for (vertical, edge, next, opposite) in [("rl", 160.0, 120.0, 0.0), ("lr", 0.0, 40.0, 160.0)] {
+            let mut s = Settings {
+                vertical,
+                line: Some(0.0),
+                position: Some(25.0),
+                position_align: "line-left",
+                size: 50.0,
+                ..Default::default()
+            };
+            let span = Span::anchored(&s, false, g.height);
+            let first = span.place_columns(&s, 40.0, g, &[]).unwrap();
+            assert_eq!(first, [edge, 40.0, 40.0, 80.0]);
+            assert_eq!(span.place_columns(&s, 40.0, g, &[first]), Some([next, 40.0, 40.0, 80.0]));
+            s.line = Some(-1.0);
+            assert_eq!(span.place_columns(&s, 40.0, g, &[]), Some([opposite, 40.0, 40.0, 80.0]));
+            s.snap_to_lines = false;
+            s.line = Some(25.0);
+            s.line_align = "center";
+            assert_eq!(span.place_columns(&s, 40.0, g, &[]), Some([30.0, 40.0, 40.0, 80.0]));
+        }
+    }
+
+    #[test]
+    fn vertical_cues_shape_upright_and_sideways_runs_without_rotating_the_next_cue() {
+        let fonts = Fonts::new();
+        let settings = Settings { vertical: "rl", size: 50.0, line: Some(0.0), ..Default::default() };
+        let caption = Caption::new(vec![
+            unstyled(webvtt::Caption::parse("A字", settings)),
+            unstyled(webvtt::Caption::parse("B", Settings::default())),
+        ]);
+        let mut items = Vec::new();
+        let area = [7.0, 9.0, 320.0, 240.0];
+        caption.draw(area, film(), 0.0, &ComputedStyle::default(), &fonts, &mut items);
+        let mut depth = 0;
+        let mut text = Vec::new();
+        for item in &items {
+            match item {
+                DisplayItem::PushClip { .. } | DisplayItem::PushTransform(_) => depth += 1,
+                DisplayItem::Pop => depth -= 1,
+                DisplayItem::Text { shaped, .. } => {
+                    text.push((depth, shaped.runs.iter().any(|run| run.upright)));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(depth, 0);
+        assert_eq!(text, [(3, true), (2, false)]);
+    }
+
+    #[test]
+    fn vertical_and_horizontal_cues_share_the_row_limit() {
+        let fonts = Fonts::new();
+        let geometry = Geometry { width: 500.0, height: 400.0, step: 20.0, bar: 40.0 };
+        let make = |vertical, text: &str| {
+            let settings = Settings { vertical, ..Default::default() };
+            unstyled(webvtt::Caption::parse(text, settings))
+        };
+        let mut cues = vec![make("lr", &"A\n".repeat(MAX_CAPTION_ROWS + 1)), make("", "B")];
+        cues.extend((0..MAX_CAPTION_ROWS).map(|_| make("rl", "C")));
+        let font = ComputedStyle::default().font();
+        let lines = Lines::new(font, geometry, &fonts, &cues, &CueClasses::default(), VIEW, None);
+        assert!(lines.boxes[0].rows.is_empty());
+        assert_eq!(lines.boxes[1].placed, Some([0.0, 340.0, 500.0, 20.0]));
+        assert_eq!(lines.boxes.iter().map(|b| b.rows.len()).sum::<usize>(), MAX_CAPTION_ROWS);
+        assert!(lines.boxes[2..].iter().all(|b| b.visible().is_none()));
     }
 
     #[test]
