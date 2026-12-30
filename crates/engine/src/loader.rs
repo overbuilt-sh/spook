@@ -22,6 +22,7 @@ const PATIENCE: Duration = Duration::from_millis(50);
 const BATCH: usize = 64 * 1024;
 
 pub struct Loaded {
+    pub allows_text: bool,
     pub url: Option<Url>,
     pub content: Content,
     pub content_type: String,
@@ -109,10 +110,18 @@ pub fn load(
     });
     let was_ahead = ahead.is_some();
     // A streamed page takes ownership of the load when it becomes visible.
-    let (first, arriving) = ahead.unwrap_or_else(|| {
+    let (mut first, arriving) = ahead.unwrap_or_else(|| {
         let arriving = Arriving::start(request, &network);
         (arriving.events.recv(), arriving)
     });
+    // A redirect can supply a new fragment. Keep its ordinary anchor, but
+    // never expose directives in timing, document or history URLs.
+    if let Ok(Event::Start(response)) = &mut first {
+        strip_directive(&mut response.url);
+        for (url, _) in &mut response.before {
+            strip_directive(url);
+        }
+    }
     let result = match first {
         // <https://html.spec.whatwg.org/multipage/browsing-the-web.html#populating-a-session-history-entry>
         Ok(Event::Start(response)) if matches!(response.status, 204 | 205) => {
@@ -150,6 +159,13 @@ pub fn load(
     }
 }
 
+pub(crate) fn strip_directive(url: &mut Url) {
+    if let Some((anchor, _)) = url.fragment().and_then(|name| name.split_once(":~:")) {
+        let anchor = (!anchor.is_empty()).then(|| anchor.to_owned());
+        url.set_fragment(anchor.as_deref());
+    }
+}
+
 fn is_html(response: &Response) -> bool {
     // Files tell their encoding only as a whole.
     matches!(response.mime_type().as_str(), "" | "text/html") && response.url.scheme() != "file"
@@ -179,6 +195,11 @@ fn says_nothing(response: &Response, is_empty: bool) -> Option<Failure> {
 fn describe(loaded: Loaded, response: &Response, navigated: Navigated) -> Loaded {
     let has_server = matches!(response.url.scheme(), "http" | "https");
     Loaded {
+        allows_text: response.is_ok()
+            && !response.redirected
+            && matches!(response.mime_type().as_str(), "text/html" | "text/plain")
+            && response.header("document-policy").is_none()
+            && response.before.is_empty(),
         navigated: has_server.then_some(navigated),
         referrer: response.referrer.as_ref().map(ToString::to_string).unwrap_or_default(),
         last_modified: response.header("last-modified").map(str::to_owned),
@@ -318,6 +339,7 @@ fn stream(
             let new = Feed::default();
             new.push(&std::mem::take(&mut markup));
             let loaded = Loaded {
+                allows_text: false,
                 url: Some(response.url.clone()),
                 content: Content::Arriving(new.reader(loading.take().expect("first show"))),
                 content_type: content_type.to_owned(),
@@ -425,6 +447,7 @@ fn finish(
         failure,
         realm: None,
         navigated: None,
+        allows_text: false,
     }
 }
 

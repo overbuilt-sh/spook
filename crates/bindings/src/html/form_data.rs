@@ -202,6 +202,15 @@ fn read(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, charset: Encoding)
         if name.is_empty() {
             continue;
         }
+        // Read the control's HTML direction before wrapping its submission
+        // copy. CSS direction and the form owner's direction are independent.
+        let direction = element
+            .attr("dirname")
+            .filter(|key| !key.is_empty() && element.is_auto_directionality_control())
+            .map(|key| {
+                let dir = if document.is_rtl(node) { "rtl" } else { "ltr" };
+                (key.to_owned(), Entry::Text(dir.to_owned()))
+            });
         match kind {
             "select" => {
                 for option in document.selected_options(node) {
@@ -242,12 +251,10 @@ fn read(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>, charset: Encoding)
                 {
                     value = wrap_textarea(value, element.attr("cols"));
                 }
-                let direction =
-                    element.attr("dirname").filter(|d| !d.is_empty() && element.is_text_control());
                 entries.push((name, Entry::Text(value)));
-                entries.extend(direction.map(|d| (d.to_owned(), Entry::Text("ltr".to_owned()))));
             }
         }
+        entries.extend(direction);
     }
     entries
 }

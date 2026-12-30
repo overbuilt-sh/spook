@@ -61,6 +61,27 @@ fn known(cx: &Cx, node: NodeId) -> Option<Rc<Track>> {
     cx.state_of(cached(cx, node, "track")?)
 }
 
+pub(crate) fn initial_tracks(cx: &Cx, media: NodeId) -> Vec<(NodeId, u64)> {
+    let Some(list) = cached(cx, media, "textTracks").and_then(|v| cx.state_of::<Tracks>(v)) else {
+        return Vec::new();
+    };
+    list.children
+        .borrow()
+        .iter()
+        .filter_map(|&(node, object)| {
+            let track = cx.state_of::<Track>(object)?;
+            (track.resource.ready.get() == Ready::Loading).then(|| (node, track.resource.generation.get()))
+        })
+        .collect()
+}
+
+pub(crate) fn still_loading(cx: &Cx, media: NodeId, (node, generation): (NodeId, u64)) -> bool {
+    parent(cx, node) == Some(media)
+        && known(cx, node).is_some_and(|track| {
+            track.resource.generation.get() == generation && track.resource.ready.get() == Ready::Loading
+        })
+}
+
 fn cancel(cx: &Cx, track: &Track) {
     let resource = &track.resource;
     if resource.ready.get() == Ready::Loading {
@@ -82,7 +103,25 @@ fn reset(cx: &Cx, node: NodeId) {
 }
 
 fn change_mode(cx: &Cx, track: &Track, mode: &'static str) {
-    if (track.mode.replace(mode) == "disabled") != (mode == "disabled") {
+    let old = track.mode.replace(mode);
+    if old == mode {
+        return;
+    }
+    // The pending flag belongs to the media element, not the individual
+    // track. Clear it before dispatch so listeners can request another turn.
+    if let Some(media) = track.owner(cx)
+        && let Some(object) = cached(cx, media, "textTracks")
+        && let Some(list) = cx.state_of::<Tracks>(object)
+        && let Some(window) = cx.world.window_for(media)
+        && !list.change_pending.replace(true)
+    {
+        cx.world.queue_for(Some(&window), vec![object], |cx, values| {
+            let Some(list) = cx.state_of::<Tracks>(values[0]) else { return };
+            list.change_pending.set(false);
+            events::fire(cx, values[0], "change", false, false);
+        });
+    }
+    if (old == "disabled") != (mode == "disabled") {
         if mode == "disabled" {
             track.cues.borrow_mut().reset();
         }
@@ -91,7 +130,12 @@ fn change_mode(cx: &Cx, track: &Track, mode: &'static str) {
 }
 
 pub(super) fn set_mode(cx: &mut Cx, track: &Track, mode: &'static str) {
+    let old = track.mode.get();
     change_mode(cx, track, mode);
+    // Switching between two enabled modes changes paint, not active flags.
+    if old != mode && old != "disabled" && mode != "disabled" {
+        timeline::changed(cx, track);
+    }
     let From::Element(element) = track.from else { return };
     track.resource.explicit.set(true);
     if mode == "disabled" {
@@ -103,6 +147,12 @@ pub(super) fn set_mode(cx: &mut Cx, track: &Track, mode: &'static str) {
 }
 
 pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str) {
+    if name == "srclang" {
+        if let Some(media) = parent(cx, node) {
+            timeline::children_changed(cx, media);
+        }
+        return;
+    }
     if name == "src" {
         reset(cx, node);
     }
@@ -161,11 +211,15 @@ pub fn find_new(cx: &mut Cx, new: &[NodeId]) {
 /// Wait for a stable state. Coalesce changes to sibling defaults, addresses
 /// and credentials before starting any requests.
 pub fn children_changed(cx: &mut Cx, media: NodeId) {
-    {
+    let nodes: Vec<_> = {
         let document = cx.world.document.borrow();
-        if !document.children(media).any(|node| document.element(node).is_some_and(|e| e.is_html("track"))) {
-            return;
-        }
+        document
+            .children(media)
+            .filter(|&node| document.element(node).is_some_and(|e| e.is_html("track")))
+            .collect()
+    };
+    if nodes.is_empty() && cached(cx, media, "textTracks").is_none() {
+        return;
     }
     let Some(window) = cx.world.window_for(media) else { return };
     cx.in_realm(window.realm, |cx| {
@@ -173,6 +227,12 @@ pub fn children_changed(cx: &mut Cx, media: NodeId) {
         cx.this = element;
         let Ok(object) = tracks(cx) else { return };
         let Some(list) = cx.state_of::<Tracks>(object) else { return };
+        let empty = nodes.is_empty();
+        list.sync_children(cx, object, nodes);
+        if empty {
+            super::super::playing::track_settled(cx, media);
+            return;
+        }
         if list.selecting.replace(true) {
             return;
         }
@@ -245,6 +305,7 @@ fn select(cx: &mut Cx, media: NodeId, list: &Tracks) {
         }
     }
     // Reattaching a track may also bring script-created cues with it.
+    super::super::playing::track_settled(cx, media);
     timeline::children_changed(cx, media);
 }
 
@@ -291,7 +352,9 @@ fn start(cx: &mut Cx, media: NodeId, node: NodeId, object: Value, resource: &Res
     let mode = request.mode;
     let id = cx.world.request_for(Some(&window), request, vec![object], false, move |cx, values, result| {
         let response = result.ok().filter(|response| readable(cx, response, mode));
-        done(cx, values, response);
+        // A fast network completion can overtake the queued addtrack event.
+        // Keep the load guard until the media task rechecks the generation.
+        cx.queue(values.to_vec(), move |cx, values| done(cx, values, response));
     });
     resource.request.set(Some(id));
 }
@@ -331,4 +394,5 @@ fn finish(cx: &mut Cx, object: Value, media: NodeId, generation: u64, response: 
     let loaded = file.is_some_and(|file| cues::load(cx, &track, object, file).is_ok());
     resource.ready.set(if loaded { Ready::Loaded } else { Ready::Error });
     events::fire(cx, element, if loaded { "load" } else { "error" }, false, false);
+    super::super::playing::track_settled(cx, media);
 }

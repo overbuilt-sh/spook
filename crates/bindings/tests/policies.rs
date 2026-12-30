@@ -112,6 +112,34 @@ fn whoever_navigates_a_window_is_asked() {
 }
 
 #[test]
+fn moving_template_styles_checks_the_destination_once() {
+    let markup = r#"<body><script>
+        const t = document.createElement('template');
+        t.innerHTML = '<section><p id="moved" style="color:red">Text</p></section>';
+        const p = t.content.querySelector('p');
+        console.log(p.style.length);
+        document.body.append(t.content);
+        document.body.append(p);
+        console.log(p.style.length, p.getAttribute('style'));
+    </script>"#;
+    assert_eq!(with_policy("style-src-attr 'none'", markup), "1\n0 color:red\nstyle-src-attr inline  moved");
+    assert_eq!(with_policy("style-src-attr 'unsafe-inline'", markup), "1\n1 color:red");
+}
+
+#[test]
+fn imported_styles_use_the_new_document_without_changing_the_original() {
+    let markup = r#"<body><script>
+        const t = document.createElement('template');
+        t.innerHTML = '<section><span id="imported" style="color:red"></span></section>';
+        const copy = document.importNode(t.content, true);
+        document.body.append(copy);
+        console.log(t.content.querySelector('span').style.length,
+                    document.querySelector('span').style.length);
+    </script>"#;
+    assert_eq!(with_policy("style-src-attr 'none'", markup), "1 0\nstyle-src-attr inline  imported");
+}
+
+#[test]
 fn only_markup_is_held_to_the_policy_of_styles() {
     let markup = "<div id=d></div><script nonce=n>
         const p = document.createElement('p'); p.id = 'own'; p.style.color = 'red'; d.append(p);

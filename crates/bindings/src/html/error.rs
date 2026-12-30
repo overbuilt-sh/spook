@@ -5,7 +5,7 @@ use crate::webidl::Cx;
 use spook_js::{ObjectId, Value};
 
 /// Where an error came from: the script, line and column at the top of its stack.
-fn place(description: &str) -> (String, f64, f64) {
+pub(super) fn place(description: &str) -> (String, f64, f64) {
     let unknown = (String::new(), 0.0, 0.0);
     let Some(line) = description.lines().find_map(|l| l.trim_start().strip_prefix("at ")) else {
         return unknown;
