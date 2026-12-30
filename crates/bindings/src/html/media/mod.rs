@@ -102,7 +102,10 @@ pub const AUDIO_VIDEO: Interface = interface("HTMLMediaElement").extends("HTMLEl
     }),
     Get("duration", |cx| number(cx, f64::NAN, |media| media.duration.get())),
     Get("paused", |cx| flag(cx, true, |media| media.is_paused.get())),
-    Get("ended", |cx| flag(cx, false, Media::has_ended)),
+    Get("ended", |cx| {
+        let node = cx.this_node()?;
+        Ok(cx.world.players.of(node).is_some_and(|media| media.ended_playback(cx)).into())
+    }),
     Method("canPlayType", 1, |cx| {
         let kind = cx.string(0)?;
         cx.new_string(match spook_media::can_play(&kind) {
