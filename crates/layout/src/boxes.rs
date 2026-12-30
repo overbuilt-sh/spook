@@ -41,6 +41,8 @@ pub struct BoxNode {
     /// How many letters a text control has room for by itself, whatever is in
     /// it.
     pub columns: Option<u32>,
+    /// Range controls have intrinsic dimensions but can stretch on either axis.
+    pub is_slider: bool,
     /// Whether the content is centered vertically.
     pub is_centered: bool,
     /// Whether this is text in the place of one letter.
@@ -283,6 +285,7 @@ impl BoxNode {
             picture: None,
             marker: None,
             columns: None,
+            is_slider: false,
             is_centered: false,
             is_combined: false,
             is_piece: false,
@@ -306,6 +309,7 @@ impl BoxNode {
             picture: self.picture.clone(),
             marker: self.marker.clone(),
             columns: self.columns,
+            is_slider: self.is_slider,
             is_centered: self.is_centered,
             is_combined: self.is_combined,
             is_piece: self.is_piece,
@@ -607,6 +611,8 @@ impl Builder<'_> {
                 Source::Element(id) if !style.field_sizing_content => columns(self.document, id),
                 _ => None,
             },
+            is_slider: matches!(source, Source::Element(id) if self.document.element(id)
+                .is_some_and(|e| e.is_html("input") && e.input_type() == "range")),
             is_centered: !flex && matches!(source, Source::Element(id) if is_centered(self.document, id)),
             is_combined: false,
             is_piece: false,
@@ -689,7 +695,17 @@ impl Builder<'_> {
                     if let Some(text) = document.text(child) {
                         self.text(text, (id, Some(child)), style, items);
                     } else if let Some(style) = self.styles.get(&child) {
+                        let group = style.scroll.marker_group;
+                        let generates = group.enabled()
+                            && !matches!(style.display, Display::None | Display::Contents | Display::Inline)
+                            && (style.overflow_x.scrolls() || style.overflow_y.scrolls());
+                        if generates && group.after != Some(true) {
+                            self.marker_group(child, style, open, items);
+                        }
                         self.child(Source::Element(child), style, open, items);
+                        if generates && group.after == Some(true) {
+                            self.marker_group(child, style, open, items);
+                        }
                     }
                 }
                 if let Some(style) = part(|parts| &parts.after) {
@@ -718,6 +734,118 @@ impl Builder<'_> {
         if style.display == Display::Inline {
             let inside = items.split_off(first);
             items.extend(table::wrap_parts(document, inside, style, true));
+        }
+    }
+
+    /// Collect markers from the scroller's flat subtree, before flex/grid
+    /// ordering. A nested scroller can have a marker, but owns its descendants.
+    #[inline(never)]
+    fn marker_group(
+        &mut self,
+        host: NodeId,
+        scroller: &Rc<ComputedStyle>,
+        open: &mut OpenBoxes,
+        items: &mut Vec<Item>,
+    ) {
+        if self.counters.depth() > MAX_DEPTH {
+            return;
+        }
+        let own = scroller.parts.as_ref().and_then(|p| p.scroll_marker_group.clone());
+        let own = own.unwrap_or_else(|| Rc::new(ComputedStyle::inheriting(scroller)));
+        if own.display == Display::None {
+            return;
+        }
+        let group = change(&own, |style| {
+            style.is_part = true;
+            style.contain_marker_group();
+            Rc::make_mut(&mut style.generated).is_marker_group = true;
+            style.is_item = scroller.is_item && !style.position.leaves_flow();
+            if style.is_item {
+                style.display = style.display.blockify();
+            }
+        });
+        let flex = holds_items(group.display);
+        let inline = group.display == Display::Inline;
+        // The generated group bypasses the normal box builder. Its children
+        // still flow in the group's writing mode, not the host's parent mode.
+        let surrounding = self.writing;
+        let turned = !inline && group.display != Display::Contents && group.writing != surrounding;
+        let group = group.turned(surrounding);
+        if turned {
+            self.has_vertical |= group.writing.is_vertical();
+            self.is_volatile |= group.writing.is_vertical() != surrounding.is_vertical();
+            self.writing = group.writing;
+        }
+        let letter = self.letter.take();
+        let around = self.counters.descend(group.containment(false).style);
+        let mut children = Vec::new();
+        let mut nested = Vec::new();
+        if inline {
+            add(items, InlineItem::Open { node: host, style: group.clone(), start: true });
+            open.push((host, group.clone()));
+        }
+        let mut markers = Vec::new();
+        if let Some(parts) = &scroller.parts {
+            let (count, current) = parts.marker_columns;
+            for index in 0..count {
+                let marker =
+                    if current == Some(index) { &parts.current_column_marker } else { &parts.column_marker };
+                if let Some(marker) = marker {
+                    markers.push((host, Some(index), marker.clone()));
+                }
+            }
+        }
+        let mut pending: Vec<_> = self.document.flat_children(host).collect();
+        pending.reverse();
+        while let Some(id) = pending.pop() {
+            let Some(style) = self.styles.get(&id) else { continue };
+            if style.display == Display::None {
+                continue;
+            }
+            if let Some(marker) = style.parts.as_ref().and_then(|p| p.scroll_marker.as_ref()) {
+                markers.push((id, None, marker.clone()));
+            }
+            if !style.skips_content() && !style.overflow_x.scrolls() && !style.overflow_y.scrolls() {
+                let from = pending.len();
+                pending.extend(self.document.flat_children(id));
+                pending[from..].reverse();
+            }
+        }
+        for (id, column, marker) in markers {
+            if marker.generated.content.is_none() || marker.display == Display::None {
+                continue;
+            }
+            let marker = change(&marker, |style| {
+                let generated = Rc::make_mut(&mut style.generated);
+                generated.marker_owner = Some(host);
+                generated.marker_column = column;
+                style.interactivity_inert = Some(scroller.marker_is_inert(style));
+                style.is_item = flex && !style.position.leaves_flow();
+                if style.is_item {
+                    style.float = Float::None;
+                    style.display = style.display.blockify();
+                }
+            });
+            if inline || group.display == Display::Contents {
+                self.child(Source::Generated(id), &marker, open, items);
+            } else {
+                self.child(Source::Generated(id), &marker, &mut nested, &mut children);
+            }
+        }
+        self.counters.ascend(around);
+        self.letter = letter;
+        if inline {
+            open.pop();
+            add(items, InlineItem::Close { end: true });
+        } else if group.display != Display::Contents {
+            let inner = if turned { inner_style(&group) } else { group.clone() };
+            let mut node = self.filled(Source::Generated(host), &inner, children, flex, (None, None), None);
+            if turned {
+                self.writing = surrounding;
+                let id = node.node.take();
+                node = BoxNode::new(id, group.clone(), BoxContent::Turned(node.into(), surrounding));
+            }
+            place(node.into(), &group, (open, self.rtl), items);
         }
     }
 
