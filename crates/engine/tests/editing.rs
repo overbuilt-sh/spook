@@ -120,6 +120,60 @@ fn dropdown_search_uses_labels_cycles_and_forgets_the_previous_field() {
 }
 
 #[test]
+fn select_typeahead_keeps_repeated_initials_when_a_word_continues() {
+    for attrs in ["", "size=4", "multiple size=4"] {
+        let mut page = load(&format!(
+            "<select id=q {attrs}><option selected>Start<option>Alpha<option>Arizona
+             <option label=Aarhus>Denmark</select>"
+        ));
+        run(
+            &mut page,
+            "const log = []; q.oninput = () => log.push('i'); q.onchange = () => log.push('c');
+             const state = () => [q.value,log.splice(0).join('')].join(); q.focus()",
+        );
+        for (letter, expected) in
+            [("A", "Alpha,ic"), ("a", "Arizona,ic"), ("r", "Denmark,ic"), ("h", "Denmark,")]
+        {
+            write(&mut page, letter);
+            assert_eq!(run(&mut page, "state()"), expected, "{attrs}: {letter}");
+        }
+    }
+}
+
+#[test]
+fn select_typeahead_cycles_over_live_options_without_consuming_shortcuts() {
+    let mut page = load(
+        "<select id=q><option>Start<option>Alpha<optgroup id=group disabled label=Cities>
+         <option id=city value=city>Boston</optgroup><option>Arizona<option>Aachen</select>",
+    );
+    run(
+        &mut page,
+        "const log = []; q.onchange = () => log.push(q.value);
+         q.onkeydown = e => {
+             if (e.key === 'r') {
+                 group.disabled = false;
+                 city.label = 'Aarhus';
+             }
+         };
+         q.focus()",
+    );
+    write(&mut page, "aa");
+    for modifiers in [
+        Modifiers { control: true, ..Modifiers::default() },
+        Modifiers { meta: true, ..Modifiers::default() },
+        Modifiers { alt: true, ..Modifiers::default() },
+    ] {
+        press(&mut page, "x", modifiers);
+    }
+    write(&mut page, "r");
+    assert_eq!(run(&mut page, "log.join()"), "Alpha,Arizona,city");
+    keys(&mut page, "Home");
+    run(&mut page, "group.disabled = true; log.length = 0");
+    write(&mut page, "aaaa");
+    assert_eq!(run(&mut page, "log.join()"), "Alpha,Arizona,Aachen,Alpha");
+}
+
+#[test]
 fn listbox_paging_and_scripted_choices_reset_the_search() {
     for attrs in ["", "size=4", "multiple size=4"] {
         let mut page = choices(attrs);
@@ -220,6 +274,61 @@ fn radio_navigation_has_one_stop_even_if_the_checked_item_is_unavailable() {
 }
 
 #[test]
+fn radio_arrows_follow_live_direction_and_form_ownership() {
+    let mut page = load(
+        "<style>input { direction:rtl }</style>
+         <input type=radio name=g form=f id=a checked>
+         <form id=other><input type=radio name=g id=foreignChoice checked></form>
+         <form id=f><input type=radio name=g disabled><input type=radio name=g id=b>
+         <div inert><input type=radio name=g></div></form>
+         <input type=radio name=g form=f id=c>",
+    );
+    run(&mut page, "a.focus()");
+    let state = "[document.activeElement.id,document.activeElement.checked,foreignChoice.checked].join()";
+    for (key, id) in
+        [("ArrowRight", "c"), ("ArrowLeft", "a"), ("ArrowDown", "b"), ("ArrowUp", "a"), ("ArrowLeft", "b")]
+    {
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, state), format!("{id},true,true"), "{key}");
+    }
+    run(&mut page, "b.onkeydown = () => b.style.direction = 'ltr'");
+    keys(&mut page, "ArrowRight");
+    assert_eq!(run(&mut page, state), "c,true,true");
+    for modifiers in [
+        Modifiers { control: true, ..Modifiers::default() },
+        Modifiers { meta: true, ..Modifiers::default() },
+        Modifiers { alt: true, ..Modifiers::default() },
+    ] {
+        press(&mut page, "ArrowRight", modifiers);
+        assert_eq!(run(&mut page, state), "c,true,true");
+    }
+}
+
+#[test]
+fn radio_arrows_do_not_click_a_lone_choice_or_follow_a_redirected_key() {
+    let mut page = load(
+        "<form id=f><input type=radio name=g id=a><input type=radio name=g disabled id=b></form>
+         <form id=other><input type=radio name=g id=c><input type=radio name=g id=d></form>",
+    );
+    run(&mut page, "let clicks = []; onclick = e => clicks.push(e.target.id); a.focus()");
+    let state = "[document.activeElement.id,a.checked,b.checked,c.checked,d.checked,clicks].join()";
+    keys(&mut page, "ArrowDown");
+    assert_eq!(run(&mut page, state), "a,false,false,false,false,");
+    run(&mut page, "a.onkeydown = () => c.focus()");
+    keys(&mut page, "ArrowDown");
+    assert_eq!(run(&mut page, state), "c,false,false,false,false,");
+    keys(&mut page, "ArrowDown");
+    assert_eq!(run(&mut page, state), "d,false,false,false,true,d");
+    run(
+        &mut page,
+        "a.onkeydown = null; b.disabled = false;
+         b.onfocus = () => b.setAttribute('form', 'other'); a.focus()",
+    );
+    keys(&mut page, "ArrowRight");
+    assert_eq!(run(&mut page, state), "b,false,false,false,true,d");
+}
+
+#[test]
 fn radio_arrows_reveal_the_choice_and_stop_when_focus_moves_elsewhere() {
     let mut page = load(
         "<input id=a type=radio name=g checked><input id=q>
@@ -262,6 +371,36 @@ fn range_slider_overflow_follows_the_page_when_specified() {
     assert_eq!(run(&mut page, styles), "visible,visible,clip,hidden");
     run(&mut page, "v.style.overflow='clip';c.style.overflow='';h.type='text';t.type='range'");
     assert_eq!(run(&mut page, styles), "clip,clip,visible,visible");
+}
+
+#[test]
+fn range_slider_centers_the_thumb_in_a_stretched_flex_item() {
+    let mut page = load(
+        "<div style='display:flex;height:200px'>
+           <input id=q type=range style='flex:1'>
+         </div>",
+    );
+    assert_eq!(page.element_rect("q"), Some([0.0, 0.0, 400.0, 200.0]));
+    let pixels = drawn(&mut page);
+    let red = |y: u32| pixels[((y * WIDTH + 200) * 4) as usize];
+    assert_eq!(red(8), 255);
+    assert!(red(94) < 255 && red(106) < 255);
+}
+
+#[test]
+fn range_slider_stretches_to_grid_tracks_including_zero() {
+    for appearance in ["auto", "none"] {
+        for alignment in ["auto", "normal"] {
+            let mut page = load(&format!(
+                "<style>div{{display:inline-grid;place-items:stretch;grid:80px / 300px}}
+                 input{{place-self:{alignment};appearance:{appearance}}}</style>
+                 <div><input type=range id=q></div><br>
+                 <div style='grid:0/0'><input type=range id=z></div>"
+            ));
+            let sizes = "[q,z].map(e=>[e.offsetWidth,e.offsetHeight]).join()";
+            assert_eq!(run(&mut page, sizes), "300,80,0,0", "{appearance} {alignment}");
+        }
+    }
 }
 
 #[test]
@@ -325,6 +464,7 @@ fn slider(attributes: &str) -> Page {
 #[test]
 fn range_slider_thumb_and_track_drags_after_text_selection_commit_once() {
     let mut page = slider("");
+    assert_eq!(run(&mut page, "f.offsetHeight"), "16");
     let none = Modifiers::default();
     page.mouse_pressed(1.0, 31.0, 0, none);
     page.mouse_moved(95.0, 31.0, none);
@@ -1476,13 +1616,15 @@ fn disabling_the_active_field_prevents_edits_but_tab_still_works() {
                  <button id=after>After</button></form>{SCRIPT}"
             ));
             run(&mut page, "onsubmit=e=>{e.preventDefault(); log.push('submit')}; q.focus(); q.select()");
-            run(&mut page, disable);
+            let script = format!("{disable}; document.activeElement === q");
+            assert_eq!(run(&mut page, &script), "true");
             page.wait();
             keys(&mut page, "x Backspace Delete Enter");
             page.compose("漢", None, false);
             page.compose("漢字", None, true);
             page.paste(&Clip::from("new".to_owned()));
-            assert_eq!(run(&mut page, "[document.activeElement.id,q.value,take()].join()"), "q,draft,");
+            let state = "[document.activeElement === document.body,q.value,take()].join()";
+            assert_eq!(run(&mut page, state), "true,draft,");
             press(&mut page, "Tab", modifiers);
             assert_eq!(run(&mut page, "document.activeElement.id"), destination);
         }
@@ -1529,6 +1671,62 @@ fn space_press_is_canceled_even_when_focus_returns_before_keyup() {
         page.key_pressed(&space);
         page.key_released(&space);
         assert_eq!(run(&mut page, "clicks"), "1", "{control}");
+    }
+}
+
+#[test]
+fn enter_does_not_activate_a_submit_button_focused_by_a_key_listener() {
+    for event in ["keydown", "keypress"] {
+        for change in ["send.focus()", "first.remove(); send.focus()"] {
+            let mut page =
+                load("<button id=first>First</button><form id=f><input id=send type=submit></form>");
+            let setup = format!(
+                "const log = [];
+                 document.addEventListener('click', e => log.push(e.target.id));
+                 f.onsubmit = e => {{ e.preventDefault(); log.push('submit') }};
+                 first.addEventListener('{event}', () => {{ {change} }});
+                 first.focus()"
+            );
+            run(&mut page, &setup);
+            let enter = Key { key: "Enter".into(), ..Key::default() };
+            page.key_pressed(&enter);
+            page.key_released(&enter);
+            assert_eq!(run(&mut page, "document.activeElement === send"), "true", "{event}: {change}");
+            assert_eq!(run(&mut page, "log.length"), "0", "{event}: {change}");
+            page.key_pressed(&enter);
+            page.key_released(&enter);
+            assert_eq!(run(&mut page, "log.join()"), "send,submit");
+        }
+    }
+}
+
+#[test]
+fn key_listeners_can_make_a_button_inert_before_activation() {
+    for button in ["<button id=q>Save</button>", "<input id=q type=button>"] {
+        for (name, event) in
+            [("Enter", "keydown"), ("Enter", "keypress"), (" ", "keydown"), (" ", "keypress"), (" ", "keyup")]
+        {
+            let mut page = load(&format!("<div id=box>{button}</div>"));
+            let setup = format!(
+                "let clicks = 0; q.onclick = () => clicks++;
+                 q.addEventListener('{event}', () => box.inert = true, {{once:true}});
+                 q.focus()"
+            );
+            run(&mut page, &setup);
+            let key = Key { key: name.into(), ..Key::default() };
+            page.key_pressed(&key);
+            if name == " " {
+                let active = run(&mut page, "q.matches(':active')");
+                assert_eq!(active, if event == "keyup" { "true" } else { "false" }, "{button} {event}");
+            }
+            page.key_released(&key);
+            let state = "[box.inert,clicks,q.matches(':active')].join()";
+            assert_eq!(run(&mut page, state), "true,0,false", "{button} {name} {event}");
+            run(&mut page, "box.inert = false; q.focus()");
+            page.key_pressed(&key);
+            page.key_released(&key);
+            assert_eq!(run(&mut page, state), "false,1,false", "{button} {name} {event}");
+        }
     }
 }
 
@@ -1707,14 +1905,168 @@ fn a_disabled_choice_does_not_accept_keys_or_submit() {
         let mut page = load(&format!("<form>{field}<button>Submit</button></form>{SCRIPT}"));
         let script = "onsubmit=e=>{e.preventDefault(); log.push('submit')};
             onclick=()=>log.push('click'); q.focus(); q.disabled=true;
-            const state=()=>[document.activeElement.id,q.value,q.checked,take()].join(); state()";
-        let before = run(&mut page, script);
-        assert!(before.starts_with("q,"));
+            const state=()=>[q.value,q.checked,take()].join();
+            document.activeElement === q";
+        assert_eq!(run(&mut page, script), "true", "{field}");
+        let before = run(&mut page, "state()");
+        page.wait();
+        assert_eq!(run(&mut page, "document.activeElement === document.body"), "true", "{field}");
         keys(&mut page, "ArrowDown Enter");
         let space = Key { key: " ".into(), ..Key::default() };
         page.key_pressed(&space);
         page.key_released(&space);
         assert_eq!(run(&mut page, "state()"), before, "{field}");
+    }
+}
+
+#[test]
+fn tab_after_disabled_or_removed_focus_preserves_document_selection() {
+    for (change, blurs) in [("middle.disabled = true", 1), ("middle.remove()", 0)] {
+        let mut page = load(
+            "<button id=one>First</button><button id=middle>Second</button><button id=last>Third</button>",
+        );
+        run(
+            &mut page,
+            "let changed = 0, blurred = 0;
+             document.onselectionchange = () => changed++;
+             middle.onblur = () => blurred++;
+             one.focus()",
+        );
+        keys(&mut page, "Tab");
+        assert_eq!(run(&mut page, "document.activeElement === middle"), "true");
+        run(&mut page, change);
+        page.wait();
+        assert_eq!(run(&mut page, "document.activeElement === document.body"), "true", "{change}");
+        keys(&mut page, "Tab");
+        page.wait();
+        let state = "[document.activeElement.id,blurred,changed,getSelection().rangeCount].join()";
+        assert_eq!(run(&mut page, state), format!("last,{blurs},0,0"), "{change}");
+    }
+}
+
+#[test]
+fn deletion_uses_the_selection_left_by_beforeinput() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        for (key, from, to, expected) in [
+            ("Backspace", 2, 2, "Ae\u{301}Z|1|1"),
+            ("Delete", 3, 3, "A😀Z|3|3"),
+            ("Backspace", 1, 5, "AZ|1|1"),
+            ("Delete", 3, 4, "A😀\u{301}Z|3|3"),
+        ] {
+            let mut page = load(field);
+            let setup = format!(
+                "q.value = 'A😀e\\u0301Z'; q.focus(); q.select();
+                 const events = [];
+                 q.onbeforeinput = e => {{ events.push(e.inputType); q.setSelectionRange({from},{to}) }};
+                 q.oninput = e => events.push(e.inputType)"
+            );
+            run(&mut page, &setup);
+            keys(&mut page, key);
+            assert_eq!(run(&mut page, "[q.value,q.selectionStart,q.selectionEnd].join('|')"), expected);
+            let kind = if key == "Delete" { "deleteContentForward" } else { "deleteContentBackward" };
+            assert_eq!(run(&mut page, "events.join()"), format!("{kind},{kind}"));
+        }
+    }
+}
+
+#[test]
+fn tab_resumes_after_a_slotted_button_becomes_inert() {
+    for change in ["host.inert = true", "slot.inert = true", "q.slot = 'locked'"] {
+        let mut page = load(
+            "<button id=prior>Prior</button><div id=host><button id=q>Save</button></div>
+             <button id=after>After</button>",
+        );
+        run(
+            &mut page,
+            "const root = host.attachShadow({mode:'closed'});
+             root.innerHTML = '<slot></slot><slot name=locked inert></slot>';
+             const slot = root.firstChild;
+             let blurs = 0;
+             q.onblur = () => blurs++;
+             q.focus()",
+        );
+        assert_eq!(run(&mut page, "document.activeElement === q"), "true");
+        run(&mut page, change);
+        page.wait();
+        let state = "[document.activeElement === document.body,blurs].join()";
+        assert_eq!(run(&mut page, state), "true,1", "{change}");
+        keys(&mut page, "Tab");
+        assert_eq!(run(&mut page, "document.activeElement.id"), "after", "{change}");
+        press(&mut page, "Tab", SHIFT);
+        assert_eq!(run(&mut page, "document.activeElement.id"), "prior", "{change}");
+    }
+}
+
+#[test]
+fn beforeinput_can_stop_deletion_without_an_input_event() {
+    for (action, value) in [
+        ("q.setSelectionRange(0,0)", "draft"),
+        ("q.setSelectionRange(1,3); e.preventDefault()", "draft"),
+        ("q.type = 'password'", "draft"),
+        ("q.value = 'replacement'", "replacement"),
+        ("other.focus()", "draft"),
+    ] {
+        let mut page = load("<input id=q value=draft><input id=other value=stay>");
+        let setup = format!(
+            "q.focus(); q.select(); let calls = 0, edits = 0;
+             q.onbeforeinput = e => {{ calls++; {action} }};
+             document.addEventListener('input', () => edits++)"
+        );
+        run(&mut page, &setup);
+        keys(&mut page, "Backspace");
+        let state = "[q.value,other.value,calls,edits].join()";
+        assert_eq!(run(&mut page, state), format!("{value},stay,1,0"), "{action}");
+    }
+}
+
+#[test]
+fn tab_does_not_select_an_input_when_its_slot_becomes_inert_during_focus_events() {
+    for (handler, count) in [("start.onblur", 0), ("q.onfocus", 1)] {
+        let mut page = load("<button id=start>Start</button><div id=host><input id=q value=draft></div>");
+        run(
+            &mut page,
+            "const root = host.attachShadow({mode:'open'});
+             root.innerHTML = '<slot></slot>';
+             let visits = 0;
+             q.addEventListener('focus', () => visits++);
+             start.focus()",
+        );
+        run(&mut page, &format!("{handler} = () => root.firstChild.inert = true"));
+        keys(&mut page, "Tab");
+        page.wait();
+        let state = "[document.activeElement === document.body,visits,q.selectionEnd].join()";
+        assert_eq!(run(&mut page, state), format!("true,{count},0"), "{handler}");
+    }
+}
+
+#[test]
+fn tab_does_not_select_an_editor_disabled_during_blur() {
+    for field in ["<input id=q value=draft>", "<textarea id=q>draft</textarea>"] {
+        let mut page = load(&format!("<button id=start>Start</button>{field}"));
+        run(
+            &mut page,
+            "start.focus(); start.onblur = () => q.disabled = true;
+             let seen = []; q.onfocus = () => seen.push('focus');
+             document.onselectionchange = () => seen.push('selectionchange')",
+        );
+        keys(&mut page, "Tab");
+        page.wait();
+        let state =
+            "[document.activeElement === document.body,q.selectionStart,q.selectionEnd,...seen].join()";
+        assert_eq!(run(&mut page, state), "true,0,0", "{field}");
+    }
+}
+
+#[test]
+fn deletion_keeps_word_and_line_motion_after_beforeinput_moves_the_caret() {
+    for (modifiers, expected) in [
+        (Modifiers { alt: true, ..Modifiers::default() }, "a\none !"),
+        (Modifiers { meta: true, ..Modifiers::default() }, "a\n!"),
+    ] {
+        let mut page = load("<textarea id=q>a\none two!</textarea>");
+        run(&mut page, "q.focus(); q.select(); q.onbeforeinput = () => q.setSelectionRange(9,9)");
+        press(&mut page, "Backspace", modifiers);
+        assert_eq!(run(&mut page, "q.value"), expected);
     }
 }
 
@@ -2155,6 +2507,32 @@ fn character_steps_follow_the_clicked_and_dragged_letters() {
     }
     page.mouse_released(80.0, 15.0, 0, Modifiers::default());
     assert_eq!(run(&mut page, "q.selectionEnd"), "9");
+}
+
+#[test]
+fn beforeinput_reports_collapsed_paragraph_edges_without_changing_selection() {
+    let mut page = load("<div id=e contenteditable><p>😀x   </p><p>   y</p></div>");
+    run(
+        &mut page,
+        "e.focus();const a=e.firstChild.firstChild,b=e.lastChild.firstChild;
+        let seen; e.onbeforeinput=ev=>{ev.preventDefault(); const [r]=ev.getTargetRanges();
+        seen=[r.startContainer===a,r.startOffset,r.endContainer===b,r.endOffset].join()}",
+    );
+    for (space, expected) in [("normal", "true,3,true,3"), ("pre-wrap", "true,6,true,0")] {
+        run(
+            &mut page,
+            &format!("e.style.whiteSpace='{space}';e.offsetHeight;getSelection().setBaseAndExtent(a,6,b,0)"),
+        );
+        for key in ["a", "Backspace", "Delete"] {
+            run(&mut page, "seen=''");
+            keys(&mut page, key);
+            assert_eq!(run(&mut page, "seen"), expected, "{space} {key}");
+            assert_eq!(
+                run(&mut page, "[getSelection().anchorOffset,getSelection().focusOffset].join()"),
+                "6,0"
+            );
+        }
+    }
 }
 
 #[test]
@@ -2644,6 +3022,57 @@ fn reset_restarts_change_tracking_at_the_default() {
 }
 
 #[test]
+fn nested_history_commands_apply_only_one_step() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        for redo in [false, true] {
+            let mut page = load(field);
+            run(&mut page, "q.focus()");
+            for text in ["a", "b"] {
+                page.paste(&Clip::from(text.to_owned()));
+            }
+            if redo {
+                run(&mut page, "document.execCommand('undo'); document.execCommand('undo')");
+            }
+            run(
+                &mut page,
+                "let events = [];
+                 q.oninput = e => events.push(e.inputType);
+                 q.onbeforeinput = e => {
+                     q.onbeforeinput = null;
+                     document.execCommand(e.inputType === 'historyUndo' ? 'undo' : 'redo');
+                 }",
+            );
+            let modifiers = Modifiers { shift: redo, ..COMMAND };
+            press(&mut page, "z", modifiers);
+            let kind = if redo { "historyRedo" } else { "historyUndo" };
+            assert_eq!(run(&mut page, "[q.value,events].join()"), format!("a,{kind}"));
+            press(&mut page, "z", modifiers);
+            assert_eq!(run(&mut page, "q.value"), if redo { "ab" } else { "" });
+        }
+    }
+}
+
+#[test]
+fn nested_typing_during_undo_keeps_the_new_edit() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        let mut page = load(field);
+        run(&mut page, "q.focus()");
+        write(&mut page, "a");
+        run(
+            &mut page,
+            "let events = [];
+             q.oninput = e => events.push(e.inputType);
+             q.onbeforeinput = () => {
+                 q.onbeforeinput = null;
+                 document.execCommand('insertText', false, '😀');
+             }",
+        );
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "[q.value,q.selectionStart,events].join()"), "a😀,3,insertText");
+    }
+}
+
+#[test]
 fn field_history_respects_cancellation_and_script_changes() {
     let mut page = load(&format!("<form><input id=q value=script></form>{SCRIPT}"));
     run(&mut page, "q.focus(); q.select()");
@@ -2709,6 +3138,145 @@ fn scripts_query_and_replay_only_the_focused_fields_edits() {
     assert_eq!(run(&mut page, "q.value + ':' + take()"), ":input historyUndo,false");
     assert_eq!(run(&mut page, enabled), "false,true");
     assert_eq!(run(&mut page, "document.execCommand('redo') && q.value"), "word");
+}
+
+#[test]
+fn cancelling_composition_start_preserves_selection_and_redo() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        let mut page = load(field);
+        run(&mut page, "q.value='abc'; q.focus(); q.setSelectionRange(1,2)");
+        write(&mut page, "x");
+        press(&mut page, "z", COMMAND);
+        run(
+            &mut page,
+            "let events = [];
+             q.addEventListener('compositionstart', e => { events.push('start'); e.preventDefault() });
+             q.addEventListener('compositionupdate', () => events.push('update'));
+             q.onbeforeinput = () => events.push('before');
+             q.oninput = () => events.push('input')",
+        );
+        page.compose("仮", None, false);
+        let state = "[q.value,q.selectionStart,q.selectionEnd,events].join()";
+        assert_eq!(run(&mut page, state), "abc,1,2,start");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, "q.value"), "axc");
+    }
+}
+
+#[test]
+fn composition_does_not_reinstall_marked_text_after_script_replacement() {
+    let mut page = load("<input id=q value=draft>");
+    run(&mut page, "q.focus(); q.select(); q.onbeforeinput = () => q.type = 'password'");
+    page.compose("候補", None, false);
+    assert_eq!(run(&mut page, "[q.type,q.value].join()"), "password,draft");
+
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        for event in ["compositionstart", "compositionupdate", "beforeinput"] {
+            let mut page = load(field);
+            run(&mut page, "q.value='draft'; q.focus(); q.select()");
+            if event != "compositionstart" {
+                page.compose("仮", None, false);
+            }
+            let listener = format!(
+                "let inputs = 0; q.oninput = () => inputs++;
+                 q.addEventListener('{event}', () => {{ q.value = 'saved' }}, {{once:true}})"
+            );
+            run(&mut page, &listener);
+            page.compose("候補", Some((0, 3)), false);
+            assert_eq!(run(&mut page, "[q.value,inputs].join()"), "saved,0", "{event}");
+            page.compose("", None, true);
+            assert_eq!(run(&mut page, "[q.value,inputs].join()"), "saved,0", "{event}");
+        }
+    }
+}
+
+#[test]
+fn composition_uses_live_initial_selection_then_replaces_only_marked_text() {
+    for (event, from, to, prefix) in [("compositionupdate", 1, 3, "A"), ("beforeinput", 2, 2, "A😀")] {
+        let mut page = load("<textarea id=q>A😀Z</textarea>");
+        let setup = format!(
+            "q.focus(); q.select();
+             q.addEventListener('{event}', () => q.setSelectionRange({from},{to}), {{once:true}})"
+        );
+        run(&mut page, &setup);
+        page.compose("e\u{301}", Some((0, 3)), false);
+        assert_eq!(run(&mut page, "q.value"), format!("{prefix}e\u{301}Z"));
+        run(&mut page, "q.addEventListener('compositionupdate', () => q.select(), {once:true})");
+        page.compose("é", None, true);
+        assert_eq!(run(&mut page, "q.value"), format!("{prefix}éZ"));
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.value"), "A😀Z");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, "q.value"), format!("{prefix}éZ"));
+    }
+}
+
+#[test]
+fn clipboard_edits_commit_marked_text_as_a_separate_undo_step() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        for cut in [true, false] {
+            let mut page = load(field);
+            run(
+                &mut page,
+                "q.value='old'; q.focus(); q.select();
+                 let ends=0; q.addEventListener('compositionend',()=>ends++)",
+            );
+            page.compose("A😀B", Some((1, 5)), false);
+            if cut {
+                assert_eq!(page.copy(true).unwrap().text, "😀");
+            } else {
+                page.paste(&Clip::from("x".to_owned()));
+            }
+            let edited = if cut { "AB" } else { "AxB" };
+            assert_eq!(run(&mut page, "q.value"), edited);
+            assert_eq!(run(&mut page, "ends"), "1");
+            press(&mut page, "z", COMMAND);
+            assert_eq!(run(&mut page, "[q.value,q.selectionStart,q.selectionEnd].join()"), "A😀B,1,3");
+            press(&mut page, "z", COMMAND);
+            assert_eq!(run(&mut page, "q.value"), "old");
+            for expected in ["A😀B", edited] {
+                press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+                assert_eq!(run(&mut page, "q.value"), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn canceled_cut_leaves_the_ime_free_to_cancel_without_losing_redo() {
+    let mut page = load("<input id=q>");
+    run(&mut page, "q.focus()");
+    write(&mut page, "x");
+    press(&mut page, "z", COMMAND);
+    run(
+        &mut page,
+        "let ends=0; q.addEventListener('compositionend',()=>ends++);
+         q.onbeforeinput=e=>{ if(e.inputType==='deleteByCut') e.preventDefault() }",
+    );
+    page.compose("仮", Some((0, 3)), false);
+    assert_eq!(page.copy(true).unwrap().text, "仮");
+    assert_eq!(run(&mut page, "[q.value,ends].join()"), "仮,0");
+    page.compose("", None, true);
+    assert_eq!(run(&mut page, "[q.value,ends].join()"), ",1");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.value"), "x");
+}
+
+#[test]
+fn composition_end_can_redirect_focus_before_clipboard_mutation() {
+    for cut in [true, false] {
+        let mut page = load("<textarea id=q></textarea><input id=other value=stay>");
+        run(&mut page, "q.focus(); q.addEventListener('compositionend',()=>other.focus())");
+        page.compose("draft", Some((0, 5)), false);
+        run(&mut page, "let edits=0; document.oninput=()=>edits++");
+        if cut {
+            assert_eq!(page.copy(true).unwrap().text, "draft");
+        } else {
+            page.paste(&Clip::from("new".to_owned()));
+        }
+        let state = "[document.activeElement.id,q.value,other.value,edits].join()";
+        assert_eq!(run(&mut page, state), "other,draft,stay,0");
+    }
 }
 
 #[test]
@@ -2822,6 +3390,530 @@ fn the_caret_moves_over_empty_lines() {
 }
 
 #[test]
+fn pasted_plaintext_breaks_recheck_locks_on_delete_and_history_replay() {
+    for (key, offset) in [("Backspace", 4), ("Delete", 3)] {
+        let mut page = load(
+            "<div id=q contenteditable=plaintext-only style='white-space:pre-wrap'>a<span></span></div>",
+        );
+        run(&mut page, "q.focus(); const s=getSelection(); s.collapse(q.firstChild,1)");
+        page.paste(&Clip::from("\r\nb\r\n".to_owned()));
+        let pasted = "a\nb\n<br><span></span>";
+        assert_eq!(run(&mut page, "q.innerHTML"), pasted);
+        run(
+            &mut page,
+            "let edits=0; q.oninput=()=>edits++;
+             const lock=()=>q.addEventListener('beforeinput',()=>{
+                 q.querySelector('br').contentEditable='false'
+             },{once:true});
+             const unlock=()=>q.querySelector('br').removeAttribute('contenteditable');
+             lock()",
+        );
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "edits"), "0");
+        run(&mut page, &format!("unlock(); s.collapse(q.firstChild,{offset}); lock()"));
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, "edits"), "0");
+        run(&mut page, "unlock()");
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, "q.innerHTML"), "a\nb<span></span>");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML"), pasted);
+        run(&mut page, "lock()");
+        let redo = Modifiers { shift: true, ..COMMAND };
+        press(&mut page, "Z", redo);
+        assert_eq!(run(&mut page, "edits"), "2");
+        run(&mut page, "unlock()");
+        press(&mut page, "Z", redo);
+        assert_eq!(run(&mut page, "q.innerHTML"), "a\nb<span></span>");
+    }
+}
+
+#[test]
+fn nested_paste_undo_supersedes_keyboard_deletion_and_preserves_redo() {
+    for key in ["Backspace", "Delete"] {
+        let mut page = load("<div id=q contenteditable=plaintext-only style='white-space:pre-wrap'>ab</div>");
+        run(&mut page, "q.focus(); getSelection().collapse(q.firstChild,1)");
+        page.paste(&Clip::from("\nx\n".to_owned()));
+        run(
+            &mut page,
+            "const edits=[]; q.oninput=e=>edits.push(e.inputType);
+             q.addEventListener('beforeinput',()=>document.execCommand('undo'),{once:true})",
+        );
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, "[q.innerHTML,edits].join()"), "ab,historyUndo");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, "q.innerHTML"), "a\nx\nb");
+    }
+}
+
+#[test]
+fn indent_and_outdent_move_adjacent_items_together_and_preserve_existing_children() {
+    for tag in ["ol", "ul"] {
+        let mut page = load(&format!(
+            "<div id=q contenteditable><{tag}><li>A<{tag}><li>old</li></{tag}></li>\
+             <li><b>B</b></li><li>C</li><li>D</li></{tag}></div>"
+        ));
+        run(
+            &mut page,
+            "q.focus(); const original=q.innerHTML, list=q.firstChild, b=list.children[1], c=list.children[2];
+             getSelection().setBaseAndExtent(c.firstChild,1,b.firstChild.firstChild,0)",
+        );
+        let nested = format!(
+            "<{tag}><li>A<{tag}><li>old</li><li><b>B</b></li><li>C</li></{tag}></li><li>D</li></{tag}>"
+        );
+        assert_eq!(run(&mut page, "document.execCommand('indent')"), "true");
+        assert_eq!(run(&mut page, "q.innerHTML"), nested);
+        assert_eq!(run(&mut page, "document.execCommand('outdent')"), "true");
+        assert_eq!(run(&mut page, "q.innerHTML===original && b.nextSibling===c"), "true");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML"), nested);
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+        let redo = Modifiers { shift: true, ..COMMAND };
+        press(&mut page, "Z", redo);
+        assert_eq!(run(&mut page, "q.innerHTML"), nested);
+        press(&mut page, "Z", redo);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+    }
+}
+
+#[test]
+fn outdent_preserves_the_order_of_unselected_following_items() {
+    let mut page = load(
+        "<div id=q contenteditable><ul><li>A<ol><li>B</li><li>C</li><li>D</li></ol></li>\
+         <li>E</li></ul></div>",
+    );
+    run(
+        &mut page,
+        "q.focus(); const inner=q.querySelector('ol'); getSelection().setBaseAndExtent(inner,0,inner,2);
+         document.execCommand('outdent')",
+    );
+    assert_eq!(
+        run(&mut page, "q.innerHTML"),
+        "<ul><li>A</li><li>B</li><li>C<ol><li>D</li></ol></li><li>E</li></ul>"
+    );
+}
+
+#[test]
+fn adjacent_item_commands_and_replay_recheck_locked_descendants() {
+    let mut page = load(
+        "<div id=q contenteditable><ul><li>A</li><li>B</li><li>C<span id=t>tail</span></li></ul></div>",
+    );
+    run(
+        &mut page,
+        "q.focus(); const list=q.firstChild, original=q.innerHTML;
+         getSelection().setBaseAndExtent(list.children[1].firstChild,0,list.lastChild.firstChild,1);
+         const lock=()=>t.contentEditable='false', unlock=()=>t.removeAttribute('contenteditable');
+         let edits=0; q.oninput=()=>edits++; lock()",
+    );
+    assert_eq!(run(&mut page, "document.execCommand('indent')"), "false");
+    assert_eq!(run(&mut page, "unlock(); q.innerHTML===original && edits===0"), "true");
+    run(&mut page, "document.execCommand('indent'); const nested=q.innerHTML; lock()");
+    assert_eq!(run(&mut page, "document.execCommand('outdent')"), "false");
+    for redo in [false, true] {
+        let modifiers = Modifiers { shift: redo, ..COMMAND };
+        run(&mut page, "lock()");
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "edits"), if redo { "2" } else { "1" });
+        run(&mut page, "unlock()");
+        press(&mut page, "z", modifiers);
+        let check = if redo { "q.innerHTML===nested" } else { "q.innerHTML===original" };
+        assert_eq!(run(&mut page, check), "true");
+    }
+}
+
+#[test]
+fn enter_after_styled_nested_text_splits_then_exits_one_level() {
+    for (outer, inner) in [("ol", "ul"), ("ul", "ol")] {
+        let mut page = load(&format!(
+            "<div id=q contenteditable><{outer}><li>parent<{inner}><li><strong>abc</strong></li>\
+             </{inner}></li><li>tail</li></{outer}></div>"
+        ));
+        run(
+            &mut page,
+            "q.focus(); const s=getSelection(), original=q.innerHTML;
+             s.collapse(q.querySelector('strong').firstChild,3)",
+        );
+        let empty = "<li><strong><br></strong></li>";
+        let split = format!(
+            "<{outer}><li>parent<{inner}><li><strong>abc</strong></li>{empty}</{inner}></li>\
+             <li>tail</li></{outer}>"
+        );
+        let exited = format!(
+            "<{outer}><li>parent<{inner}><li><strong>abc</strong></li></{inner}></li>{empty}\
+             <li>tail</li></{outer}>"
+        );
+        keys(&mut page, "Enter");
+        assert_eq!(run(&mut page, "q.innerHTML"), split);
+        keys(&mut page, "Enter");
+        assert_eq!(run(&mut page, "q.innerHTML"), exited);
+        assert_eq!(run(&mut page, "q.firstChild.children[1].contains(s.anchorNode)"), "true");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML"), split);
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+        let redo = Modifiers { shift: true, ..COMMAND };
+        press(&mut page, "Z", redo);
+        assert_eq!(run(&mut page, "q.innerHTML"), split);
+        press(&mut page, "Z", redo);
+        assert_eq!(run(&mut page, "q.innerHTML"), exited);
+    }
+}
+
+#[test]
+fn nested_empty_item_exit_and_history_recheck_protected_descendants() {
+    let mut page = load(
+        "<div id=q contenteditable><ul><li>parent<ol><li><em><br></em></li></ol>\
+         <span contenteditable=false>fixed</span></li></ul></div>",
+    );
+    run(
+        &mut page,
+        "q.focus(); const em=q.querySelector('em'), original=q.innerHTML, fixed=q.querySelector('span');
+         getSelection().collapse(em,0); let edits=0; q.oninput=()=>edits++;
+         const lock=()=>q.addEventListener('beforeinput',()=>{em.firstChild.contentEditable='false'},
+           {once:true}), unlock=()=>em.firstChild.removeAttribute('contenteditable'); lock()",
+    );
+    keys(&mut page, "Enter");
+    run(&mut page, "unlock()");
+    assert_eq!(run(&mut page, "[q.innerHTML===original,edits].join()"), "true,0");
+    keys(&mut page, "Enter");
+    let exited = "<ul><li>parent<span contenteditable=\"false\">fixed</span></li><li><em><br></em></li></ul>";
+    assert_eq!(run(&mut page, "q.innerHTML"), exited);
+    for redo in [false, true] {
+        let modifiers = Modifiers { shift: redo, ..COMMAND };
+        run(&mut page, "lock()");
+        press(&mut page, "z", modifiers);
+        run(&mut page, "unlock()");
+        assert_eq!(run(&mut page, "edits"), if redo { "2" } else { "1" });
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "fixed.parentNode===q.firstChild.firstChild"), "true");
+        if redo {
+            assert_eq!(run(&mut page, "q.innerHTML"), exited);
+        } else {
+            assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+        }
+    }
+}
+
+#[test]
+fn rich_list_paste_splits_inline_markup_and_rejoins_the_suffix_in_one_step() {
+    for tag in ["ul", "ol"] {
+        let mut page = load(&format!(
+            "<div id=q contenteditable><{tag}><li><em>abcd</em></li><li>tail</li></{tag}></div>"
+        ));
+        run(
+            &mut page,
+            "q.focus(); const s=getSelection(), t=q.querySelector('em').firstChild, original=q.innerHTML;
+             s.setBaseAndExtent(t,1,t,3); const edits=[]; q.oninput=e=>edits.push(e.inputType)",
+        );
+        let html = format!("<{tag}><li><b onclick='bad()'>X</b></li>\n<li>Y</li><li>Z</li></{tag}>");
+        page.paste(&Clip { text: "ignored".into(), html: Some(html) });
+        let joined = format!(
+            "<{tag}><li><em>a</em><b>X</b></li><li>Y</li><li>Z<em>d</em></li><li>tail</li></{tag}>"
+        );
+        assert_eq!(run(&mut page, "q.innerHTML"), joined);
+        assert_eq!(run(&mut page, "edits.join()"), "insertFromPaste");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "[q.innerHTML===original,String(s)].join()"), "true,bc");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, "q.innerHTML"), joined);
+        write(&mut page, "!");
+        assert_eq!(run(&mut page, "q.textContent"), "aXYZ!dtail");
+    }
+}
+
+#[test]
+fn bare_list_paste_and_history_respect_a_newly_locked_suffix() {
+    let mut page = load(
+        "<div id=q contenteditable><ul><li>ab<b><span id=tail>cd</span></b></li></ul></div>",
+    );
+    run(
+        &mut page,
+        "q.focus(); getSelection().collapse(q.querySelector('li').firstChild,1);
+         const original=q.innerHTML, lock=()=>q.addEventListener('beforeinput',()=>{
+             tail.contentEditable='false'
+         },{once:true}), unlock=()=>tail.removeAttribute('contenteditable');
+         let edits=0; q.oninput=()=>edits++; lock()",
+    );
+    let clip = Clip { text: "ignored".into(), html: Some("<li>X</li><li>Y</li>".into()) };
+    page.paste(&clip);
+    run(&mut page, "unlock()");
+    assert_eq!(run(&mut page, "[q.innerHTML===original,edits].join()"), "true,0");
+    page.paste(&clip);
+    let joined = "<ul><li>aX</li><li>Yb<b><span id=\"tail\">cd</span></b></li></ul>";
+    assert_eq!(run(&mut page, "q.innerHTML"), joined);
+    for redo in [false, true] {
+        let modifiers = Modifiers { shift: redo, ..COMMAND };
+        run(&mut page, "lock()");
+        press(&mut page, "z", modifiers);
+        run(&mut page, "unlock()");
+        assert_eq!(run(&mut page, "edits"), if redo { "2" } else { "1" });
+        press(&mut page, "z", modifiers);
+        if redo {
+            assert_eq!(run(&mut page, "q.innerHTML"), joined);
+        } else {
+            assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+        }
+    }
+}
+
+#[test]
+fn heading_joins_keep_styled_nodes_and_recheck_descendants_on_undo_and_redo() {
+    for (first, last) in [("h2", "p"), ("p", "h3")] {
+        for key in ["Backspace", "Delete"] {
+            let mut page = load(&format!(
+                "<div id=q contenteditable><{first}><em>ab</em></{first}>\
+                 <{last}><strong>cd<span style='color:red'>ef</span></strong></{last}></div>"
+            ));
+            run(
+                &mut page,
+                "q.focus(); const s=getSelection(), original=q.innerHTML, bold=q.querySelector('strong'),
+                 tail=bold.lastChild, left=q.querySelector('em').firstChild;
+                 const lock=()=>q.addEventListener('beforeinput',()=>{tail.contentEditable='false'},
+                   {once:true}), unlock=()=>tail.removeAttribute('contenteditable');
+                 let edits=0; q.oninput=()=>edits++",
+            );
+            let caret = if key == "Delete" { "s.collapse(left,2)" } else { "s.collapse(bold.firstChild,0)" };
+            run(&mut page, caret);
+            run(&mut page, "lock()");
+            keys(&mut page, key);
+            run(&mut page, "unlock()");
+            assert_eq!(run(&mut page, "[q.innerHTML===original,edits].join()"), "true,0", "{key}");
+            let joined = format!("<{first}><em>ab</em>{}</{first}>", run(&mut page, "bold.outerHTML"));
+            keys(&mut page, key);
+            assert_eq!(run(&mut page, "q.innerHTML"), joined, "{key}");
+            for redo in [false, true] {
+                let modifiers = Modifiers { shift: redo, ..COMMAND };
+                run(&mut page, "lock()");
+                press(&mut page, "z", modifiers);
+                run(&mut page, "unlock()");
+                assert_eq!(run(&mut page, "edits"), if redo { "2" } else { "1" });
+                press(&mut page, "z", modifiers);
+                let same = "q.querySelector('strong')===bold && bold.lastChild===tail";
+                assert_eq!(run(&mut page, same), "true");
+                if redo {
+                    assert_eq!(run(&mut page, "q.innerHTML"), joined);
+                } else {
+                    assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn deleting_list_and_paragraph_boundaries_joins_lines_in_one_history_step() {
+    for key in ["Backspace", "Delete"] {
+        for (html, from, to, expected) in [
+            ("abc<ul><li>def</li></ul>ghi", "q.firstChild", "li.firstChild", "abcdefghi"),
+            ("abc  <ol><li> def </li></ol>  ghi", "q.firstChild", "li.firstChild", "abcdefghi"),
+            (
+                "abc<ul><li>def</li><li>ghi</li></ul>jkl",
+                "q.firstChild",
+                "li.nextSibling.firstChild",
+                "abcghijkl",
+            ),
+            (
+                "abc<ul><li>def</li><li>ghi</li></ul>jkl",
+                "q.firstChild",
+                "li.firstChild",
+                "abcdef<ul><li>ghi</li></ul>jkl",
+            ),
+            (
+                "abc<ul><li>def</li></ul>ghi",
+                "li.firstChild",
+                "q.lastChild",
+                "abc<ul><li>defghi</li></ul>",
+            ),
+            ("<p>abc</p><p>def</p>", "q.firstChild.firstChild", "q.lastChild.firstChild", "<p>abcdef</p>"),
+        ] {
+            let mut page = load(&format!("<div contenteditable id=q>{html}</div>"));
+            run(
+                &mut page,
+                &format!(
+                    "q.focus(); const li=q.querySelector('li'), a={from}, b={to};
+                     getSelection().setBaseAndExtent(b,0,a,a.length)"
+                ),
+            );
+            keys(&mut page, key);
+            assert_eq!(run(&mut page, "q.innerHTML"), expected, "{key}: {html}");
+            press(&mut page, "z", COMMAND);
+            assert_eq!(run(&mut page, "q.innerHTML"), html, "{key}: {html}");
+            press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+            assert_eq!(run(&mut page, "q.innerHTML"), expected, "{key}: {html}");
+        }
+    }
+}
+
+#[test]
+fn deleting_a_block_boundary_cannot_move_a_locked_inline_suffix() {
+    for key in ["Backspace", "Delete"] {
+        for html in [
+            "abc<ul><li>def<span contenteditable=false>locked</span></li></ul>ghi",
+            "<p>abc</p><p>def<span contenteditable=false>locked</span></p>",
+        ] {
+            let mut page = load(&format!("<div contenteditable id=q>{html}</div>"));
+            run(
+                &mut page,
+                "q.focus(); const walk=document.createTreeWalker(q,4), a=walk.nextNode(), b=walk.nextNode();
+                 getSelection().setBaseAndExtent(a,2,b,1); let edits=0; q.oninput=()=>edits++",
+            );
+            keys(&mut page, key);
+            assert_eq!(run(&mut page, "q.innerHTML"), html);
+            assert_eq!(run(&mut page, "edits"), "0");
+        }
+    }
+}
+
+#[test]
+fn plaintext_delete_at_the_last_blank_line_preserves_the_placeholder_and_empty_inline() {
+    let mut page = load(
+        "<div id=q contenteditable=plaintext-only style='white-space:pre-wrap'>a\n<br><span></span></div>",
+    );
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(), tail=q.lastChild, original=q.innerHTML;
+         let edits=0; q.oninput=()=>edits++; s.collapse(q.firstChild,2)",
+    );
+    keys(&mut page, "Delete");
+    assert_eq!(run(&mut page, "[q.innerHTML===original,q.lastChild===tail,edits].join()"), "true,true,0");
+    run(&mut page, "s.collapse(q,1)");
+    keys(&mut page, "Delete");
+    assert_eq!(run(&mut page, "[q.innerHTML===original,q.lastChild===tail,edits].join()"), "true,true,0");
+}
+
+#[test]
+fn plaintext_delete_trailing_newlines_restores_the_break_and_caret_on_undo() {
+    for (key, offset) in [("Backspace", 3), ("Delete", 2)] {
+        for (lines, after) in [("\n", "😀"), ("\n\n", "😀\n<br>")] {
+            let mut page = load(&format!(
+                "<div id=q contenteditable=plaintext-only style='white-space:pre-wrap'>\
+                 😀{lines}<br><span></span></div>"
+            ));
+            let at = offset + lines.len() - 1;
+            run(
+                &mut page,
+                &format!(
+                    "q.focus(); const s=getSelection(), original=q.innerHTML, tail=q.lastChild;
+                     s.collapse(q.firstChild,{at})"
+                ),
+            );
+            keys(&mut page, key);
+            let expected = format!("{after}<span></span>");
+            assert_eq!(run(&mut page, "q.innerHTML"), expected, "{key}");
+            assert_eq!(run(&mut page, "q.lastChild===tail"), "true");
+            press(&mut page, "z", COMMAND);
+            assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+            assert_eq!(run(&mut page, "s.anchorOffset"), at.to_string());
+            press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+            assert_eq!(run(&mut page, "q.innerHTML"), expected);
+        }
+    }
+}
+
+#[test]
+fn plaintext_enter_keeps_one_placeholder_before_the_next_block() {
+    for modifiers in [Modifiers::default(), SHIFT] {
+        let mut page = load(
+            "<div id=q contenteditable=plaintext-only style='white-space:pre-wrap'>a<div>tail</div></div>",
+        );
+        run(
+            &mut page,
+            "q.focus(); getSelection().collapse(q.firstChild,1);
+             const edits=[]; q.oninput=e=>edits.push(e.inputType)",
+        );
+        for lines in ["a\n", "a\n\n"] {
+            press(&mut page, "Enter", modifiers);
+            assert_eq!(run(&mut page, "q.innerHTML"), format!("{lines}<br><div>tail</div>"));
+        }
+        assert_eq!(run(&mut page, "edits.join()"), "insertLineBreak,insertLineBreak");
+        write(&mut page, "x");
+        assert_eq!(run(&mut page, "q.innerHTML"), "a\n\nx<div>tail</div>");
+    }
+}
+
+#[test]
+fn plaintext_paste_keeps_blank_lines_before_an_empty_inline_and_undo_restores_the_selection() {
+    let mut page =
+        load("<div id=q contenteditable=plaintext-only style='white-space:pre-wrap'>aZ<span></span></div>");
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(); s.setBaseAndExtent(q.firstChild,1,q.firstChild,2);
+         const edits=[]; q.oninput=e=>edits.push(e.inputType)",
+    );
+    page.paste(&Clip { text: "\r\n\r\nb\r\r".into(), html: Some("<b>ignored</b>".into()) });
+    let expected = "a\n\nb\n\n<br><span></span>";
+    assert_eq!(run(&mut page, "q.innerHTML"), expected);
+    assert_eq!(run(&mut page, "edits.join()"), "insertFromPaste");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "[q.innerHTML,String(s)].join()"), "aZ<span></span>,Z");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.innerHTML"), expected);
+}
+
+#[test]
+fn plaintext_blank_lines_in_the_middle_do_not_need_a_placeholder() {
+    let mut page = load("<div id=q contenteditable=plaintext-only style='white-space:pre-wrap'>ab</div>");
+    run(&mut page, "q.focus(); getSelection().collapse(q.firstChild,1)");
+    page.paste(&Clip::from("\n\n".to_owned()));
+    assert_eq!(run(&mut page, "q.innerHTML"), "a\n\nb");
+}
+
+#[test]
+fn shift_enter_leaves_the_terminal_link_but_keeps_emphasis_through_history() {
+    let mut page = load(
+        "<div id=q contenteditable><a href='x' style='color:red'><em id=t>abc</em></a></div>",
+    );
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(), text=t.firstChild, original=q.innerHTML, link=q.firstChild;
+         s.collapse(text,3); const edits=[]; q.oninput=e=>edits.push(e.inputType)",
+    );
+    let original = run(&mut page, "original");
+    let broken = format!("{original}<em><br><br></em>");
+    press(&mut page, "Enter", SHIFT);
+    assert_eq!(run(&mut page, "q.innerHTML"), broken);
+    assert_eq!(run(&mut page, "edits.join()"), "insertLineBreak");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML"), original);
+    assert_eq!(run(&mut page, "[s.anchorNode===text,s.anchorOffset].join()"), "true,3");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.innerHTML"), broken);
+    assert_eq!(run(&mut page, "[s.anchorNode===q.lastChild,s.anchorOffset].join()"), "true,1");
+    write(&mut page, "x");
+    assert_eq!(run(&mut page, "q.innerHTML"), format!("{original}<em><br>x</em>"));
+}
+
+#[test]
+fn shift_enter_reuses_an_outer_placeholder_without_losing_its_identity() {
+    let mut page = load("<div id=q contenteditable><strong>abc</strong><br></div>");
+    run(
+        &mut page,
+        "q.focus(); const spare=q.lastChild; getSelection().collapse(q.firstChild.firstChild,3)",
+    );
+    press(&mut page, "Enter", SHIFT);
+    assert_eq!(run(&mut page, "q.innerHTML"), "<strong>abc<br><br></strong>");
+    run(&mut page, "spare.contentEditable='false'");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "spare.parentNode===q.firstChild"), "true");
+    run(&mut page, "spare.removeAttribute('contenteditable')");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML"), "<strong>abc</strong><br>");
+    assert_eq!(run(&mut page, "q.lastChild===spare"), "true");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    write(&mut page, "x");
+    assert_eq!(run(&mut page, "q.innerHTML"), "<strong>abc<br>x</strong>");
+}
+
+#[test]
+fn shift_enter_inside_link_text_keeps_both_halves_linked() {
+    let mut page = load("<div id=q contenteditable><a href='x'><i>abcd</i></a></div>");
+    run(&mut page, "q.focus(); getSelection().collapse(q.querySelector('i').firstChild,2)");
+    press(&mut page, "Enter", SHIFT);
+    assert_eq!(run(&mut page, "q.innerHTML"), "<a href=\"x\"><i>ab<br>cd</i></a>");
+}
+
+#[test]
 fn line_breaks_have_lines() {
     let mut page = load("<div id=e contenteditable>a<br><br>b</div>");
     page.click(100.0, 45.0);
@@ -2832,6 +3924,128 @@ fn line_breaks_have_lines() {
     assert_eq!(run(&mut page, "e.innerHTML"), "a<br>x<br>yb");
     press(&mut page, "Enter", SHIFT);
     assert_eq!(run(&mut page, "e.innerHTML"), "a<br>x<br>y<br>b");
+}
+
+#[test]
+fn rich_history_preserves_a_backward_selection_locked_during_beforeinput() {
+    for redo in [false, true] {
+        let mut page = load("<div id=q contenteditable><b id=a>abc</b><i id=b>def</i></div>");
+        run(&mut page, "const s=getSelection(); q.focus(); s.collapse(a.firstChild,1)");
+        write(&mut page, "x");
+        if redo {
+            press(&mut page, "z", COMMAND);
+        }
+        run(
+            &mut page,
+            "s.setBaseAndExtent(b.firstChild,2,a.firstChild,1);
+             let edits=0; q.oninput=()=>edits++;
+             q.addEventListener('beforeinput',()=>{ b.contentEditable='false' },{once:true})",
+        );
+        let modifiers = Modifiers { shift: redo, ..COMMAND };
+        press(&mut page, "z", modifiers);
+        let state = "[q.textContent,edits,s.anchorNode===b.firstChild,s.anchorOffset,
+                      s.focusNode===a.firstChild,s.focusOffset].join()";
+        let before = if redo { "abcdef" } else { "axbcdef" };
+        assert_eq!(run(&mut page, state), format!("{before},0,true,2,true,1"));
+        run(&mut page, "b.contentEditable='inherit'");
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "q.textContent"), if redo { "axbcdef" } else { "abcdef" });
+    }
+}
+
+#[test]
+fn rich_history_does_not_edit_a_moved_subtree_even_when_focus_stays_put() {
+    for redo in [false, true] {
+        let mut page = load(
+            "<div id=q contenteditable><b id=part>abc</b>tail</div><div id=other contenteditable>stay</div>",
+        );
+        run(&mut page, "const s=getSelection(); q.focus(); s.collapse(part.firstChild,1)");
+        keys(&mut page, "Delete");
+        assert_eq!(run(&mut page, "part.textContent"), "ac");
+        if redo {
+            press(&mut page, "z", COMMAND);
+        }
+        run(
+            &mut page,
+            "s.collapse(q.lastChild,1); let edits=0; document.oninput=()=>edits++;
+             q.addEventListener('beforeinput',()=>other.append(part),{once:true})",
+        );
+        let modifiers = Modifiers { shift: redo, ..COMMAND };
+        press(&mut page, "z", modifiers);
+        let state = "[document.activeElement.id,q.textContent,other.textContent,edits].join()";
+        assert_eq!(run(&mut page, state), if redo { "q,tail,stayabc,0" } else { "q,tail,stayac,0" });
+        run(&mut page, "q.prepend(part)");
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "part.textContent"), if redo { "ac" } else { "abc" });
+    }
+}
+
+#[test]
+fn nested_rich_history_commands_consume_only_one_step() {
+    for redo in [false, true] {
+        let mut page = load("<div id=q contenteditable>base</div>");
+        run(&mut page, "q.focus(); getSelection().collapse(q.firstChild,4)");
+        for text in ["a", "b"] {
+            page.paste(&Clip::from(text.to_owned()));
+        }
+        if redo {
+            run(&mut page, "document.execCommand('undo'); document.execCommand('undo')");
+        }
+        run(
+            &mut page,
+            "const edits=[]; q.oninput=e=>edits.push(e.inputType);
+             q.addEventListener('beforeinput',e=>{
+                 document.execCommand(e.inputType==='historyUndo'?'undo':'redo')
+             },{once:true})",
+        );
+        let modifiers = Modifiers { shift: redo, ..COMMAND };
+        press(&mut page, "z", modifiers);
+        let kind = if redo { "historyRedo" } else { "historyUndo" };
+        assert_eq!(run(&mut page, "[q.textContent,edits].join()"), format!("basea,{kind}"));
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "q.textContent"), if redo { "baseab" } else { "base" });
+    }
+}
+
+#[test]
+fn nested_rich_typing_supersedes_undo_even_if_the_selection_returns() {
+    for target in ["q", "other"] {
+        let mut page = load("<div id=q contenteditable>A</div><div id=other contenteditable>B</div>");
+        run(&mut page, "const s=getSelection(); q.focus(); s.collapse(q.firstChild,1)");
+        write(&mut page, "x");
+        let setup = format!(
+            "const edits=[]; document.oninput=e=>edits.push(e.target.id+':'+e.inputType);
+             q.addEventListener('beforeinput',()=>{{
+                 const dst={target};
+                 if(dst!==q) s.collapse(dst.firstChild,1);
+                 document.execCommand('insertText',false,'y');
+                 s.collapse(q.firstChild,2)
+             }},{{once:true}})"
+        );
+        run(&mut page, &setup);
+        press(&mut page, "z", COMMAND);
+        let expected = if target == "q" { "Axy,B,q:insertText" } else { "Ax,By,other:insertText" };
+        assert_eq!(run(&mut page, "[q.textContent,other.textContent,edits].join()"), expected);
+    }
+}
+
+#[test]
+fn redirected_or_locked_rich_undo_keeps_the_pending_step() {
+    for action in ["s.collapse(other.firstChild,1)", "q.contentEditable='false'", "e.preventDefault()"] {
+        let mut page = load("<div id=q contenteditable>A</div><div id=other contenteditable>B</div>");
+        run(&mut page, "const s=getSelection(); q.focus(); s.collapse(q.firstChild,1)");
+        write(&mut page, "x");
+        let setup = format!(
+            "let edits=0; document.oninput=()=>edits++;
+             q.addEventListener('beforeinput',e=>{{ {action} }},{{once:true}})"
+        );
+        run(&mut page, &setup);
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "[q.textContent,other.textContent,edits].join()"), "Ax,B,0", "{action}");
+        run(&mut page, "q.contentEditable='true'; q.focus(); s.collapse(q.firstChild,2)");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.textContent"), "A", "{action}");
+    }
 }
 
 #[test]
@@ -3009,6 +4223,67 @@ fn clipboard_handlers_can_replace_or_cancel_the_selection() {
 }
 
 #[test]
+fn cut_beforeinput_can_redirect_selection_but_not_delete_a_replacement() {
+    for field in ["<input id=q>", "<textarea id=q></textarea>"] {
+        for (action, expected) in [
+            ("q.value='saved'; q.select()", "saved|stay|0"),
+            ("other.focus(); other.select()", "A😀BC|stay|0"),
+            ("q.select(); e.preventDefault()", "A😀BC|stay|0"),
+            ("q.setSelectionRange(1,3)", "ABC|stay|1"),
+        ] {
+            let mut page = load(&format!("{field}<input id=other value=stay>"));
+            let setup = format!(
+                "q.value='A😀BC'; q.focus(); q.select();
+                 let inputs=0; document.oninput=()=>inputs++;
+                 q.oncut=()=>q.setSelectionRange(3,5);
+                 q.onbeforeinput=e=>{{ {action} }}"
+            );
+            run(&mut page, &setup);
+            assert_eq!(page.copy(true).unwrap().text, "BC", "{action}");
+            assert_eq!(run(&mut page, "[q.value,other.value,inputs].join('|')"), expected, "{action}");
+        }
+    }
+}
+
+#[test]
+fn cut_keeps_passwords_and_retained_clipboard_objects_private() {
+    let mut page = load("<input id=q value=draft>");
+    run(
+        &mut page,
+        "q.select(); let data;
+         q.oncut=e=>{
+             data=e.clipboardData; data.setData('text/plain','custom'); e.preventDefault()
+         }",
+    );
+    assert_eq!(page.copy(true).unwrap().text, "custom");
+    assert_eq!(run(&mut page, "[q.value,data.getData('text/plain'),data.types.length].join()"), "draft,,0");
+    run(&mut page, "q.oncut=()=>{ q.type='password'; q.select() }");
+    assert!(page.copy(true).is_none());
+    run(
+        &mut page,
+        "q.type='text'; q.select(); q.oncut=null; q.onbeforeinput=()=>{q.type='password';q.select()}",
+    );
+    assert_eq!(page.copy(true).unwrap().text, "draft");
+    assert_eq!(run(&mut page, "q.value"), "draft");
+}
+
+#[test]
+fn cut_beforeinput_cannot_transfer_deletion_to_another_editing_host() {
+    for action in ["other.focus(); s.selectAllChildren(other)", "s.collapse(q.firstChild,1)"] {
+        let mut page = load("<div id=q contenteditable>draft</div><div id=other contenteditable>stay</div>");
+        let setup = format!(
+            "q.focus(); const s=getSelection(); s.setBaseAndExtent(q.firstChild,0,q.firstChild,5);
+             let inputs=0; document.oninput=()=>inputs++;
+             q.onbeforeinput=()=>{{ {action} }}"
+        );
+        run(&mut page, &setup);
+        assert_eq!(page.copy(true).unwrap().text, "draft");
+        let state = "[q.textContent,other.textContent,inputs].join()";
+        assert_eq!(run(&mut page, state), "draft,stay,0", "{action}");
+    }
+}
+
+#[test]
 fn cut_preserves_locked_fields_and_passwords_do_not_supply_clipboard_events() {
     let mut page = load("<input id=q value=draft readonly><p id=p>outside</p>");
     run(&mut page, "q.select();let seen=0;q.oncopy=q.oncut=()=>seen++");
@@ -3058,6 +4333,117 @@ fn selecting_a_date_segment_again_reclaims_the_clipboard() {
     assert_eq!(page.copy(true).unwrap().text, "2024");
     assert_eq!(run(&mut page, "q.value"), "2024-02-29");
     assert_eq!(page.copy(false).unwrap().text, "note");
+}
+
+#[test]
+fn rich_edits_stop_when_beforeinput_locks_one_end_of_a_backward_selection() {
+    for kind in ["insertFromPaste", "insertText", "insertParagraph", "deleteByCut", "deleteContentForward"] {
+        let mut page = load("<div id=q contenteditable><b id=a>abc</b><i id=b>def</i></div>");
+        run(
+            &mut page,
+            "q.focus(); const s=getSelection(); s.setBaseAndExtent(b.firstChild,2,a.firstChild,1);
+             const events=[];
+             q.onbeforeinput=e=>{ events.push(e.inputType); b.contentEditable='false' };
+             document.oninput=()=>events.push('input')",
+        );
+        match kind {
+            "insertFromPaste" => page.paste(&Clip { text: "x".into(), html: Some("<u>x</u>".into()) }),
+            "insertText" => write(&mut page, "x"),
+            "insertParagraph" => keys(&mut page, "Enter"),
+            "deleteByCut" => assert_eq!(page.copy(true).unwrap().text, "bcde"),
+            _ => keys(&mut page, "Delete"),
+        }
+        let state = "[q.textContent,s.anchorNode===b.firstChild,s.anchorOffset,
+                      s.focusNode===a.firstChild,s.focusOffset,events].join()";
+        assert_eq!(run(&mut page, state), format!("abcdef,true,2,true,1,{kind}"));
+    }
+}
+
+#[test]
+fn redirected_deletions_leave_the_previous_paste_as_the_next_undo_step() {
+    for cut in [false, true] {
+        let mut page = load("<button id=tool>Tool</button><div id=q contenteditable>abc</div>");
+        run(&mut page, "q.focus(); const s=getSelection(); s.collapse(q.firstChild,1)");
+        write(&mut page, "x");
+        page.paste(&Clip { text: "y".into(), html: Some("<b>y</b>".into()) });
+        assert_eq!(run(&mut page, "q.textContent"), "axybc");
+        run(
+            &mut page,
+            "s.selectAllChildren(q.querySelector('b'));
+             q.addEventListener('beforeinput',()=>tool.focus(),{once:true})",
+        );
+        if cut {
+            assert_eq!(page.copy(true).unwrap().text, "y");
+        } else {
+            keys(&mut page, "Backspace");
+        }
+        assert_eq!(run(&mut page, "document.activeElement.id+':'+q.textContent"), "tool:axybc");
+        run(&mut page, "q.focus()");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.textContent"), "axbc");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, "q.textContent"), "axybc");
+    }
+}
+
+#[test]
+fn rich_paste_stops_at_cancellation_or_a_change_of_editor() {
+    for (event, before) in [("paste", 0), ("beforeinput", 1)] {
+        for action in [
+            "e.preventDefault()",
+            "other.focus(); s.selectAllChildren(other)",
+            "field.focus(); field.select()",
+        ] {
+            let mut page = load(
+                "<div id=q contenteditable>draft</div><div id=other contenteditable>stay</div>
+                 <input id=field value=keep>",
+            );
+            let setup = format!(
+                "q.focus(); const s=getSelection(); s.selectAllChildren(q);
+                 let saved, seen=0, edits=0;
+                 q.onpaste=e=>{{ saved=e.clipboardData }};
+                 document.addEventListener('beforeinput',()=>seen++,true);
+                 document.addEventListener('input',()=>edits++);
+                 q.addEventListener('{event}',e=>{{ {action} }})"
+            );
+            run(&mut page, &setup);
+            page.paste(&Clip { text: "private".into(), html: Some("<b>private</b>".into()) });
+            let state = "[q.textContent,other.textContent,field.value,seen,edits,
+                          saved.types.length,saved.getData('text/plain')].join('|')";
+            assert_eq!(run(&mut page, state), format!("draft|stay|keep|{before}|0|0|"), "{event}: {action}");
+        }
+    }
+}
+
+#[test]
+fn rich_paste_follows_a_selection_change_inside_the_same_editor() {
+    for event in ["paste", "beforeinput"] {
+        let mut page = load("<div id=q contenteditable>abcd</div>");
+        let setup = format!(
+            "q.focus(); const s=getSelection(); s.collapse(q.firstChild,0);
+             let edits=[]; q.oninput=e=>edits.push(e.inputType);
+             q.addEventListener('{event}',()=>s.setBaseAndExtent(q.firstChild,1,q.firstChild,3))"
+        );
+        run(&mut page, &setup);
+        page.paste(&Clip { text: "plain".into(), html: Some("<b onclick='bad()'>rich</b>".into()) });
+        assert_eq!(run(&mut page, "q.innerHTML+'|'+edits"), "a<b>rich</b>d|insertFromPaste", "{event}");
+    }
+}
+
+#[test]
+fn paste_requires_rich_editing_throughout_dispatch() {
+    for event in ["paste", "beforeinput"] {
+        for (initial, next) in [("true", "plaintext-only"), ("plaintext-only", "true")] {
+            let mut page = load(&format!("<div id=q contenteditable={initial}>ab</div>"));
+            let setup = format!(
+                "q.focus(); getSelection().collapse(q.firstChild,1);
+                 q.addEventListener('{event}',()=>q.contentEditable='{next}')"
+            );
+            run(&mut page, &setup);
+            page.paste(&Clip { text: "plain".into(), html: Some("<b>rich</b>".into()) });
+            assert_eq!(run(&mut page, "q.innerHTML"), "aplainb", "{event}: {initial}");
+        }
+    }
 }
 
 #[test]
@@ -3133,6 +4519,72 @@ fn repeated_script_steps_stop_at_the_editor_edges() {
     run(&mut page, "s.collapse(t,8);s.modify('move','right','character')");
     write(&mut page, "!");
     assert_eq!(run(&mut page, "q.textContent+'|'+other.textContent"), "Editable!|After");
+}
+
+#[test]
+fn deletion_cannot_follow_beforeinput_into_an_independent_nested_editor() {
+    for key in ["Backspace", "Delete"] {
+        let mut page = load(
+            "<div id=q contenteditable>abc<span contenteditable=false>\
+             <span id=inner contenteditable>xyz</span></span>def</div>",
+        );
+        run(
+            &mut page,
+            "const s=getSelection(); q.focus(); s.collapse(q.firstChild,1);
+             let calls=0, edits=0;
+             document.oninput=()=>edits++;
+             q.addEventListener('beforeinput',()=>{
+                 calls++; s.setBaseAndExtent(inner.firstChild,2,inner.firstChild,1)
+             },{once:true})",
+        );
+        keys(&mut page, key);
+        let state = "[q.textContent,calls,edits,s.anchorNode===inner.firstChild,
+                      s.anchorOffset,s.focusOffset].join()";
+        assert_eq!(run(&mut page, state), "abcxyzdef,1,0,true,2,1", "{key}");
+        // An explicit second gesture belongs to the inner editor.
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, "inner.textContent"), "xz");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.textContent"), "abcxyzdef");
+    }
+}
+
+#[test]
+fn deletion_preserves_a_selection_when_one_endpoint_becomes_read_only() {
+    for key in ["Backspace", "Delete"] {
+        let mut page = load("<div id=q contenteditable><b id=a>abc</b><i id=b>def</i></div>");
+        run(
+            &mut page,
+            "const s=getSelection(); q.focus(); s.setBaseAndExtent(b.firstChild,2,a.firstChild,1);
+             let edits=0; q.oninput=()=>edits++;
+             q.onbeforeinput=()=>{ b.contentEditable='false' }",
+        );
+        keys(&mut page, key);
+        let state = "[q.textContent,edits,s.anchorNode===b.firstChild,s.anchorOffset,
+                      s.focusNode===a.firstChild,s.focusOffset].join()";
+        assert_eq!(run(&mut page, state), "abcdef,0,true,2,true,1", "{key}");
+    }
+}
+
+#[test]
+fn deletion_can_follow_a_backward_selection_in_the_same_editor_and_undo() {
+    let mut page = load(
+        "<div id=q contenteditable>abc<span contenteditable=false>locked</span>\
+         <b id=leaf contenteditable>xyz</b></div>",
+    );
+    run(
+        &mut page,
+        "const s=getSelection(); q.focus(); s.collapse(q.firstChild,1);
+         q.addEventListener('beforeinput',()=>{
+             s.setBaseAndExtent(leaf.firstChild,2,leaf.firstChild,1)
+         },{once:true})",
+    );
+    keys(&mut page, "Delete");
+    assert_eq!(run(&mut page, "q.textContent"), "abclockedxz");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.textContent"), "abclockedxyz");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.textContent"), "abclockedxz");
 }
 
 #[test]
@@ -3308,6 +4760,67 @@ fn a_stale_caret_does_not_replace_a_hidden_message_when_typing_is_canceled() {
     assert_eq!(run(&mut page, "q.textContent"), "abctwo");
     page.paste(&Clip::from("note".to_owned()));
     assert_eq!(run(&mut page, "a.textContent+'|'+b.textContent"), "abc|notetwo");
+}
+
+#[test]
+fn rich_insertions_do_not_follow_beforeinput_into_another_editor() {
+    for (key, modifiers, kind) in [
+        ("x", Modifiers::default(), "insertText"),
+        ("Enter", Modifiers::default(), "insertParagraph"),
+        ("Enter", SHIFT, "insertLineBreak"),
+    ] {
+        for action in ["s.collapse(other.firstChild,1)", "s.collapse(inner.firstChild,1)", "tool.focus()"] {
+            let mut page = load(
+                "<button id=tool>Tool</button><div id=q contenteditable>abc\
+                 <span contenteditable=false><span id=inner contenteditable>xyz</span></span></div>\
+                 <div id=other contenteditable>def</div>",
+            );
+            let setup = format!(
+                "q.focus(); const s=getSelection(); s.collapse(q.firstChild,1);
+                 const initial=document.body.innerHTML, events=[];
+                 document.oninput=e=>events.push('input');
+                 q.onbeforeinput=e=>{{ events.push(e.inputType); {action} }}"
+            );
+            run(&mut page, &setup);
+            press(&mut page, key, modifiers);
+            let state = "[document.body.innerHTML===initial,events].join()";
+            assert_eq!(run(&mut page, state), format!("true,{kind}"), "{action}");
+        }
+    }
+}
+
+#[test]
+fn rich_insertions_preserve_backward_ranges_when_an_endpoint_is_locked() {
+    for (key, modifiers) in [("x", Modifiers::default()), ("Enter", Modifiers::default()), ("Enter", SHIFT)] {
+        for endpoint in ["a", "b"] {
+            let mut page = load("<div id=q contenteditable><b id=a>abc</b><i id=b>def</i></div>");
+            let setup = format!(
+                "q.focus(); const s=getSelection(); s.setBaseAndExtent(b.firstChild,2,a.firstChild,1);
+                 let edits=0; q.oninput=()=>edits++;
+                 q.onbeforeinput=()=>{{ {endpoint}.contentEditable='false' }}"
+            );
+            run(&mut page, &setup);
+            press(&mut page, key, modifiers);
+            let state = "[q.textContent,edits,s.anchorNode===b.firstChild,s.anchorOffset,
+                          s.focusNode===a.firstChild,s.focusOffset].join()";
+            assert_eq!(run(&mut page, state), "abcdef,0,true,2,true,1", "{key}: {endpoint}");
+            assert_eq!(run(&mut page, &format!("{endpoint}.contentEditable")), "false");
+        }
+    }
+}
+
+#[test]
+fn paragraph_insertion_follows_a_live_caret_in_the_same_editor_and_undo_restores_it() {
+    let mut page = load("<div id=q contenteditable><p>abc</p><p>def</p></div>");
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(); s.collapse(q.firstChild.firstChild,1);
+         q.addEventListener('beforeinput',()=>s.collapse(q.lastChild.firstChild,2),{once:true})",
+    );
+    keys(&mut page, "Enter");
+    assert_eq!(run(&mut page, "q.innerHTML"), "<p>abc</p><p>de</p><p>f</p>");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML"), "<p>abc</p><p>def</p>");
 }
 
 #[test]
@@ -3590,6 +5103,260 @@ fn pages_decide() {
 }
 
 #[test]
+fn nested_undo_supersedes_a_pending_keyboard_format_and_keeps_redo() {
+    for key in ["b", "i", "u"] {
+        let mut page = load("<div id=q contenteditable>abc</div>");
+        run(&mut page, "q.focus(); getSelection().setBaseAndExtent(q.firstChild,1,q.firstChild,2)");
+        press(&mut page, "b", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML"), "a<b>b</b>c");
+        run(
+            &mut page,
+            "const edits=[]; q.oninput=e=>edits.push(e.inputType);
+             q.addEventListener('beforeinput',()=>document.execCommand('undo'),{once:true})",
+        );
+        press(&mut page, key, COMMAND);
+        assert_eq!(run(&mut page, "[q.innerHTML,edits].join()"), "abc,historyUndo", "{key}");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, "q.innerHTML"), "a<b>b</b>c", "{key}");
+    }
+}
+
+#[test]
+fn nested_formatting_during_undo_keeps_its_own_history_step() {
+    let mut page = load("<div id=q contenteditable>abc</div>");
+    run(&mut page, "q.focus(); const s=getSelection(); s.collapse(q.firstChild,3)");
+    write(&mut page, "x");
+    run(
+        &mut page,
+        "s.setBaseAndExtent(q.firstChild,1,q.firstChild,2);
+         const edits=[]; q.oninput=e=>edits.push(e.inputType);
+         q.addEventListener('beforeinput',()=>document.execCommand('italic'),{once:true})",
+    );
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "[q.innerHTML,edits].join()"), "a<i>b</i>cx,formatItalic");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML"), "abcx");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML"), "abc");
+}
+
+#[test]
+fn formatting_history_survives_a_temporary_plaintext_switch() {
+    for redo in [false, true] {
+        let mut page = load("<div id=q contenteditable>abc</div>");
+        run(&mut page, "q.focus(); getSelection().setBaseAndExtent(q.firstChild,1,q.firstChild,2)");
+        press(&mut page, "u", COMMAND);
+        let marked = "a<u>b</u>c";
+        assert_eq!(run(&mut page, "q.innerHTML"), marked);
+        if redo {
+            press(&mut page, "z", COMMAND);
+        }
+        run(
+            &mut page,
+            "q.addEventListener('beforeinput',()=>{q.contentEditable='plaintext-only'},{once:true})",
+        );
+        let modifiers = Modifiers { shift: redo, ..COMMAND };
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "q.innerHTML"), if redo { "abc" } else { marked });
+        run(&mut page, "q.contentEditable='true'; q.focus()");
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "q.innerHTML"), if redo { marked } else { "abc" });
+    }
+}
+
+#[test]
+fn inline_commands_style_editable_text_between_locked_islands() {
+    let mut page = load(
+        "<div id=q contenteditable><span contenteditable=false>A</span>middle<span contenteditable=false>B</span></div>",
+    );
+    run(
+        &mut page,
+        "q.focus();getSelection().selectAllChildren(q);
+        const a=q.firstChild,b=q.lastChild,original=q.innerHTML",
+    );
+    assert_eq!(run(&mut page, "document.execCommand('bold')"), "true");
+    assert_eq!(
+        run(
+            &mut page,
+            "[q.firstChild===a,q.lastChild===b,q.querySelector('b').textContent,a.innerHTML,b.innerHTML].join()"
+        ),
+        "true,true,middle,A,B"
+    );
+    assert_eq!(run(&mut page, "document.execCommand('undo') && q.innerHTML===original"), "true");
+}
+
+#[test]
+fn formatting_commands_reject_locked_and_independent_editor_ranges() {
+    for selection in [
+        "s.setBaseAndExtent(q.firstChild,1,locked.firstChild,2)",
+        "s.setBaseAndExtent(inner.firstChild,2,q.firstChild,1)",
+        "s.setBaseAndExtent(q.lastChild,2,q.firstChild,1)",
+    ] {
+        let mut page = load(
+            "<div id=q contenteditable>abc<span id=locked contenteditable=false>fixed\
+             <span id=inner contenteditable>xyz</span></span>def</div>",
+        );
+        run(&mut page, "const s=getSelection(); q.focus()");
+        run(&mut page, selection);
+        run(
+            &mut page,
+            "const saved=s.getRangeAt(0), original=q.innerHTML; let edits=0; q.oninput=()=>edits++",
+        );
+        for command in ["bold", "italic", "underline", "removeFormat", "formatBlock", "insertOrderedList"] {
+            let check = format!(
+                "[document.queryCommandEnabled('{command}'),document.execCommand('{command}',false,'h2'),
+                  q.innerHTML===original,s.getRangeAt(0)===saved,edits].join()"
+            );
+            assert_eq!(run(&mut page, &check), "false,false,true,true,0", "{selection}: {command}");
+        }
+    }
+}
+
+#[test]
+fn link_history_rechecks_protected_children_outside_the_selection() {
+    for redo in [false, true] {
+        let mut page =
+            load("<div id=q contenteditable><a href='old'><b id=t>abc</b><span id=tail>def</span></a></div>");
+        run(&mut page, "q.focus(); getSelection().setBaseAndExtent(t.firstChild,1,t.firstChild,2)");
+        assert_eq!(run(&mut page, "document.execCommand('createLink',false,'new')"), "true");
+        if redo {
+            press(&mut page, "z", COMMAND);
+        }
+        run(
+            &mut page,
+            "let edits=0; q.oninput=()=>edits++;
+             q.addEventListener('beforeinput',()=>{tail.contentEditable='false'},{once:true});
+             const state=()=>[q.firstChild.getAttribute('href'),edits].join()",
+        );
+        let modifiers = Modifiers { shift: redo, ..COMMAND };
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "state()"), if redo { "old,0" } else { "new,0" });
+        assert_eq!(run(&mut page, "document.queryCommandEnabled('unlink')"), "false");
+        run(&mut page, "tail.contentEditable='inherit'");
+        press(&mut page, "z", modifiers);
+        assert_eq!(run(&mut page, "state()"), if redo { "new,1" } else { "old,1" });
+    }
+}
+
+#[test]
+fn unlink_during_keyboard_formatting_preserves_markup_and_undo() {
+    let mut page = load("<div id=q contenteditable><a href='old'><b id=t>abc</b></a></div>");
+    run(
+        &mut page,
+        "q.focus(); getSelection().setBaseAndExtent(t.firstChild,1,t.firstChild,2);
+         const original=q.innerHTML;
+         q.addEventListener('beforeinput',()=>document.execCommand('unlink'),{once:true})",
+    );
+    press(&mut page, "i", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML"), "<b id=\"t\">abc</b>");
+    run(&mut page, "q.contentEditable='plaintext-only'");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.querySelector('a')===null"), "true");
+    run(&mut page, "q.contentEditable='true'; q.focus()");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.innerHTML"), "<b id=\"t\">abc</b>");
+}
+
+#[test]
+fn link_commands_update_a_nested_selection_without_losing_inline_markup() {
+    let mut page = load("<div id=q contenteditable><a href='old'>a<b><i id=t>xyz</i></b>c</a></div>");
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(); s.setBaseAndExtent(t.firstChild,2,t.firstChild,1);
+         const original=q.innerHTML",
+    );
+    assert_eq!(run(&mut page, "document.execCommand('createLink',false,'new')"), "true");
+    let state = "[q.querySelectorAll('a').length,q.firstChild.getAttribute('href'),t.textContent,s].join()";
+    assert_eq!(run(&mut page, state), "1,new,xyz,y");
+    assert_eq!(run(&mut page, "document.execCommand('unlink')"), "true");
+    assert_eq!(run(&mut page, "q.innerHTML"), "a<b><i id=\"t\">xyz</i></b>c");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.firstChild.getAttribute('href')"), "new");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+}
+
+#[test]
+fn link_commands_cannot_rewrite_a_protected_ancestor_or_sibling() {
+    for selection in [
+        "s.setBaseAndExtent(t.firstChild,2,t.firstChild,1)",
+        "s.setBaseAndExtent(inner.firstChild,0,inner.firstChild,2)",
+        "s.setBaseAndExtent(q.firstChild,1,inner.firstChild,1)",
+        "s.setBaseAndExtent(q.firstChild,1,q.lastChild,1)",
+        "s.collapse(inner.firstChild,1)",
+    ] {
+        let mut page = load(
+            "<div id=q contenteditable>ab<a href='old'><b id=t>xyz</b>\
+             <span contenteditable=false>fixed<span id=inner contenteditable>inside</span></span>\
+             </a>cd</div>",
+        );
+        run(&mut page, "q.focus(); const s=getSelection()");
+        run(&mut page, selection);
+        run(
+            &mut page,
+            "const saved=s.getRangeAt(0), original=q.innerHTML; let edits=0; document.oninput=()=>edits++",
+        );
+        for command in ["createLink", "unlink"] {
+            let check = format!(
+                "[document.queryCommandEnabled('{command}'),document.execCommand('{command}',false,'new'),
+                  q.innerHTML===original,s.getRangeAt(0)===saved,edits].join()"
+            );
+            assert_eq!(run(&mut page, &check), "false,false,true,true,0", "{command}: {selection}");
+        }
+    }
+}
+
+#[test]
+fn keyboard_formatting_rechecks_the_live_host_and_interior_after_beforeinput() {
+    for action in
+        ["mid.contentEditable='false'", "s.selectAllChildren(other)", "q.contentEditable='plaintext-only'"]
+    {
+        let mut page = load(
+            "<div id=q contenteditable>ab<span id=mid>cd</span>ef</div>\
+             <div id=other contenteditable>xyz</div>",
+        );
+        let setup = format!(
+            "q.focus(); const s=getSelection(); s.setBaseAndExtent(q.firstChild,1,q.lastChild,1);
+             let events=[]; document.oninput=()=>events.push('input');
+             q.onbeforeinput=e=>{{ events.push(e.inputType); {action} }}"
+        );
+        run(&mut page, &setup);
+        press(&mut page, "b", COMMAND);
+        assert_eq!(run(&mut page, "[events,document.querySelectorAll('b').length].join()"), "formatBold,0");
+    }
+}
+
+#[test]
+fn keyboard_formatting_can_follow_a_selection_inside_the_same_editor() {
+    let mut page = load("<div id=q contenteditable>abc<span id=leaf contenteditable>xyz</span></div>");
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(); s.collapse(q.firstChild,1);
+         q.addEventListener('beforeinput',()=>s.setBaseAndExtent(leaf.firstChild,2,leaf.firstChild,1),
+                            {once:true})",
+    );
+    press(&mut page, "i", COMMAND);
+    assert_eq!(run(&mut page, "leaf.innerHTML"), "x<i>y</i>z");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "leaf.innerHTML"), "xyz");
+}
+
+#[test]
+fn an_independent_nested_editor_can_link_its_own_inline_text() {
+    let mut page = load(
+        "<div contenteditable><span contenteditable=false>fixed\
+         <span id=q contenteditable><b id=t>xyz</b></span></span></div>",
+    );
+    run(&mut page, "q.focus(); getSelection().setBaseAndExtent(t.firstChild,1,t.firstChild,2)");
+    assert_eq!(run(&mut page, "document.execCommand('createLink',false,'new')"), "true");
+    assert_eq!(run(&mut page, "t.innerHTML"), "x<a href=\"new\">y</a>z");
+    assert_eq!(run(&mut page, "document.execCommand('unlink')"), "true");
+    assert_eq!(run(&mut page, "t.innerHTML"), "xyz");
+}
+
+#[test]
 fn commands_change_the_look() {
     let mut page = load("<div id=e contenteditable>one two</div>");
     page.click(5.0, 15.0);
@@ -3768,6 +5535,154 @@ fn the_outer_editor_says_whether_only_text_can_be_there() {
         let got = run(&mut page, "e.innerHTML + ' ' + document.queryCommandEnabled('bold')");
         assert_eq!(got, after, "{html}");
     }
+}
+
+#[test]
+fn list_history_rechecks_locked_descendants_and_plaintext_mode_before_replay() {
+    for command in ["insertOrderedList", "insertUnorderedList"] {
+        for redo in [false, true] {
+            for lock in ["tail.contentEditable='false'", "q.contentEditable='plaintext-only'"] {
+                let mut page =
+                    load("<div id=q contenteditable><p>abc<b><span id=tail>def</span></b></p></div>");
+                run(&mut page, "q.focus(); getSelection().collapse(q.firstChild.firstChild,1)");
+                assert_eq!(run(&mut page, &format!("document.execCommand('{command}')")), "true");
+                if redo {
+                    press(&mut page, "z", COMMAND);
+                }
+                let setup = format!(
+                    "let edits=0; q.oninput=()=>edits++;
+                     q.addEventListener('beforeinput',()=>{{ {lock} }},{{once:true}});
+                     const state=()=>[!!q.querySelector('li'),q.textContent,edits].join()"
+                );
+                run(&mut page, &setup);
+                let modifiers = Modifiers { shift: redo, ..COMMAND };
+                press(&mut page, "z", modifiers);
+                assert_eq!(run(&mut page, "state()"), format!("{},abcdef,0", !redo), "{command}: {lock}");
+                run(&mut page, "q.contentEditable='true'; tail.contentEditable='inherit'; q.focus()");
+                press(&mut page, "z", modifiers);
+                assert_eq!(run(&mut page, "state()"), format!("{redo},abcdef,1"), "{command}: {lock}");
+            }
+        }
+    }
+}
+
+#[test]
+fn list_conversion_during_keyboard_formatting_is_one_independent_undo_step() {
+    let mut page = load("<div id=q contenteditable><p>abc</p><p>def</p></div>");
+    run(
+        &mut page,
+        "q.focus(); const original=q.innerHTML;
+         getSelection().setBaseAndExtent(q.lastChild.firstChild,2,q.firstChild.firstChild,1);
+         q.addEventListener('beforeinput',()=>document.execCommand('insertOrderedList'),{once:true})",
+    );
+    press(&mut page, "b", COMMAND);
+    let listed = "<ol><li>abc</li><li>def</li></ol>";
+    assert_eq!(run(&mut page, "q.innerHTML"), listed);
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+    press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(run(&mut page, "q.innerHTML"), listed);
+}
+
+#[test]
+fn list_commands_check_the_whole_paragraph_before_moving_a_partial_selection() {
+    for command in ["insertOrderedList", "insertUnorderedList"] {
+        for selection in [
+            "s.collapse(a.firstChild,1)",
+            "s.setBaseAndExtent(b.firstChild,2,a.firstChild,1)",
+            "s.setBaseAndExtent(a.firstChild,1,inner.firstChild,2)",
+        ] {
+            let mut page = load(
+                "<div id=q contenteditable><p id=a>abc<span contenteditable=false>fixed\
+                 <span id=inner contenteditable>xyz</span></span></p><p id=b>def</p></div>",
+            );
+            run(&mut page, "q.focus(); const s=getSelection()");
+            run(&mut page, selection);
+            run(
+                &mut page,
+                "const saved=s.getRangeAt(0), markup=q.innerHTML; let edits=0; q.oninput=()=>edits++",
+            );
+            let check = format!(
+                "[document.queryCommandEnabled('{command}'),document.execCommand('{command}'),
+                  q.innerHTML===markup,s.getRangeAt(0)===saved,edits].join()"
+            );
+            assert_eq!(run(&mut page, &check), "false,false,true,true,0", "{command}: {selection}");
+        }
+    }
+}
+
+#[test]
+fn selected_paragraphs_form_a_list_only_inside_the_nested_editor_and_undo_together() {
+    for (command, tag, outer) in [("insertOrderedList", "ol", "ul"), ("insertUnorderedList", "ul", "ol")] {
+        let mut page = load(&format!(
+            "<div contenteditable id=root><{outer}><li>outside<div contenteditable=false>\
+             <div id=q contenteditable><p>abc</p><p>def</p><p>tail</p></div></div></li></{outer}></div>"
+        ));
+        run(
+            &mut page,
+            "q.focus(); const s=getSelection(), original=root.innerHTML, parent=q.parentNode;
+             s.setBaseAndExtent(q.children[1].firstChild,2,q.firstChild.firstChild,1)",
+        );
+        assert_eq!(run(&mut page, &format!("document.execCommand('{command}')")), "true");
+        let expected = format!("<{tag}><li>abc</li><li>def</li></{tag}><p>tail</p>");
+        let state = "[root.firstChild.localName,q.parentNode===parent,q.innerHTML].join('|')";
+        assert_eq!(run(&mut page, state), format!("{outer}|true|{expected}"));
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "root.innerHTML===original"), "true");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, state), format!("{outer}|true|{expected}"));
+    }
+}
+
+#[test]
+fn partial_list_conversion_keeps_nested_markers_and_backward_anchor_through_history() {
+    for (from, to, command) in [("ul", "ol", "insertOrderedList"), ("ol", "ul", "insertUnorderedList")] {
+        let marker = if from == "ol" { "type=\"A\" start=\"7\"" } else { "type=\"square\"" };
+        let middle = format!(
+            "<li><b>abc</b><{from} {marker}><li>child</li></{from}></li><li><i>def</i></li>"
+        );
+        let original = format!("<{from}><li>first</li>{middle}<li>last</li></{from}>");
+        let converted = format!(
+            "<{from}><li>first</li></{from}><{to}>{middle}</{to}><{from}><li>last</li></{from}>"
+        );
+        let mut page = load(&format!("<div id=q contenteditable>{original}</div>"));
+        run(
+            &mut page,
+            "q.focus(); const s=getSelection(), a=q.querySelector('i').firstChild,
+             f=q.querySelector('b').firstChild, child=f.parentNode.nextSibling;
+             s.setBaseAndExtent(a,2,f,1)",
+        );
+        let check = "[s.direction,s.anchorNode===a,s.anchorOffset,s.focusNode===f,s.focusOffset,
+                      f.parentNode.nextSibling===child].join()";
+        assert_eq!(run(&mut page, &format!("document.execCommand('{command}')")), "true");
+        assert_eq!(run(&mut page, "q.innerHTML"), converted);
+        assert_eq!(run(&mut page, check), "backward,true,2,true,1,true");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML"), original);
+        assert_eq!(run(&mut page, check), "backward,true,2,true,1,true");
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+        assert_eq!(run(&mut page, "q.innerHTML"), converted);
+        assert_eq!(run(&mut page, check), "backward,true,2,true,1,true");
+    }
+}
+
+#[test]
+fn converting_part_of_a_nested_item_keeps_the_outer_marker() {
+    let mut page = load(
+        "<div id=q contenteditable><ol type=A start=4><li>outer<ul type=square><li>abc</li>\
+         <li>def</li></ul></li></ol></div>",
+    );
+    run(
+        &mut page,
+        "q.focus(); const s=getSelection(), text=q.querySelector('ul li').firstChild;
+         s.setBaseAndExtent(text,2,text,1); document.execCommand('insertOrderedList')",
+    );
+    assert_eq!(
+        run(&mut page, "q.innerHTML"),
+        "<ol type=\"A\" start=\"4\"><li>outer<ol><li>abc</li></ol>\
+         <ul type=\"square\"><li>def</li></ul></li></ol>"
+    );
+    assert_eq!(run(&mut page, "[s.direction,String(s)].join()"), "backward,b");
 }
 
 #[test]
