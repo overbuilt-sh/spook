@@ -1612,10 +1612,9 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
         && !is_command
         && !modifiers.alt
         && !modifiers.shift
+        && cx.world.document.borrow().element(node).is_some_and(Element::is_number_input)
     {
-        if cx.world.document.borrow().element(node).is_some_and(Element::is_number_input) {
-            return step_number(cx, node, key.key == "ArrowUp");
-        }
+        return step_number(cx, node, key.key == "ArrowUp");
     }
     let line_start = |at: u32| {
         let offset = crate::dom::text::byte(&text, at);
