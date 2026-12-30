@@ -86,7 +86,15 @@ pub struct Cause {
 /// The window that a `navigation` is of. Functions of other windows use it too.
 struct Owner(Weak<Window>);
 
-impl State for Owner {}
+impl State for Owner {
+    fn trace(&self, tracer: &mut Tracer) {
+        // A retained Navigation still parses URLs against its own document
+        // after detachment, before checking whether the document is active.
+        if let Some(window) = self.0.upgrade() {
+            tracer.object(window.global);
+        }
+    }
+}
 
 pub fn of_window(cx: &mut Cx) -> JsResult {
     let window = cx.window();

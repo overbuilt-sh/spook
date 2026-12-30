@@ -2372,6 +2372,42 @@ fn canceling_a_foreign_destination_uses_the_initiating_frames_abort_reason() {
 }
 
 #[test]
+fn detached_navigation_checks_urls_then_serialization_before_activity() {
+    let mut page = load("/parent");
+    page.evaluate(
+        "const frame = document.createElement('iframe');
+         frame.src = '/child'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/child");
+    page.wait();
+    page.evaluate(
+        "const nav = frame.contentWindow.navigation;
+         nav.onnavigate = navigation.onnavigate = () => log.push('unexpected');
+         const removing = {get value() {frame.remove(); return 1}};
+         const bad = {get value() {log.push('clone'); return ()=>0}};
+         const results = [
+             nav.reload({state:removing}),
+             nav.navigate('http://[',{state:bad}),
+             nav.navigate('#next',{state:bad}),
+             nav.reload({state:bad}),
+             nav.navigate('#next')
+         ];
+         for (const result of results) {
+             let reason;
+             result.committed.catch(e => reason=e);
+             result.finished.catch(e => log.push(e===reason && e.name));
+         } 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(
+        page.evaluate("log.join()").unwrap(),
+        "clone,clone,InvalidStateError,SyntaxError,DataCloneError,DataCloneError,InvalidStateError"
+    );
+}
+
+#[test]
 fn a_foreign_destination_cannot_create_a_transition() {
     let mut page = load("/start");
     page.evaluate(

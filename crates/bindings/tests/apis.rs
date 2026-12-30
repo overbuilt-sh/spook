@@ -115,6 +115,40 @@ fn a_foreign_history_boundary_disposes_only_previously_visible_wrappers() {
 }
 
 #[test]
+fn navigation_converts_options_before_parsing_and_keeps_both_rejection_reasons_alive() {
+    common::STRESS.set(7);
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    common::STRESS.set(0);
+    page.run(
+        "const log = [];
+         const options = {
+             get info() { log.push('info') },
+             get history() { log.push('history'); return 'bad' },
+             get state() { log.push('unexpected') }
+         };
+         try { navigation.navigate('http://[', options) } catch (e) { log.push(e.name) }
+         const results = [];
+         const state = {get value() { log.push('serialize'); throw {detail:42} }};
+         results.push(navigation.navigate('http://[', {get state() { log.push('state'); return state }}));
+         results.push(navigation.navigate('#next', {state}), navigation.reload({state}));
+         const reasons = [];
+         for (const result of results) {
+             result.committed.catch(e => reasons.push(e));
+             result.finished.catch(e => reasons.push(e));
+         }",
+    );
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("log.join()"), "info,history,TypeError,state,serialize,serialize");
+    assert_eq!(
+        page.eval(
+            "[reasons.length,reasons[0].name,reasons[2].detail,reasons[4].detail,
+              results.every((r,i)=>r.committed!==r.finished && reasons[2*i]===reasons[2*i+1])].join()"
+        ),
+        "6,SyntaxError,42,42,true"
+    );
+}
+
+#[test]
 fn navigation_rejection_preserves_the_signal_reason_without_running_conversions() {
     common::STRESS.set(7);
     let mut page = Page::new("<!doctype html><body>", &[]);
