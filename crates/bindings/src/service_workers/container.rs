@@ -283,9 +283,9 @@ pub fn receive(world: &World, client: &str, message: Message, from: WorkerInfo) 
 fn deliver(world: &World, window: &Rc<Window>, message: Message, from: WorkerInfo) {
     world.queue_for(Some(window), Vec::new(), move |cx, _| {
         let Ok(target) = container(cx) else { return };
-        let origin = from.url.origin().ascii_serialization();
+        let origin = from.url.origin();
         let source = worker(cx, Some(from)).unwrap_or(Value::Null);
-        messaging::receive(cx, target, message, &origin, source);
+        messaging::receive(cx, target, message, Some(origin), source);
     });
 }
 

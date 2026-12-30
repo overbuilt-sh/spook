@@ -116,6 +116,8 @@ pub struct Event {
     path: RefCell<Vec<Step>>,
     pub time: f64,
     pub fields: RefCell<Vec<(&'static str, Value)>>,
+    /// Where a message really came from. Those that scripts make have none.
+    pub sender: RefCell<Option<url::Origin>>,
 }
 
 impl State for Event {
@@ -154,6 +156,7 @@ impl Event {
             path: RefCell::default(),
             time,
             fields: RefCell::default(),
+            sender: RefCell::default(),
         }
     }
 

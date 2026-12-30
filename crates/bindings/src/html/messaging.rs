@@ -231,7 +231,7 @@ impl World {
         self.queue_for(Some(&window), vec![known.object.into()], move |cx, values| {
             let message = known.port.end.borrow().as_ref().and_then(|end| end.own().waiting.pop_front());
             if let Some(message) = message {
-                receive(cx, values[0], message, "", Value::Null);
+                receive(cx, values[0], message, None, Value::Null);
             }
         });
     }
@@ -389,7 +389,7 @@ pub fn open_message(
     make(cx, kind, data, ports.into())
 }
 
-pub fn receive(cx: &mut Cx, target: Value, message: Message, origin: &str, source: Value) {
+pub fn receive(cx: &mut Cx, target: Value, message: Message, origin: Option<url::Origin>, source: Value) {
     let Message { stored, moved } = message;
     let moved: Vec<Value> = moved.into_iter().map(|moved| moved.open(cx).unwrap_or(Value::Null)).collect();
     cx.hold(&moved);
@@ -399,7 +399,14 @@ pub fn receive(cx: &mut Cx, target: Value, message: Message, origin: &str, sourc
 }
 
 /// Fires the event for a message that was read, or could not be.
-pub fn deliver(cx: &mut Cx, target: Value, data: JsResult, ports: Vec<Value>, origin: &str, source: Value) {
+pub fn deliver(
+    cx: &mut Cx,
+    target: Value,
+    data: JsResult,
+    ports: Vec<Value>,
+    sender: Option<url::Origin>,
+    source: Value,
+) {
     let (kind, data) = match data {
         Ok(data) => ("message", data),
         Err(_) => ("messageerror", Value::Null),
@@ -407,9 +414,13 @@ pub fn deliver(cx: &mut Cx, target: Value, data: JsResult, ports: Vec<Value>, or
     cx.hold(&[data]);
     let ports = cx.vm.new_array(ports);
     _ = cx.freeze(ports);
-    let origin = cx.vm.new_string(origin);
+    let origin = sender.as_ref().map(url::Origin::ascii_serialization).unwrap_or_default();
+    let origin = cx.vm.new_string(&origin);
     let fields = [("data", data), ("ports", ports.into()), ("origin", origin), ("source", source)];
     let event = events::create(cx, "MessageEvent", kind, [false; 3], &fields);
+    if let Some(event) = cx.state_of::<events::Event>(event) {
+        *event.sender.borrow_mut() = sender;
+    }
     events::dispatch(cx, target, event);
 }
 
@@ -493,10 +504,10 @@ pub fn post_to_window(cx: &mut Cx) -> JsResult {
     };
     let message = pack(cx, cx.arg(0), &moved)?;
     if fits {
-        let origin = source.origin.ascii_serialization();
+        let origin = source.origin.clone();
         cx.world.queue_for(Some(&window.clone()), Vec::new(), move |cx, _| {
             let source = source.navigable.value(cx);
-            receive(cx, window.this.into(), message, &origin, source);
+            receive(cx, window.this.into(), message, Some(origin), source);
         });
     }
     Ok(Value::Undefined)

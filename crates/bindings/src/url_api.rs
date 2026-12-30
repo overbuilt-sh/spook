@@ -44,6 +44,11 @@ pub fn set_part(url: &mut Url, name: &str, value: &str) {
 struct UrlState(RefCell<Url>);
 impl State for UrlState {}
 
+/// The address in a `URL` object.
+pub fn address_of(cx: &Cx, value: Value) -> Option<Url> {
+    Some(cx.state_of::<UrlState>(value)?.0.borrow().clone())
+}
+
 /// The address and base that a constructor or function was given.
 fn parse(cx: &mut Cx) -> JsResult<Option<Url>> {
     let text = cx.string(0)?;

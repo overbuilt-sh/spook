@@ -483,6 +483,7 @@ const MAIN: &[&Interface] = &[
     &fetch::xhr::XHR_UPLOAD,
     &fetch::xhr::XHR,
     &url_api::URL,
+    &html::origin::ORIGIN,
     &url_api::SEARCH_PARAMS,
     &url_pattern::URL_PATTERN,
     &html::encoding::TEXT_ENCODER,

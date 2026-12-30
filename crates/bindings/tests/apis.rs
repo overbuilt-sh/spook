@@ -14,6 +14,32 @@ fn check(cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn origins_can_be_compared() {
+    let mut page = Page::new(
+        "<a id=a href='https://a.example.com/x'></a><a id=b></a><iframe id=f sandbox=allow-scripts></iframe>",
+        &[],
+    );
+    let log = page.run(
+        "const fails = value => {
+             try { Origin.from(value); return false } catch (e) { return e instanceof TypeError }
+         };
+         const wrong = [null, undefined, 1, {}, 'relative', '', location, b, f.contentWindow, Origin,
+             new MessageEvent('message', { origin })];
+         console.log(wrong.every(fails));
+         const own = Origin.from(origin), one = new Origin, two = Origin.from('data:,');
+         const same = [self, new URL('/x', location), own, 'blob:' + origin + '/1'];
+         console.log(same.every(value => own.isSameOrigin(Origin.from(value))), own.opaque);
+         console.log(one.opaque, one.isSameOrigin(one), one.isSameSite(two), Origin.from(two).isSameOrigin(two));
+         const link = Origin.from(a), other = Origin.from('https://b.example.com:8443');
+         console.log(link.isSameOrigin(other), link.isSameSite(other),
+             link.isSameSite(Origin.from('http://a.example.com')));
+         onmessage = e => console.log(e.origin === origin, Origin.from(e).isSameOrigin(own), originAgentCluster);
+         postMessage(1)",
+    );
+    assert_eq!(log, "true\ntrue false\ntrue true false true\nfalse true false\ntrue true false");
+}
+
+#[test]
 fn autocorrect_follows_form_ownership_and_input_type() {
     let mut page = Page::new(
         "<form id=f autocorrect=OFF><div id=d></div><textarea id=t></textarea></form>
