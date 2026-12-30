@@ -2,7 +2,7 @@
 
 use super::super::playing::{self, Media};
 use super::cues::{Boundary, Key};
-use super::vtt::Cue;
+use super::vtt::{Cue, Subscription};
 use super::{From, Track, Tracks, loading};
 use crate::dom::events;
 use crate::streams::queue_microtask;
@@ -28,7 +28,7 @@ pub struct Timeline {
     repaint: Cell<bool>,
     has_captions: Cell<bool>,
     timestamp: Cell<Option<f64>>,
-    region_viewer: RefCell<Option<Rc<NodeId>>>,
+    subscriptions: RefCell<Vec<Subscription>>,
 }
 
 pub(super) fn attached(cx: &Cx, media: &Media) -> bool {
@@ -73,8 +73,8 @@ pub fn seeking(media: &Media, to: f64) {
 /// Forget active flags synchronously and invalidate already queued events.
 pub fn reset(cx: &Cx, media: &Media) {
     media.cues.cancel();
+    media.cues.subscriptions.take();
     if media.cues.has_captions.take() {
-        media.cues.region_viewer.take();
         cx.view_of(media.node).show_captions(media.node, Vec::new());
     }
     media.with(|player| player.set_cue_time(None));
@@ -246,9 +246,8 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
     if repaint && (!showing.is_empty() || media.cues.has_captions.get()) {
         let mut captions = Vec::new();
         let mut timestamp = None;
-        media.cues.region_viewer.take();
-        let mut viewer = None;
-        let mut subscribe = || Rc::downgrade(viewer.get_or_insert_with(|| Rc::new(media.node)));
+        let mut subscriptions = media.cues.subscriptions.take();
+        subscriptions.clear();
         // Bound work across all tracks, not just per script-created cue.
         let mut remaining = 4096;
         if cx.world.document.borrow().element(media.node).is_some_and(|e| e.is_html("video")) {
@@ -260,7 +259,7 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
                     line,
                     time,
                     &mut timestamp,
-                    |cue| cue.caption_region(cx, &mut subscribe),
+                    |cue| cue.caption_region(cx, media.node, &mut subscriptions),
                 );
                 if first == captions.len() {
                     continue;
@@ -280,7 +279,7 @@ fn sample(cx: &mut Cx, media: &Rc<Media>, time: f64, jump: bool) -> bool {
             }
         }
         media.cues.timestamp.set(timestamp);
-        media.cues.region_viewer.replace(viewer);
+        media.cues.subscriptions.replace(subscriptions);
         let had_captions = media.cues.has_captions.replace(!captions.is_empty());
         if had_captions || !captions.is_empty() {
             cx.view_of(media.node).show_captions(media.node, captions);
