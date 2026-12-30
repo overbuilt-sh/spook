@@ -186,6 +186,15 @@ pub struct Scroller {
     pub snaps: Option<Snaps>,
 }
 
+impl Scroller {
+    pub fn allows_user_scroll(&self) -> bool {
+        (0..2).any(|axis| {
+            let [min, max] = self.range[axis];
+            max > min && self.overflow[axis].is_user_scrollable()
+        })
+    }
+}
+
 pub struct Sticky {
     rect: Rect,
     margin: Edges<f32>,
