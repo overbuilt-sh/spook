@@ -4,6 +4,33 @@ mod common;
 use common::Page;
 
 #[test]
+fn disabling_focus_requests_a_frame_without_changing_document_selection() {
+    for change in ["q.disabled = true", "box.prepend(document.createElement('legend'))"] {
+        let mut page = Page::new(
+            "<p id=note>draft</p><fieldset disabled id=box>\
+             <legend><button id=q>Save</button></legend></fieldset>",
+            &[],
+        );
+        page.run(
+            "getSelection().selectAllChildren(note);
+             const saved = getSelection().getRangeAt(0);
+             q.focus();",
+        );
+        page.host.frame_requested.set(false);
+        let log = page.run(&format!(
+            "document.onselectionchange = () => console.log('changed');
+             const blurred = new Promise(resolve => q.addEventListener('blur', resolve));
+             blurred.then(() => console.log(document.activeElement === document.body,
+                                            getSelection().getRangeAt(0) === saved, saved.toString()));
+             {change};
+             console.log(document.activeElement === q);"
+        ));
+        assert!(page.host.frame_requested.get(), "{change}");
+        assert_eq!(log, "true\ntrue true draft", "{change}");
+    }
+}
+
+#[test]
 fn selectionchange_is_queued_per_target_and_can_be_queued_again_by_a_listener() {
     let mut page = Page::new("<!doctype html><input id=q value=abcd><textarea id=m>abc</textarea>", &[]);
     let log = page.run(

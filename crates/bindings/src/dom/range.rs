@@ -1030,7 +1030,56 @@ pub fn with_selection<T>(cx: &mut Cx, document: NodeId, run: impl FnOnce(&mut Cx
 
 /// The markup of what is between two places, for the clipboard.
 pub fn to_html(cx: &mut Cx, start: Point, end: Point) -> Option<String> {
-    let fragment = extract(cx, &LiveRange::new(start, end), Extract::Copy).ok()??;
+    let range = LiveRange::new(start, end);
+    let fragment = extract(cx, &range, Extract::Copy).ok()??;
+    // cloneContents stops below the common ancestor. Restore only the
+    // enclosing inline context, never unselected children or the editor.
+    let wrappers = {
+        let tree = cx.world.document.borrow();
+        let common = common_ancestor(&tree, &range);
+        let host = crate::editing::host_of(&tree, start.0);
+        let mut wrappers = Vec::new();
+        if let Some(host) = host
+            && Some(host) == crate::editing::host_of(&tree, end.0)
+            && !crate::editing::takes_only_text(&tree, host)
+        {
+            for node in std::iter::once(common).chain(tree.ancestors(common)) {
+                if node == host || tree.is_inert(node) {
+                    break;
+                }
+                let Some(element) = tree.element(node) else { continue };
+                if !element.is_html(&element.name)
+                    || !matches!(
+                        element.name.as_str(),
+                        "a" | "b" | "strong" | "i" | "em" | "u" | "s" | "strike" | "del" | "ins"
+                            | "span" | "font" | "mark" | "sub" | "sup" | "code" | "small" | "big"
+                    )
+                {
+                    break;
+                }
+                wrappers.push(node);
+            }
+        }
+        wrappers
+    };
+    for &node in &wrappers {
+        let copy = mutation::clone(cx, node, node, false)?;
+        let mut tree = cx.world.document.borrow_mut();
+        // Don't export editor IDs, event handlers or application data.
+        tree.element_mut(copy)?.attributes.retain(|attr| {
+            matches!(
+                attr.name.as_str(),
+                "href" | "title" | "style" | "color" | "face" | "size" | "dir" | "lang"
+            )
+        });
+        let children: Vec<_> = tree.children(fragment).collect();
+        for child in children {
+            tree.append(copy, child);
+        }
+        tree.append(fragment, copy);
+    }
+    let base = cx.world.base_url(start.0);
+    crate::html::clipboard::prepare_copy(&mut cx.world.document.borrow_mut(), fragment, &base);
     let document = cx.world.document.borrow();
     Some(spook_html::serialize_children(&document, fragment, &|_| false))
 }
