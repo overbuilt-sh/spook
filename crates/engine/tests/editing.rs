@@ -220,6 +220,65 @@ fn radio_navigation_has_one_stop_even_if_the_checked_item_is_unavailable() {
 }
 
 #[test]
+fn radio_arrows_follow_live_direction_and_form_ownership() {
+    let mut page = load(
+        "<style>input { direction:rtl }</style>
+         <input type=radio name=g form=f id=a checked>
+         <form id=other><input type=radio name=g id=foreignChoice checked></form>
+         <form id=f><input type=radio name=g disabled><input type=radio name=g id=b>
+         <div inert><input type=radio name=g></div></form>
+         <input type=radio name=g form=f id=c>",
+    );
+    run(&mut page, "a.focus()");
+    let state = "[document.activeElement.id,document.activeElement.checked,foreignChoice.checked].join()";
+    for (key, id) in [
+        ("ArrowRight", "c"),
+        ("ArrowLeft", "a"),
+        ("ArrowDown", "b"),
+        ("ArrowUp", "a"),
+        ("ArrowLeft", "b"),
+    ] {
+        keys(&mut page, key);
+        assert_eq!(run(&mut page, state), format!("{id},true,true"), "{key}");
+    }
+    run(&mut page, "b.onkeydown = () => b.style.direction = 'ltr'");
+    keys(&mut page, "ArrowRight");
+    assert_eq!(run(&mut page, state), "c,true,true");
+    for modifiers in [
+        Modifiers { control: true, ..Modifiers::default() },
+        Modifiers { meta: true, ..Modifiers::default() },
+        Modifiers { alt: true, ..Modifiers::default() },
+    ] {
+        press(&mut page, "ArrowRight", modifiers);
+        assert_eq!(run(&mut page, state), "c,true,true");
+    }
+}
+
+#[test]
+fn radio_arrows_do_not_click_a_lone_choice_or_follow_a_redirected_key() {
+    let mut page = load(
+        "<form id=f><input type=radio name=g id=a><input type=radio name=g disabled id=b></form>
+         <form id=other><input type=radio name=g id=c><input type=radio name=g id=d></form>",
+    );
+    run(&mut page, "let clicks = []; onclick = e => clicks.push(e.target.id); a.focus()");
+    let state = "[document.activeElement.id,a.checked,b.checked,c.checked,d.checked,clicks].join()";
+    keys(&mut page, "ArrowDown");
+    assert_eq!(run(&mut page, state), "a,false,false,false,false,");
+    run(&mut page, "a.onkeydown = () => c.focus()");
+    keys(&mut page, "ArrowDown");
+    assert_eq!(run(&mut page, state), "c,false,false,false,false,");
+    keys(&mut page, "ArrowDown");
+    assert_eq!(run(&mut page, state), "d,false,false,false,true,d");
+    run(
+        &mut page,
+        "a.onkeydown = null; b.disabled = false;
+         b.onfocus = () => b.setAttribute('form', 'other'); a.focus()",
+    );
+    keys(&mut page, "ArrowRight");
+    assert_eq!(run(&mut page, state), "b,false,false,false,true,d");
+}
+
+#[test]
 fn radio_arrows_reveal_the_choice_and_stop_when_focus_moves_elsewhere() {
     let mut page = load(
         "<input id=a type=radio name=g checked><input id=q>

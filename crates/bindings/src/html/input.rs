@@ -1138,6 +1138,7 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         if before != after
             && (key.key == " "
                 || (key.key == "Enter" && [before, after].into_iter().flatten().any(|n| is_button(cx, n)))
+                || (radio_arrow(key) && [before, after].into_iter().flatten().any(|n| is_radio(cx, n)))
                 || after.is_some_and(|node| slider::takes_key(cx, node, key))
                 || (key.key != "Tab"
                     && [before, after]
@@ -1311,8 +1312,7 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         }
         " " => choices::open(cx, node),
         "ArrowDown" | "ArrowUp" if key.modifiers.alt && choices::open(cx, node) => true,
-        "ArrowDown" | "ArrowRight" => move_radio(cx, node, 1),
-        "ArrowUp" | "ArrowLeft" => move_radio(cx, node, -1),
+        _ if radio_arrow(key) => move_radio(cx, node, key),
         _ => false,
     }
 }
@@ -1450,8 +1450,18 @@ fn step_of(key: &Key) -> Option<(TextStep, bool)> {
 }
 
 /// Arrow keys go through a group of radio buttons.
-fn move_radio(cx: &mut Cx, node: NodeId, by: isize) -> bool {
-    if !cx.world.document.borrow().element(node).is_some_and(spook_dom::forms::radio::is_radio) {
+fn radio_arrow(key: &Key) -> bool {
+    let Modifiers { control, alt, meta, .. } = key.modifiers;
+    !(control || alt || meta)
+        && matches!(key.key.as_str(), "ArrowDown" | "ArrowUp" | "ArrowLeft" | "ArrowRight")
+}
+
+fn is_radio(cx: &Cx, node: NodeId) -> bool {
+    cx.world.document.borrow().element(node).is_some_and(spook_dom::forms::radio::is_radio)
+}
+
+fn move_radio(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
+    if !is_radio(cx, node) {
         return false;
     }
     let mut group = {
@@ -1461,13 +1471,26 @@ fn move_radio(cx: &mut Cx, node: NodeId, by: isize) -> bool {
         document.in_order(document.root_of(node), group)
     };
     group.retain(|n| focus::is_focusable(cx, *n));
+    if group.len() < 2 {
+        return false;
+    }
     if let Some(at) = group.iter().position(|n| *n == node) {
+        // Only horizontal navigation follows the focused radio's direction.
+        let forward = match key.key.as_str() {
+            "ArrowDown" => true,
+            "ArrowUp" => false,
+            _ => {
+                let rtl = cx.view_of(node).computed_value(node, None, "direction").as_deref() == Some("rtl");
+                (key.key == "ArrowRight") != rtl
+            }
+        };
+        let by = if forward { 1 } else { -1 };
         let next = group[(at as isize + by).rem_euclid(group.len() as isize) as usize];
         focus::set(cx, Some(next), true);
         // Focus handlers can redirect, disable or regroup the destination.
         if cx.world.document.borrow().interaction().focused == Some(next)
             && focus::is_focusable(cx, next)
-            && (node == next || forms::radio_group(&cx.world.document.borrow(), node).contains(&next))
+            && forms::radio_group(&cx.world.document.borrow(), node).contains(&next)
         {
             cx.view_of(next).reveal(next);
             activation::press(cx, next);
