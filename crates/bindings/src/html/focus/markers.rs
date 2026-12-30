@@ -20,9 +20,11 @@ impl Group {
         let host = view.layout_style(node)?;
         let style = host.scroll.marker_group;
         if !style.enabled()
-            || host.parts.as_ref().and_then(|p| p.scroll_marker_group.as_ref()).is_some_and(|p| {
-                p.display == Display::None || !p.visible
-            })
+            || host
+                .parts
+                .as_ref()
+                .and_then(|p| p.scroll_marker_group.as_ref())
+                .is_some_and(|p| p.display == Display::None || !p.visible)
         {
             return None;
         }
@@ -84,9 +86,10 @@ impl Group {
     }
 
     pub(super) fn inactive(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.targets.iter().copied().filter(|&target| {
-            self.style.mode == MarkerMode::Tabs && target != self.active
-        })
+        self.targets
+            .iter()
+            .copied()
+            .filter(|&target| self.style.mode == MarkerMode::Tabs && target != self.active)
     }
 }
 

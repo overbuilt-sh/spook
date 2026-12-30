@@ -2939,8 +2939,7 @@ fn carousel_marker_modes_navigate_targets_and_active_panel() {
     carousel_key(&mut page, "Enter", false);
     assert_eq!(page.evaluate("panel.scrollTop > 0").unwrap(), "true");
     assert_eq!(carousel_key(&mut page, "Tab", false), "b");
-    page.evaluate("panel.style.scrollMarkerGroup='before tabs'; panel.scrollTop=0; start.focus()")
-        .unwrap();
+    page.evaluate("panel.style.scrollMarkerGroup='before tabs'; panel.scrollTop=0; start.focus()").unwrap();
     assert_eq!(carousel_key(&mut page, "Tab", false), "panel");
     assert_eq!(carousel_key(&mut page, "ArrowDown", false), "panel");
     assert_eq!(carousel_key(&mut page, "Tab", false), "b");

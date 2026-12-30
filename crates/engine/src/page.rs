@@ -910,11 +910,12 @@ impl Page {
                     // Only extend a fresh load beyond completion for the same
                     // resource and effective origin. Live traversals already
                     // carry their deadline and never cross documents.
-                    let same = self.shown.url.as_ref() == Some(&place.url)
-                        && place.origin.is_tuple()
-                        && self.shown.scripts.as_ref().is_none_or(|scripts| {
-                            scripts.world.window(&scripts.vm).origin == place.origin
-                        });
+                    let same =
+                        self.shown.url.as_ref() == Some(&place.url)
+                            && place.origin.is_tuple()
+                            && self.shown.scripts.as_ref().is_none_or(|scripts| {
+                                scripts.world.window(&scripts.vm).origin == place.origin
+                            });
                     if !same {
                         self.shown.view.set_scroll(target);
                         return;

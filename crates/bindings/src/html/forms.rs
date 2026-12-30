@@ -1560,12 +1560,13 @@ impl HostClass for FormObject {
                     return Ok(Some((Value::Object(list), Flags::CONFIGURABLE)));
                 }
                 let belongs = if images { is_form_image } else { is_member };
-                let list = collection::live_in_tree(&mut cx, "RadioNodeList", form, move |document, node| {
-                    document.element(node).is_some_and(|e| {
-                        (e.attr("id") == Some(name.as_str()) || e.attr("name") == Some(name.as_str()))
-                            && belongs(document, form, node)
-                    })
-                })?;
+                let list =
+                    collection::live_in_tree(&mut cx, "RadioNodeList", form, move |document, node| {
+                        document.element(node).is_some_and(|e| {
+                            (e.attr("id") == Some(name.as_str()) || e.attr("name") == Some(name.as_str()))
+                                && belongs(document, form, node)
+                        })
+                    })?;
                 if let Value::Object(id) = list {
                     cx.world.form_lists.borrow_mut().insert(cache_key, id);
                 }

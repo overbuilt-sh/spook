@@ -44,10 +44,8 @@ fn blur_removing_the_reporting_target_leaves_the_next_failure_focusable() {
 
 #[test]
 fn validation_respects_listener_focus_and_rechecks_form_ownership() {
-    let mut page = Page::new(
-        "<form><input required><input required><input required></form><form id=other></form>",
-        &[],
-    );
+    let mut page =
+        Page::new("<form><input required><input required><input required></form><form id=other></form>", &[]);
     let log = page.run(
         "const f = document.forms[0], [a,b,c] = Array.from(f.elements);
          a.oninvalid = () => { a.setAttribute('form', 'other'); c.focus(); };
@@ -66,7 +64,7 @@ fn validation_respects_listener_focus_and_rechecks_form_ownership() {
 fn readonly_inputs_keep_errors_but_do_not_block_submission() {
     let mut page = Page::new("<form><input readonly><button readonly>Save</button></form>", &[]);
     let log = page.run(
-        "const f = document.forms[0], input = f[0];
+        "const f = document.forms[0], input = f[0], button = f[1];
          let invalid = 0, submits = 0;
          input.addEventListener('invalid', () => invalid++);
          f.onsubmit = e => { e.preventDefault(); submits++; };
@@ -76,7 +74,7 @@ fn readonly_inputs_keep_errors_but_do_not_block_submission() {
            if (input.willValidate || !input.validity.customError || input.validationMessage ||
                !input.reportValidity() || !f.checkValidity()) console.log(type);
          }
-         console.log(invalid, f[1].willValidate);
+         console.log(invalid, button.willValidate);
          input.type = 'checkbox';
          f.requestSubmit();
          input.readOnly = false;
