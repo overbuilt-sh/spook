@@ -11,14 +11,21 @@ use spook_storage::Stores;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use url::Url;
 
+type OpenSocket = fn(TellSocket) -> Socket;
+
 /// What there is on the network, by address, with its type, and what scripts
-/// asked for. Only sockets lead to real servers, with these cookies.
+/// asked for. Sockets use a real server unless the test supplies a peer.
 #[derive(Clone, Default)]
-pub struct Resources(Arc<Mutex<HashMap<String, (String, String)>>>, pub Arc<Mutex<Vec<Request>>>, pub Client);
+pub struct Resources(
+    Arc<Mutex<HashMap<String, (String, String)>>>,
+    pub Arc<Mutex<Vec<Request>>>,
+    pub Client,
+    Arc<OnceLock<OpenSocket>>,
+);
 
 impl Loader for Resources {
     fn load(&self, request: Request, done: Box<dyn FnOnce(Result<Response, String>) + Send>) {
@@ -36,6 +43,9 @@ impl Loader for Resources {
         limits: spook_net::Limits,
         tell: TellSocket,
     ) -> Socket {
+        if let Some(open) = self.3.get() {
+            return open(tell);
+        }
         Socket::open(request, origin, protocols, self.2.clone(), limits, tell)
     }
     fn wake(&self) {}
@@ -199,6 +209,11 @@ impl Embedder for Host {
 }
 
 impl Resources {
+    #[allow(dead_code)]
+    pub fn serve_sockets(&self, open: OpenSocket) {
+        self.3.set(open).unwrap();
+    }
+
     pub fn insert(&self, address: String, content: (String, String)) {
         self.0.lock().unwrap().insert(address, content);
     }
