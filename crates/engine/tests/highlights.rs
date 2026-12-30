@@ -126,7 +126,7 @@ fn decoration_only_highlight_underlines_the_live_range_without_recoloring_text()
     .unwrap();
     let marked = draw(&mut page);
     let mut rows = Vec::new();
-    for (y, pixels) in marked.chunks_exact(WIDTH as usize * 4).enumerate() {
+    for (y, pixels) in marked.as_chunks::<{ WIDTH as usize * 4 }>().0.iter().enumerate() {
         if pixels[18 * 4..19 * 4] == RED {
             rows.push(y as u32);
         }
@@ -136,8 +136,8 @@ fn decoration_only_highlight_underlines_the_live_range_without_recoloring_text()
     for y in rows {
         assert_eq!(row::<4>(&mut page, y), [WHITE, RED, RED, WHITE]);
     }
-    for (old, new) in plain.chunks_exact(4).zip(marked.chunks_exact(4)) {
-        if old != WHITE {
+    for (old, new) in plain.as_chunks::<4>().0.iter().zip(marked.as_chunks::<4>().0) {
+        if *old != WHITE {
             assert_eq!(new, old);
         }
     }
