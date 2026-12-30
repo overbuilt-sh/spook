@@ -1222,6 +1222,9 @@ impl World {
         if self.players.has_lazy() {
             self.task(vm, crate::html::media::look);
         }
+        if self.players.may_have_to_pause(self) {
+            self.task(vm, crate::html::media::pause_hidden);
+        }
         for window in &windows {
             if window.loads.has_lazy() {
                 self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::html::loads::look_around);

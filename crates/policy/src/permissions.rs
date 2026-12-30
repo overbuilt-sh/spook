@@ -8,7 +8,7 @@ use url::{Origin, Url};
 
 /// What policies decide about, out of what Spook can do, and whether documents
 /// of other origins may do it unless something says otherwise.
-const FEATURES: [(&str, bool); 7] = [
+const FEATURES: [(&str, bool); 8] = [
     ("cross-origin-isolated", false),
     ("sync-xhr", true),
     ("clipboard-read", false),
@@ -16,6 +16,7 @@ const FEATURES: [(&str, bool); 7] = [
     ("storage-access", true),
     ("geolocation", false),
     ("gamepad", false),
+    ("media-playback-while-not-visible", true),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +30,8 @@ impl Feature {
     pub const STORAGE_ACCESS: Self = Self(4);
     pub const GEOLOCATION: Self = Self(5);
     pub const GAMEPAD: Self = Self(6);
+    /// <https://wicg.github.io/iframe-media-pausing/>
+    pub const HIDDEN_MEDIA: Self = Self(7);
 
     pub fn all() -> impl Iterator<Item = Self> {
         (0..FEATURES.len()).map(Self)
@@ -272,6 +275,11 @@ mod tests {
         let nobody = Origin::new_opaque();
         assert!(!inside("", "cross-origin-isolated", isolation, &nobody));
         assert!(inside("", "cross-origin-isolated *", isolation, &nobody));
+        // Films in hidden frames play unless somebody says otherwise.
+        let media = Feature::HIDDEN_MEDIA;
+        assert!(inside("", "autoplay *", media, &other));
+        assert!(!inside("", "media-playback-while-not-visible 'none'; autoplay *", media, &other));
+        assert!(!inside("media-playback-while-not-visible=()", "", media, &other));
     }
 
     #[test]
