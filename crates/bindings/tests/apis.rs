@@ -82,10 +82,7 @@ fn navigation_state_survives_disposal_and_collection_as_a_fresh_clone() {
     assert_eq!(page.eval("[disposed,saved.index,history.state].join()"), "1,-1,3");
     page.run("const copy = saved.getState(); copy.a.n = 4");
     page.vm.collect_garbage();
-    assert_eq!(
-        page.eval("copy.self === copy && copy.a === copy.b && saved.getState().a.n === 1"),
-        "true"
-    );
+    assert_eq!(page.eval("copy.self === copy && copy.a === copy.b && saved.getState().a.n === 1"), "true");
 }
 
 #[test]

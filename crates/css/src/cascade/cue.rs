@@ -45,7 +45,8 @@ fn layer(key: Key) -> u32 {
 
 type Conditions = Rc<[Rc<MediaQueryList>]>;
 pub(super) type Rule = (Key, Option<CueSelector>, Longhand, CueStyle, Option<Conditions>);
-pub(super) const PROPERTIES: [Longhand; 8] = [
+pub(super) const PROPERTIES: [Longhand; 9] = [
+    Longhand::Visibility,
     Longhand::Opacity,
     Longhand::WhiteSpaceCollapse,
     Longhand::TextWrapMode,
@@ -67,6 +68,7 @@ fn declarations(mut body: Cursor) -> Vec<(bool, Longhand, CueStyle)> {
             name.to_ascii_lowercase().as_str(),
             "color"
                 | "opacity"
+                | "visibility"
                 | "white-space"
                 | "white-space-collapse"
                 | "text-wrap-mode"
@@ -88,6 +90,9 @@ fn declarations(mut body: Cursor) -> Vec<(bool, Longhand, CueStyle)> {
         for Declaration { property, value, important, .. } in parsed {
             let mut style = CueStyle::default();
             match (property, value) {
+                (Longhand::Visibility, Value::Flag(visible)) => style.visible = Some(visible),
+                // Cue boxes are neither table rows nor flex items.
+                (Longhand::Visibility, Value::Auto) => style.visible = Some(false),
                 (Longhand::Opacity, Value::Number(n)) => {
                     style.opacity = Some((n.clamp(0.0, 1.0) * 255.0).round() as u8)
                 }
@@ -332,6 +337,7 @@ impl CueClasses {
                     continue;
                 }
                 match property {
+                    Longhand::Visibility => root.visible = value.visible,
                     Longhand::Opacity => root.opacity = value.opacity,
                     Longhand::WhiteSpaceCollapse => root.spaces = value.spaces,
                     Longhand::TextWrapMode => root.wraps = value.wraps,

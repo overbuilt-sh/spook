@@ -298,6 +298,8 @@ pub struct TableStyle {
 /// surrounding cue's style, including emphasis from the cue text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CueStyle {
+    /// None inherits the enclosing node's visibility.
+    pub visible: Option<bool>,
     /// Opacity of the entire cue box, in 8-bit alpha units.
     pub opacity: Option<u8>,
     pub spaces: Option<crate::text::Spaces>,
@@ -372,6 +374,7 @@ impl CueClasses {
                 }),
             };
             if matches {
+                result.visible = value.visible.or(result.visible);
                 result.color = value.color.or(result.color);
                 result.background = value.background.or(result.background);
                 result.weight = value.weight.or(result.weight);
