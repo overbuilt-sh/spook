@@ -541,6 +541,128 @@ fn lazy_images_release_discarded_rows_and_load_after_reinsertion() {
 }
 
 #[test]
+fn template_content_uses_one_inactive_document_even_for_nested_templates() {
+    let mut page = page(
+        "<template id=outer>hello<!--note--><template><b>inside</b></template></template>\
+         <template id=next></template><div id=mount></div>",
+    );
+    let log = page.run(
+        "const c=outer.content, d=c.ownerDocument, inner=c.lastChild;
+         console.log(d!==document,d===next.content.ownerDocument,d===d.createElement('template').content.ownerDocument,
+           d.defaultView===null,d.URL,d.baseURI,d.readyState,d.compatMode,d.contentType,d.childNodes.length);
+         console.log([...c.childNodes].every(n=>n.ownerDocument===d),
+           inner.content.ownerDocument===d,inner.content.firstChild.ownerDocument===d);
+         next.innerHTML='<template><strong>nested</strong></template>';
+         console.log(next.content.firstChild.content.firstChild.ownerDocument===d);
+         mount.setHTMLUnsafe('<section><template shadowrootmode=open><b></b><template><i></i></template></template></section>');
+         const root=mount.firstChild.shadowRoot;
+         console.log(root.ownerDocument===document,root.firstChild.ownerDocument===document,
+           root.lastChild.ownerDocument===document,root.lastChild.content.ownerDocument===d);",
+    );
+    assert_eq!(
+        log,
+        "true true true true about:blank about:blank complete CSS1Compat text/html 0\n\
+         true true true\ntrue\ntrue true true true"
+    );
+}
+
+#[test]
+fn template_content_in_detached_html_and_xml_documents_preserves_parsing_mode() {
+    let mut page = page("<template id=original></template>");
+    let log = page.run(
+        "const html=document.implementation.createHTMLDocument();
+         html.body.innerHTML='<template><p></p></template>';
+         const c=html.body.firstChild.content,d=c.ownerDocument;
+         console.log(d!==html,d!==original.content.ownerDocument,d===html.createElement('template').content.ownerDocument,
+           d===c.firstChild.ownerDocument,d.createElement('DIV').localName);
+         const parser=new DOMParser();
+         const xml=parser.parseFromString('<div xmlns=\"http://www.w3.org/1999/xhtml\"><template><b>abc</b></template></div>',
+           'application/xhtml+xml');
+         const frag=xml.documentElement.firstChild.content,owner=frag.ownerDocument;
+         console.log(owner!==xml,frag.firstChild.ownerDocument===owner,owner.contentType,
+           owner.createElement('DIV').localName,owner.defaultView===null,
+           Object.prototype.toString.call(owner),owner.readyState,owner.URL);
+         const other=parser.parseFromString('<template><span></span></template>','text/html');
+         const nodes=other.querySelector('template').content;
+         console.log(nodes.ownerDocument!==other,nodes.firstChild.ownerDocument===nodes.ownerDocument);",
+    );
+    assert_eq!(
+        log,
+        "true true true true div\ntrue true application/xml DIV true [object Document] complete about:blank\n\
+         true true"
+    );
+}
+
+#[test]
+fn template_content_waits_for_insertion_before_upgrading_its_copies() {
+    let mut page = page("<template id=tpl><x-panel></x-panel></template><main id=mount></main>");
+    let log = page.run(
+        "const log=[];
+         customElements.define('x-panel',class extends HTMLElement {
+           constructor(){super();log.push('made')}
+           connectedCallback(){log.push('connected')}
+         });
+         const d=tpl.content.ownerDocument;
+         tpl.content.append(d.createElement('x-panel'));
+         const copy=tpl.content.cloneNode(true),a=tpl.cloneNode(true),b=document.importNode(tpl,true);
+         const shallow=tpl.cloneNode(false);
+         console.log(log.length,copy.ownerDocument===d,a.content.ownerDocument===d,b.content.ownerDocument===d,
+           shallow.content.ownerDocument===d,shallow.content.childNodes.length);
+         mount.append(copy);
+         console.log(log.join(),mount.firstChild.ownerDocument===document,
+           a.content.firstChild.matches(':defined'),b.content.firstChild.matches(':defined'));
+         const x=d.createElement('x-panel');d.append(x);
+         console.log(x.matches(':defined'),x.isConnected,d.defaultView===null,d.documentElement===x);",
+    );
+    assert_eq!(
+        log,
+        "0 true true true true 0\nmade,connected,made,connected true false false\nfalse true true true"
+    );
+}
+
+#[test]
+fn template_content_adoption_and_import_preserve_identity_and_nested_ownership() {
+    let mut page =
+        page("<iframe id=frame></iframe><template id=card>text<template><i>in</i></template></template>");
+    let log = page.run(
+        "const t=card,c=t.content,old=c.ownerDocument,other=frame.contentDocument;
+         const d=other.createElement('template').content.ownerDocument;
+         const copy=other.importNode(t,true);
+         const check=e=>[e.ownerDocument===other,e.content.ownerDocument===d,
+           e.content.firstChild.ownerDocument===d,e.content.lastChild.ownerDocument===d,
+           e.content.lastChild.content.ownerDocument===d,
+           e.content.lastChild.content.firstChild.ownerDocument===d].every(Boolean);
+         console.log(old!==d,other!==d,check(copy),copy.content!==c);
+         other.adoptNode(t);
+         console.log(t.content===c,check(t));
+         document.adoptNode(c);
+         console.log(c.ownerDocument===document,t.ownerDocument===other,c.lastChild.content.ownerDocument===old);
+         try{c.lastChild.content.append(t)}catch(e){console.log(e.name)}",
+    );
+    assert_eq!(log, "true true true true\ntrue true\ntrue true true\nHierarchyRequestError");
+}
+
+#[test]
+fn template_content_keeps_its_inactive_owner_alive_without_retaining_the_original_document() {
+    let mut page = page("");
+    page.run(
+        "{ const doc=document.implementation.createHTMLDocument();
+           const t=doc.createElement('template');
+           t.innerHTML='<b>saved</b>';t.content.ownerDocument.note=42;
+           globalThis.retained=t.content.firstChild; }",
+    );
+    for _ in 0..4 {
+        page.vm.collect_garbage();
+    }
+    assert_eq!(page.eval("[retained.ownerDocument.note,retained.textContent].join()"), "42,saved");
+    page.run("retained=null");
+    for _ in 0..4 {
+        page.vm.collect_garbage();
+    }
+    assert_eq!(page.world.document.borrow().loose_roots().count(), 1);
+}
+
+#[test]
 fn the_content_of_a_template_outlives_it() {
     let mut page = page("");
     page.run(
