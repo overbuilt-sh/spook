@@ -510,6 +510,10 @@ impl Speaker<'_> {
     }
 
     fn marker(&mut self, node: NodeId, item: &ComputedStyle) {
+        // Whether a `<details>` is open is told in another way.
+        if self.counters.document.is_main_summary(node) {
+            return;
+        }
         let own = item.parts.as_ref().and_then(|parts| parts.marker.as_deref());
         if let Some(own) = own.filter(|own| own.generated.content.is_some()) {
             self.content(node, Part::Marker, own);

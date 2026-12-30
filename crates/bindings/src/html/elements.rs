@@ -412,15 +412,11 @@ fn inner_text(cx: &mut Cx) -> JsResult {
     // Line breaks that are only needed if text follows.
     let mut breaks = 0;
     let children = |cx: &Cx, node| -> Vec<Work> {
-        cx.world
-            .document
-            .borrow()
-            .children(node)
-            .map(Work::Enter)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect()
+        let own = cx.view_of(node).layout_style(node);
+        let document = cx.world.document.borrow();
+        let shows = |child: &NodeId| !own.as_ref().is_some_and(|own| own.folds_away(&document, *child));
+        let children: Vec<_> = document.children(node).filter(shows).map(Work::Enter).collect();
+        children.into_iter().rev().collect()
     };
     let mut work = children(cx, root);
     while let Some(next) = work.pop() {

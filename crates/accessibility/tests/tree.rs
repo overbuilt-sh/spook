@@ -229,3 +229,16 @@ fn authors_can_name_anything() {
     assert_eq!(name("<input type=image id=t alt='' title=a>"), "");
     assert_eq!(about("#t::before { content: 'x' / 'one' }", "<button id=t>two</button>").1, "one two");
 }
+
+#[test]
+fn closed_details_only_have_their_summary() {
+    let html = |open: &str| {
+        format!("<details {open}><summary>More</summary><button>Buy</button> now</details>")
+    };
+    let closed = describe(&html(""));
+    assert!(closed.contains("More") && !closed.contains("Buy") && !closed.contains("now"), "{closed}");
+    let open = describe(&html("open"));
+    assert!(open.contains("Buy") && open.contains("now"), "{open}");
+    // The triangle is not one of the words.
+    assert_eq!(name("<details><summary id=t>More</summary></details>"), "More");
+}

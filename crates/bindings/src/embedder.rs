@@ -838,6 +838,12 @@ pub trait Embedder {
         None
     }
 
+    /// Whether something does not show because an element around it skips what
+    /// is in it, or is a closed `<details>`.
+    fn is_skipped(&self, _node: NodeId) -> bool {
+        false
+    }
+
     /// The outermost part of the flat tree hiding an editing position,
     /// including the node itself. A visible child can override visibility.
     fn hidden_ancestor(&self, _node: NodeId) -> Option<NodeId> {

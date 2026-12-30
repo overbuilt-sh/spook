@@ -6214,3 +6214,19 @@ fn details_without_a_summary_open_from_the_one_they_show() {
     page.click(100.0, 10.0);
     assert_eq!(page.evaluate(state).as_deref(), Ok("false,20"));
 }
+
+#[test]
+fn what_closed_details_and_until_found_elements_hide_is_not_there() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<!doctype html><details id=d><summary id=s>one</summary>two <button id=a>three</button></details>\
+                <div hidden=until-found><button id=b>four</button></div><button id=c>five</button>";
+    page.load_html(html, None);
+    let state = "[a, b, c].map(e => { document.activeElement.blur(); e.focus();\
+                 return [e.checkVisibility(), document.activeElement === e].join() }).join(' ')";
+    assert_eq!(page.evaluate(state).as_deref(), Ok("false,false false,false true,true"));
+    assert_eq!(page.evaluate("d.innerText").as_deref(), Ok("one"));
+    assert_eq!(page.evaluate("s.checkVisibility()").as_deref(), Ok("true"));
+    page.evaluate("d.open = true; b.parentNode.hidden = false").unwrap();
+    assert_eq!(page.evaluate(state).as_deref(), Ok("true,true true,true true,true"));
+    assert_eq!(page.evaluate("d.innerText").as_deref(), Ok("one\ntwo three"));
+}

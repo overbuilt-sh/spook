@@ -4270,6 +4270,11 @@ impl Embedder for View {
         self.style_of(node)
     }
 
+    fn is_skipped(&self, node: NodeId) -> bool {
+        self.update_styles();
+        self.styles.borrow().map().is_skipped(&self.document.borrow(), node)
+    }
+
     fn hidden_ancestor(&self, node: NodeId) -> Option<NodeId> {
         // Style is enough here. Looking up each ancestor's computed values
         // separately would repeat style and layout work on every key.
@@ -4280,11 +4285,13 @@ impl Embedder for View {
         let mut visible = false;
         let mut root = node;
         for outer in document.flat_ancestors(node) {
-            root = outer;
+            let inner = std::mem::replace(&mut root, outer);
             let Some(style) = styles.map().get(&outer) else { continue };
             visible |= style.visible;
             if !visible || style.display == Display::None || style.skips_content() {
                 hidden = Some(outer);
+            } else if inner != outer && style.folds_away(&document, inner) {
+                hidden = Some(inner);
             }
         }
         // An unassigned child or superseded slot fallback has a DOM

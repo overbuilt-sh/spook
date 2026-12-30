@@ -41,6 +41,7 @@ use crate::values::{
     PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, Unparsed, UserSelect, Value,
     VerticalAlign, WhiteSpace, WhiteSpaceTrim, WritingMode, parse_property, placed_name,
 };
+use spook_dom::{Document, NodeId};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -1665,6 +1666,17 @@ impl ComputedStyle {
     /// Whether what is inside does not show at all.
     pub fn skips_content(&self) -> bool {
         self.content_visibility == ContentVisibility::Hidden && self.containment(false).paint
+    }
+
+    /// Whether this is a `<details>` that only shows its summary.
+    pub fn is_folded(&self) -> bool {
+        let is_hidden = |content: &Rc<Self>| content.display == Display::None || content.skips_content();
+        self.details_content().is_some_and(is_hidden)
+    }
+
+    /// Whether a child does not show because this is one.
+    pub fn folds_away(&self, document: &Document, child: NodeId) -> bool {
+        self.is_folded() && !document.is_main_summary(child)
     }
 
     /// Whether this is painted as a unit, with its own order of layers:
