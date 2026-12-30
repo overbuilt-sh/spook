@@ -538,7 +538,8 @@ fn filters_leave_pictures_of_other_sites_alone() {
     // Only from those that can do anything to pixels, like frames themselves.
     let turn = "type=table tableValues='1 0'";
     let inverted = [0, 255, 255];
-    let cases = [("", "invert(1)", inverted), ("sandbox", "invert(1)", inverted), ("sandbox", "url(#i)", RED)];
+    let cases =
+        [("", "invert(1)", inverted), ("sandbox", "invert(1)", inverted), ("sandbox", "url(#i)", RED)];
     for (sandbox, filter, expected) in cases {
         for (old, new) in [(1, 0), (0, 1)] {
             let mut page = Page::new(24.0, 24.0);
