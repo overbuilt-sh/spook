@@ -126,7 +126,7 @@ pub mod names {
     use super::*;
 
     /// What asks for something, where an answer came from, and protocols.
-    const KNOWN: [&str; 25] = [
+    const KNOWN: [&str; 26] = [
         "",
         "beacon",
         "cache",
@@ -148,6 +148,7 @@ pub mod names {
         "network",
         "object",
         "other",
+        "ping",
         "race-network-and-fetch-handler",
         "script",
         "video",
