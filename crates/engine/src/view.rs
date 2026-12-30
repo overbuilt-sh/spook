@@ -46,8 +46,8 @@ use spook_bindings::{
     Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, Connect, Dialog, Embedder, FileRequest, FontState,
     HighlightRegistry, LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission, Permit,
     Picture as PictureState, PictureChoice, PictureSource, Pixels, Point, Post, Rect, Region, Request,
-    Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea,
-    SvgLetter, Tab, Tell, TellPermit, TextPlace, TextStep, TextUnit,
+    Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side, Sight,
+    StorageArea, SvgLetter, Tab, Tell, TellPermit, TextPlace, TextStep, TextUnit,
 };
 use spook_css::font::FontFace;
 use spook_css::link;
@@ -1563,10 +1563,22 @@ impl View {
     /// What is searched for, and where that is.
     fn finds(&self, tree: &LayoutTree, movers: &Tree) -> (Option<Search>, Option<Finds>) {
         let search = self.search.borrow().clone();
-        let root = tree.root.as_ref().filter(|_| search.is_some());
-        let finds =
-            search.as_ref().zip(root).map(|(search, root)| find::find(root, movers, &self.fonts, search));
+        let finds = search.as_ref().and_then(|search| self.find_in(tree, movers, search));
         (search, finds)
+    }
+
+    fn find_in(&self, tree: &LayoutTree, movers: &Tree, search: &Search) -> Option<Finds> {
+        let (document, styles) = (self.document.borrow(), self.styles.borrow());
+        let root = tree.root.as_ref()?;
+        let place = find::Place { document: &document, styles: styles.map(), root, movers };
+        Some(find::find(&place, &self.fonts, search))
+    }
+
+    /// The text of a find that has to be revealed before the user can see it.
+    pub fn hidden_find(&self, index: usize) -> Option<NodeId> {
+        let frame = self.frame();
+        let finds = frame.finds.as_ref()?;
+        finds.hidden.get(&index).copied()
     }
 
     /// Where the selection starts and ends, even if nothing is in it.
@@ -1678,11 +1690,13 @@ impl View {
     }
 
     /// Search just this document without changing the user's find session.
-    pub fn show_text(&self, search: &Search) -> bool {
+    pub fn show_text(&self, search: &Search) -> Sight {
         let frame = self.frame();
-        let Some(root) = frame.laid.tree.root.as_ref() else { return false };
-        let found = find::find(root, &frame.laid.movers, &self.fonts, search);
-        let Some(place) = found.places.first() else { return false };
+        let found = self.find_in(&frame.laid.tree, &frame.laid.movers, search).unwrap_or_default();
+        let Some(place) = found.places.first() else { return Sight::Missing };
+        if let Some(node) = found.hidden.get(&0) {
+            return Sight::Hidden(*node);
+        }
         if let Some(article) = Article::capture(&self.document.borrow(), &frame.laid, &found) {
             self.article.replace(Some(article));
             self.frame.take();
@@ -1691,7 +1705,7 @@ impl View {
         let rect = || frame.laid.on_window(place, self.scroll.get());
         let placement = Placement::Physical([Alignment::Center; 2]);
         self.bring(place.link, None, &rect, Edges::all(0.0), placement, Behavior::Instant);
-        true
+        Sight::Shown
     }
 
     pub fn clear_article(&self) {
@@ -3460,6 +3474,11 @@ impl Embedder for View {
 
     fn scroll_to_fragment(&self, fragment: &str) {
         self.show_fragment(fragment, Behavior::Auto);
+    }
+
+    fn go_to_text(&self, directives: &str) -> Sight {
+        let search = Search::directives(directives).filter(|_| self.scrolls.get() == 0);
+        search.map_or(Sight::Missing, |search| self.show_text(&search))
     }
 
     fn awaits_fragment(&self) -> bool {

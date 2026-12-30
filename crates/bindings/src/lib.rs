@@ -44,7 +44,7 @@ pub use embedder::{
     ResponseKind, Scrolling, Side, State, SvgLetter, credentials,
 };
 pub use embedder::{Clip, Dialog, NewTab, TextPlace, TextStep, TextUnit};
-pub use embedder::{FontState, SnapChange};
+pub use embedder::{FontState, Sight, SnapChange};
 pub use html::assist::{Assist, assist};
 pub use html::canvas::SharedSurface;
 pub use html::choices::{Choice, ChoiceRequest, pick as pick_choice};
