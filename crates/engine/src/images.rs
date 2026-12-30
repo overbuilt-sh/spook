@@ -34,7 +34,7 @@ pub enum Image {
     /// One of an element that is still loading. Its box is there already, with
     /// the size that the page gives it, so that nothing moves later:
     /// <https://html.spec.whatwg.org/multipage/rendering.html#images-3>
-    Awaited,
+    Awaited([u32; 2]),
     /// One with more or fewer pixels than its size in CSS.
     Dense(Rc<Image>, f32),
 }
@@ -145,7 +145,7 @@ impl Image {
     /// Whether it may look different some time later.
     pub fn changes(&self) -> bool {
         match self {
-            Self::Bitmap(_) | Self::Awaited => false,
+            Self::Bitmap(_) | Self::Awaited(_) => false,
             Self::Vector(vector) => vector.is_animated(),
             Self::Surface(_) | Self::Film(..) => true,
             Self::Dense(image, _) => image.changes(),
@@ -156,7 +156,7 @@ impl Image {
         match self {
             Self::Bitmap(bitmap) => Natural::exact(bitmap.width(), bitmap.height()),
             Self::Vector(vector) => vector.natural_size(),
-            Self::Awaited => Natural::exact(0.0, 0.0),
+            Self::Awaited([width, height]) => Natural::exact(*width as f32, *height as f32),
             Self::Film(_, [width, height]) => Natural::exact(*width as f32, *height as f32),
             Self::Dense(image, density) => {
                 let natural = image.natural_size();
@@ -224,7 +224,7 @@ impl Image {
             }
             Self::Vector(vector) => vector.draw(area, items),
             Self::Dense(image, _) => image.draw(area, items),
-            Self::Awaited => {}
+            Self::Awaited(_) => {}
         }
     }
 }
@@ -308,11 +308,15 @@ pub enum Status {
 }
 
 /// What came of a picture, and whether scripts may know it.
-type Answer = (PictureSource, Option<(Loaded, bool)>);
+enum Answer {
+    Header(PictureSource, [u32; 2]),
+    Finished(PictureSource, Option<(Loaded, bool)>),
+}
 
 /// All pictures of a document. They load once something asks for them.
 pub struct Images {
     known: HashMap<PictureSource, Status>,
+    pub headers: HashMap<PictureSource, [u32; 2]>,
     /// What elements asked for, and not only the layout.
     asked: HashSet<PictureSource>,
     pending: usize,
@@ -325,7 +329,7 @@ pub struct Images {
     workers: Workers,
     sender: Sender<Answer>,
     finished: Receiver<Answer>,
-    /// Counts pictures that loaded or failed.
+    /// Changes on new dimensions, completion or failure.
     pub generation: u64,
     /// Counts how often some of them moved.
     pub moves: u64,
@@ -346,6 +350,7 @@ impl Images {
         let (sender, finished) = channel();
         Self {
             known: HashMap::new(),
+            headers: HashMap::new(),
             asked: HashSet::new(),
             pending: 0,
             loading: Vec::new(),
@@ -404,7 +409,12 @@ impl Images {
         let source = source.clone();
         let (workers, signal, sender) = (self.workers.clone(), self.signal.clone(), self.sender.clone());
         let is_named_vector = source.url.path().ends_with(".svg");
-        self.loading.extend(self.network.load_and_tell(request, move |result| {
+        let gif = !source.is_document
+            && !source.is_from_style
+            && source.integrity.is_empty()
+            && source.url.path().ends_with(".gif");
+        let key = gif.then(|| source.clone());
+        let done = move |result: Result<Response, spook_net::Error>| {
             workers.run(move || {
                 let read = || match source.is_document {
                     true => Loaded::read_document(&result.ok()?),
@@ -412,11 +422,26 @@ impl Images {
                 };
                 // A broken picture must not take the worker down with it.
                 let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or(None);
-                if sender.send((source, image)).is_ok() {
+                if sender.send(Answer::Finished(source, image)).is_ok() {
                     signal.wake();
                 }
             });
-        }));
+        };
+        let loading = if let Some(key) = key {
+            let (sender, signal) = (self.sender.clone(), self.signal.clone());
+            self.network.load_gif(
+                request,
+                move |size| {
+                    if sender.send(Answer::Header(key, size)).is_ok() {
+                        signal.wake();
+                    }
+                },
+                done,
+            )
+        } else {
+            self.network.load_and_tell(request, done)
+        };
+        self.loading.extend(loading);
         Status::Loading
     }
 
@@ -491,9 +516,17 @@ impl Images {
 
     /// Takes in what has loaded.
     pub fn poll(&mut self) {
-        while let Ok((source, image)) = self.finished.try_recv() {
-            self.pending -= 1;
+        while let Ok(answer) = self.finished.try_recv() {
             self.generation += 1;
+            let (source, image) = match answer {
+                Answer::Header(source, size) => {
+                    self.headers.insert(source, size);
+                    continue;
+                }
+                Answer::Finished(source, image) => (source, image),
+            };
+            self.headers.remove(&source);
+            self.pending -= 1;
             let status = image.map_or(Status::Failed, |(image, is_shared)| {
                 let image = image.finish(Some(&source.url), source.url.fragment().unwrap_or(""), &self.fonts);
                 if let Image::Vector(vector) = &image

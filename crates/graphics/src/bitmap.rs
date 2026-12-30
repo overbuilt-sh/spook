@@ -42,6 +42,19 @@ struct Scaled {
 }
 
 impl Bitmap {
+    /// The GIF logical screen, without allocating pixels or reading a frame.
+    pub fn gif_size(bytes: &[u8]) -> Option<[u32; 2]> {
+        let header = bytes.get(..13)?;
+        if !matches!(&header[..6], b"GIF87a" | b"GIF89a") {
+            return None;
+        }
+        let [width, height] = [6, 8].map(|i| u32::from(u16::from_le_bytes([header[i], header[i + 1]])));
+        ((1..=MAX_SIDE).contains(&width)
+            && (1..=MAX_SIDE).contains(&height)
+            && u64::from(width) * u64::from(height) * 4 <= MAX_BYTES)
+            .then_some([width, height])
+    }
+
     /// Decodes PNG, JPEG, GIF, WebP, BMP or ICO, going by the content. Of an
     /// animation, only the first frame is kept. Photos are turned the way that
     /// the camera says.
@@ -253,6 +266,21 @@ fn half(picture: &Pixmap) -> Option<Pixmap> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gif_logical_screen_is_bounded_before_decode() {
+        let mut header = *b"GIF89a\x28\0\x14\0\0\0\0";
+        assert_eq!(Bitmap::gif_size(&header[..12]), None);
+        assert_eq!(Bitmap::gif_size(&header), Some([40, 20]));
+        header[6] = 0;
+        assert_eq!(Bitmap::gif_size(&header), None);
+        header[6..10].fill(255);
+        assert_eq!(Bitmap::gif_size(&header), None);
+        header[6..10].copy_from_slice(&[0, 32, 0, 32]);
+        assert_eq!(Bitmap::gif_size(&header), Some([8192, 8192]));
+        header[0] = b'X';
+        assert_eq!(Bitmap::gif_size(&header), None);
+    }
 
     /// How it was done one pixel after the other.
     fn slow_half(picture: &Pixmap) -> Option<Pixmap> {
