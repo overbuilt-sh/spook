@@ -22,6 +22,27 @@ fn selectionchange_is_queued_per_target_and_can_be_queued_again_by_a_listener() 
 }
 
 #[test]
+fn selectionchange_queued_by_a_listener_follows_an_already_waiting_timer() {
+    let mut page = Page::new("<!doctype html><p id=q>abcd</p>", &[]);
+    let log = page.run(
+        "const s=getSelection();let count=0;
+         document.onselectionchange=()=>{
+           console.log('change',++count);
+           if (count===1) {
+             s.collapse(q.firstChild,2);s.collapse(q.firstChild,0);
+             Promise.resolve().then(()=>console.log('microtask',count));
+           }
+         };
+         s.collapse(q.firstChild,1);
+         (async()=>{
+           await new Promise(setTimeout); console.log('first',count);
+           await new Promise(setTimeout); console.log('second',count);
+         })();",
+    );
+    assert_eq!(log, "change 1\nmicrotask 1\nfirst 1\nchange 2\nsecond 2");
+}
+
+#[test]
 fn selectionchange_reaches_detached_controls_and_html_handlers() {
     let mut page =
         Page::new("<!doctype html><div id=box onselectionchange='console.log(event.target.id)'></div>", &[]);

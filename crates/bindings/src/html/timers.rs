@@ -7,6 +7,7 @@ use crate::world::World;
 use spook_js::{FastMap, JsResult, Value, Vm};
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 pub struct Timer {
     pub callback: Value,
@@ -31,23 +32,24 @@ impl Timer {
 /// All that were started and did not run yet.
 #[derive(Default)]
 pub struct Timers {
-    /// By when they are due, in milliseconds since the start, and their id.
-    waiting: BTreeMap<(u64, u32), Timer>,
+    /// By when they are due since the start, and their id.
+    waiting: BTreeMap<(Duration, u32), Timer>,
     /// When each is due, as scripts stop them by their id.
-    due: FastMap<u32, u64>,
+    due: FastMap<u32, Duration>,
 }
 
 impl Timers {
-    /// When the next is due, and its id.
-    pub fn next(&self) -> Option<(u64, u32)> {
-        self.waiting.keys().next().copied()
+    /// The same millisecond clock used by queued tasks and the scheduler.
+    pub fn next(&self) -> Option<(f64, u32)> {
+        let &(due, id) = self.waiting.keys().next()?;
+        Some((due.as_secs_f64() * 1000.0, id))
     }
 
     pub fn values(&self) -> impl Iterator<Item = &Timer> {
         self.waiting.values()
     }
 
-    fn insert(&mut self, due: u64, id: u32, timer: Timer) {
+    fn insert(&mut self, due: Duration, id: u32, timer: Timer) {
         self.due.insert(id, due);
         self.waiting.insert((due, id), timer);
     }
@@ -119,9 +121,12 @@ fn add(cx: &mut Cx, callback: Value, arguments: Vec<Value>, delay: f64, repeat: 
 fn schedule(world: &World, id: u32, timer: Timer, delay: f64) {
     // Timers that keep starting others are slowed down.
     let delay = if timer.nesting > 5 { delay.max(4.0) } else { delay };
-    let due = (world.precise_now() + delay).ceil() as u64;
+    // Rounding up to a whole millisecond lets newer tasks jump ahead of
+    // already due timers, including work queued by a reentrant listener.
+    let wait = Duration::from_secs_f64(delay.min(u64::MAX as f64) / 1000.0);
+    let due = world.started.elapsed() + wait;
     world.timers.borrow_mut().insert(due, id, timer);
-    world.embedder.wake_after(std::time::Duration::from_secs_f64(delay.min(1e9) / 1000.0));
+    world.embedder.wake_after(wait.min(Duration::from_millis(1_000_000_000)));
 }
 
 pub fn clear(cx: &mut Cx) -> JsResult {
@@ -141,7 +146,7 @@ pub fn clear(cx: &mut Cx) -> JsResult {
 /// whether there was one.
 pub fn run_due(world: &Rc<World>, vm: &mut Vm, before: Option<f64>) -> bool {
     let now = before.unwrap_or(f64::INFINITY).min(world.precise_now());
-    let first = world.timers.borrow().next().filter(|(due, _)| *due as f64 <= now);
+    let first = world.timers.borrow().next().filter(|(due, _)| *due <= now);
     let Some((_, id)) = first else { return false };
     let Some(timer) = world.timers.borrow_mut().remove(id) else { return false };
     if !timer.can_run(world) {
