@@ -273,14 +273,14 @@ fn promise_consumers_short_circuit_and_preserve_indices_and_undefined() {
              source.forEach((x,i) => seen.push(x + i)).then(() => seen.join(':')),
              empty.reduce(() => 1, undefined).then(x => x === undefined),
              empty.first().catch(e => e.name), empty.last().catch(e => e.name),
-             empty.reduce(() => 1).catch(e => e.name),
+             empty.reduce(() => 1).catch(e => e instanceof TypeError),
              source.forEach(() => { throw 'visitor' }).catch(e => e),
              source.some(0).catch(e => e.name)
          ]).then(values => console.log(values.join()))",
     );
     assert_eq!(
         log,
-        "2:5:7,2,7,5,true,false,17,17,2:6:9,true,RangeError,RangeError,RangeError,visitor,TypeError"
+        "2:5:7,2,7,5,true,false,17,17,2:6:9,true,RangeError,RangeError,true,visitor,TypeError"
     );
 }
 
@@ -297,6 +297,81 @@ fn consumers_abort_independently_even_inside_a_predicate() {
              .then(reasons => console.log(seen.join(), reasons.join()))",
     );
     assert_eq!(log, "true,last predicate,last,early");
+}
+
+#[test]
+fn for_each_rejection_runs_between_outer_and_inner_abort_jobs() {
+    STRESS.set(7);
+    let mut page = Page::new("", &[]);
+    let setup = "const seen = [], ctrl = new AbortController(), reason = {}; let sink;
+         const stream = new Observable(s => {
+             sink = s;
+             s.signal.onabort = () => {
+                 seen.push('inner', s.signal.reason === reason);
+                 queueMicrotask(() => seen.push('inner job'));
+             };
+             s.addTeardown(() => seen.push('cleanup'));
+         });
+         const iterator = Array.prototype[Symbol.iterator];
+         AbortSignal.any = () => { throw 'overridden any' };
+         Array.prototype[Symbol.iterator] = () => { throw 'overridden iterator' };
+         stream.forEach(() => {}, ctrl).catch(e => seen.push(e === reason ? 'rejected' : 'wrong'));
+         Array.prototype[Symbol.iterator] = iterator;
+         ctrl.signal.addEventListener('abort', e => {
+             e.stopImmediatePropagation();
+             seen.push('outer', sink.active);
+             queueMicrotask(() => seen.push('outer job'));
+         })";
+    assert_eq!(page.run(setup), "");
+    page.vm.collect_garbage();
+    assert_eq!(page.run("ctrl.abort(reason); seen.push(sink.active)"), "");
+    assert_eq!(page.eval("seen.join()"), "outer,true,inner,true,cleanup,false,outer job,rejected,inner job");
+}
+
+#[test]
+fn consumer_settlement_precedes_jobs_from_producer_teardown() {
+    let log = run(
+        "const seen = [], ctrl = new AbortController(); let sink;
+         const stream = new Observable(s => {
+             sink = s;
+             s.addTeardown(() => queueMicrotask(() => seen.push('cleanup')));
+         });
+         stream.forEach(() => { throw 'visitor' }).catch(e => seen.push(e));
+         sink.next(1);
+         seen.push(sink.active);
+         stream.first().then(v => seen.push(v));
+         sink.next(2);
+         seen.push(sink.active);
+         ctrl.signal.onabort = () => queueMicrotask(() => seen.push('outer'));
+         stream.toArray(ctrl).catch(e => seen.push(e));
+         ctrl.abort('cancel');
+         seen.push(sink.active);
+         queueMicrotask(() => console.log(seen.join()))",
+    );
+    assert_eq!(log, "false,false,false,visitor,cleanup,2,cleanup,cancel,cleanup,outer");
+}
+
+#[test]
+fn resolving_a_first_value_can_abort_another_consumer_on_the_same_signal() {
+    let log = run(
+        "const ctrl = new AbortController(), seen = []; let sink;
+         const stream = new Observable(s => {
+             sink = s;
+             s.addTeardown(() => seen.push('cleanup'));
+         });
+         const first = stream.first(ctrl);
+         const each = stream.forEach(() => seen.push('unexpected'), ctrl).catch(e => e);
+         sink.next({
+             get then() {
+                 seen.push(sink.active);
+                 ctrl.abort('stop');
+                 seen.push(sink.active);
+                 return resolve => resolve(9);
+             }
+         });
+         Promise.all([first, each]).then(a => console.log(seen.join(), a.join()))",
+    );
+    assert_eq!(log, "true,cleanup,false 9,stop");
 }
 
 #[test]
