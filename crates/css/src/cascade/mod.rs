@@ -34,4 +34,4 @@ pub use functions::{has_references, is_valid};
 pub use mix::Mixed;
 pub use pages::PageStyle;
 pub use presentation::is_attribute;
-pub use styles::{Changes, Moving, StyleInput, StyleMap, Styles};
+pub use styles::{Changes, HighlightPaint, Moving, StyleInput, StyleMap, Styles};

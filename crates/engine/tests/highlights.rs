@@ -884,3 +884,135 @@ fn highlights_follow_edits_but_leave_selection_controls_and_find_alone() {
     assert_eq!(page.found().count, 1);
     assert_eq!(page.selected_text().as_deref(), Some("gh"));
 }
+
+const PINK: Pixel = [255, 0, 255, 255];
+
+/// The colors in the middle of the first four letters in every row where the
+/// first is blue, along with how many lines these rows make up.
+fn blue_lines(page: &mut Page) -> (usize, Vec<[Pixel; 4]>) {
+    let pixels = draw(page);
+    let at = |y: u32, i: u32| pixels.as_chunks::<4>().0[(y * WIDTH + 6 + i * 12) as usize];
+    let rows: Vec<u32> = (0..60).filter(|&y| at(y, 0) == BLUE).collect();
+    let bands = rows.chunk_by(|a, b| a + 1 == *b).count();
+    (bands, rows.iter().map(|&y| [0, 1, 2, 3].map(|i| at(y, i))).collect())
+}
+
+#[test]
+fn own_lines_take_the_ink_of_the_top_layer_that_has_one() {
+    // No letters, so that only the lines are seen.
+    let mut page = load(
+        "<style>p{margin-top:16px;text-decoration:underline overline line-through blue 2px}
+         ::highlight(a){color:red}::highlight(b){color:lime}
+         ::highlight(back){background:white}::highlight(current){color:currentColor}
+         ::selection{background:white}.ink::selection{color:#f0f}</style>\
+         <p id=word>&nbsp;&nbsp;&nbsp;&nbsp;</p>",
+    );
+    let plain = draw(&mut page);
+    page.evaluate(
+        "const t = word.firstChild;
+         const span = (i,j) => {const r = new Range(); r.setStart(t,i); r.setEnd(t,j); return r};
+         const a = new Highlight(span(1,3)), b = new Highlight(span(2,3));
+         const back = new Highlight(span(0,4)), current = new Highlight(span(1,2));
+         back.priority = 5; current.priority = 6;
+         CSS.highlights.set('a',a); CSS.highlights.set('b',b); CSS.highlights.set('back',back)",
+    )
+    .unwrap();
+    for (action, colors) in [
+        ("", [BLUE, RED, GREEN, BLUE]),
+        ("a.priority = 1", [BLUE, RED, RED, BLUE]),
+        // The color of the element, so its lines keep theirs.
+        ("CSS.highlights.set('current',current)", [BLUE, BLUE, RED, BLUE]),
+        ("CSS.highlights.delete('current')", [BLUE, RED, RED, BLUE]),
+        // Without a color, selected text looks as if it had no highlight.
+        ("getSelection().setBaseAndExtent(t,2,t,4)", [BLUE, RED, BLUE, BLUE]),
+        ("word.className = 'ink'", [BLUE, RED, PINK, PINK]),
+        ("getSelection().removeAllRanges()", [BLUE, RED, RED, BLUE]),
+        ("a.clear()", [BLUE, BLUE, GREEN, BLUE]),
+    ] {
+        page.evaluate(action).unwrap();
+        let (bands, rows) = blue_lines(&mut page);
+        assert_eq!(bands, 3, "{action}");
+        for row in rows {
+            assert_eq!(row, colors, "{action}");
+        }
+    }
+    page.evaluate("CSS.highlights.clear()").unwrap();
+    assert!(draw(&mut page) == plain);
+}
+
+#[test]
+fn recolored_lines_match_ordinary_ones_of_every_kind() {
+    let base = "p{margin-top:16px;color:red}::selection{background:transparent;color:blue}\
+                ::highlight(note){color:blue}";
+    for lines in ["underline", "overline", "line-through"] {
+        for style in ["solid", "double", "dotted", "dashed", "wavy"] {
+            let page = |own: &str| load(&format!("<style>{base}p{{{own}}}</style><p id=word>Mgpq MMM</p>"));
+            let mut expected = page(&format!("color:blue;text-decoration:{style} blue {lines}"));
+            let expected = draw(&mut expected);
+            let mut actual = page(&format!("text-decoration:{style} lime {lines}"));
+            assert!(draw(&mut actual) != expected);
+            actual.evaluate("getSelection().selectAllChildren(word)").unwrap();
+            assert!(draw(&mut actual) == expected, "selected {style} {lines}");
+            actual
+                .evaluate(
+                    "getSelection().removeAllRanges();
+                     const r = new Range(); r.selectNodeContents(word);
+                     CSS.highlights.set('note',new Highlight(r))",
+                )
+                .unwrap();
+            assert!(draw(&mut actual) == expected, "highlighted {style} {lines}");
+        }
+    }
+}
+
+#[test]
+fn translucent_selection_replaces_the_text_and_recolors_its_lines() {
+    // Mirror css-pseudo/highlight-painting-003 and 004, on the whole text.
+    let base = "p{margin-top:16px;line-height:normal;text-decoration-skip-ink:none}";
+    let (green, purple, blue) = ("#38e038c0", "#663399c0", "#3838e0c0");
+    for (own, added) in [("solid line-through", "solid underline"), ("wavy underline", "wavy line-through")] {
+        let mut page = load(&format!(
+            "<style>{base}p{{color:#e03838c0;text-decoration:#c0c000c0 {own}}}
+             p::selection{{background:{green};color:{purple};text-decoration:{blue} {added}}}</style>\
+             <p id=word>quick</p>"
+        ));
+        let plain = draw(&mut page);
+        page.evaluate("getSelection().selectAllChildren(word)").unwrap();
+        let mut reference = load(&format!(
+            "<style>{base}p{{color:{purple};text-decoration:{purple} {own}}}
+             span{{background:{green};text-decoration:{blue} {added}}}</style>\
+             <p><span>quick</span></p>"
+        ));
+        assert!(draw(&mut page) == draw(&mut reference), "{own}, {added}");
+        page.evaluate("getSelection().removeAllRanges()").unwrap();
+        assert!(draw(&mut page) == plain);
+    }
+}
+
+#[test]
+fn selection_lines_in_current_color_take_the_ink_below() {
+    // Mirror css-pseudo/highlight-painting-currentcolor-003 and 003b.
+    let mut page = load(
+        "<style>p{color:blue}::highlight(a){color:red}::highlight(b){color:lime}
+         ::selection{color:currentColor;background:white;text-decoration:underline 2px}
+         .ink::selection{color:#f0f}.off::selection{text-decoration-line:none}</style>\
+         <p id=word>&nbsp;&nbsp;&nbsp;&nbsp;</p>",
+    );
+    let plain = draw(&mut page);
+    page.evaluate(
+        "const t = word.firstChild;
+         const span = (i,j) => {const r = new Range(); r.setStart(t,i); r.setEnd(t,j); return r};
+         CSS.highlights.set('a',new Highlight(span(1,2)));
+         CSS.highlights.set('b',new Highlight(span(2,3)));
+         getSelection().selectAllChildren(word)",
+    )
+    .unwrap();
+    let (bands, rows) = blue_lines(&mut page);
+    assert_eq!(bands, 1);
+    assert!(rows.iter().all(|row| *row == [BLUE, RED, GREEN, BLUE]), "{rows:?}");
+    let y = (16..30).find(|&y| row::<1>(&mut page, y) == [BLUE]).unwrap();
+    page.evaluate("word.className = 'ink'").unwrap();
+    assert_eq!(row::<5>(&mut page, y), [PINK, PINK, PINK, PINK, WHITE]);
+    page.evaluate("word.className = 'off'").unwrap();
+    assert!(draw(&mut page) == plain);
+}

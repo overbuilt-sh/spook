@@ -1213,8 +1213,9 @@ impl StyleEngine {
         (style, base.map(Rc::new))
     }
 
-    /// The background and ink of `::selection` or a named `::highlight()`,
-    /// keeping absent declarations separate for highlight inheritance.
+    /// The background, ink and lines of `::selection` or a named
+    /// `::highlight()`, keeping absent declarations separate for highlight
+    /// inheritance. The flag is whether the ink is that of the layer below.
     pub(super) fn highlight(
         &self,
         matches: &Matches,
@@ -1223,7 +1224,7 @@ impl StyleEngine {
         root: Option<&ComputedStyle>,
         name: Option<&str>,
         svg: bool,
-    ) -> ([Option<Color>; 2], HighlightDecoration) {
+    ) -> ([Option<Color>; 2], bool, HighlightDecoration) {
         let Context { viewport, substitutions, units, .. } = *lookup.context;
         let mut matched = Vec::new();
         let part = if name.is_some() { PseudoElement::Highlight } else { PseudoElement::Selection };
@@ -1237,22 +1238,16 @@ impl StyleEngine {
             }
         }
         let declarations = cascade(&mut matched);
+        let last = |property: Longhand| declarations.iter().rev().find(|d| d.property == property);
+        let inherits = |d: &Declaration| matches!(d.value, Value::Inherit | Value::Unset);
         let is_set = |property: Longhand| {
-            let last = declarations.iter().rev().find(|d| d.property == property);
-            last.is_some_and(|d| {
-                !rollback::is_special(d)
-                    && (name.is_none() || !matches!(d.value, Value::Inherit | Value::Unset))
-            })
+            last(property).is_some_and(|d| !rollback::is_special(d) && (name.is_none() || !inherits(d)))
         };
         let fill = crate::svg::SvgProperty::Fill;
         let has_fill = svg && is_set(Longhand::Svg(fill));
-        let has_ink = is_set(Longhand::Color)
-            && !(svg
-                && declarations
-                    .iter()
-                    .rev()
-                    .find(|d| d.property == Longhand::Color)
-                    .is_some_and(|d| matches!(d.value, Value::CurrentColor)));
+        let is_current = last(Longhand::Color).is_some_and(|d| matches!(d.value, Value::CurrentColor));
+        let has_ink = is_set(Longhand::Color) && !(svg && is_current);
+        let follows = has_ink && (is_current || last(Longhand::Color).is_some_and(|d| inherits(d)));
         let has_background = is_set(Longhand::BackgroundColor);
         let [lines, style_set, color, thickness] = [
             Longhand::DecorationLine,
@@ -1260,10 +1255,10 @@ impl StyleEngine {
             Longhand::DecorationColor,
             Longhand::DecorationThickness,
         ]
-        .map(|property| !svg && name.is_some() && is_set(property));
+        .map(|property| !svg && last(property).is_some_and(|d| !rollback::is_special(d) && !inherits(d)));
         let decorated = lines || style_set || color || thickness;
         if !has_ink && !has_background && !has_fill && !decorated {
-            return ([None; 2], HighlightDecoration::default());
+            return ([None; 2], false, HighlightDecoration::default());
         }
         let root = Some(root.unwrap_or(style));
         let cascaded = Cascaded {
@@ -1293,7 +1288,7 @@ impl StyleEngine {
             line.color = color.then_some(own.color);
             line.thickness = thickness.then_some(own.thickness);
         }
-        ([has_background.then_some(own.background_color), ink], line)
+        ([has_background.then_some(own.background_color), ink], follows, line)
     }
 
     fn declarations<'a>(&'a self, (index, depth, near): Match, out: &mut Vec<(Key, &'a Declaration)>) {
