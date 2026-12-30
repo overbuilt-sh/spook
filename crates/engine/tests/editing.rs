@@ -2510,6 +2510,32 @@ fn character_steps_follow_the_clicked_and_dragged_letters() {
 }
 
 #[test]
+fn beforeinput_reports_collapsed_paragraph_edges_without_changing_selection() {
+    let mut page = load("<div id=e contenteditable><p>😀x   </p><p>   y</p></div>");
+    run(
+        &mut page,
+        "e.focus();const a=e.firstChild.firstChild,b=e.lastChild.firstChild;
+        let seen; e.onbeforeinput=ev=>{ev.preventDefault(); const [r]=ev.getTargetRanges();
+        seen=[r.startContainer===a,r.startOffset,r.endContainer===b,r.endOffset].join()}",
+    );
+    for (space, expected) in [("normal", "true,3,true,3"), ("pre-wrap", "true,6,true,0")] {
+        run(
+            &mut page,
+            &format!("e.style.whiteSpace='{space}';e.offsetHeight;getSelection().setBaseAndExtent(a,6,b,0)"),
+        );
+        for key in ["a", "Backspace", "Delete"] {
+            run(&mut page, "seen=''");
+            keys(&mut page, key);
+            assert_eq!(run(&mut page, "seen"), expected, "{space} {key}");
+            assert_eq!(
+                run(&mut page, "[getSelection().anchorOffset,getSelection().focusOffset].join()"),
+                "6,0"
+            );
+        }
+    }
+}
+
+#[test]
 fn character_steps_in_rich_text_report_the_range_that_is_actually_deleted() {
     let mut page = load(
         "<div id=e contenteditable></div><script>

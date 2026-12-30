@@ -169,6 +169,45 @@ fn into_texts(cx: &Cx, (start, end): (Point, Point)) -> (Point, Point) {
     (if is_text(from) { from } else { start }, if is_text(to) { to } else { end })
 }
 
+/// Joining paragraphs also removes the collapsed spaces at their facing
+/// edges. Report those characters without moving the script's selection.
+fn paragraph_edges(cx: &Cx, (mut start, mut end): (Point, Point)) -> (Point, Point) {
+    if start.0 == end.0 {
+        return (start, end);
+    }
+    let tree = cx.world.document.borrow();
+    let view = cx.view_of(start.0);
+    let edge = |node, leading| {
+        let parent = tree.parent(node)?;
+        let outer = if leading { tree.first_child(parent) } else { tree.last_child(parent) };
+        if outer != Some(node) {
+            return None;
+        }
+        let style = view.layout_style(parent)?;
+        let space = style.white_space;
+        if !matches!(style.display, Display::Block | Display::FlowRoot | Display::ListItem)
+            || !space.collapses_spaces()
+        {
+            return None;
+        }
+        let text = tree.text(node)?;
+        let collapses =
+            |c| matches!(c, ' ' | '\t') || !space.preserves_newlines() && matches!(c, '\r' | '\n');
+        Some(if leading {
+            (text.len() - text.trim_start_matches(collapses).len()) as u32
+        } else {
+            text::length(text.trim_end_matches(collapses))
+        })
+    };
+    if let Some(offset) = edge(start.0, false) {
+        start.1 = start.1.min(offset);
+    }
+    if let Some(offset) = edge(end.0, true) {
+        end.1 = end.1.max(offset);
+    }
+    (start, end)
+}
+
 /// A script's range can outlive the boxes at its ends. Resolve the target
 /// for the event and again after the handler, without changing the selection
 /// if the event is canceled. Never move a deletion to unrelated text.
@@ -239,7 +278,10 @@ fn edit(
     let Some(target) = edit_range(cx, host, ends, insert, true) else { return false };
     let redirected = target != ends;
     let target = if input.range.is_none() { input::visible_selection(cx, target) } else { target };
-    let input = Input { kind, range: Some(into_texts(cx, target)), ..input };
+    let reported = into_texts(cx, target);
+    let reported =
+        if insert || kind.starts_with("delete") { paragraph_edges(cx, reported) } else { reported };
+    let input = Input { kind, range: Some(reported), ..input };
     // A nested undo can restore a different selection in the same editor.
     // Selection-only changes can still redirect the shortcut.
     let history = |cx: &Cx| cx.world.window_for(document).map(|window| window.editing.history.revision());
