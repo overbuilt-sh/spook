@@ -107,25 +107,47 @@ fn change_mode(cx: &Cx, track: &Track, mode: &'static str) {
     if old == mode {
         return;
     }
-    // The pending flag belongs to the media element, not the individual
-    // track. Clear it before dispatch so listeners can request another turn.
     if let Some(media) = track.owner(cx)
         && let Some(object) = cached(cx, media, "textTracks")
         && let Some(list) = cx.state_of::<Tracks>(object)
-        && let Some(window) = cx.world.window_for(media)
-        && !list.change_pending.replace(true)
     {
-        cx.world.queue_for(Some(&window), vec![object], |cx, values| {
-            let Some(list) = cx.state_of::<Tracks>(values[0]) else { return };
-            list.change_pending.set(false);
-            events::fire(cx, values[0], "change", false, false);
-        });
+        queue_change(cx, media, object, &list);
     }
     if (old == "disabled") != (mode == "disabled") {
         if mode == "disabled" {
             track.cues.borrow_mut().reset();
         }
         timeline::changed(cx, track);
+    }
+}
+
+fn queue_change(cx: &Cx, media: NodeId, object: Value, list: &Tracks) {
+    let Some(window) = cx.world.window_for(media) else { return };
+    if list.change_pending.replace(true) {
+        return;
+    }
+    let generation = list.document_generation.get();
+    cx.world.queue_for(Some(&window), vec![object], move |cx, values| {
+        let Some(list) = cx.state_of::<Tracks>(values[0]) else { return };
+        if list.document_generation.get() != generation {
+            return;
+        }
+        // Clear before dispatch so listeners can request another turn.
+        list.change_pending.set(false);
+        events::fire(cx, values[0], "change", false, false);
+    });
+}
+
+/// The old window can discard its tasks when the frame closes. Descendant
+/// track adoption will reset resources and schedule selection in the new
+/// document, even if the old selection microtask has not run yet.
+pub(crate) fn media_adopted(cx: &Cx, media: NodeId) {
+    let Some(object) = cached(cx, media, "textTracks") else { return };
+    let Some(list) = cx.state_of::<Tracks>(object) else { return };
+    list.document_generation.set(list.document_generation.get() + 1);
+    list.selecting.set(false);
+    if list.change_pending.take() {
+        queue_change(cx, media, object, &list);
     }
 }
 
@@ -236,10 +258,14 @@ pub fn children_changed(cx: &mut Cx, media: NodeId) {
         if list.selecting.replace(true) {
             return;
         }
+        let generation = list.document_generation.get();
         let waiting = Cell::new(Some(window.loads.wait_for_track()));
         queue_microtask(cx, vec![object], move |cx, values| {
             drop(waiting.take());
             let Some(list) = cx.state_of::<Tracks>(values[0]) else { return };
+            if list.document_generation.get() != generation {
+                return;
+            }
             list.selecting.set(false);
             let Some(media) = cx.node_of(list.element) else { return };
             let Some(window) = cx.world.window_for(media) else { return };

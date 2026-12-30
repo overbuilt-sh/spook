@@ -43,9 +43,20 @@ fn serve_counted(page: &'static str, redirect: Option<Url>) -> (Url, Arc<AtomicU
             if path.ends_with(".webm") {
                 count.fetch_add(1, Ordering::Relaxed);
             }
-            if path == "/late-error.vtt" {
+            if matches!(path, "/late-error.vtt" | "/late-open.vtt") {
+                let open = path == "/late-open.vtt";
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(350));
+                    if open {
+                        let body = "WEBVTT\n\n00:00.000 --> 00:01.000\nlate";
+                        let _ = write!(
+                            reader.get_mut(),
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/vtt\r\nAccess-Control-Allow-Origin: *\r\n\
+                             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        return;
+                    }
                     let _ = write!(
                         reader.get_mut(),
                         "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -659,6 +670,75 @@ fn films_play_to_the_end() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn adopting_a_video_with_a_pending_track_requeues_selection_and_list_changes() {
+    let url = serve("<iframe srcdoc='<video><track></video>'></iframe>");
+    let mut page = load(url, None);
+    let script = "const frame = document.querySelector('iframe'), log = [];
+        const v = frame.contentDocument.querySelector('video'), t = v.firstElementChild;
+        const list = v.textTracks, track = t.track;
+        list.onchange = () => log.push(track.mode);
+        t.src = new URL('late-open.vtt', location.href).href;
+        track.mode = 'hidden';
+        await Promise.resolve();
+        log.push(t.readyState);
+        const ready = new Promise(done => {
+            t.onload = t.onerror = e => done(e.type);
+        });
+        track.mode = 'showing'; track.mode = 'hidden';
+        document.body.appendChild(document.adoptNode(v));
+        frame.remove();
+        log.push(await ready, list === v.textTracks, list[0] === track, track.cues[0].text);
+        const changed = new Promise(done => list.addEventListener('change', done, {once:true}));
+        track.mode = 'showing'; await changed;
+        return log";
+    assert_eq!(run(&mut page, script), "1,hidden,load,true,true,late,showing");
+}
+
+#[test]
+fn moving_a_loading_track_rechecks_destination_cors_and_preserves_script_cues() {
+    let other = serve("");
+    let url = serve("<video></video><iframe srcdoc='<video crossorigin=anonymous></video>'></iframe>");
+    let mut page = load(url, None);
+    let script = "const frame = document.querySelector('iframe'), log = [];
+        const from = frame.contentDocument.querySelector('video'), to = document.querySelector('video');
+        const t = from.ownerDocument.createElement('track'), track = t.track;
+        const next = () => new Promise(done => { t.onload = t.onerror = e => done(e.type) });
+        t.src = '$other/late-open.vtt'; track.mode = 'hidden';
+        const own = new VTTCue(2, 3, 'own'); track.addCue(own);
+        from.append(t); await Promise.resolve();
+        log.push(t.readyState);
+        const blocked = next();
+        to.append(document.adoptNode(t));
+        log.push(await blocked, t.readyState, track.cues.length, track.cues[0] === own);
+        const allowed = next(); to.crossOrigin = 'anonymous';
+        log.push(await allowed, track.cues.length, track.cues[0].text);
+        t.remove();
+        return [...log, t.readyState, track.cues.length, track.cues[0] === own]";
+    let script = script.replace("$other/", other.as_str());
+    assert_eq!(run(&mut page, &script), "1,error,3,1,true,load,2,late,0,1,true");
+}
+
+#[test]
+fn removing_an_adopted_loading_track_does_not_publish_its_response() {
+    let mut page = load(serve("<video></video><iframe srcdoc='<video></video>'></iframe>"), None);
+    let script = "const frame = document.querySelector('iframe'), log = [];
+        const v = document.querySelector('video'), t = document.createElement('track');
+        t.src = new URL('late-open.vtt', location.href).href;
+        t.track.mode = 'hidden';
+        t.onload = t.onerror = e => log.push(e.type);
+        v.append(t); await Promise.resolve(); log.push(t.readyState);
+        frame.contentDocument.querySelector('video').append(t);
+        await Promise.resolve(); log.push(t.readyState);
+        t.remove();
+        const barrier = document.createElement('track');
+        barrier.track.mode = 'hidden'; barrier.src = 'late-error.vtt';
+        const done = new Promise(resolve => barrier.onerror = resolve);
+        v.append(barrier); await done;
+        return [...log, t.readyState, t.track.cues.length]";
+    assert_eq!(run(&mut page, script), "1,1,0,0");
 }
 
 #[test]

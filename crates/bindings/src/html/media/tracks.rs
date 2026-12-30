@@ -2,7 +2,7 @@
 
 mod cues;
 mod loading;
-pub(super) use loading::{initial_tracks, still_loading};
+pub(super) use loading::{initial_tracks, media_adopted, still_loading};
 pub(super) mod timeline;
 mod vtt;
 
@@ -85,6 +85,7 @@ impl Track {
 /// The text tracks of a media element.
 struct Tracks {
     element: Value,
+    document_generation: Cell<u64>,
     selecting: Cell<bool>,
     change_pending: Cell<bool>,
     /// Last reported DOM membership. Indexed reads still use the live tree.
@@ -108,6 +109,7 @@ pub fn tracks(cx: &mut Cx) -> JsResult {
     cx.cached("textTracks", |cx| {
         let list = Tracks {
             element,
+            document_generation: Cell::new(0),
             selecting: Cell::new(false),
             change_pending: Cell::new(false),
             children: RefCell::default(),
