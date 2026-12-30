@@ -10,6 +10,7 @@ use crate::webidl::{Cx, Interface, interface};
 use spook_dom::{Document, NodeData, NodeId};
 use spook_js::{JsResult, Value};
 use spook_net::policies::Feature;
+use url::Url;
 
 const REFUSED: &str = "The user did nothing to ask for this, or a policy forbids it";
 
@@ -72,6 +73,82 @@ const UNWANTED: &[&str] = &[
     "applet", "base", "embed", "frame", "frameset", "iframe", "link", "meta", "noscript", "object", "script",
     "style", "template", "title",
 ];
+
+// Only expand paths on web origins. A fragment, empty link or query alone
+// would otherwise copy the current document's path or query into the clip.
+fn copied_href(base: &Url, raw: &str) -> Option<String> {
+    let href = raw.trim_matches(|c: char| c <= ' ');
+    if href.is_empty() || href.starts_with(['#', '?']) {
+        return Some(raw.to_owned());
+    }
+    let (url, absolute) = match Url::parse(href) {
+        Ok(url) => (url, true),
+        Err(_) => match base.join(href) {
+            Ok(url) => (url, false),
+            // A document without a hierarchical base cannot expand paths.
+            Err(_) if !href.starts_with("//") => return Some(raw.to_owned()),
+            Err(_) => return None,
+        },
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    if absolute {
+        return match url.scheme() {
+            "javascript" | "data" | "file" | "blob" => None,
+            _ => Some(raw.to_owned()),
+        };
+    }
+    if !matches!(url.scheme(), "http" | "https") {
+        return Some(raw.to_owned());
+    }
+    // No DNS or network lookups. Avoid expanding IP literals, local names
+    // and intranet hosts into clipboard data.
+    let domain = url.domain()?.trim_end_matches('.');
+    if !domain.contains('.') || domain == "home.arpa"
+        || [".localhost", ".local", ".internal", ".lan", ".home.arpa"]
+            .iter()
+            .any(|suffix| domain.ends_with(*suffix))
+    {
+        return None;
+    }
+    Some(url.into())
+}
+
+/// Work only on the detached copy. Never change the source anchor or
+/// install a base element in the receiving document.
+pub fn prepare_copy(document: &mut Document, fragment: NodeId, base: &Url) {
+    clean(document, fragment);
+    // HTML parsing consumes one LF immediately after <pre>. Compensate
+    // only in the detached HTML copy, after cleaning may have removed the
+    // first child. A newline inside <code> is already preserved.
+    let leading: Vec<_> = document
+        .descendants(fragment)
+        .filter(|n| document.element(*n).is_some_and(|e| e.is_html("pre")))
+        .filter_map(|n| document.first_child(n))
+        .filter(|n| document.text(*n).is_some_and(|text| text.starts_with('\n')))
+        .collect();
+    for node in leading {
+        if let Some(NodeData::Text(text)) = document.data_mut(node) {
+            text.insert(0, '\n');
+        }
+    }
+    let links: Vec<_> = document
+        .descendants(fragment)
+        .filter(|n| document.element(*n).is_some_and(|e| e.is_html("a")))
+        .collect();
+    for link in links {
+        let Some(element) = document.element_mut(link) else { continue };
+        element.attributes.retain_mut(|attr| {
+            if attr.name != "href" {
+                return true;
+            }
+            let Some(value) = copied_href(base, &attr.value) else { return false };
+            attr.value = value;
+            true
+        });
+    }
+}
 
 /// Removes from pasted markup what could run in the page that gets it.
 pub fn clean(document: &mut Document, fragment: NodeId) {

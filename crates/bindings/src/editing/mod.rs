@@ -25,7 +25,7 @@ use undo::{Change, History};
 
 pub use commands::{enabled, execute, is_mixed, state, supported, value};
 pub use nodes::host_of;
-pub(crate) use nodes::outer_host;
+pub(crate) use nodes::{outer_host, takes_only_text};
 
 /// Ordinary caret movement and Selection.modify share the same editor
 /// boundaries. A read-only label inside a message is a single step.
@@ -105,8 +105,9 @@ pub struct Editor<'a, 'b> {
     document: NodeId,
     state: Rc<State>,
     range: Rc<LiveRange>,
-    /// What was selected at first.
+    /// Original anchor and focus, in selection order.
     before: (Point, Point),
+    backwards: bool,
     changes: Vec<Change>,
     /// Whether the user does this, and not a script.
     is_typed: bool,
@@ -130,16 +131,19 @@ impl<'a, 'b> Editor<'a, 'b> {
     /// For a document with a window, if something is selected there.
     fn new(cx: &'a mut Cx<'b>, document: NodeId) -> Option<Self> {
         let state = cx.world.window_for(document)?.editing.clone();
-        let before = selected(cx, document)?;
-        let range = follow(cx, before);
-        let mut editor = Self { cx, document, state, range, before, changes: Vec::new(), is_typed: false };
+        let before = range::ends_of(cx, document)?;
+        let backwards = range::compare(&cx.world.document.borrow(), before.0, before.1).is_gt();
+        let ordered = if backwards { (before.1, before.0) } else { before };
+        let range = follow(cx, ordered);
+        let mut editor =
+            Self { cx, document, state, range, before, backwards, changes: Vec::new(), is_typed: false };
         // Nothing can be in some elements, though the caret can.
         let outside = |editor: &Self, point: Point| match editor.around(point.0) {
             Some([before, _]) if editor.is(point.0, VOID) => before,
             _ => point,
         };
-        let ends = (outside(&editor, before.0), outside(&editor, before.1));
-        if ends != before {
+        let ends = (outside(&editor, ordered.0), outside(&editor, ordered.1));
+        if ends != ordered {
             editor.place(ends.0, ends.1);
         }
         Some(editor)
@@ -217,12 +221,14 @@ impl<'a, 'b> Editor<'a, 'b> {
     fn end(mut self, kind: &'static str, host: Option<NodeId>) -> bool {
         let (start, end) = self.ends();
         let is_changed = !self.changes.is_empty();
+        let list = matches!(kind, "insertOrderedList" | "insertUnorderedList");
+        let after = if list && self.backwards { (end, start) } else { (start, end) };
         if let Some(host) = host {
-            self.finish(kind, host);
+            self.finish(kind, host, after);
         }
-        let now = selected(self.cx, self.document);
-        if now != Some((start, end)) {
-            range::with_selection(self.cx, self.document, |cx| _ = range::select(cx, start, end));
+        let now = range::ends_of(self.cx, self.document);
+        if now != Some(after) && (list || now != Some((end, start))) {
+            range::with_selection(self.cx, self.document, |cx| _ = range::select(cx, after.0, after.1));
         }
         is_changed
     }

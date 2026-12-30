@@ -14,15 +14,25 @@ pub enum ContainerType {
     Normal,
     Inline,
     Size,
+    Anchored,
+    InlineAnchored,
+    SizeAnchored,
 }
 
 impl ContainerType {
+    pub fn anchored(self) -> bool {
+        matches!(self, Self::Anchored | Self::InlineAnchored | Self::SizeAnchored)
+    }
+
+    pub fn has_size(self) -> bool {
+        !matches!(self, Self::Normal | Self::Anchored)
+    }
+
     pub(crate) fn containment(self) -> Containment {
-        let is_container = self != Self::Normal;
         Containment {
-            width: is_container,
-            height: self == Self::Size,
-            style: is_container,
+            width: self.has_size(),
+            height: matches!(self, Self::Size | Self::SizeAnchored),
+            style: self != Self::Normal,
             ..Default::default()
         }
     }
@@ -32,6 +42,9 @@ impl ContainerType {
             Self::Normal => "normal",
             Self::Inline => "inline-size",
             Self::Size => "size",
+            Self::Anchored => "anchored",
+            Self::InlineAnchored => "inline-size anchored",
+            Self::SizeAnchored => "size anchored",
         }
     }
 }
@@ -49,8 +62,19 @@ pub fn is_container_name(name: &str) -> bool {
 }
 
 pub fn container_type(cursor: &mut Cursor) -> Option<Value> {
-    use ContainerType::{Inline, Normal, Size};
-    keyword(cursor, &[("normal", Normal), ("inline-size", Inline), ("size", Size)]).map(Value::ContainerType)
+    use ContainerType::{Anchored, Inline, InlineAnchored, Normal, Size, SizeAnchored};
+    let anchored = keyword(cursor, &[("anchored", ())]).is_some();
+    cursor.skip_whitespace();
+    let size = keyword(cursor, &[("inline-size", Inline), ("size", Size)]);
+    cursor.skip_whitespace();
+    let kind = match size {
+        Some(kind) if !anchored && keyword(cursor, &[("anchored", ())]).is_none() => kind,
+        Some(Inline) => InlineAnchored,
+        Some(_) => SizeAnchored,
+        None if anchored => Anchored,
+        None => keyword(cursor, &[("normal", Normal)])?,
+    };
+    Some(Value::ContainerType(kind))
 }
 
 pub fn container_name(cursor: &mut Cursor) -> Option<Value> {

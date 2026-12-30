@@ -1028,9 +1028,176 @@ pub fn with_selection<T>(cx: &mut Cx, document: NodeId, run: impl FnOnce(&mut Cx
     })
 }
 
+// A fragment parser in a normal editing host ignores orphan table tags.
+// Supply only the missing containers, from the inside out. A range inside
+// one cell has no table parts to restore, even if it spans styled text.
+fn table_context(tree: &Document, common: NodeId) -> &'static [&'static str] {
+    let Some(element) = tree.element(common) else { return &[] };
+    if element.is_html("tr") {
+        let section = tree.parent(common).and_then(|n| tree.element(n));
+        return match section {
+            Some(e) if e.is_html("thead") => &["tr", "thead", "table"],
+            Some(e) if e.is_html("tfoot") => &["tr", "tfoot", "table"],
+            _ => &["tr", "tbody", "table"],
+        };
+    }
+    if element.is_html("thead") {
+        &["thead", "table"]
+    } else if element.is_html("tbody") {
+        &["tbody", "table"]
+    } else if element.is_html("tfoot") {
+        &["tfoot", "table"]
+    } else if element.is_html("table") {
+        &["table"]
+    } else {
+        &[]
+    }
+}
+
+// A range across sibling items omits the list itself. Count only direct
+// items, using the same integer and saturation rules as layout counters.
+fn list_context(tree: &Document, common: NodeId, start: Point) -> Option<spook_dom::Element> {
+    let list = tree.element(common)?;
+    if list.is_html("ul") {
+        return Some(spook_dom::Element::new("ul", Vec::new()));
+    }
+    if !list.is_html("ol") {
+        return None;
+    }
+    let offset = if start.0 == common {
+        start.1
+    } else {
+        let child = std::iter::once(start.0)
+            .chain(tree.ancestors(start.0))
+            .find(|node| tree.parent(*node) == Some(common))?;
+        tree.index_of(child)
+    };
+    let items = || {
+        tree.children(common).enumerate().filter_map(|(index, node)| {
+            let item = tree.element(node)?;
+            item.is_html("li").then_some((index, item))
+        })
+    };
+    let reversed = list.attr("reversed").is_some();
+    let number = |s: &str| s.trim().parse::<i32>().ok();
+    let mut ordinal = list.attr("start").and_then(number).unwrap_or_else(|| {
+        if reversed {
+            i32::try_from(items().count()).unwrap_or(i32::MAX)
+        } else {
+            1
+        }
+    });
+    for (index, item) in items() {
+        if let Some(value) = item.attr("value").and_then(number) {
+            ordinal = value;
+        }
+        if index >= offset as usize {
+            break;
+        }
+        ordinal = ordinal.saturating_add(if reversed { -1 } else { 1 });
+    }
+    let mut attrs = Vec::new();
+    if reversed || ordinal != 1 {
+        attrs.push(spook_dom::Attribute::new("start", ordinal.to_string()));
+    }
+    if reversed {
+        attrs.push(spook_dom::Attribute::new("reversed", ""));
+    }
+    if let Some(kind @ ("1" | "a" | "A" | "i" | "I")) = list.attr("type") {
+        attrs.push(spook_dom::Attribute::new("type", kind));
+    }
+    Some(spook_dom::Element::new("ol", attrs))
+}
+
+fn wrap_clipboard_contents(tree: &mut Document, fragment: NodeId, wrapper: NodeId) {
+    let children: Vec<_> = tree.children(fragment).collect();
+    for child in children {
+        tree.append(wrapper, child);
+    }
+    tree.append(fragment, wrapper);
+}
+
 /// The markup of what is between two places, for the clipboard.
 pub fn to_html(cx: &mut Cx, start: Point, end: Point) -> Option<String> {
-    let fragment = extract(cx, &LiveRange::new(start, end), Extract::Copy).ok()??;
+    let range = LiveRange::new(start, end);
+    let fragment = extract(cx, &range, Extract::Copy).ok()??;
+    // cloneContents stops below the common ancestor. Restore only the
+    // enclosing inline context, never unselected children or the editor.
+    let (wrappers, table, list) = {
+        let tree = cx.world.document.borrow();
+        let common = common_ancestor(&tree, &range);
+        let host = crate::editing::host_of(&tree, start.0);
+        let mut wrappers = Vec::new();
+        if host == crate::editing::host_of(&tree, end.0)
+            && !host.is_some_and(|node| crate::editing::takes_only_text(&tree, node))
+        {
+            let mut preformatted = false;
+            for node in std::iter::once(common).chain(tree.ancestors(common)) {
+                if tree.is_inert(node) {
+                    break;
+                }
+                let Some(element) = tree.element(node) else { continue };
+                // A pre can itself be the editing host. Keep its whitespace
+                // context, but never continue into the surrounding page.
+                if element.is_html("pre") {
+                    wrappers.push(node);
+                    preformatted = true;
+                    break;
+                }
+                if Some(node) == host
+                    || !element.is_html(&element.name)
+                    || !matches!(
+                        element.name.as_str(),
+                        "a" | "b" | "strong" | "i" | "em" | "u" | "s" | "strike" | "del" | "ins"
+                            | "span" | "font" | "mark" | "sub" | "sup" | "code" | "small" | "big"
+                    )
+                {
+                    break;
+                }
+                wrappers.push(node);
+            }
+            // Static code examples also need their pre and inline markup.
+            if host.is_none() && !preformatted {
+                wrappers.clear();
+            }
+        }
+        (wrappers, table_context(&tree, common), list_context(&tree, common, start))
+    };
+    for &node in &wrappers {
+        let copy = mutation::clone(cx, node, node, false)?;
+        let mut tree = cx.world.document.borrow_mut();
+        // Don't export editor IDs, event handlers or application data.
+        tree.element_mut(copy)?.attributes.retain(|attr| {
+            matches!(
+                attr.name.as_str(),
+                "href" | "title" | "style" | "color" | "face" | "size" | "dir" | "lang"
+            )
+        });
+        wrap_clipboard_contents(&mut tree, fragment, copy);
+    }
+    // Synthetic containers carry no editor IDs, handlers or unrelated cells.
+    for &name in table {
+        let data = NodeData::Element(spook_dom::Element::new(name, Vec::new()));
+        let wrapper = mutation::create_in(cx, fragment, data);
+        wrap_clipboard_contents(&mut cx.world.document.borrow_mut(), fragment, wrapper);
+    }
+    if let Some(list) = list {
+        let ordered = list.is_html("ol");
+        let wrapper = mutation::create_in(cx, fragment, NodeData::Element(list));
+        let mut tree = cx.world.document.borrow_mut();
+        let items: Vec<_> = tree.children(fragment).collect();
+        for item in items {
+            let Some(li) = tree.element_mut(item).filter(|e| e.is_html("li")) else { continue };
+            li.attributes.retain(|a| match a.name.as_str() {
+                "value" => ordered && a.value.trim().parse::<i32>().is_ok(),
+                "style" | "title" | "dir" | "lang" => true,
+                _ => false,
+            });
+        }
+        wrap_clipboard_contents(&mut tree, fragment, wrapper);
+    }
+    let base = cx.world.base_url(start.0);
+    crate::html::clipboard::prepare_copy(&mut cx.world.document.borrow_mut(), fragment, &base);
     let document = cx.world.document.borrow();
     Some(spook_html::serialize_children(&document, fragment, &|_| false))
 }
