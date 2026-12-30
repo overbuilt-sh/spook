@@ -1,5 +1,6 @@
 //! Backgrounds, masks and positions as text.
 
+use super::sums::coordinates;
 use super::{image, length, list, two, value_text, write_tokens};
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::LengthPercentage;
@@ -263,9 +264,9 @@ fn items(value: &str) -> Vec<String> {
 pub fn computed(style: &BackgroundStyle, part: &str) -> Option<String> {
     Some(match part {
         "image" => list(&style.images, image),
-        "position-x" => list(&style.x, length),
-        "position-y" => list(&style.y, length),
-        "position" => list(style.x.iter().zip(&style.y), |(x, y)| format!("{} {}", length(x), length(y))),
+        "position-x" => coordinates(style.x.iter().map(|x| [x]))?,
+        "position-y" => coordinates(style.y.iter().map(|y| [y]))?,
+        "position" => coordinates(style.x.iter().zip(&style.y).map(|(x, y)| [x, y]))?,
         "size" => list(&style.sizes, |size| match size {
             BackgroundSize::Cover => "cover".to_owned(),
             BackgroundSize::Contain => "contain".to_owned(),

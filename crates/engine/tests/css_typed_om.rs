@@ -105,6 +105,61 @@ fn perspective_origin_resolves_only_when_read_as_a_used_value() {
 }
 
 #[test]
+fn background_layers_and_object_positions_transfer_between_elements() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        "<!doctype html><img style='font-size: 10px; background-position: top right 2em, bottom 10% left 0;
+             object-position: bottom 10px right 25%'><img style='font-size: 20px'>",
+        None,
+    );
+    page.wait();
+    let script = "const [a, b] = document.querySelectorAll('img'), prop = 'background-position';
+        const source = a.attributeStyleMap, target = b.attributeStyleMap;
+        const layers = source.getAll(prop), computed = b.computedStyleMap();
+        const read = map => map.getAll(prop).join(' / ');
+        target.set(prop, layers[0]);
+        target.append(prop, layers[1]);
+        target.set('object-position', source.get('object-position'));
+        [read(target), read(computed), computed.get('object-position')].join('|')";
+    assert_eq!(
+        page.evaluate(script).unwrap(),
+        "right 2em top / left 0px bottom 10%|calc(100% - 40px) 0% / 0px 90%|75% calc(100% - 10px)"
+    );
+    let script = "target.set(prop, ...a.computedStyleMap().getAll(prop));
+        const snapshot = computed.get(prop);
+        b.style.backgroundPosition = 'center';
+        [snapshot, read(computed), read(target)].join('|')";
+    assert_eq!(page.evaluate(script).unwrap(), "calc(100% - 20px) 0%|50% 50%|center center");
+}
+
+#[test]
+fn computed_coordinates_preserve_size_dependent_math_after_round_trips() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        "<!doctype html><img style='display: block; width: 200px; height: 160px; font-size: 10px;
+           perspective-origin: min(50%, 4em) max(25%, 30px);
+           object-position: right min(10%, 2em) bottom 0;
+           background-position: min(50%, 1em) top, right bottom'>",
+        None,
+    );
+    page.wait();
+    let script = "const el = document.querySelector('img');
+        const inline = el.attributeStyleMap, computed = el.computedStyleMap();
+        for (const name of ['perspective-origin', 'object-position', 'background-position']) {
+            inline.set(name, ...computed.getAll(name));
+        }
+        [computed.get('object-position'), computed.getAll('background-position').join(' / '),
+         getComputedStyle(el).perspectiveOrigin].join('|')";
+    assert_eq!(
+        page.evaluate(script).unwrap(),
+        "calc(100% - min(10%, 20px)) 100%|min(50%, 10px) 0% / 100% 100%|40px 40px"
+    );
+    let script = "el.style.width = '40px'; el.style.height = '40px';
+        [computed.get('perspective-origin'), getComputedStyle(el).perspectiveOrigin].join('|')";
+    assert_eq!(page.evaluate(script).unwrap(), "min(50%, 40px) max(25%, 30px)|20px 30px");
+}
+
+#[test]
 fn nonnegative_properties_clamp_calculations_but_reject_negative_literals() {
     let mut page = Page::new(400.0, 200.0);
     page.load_html("<!doctype html><div style='width: 20px; height: 10px'></div>", None);

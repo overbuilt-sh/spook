@@ -655,10 +655,6 @@ fn length(length: &LengthPercentage) -> String {
     }
 }
 
-fn point([x, y]: &[LengthPercentage; 2]) -> String {
-    format!("{} {}", length(x), length(y))
-}
-
 fn size(value: &Size, auto: &str) -> String {
     match value {
         Size::Interpolated(mix) => {
@@ -1101,18 +1097,21 @@ impl ComputedStyle {
                 let order = anchor.order.map(|_| anchor.text(anchor::AnchorPart::Order) + " ");
                 return Some(order.unwrap_or_default() + &anchor.text(anchor::AnchorPart::Tries));
             }
-            "object-position" => self.object_position.as_deref().map_or_else(|| word("50% 50%"), point),
+            "object-position" => match &self.object_position {
+                Some(at) => sums::coordinates([at.each_ref()])?,
+                None => word("50% 50%"),
+            },
             "offset-anchor" | "offset-position" => {
                 let origins = self.origins();
                 let position = if name == "offset-anchor" { &origins.anchor } else { &origins.offset };
                 match position {
                     OffsetPosition::Auto => word("auto"),
                     OffsetPosition::Normal => word("normal"),
-                    OffsetPosition::At(at) => point(at),
+                    OffsetPosition::At(at) => sums::coordinates([at.each_ref()])?,
                 }
             }
-            "offset-distance" => length(&self.origins().distance),
-            "perspective-origin" => point(&self.origins().perspective),
+            "offset-distance" => sums::coordinates([[&self.origins().distance]])?,
+            "perspective-origin" => sums::coordinates([self.origins().perspective.each_ref()])?,
             "font-size" => px(self.font_size),
             "font-weight" => self.font_weight.to_string(),
             "font-style" => on(self.font_style == FontStyle::Italic, "italic", "normal"),
