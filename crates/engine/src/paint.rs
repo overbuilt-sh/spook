@@ -1669,15 +1669,19 @@ fn text_fill(items: &mut Vec<DisplayItem>, run: &TextRun, rect: Rect, color: Col
         color,
         blur: None,
     };
+    // Splitting a glyph at a fractional clip boundary can change its edge
+    // coverage. Keep the original run intact when every layer uses its ink.
+    // Otherwise a top layer matching the base color can still cover another
+    // highlight, so keep all of the edges in that case.
+    if !custom.iter().any(|mark| mark.ink.is_some_and(|ink| ink != color) && mark.from < mark.to) {
+        items.push(text(color));
+        return;
+    }
     let mut edges = Vec::new();
     for (layer, mark) in custom.iter().enumerate() {
         if mark.ink.is_some() && mark.from < mark.to {
             edges.extend([(mark.from, layer, true), (mark.to, layer, false)]);
         }
-    }
-    if edges.is_empty() {
-        items.push(text(color));
-        return;
     }
     edges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     let mut span = |from: f32, to: f32, ink: Color| {

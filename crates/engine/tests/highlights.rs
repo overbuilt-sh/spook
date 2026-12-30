@@ -73,6 +73,54 @@ fn moving_a_range_and_restyling_only_the_highlight_repaint() {
 }
 
 #[test]
+fn equal_highlight_colors_leave_glyph_edges_intact_and_can_cover_other_ink() {
+    let mut page = load(
+        "<style>p{font:17px/1 serif;color:lime;background:green}
+         ::highlight(same){color:currentColor}::highlight(different){color:blue}</style>
+         <p id=word>example - a partial highlight</p>",
+    );
+    let original = draw(&mut page);
+    page.evaluate(
+        "const r = new Range(); r.setStart(word.firstChild, 0); r.setEnd(word.firstChild, 7);
+         const same = new Highlight(r), other = new Highlight(r);
+         CSS.highlights.set('same',same)",
+    )
+    .unwrap();
+    assert!(draw(&mut page) == original);
+    page.evaluate("CSS.highlights.set('different',other)").unwrap();
+    let blue = |page: &mut Page| draw(page).as_chunks::<4>().0.iter().any(|p| p[2] > p[1]);
+    assert!(blue(&mut page));
+    page.evaluate("same.priority = 1").unwrap();
+    assert!(!blue(&mut page));
+}
+
+#[test]
+fn highlight_defaults_inherit_the_parent_highlight_or_use_the_originating_text() {
+    let mut page = load(
+        "<style>p{color:lime}p::highlight(parent){color:blue}
+         span::highlight(parent){color:inherit}::highlight(reset){color:initial;background:currentColor}
+         ::highlight(follow){color:currentColor;background:currentColor}
+         ::highlight(implicit){color:unset}::highlight(inherited){color:inherit}</style>
+         <p><span id=word>█████</span></p>",
+    );
+    let result = page.evaluate(
+        "['parent','reset','follow','implicit','inherited'].map((name,i)=>{
+           const r=new Range();r.setStart(word.firstChild,i);r.setEnd(word.firstChild,i+1);
+           CSS.highlights.set(name,new Highlight(r));
+           const s=getComputedStyle(word,'::highlight('+name+')');
+           return [s.color,s.backgroundColor].join('/')
+         }).join('|')",
+    );
+    assert_eq!(
+        result.unwrap(),
+        "rgb(0, 0, 255)/rgba(0, 0, 0, 0)|rgb(0, 0, 0)/rgb(0, 0, 0)|\
+         rgb(0, 255, 0)/rgb(0, 255, 0)|rgb(0, 255, 0)/rgba(0, 0, 0, 0)|rgb(0, 255, 0)/rgba(0, 0, 0, 0)"
+    );
+    assert_eq!(row::<5>(&mut page, 2), [WHITE, BLACK, GREEN, WHITE, WHITE]);
+    assert_eq!(row::<5>(&mut page, 15), [BLUE, BLACK, GREEN, GREEN, GREEN]);
+}
+
+#[test]
 fn overlaps_paint_once_per_name_and_priority_orders_the_layers() {
     let mut page = load(
         "<style>::highlight(a){background:rgba(255,0,0,.5);color:blue}

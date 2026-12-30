@@ -916,6 +916,64 @@ fn text_emphasis_distinguishes_control_pictures_from_authored_symbols() {
 }
 
 #[test]
+fn text_emphasis_stays_centered_while_highlight_and_selection_change_the_ink() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        &format!(
+            "<!doctype html><style>@font-face{{font-family:Square;src:url('data:font/woff,{}')}}\
+             body{{margin:0;font:40px/1 square;color:blue;text-emphasis:red 'a'}}\
+             ::highlight(note){{color:lime}} ::selection{{color:black;background:white}}\
+             </style><span id=t>0a</span>",
+            square_font()
+        ),
+        None,
+    );
+    page.wait();
+    page.evaluate(
+        "const r = new Range(); r.setStart(t.firstChild,1); r.setEnd(t.firstChild,2);
+         CSS.highlights.set('note',new Highlight(r))",
+    )
+    .unwrap();
+    for (action, ink) in [
+        ("", [0, 255, 0, 255]),
+        ("getSelection().addRange(r)", [0, 0, 0, 255]),
+        ("getSelection().removeAllRanges()", [0, 255, 0, 255]),
+        ("CSS.highlights.clear()", [0, 0, 255, 255]),
+    ] {
+        page.evaluate(action).unwrap();
+        assert_eq!(pixel(&mut page, 30, 10), [255, 0, 0, 255]);
+        assert_eq!(pixel(&mut page, 80, 10), [255, 0, 0, 255]);
+        // The test font's wide zero has an advance but no ink.
+        assert_eq!(pixel(&mut page, 30, 30), [255; 4]);
+        assert_eq!(pixel(&mut page, 80, 30), ink, "{action}");
+    }
+}
+
+#[test]
+fn a_pressed_button_repaints_only_its_active_highlight() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>body,button{margin:0;padding:0;border:0;outline:none}
+         button{display:block;font:20px/30px monospace;appearance:none;background:white}
+         button::highlight(note){color:blue}button:active::highlight(note){color:red}
+         </style><button id=b>██</button>",
+        None,
+    );
+    page.wait();
+    page.evaluate(
+        "const r=new Range(); r.selectNodeContents(b.firstChild);
+         CSS.highlights.set('note',new Highlight(r)); b.focus()",
+    )
+    .unwrap();
+    let space = Key { key: " ".into(), ..Key::default() };
+    assert_eq!(pixel(&mut page, 6, 15), [0, 0, 255, 255]);
+    page.key_pressed(&space);
+    assert_eq!(pixel(&mut page, 6, 15), [255, 0, 0, 255]);
+    page.key_released(&space);
+    assert_eq!(pixel(&mut page, 6, 15), [0, 0, 255, 255]);
+}
+
+#[test]
 fn text_emphasis_centers_marks_and_tracks_style_changes() {
     let mut page = Page::new(200.0, 100.0);
     let html = format!(
@@ -1662,6 +1720,35 @@ fn scroll_snap_conditional_reveals_leave_visible_cards_in_place() {
         assert_eq!(page.evaluate(&visible).unwrap(), "0", "{action}");
         let hidden = format!("fourth.{action}; cards.scrollLeft");
         assert_eq!(page.evaluate(&hidden).unwrap(), "260", "{action}");
+    }
+}
+
+#[test]
+fn a_small_focus_correction_keeps_the_nearest_snap_on_either_axis() {
+    for (axis, flow, offset, size) in
+        [("x", "row", "scrollLeft", "width"), ("y", "column", "scrollTop", "height")]
+    {
+        for action in ["focus()", "scrollIntoViewIfNeeded()", "scrollIntoViewIfNeeded(false)"] {
+            let mut page = Page::new(400.0, 240.0);
+            page.load_html(
+                &format!(
+                    "<!doctype html><style>#cards {{display:flex;flex-direction:{flow};overflow:auto;
+                     width:100px;height:100px;scroll-snap-type:{axis} mandatory}}
+                     #cards div {{flex:0 0 32px;scroll-snap-align:start;margin:0 8px 8px 0}}</style>
+                     <div id=cards><div></div><div></div><div id=part tabindex=0></div>
+                     <div></div><div></div><div></div></div>"
+                ),
+                None,
+            );
+            // The third card extends 12px beyond the scrollport. The first
+            // snap position is still the closest one after the resize.
+            let script = format!(
+                "part.{action}; let before=cards.{offset}; cards.style.{size}='101px';
+                 let after=cards.{offset}; part.scrollIntoView({{inline:'start',block:'start'}});
+                 [before,after,cards.{offset}].join()"
+            );
+            assert_eq!(page.evaluate(&script).unwrap(), "0,0,80", "{axis} {action}");
+        }
     }
 }
 

@@ -2415,7 +2415,10 @@ impl View {
                         }
                         None => (&laid.movers.snaps, laid.movers.range),
                     };
-                    snaps.as_ref()?.for_element(node, clamp(to.map(|at| at as f32), range))
+                    let to = clamp(to.map(|at| at as f32), range);
+                    let aim = Aim { from: [x, y], to, is_directed: false };
+                    let nearest = place.map(|p| matches!(p, Alignment::Nearest | Alignment::CenterIfHidden));
+                    snaps.as_ref()?.for_element(node, aim, nearest)
                 });
                 if let Some(to) = snapped {
                     self.scroll_to_place(target, to, behavior);
