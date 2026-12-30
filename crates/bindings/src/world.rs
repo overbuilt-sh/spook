@@ -619,7 +619,8 @@ impl World {
         // https://html.spec.whatwg.org/multipage/semantics.html#set-the-frozen-base-url
         let base = base.and_then(|href| self.resolve_against(owner, &address, &href));
         let is_allowed = |base: &Url| {
-            !matches!(base.scheme(), "data" | "javascript") && self.info(owner).policies().would_allow_base(base)
+            !matches!(base.scheme(), "data" | "javascript")
+                && self.info(owner).policies().would_allow_base(base)
         };
         base.filter(is_allowed).unwrap_or(address)
     }
