@@ -1077,6 +1077,12 @@ pub trait Embedder {
     /// How wide an `<img>` is, which may decide which picture is the best.
     fn fit_picture(&self, _node: NodeId, _width: f64) {}
 
+    /// Replace the provisional fallback before the first request.
+    fn initial_picture_width(&self, node: NodeId, width: f64) {
+        self.fit_picture(node, width);
+        self.choices_changed(node);
+    }
+
     /// An `<img>` has something else to choose from.
     fn choices_changed(&self, _node: NodeId) {}
 

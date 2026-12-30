@@ -28,13 +28,6 @@ pub fn is_lazy(element: &Element) -> bool {
     is_picture && element.attr("loading").is_some_and(|l| l.eq_ignore_ascii_case("lazy"))
 }
 
-/// Whether the size of an `<img>` says how large its picture has to be:
-/// <https://html.spec.whatwg.org/multipage/images.html#allows-auto-sizes>
-fn fits_itself(sizes: &str) -> bool {
-    let first = sizes.split(',').next().unwrap_or("");
-    first.trim().eq_ignore_ascii_case("auto")
-}
-
 /// The best picture for an `<img>` on some screen. `width` is how wide it is,
 /// if that is known already.
 pub fn choose(
@@ -44,13 +37,13 @@ pub fn choose(
     width: Option<f64>,
 ) -> Option<PictureChoice> {
     let own = document.element(node)?;
-    let width = width.filter(|_| is_lazy(own) && own.attr("sizes").is_some_and(fits_itself));
+    let width = width.filter(|_| spook_bindings::allows_auto_sizes(own));
     let of = |element: &Element, fallback: Option<&str>| {
-        let (set, sizes) = (element.attr("srcset")?, element.attr("sizes"));
-        match width.filter(|_| sizes.is_none_or(fits_itself)) {
-            Some(width) => choose_set(set, &format!("{width}px"), fallback, screen),
-            None => choose_set(set, sizes.unwrap_or(""), fallback, screen),
-        }
+        let sizes = element.attr("sizes").or_else(|| own.attr("sizes")).unwrap_or("");
+        let choice = spook_css::choose_source_with_width(
+            element.attr("srcset")?, sizes, fallback, screen.viewport, screen.scale.into(), width,
+        )?;
+        Some(PictureChoice { address: choice.address, density: choice.density, is_from_set: true })
     };
     let around = document.parent(node).filter(|n| document.element(*n).is_some_and(|e| e.is_html("picture")));
     let before = around.into_iter().flat_map(|n| document.children(n)).take_while(|n| *n != node);
@@ -81,6 +74,7 @@ pub fn choose_set(set: &str, sizes: &str, fallback: Option<&str>, screen: Screen
 /// What was chosen for one element.
 struct Chosen {
     screen: Screen,
+    width: Option<f64>,
     now: Option<PictureChoice>,
     /// What it shows until the other one is there, if only the screen changed.
     before: Option<PictureChoice>,
@@ -113,10 +107,17 @@ impl Choices {
         std::mem::take(&mut self.changed) || (!self.chosen.is_empty() && previous != Some(screen))
     }
 
+    /// There are no intrinsic dimensions to invalidate until a resource
+    /// arrives. The caller handles an already cached image separately.
+    pub fn initial_width(&mut self, node: NodeId, width: f64) {
+        self.widths.insert(node, width);
+        self.chosen.remove(&node);
+    }
+
     /// Says how wide an element is.
     pub fn fit(&mut self, node: NodeId, width: f64) {
         if self.widths.insert(node, width) != Some(width) {
-            self.forget(node);
+            self.changed = true;
         }
     }
 
@@ -145,10 +146,11 @@ impl Choices {
             None => Status::Failed,
         };
         let known = self.chosen.remove(&node);
+        let width = self.widths.get(&node).copied();
         let mut chosen = match known {
-            Some(known) if known.screen == screen => known,
+            Some(known) if known.screen == screen && known.width == width => known,
             known => {
-                let now = choose(document, node, screen, self.widths.get(&node).copied());
+                let now = choose(document, node, screen, width);
                 // A picture without a fallback may match its first source
                 // only after a resize. Initial selection is handled by the
                 // element's ordinary load task.
@@ -164,7 +166,7 @@ impl Choices {
                 });
                 let before = shown.filter(|old| now.as_ref().is_some_and(|next| old.address != next.address));
                 let is_there = |shown: &PictureChoice| matches!(status(shown, images), Status::Loaded(..));
-                Chosen { screen, now, before: before.filter(is_there), is_news }
+                Chosen { screen, width, now, before: before.filter(is_there), is_news }
             }
         };
         if chosen.before.is_some()
