@@ -89,11 +89,7 @@ pub(super) fn button_kind(doc: &spook_dom::Document, node: NodeId) -> Option<&'s
 pub(super) fn focus_button(cx: &mut Cx, node: NodeId) -> bool {
     focus_action(cx, node, |doc| {
         let kind = button_kind(doc, node)?;
-        let form = if matches!(kind, "submit" | "image" | "reset") {
-            forms::owner(doc, node)
-        } else {
-            None
-        };
+        let form = if matches!(kind, "submit" | "image" | "reset") { forms::owner(doc, node) } else { None };
         Some((kind, form))
     })
 }
