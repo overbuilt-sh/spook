@@ -1,0 +1,159 @@
+#!/bin/sh
+# Linux: sh apps/browser/tests/form-session.sh target/release/spook-browser
+# Only send keystrokes to a disposable display. No external account or network.
+set -eu
+unset WAYLAND_DISPLAY WAYLAND_SOCKET
+xvfb-run -a timeout 60s python3 - "$1" <<'PY'
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+import subprocess as sp
+import sys
+import tempfile
+import threading
+from urllib.parse import parse_qsl
+
+
+login = b"""<!doctype html><title>Loading</title>
+<style>button:default { opacity: 0.6 }</style>
+<button id=enter form=login name=action value=login disabled>Sign in</button>
+<form id=login method=post action=/login>
+  <input name=user id=user required><input name=pin type=password id=pin required>
+  <button name=action value=other>Other action</button>
+</form>
+<script>
+const userField = document.getElementById('user');
+const pinField = document.getElementById('pin');
+const button = document.getElementById('enter');
+let clicks = 0;
+button.onclick = event => {
+    if (++clicks === 1) {
+        event.preventDefault();
+        document.title = 'Canceled';
+    }
+};
+pinField.onkeyup = event => {
+    if (event.key === 'Enter' && button.disabled && clicks === 0) {
+        button.disabled = false;
+        document.title = 'Enabled';
+    }
+};
+pinField.onfocus = () => document.title = 'Pin';
+onload = () => {
+    userField.focus();
+    document.title = getComputedStyle(button).opacity === '0.6' ? 'Ready' : 'NoDefaultStyle';
+};
+</script>"""
+
+checkout = b"""<!doctype html><title>Loading</title>
+<style>input:user-invalid + small { opacity: 0.8 }</style>
+<form method=post action=/confirm>
+  <input type=checkbox id=mail name=mail>
+  <input name=city id=city required><small id=notice>Required</small>
+  <input name=delivery type=date value=2026-12-29>
+</form>
+<script>
+const mailField = document.getElementById('mail');
+const cityField = document.getElementById('city');
+const note = document.getElementById('notice');
+mailField.onkeyup = e => {
+    if (e.key === 'Enter' && document.activeElement === mailField &&
+        !cityField.matches(':user-invalid')) document.title = 'NoSubmit';
+};
+cityField.onfocus = () => document.title = 'City';
+cityField.oninvalid = () => {
+    if (getComputedStyle(note).opacity === '0.8') document.title = 'Required';
+};
+cityField.oninput = () => {
+    if (cityField.matches(':user-valid') && getComputedStyle(note).opacity === '1')
+        document.title = 'Corrected';
+};
+onload = () => {
+    mailField.focus();
+    if (!document.cookie.includes('orderSession')) document.title = 'SignedIn';
+};
+</script>"""
+
+posts = []
+
+
+class Site(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, body=b"", headers=()):
+        self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def signed_in(self):
+        return self.headers.get("Cookie") == "orderSession=fixture"
+
+    def do_GET(self):
+        if self.path == "/":
+            self.reply(200, login)
+        elif self.path == "/checkout" and self.signed_in():
+            self.reply(200, checkout)
+        else:
+            self.reply(404)
+
+    def do_POST(self):
+        posts.append(self.path)
+        body = parse_qsl(self.rfile.read(int(self.headers["Content-Length"])).decode(),
+                         keep_blank_values=True)
+        if self.path == "/login" and body == [("action", "login"), ("user", "demo"), ("pin", "1234")]:
+            self.reply(303, headers=[("Location", "/checkout"),
+                                     ("Set-Cookie", "orderSession=fixture; HttpOnly; Path=/")])
+        elif self.path == "/confirm" and self.signed_in() and body == [
+                ("city", "paris"), ("delivery", "2026-12-29")]:
+            self.reply(200, b"<!doctype html><title>Confirmed</title>")
+        else:
+            self.reply(400, b"<!doctype html><title>Unexpected</title>")
+
+
+def x(*args):
+    return sp.check_output(["xdotool", *args], text=True, timeout=8).strip()
+
+
+def expect(title):
+    try:
+        x("search", "--sync", "--onlyvisible", "--name", "^" + title + "$", "windowfocus", "--sync")
+    except sp.TimeoutExpired:
+        windows = sp.run(["xdotool", "search", "--onlyvisible", "--name", ".+",
+                          "getwindowname", "%@"], capture_output=True, text=True, timeout=3)
+        raise AssertionError((title, windows.stdout.strip(), posts)) from None
+    print("pass", title, flush=True)
+
+
+with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDirectory() as profile:
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    app = sp.Popen([sys.argv[1], f"http://127.0.0.1:{site.server_port}/"],
+                   env={**os.environ, "SPOOK_PROFILE": profile})
+    try:
+        expect("Ready")
+        x("type", "--delay", "40", "demo")
+        x("key", "Tab")
+        expect("Pin")
+        x("type", "--delay", "40", "1234")
+        for key, title in [("Return", "Enabled"), ("Return", "Canceled"), ("Return", "SignedIn"),
+                           ("Return", "NoSubmit"), ("Tab", "City"), ("Return", "Required")]:
+            x("key", "--delay", "70", key)
+            expect(title)
+        assert posts == ["/login"], posts
+        x("type", "--delay", "40", "paris")
+        expect("Corrected")
+        x("key", "Return")
+        expect("Confirmed")
+        x("key", "ctrl+q")
+        assert app.wait(timeout=8) == 0
+        assert posts == ["/login", "/confirm"], posts
+    finally:
+        if app.poll() is None:
+            app.terminate()
+            app.wait(timeout=6)
+        site.shutdown()
+PY
