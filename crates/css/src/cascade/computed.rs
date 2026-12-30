@@ -328,13 +328,28 @@ impl CueClasses {
 
     pub fn apply_timed(
         &self,
+        result: CueStyle,
+        language: &str,
+        classes: &[String],
+        voice: Option<&str>,
+        past: Option<bool>,
+    ) -> CueStyle {
+        self.apply_tag(result, "", language, classes, voice, past)
+    }
+
+    /// A type selector matches the current WebVTT node only. An empty
+    /// name denotes the unnamed root list or untagged timed text.
+    pub fn apply_tag(
+        &self,
         mut result: CueStyle,
+        tag: &str,
         language: &str,
         classes: &[String],
         voice: Option<&str>,
         past: Option<bool>,
     ) -> CueStyle {
         let Some(rules) = &self.0 else { return result };
+        let has_class = |name: &Rc<str>| classes.iter().any(|class| class.as_str() == name.as_ref());
         for (_, selector, _, value, media) in rules.iter() {
             if media.is_some() {
                 continue;
@@ -343,7 +358,10 @@ impl CueClasses {
             let matches = match selector {
                 CueSelector::Past => past == Some(true),
                 CueSelector::Future => past == Some(false),
-                CueSelector::Class(name) => classes.iter().any(|class| class.as_str() == name.as_ref()),
+                CueSelector::Tag { name, class } => {
+                    tag == name.as_ref() && class.as_ref().is_none_or(has_class)
+                }
+                CueSelector::Class(name) => has_class(name),
                 CueSelector::Language(ranges) => ranges.iter().any(|range| speaks(language, range)),
                 CueSelector::Voice { name, ignore_case } => voice.is_some_and(|speaker| {
                     if *ignore_case { speaker.eq_ignore_ascii_case(name) } else { speaker == name.as_ref() }

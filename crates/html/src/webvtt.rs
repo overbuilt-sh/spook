@@ -52,6 +52,8 @@ pub struct CaptionSpan {
 
 #[derive(Debug, PartialEq)]
 pub struct CaptionScope {
+    /// WebVTT node name, before conversion to an HTML element.
+    pub tag: &'static str,
     pub classes: Vec<String>,
     pub language: Option<String>,
     pub voice: Option<String>,
@@ -90,13 +92,18 @@ fn annotation_text(annotation: &str) -> String {
     spaced(decode(annotation, false).split_ascii_whitespace())
 }
 
-fn mapped_tag<'a>(name: &'a str, top: Option<&str>) -> Option<&'a str> {
-    match name {
-        "c" | "v" | "lang" => Some("span"),
-        "i" | "b" | "u" | "ruby" => Some(name),
-        "rt" if top == Some("ruby") => Some("rt"),
-        _ => None,
-    }
+fn mapped_tag(name: &str, top: Option<&str>) -> Option<(&'static str, &'static str)> {
+    Some(match name {
+        "c" => ("c", "span"),
+        "v" => ("v", "span"),
+        "lang" => ("lang", "span"),
+        "i" => ("i", "i"),
+        "b" => ("b", "b"),
+        "u" => ("u", "u"),
+        "ruby" => ("ruby", "ruby"),
+        "rt" if top == Some("ruby") => ("rt", "rt"),
+        _ => return None,
+    })
 }
 
 fn close<T>(open: &mut Vec<(&str, T)>, end: &str) {
@@ -157,7 +164,7 @@ impl Caption {
             settings,
             spans: Vec::new(),
         };
-        let mut open: Vec<(&str, OpenCaption<'_>)> = Vec::new();
+        let mut open: Vec<(&'static str, OpenCaption<'_>)> = Vec::new();
         let mut after_cr = false;
         loop {
             let (data, tag) = input.split_once('<').unwrap_or((input, ""));
@@ -203,11 +210,7 @@ impl Caption {
                 }
                 let mut scopes = Vec::new();
                 let mut left = MAX_CLASSES_PER_SPAN;
-                for (_, tag) in open.iter().rev() {
-                    let annotated = tag.language.is_some() || tag.voice.is_some();
-                    if (left == 0 || tag.classes.is_empty()) && !annotated {
-                        continue;
-                    }
+                for &(name, ref tag) in open.iter().rev().take(MAX_SCOPES_PER_SPAN) {
                     let classes: Vec<_> = tag
                         .classes
                         .split('.')
@@ -215,17 +218,13 @@ impl Caption {
                         .take(left)
                         .map(str::to_owned)
                         .collect();
-                    if !classes.is_empty() || annotated {
-                        left -= classes.len();
-                        scopes.push(CaptionScope {
-                            classes,
-                            language: tag.language.clone(),
-                            voice: tag.voice.clone(),
-                        });
-                    }
-                    if scopes.len() == MAX_SCOPES_PER_SPAN {
-                        break;
-                    }
+                    left -= classes.len();
+                    scopes.push(CaptionScope {
+                        tag: name,
+                        classes,
+                        language: tag.language.clone(),
+                        voice: tag.voice.clone(),
+                    });
                 }
                 scopes.reverse();
                 if let Some(last) = cue.spans.last_mut()
@@ -252,7 +251,7 @@ impl Caption {
             } else if open.len() < MAX_DEPTH {
                 let (head, annotation) = tag_parts(tag);
                 let (name, classes) = head.split_once('.').unwrap_or((head, ""));
-                if mapped_tag(name, open.last().map(|&(name, _)| name)).is_some() {
+                if let Some((name, _)) = mapped_tag(name, open.last().map(|&(name, _)| name)) {
                     let mut nested = style;
                     match name {
                         "b" => nested.bold = true,
@@ -310,7 +309,7 @@ pub fn parse_cue_text(document: &mut Document, owner: NodeId, mut input: &str) -
             let (head, annotation) = tag_parts(tag);
             let mut parts = head.split('.');
             let name = parts.next().unwrap_or_default();
-            let Some(html) = mapped_tag(name, top) else { continue };
+            let Some((name, html)) = mapped_tag(name, top) else { continue };
             let mut attributes = Vec::new();
             let classes = spaced(parts);
             if !classes.is_empty() {

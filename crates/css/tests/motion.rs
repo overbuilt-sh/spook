@@ -366,6 +366,55 @@ fn cue_and_marker_cascades_stay_independent_on_restyle() {
 }
 
 #[test]
+fn cue_type_specificity_and_class_matching_are_local_to_one_node() {
+    let page = Page::new(
+        "::cue(b.hot) { color: green }
+         ::cue(.hot) { color: red }
+         ::cue(i) { color: blue }
+         ::cue(lang) { background: blue }
+         ::cue(v) { background: green }
+         ::cue(c) { background: red }",
+        "<video></video>",
+    );
+    let video = page.styles.map().get(&page.node("video")).unwrap();
+    let document = &video.parts.as_ref().unwrap().cue_classes;
+    let track = spook_css::CueClasses::from_webvtt(&[
+        "::cue(b) { color: blue } ::cue(i) { color: green }".into(),
+    ]);
+    let rules = document.with_track(&track);
+    let apply = |tag: &str, classes: &[String]| {
+        rules.apply_tag(Default::default(), tag, "en", classes, None, None)
+    };
+    let hot = ["hot".into()];
+    let green = Some(Color::rgb(0, 128, 0));
+    let red = Some(Color::rgb(255, 0, 0));
+    let blue = Some(Color::rgb(0, 0, 255));
+    assert_eq!(apply("b", &hot).color, green);
+    assert_eq!(apply("b", &[]).color, blue);
+    assert_eq!(apply("i", &hot).color, red);
+    assert_eq!(apply("i", &[]).color, green);
+    assert_eq!(apply("lang", &[]).background, blue);
+    assert_eq!(apply("v", &[]).background, green);
+    assert_eq!(apply("c", &[]).background, red);
+    assert_eq!(rules.apply(Default::default(), "en", &[]), Default::default());
+}
+
+#[test]
+fn unsupported_cue_tags_and_excess_compounds_cannot_become_root_rules() {
+    let mut sheet = "::cue(span) { color: red } ::cue(B) { color: red }
+        ::cue(b i) { color: red } ::cue(b.hot.extra) { color: red }
+        ::cue(b .hot) { color: red }".to_owned();
+    sheet.push_str(&format!("::cue(b.{}) {{ color: red }}", "a".repeat(256)));
+    let rules = spook_css::CueClasses::from_webvtt(&[sheet]);
+    assert_eq!(rules, Default::default());
+    let sheet = (0..40).map(|i| format!("::cue(b.c{i}) {{ color: green }}")).collect::<String>();
+    let rules = spook_css::CueClasses::from_webvtt(&[sheet]);
+    let color = |i| rules.apply_tag(Default::default(), "b", "", &[format!("c{i}")], None, None).color;
+    assert!(color(31).is_some());
+    assert!(color(32).is_none());
+}
+
+#[test]
 fn embedded_cue_rules_follow_document_rules_at_equal_priority_only() {
     let page = Page::new(
         "::cue { color: red; background-color: blue !important }
