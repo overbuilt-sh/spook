@@ -3,7 +3,7 @@
 
 use crate::cascade::Viewport;
 use crate::syntax::{Cursor, MediaQueryList, Token, eat_word, tokenize};
-use crate::values::length_in;
+use crate::values::{Length, length_in};
 
 /// What an address in a `srcset` says about its picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,9 +30,21 @@ pub fn choose_source(
     viewport: Viewport,
     ratio: f64,
 ) -> Option<SourceChoice> {
+    choose_source_with_width(set, sizes, fallback, viewport, ratio, None)
+}
+
+/// Resolve `auto` in list order when the image has a rendered width.
+pub fn choose_source_with_width(
+    set: &str,
+    sizes: &str,
+    fallback: Option<&str>,
+    viewport: Viewport,
+    ratio: f64,
+    auto: Option<f64>,
+) -> Option<SourceChoice> {
     let found = parse(set);
     let has_widths = found.iter().any(|(_, descriptor)| matches!(descriptor, Descriptor::Width(_)));
-    let size = if has_widths { source_size(sizes, viewport) } else { 0.0 };
+    let size = if has_widths { source_size(sizes, viewport, auto) } else { 0.0 };
     let mut choices: Vec<SourceChoice> = Vec::with_capacity(found.len() + 1);
     let mut add = |address: &str, density: f64| {
         if choices.iter().all(|known| known.density != density) {
@@ -122,7 +134,7 @@ fn float(digits: &str) -> Option<f64> {
 
 /// How wide a picture will be, in pixels of CSS:
 /// <https://html.spec.whatwg.org/multipage/images.html#parse-a-sizes-attribute>
-fn source_size(sizes: &str, viewport: Viewport) -> f64 {
+fn source_size(sizes: &str, viewport: Viewport, auto: Option<f64>) -> f64 {
     let whole = f64::from(viewport.width);
     if sizes.trim().is_empty() {
         return whole;
@@ -134,7 +146,15 @@ fn source_size(sizes: &str, viewport: Viewport) -> f64 {
         let (condition, value) = part.tokens().split_at(start);
         let is_function = matches!(value.first(), Some(Token::Function(_)));
         let mut value = Cursor::new(value);
-        let size = length_in(&mut value, [viewport.width, viewport.height])?;
+        let size = if eat_word(&mut value, "auto") {
+            auto? as f32
+        } else {
+            let length = Length::without_percentages(&mut value)?;
+            if length.has_anchor() {
+                return None;
+            }
+            length_in(&length, [viewport.width, viewport.height])
+        };
         let size = match size {
             size if !size.is_finite() => return None,
             size if is_function => size.max(0.0),
@@ -224,8 +244,27 @@ mod tests {
     }
 
     #[test]
+    fn sizes_resolve_calculated_media_limits_in_the_current_view() {
+        let tokens = tokenize("(min-width: calc(50vw + 150px))");
+        let query = MediaQueryList::parse(Cursor::new(&tokens));
+        assert!(!query.matches(Viewport::screen(299.0, 200.0)));
+        assert!(query.matches(Viewport::screen(300.0, 200.0)));
+        assert!(!query.matches(Viewport::screen(200.0, 200.0)));
+
+        let sizes = "(calc(100vh + 100px) < width <= 150vh) calc(50vw - 20px), 100px";
+        assert_eq!(source_size(sizes, VIEW, None), 380.0);
+        assert_eq!(source_size(sizes, Viewport::screen(800.0, 700.0), None), 100.0);
+        assert_eq!(source_size(sizes, Viewport::screen(800.0, 500.0), None), 100.0);
+        assert_eq!(source_size("calc(50% + 20px), 80px", VIEW, None), 80.0);
+        assert_eq!(source_size("(min-width: calc(10% + 1px)) 40px, 80px", VIEW, None), 80.0);
+    }
+
+    #[test]
     fn sizes_depend_on_the_view() {
-        let of = |sizes| source_size(sizes, VIEW);
+        let of = |sizes| source_size(sizes, VIEW, None);
+        let sizes = "(width < 500px) 100px, auto, 50vw";
+        assert_eq!(source_size(sizes, VIEW, Some(120.0)), 120.0);
+        assert_eq!(of(sizes), 400.0);
         assert_eq!([of(""), of("50vw"), of("2em"), of("min(-9px, 10vh)")], [800.0, 400.0, 32.0, 0.0]);
         assert_eq!(of("(width < 800px) 1px, not (width: 1px) 2px, 3px"), 2.0);
         assert_eq!(

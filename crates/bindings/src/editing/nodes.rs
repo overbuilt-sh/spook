@@ -8,7 +8,7 @@ use std::cell::Ref;
 use std::collections::HashSet;
 
 /// Elements that end a `<p>`, or cannot be in one.
-const NO_PARAGRAPH_CHILDREN: &[&str] = &[
+pub(crate) const NO_PARAGRAPH_CHILDREN: &[&str] = &[
     "address",
     "article",
     "aside",

@@ -550,7 +550,8 @@ pub fn is_near(cx: &Cx, node: NodeId, margin: f64) -> bool {
     }
     let around: Vec<NodeId> = {
         let document = cx.world.document.borrow();
-        document.ancestors(node).filter(|n| document.element(*n).is_some()).collect()
+        // A slotted image is clipped by the slot's rendered ancestors.
+        document.flat_ancestors(node).skip(1).filter(|n| document.element(*n).is_some()).collect()
     };
     let mut seen = Some(union(&boxes));
     for around in around {

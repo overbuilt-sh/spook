@@ -23,6 +23,96 @@ use unicode_segmentation::UnicodeSegmentation;
 /// Behind selected text, unless the page wants something else.
 pub const SELECTION: Color = Color { r: 76, g: 159, b: 254, a: 110 };
 
+/// Private paint data, never a DOM Range or a registered CSS highlight.
+/// Keep source bytes so rewrapping works without searching for the directive
+/// again or transferring a match to different text after an edit.
+pub(crate) struct Article {
+    nodes: HashMap<NodeId, (String, Vec<Range<usize>>)>,
+}
+
+const ARTICLE_BYTES: usize = 256 * 1024;
+
+impl Article {
+    pub fn capture(document: &Document, laid: &Laid, found: &crate::find::Finds) -> Option<Self> {
+        let mut left = found.matched.len();
+        if left == 0 {
+            return None;
+        }
+        let mut budget = ARTICLE_BYTES;
+        let mut nodes = HashMap::new();
+        for run in &laid.texts().runs {
+            let Some(part) = found.matched.get(&run.address) else { continue };
+            left = left.checked_sub(1)?;
+            let node = run.origin.node;
+            let Some(text) = document.text(node) else { continue };
+            if let std::collections::hash_map::Entry::Vacant(entry) = nodes.entry(node) {
+                budget = budget.checked_sub(text.len())?;
+                entry.insert((text.to_owned(), Vec::new()));
+            }
+            budget = budget.checked_sub(run.text.len())?;
+            let places = sources(&run.text, run.source(document));
+            budget = budget.checked_sub(places.last()?.1)?;
+            let at = |byte| {
+                let index = places.partition_point(|&(shown, _)| shown < byte);
+                run.origin.at as usize + places[index].1
+            };
+            let span = at(part.start)..at(part.end);
+            if !span.is_empty() {
+                nodes.get_mut(&node)?.1.push(span);
+            }
+        }
+        for (_, parts) in nodes.values_mut() {
+            parts.sort_unstable_by_key(|part| part.start);
+            parts.dedup_by(|next, previous| {
+                if next.start > previous.end {
+                    return false;
+                }
+                previous.end = previous.end.max(next.end);
+                true
+            });
+        }
+        (left == 0 && !nodes.is_empty()).then_some(Self { nodes })
+    }
+
+    pub fn paint(&self, view: &View, laid: &Laid, selected: &mut Selected) -> Option<()> {
+        let document = view.document.borrow();
+        let texts = laid.texts();
+        let mut marks = Vec::new();
+        let mut budget = ARTICLE_BYTES;
+        for (&node, (original, parts)) in &self.nodes {
+            if document.text(node)? != original.as_str() {
+                return None;
+            }
+            for &index in texts.of_node.get(&node)? {
+                let run = &texts.runs[index];
+                budget = budget.checked_sub(run.text.len() + 16)?;
+                let first = run.origin.at as usize;
+                let start = parts.partition_point(|part| part.end <= first);
+                if start == parts.len() {
+                    continue;
+                }
+                let places = sources(&run.text, run.source(&document));
+                budget = budget.checked_sub(places.last()?.1)?;
+                let last = first + places.last()?.1;
+                for part in parts[start..].iter().take_while(|part| part.start < last) {
+                    let shown = run.shown_in(&places, part);
+                    if !shown.is_empty() {
+                        if marks.len() == crate::find::MAX_ARTICLE_MARKS {
+                            return None;
+                        }
+                        let mark = run.mark(&view.fonts, shown, crate::find::MARK, Some(crate::find::INK));
+                        marks.push((run.address, mark));
+                    }
+                }
+            }
+        }
+        for (address, mark) in marks {
+            selected.custom.entry(address).or_default().push(mark);
+        }
+        Some(())
+    }
+}
+
 /// Words are looked for in this much text around a place.
 const NEAR: usize = 1000;
 
