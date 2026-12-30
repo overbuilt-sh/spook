@@ -18,7 +18,12 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug)]
 #[expect(clippy::large_enum_variant, reason = "there is hardly ever more than one")]
 pub enum Errand {
-    Navigate { request: Request, replace: bool },
+    Navigate {
+        request: Request,
+        replace: bool,
+        /// The directives that its address had, if it may go to text.
+        text: Option<String>,
+    },
     Close,
     Focus,
 }

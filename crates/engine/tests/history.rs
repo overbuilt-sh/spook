@@ -959,6 +959,57 @@ fn article_text_is_private_and_takes_precedence_over_the_anchor() {
 }
 
 #[test]
+fn article_text_opens_what_hides_it_and_so_does_the_anchor_instead() {
+    let url = serve(|path| html(path, HIDDEN));
+    let first = "match a true,until-found,until-found,false,false";
+    for fragment in ["#:~:text=destination", "#target:~:text=missing"] {
+        let mut page = at(url.join(fragment).unwrap());
+        expect(&mut page, "state()", "true,false,false,true,true");
+        // The page was loaded before anything opened or scrolled.
+        assert_eq!(page.evaluate("log[0]").unwrap(), first, "{fragment}");
+    }
+}
+
+#[test]
+fn article_text_does_not_open_what_hides_for_good() {
+    let url = serve(|path| {
+        html(
+            path,
+            "<style>#b{content-visibility:hidden}</style><div id=a hidden>Destination</div>\
+             <div id=b>Destination</div><div id=c hidden=until-found>Other</div>\
+             <div style='height:900px'></div><div hidden=until-found><p id=d>Desti<b>nation</b></p></div>",
+        )
+    });
+    let mut page = at(url.join("#:~:text=destination").unwrap());
+    let state = "[a.hidden, b.offsetHeight > 0, c.hidden, d.parentNode.hidden, scrollY > 700].join()";
+    expect(&mut page, state, "true,false,until-found,false,true");
+}
+
+#[test]
+fn links_go_to_article_text_in_a_tab_that_no_page_knows() {
+    let url = serve(|path| {
+        let link = "<style>body{margin:0}a{display:block;height:50px}</style>\
+                    <a href='/to#:~:text=destination' target=_blank>Alone</a>\
+                    <a href='/to#:~:text=destination' target=_blank rel=opener>Known</a>";
+        html(path, if path == "/" { link } else { HIDDEN })
+    });
+    for (y, expected) in
+        [(20.0, "true,false,false,true,true"), (70.0, "false,until-found,until-found,false,false")]
+    {
+        let mut page = Page::new(200.0, 100.0);
+        page.set_opens_tabs(true);
+        page.navigate(url.clone());
+        page.wait();
+        page.click(20.0, y);
+        let new = page.new_tabs();
+        let mut tab = page.open(&new[0]);
+        expect(&mut tab, "document.readyState + location.hash", "complete");
+        tab.wait();
+        expect(&mut tab, "location.pathname + ' ' + state()", &format!("/to {expected}"));
+    }
+}
+
+#[test]
 fn article_context_selects_the_right_occurrence_and_scrolls_to_the_range_start() {
     let url = serve(|path| {
         html(

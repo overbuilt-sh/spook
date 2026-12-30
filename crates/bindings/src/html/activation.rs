@@ -376,8 +376,10 @@ pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
                     return;
                 }
             }
-            if let Some((navigable, _)) = navigable::choose(cx, &target, has_opener, Some(&url)) {
-                let trip = Trip { referrer_policy: policy, reason, ..Trip::default() };
+            let is_active = cx.window().user.is_active();
+            if let Some((navigable, is_new)) = navigable::choose(cx, &target, has_opener, Some(&url)) {
+                let finds_text = is_new && is_active && !has_opener;
+                let trip = Trip { referrer_policy: policy, reason, finds_text, ..Trip::default() };
                 navigable::navigate_with(cx, &navigable, url, trip);
             }
         });
