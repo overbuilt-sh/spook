@@ -1028,13 +1028,47 @@ pub fn with_selection<T>(cx: &mut Cx, document: NodeId, run: impl FnOnce(&mut Cx
     })
 }
 
+// A fragment parser in a normal editing host ignores orphan table tags.
+// Supply only the missing containers, from the inside out. A range inside
+// one cell has no table parts to restore, even if it spans styled text.
+fn table_context(tree: &Document, common: NodeId) -> &'static [&'static str] {
+    let Some(element) = tree.element(common) else { return &[] };
+    if element.is_html("tr") {
+        let section = tree.parent(common).and_then(|n| tree.element(n));
+        return match section {
+            Some(e) if e.is_html("thead") => &["tr", "thead", "table"],
+            Some(e) if e.is_html("tfoot") => &["tr", "tfoot", "table"],
+            _ => &["tr", "tbody", "table"],
+        };
+    }
+    if element.is_html("thead") {
+        &["thead", "table"]
+    } else if element.is_html("tbody") {
+        &["tbody", "table"]
+    } else if element.is_html("tfoot") {
+        &["tfoot", "table"]
+    } else if element.is_html("table") {
+        &["table"]
+    } else {
+        &[]
+    }
+}
+
+fn wrap_clipboard_contents(tree: &mut Document, fragment: NodeId, wrapper: NodeId) {
+    let children: Vec<_> = tree.children(fragment).collect();
+    for child in children {
+        tree.append(wrapper, child);
+    }
+    tree.append(fragment, wrapper);
+}
+
 /// The markup of what is between two places, for the clipboard.
 pub fn to_html(cx: &mut Cx, start: Point, end: Point) -> Option<String> {
     let range = LiveRange::new(start, end);
     let fragment = extract(cx, &range, Extract::Copy).ok()??;
     // cloneContents stops below the common ancestor. Restore only the
     // enclosing inline context, never unselected children or the editor.
-    let wrappers = {
+    let (wrappers, table) = {
         let tree = cx.world.document.borrow();
         let common = common_ancestor(&tree, &range);
         let host = crate::editing::host_of(&tree, start.0);
@@ -1075,7 +1109,7 @@ pub fn to_html(cx: &mut Cx, start: Point, end: Point) -> Option<String> {
                 wrappers.push(node);
             }
         }
-        wrappers
+        (wrappers, table_context(&tree, common))
     };
     for &node in &wrappers {
         let copy = mutation::clone(cx, node, node, false)?;
@@ -1087,11 +1121,13 @@ pub fn to_html(cx: &mut Cx, start: Point, end: Point) -> Option<String> {
                 "href" | "title" | "style" | "color" | "face" | "size" | "dir" | "lang"
             )
         });
-        let children: Vec<_> = tree.children(fragment).collect();
-        for child in children {
-            tree.append(copy, child);
-        }
-        tree.append(fragment, copy);
+        wrap_clipboard_contents(&mut tree, fragment, copy);
+    }
+    // Synthetic containers carry no editor IDs, handlers or unrelated cells.
+    for &name in table {
+        let data = NodeData::Element(spook_dom::Element::new(name, Vec::new()));
+        let wrapper = mutation::create_in(cx, fragment, data);
+        wrap_clipboard_contents(&mut cx.world.document.borrow_mut(), fragment, wrapper);
     }
     let base = cx.world.base_url(start.0);
     crate::html::clipboard::prepare_copy(&mut cx.world.document.borrow_mut(), fragment, &base);
